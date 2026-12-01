@@ -12,6 +12,7 @@
 import type { TriggerEvent, WorkflowTriggeredFrom } from "@/types/workflow/visual"
 import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
 import { WorkflowAdmissionError } from "./execution-authority"
+import { reconcileLiveWorkflowCronEvent } from "./cron-catchup"
 import { dispatchPlacedWorkflowTrigger } from "./placed-trigger"
 import { deterministicTriggerIdempotencyKey } from "./trigger-idempotency"
 import { ackFileWatch, listenTriggerEvents } from "./tauri-bridge"
@@ -28,6 +29,8 @@ export interface TriggerBridgeDeps {
   dispatchPlaced: typeof dispatchPlacedWorkflowTrigger
   /** The webhook admission receipt channel; injected so tests avoid the native plane. */
   admissionAck?: typeof webhookAdmissionAck
+  /** Intercepts live `trigger.cron` events to apply missed-run policy on late wake. */
+  reconcileLiveCron?: typeof reconcileLiveWorkflowCronEvent
 }
 
 export interface TriggerBridgeInstallDeps {
@@ -95,6 +98,27 @@ export async function dispatchTrigger(
   const triggerId = resolveTriggerId(event)
   const normalizedEvent =
     triggerId && event.triggerId !== triggerId ? { ...event, triggerId } : event
+
+  if (normalizedEvent.kind === "trigger.cron" && normalizedEvent.triggerId) {
+    const decision = await (deps.reconcileLiveCron ?? reconcileLiveWorkflowCronEvent)(
+      normalizedEvent
+    )
+    if (decision.kind === "dispatch") {
+      for (const slotEvent of decision.events) {
+        await dispatchSingleTrigger(slotEvent, opts, deps)
+      }
+      return
+    }
+  }
+
+  await dispatchSingleTrigger(normalizedEvent, opts, deps)
+}
+
+async function dispatchSingleTrigger(
+  normalizedEvent: TriggerEvent,
+  opts: { triggeredBy?: WorkflowTriggeredFrom } | undefined,
+  deps: TriggerBridgeDeps
+): Promise<void> {
   // Single canonical fan-in for every trigger path (cron / webhook / connector
   // / chat / plugin all route through here). Resume does NOT call this, so a
   // resumed run correctly does not re-fire the trigger hook.
@@ -102,7 +126,7 @@ export async function dispatchTrigger(
   // outright (`existingInvocation` is only read when one is present), so a
   // redelivered event or a slot reached twice ran twice.
   const idempotencyKey = deterministicTriggerIdempotencyKey({
-    workflowId: event.workflowId,
+    workflowId: normalizedEvent.workflowId,
     triggerKind: normalizedEvent.kind,
     ...(normalizedEvent.triggerId ? { triggerId: normalizedEvent.triggerId } : {}),
     ...(typeof normalizedEvent.originAt === "number" ? { originAt: normalizedEvent.originAt } : {}),
@@ -119,9 +143,9 @@ export async function dispatchTrigger(
       idempotencyKey,
       onAdmitted: async (receipt) => {
         getPluginEventHooks().dispatchWorkflowTriggerFired(
-          event.workflowId,
-          event.kind,
-          event.payload
+          normalizedEvent.workflowId,
+          normalizedEvent.kind,
+          normalizedEvent.payload
         )
         await ack?.admitted(receipt)
       },
@@ -136,7 +160,9 @@ export async function dispatchTrigger(
   } catch (error) {
     await ack?.rejected(error)
     if (error instanceof WorkflowAdmissionError && error.code === "deployment-not-found") {
-      console.warn(`workflow trigger bridge: workflow ${event.workflowId} not deployed; ignoring`)
+      console.warn(
+        `workflow trigger bridge: workflow ${normalizedEvent.workflowId} not deployed; ignoring`
+      )
       return
     }
     if (error instanceof WorkflowAdmissionError && error.code === "trigger-binding-invalid") {

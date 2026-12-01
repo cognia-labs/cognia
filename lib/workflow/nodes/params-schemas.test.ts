@@ -111,6 +111,21 @@ describe("trigger schemas", () => {
     expect(
       PARAMS_SCHEMAS["trigger.cron"].safeParse({ cron: "0 9 * * 1-5", timezone: "UTC" }).success
     ).toBe(true)
+    expect(
+      PARAMS_SCHEMAS["trigger.cron"].safeParse({
+        cron: "0 9 * * 1-5",
+        timezone: "UTC",
+        missedRunPolicy: "latest",
+        catchupWindowMs: 900_000,
+        maxMissedRuns: 3,
+      }).success
+    ).toBe(true)
+    expect(
+      PARAMS_SCHEMAS["trigger.cron"].safeParse({
+        cron: "0 9 * * 1-5",
+        missedRunPolicy: "invalid-policy",
+      }).success
+    ).toBe(false)
   })
 
   it("action.team.task.dispatch enforces non-empty string fields (regression: requiredString was uncalled)", () => {

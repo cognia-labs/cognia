@@ -5032,6 +5032,59 @@ describe("TaskScheduler", () => {
 
         expect(executor).toHaveBeenCalledTimes(2)
       })
+
+      it("coalesces fresh missed slots to the newest single slot under missedRunPolicy=latest", async () => {
+        const executor = jest.fn().mockResolvedValue({ success: true })
+        registerTaskExecutor("test", executor)
+
+        const now = Date.now()
+        const overdueTask = makePolicyTask({
+          id: "latest-policy-task",
+          trigger: { type: "interval", intervalMs: 60_000 },
+          // Missed slots at -5, -4, -3 (expired) and -2, -1, 0 (fresh). Only 0 should run.
+          nextRunAt: new Date(now - 5 * 60_000),
+          createdAt: new Date(now - 60 * 60_000),
+          config: {
+            ...makePolicyTask().config,
+            missedRunPolicy: "latest",
+            runMissedOnStartup: true,
+            maxMissedRuns: 1,
+            catchupWindowMs: 2.5 * 60_000,
+          },
+        })
+        mockTaskStorage(overdueTask)
+        mockSchedulerDb.getOverdueActiveTasks.mockResolvedValueOnce([overdueTask])
+
+        await (scheduler as unknown as { checkMissedTasks: () => Promise<void> }).checkMissedTasks()
+
+        expect(executor).toHaveBeenCalledTimes(1)
+        const executed = mockSchedulerDb.createExecution.mock.calls
+          .map(([execution]) => execution)
+          .filter((execution) => execution.status !== "skipped")
+        expect(executed).toHaveLength(1)
+        expect(executed[0].scheduledFor?.getTime()).toBe(now)
+
+        const coalesced = mockSchedulerDb.createExecution.mock.calls
+          .map(([execution]) => execution)
+          .filter((execution) => execution.terminalReason === "missed-run-coalesced")
+        expect(coalesced).toHaveLength(1)
+        expect(coalesced[0].scheduledFor?.getTime()).toBe(now - 2 * 60_000)
+
+        const expired = mockSchedulerDb.createExecution.mock.calls
+          .map(([execution]) => execution)
+          .filter((execution) => execution.terminalReason === "catchup-window-expired")
+        expect(expired).toHaveLength(1)
+        expect(expired[0].scheduledFor?.getTime()).toBe(now - 5 * 60_000)
+
+        expect(mockSchedulerDb.claimTaskSlot).toHaveBeenCalledWith(
+          "latest-policy-task",
+          new Date(now - 5 * 60_000),
+          new Date(now + 60_000),
+          expect.objectContaining({
+            scheduledFor: new Date(now),
+          })
+        )
+      })
     })
 
     describe("scheduling jitter", () => {

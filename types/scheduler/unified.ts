@@ -19,7 +19,7 @@
  */
 
 import type { ItemOwnerRemoteHost } from "@/types/placement/item-owner"
-import type { TaskTriggerType } from "@/types/scheduler"
+import type { TaskMissedRunPolicy, TaskTriggerType } from "@/types/scheduler"
 
 /** Single exhaustive runtime/type authority for every unified scheduler kind. */
 export const SCHEDULED_ITEM_KINDS = [
@@ -48,6 +48,20 @@ export interface UnifiedItemRegistrationHealth {
   state: UnifiedItemRegistrationState
   error?: string
   recordedAt?: number
+}
+
+/**
+ * Latest missed-run reconciliation summary surfaced on a unified item (e.g.
+ * workflow cron cold-start / late-wake reconciliation).
+ */
+export interface UnifiedItemMissedSummary {
+  at: number
+  policy: TaskMissedRunPolicy
+  missedCount: number
+  replayedCount: number
+  expiredCount: number
+  skippedCount: number
+  reason?: "missed-run-skipped" | "catchup-window-expired" | "missed-run-coalesced"
 }
 
 /**
@@ -157,6 +171,11 @@ export interface UnifiedScheduledItem {
    * separately from persisted configuration.
    */
   registration?: UnifiedItemRegistrationHealth
+  /**
+   * Latest missed-slot reconciliation summary when a source tracks downtime /
+   * late-wake missed slots (e.g. workflow cron triggers).
+   */
+  missedSummary?: UnifiedItemMissedSummary
 }
 
 /** What a placeholder may do here: nothing. The host's device page takes it back. */

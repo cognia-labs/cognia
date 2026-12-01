@@ -980,6 +980,31 @@
       "hint": "Optional. Defaults to the workflow's timezone setting.",
       "label": "Timezone",
       "placeholder": "Asia/Shanghai"
+    },
+    "missedRunPolicy": {
+      "label": "Missed-run policy",
+      "options": {
+        "skip": {
+          "label": "Skip missed",
+          "hint": "Do not catch up runs missed during downtime or system sleep; wait for the next slot."
+        },
+        "latest": {
+          "label": "Run latest only",
+          "hint": "Coalesce missed slots within the catch-up window and replay only the newest one."
+        },
+        "boundedAll": {
+          "label": "Bounded catch-up",
+          "hint": "Replay missed slots oldest-first within the catch-up window, up to the max missed runs limit."
+        }
+      }
+    },
+    "catchupWindowMinutes": {
+      "label": "Catch-up window (minutes)",
+      "hint": "Missed slots older than this are skipped instead of replayed. 0 = no limit."
+    },
+    "maxMissedRuns": {
+      "label": "Max missed runs",
+      "hint": "Upper bound on missed slots replayed per catch-up reconciliation (0–100)."
     }
   },
   "desktopClick": {

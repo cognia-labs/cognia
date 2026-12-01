@@ -753,6 +753,13 @@ export interface VisualWorkflow {
    */
   triggerPauses?: Record<string, number>
   /**
+   * Per-trigger runtime cron watermark and missed-slot summary, keyed by
+   * trigger node id. Host runtime state outside the graph (like
+   * {@link triggerPauses}): stripped from immutable versions, preserved across
+   * editor saves, and written only by `lib/workflow/runtime/cron-catchup.ts`.
+   */
+  triggerCronState?: Record<string, WorkflowCronTriggerRuntimeState>
+  /**
    * Set on a workflow compiled from another definition (ADR-0254 §2). The
    * source stays the definition: the row is regenerated whenever the source's
    * content hash changes, so it is stored {@link readOnly}. Duplicating it
@@ -765,6 +772,36 @@ export interface VisualWorkflow {
    * and tag changes still apply: they organise the library, not the graph.
    */
   readOnly?: boolean
+}
+
+/** Summary of the most recent missed-slot reconciliation for a workflow cron trigger. */
+export interface WorkflowCronMissedSummary {
+  /** Epoch ms when reconciliation observed the missed slots. */
+  at: number
+  /** Catch-up policy applied during reconciliation. */
+  policy: "skip" | "latest" | "bounded-all"
+  /** Total missed slots detected since the previous watermark. */
+  missedCount: number
+  /** Scheduled slot timestamps dispatched for catch-up execution. */
+  replayedSlots: number[]
+  /** Sample of missed slot timestamps dropped because `catchupWindowMs` expired. */
+  expiredSlots: number[]
+  /** Sample of fresh missed slot timestamps skipped or coalesced by policy. */
+  skippedSlots: number[]
+  /** Primary terminal reason when one or more slots were not executed. */
+  reason?: "missed-run-skipped" | "catchup-window-expired" | "missed-run-coalesced"
+}
+
+/** Durable per-account runtime state for one published `trigger.cron` node. */
+export interface WorkflowCronTriggerRuntimeState {
+  /** Last slot or reconciliation instant (epoch ms) already accounted for. */
+  watermarkAt: number
+  /** Canonical `${cron}\0${timezone}` key; changing the schedule resets the watermark. */
+  scheduleKey: string
+  /** Most recent scheduled slot (epoch ms) dispatched for this trigger. */
+  lastTriggeredSlotAt?: number
+  /** Most recent missed-slot reconciliation outcome for workbench observability. */
+  lastMissed?: WorkflowCronMissedSummary
 }
 
 /** Where a derived workflow came from (ADR-0254 §2). */

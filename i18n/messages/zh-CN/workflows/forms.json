@@ -980,6 +980,31 @@
       "hint": "可选。默认使用工作流的时区设置。",
       "label": "时区",
       "placeholder": "Asia/Shanghai"
+    },
+    "missedRunPolicy": {
+      "label": "漏跑策略",
+      "options": {
+        "skip": {
+          "label": "跳过漏跑",
+          "hint": "停机或系统休眠期间错过的槽位不补跑，等待下一次计划时间。"
+        },
+        "latest": {
+          "label": "只补最新",
+          "hint": "将补跑窗口内的多次漏跑合并，仅补跑最新的一次。"
+        },
+        "boundedAll": {
+          "label": "限量补跑",
+          "hint": "在补跑窗口内按时间从旧到新依次补跑，最多不超过最大补跑次数上限。"
+        }
+      }
+    },
+    "catchupWindowMinutes": {
+      "label": "补跑窗口（分钟）",
+      "hint": "早于该时长的漏跑将被跳过而非补跑。0 表示不限制。"
+    },
+    "maxMissedRuns": {
+      "label": "最大补跑次数",
+      "hint": "单次恢复最多补跑的槽位数上限（0–100）。"
     }
   },
   "desktopClick": {

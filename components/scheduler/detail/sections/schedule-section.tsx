@@ -14,8 +14,8 @@ import { useTranslations } from "next-intl"
 import { FactList, FactRow } from "@/components/surface/fact-list"
 import { describeCronExpression } from "@/lib/scheduler/cron-parser"
 import { formatInterval } from "@/lib/scheduler/format-utils"
-import { resolveOverlapPolicy } from "@/lib/scheduler/runtime-policy"
-import type { ScheduledTask, TaskOverlapPolicy } from "@/types/scheduler"
+import { resolveMissedRunPolicy, resolveOverlapPolicy } from "@/lib/scheduler/runtime-policy"
+import type { ScheduledTask, TaskMissedRunPolicy, TaskOverlapPolicy } from "@/types/scheduler"
 import type { UnifiedScheduledItem } from "@/types/scheduler/unified"
 
 import { useTriggerText } from "../../kind-visuals"
@@ -26,6 +26,12 @@ const OVERLAP_POLICY_KEYS: Record<TaskOverlapPolicy, string> = {
   "queue-one": "queueOne",
   "queue-all": "queueAll",
   "cancel-previous": "cancelPrevious",
+}
+
+const MISSED_RUN_POLICY_KEYS: Record<TaskMissedRunPolicy, string> = {
+  skip: "skip",
+  latest: "latest",
+  "bounded-all": "boundedAll",
 }
 
 export interface ScheduleSectionProps {
@@ -72,6 +78,11 @@ export function ScheduleSection({ item, task }: ScheduleSectionProps) {
           <FactRow label={t("maxRetries")}>{String(task.config.maxRetries)}</FactRow>
           <FactRow label={t("overlapPolicies.label")}>
             {t(`overlapPolicies.${OVERLAP_POLICY_KEYS[resolveOverlapPolicy(task.config)]}.title`)}
+          </FactRow>
+          <FactRow label={t("missedRunPolicies.label")}>
+            {t(
+              `missedRunPolicies.${MISSED_RUN_POLICY_KEYS[resolveMissedRunPolicy(task.config)]}.title`
+            )}
           </FactRow>
           {task.endAt ? (
             <FactRow label={t("lifecycle.endDate")}>

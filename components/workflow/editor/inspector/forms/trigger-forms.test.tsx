@@ -51,3 +51,40 @@ describe("WebhookTriggerConfig", () => {
     })
   })
 })
+
+describe("CronConfig", () => {
+  it("renders catch-up window and max missed runs controls for bounded-all policy", () => {
+    const onChange = jest.fn()
+    const { getByTestId } = render(
+      <CronConfig
+        params={{
+          cron: "0 * * * *",
+          timezone: "UTC",
+          missedRunPolicy: "bounded-all",
+          catchupWindowMs: 900_000,
+          maxMissedRuns: 3,
+        }}
+        onChange={onChange}
+      />
+    )
+    const windowInput = getByTestId("workflow-cron-catchup-window") as HTMLInputElement
+    expect(windowInput.value).toBe("15")
+    fireEvent.change(windowInput, { target: { value: "30" } })
+    expect(onChange).toHaveBeenCalledWith(
+      expect.objectContaining({
+        missedRunPolicy: "bounded-all",
+        catchupWindowMs: 1_800_000,
+      })
+    )
+
+    const maxInput = getByTestId("workflow-cron-max-missed") as HTMLInputElement
+    expect(maxInput.value).toBe("3")
+    fireEvent.change(maxInput, { target: { value: "7" } })
+    expect(onChange).toHaveBeenCalledWith(
+      expect.objectContaining({
+        missedRunPolicy: "bounded-all",
+        maxMissedRuns: 7,
+      })
+    )
+  })
+})

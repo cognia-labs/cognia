@@ -86,9 +86,14 @@ const ManualTriggerParams = z.object({
   inputSchema: z.record(z.string(), z.unknown()).optional(),
 })
 
+const CronMissedRunPolicy = z.enum(["skip", "latest", "bounded-all"])
+
 const CronParams = z.object({
   cron: requiredString("required").regex(cronExprRegex, "cronExpr"),
   timezone: optionalString,
+  missedRunPolicy: CronMissedRunPolicy.optional(),
+  catchupWindowMs: z.number().int().positive().optional(),
+  maxMissedRuns: z.number().int().min(0).max(100).optional(),
 })
 
 export { CONNECTOR_SYSTEM_EVENT_KINDS } from "@/types/connectors/event"

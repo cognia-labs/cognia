@@ -10,6 +10,9 @@ import {
   isAtMaxRuns,
   isPastEndAt,
   isSlotOutsideCatchupWindow,
+  normalizeMissedRunConfig,
+  planMissedRunSlots,
+  resolveMissedRunPolicy,
   resolveOverlapPolicy,
 } from "./runtime-policy"
 
@@ -169,5 +172,89 @@ describe("isSlotOutsideCatchupWindow", () => {
 
   it("is false for a fresh slot", () => {
     expect(isSlotOutsideCatchupWindow(new Date(now - 1_000), new Date(now), 60_000)).toBe(false)
+  })
+})
+
+describe("resolveMissedRunPolicy & normalizeMissedRunConfig", () => {
+  it("falls back to runMissedOnStartup when missedRunPolicy is absent", () => {
+    expect(resolveMissedRunPolicy({ runMissedOnStartup: false })).toBe("skip")
+    expect(resolveMissedRunPolicy({ runMissedOnStartup: true })).toBe("bounded-all")
+  })
+
+  it("prefers explicit missedRunPolicy over legacy boolean", () => {
+    expect(resolveMissedRunPolicy({ runMissedOnStartup: false, missedRunPolicy: "latest" })).toBe(
+      "latest"
+    )
+    expect(resolveMissedRunPolicy({ runMissedOnStartup: true, missedRunPolicy: "skip" })).toBe(
+      "skip"
+    )
+  })
+
+  it("keeps missedRunPolicy and runMissedOnStartup aligned when normalizing overrides", () => {
+    expect(
+      normalizeMissedRunConfig(
+        { runMissedOnStartup: true, missedRunPolicy: "latest" },
+        { runMissedOnStartup: false }
+      )
+    ).toEqual({ missedRunPolicy: "skip", runMissedOnStartup: false })
+    expect(
+      normalizeMissedRunConfig(
+        { runMissedOnStartup: false, missedRunPolicy: "skip" },
+        { missedRunPolicy: "latest" }
+      )
+    ).toEqual({ missedRunPolicy: "latest", runMissedOnStartup: true })
+  })
+})
+
+describe("planMissedRunSlots", () => {
+  const intervalMs = 60_000
+  const baseMs = new Date("2026-06-06T12:00:00Z").getTime()
+  const nextAfter = (slot: Date) => new Date(slot.getTime() + intervalMs)
+
+  it("coalesces fresh missed slots to the newest single slot under policy=latest", () => {
+    const first = new Date(baseMs - 5 * intervalMs)
+    const now = new Date(baseMs + 10_000)
+    const plan = planMissedRunSlots({
+      firstMissedSlot: first,
+      now,
+      policy: "latest",
+      catchupWindowMs: 2.5 * intervalMs, // -5, -4, -3 expired; -2, -1, 0 fresh -> 0 wins
+      maxMissedRuns: 1,
+      nextSlotAfter: nextAfter,
+      latestSlotAtOrBefore: (from, at) => {
+        const steps = Math.floor((at.getTime() - from.getTime()) / intervalMs)
+        return new Date(from.getTime() + steps * intervalMs)
+      },
+      jumpToCutoff: (from, cutoffMs) => {
+        const steps = Math.ceil((cutoffMs - from.getTime()) / intervalMs)
+        return new Date(from.getTime() + steps * intervalMs)
+      },
+      jumpPastNow: (from, at) => {
+        const steps = Math.floor((at.getTime() - from.getTime()) / intervalMs) + 1
+        return new Date(from.getTime() + steps * intervalMs)
+      },
+    })
+    expect(plan.dueSlots.map((d) => d.getTime())).toEqual([baseMs])
+    expect(plan.expiredSlots.map((d) => d.getTime())).toEqual([baseMs - 5 * intervalMs])
+    expect(plan.coalescedSlots.map((d) => d.getTime())).toEqual([baseMs - 2 * intervalMs])
+    expect(plan.nextFutureSlot?.getTime()).toBe(baseMs + intervalMs)
+  })
+
+  it("drops all slots and advances past now under policy=skip", () => {
+    const first = new Date(baseMs - 3 * intervalMs)
+    const now = new Date(baseMs + 5_000)
+    const plan = planMissedRunSlots({
+      firstMissedSlot: first,
+      now,
+      policy: "skip",
+      nextSlotAfter: nextAfter,
+      jumpPastNow: (from, at) => {
+        const steps = Math.floor((at.getTime() - from.getTime()) / intervalMs) + 1
+        return new Date(from.getTime() + steps * intervalMs)
+      },
+    })
+    expect(plan.dueSlots).toEqual([])
+    expect(plan.skippedSlots.map((d) => d.getTime())).toEqual([first.getTime()])
+    expect(plan.nextFutureSlot?.getTime()).toBe(baseMs + intervalMs)
   })
 })

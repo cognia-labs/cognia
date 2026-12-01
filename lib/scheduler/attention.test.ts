@@ -204,6 +204,47 @@ describe("itemAttention", () => {
     expect(signal).toMatchObject({ kind: "last-run-failed", detail: "took too long" })
   })
 
+  it("reports dropped missed runs when newer than lastRunAt and clears once a newer run occurs", () => {
+    const withMissed = itemAttention(
+      item("workflow", "w", {
+        lastRunAt: 1_000,
+        missedSummary: {
+          at: 2_000,
+          policy: "skip",
+          missedCount: 3,
+          replayedCount: 0,
+          expiredCount: 0,
+          skippedCount: 1,
+          reason: "missed-run-skipped",
+        },
+      }),
+      { hostSupport: supported }
+    )
+    expect(withMissed).toMatchObject({
+      id: "missed-runs:workflow:w",
+      kind: "missed-runs",
+      severity: "attention",
+      count: 3,
+    })
+
+    const clearedAfterNewRun = itemAttention(
+      item("workflow", "w", {
+        lastRunAt: 3_000,
+        missedSummary: {
+          at: 2_000,
+          policy: "skip",
+          missedCount: 3,
+          replayedCount: 0,
+          expiredCount: 0,
+          skippedCount: 1,
+          reason: "missed-run-skipped",
+        },
+      }),
+      { hostSupport: supported }
+    )
+    expect(clearedAfterNewRun).toBeNull()
+  })
+
   describe("a run that stopped for approval", () => {
     const blocked = (): UnifiedExecutionRun => ({
       ...run("app:a", "failed", 7),

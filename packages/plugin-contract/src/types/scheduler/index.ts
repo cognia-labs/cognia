@@ -138,6 +138,7 @@ export type TaskExecutionTerminalReason =
   | "runtime-exceeded"
   | "retry-chain-active"
   | "missed-run-skipped"
+  | "missed-run-coalesced"
   | "once-expired"
   | "retry-scheduled"
   | "overlap-skipped"
@@ -227,6 +228,15 @@ export function isRetryableTerminalReason(
  * - `cancel-previous` abort the running execution, then start (CANCEL_OTHER)
  */
 export type TaskOverlapPolicy = "allow" | "skip" | "queue-one" | "queue-all" | "cancel-previous"
+
+/**
+ * How recurring slots missed during downtime or sleep are handled (mirrors
+ * Temporal Schedule catch-up policies):
+ * - `skip`        drop missed slots and advance directly to the next future slot
+ * - `latest`      coalesce fresh missed slots inside `catchupWindowMs` to the newest single slot
+ * - `bounded-all` replay fresh missed slots oldest-first up to `maxMissedRuns`
+ */
+export type TaskMissedRunPolicy = "skip" | "latest" | "bounded-all"
 
 // Task status
 export type ScheduledTaskStatus = "active" | "paused" | "disabled" | "expired"
@@ -678,8 +688,14 @@ export interface TaskExecutionConfig {
   retryDelay: number
   /** Maximum retry delay in milliseconds (caps exponential backoff) */
   maxRetryDelay?: number
-  /** Whether to run missed executions on startup */
+  /**
+   * Whether to run missed executions on startup.
+   * Kept in sync with `missedRunPolicy` (`"skip"` → `false`, `"latest"` /
+   * `"bounded-all"` → `true`) for persisted-task backwards compatibility.
+   */
   runMissedOnStartup: boolean
+  /** Explicit catch-up strategy applied to missed recurring slots. */
+  missedRunPolicy?: TaskMissedRunPolicy
   /** Maximum number of missed executions to run */
   maxMissedRuns?: number
   /**
@@ -969,6 +985,7 @@ export const DEFAULT_EXECUTION_CONFIG: TaskExecutionConfig = {
   retryDelay: 5000, // 5 seconds base delay
   maxRetryDelay: 60000, // 1 minute cap for exponential backoff
   runMissedOnStartup: false,
+  missedRunPolicy: "skip",
   maxMissedRuns: 1,
   allowConcurrent: false,
   overlapPolicy: "skip",

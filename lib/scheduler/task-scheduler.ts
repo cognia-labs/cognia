@@ -33,7 +33,7 @@ import {
 import { decideConcurrencyAdmission, resolveConcurrencyLimit } from "./concurrency-limit"
 import { describeOverrun, selectOverrunJobs, taskRuntimeLimitMs } from "./process-reaper"
 import { loadSchedulerPolicy, type TaskWriteSource } from "./write-authority"
-import { getNextCronTime } from "./cron-parser"
+import { getNextCronTime, getPreviousCronTime } from "./cron-parser"
 import { enumerateBackfillSlots } from "./backfill"
 import { schedulerDb, type SchedulerDatabase } from "./scheduler-db"
 
@@ -51,8 +51,11 @@ import {
   applyJitter,
   isAtMaxRuns,
   isPastEndAt,
-  isSlotOutsideCatchupWindow,
+  normalizeMissedRunConfig,
+  planMissedRunSlots,
+  resolveMissedRunPolicy,
   resolveOverlapPolicy,
+  type MissedRunSlotPlan,
 } from "./runtime-policy"
 import { reconcileMaintenanceNotifications } from "./managed-tasks"
 import { notifyTaskEvent } from "./notification-integration"
@@ -1586,62 +1589,54 @@ class TaskSchedulerImpl {
     }
   }
 
-  /** Select fresh eligible slots before applying the bounded replay count. */
-  private collectMissedRunSlots(
-    task: ScheduledTask,
-    now: Date
-  ): { dueSlots: Date[]; expiredSlots: Date[]; nextFutureSlot?: Date } {
-    const dueSlots: Date[] = []
-    const expiredSlots: Date[] = []
-    const maxMissedRuns = Math.max(0, task.config.maxMissedRuns ?? 1)
-    let cursor = task.nextRunAt
+  /** Select fresh eligible slots according to the task's missed-run policy. */
+  private collectMissedRunSlots(task: ScheduledTask, now: Date): MissedRunSlotPlan {
+    const cursor = task.nextRunAt
     if (!cursor) {
       return {
-        dueSlots,
-        expiredSlots,
+        dueSlots: [],
+        expiredSlots: [],
+        coalescedSlots: [],
+        skippedSlots: [],
+        overflowSlots: [],
         nextFutureSlot: this.calculateNextRunTime(task, { fromDate: now }),
       }
     }
-    const windowMs = task.config.catchupWindowMs
-    if (
-      typeof windowMs === "number" &&
-      windowMs > 0 &&
-      isSlotOutsideCatchupWindow(cursor, now, windowMs)
-    ) {
-      // Retain bounded skip diagnostics, but expired slots never spend the
-      // replay allowance of a later occurrence that is still fresh.
-      let expired = cursor
-      while (
-        expired &&
-        isSlotOutsideCatchupWindow(expired, now, windowMs) &&
-        expiredSlots.length < maxMissedRuns
-      ) {
-        expiredSlots.push(expired)
-        const next = this.getNextRunAfter(task.trigger, expired)
-        if (!next) break
-        expired = next
-      }
-      const cutoffMs = now.getTime() - windowMs
-      if (task.trigger.type === "interval" && task.trigger.intervalMs) {
-        const steps = Math.ceil((cutoffMs - cursor.getTime()) / task.trigger.intervalMs)
-        cursor = new Date(cursor.getTime() + steps * task.trigger.intervalMs)
-      } else {
-        cursor = this.getNextRunAfter(task.trigger, new Date(cutoffMs - 1))
-      }
-    }
-    while (cursor && cursor <= now && dueSlots.length < maxMissedRuns) {
-      dueSlots.push(cursor)
-      cursor = this.getNextRunAfter(task.trigger, cursor)
-    }
-    if (cursor && cursor <= now) {
-      if (task.trigger.type === "interval" && task.trigger.intervalMs) {
-        const steps = Math.floor((now.getTime() - cursor.getTime()) / task.trigger.intervalMs) + 1
-        cursor = new Date(cursor.getTime() + steps * task.trigger.intervalMs)
-      } else {
-        cursor = this.getNextRunAfter(task.trigger, now)
-      }
-    }
-    return { dueSlots, expiredSlots, nextFutureSlot: cursor }
+    const trigger = task.trigger
+    const intervalMs =
+      trigger.type === "interval" && trigger.intervalMs && trigger.intervalMs > 0
+        ? trigger.intervalMs
+        : undefined
+    return planMissedRunSlots({
+      firstMissedSlot: cursor,
+      now,
+      policy: resolveMissedRunPolicy(task.config),
+      catchupWindowMs: task.config.catchupWindowMs,
+      maxMissedRuns: task.config.maxMissedRuns,
+      nextSlotAfter: (slot) => this.getNextRunAfter(trigger, slot),
+      latestSlotAtOrBefore: (from, at) => {
+        if (intervalMs) {
+          const steps = Math.floor((at.getTime() - from.getTime()) / intervalMs)
+          return steps >= 0 ? new Date(from.getTime() + steps * intervalMs) : undefined
+        }
+        if (trigger.type === "cron" && trigger.cronExpression) {
+          return getPreviousCronTime(trigger.cronExpression, at, trigger.timezone) ?? undefined
+        }
+        return undefined
+      },
+      jumpToCutoff: intervalMs
+        ? (from, cutoffMs) => {
+            const steps = Math.ceil((cutoffMs - from.getTime()) / intervalMs)
+            return new Date(from.getTime() + steps * intervalMs)
+          }
+        : undefined,
+      jumpPastNow: intervalMs
+        ? (from, at) => {
+            const steps = Math.floor((at.getTime() - from.getTime()) / intervalMs) + 1
+            return new Date(from.getTime() + steps * intervalMs)
+          }
+        : undefined,
+    })
   }
 
   private async reconcileMissedRecurringTask(
@@ -1650,9 +1645,10 @@ class TaskSchedulerImpl {
     version: number = this.lifecycleVersion
   ): Promise<void> {
     if (!task.nextRunAt || this.catchupVersions.get(task.id) === version) return
+    const missedRunPolicy = resolveMissedRunPolicy(task.config)
     // Replaying missed slots is a boot replay (ADR-0260 §4); skipping them is
     // not, so a task that would only skip goes on to its next slot now.
-    if (task.config.runMissedOnStartup && !bootReplayAllowed()) {
+    if (missedRunPolicy !== "skip" && !bootReplayAllowed()) {
       this.holdCatchUp(task.id)
       return
     }
@@ -1665,7 +1661,10 @@ class TaskSchedulerImpl {
         version === this.lifecycleVersion &&
         taskVersion === this.getTaskLifecycleVersion(task.id) &&
         this.driverReady
-      const { dueSlots, expiredSlots, nextFutureSlot } = this.collectMissedRunSlots(task, now)
+      const { dueSlots, expiredSlots, coalescedSlots, nextFutureSlot } = this.collectMissedRunSlots(
+        task,
+        now
+      )
       for (const slot of expiredSlots) {
         if (!isCurrent()) return
         await this.createSkippedExecution(
@@ -1679,8 +1678,23 @@ class TaskSchedulerImpl {
           home
         )
       }
+      for (const slot of coalescedSlots) {
+        if (!isCurrent()) return
+        await this.createSkippedExecution(
+          task,
+          {
+            triggerSource: "catch-up",
+            scheduledFor: slot,
+            terminalReason: "missed-run-coalesced",
+            message: dueSlots[0]
+              ? `Coalesced into the latest missed slot (${dueSlots[0].toISOString()}) by policy`
+              : "Coalesced into the latest missed slot by policy",
+          },
+          home
+        )
+      }
       if (!isCurrent()) return
-      if (!task.config.runMissedOnStartup || dueSlots.length === 0) {
+      if (missedRunPolicy === "skip" || dueSlots.length === 0) {
         const terminalReason =
           expiredSlots.length > 0 && dueSlots.length === 0
             ? "catchup-window-expired"
@@ -1737,7 +1751,12 @@ class TaskSchedulerImpl {
           expectedRunAt,
           nextRunAt,
           occurrenceId
-            ? { executionId: occurrenceId, triggerSource: "catch-up", deferNextRunUpdate: true }
+            ? {
+                executionId: occurrenceId,
+                triggerSource: "catch-up",
+                deferNextRunUpdate: true,
+                scheduledFor: dueSlots[index],
+              }
             : undefined
         )
         if (!claimed) return
@@ -1965,10 +1984,14 @@ class TaskSchedulerImpl {
     // Catch-up defaults sit BETWEEN the global defaults and the caller's config,
     // so what a missed slot does follows from the task type unless the author
     // said otherwise. Only reached here: existing rows keep their stored config.
-    const config: TaskExecutionConfig = {
+    const baseConfig: TaskExecutionConfig = {
       ...DEFAULT_EXECUTION_CONFIG,
       ...resolveCatchupDefaults(input.type),
+    }
+    const config: TaskExecutionConfig = {
+      ...baseConfig,
       ...input.config,
+      ...normalizeMissedRunConfig(baseConfig, input.config),
     }
 
     // A schedule belongs to the work it was set up for.
@@ -2143,6 +2166,7 @@ class TaskSchedulerImpl {
           config: {
             ...current.config,
             ...input.config,
+            ...normalizeMissedRunConfig(current.config, input.config),
             maxMissedRuns: Math.max(
               0,
               input.config.maxMissedRuns ??

@@ -10,6 +10,7 @@ import { resolveWorkflowDeployment } from "@/lib/db/workflow-deployments"
 import { syncWorkflowTriggers, unsyncWorkflowTriggers } from "./webhook-bridge"
 import { recordTriggerRegistration } from "./trigger-registration-health"
 import { pausedTriggerIdsOf } from "./trigger-pauses"
+import { reconcileWorkflowCronTriggers } from "./cron-catchup"
 
 export type WorkflowTriggerProjectionResult = { ok: true } | { ok: false; error: string }
 
@@ -33,10 +34,27 @@ export async function projectWorkflowTriggerRegistrations(
     if (options.signal?.aborted) return
     deploymentResolved = true
     if (deployed) {
+      const pausedTriggerIds = pausedTriggerIdsOf(workflow)
       await syncWorkflowTriggers(deployed.workflow, {
         signal: options.signal,
-        pausedTriggerIds: pausedTriggerIdsOf(workflow),
+        pausedTriggerIds,
       })
+      if (options.signal?.aborted) return
+      // Reconcile missed cron slots after daemon sync succeeds; catch-up
+      // execution errors are logged rather than misreporting daemon registration
+      // health as failed.
+      try {
+        await reconcileWorkflowCronTriggers(workflow, deployed.workflow, {
+          pausedTriggerIds,
+          signal: options.signal,
+        })
+      } catch (catchupError) {
+        const catchupMsg =
+          catchupError instanceof Error ? catchupError.message : String(catchupError)
+        const note = `workflow cron catch-up reconciliation failed for ${workflow.id}: ${catchupMsg}`
+        if (options.log) options.log("warn", note)
+        else console.warn(note)
+      }
     } else await unsyncWorkflowTriggers(workflow)
     if (options.signal?.aborted) return
     return { ok: true }

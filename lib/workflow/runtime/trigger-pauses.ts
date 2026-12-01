@@ -63,9 +63,23 @@ export async function setWorkflowTriggerPaused(
     const pauses = { ...(row.triggerPauses ?? {}) }
     if (paused) pauses[triggerId] = pauses[triggerId] ?? at
     else delete pauses[triggerId]
+    // Resuming an intentionally paused trigger advances its cron watermark to
+    // `at` so slots that passed during the operator pause are never replayed
+    // as unplanned downtime.
+    let nextCronState = row.triggerCronState
+    if (!paused && row.triggerCronState?.[triggerId]) {
+      nextCronState = {
+        ...row.triggerCronState,
+        [triggerId]: {
+          ...row.triggerCronState[triggerId],
+          watermarkAt: Math.max(row.triggerCronState[triggerId].watermarkAt, at),
+        },
+      }
+    }
     const next: VisualWorkflow = {
       ...row,
       triggerPauses: Object.keys(pauses).length > 0 ? pauses : undefined,
+      ...(nextCronState ? { triggerCronState: nextCronState } : {}),
       updatedAt: Math.max(at, row.updatedAt + 1),
     }
     if (next.triggerPauses === undefined) delete next.triggerPauses

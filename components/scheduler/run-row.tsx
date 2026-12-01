@@ -78,6 +78,7 @@ const TERMINAL_REASON_KEYS = {
   "overlap-cancelled": "overlapCancelled",
   "concurrency-blocked": "concurrencyBlocked",
   "missed-run-skipped": "missedRunSkipped",
+  "missed-run-coalesced": "missedRunCoalesced",
   "catchup-window-expired": "catchupWindowExpired",
   "retry-scheduled": "retryScheduled",
   "retry-chain-active": "retryChainActive",

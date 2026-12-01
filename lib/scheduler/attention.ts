@@ -30,6 +30,7 @@ export type AttentionKind =
   // many fires, the issue finished) is what tells the user what to fix.
   | "wakeup-paused"
   | "registration-failed"
+  | "missed-runs"
   | "needs-approval"
   | "consecutive-failures"
   | "last-run-failed"
@@ -220,6 +221,23 @@ export function itemAttention(
       ...base,
       runUnifiedId: latestRun?.status === "failed" ? latestRun.unifiedId : undefined,
       detail: task?.lastError ?? latestRun?.error?.message,
+    }
+  }
+  const droppedMissedCount =
+    item.missedSummary && item.missedSummary.at >= (item.lastRunAt ?? 0)
+      ? Math.max(
+          item.missedSummary.missedCount - item.missedSummary.replayedCount,
+          item.missedSummary.skippedCount + item.missedSummary.expiredCount
+        )
+      : 0
+  if (item.missedSummary && droppedMissedCount > 0) {
+    return {
+      id: `missed-runs:${item.unifiedId}`,
+      kind: "missed-runs",
+      severity: "attention",
+      ...base,
+      count: droppedMissedCount,
+      detail: item.missedSummary.policy,
     }
   }
   if (task) {

@@ -22,9 +22,10 @@ import { FactList, FactRow } from "@/components/surface/fact-list"
 import { findActiveSessionForConversation } from "@/lib/connectors/session-bindings"
 import { getDb } from "@/lib/db/schema"
 import { getSettings } from "@/lib/db/settings"
+import { formatInterval } from "@/lib/scheduler/format-utils"
 import { useChatStore } from "@/stores/chat"
 import { useUIStore } from "@/stores/ui"
-import type { ScheduledTask } from "@/types/scheduler"
+import type { ScheduledTask, TaskMissedRunPolicy } from "@/types/scheduler"
 import type { SystemTask } from "@/types/scheduler/system-scheduler"
 import type { UnifiedScheduledItem } from "@/types/scheduler/unified"
 
@@ -97,6 +98,23 @@ function WorkflowFacts({ item }: { item: UnifiedScheduledItem }) {
       ? t("workflowTriggerRegistrationFailedWith", { error: registration.error })
       : t(`workflowTriggerRegistrationStates.${registration.state}`)
     : null
+  const policyKeyMap: Record<TaskMissedRunPolicy, string> = {
+    skip: "skip",
+    latest: "latest",
+    "bounded-all": "boundedAll",
+  }
+  const missed = entry.lastMissed
+  const missedLabel = missed
+    ? t("workflowTriggerMissedSummary", {
+        missed: missed.missedCount,
+        replayed: missed.replayedSlots.length,
+        skipped: Math.max(
+          missed.missedCount - missed.replayedSlots.length,
+          missed.skippedSlots.length + missed.expiredSlots.length
+        ),
+        when: new Date(missed.at).toLocaleString(),
+      })
+    : null
   return (
     <FactList>
       <FactRow label={t("workflow")}>{entry.workflowName ?? entry.workflowId}</FactRow>
@@ -113,6 +131,13 @@ function WorkflowFacts({ item }: { item: UnifiedScheduledItem }) {
       {registrationLabel ? (
         <FactRow label={t("workflowTriggerRegistration")}>{registrationLabel}</FactRow>
       ) : null}
+      <FactRow label={t("missedRunPolicies.label")}>
+        {t(`missedRunPolicies.${policyKeyMap[entry.missedRunPolicy]}.title`)}
+      </FactRow>
+      {entry.catchupWindowMs && entry.catchupWindowMs > 0 ? (
+        <FactRow label={t("catchupWindow.label")}>{formatInterval(entry.catchupWindowMs)}</FactRow>
+      ) : null}
+      {missedLabel ? <FactRow label={t("workflowTriggerMissedRuns")}>{missedLabel}</FactRow> : null}
     </FactList>
   )
 }

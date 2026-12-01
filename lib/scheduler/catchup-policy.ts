@@ -27,13 +27,12 @@
  * together, which is exactly the trap this table exists to stop people falling
  * into. `catchup-policy.test.ts` pins that reasoning with a negative case.
  *
- * ## Known hazard in the `all` tier
+ * ## Policy modes (`missedRunPolicy`)
  *
- * Missed slots execute SEQUENTIALLY (`for (const slot of dueSlots) await
- * this.executeTask(...)`), so a task down for a long time replays back-to-back on
- * boot. `maxMissedRuns` bounds that, but for idempotent rebuild jobs the ideal
- * behaviour is to coalesce to the newest slot rather than replay N times. That
- * coalescing does not exist yet — the bound below is the guard until it does.
+ * - `skip` (`never` tier): drop missed slots and advance to the next future slot.
+ * - `latest` (`grace` tier): coalesce missed slots inside `catchupWindowMs` to the
+ *   single newest slot so late-but-fresh deliverables never replay stale duplicates.
+ * - `bounded-all` (`all` tier): replay missed slots oldest-first up to `maxMissedRuns`.
  *
  * Every value here is a DEFAULT: an explicit `config` on `createTask` still wins.
  */
@@ -47,22 +46,22 @@ export const CATCHUP_GRACE_WINDOW_MS = 15 * 60_000
 
 /**
  * Upper bound on replayed slots in the `all` tier. Not a product choice — a
- * runaway guard, because replay is sequential (see the hazard note above).
+ * runaway guard, because replay is sequential.
  */
 export const CATCHUP_MAX_REPLAYED_RUNS = 30
 
 export type CatchupTier =
   /** Drop missed slots; the next tick is authoritative. */
   | "never"
-  /** Deliver one missed slot if it is still fresh, otherwise drop it. */
+  /** Deliver the single newest missed slot if it is still fresh, otherwise drop it. */
   | "grace"
-  /** Replay missed slots — dropping one loses work. */
+  /** Replay missed slots oldest-first up to `maxMissedRuns` — dropping one loses work. */
   | "all"
 
 /** The subset of `TaskExecutionConfig` this policy owns. */
 export type CatchupDefaults = Pick<
   TaskExecutionConfig,
-  "runMissedOnStartup" | "catchupWindowMs" | "maxMissedRuns"
+  "missedRunPolicy" | "runMissedOnStartup" | "catchupWindowMs" | "maxMissedRuns"
 >
 
 /**
@@ -118,15 +117,20 @@ export function resolveCatchupTier(taskType: string): CatchupTier {
 export function catchupDefaultsForTier(tier: CatchupTier): CatchupDefaults {
   switch (tier) {
     case "never":
-      return { runMissedOnStartup: false, maxMissedRuns: 1 }
+      return { missedRunPolicy: "skip", runMissedOnStartup: false, maxMissedRuns: 1 }
     case "grace":
       return {
+        missedRunPolicy: "latest",
         runMissedOnStartup: true,
         catchupWindowMs: CATCHUP_GRACE_WINDOW_MS,
         maxMissedRuns: 1,
       }
     case "all":
-      return { runMissedOnStartup: true, maxMissedRuns: CATCHUP_MAX_REPLAYED_RUNS }
+      return {
+        missedRunPolicy: "bounded-all",
+        runMissedOnStartup: true,
+        maxMissedRuns: CATCHUP_MAX_REPLAYED_RUNS,
+      }
   }
 }
 

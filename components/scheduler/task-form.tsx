@@ -27,6 +27,7 @@ import {
   type CreateScheduledTaskInput,
   type ScheduledTask,
   type ScheduledTaskType,
+  type TaskMissedRunPolicy,
   type TaskOverlapPolicy,
   type TaskTrigger,
   type TaskTriggerType,
@@ -34,6 +35,7 @@ import {
   CRON_PRESETS,
   DEFAULT_EXECUTION_CONFIG,
 } from "@/types/scheduler"
+import { resolveMissedRunPolicy } from "@/lib/scheduler/runtime-policy"
 import { RunEstimateHint } from "@/components/usage/run-estimate-hint"
 import {
   scheduledTaskEstimateQuery,
@@ -169,6 +171,14 @@ const OVERLAP_POLICIES: TaskOverlapPolicy[] = [
   "queue-all",
   "cancel-previous",
 ]
+
+const MISSED_RUN_POLICIES: TaskMissedRunPolicy[] = ["skip", "latest", "bounded-all"]
+
+const MISSED_RUN_POLICY_KEYS: Record<TaskMissedRunPolicy, string> = {
+  skip: "skip",
+  latest: "latest",
+  "bounded-all": "boundedAll",
+}
 
 /** i18n sub-keys under `scheduler.overlapPolicies.*` per policy value. */
 const OVERLAP_POLICY_KEYS: Record<TaskOverlapPolicy, string> = {
@@ -335,7 +345,7 @@ interface TaskFormState {
   maxRetries: number
   retryDelay: number
   maxRetryDelay: number
-  runMissedOnStartup: boolean
+  missedRunPolicy: TaskMissedRunPolicy
   maxMissedRuns: number
   /** Overlap policy — replaces the legacy allowConcurrent switch. */
   overlapPolicy: TaskOverlapPolicy
@@ -520,8 +530,11 @@ function createInitialState(
     retryDelay: initialValues?.config?.retryDelay ?? DEFAULT_EXECUTION_CONFIG.retryDelay,
     maxRetryDelay:
       initialValues?.config?.maxRetryDelay ?? DEFAULT_EXECUTION_CONFIG.maxRetryDelay ?? 60_000,
-    runMissedOnStartup:
-      initialValues?.config?.runMissedOnStartup ?? DEFAULT_EXECUTION_CONFIG.runMissedOnStartup,
+    missedRunPolicy: resolveMissedRunPolicy({
+      missedRunPolicy: initialValues?.config?.missedRunPolicy,
+      runMissedOnStartup:
+        initialValues?.config?.runMissedOnStartup ?? DEFAULT_EXECUTION_CONFIG.runMissedOnStartup,
+    }),
     maxMissedRuns:
       initialValues?.config?.maxMissedRuns ?? DEFAULT_EXECUTION_CONFIG.maxMissedRuns ?? 1,
     overlapPolicy:
@@ -833,8 +846,11 @@ export function TaskForm({
       retryDelay: input.config?.retryDelay ?? DEFAULT_EXECUTION_CONFIG.retryDelay,
       maxRetryDelay:
         input.config?.maxRetryDelay ?? DEFAULT_EXECUTION_CONFIG.maxRetryDelay ?? 60_000,
-      runMissedOnStartup:
-        input.config?.runMissedOnStartup ?? DEFAULT_EXECUTION_CONFIG.runMissedOnStartup,
+      missedRunPolicy: resolveMissedRunPolicy({
+        missedRunPolicy: input.config?.missedRunPolicy,
+        runMissedOnStartup:
+          input.config?.runMissedOnStartup ?? DEFAULT_EXECUTION_CONFIG.runMissedOnStartup,
+      }),
       maxMissedRuns: input.config?.maxMissedRuns ?? DEFAULT_EXECUTION_CONFIG.maxMissedRuns ?? 1,
       overlapPolicy:
         input.config?.overlapPolicy ?? (input.config?.allowConcurrent ? "allow" : "skip"),
@@ -1003,7 +1019,8 @@ export function TaskForm({
         maxRetries: f.maxRetries,
         retryDelay: f.retryDelay,
         maxRetryDelay: f.maxRetryDelay > 0 ? f.maxRetryDelay : undefined,
-        runMissedOnStartup: f.runMissedOnStartup,
+        missedRunPolicy: f.missedRunPolicy,
+        runMissedOnStartup: f.missedRunPolicy !== "skip",
         maxMissedRuns: Math.max(0, f.maxMissedRuns),
         overlapPolicy: f.overlapPolicy,
         // Mirror the legacy boolean for older readers of persisted configs.
@@ -1944,29 +1961,47 @@ export function TaskForm({
             </div>
           </div>
           <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="space-y-2">
+            <div className="space-y-2 sm:col-span-2">
               <Label className="text-xs font-medium text-muted-foreground">
-                {t("maxMissedRuns") || "Max Missed Runs"}
+                {t("missedRunPolicies.label")}
               </Label>
-              <Input
-                type="number"
-                min={0}
-                value={f.maxMissedRuns}
-                onChange={(e) => updateForm({ maxMissedRuns: parseInt(e.target.value) || 0 })}
-                className="h-9 text-sm transition-all focus:ring-2 focus:ring-primary/20"
-              />
+              <Select
+                value={f.missedRunPolicy}
+                onValueChange={(v) => updateForm({ missedRunPolicy: v as TaskMissedRunPolicy })}
+              >
+                <SelectTrigger
+                  className="h-9 text-sm"
+                  data-testid="scheduler-missed-run-policy-trigger"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {MISSED_RUN_POLICIES.map((policy) => (
+                    <SelectItem key={policy} value={policy}>
+                      {t(`missedRunPolicies.${MISSED_RUN_POLICY_KEYS[policy]}.title`)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <p className="text-[11px] text-muted-foreground">
+                {t(`missedRunPolicies.${MISSED_RUN_POLICY_KEYS[f.missedRunPolicy]}.desc`)}
+              </p>
             </div>
-            <div className="space-y-2 rounded-lg border bg-background/50 px-3 py-2.5">
-              <div className="flex items-center justify-between">
+            {f.missedRunPolicy === "bounded-all" && (
+              <div className="space-y-2">
                 <Label className="text-xs font-medium text-muted-foreground">
-                  {t("runMissedOnStartup") || "Run missed on startup"}
+                  {t("maxMissedRuns") || "Max Missed Runs"}
                 </Label>
-                <Switch
-                  checked={f.runMissedOnStartup}
-                  onCheckedChange={(v) => updateForm({ runMissedOnStartup: v })}
+                <Input
+                  type="number"
+                  min={0}
+                  value={f.maxMissedRuns}
+                  onChange={(e) => updateForm({ maxMissedRuns: parseInt(e.target.value) || 0 })}
+                  className="h-9 text-sm transition-all focus:ring-2 focus:ring-primary/20"
+                  data-testid="scheduler-max-missed-runs-input"
                 />
               </div>
-            </div>
+            )}
             <div className="space-y-2 sm:col-span-2">
               <Label className="text-xs font-medium text-muted-foreground">
                 {t("overlapPolicies.label") || "Overlap policy"}

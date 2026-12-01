@@ -42,6 +42,7 @@ function entry(overrides: Partial<WorkflowScheduleEntry> = {}): WorkflowSchedule
     triggerId: "trigger-1",
     cron: "0 9 * * *",
     timezone: "UTC",
+    missedRunPolicy: "skip",
     published: true,
     paused: false,
     ...overrides,
@@ -320,5 +321,58 @@ describe("createWorkflowSource", () => {
       "Workflow trigger wf-1:missing was not found."
     )
     expect(stubs.run).not.toHaveBeenCalled()
+  })
+
+  it("projects persisted workflow cron missed-run summaries onto unified items (F03)", () => {
+    const draft = makeWorkflow({
+      triggerCronState: {
+        "trigger-1": {
+          watermarkAt: 2_000,
+          scheduleKey: "0 9 * * *\0UTC",
+          lastMissed: {
+            at: 2_000,
+            policy: "latest",
+            missedCount: 3,
+            replayedSlots: [1_900],
+            expiredSlots: [1_000],
+            skippedSlots: [1_500],
+            reason: "missed-run-coalesced",
+          },
+        },
+      },
+    })
+    const deployed = new Map([
+      [
+        "wf-1",
+        makeWorkflow({
+          nodes: [
+            cron("trigger-1", "0 9 * * *", {
+              params: {
+                cron: "0 9 * * *",
+                timezone: "UTC",
+                missedRunPolicy: "latest",
+                catchupWindowMs: 900_000,
+              },
+            }),
+          ],
+        }),
+      ],
+    ])
+    const derived = deriveWorkflowSchedules([draft], deployed)
+    expect(derived[0]).toMatchObject({
+      missedRunPolicy: "latest",
+      catchupWindowMs: 900_000,
+      lastMissed: expect.objectContaining({ missedCount: 3, reason: "missed-run-coalesced" }),
+    })
+    const unified = toUnifiedTrigger(derived[0], Date.UTC(2026, 0, 1, 8, 0, 0))
+    expect(unified.missedSummary).toEqual({
+      at: 2_000,
+      policy: "latest",
+      missedCount: 3,
+      replayedCount: 1,
+      expiredCount: 1,
+      skippedCount: 1,
+      reason: "missed-run-coalesced",
+    })
   })
 })

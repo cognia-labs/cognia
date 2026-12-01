@@ -545,6 +545,21 @@
   "operationRunNow": "Run Task Now",
   "operationUpdate": "Update Task",
   "overdue": "Overdue",
+  "missedRunPolicies": {
+    "boundedAll": {
+      "desc": "Replay missed slots oldest-first within the catch-up window, up to the max missed runs limit",
+      "title": "Bounded catch-up"
+    },
+    "label": "Missed-run policy",
+    "latest": {
+      "desc": "Run only the newest missed slot still within the catch-up window; coalesce older ones",
+      "title": "Run latest only"
+    },
+    "skip": {
+      "desc": "Skip missed slots and wait for the next scheduled occurrence",
+      "title": "Skip missed"
+    }
+  },
   "overlapPolicies": {
     "allow": {
       "desc": "Start regardless of running executions",
@@ -1075,6 +1090,7 @@
     "executorNotFound": "Executor not found",
     "interruptedOnRestart": "Interrupted by app restart",
     "maxRunsReached": "Stopped: max run limit reached",
+    "missedRunCoalesced": "Skipped: coalesced into latest missed slot",
     "missedRunSkipped": "Skipped: missed run policy",
     "needsApproval": "Stopped: waiting for approval",
     "onceExpired": "Skipped: one-time schedule expired",
@@ -1184,6 +1200,8 @@
     "skipped": "Skipped",
     "failed": "Failed"
   },
+  "workflowTriggerMissedRuns": "Recent missed slots",
+  "workflowTriggerMissedSummary": "{missed} missed ({replayed} replayed, {skipped} skipped) · {when}",
   "workingDir": "Working Directory",
   "yes": "Yes",
   "workspaceMove": {
@@ -1244,6 +1262,7 @@
       "hostSuspended": "This device's schedule is suspended while a paired host runs it",
       "lastRunFailed": "{name} failed its last run",
       "lastRunFailedWith": "{name} failed its last run: {error}",
+      "missedRuns": "{name} missed {count} scheduled run(s) while offline or asleep",
       "needsApproval": "{name} is waiting for your approval",
       "needsApprovalTools": "{name} is waiting for your approval to use {tools}",
       "needsApprovalToolsAndTrust": "{name} is waiting for your approval to use {tools}, and for you to trust {roots}",
@@ -1269,6 +1288,7 @@
       "consecutiveFailures": "{count} failures in a row",
       "lastRunFailed": "Last run failed",
       "lastRunFailedWith": "Last run failed: {error}",
+      "missedRuns": "Missed {count} scheduled run(s)",
       "needsApproval": "Waiting for your approval",
       "needsApprovalTools": "Waiting for approval to use {tools}",
       "needsApprovalToolsAndTrust": "Waiting for approval to use {tools} and trust {roots}",

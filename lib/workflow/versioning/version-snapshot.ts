@@ -114,9 +114,10 @@ export function createWorkflowVersion(input: {
     interface: input.workflowInterface,
     published: undefined,
     pinData: undefined,
-    // Operator pause overrides are runtime state of the draft row, never part
-    // of an immutable artifact (WF-07, `lib/workflow/runtime/trigger-pauses.ts`).
+    // Operator pause overrides and cron runtime watermarks live on the draft
+    // row, never inside an immutable artifact (WF-07).
     triggerPauses: undefined,
+    triggerCronState: undefined,
   })
   const dependencyManifest = deriveWorkflowDependencyManifest(definition)
   const configDefinition: WorkflowConfigDefinition = {

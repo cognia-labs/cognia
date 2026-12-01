@@ -12,6 +12,8 @@ import {
   validateCronExpression,
   getNextCronTime,
   getNextCronTimes,
+  getNextWorkflowCronTime,
+  getPreviousCronTime,
   describeCronExpression,
   formatCronExpression,
   matchesCronExpression,
@@ -359,5 +361,30 @@ describe("workflow cron shared vectors", () => {
         "workflow"
       ).map((date) => date.toISOString())
     ).toEqual(vector.next?.map((value) => new Date(value).toISOString()))
+  })
+
+  it("computes the newest slot at or before a timestamp in general and workflow dialects", () => {
+    expect(
+      getPreviousCronTime("0 * * * *", new Date("2026-06-01T11:30:00Z"), "UTC")?.toISOString()
+    ).toBe("2026-06-01T11:00:00.000Z")
+    // Exact boundary and sub-second boundary both stay inclusive (<= atOrBefore).
+    expect(
+      getPreviousCronTime("0 * * * *", new Date("2026-06-01T11:00:00.000Z"), "UTC")?.toISOString()
+    ).toBe("2026-06-01T11:00:00.000Z")
+    expect(
+      getPreviousCronTime("* * * * * *", new Date("2026-06-01T11:00:00.500Z"), "UTC")?.toISOString()
+    ).toBe("2026-06-01T11:00:00.000Z")
+    // Workflow dialect intersects DOM and DOW: 2026-03-13 is a Friday the 13th.
+    expect(
+      getPreviousCronTime(
+        "0 9 13 * 5",
+        new Date("2026-06-01T12:00:00Z"),
+        "UTC",
+        "workflow"
+      )?.toISOString()
+    ).toBe("2026-03-13T09:00:00.000Z")
+    expect(
+      getNextWorkflowCronTime("0 9 13 * 5", new Date("2026-03-13T08:00:00Z"), "UTC")?.toISOString()
+    ).toBe("2026-03-13T09:00:00.000Z")
   })
 })

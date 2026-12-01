@@ -61,15 +61,26 @@ describe("KindFactsSection", () => {
     expect(container).toBeEmptyDOMElement()
   })
 
-  it("shows a published schedule with its workflow, cron, state, and runtime registration health (F02)", () => {
+  it("shows a published schedule with its workflow, cron, state, registration health (F02), and missed-run summary (F03)", () => {
     liveQueryResults["listWorkflowSchedules"] = {
       workflowId: "w1",
       workflowName: "Deploy",
       triggerId: "t",
       cron: "0 9 * * *",
       timezone: "UTC",
+      missedRunPolicy: "latest",
+      catchupWindowMs: 900_000,
       published: true,
       paused: true,
+      lastMissed: {
+        at: Date.UTC(2026, 5, 1, 11, 30, 0),
+        policy: "latest",
+        missedCount: 3,
+        replayedSlots: [Date.UTC(2026, 5, 1, 11, 0, 0)],
+        expiredSlots: [Date.UTC(2026, 5, 1, 9, 0, 0)],
+        skippedSlots: [Date.UTC(2026, 5, 1, 10, 0, 0)],
+        reason: "missed-run-coalesced",
+      },
     }
     render(
       <KindFactsSection
@@ -89,6 +100,8 @@ describe("KindFactsSection", () => {
     expect(screen.getByText("0 9 * * *")).toBeInTheDocument()
     expect(screen.getByText("Paused")).toBeInTheDocument()
     expect(screen.getByText("Failed: daemon unavailable")).toBeInTheDocument()
+    expect(screen.getByText("Run latest only")).toBeInTheDocument()
+    expect(screen.getByText(/3 missed \(1 replayed, 2 skipped\)/)).toBeInTheDocument()
   })
 
   it("says a draft-only schedule waits for a publish", () => {
@@ -96,6 +109,7 @@ describe("KindFactsSection", () => {
       workflowId: "w1",
       triggerId: "t",
       cron: "0 9 * * *",
+      missedRunPolicy: "skip",
       published: false,
       paused: false,
     }

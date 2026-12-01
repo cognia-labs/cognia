@@ -397,6 +397,92 @@ function getNextWorkflowCronTimes(
 }
 
 /**
+ * Get the next occurrence of a workflow-dialect cron expression after `fromDate`.
+ */
+export function getNextWorkflowCronTime(
+  expression: string,
+  fromDate: Date = new Date(),
+  timezone?: string
+): Date | null {
+  return getNextWorkflowCronTimes(expression, 1, fromDate, timezone)[0] ?? null
+}
+
+/**
+ * Get the most recent occurrence of a cron expression at or before `atOrBefore`.
+ * Supports both the general OCPS dialect and the Rust workflow daemon dialect.
+ */
+export function getPreviousCronTime(
+  expression: string,
+  atOrBefore: Date = new Date(),
+  timezone?: string,
+  dialect: "general" | "workflow" = "general"
+): Date | null {
+  if (dialect === "workflow") {
+    return getPreviousWorkflowCronTime(expression, atOrBefore, timezone)
+  }
+  if (usesNearestWeekday(expression)) return null
+  try {
+    const anchorMs = Math.floor(atOrBefore.getTime() / 1_000) * 1_000 + 1_000
+    const interval = CronExpressionParser.parse(expression, {
+      currentDate: new Date(anchorMs),
+      tz: timezone ?? localTimezone(),
+    })
+    let candidate = interval.prev().toDate()
+    if (candidate.getTime() > atOrBefore.getTime()) {
+      candidate = interval.prev().toDate()
+    }
+    return candidate.getTime() <= atOrBefore.getTime() ? candidate : null
+  } catch {
+    return null
+  }
+}
+
+function getPreviousWorkflowCronTime(
+  expression: string,
+  atOrBefore: Date,
+  timezone?: string
+): Date | null {
+  try {
+    const fields = workflowCronFields(expression)
+    const normalized = fields.map((values, index) =>
+      values.length === [60, 60, 24, 31, 12, 7][index] ? "*" : values.join(",")
+    )
+    normalized[5] = "*"
+    const zone = timezone ?? localTimezone()
+    const anchorMs = Math.floor(atOrBefore.getTime() / 1_000) * 1_000 + 1_000
+    const interval = CronExpressionParser.parse(normalized.join(" "), {
+      currentDate: new Date(anchorMs),
+      startDate: new Date("1970-01-01T00:00:00Z"),
+      tz: zone,
+    })
+    while (interval.hasPrev()) {
+      const prev = interval.prev()
+      if (prev.getFullYear() < 1970) break
+      if (!fields[5].includes(prev.getDay())) {
+        prev.setHours(0)
+        prev.setMinutes(0)
+        prev.setSeconds(0)
+        interval.reset(prev)
+        continue
+      }
+      if (
+        fields[2].includes(prev.getHours()) &&
+        fields[1].includes(prev.getMinutes()) &&
+        fields[0].includes(prev.getSeconds())
+      ) {
+        const candidate = prev.toDate()
+        if (candidate.getTime() <= atOrBefore.getTime()) {
+          return candidate
+        }
+      }
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+/**
  * Optional translator passed to {@link describeCronExpression}. Compatible with
  * a next-intl `useTranslations()` / `getTranslations()` return value scoped to
  * the `scheduler.cronDescribe` namespace. When omitted, English fallbacks are

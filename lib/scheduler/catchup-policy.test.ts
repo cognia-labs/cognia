@@ -16,6 +16,7 @@ describe("resolveCatchupTier", () => {
   it("never replays missed external subscription renewals", () => {
     expect(resolveCatchupTier("external-sync-renewal")).toBe("never")
     expect(resolveCatchupDefaults("external-sync-renewal")).toEqual({
+      missedRunPolicy: "skip",
       runMissedOnStartup: false,
       maxMissedRuns: 1,
     })
@@ -61,13 +62,15 @@ describe("resolveCatchupTier", () => {
 describe("catchupDefaultsForTier", () => {
   it("drops missed slots on the never tier", () => {
     expect(catchupDefaultsForTier("never")).toEqual({
+      missedRunPolicy: "skip",
       runMissedOnStartup: false,
       maxMissedRuns: 1,
     })
   })
 
-  it("delivers exactly one still-fresh slot on the grace tier", () => {
+  it("coalesces to the single newest still-fresh slot on the grace tier", () => {
     expect(catchupDefaultsForTier("grace")).toEqual({
+      missedRunPolicy: "latest",
       runMissedOnStartup: true,
       catchupWindowMs: CATCHUP_GRACE_WINDOW_MS,
       maxMissedRuns: 1,
@@ -76,6 +79,7 @@ describe("catchupDefaultsForTier", () => {
 
   it("replays up to the runaway bound on the all tier", () => {
     expect(catchupDefaultsForTier("all")).toEqual({
+      missedRunPolicy: "bounded-all",
       runMissedOnStartup: true,
       maxMissedRuns: CATCHUP_MAX_REPLAYED_RUNS,
     })

@@ -429,9 +429,11 @@ export async function updateWorkflowWithPublication(
       schemaVersion: _ignoredSchemaVersion,
       interface: _ignoredInterface,
       published: _ignoredPublished,
-      // Pause overrides are set only through `trigger-pauses.ts`; an editor
-      // snapshot loaded before a pause must not resume it on save (WF-07).
+      // Pause overrides and cron runtime watermarks are set only through their
+      // runtime controllers; an editor snapshot loaded earlier must not erase
+      // them on save (WF-07).
       triggerPauses: _ignoredTriggerPauses,
+      triggerCronState: _ignoredTriggerCronState,
       // Only the compiler that owns a derived row sets these; an ordinary
       // edit can neither mark a row derived nor lift its read-only flag.
       derivedFrom: _ignoredDerivedFrom,

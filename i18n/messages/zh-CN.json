@@ -44840,6 +44840,7 @@
         "hostSuspended": "配对主机接管期间，本设备的计划表已挂起",
         "lastRunFailed": "{name} 上次运行失败",
         "lastRunFailedWith": "{name} 上次运行失败：{error}",
+        "missedRuns": "{name} 在离线或休眠期间漏跑了 {count} 次",
         "needsApproval": "{name} 正在等待你的批准",
         "needsApprovalTools": "{name} 正在等待你批准使用 {tools}",
         "needsApprovalToolsAndTrust": "{name} 正在等待你批准使用 {tools}，并信任 {roots}",
@@ -44865,6 +44866,7 @@
         "consecutiveFailures": "已连续失败 {count} 次",
         "lastRunFailed": "上次运行失败",
         "lastRunFailedWith": "上次运行失败：{error}",
+        "missedRuns": "漏跑了 {count} 次计划运行",
         "needsApproval": "等待你的批准",
         "needsApprovalTools": "等待批准使用 {tools}",
         "needsApprovalToolsAndTrust": "等待批准使用 {tools} 并信任 {roots}",
@@ -45394,6 +45396,21 @@
         }
       },
       "serverListLabel": "可用 MCP 服务器"
+    },
+    "missedRunPolicies": {
+      "boundedAll": {
+        "desc": "在补跑窗口内按时间从旧到新依次补跑，最多补跑至最大补跑次数上限",
+        "title": "限量补跑"
+      },
+      "label": "漏跑策略",
+      "latest": {
+        "desc": "仅执行补跑窗口内最新的一次漏跑，合并更早的积压槽位",
+        "title": "只补最新"
+      },
+      "skip": {
+        "desc": "跳过离线或休眠期间的漏跑，等待下一次计划时间",
+        "title": "跳过漏跑"
+      }
     },
     "mobile": {
       "backToList": "任务",
@@ -46094,6 +46111,7 @@
       "executorNotFound": "未找到执行器",
       "interruptedOnRestart": "应用重启导致中断",
       "maxRunsReached": "已停止：达到最大运行次数",
+      "missedRunCoalesced": "已跳过：已合并至最新一次漏跑",
       "missedRunSkipped": "已跳过：按策略跳过漏跑",
       "needsApproval": "已停止：等待批准",
       "onceExpired": "已跳过：一次性计划已过期",
@@ -46206,6 +46224,8 @@
     "workflowScriptReadOnlyTitle": "工作流托管任务",
     "workflowTriggerAddedAwaitingPublish": "已为 {name} 添加 cron 触发器。发布工作流后定时才会生效。",
     "workflowTriggerAwaitingPublish": "待发布：仅保存在草稿中，尚未进入运行版本",
+    "workflowTriggerMissedRuns": "最近漏跑记录",
+    "workflowTriggerMissedSummary": "共漏跑 {missed} 次（已补跑 {replayed} 次，已跳过 {skipped} 次）· {when}",
     "workflowTriggerNotFound": "未找到该工作流触发器。",
     "workflowTriggerRegistration": "运行时注册",
     "workflowTriggerRegistrationFailedWith": "注册失败：{error}",
@@ -70335,10 +70355,35 @@
           },
           "unsupportedWorkflowExpression": "工作流触发器不支持此 cron 表达式。"
         },
+        "catchupWindowMinutes": {
+          "hint": "早于该时长的漏跑将被跳过而非补跑。0 表示不限制。",
+          "label": "补跑窗口（分钟）"
+        },
         "cronExpression": {
           "hint": "五字段：分钟 小时 日 月 周。* 表示任意值。",
           "label": "Cron 表达式",
           "placeholder": "0 9 * * 1-5"
+        },
+        "maxMissedRuns": {
+          "hint": "单次恢复最多补跑的槽位数上限（0–100）。",
+          "label": "最大补跑次数"
+        },
+        "missedRunPolicy": {
+          "label": "漏跑策略",
+          "options": {
+            "boundedAll": {
+              "hint": "在补跑窗口内按时间从旧到新依次补跑，最多不超过最大补跑次数上限。",
+              "label": "限量补跑"
+            },
+            "latest": {
+              "hint": "将补跑窗口内的多次漏跑合并，仅补跑最新的一次。",
+              "label": "只补最新"
+            },
+            "skip": {
+              "hint": "停机或系统休眠期间错过的槽位不补跑，等待下一次计划时间。",
+              "label": "跳过漏跑"
+            }
+          }
         },
         "timezone": {
           "hint": "可选。默认使用工作流的时区设置。",

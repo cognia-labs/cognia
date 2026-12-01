@@ -40,7 +40,13 @@ import {
   subscribeWorkflowTriggerHealth,
   type TriggerRegistrationOutcome,
 } from "@/lib/workflow/runtime/trigger-registration-health"
-import type { VisualWorkflow, WorkflowNode, WorkflowRunRow } from "@/types/workflow/visual"
+import type {
+  VisualWorkflow,
+  WorkflowCronMissedSummary,
+  WorkflowNode,
+  WorkflowRunRow,
+} from "@/types/workflow/visual"
+import type { TaskMissedRunPolicy } from "@/types/scheduler"
 import {
   makeUnifiedId,
   type UnifiedScheduledItem,
@@ -71,12 +77,17 @@ export interface WorkflowScheduleEntry {
   triggerId: string
   cron: string
   timezone?: string
+  missedRunPolicy: TaskMissedRunPolicy
+  catchupWindowMs?: number
+  maxMissedRuns?: number
   /** In the active deployment's version (it fires), or only in the draft. */
   published: boolean
   /** Operator pause override on the published trigger. */
   paused: boolean
   /** Latest runtime daemon registration health observed on this host, when known. */
   registration?: TriggerRegistrationOutcome
+  /** Most recent missed-slot reconciliation summary persisted on the workflow row. */
+  lastMissed?: WorkflowCronMissedSummary
 }
 
 function indexRegistrationHealth(
@@ -111,12 +122,37 @@ function cronNodes(nodes: readonly WorkflowNode[]): WorkflowNode[] {
   return nodes.filter((node) => node.type === "trigger.cron" && !node.data.disabled)
 }
 
-function cronParams(node: WorkflowNode): { cron: string; timezone?: string } {
-  const params = (node.data.params ?? {}) as { cron?: unknown; timezone?: unknown }
+function cronParams(node: WorkflowNode): {
+  cron: string
+  timezone?: string
+  missedRunPolicy: TaskMissedRunPolicy
+  catchupWindowMs?: number
+  maxMissedRuns?: number
+} {
+  const params = (node.data.params ?? {}) as {
+    cron?: unknown
+    timezone?: unknown
+    missedRunPolicy?: unknown
+    catchupWindowMs?: unknown
+    maxMissedRuns?: unknown
+  }
+  const missedRunPolicy: TaskMissedRunPolicy =
+    params.missedRunPolicy === "skip" ||
+    params.missedRunPolicy === "latest" ||
+    params.missedRunPolicy === "bounded-all"
+      ? params.missedRunPolicy
+      : "skip"
   return {
     cron: typeof params.cron === "string" ? params.cron.trim() : "",
     ...(typeof params.timezone === "string" && params.timezone.trim()
       ? { timezone: params.timezone.trim() }
+      : {}),
+    missedRunPolicy,
+    ...(typeof params.catchupWindowMs === "number" && params.catchupWindowMs > 0
+      ? { catchupWindowMs: params.catchupWindowMs }
+      : {}),
+    ...(typeof params.maxMissedRuns === "number" && params.maxMissedRuns >= 0
+      ? { maxMissedRuns: params.maxMissedRuns }
       : {}),
   }
 }
@@ -168,6 +204,7 @@ export function deriveWorkflowSchedules(
     const publishedIds = new Set<string>()
     for (const node of cronNodes(definition?.nodes ?? [])) {
       publishedIds.add(node.id)
+      const lastMissed = draft?.triggerCronState?.[node.id]?.lastMissed
       entries.push({
         workflowId,
         ...(name ? { workflowName: name } : {}),
@@ -175,6 +212,7 @@ export function deriveWorkflowSchedules(
         ...cronParams(node),
         published: true,
         paused: isWorkflowTriggerPaused(draft, node.id),
+        ...(lastMissed ? { lastMissed } : {}),
       })
     }
     for (const node of cronNodes(draft?.nodes ?? [])) {
@@ -389,6 +427,19 @@ export function toUnifiedTrigger(
             state: entry.registration.status,
             ...(entry.registration.error ? { error: entry.registration.error } : {}),
             recordedAt: entry.registration.recordedAt,
+          },
+        }
+      : {}),
+    ...(entry.published && entry.lastMissed
+      ? {
+          missedSummary: {
+            at: entry.lastMissed.at,
+            policy: entry.lastMissed.policy,
+            missedCount: entry.lastMissed.missedCount,
+            replayedCount: entry.lastMissed.replayedSlots.length,
+            expiredCount: entry.lastMissed.expiredSlots.length,
+            skippedCount: entry.lastMissed.skippedSlots.length,
+            ...(entry.lastMissed.reason ? { reason: entry.lastMissed.reason } : {}),
           },
         }
       : {}),

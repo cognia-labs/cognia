@@ -21,7 +21,7 @@
  */
 import type { ScheduledTask, TaskExecutionTerminalReason } from "@/types/scheduler"
 import { isOwnedElsewhere } from "@/lib/placement/ownership"
-import { isSlotOutsideCatchupWindow } from "./runtime-policy"
+import { isSlotOutsideCatchupWindow, resolveMissedRunPolicy } from "./runtime-policy"
 
 /** A slot claimed with its cursor whose start has not begun. */
 export interface PendingSlotClaim {
@@ -234,7 +234,7 @@ export function decideRecoveredSlot(input: {
   const { task, claim, now } = input
   const following = input.nextAfter(claim.scheduledFor)
   if (!following || following.getTime() > now.getTime()) return { run: true }
-  if (!task.config.runMissedOnStartup) {
+  if (resolveMissedRunPolicy(task.config) === "skip") {
     return {
       run: false,
       terminalReason: "missed-run-skipped",

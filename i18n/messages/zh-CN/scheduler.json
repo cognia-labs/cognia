@@ -545,6 +545,21 @@
   "operationRunNow": "立即运行任务",
   "operationUpdate": "更新任务",
   "overdue": "已过期",
+  "missedRunPolicies": {
+    "boundedAll": {
+      "desc": "在补跑窗口内按时间从旧到新依次补跑，最多补跑至最大补跑次数上限",
+      "title": "限量补跑"
+    },
+    "label": "漏跑策略",
+    "latest": {
+      "desc": "仅执行补跑窗口内最新的一次漏跑，合并更早的积压槽位",
+      "title": "只补最新"
+    },
+    "skip": {
+      "desc": "跳过离线或休眠期间的漏跑，等待下一次计划时间",
+      "title": "跳过漏跑"
+    }
+  },
   "overlapPolicies": {
     "allow": {
       "desc": "无视运行中的执行，直接开始",
@@ -1075,6 +1090,7 @@
     "executorNotFound": "未找到执行器",
     "interruptedOnRestart": "应用重启导致中断",
     "maxRunsReached": "已停止：达到最大运行次数",
+    "missedRunCoalesced": "已跳过：已合并至最新一次漏跑",
     "missedRunSkipped": "已跳过：按策略跳过漏跑",
     "needsApproval": "已停止：等待批准",
     "onceExpired": "已跳过：一次性计划已过期",
@@ -1184,6 +1200,8 @@
     "skipped": "已跳过",
     "failed": "注册失败"
   },
+  "workflowTriggerMissedRuns": "最近漏跑记录",
+  "workflowTriggerMissedSummary": "共漏跑 {missed} 次（已补跑 {replayed} 次，已跳过 {skipped} 次）· {when}",
   "workingDir": "工作目录",
   "yes": "是",
   "workspaceMove": {
@@ -1244,6 +1262,7 @@
       "hostSuspended": "配对主机接管期间，本设备的计划表已挂起",
       "lastRunFailed": "{name} 上次运行失败",
       "lastRunFailedWith": "{name} 上次运行失败：{error}",
+      "missedRuns": "{name} 在离线或休眠期间漏跑了 {count} 次",
       "needsApproval": "{name} 正在等待你的批准",
       "needsApprovalTools": "{name} 正在等待你批准使用 {tools}",
       "needsApprovalToolsAndTrust": "{name} 正在等待你批准使用 {tools}，并信任 {roots}",
@@ -1269,6 +1288,7 @@
       "consecutiveFailures": "已连续失败 {count} 次",
       "lastRunFailed": "上次运行失败",
       "lastRunFailedWith": "上次运行失败：{error}",
+      "missedRuns": "漏跑了 {count} 次计划运行",
       "needsApproval": "等待你的批准",
       "needsApprovalTools": "等待批准使用 {tools}",
       "needsApprovalToolsAndTrust": "等待批准使用 {tools} 并信任 {roots}",

@@ -61,10 +61,24 @@ export function ManualTriggerConfig({ params, onChange }: ConfigProps) {
 }
 
 // ── trigger.cron ──────────────────────────────────────────────────────────
+const CRON_MISSED_RUN_POLICIES = ["skip", "latest", "bounded-all"] as const
+type CronMissedRunPolicy = (typeof CRON_MISSED_RUN_POLICIES)[number]
+
 export function CronConfig({ params, onChange }: ConfigProps) {
   const t = useTranslations("workflows.forms.cron")
   const cron = readString(params, "cron", "0 9 * * 1-5")
   const tz = readString(params, "timezone", "")
+  const rawPolicy = readString(params, "missedRunPolicy", "skip")
+  const missedRunPolicy: CronMissedRunPolicy =
+    rawPolicy === "latest" || rawPolicy === "bounded-all" ? rawPolicy : "skip"
+  const catchupWindowMs = readNumber(params, "catchupWindowMs")
+  const catchupWindowMinutes =
+    typeof catchupWindowMs === "number" && catchupWindowMs > 0
+      ? Math.round(catchupWindowMs / 60_000)
+      : 0
+  const maxMissedRuns = readNumber(params, "maxMissedRuns") ?? 5
+  const policyKey = missedRunPolicy === "bounded-all" ? "boundedAll" : missedRunPolicy
+
   return (
     <FieldGroup>
       <Field
@@ -94,6 +108,79 @@ export function CronConfig({ params, onChange }: ConfigProps) {
           placeholder={t("timezone.placeholder")}
         />
       </Field>
+      <Field
+        label={t("missedRunPolicy.label")}
+        htmlFor="cron-missed-policy"
+        hint={t(`missedRunPolicy.options.${policyKey}.hint`)}
+        name="missedRunPolicy"
+      >
+        <Select
+          value={missedRunPolicy}
+          onValueChange={(value) => {
+            const nextPolicy = value as CronMissedRunPolicy
+            onChange(
+              patchParam(params, "missedRunPolicy", nextPolicy === "skip" ? undefined : nextPolicy)
+            )
+          }}
+        >
+          <SelectTrigger id="cron-missed-policy" data-testid="workflow-cron-missed-policy">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {CRON_MISSED_RUN_POLICIES.map((policy) => {
+              const key = policy === "bounded-all" ? "boundedAll" : policy
+              return (
+                <SelectItem key={policy} value={policy}>
+                  {t(`missedRunPolicy.options.${key}.label`)}
+                </SelectItem>
+              )
+            })}
+          </SelectContent>
+        </Select>
+      </Field>
+      {missedRunPolicy !== "skip" ? (
+        <Field
+          label={t("catchupWindowMinutes.label")}
+          htmlFor="cron-catchup-window"
+          hint={t("catchupWindowMinutes.hint")}
+          name="catchupWindowMs"
+        >
+          <Input
+            id="cron-catchup-window"
+            type="number"
+            min={0}
+            value={catchupWindowMinutes}
+            onChange={(e) => {
+              const minutes = clampNumberInput(e.target.value, 0, 100_800, 0)
+              onChange(
+                patchParam(params, "catchupWindowMs", minutes > 0 ? minutes * 60_000 : undefined)
+              )
+            }}
+            data-testid="workflow-cron-catchup-window"
+          />
+        </Field>
+      ) : null}
+      {missedRunPolicy === "bounded-all" ? (
+        <Field
+          label={t("maxMissedRuns.label")}
+          htmlFor="cron-max-missed"
+          hint={t("maxMissedRuns.hint")}
+          name="maxMissedRuns"
+        >
+          <Input
+            id="cron-max-missed"
+            type="number"
+            min={0}
+            max={100}
+            value={maxMissedRuns}
+            onChange={(e) => {
+              const count = clampNumberInput(e.target.value, 0, 100, 0)
+              onChange(patchParam(params, "maxMissedRuns", count))
+            }}
+            data-testid="workflow-cron-max-missed"
+          />
+        </Field>
+      ) : null}
     </FieldGroup>
   )
 }

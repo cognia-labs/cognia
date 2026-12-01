@@ -319,7 +319,13 @@ class SchedulerDatabase {
     taskId: string,
     expectedRunAt: Date,
     nextRunAt?: Date,
-    claim?: Pick<PendingSlotClaim, "executionId" | "triggerSource" | "deferNextRunUpdate">
+    claim?: Pick<PendingSlotClaim, "executionId" | "triggerSource" | "deferNextRunUpdate"> & {
+      /**
+       * Effective occurrence slot being executed when catch-up skipped expired
+       * or coalesced slots ahead of `expectedRunAt`. Defaults to `expectedRunAt`.
+       */
+      scheduledFor?: Date
+    }
   ): Promise<ScheduledTask | null> {
     return this.transaction("rw", this.tasks, async () => {
       const dbTask = await this.tasks.get(taskId)
@@ -351,7 +357,7 @@ class SchedulerDatabase {
               pendingStarts: withPendingStart(dbTask.pendingStarts, {
                 kind: "slot",
                 executionId: claim.executionId,
-                scheduledFor: expectedRunAt,
+                scheduledFor: claim.scheduledFor ?? expectedRunAt,
                 triggerSource: claim.triggerSource,
                 ...(claim.deferNextRunUpdate ? { deferNextRunUpdate: true } : {}),
                 claimedAt: now,
