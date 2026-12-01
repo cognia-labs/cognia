@@ -344,7 +344,11 @@ describe("MicCapture.setMuted", () => {
     h.capture.setMuted(true)
 
     expect(h.streams[0].tracks[0].enabled).toBe(false)
-    expect(h.worklet.port.postMessage).toHaveBeenCalledWith({ type: "mute", muted: true })
+    expect(h.worklet.port.postMessage).toHaveBeenCalledWith({
+      type: "mute",
+      muted: true,
+      epoch: 1,
+    })
     expect(h.capture.isMuted).toBe(true)
   })
 
@@ -375,7 +379,11 @@ describe("MicCapture.setMuted", () => {
     await h.capture.start()
 
     expect(h.streams[0].tracks[0].enabled).toBe(false)
-    expect(h.worklet.port.postMessage).toHaveBeenCalledWith({ type: "mute", muted: true })
+    expect(h.worklet.port.postMessage).toHaveBeenCalledWith({
+      type: "mute",
+      muted: true,
+      epoch: 1,
+    })
   })
 })
 
@@ -728,5 +736,65 @@ describe("MicCapture.dispose", () => {
     await h.capture.start()
 
     await expect(h.capture.dispose()).resolves.toBeUndefined()
+  })
+
+  it("drops late worklet frames from before mute or while muted (BV21)", async () => {
+    const h = harness()
+    await h.capture.start()
+
+    // Normal frame before mute arrives.
+    h.worklet.port.onmessage?.({
+      data: { type: "frame", samples: new Float32Array([0.5]), rms: 0.5, epoch: 0 },
+    })
+    expect(h.frames).toHaveLength(1)
+
+    // Mute bumps epoch -> 1. A late queued frame carrying epoch 0 must be dropped.
+    h.capture.setMuted(true)
+    h.worklet.port.onmessage?.({
+      data: { type: "frame", samples: new Float32Array([0.8]), rms: 0.8, epoch: 0 },
+    })
+    expect(h.frames).toHaveLength(1)
+
+    // Unmute bumps epoch -> 2. A stale frame still carrying epoch 0 or 1 is dropped; epoch 2 passes.
+    h.capture.setMuted(false)
+    h.worklet.port.onmessage?.({
+      data: { type: "frame", samples: new Float32Array([0.7]), rms: 0.7, epoch: 0 },
+    })
+    h.worklet.port.onmessage?.({
+      data: { type: "frame", samples: new Float32Array([0.4]), rms: 0.4, epoch: 2 },
+    })
+    expect(h.frames).toHaveLength(2)
+    expect(h.frames[1].rms).toBe(0.4)
+  })
+
+  it("reports unexpected track ended events without firing on intentional dispose (BV22)", async () => {
+    const endedListeners: Array<() => void> = []
+    const track = {
+      enabled: true,
+      stop: jest.fn(),
+      addEventListener: jest.fn((type: "ended", fn: () => void) => {
+        if (type === "ended") endedListeners.push(fn)
+      }),
+      removeEventListener: jest.fn((type: "ended", fn: () => void) => {
+        if (type === "ended") {
+          const i = endedListeners.indexOf(fn)
+          if (i >= 0) endedListeners.splice(i, 1)
+        }
+      }),
+    }
+    const stream = { getAudioTracks: () => [track], getTracks: () => [track] }
+    const onTrackEnded = jest.fn()
+    const h = harness({
+      getUserMedia: jest.fn(async () => stream),
+      onTrackEnded,
+    })
+    await h.capture.start()
+
+    expect(endedListeners).toHaveLength(1)
+    endedListeners[0]()
+    expect(onTrackEnded).toHaveBeenCalledTimes(1)
+
+    await h.capture.dispose()
+    expect(track.removeEventListener).toHaveBeenCalledWith("ended", expect.any(Function))
   })
 })

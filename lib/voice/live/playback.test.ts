@@ -210,4 +210,22 @@ describe("LiveVoicePlayback lifecycle", () => {
 
     expect(h.context.createBuffer).toHaveBeenCalledWith(1, 1600, 16_000)
   })
+
+  it("resumes a suspended playback AudioContext on ensureRunning and enqueue (BV08)", async () => {
+    const h = harness()
+    h.context.state = "suspended"
+    h.context.resume.mockImplementation(async () => {
+      h.context.state = "running"
+    })
+
+    h.playback.enqueueBase64(delta(2400))
+    await Promise.resolve()
+
+    expect(h.context.resume).toHaveBeenCalledTimes(1)
+    expect(h.context.state).toBe("running")
+
+    h.context.state = "interrupted"
+    await h.playback.ensureRunning()
+    expect(h.context.resume).toHaveBeenCalledTimes(2)
+  })
 })

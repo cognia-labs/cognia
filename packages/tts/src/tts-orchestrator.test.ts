@@ -61,7 +61,7 @@ import { generateLMNTTTS } from "./providers/lmnt"
 import { generateHumeTTS } from "./providers/hume"
 import { generateCartesiaTTS } from "./providers/cartesia"
 import { generateDeepgramTTS } from "./providers/deepgram"
-import { setTtsHost } from "./host"
+import { getTtsHost, setTtsHost } from "./host"
 
 const mockCache = getCachedOrGenerate as jest.Mock
 
@@ -1467,5 +1467,45 @@ describe("F23 — a failed streamed fragment ends the request at once", () => {
     o.stop()
     await expect(pending).resolves.toBeUndefined()
     expect(release).toHaveBeenCalledTimes(1)
+  })
+
+  it("suppresses speak and speakStream when host audio focus denies playback while allowing synthesize (BV06)", async () => {
+    const prevHost = getTtsHost()
+    setTtsHost({ ...prevHost, canStartPlayback: () => false })
+    try {
+      const o = new TTSOrchestrator()
+      await o.speak("blocked during live voice", {
+        speechSettings: cloudSettings(),
+        providerSettings: { openai: { apiKey: "k" } },
+      })
+      expect(generateOpenAITTS).not.toHaveBeenCalled()
+      expect(o.getState().playbackState).toBe("stopped")
+
+      async function* tokens() {
+        yield "blocked stream"
+      }
+      await o.speakStream(tokens(), {
+        speechSettings: cloudSettings(),
+        providerSettings: { openai: { apiKey: "k" } },
+      })
+      expect(generateOpenAITTS).not.toHaveBeenCalled()
+
+      // Non-playback synthesis (e.g. IM voice note) still runs.
+      mockCache.mockImplementationOnce(async (_key, generate) => generate())
+      ;(generateOpenAITTS as jest.Mock).mockResolvedValueOnce({
+        success: true,
+        audioData: new ArrayBuffer(8),
+        mimeType: "audio/mpeg",
+      })
+      const synth = await o.synthesize("connector note", {
+        provider: "openai",
+        speechSettings: cloudSettings(),
+        providerSettings: { openai: { apiKey: "k" } },
+      })
+      expect(synth.success).toBe(true)
+      expect(generateOpenAITTS).toHaveBeenCalledTimes(1)
+    } finally {
+      setTtsHost(prevHost)
+    }
   })
 })

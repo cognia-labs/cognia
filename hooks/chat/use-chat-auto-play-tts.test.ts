@@ -1,6 +1,7 @@
 import { act, renderHook } from "@testing-library/react"
 import type { UIMessage } from "ai"
 
+import { __resetLiveVoiceFocusForTests, acquireLiveVoiceFocus } from "@/lib/runtime/audio-focus"
 import { __resetPortsForTesting, __setPortForTesting } from "@/lib/modules/ports"
 import type { SpeechPort } from "@/types/modules/ports/speech"
 
@@ -278,5 +279,44 @@ describe("useChatAutoPlayTTS — gating", () => {
     await flush()
     expect(speakChatMessageStream).not.toHaveBeenCalled()
     expect(speakChatMessage).not.toHaveBeenCalled()
+  })
+
+  it("suppresses new auto-play and closes an active stream while Live Voice owns audio focus (BV06)", async () => {
+    __resetLiveVoiceFocusForTests()
+    const release = acquireLiveVoiceFocus("call-focus-test")
+    try {
+      const { rerender, unmount } = setup({ messages: [asstMsg("a1", "hi")], status: "streaming" })
+      await flush()
+      rerender({ messages: [asstMsg("a1", "hi")], status: "idle" })
+      await flush()
+      expect(speakChatMessageStream).not.toHaveBeenCalled()
+      expect(speakChatMessage).not.toHaveBeenCalled()
+      unmount()
+    } finally {
+      release()
+    }
+
+    // Active stream closes immediately when Live Voice acquires focus mid-stream.
+    const { rerender, unmount } = setup({
+      messages: [asstMsg("a2", "streaming ")],
+      status: "streaming",
+    })
+    await flush()
+    expect(speakChatMessageStream).toHaveBeenCalledTimes(1)
+    let releaseMid: (() => void) | undefined
+    try {
+      await act(async () => {
+        releaseMid = acquireLiveVoiceFocus("call-mid-stream")
+        rerender({ messages: [asstMsg("a2", "streaming more")], status: "streaming" })
+        await flush()
+      })
+      expect(pushables.at(-1)?.close).toHaveBeenCalled()
+    } finally {
+      act(() => {
+        releaseMid?.()
+      })
+      unmount()
+      __resetLiveVoiceFocusForTests()
+    }
   })
 })

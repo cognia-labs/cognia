@@ -5,6 +5,7 @@
 // the pure `shouldPlaySfx` gate and wrapped in try/catch; a missing AudioContext
 // (SSR / tests / unsupported browser) is a no-op.
 
+import { isLiveVoiceFocusActive } from "@/lib/runtime/audio-focus"
 import type { PetSoundSettings } from "@/types/pet"
 import {
   effectiveGain,
@@ -38,6 +39,7 @@ export function playPetSfx(
   settings: PetSoundSettings | undefined,
   ctx: Omit<SfxGateCtx, "event">
 ): void {
+  if (isLiveVoiceFocusActive()) return
   if (!shouldPlaySfx(settings, { ...ctx, event })) return
   const audio = getAudioContext()
   if (!audio) return

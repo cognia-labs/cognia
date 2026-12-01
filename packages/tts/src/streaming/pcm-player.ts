@@ -19,6 +19,8 @@ export interface PcmPlayerOptions {
   audioContextFactory?: () => AudioContextLike
   onProgress?: (progress: number) => void
   onEnded?: () => void
+  /** Reports playback recovery failures (e.g. AudioContext.resume rejected). */
+  onError?: (error: Error) => void
   /**
    * Keep the audio context open when the current utterance drains.
    *
@@ -104,10 +106,12 @@ export class PcmPlayer {
   private readonly sampleRate: number
   private readonly onProgress?: (progress: number) => void
   private readonly onEnded?: () => void
+  private readonly onError?: (error: Error) => void
   private ctx: AudioContextLike | null = null
   private gain: GainNodeLike | null = null
   private readonly volume: number
   private readonly factory: () => AudioContextLike
+  private resumeInFlight: Promise<void> | null = null
 
   /** Absolute context time where the next chunk should start. */
   private nextStartTime = 0
@@ -128,8 +132,20 @@ export class PcmPlayer {
     this.volume = Math.max(0, Math.min(1, options.volume ?? 1))
     this.onProgress = options.onProgress
     this.onEnded = options.onEnded
+    this.onError = options.onError
     this.factory = options.audioContextFactory ?? defaultAudioContextFactory
     this.keepAlive = options.keepAlive ?? false
+  }
+
+  /**
+   * Ensure the playback AudioContext exists and is running (BV08).
+   * Safe to invoke during a user gesture (e.g. starting a Live Voice call) so
+   * autoplay-suspended contexts unlock before the first audio delta arrives.
+   */
+  async ensureRunning(): Promise<void> {
+    if (this.state === "ended") return
+    const ctx = this.ensureContext()
+    await this.resumeIfNeeded(ctx)
   }
 
   /** Queue one PCM16 delta for playback. Lazily opens the audio context. */
@@ -137,6 +153,7 @@ export class PcmPlayer {
     if (this.state === "ended") return
     if (pcm16.byteLength < 2) return
     const ctx = this.ensureContext()
+    if (this.state !== "paused") void this.resumeIfNeeded(ctx)
     const samples = pcm16ToFloat32(pcm16)
     const buffer = ctx.createBuffer(1, samples.length, this.sampleRate)
     buffer.getChannelData(0).set(samples)
@@ -263,8 +280,27 @@ export class PcmPlayer {
       this.gain.gain.value = this.volume
       this.gain.connect(this.ctx.destination)
       this.nextStartTime = this.ctx.currentTime
+      if (this.state !== "paused") void this.resumeIfNeeded(this.ctx)
     }
     return this.ctx
+  }
+
+  private resumeIfNeeded(ctx: AudioContextLike): Promise<void> {
+    if (this.state === "paused" || this.state === "ended") return Promise.resolve()
+    if (ctx.state !== "suspended" && ctx.state !== "interrupted") return Promise.resolve()
+    if (this.resumeInFlight) return this.resumeInFlight
+    let op: Promise<void> | null = null
+    op = (async () => {
+      try {
+        await ctx.resume()
+      } catch (error: unknown) {
+        this.onError?.(error instanceof Error ? error : new Error(String(error)))
+      } finally {
+        if (this.resumeInFlight === op) this.resumeInFlight = null
+      }
+    })()
+    this.resumeInFlight = op
+    return op
   }
 
   private emitProgress(): void {

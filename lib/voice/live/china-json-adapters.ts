@@ -215,6 +215,11 @@ function parse(raw: unknown): ServerEvent | ServerEvent[] {
 }
 
 function createJsonAdapter(provider: "qwen" | "baidu", modelId: string): RealtimeModel {
+  // Per Alibaba Cloud Model Studio docs, Qwen's `input_audio_buffer.clear`
+  // only operates in manual push-to-talk mode (`turn_detection: null`) and is
+  // silently ignored under `server_vad` (BV23). Track active VAD mode from
+  // `session-update` so Qwen does not emit ineffective clear commands under VAD.
+  let qwenAutoVadActive = provider === "qwen"
   return {
     specificationVersion: "v4",
     provider,
@@ -224,8 +229,16 @@ function createJsonAdapter(provider: "qwen" | "baidu", modelId: string): Realtim
     },
     getWebSocketConfig: ({ url }) => ({ url }),
     parseServerEvent: parse,
-    serializeClientEvent: (event) =>
-      serialize(event, (config) => buildSessionConfig(provider, config)),
+    serializeClientEvent: (event) => {
+      if (provider === "qwen") {
+        if (event.type === "session-update") {
+          qwenAutoVadActive = event.config.turnDetection !== null
+        } else if (event.type === "input-audio-clear" && qwenAutoVadActive) {
+          return null
+        }
+      }
+      return serialize(event, (config) => buildSessionConfig(provider, config))
+    },
     buildSessionConfig: (config) => buildSessionConfig(provider, config),
   }
 }

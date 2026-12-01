@@ -45,7 +45,10 @@ export interface CaptureFrame {
 
 export interface MediaStreamTrackLike {
   enabled: boolean
+  readonly readyState?: string
   stop(): void
+  addEventListener?(type: "ended", listener: () => void): void
+  removeEventListener?(type: "ended", listener: () => void): void
 }
 
 export interface MediaStreamLike {
@@ -83,6 +86,8 @@ export interface MicCaptureOptions {
   onFrame(frame: CaptureFrame): void
   /** Reports a fatal capture error; the session should surface and stop. */
   onError?(error: Error): void
+  /** Fires when an active input audio track ends unexpectedly (device unplugged / OS revocation, BV22). */
+  onTrackEnded?(): void
   /** Stream acquired during permission preflight, before any token is minted. */
   initialStream?: MediaStreamLike
 
@@ -173,9 +178,12 @@ export class MicCapture {
   private source: AudioNodeLike | null = null
   private worklet: WorkletNodeLike | null = null
   private muted = false
+  /** Monotonic mute epoch shared with the worklet so pre-mute queued frames are dropped (BV21). */
+  private muteEpoch = 0
   private disposed = false
   /** Bumped per device switch so a slower, older switch cannot win. */
   private deviceSwitch = 0
+  private trackCleanup: Array<() => void> = []
 
   constructor(options: MicCaptureOptions) {
     this.options = options as MicCapture["options"]
@@ -240,7 +248,13 @@ export class MicCapture {
         throw new Error("AudioWorklet is not supported in this environment")
       }
 
-      const moduleUrl = createModuleUrl(buildCaptureWorkletSource({ frameSamples }))
+      const workletFrameSamples =
+        context.sampleRate === sampleRate
+          ? frameSamples
+          : Math.max(1, Math.round(frameSamples * (context.sampleRate / sampleRate)))
+      const moduleUrl = createModuleUrl(
+        buildCaptureWorkletSource({ frameSamples: workletFrameSamples })
+      )
       try {
         await context.audioWorklet.addModule(moduleUrl)
       } finally {
@@ -263,6 +277,7 @@ export class MicCapture {
       this.stream = stream
       this.source = source
       this.worklet = worklet
+      this.watchTracks(stream)
       // Re-apply a mute requested before start so state can't silently drop.
       if (this.muted) this.applyMute(true)
     } catch (error) {
@@ -282,7 +297,9 @@ export class MicCapture {
    * "muted, zero level" rather than freezing.
    */
   setMuted(muted: boolean): void {
+    const changed = this.muted !== muted
     this.muted = muted
+    if (changed) this.muteEpoch += 1
     if (this.worklet) this.applyMute(muted)
   }
 
@@ -328,8 +345,10 @@ export class MicCapture {
     }
 
     const previous = this.stream
+    this.unwatchTracks()
     this.source = nextSource
     this.stream = next
+    this.watchTracks(next)
     if (this.muted) this.applyMute(true)
 
     stopTracks(previous)
@@ -343,6 +362,7 @@ export class MicCapture {
   /** Release the microphone and the audio graph. Safe to call repeatedly. */
   async dispose(): Promise<void> {
     this.disposed = true
+    this.unwatchTracks()
     // A preflight stream handed over but never consumed by start() is ours too.
     stopTracks(this.options.initialStream)
     this.options.initialStream = undefined
@@ -360,13 +380,42 @@ export class MicCapture {
     if (context) await context.close().catch(() => undefined)
   }
 
+  private watchTracks(stream: MediaStreamLike): void {
+    this.unwatchTracks()
+    let fired = false
+    const onEnded = () => {
+      if (this.disposed || this.stream !== stream || fired) return
+      fired = true
+      this.options.onTrackEnded?.()
+    }
+    for (const track of stream.getAudioTracks()) {
+      if (track.readyState === "ended") {
+        onEnded()
+        return
+      }
+      if (typeof track.addEventListener === "function") {
+        track.addEventListener("ended", onEnded)
+        this.trackCleanup.push(() => track.removeEventListener?.("ended", onEnded))
+      }
+    }
+  }
+
+  private unwatchTracks(): void {
+    for (const cleanup of this.trackCleanup) cleanup()
+    this.trackCleanup = []
+  }
+
   private applyMute(muted: boolean): void {
     for (const track of this.stream?.getAudioTracks() ?? []) track.enabled = !muted
-    this.worklet?.port.postMessage({ type: "mute", muted })
+    this.worklet?.port.postMessage({ type: "mute", muted, epoch: this.muteEpoch })
   }
 
   private handleWorkletMessage(data: unknown): void {
     if (!isFrameMessage(data)) return
+    // Drop frames delivered asynchronously from the MessagePort after mute,
+    // disposal, or from an older mute epoch (BV21).
+    if (this.disposed || this.muted) return
+    if (typeof data.epoch === "number" && data.epoch !== this.muteEpoch) return
     try {
       this.options.onFrame({ samples: data.samples, rms: data.rms })
     } catch (error) {
@@ -376,13 +425,16 @@ export class MicCapture {
   }
 }
 
-function isFrameMessage(data: unknown): data is { samples: Float32Array; rms: number } {
+function isFrameMessage(
+  data: unknown
+): data is { samples: Float32Array; rms: number; epoch?: number } {
   if (typeof data !== "object" || data === null) return false
-  const message = data as { type?: unknown; samples?: unknown; rms?: unknown }
+  const message = data as { type?: unknown; samples?: unknown; rms?: unknown; epoch?: unknown }
   return (
     message.type === "frame" &&
     message.samples instanceof Float32Array &&
-    typeof message.rms === "number"
+    typeof message.rms === "number" &&
+    (message.epoch === undefined || typeof message.epoch === "number")
   )
 }
 

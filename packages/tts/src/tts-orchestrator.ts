@@ -186,7 +186,7 @@ export class TTSOrchestrator {
     const source = options.source ?? "unknown"
     const sourceId = options.sourceId
 
-    if (!speechSettings.ttsEnabled) {
+    if (!speechSettings.ttsEnabled || getTtsHost().canStartPlayback?.() === false) {
       this.setState({
         playbackState: "stopped",
         isLoading: false,
@@ -364,7 +364,7 @@ export class TTSOrchestrator {
     const source = options.source ?? "unknown"
     const sourceId = options.sourceId
 
-    if (!speechSettings.ttsEnabled) return
+    if (!speechSettings.ttsEnabled || getTtsHost().canStartPlayback?.() === false) return
 
     this.stop()
     const requestId = this.createRequestId()

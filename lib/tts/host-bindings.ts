@@ -25,6 +25,7 @@ import type { ProxyFetchInit, ProxyFetchResult } from "@cognia/tts/proxy-fetch"
 import { setTtsHost, type TtsSynthesisRecord } from "@cognia/tts/host"
 import type { TTSProvider } from "@cognia/tts/types"
 
+import { isLiveVoiceFocusActive } from "@/lib/runtime/audio-focus"
 import { recordSurfaceUsage, swallowUsageWrite } from "@/lib/db/session-usage"
 import { isCapacitor, isTauri } from "@/lib/tauri"
 
@@ -143,6 +144,7 @@ setTtsHost({
   isNativeShell: isTauri,
   isMobileShell: isCapacitor,
   allowCloudText: (text) => hasNoLeakingPii(text),
+  canStartPlayback: () => !isLiveVoiceFocusActive(),
   recordSynthesis: meterSynthesis,
   notify: {
     message: (text) => {

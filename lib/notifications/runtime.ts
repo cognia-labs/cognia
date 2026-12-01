@@ -11,6 +11,7 @@ import {
 } from "@/lib/execution/personal-sink"
 import { createElement } from "react"
 import { toast } from "sonner"
+import { isLiveVoiceFocusActive } from "@/lib/runtime/audio-focus"
 import type { NotificationInput, NotificationRecord } from "@/types/notifications"
 import {
   findByDedupeKey,
@@ -237,6 +238,7 @@ const FUNCTIONAL_TOAST_DURATION_MS = 8_000
 
 function playNotificationChime(): void {
   if (typeof window === "undefined") return
+  if (isLiveVoiceFocusActive()) return
   const prefs = resolvePreferences(useSettingsStore.getState().settings?.notificationPreferences)
   if (!prefs.sound) return
   try {

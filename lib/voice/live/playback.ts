@@ -45,7 +45,13 @@ export class LiveVoicePlayback {
       audioContextFactory: options.audioContextFactory,
       keepAlive: true,
       onEnded: options.onEnded,
+      onError: options.onError,
     })
+  }
+
+  /** Unlock / resume a suspended playback AudioContext (BV08). */
+  ensureRunning(): Promise<void> {
+    return this.player.ensureRunning()
   }
 
   /**

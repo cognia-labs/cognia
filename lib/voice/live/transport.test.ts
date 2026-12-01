@@ -611,3 +611,84 @@ describe("default WebSocket seam", () => {
     ).toThrow(/WebSocket is not available/)
   })
 })
+
+describe("prioritized outbound queue and connection generation (AV07, CR1)", () => {
+  it("purges backlogged audio frames and prioritizes mute clear / cancel ahead of stale audio (AV07)", async () => {
+    const sent: string[] = []
+    let releaseFirstSend: (() => void) | undefined
+    const nativeSocket = {
+      id: "native-slow",
+      send: jest.fn((wire: string | Uint8Array) => {
+        sent.push(typeof wire === "string" ? wire : "binary")
+        if (sent.length === 1) {
+          return new Promise<void>((resolve) => {
+            releaseFirstSend = resolve
+          })
+        }
+        return Promise.resolve()
+      }),
+      close: jest.fn().mockResolvedValue(undefined),
+    }
+    const transport = createLiveVoiceTransport({
+      adapter: fakeAdapter(),
+      onServerEvent: () => undefined,
+      openNativeSocket: async () => nativeSocket as never,
+    })
+
+    await transport.connect(HOST_SESSION)
+    // Send frame 0 and let it enter the blocked nativeSocket.send() call.
+    transport.send({ type: "input-audio-append", audio: "frame-0" })
+    await Promise.resolve()
+    // Queue 99 more audio frames while send #1 is blocked in the native layer.
+    for (let i = 1; i < 100; i += 1) {
+      transport.send({ type: "input-audio-append", audio: `frame-${i}` })
+    }
+    // User mutes & cancels while audio is backlogged.
+    transport.send({ type: "input-audio-clear" })
+    transport.send({ type: "response-cancel" })
+
+    releaseFirstSend?.()
+    await flush()
+
+    // Only frame-0 (already in flight) plus the two control commands should have been sent;
+    // the 99 queued stale audio frames were dropped instead of blocking mute/cancel.
+    const types = sent.map((raw) => (JSON.parse(raw) as { type: string }).type)
+    expect(types).toEqual(["input-audio-append", "input-audio-clear", "response-cancel"])
+    expect(transport.droppedAudioCount).toBe(99)
+  })
+
+  it("drops stale frames from a closed connection instead of leaking them into a reused transport (CR1)", async () => {
+    const sockets = [new FakeSocket(), new FakeSocket()]
+    let idx = 0
+    let releaseSerialize: ((value: unknown) => void) | undefined
+    const serializeClientEvent = jest
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            releaseSerialize = resolve
+          })
+      )
+      .mockImplementation((event: unknown) => event)
+    const transport = createLiveVoiceTransport({
+      adapter: fakeAdapter({ serializeClientEvent }),
+      onServerEvent: () => undefined,
+      createWebSocket: () => sockets[idx++],
+    })
+
+    const conn1 = transport.connect(SESSION)
+    sockets[0].onopen?.({})
+    await conn1
+    transport.send({ type: "input-audio-append", audio: "stale-from-conn-1" })
+
+    transport.close()
+    const conn2 = transport.connect(SESSION)
+    sockets[1].onopen?.({})
+    await conn2
+
+    releaseSerialize?.({ type: "input-audio-append", audio: "stale-from-conn-1" })
+    await flush()
+
+    expect(sockets[1].sent).toEqual([])
+  })
+})

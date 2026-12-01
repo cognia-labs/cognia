@@ -117,6 +117,8 @@ export const SpeechInput = ({
   const onListeningChangeRef = useRef<SpeechInputProps["onListeningChange"]>(onListeningChange)
   const onErrorRef = useRef<SpeechInputProps["onError"]>(onError)
   const isListeningRef = useRef(false)
+  const isStartingRef = useRef(false)
+  const mountedRef = useRef(true)
   /**
    * Whether the caller has disabled the control. Read by the result paths so
    * a recognizer or recording that outlives the disable cannot write into a
@@ -153,10 +155,19 @@ export const SpeechInput = ({
     speechRecognition.lang = lang
 
     const handleStart = () => {
+      isStartingRef.current = false
+      // A late `start` event after the control became disabled (AV25) must
+      // abort the recognizer immediately rather than leaving the mic live.
+      if (disabledRef.current) {
+        speechRecognition.abort()
+        setIsListening(false)
+        return
+      }
       setIsListening(true)
     }
 
     const handleEnd = () => {
+      isStartingRef.current = false
       setIsListening(false)
     }
 
@@ -178,6 +189,7 @@ export const SpeechInput = ({
     }
 
     const handleError = (event: Event) => {
+      isStartingRef.current = false
       setIsListening(false)
       const errorCode = (event as SpeechRecognitionErrorEvent).error
       // "aborted" is the normal outcome of stop()/unmount — not an error.
@@ -204,6 +216,7 @@ export const SpeechInput = ({
       // result recognised under the old language) and reset here, or the
       // button stays "listening" over a fresh recognizer that never started
       // and the next click calls stop() instead of start().
+      isStartingRef.current = false
       speechRecognition.abort()
       recognitionRef.current = null
       setIsRecognitionReady(false)
@@ -211,22 +224,34 @@ export const SpeechInput = ({
     }
   }, [mode, lang, setIsListening])
 
-  // Disabling the control while it records must stop the microphone: the
-  // stop button is disabled with it, so a session left running could neither
-  // be ended by the user nor be trusted not to append to the draft. The
-  // `end` / `stop` event resets the listening state.
+  // Disabling the control while it records (or is starting to record, AV25)
+  // must stop the microphone immediately so a session left running cannot stay
+  // active without a stop control or race with Live Voice (BV05).
   useEffect(() => {
-    if (disabled !== true || !isListeningRef.current) return
+    if (disabled !== true || (!isListeningRef.current && !isStartingRef.current)) return
+    isStartingRef.current = false
     if (mode === "speech-recognition") {
       recognitionRef.current?.abort()
-    } else if (mode === "media-recorder" && mediaRecorderRef.current?.state === "recording") {
-      mediaRecorderRef.current.stop()
+      setIsListening(false)
+    } else if (mode === "media-recorder") {
+      if (mediaRecorderRef.current?.state === "recording") {
+        mediaRecorderRef.current.stop()
+      }
+      if (streamRef.current) {
+        for (const track of streamRef.current.getTracks()) {
+          track.stop()
+        }
+        streamRef.current = null
+      }
+      setIsListening(false)
     }
-  }, [disabled, mode])
+  }, [disabled, mode, setIsListening])
 
   // Cleanup MediaRecorder and stream on unmount
   useEffect(
     () => () => {
+      mountedRef.current = false
+      isStartingRef.current = false
       if (mediaRecorderRef.current?.state === "recording") {
         mediaRecorderRef.current.stop()
       }
@@ -241,12 +266,21 @@ export const SpeechInput = ({
 
   // Start MediaRecorder recording
   const startMediaRecorder = useCallback(async () => {
-    if (!onAudioRecordedRef.current) {
+    if (!onAudioRecordedRef.current || disabledRef.current) {
       return
     }
 
+    isStartingRef.current = true
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      isStartingRef.current = false
+      if (disabledRef.current || !mountedRef.current) {
+        for (const track of stream.getTracks()) {
+          track.stop()
+        }
+        setIsListening(false)
+        return
+      }
       streamRef.current = stream
       const mediaRecorder = new MediaRecorder(stream)
       audioChunksRef.current = []
@@ -303,6 +337,7 @@ export const SpeechInput = ({
       mediaRecorder.start()
       setIsListening(true)
     } catch (caughtError) {
+      isStartingRef.current = false
       setIsListening(false)
       const name = caughtError instanceof Error ? caughtError.name : ""
       onErrorRef.current?.(
@@ -313,6 +348,7 @@ export const SpeechInput = ({
 
   // Stop MediaRecorder recording
   const stopMediaRecorder = useCallback(() => {
+    isStartingRef.current = false
     if (mediaRecorderRef.current?.state === "recording") {
       mediaRecorderRef.current.stop()
     }
@@ -320,13 +356,16 @@ export const SpeechInput = ({
   }, [setIsListening])
 
   const toggleListening = useCallback(() => {
+    if (disabledRef.current) return
     if (mode === "speech-recognition" && recognitionRef.current) {
       if (isListening) {
+        isStartingRef.current = false
         recognitionRef.current.stop()
       } else {
         // `start()` throws InvalidStateError on a fast second click before the
         // `start` event has landed and flipped `isListening` — the session is
         // already running, so "already started" is success, not a failure.
+        isStartingRef.current = true
         try {
           recognitionRef.current.start()
         } catch {

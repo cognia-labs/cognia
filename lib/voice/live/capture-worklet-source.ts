@@ -46,11 +46,17 @@ class CogniaLiveVoiceCapture extends AudioWorkletProcessor {
     this.buffer = new Float32Array(this.frameSamples)
     this.filled = 0
     this.muted = false
+    this.muteEpoch = 0
     this.port.onmessage = (event) => {
       const data = event && event.data
       if (!data) return
-      if (data.type === 'mute') this.muted = !!data.muted
-      else if (data.type === 'reset') this.filled = 0
+      if (data.type === 'mute') {
+        this.muted = !!data.muted
+        if (typeof data.epoch === 'number') this.muteEpoch = data.epoch
+        if (this.muted) this.filled = 0
+      } else if (data.type === 'reset') {
+        this.filled = 0
+      }
     }
   }
 
@@ -73,7 +79,7 @@ class CogniaLiveVoiceCapture extends AudioWorkletProcessor {
         let sum = 0
         for (let i = 0; i < frame.length; i++) sum += frame[i] * frame[i]
         this.port.postMessage(
-          { type: 'frame', samples: frame, rms: Math.sqrt(sum / frame.length) },
+          { type: 'frame', samples: frame, rms: Math.sqrt(sum / frame.length), epoch: this.muteEpoch },
           [frame.buffer]
         )
         // The buffer was transferred, so it must be replaced, not reused.

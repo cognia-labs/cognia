@@ -107,3 +107,21 @@ it("parses sanitized Qwen and Baidu protocol fixtures", () => {
     }
   )
 })
+
+it("suppresses Qwen input_audio_buffer.clear in server_vad mode and emits it in manual mode (BV23)", () => {
+  const qwen = createQwenLiveAdapter("qwen-audio-3.1-realtime-plus")
+
+  qwen.serializeClientEvent({
+    type: "session-update",
+    config: { turnDetection: { type: "server-vad" } },
+  })
+  expect(qwen.serializeClientEvent({ type: "input-audio-clear" })).toBeNull()
+
+  qwen.serializeClientEvent({
+    type: "session-update",
+    config: { turnDetection: null },
+  })
+  expect(qwen.serializeClientEvent({ type: "input-audio-clear" })).toEqual({
+    type: "input_audio_buffer.clear",
+  })
+})

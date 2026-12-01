@@ -124,3 +124,78 @@ export function createFrameAccumulator(frameSamples: number): FrameAccumulator {
     },
   }
 }
+
+export interface StreamingResampler {
+  /** Resample `chunk` while preserving fractional phase and boundary samples across calls (BV18). */
+  process(chunk: Float32Array): Float32Array
+  /** Reset phase and boundary state (e.g. after mute, device switch, or reconnect). */
+  reset(): void
+}
+
+/**
+ * Stateful linear-interpolation resampler that maintains fractional sample
+ * phase across consecutive chunks so non-integer ratios or non-multiple chunk
+ * lengths (e.g. 320-sample 48 kHz frames → 16 kHz wire audio) accumulate zero
+ * duration drift (BV18).
+ */
+export function createStreamingResampler(
+  inputRate: number,
+  outputRate: number
+): StreamingResampler {
+  if (!Number.isFinite(inputRate) || inputRate <= 0) {
+    throw new Error(`inputRate must be positive, received ${inputRate}`)
+  }
+  if (!Number.isFinite(outputRate) || outputRate <= 0) {
+    throw new Error(`outputRate must be positive, received ${outputRate}`)
+  }
+
+  const step = inputRate / outputRate
+  let phase = 0
+  let lastSample = 0
+  let hasLastSample = false
+
+  return {
+    process(chunk: Float32Array): Float32Array {
+      if (chunk.length === 0) return new Float32Array(0)
+      if (inputRate === outputRate) return chunk
+
+      const maxInputIndex = chunk.length - 1
+      let pos = phase
+      // Upper bound on emitted sample count for preallocation.
+      const estimate = Math.max(0, Math.floor((maxInputIndex - pos) / step) + 2)
+      const out = new Float32Array(estimate)
+      let written = 0
+
+      while (pos <= maxInputIndex + 1e-12) {
+        let sample: number
+        if (pos < 0) {
+          const prev = hasLastSample ? lastSample : chunk[0]
+          const frac = pos + 1
+          sample = prev + (chunk[0] - prev) * frac
+        } else {
+          const i0 = Math.min(maxInputIndex, Math.floor(pos))
+          const frac = pos - i0
+          if (frac <= 1e-12 || i0 >= maxInputIndex) {
+            sample = chunk[i0]
+          } else {
+            sample = chunk[i0] + (chunk[i0 + 1] - chunk[i0]) * frac
+          }
+        }
+        out[written++] = sample
+        pos += step
+      }
+
+      lastSample = chunk[maxInputIndex]
+      hasLastSample = true
+      phase = pos - chunk.length
+
+      return written === out.length ? out : out.subarray(0, written)
+    },
+
+    reset(): void {
+      phase = 0
+      lastSample = 0
+      hasLastSample = false
+    },
+  }
+}

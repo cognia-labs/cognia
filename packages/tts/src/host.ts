@@ -43,6 +43,12 @@ export interface TtsHost {
    * sent. Fires when generation completes, whether or not playback finishes.
    */
   recordSynthesis?: (record: TtsSynthesisRecord) => void
+  /**
+   * Optional playback focus gate (e.g. returns `false` while Live Voice owns
+   * client audio focus). Only gates `speak` / `speakStream` playback — pure
+   * `synthesize` calls (such as IM voice notes) are unaffected.
+   */
+  canStartPlayback?: () => boolean
   /** Surface a user-visible notification (the app binds sonner toasts). */
   notify?: {
     message: (text: string) => void

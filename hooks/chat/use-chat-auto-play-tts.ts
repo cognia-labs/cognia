@@ -19,9 +19,10 @@
  * port (ADR-0250 §14); where no module provides the port, nothing is read.
  */
 
-import { useEffect, useRef } from "react"
+import { useEffect, useRef, useSyncExternalStore } from "react"
 import type { UIMessage } from "ai"
 
+import { isLiveVoiceFocusActive, subscribeLiveVoiceFocus } from "@/lib/runtime/audio-focus"
 import { useSettingsStore } from "@/stores/settings"
 import { canAutoPlayTTS } from "@cognia/tts/auto-play-gates"
 import { loadPort } from "@/lib/modules/ports"
@@ -88,6 +89,11 @@ export function useChatAutoPlayTTS({
 }: UseChatAutoPlayTTSArgs): void {
   const ttsEnabled = useSettingsStore((s) => s.settings?.ttsEnabled ?? false)
   const ttsAutoPlay = useSettingsStore((s) => s.settings?.ttsAutoPlay ?? false)
+  const liveVoiceActive = useSyncExternalStore(
+    subscribeLiveVoiceFocus,
+    isLiveVoiceFocusActive,
+    () => false
+  )
 
   const prevStatus = useRef<ChatStatus>(status)
   const lastAutoPlayedId = useRef<string | null>(null)
@@ -96,7 +102,7 @@ export function useChatAutoPlayTTS({
   // Streaming path: feed the growing assistant text to speakStream as it
   // arrives, so the first audio starts before the reply finishes.
   useEffect(() => {
-    const gateOn = ttsEnabled && ttsAutoPlay
+    const gateOn = ttsEnabled && ttsAutoPlay && !liveVoiceActive
     const sess = streamSession.current
 
     // Feed whatever the session's message grew by since the last render. The
@@ -166,7 +172,7 @@ export function useChatAutoPlayTTS({
       current.pushable.push(text.slice(current.fedLen))
       current.fedLen = text.length
     }
-  }, [status, messages, ttsEnabled, ttsAutoPlay, characterById, directCharacter])
+  }, [status, messages, ttsEnabled, ttsAutoPlay, liveVoiceActive, characterById, directCharacter])
 
   // Close any active stream when the hook unmounts.
   useEffect(
@@ -185,7 +191,12 @@ export function useChatAutoPlayTTS({
     // Only fire on the turn-completes edge: something → idle.
     if (!(status === "idle" && prev !== "idle")) return
 
-    if (!canAutoPlayTTS({ ttsEnabled, ttsAutoPlay, isLoading: false, isStreaming: false })) return
+    if (
+      liveVoiceActive ||
+      isLiveVoiceFocusActive() ||
+      !canAutoPlayTTS({ ttsEnabled, ttsAutoPlay, isLoading: false, isStreaming: false })
+    )
+      return
 
     const last = currentTurnAssistant(messages)
     if (!last || isAudioModality(last) || lastAutoPlayedId.current === last.id) return
@@ -202,5 +213,5 @@ export function useChatAutoPlayTTS({
           err: err instanceof Error ? err.message : String(err),
         })
       })
-  }, [status, messages, ttsEnabled, ttsAutoPlay, characterById, directCharacter])
+  }, [status, messages, ttsEnabled, ttsAutoPlay, liveVoiceActive, characterById, directCharacter])
 }

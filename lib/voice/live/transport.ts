@@ -67,7 +67,16 @@ export interface LiveVoiceTransportOptions {
       onError(message: string): void
     }
   ): Promise<PlatformWebSocket>
+  /** Maximum queued uplink audio frames before oldest frames are shed (AV07). */
+  maxAudioQueueFrames?: number
+  /** Maximum age (ms) for a queued uplink audio frame before it is dropped as stale (AV07). */
+  maxAudioQueueAgeMs?: number
+  /** Injectable wall clock for audio queue TTL checks. */
+  now?: () => number
 }
+
+const DEFAULT_MAX_AUDIO_QUEUE_FRAMES = 8
+const DEFAULT_MAX_AUDIO_QUEUE_AGE_MS = 250
 
 export interface LiveVoiceConnectOptions {
   /** Maximum time allowed for the WebSocket handshake. */
@@ -98,7 +107,16 @@ export class LiveVoiceTransport {
   private socket: WebSocketLike | null = null
   private nativeSocket: PlatformWebSocket | null = null
   private nativeReady = false
-  private sendTail: Promise<void> = Promise.resolve()
+  /** Monotonic socket generation so stale queued/in-flight frames never leak across reconnects (CR1). */
+  private connectionGeneration = 0
+  private controlQueue: Array<{ event: RealtimeClientEvent; generation: number }> = []
+  private audioQueue: Array<{
+    event: RealtimeClientEvent
+    generation: number
+    enqueuedAt: number
+  }> = []
+  private draining = false
+  private droppedAudioFrames = 0
   private closing = false
   private pendingConnect: {
     resolve(): void
@@ -114,6 +132,31 @@ export class LiveVoiceTransport {
     return this.socket?.readyState === WS_OPEN || this.nativeReady
   }
 
+  /** Number of uplink audio frames currently queued waiting on the socket. */
+  get pendingAudioCount(): number {
+    return this.audioQueue.length
+  }
+
+  /** Total uplink audio frames shed due to queue cap, TTL expiry, or clear/cancel. */
+  get droppedAudioCount(): number {
+    return this.droppedAudioFrames
+  }
+
+  /**
+   * Synchronously drop all queued uplink audio frames (e.g. on mute, barge-in,
+   * or tool approval hold) so stale audio cannot overtake control events (AV07).
+   */
+  clearPendingAudio(): number {
+    const dropped = this.audioQueue.filter(
+      (item) => item.event.type === "input-audio-append"
+    ).length
+    if (this.audioQueue.length > 0) {
+      this.audioQueue = []
+      this.droppedAudioFrames += dropped
+    }
+    return dropped
+  }
+
   /**
    * Dial the provider. `token` and `url` come from the minted session; the
    * adapter decides how they map onto the actual socket URL and subprotocols
@@ -127,6 +170,9 @@ export class LiveVoiceTransport {
       return Promise.reject(new Error("live voice connection was cancelled"))
     }
     this.closing = false
+    this.connectionGeneration += 1
+    this.controlQueue = []
+    this.audioQueue = []
 
     if (session.connection === "host-keyring") {
       return this.connectNative(session, options)
@@ -181,6 +227,9 @@ export class LiveVoiceTransport {
     }
     socket.onclose = (event) => {
       this.socket = null
+      this.connectionGeneration += 1
+      this.controlQueue = []
+      this.audioQueue = []
       this.rejectPendingConnect(
         new Error(
           `live voice connection closed before readiness${event?.code ? ` (${event.code})` : ""}`
@@ -219,6 +268,9 @@ export class LiveVoiceTransport {
       onClose: (info) => {
         this.nativeSocket = null
         this.nativeReady = false
+        this.connectionGeneration += 1
+        this.controlQueue = []
+        this.audioQueue = []
         this.rejectPendingConnect(new Error("live voice connection closed before readiness"))
         this.options.onClose?.({
           ...(info.code === null ? {} : { code: info.code }),
@@ -282,32 +334,109 @@ export class LiveVoiceTransport {
   /**
    * Serialize and send a normalized client event.
    *
-   * Fire-and-forget by design so a 50 fps audio append does not force the
-   * caller into an await; ordering is still guaranteed by the send chain.
+   * Uses a prioritized two-lane outbound queue (AV07):
+   * - Control events (`input-audio-clear`, `response-cancel`, `session-update`,
+   *   tool outputs, etc.) always drain ahead of queued audio frames.
+   * - `input-audio-clear` and `response-cancel` immediately purge queued audio
+   *   so stale pre-mute / pre-barge-in audio never stalls or overtakes them.
+   * - Audio frames sit in a bounded TTL queue so a slow native/network send
+   *   sheds stale frames instead of building an unbounded backlog.
+   * - Every queued item is tagged with `connectionGeneration` so closing or
+   *   reconnecting can never leak frames onto the next socket (CR1).
    */
   send(event: RealtimeClientEvent): void {
     if (!this.isOpen) return
-    this.sendTail = this.sendTail
-      .then(async () => {
-        // Re-check: the socket can close while earlier sends are in flight.
-        if (!this.isOpen) return
-        const payload = await this.options.adapter.serializeClientEvent(event)
-        if (payload === undefined || payload === null) return
-        const wire =
-          typeof payload === "string" || payload instanceof Uint8Array
-            ? payload
-            : JSON.stringify(payload)
-        if (this.nativeSocket) await this.nativeSocket.send(wire)
-        else this.socket?.send(wire)
-      })
-      .catch((error: unknown) => {
-        this.fail(error instanceof Error ? error : new Error(String(error)))
-      })
+    const generation = this.connectionGeneration
+    const now = this.options.now ?? Date.now
+    const maxFrames = this.options.maxAudioQueueFrames ?? DEFAULT_MAX_AUDIO_QUEUE_FRAMES
+
+    if (event.type === "input-audio-append") {
+      this.audioQueue.push({ event, generation, enqueuedAt: now() })
+      // Shed oldest audio appends when the queue exceeds its cap.
+      while (
+        this.audioQueue.filter((item) => item.event.type === "input-audio-append").length >
+        maxFrames
+      ) {
+        const dropIndex = this.audioQueue.findIndex(
+          (item) => item.event.type === "input-audio-append"
+        )
+        if (dropIndex < 0) break
+        this.audioQueue.splice(dropIndex, 1)
+        this.droppedAudioFrames += 1
+      }
+    } else if (event.type === "input-audio-commit") {
+      // Preserve order after queued audio appends without TTL shedding.
+      this.audioQueue.push({ event, generation, enqueuedAt: Number.POSITIVE_INFINITY })
+    } else {
+      if (event.type === "input-audio-clear" || event.type === "response-cancel") {
+        this.clearPendingAudio()
+      }
+      this.controlQueue.push({ event, generation })
+    }
+
+    void this.drainSendQueue()
+  }
+
+  private async drainSendQueue(): Promise<void> {
+    if (this.draining) return
+    this.draining = true
+    const now = this.options.now ?? Date.now
+    const maxAgeMs = this.options.maxAudioQueueAgeMs ?? DEFAULT_MAX_AUDIO_QUEUE_AGE_MS
+
+    try {
+      while (this.controlQueue.length > 0 || this.audioQueue.length > 0) {
+        if (!this.isOpen) {
+          this.controlQueue = []
+          this.audioQueue = []
+          break
+        }
+
+        let next: { event: RealtimeClientEvent; generation: number } | undefined
+        if (this.controlQueue.length > 0) {
+          next = this.controlQueue.shift()
+        } else {
+          const audio = this.audioQueue.shift()
+          if (!audio) continue
+          if (audio.generation !== this.connectionGeneration) continue
+          if (audio.event.type === "input-audio-append" && now() - audio.enqueuedAt > maxAgeMs) {
+            this.droppedAudioFrames += 1
+            continue
+          }
+          next = audio
+        }
+
+        if (!next || next.generation !== this.connectionGeneration) continue
+
+        try {
+          const payload = await this.options.adapter.serializeClientEvent(next.event)
+          if (next.generation !== this.connectionGeneration || !this.isOpen) continue
+          if (payload === undefined || payload === null) continue
+          const wire =
+            typeof payload === "string" || payload instanceof Uint8Array
+              ? payload
+              : JSON.stringify(payload)
+          if (this.nativeSocket) await this.nativeSocket.send(wire)
+          else this.socket?.send(wire)
+        } catch (error: unknown) {
+          if (next.generation === this.connectionGeneration) {
+            this.fail(error instanceof Error ? error : new Error(String(error)))
+          }
+        }
+      }
+    } finally {
+      this.draining = false
+      if (this.isOpen && (this.controlQueue.length > 0 || this.audioQueue.length > 0)) {
+        void this.drainSendQueue()
+      }
+    }
   }
 
   /** Close the socket. Safe to call when already closed. */
   close(code?: number, reason?: string): void {
     this.closing = true
+    this.connectionGeneration += 1
+    this.controlQueue = []
+    this.audioQueue = []
     const wasConnecting = this.pendingConnect !== null
     this.rejectPendingConnect(new Error("live voice connection was cancelled"))
     const socket = this.socket

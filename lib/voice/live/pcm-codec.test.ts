@@ -3,6 +3,7 @@ import {
   base64ToPcm16Buffer,
   computeRms,
   createFrameAccumulator,
+  createStreamingResampler,
   decodeDownlinkAudio,
   encodeUplinkAudio,
   resampleAudio,
@@ -206,5 +207,31 @@ describe("re-exported AI SDK audio utils", () => {
 describe("FRAME_SAMPLES_20MS_24KHZ", () => {
   it("is 20 ms of 24 kHz mono audio", () => {
     expect(FRAME_SAMPLES_20MS_24KHZ).toBe((24000 * 20) / 1000)
+  })
+})
+
+describe("createStreamingResampler (BV18)", () => {
+  it("preserves exact duration with zero cumulative drift across 150x320 chunks from 48 kHz to 16 kHz", () => {
+    const resampler = createStreamingResampler(48_000, 16_000)
+    let totalSamples = 0
+    for (let i = 0; i < 150; i += 1) {
+      const chunk = new Float32Array(320).fill(0.25)
+      totalSamples += resampler.process(chunk).length
+    }
+    // 150 * 320 = 48,000 samples @ 48 kHz = 1.000s -> must produce exactly 16,000 samples @ 16 kHz.
+    expect(totalSamples).toBe(16_000)
+  })
+
+  it("maintains phase continuity for non-integer 44.1 kHz -> 16 kHz conversion", () => {
+    const resampler = createStreamingResampler(44_100, 16_000)
+    let totalSamples = 0
+    // Feed 1 second (44,100 samples) in 128-sample AudioWorklet quanta + remainder.
+    let remaining = 44_100
+    while (remaining > 0) {
+      const size = Math.min(128, remaining)
+      totalSamples += resampler.process(new Float32Array(size)).length
+      remaining -= size
+    }
+    expect(totalSamples).toBe(16_000)
   })
 })
