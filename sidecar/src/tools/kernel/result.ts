@@ -20,7 +20,14 @@ export type ToolFailureMeta = {
 export type ToolResult = {
   content: ToolContentBlock[]
   isError?: true
-  _meta?: { "cognia/failure": ToolFailureMeta }
+  _meta?: Record<string, unknown> & { "cognia/failure"?: ToolFailureMeta }
+}
+
+/** Error variant returned by {@link toolError}, always carrying `"cognia/failure"`. */
+export type ToolErrorResult = {
+  content: ToolContentBlock[]
+  isError: true
+  _meta: Record<string, unknown> & { "cognia/failure": ToolFailureMeta }
 }
 
 /**
@@ -35,22 +42,23 @@ export type ToolResult = {
  */
 export function toolText(
   payload: unknown,
-  opts: { isError?: boolean; failure?: ToolFailureMeta } = {}
+  opts: { isError?: boolean; failure?: ToolFailureMeta; meta?: Record<string, unknown> } = {}
 ): ToolResult {
   // Compact (not pretty-printed) JSON: the model parses either form identically,
   // but dropping the 2-space indentation + newlines on every object result trims
   // real tokens across the many object-returning tools (search, hash, stat, …).
   const text = typeof payload === "string" ? payload : JSON.stringify(payload)
+  const meta: Record<string, unknown> | undefined =
+    opts.failure || opts.meta
+      ? {
+          ...(opts.meta ?? {}),
+          ...(opts.failure ? { "cognia/failure": { ...opts.failure } } : {}),
+        }
+      : undefined
   return {
     content: [{ type: "text", text }],
     ...(opts.isError ? { isError: true } : {}),
-    ...(opts.failure
-      ? {
-          _meta: {
-            "cognia/failure": { ...opts.failure },
-          },
-        }
-      : {}),
+    ...(meta ? { _meta: meta } : {}),
   }
 }
 
@@ -68,8 +76,12 @@ export function toolText(
 export function toolError(
   err: unknown,
   contextLabel?: string,
-  opts: { kind?: ToolFailureKind; effects?: ToolFailureMeta["effects"] } = {}
-): ToolResult {
+  opts: {
+    kind?: ToolFailureKind
+    effects?: ToolFailureMeta["effects"]
+    meta?: Record<string, unknown>
+  } = {}
+): ToolErrorResult {
   const failure = classifyToolFailure(err, opts)
   const effects = opts.effects
   const effectGuidance =
@@ -81,7 +93,8 @@ export function toolError(
   return toolText(renderFailureForModel(failure, contextLabel) + effectGuidance, {
     isError: true,
     failure: { kind: failure.kind, retryable: failure.retryable, ...(effects ? { effects } : {}) },
-  })
+    ...(opts.meta ? { meta: opts.meta } : {}),
+  }) as ToolErrorResult
 }
 
 /**

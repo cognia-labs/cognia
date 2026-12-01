@@ -16,6 +16,8 @@ import { createHash } from "node:crypto"
 export interface ReadStat {
   mtimeMs: number
   size: number
+  /** Optional SHA-256 content digest; checked when both read and write supply it. */
+  sha256?: string | undefined
 }
 
 export interface ReadTracker {
@@ -49,7 +51,11 @@ export function createReadTracker(): ReadTracker {
 
   return {
     record(absPath, stat) {
-      seen.set(canonicalKey(absPath), { mtimeMs: stat.mtimeMs, size: stat.size })
+      seen.set(canonicalKey(absPath), {
+        mtimeMs: stat.mtimeMs,
+        size: stat.size,
+        ...(stat.sha256 ? { sha256: stat.sha256 } : {}),
+      })
     },
 
     hasRead(absPath) {
@@ -59,8 +65,8 @@ export function createReadTracker(): ReadTracker {
     /**
      * Throws with agent-actionable guidance when the file was never read this
      * session, or when it changed on disk since the recorded read (mtime
-     * mismatch — equal mtimes are treated as fresh to tolerate coarse
-     * filesystem timestamp granularity).
+     * mismatch, or SHA-256 content mismatch when both read and write observed
+     * the digest — catching same-millisecond concurrent edits).
      */
     assertReadBefore(absPath, stat) {
       const rec = seen.get(canonicalKey(absPath))
@@ -69,7 +75,10 @@ export function createReadTracker(): ReadTracker {
           `File has not been read yet: ${absPath}. Use the read tool on it first, then retry.`
         )
       }
-      if (rec.mtimeMs !== stat.mtimeMs) {
+      if (
+        rec.mtimeMs !== stat.mtimeMs ||
+        (rec.sha256 && stat.sha256 && rec.sha256 !== stat.sha256)
+      ) {
         throw new Error(
           `File changed on disk since it was last read: ${absPath}. Re-read it to get the current content, then retry.`
         )

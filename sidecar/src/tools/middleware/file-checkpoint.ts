@@ -101,7 +101,7 @@ export function mutationTargets(
       case "NotebookEdit":
         return at("file_path")
       case "apply_patch":
-        return patchTargets(args.patch, cwd)
+        return args.dry_run === true ? null : patchTargets(args.patch, cwd)
       case "file_append":
       case "file_binary_write":
       case "directory_create":

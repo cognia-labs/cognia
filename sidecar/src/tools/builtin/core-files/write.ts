@@ -3,6 +3,7 @@
 // LSP diagnostics feedback after the write.
 
 import path from "node:path"
+import { createHash } from "node:crypto"
 import fsp from "node:fs/promises"
 import type { Stats } from "node:fs"
 import { z } from "zod"
@@ -68,10 +69,17 @@ export function createWriteTool({ cwd, readTracker, lspResolver }: CoreFileToolC
         } catch {
           existing = null
         }
+        let existingRaw: Buffer | null = null
         if (existing) {
           if (!existing.isFile()) return toolError(`not a regular file: ${abs}`)
+          existingRaw = await fsp.readFile(abs)
+          const existingSha = createHash("sha256").update(existingRaw).digest("hex")
           // Overwrites of existing files require a prior read this session.
-          readTracker?.assertReadBefore(abs, existing)
+          readTracker?.assertReadBefore(abs, {
+            mtimeMs: existing.mtimeMs,
+            size: existing.size,
+            sha256: existingSha,
+          })
         }
 
         // Normalize the incoming content once (used for the existing-file
@@ -81,16 +89,16 @@ export function createWriteTool({ cwd, readTracker, lspResolver }: CoreFileToolC
         // Preserve the existing file's BOM/EOL traits; new files are written
         // verbatim (LF unless the content itself carries CRLF).
         let payload = args.content
-        if (existing) {
-          const raw = await fsp.readFile(abs, "utf-8")
-          const traits = decodeText(raw)
+        if (existingRaw) {
+          const traits = decodeText(existingRaw.toString("utf-8"))
           payload = encodeText(decodedContent, traits)
         }
 
         await fsp.mkdir(path.dirname(abs), { recursive: true })
         await fsp.writeFile(abs, payload, "utf-8")
         const st = await fsp.stat(abs)
-        readTracker?.record(abs, st)
+        const writtenSha = createHash("sha256").update(Buffer.from(payload, "utf-8")).digest("hex")
+        readTracker?.record(abs, { mtimeMs: st.mtimeMs, size: st.size, sha256: writtenSha })
 
         const lineCount = decodedContent.split("\n").length
         const diag = await diagnosticsAfterWrite(lspResolver, abs)

@@ -58,6 +58,7 @@ test("mutationTargets reads apply_patch headers, including creations, deletions 
     ["/w/src/old.ts", "/w/src/new.ts", "/w/created.txt", "/w/gone.txt"]
   )
   assert.deepEqual(mutationTargets("apply_patch", { patch: 42 }, "/w"), [])
+  assert.equal(mutationTargets("apply_patch", { patch, dry_run: true }, "/w"), null)
 })
 
 test("mutationTargets keeps sandboxed editors to the shared workspace and skips view", () => {

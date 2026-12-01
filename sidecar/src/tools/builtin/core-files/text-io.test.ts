@@ -4,7 +4,13 @@ import path from "node:path"
 import os from "node:os"
 import fsp from "node:fs/promises"
 
-import { decodeText, encodeText, readTextPreserving, withFileLock } from "./text-io.ts"
+import {
+  decodeText,
+  encodeText,
+  readTextPreserving,
+  withFileLock,
+  withFileLocks,
+} from "./text-io.ts"
 
 const BOM = String.fromCharCode(0xfeff)
 
@@ -89,4 +95,22 @@ test("withFileLock runs different keys concurrently", async () => {
   })
   assert.equal(await b, "b")
   await a
+})
+
+test("withFileLocks acquires deduplicated sorted locks without deadlock", async () => {
+  const events: string[] = []
+  const first = withFileLocks(["b", "a", "a"], async () => {
+    events.push("first-start")
+    await new Promise((r) => setTimeout(r, 20))
+    events.push("first-end")
+    return 1
+  })
+  const second = withFileLocks(["a", "b"], async () => {
+    events.push("second-start")
+    events.push("second-end")
+    return 2
+  })
+  const results = await Promise.all([first, second])
+  assert.deepEqual(results, [1, 2])
+  assert.deepEqual(events, ["first-start", "first-end", "second-start", "second-end"])
 })

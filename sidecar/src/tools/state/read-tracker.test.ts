@@ -30,6 +30,16 @@ test("assertReadBefore passes when mtime is unchanged (size may differ)", () => 
   assert.doesNotThrow(() => t.assertReadBefore(FILE, { mtimeMs: 100, size: 99 }))
 })
 
+test("assertReadBefore catches same-millisecond changes when sha256 digests differ", () => {
+  const t = createReadTracker()
+  t.record(FILE, { mtimeMs: 100, size: 10, sha256: "aaa" })
+  assert.doesNotThrow(() => t.assertReadBefore(FILE, { mtimeMs: 100, size: 10, sha256: "aaa" }))
+  assert.throws(
+    () => t.assertReadBefore(FILE, { mtimeMs: 100, size: 10, sha256: "bbb" }),
+    /changed on disk since/
+  )
+})
+
 test("relative and absolute spellings of the same path share a record", () => {
   const t = createReadTracker()
   const rel = path.relative(process.cwd(), path.resolve("sub/file.txt"))

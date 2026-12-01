@@ -82,3 +82,17 @@ export function withFileLock<T>(key: string, fn: () => T | Promise<T>): Promise<
   chains.set(key, tail)
   return next
 }
+
+/**
+ * Run `fn` exclusively across multiple canonical file keys. Keys are deduplicated
+ * and sorted lexicographically before acquisition so overlapping multi-file
+ * operations acquire locks in a single total order and cannot deadlock.
+ */
+export function withFileLocks<T>(keys: readonly string[], fn: () => T | Promise<T>): Promise<T> {
+  const unique = [...new Set(keys)].sort()
+  const acquire = (index: number): Promise<T> => {
+    if (index >= unique.length) return Promise.resolve().then(fn)
+    return withFileLock(unique[index]!, () => acquire(index + 1))
+  }
+  return acquire(0)
+}

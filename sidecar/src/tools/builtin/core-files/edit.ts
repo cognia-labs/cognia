@@ -4,6 +4,7 @@
 // LSP diagnostics after the edit. `multi_edit` applies its edits sequentially
 // against an in-memory buffer and aborts atomically on the first failure.
 
+import { createHash } from "node:crypto"
 import fsp from "node:fs/promises"
 import type { Stats } from "node:fs"
 import { z } from "zod"
@@ -110,9 +111,10 @@ async function loadForEdit(
     throw new Error(`file not found: ${abs}`)
   }
   if (!st.isFile()) throw new Error(`not a regular file: ${abs}`)
-  readTracker?.assertReadBefore(abs, st)
-  const raw = await fsp.readFile(abs, "utf-8")
-  return decodeText(raw)
+  const rawBuf = await fsp.readFile(abs)
+  const sha256 = createHash("sha256").update(rawBuf).digest("hex")
+  readTracker?.assertReadBefore(abs, { mtimeMs: st.mtimeMs, size: st.size, sha256 })
+  return decodeText(rawBuf.toString("utf-8"))
 }
 
 async function saveEdited(
@@ -121,9 +123,11 @@ async function saveEdited(
   traits: DecodedText,
   readTracker: ReadTracker | undefined
 ): Promise<void> {
-  await fsp.writeFile(abs, encodeText(content, traits), "utf-8")
+  const encoded = encodeText(content, traits)
+  await fsp.writeFile(abs, encoded, "utf-8")
   const st = await fsp.stat(abs)
-  readTracker?.record(abs, st)
+  const sha256 = createHash("sha256").update(Buffer.from(encoded, "utf-8")).digest("hex")
+  readTracker?.record(abs, { mtimeMs: st.mtimeMs, size: st.size, sha256 })
 }
 
 export function createEditTool({ cwd, readTracker, lspResolver }: CoreFileToolContext) {

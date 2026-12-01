@@ -5,7 +5,12 @@ import os from "node:os"
 import fsp from "node:fs/promises"
 import { createPatch } from "diff"
 
-import { createApplyPatchTool } from "./apply-patch.ts"
+import {
+  createApplyPatchTool,
+  getPartialPatchRecovery,
+  restorePartialPatch,
+  type PatchPartialReport,
+} from "./apply-patch.ts"
 import { createReadTracker } from "../../state/read-tracker.ts"
 import { asCallable } from "../../../../test-support/tool-result.ts"
 
@@ -348,6 +353,302 @@ test("a standard creation hunk still writes its content", async () => {
     )
     assert.match(textOf(res), /Applied patch to 1 file/)
     assert.equal(await fsp.readFile(path.join(dir, "good.txt"), "utf-8"), "hello\n")
+  } finally {
+    await fsp.rm(dir, { recursive: true, force: true })
+  }
+})
+
+// ---- Item 1: Concurrent patch safety & optimistic baseline checks ----------
+
+test("concurrent apply_patch calls on the same file never silently lose changes", async () => {
+  const dir = await tmp()
+  const tracker = createReadTracker()
+  const tool = asCallable(createApplyPatchTool({ cwd: dir, readTracker: tracker }))
+  try {
+    const abs = path.join(dir, "shared.txt")
+    const original = "line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\n"
+    await fsp.writeFile(abs, original)
+    tracker.record(abs, await fsp.stat(abs))
+
+    const patchA = createPatch(
+      "shared.txt",
+      original,
+      "LINE1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\n"
+    )
+    const patchB = createPatch(
+      "shared.txt",
+      original,
+      "line1\nline2\nline3\nline4\nline5\nline6\nline7\nLINE8\n"
+    )
+
+    const [resA, resB] = await Promise.all([
+      tool.handler({ patch: patchA }, {}),
+      tool.handler({ patch: patchB }, {}),
+    ])
+    assert.ok(!resA.isError, textOf(resA))
+    assert.ok(!resB.isError, textOf(resB))
+    const finalContent = await fsp.readFile(abs, "utf-8")
+    assert.equal(finalContent, "LINE1\nline2\nline3\nline4\nline5\nline6\nline7\nLINE8\n")
+  } finally {
+    await fsp.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test("concurrent conflicting apply_patch calls reject the stale second patch instead of clobbering", async () => {
+  const dir = await tmp()
+  const tracker = createReadTracker()
+  const tool = asCallable(createApplyPatchTool({ cwd: dir, readTracker: tracker }))
+  try {
+    const abs = path.join(dir, "race.txt")
+    const original = "alpha\nbeta\ngamma\n"
+    await fsp.writeFile(abs, original)
+    tracker.record(abs, await fsp.stat(abs))
+
+    // Preview to obtain the baseline version, then fire two patches guarded by it.
+    const previewRes = await tool.handler(
+      { patch: createPatch("race.txt", original, "ALPHA\nbeta\ngamma\n"), dry_run: true },
+      {}
+    )
+    const preview = JSON.parse(textOf(previewRes)) as {
+      expectedVersions: Record<string, string>
+    }
+
+    const patchA = createPatch("race.txt", original, "ALPHA\nbeta\ngamma\n")
+    const patchB = createPatch("race.txt", original, "alpha\nbeta\nGAMMA\n")
+
+    const [resA, resB] = await Promise.all([
+      tool.handler({ patch: patchA, expected_versions: preview.expectedVersions }, {}),
+      tool.handler({ patch: patchB, expected_versions: preview.expectedVersions }, {}),
+    ])
+
+    // Exactly one succeeds and the second fails cleanly with a version conflict.
+    const successes = [resA, resB].filter((r) => !r.isError)
+    const failures = [resA, resB].filter((r) => r.isError)
+    assert.equal(successes.length, 1)
+    assert.equal(failures.length, 1)
+    assert.match(textOf(failures[0]!), /version conflict/)
+    assert.equal(failures[0]!._meta?.["cognia/failure"]?.effects, "none")
+  } finally {
+    await fsp.rm(dir, { recursive: true, force: true })
+  }
+})
+
+// ---- Item 2: Duplicate target merging & semantic conflict rejection --------
+
+test("merges multiple non-overlapping sections targeting the same file (including path aliases)", async () => {
+  const dir = await tmp()
+  const tracker = createReadTracker()
+  const tool = asCallable(createApplyPatchTool({ cwd: dir, readTracker: tracker }))
+  try {
+    const abs = path.join(dir, "multi.txt")
+    await fsp.writeFile(abs, "a\nb\nc\nd\ne\nf\n")
+    tracker.record(abs, await fsp.stat(abs))
+
+    const patch = [
+      "--- a/multi.txt",
+      "+++ b/multi.txt",
+      "@@ -1,2 +1,3 @@",
+      " a",
+      "+a-extra",
+      " b",
+      "--- ./multi.txt",
+      "+++ ./multi.txt",
+      "@@ -5,2 +5,2 @@",
+      " e",
+      "-f",
+      "+F",
+      "",
+    ].join("\n")
+
+    const res = await tool.handler({ patch }, {})
+    assert.ok(!res.isError, textOf(res))
+    assert.match(textOf(res), /Applied patch to 1 file/)
+    assert.equal(await fsp.readFile(abs, "utf-8"), "a\na-extra\nb\nc\nd\ne\nF\n")
+  } finally {
+    await fsp.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test("rejects overlapping hunks or conflicting actions for the same file before writing anything", async () => {
+  const dir = await tmp()
+  const tracker = createReadTracker()
+  const tool = asCallable(createApplyPatchTool({ cwd: dir, readTracker: tracker }))
+  try {
+    const absA = path.join(dir, "a.txt")
+    const absB = path.join(dir, "b.txt")
+    await fsp.writeFile(absA, "1\n2\n3\n")
+    await fsp.writeFile(absB, "x\ny\nz\n")
+    tracker.record(absA, await fsp.stat(absA))
+    tracker.record(absB, await fsp.stat(absB))
+
+    // Overlapping hunks on b.txt after a valid edit on a.txt.
+    const overlapping = [
+      createPatch("a.txt", "1\n2\n3\n", "1\nTWO\n3\n"),
+      "--- b.txt",
+      "+++ b.txt",
+      "@@ -1,2 +1,2 @@",
+      "-x",
+      "+X",
+      " y",
+      "--- b.txt",
+      "+++ b.txt",
+      "@@ -2,2 +2,2 @@",
+      " y",
+      "-z",
+      "+Z",
+      "",
+    ].join("\n")
+    const res1 = await tool.handler({ patch: overlapping }, {})
+    assert.equal(res1.isError, true)
+    assert.equal(res1._meta?.["cognia/failure"]?.effects, "none")
+    assert.match(textOf(res1), /overlapping hunks/)
+    assert.equal(await fsp.readFile(absA, "utf-8"), "1\n2\n3\n")
+    assert.equal(await fsp.readFile(absB, "utf-8"), "x\ny\nz\n")
+
+    // Conflicting modify + delete on b.txt.
+    const mixedAction = [
+      createPatch("b.txt", "x\ny\nz\n", "X\ny\nz\n"),
+      "--- b.txt",
+      "+++ /dev/null",
+      "@@ -1,3 +0,0 @@",
+      "-x",
+      "-y",
+      "-z",
+      "",
+    ].join("\n")
+    const res2 = await tool.handler({ patch: mixedAction }, {})
+    assert.equal(res2.isError, true)
+    assert.equal(res2._meta?.["cognia/failure"]?.effects, "none")
+    assert.match(textOf(res2), /conflicting patch sections/)
+    assert.equal(await fsp.readFile(absB, "utf-8"), "x\ny\nz\n")
+  } finally {
+    await fsp.rm(dir, { recursive: true, force: true })
+  }
+})
+
+// ---- Item 3: Partial commit structured report & version-checked recovery ---
+
+test("partial commit failure records recoverable metadata and version-checked restore protects later edits", async (t) => {
+  const dir = await tmp()
+  const tracker = createReadTracker()
+  const write = fsp.writeFile.bind(fsp)
+  const tool = asCallable(createApplyPatchTool({ cwd: dir, readTracker: tracker }))
+  try {
+    const absFirst = path.join(dir, "first.txt")
+    const absSecond = path.join(dir, "second.txt")
+    const absThird = path.join(dir, "third.txt")
+    await fsp.writeFile(absFirst, "v1\n")
+    await fsp.writeFile(absSecond, "s1\n")
+    await fsp.writeFile(absThird, "t1\n")
+    tracker.record(absFirst, await fsp.stat(absFirst))
+    tracker.record(absSecond, await fsp.stat(absSecond))
+    tracker.record(absThird, await fsp.stat(absThird))
+
+    t.mock.method(fsp, "writeFile", async (...args: Parameters<typeof fsp.writeFile>) => {
+      if (String(args[0]).endsWith("second.txt"))
+        throw Object.assign(new Error("read-only file system"), { code: "EROFS" })
+      return write(...args)
+    })
+
+    const patch = [
+      createPatch("first.txt", "v1\n", "v2\n"),
+      createPatch("second.txt", "s1\n", "s2\n"),
+      createPatch("third.txt", "t1\n", "t2\n"),
+    ].join("\n")
+    const res = await tool.handler({ patch }, {})
+    t.mock.restoreAll()
+
+    assert.equal(res.isError, true)
+    assert.equal(res._meta?.["cognia/failure"]?.effects, "partial")
+    const report = res._meta?.["cognia/patchPartial"] as PatchPartialReport | undefined
+    assert.ok(report?.recoveryId, "expected a recovery snapshot id")
+    assert.equal(report.written.length, 1)
+    assert.equal(report.written[0]!.path, absFirst)
+    assert.equal(report.written[0]!.recoverable, true)
+    assert.equal(report.failed.path, absSecond)
+    assert.deepEqual(
+      report.pending.map((p) => p.path),
+      [absThird]
+    )
+
+    // Case A: User modifies first.txt after the partial failure — restore MUST NOT clobber it.
+    await fsp.writeFile(absFirst, "user-edit\n")
+    const conflictOutcomes = await restorePartialPatch(report.recoveryId!, { readTracker: tracker })
+    assert.equal(conflictOutcomes.length, 1)
+    assert.equal(conflictOutcomes[0]!.status, "conflict")
+    assert.equal(await fsp.readFile(absFirst, "utf-8"), "user-edit\n")
+    // Recovery snapshot remains available until all files are restored.
+    assert.ok(getPartialPatchRecovery(report.recoveryId!))
+
+    // Case B: When file still matches the post-patch version, restore cleanly puts back v1.
+    await fsp.writeFile(absFirst, "v2\n")
+    const restoredOutcomes = await restorePartialPatch(report.recoveryId!, { readTracker: tracker })
+    assert.equal(restoredOutcomes.length, 1)
+    assert.equal(restoredOutcomes[0]!.status, "restored")
+    assert.equal(await fsp.readFile(absFirst, "utf-8"), "v1\n")
+    assert.equal(getPartialPatchRecovery(report.recoveryId!), null)
+  } finally {
+    t.mock.restoreAll()
+    await fsp.rm(dir, { recursive: true, force: true })
+  }
+})
+
+// ---- Item 4: Dry-run preview -----------------------------------------------
+
+test("dry_run validates and previews targets and expectedVersions without writing files", async () => {
+  const dir = await tmp()
+  const tracker = createReadTracker()
+  const tool = asCallable(createApplyPatchTool({ cwd: dir, readTracker: tracker }))
+  try {
+    const absExisting = path.join(dir, "existing.txt")
+    const absNew = path.join(dir, "created.txt")
+    await fsp.writeFile(absExisting, "a\nb\n")
+    tracker.record(absExisting, await fsp.stat(absExisting))
+
+    const patch = [
+      createPatch("existing.txt", "a\nb\n", "a\nB\n"),
+      "--- /dev/null",
+      "+++ created.txt",
+      "@@ -0,0 +1,2 @@",
+      "+hello",
+      "+world",
+      "",
+    ].join("\n")
+
+    const previewRes = await tool.handler({ patch, dry_run: true }, {})
+    assert.ok(!previewRes.isError, textOf(previewRes))
+    const preview = JSON.parse(textOf(previewRes)) as {
+      dryRun: boolean
+      canApply: boolean
+      fileCount: number
+      files: Array<{
+        path: string
+        action: string
+        added: number
+        removed: number
+        baseVersion: string | null
+        nextVersion: string | null
+      }>
+      expectedVersions: Record<string, string>
+    }
+    assert.equal(preview.dryRun, true)
+    assert.equal(preview.canApply, true)
+    assert.equal(preview.fileCount, 2)
+    assert.equal(preview.files[0]!.action, "modify")
+    assert.ok(preview.files[0]!.baseVersion)
+    assert.equal(preview.files[1]!.action, "create")
+    assert.equal(preview.files[1]!.baseVersion, null)
+    assert.equal(preview.expectedVersions[absNew], "absent")
+
+    // Zero disk writes occurred during dry_run.
+    assert.equal(await fsp.readFile(absExisting, "utf-8"), "a\nb\n")
+    await assert.rejects(fsp.stat(absNew), { code: "ENOENT" })
+
+    // Applying with the preview's expectedVersions succeeds when files did not change.
+    const commitRes = await tool.handler({ patch, expected_versions: preview.expectedVersions }, {})
+    assert.ok(!commitRes.isError, textOf(commitRes))
+    assert.equal(await fsp.readFile(absExisting, "utf-8"), "a\nB\n")
+    assert.equal(await fsp.readFile(absNew, "utf-8"), "hello\nworld\n")
   } finally {
     await fsp.rm(dir, { recursive: true, force: true })
   }
