@@ -48,7 +48,7 @@ export function kindHasFacts(item: UnifiedScheduledItem): boolean {
 export function KindFactsSection(props: KindFactsSectionProps) {
   switch (props.item.kind) {
     case "workflow":
-      return <WorkflowFacts sourceId={props.item.sourceId} />
+      return <WorkflowFacts item={props.item} />
     case "backup":
       return <BackupFacts onScheduled={props.onBackupScheduled} />
     case "plugin":
@@ -66,8 +66,9 @@ export function KindFactsSection(props: KindFactsSectionProps) {
   }
 }
 
-function WorkflowFacts({ sourceId }: { sourceId: string }) {
+function WorkflowFacts({ item }: { item: UnifiedScheduledItem }) {
   const t = useTranslations("scheduler")
+  const sourceId = item.sourceId
   // `null` = looked and found nothing; `undefined` = still loading. The
   // schedule is derived from the active deployment and the draft (WF-07), so
   // it is read through the same function the Scheduler list uses.
@@ -90,6 +91,12 @@ function WorkflowFacts({ sourceId }: { sourceId: string }) {
     : entry.paused
       ? t("workflowTriggerStatePaused")
       : t("workflowTriggerStateActive")
+  const registration = item.registration
+  const registrationLabel = registration
+    ? registration.state === "failed" && registration.error
+      ? t("workflowTriggerRegistrationFailedWith", { error: registration.error })
+      : t(`workflowTriggerRegistrationStates.${registration.state}`)
+    : null
   return (
     <FactList>
       <FactRow label={t("workflow")}>{entry.workflowName ?? entry.workflowId}</FactRow>
@@ -103,6 +110,9 @@ function WorkflowFacts({ sourceId }: { sourceId: string }) {
       </FactRow>
       {entry.timezone ? <FactRow label={t("timezone")}>{entry.timezone}</FactRow> : null}
       <FactRow label={t("workflowTriggerState")}>{state}</FactRow>
+      {registrationLabel ? (
+        <FactRow label={t("workflowTriggerRegistration")}>{registrationLabel}</FactRow>
+      ) : null}
     </FactList>
   )
 }

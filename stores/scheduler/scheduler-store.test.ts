@@ -922,20 +922,66 @@ describe("useSchedulerStore", () => {
   })
 
   describe("backfillTask", () => {
-    it("returns the run count and refreshes when slots ran", async () => {
-      mockScheduler.backfillTask.mockResolvedValueOnce([{ id: "e1" }, { id: "e2" }])
+    it("returns a structured per-status summary and refreshes when slots ran", async () => {
+      mockScheduler.backfillTask.mockResolvedValueOnce([
+        { id: "e1", status: "completed" },
+        { id: "e2", status: "completed" },
+      ])
       const { result } = renderHook(() => useSchedulerStore())
-      let count = 0
+      let summary = {
+        total: 0,
+        completed: 0,
+        failed: 0,
+        skipped: 0,
+        pending: 0,
+        running: 0,
+        cancelled: 0,
+        executions: [] as unknown[],
+      }
       await act(async () => {
-        count = await result.current.backfillTask("task-1", {
+        summary = await result.current.backfillTask("task-1", {
           start: new Date(0),
           end: new Date(1000),
         })
       })
-      expect(count).toBe(2)
+      expect(summary).toMatchObject({
+        total: 2,
+        completed: 2,
+        failed: 0,
+        skipped: 0,
+        pending: 0,
+        running: 0,
+        cancelled: 0,
+      })
+      expect(summary.executions).toHaveLength(2)
       expect(mockScheduler.backfillTask).toHaveBeenCalledWith("task-1", {
         start: new Date(0),
         end: new Date(1000),
+      })
+    })
+
+    it("does not count failed, skipped, or pending rows as completed (F05)", async () => {
+      mockScheduler.backfillTask.mockResolvedValueOnce([
+        { id: "e1", status: "failed" },
+        { id: "e2", status: "skipped" },
+        { id: "e3", status: "pending" },
+      ])
+      const { result } = renderHook(() => useSchedulerStore())
+      let summary: Awaited<ReturnType<typeof result.current.backfillTask>> | undefined
+      await act(async () => {
+        summary = await result.current.backfillTask("task-1", {
+          start: new Date(0),
+          end: new Date(1000),
+        })
+      })
+      expect(summary).toMatchObject({
+        total: 3,
+        completed: 0,
+        failed: 1,
+        skipped: 1,
+        pending: 1,
+        running: 0,
+        cancelled: 0,
       })
     })
 

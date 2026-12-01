@@ -20,6 +20,7 @@ import { DEFAULT_PERMISSION_POLICY } from "@/types/scheduler"
 import type { ScheduledItemKind } from "@/types/scheduler/unified"
 import type { UnifiedStatusFilter } from "@/lib/scheduler/unified-filter"
 import { getSchedulerDataSource } from "@/lib/scheduler/scheduler-data-source"
+import { summarizeBackfillExecutions, type BackfillSummary } from "@/lib/scheduler/backfill"
 import type { CancelExecutionOutcome, UpdateTaskOptions } from "@/lib/scheduler/task-scheduler"
 import { isRemoteHostActive, subscribeActiveRemoteTransport } from "@/lib/tauri/transport-routing"
 import { subscribeSchedulerHostTarget } from "@/lib/scheduler/scheduler-host-target"
@@ -130,8 +131,8 @@ interface SchedulerActions {
     taskId: string,
     opts?: { triggerSource?: TaskExecutionTriggerSource }
   ) => Promise<TaskExecution | null>
-  /** Re-run past schedule slots in [start, end]; resolves with the run count. */
-  backfillTask: (taskId: string, range: { start: Date; end: Date }) => Promise<number>
+  /** Re-run past schedule slots in [start, end]; resolves with per-status outcome counts. */
+  backfillTask: (taskId: string, range: { start: Date; end: Date }) => Promise<BackfillSummary>
 
   // Data Loading
   loadTasks: () => Promise<void>
@@ -481,7 +482,7 @@ export const useSchedulerStore = create<SchedulerStore>()(
           if (executions.length > 0) {
             await get().refreshAll()
           }
-          return executions.length
+          return summarizeBackfillExecutions(executions)
         } catch (error) {
           const errorMessage = error instanceof Error ? error.message : "Failed to backfill task"
           set({ error: errorMessage })

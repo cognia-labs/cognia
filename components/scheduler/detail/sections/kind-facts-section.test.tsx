@@ -61,7 +61,7 @@ describe("KindFactsSection", () => {
     expect(container).toBeEmptyDOMElement()
   })
 
-  it("shows a published schedule with its workflow, cron and state", () => {
+  it("shows a published schedule with its workflow, cron, state, and runtime registration health (F02)", () => {
     liveQueryResults["listWorkflowSchedules"] = {
       workflowId: "w1",
       workflowName: "Deploy",
@@ -71,10 +71,24 @@ describe("KindFactsSection", () => {
       published: true,
       paused: true,
     }
-    render(<KindFactsSection item={item("workflow", "w1:t")} />)
+    render(
+      <KindFactsSection
+        item={{
+          ...item("workflow", "w1:t"),
+          status: "unknown",
+          registration: {
+            configuredStatus: "paused",
+            state: "failed",
+            error: "daemon unavailable",
+            recordedAt: 42,
+          },
+        }}
+      />
+    )
     expect(screen.getByText("Deploy")).toBeInTheDocument()
     expect(screen.getByText("0 9 * * *")).toBeInTheDocument()
     expect(screen.getByText("Paused")).toBeInTheDocument()
+    expect(screen.getByText("Failed: daemon unavailable")).toBeInTheDocument()
   })
 
   it("says a draft-only schedule waits for a publish", () => {

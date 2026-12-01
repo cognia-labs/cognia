@@ -29,6 +29,7 @@ export type AttentionKind =
   // rather than a generic "paused": the reason (a loop between agents, too
   // many fires, the issue finished) is what tells the user what to fix.
   | "wakeup-paused"
+  | "registration-failed"
   | "needs-approval"
   | "consecutive-failures"
   | "last-run-failed"
@@ -160,6 +161,15 @@ export function itemAttention(
       ...base,
       count: task.consecutiveFailures,
       detail: task.lastError,
+    }
+  }
+  if (item.registration?.state === "failed") {
+    return {
+      id: `registration-failed:${item.unifiedId}`,
+      kind: "registration-failed",
+      severity: "critical",
+      ...base,
+      detail: item.registration.error,
     }
   }
   // The latest run stopped for want of an approver. Said before the failure

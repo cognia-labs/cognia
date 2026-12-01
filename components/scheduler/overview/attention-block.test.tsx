@@ -152,6 +152,28 @@ describe("AttentionBlock", () => {
     )
   })
 
+  it("says when a trigger failed to register with the runtime (F02)", () => {
+    render(
+      <AttentionBlock
+        signals={[
+          signal({
+            kind: "registration-failed",
+            severity: "critical",
+            itemUnifiedId: "workflow:w1:t1",
+            itemName: "Daily report · 0 9 * * *",
+            detail: "daemon offline",
+          }),
+        ]}
+        onSelectItem={jest.fn()}
+      />
+    )
+    const row = screen.getByTestId("attention-registration-failed")
+    expect(row).toHaveTextContent(
+      "Daily report · 0 9 * * * failed to register with the trigger runtime: daemon offline"
+    )
+    expect(row.dataset.severity).toBe("critical")
+  })
+
   it("renders no action when the caller cannot answer the signal", () => {
     render(
       <AttentionBlock signals={[signal({ kind: "host-suspended" })]} onSelectItem={jest.fn()} />

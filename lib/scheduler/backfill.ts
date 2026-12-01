@@ -9,11 +9,69 @@
  * `nextRunAt` cadence. The UI uses this enumerator for its slot-count preview.
  */
 
-import type { ScheduledTask } from "@/types/scheduler"
+import type { ScheduledTask, TaskExecution } from "@/types/scheduler"
 import { getNextCronTime } from "./cron-parser"
 
 /** Hard cap on enumerated slots to prevent runaway ranges. */
 export const BACKFILL_MAX_SLOTS = 1000
+
+/**
+ * Status breakdown of the executions returned by a manual backfill batch.
+ * Keeps accepted/returned rows distinct from completed runs so failed,
+ * skipped, queued, or cancelled entries are never miscounted as completed.
+ */
+export interface BackfillSummary {
+  total: number
+  completed: number
+  failed: number
+  skipped: number
+  pending: number
+  running: number
+  cancelled: number
+  executions: TaskExecution[]
+}
+
+export function emptyBackfillSummary(): BackfillSummary {
+  return {
+    total: 0,
+    completed: 0,
+    failed: 0,
+    skipped: 0,
+    pending: 0,
+    running: 0,
+    cancelled: 0,
+    executions: [],
+  }
+}
+
+export function summarizeBackfillExecutions(executions: readonly TaskExecution[]): BackfillSummary {
+  const summary = emptyBackfillSummary()
+  summary.total = executions.length
+  summary.executions = [...executions]
+  for (const execution of executions) {
+    switch (execution.status) {
+      case "completed":
+        summary.completed += 1
+        break
+      case "failed":
+        summary.failed += 1
+        break
+      case "skipped":
+        summary.skipped += 1
+        break
+      case "pending":
+        summary.pending += 1
+        break
+      case "running":
+        summary.running += 1
+        break
+      case "cancelled":
+        summary.cancelled += 1
+        break
+    }
+  }
+  return summary
+}
 
 /**
  * Enumerate the schedule slots of `task` that fall inside [start, end]

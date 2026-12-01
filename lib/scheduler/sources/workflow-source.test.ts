@@ -122,12 +122,62 @@ describe("toUnifiedTrigger", () => {
     expect(u.capabilities.runNow).toBe(false)
     expect(u.capabilities.pause).toBe(false)
   })
+
+  it("drops active status and nextRunAt when runtime registration failed (F02)", () => {
+    const now = Date.UTC(2026, 0, 1, 8, 0, 0)
+    const u = toUnifiedTrigger(
+      entry({
+        registration: {
+          workflowId: "wf-1",
+          triggerId: "trigger-1",
+          status: "failed",
+          error: "daemon offline",
+          recordedAt: now,
+        },
+      }),
+      now
+    )
+    expect(u.status).toBe("unknown")
+    expect(u.nextRunAt).toBeUndefined()
+    expect(u.registration).toEqual({
+      configuredStatus: "active",
+      state: "failed",
+      error: "daemon offline",
+      recordedAt: now,
+    })
+  })
+
+  it("keeps status unknown when a paused trigger failed to sync its disable projection (F02)", () => {
+    const now = Date.UTC(2026, 0, 1, 8, 0, 0)
+    const u = toUnifiedTrigger(
+      entry({
+        paused: true,
+        registration: {
+          workflowId: "wf-1",
+          triggerId: "trigger-1",
+          status: "failed",
+          error: "ipc refused",
+          recordedAt: now,
+        },
+      }),
+      now
+    )
+    expect(u.status).toBe("unknown")
+    expect(u.nextRunAt).toBeUndefined()
+    expect(u.registration).toMatchObject({
+      configuredStatus: "paused",
+      state: "failed",
+      error: "ipc refused",
+    })
+  })
 })
 
 describe("createWorkflowSource", () => {
   function makeStubs(entries: WorkflowScheduleEntry[] = [entry()]) {
     const list = jest.fn(async () => entries)
-    const setPaused = jest.fn(async () => ({ ok: true }))
+    const setPaused = jest.fn(async (): Promise<{ ok: true } | { ok: false; error: string }> => ({
+      ok: true,
+    }))
     const run = jest.fn(async () => ({ status: "succeeded" }))
     return { list, setPaused, run }
   }
@@ -171,6 +221,72 @@ describe("createWorkflowSource", () => {
       ["wf-1", "trigger-1", true],
       ["wf-1", "trigger-1", false],
     ])
+  })
+
+  it("rejects pause and resume when runtime registration projection returns { ok: false } (F02)", async () => {
+    const stubs = makeStubs()
+    stubs.setPaused.mockResolvedValueOnce({ ok: false, error: "cron daemon unreachable" })
+    const source = createWorkflowSource(stubs)
+    await expect(source.pause("wf-1:trigger-1")).rejects.toThrow("cron daemon unreachable")
+
+    stubs.setPaused.mockResolvedValueOnce({ ok: false, error: "invalid cron expression" })
+    await expect(source.resume("wf-1:trigger-1")).rejects.toThrow("invalid cron expression")
+  })
+
+  it("re-emits subscribed workflow items when registration health changes (F02)", () => {
+    const healthListeners = new Set<() => void>()
+    let registrations: Array<{
+      workflowId: string
+      triggerId: string
+      status: "registered" | "unregistered" | "skipped" | "failed"
+      error?: string
+      recordedAt: number
+    }> = []
+    let pushRows: ((rows: WorkflowScheduleEntry[]) => void) | undefined
+    const source = createWorkflowSource({
+      ...makeStubs(),
+      observe: () => ({
+        subscribe: ({ next }) => {
+          pushRows = next
+          return { unsubscribe: jest.fn() }
+        },
+      }),
+      getRegistrationHealth: () => ({ registrations }),
+      subscribeRegistrationHealth: (listener) => {
+        healthListeners.add(listener)
+        return () => healthListeners.delete(listener)
+      },
+      now: () => Date.UTC(2026, 0, 1, 8, 0, 0),
+    })
+
+    const emissions: Array<ReturnType<typeof toUnifiedTrigger>[]> = []
+    const sub = source.subscribe({ next: (items) => emissions.push(items) })
+    pushRows?.([entry()])
+    expect(emissions).toHaveLength(1)
+    expect(emissions[0][0].status).toBe("active")
+    expect(emissions[0][0].nextRunAt).toBeDefined()
+
+    registrations = [
+      {
+        workflowId: "wf-1",
+        triggerId: "trigger-1",
+        status: "failed",
+        error: "daemon rejected",
+        recordedAt: 100,
+      },
+    ]
+    for (const listener of healthListeners) listener()
+    expect(emissions).toHaveLength(2)
+    expect(emissions[1][0].status).toBe("unknown")
+    expect(emissions[1][0].nextRunAt).toBeUndefined()
+    expect(emissions[1][0].registration).toMatchObject({
+      configuredStatus: "active",
+      state: "failed",
+      error: "daemon rejected",
+    })
+
+    sub.unsubscribe()
+    expect(healthListeners.size).toBe(0)
   })
 
   it("refuses to pause or run a schedule that is not published yet", async () => {

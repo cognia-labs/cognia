@@ -49,6 +49,8 @@ export interface UnifiedExecutionRun {
   status: UnifiedRunStatus
   /** Epoch ms when the run started. Always present. */
   startedAt: number
+  /** Epoch ms of the schedule slot this run belongs to, when time-scheduled. */
+  scheduledFor?: number
   /** Epoch ms when the run finished. Undefined for in-flight runs. */
   finishedAt?: number
   /** Convenience — `finishedAt - startedAt` when both are present. */

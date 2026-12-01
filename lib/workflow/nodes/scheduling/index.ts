@@ -174,11 +174,19 @@ registerNodeExecutor({
     if (!start) throw nonRetryable("action.scheduler.task.backfill requires 'start'")
     if (!end) throw nonRetryable("action.scheduler.task.backfill requires 'end'")
     const executions = await getTaskScheduler().backfillTask(taskId, { start, end })
+    const { summarizeBackfillExecutions } = await import("@/lib/scheduler/backfill")
+    const summary = summarizeBackfillExecutions(executions)
     const safeExecutions = executions.map(toWorkflowTaskExecution)
     return {
       output: {
         taskId,
         count: safeExecutions.length,
+        completed: summary.completed,
+        failed: summary.failed,
+        skipped: summary.skipped,
+        pending: summary.pending,
+        running: summary.running,
+        cancelled: summary.cancelled,
         executions: safeExecutions,
         execution: safeExecutions[0] ?? null,
       },

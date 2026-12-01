@@ -28,6 +28,7 @@ export function toUnifiedFromTaskExecution(exec: TaskExecution): UnifiedExecutio
     itemName: exec.taskName,
     status: mapTaskExecStatus(exec.status),
     startedAt: exec.startedAt.getTime(),
+    ...(exec.scheduledFor ? { scheduledFor: exec.scheduledFor.getTime() } : {}),
     finishedAt: exec.completedAt?.getTime(),
     durationMs: exec.duration,
     payload: exec.input,
@@ -41,7 +42,14 @@ export function toUnifiedFromTaskExecution(exec: TaskExecution): UnifiedExecutio
   }
 }
 
+function extractWorkflowScheduledFor(payload: unknown): number | undefined {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return undefined
+  const value = (payload as Record<string, unknown>).scheduledFor
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined
+}
+
 export function toUnifiedFromWorkflowRun(row: WorkflowRunRow): UnifiedExecutionRun {
+  const scheduledFor = extractWorkflowScheduledFor(row.triggerPayload)
   return {
     unifiedId: makeUnifiedId("workflow", row.id),
     kind: "workflow",
@@ -56,6 +64,7 @@ export function toUnifiedFromWorkflowRun(row: WorkflowRunRow): UnifiedExecutionR
     itemName: row.title ?? row.workflowSnapshot.name ?? row.workflowId,
     status: mapWorkflowStatus(row.status),
     startedAt: row.startedAt,
+    ...(scheduledFor !== undefined ? { scheduledFor } : {}),
     finishedAt: row.completedAt,
     durationMs: row.completedAt ? row.completedAt - row.startedAt : undefined,
     payload: row.triggerPayload,

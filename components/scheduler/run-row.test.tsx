@@ -102,6 +102,24 @@ describe("RunRow", () => {
     })
   })
 
+  it("shows the localized terminal reason on skipped and cancelled rows", () => {
+    const { rerender } = render(
+      <RunRow
+        run={run({ status: "cancelled", terminalReason: "interrupted-on-restart" })}
+        onOpen={jest.fn()}
+      />
+    )
+    expect(screen.getByTestId("run-row-reason")).toHaveTextContent("Interrupted by app restart")
+
+    rerender(
+      <RunRow
+        run={run({ status: "skipped", terminalReason: "overlap-skipped" })}
+        onOpen={jest.fn()}
+      />
+    )
+    expect(screen.getByTestId("run-row-reason")).toHaveTextContent("Skipped by overlap policy")
+  })
+
   it("offers Stop only on a running row when the caller can cancel", () => {
     const onCancel = jest.fn()
     const { rerender } = render(

@@ -44,6 +44,10 @@ export function useAttentionSentence(): (signal: AttentionSignal) => string {
         return t("autoPaused", { name, count: signal.count ?? 0 })
       case "wakeup-paused":
         return t(`wakeupPaused.${signal.wakeupPauseReason ?? "loop"}`, { name })
+      case "registration-failed":
+        return signal.detail
+          ? t("registrationFailedWith", { name, error: signal.detail })
+          : t("registrationFailed", { name })
       case "needs-approval":
         if (signal.tools && signal.roots) {
           return t("needsApprovalToolsAndTrust", { name, tools: signal.tools, roots: signal.roots })

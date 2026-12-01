@@ -72,6 +72,44 @@ export function useRunApprovalLine(): (request: RunApprovalRequest) => string {
   }
 }
 
+const TERMINAL_REASON_KEYS = {
+  "interrupted-on-restart": "interruptedOnRestart",
+  "overlap-skipped": "overlapSkipped",
+  "overlap-cancelled": "overlapCancelled",
+  "concurrency-blocked": "concurrencyBlocked",
+  "missed-run-skipped": "missedRunSkipped",
+  "catchup-window-expired": "catchupWindowExpired",
+  "retry-scheduled": "retryScheduled",
+  "retry-chain-active": "retryChainActive",
+  "user-cancelled": "userCancelled",
+  "scheduler-stopped": "schedulerStopped",
+  "execution-timeout": "executionTimeout",
+  "needs-approval": "needsApproval",
+  "auto-paused": "autoPaused",
+  "owned-elsewhere": "ownedElsewhere",
+  "plugin-vetoed": "pluginVetoed",
+  "once-expired": "onceExpired",
+  "max-runs-reached": "maxRunsReached",
+  ended: "ended",
+  "executor-not-found": "executorNotFound",
+  "executor-failure": "executorFailure",
+  "execution-error": "executionError",
+  "deprecated-type": "deprecatedType",
+} as const
+
+type KnownTerminalReason = keyof typeof TERMINAL_REASON_KEYS
+
+/** Localise a structured terminal reason, falling back verbatim for unknown codes. */
+export function useTerminalReasonLabel(): (reason: string) => string {
+  const t = useTranslations("scheduler.terminalReasons")
+  return (reason) => {
+    if (Object.prototype.hasOwnProperty.call(TERMINAL_REASON_KEYS, reason)) {
+      return t(TERMINAL_REASON_KEYS[reason as KnownTerminalReason])
+    }
+    return reason
+  }
+}
+
 export interface RunRowProps {
   run: UnifiedExecutionRun
   onOpen: (run: UnifiedExecutionRun) => void
@@ -109,8 +147,16 @@ export function RunRow({
   const t = useTranslations("scheduler")
   const relative = useRunRelativeTime()
   const approvalLine = useRunApprovalLine()
+  const terminalReasonLabel = useTerminalReasonLabel()
   const isRunning = run.status === "running"
   const approval = runApprovalRequest(run)
+  const dispositionReason =
+    !approval &&
+    (run.status === "skipped" || run.status === "cancelled") &&
+    run.terminalReason &&
+    run.terminalReason !== "completed"
+      ? terminalReasonLabel(run.terminalReason)
+      : null
 
   return (
     <div
@@ -169,6 +215,13 @@ export function RunRow({
               data-testid="run-row-error"
             >
               {run.error.message}
+            </span>
+          ) : dispositionReason ? (
+            <span
+              className="mt-0.5 block truncate text-[11px] text-muted-foreground"
+              data-testid="run-row-reason"
+            >
+              {dispositionReason}
             </span>
           ) : null}
         </span>

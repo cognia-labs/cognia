@@ -71,4 +71,25 @@ describe("scheduler run mappers", () => {
     expect(run).toMatchObject({ status: "failed", terminalReason: "needs-approval" })
     expect(toUnifiedFromTaskExecution(execution)).not.toHaveProperty("terminalReason")
   })
+
+  it("carries scheduledFor from both app task executions and workflow cron payloads", () => {
+    const scheduled = new Date("2026-07-16T00:00:00Z")
+    expect(toUnifiedFromTaskExecution({ ...execution, scheduledFor: scheduled }).scheduledFor).toBe(
+      scheduled.getTime()
+    )
+    expect(toUnifiedFromTaskExecution(execution)).not.toHaveProperty("scheduledFor")
+
+    const row = {
+      id: "run-2",
+      workflowId: "wf-1",
+      triggerKind: "trigger.cron",
+      triggerId: "trigger-1",
+      triggerPayload: { scheduledFor: scheduled.getTime() },
+      status: "succeeded",
+      startedAt: scheduled.getTime() + 500,
+      completedAt: scheduled.getTime() + 1_500,
+      workflowSnapshot: { name: "Digest" },
+    } as unknown as WorkflowRunRow
+    expect(toUnifiedFromWorkflowRun(row).scheduledFor).toBe(scheduled.getTime())
+  })
 })

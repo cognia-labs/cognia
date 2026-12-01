@@ -65,6 +65,10 @@ export function useAttentionLine(): (signal: AttentionSignal) => string {
         return t("row.autoPaused", { count: signal.count ?? 0 })
       case "wakeup-paused":
         return t(`row.wakeupPaused.${signal.wakeupPauseReason ?? "loop"}`)
+      case "registration-failed":
+        return signal.detail
+          ? t("row.registrationFailedWith", { error: signal.detail })
+          : t("row.registrationFailed")
       case "needs-approval":
         if (signal.tools && signal.roots) {
           return t("row.needsApprovalToolsAndTrust", { tools: signal.tools, roots: signal.roots })

@@ -3,9 +3,9 @@
  * cron-parser so cron slot math is verified end-to-end.
  */
 
-import type { ScheduledTask } from "@/types/scheduler"
+import type { ScheduledTask, TaskExecution } from "@/types/scheduler"
 
-import { BACKFILL_MAX_SLOTS, enumerateBackfillSlots } from "./backfill"
+import { BACKFILL_MAX_SLOTS, enumerateBackfillSlots, summarizeBackfillExecutions } from "./backfill"
 
 function makeTask(overrides: Partial<ScheduledTask> = {}): ScheduledTask {
   return {
@@ -171,5 +171,52 @@ describe("enumerateBackfillSlots", () => {
       "2026-06-01T01:00:00.000Z",
       "2026-06-02T01:00:00.000Z",
     ])
+  })
+})
+
+describe("summarizeBackfillExecutions (F05)", () => {
+  function exec(id: string, status: TaskExecution["status"]): TaskExecution {
+    return {
+      id,
+      taskId: "bf-task",
+      taskName: "Backfill Task",
+      taskType: "custom",
+      status,
+      retryAttempt: 0,
+      startedAt: new Date("2026-06-05T01:00:00Z"),
+      logs: [],
+    }
+  }
+
+  it("counts each execution status separately instead of treating total rows as completed", () => {
+    const executions = [exec("e1", "failed"), exec("e2", "skipped"), exec("e3", "pending")]
+    expect(summarizeBackfillExecutions(executions)).toEqual({
+      total: 3,
+      completed: 0,
+      failed: 1,
+      skipped: 1,
+      pending: 1,
+      running: 0,
+      cancelled: 0,
+      executions,
+    })
+  })
+
+  it("counts mixed completed, running, and cancelled outcomes accurately", () => {
+    const executions = [
+      exec("e1", "completed"),
+      exec("e2", "completed"),
+      exec("e3", "running"),
+      exec("e4", "cancelled"),
+    ]
+    expect(summarizeBackfillExecutions(executions)).toMatchObject({
+      total: 4,
+      completed: 2,
+      failed: 0,
+      skipped: 0,
+      pending: 0,
+      running: 1,
+      cancelled: 1,
+    })
   })
 })

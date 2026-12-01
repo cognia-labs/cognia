@@ -101,6 +101,27 @@ describe("RunDetailSheet", () => {
     expect(screen.queryByText("Backfill")).not.toBeInTheDocument()
   })
 
+  it("shows scheduledFor and localized terminalReason for missed, queued, or interrupted runs", () => {
+    const scheduledFor = Date.parse("2026-05-10T08:55:00Z")
+    render(
+      <RunDetailSheet
+        open
+        onOpenChange={() => {}}
+        run={makeRun({
+          status: "cancelled",
+          scheduledFor,
+          terminalReason: "interrupted-on-restart",
+        })}
+      />
+    )
+    expect(screen.getByTestId("run-sheet-scheduled-for")).toHaveTextContent(
+      new Date(scheduledFor).toLocaleString()
+    )
+    expect(screen.getByTestId("run-sheet-terminal-reason")).toHaveTextContent(
+      "Interrupted by app restart"
+    )
+  })
+
   it("hides the result block and shows the error block when the run failed", () => {
     render(
       <RunDetailSheet

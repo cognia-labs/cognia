@@ -83,6 +83,7 @@ import { useNowTicker } from "@/hooks/fleet/use-now-ticker"
 import { useCompactLayout } from "@/hooks/ui/use-compact-layout"
 import { AGENDA_DAYS, buildAgenda } from "@/lib/scheduler/agenda"
 import { deriveAttention, signalsForItem, type AttentionSignal } from "@/lib/scheduler/attention"
+import { emptyBackfillSummary } from "@/lib/scheduler/backfill"
 import { orderListItems } from "@/lib/scheduler/list-order"
 import { buildOutcomeCells, summarizeOutcomeCells } from "@/lib/scheduler/outcome-strip"
 import { bootstrapSchedulerSources } from "@/lib/scheduler/sources/bootstrap"
@@ -813,9 +814,17 @@ function MobileSchedulerBody() {
         onOpenChange={setShowBackfillDialog}
         task={selectedAppTask ?? null}
         onBackfill={(range) => {
-          if (!selectedAppTask) return Promise.resolve(0)
+          if (!selectedAppTask) return Promise.resolve(emptyBackfillSummary())
           return backfillTask(selectedAppTask.id, range)
         }}
+        onOpenRun={
+          selectedAppTask
+            ? (executionId) =>
+                selection.openRun(
+                  makeUnifiedId(unifiedKindForTaskType(selectedAppTask.type), executionId)
+                )
+            : undefined
+        }
       />
 
       <TaskDependencyDialog

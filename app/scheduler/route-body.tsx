@@ -39,6 +39,7 @@ import { useCompactLayout } from "@/hooks/ui/use-compact-layout"
 import { usePlaceNewItem } from "@/hooks/remote-host/use-place-new-item"
 import { AGENDA_DAYS, buildAgenda } from "@/lib/scheduler/agenda"
 import { deriveAttention, signalsForItem, type AttentionSignal } from "@/lib/scheduler/attention"
+import { emptyBackfillSummary } from "@/lib/scheduler/backfill"
 import { orderListItems } from "@/lib/scheduler/list-order"
 import { buildOutcomeCells } from "@/lib/scheduler/outcome-strip"
 import { bootstrapSchedulerSources } from "@/lib/scheduler/sources/bootstrap"
@@ -1037,9 +1038,17 @@ function SchedulerPageBody() {
         onOpenChange={setShowBackfillDialog}
         task={selectedAppTask ?? null}
         onBackfill={(range) => {
-          if (!selectedAppTask) return Promise.resolve(0)
+          if (!selectedAppTask) return Promise.resolve(emptyBackfillSummary())
           return backfillTask(selectedAppTask.id, range)
         }}
+        onOpenRun={
+          selectedAppTask
+            ? (executionId) =>
+                selection.openRun(
+                  makeUnifiedId(unifiedKindForTaskType(selectedAppTask.type), executionId)
+                )
+            : undefined
+        }
       />
 
       <PlaceNewItemDialog placement={placement} onChanged={refresh} />

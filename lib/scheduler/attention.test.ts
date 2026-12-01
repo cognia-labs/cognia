@@ -175,6 +175,27 @@ describe("itemAttention", () => {
     expect(signal).toMatchObject({ kind: "last-run-failed", severity: "critical" })
   })
 
+  it("reports a critical registration-failed signal when trigger registration failed (F02)", () => {
+    const signal = itemAttention(
+      item("workflow", "w", {
+        status: "unknown",
+        registration: {
+          configuredStatus: "active",
+          state: "failed",
+          error: "cron daemon unreachable",
+          recordedAt: 10,
+        },
+      }),
+      { hostSupport: supported }
+    )
+    expect(signal).toMatchObject({
+      id: "registration-failed:workflow:w",
+      kind: "registration-failed",
+      severity: "critical",
+      detail: "cron daemon unreachable",
+    })
+  })
+
   it("reports a task whose last terminal outcome left an error", () => {
     const signal = itemAttention(item("app", "a"), {
       task: task("a", { lastTerminalReason: "execution-timeout", lastError: "took too long" }),

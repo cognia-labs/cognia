@@ -3,12 +3,10 @@
  * This package does not persist health across process restarts; startup
  * reconciliation rebuilds registration outcomes from authoritative workflows.
  *
- * Intentionally without a reader yet (convergence 0b B2): people learn of a
- * failed registration from the editor's save toast and of a failed boot
- * re-registration from the reconciliation log, and the warn-once of a lagging
- * mirror reads `recordMirrorPersistFailure`'s return. `getWorkflowTriggerHealth`
- * and `subscribeWorkflowTriggerHealth` are the feed for the host status
- * surface ADR-0250 phase 1 adds; until then nothing renders them.
+ * `getWorkflowTriggerHealth` and `subscribeWorkflowTriggerHealth` feed the
+ * Scheduler's workflow source (`lib/scheduler/sources/workflow-source.ts`) so
+ * failed registrations drop out of `active` status, clear projected next-run
+ * times, and surface in the Scheduler workbench's attention and detail panes.
  */
 export interface TriggerRegistrationOutcome {
   workflowId: string

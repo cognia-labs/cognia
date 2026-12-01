@@ -114,6 +114,12 @@ describe("SchedulerListRow", () => {
       ["wakeup-paused", { wakeupPauseReason: "loop" }, "Paused itself: looping between agents"],
       ["wakeup-paused", { wakeupPauseReason: "rate" }, "Paused itself: fired too often"],
       ["wakeup-paused", { wakeupPauseReason: "issue-closed" }, "Stopped: its issue finished"],
+      ["registration-failed", {}, "Trigger registration failed"],
+      [
+        "registration-failed",
+        { detail: "daemon down" },
+        "Trigger registration failed: daemon down",
+      ],
       ["last-run-failed", {}, "Last run failed"],
       ["last-run-failed", { detail: "boom" }, "Last run failed: boom"],
       ["unsupported-type", {}, "Cannot run on this host"],

@@ -33,7 +33,16 @@ const refreshMock = jest.fn(async () => undefined)
 const cancelExecutionMock = jest.fn(async () => ({ cancelled: true }))
 const loadMoreExecutionsMock = jest.fn()
 const cloneTaskMock = jest.fn(async () => ({ id: "copy", name: "Nightly (copy)", type: "chat" }))
-const backfillTaskMock = jest.fn(async () => 3)
+const backfillTaskMock = jest.fn(async () => ({
+  total: 3,
+  completed: 3,
+  failed: 0,
+  skipped: 0,
+  pending: 0,
+  running: 0,
+  cancelled: 0,
+  executions: [],
+}))
 const refreshSystemMock = jest.fn(async () => undefined)
 
 const executionsRef: { current: unknown[] } = { current: [] }

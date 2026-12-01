@@ -32,7 +32,7 @@ import { runApprovalRequest, type UnifiedExecutionRun } from "@/types/scheduler/
 
 import { KindIcon } from "./kind-visuals"
 import { RunArtifactLinks } from "./run-artifact-links"
-import { RunOutcomePill } from "./run-row"
+import { RunOutcomePill, useTerminalReasonLabel } from "./run-row"
 import { RunPhaseBreakdown } from "./run-phase-breakdown"
 
 /**
@@ -113,6 +113,7 @@ export function RunDetailSheet({
   const t = useTranslations("scheduler")
   const tSheet = useTranslations("scheduler.runSheet")
   const tApproval = useTranslations("scheduler.approval")
+  const terminalReasonLabel = useTerminalReasonLabel()
   const [showLogs, setShowLogs] = useState(false)
   const [showStack, setShowStack] = useState(false)
 
@@ -232,6 +233,13 @@ export function RunDetailSheet({
               {t("timing")}
             </h3>
             <FactList>
+              {run.scheduledFor !== undefined ? (
+                <FactRow label={tSheet("scheduledFor")}>
+                  <span data-testid="run-sheet-scheduled-for">
+                    {new Date(run.scheduledFor).toLocaleString()}
+                  </span>
+                </FactRow>
+              ) : null}
               <FactRow label={t("startedAt")}>{new Date(run.startedAt).toLocaleString()}</FactRow>
               <FactRow label={t("finishedAt")}>
                 {run.finishedAt
@@ -241,6 +249,13 @@ export function RunDetailSheet({
               <FactRow label={t("duration")}>
                 {run.status === "running" ? tSheet("stillRunning") : formatDuration(run.durationMs)}
               </FactRow>
+              {run.terminalReason && run.terminalReason !== "completed" ? (
+                <FactRow label={tSheet("outcomeReason")}>
+                  <span data-testid="run-sheet-terminal-reason">
+                    {terminalReasonLabel(run.terminalReason)}
+                  </span>
+                </FactRow>
+              ) : null}
             </FactList>
             {run.phases && run.phases.length > 0 ? <RunPhaseBreakdown phases={run.phases} /> : null}
           </section>

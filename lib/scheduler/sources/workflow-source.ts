@@ -35,6 +35,11 @@ import {
   isWorkflowTriggerPaused,
   setWorkflowTriggerPaused,
 } from "@/lib/workflow/runtime/trigger-pauses"
+import {
+  getWorkflowTriggerHealth,
+  subscribeWorkflowTriggerHealth,
+  type TriggerRegistrationOutcome,
+} from "@/lib/workflow/runtime/trigger-registration-health"
 import type { VisualWorkflow, WorkflowNode, WorkflowRunRow } from "@/types/workflow/visual"
 import {
   makeUnifiedId,
@@ -70,6 +75,36 @@ export interface WorkflowScheduleEntry {
   published: boolean
   /** Operator pause override on the published trigger. */
   paused: boolean
+  /** Latest runtime daemon registration health observed on this host, when known. */
+  registration?: TriggerRegistrationOutcome
+}
+
+function indexRegistrationHealth(
+  registrations: readonly TriggerRegistrationOutcome[]
+): Map<string, TriggerRegistrationOutcome> {
+  const byKey = new Map<string, TriggerRegistrationOutcome>()
+  for (const outcome of registrations) {
+    byKey.set(workflowScheduleSourceId(outcome.workflowId, outcome.triggerId), outcome)
+  }
+  return byKey
+}
+
+function attachRegistrationHealth(
+  entry: WorkflowScheduleEntry,
+  byKey: ReadonlyMap<string, TriggerRegistrationOutcome>
+): WorkflowScheduleEntry {
+  if (entry.registration) return entry
+  const outcome = byKey.get(workflowScheduleSourceId(entry.workflowId, entry.triggerId))
+  return outcome ? { ...entry, registration: outcome } : entry
+}
+
+function extractProjectionFailure(result: unknown): string | null {
+  if (!result || typeof result !== "object") return null
+  const candidate = result as { ok?: unknown; error?: unknown }
+  if (candidate.ok !== false) return null
+  return typeof candidate.error === "string" && candidate.error.trim().length > 0
+    ? candidate.error
+    : "Failed to sync workflow trigger registration with the runtime"
 }
 
 function cronNodes(nodes: readonly WorkflowNode[]): WorkflowNode[] {
@@ -174,6 +209,8 @@ export interface WorkflowSourceDeps {
   run?: (input: WorkflowRunInput) => Promise<unknown>
   observe?: (querier: () => Promise<WorkflowScheduleEntry[]>) => WorkflowRawObservable
   listRuns?: (limit: number) => Promise<WorkflowRunRow[]>
+  getRegistrationHealth?: () => { registrations: TriggerRegistrationOutcome[] }
+  subscribeRegistrationHealth?: (listener: () => void) => () => void
   now?: () => number
 }
 
@@ -202,15 +239,25 @@ export function createWorkflowSource(
   const listRuns =
     deps.listRuns ??
     ((limit: number) => getDb().workflowRuns.orderBy("startedAt").reverse().limit(limit).toArray())
+  const getRegistrationHealth = deps.getRegistrationHealth ?? getWorkflowTriggerHealth
+  const subscribeRegistrationHealth =
+    deps.subscribeRegistrationHealth ?? subscribeWorkflowTriggerHealth
   const now = deps.now ?? Date.now
-  const toItem = (entry: WorkflowScheduleEntry) => toUnifiedTrigger(entry, now())
+  const mapRows = (rows: WorkflowScheduleEntry[]) => {
+    const byKey = indexRegistrationHealth(getRegistrationHealth().registrations)
+    const timestamp = now()
+    return rows.map((entry) => toUnifiedTrigger(attachRegistrationHealth(entry, byKey), timestamp))
+  }
 
   async function find(sourceId: string): Promise<WorkflowScheduleEntry | undefined> {
     const key = parseWorkflowScheduleSourceId(sourceId)
     if (!key) return undefined
-    return (await list()).find(
+    const found = (await list()).find(
       (entry) => entry.workflowId === key.workflowId && entry.triggerId === key.triggerId
     )
+    if (!found) return undefined
+    const byKey = indexRegistrationHealth(getRegistrationHealth().registrations)
+    return attachRegistrationHealth(found, byKey)
   }
 
   /** A pause is an override on what runs: a draft-only schedule has nothing to pause. */
@@ -229,15 +276,27 @@ export function createWorkflowSource(
     kind: "workflow",
 
     subscribe(observer: ScheduledItemSourceObserver): ScheduledItemSubscription {
+      let latestRows: WorkflowScheduleEntry[] | null = null
       const sub = observe(list).subscribe({
-        next: (rows: WorkflowScheduleEntry[]) => observer.next(rows.map(toItem)),
+        next: (rows: WorkflowScheduleEntry[]) => {
+          latestRows = rows
+          observer.next(mapRows(rows))
+        },
         error: (err: unknown) => observer.error?.(err),
       })
-      return { unsubscribe: () => sub.unsubscribe() }
+      const unsubscribeHealth = subscribeRegistrationHealth(() => {
+        if (latestRows !== null) observer.next(mapRows(latestRows))
+      })
+      return {
+        unsubscribe: () => {
+          unsubscribeHealth()
+          sub.unsubscribe()
+        },
+      }
     },
 
     async list(): Promise<UnifiedScheduledItem[]> {
-      return (await list()).map(toItem)
+      return mapRows(await list())
     },
 
     async listRuns(limit) {
@@ -246,7 +305,7 @@ export function createWorkflowSource(
 
     async get(sourceId: string): Promise<UnifiedScheduledItem | undefined> {
       const entry = await find(sourceId)
-      return entry ? toItem(entry) : undefined
+      return entry ? toUnifiedTrigger(entry, now()) : undefined
     },
 
     create(): Promise<UnifiedScheduledItem> {
@@ -260,7 +319,9 @@ export function createWorkflowSource(
       if (typeof input.cron === "string") throw new WorkflowSourceWriteNotSupportedError("update")
       if (typeof input.enabled !== "boolean") return
       const entry = await publishedOrThrow(sourceId)
-      await setPaused(entry.workflowId, entry.triggerId, !input.enabled)
+      const result = await setPaused(entry.workflowId, entry.triggerId, !input.enabled)
+      const failure = extractProjectionFailure(result)
+      if (failure) throw new Error(failure)
     },
 
     delete(): Promise<void> {
@@ -287,8 +348,10 @@ export function toUnifiedTrigger(
   entry: WorkflowScheduleEntry,
   now: number = Date.now()
 ): UnifiedScheduledItem {
+  const configuredStatus = configuredWorkflowStatus(entry)
+  const registrationFailed = entry.published && entry.registration?.status === "failed"
   const next =
-    entry.published && !entry.paused && entry.cron
+    entry.published && !entry.paused && !registrationFailed && entry.cron
       ? getNextCronTime(entry.cron, new Date(now), entry.timezone)
       : null
   return {
@@ -319,10 +382,26 @@ export function toUnifiedTrigger(
       edit: false, // edit happens in the workflow editor
       delete: false,
     },
+    ...(entry.published && entry.registration
+      ? {
+          registration: {
+            configuredStatus,
+            state: entry.registration.status,
+            ...(entry.registration.error ? { error: entry.registration.error } : {}),
+            recordedAt: entry.registration.recordedAt,
+          },
+        }
+      : {}),
   }
+}
+
+function configuredWorkflowStatus(entry: WorkflowScheduleEntry): "active" | "paused" | "disabled" {
+  if (!entry.published) return "disabled"
+  return entry.paused ? "paused" : "active"
 }
 
 function mapWorkflowStatus(entry: WorkflowScheduleEntry): UnifiedItemStatus {
   if (!entry.published) return "disabled"
+  if (entry.registration?.status === "failed") return "unknown"
   return entry.paused ? "paused" : "active"
 }

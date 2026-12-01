@@ -17,7 +17,16 @@ const meta = {
   args: {
     open: true,
     onOpenChange: fn(),
-    onBackfill: fn(async () => 12),
+    onBackfill: fn(async () => ({
+      total: 12,
+      completed: 12,
+      failed: 0,
+      skipped: 0,
+      pending: 0,
+      running: 0,
+      cancelled: 0,
+      executions: [],
+    })),
   },
 } satisfies Meta<typeof BackfillDialog>
 

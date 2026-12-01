@@ -9,7 +9,26 @@ jest.mock("next-intl", () => ({
 }))
 
 import { BackfillDialog } from "./backfill-dialog"
-import type { ScheduledTask } from "@/types/scheduler"
+import { emptyBackfillSummary, type BackfillSummary } from "@/lib/scheduler/backfill"
+import type { ScheduledTask, TaskExecution } from "@/types/scheduler"
+
+function makeExecution(id: string, status: TaskExecution["status"]): TaskExecution {
+  return {
+    id,
+    taskId: "bf-1",
+    taskName: "Backfill Task",
+    taskType: "custom",
+    status,
+    retryAttempt: 0,
+    scheduledFor: new Date("2026-02-01T01:00:00"),
+    startedAt: new Date("2026-02-01T01:00:00"),
+    logs: [],
+  }
+}
+
+function makeSummary(overrides: Partial<BackfillSummary> = {}): BackfillSummary {
+  return { ...emptyBackfillSummary(), ...overrides }
+}
 
 function buildTask(overrides: Partial<ScheduledTask> = {}): ScheduledTask {
   return {
@@ -40,7 +59,7 @@ describe("BackfillDialog", () => {
         open
         onOpenChange={onOpenChange}
         task={buildTask()}
-        onBackfill={jest.fn(async () => 0)}
+        onBackfill={jest.fn(async () => makeSummary())}
       />
     )
 
@@ -61,7 +80,7 @@ describe("BackfillDialog", () => {
         open
         onOpenChange={onOpenChange}
         task={buildTask()}
-        onBackfill={jest.fn(async () => 0)}
+        onBackfill={jest.fn(async () => makeSummary())}
       />
     )
 
@@ -82,7 +101,7 @@ describe("BackfillDialog", () => {
         open
         onOpenChange={onOpenChange}
         task={buildTask()}
-        onBackfill={jest.fn(async () => 0)}
+        onBackfill={jest.fn(async () => makeSummary())}
       />
     )
 
@@ -103,7 +122,7 @@ describe("BackfillDialog", () => {
         open
         onOpenChange={onOpenChange}
         task={buildTask({ trigger: { type: "event", eventType: "custom" } })}
-        onBackfill={jest.fn(async () => 0)}
+        onBackfill={jest.fn(async () => makeSummary())}
       />
     )
     expect(screen.getByTestId("backfill-validation")).toHaveTextContent(
@@ -111,8 +130,13 @@ describe("BackfillDialog", () => {
     )
   })
 
-  it("runs the backfill and reports success", async () => {
-    const onBackfill = jest.fn(async () => 24)
+  it("runs the backfill and reports success only when every requested slot completed", async () => {
+    const onBackfill = jest.fn(async () =>
+      makeSummary({
+        total: 24,
+        completed: 24,
+      })
+    )
     render(
       <BackfillDialog open onOpenChange={onOpenChange} task={buildTask()} onBackfill={onBackfill} />
     )
@@ -128,6 +152,83 @@ describe("BackfillDialog", () => {
     await waitFor(() => expect(screen.getByTestId("backfill-result")).toBeInTheDocument())
     expect(onBackfill).toHaveBeenCalledWith({ start: expect.any(Date), end: expect.any(Date) })
     expect(screen.getByTestId("backfill-result")).toHaveTextContent("backfill.success")
+    expect(screen.getByTestId("backfill-result")).toHaveAttribute("data-tone", "success")
+  })
+
+  it("distinguishes failed, skipped, and queued rows instead of reporting them as completed (F05)", async () => {
+    const executions = [
+      makeExecution("e-fail", "failed"),
+      makeExecution("e-skip", "skipped"),
+      makeExecution("e-pend", "pending"),
+    ]
+    const onOpenRun = jest.fn()
+    const onBackfill = jest.fn(async () =>
+      makeSummary({
+        total: 3,
+        completed: 0,
+        failed: 1,
+        skipped: 1,
+        pending: 1,
+        executions,
+      })
+    )
+    render(
+      <BackfillDialog
+        open
+        onOpenChange={onOpenChange}
+        task={buildTask({ trigger: { type: "interval", intervalMs: 8 * 3_600_000 } })}
+        onBackfill={onBackfill}
+        onOpenRun={onOpenRun}
+      />
+    )
+
+    fireEvent.change(screen.getByTestId("backfill-start-date"), {
+      target: { value: "2026-02-01" },
+    })
+    fireEvent.change(screen.getByTestId("backfill-end-date"), {
+      target: { value: "2026-02-01" },
+    })
+    fireEvent.click(screen.getByTestId("backfill-confirm"))
+
+    await waitFor(() => expect(screen.getByTestId("backfill-result")).toBeInTheDocument())
+    const result = screen.getByTestId("backfill-result")
+    expect(result).not.toHaveTextContent("backfill.success")
+    expect(result).toHaveAttribute("data-tone", "error")
+    const breakdown = screen.getByTestId("backfill-breakdown")
+    expect(breakdown).toHaveTextContent("backfill.counts.accepted")
+    expect(breakdown).toHaveTextContent("backfill.counts.completed")
+    expect(breakdown).toHaveTextContent("backfill.counts.failed")
+    expect(breakdown).toHaveTextContent("backfill.counts.skipped")
+    expect(breakdown).toHaveTextContent("backfill.counts.pending")
+
+    fireEvent.click(screen.getByTestId("backfill-open-run-e-fail"))
+    expect(onOpenRun).toHaveBeenCalledWith("e-fail")
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it("reports when a backfill batch stops early before processing all requested slots", async () => {
+    const onBackfill = jest.fn(async () =>
+      makeSummary({
+        total: 1,
+        completed: 1,
+        executions: [makeExecution("e-1", "completed")],
+      })
+    )
+    render(
+      <BackfillDialog open onOpenChange={onOpenChange} task={buildTask()} onBackfill={onBackfill} />
+    )
+
+    fireEvent.change(screen.getByTestId("backfill-start-date"), {
+      target: { value: "2026-02-01" },
+    })
+    fireEvent.change(screen.getByTestId("backfill-end-date"), {
+      target: { value: "2026-02-01" },
+    })
+    fireEvent.click(screen.getByTestId("backfill-confirm"))
+
+    await waitFor(() => expect(screen.getByTestId("backfill-result")).toBeInTheDocument())
+    expect(screen.getByTestId("backfill-result")).toHaveTextContent("backfill.stoppedEarly")
+    expect(screen.getByTestId("backfill-result")).toHaveAttribute("data-tone", "warning")
   })
 
   it("surfaces backfill errors", async () => {

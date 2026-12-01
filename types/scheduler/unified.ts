@@ -35,6 +35,21 @@ export type ScheduledItemKind = (typeof SCHEDULED_ITEM_KINDS)[number]
 
 export type UnifiedItemStatus = "active" | "paused" | "disabled" | "expired" | "unknown"
 
+export type UnifiedItemRegistrationState = "registered" | "unregistered" | "skipped" | "failed"
+
+/**
+ * Runtime registration health for sources whose persisted configuration is
+ * projected into an external or native daemon (e.g. workflow cron triggers).
+ */
+export interface UnifiedItemRegistrationHealth {
+  /** Status derived from persisted configuration / publication alone. */
+  configuredStatus: "active" | "paused" | "disabled"
+  /** Latest registration outcome observed on this host. */
+  state: UnifiedItemRegistrationState
+  error?: string
+  recordedAt?: number
+}
+
 /**
  * Trigger summary normalized across sources. Sources may populate any subset;
  * the UI renders whatever is present (cron expression preferred when known).
@@ -137,6 +152,11 @@ export interface UnifiedScheduledItem {
    * says where it runs instead.
    */
   owner?: ItemOwnerRemoteHost
+  /**
+   * Runtime registration health when a source tracks daemon registration
+   * separately from persisted configuration.
+   */
+  registration?: UnifiedItemRegistrationHealth
 }
 
 /** What a placeholder may do here: nothing. The host's device page takes it back. */

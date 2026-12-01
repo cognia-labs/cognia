@@ -40,8 +40,14 @@ export {
   matchesCronExpression,
 } from "./cron-parser"
 
-// Backfill (slot enumeration is reused by the UI preview)
-export { enumerateBackfillSlots, BACKFILL_MAX_SLOTS } from "./backfill"
+// Backfill (slot enumeration and outcome summary are reused by the UI and store)
+export {
+  enumerateBackfillSlots,
+  summarizeBackfillExecutions,
+  emptyBackfillSummary,
+  BACKFILL_MAX_SLOTS,
+  type BackfillSummary,
+} from "./backfill"
 
 // Runtime policy helpers
 export {
