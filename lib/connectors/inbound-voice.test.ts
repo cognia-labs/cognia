@@ -1,0 +1,149 @@
+import type { MessageSegment } from "@/types/connectors/segment"
+
+import {
+  extractInlineVoicePayload,
+  hasTranscribableInboundVoice,
+  maybeTranscribeInboundVoiceSegments,
+  resolveInboundVoiceTranscriptionTarget,
+} from "./inbound-voice"
+
+describe("inbound voice fallback transcription (PG6)", () => {
+  const sampleB64 = Buffer.from("fake-audio-bytes").toString("base64")
+
+  it("detects voice segments with inline base64 or data URLs lacking a transcript", () => {
+    const withDataUrl: MessageSegment = {
+      type: "voice",
+      url: `data:audio/ogg;base64,${sampleB64}`,
+    }
+    const alreadyTranscribed: MessageSegment = {
+      type: "voice",
+      url: `data:audio/ogg;base64,${sampleB64}`,
+      transcript: "already recognized",
+    }
+    const remoteOnly: MessageSegment = {
+      type: "voice",
+      url: "https://cdn.example.com/voice.ogg",
+    }
+
+    expect(hasTranscribableInboundVoice([withDataUrl])).toBe(true)
+    expect(hasTranscribableInboundVoice([alreadyTranscribed])).toBe(false)
+    expect(hasTranscribableInboundVoice([remoteOnly])).toBe(false)
+    expect(extractInlineVoicePayload(withDataUrl)?.mimeType).toBe("audio/ogg")
+  })
+
+  it("blocks cloud transcription under local_extract_only policy", async () => {
+    const target = resolveInboundVoiceTranscriptionTarget({
+      mediaModelPolicy: "local_extract_only",
+      preferredProviderId: "openai",
+    })
+    expect(target).toBeNull()
+
+    const execute = jest.fn()
+    const seg: MessageSegment = {
+      type: "voice",
+      url: `data:audio/ogg;base64,${sampleB64}`,
+    }
+    await maybeTranscribeInboundVoiceSegments([seg], {
+      target: { providerId: "openai", modelId: "gpt-transcribe", isLocal: false },
+      mediaModelPolicy: "local_extract_only",
+      executor: { execute },
+    })
+    expect(execute).not.toHaveBeenCalled()
+    expect(seg.transcript).toBeUndefined()
+  })
+
+  it("transcodes SILK to WAV, calls transcription.create, sets transcript, and meters usage when granted", async () => {
+    const target = resolveInboundVoiceTranscriptionTarget({
+      mediaModelPolicy: "allow_cloud_binary",
+      preferredProviderId: "openai",
+      grantedProviders: ["openai"],
+    })
+    expect(target).toEqual({
+      providerId: "openai",
+      modelId: "gpt-transcribe",
+      isLocal: false,
+    })
+
+    const wavBytes = new Uint8Array([82, 73, 70, 70])
+    const transcode = jest.fn(async () => ({
+      bytes: wavBytes,
+      mimeType: "audio/wav" as const,
+      sampleRate: 24000 as const,
+      channels: 1 as const,
+      durationSec: 2,
+    }))
+    const execute = jest.fn(async () => ({
+      ok: true as const,
+      operationId: "transcription.create" as const,
+      providerId: "openai",
+      support: "supported" as const,
+      output: { text: "  Please check the release checklist  " },
+    }))
+    const recordUsage = jest.fn(async () => undefined)
+
+    const seg = {
+      type: "voice" as const,
+      url: "wxmedia://voice-1",
+      mimeType: "audio/silk",
+      dataBase64: sampleB64,
+    } as MessageSegment
+
+    await maybeTranscribeInboundVoiceSegments([seg], {
+      target,
+      mediaModelPolicy: "allow_cloud_binary",
+      executor: { execute: execute as never },
+      transcode,
+      recordUsage: recordUsage as never,
+      adapterId: "wecom-1",
+    })
+
+    expect(transcode).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source: { mimeType: "audio/silk" },
+        target: "wav",
+      })
+    )
+    expect(execute).toHaveBeenCalledWith(
+      expect.objectContaining({
+        operationId: "transcription.create",
+        providerId: "openai",
+        input: {
+          model: "gpt-transcribe",
+          audio: { bytes: wavBytes, mimeType: "audio/wav" },
+        },
+      })
+    )
+    expect(seg.type === "voice" ? seg.transcript : undefined).toBe(
+      "Please check the release checklist"
+    )
+    expect(recordUsage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        surface: "connector",
+        scopeId: "wecom-1",
+        allowEmpty: true,
+      })
+    )
+  })
+
+  it("absorbs transcription errors without blocking delivery and reports via onError", async () => {
+    const onError = jest.fn()
+    const execute = jest.fn(async () => ({
+      ok: false as const,
+      failure: { code: "provider_error", message: "ASR upstream down" },
+    }))
+    const seg: MessageSegment = {
+      type: "voice",
+      url: `data:audio/wav;base64,${sampleB64}`,
+    }
+
+    await maybeTranscribeInboundVoiceSegments([seg], {
+      target: { providerId: "openai", modelId: "gpt-transcribe", isLocal: false },
+      mediaModelPolicy: "allow_cloud_binary",
+      executor: { execute: execute as never },
+      onError,
+    })
+
+    expect(seg.transcript).toBeUndefined()
+    expect(onError).toHaveBeenCalledTimes(1)
+  })
+})

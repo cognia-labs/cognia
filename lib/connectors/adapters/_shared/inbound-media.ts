@@ -81,6 +81,11 @@ type InlineImageSegment = Extract<MessageSegment, { type: "image" }> & {
   mimeType?: string
 }
 
+/** Voice segment widened with inline byte fields for fallback transcription (PG6). */
+type InlineVoiceSegment = Extract<MessageSegment, { type: "voice" }> & {
+  dataBase64?: string
+}
+
 /** What it takes to download one segment's bytes. */
 export interface InboundMediaSource {
   url: string
@@ -128,6 +133,22 @@ export interface InboundMediaPlan {
    * one that arrived inside a message.
    */
   allowPrivateHost?: (url: string) => boolean
+  /**
+   * Optional voice-note enrichment hook (PG6). When provided, untexted `voice`
+   * segments without inline bytes are fetched through the same encrypted cache
+   * so `runInboundVoiceTranscription` can transcribe them under media policy.
+   */
+  voice?: {
+    ref: (
+      seg: Extract<MessageSegment, { type: "voice" }>,
+      event: NormalizedInboundEvent
+    ) => string | undefined
+    source: (
+      seg: Extract<MessageSegment, { type: "voice" }>,
+      event: NormalizedInboundEvent
+    ) => InboundMediaSource | undefined | Promise<InboundMediaSource | undefined>
+    defaultMime?: string
+  }
 }
 
 export interface InboundMediaDeps {
@@ -248,9 +269,20 @@ function defaultExtractor(label: string) {
 function targetsOf(
   event: NormalizedInboundEvent,
   plan: InboundMediaPlan
-): Array<{ seg: EnrichableSegment; ref: string }> {
-  const targets: Array<{ seg: EnrichableSegment; ref: string }> = []
+): Array<{ seg: EnrichableSegment | Extract<MessageSegment, { type: "voice" }>; ref: string }> {
+  const targets: Array<{
+    seg: EnrichableSegment | Extract<MessageSegment, { type: "voice" }>
+    ref: string
+  }> = []
   for (const seg of event.segments) {
+    if (seg.type === "voice") {
+      if (!plan.voice) continue
+      const voice = seg as InlineVoiceSegment
+      if (voice.transcript?.trim() || voice.dataBase64 || voice.url.startsWith("data:")) continue
+      const ref = plan.voice.ref(seg, event)
+      if (ref) targets.push({ seg, ref })
+      continue
+    }
     if (seg.type !== "image" && seg.type !== "file") continue
     // Already enriched — an adapter that inlines bytes at parse time (WeCom,
     // WeChat) must not pay for a second download.
@@ -366,7 +398,10 @@ export async function enrichInboundMedia(
       let bytes = await readAttachment(adapterId, ref, maxBytes)
       let resolvedMime: string | undefined
       if (!bytes) {
-        const source = await plan.source(seg, event)
+        const source =
+          seg.type === "voice"
+            ? await plan.voice?.source(seg, event)
+            : await plan.source(seg, event)
         if (!source) continue
         // The floor every plan passes through — see `isPublicHttpUrl`.
         if (!isPublicHttpUrl(source.url) && !plan.allowPrivateHost?.(source.url)) continue
@@ -392,6 +427,13 @@ export async function enrichInboundMedia(
         resolvedMime ??
         plan.defaultImageMime ??
         "image/png"
+
+      if (seg.type === "voice") {
+        const voice = seg as InlineVoiceSegment
+        voice.dataBase64 = bytes
+        voice.mimeType = voice.mimeType ?? resolvedMime ?? plan.voice?.defaultMime ?? "audio/ogg"
+        continue
+      }
 
       if (seg.type === "image") {
         const img = seg as InlineImageSegment

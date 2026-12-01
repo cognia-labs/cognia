@@ -84,6 +84,7 @@ import {
 import { appendAudit } from "./audit"
 import { inboundReplyLookupIds } from "./inbound-reply-to"
 import { runInboundOcr, hasOcrableInboundImage } from "./inbound-ocr"
+import { hasTranscribableInboundVoice, runInboundVoiceTranscription } from "./inbound-voice"
 import {
   evaluatePolicy,
   rateBucketKey,
@@ -1040,6 +1041,21 @@ export class ConnectorBus {
       hasOcrableInboundImage(event.segments)
     ) {
       await runInboundOcr(event).catch(() => undefined)
+    }
+
+    // Fallback transcription for untexted voice notes under mediaModelPolicy (PG6).
+    if (hasTranscribableInboundVoice(event.segments)) {
+      const voicePolicy = resolveMediaModelPolicy({
+        adapter: adapterRow,
+        override,
+        adapterDefaultProvider: adapterRow.defaultProvider,
+        now,
+      })
+      await runInboundVoiceTranscription(event, {
+        mediaModelPolicy: voicePolicy,
+        preferredProviderId: override?.providerOverride ?? adapterRow.defaultProvider,
+        grantedProviders: override?.mediaModelGrant?.providers,
+      }).catch(() => undefined)
     }
 
     // ── Step 3.5: lifecycle auto-reopen (CRM, schema v83) ─────────────────────

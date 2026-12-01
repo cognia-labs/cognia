@@ -597,4 +597,23 @@ describe("enrichInboundMedia — a picture sent as a document", () => {
 
     expect(h.readAttachment).not.toHaveBeenCalled()
   })
+
+  it("caches and inlines voice bytes when plan.voice is configured and transcript is absent (PG6)", async () => {
+    const h = harness({
+      voice: {
+        ref: (seg) => (seg.url ? stableMediaRef("voice", seg.url) : undefined),
+        source: (seg) => ({ url: seg.url, mimeType: "audio/ogg" }),
+      },
+    })
+    h.readAttachment.mockResolvedValueOnce(null).mockResolvedValue("T2dnUw==")
+    const e = makeEvent([{ type: "voice", url: "https://cdn.example.com/v1.ogg" }])
+
+    await enrichInboundMedia(e, h.plan, h.deps)
+
+    expect(e.segments[0]).toMatchObject({
+      type: "voice",
+      dataBase64: "T2dnUw==",
+      mimeType: "audio/ogg",
+    })
+  })
 })
