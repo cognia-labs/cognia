@@ -5,6 +5,7 @@ import type { ProcessSandboxScope } from "../../../platform/process/exec.ts"
 import type { HostRpcCaller, SessionBgShellRegistry } from "../../state/host-background-shells.ts"
 import type { BackgroundDelivery } from "../../state/background-shells.ts"
 import type { ReadTracker } from "../../state/read-tracker.ts"
+import type { BashSpillStore } from "../../state/bash-spill.ts"
 import type { VerificationBudget } from "../../../shared/verification-budget.ts"
 
 /** The slice of an LSP resolver the post-write diagnostics read. */
@@ -42,4 +43,6 @@ export interface CoreFileToolContext {
   sessionId?: string | undefined
   /** The conversation its agent-started jobs and monitors report into (ADR-0249). */
   delivery?: BackgroundDelivery | undefined
+  /** Session-scoped spill log store shared by `bash`, `verification_batch`, and `read`. */
+  bashSpillStore?: BashSpillStore | undefined
 }

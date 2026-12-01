@@ -8,11 +8,7 @@
 // src/policy/shell/ast-scan.ts still hard-rejects obvious destructive chaining
 // as defence-in-depth.
 
-import os from "node:os"
 import { spawn } from "node:child_process"
-import { createWriteStream } from "node:fs"
-import type { WriteStream } from "node:fs"
-import fsp from "node:fs/promises"
 import { z } from "zod"
 
 import { tool, type ToolArgs, type ToolHandlerExtra } from "../../kernel/define.ts"
@@ -32,6 +28,11 @@ import type { ShellDescriptor } from "../../../platform/process/shell.ts"
 import { detectInteractiveCommand } from "../../../policy/shell/interactive.ts"
 import { resolveToolPath } from "../../../platform/fs/paths.ts"
 import type { CoreFileToolContext } from "./context.ts"
+import {
+  getOrCreateSessionBashSpillStore,
+  type BashSpillWriter,
+  type SpillStreamFactory,
+} from "../../state/bash-spill.ts"
 import {
   GROUP_KILL,
   KILL_GRACE_MS,
@@ -194,28 +195,26 @@ export function composeBashBody({
   tail,
   total,
   fullPath,
+  retainedChars,
 }: {
   head: string
   tail: string
   total: number
   fullPath: string | null
+  retainedChars?: number | undefined
 }): { body: string; truncated: boolean } {
   if (!fullPath || total <= MAX_OUTPUT_CHARS) {
     // `tail` carries the full output when it fits the in-memory window.
     const t = tailTruncate(tail)
-    return { body: t.text, truncated: t.truncated }
+    return { body: t.text, truncated: t.truncated || total > tail.length }
   }
   const omitted = Math.max(0, total - head.length - tail.length)
-  const body =
-    `${formatRecoverableRef(fullPath, total)}\n${head}\n` +
-    `… (${omitted} characters omitted here; the file above holds them) …\n${tail}`
+  const spillCapped = typeof retainedChars === "number" && retainedChars < total
+  const note = spillCapped
+    ? `… (${omitted} characters omitted here; the file above holds the first ${retainedChars} of ${total} characters — the rest exceeded the single-file spill limit) …`
+    : `… (${omitted} characters omitted here; the file above holds them) …`
+  const body = `${formatRecoverableRef(fullPath, total, { retainedChars })}\n${head}\n${note}\n${tail}`
   return { body, truncated: true }
-}
-
-/** Temp path for spilling a single bash run's full output. */
-function bashSpillPath(): string {
-  const rand = Math.floor(Math.random() * 1e9)
-  return `${os.tmpdir()}/cognia-bash-${process.pid}-${Date.now()}-${rand}.log`
 }
 
 /** How a foreground run ended, plus what it captured. */
@@ -223,6 +222,8 @@ interface BashRun {
   head: string
   mem: string
   total: number
+  retainedChars?: number | undefined
+  spillTruncated: boolean
   fileOk: boolean
   fileCreated: boolean
   tmpPath: string
@@ -244,16 +245,21 @@ export function createBashTool({
   shell,
   spawnProcess = spawn,
   builtinProcessSandbox,
+  bashSpillStore,
+  createSpillStream,
 }: CoreFileToolContext & {
   /** Pins the shell (tests); the host's preferred shell otherwise. */
   shell?: ShellDescriptor | undefined
   /** Process creation seam for deterministic identity-continuity checks. */
   spawnProcess?: typeof spawn | undefined
+  /** Spill write-stream factory seam for backpressure and ENOSPC tests. */
+  createSpillStream?: SpillStreamFactory | undefined
 }) {
   // The shell descriptor the tool drives. Defaults to the host's preferred shell
   // (PowerShell on Windows when present); injectable so tests pin a deterministic
   // shell regardless of what the runner machine happens to have on PATH.
   const descriptor = shell ?? activeShellDescriptor()
+  const spillStore = bashSpillStore ?? getOrCreateSessionBashSpillStore(sessionId)
   async function execBash(args: ToolArgs<typeof bashShape>, extra?: ToolHandlerExtra) {
     const abortSignal =
       processSignal && extra?.signal
@@ -350,7 +356,6 @@ export function createBashTool({
       }
 
       const timeoutMs = Math.min(args.timeout ?? DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS)
-      const tmpPath = bashSpillPath()
       if (abortSignal?.aborted) {
         return toolError("interrupted by the user before the command started — it never ran")
       }
@@ -372,11 +377,11 @@ export function createBashTool({
         // waiting for input.
         child.stdin.end()
         // Keep a bounded head (frozen) + a rolling tail in memory for the
-        // preview. The full combined output is spilled to a temp file ONLY when
-        // it grows past the inline budget — most commands print far less, so we
+        // preview. Output is spilled to a private session file ONLY when it
+        // grows past the inline budget — most commands print far less, so we
         // avoid creating/writing/deleting a temp file per run. `pending` buffers
-        // the complete output until the spill file opens, then is discarded; it
-        // is bounded by MAX_OUTPUT_CHARS + one chunk, so memory stays capped.
+        // the output until the spill file opens, then is discarded; it is
+        // bounded by MAX_OUTPUT_CHARS + one chunk, so memory stays capped.
         let head = ""
         let mem = ""
         let pending = ""
@@ -387,22 +392,43 @@ export function createBashTool({
         let stopping = false
         let killTimer: ReturnType<typeof setTimeout> | null = null
         let releaseTimer: ReturnType<typeof setTimeout> | null = null
-        let fileOk = true
-        let stream: WriteStream | null = null
+        let writer: BashSpillWriter | null = null
         let spilling = false
         let fileCreated = false
+        let pipesPaused = false
+
+        const pausePipes = () => {
+          if (pipesPaused || settled) return
+          pipesPaused = true
+          child.stdout?.pause()
+          child.stderr?.pause()
+        }
+        const resumePipes = () => {
+          if (!pipesPaused) return
+          pipesPaused = false
+          child.stdout?.resume()
+          child.stderr?.resume()
+        }
+        const writeWithBackpressure = (w: BashSpillWriter, text: string) => {
+          const canContinue = w.write(text)
+          if (!canContinue) {
+            pausePipes()
+            w.onceDrain(resumePipes)
+          }
+        }
         const openSpill = () => {
           spilling = true // never attempt to open twice, even on failure
           try {
-            stream = createWriteStream(tmpPath)
-            stream.on("error", () => {
-              fileOk = false
-            })
+            writer = spillStore.createSpillWriter({ createStream: createSpillStream })
             fileCreated = true
-            stream.write(pending)
+            writer.onError(() => {
+              resumePipes()
+            })
+            if (writer.isOk()) {
+              writeWithBackpressure(writer, pending)
+            }
           } catch {
-            fileOk = false
-            stream = null
+            writer = null
           }
           pending = "" // freed whether the open succeeded or not
         }
@@ -420,12 +446,8 @@ export function createBashTool({
           if (!spilling) {
             pending += s
             if (total > MAX_OUTPUT_CHARS) openSpill()
-          } else if (fileOk && stream) {
-            try {
-              stream.write(s)
-            } catch {
-              fileOk = false
-            }
+          } else if (writer && writer.isOk()) {
+            writeWithBackpressure(writer, s)
           }
         }
         const cap = (chunk: Buffer) => {
@@ -440,6 +462,7 @@ export function createBashTool({
         const stop = () => {
           if (stopping) return
           stopping = true
+          resumePipes()
           signalProcessTree(child, "SIGTERM")
           killTimer = setTimeout(() => {
             signalProcessTree(child, "SIGKILL")
@@ -468,6 +491,7 @@ export function createBashTool({
           if (killTimer) clearTimeout(killTimer)
           if (releaseTimer) clearTimeout(releaseTimer)
           abortSignal?.removeEventListener("abort", onAbort)
+          resumePipes()
           {
             // The leader exited on SIGTERM; anything left in its group that
             // ignored the signal goes now rather than outliving the call.
@@ -478,23 +502,51 @@ export function createBashTool({
           }
           // Flush any bytes the streaming decoder is holding for a partial char.
           if (decoder) append(decoder.decode())
-          const done = () =>
+          if (!writer) {
             resolve({
               head,
               mem,
               total,
-              fileOk,
-              fileCreated,
-              tmpPath,
+              spillTruncated: false,
+              fileOk: false,
+              fileCreated: false,
+              tmpPath: "",
               timedOut,
               interrupted,
               ...extra,
             })
-          if (stream) stream.end(done)
-          else done()
+            return
+          }
+          const activeWriter = writer
+          const shouldKeep = total > MAX_OUTPUT_CHARS && activeWriter.isOk() && !extra.spawnError
+          const finalize = shouldKeep
+            ? activeWriter.finish()
+            : activeWriter.discard().then(() => ({
+                path: activeWriter.path,
+                ok: false,
+                retainedBytes: 0,
+                totalBytes: 0,
+                retainedChars: 0,
+                totalChars: total,
+                truncated: false,
+              }))
+          void finalize.then((final) =>
+            resolve({
+              head,
+              mem,
+              total,
+              retainedChars: final.ok ? final.retainedChars : undefined,
+              spillTruncated: final.ok && final.truncated,
+              fileOk: final.ok,
+              fileCreated,
+              tmpPath: final.path,
+              timedOut,
+              interrupted,
+              ...extra,
+            })
+          )
         }
         child.on("error", (err: NodeJS.ErrnoException) => {
-          fileOk = false
           append(String(err.message ?? err))
           // Carry the error through: `code: null` alone is indistinguishable
           // from a signal-terminated run, and the old code treated both as
@@ -506,19 +558,16 @@ export function createBashTool({
       })
 
       const tailPreview = result.mem.slice(-(MAX_OUTPUT_CHARS - PREVIEW_HEAD_CHARS))
-      let fullPath: string | null = null
-      if (result.fileCreated && result.fileOk && result.total > MAX_OUTPUT_CHARS) {
-        fullPath = result.tmpPath
-      } else if (result.fileCreated) {
-        // A spill file was opened but the output ended up inline (or the stream
-        // errored) — drop it. Small runs never create a file, so this is rare.
-        fsp.unlink(result.tmpPath).catch(() => {})
-      }
+      const fullPath =
+        result.fileCreated && result.fileOk && result.total > MAX_OUTPUT_CHARS
+          ? result.tmpPath
+          : null
       const { body: outBody, truncated } = composeBashBody({
         head: result.head,
-        tail: tailPreview,
+        tail: fullPath ? tailPreview : result.mem,
         total: result.total,
         fullPath,
+        retainedChars: result.spillTruncated ? result.retainedChars : undefined,
       })
 
       const lines = [outBody.trimEnd()]

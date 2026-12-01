@@ -24,6 +24,7 @@ import {
   extractPdfText,
 } from "./read-media.ts"
 import type { CoreFileToolContext } from "./context.ts"
+import { getSessionBashSpillStore, isBashSpillPath } from "../../state/bash-spill.ts"
 
 export const DEFAULT_LIMIT = 2000
 export const MAX_LINE_CHARS = 2000
@@ -63,10 +64,30 @@ export function formatCatN(lines: readonly string[], startLine: number): string 
     .join("\n")
 }
 
-export function createReadTool({ cwd, readTracker, model, provider }: CoreFileToolContext = {}) {
+export function createReadTool({
+  cwd,
+  readTracker,
+  model,
+  provider,
+  sessionId,
+  bashSpillStore,
+}: CoreFileToolContext = {}) {
   async function execRead(args: ToolArgs<typeof readShape>) {
     try {
       const abs = resolveToolPath(cwd, args.file_path)
+      const activeSpillStore = bashSpillStore ?? getSessionBashSpillStore(sessionId)
+      if (
+        isBashSpillPath(abs) ||
+        (activeSpillStore !== undefined && isBashSpillPath(abs, activeSpillStore.rootDir))
+      ) {
+        if (!activeSpillStore || !activeSpillStore.ownsPath(abs)) {
+          return toolError(
+            `access denied: bash spill log ${abs} is not owned by this session`,
+            "read",
+            { kind: "permission-denied", effects: "none" }
+          )
+        }
+      }
       let st: Stats
       try {
         st = await fsp.stat(abs)
@@ -189,13 +210,15 @@ export function createReadTool({ cwd, readTracker, model, provider }: CoreFileTo
         ? `\n\n(showing lines ${start}-${lastShown} of ${allLines.length}; continue with offset=${lastShown + 1})`
         : ""
 
-      // Record the read for read-before-write enforcement.
-      readTracker?.record(abs, st)
+      // Record the read for read-before-write enforcement (including content hash
+      // so same-millisecond concurrent modifications are still detected).
+      const version = createHash("sha256").update(buf).digest("hex")
+      readTracker?.record(abs, { mtimeMs: st.mtimeMs, size: st.size, sha256: version })
 
       const truncated = clipped || window.some((line) => line.length > MAX_LINE_CHARS)
       const observed = {
         path: abs,
-        version: createHash("sha256").update(buf).digest("hex"),
+        version,
         start,
         end: lastShown,
         totalLines: allLines.length,

@@ -33,6 +33,8 @@ import { createBgShellRegistry as rawCreateBgShellRegistry } from "../../state/b
 import { createHostBgShellRegistry } from "../../state/host-background-shells.ts"
 import { resolveShellDescriptor, activeShellDescriptor } from "../../../platform/process/shell.ts"
 import type { SessionBgShellRegistry } from "../../state/host-background-shells.ts"
+import { createReadTool } from "./read.ts"
+import { createBashSpillStore } from "../../state/bash-spill.ts"
 import { asCallable } from "../../../../test-support/tool-result.ts"
 import type { CallableTool } from "../../../../test-support/tool-result.ts"
 
@@ -262,20 +264,199 @@ test("composeBashBody inlines small output and previews large spilled output", (
 })
 
 test("bash spills oversized output to a temp file and previews it", async () => {
-  const tool = asCallable(createBashTool({ cwd: os.tmpdir(), shell: legacyShell }))
-  // Emit ~80k chars of output, well over MAX_OUTPUT_CHARS.
-  const n = 80_000
-  const cmd = `node -e "process.stdout.write('x'.repeat(${n}))"`
-  const res = await tool.handler({ command: cmd }, {})
-  assert.ok(!res.isError, textOf(res))
-  const text = textOf(res)
-  assert.match(text, /\[full output: .+cognia-bash-.+\.log/)
-  // The named spill file exists and holds the complete output.
-  const m = text.match(/\[full output: (\S+\.log)/)
-  assert.ok(m, "expected a spill path")
-  const full = await fsp.readFile(m[1]!, "utf-8")
-  assert.equal(full.length, n)
-  await fsp.unlink(m[1]!).catch(() => {})
+  const spillStore = createBashSpillStore({ sessionId: "bash-spill-preview" })
+  const tool = asCallable(
+    createBashTool({ cwd: os.tmpdir(), shell: legacyShell, bashSpillStore: spillStore })
+  )
+  try {
+    // Emit ~80k chars of output, well over MAX_OUTPUT_CHARS.
+    const n = 80_000
+    const cmd = `node -e "process.stdout.write('x'.repeat(${n}))"`
+    const res = await tool.handler({ command: cmd }, {})
+    assert.ok(!res.isError, textOf(res))
+    const text = textOf(res)
+    assert.match(text, /\[full output: .+cognia-bash-.+\.log/)
+    // The named spill file exists and holds the complete output.
+    const m = text.match(/\[full output: (\S+\.log)/)
+    assert.ok(m, "expected a spill path")
+    const full = await fsp.readFile(m[1]!, "utf-8")
+    assert.equal(full.length, n)
+    // Session owner can read its own spill log; another session is denied.
+    const ownerRead = asCallable(createReadTool({ cwd: os.tmpdir(), bashSpillStore: spillStore }))
+    const ownerRes = await ownerRead.handler({ file_path: m[1]!, limit: 1 }, {})
+    assert.ok(!ownerRes.isError, textOf(ownerRes))
+
+    const otherStore = createBashSpillStore({ sessionId: "bash-spill-other" })
+    const otherRead = asCallable(createReadTool({ cwd: os.tmpdir(), bashSpillStore: otherStore }))
+    const deniedRes = await otherRead.handler({ file_path: m[1]!, limit: 1 }, {})
+    assert.equal(deniedRes.isError, true)
+    assert.equal(deniedRes._meta?.["cognia/failure"]?.kind, "permission-denied")
+    assert.match(textOf(deniedRes), /not owned by this session/)
+    await otherStore.dispose()
+  } finally {
+    await spillStore.dispose()
+  }
+})
+
+test("bash handles write-stream backpressure by pausing stdout until drain", async () => {
+  const spillStore = createBashSpillStore({ sessionId: "bash-backpressure" })
+  const fakeChild = Object.assign(new EventEmitter(), {
+    pid: 999991,
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    kill: () => true,
+  })
+  let pauseCount = 0
+  let resumeCount = 0
+  const origPause = fakeChild.stdout.pause.bind(fakeChild.stdout)
+  const origResume = fakeChild.stdout.resume.bind(fakeChild.stdout)
+  fakeChild.stdout.pause = () => {
+    pauseCount++
+    return origPause()
+  }
+  fakeChild.stdout.resume = () => {
+    resumeCount++
+    return origResume()
+  }
+  const streamEvents = new EventEmitter()
+  let writeCalls = 0
+  let resolveSpawned!: () => void
+  const spawned = new Promise<void>((r) => {
+    resolveSpawned = r
+  })
+  const tool = asCallable(
+    createBashTool({
+      cwd: os.tmpdir(),
+      shell: legacyShell,
+      bashSpillStore: spillStore,
+      groupProofSupported: false,
+      spawnProcess: (() => {
+        resolveSpawned()
+        return fakeChild as unknown as ChildProcess
+      }) as unknown as typeof spawn,
+      createSpillStream: () => ({
+        destroyed: false,
+        write() {
+          writeCalls++
+          return false // simulate slow disk requesting backpressure
+        },
+        end(cb?: () => void) {
+          cb?.()
+        },
+        destroy() {},
+        on(event, listener) {
+          streamEvents.on(event, listener)
+        },
+        once(event, listener) {
+          streamEvents.once(event, listener)
+        },
+      }),
+    })
+  )
+  try {
+    const runPromise = tool.handler({ command: "echo slow-disk" }, {})
+    await spawned
+    // Push > MAX_OUTPUT_CHARS to trigger openSpill() and backpressure.
+    fakeChild.stdout.emit("data", Buffer.from("a".repeat(35_000)))
+    assert.ok(writeCalls >= 1, "expected spill write")
+    assert.ok(pauseCount >= 1, "stdout must pause when write() returns false")
+    const resumesBeforeDrain = resumeCount
+    streamEvents.emit("drain")
+    assert.ok(resumeCount > resumesBeforeDrain, "stdout must resume on drain")
+    fakeChild.emit("close", 0, null)
+    const res = await runPromise
+    assert.ok(!res.isError, textOf(res))
+  } finally {
+    await spillStore.dispose()
+  }
+})
+
+test("bash degrades cleanly on disk-full (ENOSPC) spill error without hanging", async () => {
+  const spillStore = createBashSpillStore({ sessionId: "bash-enospc" })
+  const fakeChild = Object.assign(new EventEmitter(), {
+    pid: 999992,
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    kill: () => true,
+  })
+  const streamEvents = new EventEmitter()
+  let resolveSpawned!: () => void
+  const spawned = new Promise<void>((r) => {
+    resolveSpawned = r
+  })
+  const tool = asCallable(
+    createBashTool({
+      cwd: os.tmpdir(),
+      shell: legacyShell,
+      bashSpillStore: spillStore,
+      groupProofSupported: false,
+      spawnProcess: (() => {
+        resolveSpawned()
+        return fakeChild as unknown as ChildProcess
+      }) as unknown as typeof spawn,
+      createSpillStream: () => ({
+        destroyed: false,
+        write() {
+          queueMicrotask(() => {
+            streamEvents.emit(
+              "error",
+              Object.assign(new Error("no space left"), { code: "ENOSPC" })
+            )
+          })
+          return false
+        },
+        end(cb?: () => void) {
+          cb?.()
+        },
+        destroy() {},
+        on(event, listener) {
+          streamEvents.on(event, listener)
+        },
+        once(event, listener) {
+          streamEvents.once(event, listener)
+        },
+      }),
+    })
+  )
+  try {
+    const runPromise = tool.handler({ command: "echo disk-full" }, {})
+    await spawned
+    fakeChild.stdout.emit("data", Buffer.from("z".repeat(40_000)))
+    await new Promise((r) => setTimeout(r, 15))
+    fakeChild.emit("close", 0, null)
+    const res = await runPromise
+    assert.ok(!res.isError, textOf(res))
+    assert.match(textOf(res), /output truncated — only the tail is shown/)
+    assert.doesNotMatch(textOf(res), /\[full output: /)
+  } finally {
+    await spillStore.dispose()
+  }
+})
+
+test("bash reports exact retained range when output exceeds single-file spill limit", async () => {
+  const spillStore = createBashSpillStore({
+    sessionId: "bash-file-limit",
+    limits: { maxFileBytes: 40_000, maxSessionBytes: 100_000, maxSessionFiles: 4 },
+  })
+  const tool = asCallable(
+    createBashTool({ cwd: os.tmpdir(), shell: legacyShell, bashSpillStore: spillStore })
+  )
+  try {
+    const n = 70_000
+    const cmd = `node -e "process.stdout.write('m'.repeat(${n}))"`
+    const res = await tool.handler({ command: cmd }, {})
+    assert.ok(!res.isError, textOf(res))
+    const text = textOf(res)
+    assert.match(text, /retained first 40000 of 70000 characters; 30000 omitted by spill limit/)
+    const m = text.match(/\[full output: (\S+\.log)/)
+    assert.ok(m, "expected a spill path")
+    const onDisk = await fsp.readFile(m[1]!, "utf-8")
+    assert.match(onDisk, /retained first 40000 of 70000 bytes/)
+  } finally {
+    await spillStore.dispose()
+  }
 })
 
 test("bash inlines output under the limit without leaving a spill file", async () => {

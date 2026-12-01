@@ -28,6 +28,7 @@ import { createNotebookEditTool, NOTEBOOK_EDIT_NAME } from "./notebook-edit.ts"
 import { createApplyPatchTool } from "./apply-patch.ts"
 import { createMonitorTools, MONITOR_TOOL_NAMES } from "./monitor.ts"
 import type { SessionTaskStore } from "../../state/tasks.ts"
+import { getOrCreateSessionBashSpillStore } from "../../state/bash-spill.ts"
 import type { CoreFileToolContext } from "./context.ts"
 import { createVerificationBatchTool, VERIFICATION_BATCH_NAME } from "./verification-batch.ts"
 
@@ -94,6 +95,7 @@ export function createCoreTools({
   verificationBudget,
   authorizeVerificationCommand,
   beforeVerificationCommand,
+  bashSpillStore,
 }: CoreFileToolContext & { taskStore?: SessionTaskStore | undefined } = {}) {
   const ctx: CoreFileToolContext = {
     cwd,
@@ -110,6 +112,7 @@ export function createCoreTools({
     verificationBudget,
     authorizeVerificationCommand,
     beforeVerificationCommand,
+    bashSpillStore: bashSpillStore ?? getOrCreateSessionBashSpillStore(sessionId),
   }
   const tools = [
     createGrepTool(ctx),

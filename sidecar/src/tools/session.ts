@@ -18,6 +18,7 @@ import {
   hasSessionForegroundGroups,
   hasSessionForegroundProcesses,
 } from "./state/foreground-groups.ts"
+import { disposeSessionBashSpills } from "./state/bash-spill.ts"
 import type { HostRpcCaller } from "./state/host-background-shells.ts"
 import type { BackgroundDelivery, BackgroundJobSettlement } from "./state/background-shells.ts"
 import { randomUUID } from "node:crypto"
@@ -200,7 +201,11 @@ export function createToolSessionContext(
       try {
         disposeResolvers()
       } finally {
-        await disposeProcesses()
+        try {
+          await disposeProcesses()
+        } finally {
+          await disposeSessionBashSpills(sessionId)
+        }
       }
     },
   }

@@ -14,6 +14,13 @@ test("formatRecoverableRef names the file and the full size on one line", () => 
   assert.ok(!ref.includes("\n"))
 })
 
+test("formatRecoverableRef reports the retained prefix when capped by the spill limit", () => {
+  const ref = formatRecoverableRef("/tmp/capped.log", 90_000, { retainedChars: 40_000 })
+  assert.match(ref, /retained first 40000 of 90000 characters; 50000 omitted/)
+  assert.equal(leadingRecoverableRef(`${ref}\nhead`), ref)
+  assert.equal(keepRecoverableRefs(`${ref}\nhead\ntail`, "short…"), `${ref}\nshort…`)
+})
+
 test("leadingRecoverableRef reads the reference on the first line only", () => {
   const ref = formatRecoverableRef("/tmp/a.log", 1)
   assert.equal(leadingRecoverableRef(`${ref}\nhead`), ref)
