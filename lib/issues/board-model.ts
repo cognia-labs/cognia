@@ -180,6 +180,19 @@ export function sortIssueColumn(items: readonly UnifiedIssueItem[]): UnifiedIssu
   return [...items].sort(compareUnifiedIssues)
 }
 
+/**
+ * How items are ordered inside a group, column or lane. `manual` is the
+ * board's own drag order (`sortIssueColumn`), which is what the `manual` sort
+ * means. `given` keeps the order the items arrive in: the view's chosen sort
+ * (`applyIssueSort`) already put them there, and re-sorting each group by the
+ * manual order would silently undo it.
+ */
+export type IssueGroupOrder = "manual" | "given"
+
+function orderGroup(items: readonly UnifiedIssueItem[], order: IssueGroupOrder) {
+  return order === "manual" ? sortIssueColumn(items) : [...items]
+}
+
 export interface IssueBoardColumn {
   status: IssueStatus
   items: UnifiedIssueItem[]
@@ -191,9 +204,12 @@ export interface IssueBoardColumn {
  * column and the list's status section can never disagree; this only adds the
  * columns that are empty.
  */
-export function buildIssueColumns(items: readonly UnifiedIssueItem[]): IssueBoardColumn[] {
+export function buildIssueColumns(
+  items: readonly UnifiedIssueItem[],
+  order: IssueGroupOrder = "manual"
+): IssueBoardColumn[] {
   const byStatus = new Map(
-    buildIssueGroups(items, "status").map((group) => [group.key, group.items])
+    buildIssueGroups(items, "status", order).map((group) => [group.key, group.items])
   )
   return ISSUE_BOARD_COLUMN_ORDER.map((status) => ({ status, items: byStatus.get(status) ?? [] }))
 }
@@ -217,10 +233,11 @@ export interface IssueGroup {
  */
 export function buildIssueGroups(
   items: readonly UnifiedIssueItem[],
-  groupBy: IssueGroupBy
+  groupBy: IssueGroupBy,
+  itemOrder: IssueGroupOrder = "manual"
 ): IssueGroup[] {
   if (groupBy === "none") {
-    return [{ key: "", items: sortIssueColumn(items) }]
+    return [{ key: "", items: orderGroup(items, itemOrder) }]
   }
 
   const buckets = new Map<string, UnifiedIssueItem[]>()
@@ -255,7 +272,7 @@ export function buildIssueGroups(
   }
 
   return [...buckets.entries()]
-    .map(([key, groupItems]) => ({ key, items: sortIssueColumn(groupItems) }))
+    .map(([key, groupItems]) => ({ key, items: orderGroup(groupItems, itemOrder) }))
     .sort((a, b) => order(a.key) - order(b.key) || a.key.localeCompare(b.key))
 }
 
@@ -285,12 +302,13 @@ export interface IssueSwimlane {
  */
 export function buildIssueSwimlanes(
   items: readonly UnifiedIssueItem[],
-  groupBy: IssueGroupBy
+  groupBy: IssueGroupBy,
+  order: IssueGroupOrder = "manual"
 ): IssueSwimlane[] | null {
   if (!ISSUE_SWIMLANE_AXES.has(groupBy) || items.length === 0) return null
-  return buildIssueGroups(items, groupBy).map((group) => ({
+  return buildIssueGroups(items, groupBy, order).map((group) => ({
     key: group.key,
-    columns: buildIssueColumns(group.items),
+    columns: buildIssueColumns(group.items, order),
     itemCount: group.items.length,
   }))
 }

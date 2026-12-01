@@ -24,7 +24,7 @@
  */
 
 import { AtSignIcon, SendHorizontalIcon } from "lucide-react"
-import { useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { useFormatter, useTranslations } from "next-intl"
 
 import { Button } from "@/components/ui/button"
@@ -59,20 +59,48 @@ export interface IssueCommentComposerProps {
   disabled?: boolean
   /** People the comment may mention. Absent or empty: no picker. */
   mentionCandidates?: readonly IssueCommentMentionCandidate[]
+  /**
+   * What the draft belongs to (the issue). A draft is kept per key for the
+   * session, so opening another issue and coming back finds it again; mount
+   * the composer with `key` set to the same value, so one issue's draft can
+   * never be sent to another.
+   */
+  draftKey?: string
 }
 
 const NO_CANDIDATES: readonly IssueCommentMentionCandidate[] = []
+
+interface CommentDraft {
+  body: string
+  recorded: DeclaredMention[]
+}
+
+/** Unsent drafts by `draftKey`, for this session only. */
+const drafts = new Map<string, CommentDraft>()
+
+/** Test-only. */
+export function __resetCommentDraftsForTesting(): void {
+  drafts.clear()
+}
 
 export function IssueCommentComposer({
   onSubmit,
   disabled,
   mentionCandidates,
+  draftKey,
 }: IssueCommentComposerProps) {
   const t = useTranslations("issues")
   const format = useFormatter()
-  const [body, setBody] = useState("")
+  const [body, setBody] = useState(() => (draftKey ? drafts.get(draftKey)?.body : "") ?? "")
   const [busy, setBusy] = useState(false)
-  const [recorded, setRecorded] = useState<DeclaredMention[]>([])
+  const [recorded, setRecorded] = useState<DeclaredMention[]>(
+    () => (draftKey ? drafts.get(draftKey)?.recorded : undefined) ?? []
+  )
+  useEffect(() => {
+    if (!draftKey) return
+    if (body.trim()) drafts.set(draftKey, { body, recorded })
+    else drafts.delete(draftKey)
+  }, [draftKey, body, recorded])
   const [pickerOpen, setPickerOpen] = useState(false)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   // Where the picked name goes: the selection when the picker opened, or the
@@ -110,6 +138,9 @@ export function IssueCommentComposer({
       await onSubmit(trimmed, mentionIds)
       // Cleared only on success: a failed write must leave the text where the
       // user can retry it, and reporting the failure is the caller's job.
+      // The stored draft goes too, even when this composer was closed while
+      // the write was in flight (it is then no longer here to clear it).
+      if (draftKey && drafts.get(draftKey)?.body.trim() === trimmed) drafts.delete(draftKey)
       setBody("")
       setRecorded([])
     } catch {

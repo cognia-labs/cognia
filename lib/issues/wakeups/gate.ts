@@ -101,7 +101,11 @@ async function conditionHolds(
   if (!condition) return { holds: true }
   switch (condition.kind) {
     case "children-done": {
-      if (data.kind !== "child_status_changed" && data.kind !== "child_stage_changed") {
+      if (
+        data.kind !== "child_status_changed" &&
+        data.kind !== "child_stage_changed" &&
+        data.kind !== "child_removed"
+      ) {
         return { holds: false }
       }
       const children: BarrierChild[] = (await listIssues({ parentId: payload.issueId })).map(
@@ -118,8 +122,22 @@ async function conditionHolds(
         eachStage: payload.system === "children-done",
       }
       const after = childrenBarrier(children, options)
+      // A child that left counted before it went: with an unfinished one
+      // gone, the barrier over the children that remain can now be reached.
+      const departed: BarrierChild[] =
+        data.kind === "child_removed" &&
+        data.from !== undefined &&
+        !children.some((child) => child.id === data.subjectId)
+          ? [
+              {
+                id: data.subjectId,
+                status: data.from,
+                ...(typeof data.fromStage === "number" ? { stage: data.fromStage } : {}),
+              },
+            ]
+          : []
       const before = childrenBarrier(
-        children.map((child) => childBefore(child, data)),
+        [...children.map((child) => childBefore(child, data)), ...departed],
         options
       )
       return barrierAdvanced(before, after) ? { holds: true, barrier: after } : { holds: false }

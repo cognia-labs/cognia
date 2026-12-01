@@ -99,7 +99,8 @@ describe("compileIssueWakeup", () => {
       {
         once: true,
         condition: { kind: "children-done" },
-        match: { kinds: ["child_status_changed", "child_stage_changed"] },
+        // A child leaving can complete the set too (the rest are all done).
+        match: { kinds: ["child_status_changed", "child_stage_changed", "child_removed"] },
       }
     )
     expect(

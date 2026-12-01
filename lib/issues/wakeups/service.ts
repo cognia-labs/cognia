@@ -29,6 +29,7 @@ import { uniqueIndexKeys } from "@/lib/db/unique-keys"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import {
   CHILDREN_DONE_INSTRUCTION_PROMPT,
+  CHILDREN_DONE_KINDS,
   compileIssueWakeup,
   isTerminalIssueStatus,
   normalizeWakeupInstruction,
@@ -406,7 +407,23 @@ export async function ensureChildrenDoneWakeup(
   const table = await schedulerTable()
   const id = childrenDoneWakeupId(parentId)
   return withWakeupLock(id, async () => {
-    if (await table.getTask(id)) return "exists"
+    const existing = await table.getTask(id)
+    if (existing) {
+      // The platform owns this rule's match: a rule written before a derived
+      // kind existed (`child_removed`) is brought up to the kinds it listens
+      // to now, or it would never hear a child leave.
+      const kinds = readWakeupPayload(existing.payload)?.match?.kinds ?? []
+      if (CHILDREN_DONE_KINDS.some((kind) => !kinds.includes(kind))) {
+        await table.mutateTask(id, (latest) => {
+          const payload = readWakeupPayload(latest.payload)
+          if (!payload) return null
+          return {
+            payload: { ...payload, match: { ...payload.match, kinds: [...CHILDREN_DONE_KINDS] } },
+          }
+        })
+      }
+      return "exists"
+    }
     const parent = await getIssue(parentId)
     if (!parent || isTerminalIssueStatus(parent.status)) return "skipped"
     // Resolved in the parent's workspace and frozen into the payload here.

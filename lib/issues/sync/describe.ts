@@ -7,7 +7,7 @@ import { isMissingGithubCredential } from "@/lib/issues/sync-runner"
 import type { RunWorkspaceIssueSyncResult } from "./runner"
 
 export type SyncSummaryPart =
-  "imported" | "updated" | "pushed" | "conflicts" | "queued" | "linked" | "written"
+  "imported" | "updated" | "pushed" | "conflicts" | "queued" | "refused" | "linked" | "written"
 
 export type SyncSummary =
   | { kind: "no-bindings" }
@@ -28,6 +28,7 @@ export function summarizeSyncParts(
     { part: "pushed", count: sum((o) => o.pushed) },
     { part: "conflicts", count: sum((o) => o.conflicts) },
     { part: "queued", count: sum((o) => o.queued) },
+    { part: "refused", count: sum((o) => o.refused) },
     { part: "linked", count: sum((o) => o.linked) },
     { part: "written", count: result.mirror.results.reduce((t, r) => t + r.written, 0) },
   ]

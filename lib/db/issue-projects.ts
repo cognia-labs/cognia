@@ -25,10 +25,10 @@ import {
 } from "@/types/issues"
 import { deriveProjectKey, isValidProjectKey } from "@/lib/issues/identifier"
 import { getDb } from "./schema"
-import { deleteIssueCounter } from "./issue-counters"
+import { retireIssueCounter } from "./issue-counters"
 import { deleteIssueEventsForIssues } from "./issue-events"
 import { assertNoActiveIssueRuns, deleteIssueRunsForIssues } from "./issue-runs"
-import { cascadeIssueWakeups } from "./issues"
+import { cascadeIssueWakeups, recheckParentsAfterDeparture, type ChildDeparture } from "./issues"
 import { deleteIssueCyclesForWorkspace } from "./issue-cycles"
 import { recordTombstones } from "./tombstones"
 import { resourceKey } from "@/lib/issues/sync/bindings"
@@ -36,6 +36,29 @@ import { pluginResourceForStorage } from "@/lib/issues/sync/plugin-resources"
 
 function newIssueProjectId(): string {
   return `iprj_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
+}
+
+/**
+ * Whether work may start on its own under a project. A paused project holds
+ * every derived start (a wakeup, an IM card, a plugin) until it is resumed;
+ * a completed or canceled one until it is reopened. A person naming a run
+ * still may: the tracker does not argue with a person's explicit choice.
+ */
+export function isIssueProjectOpen(status: IssueProjectStatus): boolean {
+  return status !== "paused" && status !== "completed" && status !== "canceled"
+}
+
+/**
+ * Release the wakeup inputs held while the project was not open. Loaded
+ * lazily, like `cascadeIssueWakeups`: the CRUD layer must not pull the
+ * scheduler graph in at import time.
+ */
+function releaseProjectWakeups(issueProjectId: string): void {
+  void import("@/lib/issues/wakeups/executor")
+    .then(({ releaseHeldIssueWakeupsForProject }) =>
+      releaseHeldIssueWakeupsForProject(issueProjectId)
+    )
+    .catch(() => {})
 }
 
 export interface CreateIssueProjectInput {
@@ -154,38 +177,48 @@ export async function updateIssueProject(
   patch: IssueProjectUpdatePatch
 ): Promise<void> {
   const db = getDb()
-  const existing = await db.issueProjects.get(id)
-  if (!existing) return
+  // Read and write in one transaction: two edits of different fields made at
+  // once (a person pausing while a sync moves the target date) would
+  // otherwise each write back the row they read, and the later put would
+  // silently undo the earlier edit.
+  const reopened = await db.transaction("rw", db.issueProjects, async () => {
+    const existing = await db.issueProjects.get(id)
+    if (!existing) return false
 
-  const next: IssueProject = { ...existing, updatedAt: Date.now() }
-  if (patch.name !== undefined) next.name = patch.name.trim()
-  if (patch.description !== undefined) next.description = patch.description
-  if (patch.status !== undefined) next.status = patch.status
-  if (patch.priority !== undefined) next.priority = patch.priority
-  if (patch.icon !== undefined) next.icon = patch.icon
-  if (patch.lead !== undefined) {
-    if (patch.lead === null) delete next.lead
-    else next.lead = patch.lead
-  }
-  if (patch.startDate !== undefined) {
-    if (patch.startDate === null) delete next.startDate
-    else next.startDate = patch.startDate
-  }
-  if (patch.targetDate !== undefined) {
-    if (patch.targetDate === null) delete next.targetDate
-    else next.targetDate = patch.targetDate
-  }
-  if (patch.childrenDoneInstruction !== undefined) {
-    const text = patch.childrenDoneInstruction?.trim()
-    if (!text) delete next.childrenDoneInstruction
-    else if (text.length > ISSUE_WAKEUP_INSTRUCTION_MAX) {
-      throw new Error(
-        `A sub-issue instruction is limited to ${ISSUE_WAKEUP_INSTRUCTION_MAX} characters.`
-      )
-    } else next.childrenDoneInstruction = text
-  }
+    const next: IssueProject = { ...existing, updatedAt: Date.now() }
+    if (patch.name !== undefined) next.name = patch.name.trim()
+    if (patch.description !== undefined) next.description = patch.description
+    if (patch.status !== undefined) next.status = patch.status
+    if (patch.priority !== undefined) next.priority = patch.priority
+    if (patch.icon !== undefined) next.icon = patch.icon
+    if (patch.lead !== undefined) {
+      if (patch.lead === null) delete next.lead
+      else next.lead = patch.lead
+    }
+    if (patch.startDate !== undefined) {
+      if (patch.startDate === null) delete next.startDate
+      else next.startDate = patch.startDate
+    }
+    if (patch.targetDate !== undefined) {
+      if (patch.targetDate === null) delete next.targetDate
+      else next.targetDate = patch.targetDate
+    }
+    if (patch.childrenDoneInstruction !== undefined) {
+      const text = patch.childrenDoneInstruction?.trim()
+      if (!text) delete next.childrenDoneInstruction
+      else if (text.length > ISSUE_WAKEUP_INSTRUCTION_MAX) {
+        throw new Error(
+          `A sub-issue instruction is limited to ${ISSUE_WAKEUP_INSTRUCTION_MAX} characters.`
+        )
+      } else next.childrenDoneInstruction = text
+    }
 
-  await db.issueProjects.put(next)
+    await db.issueProjects.put(next)
+    return !isIssueProjectOpen(existing.status) && isIssueProjectOpen(next.status)
+  })
+  // Held wakeup inputs go out once the write committed: the executor re-reads
+  // the project and would otherwise hold them again.
+  if (reopened) releaseProjectWakeups(id)
 }
 
 /** Add a resource reference. Idempotent — re-adding the same target no-ops. */
@@ -196,25 +229,36 @@ export async function addIssueProjectResource(
 ): Promise<void> {
   if (resource.kind === "plugin") resource = pluginResourceForStorage(resource)
   const db = getDb()
-  const existing = await db.issueProjects.get(id)
-  if (!existing) return
-  if (previous) {
-    if (!existing.resources.some((candidate) => sameResource(candidate, previous)))
-      throw new Error("The resource being edited is no longer available")
+  // One transaction per edit, for the same reason as `updateIssueProject`.
+  await db.transaction("rw", db.issueProjects, async () => {
+    const existing = await db.issueProjects.get(id)
+    if (!existing) return
+    if (previous) {
+      if (!existing.resources.some((candidate) => sameResource(candidate, previous)))
+        throw new Error("The resource being edited is no longer available")
+      // An edit that turns one binding into another already on the project
+      // would leave two rows for one target, which no removal can tell apart.
+      if (
+        !sameResource(previous, resource) &&
+        existing.resources.some((candidate) => sameResource(candidate, resource))
+      ) {
+        throw new Error("That resource is already bound to this project")
+      }
+      await db.issueProjects.put({
+        ...existing,
+        resources: existing.resources.map((candidate) =>
+          sameResource(candidate, previous) ? resource : candidate
+        ),
+        updatedAt: Date.now(),
+      })
+      return
+    }
+    if (existing.resources.some((candidate) => sameResource(candidate, resource))) return
     await db.issueProjects.put({
       ...existing,
-      resources: existing.resources.map((candidate) =>
-        sameResource(candidate, previous) ? resource : candidate
-      ),
+      resources: [...existing.resources, resource],
       updatedAt: Date.now(),
     })
-    return
-  }
-  if (existing.resources.some((candidate) => sameResource(candidate, resource))) return
-  await db.issueProjects.put({
-    ...existing,
-    resources: [...existing.resources, resource],
-    updatedAt: Date.now(),
   })
 }
 
@@ -223,35 +267,44 @@ export async function removeIssueProjectResource(
   resource: IssueProjectResource
 ): Promise<void> {
   const db = getDb()
-  const existing = await db.issueProjects.get(id)
-  if (!existing) return
-  await db.issueProjects.put({
-    ...existing,
-    resources: existing.resources.filter((candidate) => !sameResource(candidate, resource)),
-    updatedAt: Date.now(),
+  await db.transaction("rw", db.issueProjects, async () => {
+    const existing = await db.issueProjects.get(id)
+    if (!existing) return
+    await db.issueProjects.put({
+      ...existing,
+      resources: existing.resources.filter((candidate) => !sameResource(candidate, resource)),
+      updatedAt: Date.now(),
+    })
   })
 }
 
+/**
+ * One target, one binding. Identity is the resource's binding key — the same
+ * key the sync engine reconciles under — so every kind is covered, including
+ * the Lark tasklist and Bitable bindings, and a new kind cannot silently fall
+ * outside it.
+ */
 function sameResource(a: IssueProjectResource, b: IssueProjectResource): boolean {
   if (a.kind !== b.kind) return false
-  if (a.kind === "github-repo" && b.kind === "github-repo") {
-    return a.repoFullName === b.repoFullName
-  }
-  if (a.kind === "workspace-root" && b.kind === "workspace-root") {
-    return a.rootId === b.rootId
-  }
-  if (a.kind === "plugin" && b.kind === "plugin") {
-    return a.providerId === b.providerId && resourceKey(a) === resourceKey(b)
-  }
-  return false
+  if (a.kind === "plugin" && b.kind === "plugin" && a.providerId !== b.providerId) return false
+  const key = resourceKey(a)
+  return key !== "unavailable" && key === resourceKey(b)
 }
 
 /**
  * Delete a project and everything under it: its issues, their events, their
  * runs, and its identifier counter. One transaction, so a crash can't strand orphans.
  *
- * The counter goes too — the project's key is released back to the pool, and
- * a future project reusing that key starts numbering from 1 again.
+ * The key is released back to the pool, but its numbering is not: a future
+ * project reusing that key continues past the last number this one printed
+ * (`retireIssueCounter`), so an old `MERC-1` link finds nothing rather than
+ * another issue.
+ *
+ * Issues that survive in other projects of the workspace lose their links to
+ * the deleted rows, as `deleteIssue` does for one row: a child of a deleted
+ * parent becomes top-level, a deleted blocker stops blocking, and a milestone
+ * that went with the project no longer plans anything. A surviving parent
+ * that lost a child has its sub-issue hand-off checked again.
  *
  * Refused with `IssueRunActiveError` while any of its issues has an active
  * run (see `assertNoActiveIssueRuns`).
@@ -259,6 +312,7 @@ function sameResource(a: IssueProjectResource, b: IssueProjectResource): boolean
 export async function deleteIssueProject(id: string): Promise<void> {
   const db = getDb()
   let deletedIssueIds: string[] = []
+  let departures: ChildDeparture[] = []
   // Table array rather than positional args: Dexie's `transaction` overloads
   // stop at five tables, and the tombstone store is the sixth.
   await db.transaction(
@@ -273,12 +327,26 @@ export async function deleteIssueProject(id: string): Promise<void> {
       db.syncTombstones,
     ],
     async () => {
+      const container = await db.issueProjects.get(id)
       const issues = await db.issues.where("issueProjectId").equals(id).toArray()
       const issueIds = issues.map((issue) => issue.id)
       // An engine still working one of these issues would be left running
       // with no row to stop or settle it: its run is cancelled first.
       await assertNoActiveIssueRuns(issueIds)
       deletedIssueIds = issueIds
+      const deleted = new Set(issueIds)
+      departures = issues.flatMap((issue) =>
+        issue.parentId && !deleted.has(issue.parentId)
+          ? [
+              {
+                parentId: issue.parentId,
+                childId: issue.id,
+                status: issue.status,
+                ...(issue.stage !== undefined ? { stage: issue.stage } : {}),
+              },
+            ]
+          : []
+      )
       const eventIds = await deleteIssueEventsForIssues(issueIds)
       const runIds = await deleteIssueRunsForIssues(issueIds)
       // Cycles bound to this container go with it. Workspace-wide cycles (no
@@ -289,7 +357,8 @@ export async function deleteIssueProject(id: string): Promise<void> {
         .primaryKeys()) as string[]
       if (cycleIds.length > 0) await db.issueCycles.bulkDelete(cycleIds)
       await db.issues.bulkDelete(issueIds)
-      await deleteIssueCounter(id)
+      await detachSurvivors(issueIds, cycleIds)
+      if (container) await retireIssueCounter(id, container.key)
       await db.issueProjects.delete(id)
       // Every table this cascade touches is companion-synced, so each level
       // needs its own tombstone. Recording only the container would leave a
@@ -304,6 +373,46 @@ export async function deleteIssueProject(id: string): Promise<void> {
     }
   )
   cascadeIssueWakeups(deletedIssueIds)
+  recheckParentsAfterDeparture(departures)
+}
+
+/**
+ * Clear what the issues left behind point at once `deletedIssueIds` and
+ * `deletedCycleIds` are gone. Inside the caller's transaction, after the
+ * deletes, so only survivors are left to touch.
+ */
+async function detachSurvivors(
+  deletedIssueIds: readonly string[],
+  deletedCycleIds: readonly string[]
+): Promise<void> {
+  const db = getDb()
+  const now = Date.now()
+  if (deletedIssueIds.length > 0) {
+    const gone = new Set(deletedIssueIds)
+    await db.issues
+      .where("parentId")
+      .anyOf([...deletedIssueIds])
+      .modify((row) => {
+        delete row.parentId
+        row.updatedAt = now
+      })
+    await db.issues
+      .where("blockedBy")
+      .anyOf([...deletedIssueIds])
+      .modify((row) => {
+        row.blockedBy = (row.blockedBy ?? []).filter((candidate) => !gone.has(candidate))
+        row.updatedAt = now
+      })
+  }
+  if (deletedCycleIds.length > 0) {
+    await db.issues
+      .where("cycleId")
+      .anyOf([...deletedCycleIds])
+      .modify((row) => {
+        delete row.cycleId
+        row.updatedAt = now
+      })
+  }
 }
 
 /**
@@ -371,7 +480,8 @@ export async function deleteIssueDataForWorkspace(projectId: string): Promise<st
       const runIds = await deleteIssueRunsForIssues(issueIds)
       const cycleIds = await deleteIssueCyclesForWorkspace(projectId)
       await db.issues.bulkDelete(issueIds)
-      for (const containerId of containerIds) await deleteIssueCounter(containerId)
+      // The workspace's keys are free again; their numbering continues.
+      for (const container of containers) await retireIssueCounter(container.id, container.key)
       await db.issueProjects.bulkDelete(containerIds)
 
       const at = Date.now()

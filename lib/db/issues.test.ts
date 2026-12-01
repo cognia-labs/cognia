@@ -9,6 +9,11 @@ jest.mock("@/lib/issues/wakeups/service", () => ({
   cascadeDeleteIssueWakeups: (...args: unknown[]) => mockCascadeDeleteIssueWakeups(...args),
 }))
 beforeEach(() => mockCascadeDeleteIssueWakeups.mockClear())
+const mockRelayChildDepartures = jest.fn()
+jest.mock("@/lib/issues/wakeups/bridge", () => ({
+  relayChildDepartures: (...args: unknown[]) => mockRelayChildDepartures(...args),
+}))
+beforeEach(() => mockRelayChildDepartures.mockClear())
 import { getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
 import { createIssueProject } from "./issue-projects"
@@ -670,6 +675,28 @@ describe("moveIssueToProject", () => {
     expect(await getIssue(issue.id)).toMatchObject({ issueProjectId: projectId, projectId: "w1" })
     expect(await kindsOf(issue.id)).toEqual(["created"])
   })
+
+  it("leaves the old project's milestone on the trail, and keeps a workspace cycle", async () => {
+    const { createIssueCycle } = await import("./issue-cycles")
+    const milestone = await createIssueCycle({
+      projectId: "w1",
+      issueProjectId: projectId,
+      kind: "milestone",
+      name: "M1",
+    })
+    const sprint = await createIssueCycle({ projectId: "w1", kind: "cycle", name: "S1" })
+    const target = (await createIssueProject({ projectId: "w1", name: "Venus", key: "VEN" })).id
+    const planned = await make({ cycleId: milestone.id })
+    const sprinted = await make({ cycleId: sprint.id })
+    await moveIssueToProject(planned.id, target, HUMAN)
+    await moveIssueToProject(sprinted.id, target, HUMAN)
+    expect(await getIssue(planned.id)).not.toHaveProperty("cycleId")
+    expect(await kindsOf(planned.id)).toEqual(["created", "project_changed", "cycle_changed"])
+    const trail = await listIssueEvents({ issueId: planned.id })
+    expect(trail.at(-1)?.payload).toMatchObject({ kind: "cycle_changed", from: milestone.id })
+    expect((await getIssue(sprinted.id))?.cycleId).toBe(sprint.id)
+    expect(await kindsOf(sprinted.id)).toEqual(["created", "project_changed"])
+  })
 })
 
 describe("linkIssueToGithub", () => {
@@ -952,6 +979,40 @@ describe("relations (v223)", () => {
     expect((await kindsOf(target.id)).slice(1)).toEqual(["blocker_added", "blocker_removed"])
   })
 
+  it("refuses a blocker that would close a loop, directly or through others (audit A10)", async () => {
+    const a = await make()
+    const b = await make()
+    const c = await make()
+    await addIssueBlocker(a.id, b.id, HUMAN)
+    await expect(addIssueBlocker(b.id, a.id, HUMAN)).rejects.toThrow(
+      /blocked by an issue it blocks/
+    )
+    await addIssueBlocker(b.id, c.id, HUMAN)
+    await expect(addIssueBlocker(c.id, a.id, HUMAN)).rejects.toThrow(
+      /blocked by an issue it blocks/
+    )
+    expect((await getIssue(b.id))!.blockedBy).toEqual([c.id])
+    expect((await getIssue(c.id))!.blockedBy).toEqual([])
+    // A diamond is not a loop.
+    const d = await make()
+    await addIssueBlocker(d.id, b.id, HUMAN)
+    await addIssueBlocker(d.id, c.id, HUMAN)
+    expect((await getIssue(d.id))!.blockedBy).toEqual([b.id, c.id])
+  })
+
+  it("tells the parent a deleted child left it (audit A12)", async () => {
+    const parent = await make()
+    const child = await make({ parentId: parent.id, status: "todo", stage: 2 })
+    const loose = await make()
+    await deleteIssue(child.id)
+    await deleteIssue(loose.id)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(mockRelayChildDepartures).toHaveBeenCalledTimes(1)
+    expect(mockRelayChildDepartures).toHaveBeenCalledWith([
+      { parentId: parent.id, childId: child.id, status: "todo", stage: 2 },
+    ])
+  })
+
   it("deleting an issue detaches its children and drops it from every blockedBy", async () => {
     const parent = await make()
     const child = await make()
@@ -1039,6 +1100,29 @@ describe("relations (v223)", () => {
     await expect(setIssueCycle(issue.id, "ghost", HUMAN)).rejects.toThrow(/Unknown cycle/)
     await setIssueCycle(issue.id, null, HUMAN)
     expect((await getIssue(issue.id))!.cycleId).toBeUndefined()
+  })
+
+  it("plans into a milestone of its own project only, on create and on edit", async () => {
+    const { createIssueCycle } = await import("./issue-cycles")
+    const venus = await createIssueProject({ projectId: "w1", name: "Venus", key: "VEN" })
+    const own = await createIssueCycle({
+      projectId: "w1",
+      issueProjectId: projectId,
+      kind: "milestone",
+      name: "M-own",
+    })
+    const theirs = await createIssueCycle({
+      projectId: "w1",
+      issueProjectId: venus.id,
+      kind: "milestone",
+      name: "M-theirs",
+    })
+    await expect(make({ cycleId: theirs.id })).rejects.toThrow(/another project/)
+    await expect(make({ cycleId: "ghost" })).rejects.toThrow(/Unknown cycle/)
+    const issue = await make({ cycleId: own.id })
+    expect(issue.cycleId).toBe(own.id)
+    await expect(setIssueCycle(issue.id, theirs.id, HUMAN)).rejects.toThrow(/another project/)
+    expect((await getIssue(issue.id))!.cycleId).toBe(own.id)
   })
 })
 

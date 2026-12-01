@@ -338,6 +338,11 @@ const execute: Stage = async (env, delivery) => {
   }
   const reason = started.reason
   if (reason === "issue-finished") return endDelivery(env, delivery, "stopped", reason)
+  // The project was paused or closed after readiness passed: readiness waits
+  // a pause out and asks a person about a closed project, as it would have.
+  if (reason === "project-paused" || reason === "project-closed") {
+    return proceed(env, delivery, { stage: "readiness" })
+  }
   const waitReason = WAIT_REFUSALS[reason]
   if (waitReason) return waitFor(env, delivery, { kind: "control", reason: waitReason })
   if (CLARIFY_REFUSALS.has(reason)) {

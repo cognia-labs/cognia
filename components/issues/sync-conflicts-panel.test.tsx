@@ -8,7 +8,7 @@ jest.mock("next-intl", () => ({
 }))
 
 const mockList = jest.fn(async (): Promise<unknown[]> => [])
-const mockResolve = jest.fn(async (..._a: unknown[]) => undefined)
+const mockResolve = jest.fn(async (..._a: unknown[]): Promise<string | null> => null)
 jest.mock("@/lib/issues/sync/conflicts", () => ({
   listWorkspaceSyncConflicts: (...a: unknown[]) => mockList(...(a as [])),
   resolveSyncConflict: (...a: unknown[]) => mockResolve(...a),
@@ -78,6 +78,21 @@ describe("SyncConflictsPanel", () => {
       fireEvent.click(screen.getByTestId("sync-conflict-keep-remote-e1"))
     })
     expect(mockResolve).toHaveBeenLastCalledWith(conflict, "remote", { kind: "human" })
+  })
+
+  it("keeps a refused resolution listed and says why", async () => {
+    mockList.mockResolvedValue([conflict])
+    mockResolve.mockResolvedValueOnce("runtime-owned")
+    render(<SyncConflictsPanel projectId="w1" />)
+    await screen.findByTestId("sync-conflict-e1")
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("sync-conflict-keep-local-e1"))
+    })
+    expect(screen.getByRole("status")).toHaveTextContent(
+      'failed:{"reason":"refused.runtime-owned"}'
+    )
+    expect(screen.getByTestId("sync-conflict-e1")).toBeInTheDocument()
+    expect(screen.getByTestId("sync-conflict-keep-local-e1")).toBeEnabled()
   })
 
   it("surfaces a failed resolution", async () => {

@@ -643,6 +643,68 @@ describe("IssueConsole", () => {
       )
     })
 
+    it("never writes a deep link into the saved view (audit deep link)", async () => {
+      mockListAll.mockResolvedValue({ items: [item()], errors: [] })
+      const saved = JSON.stringify(useIssueViewStore.getState().overrides)
+      render(<IssueConsole initialProjectId="p1" />)
+      await waitFor(() =>
+        expect((filterBarProps.filter as { issueProjectIds: string[] }).issueProjectIds).toEqual([
+          "p1",
+        ])
+      )
+      expect(JSON.stringify(useIssueViewStore.getState().overrides)).toBe(saved)
+    })
+
+    it("follows a second deep link on the same page instead of keeping the first", async () => {
+      mockListAll.mockResolvedValue({ items: [item()], errors: [] })
+      const { rerender } = render(<IssueConsole initialProjectId="p1" />)
+      await waitFor(() =>
+        expect((filterBarProps.filter as { issueProjectIds: string[] }).issueProjectIds).toEqual([
+          "p1",
+        ])
+      )
+      rerender(<IssueConsole initialProjectId="p2" />)
+      await waitFor(() =>
+        expect((filterBarProps.filter as { issueProjectIds: string[] }).issueProjectIds).toEqual([
+          "p2",
+        ])
+      )
+      // Leaving the link (the URL no longer names a project) shows the saved view.
+      rerender(<IssueConsole />)
+      await waitFor(() =>
+        expect((filterBarProps.filter as { issueProjectIds: string[] }).issueProjectIds).toEqual([])
+      )
+    })
+
+    it("opens the issue a link names even when the saved filter hides its row", async () => {
+      mockListAll.mockResolvedValue({ items: [item({ issueProjectId: "p1" })], errors: [] })
+      const view = useIssueViewStore.getState()
+      view.setFilter(view.viewId, {
+        query: "",
+        labelIds: [],
+        priorities: [],
+        assignees: [],
+        sources: [],
+        issueProjectIds: ["other"],
+      })
+      render(<IssueConsole initialSelectedId="i1" />)
+      await screen.findByTestId("board-stub")
+      expect(await screen.findByTestId("detail-stub")).toBeInTheDocument()
+      expect((boardProps.items as unknown[]).length).toBe(0)
+    })
+
+    it("selects the issue a new ?id= names while the board is open", async () => {
+      mockListAll.mockResolvedValue({
+        items: [item(), item({ unifiedId: "local:i2", sourceId: "i2", identifier: "MERC-2" })],
+        errors: [],
+      })
+      const { rerender } = render(<IssueConsole initialSelectedId="i1" />)
+      await screen.findByTestId("detail-stub")
+      expect((detailProps.item as UnifiedIssueItem).unifiedId).toBe("local:i1")
+      rerender(<IssueConsole initialSelectedId="i2" />)
+      await waitFor(() => expect((detailProps.item as UnifiedIssueItem).unifiedId).toBe("local:i2"))
+    })
+
     it("applies the ?cycle= deep link from the Cycles tab as a cycle filter", async () => {
       mockListAll.mockResolvedValue({ items: [item()], errors: [] })
       render(<IssueConsole initialCycleId="c9" />)
@@ -796,6 +858,49 @@ describe("IssueConsole", () => {
           { sourceId: "i2", order: 0 },
           { sourceId: "i1", order: 1 },
         ])
+      )
+    })
+
+    it("does not write a drag order the chosen sort would hide", async () => {
+      mockListAll.mockResolvedValue({
+        items: [item(), item({ sourceId: "i2", order: 1 })],
+        errors: [],
+      })
+      act(() => {
+        const view = useIssueViewStore.getState()
+        view.setSort(view.viewId, "title")
+      })
+      render(<IssueConsole />)
+      await screen.findByTestId("board-stub")
+      expect(boardProps.order).toBe("given")
+      callProp(boardProps, "onDrop", {
+        type: "reorder",
+        unifiedId: "local:i1",
+        overUnifiedId: "local:i2",
+      })
+      await waitFor(() => expect(toastCalls).toContainEqual(["info", "board.reorderNeedsManual"]))
+      expect(mockReorderIssues).not.toHaveBeenCalled()
+    })
+
+    it("keeps the chosen sort inside the list's groups (audit A15)", async () => {
+      mockListAll.mockResolvedValue({
+        items: [
+          item({ title: "Zeta", order: 0 }),
+          item({ sourceId: "i2", title: "Alpha", order: 1 }),
+        ],
+        errors: [],
+      })
+      act(() => {
+        const view = useIssueViewStore.getState()
+        view.setSort(view.viewId, "title")
+        view.setLayout(view.viewId, "list")
+      })
+      render(<IssueConsole />)
+      await screen.findByTestId("list-stub")
+      await waitFor(() =>
+        expect(
+          (listProps.groups as Array<{ items: UnifiedIssueItem[] }>)[0].items.map((i) => i.title)
+        ).toEqual(["Alpha", "Zeta"])
       )
     })
 
@@ -1145,7 +1250,7 @@ describe("IssueConsole", () => {
       expect(screen.queryByTestId("delete-dialog-stub")).not.toBeInTheDocument()
     })
 
-    it("clears the inspector and the selection once the cascade lands", async () => {
+    it("drops the inspector and the selection once the deleted row is gone", async () => {
       mockListAll.mockResolvedValue({ items: [item()], errors: [] })
       render(<IssueConsole />)
       await screen.findByTestId("board-stub")
@@ -1159,8 +1264,46 @@ describe("IssueConsole", () => {
       await act(async () => {
         await (deleteDialogProps.onConfirm as () => Promise<void>)()
       })
+      // The cascade reaches the board as a source change, like any write.
+      act(() => pushSnapshot({ items: [], errors: [] }))
       await waitFor(() => expect(screen.queryByTestId("detail-stub")).not.toBeInTheDocument())
       expect(screen.queryByTestId("bulk-stub")).not.toBeInTheDocument()
+    })
+
+    it("asks only about the rows it can delete, and keeps the rest selected (audit A16)", async () => {
+      const mirror = item({ unifiedId: "github:o/r#7", kind: "github", sourceId: "o/r#7" })
+      mockListAll.mockResolvedValue({ items: [item(), mirror], errors: [] })
+      mockCanApplyBulk.mockImplementation((target: unknown) => ({
+        ok: (target as UnifiedIssueItem).kind === "local",
+      }))
+      mockApplyBulk.mockResolvedValueOnce({ applied: 0, skipped: 0, failed: 1 })
+      render(<IssueConsole />)
+      await screen.findByTestId("board-stub")
+      callProp(filterBarProps, "onLayoutChange", "list")
+      await screen.findByTestId("list-stub")
+      callProp(listProps, "onToggleCheck", "local:i1", { shiftKey: false })
+      callProp(listProps, "onToggleCheck", "github:o/r#7", { shiftKey: false })
+      expect(screen.getByTestId("bulk-stub")).toHaveTextContent("2")
+      callProp(bulkProps, "onRequestDelete")
+      await screen.findByTestId("delete-dialog-stub")
+      expect((deleteDialogProps.items as UnifiedIssueItem[]).map((row) => row.unifiedId)).toEqual([
+        "local:i1",
+      ])
+      expect(deleteDialogProps.kept).toBe(1)
+      await act(async () => {
+        await (deleteDialogProps.onConfirm as () => Promise<void>)()
+      })
+      expect(mockApplyBulk).toHaveBeenLastCalledWith(
+        [expect.objectContaining({ unifiedId: "local:i1" })],
+        { kind: "delete" },
+        expect.anything(),
+        expect.anything(),
+        expect.anything()
+      )
+      expect(toastCalls).toContainEqual(["error", "bulk.failed:1"])
+      // The failed row and the row nothing could delete are still selected.
+      expect(screen.getByTestId("bulk-stub")).toHaveTextContent("2")
+      mockCanApplyBulk.mockImplementation(() => ({ ok: true }))
     })
 
     it("opens with the issues it would delete", async () => {

@@ -160,6 +160,7 @@ import type { LabelRow } from "@/types/labels"
 import type { UnifiedIssueItem } from "@/types/issues/unified"
 import { FULL_ISSUE_CAPABILITIES, READ_ONLY_ISSUE_CAPABILITIES } from "@/types/issues/unified"
 import { IssueDetailPanel } from "./issue-detail-panel"
+import { __resetCommentDraftsForTesting } from "./issue-comment-composer"
 
 function item(over: Partial<UnifiedIssueItem> = {}): UnifiedIssueItem {
   const kind = over.kind ?? "local"
@@ -1008,5 +1009,55 @@ describe("publishing and the GitHub conversation", () => {
     localIssueValue = { id: "i1", title: "Ship the board" }
     render(<IssueDetailPanel item={item()} />)
     expect(screen.queryByTestId("github-comments-stub")).not.toBeInTheDocument()
+  })
+})
+
+describe("the comment box", () => {
+  beforeEach(() => __resetCommentDraftsForTesting())
+
+  it("keeps each issue's draft with that issue, and sends it only there (audit A13)", async () => {
+    const user = userEvent.setup()
+    const a = item({ sourceId: "a", unifiedId: "local:a", title: "Issue A" })
+    const b = item({ sourceId: "b", unifiedId: "local:b", title: "Issue B" })
+    const actionA = jest.fn()
+    const actionB = jest.fn()
+    const { rerender } = render(<IssueDetailPanel item={a} onAction={actionA} />)
+    await user.type(screen.getByTestId("issue-comment-input"), "A draft")
+    rerender(<IssueDetailPanel item={b} onAction={actionB} />)
+    expect(screen.getByTestId("issue-comment-input")).toHaveValue("")
+    expect(screen.getByTestId("issue-comment-submit")).toBeDisabled()
+    rerender(<IssueDetailPanel item={a} onAction={actionA} />)
+    expect(screen.getByTestId("issue-comment-input")).toHaveValue("A draft")
+    await user.click(screen.getByTestId("issue-comment-submit"))
+    expect(actionA).toHaveBeenCalledWith({ kind: "comment", body: "A draft" })
+    expect(actionB).not.toHaveBeenCalled()
+  })
+
+  it("keeps the text until the write settles, and after a write that did not land (audit A14)", async () => {
+    const user = userEvent.setup()
+    let finish!: (value: { applied: number; skipped: number; failed: number }) => void
+    const onAction = jest.fn(
+      () =>
+        new Promise<{ applied: number; skipped: number; failed: number }>((resolve) => {
+          finish = resolve
+        })
+    )
+    render(<IssueDetailPanel item={item()} onAction={onAction} />)
+    await user.type(screen.getByTestId("issue-comment-input"), "Please retain")
+    await user.click(screen.getByTestId("issue-comment-submit"))
+    expect(onAction).toHaveBeenCalledWith({ kind: "comment", body: "Please retain" })
+    expect(screen.getByTestId("issue-comment-input")).toHaveValue("Please retain")
+    finish({ applied: 0, skipped: 0, failed: 1 })
+    await waitFor(() => expect(screen.getByTestId("issue-comment-input")).not.toBeDisabled())
+    expect(screen.getByTestId("issue-comment-input")).toHaveValue("Please retain")
+  })
+
+  it("clears the text once the comment was written", async () => {
+    const user = userEvent.setup()
+    const onAction = jest.fn(async () => ({ applied: 1, skipped: 0, failed: 0 }))
+    render(<IssueDetailPanel item={item()} onAction={onAction} />)
+    await user.type(screen.getByTestId("issue-comment-input"), "Done")
+    await user.click(screen.getByTestId("issue-comment-submit"))
+    await waitFor(() => expect(screen.getByTestId("issue-comment-input")).toHaveValue(""))
   })
 })

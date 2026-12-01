@@ -23,6 +23,7 @@ import type {
   Issue,
   IssueActor,
   IssueCompletionHold,
+  IssueCycle,
   IssueExternalRef,
   IssueGithubRef,
   IssueOrigin,
@@ -56,6 +57,44 @@ import { appendIssueEvent, deleteIssueEvents } from "./issue-events"
 import { assertNoActiveIssueRuns, deleteIssueRuns, hasActiveIssueRun } from "./issue-runs"
 import { recordTombstones } from "./tombstones"
 import type { ListIssuesQuery } from "@cognia/plugin-contract/lib/db/issues"
+
+/**
+ * May `cycle` plan this issue? A cycle or milestone lives in one workspace,
+ * and one bound to a project (`issueProjectId`) plans only that project's
+ * issues: a milestone of project A holding project B's work would count it
+ * toward A's delivery, and dangle once A is deleted.
+ */
+function assertCycleHolds(
+  cycle: IssueCycle,
+  issue: Pick<Issue, "projectId" | "issueProjectId">
+): void {
+  if (cycle.projectId !== issue.projectId) throw new Error("Cycle must be in the same workspace")
+  if (cycle.issueProjectId !== undefined && cycle.issueProjectId !== issue.issueProjectId) {
+    throw new Error("This cycle belongs to another project")
+  }
+}
+
+/** A sub-issue that left its parent with no trail entry the parent could react to. */
+export interface ChildDeparture {
+  parentId: string
+  childId: string
+  /** The child's status and stage when it left. */
+  status: IssueStatus
+  stage?: number
+}
+
+/**
+ * Let parents whose children were deleted check their sub-issue hand-off
+ * again: with an unfinished child gone, the rest may now all be done. A
+ * deleted child leaves no trail behind, so nothing else would tell them.
+ * Loaded lazily for the same reason as `cascadeIssueWakeups`.
+ */
+export function recheckParentsAfterDeparture(departures: readonly ChildDeparture[]): void {
+  if (departures.length === 0) return
+  void import("@/lib/issues/wakeups/bridge")
+    .then(({ relayChildDepartures }) => relayChildDepartures(departures))
+    .catch(() => {})
+}
 export type { ListIssuesQuery } from "@cognia/plugin-contract/lib/db/issues"
 
 function newIssueId(): string {
@@ -155,10 +194,7 @@ export async function createIssueWithResult(
 
   return db.transaction(
     "rw",
-    db.issues,
-    db.issueEvents,
-    db.issueCounters,
-    db.issueProjects,
+    [db.issues, db.issueEvents, db.issueCounters, db.issueProjects, db.issueCycles],
     async () => {
       const project = await db.issueProjects.get(input.issueProjectId)
       if (!project) throw new Error(`Unknown issue project: ${input.issueProjectId}`)
@@ -189,6 +225,12 @@ export async function createIssueWithResult(
         }
       }
 
+      if (input.cycleId) {
+        const cycle = await db.issueCycles.get(input.cycleId)
+        if (!cycle) throw new Error(`Unknown cycle: ${input.cycleId}`)
+        assertCycleHolds(cycle, input)
+      }
+
       const status = input.status ?? "backlog"
       // IndexedDB serializes these read/write transactions across tabs too.
       // Check before allocating a number or recording a second creation event.
@@ -196,7 +238,7 @@ export async function createIssueWithResult(
         const existing = await db.issues.where("externalKeys").equals(externalKeyOf(ref)).first()
         if (existing) return { issue: existing, created: false }
       }
-      const number = await allocateIssueNumber(input.issueProjectId)
+      const number = await allocateIssueNumber(input.issueProjectId, project.key)
       const now = Date.now()
 
       const siblings = await db.issues
@@ -669,33 +711,55 @@ export async function moveIssueToProject(
   by: IssueActor
 ): Promise<void> {
   const db = getDb()
-  await db.transaction("rw", db.issues, db.issueEvents, db.issueProjects, async () => {
-    const existing = await db.issues.get(id)
-    if (!existing || existing.issueProjectId === issueProjectId) return
-    const target = await db.issueProjects.get(issueProjectId)
-    if (!target) throw new Error(`Unknown issue project: ${issueProjectId}`)
-    // Same invariant as `createIssue`, and the only place a move could break
-    // it. Re-homing the issue into the target's workspace instead would drag
-    // its identifier, its trail and its runs across a boundary the rest of the
-    // app treats as absolute, so the move is refused rather than repaired.
-    if (target.projectId !== existing.projectId) {
-      throw new Error(
-        `Issue project ${issueProjectId} belongs to workspace ${target.projectId}, not ${existing.projectId}`
-      )
-    }
+  await db.transaction(
+    "rw",
+    db.issues,
+    db.issueEvents,
+    db.issueProjects,
+    db.issueCycles,
+    async () => {
+      const existing = await db.issues.get(id)
+      if (!existing || existing.issueProjectId === issueProjectId) return
+      const target = await db.issueProjects.get(issueProjectId)
+      if (!target) throw new Error(`Unknown issue project: ${issueProjectId}`)
+      // Same invariant as `createIssue`, and the only place a move could break
+      // it. Re-homing the issue into the target's workspace instead would drag
+      // its identifier, its trail and its runs across a boundary the rest of the
+      // app treats as absolute, so the move is refused rather than repaired.
+      if (target.projectId !== existing.projectId) {
+        throw new Error(
+          `Issue project ${issueProjectId} belongs to workspace ${target.projectId}, not ${existing.projectId}`
+        )
+      }
 
-    const now = Date.now()
-    await db.issues.put({ ...existing, issueProjectId, updatedAt: now })
-    await appendIssueEvent({
-      issueId: id,
-      payload: {
-        kind: "project_changed",
-        from: existing.issueProjectId,
-        to: issueProjectId,
-        by,
-      },
-    })
-  })
+      const now = Date.now()
+      const next: Issue = { ...existing, issueProjectId, updatedAt: now }
+      // A milestone of the project it leaves cannot plan it any more (see
+      // `assertCycleHolds`); a workspace-wide cycle still can. Taken out of the
+      // milestone on the trail, so the move explains the change.
+      const cycle = existing.cycleId ? await db.issueCycles.get(existing.cycleId) : undefined
+      const leavesCycle =
+        existing.cycleId !== undefined &&
+        (!cycle || (cycle.issueProjectId !== undefined && cycle.issueProjectId !== issueProjectId))
+      if (leavesCycle) delete next.cycleId
+      await db.issues.put(next)
+      await appendIssueEvent({
+        issueId: id,
+        payload: {
+          kind: "project_changed",
+          from: existing.issueProjectId,
+          to: issueProjectId,
+          by,
+        },
+      })
+      if (leavesCycle) {
+        await appendIssueEvent({
+          issueId: id,
+          payload: { kind: "cycle_changed", from: existing.cycleId, by },
+        })
+      }
+    }
+  )
 }
 
 export async function linkIssueToGithub(
@@ -742,6 +806,7 @@ export async function linkIssueToGithub(
  */
 export async function deleteIssue(id: string): Promise<void> {
   const db = getDb()
+  let departure: ChildDeparture | undefined
   await db.transaction(
     "rw",
     db.issues,
@@ -750,6 +815,15 @@ export async function deleteIssue(id: string): Promise<void> {
     db.syncTombstones,
     async () => {
       await assertNoActiveIssueRuns([id])
+      const row = await db.issues.get(id)
+      departure = row?.parentId
+        ? {
+            parentId: row.parentId,
+            childId: row.id,
+            status: row.status,
+            ...(row.stage !== undefined ? { stage: row.stage } : {}),
+          }
+        : undefined
       const eventIds = await deleteIssueEvents(id)
       const runIds = await deleteIssueRuns(id)
       const now = Date.now()
@@ -784,6 +858,7 @@ export async function deleteIssue(id: string): Promise<void> {
   // Wakeups live in the scheduler, which has timers to disarm that a Dexie
   // transaction cannot, so they go after the commit.
   cascadeIssueWakeups([id])
+  if (departure) recheckParentsAfterDeparture([departure])
 }
 
 /**
@@ -865,6 +940,18 @@ export async function addIssueBlocker(
     if (!blocker) throw new Error(`Unknown issue: ${blockerId}`)
     if (blocker.projectId !== existing.projectId) {
       throw new Error("Blocker must be in the same workspace")
+    }
+    // Refuse a loop (A waits on B waits on … A): every issue on it would wait
+    // on another forever, and the run gate refuses to dispatch any of them.
+    const seen = new Set<string>()
+    const frontier = [blockerId]
+    while (frontier.length > 0) {
+      const cursor = frontier.pop()!
+      if (cursor === id) throw new Error("An issue cannot be blocked by an issue it blocks")
+      if (seen.has(cursor)) continue
+      seen.add(cursor)
+      const row = cursor === blockerId ? blocker : await db.issues.get(cursor)
+      for (const next of row?.blockedBy ?? []) if (!seen.has(next)) frontier.push(next)
     }
     await db.issues.put({ ...existing, blockedBy: [...current, blockerId], updatedAt: Date.now() })
     await appendIssueEvent({ issueId: id, payload: { kind: "blocker_added", blockerId, by } })
@@ -1015,7 +1102,10 @@ export async function setIssueTriage(
   })
 }
 
-/** Plan into a cycle, or take out of one. A cycle of another workspace is refused. */
+/**
+ * Plan into a cycle, or take out of one. A cycle of another workspace, or a
+ * milestone bound to another project, is refused.
+ */
 export async function setIssueCycle(
   id: string,
   cycleId: string | null,
@@ -1030,9 +1120,7 @@ export async function setIssueCycle(
     if (cycleId !== null) {
       const cycle = await db.issueCycles.get(cycleId)
       if (!cycle) throw new Error(`Unknown cycle: ${cycleId}`)
-      if (cycle.projectId !== existing.projectId) {
-        throw new Error("Cycle must be in the same workspace")
-      }
+      assertCycleHolds(cycle, existing)
     }
     const next: Issue = { ...existing, updatedAt: Date.now() }
     if (cycleId === null) delete next.cycleId

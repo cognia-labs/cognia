@@ -54,8 +54,15 @@ export const ISSUE_WAKEUP_BRIEF_MAX_INPUTS = 10
 // The instruction bound lives with the types so the container field can share it.
 export { ISSUE_WAKEUP_INSTRUCTION_MAX }
 
-/** The derived kinds a children-done rule listens to: a child finishing, or moving stage. */
-export const CHILDREN_DONE_KINDS = ["child_status_changed", "child_stage_changed"] as const
+/**
+ * The derived kinds a children-done rule listens to: a child finishing, moving
+ * stage, or leaving (the last unfinished child going leaves the rest done).
+ */
+export const CHILDREN_DONE_KINDS = [
+  "child_status_changed",
+  "child_stage_changed",
+  "child_removed",
+] as const
 
 /** A status whose category is terminal: completed or canceled, by `statusCategoryOf`. */
 export function isTerminalIssueStatus(status: IssueStatus | undefined): boolean {
@@ -785,6 +792,7 @@ export const ISSUE_WAKEUP_EVENT_KINDS = [
   "sync_conflict_resolved",
   "child_status_changed",
   "child_stage_changed",
+  "child_removed",
 ] as const satisfies readonly IssueWakeupEventKind[]
 
 type UnlistedWakeupKind = Exclude<

@@ -9,7 +9,10 @@
  * Mechanical module, like `lib/db/issues.ts`: no gating, no i18n. An issue is
  * planned into a cycle through `setIssueCycle` over there, which appends the
  * `cycle_changed` event. Deleting a cycle clears `cycleId` on every issue
- * that pointed at it, in the same transaction, so nothing dangles.
+ * that pointed at it, in the same transaction, so nothing dangles. A cycle
+ * bound to a project (`issueProjectId`) plans only that project's issues;
+ * `setIssueCycle` and `createIssue` refuse the rest, and a scope change that
+ * would strand some is refused here.
  */
 
 import type { IssueCycle, IssueCycleKind, IssueCycleStatus, IssueExternalRef } from "@/types/issues"
@@ -133,9 +136,22 @@ export interface IssueCycleUpdatePatch {
 
 export async function updateIssueCycle(id: string, patch: IssueCycleUpdatePatch): Promise<void> {
   const db = getDb()
-  await db.transaction("rw", db.issueCycles, async () => {
+  await db.transaction("rw", db.issueCycles, db.issues, async () => {
     const existing = await db.issueCycles.get(id)
     if (!existing) return
+    // Binding a cycle to one project is refused while it still plans another
+    // project's issues: they would sit in a milestone that is not theirs.
+    if (
+      typeof patch.issueProjectId === "string" &&
+      patch.issueProjectId !== existing.issueProjectId &&
+      (await db.issues
+        .where("cycleId")
+        .equals(id)
+        .filter((issue) => issue.issueProjectId !== patch.issueProjectId)
+        .count()) > 0
+    ) {
+      throw new Error("This cycle still plans issues of another project")
+    }
     const next: IssueCycle = { ...existing, updatedAt: Date.now() }
     if (patch.name !== undefined) {
       const name = patch.name.trim()

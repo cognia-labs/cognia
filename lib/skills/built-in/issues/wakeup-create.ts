@@ -29,7 +29,7 @@ export const wakeupTriggerSchema = z
         .max(10)
         .optional()
         .describe(
-          "Trail kinds to wake on, e.g. ['commented']. child_status_changed / child_stage_changed fire when a sub-issue changes status / stage. Omit for any activity."
+          "Trail kinds to wake on, e.g. ['commented']. child_status_changed / child_stage_changed fire when a sub-issue changes status / stage; child_removed when a sub-issue leaves (moved to another parent, detached or deleted). Omit for any activity."
         ),
       actorKinds: z
         .array(z.enum(["human", "agent", "team"]))

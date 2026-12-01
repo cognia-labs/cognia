@@ -43,12 +43,15 @@ export function issueWakeupEventSource(issueId: string): string {
 }
 
 /**
- * What an event rule can watch: every trail kind, plus the two derived kinds
- * the bridge publishes on a PARENT when one of its children changes status or
- * stage. Without them a "wait for my sub-issues" rule would have to subscribe
- * to every child separately and re-subscribe whenever a child is added.
+ * What an event rule can watch: every trail kind, plus the derived kinds the
+ * bridge publishes on a PARENT when one of its children changes status or
+ * stage, or leaves it (re-parented, detached or deleted; `from` / `fromStage`
+ * carry the child's status and stage as it left). Without them a "wait for my
+ * sub-issues" rule would have to subscribe to every child separately and
+ * re-subscribe whenever a child is added.
  */
-export type IssueWakeupEventKind = IssueEventKind | "child_status_changed" | "child_stage_changed"
+export type IssueWakeupEventKind =
+  IssueEventKind | "child_status_changed" | "child_stage_changed" | "child_removed"
 
 /** Pre-fire filter. Every present field must match; absent means "any". */
 export interface IssueWakeupMatch {

@@ -64,6 +64,7 @@ const outcome = (b: IssueSyncBinding): ReconcileOutcome => ({
   updated: 0,
   pushed: 0,
   queued: 0,
+  refused: 0,
   conflicts: 0,
   linked: 0,
   cycles: 0,

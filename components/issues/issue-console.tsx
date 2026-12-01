@@ -83,6 +83,7 @@ import {
   canApplyBulkAction,
   type BulkActionContext,
   type IssueBulkAction,
+  type IssueBulkOutcome,
 } from "@/lib/issues/bulk-actions"
 import { buildIssueLabelCatalogue } from "@/lib/issues/github-label-display"
 import { computeProgressFromIssues } from "@/lib/issues/project-progress"
@@ -106,6 +107,7 @@ import {
   BUILTIN_ISSUE_VIEWS,
   countIssuesPerView,
   findIssueView,
+  issueGroupOrderFor,
   resolveIssueViewPreferences,
   type IssueViewerContext,
 } from "@/lib/issues/views"
@@ -208,36 +210,52 @@ export function IssueConsole({
   const prefs = useMemo(() => resolveIssueViewPreferences(view, overrides), [view, overrides])
 
   /**
-   * Apply `?project=` once, then never again.
-   *
-   * It writes to the persisted view store rather than to React state, so it
-   * has to be a one-shot: re-applying on every render would make the container
-   * filter impossible to take off. The ref is written inside the effect, not
-   * during render.
+   * The filter a deep link (`?project=`, `?cycle=`, `?assignee=`) opens the
+   * board with. It narrows this visit only, over the view's saved filter: the
+   * person's saved view is never rewritten by a link they followed, and a
+   * second link while the board is open (A → B on the same route) replaces
+   * the first instead of being ignored. Edits made while it is on stay with
+   * it; switching or resetting the view drops it. Derived during render, so
+   * a saved filter that hydrates late is still the base.
    */
-  const deepLinkApplied = useRef(false)
-  useEffect(() => {
-    if (deepLinkApplied.current || (!initialProjectId && !initialCycleId && !initialAssignee)) {
-      return
-    }
-    deepLinkApplied.current = true
-    const current = useIssueViewStore.getState()
-    const active = resolveIssueViewPreferences(
-      findIssueView(current.viewId) ?? BUILTIN_ISSUE_VIEWS[0],
-      current.overrides[current.viewId]
-    )
-    let filter = active.filter
-    if (initialProjectId) filter = setSoleFilterValue(filter, "issueProjectIds", initialProjectId)
-    if (initialCycleId) filter = setSoleFilterValue(filter, "cycleIds", initialCycleId)
-    if (initialAssignee) filter = setSoleFilterValue(filter, "assignees", initialAssignee)
-    current.setFilter(current.viewId, filter)
-  }, [initialProjectId, initialCycleId, initialAssignee])
-
-  const [selectedId, setSelectedId] = useState<string | undefined>(
-    initialSelectedId
-      ? makeUnifiedIssueId(initialSelectedSource ?? "local", initialSelectedId)
-      : undefined
+  const linkKey =
+    initialProjectId || initialCycleId || initialAssignee
+      ? JSON.stringify([initialProjectId ?? "", initialCycleId ?? "", initialAssignee ?? ""])
+      : null
+  const [link, setLink] = useState<{
+    key: string | null
+    dismissed: boolean
+    edited?: IssueBoardFilter
+  }>({ key: linkKey, dismissed: false })
+  if (link.key !== linkKey) setLink({ key: linkKey, dismissed: false })
+  const linkActive = link.key !== null && !link.dismissed
+  const filter = useMemo(() => {
+    if (!linkActive) return prefs.filter
+    if (link.edited) return link.edited
+    let next = prefs.filter
+    if (initialProjectId) next = setSoleFilterValue(next, "issueProjectIds", initialProjectId)
+    if (initialCycleId) next = setSoleFilterValue(next, "cycleIds", initialCycleId)
+    if (initialAssignee) next = setSoleFilterValue(next, "assignees", initialAssignee)
+    return next
+  }, [linkActive, link.edited, prefs.filter, initialProjectId, initialCycleId, initialAssignee])
+  const selectView = useCallback(
+    (id: Parameters<typeof setViewId>[0]) => {
+      setLink((current) => ({ key: current.key, dismissed: true }))
+      setViewId(id)
+    },
+    [setViewId]
   )
+
+  const linkedSelectedId = initialSelectedId
+    ? makeUnifiedIssueId(initialSelectedSource ?? "local", initialSelectedId)
+    : undefined
+  const [selectedId, setSelectedId] = useState<string | undefined>(linkedSelectedId)
+  // A new `?id=` while the board is open selects that issue too.
+  const [lastLinkedSelectedId, setLastLinkedSelectedId] = useState(linkedSelectedId)
+  if (linkedSelectedId !== lastLinkedSelectedId) {
+    setLastLinkedSelectedId(linkedSelectedId)
+    if (linkedSelectedId) setSelectedId(linkedSelectedId)
+  }
 
   /**
    * A shared-workspace create is queued before the server names the issue, so
@@ -385,7 +403,7 @@ export function IssueConsole({
     () => applyViewScope(visibleFederated, view.scope, viewer),
     [visibleFederated, view.scope, viewer]
   )
-  const filtered = useMemo(() => applyIssueFilter(scoped, prefs.filter), [scoped, prefs.filter])
+  const filtered = useMemo(() => applyIssueFilter(scoped, filter), [scoped, filter])
   const sorted = useMemo(() => applyIssueSort(filtered, prefs.sort), [filtered, prefs.sort])
 
   const runHint = useMemo(
@@ -459,7 +477,12 @@ export function IssueConsole({
       ),
     [wakeupCues]
   )
-  const groups = useMemo(() => buildIssueGroups(sorted, prefs.groupBy), [sorted, prefs.groupBy])
+  // Inside each group the chosen sort holds; only `manual` is the drag order.
+  const groupOrder = issueGroupOrderFor(prefs.sort)
+  const groups = useMemo(
+    () => buildIssueGroups(sorted, prefs.groupBy, groupOrder),
+    [sorted, prefs.groupBy, groupOrder]
+  )
 
   /** Rail tallies come from the unfiltered scope — a filter must not hide its own count. */
   const viewCounts = useMemo(
@@ -508,7 +531,15 @@ export function IssueConsole({
     [cycles, localItems]
   )
 
-  const selected = sorted.find((item) => item.unifiedId === selectedId)
+  /**
+   * The open issue is looked up among every row of the workspace, not only the
+   * filtered ones: a deep link must open the issue it names even when the
+   * saved filter hides its row, and narrowing the board must not close it.
+   */
+  const selected = useMemo(
+    () => visibleFederated.find((item) => item.unifiedId === selectedId),
+    [visibleFederated, selectedId]
+  )
   /**
    * Repos bound to the selected issue's own container. Scoped rather than
    * workspace-wide because the GitHub loop runs against the container's repo,
@@ -555,6 +586,8 @@ export function IssueConsole({
     [selection.selectedIds, itemsById]
   )
   const [deleteTargets, setDeleteTargets] = useState<readonly UnifiedIssueItem[]>([])
+  /** Selected rows the delete cannot reach; named in the dialog and left selected. */
+  const [deleteKept, setDeleteKept] = useState(0)
   // Held issues a person is completing, waiting for the override reason.
   const [heldCompletion, setHeldCompletion] = useState<{
     items: readonly UnifiedIssueItem[]
@@ -641,8 +674,11 @@ export function IssueConsole({
   })
 
   const updateFilter = useCallback(
-    (next: IssueBoardFilter) => setFilter(viewId, next),
-    [setFilter, viewId]
+    (next: IssueBoardFilter) => {
+      if (linkActive) setLink((current) => ({ ...current, edited: next }))
+      else setFilter(viewId, next)
+    },
+    [linkActive, setFilter, viewId]
   )
 
   /**
@@ -693,8 +729,31 @@ export function IssueConsole({
       } else {
         toast.success(t("bulk.applied", { count: outcome.applied }))
       }
+      return outcome
     },
     [runningUnifiedIds, bulkContext, t]
+  )
+
+  /**
+   * Ask to delete `items`. Only the rows a delete can reach go to the dialog,
+   * so its count is what will actually be deleted; the rest (a GitHub mirror,
+   * an issue a run holds) stay selected and the dialog says how many.
+   */
+  const requestDelete = useCallback(
+    (items: readonly UnifiedIssueItem[]) => {
+      const deletable = items.filter(
+        (item) =>
+          canApplyBulkAction(
+            item,
+            { kind: "delete" },
+            runningUnifiedIds.has(item.unifiedId),
+            bulkContext
+          ).ok
+      )
+      setDeleteKept(items.length - deletable.length)
+      setDeleteTargets(deletable)
+    },
+    [runningUnifiedIds, bulkContext]
   )
 
   /**
@@ -704,20 +763,24 @@ export function IssueConsole({
    * it. The whole selection still applies once they confirm.
    */
   const runBulk = useCallback(
-    async (targets: readonly UnifiedIssueItem[], action: IssueBulkAction) => {
+    async (
+      targets: readonly UnifiedIssueItem[],
+      action: IssueBulkAction
+    ): Promise<IssueBulkOutcome | undefined> => {
       const held =
         action.kind === "status" && action.to === "done" && action.overrideReason === undefined
           ? targets.filter(isHeldForAcceptance)
           : []
       if (action.kind !== "status" || held.length === 0) {
-        await applyBulk(targets, action)
-        return
+        return applyBulk(targets, action)
       }
       setHeldCompletion({
         items: held,
-        complete: (reason) =>
-          applyBulk(targets, reason ? { ...action, overrideReason: reason } : action),
+        complete: async (reason) => {
+          await applyBulk(targets, reason ? { ...action, overrideReason: reason } : action)
+        },
       })
+      return undefined
     },
     [applyBulk]
   )
@@ -742,7 +805,7 @@ export function IssueConsole({
         onAction={(action) => void runBulk([item], action)}
         onOpen={() => setSelectedId(item.unifiedId)}
         {...(item.kind === "collab" ? { onMenuOpen: reloadMembers } : {})}
-        onRequestDelete={() => setDeleteTargets([item])}
+        onRequestDelete={() => requestDelete([item])}
       >
         {children}
       </IssueContextMenu>
@@ -757,6 +820,7 @@ export function IssueConsole({
       cycles,
       collabSelfUserId,
       runBulk,
+      requestDelete,
     ]
   )
 
@@ -831,6 +895,12 @@ export function IssueConsole({
       return
     }
 
+    // A drag within a column sets the manual order, which only the manual sort
+    // shows; under any other sort the drop would be written and never seen.
+    if (groupOrder !== "manual") {
+      toast.info(t("board.reorderNeedsManual"))
+      return
+    }
     const item = sorted.find((candidate) => candidate.unifiedId === action.unifiedId)
     if (!item) return
     // The whole column, not the lane the drop happened in: a swimlane shows
@@ -933,26 +1003,22 @@ export function IssueConsole({
                 <IssueRail
                   viewId={viewId}
                   viewCounts={viewCounts}
-                  onSelectView={setViewId}
+                  onSelectView={selectView}
                   projects={projects ?? []}
                   projectProgress={projectProgress}
-                  activeProjectIds={prefs.filter.issueProjectIds}
+                  activeProjectIds={filter.issueProjectIds}
                   onToggleProject={(id) =>
-                    updateFilter(toggleFilterValue(prefs.filter, "issueProjectIds", id))
+                    updateFilter(toggleFilterValue(filter, "issueProjectIds", id))
                   }
                   labels={railLabels}
                   labelCounts={labelCounts}
-                  activeLabelIds={prefs.filter.labelIds}
-                  onToggleLabel={(id) =>
-                    updateFilter(toggleFilterValue(prefs.filter, "labelIds", id))
-                  }
+                  activeLabelIds={filter.labelIds}
+                  onToggleLabel={(id) => updateFilter(toggleFilterValue(filter, "labelIds", id))}
                   onManageLabels={() => setManageLabelsOpen(true)}
                   cycles={cycles ?? []}
                   cycleProgress={cycleTallies}
-                  activeCycleIds={prefs.filter.cycleIds ?? []}
-                  onToggleCycle={(id) =>
-                    updateFilter(toggleFilterValue(prefs.filter, "cycleIds", id))
-                  }
+                  activeCycleIds={filter.cycleIds ?? []}
+                  onToggleCycle={(id) => updateFilter(toggleFilterValue(filter, "cycleIds", id))}
                   onManageCycles={() => setManageCyclesOpen(true)}
                 />
               ),
@@ -987,8 +1053,8 @@ export function IssueConsole({
                   onCreateSubIssue={() => openCreateSubIssue(selected)}
                   running={runningUnifiedIds.has(selected.unifiedId)}
                   githubRepos={selectedGithubRepos}
-                  onAction={(action) => void runBulk([selected], action)}
-                  onRequestDelete={() => setDeleteTargets([selected])}
+                  onAction={(action) => runBulk([selected], action)}
+                  onRequestDelete={() => requestDelete([selected])}
                   onClose={() => setSelectedId(undefined)}
                   onWritebackCompleted={handleWritebackCompleted}
                 />
@@ -1000,7 +1066,7 @@ export function IssueConsole({
     >
       <IssueFilterBar
         items={scoped}
-        filter={prefs.filter}
+        filter={filter}
         onFilterChange={updateFilter}
         layout={prefs.layout}
         onLayoutChange={(layout) => setLayout(viewId, layout)}
@@ -1010,7 +1076,10 @@ export function IssueConsole({
         onSortChange={(sort) => setSort(viewId, sort)}
         density={prefs.density}
         onDensityChange={(density) => setDensity(viewId, density)}
-        onResetView={() => resetView(viewId)}
+        onResetView={() => {
+          setLink((current) => ({ key: current.key, dismissed: true }))
+          resetView(viewId)
+        }}
         labelsById={labelsById}
         projectNamesById={projectNamesById}
         cycleNamesById={cycleNamesById}
@@ -1031,7 +1100,7 @@ export function IssueConsole({
         cycles={cycles ?? []}
         bulkContext={bulkContext}
         onAction={(action) => void runBulk(checkedItems, action)}
-        onRequestDelete={() => setDeleteTargets(checkedItems)}
+        onRequestDelete={() => requestDelete(checkedItems)}
         onToggleAll={selection.toggleAll}
         visibleCount={orderedIds.length}
         onClear={selection.clear}
@@ -1041,6 +1110,7 @@ export function IssueConsole({
         <IssueBoard
           items={sorted}
           groupBy={prefs.groupBy}
+          order={groupOrder}
           density={prefs.density}
           assigneeLabels={assigneeLabels}
           labelsById={labelsById}
@@ -1124,13 +1194,12 @@ export function IssueConsole({
           if (!open) setDeleteTargets([])
         }}
         items={deleteTargets}
+        kept={deleteKept}
         onConfirm={async () => {
           await runBulk(deleteTargets, { kind: "delete" })
-          // A deleted row must not stay in the inspector or the selection.
-          if (deleteTargets.some((item) => item.unifiedId === selectedId)) {
-            setSelectedId(undefined)
-          }
-          selection.clear()
+          // A deleted row leaves the inspector and the selection by itself:
+          // both only hold rows that still exist. A row whose delete failed
+          // stays selected, so the person can see it and try again.
         }}
       />
 
@@ -1141,7 +1210,7 @@ export function IssueConsole({
           projectId={projectId}
           projects={projects ?? []}
           cycles={cycles ?? []}
-          initialProjectId={prefs.filter.issueProjectIds[0]}
+          initialProjectId={filter.issueProjectIds[0]}
         />
       ) : null}
 

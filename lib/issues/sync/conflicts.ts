@@ -7,12 +7,13 @@
  * it already has. Resolving with the losing side re-applies that value
  * through the normal writers, attributed to the person, so the next
  * reconciliation pushes it (a human decision beats the remote's timestamp).
+ * A write the board refuses leaves the conflict open.
  */
 
 import { getDb } from "@/lib/db/schema"
 import { appendIssueEvent } from "@/lib/db/issue-events"
 import type { Issue, IssueActor, IssueEvent, IssueSyncField } from "@/types/issues"
-import { applyRemoteField, type RemoteFieldValue } from "./apply"
+import { applyRemoteField, type RemoteFieldRefusal, type RemoteFieldValue } from "./apply"
 
 export interface OpenSyncConflict {
   eventId: string
@@ -69,23 +70,32 @@ function openFrom(events: readonly IssueEvent[]): OpenSyncConflict[] {
  * Close a conflict. `kept` names the side whose value should stand. When it
  * differs from the winner recorded on the event, the other side's value is
  * written through the normal writers as the person's own edit.
+ *
+ * Returns `null` once closed. When that value cannot be written (a run owns
+ * the status column, an acceptance hold, a value the field cannot hold), the
+ * conflict stays open and the refusal is returned for the person to read:
+ * closing it would put "kept remote" on the trail beside the local value.
  */
 export async function resolveSyncConflict(
   conflict: OpenSyncConflict,
   kept: "local" | "remote",
   by: IssueActor
-): Promise<void> {
+): Promise<RemoteFieldRefusal | null> {
   const db = getDb()
   const issue = await db.issues.get(conflict.issueId)
-  if (!issue) return
+  if (!issue) return "issue-not-found"
   if (kept !== conflict.winner) {
     const value = (
       kept === "local" ? conflict.localValue : conflict.remoteValue
     ) as RemoteFieldValue
-    await applyRemoteField(issue as Issue, conflict.field, value, by, { record: false })
+    const refusal = await applyRemoteField(issue as Issue, conflict.field, value, by, {
+      record: false,
+    })
+    if (refusal) return refusal
   }
   await appendIssueEvent({
     issueId: conflict.issueId,
     payload: { kind: "sync_conflict_resolved", conflictEventId: conflict.eventId, kept, by },
   })
+  return null
 }

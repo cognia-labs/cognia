@@ -10,8 +10,11 @@ import {
 } from "@/lib/integrations/github-read-credential"
 import { getOctokitForRepo } from "@/lib/github/octokit-factory"
 import { ghCliToken } from "@/lib/github/repository-access"
+import { OUTBOUND_FENCED_ERROR } from "@/lib/policy/action-review/plan-integration"
+import { IssueSyncPushError } from "../types"
 import {
   createGithubSyncProvider,
+  githubPushOutcome,
   resolveGithubSyncReadClient,
   extractIssueMentions,
   githubLoginOfAssignee,
@@ -630,6 +633,64 @@ describe("push", () => {
         by: { kind: "agent" },
       })
     ).rejects.toMatchObject({ name: "MissingGithubCredentialError" })
+  })
+})
+
+describe("githubPushOutcome", () => {
+  it.each(["queued", "awaiting_approval", "running", "retry_wait"] as const)(
+    "reports a %s job as queued, still on its way",
+    (status) => {
+      expect(githubPushOutcome({ id: "job-1", status })).toEqual({
+        status: "queued",
+        jobId: "job-1",
+      })
+    }
+  )
+
+  it("reports a succeeded job as applied", () => {
+    expect(githubPushOutcome({ id: "job-1", status: "succeeded" })).toEqual({ status: "applied" })
+  })
+
+  it.each([
+    [{ status: "failed", error: "Validation Failed" }, "failed"],
+    [{ status: "deadlettered", error: "502" }, "failed"],
+    [{ status: "cancelled", error: "Cancelled by user" }, "refused"],
+    [{ status: "failed", error: OUTBOUND_FENCED_ERROR }, "refused"],
+  ] as const)("throws a terminal %j job as %s, never queued", (job, reason) => {
+    let thrown: unknown
+    try {
+      githubPushOutcome({ id: "job-1", ...job })
+    } catch (error) {
+      thrown = error
+    }
+    expect(thrown).toBeInstanceOf(IssueSyncPushError)
+    expect(thrown).toMatchObject({
+      reason,
+      job: { id: "job-1", status: job.status, error: job.error },
+    })
+  })
+})
+
+describe("terminal GitHub writes", () => {
+  it.each([
+    ["failed", "failed"],
+    ["deadlettered", "failed"],
+    ["cancelled", "refused"],
+  ] as const)("a %s updateIssue job fails the push as %s", async (status, reason) => {
+    const provider = createGithubSyncProvider({
+      resolveOctokitOrNull: async () => null,
+      execute: (async () => ({ id: "job-1", status })) as never,
+      resolveAccount: async () => ({ id: "acct", enabled: true }) as never,
+    })
+    await expect(
+      provider.push!(
+        binding(),
+        { provider: "github", externalId: "acme/one#5" },
+        { title: "Changed" },
+        { id: "i1" } as never,
+        { idempotencyKey: "k", by: { kind: "human" } }
+      )
+    ).rejects.toMatchObject({ name: "IssueSyncPushError", reason, job: { id: "job-1", status } })
   })
 })
 

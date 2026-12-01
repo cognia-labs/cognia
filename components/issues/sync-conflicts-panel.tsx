@@ -4,7 +4,9 @@
  * Open sync conflicts of the active workspace (spec 2026-09-06, D2).
  *
  * The engine already picked a winner by timestamp and wrote it. This panel
- * exists so a person can see what lost and put it back with one click.
+ * exists so a person can see what lost and put it back with one click. When
+ * the board refuses that value (a run owns the status), the conflict stays
+ * listed and the panel says why.
  * Sits beside `CollabConflictsPanel`, which handles the collaboration plane's
  * own revision conflicts through the outbound queue. The two look alike on
  * purpose and stay separate because their resolutions go to different
@@ -51,8 +53,13 @@ export function SyncConflictsPanel({
   )
   if (!conflicts?.length) return null
 
+  // A refused write keeps the conflict open; say why through the same
+  // error line a failed resolution uses.
   const resolve = (conflict: OpenSyncConflict, kept: "local" | "remote") =>
-    run(conflict.eventId, () => resolveSyncConflict(conflict, kept, { kind: "human" }))
+    run(conflict.eventId, async () => {
+      const refusal = await resolveSyncConflict(conflict, kept, { kind: "human" })
+      if (refusal) throw new Error(t(`refused.${refusal}`))
+    })
 
   return (
     <Card className="border-amber-500/50" data-testid="sync-conflicts-panel">

@@ -8,7 +8,7 @@ jest.mock("next-intl", () => ({
 
 import userEvent from "@testing-library/user-event"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { IssueCommentComposer } from "./issue-comment-composer"
+import { IssueCommentComposer, __resetCommentDraftsForTesting } from "./issue-comment-composer"
 
 const ADA = { userId: "usr_ada", displayName: "Ada Lovelace" }
 const BOB = { userId: "usr_bob", displayName: "Bob" }
@@ -242,5 +242,53 @@ describe("IssueCommentComposer", () => {
       await user.click(screen.getByTestId("issue-comment-submit"))
       expect(onSubmit).toHaveBeenLastCalledWith("x @Bob again", [])
     })
+  })
+})
+
+describe("drafts per issue", () => {
+  beforeEach(() => __resetCommentDraftsForTesting())
+
+  it("finds an unsent draft again when its issue is reopened", async () => {
+    const user = userEvent.setup()
+    const first = render(<IssueCommentComposer key="a" draftKey="a" onSubmit={jest.fn()} />)
+    await user.type(input(), "half a thought")
+    first.unmount()
+    const other = render(<IssueCommentComposer key="b" draftKey="b" onSubmit={jest.fn()} />)
+    expect(input()).toHaveValue("")
+    other.unmount()
+    render(<IssueCommentComposer key="a" draftKey="a" onSubmit={jest.fn()} />)
+    expect(input()).toHaveValue("half a thought")
+  })
+
+  it("forgets a draft once it was sent, even if the box closed meanwhile", async () => {
+    const user = userEvent.setup()
+    let finish!: () => void
+    const onSubmit = jest.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve
+        })
+    )
+    const first = render(<IssueCommentComposer key="a" draftKey="a" onSubmit={onSubmit} />)
+    await user.type(input(), "sent")
+    await user.click(screen.getByTestId("issue-comment-submit"))
+    first.unmount()
+    finish()
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled())
+    await Promise.resolve()
+    render(<IssueCommentComposer key="a" draftKey="a" onSubmit={jest.fn()} />)
+    expect(input()).toHaveValue("")
+  })
+
+  it("keeps a draft whose write failed", async () => {
+    const user = userEvent.setup()
+    const onSubmit = jest.fn().mockRejectedValue(new Error("refused"))
+    const first = render(<IssueCommentComposer key="a" draftKey="a" onSubmit={onSubmit} />)
+    await user.type(input(), "retry me")
+    await user.click(screen.getByTestId("issue-comment-submit"))
+    await waitFor(() => expect(input()).not.toBeDisabled())
+    first.unmount()
+    render(<IssueCommentComposer key="a" draftKey="a" onSubmit={jest.fn()} />)
+    expect(input()).toHaveValue("retry me")
   })
 })

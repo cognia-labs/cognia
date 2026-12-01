@@ -62,14 +62,16 @@ import {
   tombstoneIssueSyncRefs,
   triageOnImport,
 } from "./engine"
-import type {
-  IssueSyncBinding,
-  IssueSyncProvider,
-  PullResult,
-  PushOutcome,
-  RemoteIssue,
-  RemotePatch,
-  PullPage,
+import { lastLocalChangeAt } from "./field-clock"
+import {
+  IssueSyncPushError,
+  type IssueSyncBinding,
+  type IssueSyncProvider,
+  type PullResult,
+  type PushOutcome,
+  type RemoteIssue,
+  type RemotePatch,
+  type PullPage,
 } from "./types"
 
 const dbFixture = createDbTestFixture()
@@ -367,6 +369,45 @@ describe("triage on import", () => {
   })
 })
 
+describe("pushIdempotencyKey", () => {
+  const generation = {
+    syncedAt: 2_000,
+    changedAt: new Map([["title", 3_000] as const]),
+    retry: 0,
+  }
+
+  it("is the same for the same edit, whatever the patch's key order", () => {
+    const key = pushIdempotencyKey("i1", { title: "B", dueDate: 9 }, generation)
+    expect(key).toMatch(/^issue-sync:i1:[0-9a-f]+$/)
+    expect(pushIdempotencyKey("i1", { dueDate: 9, title: "B" }, generation)).toBe(key)
+    // A clock entry for a field the patch does not carry is not part of it.
+    expect(
+      pushIdempotencyKey(
+        "i1",
+        { title: "B", dueDate: 9 },
+        { ...generation, changedAt: new Map([...generation.changedAt, ["status", 4_000] as const]) }
+      )
+    ).toBe(key)
+  })
+
+  it("differs for a new edit carrying the same values, a new sync point or a retry", () => {
+    const key = pushIdempotencyKey("i1", { title: "B" }, generation)
+    expect(
+      pushIdempotencyKey(
+        "i1",
+        { title: "B" },
+        { ...generation, changedAt: new Map([["title", 5_000]]) }
+      )
+    ).not.toBe(key)
+    expect(pushIdempotencyKey("i1", { title: "B" }, { ...generation, syncedAt: 4_000 })).not.toBe(
+      key
+    )
+    expect(pushIdempotencyKey("i1", { title: "B" }, { ...generation, retry: 1 })).not.toBe(key)
+    expect(pushIdempotencyKey("i1", { title: "C" }, generation)).not.toBe(key)
+    expect(pushIdempotencyKey("i2", { title: "B" }, generation)).not.toBe(key)
+  })
+})
+
 describe("reconcileBinding: field reconciliation", () => {
   async function importOne(): Promise<string> {
     const { provider } = fake({ pull: { items: [remote()], notModified: false } })
@@ -404,7 +445,13 @@ describe("reconcileBinding: field reconciliation", () => {
     expect(outcome).toMatchObject({ pushed: 1, conflicts: 0, updated: 0 })
     expect(pushes).toHaveLength(1)
     expect(pushes[0].patch).toEqual({ title: "Renamed locally", dueDate: 9_999 })
-    expect(pushes[0].key).toBe(pushIdempotencyKey(id, pushes[0].patch))
+    expect(pushes[0].key).toBe(
+      pushIdempotencyKey(id, pushes[0].patch, {
+        syncedAt: 2_000,
+        changedAt: lastLocalChangeAt(await listIssueEvents({ issueId: id }), 2_000),
+        retry: 0,
+      })
+    )
     // A person made every edit it carries (ADR-0239).
     expect(pushes[0].editedBy).toBe("person")
     const issue = (await getIssue(id))!
@@ -499,13 +546,166 @@ describe("reconcileBinding: field reconciliation", () => {
   it("leaves the ref alone when a push is queued behind approval", async () => {
     const id = await importOne()
     await updateIssue(id, { title: "Pending" }, HUMAN)
-    const { provider } = fake({
+    const { provider, pushes } = fake({
       pull: { items: [remote()], notModified: false },
       push: () => ({ status: "queued", jobId: "job-1" }),
     })
     const outcome = await reconcileBinding(binding(), provider, { now: () => 7_000 })
     expect(outcome).toMatchObject({ queued: 1, pushed: 0 })
     expect((await getIssue(id))!.externalRefs?.[0].syncedAt).toBe(2_000)
+    // The next pass re-sends the same edit under the same key, so the broker
+    // finds the waiting job instead of queueing a second one.
+    await reconcileBinding(binding(), provider, { now: () => 8_000 })
+    expect(pushes).toHaveLength(2)
+    expect(pushes[1].key).toBe(pushes[0].key)
+  })
+
+  it("fails the pass on a write that failed for good, then sends the edit as a new write", async () => {
+    const id = await importOne()
+    await updateIssue(id, { title: "Lost in delivery" }, HUMAN)
+    let attempts = 0
+    const { provider, pushes } = fake({
+      push: () => {
+        attempts += 1
+        if (attempts === 1)
+          throw new IssueSyncPushError("failed", { id: "job-1", status: "deadlettered" })
+        return { status: "applied", remoteUpdatedAt: 6_000 }
+      },
+    })
+    await expect(reconcileBinding(binding(), provider)).resolves.toMatchObject({
+      status: "failed",
+      errorCode: "sync-failed",
+      queued: 0,
+      pushed: 0,
+    })
+    const ref = (await getIssue(id))!.externalRefs![0]
+    expect(ref.syncedAt).toBe(2_000)
+    expect(ref.meta).toEqual({ binding: "o/r", pushRetry: 1 })
+    // The core backs off; nothing is sent meanwhile.
+    await expect(reconcileBinding(binding(), provider)).resolves.toMatchObject({
+      status: "backoff",
+    })
+    expect(pushes).toHaveLength(1)
+    const T = Date.now() + 120_000
+    await expect(reconcileBinding(binding(), provider, { now: () => T })).resolves.toMatchObject({
+      status: "completed",
+      pushed: 1,
+    })
+    // Same edit, new key: the dead job is not replayed.
+    expect(pushes).toHaveLength(2)
+    expect(pushes[1].patch).toEqual({ title: "Lost in delivery" })
+    expect(pushes[1].key).not.toBe(pushes[0].key)
+    expect((await getIssue(id))!.externalRefs![0]).toMatchObject({
+      syncedAt: T,
+      remoteUpdatedAt: 6_000,
+      meta: { binding: "o/r" },
+    })
+    expect((await getIssue(id))!.externalRefs![0].meta).not.toHaveProperty("pushRetry")
+  })
+
+  it("reports a refused write as refused, keeps the edit unsent and replays the decision", async () => {
+    const id = await importOne()
+    await updateIssue(id, { title: "Not for GitHub" }, { kind: "agent", id: "agent-1" })
+    const { provider, pushes } = fake({
+      push: () => {
+        throw new IssueSyncPushError("refused", { id: "job-1", status: "cancelled" })
+      },
+    })
+    await expect(reconcileBinding(binding(), provider)).resolves.toMatchObject({
+      status: "completed",
+      refused: 1,
+      queued: 0,
+      pushed: 0,
+    })
+    expect((await getIssue(id))!.externalRefs![0]).toMatchObject({
+      syncedAt: 2_000,
+      meta: { binding: "o/r" },
+    })
+    // No backoff and no new write: the same edit replays the person's answer.
+    await expect(reconcileBinding(binding(), provider)).resolves.toMatchObject({
+      status: "completed",
+      refused: 1,
+    })
+    expect(pushes).toHaveLength(2)
+    expect(pushes[1].key).toBe(pushes[0].key)
+    expect((await getIssue(id))!.title).toBe("Not for GitHub")
+    // A new edit of the field is a new write, which asks again.
+    await updateIssue(id, { title: "Second try" }, HUMAN)
+    await reconcileBinding(binding(), provider)
+    expect(pushes[2].key).not.toBe(pushes[0].key)
+  })
+
+  it("sends an edit back to a value pushed before as a new write (A -> B -> A -> B)", async () => {
+    const { provider } = fake({ pull: { items: [remote({ title: "A" })], notModified: false } })
+    await reconcileBinding(binding(), provider, { now: () => 2_000 })
+    const issue = (await getIssueByExternalKey("fake", "o/r#1"))!
+    // The broker replays a known key's first result, as the integration
+    // runner does (`findIntegrationActionJobByIdempotencyKey`).
+    const { provider: outbound, pushes } = fake()
+    const push = outbound.push!
+    const delivered = new Set<string>()
+    let remoteTitle = "A"
+    outbound.push = async (...args) => {
+      await push(...args)
+      const [, , patch, , context] = args
+      if (!delivered.has(context.idempotencyKey)) {
+        delivered.add(context.idempotencyKey)
+        remoteTitle = patch.title!
+      }
+      return { status: "applied", remoteUpdatedAt: Date.now() }
+    }
+    const clock = jest.spyOn(Date, "now")
+    try {
+      for (const [index, title] of ["B", "A", "B"].entries()) {
+        const at = 3_000 + index * 1_000
+        clock.mockReturnValue(at)
+        await updateIssue(issue.id, { title }, HUMAN)
+        const result = await reconcileBinding(binding(), outbound, { now: () => at + 1 })
+        expect(result.pushed).toBe(1)
+      }
+    } finally {
+      clock.mockRestore()
+    }
+    expect(pushes.map((entry) => entry.patch.title)).toEqual(["B", "A", "B"])
+    expect(new Set(pushes.map((entry) => entry.key)).size).toBe(3)
+    expect(remoteTitle).toBe("B")
+    expect((await getIssue(issue.id))?.title).toBe("B")
+  })
+
+  it("records the local side as kept when the board refuses a newer remote value", async () => {
+    const id = await importOne()
+    const { moveIssue } = await import("@/lib/db/issues")
+    const { claimIssueRun } = await import("@/lib/db/issue-runs")
+    await moveIssue({ id, to: "in_progress", by: HUMAN })
+    await claimIssueRun({
+      issueId: id,
+      projectId: "w1",
+      adapterId: "agent-task",
+      kind: "agent-task",
+      by: HUMAN,
+      status: "running",
+      targetId: "engine",
+    })
+    const { provider, pushes } = fake({
+      pull: {
+        items: [remote({ status: "done", remoteUpdatedAt: Date.now() + 60_000 })],
+        notModified: false,
+      },
+    })
+    const outcome = await reconcileBinding(binding(), provider)
+    expect(outcome).toMatchObject({ conflicts: 1, updated: 0 })
+    expect((await getIssue(id))!.status).toBe("in_progress")
+    const conflict = (await listIssueEvents({ issueId: id })).find(
+      (e) => e.kind === "sync_conflict"
+    )!
+    // "remote" here would let a person's "keep remote" close it unwritten.
+    expect(conflict.payload).toMatchObject({
+      field: "status",
+      winner: "local",
+      localValue: "in_progress",
+      remoteValue: "done",
+    })
+    expect(pushes.filter((entry) => entry.patch.status !== undefined)).toHaveLength(0)
   })
 
   it("compares a coarse remote status by category, so a started issue stays started", async () => {

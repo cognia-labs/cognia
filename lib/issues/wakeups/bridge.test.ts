@@ -3,6 +3,8 @@ import { emitIssueEvent } from "@/lib/issues/event-bus"
 import {
   buildActivityData,
   installIssueWakeupBridge,
+  relayChildDeparture,
+  relayChildDepartures,
   relayIssueEvent,
   type IssueWakeupBridgeDeps,
 } from "./bridge"
@@ -239,6 +241,35 @@ describe("relayIssueEvent", () => {
     expect(harness.ensured).toEqual(["parent"])
   })
 
+  it("tells the parent a child left it, with the child's status as it left (audit A12)", async () => {
+    const harness = deps({
+      listenedSources: async () => new Set(["issue:old"]),
+      getIssue: async () => issue({ parentId: "parent", status: "todo", stage: 2 }),
+    })
+    await relayIssueEvent(
+      {
+        id: "e5",
+        issueId: "c1",
+        kind: "parent_changed",
+        ts: 1,
+        payload: { kind: "parent_changed", from: "old", to: "parent", by: { kind: "human" } },
+      },
+      harness.deps
+    )
+    expect(harness.published).toEqual([
+      {
+        source: "issue:old",
+        data: expect.objectContaining({
+          issueId: "old",
+          subjectId: "c1",
+          kind: "child_removed",
+          from: "todo",
+          fromStage: 2,
+        }),
+      },
+    ])
+  })
+
   it("covers a child filed with its parent already set", async () => {
     const harness = deps()
     await relayIssueEvent(
@@ -273,6 +304,50 @@ describe("relayIssueEvent", () => {
       harness.deps
     )
     expect(harness.published).toEqual([])
+  })
+})
+
+describe("deleted children", () => {
+  const departure = { parentId: "parent", childId: "gone", status: "todo" as const }
+
+  it("publishes the departure on the parent's source when a rule listens there", async () => {
+    const harness = deps()
+    await relayChildDeparture({ ...departure, stage: 1 }, harness.deps)
+    expect(harness.published).toEqual([
+      {
+        source: "issue:parent",
+        data: expect.objectContaining({
+          issueId: "parent",
+          subjectId: "gone",
+          kind: "child_removed",
+          from: "todo",
+          fromStage: 1,
+          chain: [],
+        }),
+      },
+    ])
+  })
+
+  it("stays quiet with no listener or no parent left", async () => {
+    const unheard = deps({ listenedSources: async () => new Set(["issue:other"]) })
+    await relayChildDeparture(departure, unheard.deps)
+    expect(unheard.published).toEqual([])
+    const orphaned = deps({ getIssue: async () => undefined })
+    await relayChildDeparture(departure, orphaned.deps)
+    expect(orphaned.published).toEqual([])
+  })
+
+  it("goes through the installed bridge, and nowhere once it is disposed", async () => {
+    const harness = deps()
+    relayChildDepartures([departure])
+    const dispose = installIssueWakeupBridge({ deps: harness.deps })
+    relayChildDepartures([departure])
+    for (let i = 0; i < 20; i += 1) await Promise.resolve()
+    expect(harness.published).toHaveLength(1)
+    dispose()
+    relayChildDepartures([departure])
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(harness.published).toHaveLength(1)
   })
 })
 

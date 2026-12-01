@@ -88,6 +88,13 @@ export type IssueRunRefusalReason =
    * the engine in the Run dialog — proceeds. See {@link isNamedRunOrigin}.
    */
   | "issue-in-triage"
+  /**
+   * The issue's project is paused and nobody named this run: derived starts
+   * wait until the project is resumed. See {@link isNamedRunOrigin}.
+   */
+  | "project-paused"
+  /** The issue's project is completed or canceled and nobody named this run. */
+  | "project-closed"
   /** No adapter is registered under the requested id. */
   | "adapter-missing"
   /**

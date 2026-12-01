@@ -269,6 +269,22 @@ describe("engine attempts", () => {
     expect(running.attempt).toBe(0)
   })
 
+  it("returns to readiness when the project is paused after readiness passed", async () => {
+    const host = createFakeHost()
+    const delivery = await started(host)
+    await pass(host, delivery, "r1")
+    host.answer(keyOf(host, "plan"), "approve")
+    // The Host refuses the start because the project was paused meanwhile.
+    host.projects.set("ip-1", { ...host.projects.get("ip-1")!, status: "paused" })
+    host.setStartRefusal("project-paused")
+    const { delivery: waiting } = await pass(host, delivery, "r2")
+    expect(waiting.wait).toMatchObject({ kind: "project-paused", issueProjectId: "ip-1" })
+    expect(waiting.attempt).toBe(0)
+    expect(host.pending().some((decision) => decision.title.includes("run-project-paused"))).toBe(
+      false
+    )
+  })
+
   it("asks a clarification when the assignee can no longer run the engine", async () => {
     const host = createFakeHost()
     host.setStartRefusal("assignee-kind-mismatch")

@@ -10,6 +10,7 @@ import {
   countIssuesPerView,
   DEFAULT_ISSUE_LIST_DENSITY,
   findIssueView,
+  issueGroupOrderFor,
   matchesViewScope,
   resolveIssueViewPreferences,
   resolveColumnCollapsed,
@@ -129,6 +130,15 @@ describe("applyViewScope", () => {
   it("filters for a dynamic scope", () => {
     const items = [item({ assignee: MY_AGENT }), item({ assignee: HUMAN })]
     expect(applyViewScope(items, "my-agents", VIEWER)).toHaveLength(1)
+  })
+})
+
+describe("issueGroupOrderFor", () => {
+  it("uses the drag order only for the manual sort", () => {
+    expect(issueGroupOrderFor("manual")).toBe("manual")
+    for (const sort of ["priority", "updated", "created", "title"] as const) {
+      expect(issueGroupOrderFor(sort)).toBe("given")
+    }
   })
 })
 

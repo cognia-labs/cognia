@@ -11,7 +11,10 @@
  *     gate suppress a rule's own echo and the executor see a loop;
  *   - publishes a derived `child_status_changed` / `child_stage_changed` on
  *     the PARENT's source, so a "wait for my sub-issues" rule watches one
- *     source however many children come and go;
+ *     source however many children come and go, and a `child_removed` on the
+ *     parent a child left (re-parented, detached, or deleted: a deleted child
+ *     leaves no trail, so `lib/db` hands its departure in through
+ *     {@link relayChildDepartures});
  *   - pauses the issue's own wakeups when it finishes (reopening does not
  *     resume them), and ensures the parent's platform rule when an issue
  *     gains a parent.
@@ -38,6 +41,7 @@ import {
   ISSUE_WAKEUP_TASK_TYPE,
   issueWakeupEventSource,
 } from "@/types/issues"
+import type { ChildDeparture } from "@/lib/db/issues"
 import { onIssueEvent } from "@/lib/issues/event-bus"
 import {
   actorOfPayload,
@@ -159,13 +163,18 @@ export async function relayIssueEvent(
   if (newParent) await deps.ensureChildrenDoneWakeup(newParent)
 
   const sources = await deps.listenedSources()
+  const listened = (source: string) => sources.has("*") || sources.has(source)
   const ownSource = issueWakeupEventSource(event.issueId)
   const childKind = CHILD_KINDS[payload.kind]
   const parentId = childKind ? issue?.parentId : undefined
   const parentSource = parentId ? issueWakeupEventSource(parentId) : undefined
-  const ownListened = sources.has("*") || sources.has(ownSource)
-  const parentListened = parentSource ? sources.has("*") || sources.has(parentSource) : false
-  if (!ownListened && !parentListened) return
+  // The parent this child just left, told the way a deleted child's is.
+  const leftParentId = payload.kind === "parent_changed" ? payload.from : undefined
+  const leftSource = leftParentId ? issueWakeupEventSource(leftParentId) : undefined
+  const ownListened = listened(ownSource)
+  const parentListened = parentSource ? listened(parentSource) : false
+  const leftListened = leftSource && issue ? listened(leftSource) : false
+  if (!ownListened && !parentListened && !leftListened) return
 
   const runs = await deps.listRuns(event.issueId)
   const run = attributeIssueEvent(event, runs, issue?.assignee)
@@ -175,6 +184,59 @@ export async function relayIssueEvent(
   if (parentListened && parentId && parentSource && childKind) {
     await deps.publish({ ...data, issueId: parentId, kind: childKind }, parentSource)
   }
+  if (leftListened && leftParentId && leftSource && issue) {
+    await deps.publish(
+      {
+        ...data,
+        issueId: leftParentId,
+        kind: "child_removed",
+        from: issue.status,
+        fromStage: issue.stage ?? null,
+      },
+      leftSource
+    )
+  }
+}
+
+/**
+ * Publish a deleted child's departure on its parent's source. The child's
+ * trail went with it, so the activity is built from what it was when it left.
+ */
+export async function relayChildDeparture(
+  departure: ChildDeparture,
+  deps: Pick<IssueWakeupBridgeDeps, "listenedSources" | "publish" | "getIssue">
+): Promise<void> {
+  const parent = await deps.getIssue(departure.parentId)
+  if (!parent) return
+  const sources = await deps.listenedSources()
+  const source = issueWakeupEventSource(departure.parentId)
+  if (!sources.has("*") && !sources.has(source)) return
+  await deps.publish(
+    {
+      issueId: departure.parentId,
+      subjectId: departure.childId,
+      kind: "child_removed",
+      ts: Date.now(),
+      from: departure.status,
+      fromStage: departure.stage ?? null,
+      chain: [],
+      summary: `sub-issue deleted while ${departure.status}`,
+    },
+    source
+  )
+}
+
+type BridgeItem = { event: IssueEvent } | { departure: ChildDeparture }
+
+let enqueue: ((item: BridgeItem) => void) | null = null
+
+/**
+ * Hand deleted children's departures to the installed bridge, in order with
+ * the trail entries around them. Nothing listens before the bridge is
+ * installed, so there is nothing to tell then.
+ */
+export function relayChildDepartures(departures: readonly ChildDeparture[]): void {
+  for (const departure of departures) enqueue?.({ departure })
 }
 
 let installed: (() => void) | null = null
@@ -186,7 +248,7 @@ export function installIssueWakeupBridge(
   if (installed) return installed
   const onError = options.onError ?? (() => {})
   const deps: IssueWakeupBridgeDeps = { ...defaultDeps(onError), ...options.deps }
-  const queue: IssueEvent[] = []
+  const queue: BridgeItem[] = []
   let draining = false
   let disposed = false
 
@@ -195,9 +257,10 @@ export function installIssueWakeupBridge(
     draining = true
     try {
       while (!disposed && queue.length > 0) {
-        const event = queue.shift()!
+        const item = queue.shift()!
         try {
-          await relayIssueEvent(event, deps)
+          if ("event" in item) await relayIssueEvent(item.event, deps)
+          else await relayChildDeparture(item.departure, deps)
         } catch (error) {
           deps.onError(error)
         }
@@ -207,17 +270,20 @@ export function installIssueWakeupBridge(
     }
   }
 
-  const unsubscribe = onIssueEvent((event) => {
+  const push = (item: BridgeItem) => {
     if (disposed) return
-    queue.push(event)
+    queue.push(item)
     void drain()
-  })
+  }
+  const unsubscribe = onIssueEvent((event) => push({ event }))
+  enqueue = push
 
   const dispose = () => {
     if (disposed) return
     disposed = true
     queue.length = 0
     unsubscribe()
+    if (enqueue === push) enqueue = null
     installed = null
   }
   installed = dispose

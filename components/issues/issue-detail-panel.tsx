@@ -52,7 +52,7 @@ import { useCollabMentionCandidates } from "@/hooks/collab/use-collab-mention-ca
 import { getIssue } from "@/lib/db/issues"
 import { listPublishTargets } from "@/lib/issues/publish"
 import { actorKey } from "@/lib/issues/board-model"
-import type { IssueBulkAction } from "@/lib/issues/bulk-actions"
+import type { IssueBulkAction, IssueBulkOutcome } from "@/lib/issues/bulk-actions"
 import {
   assigneeOptionsForItems,
   buildIssueMenuSections,
@@ -122,9 +122,11 @@ export interface IssueDetailPanelProps {
   githubRepos?: readonly string[]
   /**
    * Applies one edit. Routed through the caller so the outcome is reported
-   * once, in one place, rather than by every control that can write.
+   * once, in one place, rather than by every control that can write. A caller
+   * that resolves with the outcome lets the comment box keep text whose write
+   * did not land.
    */
-  onAction?: (action: IssueBulkAction) => void
+  onAction?: (action: IssueBulkAction) => void | Promise<IssueBulkOutcome | undefined | void>
   onRequestDelete?: () => void
   onClose?: () => void
   /** Fired after a GitHub write lands, with its repository, so the caller can read it back. */
@@ -273,15 +275,23 @@ export function IssueDetailPanel({
     [item.title, item.description]
   )
 
-  function handleComment(body: string, mentions: string[] = []) {
-    if (localId) {
-      // A local issue has no membership to resolve a mention against.
-      onAction?.({ kind: "comment", body })
-    } else if (writesCollabComments) {
-      onAction?.(
-        mentions.length > 0 ? { kind: "comment", body, mentions } : { kind: "comment", body }
-      )
-    }
+  /**
+   * Resolves once the write settled, and throws when it did not land, so the
+   * composer clears the text only for a comment that was actually written.
+   * The caller already told the person why it failed.
+   */
+  async function handleComment(body: string, mentions: string[] = []) {
+    const action: IssueBulkAction | undefined = localId
+      ? // A local issue has no membership to resolve a mention against.
+        { kind: "comment", body }
+      : writesCollabComments
+        ? mentions.length > 0
+          ? { kind: "comment", body, mentions }
+          : { kind: "comment", body }
+        : undefined
+    if (!action || !onAction) return
+    const outcome = await onAction(action)
+    if (outcome && outcome.applied === 0) throw new Error("The comment was not written")
   }
 
   // Derived, never stored: a GitHub row's mirror id IS `owner/repo#n`, so the
@@ -843,6 +853,10 @@ export function IssueDetailPanel({
               */}
               {onAction && item.capabilities.canComment ? (
                 <IssueCommentComposer
+                  // One composer per issue: a draft written for one issue is
+                  // never sent to the next one opened in the same pane.
+                  key={item.unifiedId}
+                  draftKey={item.unifiedId}
                   onSubmit={handleComment}
                   {...(writesCollabComments ? { mentionCandidates } : {})}
                 />

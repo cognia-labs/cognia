@@ -11,8 +11,9 @@
  *
  * Push goes through the `github-delivery` plugin's `updateIssue` action, so
  * it lands in the integrations approval queue like every other GitHub write.
- * The engine treats that as `queued` and repeats under the same idempotency
- * key until the remote reflects the change.
+ * A job still on its way is `queued` and the engine repeats under the same
+ * idempotency key until the remote reflects the change; a job that ended
+ * without landing is an `IssueSyncPushError` (`githubPushOutcome`).
  */
 
 import {
@@ -41,6 +42,8 @@ import {
 } from "@/lib/issues/github-writeback"
 import { MissingGithubCredentialError } from "@/lib/issues/sync-runner"
 import { executeIntegrationAction } from "@/lib/integrations/action-runner"
+import { OUTBOUND_FENCED_ERROR } from "@/lib/policy/action-review/plan-integration"
+import type { IntegrationActionJob } from "@/types/plugin/plugin-integration"
 import { createResolveOctokit } from "@/lib/github/repository-access"
 import type {
   Issue,
@@ -59,18 +62,19 @@ import {
   pullRequestExternalId,
   pullRequestStateOf,
 } from "@/lib/issues/pull-requests"
-import type {
-  IssueSyncBinding,
-  IssueSyncProvider,
-  PullOptions,
-  PullResult,
-  PullPage,
-  PullPageOptions,
-  PushOutcome,
-  RemoteCycle,
-  RemoteIssue,
-  RemoteLink,
-  RemotePatch,
+import {
+  IssueSyncPushError,
+  type IssueSyncBinding,
+  type IssueSyncProvider,
+  type PullOptions,
+  type PullResult,
+  type PullPage,
+  type PullPageOptions,
+  type PushOutcome,
+  type RemoteCycle,
+  type RemoteIssue,
+  type RemoteLink,
+  type RemotePatch,
 } from "../types"
 
 export const GITHUB_SYNC_PROVIDER_ID = "github"
@@ -585,6 +589,42 @@ async function fetchPullLinks(
   return links
 }
 
+/**
+ * What the engine should make of the `updateIssue` job a push enqueued (or
+ * replayed under its idempotency key). Only a job still on its way is
+ * `queued`; a terminal one never lands, so it is an `IssueSyncPushError`:
+ * `refused` when a person said no (cancelled the held write, or the outbound
+ * policy fenced the recipient after such a refusal, which a new job for the
+ * same request would only repeat), `failed` for any other end.
+ */
+export function githubPushOutcome(
+  job: Pick<IntegrationActionJob, "id" | "status" | "error">
+): PushOutcome {
+  const detail = { id: job.id, status: job.status, ...(job.error ? { error: job.error } : {}) }
+  switch (job.status) {
+    case "succeeded":
+      return { status: "applied" }
+    case "queued":
+    case "awaiting_approval":
+    case "running":
+    case "retry_wait":
+      return { status: "queued", jobId: job.id }
+    case "cancelled":
+      throw new IssueSyncPushError("refused", detail)
+    case "failed":
+      throw new IssueSyncPushError(
+        job.error === OUTBOUND_FENCED_ERROR ? "refused" : "failed",
+        detail
+      )
+    case "deadlettered":
+      throw new IssueSyncPushError("failed", detail)
+    default: {
+      const unknown: never = job.status
+      throw new IssueSyncPushError("failed", { ...detail, status: String(unknown) })
+    }
+  }
+}
+
 export function createGithubSyncProvider(deps: GithubSyncProviderDeps = {}): IssueSyncProvider {
   const execute = deps.execute ?? executeIntegrationAction
   const resolveAccount = deps.resolveAccount ?? resolveGithubWritebackAccount
@@ -927,9 +967,7 @@ export function createGithubSyncProvider(deps: GithubSyncProviderDeps = {}): Iss
         credentialContext
       )
 
-      return job.status === "succeeded"
-        ? { status: "applied" }
-        : { status: "queued", jobId: job.id }
+      return githubPushOutcome(job)
     },
   }
 }

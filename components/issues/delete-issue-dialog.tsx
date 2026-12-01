@@ -32,6 +32,11 @@ export interface DeleteIssueDialogProps {
   onOpenChange: (open: boolean) => void
   /** The issues that would actually be deleted — already capability-filtered. */
   items: readonly UnifiedIssueItem[]
+  /**
+   * Selected issues the delete cannot reach (a mirrored row, one a run holds).
+   * Not counted in `items`; the dialog says they stay.
+   */
+  kept?: number
   onConfirm: () => Promise<void> | void
 }
 
@@ -39,6 +44,7 @@ export function DeleteIssueDialog({
   open,
   onOpenChange,
   items,
+  kept = 0,
   onConfirm,
 }: DeleteIssueDialogProps) {
   const t = useTranslations("issues")
@@ -68,6 +74,11 @@ export function DeleteIssueDialog({
           <AlertDialogDescription>
             {single ? t("delete.bodyOne", { title: single.title }) : t("delete.bodyMany")}
           </AlertDialogDescription>
+          {kept > 0 ? (
+            <p className="text-sm text-muted-foreground" data-testid="issue-delete-kept">
+              {t("delete.kept", { count: kept })}
+            </p>
+          ) : null}
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel data-testid="issue-delete-cancel">

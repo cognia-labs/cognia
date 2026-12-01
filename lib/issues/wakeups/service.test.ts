@@ -361,6 +361,38 @@ describe("the parent's children-done rule", () => {
     }
   })
 
+  it("listens for a child leaving, and brings an older rule up to that", async () => {
+    const parent = await makeIssue()
+    expect(await ensureChildrenDoneWakeup(parent.id)).toBe("created")
+    const id = childrenDoneWakeupId(parent.id)
+    const kindsOf = async () =>
+      ((await schedulerDb.getTask(id))?.payload as { match?: { kinds?: string[] } }).match?.kinds
+    expect(await kindsOf()).toEqual([
+      "child_status_changed",
+      "child_stage_changed",
+      "child_removed",
+    ])
+    // A rule written before `child_removed` existed.
+    const task = (await schedulerDb.getTask(id))!
+    await schedulerDb.updateTask({
+      ...task,
+      payload: {
+        ...task.payload,
+        match: { kinds: ["child_status_changed", "child_stage_changed"] },
+      },
+    })
+    expect(await ensureChildrenDoneWakeup(parent.id)).toBe("exists")
+    expect(await kindsOf()).toEqual([
+      "child_status_changed",
+      "child_stage_changed",
+      "child_removed",
+    ])
+    expect((await schedulerDb.getTask(id))?.payload).toMatchObject({
+      issueId: parent.id,
+      system: "children-done",
+    })
+  })
+
   it("is skipped for a finished parent", async () => {
     const parent = await makeIssue({ status: "canceled" })
     expect(await ensureChildrenDoneWakeup(parent.id)).toBe("skipped")

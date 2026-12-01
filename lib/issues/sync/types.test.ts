@@ -8,7 +8,7 @@ import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 
 import type { IssueExternalRef, IssueProject } from "@/types/issues"
 import type { IssueSyncBinding, IssueSyncProvider, PushOutcome, RemoteIssue } from "./types"
-import { IssueSyncOutcomeError } from "./types"
+import { IssueSyncOutcomeError, IssueSyncPushError } from "./types"
 
 const binding: IssueSyncBinding = {
   providerId: "fake",
@@ -41,6 +41,23 @@ describe("issue sync contract", () => {
       name: "IssueSyncOutcomeError",
       code: "rate-limited",
     })
+  })
+  it("names a terminal write's job and why it did not land", () => {
+    const failed = new IssueSyncPushError("failed", {
+      id: "job-1",
+      status: "deadlettered",
+      error: "422",
+    })
+    expect(failed).toBeInstanceOf(Error)
+    expect(failed).toMatchObject({
+      name: "IssueSyncPushError",
+      reason: "failed",
+      job: { id: "job-1", status: "deadlettered" },
+    })
+    expect(failed.message).toBe("Issue sync write job-1 deadlettered: 422")
+    expect(new IssueSyncPushError("refused", { id: "j", status: "cancelled" }).message).toBe(
+      "Issue sync write j cancelled"
+    )
   })
   it("distinguishes a read-only provider by the absence of push", () => {
     expect(readOnly.push).toBeUndefined()

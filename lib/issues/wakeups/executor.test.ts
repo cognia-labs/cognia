@@ -18,7 +18,7 @@ jest.mock("@/lib/scheduler/task-scheduler", () => ({
 import type { IssueActor, IssueWakeupEvidence } from "@/types/issues"
 import type { ScheduledTask, TaskExecution } from "@/types/scheduler"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
-import { createIssueProject } from "@/lib/db/issue-projects"
+import { createIssueProject, updateIssueProject } from "@/lib/db/issue-projects"
 import { createIssue, getIssue } from "@/lib/db/issues"
 import { claimIssueRun, getIssueRun, listIssueRuns } from "@/lib/db/issue-runs"
 import { listIssueEvents } from "@/lib/db/issue-events"
@@ -41,6 +41,7 @@ import {
   WAKEUP_TIMEOUT_FLAG,
   createIssueWakeupExecutor,
   registerIssueWakeupExecutor,
+  releaseHeldIssueWakeupsForProject,
   resetIssueWakeupExecutorRegistration,
   wakeOnTimeout,
   type IssueWakeupExecutorDeps,
@@ -462,6 +463,31 @@ describe("delivering", () => {
     expect(starts).toHaveLength(0)
   })
 
+  it.each([
+    ["paused", "project-paused"],
+    ["completed", "project-closed"],
+    ["canceled", "project-closed"],
+  ] as const)(
+    "holds the input while the project is %s, whichever engine the rule names",
+    async (status, why) => {
+      registerIssueRunAdapter(engine())
+      const issue = await makeIssue({ assignee: AGENT })
+      await updateIssueProject(containerId, { status })
+      for (const payload of [{}, { adapterId: "fake" }]) {
+        const task = wakeupTask(issue.id, {}, payload)
+        const { execute, calls } = harness(task)
+        const result = await execute(fired(task, comment(issue.id)), EXECUTION, SIGNAL)
+        expect(result).toMatchObject({
+          success: true,
+          terminalReason: "wakeup-deferred",
+          output: { outcome: "deferred", why },
+        })
+        expect(calls.deferred[0]).toHaveLength(1)
+      }
+      expect(starts).toHaveLength(0)
+    }
+  )
+
   it("carries the sub-issue barrier a gate reached into the brief", async () => {
     registerIssueRunAdapter(engine())
     const issue = await makeIssue({ assignee: AGENT })
@@ -520,6 +546,44 @@ describe("delivering", () => {
       success: false,
       terminalReason: "wakeup-refused",
     })
+  })
+})
+
+describe("releasing a reopened project's held inputs", () => {
+  it("runs each active rule that holds inputs once, on the open issues only", async () => {
+    const open = await makeIssue({ assignee: AGENT })
+    const done = await makeIssue({ assignee: AGENT, status: "done" })
+    const other = await createIssueProject({ projectId: "w1", name: "Other", key: "OTH" })
+    const elsewhere = await createIssue({
+      projectId: "w1",
+      issueProjectId: other.id,
+      title: "elsewhere",
+      createdBy: HUMAN,
+    })
+    const held: IssueWakeupEvidence = {
+      kind: "commented",
+      subjectId: open.id,
+      ts: 1,
+      summary: "comment: x",
+      chain: [],
+    }
+    const tasks: Record<string, ScheduledTask[]> = {
+      [open.id]: [
+        wakeupTask(open.id, { id: "holding" }, { deferred: [held] }),
+        wakeupTask(open.id, { id: "empty" }),
+        wakeupTask(open.id, { id: "paused", status: "paused" }, { deferred: [held] }),
+      ],
+      [done.id]: [wakeupTask(done.id, { id: "finished" }, { deferred: [held] })],
+      [elsewhere.id]: [wakeupTask(elsewhere.id, { id: "elsewhere" }, { deferred: [held] })],
+    }
+    const run = jest.fn(async () => undefined)
+    const released = await releaseHeldIssueWakeupsForProject(containerId, {
+      listWakeups: async (issueId) => tasks[issueId] ?? [],
+      run,
+    })
+    expect(released).toEqual(["holding"])
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(run).toHaveBeenCalledWith("holding")
   })
 })
 

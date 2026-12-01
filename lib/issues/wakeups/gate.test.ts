@@ -11,6 +11,7 @@ import { claimIssueRun } from "@/lib/db/issue-runs"
 import { registerIssueRunAdapter, resetIssueRunRegistry } from "@/lib/issues/run/registry"
 import type { IssueRunAdapter } from "@/lib/issues/run/types"
 import { WAKEUP_BARRIER_KEY, WAKEUP_RELEASE_FLAG, createIssueWakeupFireGate } from "./gate"
+import { CHILDREN_DONE_KINDS } from "./model"
 
 const dbFixture = createDbTestFixture()
 beforeAll(dbFixture.initialize)
@@ -134,6 +135,12 @@ describe("children-done", () => {
       condition: { kind: "children-done" },
       ...payload,
     })
+  /** The platform rule as it is compiled now, listening for a child leaving too. */
+  const rule_ = (parentId: string) =>
+    rule(parentId, {
+      match: { kinds: [...CHILDREN_DONE_KINDS] },
+      condition: { kind: "children-done" },
+    })
   const childMoved = (parentId: string, subjectId: string, from: string, to: string) =>
     event(activity(parentId, { kind: "child_status_changed", subjectId, from, to }))
 
@@ -145,6 +152,35 @@ describe("children-done", () => {
     await expect(
       gate(children(parent.id), childMoved(parent.id, b.id, "in_review", "canceled"))
     ).resolves.toEqual({ fire: true, payload: { [WAKEUP_BARRIER_KEY]: { kind: "all" } } })
+  })
+
+  it("fires when the last unfinished child leaves and the rest are done (audit A12)", async () => {
+    const parent = await makeIssue()
+    await makeIssue({ parentId: parent.id, status: "done" })
+    const { gate } = setup()
+    const platform = rule_(parent.id)
+    const left = (from: string, over: Record<string, unknown> = {}) =>
+      event(activity(parent.id, { kind: "child_removed", subjectId: "gone", from, ...over }))
+    await expect(gate(platform, left("todo"))).resolves.toEqual({
+      fire: true,
+      payload: { [WAKEUP_BARRIER_KEY]: { kind: "all" } },
+    })
+    // A finished child leaving changes nothing the parent waits on.
+    await expect(gate(platform, left("done"))).resolves.toMatchObject({
+      fire: false,
+      reason: "condition-unmet",
+    })
+  })
+
+  it("does not fire when the child that left was the last one", async () => {
+    const parent = await makeIssue()
+    const { gate } = setup()
+    await expect(
+      gate(
+        rule_(parent.id),
+        event(activity(parent.id, { kind: "child_removed", subjectId: "gone", from: "todo" }))
+      )
+    ).resolves.toMatchObject({ fire: false, reason: "condition-unmet" })
   })
 
   it("waits while a child is still open, and ignores changes among finished children", async () => {

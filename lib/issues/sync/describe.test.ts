@@ -22,6 +22,7 @@ function outcome(over: Partial<ReconcileOutcome> = {}): ReconcileOutcome {
     updated: 0,
     pushed: 0,
     queued: 0,
+    refused: 0,
     conflicts: 0,
     linked: 0,
     cycles: 0,
@@ -66,7 +67,10 @@ describe("summarizeSync", () => {
   it("lists only the non-zero counts, in reading order", () => {
     const summary = summarizeSync(
       result({
-        outcomes: [outcome({ created: 2, conflicts: 1 }), outcome({ pushed: 3, queued: 1 })],
+        outcomes: [
+          outcome({ created: 2, conflicts: 1 }),
+          outcome({ pushed: 3, queued: 1, refused: 2 }),
+        ],
         mirror: {
           repoCount: 1,
           results: [
@@ -90,6 +94,7 @@ describe("summarizeSync", () => {
         { part: "pushed", count: 3 },
         { part: "conflicts", count: 1 },
         { part: "queued", count: 1 },
+        { part: "refused", count: 2 },
         { part: "written", count: 4 },
       ],
     })

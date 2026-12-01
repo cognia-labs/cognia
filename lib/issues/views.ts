@@ -20,6 +20,7 @@ import {
   EMPTY_ISSUE_FILTER,
   type IssueBoardFilter,
   type IssueGroupBy,
+  type IssueGroupOrder,
 } from "./board-model"
 import type { IssueStatus } from "@/types/issues"
 import { priorityRank } from "@/types/issues"
@@ -140,7 +141,14 @@ export function applyViewScope(
  * Sort a flat list. `manual` is a no-op here — manual order is applied per
  * column by `sortIssueColumn`, because dragging is only meaningful within a
  * column and a global manual order across columns has no user-visible meaning.
+ * Any other sort is kept inside each group: pass {@link issueGroupOrderFor}'s
+ * answer to `buildIssueGroups` / `buildIssueColumns`.
  */
+/** How groups order their items under `sort`: the board's drag order only for `manual`. */
+export function issueGroupOrderFor(sort: IssueSortMode): IssueGroupOrder {
+  return sort === "manual" ? "manual" : "given"
+}
+
 export function applyIssueSort(
   items: readonly UnifiedIssueItem[],
   sort: IssueSortMode

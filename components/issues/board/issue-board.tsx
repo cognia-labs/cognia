@@ -40,6 +40,7 @@ import {
   type IssueBoardColumn,
   type IssueDropAction,
   type IssueGroupBy,
+  type IssueGroupOrder,
 } from "@/lib/issues/board-model"
 import { allowedIssueMoveTargets } from "@/lib/issues/state-machine"
 import type { IssuePlanningHint } from "@/lib/issues/planning-hints"
@@ -85,6 +86,11 @@ export interface IssueBoardProps {
    * `status` and `none` draw the columns once.
    */
   groupBy?: IssueGroupBy
+  /**
+   * Order inside each column: the drag order (`manual`, the default) or the
+   * order `items` arrive in, already sorted by the view's chosen sort.
+   */
+  order?: IssueGroupOrder
   /** Card size: `compact` drops the label row and tightens the card. */
   density?: IssueListDensity
   /** `actorKey` to display name, for the assignee lanes' headings. */
@@ -96,15 +102,19 @@ const itemLabel = (item: UnifiedIssueItem) => item.identifier
 
 export function IssueBoard({
   groupBy = "status",
+  order = "manual",
   density = "comfortable",
   assigneeLabels,
   ...props
 }: IssueBoardProps) {
   const t = useTranslations("issues")
-  const lanes = useMemo(() => buildIssueSwimlanes(props.items, groupBy), [props.items, groupBy])
+  const lanes = useMemo(
+    () => buildIssueSwimlanes(props.items, groupBy, order),
+    [props.items, groupBy, order]
+  )
   const allColumns = useMemo(
-    () => (lanes ? null : buildIssueColumns(props.items)),
-    [lanes, props.items]
+    () => (lanes ? null : buildIssueColumns(props.items, order)),
+    [lanes, props.items, order]
   )
   const laneLabel = useIssueGroupLabel(groupBy, {
     projectNamesById: props.projectNamesById,

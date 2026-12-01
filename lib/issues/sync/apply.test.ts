@@ -102,16 +102,16 @@ describe("applyRemoteField", () => {
     const issue = await make()
     const reload = async () => (await getIssue(issue.id)) as Issue
     const opts = { provider: "fake", cycleIdOf: () => cycle.id }
-    expect(await applyRemoteField(issue, "title", "New", SYNC, opts)).toBe(true)
-    expect(await applyRemoteField(await reload(), "description", "Body", SYNC, opts)).toBe(true)
-    expect(await applyRemoteField(await reload(), "status", "in_review", SYNC, opts)).toBe(true)
-    expect(await applyRemoteField(await reload(), "priority", "high", SYNC, opts)).toBe(true)
-    expect(await applyRemoteField(await reload(), "assignee", "octocat", SYNC, opts)).toBe(true)
-    expect(await applyRemoteField(await reload(), "labels", ["x", "y"], SYNC, opts)).toBe(true)
-    expect(await applyRemoteField(await reload(), "labels", ["y"], SYNC, opts)).toBe(true)
-    expect(await applyRemoteField(await reload(), "dueDate", 123, SYNC, opts)).toBe(true)
-    expect(await applyRemoteField(await reload(), "estimate", 5, SYNC, opts)).toBe(true)
-    expect(await applyRemoteField(await reload(), "cycle", "m/1", SYNC, opts)).toBe(true)
+    expect(await applyRemoteField(issue, "title", "New", SYNC, opts)).toBeNull()
+    expect(await applyRemoteField(await reload(), "description", "Body", SYNC, opts)).toBeNull()
+    expect(await applyRemoteField(await reload(), "status", "in_review", SYNC, opts)).toBeNull()
+    expect(await applyRemoteField(await reload(), "priority", "high", SYNC, opts)).toBeNull()
+    expect(await applyRemoteField(await reload(), "assignee", "octocat", SYNC, opts)).toBeNull()
+    expect(await applyRemoteField(await reload(), "labels", ["x", "y"], SYNC, opts)).toBeNull()
+    expect(await applyRemoteField(await reload(), "labels", ["y"], SYNC, opts)).toBeNull()
+    expect(await applyRemoteField(await reload(), "dueDate", 123, SYNC, opts)).toBeNull()
+    expect(await applyRemoteField(await reload(), "estimate", 5, SYNC, opts)).toBeNull()
+    expect(await applyRemoteField(await reload(), "cycle", "m/1", SYNC, opts)).toBeNull()
     const after = await reload()
     expect(after).toMatchObject({
       title: "New",
@@ -129,11 +129,11 @@ describe("applyRemoteField", () => {
     expect(names).toEqual(["y"])
     const kinds = (await listIssueEvents({ issueId: issue.id })).map((e) => e.kind)
     expect(kinds.filter((k) => k === "synced_in")).toHaveLength(10)
-    expect(await applyRemoteField(await reload(), "assignee", null, SYNC, opts)).toBe(true)
+    expect(await applyRemoteField(await reload(), "assignee", null, SYNC, opts)).toBeNull()
     expect((await reload()).assignee).toBeUndefined()
   })
 
-  it("refuses a status write while a run owns the issue, and an empty title", async () => {
+  it("names why it refused a status write while a run owns the issue, and an empty title", async () => {
     const issue = await make({ status: "in_progress" })
     await claimIssueRun({
       status: "running",
@@ -145,9 +145,9 @@ describe("applyRemoteField", () => {
       by: HUMAN,
     })
     // No caller-supplied flag: the write itself sees the run.
-    expect(await applyRemoteField(issue, "status", "done", SYNC)).toBe(false)
+    expect(await applyRemoteField(issue, "status", "done", SYNC)).toBe("runtime-owned")
     expect((await getIssue(issue.id))!.status).toBe("in_progress")
-    expect(await applyRemoteField(issue, "title", "  ", SYNC)).toBe(false)
+    expect(await applyRemoteField(issue, "title", "  ", SYNC)).toBe("invalid-value")
   })
 
   it("does not complete an issue held for acceptance (ADR-0264 §2)", async () => {
@@ -155,12 +155,12 @@ describe("applyRemoteField", () => {
     await holdIssueCompletion(issue.id, { rootRunId: "root-1", profile: "code" })
     expect(
       await applyRemoteField((await getIssue(issue.id)) as Issue, "status", "done", SYNC)
-    ).toBe(false)
+    ).toBe("acceptance-required")
     expect((await getIssue(issue.id))!.status).toBe("in_review")
     // Other moves still sync.
     expect(
       await applyRemoteField((await getIssue(issue.id)) as Issue, "status", "todo", SYNC)
-    ).toBe(true)
+    ).toBeNull()
   })
 
   it("can write without recording, for a person's conflict resolution", async () => {

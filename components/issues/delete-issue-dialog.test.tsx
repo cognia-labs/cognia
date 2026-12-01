@@ -69,6 +69,27 @@ describe("DeleteIssueDialog", () => {
     expect(screen.getByText("delete.titleMany:2")).toBeInTheDocument()
   })
 
+  it("says how many selected issues it leaves alone, and counts only what it deletes", () => {
+    render(
+      <DeleteIssueDialog
+        open
+        onOpenChange={jest.fn()}
+        items={[item(), item()]}
+        kept={1}
+        onConfirm={jest.fn()}
+      />
+    )
+    expect(screen.getByText("delete.titleMany:2")).toBeInTheDocument()
+    expect(screen.getByTestId("issue-delete-kept")).toHaveTextContent("delete.kept:1")
+  })
+
+  it("mentions nothing kept when the whole selection goes", () => {
+    render(
+      <DeleteIssueDialog open onOpenChange={jest.fn()} items={[item()]} onConfirm={jest.fn()} />
+    )
+    expect(screen.queryByTestId("issue-delete-kept")).not.toBeInTheDocument()
+  })
+
   it("says what else goes with it, since the delete cascades", () => {
     render(
       <DeleteIssueDialog open onOpenChange={jest.fn()} items={[item()]} onConfirm={jest.fn()} />

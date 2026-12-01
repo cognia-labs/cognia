@@ -59,6 +59,10 @@ export type PluginIssueRunRefusalReason =
   | "blocked"
   /** The issue waits in triage: a plugin's start is derived, never named by a person. */
   | "issue-in-triage"
+  /** The issue's project is paused; a derived start waits until it is resumed. */
+  | "project-paused"
+  /** The issue's project is completed or canceled. */
+  | "project-closed"
   | "adapter-missing"
   | "run-tree-unsupported"
   | "parent-run-unavailable"

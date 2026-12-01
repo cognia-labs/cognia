@@ -246,6 +246,28 @@ describe("buildIssueGroups", () => {
     expect(buildIssueGroups([item(), item()], "none")).toHaveLength(1)
   })
 
+  it("keeps the order items arrive in when told to, in groups, columns and lanes (audit A15)", () => {
+    // Sorted by title already: Alpha before Zeta, against their manual order.
+    const alpha = item({ title: "Alpha", order: 1, assignee: AGENT })
+    const zeta = item({ title: "Zeta", order: 0, assignee: AGENT })
+    const titles = (items: readonly UnifiedIssueItem[]) => items.map((i) => i.title)
+    for (const groupBy of ["status", "none", "assignee"] as const) {
+      expect(titles(buildIssueGroups([alpha, zeta], groupBy, "given")[0].items)).toEqual([
+        "Alpha",
+        "Zeta",
+      ])
+      expect(titles(buildIssueGroups([alpha, zeta], groupBy)[0].items)).toEqual(["Zeta", "Alpha"])
+    }
+    const todo = (columns: ReturnType<typeof buildIssueColumns>) =>
+      titles(columns.find((column) => column.status === "todo")!.items)
+    expect(todo(buildIssueColumns([alpha, zeta], "given"))).toEqual(["Alpha", "Zeta"])
+    expect(todo(buildIssueColumns([alpha, zeta]))).toEqual(["Zeta", "Alpha"])
+    expect(todo(buildIssueSwimlanes([alpha, zeta], "assignee", "given")![0].columns)).toEqual([
+      "Alpha",
+      "Zeta",
+    ])
+  })
+
   it("orders status groups by lifecycle, not alphabetically", () => {
     const groups = buildIssueGroups(
       [item({ status: "done" }), item({ status: "backlog" }), item({ status: "in_progress" })],

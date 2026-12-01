@@ -25779,6 +25779,7 @@
       },
       "empty": "暂无议题",
       "lane": "{name}，{count} 个议题",
+      "reorderNeedsManual": "卡片按所选排序显示。把排序切换为“手动”后才能拖动调整顺序。",
       "runningCard": "有 Agent 正在处理这个议题"
     },
     "bulk": {
@@ -25947,6 +25948,7 @@
       "bodyOne": "「{title}」及其全部活动记录与运行历史都会一并删除，且无法恢复。",
       "cancel": "保留",
       "confirm": "删除",
+      "kept": "另有 {count} 个已选议题无法在这里删除，将保持选中。",
       "titleMany": "删除 {count} 个议题？",
       "titleOne": "删除 {identifier}？",
       "working": "删除中…"
@@ -26373,6 +26375,8 @@
         "no-github-ref": "请先把这个议题关联到一个 GitHub issue。",
         "no-github-repo": "请先把项目绑定到该议题所在的 GitHub 仓库。",
         "parent-run-unavailable": "这次运行所属的交付已经结束或不存在。",
+        "project-closed": "所属项目已完成或已取消。请先重新打开项目，或由你在这里亲自发起运行。",
+        "project-paused": "所属项目已暂停。请先恢复项目，或由你在这里亲自发起运行。",
         "run-active": "这个议题已有一个运行在进行中。",
         "run-tree-unsupported": "这个执行引擎还不能在交付中运行。",
         "team-busy": "该小队正在运行中，请等它结束。",
@@ -26442,6 +26446,7 @@
         "linked": "关联 {count}",
         "pushed": "推送 {count}",
         "queued": "待审批 {count}",
+        "refused": "已拒绝发送 {count}",
         "updated": "更新 {count}",
         "written": "镜像 {count}"
       },
@@ -26472,6 +26477,14 @@
         "remote": "保留了远端"
       },
       "localValue": "本地值",
+      "refused": {
+        "acceptance-required": "这个 Issue 正在等待交付验收，暂时不能从这里完成。",
+        "federated-read-only": "这个 Issue 在这里是只读的。",
+        "illegal-transition": "这个 Issue 不允许这样改状态。",
+        "invalid-value": "这个值无法写入该字段。",
+        "issue-not-found": "这个 Issue 已不存在。",
+        "runtime-owned": "有智能体正在处理这个 Issue，等它的运行结束后再试。"
+      },
       "remoteValue": "远端值",
       "title": "{count} 个同步冲突",
       "via": "来自 {provider}"
@@ -26591,6 +26604,7 @@
         "assigned": "被指派",
         "blocker_added": "新增阻塞",
         "blocker_removed": "解除阻塞",
+        "child_removed": "子议题移出",
         "child_stage_changed": "子议题阶段变化",
         "child_status_changed": "子议题状态变化",
         "commented": "评论",

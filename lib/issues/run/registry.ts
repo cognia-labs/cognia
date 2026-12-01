@@ -44,7 +44,7 @@ import { listIssueEvents } from "@/lib/db/issue-events"
 import { getDb } from "@/lib/db/schema"
 import { openBlockers } from "@/lib/issues/planning-hints"
 import { linkRunPullRequests, type LinkRunPullRequestsDeps } from "@/lib/issues/pull-requests"
-import { getIssueProject } from "@/lib/db/issue-projects"
+import { getIssueProject, isIssueProjectOpen } from "@/lib/db/issue-projects"
 import {
   bindIssueRunDispatch,
   claimIssueRun,
@@ -247,6 +247,13 @@ async function trackerVerdict(
   }
   if (issue.triage === "pending" && !isNamedRunOrigin(origin)) {
     return { ok: false, reason: "issue-in-triage" }
+  }
+  // A paused, completed or canceled project starts nothing on its own: a
+  // wakeup, an IM card or a plugin would otherwise keep dispatching agents
+  // under a project a person stopped. A named run still proceeds.
+  const project = target.project
+  if (project && !isIssueProjectOpen(project.status) && !isNamedRunOrigin(origin)) {
+    return { ok: false, reason: project.status === "paused" ? "project-paused" : "project-closed" }
   }
   if (await hasActiveIssueRun(issue.id)) return { ok: false, reason: "run-active" }
   // A human may still drag a blocked issue anywhere (the tracker does not

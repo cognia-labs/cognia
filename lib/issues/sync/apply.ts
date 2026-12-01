@@ -24,6 +24,7 @@ import {
 } from "@/lib/db/issues"
 import { appendIssueEvent } from "@/lib/db/issue-events"
 import { createLabel, listLabels } from "@/lib/db/labels"
+import type { IssueMoveError } from "@/lib/issues/state-machine"
 import type { Issue, IssueActor, IssuePriority, IssueStatus, IssueSyncField } from "@/types/issues"
 import type { LabelRow } from "@/types/labels"
 import type { RemoteIssue } from "./types"
@@ -145,8 +146,16 @@ export interface ApplyRemoteFieldOptions {
 }
 
 /**
+ * Why a value could not be written: the board's own move refusal (a run owns
+ * the status column, an acceptance hold, a vanished issue), or a value the
+ * field cannot hold (an empty title, a status that is not a string).
+ */
+export type RemoteFieldRefusal = IssueMoveError | "invalid-value"
+
+/**
  * Write one remote value onto the local row through the board's own writers.
- * Returns false when the write was refused (a run owns the status column).
+ * Returns `null` once written, else why the write was refused; a refused
+ * field keeps its local value, so a caller must not report it as applied.
  */
 export async function applyRemoteField(
   issue: Issue,
@@ -154,27 +163,27 @@ export async function applyRemoteField(
   value: RemoteFieldValue,
   by: IssueActor,
   options: ApplyRemoteFieldOptions = {}
-): Promise<boolean> {
+): Promise<RemoteFieldRefusal | null> {
   options.signal?.throwIfAborted()
   switch (field) {
     case "title":
-      if (typeof value !== "string" || !value.trim()) return false
+      if (typeof value !== "string" || !value.trim()) return "invalid-value"
       await updateIssue(issue.id, { title: value }, by)
       break
     case "description":
       await updateIssue(issue.id, { description: typeof value === "string" ? value : "" }, by)
       break
     case "status": {
-      if (typeof value !== "string") return false
+      if (typeof value !== "string") return "invalid-value"
       // A run holding the issue, or an open completion hold on a move to
       // done (ADR-0264 §2), refuses this inside `moveIssue`'s own write; the
-      // field is then not applied, and the next sync tries again.
+      // field is then not applied.
       const denial = await moveIssue({ id: issue.id, to: value as IssueStatus, by })
-      if (denial) return false
+      if (denial) return denial
       break
     }
     case "priority":
-      if (typeof value !== "string") return false
+      if (typeof value !== "string") return "invalid-value"
       await updateIssue(issue.id, { priority: value as IssuePriority }, by)
       break
     case "assignee":
@@ -218,5 +227,5 @@ export async function applyRemoteField(
       payload: { kind: "synced_in", provider: options.provider, field, by },
     })
   }
-  return true
+  return null
 }

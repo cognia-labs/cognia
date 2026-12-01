@@ -6,11 +6,20 @@ const mockCascadeDeleteIssueWakeups = jest.fn()
 jest.mock("@/lib/issues/wakeups/service", () => ({
   cascadeDeleteIssueWakeups: (...args: unknown[]) => mockCascadeDeleteIssueWakeups(...args),
 }))
+const mockReleaseHeldIssueWakeupsForProject = jest.fn(async (_id: string) => [] as string[])
+jest.mock("@/lib/issues/wakeups/executor", () => ({
+  releaseHeldIssueWakeupsForProject: (id: string) => mockReleaseHeldIssueWakeupsForProject(id),
+}))
+const mockRelayChildDepartures = jest.fn()
+jest.mock("@/lib/issues/wakeups/bridge", () => ({
+  relayChildDepartures: (...args: unknown[]) => mockRelayChildDepartures(...args),
+}))
 
 import { getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
 import { allocateIssueNumber } from "./issue-counters"
-import { createIssue } from "./issues"
+import { addIssueBlocker, createIssue, getIssue, getIssueByIdentifier } from "./issues"
+import { createIssueCycle } from "./issue-cycles"
 import { registerIssueSyncProvider, resetIssueSyncRegistry } from "@/lib/issues/sync/registry"
 import type { IssueProjectResource } from "@/types/issues"
 import { listIssueEvents } from "./issue-events"
@@ -23,10 +32,14 @@ import {
   listIssueProjects,
   deleteIssueDataForWorkspace,
   assertNoActiveIssueRunsInWorkspace,
+  isIssueProjectOpen,
   listTakenProjectKeys,
   removeIssueProjectResource,
   updateIssueProject,
 } from "./issue-projects"
+
+/** Let the lazily imported wakeup hooks run. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 const dbFixture = createDbTestFixture()
 
@@ -226,6 +239,42 @@ describe("updateIssueProject", () => {
     await expect(updateIssueProject("nope", { name: "x" })).resolves.toBeUndefined()
   })
 
+  it("keeps both of two edits to different fields made at once (audit A09)", async () => {
+    const project = await createIssueProject({ projectId: "w1", name: "X", status: "in_progress" })
+    await Promise.all([
+      updateIssueProject(project.id, { status: "paused" }),
+      updateIssueProject(project.id, { targetDate: 12_000 }),
+    ])
+    expect(await getIssueProject(project.id)).toMatchObject({
+      status: "paused",
+      targetDate: 12_000,
+    })
+  })
+
+  it("releases held wakeups only when the project opens again", async () => {
+    const project = await createIssueProject({ projectId: "w1", name: "X", status: "in_progress" })
+    await updateIssueProject(project.id, { status: "paused" })
+    await updateIssueProject(project.id, { status: "completed" })
+    await settle()
+    expect(mockReleaseHeldIssueWakeupsForProject).not.toHaveBeenCalled()
+    await updateIssueProject(project.id, { status: "in_progress" })
+    await settle()
+    expect(mockReleaseHeldIssueWakeupsForProject).toHaveBeenCalledWith(project.id)
+    mockReleaseHeldIssueWakeupsForProject.mockClear()
+    await updateIssueProject(project.id, { status: "planned" })
+    await settle()
+    expect(mockReleaseHeldIssueWakeupsForProject).not.toHaveBeenCalled()
+  })
+
+  it("names which statuses let derived work start", () => {
+    expect(isIssueProjectOpen("backlog")).toBe(true)
+    expect(isIssueProjectOpen("planned")).toBe(true)
+    expect(isIssueProjectOpen("in_progress")).toBe(true)
+    expect(isIssueProjectOpen("paused")).toBe(false)
+    expect(isIssueProjectOpen("completed")).toBe(false)
+    expect(isIssueProjectOpen("canceled")).toBe(false)
+  })
+
   it("stores the sub-issue default instruction trimmed, and clears it when blank or null", async () => {
     const project = await createIssueProject({ projectId: "w1", name: "X" })
     await updateIssueProject(project.id, { childrenDoneInstruction: "  Merge and tag.  " })
@@ -277,6 +326,66 @@ describe("resources", () => {
     await expect(addIssueProjectResource("nope", REPO)).resolves.toBeUndefined()
     await expect(removeIssueProjectResource("nope", REPO)).resolves.toBeUndefined()
   })
+
+  it.each([
+    {
+      kind: "lark-tasklist" as const,
+      adapterId: "cai_1",
+      tasklistGuid: "list",
+      name: "List",
+      addedAt: 1,
+    },
+    {
+      kind: "lark-bitable" as const,
+      adapterId: "cai_1",
+      appToken: "app",
+      tableId: "table",
+      name: "Table",
+      fieldMap: { title: "Title" },
+      addedAt: 1,
+    },
+  ])("binds a $kind once and unbinds it (audit A08)", async (resource) => {
+    const project = await createIssueProject({ projectId: "w1", name: "X" })
+    await addIssueProjectResource(project.id, resource)
+    await addIssueProjectResource(project.id, { ...resource, name: "Renamed", addedAt: 2 })
+    expect((await getIssueProject(project.id))!.resources).toEqual([resource])
+    await removeIssueProjectResource(project.id, resource)
+    expect((await getIssueProject(project.id))!.resources).toEqual([])
+  })
+
+  it("tells two Lark tasklists of one adapter apart", async () => {
+    const project = await createIssueProject({ projectId: "w1", name: "X" })
+    const a = {
+      kind: "lark-tasklist",
+      adapterId: "cai_1",
+      tasklistGuid: "a",
+      name: "A",
+      addedAt: 1,
+    } as const
+    const b = { ...a, tasklistGuid: "b", name: "B" }
+    await addIssueProjectResource(project.id, a)
+    await addIssueProjectResource(project.id, b)
+    await removeIssueProjectResource(project.id, a)
+    expect((await getIssueProject(project.id))!.resources).toEqual([b])
+  })
+
+  it("refuses an edit that would turn one binding into another already bound", async () => {
+    const project = await createIssueProject({ projectId: "w1", name: "X" })
+    const other = { ...REPO, repoFullName: "o/other" }
+    await addIssueProjectResource(project.id, REPO)
+    await addIssueProjectResource(project.id, other)
+    await expect(addIssueProjectResource(project.id, other, REPO)).rejects.toThrow(/already bound/)
+    expect((await getIssueProject(project.id))!.resources).toEqual([REPO, other])
+  })
+
+  it("keeps two resources added at once", async () => {
+    const project = await createIssueProject({ projectId: "w1", name: "X" })
+    await Promise.all([
+      addIssueProjectResource(project.id, REPO),
+      addIssueProjectResource(project.id, ROOT),
+    ])
+    expect((await getIssueProject(project.id))!.resources).toHaveLength(2)
+  })
 })
 
 describe("deleteIssueProject", () => {
@@ -324,13 +433,108 @@ describe("deleteIssueProject", () => {
     expect(mockCascadeDeleteIssueWakeups).toHaveBeenCalledWith([issue.id])
   })
 
-  it("releases the key so a fresh project can reuse it and renumber from 1", async () => {
+  it("releases the key, but a project reusing it continues its numbering", async () => {
     const project = await createIssueProject({ projectId: "w1", name: "X", key: "MERC" })
-    await allocateIssueNumber(project.id)
+    const old = await createIssue({
+      projectId: "w1",
+      issueProjectId: project.id,
+      title: "old",
+      createdBy: HUMAN,
+    })
+    expect(old.identifier).toBe("MERC-1")
     await deleteIssueProject(project.id)
+    expect(await listTakenProjectKeys()).not.toContain("MERC")
 
     const reused = await createIssueProject({ projectId: "w1", name: "Y", key: "MERC" })
-    expect(await allocateIssueNumber(reused.id)).toBe(1)
+    const fresh = await createIssue({
+      projectId: "w1",
+      issueProjectId: reused.id,
+      title: "fresh",
+      createdBy: HUMAN,
+    })
+    expect(fresh.identifier).toBe("MERC-2")
+    // An old link to MERC-1 now finds nothing, never the new issue.
+    expect(await getIssueByIdentifier("MERC-1")).toBeUndefined()
+  })
+
+  it("keeps the highest count when a reused key is retired again", async () => {
+    const first = await createIssueProject({ projectId: "w1", name: "X", key: "MERC" })
+    for (let i = 0; i < 3; i += 1) await allocateIssueNumber(first.id, "MERC")
+    await deleteIssueProject(first.id)
+    const second = await createIssueProject({ projectId: "w1", name: "Y", key: "MERC" })
+    expect(await allocateIssueNumber(second.id, "MERC")).toBe(4)
+    await deleteIssueProject(second.id)
+    const third = await createIssueProject({ projectId: "w1", name: "Z", key: "MERC" })
+    expect(await allocateIssueNumber(third.id, "MERC")).toBe(5)
+  })
+
+  it("unlinks surviving issues from the deleted ones and their milestones (audit A11)", async () => {
+    const mercury = await createIssueProject({ projectId: "w1", name: "Mercury", key: "MERC" })
+    const venus = await createIssueProject({ projectId: "w1", name: "Venus", key: "VEN" })
+    const sprint = await createIssueCycle({ projectId: "w1", kind: "cycle", name: "Sprint" })
+    const removed = await createIssue({
+      projectId: "w1",
+      issueProjectId: mercury.id,
+      title: "shared dependency",
+      createdBy: HUMAN,
+    })
+    const kept = await createIssue({
+      projectId: "w1",
+      issueProjectId: venus.id,
+      title: "remaining issue",
+      createdBy: HUMAN,
+      parentId: removed.id,
+      blockedBy: [removed.id],
+      cycleId: sprint.id,
+      stage: 2,
+    })
+    const other = await createIssue({
+      projectId: "w1",
+      issueProjectId: venus.id,
+      title: "other blocker",
+      createdBy: HUMAN,
+    })
+    await addIssueBlocker(kept.id, other.id, HUMAN)
+    // A row written before milestones were bound to their project.
+    const milestone = await createIssueCycle({
+      projectId: "w1",
+      issueProjectId: mercury.id,
+      kind: "milestone",
+      name: "M1",
+    })
+    await getDb().issues.update(other.id, { cycleId: milestone.id })
+    await deleteIssueProject(mercury.id)
+    const survivor = await getIssue(kept.id)
+    expect(survivor).not.toHaveProperty("parentId")
+    expect(survivor?.blockedBy).toEqual([other.id])
+    // A workspace-wide cycle outlives the project; its milestone does not.
+    expect(survivor?.cycleId).toBe(sprint.id)
+    expect(await getIssue(other.id)).not.toHaveProperty("cycleId")
+  })
+
+  it("rechecks a surviving parent whose child went with the project (audit A12)", async () => {
+    const mercury = await createIssueProject({ projectId: "w1", name: "Mercury", key: "MERC" })
+    const venus = await createIssueProject({ projectId: "w1", name: "Venus", key: "VEN" })
+    const parent = await createIssue({
+      projectId: "w1",
+      issueProjectId: venus.id,
+      title: "parent",
+      createdBy: HUMAN,
+    })
+    const child = await createIssue({
+      projectId: "w1",
+      issueProjectId: mercury.id,
+      title: "child",
+      createdBy: HUMAN,
+      parentId: parent.id,
+      status: "todo",
+      stage: 1,
+    })
+    await deleteIssueProject(mercury.id)
+    await settle()
+    expect(mockRelayChildDepartures).toHaveBeenCalledWith([
+      { parentId: parent.id, childId: child.id, status: "todo", stage: 1 },
+    ])
   })
 
   it("leaves another project's issues alone", async () => {

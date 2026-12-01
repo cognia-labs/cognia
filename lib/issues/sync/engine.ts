@@ -15,7 +15,11 @@
  * Then, for every local issue with a ref on this binding, the fields a person
  * changed since the last sync and that the remote did not overwrite go to the
  * provider's `push` in one patch. A queued push (approval gate) leaves the ref
- * untouched so the next pass repeats it under the same idempotency key.
+ * untouched so the next pass repeats it under the same idempotency key; the
+ * key names the edit (`pushIdempotencyKey`), so a later edit back to values
+ * sent before is a new write. A write that ended for good is an
+ * `IssueSyncPushError`: `refused` leaves the edit unsent, `failed` fails the
+ * pass and retries the edit under a new key after the core's backoff.
  *
  * Cycles come first so `cycleIdOf` can resolve while items are applied.
  * Links (pull requests) come last and only add refs.
@@ -63,15 +67,16 @@ import {
   type RemoteFieldValue,
 } from "./apply"
 import { lastLocalChangeAt, localEditorOf } from "./field-clock"
-import type {
-  IssueSyncBinding,
-  IssueSyncProvider,
-  ReconcileOutcome,
-  RemoteCycle,
-  RemoteIssue,
-  RemoteLink,
-  RemotePatch,
-  PullPage,
+import {
+  IssueSyncPushError,
+  type IssueSyncBinding,
+  type IssueSyncProvider,
+  type ReconcileOutcome,
+  type RemoteCycle,
+  type RemoteIssue,
+  type RemoteLink,
+  type RemotePatch,
+  type PullPage,
 } from "./types"
 
 export interface ReconcileOptions {
@@ -92,9 +97,44 @@ export function coarseStatusBucket(status: IssueStatus): "open" | "done" | "canc
   return "open"
 }
 
-/** Stable per (issue, patch) so a re-queued push deduplicates upstream. */
-export function pushIdempotencyKey(issueId: string, patch: RemotePatch): string {
-  const body = JSON.stringify(patch, Object.keys(patch).sort())
+/** `IssueExternalRef.meta` key: deliveries of the pending edit that failed for good. */
+const PUSH_RETRY_META = "pushRetry"
+
+function pushRetryOf(ref: IssueExternalRef): number {
+  const value = ref.meta?.[PUSH_RETRY_META]
+  return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : 0
+}
+
+/** Which edit a push carries, beyond the values it sends. */
+export interface PushGeneration {
+  /** The ref's `syncedAt` the patch was computed against; every applied push moves it. */
+  syncedAt: number | undefined
+  /** Latest local change per field since `syncedAt` (`lastLocalChangeAt`). */
+  changedAt: ReadonlyMap<IssueSyncField, number>
+  /** Deliveries of this edit that failed for good (`meta.pushRetry`). */
+  retry: number
+}
+
+/**
+ * The broker deduplicates writes by this key and replays the first job's
+ * result, so it names the EDIT, not just the values: the same pending edit
+ * re-sent on a later pass (a queued write awaiting approval) keeps its key,
+ * while a new edit that happens to carry values sent before (A → B → A → B)
+ * gets a new one, as does a retry after a write failed for good.
+ */
+export function pushIdempotencyKey(
+  issueId: string,
+  patch: RemotePatch,
+  generation: PushGeneration
+): string {
+  const keys = (Object.keys(patch) as Array<keyof RemotePatch>).sort()
+  const fields = [...patchFields(patch)].sort()
+  const body = JSON.stringify({
+    patch: keys.map((key) => [key, patch[key] ?? null]),
+    syncedAt: generation.syncedAt ?? null,
+    changedAt: fields.map((field) => [field, generation.changedAt.get(field) ?? null]),
+    retry: generation.retry,
+  })
   let hash = 0
   for (let i = 0; i < body.length; i += 1) hash = (hash * 31 + body.charCodeAt(i)) | 0
   return `issue-sync:${issueId}:${(hash >>> 0).toString(16)}`
@@ -329,33 +369,39 @@ async function reconcileItem(
       conflict = true
       winner = remote.remoteUpdatedAt > localChangedAt ? "remote" : "local"
     }
+
+    let refused = false
+    if (winner === "remote") {
+      signal?.throwIfAborted()
+      const refusal = await applyRemoteField(current, field, remoteValue, by, {
+        provider: binding.providerId,
+        cycleIdOf: context.cycleIdOf,
+        signal,
+      })
+      if (refusal === null) touched = true
+      else refused = true
+    } else if (canPush) {
+      pushFields.push(field)
+      addToPatch(patch, field, localValue)
+    }
     if (conflict) {
+      // The trail names the side that actually stands. A newer remote value
+      // the board refused (a run owns the status, an acceptance hold) left
+      // the local one in place; recording "remote" would let a person's
+      // "keep remote" close the conflict without writing anything.
       await appendIssueEvent({
         issueId: local.id,
         payload: {
           kind: "sync_conflict",
           provider: binding.providerId,
           field,
-          winner,
+          winner: refused ? "local" : winner,
           localValue,
           remoteValue,
           by,
         },
       })
       tally.conflicts += 1
-    }
-
-    if (winner === "remote") {
-      signal?.throwIfAborted()
-      const applied = await applyRemoteField(current, field, remoteValue, by, {
-        provider: binding.providerId,
-        cycleIdOf: context.cycleIdOf,
-        signal,
-      })
-      if (applied) touched = true
-    } else if (canPush) {
-      pushFields.push(field)
-      addToPatch(patch, field, localValue)
     }
   }
 
@@ -428,23 +474,47 @@ async function pushPatch(
 ): Promise<void> {
   if (!provider.push || ref.departedAt !== undefined || Object.keys(patch).length === 0) return
   const by = syncActorFor(binding.providerId, provider.label)
+  const events = await listIssueEvents({ issueId: issue.id })
+  const since = ref.syncedAt ?? 0
   // A person's own edits go out as that person's write; anything an agent
   // or a team changed is left to the outbound policy (ADR-0239).
-  const editedBy = localEditorOf(
-    await listIssueEvents({ issueId: issue.id }),
-    ref.syncedAt ?? 0,
-    patchFields(patch)
-  )
+  const editedBy = localEditorOf(events, since, patchFields(patch))
+  const retry = pushRetryOf(ref)
+  const idempotencyKey = pushIdempotencyKey(issue.id, patch, {
+    syncedAt: ref.syncedAt,
+    changedAt: lastLocalChangeAt(events, since),
+    retry,
+  })
   signal?.throwIfAborted()
   const source = await assertIssueSyncSource(binding)
   const writeBinding = source ? { ...binding, connectionRef: source.id } : binding
-  const outcome = await provider.push(writeBinding, ref, patch, issue, {
-    credentialContext: credentialContext ?? HOST_BACKGROUND,
-    idempotencyKey: pushIdempotencyKey(issue.id, patch),
-    by,
-    editedBy,
-    signal,
-  })
+  let outcome: Awaited<ReturnType<NonNullable<IssueSyncProvider["push"]>>>
+  try {
+    outcome = await provider.push(writeBinding, ref, patch, issue, {
+      credentialContext: credentialContext ?? HOST_BACKGROUND,
+      idempotencyKey,
+      by,
+      editedBy,
+      signal,
+    })
+  } catch (error) {
+    if (!(error instanceof IssueSyncPushError)) throw error
+    await assertIssueSyncSource(writeBinding)
+    signal?.throwIfAborted()
+    if (error.reason === "refused") {
+      // A person's no: the edit stays unsent and the ref untouched, so the
+      // next pass replays this decision under the same key instead of asking
+      // again. A new edit of these fields is a new key, and asks.
+      tally.refused += 1
+      return
+    }
+    // Failed for good: the next pass, after the core's backoff, sends this
+    // edit as a new write rather than replaying the dead job forever.
+    await touchSyncRef(binding, issue.id, ref.externalId, {
+      meta: { [PUSH_RETRY_META]: retry + 1 },
+    })
+    throw error
+  }
   await assertIssueSyncSource(writeBinding)
   signal?.throwIfAborted()
   if (outcome.status === "queued") {
@@ -452,15 +522,21 @@ async function pushPatch(
     return
   }
   tally.pushed += 1
-  await touchSyncRef(binding, issue.id, ref.externalId, {
-    syncedAt,
-    ...(outcome.remoteUpdatedAt !== undefined
-      ? { remoteUpdatedAt: outcome.remoteUpdatedAt }
-      : ref.remoteUpdatedAt !== undefined
-        ? { remoteUpdatedAt: ref.remoteUpdatedAt }
-        : {}),
-    meta: { ...(ref.meta ?? {}), binding: binding.key },
-  })
+  await touchSyncRef(
+    binding,
+    issue.id,
+    ref.externalId,
+    {
+      syncedAt,
+      ...(outcome.remoteUpdatedAt !== undefined
+        ? { remoteUpdatedAt: outcome.remoteUpdatedAt }
+        : ref.remoteUpdatedAt !== undefined
+          ? { remoteUpdatedAt: ref.remoteUpdatedAt }
+          : {}),
+      meta: { ...(ref.meta ?? {}), binding: binding.key },
+    },
+    [PUSH_RETRY_META]
+  )
 }
 
 async function linkRemote(
@@ -596,22 +672,29 @@ async function observeIssueSyncRef(
   })
 }
 
-/** A webhook may update metadata while an outbound request is in flight. */
+/**
+ * A webhook may update metadata while an outbound request is in flight.
+ * `dropMeta` removes engine bookkeeping that no longer applies.
+ */
 async function touchSyncRef(
   binding: IssueSyncBinding,
   issueId: string,
   externalId: string,
-  patch: Pick<IssueExternalRef, "syncedAt" | "remoteUpdatedAt" | "meta">
+  patch: Pick<IssueExternalRef, "syncedAt" | "remoteUpdatedAt" | "meta">,
+  dropMeta: readonly string[] = []
 ): Promise<void> {
   const db = getDb()
   await db.transaction("rw", db.issues, async () => {
     const issue = await db.issues.get(issueId)
     const current = issue && refOf(issue, binding, externalId)
     if (!current || current.departedAt !== undefined) return
-    await touchIssueExternalRef(issueId, current, {
-      ...patch,
-      meta: { ...(current.meta ?? {}), ...(patch.meta ?? {}), binding: binding.key },
-    })
+    const meta: NonNullable<IssueExternalRef["meta"]> = {
+      ...(current.meta ?? {}),
+      ...(patch.meta ?? {}),
+      binding: binding.key,
+    }
+    for (const key of dropMeta) delete meta[key]
+    await touchIssueExternalRef(issueId, current, { ...patch, meta })
   })
 }
 
@@ -751,6 +834,7 @@ export async function prepareIssueSync(
     updated: 0,
     pushed: 0,
     queued: 0,
+    refused: 0,
     conflicts: 0,
     linked: 0,
     cycles: 0,
@@ -949,11 +1033,18 @@ export async function prepareIssueSync(
         if (Object.keys(patch).length > 0)
           pending.push({ issue: current, ref, patch, syncedAt: watermark })
         else
-          await touchSyncRef(binding, current.id, ref.externalId, {
-            syncedAt: watermark,
-            remoteUpdatedAt: remote.remoteUpdatedAt,
-            meta: { ...(ref.meta ?? {}), ...(remote.meta ?? {}), binding: binding.key },
-          })
+          // Nothing left to send: a failed delivery's retry generation is moot.
+          await touchSyncRef(
+            binding,
+            current.id,
+            ref.externalId,
+            {
+              syncedAt: watermark,
+              remoteUpdatedAt: remote.remoteUpdatedAt,
+              meta: { ...(ref.meta ?? {}), ...(remote.meta ?? {}), binding: binding.key },
+            },
+            [PUSH_RETRY_META]
+          )
       }
       await tombstone(deleted, signal)
       for (const { issue, ref, patch, syncedAt } of pending) {

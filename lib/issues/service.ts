@@ -328,13 +328,9 @@ function assertCreateRequest(request: CreateIssueRequest): void {
 export async function createIssueRecord(request: CreateIssueRequest): Promise<Issue> {
   assertCreateRequest(request)
   const title = request.title.trim()
+  // The cycle is checked by `createIssue` itself, in its transaction: the
+  // same workspace and, for a project's milestone, the same project.
   const { projectId, issueProjectId } = await resolveIssueContainer(request)
-  if (request.cycleId) {
-    // The check `setIssueCycle` makes on a later edit.
-    const cycle = await getIssueCycle(request.cycleId)
-    if (!cycle) throw new Error(`Unknown cycle: ${request.cycleId}`)
-    if (cycle.projectId !== projectId) throw new Error("Cycle must be in the same workspace")
-  }
   const labelIds = new Set<string>(request.labelIds ?? [])
   if (request.labels?.length) {
     for (const row of await ensureIssueLabels(request.labels)) labelIds.add(row.id)

@@ -154,6 +154,28 @@ describe("updateIssueCycle", () => {
     })
     await expect(updateIssueCycle(cycle.id, { endsAt: 1 })).rejects.toThrow(/end before/)
   })
+
+  it("refuses binding a cycle to a project while it plans another project's issues", async () => {
+    const venus = (await createIssueProject({ projectId: "w1", name: "Venus", key: "VEN" })).id
+    const cycle = await createIssueCycle({ projectId: "w1", kind: "milestone", name: "M1" })
+    const issue = await createIssue({
+      projectId: "w1",
+      issueProjectId: projectId,
+      title: "t",
+      createdBy: { kind: "human" },
+      cycleId: cycle.id,
+    })
+    await expect(updateIssueCycle(cycle.id, { issueProjectId: venus })).rejects.toThrow(
+      /another project/
+    )
+    expect(await getIssueCycle(cycle.id)).not.toHaveProperty("issueProjectId")
+    // Its own project is fine, and so is making it workspace-wide again.
+    await updateIssueCycle(cycle.id, { issueProjectId: projectId })
+    expect((await getIssueCycle(cycle.id))?.issueProjectId).toBe(projectId)
+    await updateIssueCycle(cycle.id, { issueProjectId: null })
+    expect(await getIssueCycle(cycle.id)).not.toHaveProperty("issueProjectId")
+    expect((await getIssue(issue.id))?.cycleId).toBe(cycle.id)
+  })
 })
 
 describe("deleteIssueCycle", () => {

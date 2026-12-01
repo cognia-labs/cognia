@@ -25779,6 +25779,7 @@
       },
       "empty": "No issues",
       "lane": "{name}, {count, plural, one {# issue} other {# issues}}",
+      "reorderNeedsManual": "Cards keep the chosen sort. Switch the sort to Manual to reorder them by dragging.",
       "runningCard": "An agent is working on this issue"
     },
     "bulk": {
@@ -25947,6 +25948,7 @@
       "bodyOne": "“{title}”, its whole activity trail and its run history go with it. This cannot be undone.",
       "cancel": "Keep",
       "confirm": "Delete",
+      "kept": "{count, plural, one {# other selected issue cannot be deleted here and stays selected.} other {# other selected issues cannot be deleted here and stay selected.}}",
       "titleMany": "Delete {count} issues?",
       "titleOne": "Delete {identifier}?",
       "working": "Deleting…"
@@ -26373,6 +26375,8 @@
         "no-github-ref": "Link this issue to a GitHub issue first.",
         "no-github-repo": "Bind the project to the issue's GitHub repository first.",
         "parent-run-unavailable": "The delivery this run belongs to has ended or no longer exists.",
+        "project-closed": "Its project is completed or canceled. Reopen the project, or start the run from here yourself.",
+        "project-paused": "Its project is paused. Resume the project, or start the run from here yourself.",
         "run-active": "A run is already active for this issue.",
         "run-tree-unsupported": "This engine cannot run inside a delivery yet.",
         "team-busy": "The squad is already running; wait for it to finish.",
@@ -26442,6 +26446,7 @@
         "linked": "{count, plural, one {# link added} other {# links added}}",
         "pushed": "{count, plural, one {# pushed} other {# pushed}}",
         "queued": "{count, plural, one {# awaiting approval} other {# awaiting approval}}",
+        "refused": "{count, plural, one {# refused, not sent} other {# refused, not sent}}",
         "updated": "{count, plural, one {# updated} other {# updated}}",
         "written": "{count, plural, one {# mirrored} other {# mirrored}}"
       },
@@ -26472,6 +26477,14 @@
         "remote": "remote kept"
       },
       "localValue": "Local value",
+      "refused": {
+        "acceptance-required": "This issue waits for an accepted delivery, so it can't be completed from here yet.",
+        "federated-read-only": "This issue is read-only here.",
+        "illegal-transition": "That status change isn't allowed for this issue.",
+        "invalid-value": "That value can't be written to this field.",
+        "issue-not-found": "This issue no longer exists.",
+        "runtime-owned": "An agent is working on this issue. Try again once its run finishes."
+      },
       "remoteValue": "Remote value",
       "title": "{count, plural, one {# sync conflict} other {# sync conflicts}}",
       "via": "via {provider}"
@@ -26591,6 +26604,7 @@
         "assigned": "assigned",
         "blocker_added": "blocker added",
         "blocker_removed": "blocker removed",
+        "child_removed": "sub-issues leaving",
         "child_stage_changed": "sub-issue stage changes",
         "child_status_changed": "sub-issue status changes",
         "commented": "comments",

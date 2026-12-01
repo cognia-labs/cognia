@@ -40,6 +40,12 @@ export interface ReconcileOutcome {
   updated: number
   pushed: number
   queued: number
+  /**
+   * Local edits a person refused to send (the held write was cancelled, or
+   * the outbound policy fenced it). They stay on the board, unsent, until a
+   * new edit of the same fields asks again.
+   */
+  refused: number
   conflicts: number
   linked: number
   cycles: number
@@ -51,6 +57,32 @@ export class IssueSyncOutcomeError extends Error {
   constructor(readonly code: string) {
     super(`Issue sync failed: ${code}`)
     this.name = "IssueSyncOutcomeError"
+  }
+}
+
+/**
+ * A push whose write ended without reaching the remote, thrown by a provider
+ * whose writes go through a job queue (the integration broker).
+ *
+ * - `failed`: the write failed for good (a non-retryable error, or out of
+ *   attempts). The engine fails the pass so the core backs off, and moves the
+ *   ref's retry generation on, so the next pass sends the same edit as a new
+ *   write instead of replaying the dead one.
+ * - `refused`: a person said no (cancelled the held write, or the outbound
+ *   policy fenced the recipient after a refusal). The engine reports it and
+ *   leaves the edit unsent; the same edit replays the same decision, and only
+ *   a new edit asks again.
+ *
+ * `PushOutcome` (plugin contract) only knows `applied` and `queued`, so a
+ * terminal job cannot be a return value.
+ */
+export class IssueSyncPushError extends Error {
+  constructor(
+    readonly reason: "failed" | "refused",
+    readonly job: { id: string; status: string; error?: string }
+  ) {
+    super(`Issue sync write ${job.id} ${job.status}${job.error ? `: ${job.error}` : ""}`)
+    this.name = "IssueSyncPushError"
   }
 }
 

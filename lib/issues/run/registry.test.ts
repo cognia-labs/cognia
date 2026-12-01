@@ -5,7 +5,7 @@
 import type { IssueActor, IssueRun } from "@/types/issues"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
-import { createIssueProject } from "@/lib/db/issue-projects"
+import { createIssueProject, updateIssueProject } from "@/lib/db/issue-projects"
 import { createIssue, getIssue, moveIssue } from "@/lib/db/issues"
 import { getDb } from "@/lib/db/schema"
 import {
@@ -212,6 +212,47 @@ describe("triage", () => {
       registry
     )
     expect(adapter.starts).toHaveLength(1)
+  })
+
+  it.each([
+    ["paused", "project-paused"],
+    ["completed", "project-closed"],
+    ["canceled", "project-closed"],
+  ] as const)(
+    "refuses derived runs under a %s project and lets a named one through",
+    async (status, reason) => {
+      const registry = new IssueRunRegistry()
+      const adapter = fakeAdapter()
+      registry.register(adapter)
+      const issue = await makeIssue()
+      await updateIssueProject(projectId, { status })
+      for (const origin of ["im", "wakeup", "plugin"] as const) {
+        expect((await listIssueRunOptions(issue.id, registry, origin))[0].verdict).toEqual({
+          ok: false,
+          reason,
+        })
+        await expect(
+          startIssueRun({ issueId: issue.id, adapterId: "fake", by: HUMAN, origin }, registry)
+        ).rejects.toMatchObject({ reason })
+      }
+      expect(adapter.starts).toHaveLength(0)
+      await startIssueRun(
+        { issueId: issue.id, adapterId: "fake", by: HUMAN, origin: "interactive" },
+        registry
+      )
+      expect(adapter.starts).toHaveLength(1)
+    }
+  )
+
+  it("starts derived runs again once the project is resumed", async () => {
+    const registry = new IssueRunRegistry()
+    registry.register(fakeAdapter())
+    const issue = await makeIssue()
+    await updateIssueProject(projectId, { status: "paused" })
+    await updateIssueProject(projectId, { status: "in_progress" })
+    expect((await listIssueRunOptions(issue.id, registry, "wakeup"))[0].verdict).toEqual({
+      ok: true,
+    })
   })
 
   it("names only an interactive origin", () => {

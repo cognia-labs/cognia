@@ -37,7 +37,7 @@ import {
   ISSUE_WAKEUP_TASK_TYPE,
   ISSUE_WAKEUP_MAX_CHAIN_VISITS,
 } from "@/types/issues"
-import { getIssue } from "@/lib/db/issues"
+import { getIssue, listIssues } from "@/lib/db/issues"
 import { getIssueProject } from "@/lib/db/issue-projects"
 import type { IssueRunRefusalReason } from "@/lib/issues/run/types"
 import { appendIssueEvent } from "@/lib/db/issue-events"
@@ -65,6 +65,7 @@ import {
 import {
   SYSTEM_WAKEUP_ACTOR,
   consumeIssueWakeup,
+  listIssueWakeups,
   pauseIssueWakeupFor,
   setIssueWakeupDeferred,
 } from "./service"
@@ -125,9 +126,15 @@ const defaultDeps: IssueWakeupExecutorDeps = {
 
 /**
  * Refusals that mean "not yet" rather than "never": the input is held on the
- * rule and released by the gate when the run settles or triage is accepted.
+ * rule and released by the gate when the run settles or triage is accepted,
+ * or by {@link releaseHeldIssueWakeupsForProject} when the project reopens.
  */
-const HELD_REFUSALS: ReadonlySet<IssueRunRefusalReason> = new Set(["run-active", "issue-in-triage"])
+const HELD_REFUSALS: ReadonlySet<IssueRunRefusalReason> = new Set([
+  "run-active",
+  "issue-in-triage",
+  "project-paused",
+  "project-closed",
+])
 
 /**
  * Whether the issue's newest run was cancelled. Cancelling is a stop — the
@@ -407,6 +414,41 @@ export async function wakeOnTimeout(
     triggerSource: "schedule",
     payload: { [WAKEUP_TIMEOUT_FLAG]: true },
   })
+}
+
+/**
+ * A project was resumed or reopened: send out what its issues' rules held
+ * while it was not open (`project-paused` / `project-closed`). Nothing else
+ * would: the gate releases on an issue's own trail, and a project's status is
+ * not on any issue's trail. Each rule runs once through the executor with the
+ * release flag, exactly as a gate release does; a rule whose inputs are still
+ * refused simply holds them again.
+ */
+export async function releaseHeldIssueWakeupsForProject(
+  issueProjectId: string,
+  deps: {
+    listWakeups: (issueId: string) => Promise<ScheduledTask[]>
+    run: (taskId: string) => Promise<unknown>
+  } = {
+    listWakeups: listIssueWakeups,
+    run: (taskId) =>
+      getTaskScheduler().runTaskNow(taskId, {
+        triggerSource: "event",
+        payload: { [WAKEUP_RELEASE_FLAG]: true },
+      }),
+  }
+): Promise<string[]> {
+  const released: string[] = []
+  for (const issue of await listIssues({ issueProjectId })) {
+    if (isTerminalIssueStatus(issue.status)) continue
+    for (const task of await deps.listWakeups(issue.id)) {
+      if (task.status !== "active") continue
+      if (!readWakeupPayload(task.payload)?.deferred?.length) continue
+      await deps.run(task.id)
+      released.push(task.id)
+    }
+  }
+  return released
 }
 
 /** Test-only. */

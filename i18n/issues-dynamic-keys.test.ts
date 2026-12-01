@@ -82,6 +82,8 @@ const RUN_REFUSALS = exhaustive<IssueRunRefusalReason>({
   "adapter-missing": true,
   blocked: true,
   "issue-in-triage": true,
+  "project-paused": true,
+  "project-closed": true,
   "run-tree-unsupported": true,
   "parent-run-unavailable": true,
   "workspace-unavailable": true,
