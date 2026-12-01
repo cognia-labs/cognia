@@ -114,3 +114,92 @@ export function resolveAppDefaultModel(
   const matches = Boolean(wanted) && owner !== null && owner === wanted
   return { model: matches ? model : undefined, provider: undefined }
 }
+
+export interface EffectiveBuiltInModelSelectionInput {
+  session?: { model?: string; providerOverride?: string } | null
+  character?: { model?: string; providerId?: string } | null
+  appSettings?: Pick<AppSettings, "defaultModel" | "defaultProvider" | "autoRouting"> | null
+  /** External runtime lane skips built-in auto stripping and matches its own marker. */
+  externalRuntimeId?: string | null
+  /** Higher-priority send overrides (grant, IM override, member override, mode, IM default). */
+  overrideModel?: string
+  overrideProvider?: string
+  /** Role-resolved character model (e.g. `resolveAgentModel(role, character, undefined)`). */
+  characterModel?: string
+  /** Optimistic UI selection while a write is in flight. */
+  optimisticModel?: string | null
+  optimisticProvider?: string | null
+  /** Optimistic UI flag while Auto is being enabled. */
+  autoEnablePending?: boolean
+}
+
+export interface EffectiveBuiltInModelSelection {
+  appDefault: AppDefaultModelPair
+  /** Session model after stripping foreign external-agent markers and disabled Auto. */
+  sessionModel: string | undefined
+  /** Session provider after stripping external-agent markers. */
+  sessionProviderOverride: string | undefined
+  /** True when the resolved turn should enter Auto routing. */
+  autoRequested: boolean
+  /** Effective model id ("auto" when autoRequested, otherwise concrete/alias or undefined). */
+  model: string | undefined
+  /** Effective provider id before routing overrides it. */
+  provider: string
+}
+
+/**
+ * Single precedence resolver shared by `ModelPicker`, attachment pre-checks,
+ * and `resolveSendOptions`:
+ *
+ *   override > session.model > character.model > global defaultSelection:"auto" > appDefault
+ *
+ * Keeping one pure implementation prevents UI and send-path divergence when a
+ * character specifies a model while global default Auto is enabled, or when
+ * Auto is disabled while a session still retains `model: "auto"`.
+ */
+export function resolveEffectiveBuiltInModelSelection(
+  input: EffectiveBuiltInModelSelectionInput
+): EffectiveBuiltInModelSelection {
+  const { session, character, appSettings, externalRuntimeId } = input
+  const appDefault = resolveAppDefaultModel(appSettings, {
+    forExternalAgentId: externalRuntimeId,
+  })
+  const autoEnabled = appSettings?.autoRouting?.enabled === true || input.autoEnablePending === true
+  const sessionModelBelongsToAgent = isExternalAgentProviderId(session?.providerOverride)
+  const sessionModelAgentId = externalAgentIdFromProviderId(session?.providerOverride)
+  const sessionModelMatchesAgent =
+    sessionModelAgentId !== null && sessionModelAgentId === externalRuntimeId
+
+  const rawSessionModel =
+    input.optimisticModel ??
+    (sessionModelBelongsToAgent && !sessionModelMatchesAgent ? undefined : session?.model)
+  const sessionModel =
+    rawSessionModel === "auto" && !autoEnabled && !externalRuntimeId ? undefined : rawSessionModel
+  const sessionProviderOverride = sessionModelBelongsToAgent ? undefined : session?.providerOverride
+
+  const characterModel = input.characterModel ?? character?.model
+  const explicitModel = input.overrideModel ?? sessionModel ?? characterModel
+  const autoRequested = Boolean(
+    !externalRuntimeId &&
+    autoEnabled &&
+    (explicitModel === "auto" ||
+      (!explicitModel && appSettings?.autoRouting?.defaultSelection === "auto"))
+  )
+  const model = autoRequested ? "auto" : (explicitModel ?? appDefault.model)
+  const provider =
+    input.overrideProvider ??
+    input.optimisticProvider ??
+    sessionProviderOverride ??
+    character?.providerId ??
+    appDefault.provider ??
+    "anthropic"
+
+  return {
+    appDefault,
+    sessionModel,
+    sessionProviderOverride,
+    autoRequested,
+    model,
+    provider,
+  }
+}

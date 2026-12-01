@@ -1287,5 +1287,41 @@ describe("SessionSettingsSheet", () => {
       expect(grid).toContainElement(screen.getByRole("button", { name: /branch conversation/i }))
       expect(grid).toContainElement(screen.getByRole("button", { name: /session communication/i }))
     })
+
+    it("does not overwrite a concurrently switched model when saving only workingDir", async () => {
+      const updateSession = jest.fn(async (_id: string, _patch: unknown) => undefined)
+      const adapter = makeAdapter({ updateSession })
+      const initial = mkSession({
+        id: "ses_race",
+        providerOverride: "anthropic",
+        model: "claude-sonnet-4-6",
+        workingDir: "/old",
+      })
+      const { rerender } = render(
+        <DataAdapterProvider adapter={adapter}>
+          <SessionSettingsSheet session={initial} open onOpenChange={jest.fn()} />
+        </DataAdapterProvider>
+      )
+      const dirInput = screen.getByLabelText(/working directory/i)
+      fireEvent.change(dirInput, { target: { value: "/new/dir" } })
+      // Another window switched provider + model while the sheet stayed open.
+      rerender(
+        <DataAdapterProvider adapter={adapter}>
+          <SessionSettingsSheet
+            session={{ ...initial, providerOverride: "openai", model: "gpt-5" }}
+            open
+            onOpenChange={jest.fn()}
+          />
+        </DataAdapterProvider>
+      )
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: /save/i }))
+      })
+      await waitFor(() => expect(updateSession).toHaveBeenCalledTimes(1))
+      const patch = updateSession.mock.calls[0][1] as Record<string, unknown>
+      expect(patch.workingDir).toBe("/new/dir")
+      expect(patch).not.toHaveProperty("model")
+      expect(patch).not.toHaveProperty("providerOverride")
+    })
   })
 })

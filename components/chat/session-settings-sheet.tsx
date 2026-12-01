@@ -88,7 +88,11 @@ import {
 } from "@/lib/presets/apply-to-session"
 import { groupPresets } from "@/lib/presets/group-presets"
 import { useCredentialStatus } from "@/hooks/chat/use-credential-status"
-import { resolveAccountId } from "@/lib/ai/agent/execution/account-environment"
+import {
+  resolveAccountId,
+  subscriptionAccountProviderFor,
+} from "@/lib/ai/agent/execution/account-environment"
+import { collectModelOptions } from "@/lib/ai/model-options"
 import { resolveAppDefaultModel } from "@/lib/ai/app-default-model"
 import { isExternalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
 import { HeaderAccountSwitcher } from "./header-account-switcher"
@@ -362,6 +366,7 @@ export function SessionSettingsSheet({
     Boolean(character?.[key] ?? appModes[key])
   const [envSecretValues, setEnvSecretValues] = useState<Record<string, string>>({})
   const [executionEffortDirty, setExecutionEffortDirty] = useState(false)
+  const [modelDirty, setModelDirty] = useState(false)
   const [presetId, setPresetId] = useState<string>("")
   const [pendingApply, setPendingApply] = useState<PendingPresetApply | null>(null)
   const [messageDisplayPreference, setMessageDisplayPreference] = useState<
@@ -407,6 +412,7 @@ export function SessionSettingsSheet({
     })
     setEnvSecretValues({})
     setExecutionEffortDirty(false)
+    setModelDirty(false)
     setMessageDisplayPreference(session.messageDisplayOverride)
     setSectionOpen(
       focusSection
@@ -567,8 +573,55 @@ export function SessionSettingsSheet({
               envBindings: envBindings.length > 0 ? envBindings : undefined,
             }
           : undefined
+      const modelPatch: Partial<ChatSession> = {}
+      if (modelDirty) {
+        const nextModel = form.model.trim() || undefined
+        modelPatch.model = nextModel
+        if (!nextModel || nextModel === "auto") {
+          modelPatch.providerOverride = undefined
+          if (session.accountId) modelPatch.accountId = undefined
+        } else {
+          const modelOptions = collectModelOptions(
+            credentialSettings?.providerSettings,
+            credentialSettings?.customProviders
+          )
+          const matchesCurrentProvider =
+            session.providerOverride !== undefined &&
+            modelOptions.some(
+              (option) =>
+                option.providerId === session.providerOverride && option.modelId === nextModel
+            )
+          if (!matchesCurrentProvider) {
+            const matchingProviders = [
+              ...new Set(
+                modelOptions
+                  .filter((option) => option.modelId === nextModel)
+                  .map((option) => option.providerId)
+              ),
+            ]
+            if (matchingProviders.length === 1) {
+              const nextProvider = matchingProviders[0]
+              modelPatch.providerOverride = nextProvider
+              const prevFamily = subscriptionAccountProviderFor(
+                session.providerOverride ??
+                  character?.providerId ??
+                  credentialSettings?.defaultProvider ??
+                  "anthropic",
+                credentialSettings?.customProviders
+              )
+              const nextFamily = subscriptionAccountProviderFor(
+                nextProvider,
+                credentialSettings?.customProviders
+              )
+              if (session.accountId && prevFamily !== nextFamily) {
+                modelPatch.accountId = undefined
+              }
+            }
+          }
+        }
+      }
       await updateSession(session.id, {
-        model: form.model.trim() || undefined,
+        ...modelPatch,
         systemPrompt: form.systemPrompt.trim() || undefined,
         workingDir: newWorkingDir || undefined,
         permissionMode: form.permissionMode,
@@ -598,16 +651,20 @@ export function SessionSettingsSheet({
   }
 
   const applyPresetWithStrategy = (preset: SystemPromptPreset, strategy: ApplyPresetStrategy) => {
+    const currentModel = modelDirty ? form.model : (session.model ?? "")
     const plan = buildPresetApplicationPlan(
       preset,
       {
         systemPrompt: form.systemPrompt,
-        model: form.model,
+        model: currentModel,
         permissionMode: form.permissionMode,
         workingDir: form.workingDir,
       },
       strategy
     )
+    if (plan.sessionPatch.model !== undefined && plan.sessionPatch.model !== currentModel) {
+      setModelDirty(true)
+    }
     setForm((prev) => ({
       ...prev,
       model: plan.sessionPatch.model ?? prev.model,
@@ -634,7 +691,7 @@ export function SessionSettingsSheet({
     if (!preset) return
     const conflicts = detectPresetConflicts(preset, {
       systemPrompt: form.systemPrompt,
-      model: form.model,
+      model: modelDirty ? form.model : (session.model ?? ""),
       permissionMode: form.permissionMode,
       workingDir: form.workingDir,
     })

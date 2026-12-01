@@ -238,6 +238,31 @@ describe("buildRoutingRuntimeAdapters — difficulty judge wiring", () => {
       expect.objectContaining({ cacheTtlMs: 300_000, timeoutMs: 250 })
     )
   })
+
+  it("skips the cloud judge when local-only dataPolicy or excludedProviders forbids it", async () => {
+    useSettingsStore.setState({
+      settings: {
+        defaultProvider: "anthropic",
+        autoRouting: {
+          judge: { enabled: true },
+          dataPolicy: { locality: "local-only" },
+        },
+      },
+    } as never)
+    expect(await buildRoutingRuntimeAdapters().judgeDifficulty!(judgeInput)).toBeNull()
+    expect(buildUtilityLlmClient).not.toHaveBeenCalled()
+
+    useSettingsStore.setState({
+      settings: {
+        autoRouting: {
+          routerModel: { provider: "openai", model: "gpt-4o-mini" },
+          excludedProviders: ["openai"],
+        },
+      },
+    } as never)
+    expect(await buildRoutingRuntimeAdapters().judgeDifficulty!(judgeInput)).toBeNull()
+    expect(buildUtilityLlmClient).not.toHaveBeenCalled()
+  })
 })
 
 describe("buildRoutingRuntimeAdapters — semantic tool router deps", () => {

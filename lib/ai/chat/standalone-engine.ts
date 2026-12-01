@@ -38,7 +38,13 @@ import {
   requestedRuntimeCapabilities,
   runtimeFeatureValidationError,
 } from "@cognia/agent-contracts/session-operations"
-import { RoutingAttemptController } from "@cognia/provider-routing"
+import {
+  RoutingAttemptController,
+  classifyProviderErrorInfo,
+  isProviderAllowedByDataPolicy,
+  isTransientErrorClass,
+} from "@cognia/provider-routing"
+import { isLocalProviderName } from "@cognia/provider-types/local-provider"
 import { DEFAULT_ROUTING_CONFIG } from "@cognia/provider-types/model-mapping"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
@@ -231,16 +237,32 @@ export async function runStandaloneTurn(params: StandaloneTurnParams): Promise<v
       throw new Error(`Standalone browser runtime does not implement "${unsupportedFeature}".`)
     }
     const settings = useSettingsStore.getState().settings
+    const fallbackEnabled = settings?.routingFallbackEnabled !== false
     const plan = sendOptions.routingPlan
-    const controller = plan
-      ? new RoutingAttemptController(
-          plan,
-          settings?.routingConfig?.maxFallbackAttempts ?? DEFAULT_ROUTING_CONFIG.maxFallbackAttempts
-        )
-      : undefined
+    const maxFallbackAttempts = fallbackEnabled
+      ? (settings?.routingConfig?.maxFallbackAttempts ?? DEFAULT_ROUTING_CONFIG.maxFallbackAttempts)
+      : 0
+    const controller = plan ? new RoutingAttemptController(plan, maxFallbackAttempts) : undefined
+    const retryPolicy = sendOptions.aliasResolution?.retryPolicy ?? plan?.retryPolicy
+    const isFallbackCandidateAllowed = (providerId: string) =>
+      isProviderAllowedByDataPolicy(
+        providerId,
+        settings?.autoRouting?.dataPolicy,
+        settings?.autoRouting?.excludedProviders,
+        (id) => isLocalProviderName(id as Parameters<typeof isLocalProviderName>[0])
+      )
+    const advanceCandidate = () => {
+      if (!controller || !fallbackEnabled) return null
+      let next = controller.failAndAdvance()
+      while (next && !isFallbackCandidateAllowed(next.providerId)) {
+        next = controller.failAndAdvance()
+      }
+      return next
+    }
     let candidate = controller?.begin()
     let lastError: unknown
     let fallbackAttempt = false
+    let fallbackCount = 0
     // Same-provider retries on a non-answer finish (network_error / unknown /
     // other). Distinct from routing fallback: a retry never consumes a
     // candidate, and it only runs while nothing was committed to the UI —
@@ -259,8 +281,9 @@ export async function runStandaloneTurn(params: StandaloneTurnParams): Promise<v
         // Typed, not `new Error(reason)`: the resolver's code is what lets the
         // chat card offer "Open settings" instead of "Unexpected error".
         lastError = new ProviderResolutionError(resolution)
-        candidate = controller?.failAndAdvance() ?? null
+        candidate = advanceCandidate()
         fallbackAttempt = Boolean(candidate)
+        if (fallbackAttempt) fallbackCount += 1
         continue
       }
       const modelId = candidate?.modelId ?? sendOptions.model ?? resolution.model
@@ -473,8 +496,11 @@ export async function runStandaloneTurn(params: StandaloneTurnParams): Promise<v
             retrySameCandidate = true
             continue
           }
-          throw new Error(
-            `Provider stream ended with finish reason "${finishReason ?? "unknown"}" and produced no output.`
+          throw Object.assign(
+            new Error(
+              `Provider stream ended with finish reason "${finishReason ?? "unknown"}" and produced no output.`
+            ),
+            { retryableFinishFailure: true as const }
           )
         }
 
@@ -521,23 +547,44 @@ export async function runStandaloneTurn(params: StandaloneTurnParams): Promise<v
           turnController.abort(error)
           throw error
         }
+        const errorMessage = error instanceof Error ? error.message : String(error)
+        const httpMeta = providerHttpMetaOf(error)
         // This attempt's provider failed — record it against the candidate it
         // went to, before the next one is tried.
         recordProviderOutcome({
           providerId: resolution.providerId,
           ok: false,
           latencyMs: Math.max(0, Date.now() - attemptStartedAt),
-          errorMessage: error instanceof Error ? error.message : String(error),
-          ...providerHttpMetaOf(error),
+          errorMessage,
+          ...httpMeta,
           modelId,
           sessionId,
           ...(sendOptions.traceId ? { traceId: sendOptions.traceId } : {}),
           ...(sendOptions.spanId ? { parentSpanId: sendOptions.spanId } : {}),
           surface: "chat",
         })
-        candidate = controller?.failAndAdvance() ?? null
+        // Enforce the same fallback policy as the desktop renderer: honor the
+        // global fallback toggle, never fail over on permanent errors (401/403/
+        // 400), and respect per-error-class retry budgets (0 disables the class).
+        const isRetryableFinish =
+          typeof error === "object" &&
+          error !== null &&
+          (error as { retryableFinishFailure?: unknown }).retryableFinishFailure === true
+        const errorClass = isRetryableFinish
+          ? ("network" as const)
+          : classifyProviderErrorInfo(errorMessage, httpMeta).errorClass
+        const classBudget = retryPolicy?.[errorClass]?.maxRetries
+        const nextFallbackIndex = fallbackCount + 1
+        const canFallback =
+          fallbackEnabled &&
+          isTransientErrorClass(errorClass) &&
+          (classBudget === undefined || nextFallbackIndex <= classBudget)
+        candidate = canFallback ? advanceCandidate() : null
         fallbackAttempt = Boolean(candidate)
-        if (fallbackAttempt) finishRetries = 0 // a fresh candidate gets a fresh budget
+        if (fallbackAttempt) {
+          fallbackCount = nextFallbackIndex
+          finishRetries = 0 // a fresh candidate gets a fresh budget
+        }
       }
     } while (candidate || retrySameCandidate)
 

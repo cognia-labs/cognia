@@ -62,10 +62,24 @@ export function resolveAccountId(
   character: Character | null | undefined,
   settings: AppSettings | null | undefined
 ): string | null {
-  if (session?.accountId) return session.accountId
-  if (character?.accountIdOverride) return character.accountIdOverride
+  const customProviders = settings?.customProviders
+  const scopedProvider = subscriptionAccountProviderFor(providerId, customProviders)
+  if (session?.accountId) {
+    const sessionOwnerProvider =
+      session.providerOverride ?? character?.providerId ?? settings?.defaultProvider ?? "anthropic"
+    const sessionFamily = subscriptionAccountProviderFor(sessionOwnerProvider, customProviders)
+    if (!scopedProvider || sessionFamily === scopedProvider) {
+      return session.accountId
+    }
+  }
+  if (character?.accountIdOverride) {
+    const characterOwnerProvider = character.providerId ?? settings?.defaultProvider ?? "anthropic"
+    const characterFamily = subscriptionAccountProviderFor(characterOwnerProvider, customProviders)
+    if (!scopedProvider || characterFamily === scopedProvider) {
+      return character.accountIdOverride
+    }
+  }
   if (providerId === "anthropic" && ccswitchApiKeyEnv(settings)) return null
-  const scopedProvider = subscriptionAccountProviderFor(providerId, settings?.customProviders)
   if (scopedProvider) {
     const scopedDefault = settings?.defaultAccountIds?.[scopedProvider]
     if (scopedDefault) return scopedDefault

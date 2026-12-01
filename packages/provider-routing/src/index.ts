@@ -15,6 +15,7 @@ export { resolveModelAlias, pickTopEntry, type ProviderHealthMetricsLite } from 
 export {
   ProviderRoutingEngine,
   RoutingNoCandidatesError,
+  isProviderAllowedByDataPolicy,
   type ProviderRoutingInfo,
   type RoutingEngineDeps,
   type RoutingResult,

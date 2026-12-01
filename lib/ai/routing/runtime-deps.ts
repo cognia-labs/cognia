@@ -24,6 +24,8 @@ import {
   releaseSessionDeployment,
 } from "@cognia/provider-routing/session-affinity-store"
 import { generateEmbeddings, type EmbeddingConfig } from "@cognia/provider-embedding/embedding"
+import { isProviderAllowedByDataPolicy } from "@cognia/provider-routing/provider-routing-engine"
+import { isLocalProviderName } from "@cognia/provider-types/local-provider"
 import type { CircuitBreakerConfig } from "@cognia/provider-types/circuit-breaker"
 
 import { useSettingsStore } from "@/stores/settings"
@@ -113,12 +115,27 @@ export function buildRoutingRuntimeAdapters(): ProviderRoutingRuntimeAdapters {
     // utility client lazily per call is deliberate: it is the user's own cheap
     // model, and resolving it at boot would freeze whatever was configured then.
     judgeDifficulty: async (input) => {
+      const settings = useSettingsStore.getState().settings
+      const autoRouting = settings?.autoRouting
+      // Auxiliary judge calls send prompt excerpts to an LLM and must obey the
+      // exact same hard data policy (local-only, allowlist, exclusions) as the
+      // routed turn itself.
+      const judgeProviderId =
+        autoRouting?.routerModel?.provider ?? settings?.defaultProvider ?? "anthropic"
+      if (
+        !isProviderAllowedByDataPolicy(
+          judgeProviderId,
+          autoRouting?.dataPolicy,
+          autoRouting?.excludedProviders,
+          (id) => isLocalProviderName(id as Parameters<typeof isLocalProviderName>[0])
+        )
+      ) {
+        return null
+      }
       const [{ judgeDifficulty }, { buildUtilityLlmClient }] = await Promise.all([
         import("@/lib/ai/routing/difficulty-judge"),
         import("@/lib/ai/generation/utility-client"),
       ])
-      const settings = useSettingsStore.getState().settings
-      const autoRouting = settings?.autoRouting
       const client = buildUtilityLlmClient({
         session: null,
         appSettings: settings,

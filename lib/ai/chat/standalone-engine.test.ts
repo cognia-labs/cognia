@@ -51,8 +51,9 @@ jest.mock("ai", () => ({
 jest.mock("@/lib/plugin/bridge/agent-tool-dispatch", () => ({
   handlePluginToolExec: jest.fn(async () => ({ result: "ok" })),
 }))
+let mockSettings: Record<string, unknown> = {}
 jest.mock("@/stores/settings/settings-store", () => ({
-  useSettingsStore: { getState: () => ({ settings: {} }) },
+  useSettingsStore: { getState: () => ({ settings: mockSettings }) },
 }))
 jest.mock("@/lib/ai/finish-reason-retry", () => ({
   ...jest.requireActual("@/lib/ai/finish-reason-retry"),
@@ -1464,5 +1465,48 @@ describe("runStandaloneTurn model-call spans", () => {
   it("records nothing for a turn without a root to sit under", async () => {
     await run({ streamTextImpl: fakeStream(step("stop", 1, 1)) }).promise
     expect(chats()).toHaveLength(0)
+  })
+
+  it("enforces routingFallbackEnabled, non-transient 401 refusal, and per-class retryPolicy budget=0", async () => {
+    try {
+      // 1. routingFallbackEnabled === false
+      mockSettings = { routingFallbackEnabled: false }
+      const implDisabled = jest.fn().mockImplementation(() => {
+        throw Object.assign(new Error("rate limited"), { statusCode: 429 })
+      })
+      await run({
+        sendOptions: { routingPlan: routingPlan() } as SendOptions,
+        streamTextImpl: implDisabled as never,
+      }).promise
+      expect(implDisabled).toHaveBeenCalledTimes(1)
+
+      // 2. Permanent 401 unauthorized error does not fall back
+      mockSettings = { routingFallbackEnabled: true }
+      const impl401 = jest.fn().mockImplementation(() => {
+        throw Object.assign(new Error("Unauthorized"), { statusCode: 401 })
+      })
+      await run({
+        sendOptions: { routingPlan: routingPlan() } as SendOptions,
+        streamTextImpl: impl401 as never,
+      }).promise
+      expect(impl401).toHaveBeenCalledTimes(1)
+
+      // 3. Per-class retryPolicy maxRetries: 0 blocks 429 fallback
+      const impl429Zero = jest.fn().mockImplementation(() => {
+        throw Object.assign(new Error("rate limited"), { statusCode: 429 })
+      })
+      await run({
+        sendOptions: {
+          routingPlan: {
+            ...routingPlan(),
+            retryPolicy: { "rate-limit": { maxRetries: 0 } },
+          },
+        } as SendOptions,
+        streamTextImpl: impl429Zero as never,
+      }).promise
+      expect(impl429Zero).toHaveBeenCalledTimes(1)
+    } finally {
+      mockSettings = {}
+    }
   })
 })

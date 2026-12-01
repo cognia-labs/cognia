@@ -1038,4 +1038,112 @@ describe("subscription billing boundary on automatic routing retry", () => {
       expect.any(String)
     )
   })
+
+  it("enforces maxFallbackAttempts=0 and local-only policy on special fallback chains", async () => {
+    useSettingsStore.setState({
+      settings: {
+        routingFallbackEnabled: true,
+        routingConfig: { maxFallbackAttempts: 0 },
+        autoRouting: { dataPolicy: { locality: "local-only" } },
+      } as never,
+    })
+    useChatStore.getState().setLastSend("s-special-zero", {
+      content: "hello",
+      attemptIndex: 0,
+      options: {
+        provider: "ollama",
+        model: "llama3",
+        aliasResolution: {
+          alias: "fast",
+          resolvedTo: { providerId: "ollama", modelId: "llama3" },
+          fallbackEntries: [],
+          specialFallbacks: {
+            contextWindowExceeded: [{ providerId: "ollama", modelId: "llama3-long" }],
+          },
+        },
+      } as SendOptions,
+    })
+    expect(await attemptRoutingFallback("s-special-zero", "context_length_exceeded")).toBe(false)
+    expect(sendPromptMock).not.toHaveBeenCalled()
+
+    useSettingsStore.setState({
+      settings: {
+        routingFallbackEnabled: true,
+        routingConfig: { maxFallbackAttempts: 2 },
+        autoRouting: { dataPolicy: { locality: "local-only" } },
+      } as never,
+    })
+    useChatStore.getState().setLastSend("s-special-local", {
+      content: "hello",
+      attemptIndex: 0,
+      options: {
+        provider: "ollama",
+        model: "llama3",
+        aliasResolution: {
+          alias: "fast",
+          resolvedTo: { providerId: "ollama", modelId: "llama3" },
+          fallbackEntries: [],
+          specialFallbacks: {
+            contextWindowExceeded: [{ providerId: "anthropic", modelId: "claude-sonnet-4-6" }],
+          },
+        },
+      } as SendOptions,
+    })
+    expect(await attemptRoutingFallback("s-special-local", "context_length_exceeded")).toBe(false)
+    expect(sendPromptMock).not.toHaveBeenCalled()
+  })
+
+  it("re-resolves execution runtimeAdapter, clears stale runtime session ids, and records fallback attribution", async () => {
+    useSettingsStore.setState({
+      settings: {
+        routingFallbackEnabled: true,
+        routingConfig: { maxFallbackAttempts: 2 },
+        providerSettings: {
+          openai: { enabled: true, apiKey: "oa-key" },
+          anthropic: { enabled: true, apiKey: "an-key" },
+        },
+      } as never,
+    })
+    useChatStore.getState().setLastSend("s-xprov", {
+      content: "hello",
+      attemptIndex: 0,
+      options: {
+        provider: "openai",
+        model: "gpt-4o",
+        expectedRuntimeSessionId: "old-openai-sess",
+        resumeSessionId: "old-resume",
+        execution: {
+          specVersion: 2,
+          runtimeAdapter: "ai-sdk",
+          executionKind: "agent",
+          executionFingerprint: "fp-old",
+          route: { kind: "direct" },
+          modelBindings: { primary: "gpt-4o" },
+          capabilities: { effective: [], disabledOptional: [], support: {} },
+          identity: { runId: "run-1", attemptId: "att-1" },
+          hostRef: "desktop-local",
+        },
+        aliasResolution: {
+          alias: "balanced",
+          resolvedTo: { providerId: "openai", modelId: "gpt-4o" },
+          fallbackEntries: [
+            { providerId: "openai", modelId: "gpt-4o" },
+            { providerId: "anthropic", modelId: "claude-sonnet-4-6" },
+          ],
+        },
+      } as SendOptions,
+    })
+    expect(await attemptRoutingFallback("s-xprov", "HTTP 429 rate limit")).toBe(true)
+    const sent = sendPromptMock.mock.calls.at(-1)?.[2] as SendOptions
+    expect(sent.provider).toBe("anthropic")
+    expect(sent.model).toBe("claude-sonnet-4-6")
+    expect(sent.execution?.runtimeAdapter).toBe("claude-agent-sdk")
+    expect(sent.expectedRuntimeSessionId).toBeUndefined()
+    expect(sent.resumeSessionId).toBeUndefined()
+    expect(useChatStore.getState().lastSendBySession["s-xprov"]).toMatchObject({
+      requestedProviderId: "openai",
+      requestedModelId: "gpt-4o",
+      fallbackReason: expect.stringContaining("fallback-transient"),
+    })
+  })
 })

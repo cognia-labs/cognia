@@ -513,6 +513,12 @@ export class ProviderRoutingEngine {
         ? this.applyStrategy(candidates, strategy, decisionContext)
         : null
 
+    const filteredSpecialFallbacks = this.filterSpecialFallbacks(
+      specialFallbacks,
+      request,
+      excludedProviders
+    )
+
     return {
       decisionId: `${this.deps.now?.() ?? Date.now()}-${++decisionSequence}`,
       surface: request.surface,
@@ -524,7 +530,7 @@ export class ProviderRoutingEngine {
       rejected,
       classification,
       parameterDefaults,
-      specialFallbacks,
+      specialFallbacks: filteredSpecialFallbacks,
       retryPolicy,
       overBudgetWarning: filtered.notes?.overBudget?.find(
         (warning) => warning.providerId === selected.providerId
@@ -899,6 +905,32 @@ export class ProviderRoutingEngine {
     }
   }
 
+  private filterSpecialFallbacks(
+    specialFallbacks: ModelMappingSpecialFallbacks | undefined,
+    request: RoutingRequest,
+    policyExcludedProviders?: readonly string[]
+  ): ModelMappingSpecialFallbacks | undefined {
+    if (!specialFallbacks) return undefined
+    const filtered: ModelMappingSpecialFallbacks = {}
+    if (specialFallbacks.contextWindowExceeded?.length) {
+      const surviving = this.applyHardConstraints(
+        specialFallbacks.contextWindowExceeded,
+        request,
+        policyExcludedProviders
+      ).candidates
+      if (surviving.length > 0) filtered.contextWindowExceeded = surviving
+    }
+    if (specialFallbacks.contentPolicy?.length) {
+      const surviving = this.applyHardConstraints(
+        specialFallbacks.contentPolicy,
+        request,
+        policyExcludedProviders
+      ).candidates
+      if (surviving.length > 0) filtered.contentPolicy = surviving
+    }
+    return filtered.contextWindowExceeded || filtered.contentPolicy ? filtered : undefined
+  }
+
   private applyHardConstraints(
     entries: readonly ModelMappingEntry[],
     request: RoutingRequest,
@@ -910,16 +942,6 @@ export class ProviderRoutingEngine {
     const rejected = new Map<RoutingReasonCode, number>()
     const reject = (reasonCode: RoutingReasonCode) =>
       rejected.set(reasonCode, (rejected.get(reasonCode) ?? 0) + 1)
-    const allowed = request.dataPolicy?.allowedProviderIds
-      ? new Set(request.dataPolicy.allowedProviderIds)
-      : undefined
-    // Policy exclusions share the `data-policy` reason: both are "the user's
-    // configuration says this provider may not serve the request", one from
-    // the request's data policy, one from the Auto policy.
-    const excluded = new Set([
-      ...(request.dataPolicy?.excludedProviderIds ?? []),
-      ...(policyExcludedProviders ?? []),
-    ])
     const requiredContext = Math.max(
       request.estimatedInputTokens ?? 0,
       request.requirements?.minContextTokens ?? 0
@@ -927,10 +949,12 @@ export class ProviderRoutingEngine {
 
     const candidates = entries.filter((entry) => {
       if (
-        (allowed && !allowed.has(entry.providerId)) ||
-        excluded.has(entry.providerId) ||
-        (request.dataPolicy?.locality === "local-only" &&
-          !this.deps.isLocalProvider?.(entry.providerId))
+        !isProviderAllowedByDataPolicy(
+          entry.providerId,
+          request.dataPolicy,
+          policyExcludedProviders,
+          this.deps.isLocalProvider
+        )
       ) {
         reject("data-policy")
         return false
@@ -957,9 +981,12 @@ export class ProviderRoutingEngine {
         return false
       }
       if (requiredContext > 0) {
+        const usableWindow = this.deps.getContextWindow?.(entry.providerId, entry.modelId)
+        const rawContext = capabilities?.contextTokens
         const contextTokens =
-          capabilities?.contextTokens ??
-          this.deps.getContextWindow?.(entry.providerId, entry.modelId)
+          usableWindow !== undefined && rawContext !== undefined
+            ? Math.min(usableWindow, rawContext)
+            : (usableWindow ?? rawContext)
         if (contextTokens === undefined || contextTokens < requiredContext) {
           reject("context-window")
           return false
@@ -1006,4 +1033,23 @@ export class ProviderRoutingEngine {
         : {}),
     }
   }
+}
+
+/**
+ * Single hard data-policy check shared by primary routing, special fallback
+ * chains, Auto no-candidate fallbacks, and auxiliary routing calls (e.g.
+ * difficulty judge).
+ */
+export function isProviderAllowedByDataPolicy(
+  providerId: string,
+  dataPolicy?: RoutingRequest["dataPolicy"],
+  policyExcludedProviders?: readonly string[],
+  isLocalProvider?: (providerId: string) => boolean
+): boolean {
+  const allowed = dataPolicy?.allowedProviderIds
+  if (allowed && !allowed.includes(providerId)) return false
+  if (dataPolicy?.excludedProviderIds?.includes(providerId)) return false
+  if (policyExcludedProviders?.includes(providerId)) return false
+  if (dataPolicy?.locality === "local-only" && !isLocalProvider?.(providerId)) return false
+  return true
 }

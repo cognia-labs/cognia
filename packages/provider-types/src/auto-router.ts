@@ -258,6 +258,7 @@ export type RoutingReasonCode =
   | "auto-category-fit"
   | "provider-preference"
   | "cost-cap-exceeded"
+  | "auto-no-candidates-fallback"
   | `plugin:${string}:${string}`
   | `filter:${string}`
 

@@ -13,26 +13,39 @@ import { PLUGIN_INTERCEPTOR_REFUSED } from "@cognia/agent-config-types/plugin-in
 // This is the implementation of the P4 follow-up TODO that previously
 // lived in `hooks/chat/use-agent-chat.ts`.
 
-import { sendPrompt } from "@/lib/ai/agent/execution/sidecar-client"
+import { closeSession, sendPrompt } from "@/lib/ai/agent/execution/sidecar-client"
 import { createDiagnostic } from "@cognia/diagnostics"
 import { dispatchDiagnostic } from "@/lib/diagnostics/bus"
 import { useChatStore, type LastSendCacheEntry } from "@/stores/chat"
 import { useSettingsStore } from "@/stores/settings"
 import type { SendOptions } from "@cognia/agent-config-types"
-import type { ModelMappingEntry } from "@cognia/provider-types/model-mapping"
+import {
+  DEFAULT_ROUTING_CONFIG,
+  type ModelMappingEntry,
+} from "@cognia/provider-types/model-mapping"
 import { getAllProviders } from "@cognia/provider-types/provider"
+import { isLocalProviderName } from "@cognia/provider-types/local-provider"
 import { getSubscriptionProvider } from "@/lib/subscription/core/provider-registry"
 import { recordEvent } from "@cognia/agent-trace/emitter"
 import { RoutingAttemptController } from "@cognia/provider-routing/routing-attempt-controller"
+import { isProviderAllowedByDataPolicy } from "@cognia/provider-routing/provider-routing-engine"
 import { isSiwcRoutingProvider } from "@cognia/provider-routing/build-preview-engine"
 import {
   applyProviderAttemptLimits,
   resolveProviderAttemptOptions,
 } from "@/lib/ai/providers/provider-attempt-options"
 import {
+  resolveAccountEnv,
   resolveAccountId,
   subscriptionAccountProviderFor,
 } from "@/lib/ai/agent/execution/account-environment"
+import { getAgentExecutionFlags } from "@/lib/ai/agent/execution/feature-flags"
+import { resolveAgentExecutionEnvironment } from "@/lib/ai/agent/execution/host-environment"
+import {
+  resolveAgentExecutionSpec,
+  sendSpecFromResolved,
+} from "@/lib/ai/agent/execution/resolve-agent-execution-spec"
+import { requestedRuntimeCapabilities } from "@cognia/agent-contracts/session-operations"
 import { switchChatLeaseProvider } from "@/lib/execution/chat-lease"
 import {
   abortRouterFusionSend,
@@ -91,9 +104,12 @@ async function issueRetry(
   sessionId: string,
   cached: LastSendCacheEntry,
   nextEntry: ModelMappingEntry,
-  cacheUpdate: Pick<LastSendCacheEntry, "attemptIndex" | "specialAttempts">
+  cacheUpdate: Pick<LastSendCacheEntry, "attemptIndex" | "specialAttempts"> & {
+    fallbackReason?: string
+  }
 ): Promise<boolean> {
   const settings = useSettingsStore.getState().settings
+  const providerChanged = nextEntry.providerId !== cached.options.provider
   const currentDefinition = getSubscriptionProvider(
     cached.options.provider ?? "",
     settings?.customProviders
@@ -112,6 +128,7 @@ async function issueRetry(
   )
     return false
   let attemptOptions: Awaited<ReturnType<typeof resolveProviderAttemptOptions>> = {}
+  let refreshedAccountEnv: Record<string, string> | undefined
   try {
     if (settings) {
       const nextAccountProvider = subscriptionAccountProviderFor(
@@ -157,10 +174,19 @@ async function issueRetry(
         )
           return false
       } else {
+        const nextProviderAccountId = nextAccountProvider
+          ? resolveAccountId(nextEntry.providerId, null, null, settings)
+          : null
+        if (providerChanged && nextAccountProvider) {
+          refreshedAccountEnv = await resolveAccountEnv(
+            nextEntry.providerId,
+            nextProviderAccountId
+          ).catch(() => undefined)
+        }
         attemptOptions = await resolveProviderAttemptOptions(
           nextEntry.providerId,
           settings,
-          undefined,
+          nextProviderAccountId,
           false,
           nextEntry.modelId
         )
@@ -172,6 +198,76 @@ async function issueRetry(
   }
   if (nextDefinition?.billingMode === "subscription" && !attemptOptions.providerCredentials?.apiKey)
     return false
+
+  // Re-resolve the frozen execution spec when switching providers so the
+  // sidecar dispatches under the new provider's runtime adapter (e.g.
+  // `ai-sdk` ↔ `claude-agent-sdk`) instead of reusing the failed provider's
+  // stale adapter and retained runtime session expectation.
+  let nextExecution = cached.options.execution
+  if (providerChanged && cached.options.execution) {
+    const customSdkProvider = settings?.customProviders?.find(
+      (provider) => provider.id === nextEntry.providerId && provider.experimentalAgentSdk === true
+    )
+    const experimentalSdk = Boolean(customSdkProvider)
+    if (experimentalSdk && customSdkProvider?.apiProtocol !== "anthropic") {
+      return false
+    }
+    const baseRetryForCaps: SendOptions = {
+      ...cached.options,
+      provider: nextEntry.providerId,
+      model: nextEntry.modelId,
+      expectedRuntimeSessionId: undefined,
+      resumeSessionId: undefined,
+      forkFromSessionId: undefined,
+      initialConversation: undefined,
+    }
+    const { spec } = resolveAgentExecutionSpec({
+      surface: "chat",
+      environment: resolveAgentExecutionEnvironment(),
+      flags: {
+        ...getAgentExecutionFlags(),
+        ...(experimentalSdk ? { gatewayAgentRouteTickets: true } : {}),
+      },
+      policy: {
+        executionKind: cached.options.execution.executionKind ?? "agent",
+        requires: requestedRuntimeCapabilities(baseRetryForCaps),
+        ...(experimentalSdk
+          ? { runtimePolicy: "claude-agent-sdk" as const, routePolicy: "gateway-required" as const }
+          : {}),
+      },
+      legacy: {
+        providerId: nextEntry.providerId,
+        modelId: nextEntry.modelId,
+      },
+      identity: {
+        sessionId,
+        ...(cached.options.execution.identity?.runId
+          ? { runId: cached.options.execution.identity.runId }
+          : {}),
+        ...(cached.options.turnId ? { turnId: cached.options.turnId } : {}),
+      },
+    })
+    nextExecution = sendSpecFromResolved(spec)
+  }
+
+  let nextEnv = cached.options.env
+  if (providerChanged && (cached.options.env || refreshedAccountEnv)) {
+    const cleaned: Record<string, string> = { ...(cached.options.env ?? {}) }
+    for (const key of Object.keys(cleaned)) {
+      if (
+        key === "CLAUDE_CONFIG_DIR" ||
+        key === "CLAUDE_CODE_OAUTH_TOKEN" ||
+        key === "ANTHROPIC_BASE_URL" ||
+        key === "ANTHROPIC_API_KEY" ||
+        key.startsWith("ANTHROPIC_CUSTOM_HEADER_")
+      ) {
+        delete cleaned[key]
+      }
+    }
+    const merged = { ...cleaned, ...(refreshedAccountEnv ?? {}) }
+    nextEnv = Object.keys(merged).length > 0 ? merged : undefined
+  }
+
   const retryOptions: SendOptions = {
     ...cached.options,
     provider: nextEntry.providerId,
@@ -181,6 +277,16 @@ async function issueRetry(
     modelParams: attemptOptions.modelParams,
     providerConcurrencyLimit: attemptOptions.concurrentLimit,
     fallbackModel: undefined,
+    ...(providerChanged
+      ? {
+          execution: nextExecution,
+          expectedRuntimeSessionId: undefined,
+          resumeSessionId: undefined,
+          forkFromSessionId: undefined,
+          initialConversation: undefined,
+          env: nextEnv,
+        }
+      : {}),
     aliasResolution: cached.options.aliasResolution
       ? {
           ...cached.options.aliasResolution,
@@ -262,10 +368,16 @@ async function issueRetry(
     // An addressed turn stays addressed across a provider fallback: the seal
     // still names the route the user typed.
     ...(cached.routeStamp ? { routeStamp: cached.routeStamp } : {}),
+    requestedProviderId: cached.requestedProviderId ?? cached.options.provider,
+    requestedModelId: cached.requestedModelId ?? cached.options.model,
+    ...(cacheUpdate.fallbackReason ? { fallbackReason: cacheUpdate.fallbackReason } : {}),
   })
 
   try {
     await switchChatLeaseProvider(sessionId, nextEntry.providerId, attemptOptions.concurrentLimit)
+    if (providerChanged && typeof closeSession === "function") {
+      await closeSession(sessionId).catch(() => undefined)
+    }
     await sendPrompt(sessionId, cached.content, dispatchOptions)
     // Least-busy signal: the retry is now in flight against the next
     // provider (the failed attempt was settled by `session_ended`).
@@ -371,10 +483,27 @@ export async function attemptRoutingFallback(
   // that delay is honoured by the breaker cooldown in `recordProviderOutcome`.
   const errorClass = classifyProviderErrorInfo(errorMessage, meta).errorClass
 
+  const maxFallbackAttempts =
+    settings?.routingConfig?.maxFallbackAttempts ?? DEFAULT_ROUTING_CONFIG.maxFallbackAttempts
+  const totalSpecialAttempts = Object.values(cached.specialAttempts ?? {}).reduce(
+    (sum, count) => sum + (count ?? 0),
+    0
+  )
+  const totalFallbacksUsed = cached.attemptIndex + totalSpecialAttempts
+  const isCandidateAllowedByPolicy = (entry: ModelMappingEntry) =>
+    isProviderAllowedByDataPolicy(
+      entry.providerId,
+      settings?.autoRouting?.dataPolicy,
+      settings?.autoRouting?.excludedProviders,
+      (id) => isLocalProviderName(id as Parameters<typeof isLocalProviderName>[0])
+    )
+
   // ── Special classes: dedicated chains (LiteLLM context_window /
   // content_policy fallbacks). A same-sized model fails a context overflow
   // the same way, so these NEVER grind the main chain — either the mapping
-  // declared a dedicated chain or the error surfaces.
+  // declared a dedicated chain or the error surfaces. Still bound by the same
+  // global max-fallback budget and hard data-policy constraints as normal
+  // retries.
   const specialKey =
     errorClass === "context-window-exceeded"
       ? ("contextWindowExceeded" as const)
@@ -388,8 +517,15 @@ export async function attemptRoutingFallback(
       useChatStore.getState().clearLastSend(sessionId)
       return false
     }
+    if (totalFallbacksUsed >= maxFallbackAttempts) {
+      useChatStore.getState().clearLastSend(sessionId)
+      return false
+    }
     const chain = cached.options.aliasResolution?.specialFallbacks?.[specialKey] ?? []
-    const cursor = cached.specialAttempts?.[specialKey] ?? 0
+    let cursor = cached.specialAttempts?.[specialKey] ?? 0
+    while (cursor < chain.length && !isCandidateAllowedByPolicy(chain[cursor])) {
+      cursor += 1
+    }
     if (chain.length === 0 || cursor >= chain.length) {
       useChatStore.getState().clearLastSend(sessionId)
       return false
@@ -397,6 +533,8 @@ export async function attemptRoutingFallback(
     return issueRetry(sessionId, cached, chain[cursor], {
       attemptIndex: cached.attemptIndex,
       specialAttempts: { ...cached.specialAttempts, [specialKey]: cursor + 1 },
+      fallbackReason:
+        specialKey === "contextWindowExceeded" ? "fallback-context" : "fallback-content-policy",
     })
   }
 
@@ -406,17 +544,29 @@ export async function attemptRoutingFallback(
   if (cached.options.routingPlan) {
     const controller = new RoutingAttemptController(
       cached.options.routingPlan,
-      settings?.routingConfig?.maxFallbackAttempts ?? 3,
+      Math.max(0, maxFallbackAttempts - totalSpecialAttempts),
       undefined,
       {
         phase: cached.routingCommitted ? "committed" : "inFlight",
         candidateIndex: cached.attemptIndex,
       }
     )
-    nextEntry = controller.failAndAdvance() ?? undefined
+    let advanced = controller.failAndAdvance()
+    while (advanced && !isCandidateAllowedByPolicy(advanced)) {
+      advanced = controller.failAndAdvance()
+    }
+    nextEntry = advanced ?? undefined
     nextIndex = controller.state.candidateIndex
   } else {
-    nextEntry = fallbackEntries[nextIndex]
+    while (
+      nextIndex < fallbackEntries.length &&
+      !isCandidateAllowedByPolicy(fallbackEntries[nextIndex])
+    ) {
+      nextIndex += 1
+    }
+    if (nextIndex + totalSpecialAttempts <= maxFallbackAttempts) {
+      nextEntry = fallbackEntries[nextIndex]
+    }
   }
   if (!nextEntry) {
     useChatStore.getState().clearLastSend(sessionId)
@@ -433,5 +583,6 @@ export async function attemptRoutingFallback(
   return issueRetry(sessionId, cached, nextEntry, {
     attemptIndex: nextIndex,
     specialAttempts: cached.specialAttempts,
+    fallbackReason: `fallback-transient:${errorClass}`,
   })
 }

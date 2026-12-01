@@ -1487,4 +1487,30 @@ describe("auto policy (ADR-0043 Phase 12)", () => {
     expect(plan.costCap).toBeUndefined()
     expect(plan.reasonCodes).toEqual(["manual-override"])
   })
+
+  it("filters specialFallbacks through dataPolicy and excludedProviders", async () => {
+    const engine = new ProviderRoutingEngine(
+      registry([
+        {
+          ...mapping("local-fast", [entry("ollama", "llama3")]),
+          specialFallbacks: {
+            contextWindowExceeded: [
+              entry("anthropic", "claude-sonnet-4-6"),
+              entry("ollama", "llama3-long"),
+            ],
+            contentPolicy: [entry("openai", "gpt-5")],
+          },
+        },
+      ]),
+      DEFAULT_ROUTING_CONFIG,
+      makeDeps({ localProviders: new Set(["ollama"]) })
+    )
+    const plan = await engine.planRoute({
+      surface: "chat",
+      selection: { kind: "alias", alias: "local-fast" },
+      dataPolicy: { locality: "local-only" },
+    })
+    expect(plan.specialFallbacks?.contextWindowExceeded).toEqual([entry("ollama", "llama3-long")])
+    expect(plan.specialFallbacks?.contentPolicy).toBeUndefined()
+  })
 })

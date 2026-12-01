@@ -2,6 +2,7 @@ import {
   appDefaultBelongsToExternalAgent,
   externalAgentAppDefault,
   resolveAppDefaultModel,
+  resolveEffectiveBuiltInModelSelection,
 } from "./app-default-model"
 import { externalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
 
@@ -129,5 +130,37 @@ describe("externalAgentAppDefault", () => {
         defaultProvider: "cognia:external-agent",
       })
     ).toEqual({ agentId: null, model: AGENT_MODEL, provider: "cognia:external-agent" })
+  })
+})
+
+describe("resolveEffectiveBuiltInModelSelection", () => {
+  it("gives Character model precedence over global defaultSelection: auto", () => {
+    const res = resolveEffectiveBuiltInModelSelection({
+      session: {},
+      character: { model: "claude-sonnet-4-6", providerId: "anthropic" },
+      appSettings: {
+        defaultModel: "claude-haiku-4-5",
+        defaultProvider: "anthropic",
+        autoRouting: { enabled: true, defaultSelection: "auto" } as never,
+      },
+    })
+    expect(res.autoRequested).toBe(false)
+    expect(res.model).toBe("claude-sonnet-4-6")
+    expect(res.provider).toBe("anthropic")
+  })
+
+  it("falls back to Character model when session retains 'auto' while Auto is disabled", () => {
+    const res = resolveEffectiveBuiltInModelSelection({
+      session: { model: "auto" },
+      character: { model: "claude-sonnet-4-6", providerId: "anthropic" },
+      appSettings: {
+        defaultModel: "claude-haiku-4-5",
+        defaultProvider: "anthropic",
+        autoRouting: { enabled: false, defaultSelection: "auto" } as never,
+      },
+    })
+    expect(res.autoRequested).toBe(false)
+    expect(res.sessionModel).toBeUndefined()
+    expect(res.model).toBe("claude-sonnet-4-6")
   })
 })

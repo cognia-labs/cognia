@@ -132,6 +132,11 @@ export interface LastSendCacheEntry {
    * seal copies it onto the reply's run metadata. Absent on unaddressed turns.
    */
   routeStamp?: import("@/lib/chat/message-run-metadata").MessageRunRouteStamp
+  /** Original requested provider/model before any fallback retry, for reply attribution. */
+  requestedProviderId?: string
+  requestedModelId?: string
+  /** Error class or reason that triggered the most recent fallback switch. */
+  fallbackReason?: string
 }
 
 /**

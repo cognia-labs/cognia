@@ -157,6 +157,20 @@ describe("resolveAccountId — precedence chain", () => {
     expect(resolveAccountId("anthropic", null, null, null)).toBeNull()
     expect(resolveAccountId("anthropic", undefined, undefined, undefined)).toBeNull()
   })
+
+  it("ignores an explicit session or character accountId from a different subscription family", () => {
+    const appSettings = settings({
+      defaultAccountIds: { anthropic: "claude-default", codex: "codex-default" },
+    })
+    expect(
+      resolveAccountId(
+        "codex",
+        chatSession({ providerOverride: "anthropic", accountId: "claude-pinned" }),
+        character({ providerId: "anthropic", accountIdOverride: "claude-char" }),
+        appSettings
+      )
+    ).toBe("codex-default")
+  })
 })
 
 describe("resolveAccountEnv", () => {
