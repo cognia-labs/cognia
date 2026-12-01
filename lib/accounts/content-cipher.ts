@@ -38,7 +38,7 @@ export interface AccountContentCipherContract {
   lock(): void
 }
 
-interface CachedSessionListPayload {
+interface CachedDecryptedPayload {
   envelope: EncryptedContentEnvelope
   json: string
   bytes: number
@@ -47,11 +47,45 @@ interface CachedSessionListPayload {
 
 const SESSION_LIST_CACHE_MAX_ENTRIES = 2048
 const SESSION_LIST_CACHE_MAX_BYTES = 8 * 1024 * 1024
+const HOT_TABLE_CACHE_MAX_ENTRIES = 2048
+const HOT_TABLE_CACHE_MAX_BYTES = 8 * 1024 * 1024
+
+/**
+ * Hot tables eligible for authenticated in-memory decryption caching.
+ *
+ * Every entry is strictly verified against `(aad, iv, ciphertext)` and cleared
+ * synchronously in `lock()`. Bulk/large tables (`messages`, `artifacts`,
+ * `agentTraces`, etc.) stay uncached to keep memory bounded.
+ */
+export const CACHED_DECRYPT_TABLES: ReadonlySet<string> = new Set([
+  "sessionList",
+  "settings",
+  "projects",
+  "sessions",
+  "characters",
+  "skills",
+])
+
+export function isCachedDecryptionTable(table: string): boolean {
+  return CACHED_DECRYPT_TABLES.has(table)
+}
+
+interface PayloadLruPool {
+  entries: Map<string, CachedDecryptedPayload>
+  bytes: number
+  readonly maxEntries: number
+  readonly maxBytes: number
+}
 
 export class AccountContentCipher implements AccountContentCipherContract {
   private key: CryptoKey | null
-  private readonly sessionListCache = new Map<string, CachedSessionListPayload>()
-  private sessionListCacheBytes = 0
+  // Dedicated LRU pool for `sessionList` so heavier `sessions` / hot-table reads
+  // cannot evict the sidebar projection working set, plus a sibling bounded pool
+  // for the other whitelisted hot tables (`settings`, `projects`, `sessions`,
+  // `characters`, `skills`).
+  private readonly sessionListCache = new Map<string, CachedDecryptedPayload>()
+  private readonly sessionListPool: PayloadLruPool
+  private readonly hotTablePool: PayloadLruPool
 
   constructor(
     readonly localAccountId: string,
@@ -63,6 +97,18 @@ export class AccountContentCipher implements AccountContentCipherContract {
       throw new Error("Content cipher database does not belong to the account.")
     }
     this.key = key
+    this.sessionListPool = {
+      entries: this.sessionListCache,
+      bytes: 0,
+      maxEntries: SESSION_LIST_CACHE_MAX_ENTRIES,
+      maxBytes: SESSION_LIST_CACHE_MAX_BYTES,
+    }
+    this.hotTablePool = {
+      entries: new Map<string, CachedDecryptedPayload>(),
+      bytes: 0,
+      maxEntries: HOT_TABLE_CACHE_MAX_ENTRIES,
+      maxBytes: HOT_TABLE_CACHE_MAX_BYTES,
+    }
   }
 
   static async fromRawKey(
@@ -153,8 +199,9 @@ export class AccountContentCipher implements AccountContentCipherContract {
       if (this.key !== key) throw new Error("Account content cipher is locked.")
       const json = new TextDecoder().decode(plaintext)
       const value = JSON.parse(json, reviveBinary) as T
-      if (table === "sessionList" && field === "payload") {
-        this.cacheSessionListPayload(aad, captured, json)
+      const pool = this.cachePoolFor(table, field)
+      if (pool) {
+        this.cachePayload(pool, aad, captured, json)
       }
       return value
     } finally {
@@ -207,21 +254,29 @@ export class AccountContentCipher implements AccountContentCipherContract {
     return { key, aad, captured }
   }
 
+  private cachePoolFor(table: string, field: string): PayloadLruPool | undefined {
+    if (field !== "payload") return undefined
+    if (table === "sessionList") return this.sessionListPool
+    if (CACHED_DECRYPT_TABLES.has(table)) return this.hotTablePool
+    return undefined
+  }
+
   private cachedDecryption<T>(
     table: string,
     field: string,
     aad: string,
     captured: EncryptedContentEnvelope
   ): { value: T } | undefined {
-    const cached =
-      table === "sessionList" && field === "payload" ? this.sessionListCache.get(aad) : undefined
+    const pool = this.cachePoolFor(table, field)
+    const cached = pool?.entries.get(aad)
     if (
+      pool &&
       cached &&
       cached.envelope.iv === captured.iv &&
       cached.envelope.ciphertext === captured.ciphertext
     ) {
-      this.sessionListCache.delete(aad)
-      this.sessionListCache.set(aad, cached)
+      pool.entries.delete(aad)
+      pool.entries.set(aad, cached)
       // Parse afresh to preserve the existing object and binary ownership
       // contract. Indexed metadata is still read and merged by the middleware.
       return {
@@ -233,19 +288,22 @@ export class AccountContentCipher implements AccountContentCipherContract {
 
   lock(): void {
     this.key = null
-    this.sessionListCache.clear()
-    this.sessionListCacheBytes = 0
+    this.sessionListPool.entries.clear()
+    this.sessionListPool.bytes = 0
+    this.hotTablePool.entries.clear()
+    this.hotTablePool.bytes = 0
   }
 
-  private cacheSessionListPayload(
+  private cachePayload(
+    pool: PayloadLruPool,
     aad: string,
     envelope: EncryptedContentEnvelope,
     json: string
   ): void {
-    const previous = this.sessionListCache.get(aad)
+    const previous = pool.entries.get(aad)
     if (previous) {
-      this.sessionListCache.delete(aad)
-      this.sessionListCacheBytes -= previous.bytes
+      pool.entries.delete(aad)
+      pool.bytes -= previous.bytes
     }
     // Account for all retained strings at their UTF-16 upper bound. The entry
     // cap separately bounds object overhead, including tiny payloads.
@@ -257,20 +315,17 @@ export class AccountContentCipher implements AccountContentCipherContract {
         envelope.iv.length +
         envelope.ciphertext.length +
         json.length)
-    if (bytes > SESSION_LIST_CACHE_MAX_BYTES) return
-    while (
-      this.sessionListCache.size >= SESSION_LIST_CACHE_MAX_ENTRIES ||
-      this.sessionListCacheBytes + bytes > SESSION_LIST_CACHE_MAX_BYTES
-    ) {
-      const oldest = this.sessionListCache.entries().next().value!
-      this.sessionListCache.delete(oldest[0])
-      this.sessionListCacheBytes -= oldest[1].bytes
+    if (bytes > pool.maxBytes) return
+    while (pool.entries.size >= pool.maxEntries || pool.bytes + bytes > pool.maxBytes) {
+      const oldest = pool.entries.entries().next().value!
+      pool.entries.delete(oldest[0])
+      pool.bytes -= oldest[1].bytes
     }
     // Escapes may spell the binary tag without its literal key, so any escape
-    // conservatively keeps the reviver. Ordinary list JSON needs no tree walk.
+    // conservatively keeps the reviver. Ordinary JSON needs no tree walk.
     const needsBinaryReviver = json.includes("\\") || json.includes('"$cogniaBytes"')
-    this.sessionListCache.set(aad, { envelope, json, bytes, needsBinaryReviver })
-    this.sessionListCacheBytes += bytes
+    pool.entries.set(aad, { envelope, json, bytes, needsBinaryReviver })
+    pool.bytes += bytes
   }
 
   private requireKey(): CryptoKey {

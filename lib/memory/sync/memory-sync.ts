@@ -1,3 +1,4 @@
+import { loggers } from "@cognia/logging"
 import { getDb } from "@/lib/db/schema"
 import type { Transport } from "@/lib/tauri/transport-types"
 import type { Memory } from "@/types/memory/memory"
@@ -107,20 +108,47 @@ export function syncMemories(
       ensurePairedMemoryDek(transport, profileId, keyId, undefined, cursor.assertCurrent),
   }
 ): Promise<SyncOutcome> {
+  // Per-session DEK cache keyed by `(profileId, keyId)` avoids re-fetching /
+  // re-importing the same AES-GCM key on every row of a multi-row slice.
+  const dekCache = new Map<string, CryptoKey | null>()
+  const loadCachedDek = async (profileId: string, keyId: string): Promise<CryptoKey | null> => {
+    const cacheKey = `${profileId}\u0000${keyId}`
+    if (dekCache.has(cacheKey)) return dekCache.get(cacheKey)!
+    const loaded = await deps.loadDek(profileId, keyId)
+    dekCache.set(cacheKey, loaded)
+    return loaded
+  }
   return runSyncHandler<EncryptedMemorySyncRowV1>(
     {
       table: "memories",
       getTable: () => getDb().memories as never,
       applyRows: async (rows, assertCurrent) => {
         const memories: Memory[] = []
+        const quarantinedMissingDek: string[] = []
         for (const row of rows) {
-          const key = await deps.loadDek(row.profileId, row.envelope.keyId)
+          const key = await loadCachedDek(row.profileId, row.envelope.keyId)
           assertCurrent()
-          if (!key) throw new ProfileDekProtocolError()
+          if (!key) {
+            quarantinedMissingDek.push(row.id)
+            continue
+          }
           memories.push(await openMemorySyncRowV1(row, key))
         }
+        // Fail closed if the entire slice lacked any readable DEK (unpaired/locked);
+        // isolate individual rows carrying an unknown rotated keyId when sibling rows succeed.
+        if (memories.length === 0 && quarantinedMissingDek.length > 0) {
+          throw new ProfileDekProtocolError()
+        }
+        if (quarantinedMissingDek.length > 0) {
+          loggers.sync.warn("[memory-sync] quarantined rows missing profile DEK", {
+            count: quarantinedMissingDek.length,
+            sampleIds: quarantinedMissingDek.slice(0, 5),
+          })
+        }
         assertCurrent()
-        await getDb().memories.bulkPut(memories)
+        if (memories.length > 0) {
+          await getDb().memories.bulkPut(memories)
+        }
         assertCurrent()
         await pruneMobileMemoryCache()
       },
@@ -192,12 +220,30 @@ export async function readMemoriesDelta(
   }
 
   if (since === 0) {
-    const allNewestFirst = await getDb().memories.orderBy("updatedAt").reverse().toArray()
-    const namespaceAllowed = allNewestFirst.filter((row) => authorized.read.isAuthorized(row))
-    const visible = (await filterPairedMemories(namespaceAllowed, pairedReader)).slice(
-      0,
-      coldStartLimit
-    )
+    // Bounded page walk from newest to oldest: avoids loading and decrypting the
+    // entire `memories` table into memory when `coldStartLimit` is already met.
+    const visible: Memory[] = []
+    const pageSize = Math.max(coldStartLimit, MEMORY_COLD_START_LIMIT)
+    let offset = 0
+    while (visible.length < coldStartLimit) {
+      const page = await getDb()
+        .memories.orderBy("updatedAt")
+        .reverse()
+        .offset(offset)
+        .limit(pageSize)
+        .toArray()
+      if (page.length === 0) break
+      offset += page.length
+      const namespaceAllowed = page.filter((row) => authorized.read.isAuthorized(row))
+      if (namespaceAllowed.length > 0) {
+        const pageVisible = await filterPairedMemories(namespaceAllowed, pairedReader)
+        for (const row of pageVisible) {
+          visible.push(row)
+          if (visible.length >= coldStartLimit) break
+        }
+      }
+      if (page.length < pageSize) break
+    }
     if (visible.length === 0) return finalizeDelta("memories", [], 0)
     const dek = await (
       deps.getMemoryDek ?? (() => createProfileDekStore().getOrCreate(MEMORY_SYNC_PROFILE_ID))

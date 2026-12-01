@@ -58,10 +58,24 @@ describe("account sync table policies", () => {
     expect(TABLE_POLICIES.memories.fields.vectorTextHash).toBe("local")
     expect(TABLE_POLICIES.skills.fields.nativeDirectory).toBe("local")
     expect(TABLE_POLICIES.characters.fields.sandboxPolicy).toBe("local")
+    expect(TABLE_POLICIES.projects.fields.roots).toBe("local")
+    expect(TABLE_POLICIES.projects.fields.rootDir).toBe("local")
+    expect(TABLE_POLICIES.projects.fields.additionalDirs).toBe("local")
+    expect(TABLE_POLICIES.projects.fields.terminalConfig).toBe("local")
+    expect(TABLE_POLICIES.projects.fields.workspaceProvisioning).toBe("local")
+    expect(TABLE_POLICIES.promptPresets.fields.mcpServerIds).toBe("local")
+    expect(TABLE_POLICIES.promptPresets.fields.workingDir).toBe("local")
+    expect(TABLE_POLICIES.chatTemplates.fields.usageCount).toBe("local")
+    expect(SYNC_SCHEMA_VERSION).toBe(4)
+    expect(TABLE_POLICIES.sessions.fields.projectId).toBe("sync")
+    expect(TABLE_POLICIES.sessions.fields.folderId).toBe("sync")
+    expect(TABLE_POLICIES.sessions.fields.activePresetId).toBe("sync")
+    expect(TABLE_POLICIES.memories.fields.projectId).toBe("sync")
     expect(syncedFields(TABLE_POLICIES.messages)).toEqual([
       "createdAt",
       "metadata",
       "parts",
+      "projectId",
       "role",
       "senderId",
       "senderKind",
@@ -112,19 +126,30 @@ describe("account sync table policies", () => {
     expect(TABLE_POLICIES.settings.fields.id).toBe("local")
   })
 
-  it("never sync built-ins or project-bound memories", () => {
+  it("never sync built-ins, while syncing project-bound memories in schema v4", () => {
     expect(TABLE_POLICIES.characters.syncsRow({ isBuiltIn: true })).toBe(false)
     expect(TABLE_POLICIES.characters.syncsRow({ isBuiltIn: false })).toBe(true)
     expect(TABLE_POLICIES.skills.syncsRow({ source: "builtin" })).toBe(false)
     expect(TABLE_POLICIES.skills.syncsRow({ isBuiltIn: true, source: "custom" })).toBe(false)
     expect(TABLE_POLICIES.skills.syncsRow({ source: "custom" })).toBe(true)
-    expect(TABLE_POLICIES.memories.syncsRow({ projectId: "p1" })).toBe(false)
+    expect(TABLE_POLICIES.promptPresets.syncsRow({ isBuiltIn: true })).toBe(false)
+    expect(TABLE_POLICIES.promptPresets.syncsRow({ isBuiltIn: false })).toBe(true)
+    expect(TABLE_POLICIES.memories.syncsRow({ projectId: "p1" })).toBe(true)
     expect(TABLE_POLICIES.memories.syncsRow({ projectId: undefined })).toBe(true)
     expect(TABLE_POLICIES.sessions.syncsRow({})).toBe(true)
     // Tables with no filter share one marker, so callers may skip reading rows.
     expect(
       SYNCED_TABLES.filter((table) => TABLE_POLICIES[table].syncsRow === syncsEveryRow).sort()
-    ).toEqual(["messages", "sessions", "settings"])
+    ).toEqual([
+      "chatTemplates",
+      "memories",
+      "messages",
+      "projects",
+      "promptOverrides",
+      "sessionFolders",
+      "sessions",
+      "settings",
+    ])
   })
 
   it("diff every whole-row write except messages", () => {

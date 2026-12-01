@@ -523,4 +523,29 @@ describe("startAccountSyncEngine", () => {
     hub.dispose()
     closeAll(devices)
   })
+
+  it("backs off exponentially when joining fails repeatedly instead of pinning retryMs(1)", async () => {
+    const { devices } = await syncedDevices(["a"])
+    const a = devices[0] as SyncDevice
+    await disarm(a.db)
+    await a.db.sessions.put(session("local-only"))
+    const pullSpy = jest
+      .spyOn(a.context.api, "pullOps")
+      .mockRejectedValue(new Error("temporarily offline"))
+    const retryCalls: number[] = []
+    const { engine } = await engineFor(a, {
+      delays: {
+        ...FAST,
+        retryMs: (failures) => {
+          retryCalls.push(failures)
+          return 10
+        },
+      },
+    })
+    await until(() => retryCalls.length >= 3)
+    expect(retryCalls.slice(0, 3)).toEqual([1, 2, 3])
+    engine.stop()
+    pullSpy.mockRestore()
+    closeAll(devices)
+  })
 })

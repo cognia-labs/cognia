@@ -40,11 +40,22 @@ function session(id: string, extra: Record<string, unknown> = {}) {
 afterEach(() => __resetAccountContentCipherForTesting())
 
 describe("capture before enrollment", () => {
-  it("records nothing while the database is not armed", async () => {
+  it("records nothing while the database is not armed, and avoids re-probing on subsequent writes", async () => {
     const db = await freshDb()
+    // First write probes accountSyncState once and caches disarmed state.
     await db.sessions.put(session("s1"))
     expect(await db.accountSyncOutbox.count()).toBe(0)
     expect(await db.syncFieldClocks.count()).toBe(0)
+    // Subsequent writes stay completely out of side tables (no widening).
+    const txSpy = jest.spyOn(db, "transaction")
+    await db.sessions.put(session("s2"))
+    await db.sessions.update("s2", { title: "Updated" })
+    expect(await db.accountSyncOutbox.count()).toBe(0)
+    txSpy.mockRestore()
+    // Arming the DB immediately wakes capture for subsequent writes.
+    await arm(db)
+    await db.sessions.put(session("s3"))
+    expect(await db.accountSyncOutbox.get(["sessions", "s3"])).toBeDefined()
     db.close()
   })
 })
@@ -144,14 +155,36 @@ describe("capture once armed", () => {
     db.close()
   })
 
-  it("skips built-ins and project-bound memories", async () => {
+  it("skips built-ins on both puts and deletes while capturing project-bound memories", async () => {
     const db = await freshDb()
     await arm(db)
     await db.characters.put({ id: "c1", name: "Built in", isBuiltIn: true } as never)
     await db.skills.put({ id: "k1", name: "Built in", content: "", source: "builtin" } as never)
+    await db.promptPresets.put({
+      id: "pr1",
+      name: "Built in preset",
+      content: "sys",
+      isBuiltIn: true,
+    } as never)
     await db.memories.put({ id: "mem1", text: "x", projectId: "p1" } as never)
     await db.memories.put({ id: "mem2", text: "y" } as never)
-    expect((await db.accountSyncOutbox.toArray()).map((row) => row.rowId)).toEqual(["mem2"])
+    expect((await db.accountSyncOutbox.toArray()).map((row) => row.rowId).sort()).toEqual([
+      "mem1",
+      "mem2",
+    ])
+    await db.accountSyncOutbox.clear()
+
+    // Deleting built-in rows must NOT emit remote delete tombstones.
+    await db.characters.delete("c1")
+    await db.skills.where("id").anyOf(["k1"]).delete()
+    await db.promptPresets.delete("pr1")
+    expect(await db.accountSyncOutbox.count()).toBe(0)
+
+    // Deleting synced rows (including project-scoped memories) still emits tombstones.
+    await db.memories.delete("mem1")
+    await db.memories.delete("mem2")
+    expect(await db.accountSyncOutbox.get(["memories", "mem1"])).toMatchObject({ deleted: true })
+    expect(await db.accountSyncOutbox.get(["memories", "mem2"])).toMatchObject({ deleted: true })
     db.close()
   })
 
@@ -487,5 +520,22 @@ it("captures personal marks in synced message metadata without projecting away t
     })
   } finally {
     db.close()
+  }
+})
+
+it("never holds a Node process open with the armed-state broadcast channel", async () => {
+  // A Node BroadcastChannel keeps the event loop alive until it is closed or
+  // unref'd: without `unref`, a CLI run or a Jest suite that touched the
+  // database finished its work and then never exited.
+  const unref = jest.spyOn(BroadcastChannel.prototype as unknown as { unref(): void }, "unref")
+  try {
+    await jest.isolateModulesAsync(async () => {
+      const fresh = await import("./capture-middleware")
+      fresh.notifyAccountSyncArmedState("unref-check", true)
+    })
+    const names = unref.mock.contexts.map((channel) => (channel as BroadcastChannel).name)
+    expect(names).toContain("cognia-account-sync-armed")
+  } finally {
+    unref.mockRestore()
   }
 })

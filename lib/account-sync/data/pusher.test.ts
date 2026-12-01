@@ -14,7 +14,7 @@ import { __clearAccountSyncKeyCache } from "../vault-store"
 import { applyBatches } from "./applier"
 import { markRemoteTransaction } from "./capture-middleware"
 import { createOpOriginChecker } from "./op-origin"
-import { pushOutbox, type PushDeps } from "./pusher"
+import { compressOpPlaintext, decompressOpPlaintext, pushOutbox, type PushDeps } from "./pusher"
 import { closeAll, sealedOp, syncedDevices, verifiedKeys, type SyncDevice } from "./test-support"
 
 beforeEach(() => __clearAccountSyncKeyCache())
@@ -217,8 +217,33 @@ describe("pushOutbox", () => {
       session("small"),
     ])
     expect(await pushOutbox(deps())).toEqual({ pushed: 1, dropped: 0, tooLarge: ["sessions:big"] })
-    expect((await a.db.accountSyncOutbox.toArray()).map((entry) => entry.rowId)).toEqual(["big"])
+    const remaining = await a.db.accountSyncOutbox.toArray()
+    expect(remaining.map((entry) => entry.rowId)).toEqual(["big"])
+    expect(remaining[0]).toMatchObject({
+      state: "quarantined",
+      quarantineReason: "too_large",
+    })
+    // A subsequent push does not re-read quarantined rows from the sessions table.
+    const bulkGetSpy = jest.spyOn(a.db.sessions, "bulkGet")
+    expect(await pushOutbox(deps())).toEqual({ pushed: 0, dropped: 0, tooLarge: [] })
+    expect(bulkGetSpy).not.toHaveBeenCalled()
+    bulkGetSpy.mockRestore()
+    // Shrinking the row clears quarantine and lets it sync.
+    await a.db.sessions.update("big", { title: "small enough" })
+    expect((await a.db.accountSyncOutbox.get(["sessions", "big"]))?.state).toBe("pending")
+    expect(await pushOutbox(deps())).toEqual({ pushed: 1, dropped: 0, tooLarge: [] })
     closeAll(devices)
+  })
+
+  it("compresses and decompresses op payloads while enforcing the zip-bomb byte ceiling", async () => {
+    const compressible = new TextEncoder().encode("cognia-sync-payload ".repeat(200))
+    const compressed = await compressOpPlaintext(compressible)
+    if (compressed) {
+      expect(compressed.byteLength).toBeLessThan(compressible.byteLength)
+      const roundTripped = await decompressOpPlaintext(compressed)
+      expect(roundTripped).toEqual(compressible)
+      await expect(decompressOpPlaintext(compressed, 512)).rejects.toThrow(/exceeds 512 bytes/)
+    }
   })
 
   it("splits a large outbox into pushes of at most 256 ops with consecutive sequence numbers", async () => {

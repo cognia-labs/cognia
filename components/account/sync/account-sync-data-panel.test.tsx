@@ -124,6 +124,9 @@ describe("AccountSyncDataPanel", () => {
 
     withEngine(running({ error: "this account's sync space was deleted" }))
     expect(screen.getByTestId("account-sync-data-error")).toHaveTextContent("spaceCleared")
+
+    withEngine(running({ error: "clock_skew" }))
+    expect(screen.getByTestId("account-sync-data-error")).toHaveTextContent("clockSkew")
   })
 
   it("switches a class through the engine, and says when that failed", async () => {

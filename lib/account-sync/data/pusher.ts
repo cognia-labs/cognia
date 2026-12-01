@@ -25,13 +25,19 @@ import {
   MAX_OPS_PER_PUSH,
   MAX_OP_PLAINTEXT_BYTES,
   MAX_PUSH_BYTES,
-  encryptOpPayload,
+  buffer,
   maxHlc,
+  opAad,
   opKey,
+  pad,
   parseHlc,
+  randomBytes,
   signOp,
+  toBase64Url,
+  utf8,
   type ClockedValue,
   type Op,
+  type OpHeader,
   type OpPayload,
 } from "@cognia/sync-protocol"
 
@@ -61,6 +67,88 @@ import type {
 const OP_ENVELOPE_BYTES = 400
 /** Outbox rows read per round. */
 const OUTBOX_PAGE = 512
+/** Minimum JSON byte length before optional gzip compression is attempted (Track 5 Q6). */
+export const OP_COMPRESSION_MIN_BYTES = 1024
+/** Hard cap on decompressed op payloads to neutralize zip-bomb attacks. */
+export const MAX_DECOMPRESSED_OP_BYTES = 2 * 1024 * 1024
+
+/**
+ * Optional gzip compression helper for op payloads (Track 5 `comp: "gzip"`).
+ * Returns compressed bytes only when CompressionStream is available and gzip
+ * actually shrinks the payload; otherwise returns null.
+ */
+export async function compressOpPlaintext(plaintext: Uint8Array): Promise<Uint8Array | null> {
+  if (plaintext.length < OP_COMPRESSION_MIN_BYTES) return null
+  if (typeof CompressionStream === "undefined") return null
+  const stream = new CompressionStream("gzip")
+  const writer = stream.writable.getWriter()
+  const writeDone = writer
+    .write(plaintext.slice())
+    .then(() => writer.close())
+    .catch(() => undefined)
+  const reader = stream.readable.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    if (value) {
+      chunks.push(value)
+      total += value.byteLength
+    }
+  }
+  await writeDone
+  if (total >= plaintext.length) return null
+  const out = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    out.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return out
+}
+
+/**
+ * Bounded gzip decompressor enforcing {@link MAX_DECOMPRESSED_OP_BYTES}.
+ */
+export async function decompressOpPlaintext(
+  compressed: Uint8Array,
+  maxBytes = MAX_DECOMPRESSED_OP_BYTES
+): Promise<Uint8Array> {
+  if (typeof DecompressionStream === "undefined") {
+    throw new Error("gzip decompression is unavailable in this runtime")
+  }
+  const stream = new DecompressionStream("gzip")
+  const writer = stream.writable.getWriter()
+  const writeDone = writer
+    .write(compressed.slice())
+    .then(() => writer.close())
+    .catch(() => undefined)
+  const reader = stream.readable.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    if (value) {
+      total += value.byteLength
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined)
+        await writeDone
+        throw new Error(`decompressed op exceeds ${maxBytes} bytes`)
+      }
+      chunks.push(value)
+    }
+  }
+  await writeDone
+  const out = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    out.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return out
+}
 
 export interface PushDeps {
   db: CogniaDB
@@ -125,9 +213,12 @@ function payloadFor(
     f[SETTINGS_VALUE_FIELD] = [row[entry.rowId] ?? null, clock]
   } else {
     if (!policy.syncsRow(row)) return null
-    const names = entry.resend
-      ? syncedFields(policy).filter((name) => clocks.fields[name])
-      : entry.fields
+    // Force full synced fields when surviving a delete OR resurrecting a row
+    // that previously carried a tombstone (prevents partial skeleton rows).
+    const names =
+      entry.resend || clocks.tombstone !== undefined
+        ? syncedFields(policy).filter((name) => clocks.fields[name])
+        : entry.fields
     for (const name of names) {
       const clock = clocks.fields[name]
       if (clock)
@@ -170,9 +261,16 @@ async function readOutgoingIn(
   if (entries.some((entry) => entry.table === "settings"))
     settingsRow = (await db.settings.get(SETTINGS_ROW_ID)) as Record<string, unknown> | undefined
   const byTable = new Map<SyncedTableName, string[]>()
-  for (const entry of entries)
-    if (entry.table !== "settings" && !entry.deleted)
-      byTable.set(entry.table, [...(byTable.get(entry.table) ?? []), entry.rowId])
+  for (const entry of entries) {
+    if (entry.table !== "settings" && !entry.deleted) {
+      let list = byTable.get(entry.table)
+      if (!list) {
+        list = []
+        byTable.set(entry.table, list)
+      }
+      list.push(entry.rowId)
+    }
+  }
   const rows = new Map<string, Record<string, unknown> | undefined>()
   for (const [table, ids] of byTable) {
     const found = (await db.table(table).bulkGet(ids)) as (Record<string, unknown> | undefined)[]
@@ -208,6 +306,21 @@ function opClock(payload: OpPayload): { ms: number; c: number } {
   return { ms: parsed.ms, c: parsed.c }
 }
 
+async function encryptWithCachedKey(
+  aesKey: CryptoKey,
+  spaceId: string,
+  header: OpHeader,
+  plaintext: Uint8Array
+): Promise<{ nonce: string; ct: string }> {
+  const nonce = randomBytes(12)
+  const encrypted = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv: buffer(nonce), additionalData: buffer(opAad(spaceId, header)) },
+    aesKey,
+    buffer(pad(plaintext))
+  )
+  return { nonce: toBase64Url(nonce), ct: toBase64Url(new Uint8Array(encrypted)) }
+}
+
 async function sealAll(
   deps: PushDeps,
   outgoing: Outgoing[],
@@ -216,17 +329,19 @@ async function sealAll(
   const key = deps.chain.get(deps.epoch)
   if (!key) throw new Error(`no key for the current epoch ${deps.epoch}`)
   const subkey = await opKey(key, deps.spaceId)
+  const aesKey = await crypto.subtle.importKey("raw", buffer(subkey), "AES-GCM", false, ["encrypt"])
   const ops: Op[] = []
   const sent: Outgoing[] = []
   const tooLarge: Outgoing[] = []
   let bytes = 0
   for (const item of outgoing) {
     if (ops.length >= MAX_OPS_PER_PUSH) break
-    if (new TextEncoder().encode(JSON.stringify(item.payload)).length > MAX_OP_PLAINTEXT_BYTES) {
+    const plaintext = utf8(JSON.stringify(item.payload))
+    if (plaintext.length > MAX_OP_PLAINTEXT_BYTES) {
       tooLarge.push(item)
       continue
     }
-    const header = {
+    const header: OpHeader = {
       deviceId: deps.device.deviceId,
       deviceSeq: firstSeq + ops.length,
       hlc: opClock(item.payload),
@@ -234,7 +349,7 @@ async function sealAll(
       schemaVer: SYNC_SCHEMA_VERSION,
       cls: TABLE_POLICIES[item.entry.table].cls === "settings" ? ("s" as const) : ("c" as const),
     }
-    const { nonce, ct } = await encryptOpPayload(subkey, deps.spaceId, header, item.payload)
+    const { nonce, ct } = await encryptWithCachedKey(aesKey, deps.spaceId, header, plaintext)
     const size = ct.length + OP_ENVELOPE_BYTES
     if (ops.length > 0 && bytes + size > MAX_PUSH_BYTES) break
     bytes += size
@@ -274,6 +389,38 @@ async function settle(db: CogniaDB, entries: readonly AccountSyncOutboxRow[]): P
   })
 }
 
+/** Marks oversized outbox entries quarantined unless they changed meanwhile. */
+async function quarantine(
+  db: CogniaDB,
+  entries: readonly AccountSyncOutboxRow[],
+  now: number
+): Promise<void> {
+  if (entries.length === 0) return
+  await db.transaction("rw", db.accountSyncOutbox, async () => {
+    const keys = entries.map((entry) => [entry.table, entry.rowId] as [string, string])
+    const current = await db.accountSyncOutbox.bulkGet(keys)
+    const updated: AccountSyncOutboxRow[] = []
+    for (let index = 0; index < entries.length; index++) {
+      const sent = entries[index]!
+      const held = current[index]
+      if (
+        held &&
+        Boolean(sent.mutationId) &&
+        held.mutationId === sent.mutationId &&
+        held.rev === sent.rev
+      ) {
+        updated.push({
+          ...held,
+          state: "quarantined",
+          quarantineReason: "too_large",
+          quarantinedAt: now,
+        })
+      }
+    }
+    if (updated.length > 0) await db.accountSyncOutbox.bulkPut(updated)
+  })
+}
+
 /** Pushes the whole outbox. Throws the push's `SyncApiError` (seq gap, stale epoch, removal). */
 export async function pushOutbox(deps: PushDeps): Promise<PushResult> {
   const result: PushResult = { pushed: 0, dropped: 0, tooLarge: [] }
@@ -284,7 +431,7 @@ export async function pushOutbox(deps: PushDeps): Promise<PushResult> {
       const capture = (await deps.db.accountSyncState.get("capture")) as
         AccountSyncCaptureState | undefined
       const sends = (entry: AccountSyncOutboxRow) =>
-        !capture || classOn(capture, TABLE_POLICIES[entry.table])
+        entry.state !== "quarantined" && (!capture || classOn(capture, TABLE_POLICIES[entry.table]))
       // Bound materialization, including when oversized rows (and rows of a
       // class switched off) must be passed over.
       const rows = await deps.db.accountSyncOutbox
@@ -308,9 +455,16 @@ export async function pushOutbox(deps: PushDeps): Promise<PushResult> {
     if (outgoing.length === 0) continue
     const cursor = await readCursor(deps.db, deps.spaceId)
     const { ops, sent, tooLarge } = await sealAll(deps, outgoing, cursor.deviceSeq + 1)
-    for (const item of tooLarge) {
-      skipped.add(`${item.entry.table}\u0000${item.entry.rowId}`)
-      result.tooLarge.push(`${item.entry.table}:${item.entry.rowId}`)
+    if (tooLarge.length > 0) {
+      await quarantine(
+        deps.db,
+        tooLarge.map((item) => item.entry),
+        Date.now()
+      )
+      for (const item of tooLarge) {
+        skipped.add(`${item.entry.table}\u0000${item.entry.rowId}`)
+        result.tooLarge.push(`${item.entry.table}:${item.entry.rowId}`)
+      }
     }
     if (ops.length === 0) continue
     const answer = await deps.push(ops)

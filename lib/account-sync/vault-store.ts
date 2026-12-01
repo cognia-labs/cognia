@@ -69,10 +69,20 @@ export interface AccountSyncVault {
 }
 
 const memory = new Map<string, { raw: string; keys: DeviceKeys }>()
+const cacheClearListeners = new Set<() => void>()
+
+/** Register an in-memory cache that should reset alongside device key caches (e.g. tests). */
+export function registerAccountSyncCacheClearer(listener: () => void): () => void {
+  cacheClearListeners.add(listener)
+  return () => {
+    cacheClearListeners.delete(listener)
+  }
+}
 
 /** Test seam. */
 export function __clearAccountSyncKeyCache(): void {
   memory.clear()
+  for (const listener of cacheClearListeners) listener()
 }
 
 function parsePin(raw: string | null): RegistryPin | null {

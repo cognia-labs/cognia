@@ -8,7 +8,19 @@ import type { HlcTime, Op, RowClocks } from "@cognia/sync-protocol"
 
 /** A synced table, or `settings` for the per-key virtual rows of the settings singleton. */
 export type SyncedTableName =
-  "sessions" | "messages" | "characters" | "skills" | "memories" | "settings"
+  | "sessions"
+  | "messages"
+  | "characters"
+  | "skills"
+  | "memories"
+  | "projects"
+  | "sessionFolders"
+  | "promptPresets"
+  | "promptOverrides"
+  | "chatTemplates"
+  | "settings"
+
+export type AccountSyncOutboxState = "pending" | "quarantined"
 
 /** One row (or one settings key) with changes this device has not pushed yet. */
 export interface AccountSyncOutboxRow {
@@ -26,6 +38,16 @@ export interface AccountSyncOutboxRow {
   rev: number
   /** First capture since the last push, ms. */
   since: number
+  /**
+   * Delivery state (`v267` indexed): `"pending"` (or absent on legacy rows) is
+   * eligible for push; `"quarantined"` rows (e.g. >512 KiB single-op limit)
+   * stay out of the hot push loop until the row changes or shrinks.
+   */
+  state?: AccountSyncOutboxState
+  /** Why this entry was quarantined. */
+  quarantineReason?: "too_large"
+  /** When this entry entered quarantine, ms. */
+  quarantinedAt?: number
 }
 
 /** Per-field clocks of one row (protocol §9), plus fields from a newer schema. */
@@ -72,7 +94,15 @@ export interface AccountSyncCursorState {
   deviceSeq: number
 }
 
-export type AccountSyncStateRow = AccountSyncCaptureState | AccountSyncCursorState
+/** `origin`: highest verified epoch seen per peer device (persisted across rounds). */
+export interface AccountSyncOriginState {
+  id: "origin"
+  spaceId: string
+  lastEpochByDevice: Record<string, number>
+}
+
+export type AccountSyncStateRow =
+  AccountSyncCaptureState | AccountSyncCursorState | AccountSyncOriginState
 
 /** A pulled op this device cannot apply yet. */
 export interface AccountSyncInboxRow {

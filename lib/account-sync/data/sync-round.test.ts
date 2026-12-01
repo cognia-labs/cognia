@@ -131,4 +131,21 @@ describe("runSyncRound", () => {
     ).rejects.toMatchObject({ code: "space_empty" })
     closeAll(devices)
   })
+
+  it("persists per-device lastEpoch across sync rounds to block cross-round epoch rollback", async () => {
+    const { server, devices, a, b } = await pair()
+    await rotateKeys(b.context, await b.keys())
+    await b.db.sessions.put(session("s-e2"))
+    await b.round()
+    // Round 1 applies b's epoch-2 op and persists b's highest verified epoch in accountSyncState.
+    expect((await a.round()).applied).toBe(1)
+    const originState = await a.db.accountSyncState.get("origin")
+    const bId = (await b.keys()).deviceId
+    expect(originState).toMatchObject({
+      id: "origin",
+      spaceId: TEST_SPACE,
+      lastEpochByDevice: { [bId]: server.state()!.epoch },
+    })
+    closeAll(devices)
+  })
 })

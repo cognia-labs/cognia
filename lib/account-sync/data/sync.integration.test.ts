@@ -169,6 +169,149 @@ describe("replicating data", () => {
     closeAll(devices)
   })
 
+  it("replicates GA schema v4 organizational tables while stripping machine-local mounts and built-in presets", async () => {
+    const { devices } = await syncedDevices(["a", "b"])
+    const [a, b] = devices as [SyncDevice, SyncDevice]
+    try {
+      await a.db.projects.put({
+        id: "proj-1",
+        name: "Platform",
+        description: "Core repo",
+        pinned: true,
+        roots: [{ id: "r1", path: "/Users/alice/platform" }],
+        rootDir: "/Users/alice/platform",
+        additionalDirs: ["/Users/alice/shared"],
+        terminalConfig: { defaultShell: "/bin/zsh" },
+        knowledgeBase: [],
+        sessionIds: ["s-proj"],
+        sessionCount: 1,
+        messageCount: 1,
+        createdAt: new Date(1_000),
+        updatedAt: new Date(2_000),
+        lastAccessedAt: new Date(2_000),
+      } as never)
+      await a.db.sessionFolders.put({
+        id: "folder-1",
+        projectId: "proj-1",
+        name: "Architecture",
+        order: 0,
+        createdAt: 1_000,
+        updatedAt: 2_000,
+      } as never)
+      await a.db.promptPresets.bulkPut([
+        {
+          id: "preset-user",
+          name: "Strict Reviewer",
+          content: "Be thorough",
+          isBuiltIn: false,
+          workingDir: "/Users/alice/local",
+          mcpServerIds: ["mcp-local"],
+          createdAt: 1_000,
+          updatedAt: 2_000,
+        },
+        {
+          id: "preset-builtin",
+          name: "Built-in",
+          content: "Default",
+          isBuiltIn: true,
+          createdAt: 1_000,
+          updatedAt: 2_000,
+        },
+      ] as never)
+      await a.db.promptOverrides.put({
+        id: "override-1",
+        promptId: "chat-system",
+        scope: "project",
+        targetId: "proj-1",
+        activeRevisionId: "rev-1",
+        rev: 1,
+        createdAt: 1_000,
+        updatedAt: 2_000,
+      } as never)
+      await a.db.chatTemplates.put({
+        id: "tpl-1",
+        name: "RFC",
+        body: "Context / Proposal",
+        revision: 1,
+        usageCount: 9,
+        createdAt: 1_000,
+        updatedAt: 2_000,
+      } as never)
+      await a.db.sessions.put(
+        session("s-proj", {
+          projectId: "proj-1",
+          folderId: "folder-1",
+          activePresetId: "preset-user",
+        })
+      )
+      await a.db.messages.put({
+        id: "m-proj",
+        sessionId: "s-proj",
+        projectId: "proj-1",
+        role: "user",
+        parts: [{ type: "text", text: "Kickoff" }],
+        createdAt: 2_000,
+      } as never)
+      await a.db.memories.put({
+        id: "mem-proj",
+        text: "Uses pnpm workspace",
+        projectId: "proj-1",
+        tags: ["tooling"],
+        vectorDocId: "vec-local",
+      } as never)
+
+      await settleAll(devices)
+
+      const proj = await b.db.projects.get("proj-1")
+      expect(proj).toMatchObject({
+        name: "Platform",
+        description: "Core repo",
+        pinned: true,
+        roots: [],
+        knowledgeBase: [],
+        sessionIds: [],
+        sessionCount: 0,
+        messageCount: 0,
+      })
+      expect(proj?.rootDir).toBeUndefined()
+      expect(proj?.additionalDirs).toBeUndefined()
+      expect(proj?.terminalConfig).toBeUndefined()
+
+      expect(await b.db.sessionFolders.get("folder-1")).toMatchObject({
+        projectId: "proj-1",
+        name: "Architecture",
+      })
+      const preset = await b.db.promptPresets.get("preset-user")
+      expect(preset).toMatchObject({ name: "Strict Reviewer", content: "Be thorough" })
+      expect(preset?.workingDir).toBeUndefined()
+      expect(preset?.mcpServerIds).toBeUndefined()
+      expect(await b.db.promptPresets.get("preset-builtin")).toBeUndefined()
+
+      expect(await b.db.promptOverrides.get("override-1")).toMatchObject({
+        promptId: "chat-system",
+        targetId: "proj-1",
+      })
+      const tpl = await b.db.chatTemplates.get("tpl-1")
+      expect(tpl).toMatchObject({ name: "RFC", body: "Context / Proposal" })
+      expect(tpl?.usageCount).toBeUndefined()
+
+      expect(await b.db.sessions.get("s-proj")).toMatchObject({
+        projectId: "proj-1",
+        folderId: "folder-1",
+        activePresetId: "preset-user",
+      })
+      expect(await b.db.messages.get("m-proj")).toMatchObject({
+        sessionId: "s-proj",
+        projectId: "proj-1",
+      })
+      const mem = await b.db.memories.get("mem-proj")
+      expect(mem).toMatchObject({ text: "Uses pnpm workspace", projectId: "proj-1" })
+      expect(mem?.vectorDocId).toBeUndefined()
+    } finally {
+      closeAll(devices)
+    }
+  })
+
   it("merges concurrent edits per field, and the later write wins a field both changed", async () => {
     const { devices } = await syncedDevices(["a", "b"])
     const [a, b] = devices as [SyncDevice, SyncDevice]

@@ -123,6 +123,11 @@ describe("applyBatches", () => {
       ),
     ])
     expect(await a.db.sessions.get("old")).toBeUndefined()
+    expect(await a.db.syncTombstones.get(["sessions", "old"])).toMatchObject({
+      table: "sessions",
+      id: "old",
+      deletedAt: NOW,
+    })
     expect(await a.db.syncFieldClocks.get(["sessions", "old"])).toMatchObject({
       fields: {},
       tombstone: at(2_000),
@@ -150,6 +155,39 @@ describe("applyBatches", () => {
       ),
     ])
     expect(await a.db.sessions.get("old")).toEqual({ id: "old", title: "Back" })
+
+    // Skeleton-row guard (Q4): a partial upsert lacking required identity fields
+    // (e.g. only `pinned: true`) must NOT resurrect a tombstoned session.
+    await applyBatches(deps, [
+      batch([await fromB({ t: "sessions", id: "old", k: "delete", at: at(3_000) })], 7),
+    ])
+    expect(await a.db.sessions.get("old")).toBeUndefined()
+    await applyBatches(deps, [
+      batch(
+        [await fromB({ t: "sessions", id: "old", k: "upsert", f: { pinned: [true, at(3_500)] } })],
+        8
+      ),
+    ])
+    expect(await a.db.sessions.get("old")).toBeUndefined()
+    // Once a full resend arrives containing the required `title`, resurrection succeeds.
+    await applyBatches(deps, [
+      batch(
+        [
+          await fromB({
+            t: "sessions",
+            id: "old",
+            k: "upsert",
+            f: { title: ["Complete", at(3_600)], pinned: [true, at(3_600)] },
+          }),
+        ],
+        9
+      ),
+    ])
+    expect(await a.db.sessions.get("old")).toEqual({
+      id: "old",
+      title: "Complete",
+      pinned: true,
+    })
     closeAll(devices)
   })
 

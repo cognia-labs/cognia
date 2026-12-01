@@ -35,6 +35,8 @@ export class OpOriginError extends Error {
 
 export interface OpOriginChecker {
   check(op: Op): Promise<void>
+  /** Snapshot of the highest verified epoch seen per device so far. */
+  snapshot(): Record<string, number>
 }
 
 /** The epoch a device's removal started, by device id. */
@@ -47,10 +49,20 @@ function removalEpochs(registry: FoldedRegistry): Map<string, number> {
   return epochs
 }
 
-export function createOpOriginChecker(registry: FoldedRegistry): OpOriginChecker {
+export function createOpOriginChecker(
+  registry: FoldedRegistry,
+  initialLastEpoch?: Readonly<Record<string, number>>
+): OpOriginChecker {
   const removed = removalEpochs(registry)
   const keys = new Map<string, Promise<CryptoKey>>()
   const lastEpoch = new Map<string, number>()
+  if (initialLastEpoch) {
+    for (const [deviceId, epoch] of Object.entries(initialLastEpoch)) {
+      if (typeof epoch === "number" && Number.isFinite(epoch) && epoch > 0) {
+        lastEpoch.set(deviceId, epoch)
+      }
+    }
+  }
   return {
     async check(op) {
       const device = registry.state.devices[op.deviceId]
@@ -68,6 +80,9 @@ export function createOpOriginChecker(registry: FoldedRegistry): OpOriginChecker
       if (!(await verifyOpSignature(await key, registry.state.spaceId, op)))
         throw new OpOriginError(op, "the op's signature does not verify")
       lastEpoch.set(op.deviceId, op.epoch)
+    },
+    snapshot() {
+      return Object.fromEntries(lastEpoch.entries())
     },
   }
 }

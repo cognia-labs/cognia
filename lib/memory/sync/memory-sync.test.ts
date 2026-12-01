@@ -81,15 +81,59 @@ describe("syncMemories", () => {
       vectorDocId: "local-doc",
       vectorTextHash: "local-receipt",
     })
-    const out = await syncMemories(makeTransport(rows), { since: 0 }, { loadDek: async () => key })
+    const loadDek = jest.fn(async () => key)
+    const out = await syncMemories(makeTransport(rows), { since: 0 }, { loadDek })
     expect(out.ok).toBe(true)
     if (!out.ok) return
     expect(out.result.applied).toBe(2)
+    // Per-(profileId, keyId) DEK cache avoids reloading the same key for every row.
+    expect(loadDek).toHaveBeenCalledTimes(1)
     expect(await getDb().memories.get("m1")).toMatchObject({ text: "private m1" })
     for (const id of ["m1", "m2"]) {
       expect(await getDb().memories.get(id)).not.toHaveProperty("vectorTextHash")
       expect(await getDb().memories.get(id)).not.toHaveProperty("vectorDocId")
     }
+  })
+
+  it("isolates individual rows with a missing rotated DEK instead of aborting readable rows", async () => {
+    const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, [
+      "encrypt",
+      "decrypt",
+    ])
+    const base = (id: string): Memory => ({
+      id,
+      scope: "global",
+      type: "semantic",
+      text: `text ${id}`,
+      tags: [],
+      importance: 5,
+      createdAt: 1,
+      updatedAt: 2,
+      lastAccessedAt: 2,
+      accessCount: 0,
+      version: 1,
+      status: "active",
+      pinned: false,
+      provenance: "user",
+    })
+    const goodRow = await createMemorySyncRowV1(base("m-good"), {
+      profileId: "memory-shared",
+      keyId: "dek-known",
+      key,
+    })
+    const missingRow = await createMemorySyncRowV1(base("m-missing"), {
+      profileId: "memory-shared",
+      keyId: "dek-rotated-away",
+      key,
+    })
+    const out = await syncMemories(
+      makeTransport([goodRow, missingRow]),
+      { since: 0 },
+      { loadDek: async (_profileId, keyId) => (keyId === "dek-known" ? key : null) }
+    )
+    expect(out.ok).toBe(true)
+    expect(await getDb().memories.get("m-good")).toMatchObject({ text: "text m-good" })
+    expect(await getDb().memories.get("m-missing")).toBeUndefined()
   })
 
   it("fails closed without the paired profile DEK", async () => {

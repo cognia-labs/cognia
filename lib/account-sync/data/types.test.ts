@@ -18,8 +18,13 @@ describe("account sync row types", () => {
     exact<Equal<SyncedTableName, keyof typeof TABLE_POLICIES>>(true)
     expect(Object.keys(TABLE_POLICIES).sort()).toEqual([
       "characters",
+      "chatTemplates",
       "memories",
       "messages",
+      "projects",
+      "promptOverrides",
+      "promptPresets",
+      "sessionFolders",
       "sessions",
       "settings",
       "skills",

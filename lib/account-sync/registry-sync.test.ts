@@ -7,7 +7,12 @@ import {
   sealEpochEnvelopes,
 } from "@/lib/account-sync/crypto"
 
-import { RegistryIntegrityError, currentKeyChain, verifyRegistry } from "./registry-sync"
+import {
+  RegistryIntegrityError,
+  __clearVerifiedRegistryCache,
+  currentKeyChain,
+  verifyRegistry,
+} from "./registry-sync"
 import { SyncApi } from "./sync-api"
 import { createFakeSyncServer } from "./testing/fake-sync-server"
 import { createMemoryKeyring } from "./testing/memory-keyring"
@@ -73,8 +78,15 @@ describe("verifyRegistry", () => {
     let truncate = false
     const { api, vault, chain, first } = await setup(async (path, response) => {
       if (!truncate || path !== "/v1/registry") return response
-      const body = (await response.json()) as { entries: unknown[] }
-      return Response.json({ ...body, entries: body.entries.slice(0, 1) })
+      const body = (await response.json()) as {
+        entries: unknown[]
+        head?: { seq: number; hash: string } | null
+      }
+      return Response.json({
+        ...body,
+        entries: body.entries.slice(0, 1),
+        head: { seq: 0, hash: chain.state.genesisHash },
+      })
     })
     await rotate(api, chain, first)
     await verifyRegistry(api, vault)
@@ -83,6 +95,35 @@ describe("verifyRegistry", () => {
     expect(error).toBeInstanceOf(RegistryIntegrityError)
     expect((error as RegistryIntegrityError).reason).toBe("rollback")
     expect((await vault.loadPin())!.seq).toBe(1)
+
+    // Cold cache (e.g. after restart) also refuses a truncated full list.
+    __clearVerifiedRegistryCache()
+    const coldError = await verifyRegistry(api, vault).catch((caught: unknown) => caught)
+    expect(coldError).toBeInstanceOf(RegistryIntegrityError)
+    expect((coldError as RegistryIntegrityError).reason).toBe("rollback")
+    expect((await vault.loadPin())!.seq).toBe(1)
+  })
+
+  it("fetches incrementally with ?after=pinnedSeq and folds only newly appended tail entries", async () => {
+    const { api, vault, chain, first } = await setup()
+    await rotate(api, chain, first)
+    const initial = await verifyRegistry(api, vault)
+    expect(initial!.state.head.seq).toBe(1)
+
+    // Steady-state re-verify uses after=1 and returns cached state with no new entries.
+    const pageSpy = jest.spyOn(api, "registryPage")
+    const steady = await verifyRegistry(api, vault)
+    expect(steady!.state).toEqual(chain.state)
+    expect(pageSpy).toHaveBeenLastCalledWith(1)
+
+    // Appending seq 2 fetches only after=1 and advances pin to 2.
+    await rotate(api, chain, first)
+    const updated = await verifyRegistry(api, vault)
+    expect(updated!.state).toEqual(chain.state)
+    expect(updated!.state.head.seq).toBe(2)
+    expect((await vault.loadPin())!.seq).toBe(2)
+    expect(pageSpy).toHaveBeenLastCalledWith(1)
+    pageSpy.mockRestore()
   })
 })
 

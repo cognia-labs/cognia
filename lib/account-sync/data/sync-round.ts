@@ -22,7 +22,8 @@ import type { CogniaDB } from "@/lib/db/schema"
 import { applyBatches, replayInbox, type ApplyDeps } from "./applier"
 import { createOpOriginChecker, type OpOriginChecker } from "./op-origin"
 import { pushOutbox, storeDeviceSeq } from "./pusher"
-import type { AccountSyncCursorState, SyncedTableName } from "./types"
+import { restoreFromLatestSnapshot } from "./snapshots"
+import type { AccountSyncCursorState, AccountSyncOriginState, SyncedTableName } from "./types"
 
 export class SyncDeviceRemovedError extends Error {
   constructor() {
@@ -80,10 +81,14 @@ async function keysFor(ctx: SyncRoundContext, device: DeviceKeys): Promise<Keys>
   if (!registry) throw new SyncApiError("space_empty", 409, "this account has no sync devices yet")
   if (registry.state.devices[device.deviceId]?.status !== "active")
     throw new SyncDeviceRemovedError()
+  const storedOrigin = (await ctx.db.accountSyncState.get("origin")) as
+    AccountSyncOriginState | undefined
+  const initialLastEpoch =
+    storedOrigin?.spaceId === ctx.spaceId ? storedOrigin.lastEpochByDevice : undefined
   return {
     registry,
     chain: await currentKeyChain(ctx.api, ctx.vault, registry.state, device),
-    origin: createOpOriginChecker(registry),
+    origin: createOpOriginChecker(registry, initialLastEpoch),
   }
 }
 
@@ -158,6 +163,7 @@ export async function runSyncRound(
   }
 
   let waitS = options.waitS ?? 0
+  let snapshotRecovered = false
   for (;;) {
     if (options.pushOnly) break
     const cursor = await cursorOf(ctx)
@@ -167,6 +173,26 @@ export async function runSyncRound(
     } catch (error) {
       if (error instanceof SyncApiError && error.code === "device_revoked")
         throw new SyncDeviceRemovedError()
+      if (
+        error instanceof SyncApiError &&
+        error.code === "snapshot_required" &&
+        !snapshotRecovered
+      ) {
+        snapshotRecovered = true
+        const restored = await restoreFromLatestSnapshot({
+          db: ctx.db,
+          api: ctx.api,
+          device,
+          registry: keys.registry,
+          chain: keys.chain,
+          spaceId: ctx.spaceId,
+          now: ctx.now,
+        })
+        for (const table of restored.tables) result.tables.add(table)
+        if (restored.tables.size > 0) ctx.onApplied?.(restored.tables)
+        waitS = 0
+        continue
+      }
       throw error
     }
     waitS = 0

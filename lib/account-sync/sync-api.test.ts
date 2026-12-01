@@ -144,9 +144,80 @@ describe("SyncApi", () => {
     const device = await makeDevice()
     await api.pullOps(device, 7)
     await api.pullOps(device, 7, 25)
-    expect(seen).toEqual(["?after=7", "?after=7&wait=25"])
+    await api.pullOps(device, 7, 0, 5)
+    expect(seen).toEqual(["?after=7", "?after=7&wait=25", "?after=7&acked=5"])
     answer = { more: false }
     expect(await errorOf(api.pullOps(device, 0))).toMatchObject({ code: "server" })
+  })
+
+  it("supports Phase 3b snapshot and Phase 4 lease client endpoints", async () => {
+    const calls: { method: string; path: string }[] = []
+    const api = new SyncApi({
+      baseUrl: "https://sync.test",
+      spaceId: SPACE,
+      accessToken: async () => "t",
+      fetchImpl: (async (url: string, init?: RequestInit) => {
+        const parsed = new URL(url)
+        calls.push({ method: init?.method ?? "GET", path: `${parsed.pathname}${parsed.search}` })
+        if (parsed.pathname === "/v1/snapshots/latest") {
+          return new Response(JSON.stringify({ error: "not_found" }), { status: 404 })
+        }
+        if (parsed.pathname.includes("/chunks/")) {
+          if (init?.method === "PUT") return new Response(null, { status: 204 })
+          return new Response(new Uint8Array([1, 2, 3]), { status: 200 })
+        }
+        if (parsed.pathname.startsWith("/v1/snapshots/")) {
+          return Response.json({ ok: true })
+        }
+        if (parsed.pathname === "/v1/leases/acquire" || parsed.pathname === "/v1/leases/renew") {
+          return Response.json({
+            resourceHash: "rh",
+            holderDeviceId: "dev_1",
+            generation: 1,
+            expiresAt: 99_999,
+          })
+        }
+        return Response.json({ ok: true })
+      }) as unknown as typeof fetch,
+    })
+    const device = await makeDevice()
+
+    expect(await api.latestSnapshot(device)).toBeNull()
+    await api.uploadSnapshotChunk(device, "snap_1", 0, new Uint8Array([1, 2, 3]), 4)
+    expect(Array.from(await api.fetchSnapshotChunk(device, "snap_1", 0))).toEqual([1, 2, 3])
+    expect(await api.commitSnapshot(device, "snap_1", {} as never, 4)).toEqual({ ok: true })
+    expect(
+      await api.acquireLease(device, {
+        resourceHash: "rh",
+        holderDeviceId: device.deviceId,
+        ttlMs: 30_000,
+      })
+    ).toMatchObject({ generation: 1 })
+    expect(
+      await api.renewLease(device, {
+        resourceHash: "rh",
+        holderDeviceId: device.deviceId,
+        generation: 1,
+        ttlMs: 30_000,
+      })
+    ).toMatchObject({ generation: 1 })
+    expect(
+      await api.releaseLease(device, {
+        resourceHash: "rh",
+        holderDeviceId: device.deviceId,
+        generation: 1,
+      })
+    ).toEqual({ ok: true })
+
+    expect(calls).toEqual([
+      { method: "GET", path: "/v1/snapshots/latest" },
+      { method: "PUT", path: "/v1/snapshots/snap_1/chunks/0?generation=4" },
+      { method: "GET", path: "/v1/snapshots/snap_1/chunks/0" },
+      { method: "POST", path: "/v1/snapshots/snap_1" },
+      { method: "POST", path: "/v1/leases/acquire" },
+      { method: "POST", path: "/v1/leases/renew" },
+      { method: "POST", path: "/v1/leases/release" },
+    ])
   })
 
   it("keeps a refusal's details", async () => {

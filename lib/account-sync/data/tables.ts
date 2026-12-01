@@ -23,10 +23,15 @@ import type {
   AppSettings,
   Character,
   ChatSession,
+  SessionFolder,
   Skill,
   StoredMessage,
+  SystemPromptPreset,
 } from "@cognia/agent-config-types"
 import { SETTINGS_SYNC } from "@cognia/agent-config-types/settings-sync"
+import type { ChatTemplateRow } from "@/lib/db/chat-templates"
+import type { PromptOverrideBindingRow } from "@/lib/db/prompt-overrides"
+import type { Project } from "@/types"
 import type { Memory } from "@/types/memory/memory"
 
 import type { SyncedTableName } from "./types"
@@ -40,10 +45,13 @@ export type FieldPolicy = "sync" | "local" | "key"
  * from a higher version is parked until this build is updated, so an older
  * build never drops what it cannot read.
  *
- * 2: session creator provenance. 3: settings keys merged by property
- * ({@link SETTINGS_MERGED_BY_PROPERTY}).
+ * 2: session creator provenance.
+ * 3: settings keys merged by property ({@link SETTINGS_MERGED_BY_PROPERTY}).
+ * 4: GA 11-table organizational expansion (`projects`, `sessionFolders`,
+ *    `promptPresets`, `promptOverrides`, `chatTemplates`) and unlocked
+ *    `projectId` / `folderId` / `activePresetId` foreign keys + project memories.
  */
-export const SYNC_SCHEMA_VERSION = 3
+export const SYNC_SCHEMA_VERSION = 4
 
 export interface TablePolicy {
   table: SyncedTableName
@@ -111,13 +119,13 @@ const SESSION_FIELDS = {
   archivedAt: "sync",
   createdAt: "sync",
   updatedAt: "sync",
-  // References to tables account sync does not carry yet.
-  projectId: "local",
+  // Organizational foreign keys unlocked in schema v4 (`projects`, `sessionFolders`, `promptPresets`).
+  projectId: "sync",
   issueId: "local",
   teamId: "local",
   squadId: "local",
-  folderId: "local",
-  activePresetId: "local",
+  folderId: "sync",
+  activePresetId: "sync",
   accountId: "local",
   // Unattended turn ownership names this host's plugin or Bot installation.
   agentTurnOwner: "local",
@@ -204,7 +212,7 @@ const MESSAGE_FIELDS = {
   metadata: "sync",
   createdAt: "sync",
   workingSetSnapshot: "local",
-  projectId: "local",
+  projectId: "sync",
   collaboration: "local",
   platformMessageId: "local",
 } as const satisfies Record<keyof StoredMessage, FieldPolicy>
@@ -287,6 +295,8 @@ const SKILL_FIELDS = {
   compatibility: "sync",
   metadata: "sync",
   invocationPolicy: "sync",
+  context: "sync",
+  agent: "sync",
   frontmatterExtensions: "sync",
   codexOpenAiYaml: "sync",
   content: "sync",
@@ -363,7 +373,7 @@ const MEMORY_FIELDS = {
   revisedAt: "sync",
   compactedAt: "sync",
   beliefInputs: "sync",
-  projectId: "local",
+  projectId: "sync",
   // Each device keeps (and rebuilds) its own vector index and access stats.
   vectorDocId: "local",
   // Certifies THIS device's vector index; another device must re-embed.
@@ -371,6 +381,102 @@ const MEMORY_FIELDS = {
   lastAccessedAt: "local",
   accessCount: "local",
 } as const satisfies Record<keyof Memory, FieldPolicy>
+
+const PROJECT_FIELDS = {
+  id: "key",
+  name: "sync",
+  pinned: "sync",
+  defaultCharacterId: "sync",
+  description: "sync",
+  customInstructions: "sync",
+  tags: "sync",
+  isArchived: "sync",
+  createdAt: "sync",
+  updatedAt: "sync",
+  metadata: "sync",
+  knowledgeSettings: "sync",
+  capabilityOverlay: "sync",
+  repository: "sync",
+  coordinator: "sync",
+  // Machine-bound filesystem mounts, local environments, counters, and consent (Q5).
+  roots: "local",
+  rootDir: "local",
+  additionalDirs: "local",
+  defaultEnvironmentId: "local",
+  defaultExecutionLocation: "local",
+  knowledgeBase: "local",
+  sessionIds: "local",
+  sessionCount: "local",
+  messageCount: "local",
+  lastAccessedAt: "local",
+  terminalConfig: "local",
+  pluginCogsetId: "local",
+  workspaceProvisioning: "local",
+} as const satisfies Record<keyof Project, FieldPolicy>
+
+const SESSION_FOLDER_FIELDS = {
+  id: "key",
+  projectId: "sync",
+  name: "sync",
+  order: "sync",
+  createdAt: "sync",
+  updatedAt: "sync",
+} as const satisfies Record<keyof SessionFolder, FieldPolicy>
+
+const PROMPT_PRESET_FIELDS = {
+  id: "key",
+  name: "sync",
+  content: "sync",
+  createdAt: "sync",
+  updatedAt: "sync",
+  description: "sync",
+  icon: "sync",
+  color: "sync",
+  category: "sync",
+  model: "sync",
+  permissionMode: "sync",
+  effort: "sync",
+  allowedTools: "sync",
+  disallowedTools: "sync",
+  skillIds: "sync",
+  agentModeId: "sync",
+  isDefault: "sync",
+  isFavorite: "sync",
+  isBuiltIn: "sync",
+  sortOrder: "sync",
+  // Device-local MCP server ids, filesystem path, and usage stats.
+  mcpServerIds: "local",
+  workingDir: "local",
+  usageCount: "local",
+  lastUsedAt: "local",
+} as const satisfies Record<keyof SystemPromptPreset, FieldPolicy>
+
+const PROMPT_OVERRIDE_FIELDS = {
+  id: "key",
+  promptId: "sync",
+  scope: "sync",
+  targetId: "sync",
+  activeRevisionId: "sync",
+  draftRevisionId: "sync",
+  rev: "sync",
+  createdAt: "sync",
+  updatedAt: "sync",
+} as const satisfies Record<keyof PromptOverrideBindingRow, FieldPolicy>
+
+const CHAT_TEMPLATE_FIELDS = {
+  id: "key",
+  name: "sync",
+  description: "sync",
+  body: "sync",
+  params: "sync",
+  launchSpec: "sync",
+  revision: "sync",
+  lastParams: "sync",
+  createdAt: "sync",
+  updatedAt: "sync",
+  usageCount: "local",
+  lastUsedAt: "local",
+} as const satisfies Record<keyof ChatTemplateRow, FieldPolicy>
 
 /** The settings keys that sync: those `SETTINGS_SYNC` classifies `shared`. */
 export const SYNCED_SETTINGS_KEYS: ReadonlySet<string> = new Set(
@@ -436,8 +542,44 @@ export const TABLE_POLICIES: Readonly<Record<SyncedTableName, TablePolicy>> = {
     table: "memories",
     cls: "content",
     fields: MEMORY_FIELDS,
-    // A memory bound to a project stays with the project (projects do not sync yet).
-    syncsRow: (row) => row.projectId === undefined || row.projectId === null,
+    // Projects sync as of schema v4, unlocking project-scoped memories across devices.
+    syncsRow: always,
+    diff: true,
+  },
+  projects: {
+    table: "projects",
+    cls: "content",
+    fields: PROJECT_FIELDS,
+    syncsRow: always,
+    diff: true,
+  },
+  sessionFolders: {
+    table: "sessionFolders",
+    cls: "content",
+    fields: SESSION_FOLDER_FIELDS,
+    syncsRow: always,
+    diff: true,
+  },
+  promptPresets: {
+    table: "promptPresets",
+    cls: "content",
+    fields: PROMPT_PRESET_FIELDS,
+    // Every device seeds its own built-in presets.
+    syncsRow: (row) => row.isBuiltIn !== true,
+    diff: true,
+  },
+  promptOverrides: {
+    table: "promptOverrides",
+    cls: "content",
+    fields: PROMPT_OVERRIDE_FIELDS,
+    syncsRow: always,
+    diff: true,
+  },
+  chatTemplates: {
+    table: "chatTemplates",
+    cls: "content",
+    fields: CHAT_TEMPLATE_FIELDS,
+    syncsRow: always,
     diff: true,
   },
   settings: {

@@ -245,12 +245,21 @@ export function startAccountSyncEngine(deps: AccountSyncEngineDeps): AccountSync
   }
 
   async function refreshCounts(): Promise<void> {
-    const [pending, parked, capture] = await Promise.all([
-      db.accountSyncOutbox.count(),
+    const [pending, quarantinedRows, parked, capture] = await Promise.all([
+      db.accountSyncOutbox.filter((entry) => entry.state !== "quarantined").count(),
+      db.accountSyncOutbox.where("state").equals("quarantined").toArray(),
       parkedCounts(db),
       db.accountSyncState.get("capture") as Promise<AccountSyncCaptureState | undefined>,
     ])
-    publish({ pending, parked, ...(capture ? { classes: capture.classes } : {}) })
+    const tooLarge = quarantinedRows
+      .filter((entry) => entry.quarantineReason === "too_large")
+      .map((entry) => `${entry.table}:${entry.rowId}`)
+    publish({
+      pending,
+      parked,
+      tooLarge,
+      ...(capture ? { classes: capture.classes } : {}),
+    })
   }
 
   /** Believes a removal only through the verified list; then disarms and stops. */
@@ -292,6 +301,23 @@ export function startAccountSyncEngine(deps: AccountSyncEngineDeps): AccountSync
     })
   }
 
+  const isOffline = () => typeof navigator !== "undefined" && navigator.onLine === false
+  const isHidden = () => typeof document !== "undefined" && document.visibilityState === "hidden"
+  let wakePollWaiters: (() => void)[] = []
+  const wakePoll = () => {
+    const waiters = wakePollWaiters
+    wakePollWaiters = []
+    for (const resolve of waiters) resolve()
+  }
+  const waitUntilResumed = () =>
+    new Promise<void>((resolve) => {
+      if (stopped() || (!isOffline() && !isHidden())) {
+        resolve()
+        return
+      }
+      wakePollWaiters.push(resolve)
+    })
+
   // ── push lane ─────────────────────────────────────────────────────────
   let pushing = false
   let pushAgain = false
@@ -300,6 +326,7 @@ export function startAccountSyncEngine(deps: AccountSyncEngineDeps): AccountSync
   let deadline: ReturnType<typeof setTimeout> | null | undefined = null
 
   function schedulePush(): void {
+    if (isOffline()) return
     cancel(debounce)
     debounce = later(delays.pushDebounceMs, () => void push())
     if (!deadline) deadline = later(delays.pushMaxDelayMs, () => void push())
@@ -309,7 +336,7 @@ export function startAccountSyncEngine(deps: AccountSyncEngineDeps): AccountSync
     cancel(debounce)
     cancel(deadline)
     debounce = deadline = null
-    if (stopped()) return
+    if (stopped() || isOffline()) return
     if (pushing) {
       pushAgain = true
       return
@@ -321,11 +348,11 @@ export function startAccountSyncEngine(deps: AccountSyncEngineDeps): AccountSync
     } catch (error) {
       pushFailures += 1
       await failed(error, "push")
-      later(delays.retryMs(pushFailures), () => void push())
+      if (!isOffline()) later(delays.retryMs(pushFailures), () => void push())
     } finally {
       pushing = false
       if (!stopped()) await refreshCounts().catch(() => undefined)
-      if (pushAgain && !stopped()) {
+      if (pushAgain && !stopped() && !isOffline()) {
         pushAgain = false
         void push()
       }
@@ -334,7 +361,9 @@ export function startAccountSyncEngine(deps: AccountSyncEngineDeps): AccountSync
 
   function watchOutbox(): void {
     let first = true
-    outboxWatch = liveQuery(() => db.accountSyncOutbox.count()).subscribe({
+    outboxWatch = liveQuery(() =>
+      db.accountSyncOutbox.filter((entry) => entry.state !== "quarantined").count()
+    ).subscribe({
       next: (count) => {
         publish({ pending: count })
         if (count === 0) return
@@ -399,8 +428,14 @@ export function startAccountSyncEngine(deps: AccountSyncEngineDeps): AccountSync
 
   async function pollLoop(generation: number): Promise<void> {
     while (generation === pollGeneration && mode === "poll" && !stopped()) {
+      if (isOffline() || isHidden()) {
+        await waitUntilResumed()
+        continue
+      }
       const ok = await enqueuePull(delays.longPollWaitS)
-      if (!ok) await new Promise<void>((resolve) => later(delays.retryMs(pullFailures), resolve))
+      if (!ok && !isOffline() && !isHidden()) {
+        await new Promise<void>((resolve) => later(delays.retryMs(pullFailures), resolve))
+      }
     }
   }
 
@@ -488,7 +523,43 @@ export function startAccountSyncEngine(deps: AccountSyncEngineDeps): AccountSync
   }
 
   // ── leading ───────────────────────────────────────────────────────────
+  let joinFailures = 0
+  let classQueue: Promise<unknown> = Promise.resolve()
+
+  const onVisibilityChange = () => {
+    if (stopped() || isHidden()) return
+    wakePoll()
+    if (current.kind === "running" && !isOffline()) {
+      void pull()
+      if (sync.pending > 0) void push()
+    }
+  }
+  const onOnline = () => {
+    if (stopped()) return
+    pushFailures = 0
+    pullFailures = 0
+    wakePoll()
+    if (current.kind === "running") {
+      if (mode === "poll" && openSocket && !socket) void connect()
+      else void pull()
+      if (sync.pending > 0) void push()
+    }
+  }
+  const onOffline = () => {
+    cancel(debounce)
+    cancel(deadline)
+    debounce = deadline = null
+  }
+  if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+    document.addEventListener("visibilitychange", onVisibilityChange)
+  }
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("online", onOnline)
+    window.addEventListener("offline", onOffline)
+  }
+
   async function startLanes(): Promise<void> {
+    joinFailures = 0
     laneErrors.join = null
     sync = { ...sync, error: standingError() }
     setStatus({ kind: "running", ...sync })
@@ -532,22 +603,37 @@ export function startAccountSyncEngine(deps: AccountSyncEngineDeps): AccountSync
   }
 
   async function leadSafely(): Promise<void> {
-    try {
-      await lead()
-    } catch (error) {
-      if (stopped()) return
-      await failed(error, "join")
-      if (current.kind === "removed" || stopped()) return
-      // Joining failed (offline): try again later.
-      setStatus({ kind: "running", ...sync, error: standingError() })
-      await new Promise<void>((resolve) => later(delays.retryMs(1), resolve))
-      if (!stopped()) await leadSafely()
+    while (!stopped()) {
+      try {
+        await lead()
+        return
+      } catch (error) {
+        if (stopped()) return
+        joinFailures += 1
+        await failed(error, "join")
+        if (current.kind === "removed" || stopped()) return
+        // Joining failed (offline): back off exponentially before retrying.
+        setStatus({ kind: "running", ...sync, error: standingError() })
+        if (isOffline()) {
+          await waitUntilResumed()
+        } else {
+          await new Promise<void>((resolve) => later(delays.retryMs(joinFailures), resolve))
+        }
+      }
     }
   }
 
   function shutDown(): void {
     if (stopped()) return
     abort.abort()
+    wakePoll()
+    if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
+      document.removeEventListener("visibilitychange", onVisibilityChange)
+    }
+    if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+      window.removeEventListener("online", onOnline)
+      window.removeEventListener("offline", onOffline)
+    }
     for (const timer of timers) clearTimeout(timer)
     timers.clear()
     outboxWatch?.unsubscribe()
@@ -579,28 +665,32 @@ export function startAccountSyncEngine(deps: AccountSyncEngineDeps): AccountSync
       if (!choose) throw new Error("no join choice is pending")
       choose(choice)
     },
-    async setClasses(classes) {
-      const turnedOn = await db.transaction("rw", db.accountSyncState, async () => {
-        const state = (await db.accountSyncState.get("capture")) as
-          AccountSyncCaptureState | undefined
-        if (!state) throw new Error("this database is not syncing")
-        await db.accountSyncState.put({ ...state, classes })
-        return (["content", "settings"] as const).filter(
-          (cls) => classes[cls] && !state.classes[cls]
-        )
-      })
-      if (current.kind === "running") await refreshCounts()
-      if (turnedOn.length === 0) return
-      for (const cls of turnedOn) await seedClass(target, cls)
-      // Pull the account again: ops of the class were passed over while it was off.
-      await betweenPulls(() =>
-        db.transaction("rw", db.accountSyncState, async () => {
-          const cursor = (await db.accountSyncState.get("cursor")) as
-            AccountSyncCursorState | undefined
-          if (cursor) await db.accountSyncState.put({ ...cursor, serverSeq: 0 })
+    setClasses(classes) {
+      const task = classQueue.then(async () => {
+        const turnedOn = await db.transaction("rw", db.accountSyncState, async () => {
+          const state = (await db.accountSyncState.get("capture")) as
+            AccountSyncCaptureState | undefined
+          if (!state) throw new Error("this database is not syncing")
+          await db.accountSyncState.put({ ...state, classes })
+          return (["content", "settings"] as const).filter(
+            (cls) => classes[cls] && !state.classes[cls]
+          )
         })
-      )
-      if (current.kind === "running") void pull()
+        if (current.kind === "running") await refreshCounts()
+        if (turnedOn.length === 0) return
+        for (const cls of turnedOn) await seedClass(target, cls)
+        // Pull the account again: ops of the class were passed over while it was off.
+        await betweenPulls(() =>
+          db.transaction("rw", db.accountSyncState, async () => {
+            const cursor = (await db.accountSyncState.get("cursor")) as
+              AccountSyncCursorState | undefined
+            if (cursor) await db.accountSyncState.put({ ...cursor, serverSeq: 0 })
+          })
+        )
+        if (current.kind === "running") void pull()
+      })
+      classQueue = task.catch(() => undefined)
+      return task
     },
     syncNow() {
       if (current.kind !== "running") return

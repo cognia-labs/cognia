@@ -339,12 +339,36 @@ describe("AccountContentCipher", () => {
       )
     })
 
-    it("does not cache other tables or non-payload fields", async () => {
+    it("caches whitelisted hot tables while leaving bulk tables and non-payload fields uncached", async () => {
       const cipher = await createCipher()
+      for (const table of ["sessions", "settings", "projects", "characters", "skills"]) {
+        const envelope = await cipher.encrypt(table, "k1", "payload", 1, { title: table })
+        const decrypt = jest.spyOn(crypto.subtle, "decrypt")
+        await expect(cipher.decrypt(table, "k1", "payload", 1, envelope)).resolves.toEqual({
+          title: table,
+        })
+        await expect(cipher.decrypt(table, "k1", "payload", 1, envelope)).resolves.toEqual({
+          title: table,
+        })
+        expect(decrypt).toHaveBeenCalledTimes(1)
+        expect(cipher.getCachedDecrypted(table, "k1", "payload", 1, envelope)).toEqual({
+          value: { title: table },
+        })
+        // Tampered ciphertext must miss the cache and fail GCM authentication.
+        const tampered = {
+          ...envelope,
+          ciphertext: (envelope.ciphertext[0] === "A" ? "B" : "A") + envelope.ciphertext.slice(1),
+        }
+        expect(cipher.getCachedDecrypted(table, "k1", "payload", 1, tampered)).toBeUndefined()
+        await expect(cipher.decrypt(table, "k1", "payload", 1, tampered)).rejects.toBeDefined()
+        decrypt.mockRestore()
+      }
+
       for (const [table, field] of [
-        ["sessions", "payload"],
         ["messages", "payload"],
+        ["artifacts", "payload"],
         ["sessionList", "other"],
+        ["sessions", "other"],
       ]) {
         const envelope = await cipher.encrypt(table, "s1", field, 1, { title: "private" })
         const decrypt = jest.spyOn(crypto.subtle, "decrypt")
@@ -353,6 +377,14 @@ describe("AccountContentCipher", () => {
         expect(decrypt).toHaveBeenCalledTimes(2)
         decrypt.mockRestore()
       }
+
+      // Locking clears both the sessionList pool and the hot-table pool synchronously.
+      cipher.lock()
+      const hotPool = (
+        cipher as unknown as { hotTablePool: { entries: Map<string, unknown>; bytes: number } }
+      ).hotTablePool
+      expect(hotPool.entries.size).toBe(0)
+      expect(hotPool.bytes).toBe(0)
     })
 
     it("validates full authenticated coordinates and envelope even after warming a row", async () => {

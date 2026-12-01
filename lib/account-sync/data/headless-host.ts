@@ -30,6 +30,7 @@ import {
   type AccountSyncEngineDeps,
   type EngineStatus,
 } from "./engine"
+import { publishRemoteChanges } from "./remote-changes"
 import type { JoinChoice } from "./join"
 
 export const HEADLESS_POLL_MS = 20_000
@@ -204,6 +205,10 @@ export function startHeadlessAccountSync(deps: HeadlessAccountSyncDeps): Headles
       db,
       locks: null,
       ...deps.engineDeps,
+      onApplied: (tables) => {
+        publishRemoteChanges(tables)
+        deps.engineDeps?.onApplied?.(tables)
+      },
       onStatus,
     })
     running = { key, engine, context }

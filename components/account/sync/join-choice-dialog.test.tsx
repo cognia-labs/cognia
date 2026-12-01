@@ -27,8 +27,20 @@ function asking(question: "both-hold-data" | "other-account" = "both-hold-data")
       kind: "join-choice",
       question,
       local: {
-        counts: { sessions: 3, messages: 40, characters: 0, skills: 1, memories: 0, settings: 2 },
-        total: 44,
+        counts: {
+          sessions: 3,
+          messages: 40,
+          projects: 2,
+          sessionFolders: 0,
+          promptPresets: 0,
+          promptOverrides: 0,
+          chatTemplates: 0,
+          characters: 0,
+          skills: 1,
+          memories: 0,
+          settings: 2,
+        },
+        total: 48,
       },
       remoteSeq: 12,
     })
@@ -54,6 +66,7 @@ describe("JoinChoiceDialog", () => {
     const counts = screen.getByTestId("account-sync-join-counts")
     expect(counts).toHaveTextContent("counts.sessions(3)")
     expect(counts).toHaveTextContent("counts.messages(40)")
+    expect(counts).toHaveTextContent("counts.projects(2)")
     expect(counts).toHaveTextContent("counts.skills(1)")
     // Shared settings of this device's own are held data too (a backup is taken first).
     expect(counts).toHaveTextContent("counts.settings(2)")

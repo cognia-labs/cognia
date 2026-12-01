@@ -42,6 +42,7 @@ import {
   TABLE_POLICIES,
   isSyncedTable,
   syncedFields,
+  syncsEveryRow,
   type TablePolicy,
 } from "./tables"
 import type {
@@ -57,6 +58,57 @@ export const SIDE_TABLES = ["accountSyncOutbox", "syncFieldClocks", "accountSync
 export { SETTINGS_VALUE_FIELD }
 
 const remoteTransactions = new WeakSet<object>()
+const ARMED_BROADCAST_CHANNEL = "cognia-account-sync-armed"
+
+type ArmedState = "unknown" | "disarmed" | "armed"
+
+const armedListenersByDb = new Map<string, Set<(armed: ArmedState) => void>>()
+let armedBroadcast: BroadcastChannel | null | undefined
+
+function getArmedBroadcast(): BroadcastChannel | null {
+  if (armedBroadcast !== undefined) return armedBroadcast
+  if (typeof BroadcastChannel === "undefined") {
+    armedBroadcast = null
+    return null
+  }
+  try {
+    const channel = new BroadcastChannel(ARMED_BROADCAST_CHANNEL)
+    channel.onmessage = (event: MessageEvent) => {
+      const data = event.data as { dbName?: unknown; armed?: unknown } | null
+      if (typeof data?.dbName !== "string") return
+      const next: ArmedState =
+        data.armed === true ? "armed" : data.armed === false ? "disarmed" : "unknown"
+      notifyLocalArmedListeners(data.dbName, next)
+    }
+    // Node's BroadcastChannel holds the event loop open by itself: without
+    // `unref` every Node process that opens the database (CLI, brain, a Jest
+    // suite) finishes its work and never exits. Delivery still works while the
+    // process runs for another reason; browsers have no `unref`. Same as the
+    // DB yield channel in `lib/db/schema.ts` and Dexie's own channel.
+    ;(channel as { unref?: () => void }).unref?.()
+    armedBroadcast = channel
+  } catch {
+    armedBroadcast = null
+  }
+  return armedBroadcast
+}
+
+function notifyLocalArmedListeners(dbName: string, state: ArmedState): void {
+  const listeners = armedListenersByDb.get(dbName)
+  if (!listeners) return
+  for (const listener of listeners) listener(state)
+}
+
+/** Notify every open DBCore stack on `dbName` (and peer tabs) that capture armed state changed. */
+export function notifyAccountSyncArmedState(dbName: string, armed: boolean): void {
+  const next: ArmedState = armed ? "armed" : "disarmed"
+  notifyLocalArmedListeners(dbName, next)
+  try {
+    getArmedBroadcast()?.postMessage({ dbName, armed })
+  } catch {
+    // Non-fatal in closed/restricted channel contexts.
+  }
+}
 
 /**
  * Dexie's own layers below this one (hooks, the live-query cache) read the
@@ -139,16 +191,17 @@ export function classOn(state: AccountSyncCaptureState, policy: TablePolicy): bo
   return policy.cls === "settings" ? state.classes.settings : state.classes.content
 }
 
-async function keysInRange(
+async function rowsInRange(
   table: DBCoreTable,
   request: DBCoreMutateRequest,
-  zone: InZone
+  zone: InZone,
+  values: boolean
 ): Promise<unknown[]> {
   if (request.type !== "deleteRange") return []
   const result = await zone(() =>
     table.query({
       trans: request.trans,
-      values: false,
+      values,
       query: { index: table.schema.primaryKey, range: request.range },
     })
   )
@@ -167,8 +220,36 @@ async function changesOf(
   if (request.type === "delete" || request.type === "deleteRange") {
     // A wiped settings row is a local reset, never a remote delete of every key.
     if (policy.table === "settings") return []
-    const keys = request.type === "delete" ? request.keys : await keysInRange(table, request, zone)
-    return keys.map((key, index) => ({ index, rowId: String(key), fields: [], deleted: true }))
+    if (policy.syncsRow === syncsEveryRow) {
+      const keys =
+        request.type === "delete" ? request.keys : await rowsInRange(table, request, zone, false)
+      return keys.map((key, index) => ({ index, rowId: String(key), fields: [], deleted: true }))
+    }
+    if (request.type === "delete") {
+      const existing = (await zone(() =>
+        table.getMany({ trans: request.trans, keys: request.keys })
+      )) as (Record<string, unknown> | undefined)[]
+      const changes: RowChange[] = []
+      request.keys.forEach((key, index) => {
+        const row = existing[index]
+        if (row && !policy.syncsRow(row)) return
+        changes.push({ index, rowId: String(key), fields: [], deleted: true })
+      })
+      return changes
+    }
+    const existingRows = (await rowsInRange(table, request, zone, true)) as Record<
+      string,
+      unknown
+    >[]
+    const changes: RowChange[] = []
+    existingRows.forEach((row, index) => {
+      if (!row || !policy.syncsRow(row)) return
+      const key = table.schema.primaryKey.extractKey?.(row) ?? row.id
+      if (key !== undefined && key !== null) {
+        changes.push({ index, rowId: String(key), fields: [], deleted: true })
+      }
+    })
+    return changes
   }
   const values = request.values as Record<string, unknown>[]
   const keys =
@@ -258,6 +339,7 @@ async function record(
         mutationId: crypto.randomUUID(),
         rev: (before?.rev ?? 0) + 1,
         since: before?.since ?? now,
+        state: "pending",
       }
       clockRow = { table, rowId: change.rowId, fields: {}, tombstone: at }
     } else {
@@ -272,6 +354,7 @@ async function record(
         mutationId: crypto.randomUUID(),
         rev: (before?.rev ?? 0) + 1,
         since: before?.since ?? now,
+        state: "pending",
       }
       // A clear is a write of the whole object: no property keeps an older clock.
       const fieldClocks: Record<string, string> = change.clears ? {} : { ...held?.fields }
@@ -303,11 +386,32 @@ export function createAccountSyncCaptureMiddleware(): Middleware<DBCore> {
       // Dexie also builds a stack for an older schema while it upgrades.
       const names = new Set(down.schema.tables.map((table) => table.name))
       if (!SIDE_TABLES.every((name) => names.has(name))) return down
+      const dbName = down.schema.name
       const captures = new WeakMap<DBCoreTransaction, TransactionCapture>()
+      // Fast-path armed gate: once probed as disarmed, subsequent writes avoid
+      // transaction widening and `accountSyncState.get("capture")` reads until
+      // an arming write to `accountSyncState["capture"]` occurs locally or in a peer tab.
+      let armedState: ArmedState = "unknown"
+      let listeners = armedListenersByDb.get(dbName)
+      if (!listeners) {
+        listeners = new Set()
+        armedListenersByDb.set(dbName, listeners)
+      }
+      const onArmedChange = (next: ArmedState) => {
+        armedState = next
+      }
+      listeners.add(onArmedChange)
+      // Ensure cross-tab listener is initialized in browser contexts.
+      getArmedBroadcast()
+
       return {
         ...down,
         transaction(stores, mode, options) {
-          if (mode !== "readwrite" || !stores.some(isSyncedTable)) {
+          if (
+            mode !== "readwrite" ||
+            (armedState === "disarmed" && !stores.includes("accountSyncState")) ||
+            !stores.some(isSyncedTable)
+          ) {
             return down.transaction(stores, mode, options)
           }
           const widened = [...stores]
@@ -316,12 +420,39 @@ export function createAccountSyncCaptureMiddleware(): Middleware<DBCore> {
         },
         table(name) {
           const table = down.table(name)
+          if (name === "accountSyncState") {
+            return {
+              ...table,
+              mutate(request): Promise<DBCoreMutateResponse> {
+                if (request.type === "put" || request.type === "add") {
+                  const values = request.values as Array<{ id?: unknown }>
+                  if (values.some((v) => v?.id === "capture")) {
+                    armedState = "armed"
+                    notifyAccountSyncArmedState(dbName, true)
+                  }
+                } else if (request.type === "delete") {
+                  if (request.keys.includes("capture")) {
+                    // Use "unknown" so a rolled-back delete never drops capture.
+                    armedState = "unknown"
+                    notifyLocalArmedListeners(dbName, "unknown")
+                  }
+                } else if (request.type === "deleteRange") {
+                  // Clear or range delete on accountSyncState may remove `capture`.
+                  armedState = "unknown"
+                  notifyLocalArmedListeners(dbName, "unknown")
+                }
+                return table.mutate(request)
+              },
+            }
+          }
           if (!isSyncedTable(name)) return table
           const policy = TABLE_POLICIES[name]
           return {
             ...table,
             mutate(request): Promise<DBCoreMutateResponse> {
-              if (remoteTransactions.has(request.trans)) return table.mutate(request)
+              if (armedState === "disarmed" || remoteTransactions.has(request.trans)) {
+                return table.mutate(request)
+              }
               const psd = zones.PSD
               const zone: InZone = (fn) => zones.usePSD(psd, fn)
               let captured = captures.get(request.trans)
@@ -337,6 +468,11 @@ export function createAccountSyncCaptureMiddleware(): Middleware<DBCore> {
                   )) as AccountSyncCaptureState | undefined
                   // Another capture in this transaction may have read (and advanced) it meanwhile.
                   if (stored && !own.state) own.state = stored
+                  if (stored) {
+                    armedState = "armed"
+                  } else if (!own.state) {
+                    armedState = "disarmed"
+                  }
                 }
                 if (!own.state) return zone(() => table.mutate(request))
                 // Read whole-row and range-delete preimages before mutating,

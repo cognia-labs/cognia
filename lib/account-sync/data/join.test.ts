@@ -290,6 +290,12 @@ describe("summarizeLocalData and disarm", () => {
       { id: "m1", text: "Global", tags: [] },
       { id: "m2", text: "In a project", tags: [], projectId: "p1" },
     ] as never)
+    await a.db.promptPresets.put({
+      id: "pr-builtin",
+      name: "Default",
+      content: "x",
+      isBuiltIn: true,
+    } as never)
     await a.db.settings.put({
       id: "singleton",
       profile: { displayName: "Ada" },
@@ -298,9 +304,14 @@ describe("summarizeLocalData and disarm", () => {
       fontScale: "md",
     } as never)
     const summary = await summarizeLocalData(a.db)
-    expect(summary.counts).toMatchObject({ memories: 1, settings: 1, sessions: 0 })
+    expect(summary.counts).toMatchObject({
+      memories: 2,
+      promptPresets: 0,
+      settings: 1,
+      sessions: 0,
+    })
     // A setting of its own is held data, so a join asks (with a backup).
-    expect(summary.total).toBe(2)
+    expect(summary.total).toBe(3)
     expect(await a.db.accountSyncOutbox.count()).toBe(0)
     closeAll(devices)
   })

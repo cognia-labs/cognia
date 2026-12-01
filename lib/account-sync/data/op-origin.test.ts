@@ -89,6 +89,11 @@ describe("createOpOriginChecker", () => {
     const checker = createOpOriginChecker(registry)
     await checker.check(later)
     expect((await errorOf(checker.check(earlier))).message).toMatch(/backwards/)
+    expect(checker.snapshot()).toEqual({ [bId]: epoch + 1 })
+
+    // A fresh checker seeded with the persisted snapshot still blocks epoch rollback across rounds.
+    const nextRoundChecker = createOpOriginChecker(registry, checker.snapshot())
+    expect((await errorOf(nextRoundChecker.check(earlier))).message).toMatch(/backwards/)
     closeAll(devices)
   })
 })

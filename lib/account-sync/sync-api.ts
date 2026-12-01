@@ -24,7 +24,14 @@ import {
 import { deviceProofHeader, type DeviceKeys } from "@/lib/account-sync/crypto"
 import { createPlatformFetch } from "@/lib/network/platform-fetch"
 
-export type SyncApiErrorCode = SyncErrorCode | "signed_out" | "network" | "server"
+export type SyncApiErrorCode =
+  | SyncErrorCode
+  | "signed_out"
+  | "network"
+  | "server"
+  | "snapshot_required"
+  | "lease_held"
+  | "lease_lost"
 
 export class SyncApiError extends Error {
   constructor(
@@ -59,6 +66,55 @@ export interface PushView {
   deviceSeq: number
   firstSeq: number | null
   lastSeq: number | null
+}
+
+/** Phase 3b snapshot chunk metadata inside a signed snapshot manifest. */
+export interface SnapshotChunkDescriptor {
+  index: number
+  key?: string
+  size: number
+  sha256: string
+}
+
+/** Signed Phase 3b snapshot manifest committed to the sync service. */
+export interface SnapshotManifestView {
+  snapshotId: string
+  spaceId: string
+  upToSeq: number
+  epoch: number
+  schemaVer: number
+  minAckedSeq: number
+  createdBy: string
+  createdAt: number
+  chunks: SnapshotChunkDescriptor[]
+  sig: string
+}
+
+/** Phase 4 execution lease acquire / renew request & response payloads. */
+export interface LeaseAcquireBody {
+  resourceHash: string
+  holderDeviceId: string
+  ttlMs: number
+  pinnedDeviceId?: string
+}
+
+export interface LeaseAcquireView {
+  held: true
+  generation: number
+  expiresAt: number
+}
+
+export interface LeaseRenewBody {
+  resourceHash: string
+  holderDeviceId: string
+  generation: number
+  ttlMs: number
+}
+
+export interface LeaseReleaseBody {
+  resourceHash: string
+  holderDeviceId: string
+  generation: number
 }
 
 export interface SpaceInfo {
@@ -192,7 +248,8 @@ export class SyncApi {
     if (Number.isFinite(serverTime) && serverTime > 0) this.clockOffset = serverTime - this.now()
     const payload = (await response.json().catch(() => null)) as Record<string, unknown> | null
     if (response.ok) return payload as T
-    const code = typeof payload?.error === "string" ? (payload.error as SyncErrorCode) : undefined
+    const code =
+      typeof payload?.error === "string" ? (payload.error as SyncApiErrorCode) : undefined
     const message =
       typeof payload?.message === "string" ? payload.message : `HTTP ${response.status}`
     if (code === "clock_skew" && init.device && !retried)
@@ -212,21 +269,31 @@ export class SyncApi {
     return this.send("GET", "/v1/space")
   }
 
-  /** Every registry element after `after` (all pages). */
-  async registry(after = -1): Promise<unknown[]> {
+  /** Every registry element after `after` (all pages), alongside the reported head. */
+  async registryPage(
+    after = -1
+  ): Promise<{ entries: unknown[]; head: { seq: number; hash: string } | null | undefined }> {
     const elements: unknown[] = []
+    let head: { seq: number; hash: string } | null | undefined = undefined
     let cursor = after
     for (;;) {
-      const page = await this.send<{ entries: unknown[]; more: boolean }>(
-        "GET",
-        `/v1/registry${cursor >= 0 ? `?after=${cursor}` : ""}`
-      )
+      const page = await this.send<{
+        entries: unknown[]
+        head?: { seq: number; hash: string } | null
+        more: boolean
+      }>("GET", `/v1/registry${cursor >= 0 ? `?after=${cursor}` : ""}`)
       if (!Array.isArray(page?.entries))
         throw new SyncApiError("server", 200, "the registry answer is malformed")
+      if ("head" in page) head = page.head ?? null
       elements.push(...page.entries)
-      if (!page.more || page.entries.length === 0) return elements
+      if (!page.more || page.entries.length === 0) return { entries: elements, head }
       cursor = after + elements.length
     }
+  }
+
+  /** Every registry element after `after` (all pages). */
+  async registry(after = -1): Promise<unknown[]> {
+    return (await this.registryPage(after)).entries
   }
 
   genesis(
@@ -295,12 +362,147 @@ export class SyncApi {
   }
 
   /** Batches after `after`; with `waitS`, the server holds the answer until ops arrive or time runs out. */
-  async pullOps(device: Signer, after: number, waitS = 0): Promise<PullView> {
-    const query = waitS > 0 ? `?after=${after}&wait=${waitS}` : `?after=${after}`
-    const view = await this.send<PullView>("GET", `/v1/ops${query}`, { device })
+  async pullOps(device: Signer, after: number, waitS = 0, ackedSeq?: number): Promise<PullView> {
+    const params = new URLSearchParams({ after: String(after) })
+    if (waitS > 0) params.set("wait", String(waitS))
+    if (ackedSeq !== undefined && Number.isSafeInteger(ackedSeq) && ackedSeq >= 0) {
+      params.set("acked", String(ackedSeq))
+    }
+    const view = await this.send<PullView>("GET", `/v1/ops?${params.toString()}`, { device })
     if (!Array.isArray(view?.batches))
       throw new SyncApiError("server", 200, "the op log answer is malformed")
     return view
+  }
+
+  /** Phase 3b: fetch the latest committed snapshot manifest, or null if none exists / unsupported. */
+  async latestSnapshot(device: Signer): Promise<SnapshotManifestView | null> {
+    try {
+      const view = await this.send<{ snapshot: SnapshotManifestView | null }>(
+        "GET",
+        "/v1/snapshots/latest",
+        { device }
+      )
+      return view?.snapshot ?? null
+    } catch (error) {
+      if (error instanceof SyncApiError && (error.status === 404 || error.status === 501)) {
+        return null
+      }
+      throw error
+    }
+  }
+
+  /** Phase 3b: download one encrypted snapshot chunk as raw bytes. */
+  async fetchSnapshotChunk(device: Signer, snapshotId: string, index: number): Promise<Uint8Array> {
+    const token = await this.options.accessToken()
+    if (!token) throw new SyncApiError("signed_out", 401, "the official account is not signed in")
+    const path = `/v1/snapshots/${encodeURIComponent(snapshotId)}/chunks/${index}`
+    const headers: Record<string, string> = {
+      authorization: `Bearer ${token}`,
+      accept: "application/octet-stream",
+      [DEVICE_PROOF_HEADER]: await deviceProofHeader(device as DeviceKeys, {
+        spaceId: this.options.spaceId,
+        method: "GET",
+        path,
+        now: this.serverNow(),
+      }),
+    }
+    let response: Response
+    try {
+      response = await this.fetchImpl(new URL(path, this.options.baseUrl).href, {
+        method: "GET",
+        headers,
+      })
+    } catch (error) {
+      throw new SyncApiError(
+        "network",
+        0,
+        error instanceof Error ? error.message : "the sync service is unreachable"
+      )
+    }
+    if (!response.ok) {
+      throw new SyncApiError(
+        response.status >= 500 ? "server" : "bad_request",
+        response.status,
+        `HTTP ${response.status}`
+      )
+    }
+    return new Uint8Array(await response.arrayBuffer())
+  }
+
+  /** Phase 3b: upload one encrypted snapshot chunk while holding the compaction lease. */
+  async uploadSnapshotChunk(
+    device: Signer,
+    snapshotId: string,
+    index: number,
+    bytes: Uint8Array,
+    leaseGeneration: number
+  ): Promise<void> {
+    const token = await this.options.accessToken()
+    if (!token) throw new SyncApiError("signed_out", 401, "the official account is not signed in")
+    const path = `/v1/snapshots/${encodeURIComponent(snapshotId)}/chunks/${index}?generation=${leaseGeneration}`
+    const headers: Record<string, string> = {
+      authorization: `Bearer ${token}`,
+      "content-type": "application/octet-stream",
+      [DEVICE_PROOF_HEADER]: await deviceProofHeader(device as DeviceKeys, {
+        spaceId: this.options.spaceId,
+        method: "PUT",
+        path,
+        body: bytes,
+        now: this.serverNow(),
+      }),
+    }
+    let response: Response
+    try {
+      response = await this.fetchImpl(new URL(path, this.options.baseUrl).href, {
+        method: "PUT",
+        headers,
+        body: bytes.slice().buffer as ArrayBuffer,
+      })
+    } catch (error) {
+      throw new SyncApiError(
+        "network",
+        0,
+        error instanceof Error ? error.message : "the sync service is unreachable"
+      )
+    }
+    if (!response.ok) {
+      const payload = (await response.json().catch(() => null)) as Record<string, unknown> | null
+      const code =
+        typeof payload?.error === "string" ? (payload.error as SyncApiErrorCode) : undefined
+      throw new SyncApiError(
+        code ?? (response.status >= 500 ? "server" : "bad_request"),
+        response.status,
+        typeof payload?.message === "string" ? payload.message : `HTTP ${response.status}`
+      )
+    }
+  }
+
+  /** Phase 3b: atomically commit a signed snapshot manifest after all chunks are uploaded. */
+  commitSnapshot(
+    device: Signer,
+    snapshotId: string,
+    manifest: SnapshotManifestView,
+    leaseGeneration: number
+  ): Promise<{ ok: true }> {
+    return this.send("POST", `/v1/snapshots/${encodeURIComponent(snapshotId)}`, {
+      body: { manifest, generation: leaseGeneration },
+      device,
+    })
+  }
+
+  /** Phase 4: acquire a multi-host execution lease. */
+  acquireLease(device: Signer, body: LeaseAcquireBody): Promise<LeaseAcquireView> {
+    return this.send("POST", "/v1/leases/acquire", { body, device })
+  }
+
+  /** Phase 4: renew an active execution lease for its current generation. */
+  renewLease(device: Signer, body: LeaseRenewBody): Promise<LeaseAcquireView> {
+    return this.send("POST", "/v1/leases/renew", { body, device })
+  }
+
+  /** Phase 4: release a held execution lease. */
+  releaseLease(device: Signer, body: LeaseReleaseBody): Promise<{ ok: true }> {
+    return this.send("POST", "/v1/leases/release", { body, device })
   }
 
   socketTicket(device: Signer): Promise<{ ticket: string; expiresAt: number }> {

@@ -21,13 +21,18 @@ import {
 
 import {
   OpError,
-  decryptOpPayload,
+  buffer,
+  fromBase64Url,
+  fromUtf8,
   mergeDelete,
   mergeSettingProperties,
   mergeUpsert,
+  opAad,
   opKey,
   parseOp,
+  parseOpPayload,
   receiveHlc,
+  unpad,
   type ClockedValue,
   type FoldedRegistry,
   type HlcTime,
@@ -54,6 +59,7 @@ import type {
   AccountSyncCaptureState,
   AccountSyncCursorState,
   AccountSyncInboxRow,
+  AccountSyncOriginState,
   AccountSyncOutboxRow,
   SyncFieldClocksRow,
   SyncedTableName,
@@ -96,8 +102,94 @@ type Prepared =
   | { kind: "skip"; serverSeq: number }
   | { kind: "park"; serverSeq: number; op: Op; reason: AccountSyncInboxRow["reason"] }
   | { kind: "apply"; serverSeq: number; op: Op; payload: OpPayload }
+  | SnapshotStateItem
 
-async function prepare(deps: ApplyDeps, op: Op, serverSeq: number): Promise<Prepared> {
+/**
+ * One row (or settings key) of a snapshot's materialized state, as the upsert
+ * or delete that would rebuild it: its fields carry their own clocks, and
+ * `hlc` is the newest of them, which this device's clock catches up to.
+ */
+export interface SnapshotStateItem {
+  kind: "state"
+  payload: OpPayload
+  hlc: HlcTime
+}
+
+/**
+ * Minimum identity fields required before a remote upsert may resurrect a row
+ * that already carries a tombstone (prevents partial-field skeleton rows).
+ */
+const REQUIRED_RESURRECTION_FIELDS: Partial<Record<SyncedTableName, readonly string[]>> = {
+  sessions: ["title"],
+  messages: ["sessionId", "role", "parts"],
+  characters: ["name"],
+  skills: ["name"],
+  memories: ["text"],
+  projects: ["name"],
+  sessionFolders: ["name"],
+  promptPresets: ["name", "content"],
+  promptOverrides: ["promptId", "scope"],
+  chatTemplates: ["name", "body"],
+}
+
+function canResurrectRow(table: SyncedTableName, fields: Record<string, unknown>): boolean {
+  const required = REQUIRED_RESURRECTION_FIELDS[table]
+  if (!required) return true
+  return required.every((field) => fields[field] !== undefined && fields[field] !== null)
+}
+
+async function opDecryptKey(
+  cache: Map<number, Promise<CryptoKey>>,
+  epoch: number,
+  epochKey: Uint8Array,
+  spaceId: string
+): Promise<CryptoKey> {
+  let pending = cache.get(epoch)
+  if (!pending) {
+    pending = (async () => {
+      const raw = await opKey(epochKey, spaceId)
+      return crypto.subtle.importKey("raw", buffer(raw), "AES-GCM", false, ["decrypt"])
+    })()
+    cache.set(epoch, pending)
+  }
+  return pending
+}
+
+async function decryptWithCachedKey(
+  aesKey: CryptoKey,
+  spaceId: string,
+  op: Op
+): Promise<OpPayload> {
+  let plaintext: Uint8Array
+  try {
+    const decrypted = await crypto.subtle.decrypt(
+      {
+        name: "AES-GCM",
+        iv: buffer(fromBase64Url(op.nonce)),
+        additionalData: buffer(opAad(spaceId, op)),
+      },
+      aesKey,
+      buffer(fromBase64Url(op.ct))
+    )
+    plaintext = unpad(new Uint8Array(decrypted))
+  } catch {
+    throw new OpError("the op does not decrypt")
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(fromUtf8(plaintext))
+  } catch {
+    throw new OpError("the op payload is not JSON")
+  }
+  return parseOpPayload(parsed)
+}
+
+async function prepare(
+  deps: ApplyDeps,
+  op: Op,
+  serverSeq: number,
+  keyCache: Map<number, Promise<CryptoKey>>
+): Promise<Prepared> {
   if (op.deviceId === deps.deviceId) return { kind: "skip", serverSeq }
   if (op.schemaVer > SYNC_SCHEMA_VERSION) return { kind: "park", serverSeq, op, reason: "schema" }
   const key = deps.chain.get(op.epoch)
@@ -106,7 +198,8 @@ async function prepare(deps: ApplyDeps, op: Op, serverSeq: number): Promise<Prep
   await deps.origin.check(op)
   let payload: OpPayload
   try {
-    payload = await decryptOpPayload(await opKey(key, deps.spaceId), deps.spaceId, op)
+    const aesKey = await opDecryptKey(keyCache, op.epoch, key, deps.spaceId)
+    payload = await decryptWithCachedKey(aesKey, deps.spaceId, op)
   } catch (error) {
     if (error instanceof OpError)
       throw new OpIntegrityError(`op ${op.deviceId}/${op.deviceSeq}: ${error.message}`)
@@ -142,129 +235,13 @@ function mergeUnknown(
   return { unknown, changed }
 }
 
-async function markResend(db: CogniaDB, table: SyncedTableName, rowId: string, now: number) {
-  const queued = await db.accountSyncOutbox.get([table, rowId])
-  const row: AccountSyncOutboxRow = {
-    table,
-    rowId,
-    fields: queued && !queued.deleted ? queued.fields : [],
-    deleted: false,
-    resend: true,
-    mutationId: crypto.randomUUID(),
-    rev: (queued?.rev ?? 0) + 1,
-    since: queued?.since ?? now,
-  }
-  await db.accountSyncOutbox.put(row)
+function compositeKey(table: SyncedTableName, rowId: string): string {
+  return `${table}\u0000${rowId}`
 }
 
-async function applyRecord(db: CogniaDB, payload: OpPayload, now: number): Promise<boolean> {
-  const table = payload.t as SyncedTableName
-  const policy = TABLE_POLICIES[table]
-  const store = db.table(table)
-  // One read at a time: both tables are encrypted at rest, and each read holds
-  // the transaction open with `Dexie.waitFor` while it decrypts. Two holds at
-  // once in one transaction never settle (`lib/db/encrypted-content-middleware.ts`).
-  const row = (await store.get(payload.id)) as Record<string, unknown> | undefined
-  const held = (await db.syncFieldClocks.get([table, payload.id])) as SyncFieldClocksRow | undefined
-  const clocks: RowClocks | undefined = held
-  if (payload.k === "delete") {
-    const result = mergeDelete(row !== undefined, clocks, payload.at)
-    if (result.kind === "ignore") return false
-    if (result.kind === "survive") {
-      await db.syncFieldClocks.put({ ...held, ...result.clocks, table, rowId: payload.id })
-      await markResend(db, table, payload.id, now)
-      return false
-    }
-    if (row) await store.delete(payload.id)
-    await db.syncFieldClocks.put({ table, rowId: payload.id, ...result.clocks })
-    await db.accountSyncOutbox.delete([table, payload.id])
-    return row !== undefined
-  }
-  const known: Record<string, ClockedValue> = {}
-  const unknownIn: Record<string, ClockedValue> = {}
-  for (const [name, entry] of [...Object.entries(payload.u ?? {}), ...Object.entries(payload.f)]) {
-    const kind = policy.fields[name]
-    if (kind === "sync") known[name] = entry
-    else if (kind === undefined) unknownIn[name] = entry
-  }
-  const result = mergeUpsert(row !== undefined, clocks, known)
-  const { unknown, changed } = mergeUnknown(held?.unknown, unknownIn)
-  const next =
-    result.kind === "write"
-      ? rowWith(result.created ? { id: payload.id } : row!, result.fields)
-      : row
-  let joinedMarks = false
-  if (table === "messages" && next) {
-    const winner = next.metadata as Record<string, unknown> | undefined
-    const incoming = known.metadata?.[0] as Record<string, unknown> | undefined
-    const marks = mergePersonalMarks(
-      winner?.personalMarks as PersonalMarkV1[] | undefined,
-      incoming?.personalMarks as PersonalMarkV1[] | undefined
-    )
-    const metadata = preservePersonalMarkMetadata(
-      marks.length ? { ...winner, personalMarks: marks } : winner,
-      row?.metadata as Record<string, unknown> | undefined,
-      { rowExists: row !== undefined }
-    )
-    joinedMarks = JSON.stringify(metadata) !== JSON.stringify(winner)
-    next.metadata = metadata
-  }
-  if (next && (result.kind === "write" || joinedMarks)) await store.put(next)
-  if (result.kind === "write" || changed || joinedMarks) {
-    const base = result.kind === "write" ? result.clocks : (clocks ?? { fields: {} })
-    await db.syncFieldClocks.put({
-      ...base,
-      table,
-      rowId: payload.id,
-      ...(unknown && Object.keys(unknown).length > 0 ? { unknown } : {}),
-    })
-    if (joinedMarks) await markResend(db, table, payload.id, now)
-  }
-  return result.kind === "write" || joinedMarks
-}
-
-async function applySetting(db: CogniaDB, payload: OpPayload, now: number): Promise<boolean> {
-  if (payload.k !== "upsert" || !SYNCED_SETTINGS_KEYS.has(payload.id)) return false
-  if (SETTINGS_MERGED_BY_PROPERTY.has(payload.id)) return applySettingProperties(db, payload, now)
-  const entry = payload.f[SETTINGS_VALUE_FIELD]
-  if (!entry) return false
-  const held = await db.syncFieldClocks.get(["settings", payload.id])
-  const result = mergeUpsert(true, held, { [SETTINGS_VALUE_FIELD]: entry })
-  if (result.kind !== "write") return false
-  const current = ((await db.settings.get(SETTINGS_ROW_ID)) ?? { id: SETTINGS_ROW_ID }) as Record<
-    string,
-    unknown
-  >
-  // `updatedAt` moves so the companion data plane re-sends the row to paired phones.
-  await db.settings.put(
-    rowWith({ ...current, updatedAt: now }, { [payload.id]: entry[0] }) as never
-  )
-  await db.syncFieldClocks.put({ ...result.clocks, table: "settings", rowId: payload.id })
-  return true
-}
-
-/**
- * A key merged by property (protocol §9): property writes, and whole writes
- * (from this schema's clears or an older schema's whole values), by clock.
- */
-async function applySettingProperties(
-  db: CogniaDB,
-  payload: Extract<OpPayload, { k: "upsert" }>,
-  now: number
-): Promise<boolean> {
-  const current = ((await db.settings.get(SETTINGS_ROW_ID)) ?? { id: SETTINGS_ROW_ID }) as Record<
-    string,
-    unknown
-  >
-  const held = await db.syncFieldClocks.get(["settings", payload.id])
-  const result = mergeSettingProperties(current[payload.id], held, payload.f)
-  if (result.kind !== "write") return false
-  // `updatedAt` moves so the companion data plane re-sends the row to paired phones.
-  await db.settings.put(
-    rowWith({ ...current, updatedAt: now }, { [payload.id]: result.value }) as never
-  )
-  await db.syncFieldClocks.put({ ...result.clocks, table: "settings", rowId: payload.id })
-  return true
+function parseCompositeKey(key: string): [SyncedTableName, string] {
+  const sep = key.indexOf("\u0000")
+  return [key.slice(0, sep) as SyncedTableName, key.slice(sep + 1)]
 }
 
 /** Writes one batch, adds it to `result`, and announces what it changed once committed. */
@@ -282,61 +259,425 @@ async function write(
   if (batch.tables.size > 0) deps.onApplied?.(batch.tables)
 }
 
+/** Tables whose deletes paired phones learn about through `syncTombstones`. */
+export const COMPANION_TOMBSTONE_TABLES: ReadonlySet<string> = new Set([
+  "sessions",
+  "messages",
+  "characters",
+  "skills",
+  "memories",
+  "projects",
+  "sessionFolders",
+  "chatTemplates",
+])
+
+/** Every store a merge reads or writes; a caller's transaction must cover them all. */
+export function mergeStores(db: CogniaDB) {
+  return [
+    ...SYNCED_TABLES.map((table) => db.table(table)),
+    db.syncFieldClocks,
+    db.accountSyncOutbox,
+    db.accountSyncState,
+    db.accountSyncInbox,
+    db.syncTombstones,
+  ]
+}
+
 async function writeBatch(
   deps: ApplyDeps,
   prepared: readonly Prepared[],
   options: { cursorSeq?: number; fromInbox?: readonly number[] },
   result: ApplyResult
 ): Promise<void> {
-  const { db } = deps
-  const stores = [
-    ...SYNCED_TABLES.map((table) => db.table(table)),
-    db.syncFieldClocks,
-    db.accountSyncOutbox,
-    db.accountSyncState,
-    db.accountSyncInbox,
-  ]
-  await db.transaction("rw", stores, async (tx) => {
+  await deps.db.transaction("rw", mergeStores(deps.db), async (tx) => {
     markRemoteTransaction(tx.idbtrans)
-    const capture = (await db.accountSyncState.get("capture")) as
-      AccountSyncCaptureState | undefined
-    let clock: HlcTime | null = capture?.hlc ?? null
-    const now = deps.now()
-    for (const item of prepared) {
-      if (item.kind === "park") {
-        await db.accountSyncInbox.put({
-          serverSeq: item.serverSeq,
-          op: item.op,
-          reason: item.reason,
-          receivedAt: now,
-        })
-        result.parked++
-        continue
-      }
-      if (item.kind === "skip") continue
-      // A class switched off on this device is neither sent nor taken; turning
-      // it back on seeds it and pulls the account again (`engine.setClasses`).
-      if (capture && !classOn(capture, TABLE_POLICIES[item.payload.t as SyncedTableName])) continue
-      const wrote =
-        item.payload.t === "settings"
-          ? await applySetting(db, item.payload, now)
-          : await applyRecord(db, item.payload, now)
-      if (wrote) result.tables.add(item.payload.t as SyncedTableName)
-      result.applied++
-      clock = receiveHlc(clock, item.op.hlc, now)
+    await mergeInTransaction(deps, prepared, options, result)
+  })
+}
+
+/**
+ * Merge a snapshot's materialized state into this device's rows, field by
+ * field, exactly as the ops that built it would merge (protocol §8, §9).
+ * Runs inside the caller's transaction, which must cover {@link mergeStores}
+ * and be marked remote.
+ */
+export async function mergeSnapshotState(
+  deps: Pick<ApplyDeps, "db" | "spaceId" | "now">,
+  items: readonly SnapshotStateItem[],
+  result: ApplyResult
+): Promise<void> {
+  await mergeInTransaction(deps, items, {}, result)
+}
+
+async function mergeInTransaction(
+  deps: Pick<ApplyDeps, "db" | "spaceId" | "now">,
+  prepared: readonly Prepared[],
+  options: { cursorSeq?: number; fromInbox?: readonly number[] },
+  result: ApplyResult
+): Promise<void> {
+  const { db } = deps
+  const capture = (await db.accountSyncState.get("capture")) as AccountSyncCaptureState | undefined
+  let clock: HlcTime | null = capture?.hlc ?? null
+  const now = deps.now()
+
+  const inboxToPut: AccountSyncInboxRow[] = []
+  const activeOps: Extract<Prepared, { kind: "apply" | "state" }>[] = []
+  const idsByTable = new Map<SyncedTableName, Set<string>>()
+  const clockKeySet = new Map<string, [SyncedTableName, string]>()
+  const epochByDevice = new Map<string, number>()
+  let hasSettingsOps = false
+
+  for (const item of prepared) {
+    if (item.kind === "park") {
+      inboxToPut.push({
+        serverSeq: item.serverSeq,
+        op: item.op,
+        reason: item.reason,
+        receivedAt: now,
+      })
+      result.parked++
+      continue
     }
-    if (options.fromInbox?.length) await db.accountSyncInbox.bulkDelete([...options.fromInbox])
-    if (capture && clock) await db.accountSyncState.put({ ...capture, hlc: clock })
-    if (options.cursorSeq !== undefined) {
-      const cursor = (await db.accountSyncState.get("cursor")) as AccountSyncCursorState | undefined
-      await db.accountSyncState.put({
-        id: "cursor",
+    if (item.kind === "skip") continue
+    if (item.kind === "apply") {
+      const prevEpoch = epochByDevice.get(item.op.deviceId) ?? 0
+      if (item.op.epoch > prevEpoch) epochByDevice.set(item.op.deviceId, item.op.epoch)
+    }
+    // A class switched off on this device is neither sent nor taken; turning
+    // it back on seeds it and pulls the account again (`engine.setClasses`).
+    const table = item.payload.t as SyncedTableName
+    if (capture && !classOn(capture, TABLE_POLICIES[table])) continue
+    activeOps.push(item)
+    clockKeySet.set(compositeKey(table, item.payload.id), [table, item.payload.id])
+    if (table === "settings") {
+      hasSettingsOps = true
+    } else {
+      let ids = idsByTable.get(table)
+      if (!ids) {
+        ids = new Set()
+        idsByTable.set(table, ids)
+      }
+      ids.add(item.payload.id)
+    }
+  }
+
+  // Read one encrypted table at a time (sequentially): each read holds the
+  // transaction open with `Dexie.waitFor` while decrypting, and concurrent
+  // holds in one transaction deadlock `encrypted-content-middleware.ts`.
+  let settingsRow: Record<string, unknown> | undefined
+  if (hasSettingsOps) {
+    settingsRow = ((await db.settings.get(SETTINGS_ROW_ID)) ?? {
+      id: SETTINGS_ROW_ID,
+    }) as Record<string, unknown>
+  }
+  const rowsByTable = new Map<SyncedTableName, Map<string, Record<string, unknown> | undefined>>()
+  for (const [table, idSet] of idsByTable) {
+    const ids = [...idSet]
+    const fetched = (await db.table(table).bulkGet(ids)) as (Record<string, unknown> | undefined)[]
+    const map = new Map<string, Record<string, unknown> | undefined>()
+    for (let i = 0; i < ids.length; i++) map.set(ids[i]!, fetched[i])
+    rowsByTable.set(table, map)
+  }
+
+  const clockKeys = [...clockKeySet.values()]
+  const clocksMap = new Map<string, SyncFieldClocksRow | undefined>()
+  if (clockKeys.length > 0) {
+    const fetchedClocks = (await db.syncFieldClocks.bulkGet(clockKeys)) as (
+      SyncFieldClocksRow | undefined
+    )[]
+    for (let i = 0; i < clockKeys.length; i++) {
+      const [table, rowId] = clockKeys[i]!
+      clocksMap.set(compositeKey(table, rowId), fetchedClocks[i])
+    }
+  }
+
+  // Pure synchronous CRDT merge across the entire batch.
+  const dirtyRows = new Map<SyncedTableName, Set<string>>()
+  const deletedRows = new Map<SyncedTableName, Set<string>>()
+  const dirtyClocks = new Map<string, SyncFieldClocksRow>()
+  const outboxDeletes = new Set<string>()
+  const resendTargets = new Set<string>()
+  const tombstonesToWrite = new Map<string, { table: string; id: string; deletedAt: number }>()
+  let settingsDirty = false
+
+  const markRowDirty = (table: SyncedTableName, rowId: string) => {
+    deletedRows.get(table)?.delete(rowId)
+    tombstonesToWrite.delete(compositeKey(table, rowId))
+    let set = dirtyRows.get(table)
+    if (!set) {
+      set = new Set()
+      dirtyRows.set(table, set)
+    }
+    set.add(rowId)
+  }
+  const markRowDeleted = (table: SyncedTableName, rowId: string) => {
+    dirtyRows.get(table)?.delete(rowId)
+    let set = deletedRows.get(table)
+    if (!set) {
+      set = new Set()
+      deletedRows.set(table, set)
+    }
+    set.add(rowId)
+  }
+
+  for (const item of activeOps) {
+    const { payload } = item
+    const table = payload.t as SyncedTableName
+    const ck = compositeKey(table, payload.id)
+    let wrote = false
+
+    if (table === "settings") {
+      if (payload.k === "upsert" && SYNCED_SETTINGS_KEYS.has(payload.id) && settingsRow) {
+        const held = clocksMap.get(ck)
+        if (SETTINGS_MERGED_BY_PROPERTY.has(payload.id)) {
+          const merged = mergeSettingProperties(settingsRow[payload.id], held, payload.f)
+          if (merged.kind === "write") {
+            // `updatedAt` moves so the companion data plane re-sends the row to paired phones.
+            settingsRow = rowWith(
+              { ...settingsRow, updatedAt: now },
+              { [payload.id]: merged.value }
+            )
+            const nextClock: SyncFieldClocksRow = {
+              ...merged.clocks,
+              table: "settings",
+              rowId: payload.id,
+            }
+            clocksMap.set(ck, nextClock)
+            dirtyClocks.set(ck, nextClock)
+            settingsDirty = true
+            wrote = true
+          }
+        } else {
+          const entry = payload.f[SETTINGS_VALUE_FIELD]
+          if (entry) {
+            const merged = mergeUpsert(true, held, { [SETTINGS_VALUE_FIELD]: entry })
+            if (merged.kind === "write") {
+              settingsRow = rowWith({ ...settingsRow, updatedAt: now }, { [payload.id]: entry[0] })
+              const nextClock: SyncFieldClocksRow = {
+                ...merged.clocks,
+                table: "settings",
+                rowId: payload.id,
+              }
+              clocksMap.set(ck, nextClock)
+              dirtyClocks.set(ck, nextClock)
+              settingsDirty = true
+              wrote = true
+            }
+          }
+        }
+      }
+    } else {
+      const policy = TABLE_POLICIES[table]
+      const tableRows = rowsByTable.get(table)!
+      const row = tableRows.get(payload.id)
+      const held = clocksMap.get(ck)
+      const clocks: RowClocks | undefined = held
+
+      if (payload.k === "delete") {
+        const merged = mergeDelete(row !== undefined, clocks, payload.at)
+        if (merged.kind === "survive") {
+          const nextClock: SyncFieldClocksRow = {
+            ...held,
+            ...merged.clocks,
+            table,
+            rowId: payload.id,
+          }
+          clocksMap.set(ck, nextClock)
+          dirtyClocks.set(ck, nextClock)
+          outboxDeletes.delete(ck)
+          resendTargets.add(ck)
+        } else if (merged.kind === "delete") {
+          if (row !== undefined) {
+            tableRows.set(payload.id, undefined)
+            markRowDeleted(table, payload.id)
+            wrote = true
+          }
+          if (COMPANION_TOMBSTONE_TABLES.has(table)) {
+            tombstonesToWrite.set(ck, { table, id: payload.id, deletedAt: now })
+          }
+          const nextClock: SyncFieldClocksRow = {
+            table,
+            rowId: payload.id,
+            ...merged.clocks,
+          }
+          clocksMap.set(ck, nextClock)
+          dirtyClocks.set(ck, nextClock)
+          resendTargets.delete(ck)
+          outboxDeletes.add(ck)
+        }
+      } else {
+        const known: Record<string, ClockedValue> = {}
+        const unknownIn: Record<string, ClockedValue> = {}
+        for (const [name, entry] of [
+          ...Object.entries(payload.u ?? {}),
+          ...Object.entries(payload.f),
+        ]) {
+          const kind = policy.fields[name]
+          if (kind === "sync") known[name] = entry
+          else if (kind === undefined) unknownIn[name] = entry
+        }
+        const merged = mergeUpsert(row !== undefined, clocks, known)
+        // Skeleton-row guard (protocol §9 / Q4): never resurrect a tombstoned
+        // row from an incomplete partial upsert; wait for a complete resend.
+        const blockedSkeleton =
+          merged.kind === "write" &&
+          merged.created &&
+          clocks?.tombstone !== undefined &&
+          !canResurrectRow(table, merged.fields)
+
+        if (!blockedSkeleton) {
+          const { unknown, changed } = mergeUnknown(held?.unknown, unknownIn)
+          const next =
+            merged.kind === "write"
+              ? rowWith(
+                  merged.created
+                    ? table === "projects"
+                      ? {
+                          id: payload.id,
+                          roots: [],
+                          knowledgeBase: [],
+                          sessionIds: [],
+                          sessionCount: 0,
+                          messageCount: 0,
+                          lastAccessedAt: new Date(now),
+                        }
+                      : { id: payload.id }
+                    : row!,
+                  merged.fields
+                )
+              : row
+          let joinedMarks = false
+          if (table === "messages" && next) {
+            const winner = next.metadata as Record<string, unknown> | undefined
+            const incoming = known.metadata?.[0] as Record<string, unknown> | undefined
+            const marks = mergePersonalMarks(
+              winner?.personalMarks as PersonalMarkV1[] | undefined,
+              incoming?.personalMarks as PersonalMarkV1[] | undefined
+            )
+            const metadata = preservePersonalMarkMetadata(
+              marks.length ? { ...winner, personalMarks: marks } : winner,
+              row?.metadata as Record<string, unknown> | undefined,
+              { rowExists: row !== undefined }
+            )
+            joinedMarks = JSON.stringify(metadata) !== JSON.stringify(winner)
+            next.metadata = metadata
+          }
+          if (next && (merged.kind === "write" || joinedMarks)) {
+            tableRows.set(payload.id, next)
+            markRowDirty(table, payload.id)
+            wrote = true
+          }
+          if (merged.kind === "write" || changed || joinedMarks) {
+            const base = merged.kind === "write" ? merged.clocks : (clocks ?? { fields: {} })
+            const nextClock: SyncFieldClocksRow = {
+              ...base,
+              table,
+              rowId: payload.id,
+              ...(unknown && Object.keys(unknown).length > 0 ? { unknown } : {}),
+            }
+            clocksMap.set(ck, nextClock)
+            dirtyClocks.set(ck, nextClock)
+            if (joinedMarks) {
+              outboxDeletes.delete(ck)
+              resendTargets.add(ck)
+            }
+          }
+        }
+      }
+    }
+
+    if (wrote) result.tables.add(table)
+    result.applied++
+    clock = receiveHlc(clock, item.kind === "apply" ? item.op.hlc : item.hlc, now)
+  }
+
+  // Sequential grouped writes per table (strictly one encrypted table hold at a time).
+  for (const [table, ids] of deletedRows) {
+    if (ids.size > 0) await db.table(table).bulkDelete([...ids])
+  }
+  for (const [table, ids] of dirtyRows) {
+    if (ids.size === 0) continue
+    const tableRows = rowsByTable.get(table)!
+    const toPut: Record<string, unknown>[] = []
+    for (const id of ids) {
+      const value = tableRows.get(id)
+      if (value) toPut.push(value)
+    }
+    if (toPut.length > 0) await db.table(table).bulkPut(toPut)
+  }
+  if (settingsDirty && settingsRow) {
+    await db.settings.put(settingsRow as never)
+  }
+  if (dirtyClocks.size > 0) {
+    await db.syncFieldClocks.bulkPut([...dirtyClocks.values()])
+  }
+  if (tombstonesToWrite.size > 0) {
+    await db.syncTombstones.bulkPut([...tombstonesToWrite.values()] as never)
+  }
+  if (outboxDeletes.size > 0) {
+    await db.accountSyncOutbox.bulkDelete([...outboxDeletes].map(parseCompositeKey))
+  }
+  if (resendTargets.size > 0) {
+    const resendKeys = [...resendTargets].map(parseCompositeKey)
+    const existingOutbox = await db.accountSyncOutbox.bulkGet(resendKeys)
+    const resendRows: AccountSyncOutboxRow[] = resendKeys.map(([table, rowId], index) => {
+      const queued = existingOutbox[index]
+      return {
+        table,
+        rowId,
+        fields: queued && !queued.deleted ? queued.fields : [],
+        deleted: false,
+        resend: true,
+        mutationId: crypto.randomUUID(),
+        rev: (queued?.rev ?? 0) + 1,
+        since: queued?.since ?? now,
+        state: "pending",
+      }
+    })
+    await db.accountSyncOutbox.bulkPut(resendRows)
+  }
+  if (inboxToPut.length > 0) {
+    await db.accountSyncInbox.bulkPut(inboxToPut)
+  }
+  if (options.fromInbox?.length) {
+    await db.accountSyncInbox.bulkDelete([...options.fromInbox])
+  }
+
+  const stateRows: (AccountSyncCaptureState | AccountSyncCursorState | AccountSyncOriginState)[] =
+    []
+  if (capture && clock) stateRows.push({ ...capture, hlc: clock })
+  if (options.cursorSeq !== undefined) {
+    const cursor = (await db.accountSyncState.get("cursor")) as AccountSyncCursorState | undefined
+    stateRows.push({
+      id: "cursor",
+      spaceId: deps.spaceId,
+      deviceSeq: cursor?.spaceId === deps.spaceId ? cursor.deviceSeq : 0,
+      serverSeq: options.cursorSeq,
+    })
+  }
+  if (epochByDevice.size > 0) {
+    const storedOrigin = (await db.accountSyncState.get("origin")) as
+      AccountSyncOriginState | undefined
+    const mergedEpochs: Record<string, number> =
+      storedOrigin?.spaceId === deps.spaceId ? { ...storedOrigin.lastEpochByDevice } : {}
+    let originChanged = storedOrigin?.spaceId !== deps.spaceId
+    for (const [deviceId, epoch] of epochByDevice) {
+      if ((mergedEpochs[deviceId] ?? 0) < epoch) {
+        mergedEpochs[deviceId] = epoch
+        originChanged = true
+      }
+    }
+    if (originChanged) {
+      stateRows.push({
+        id: "origin",
         spaceId: deps.spaceId,
-        deviceSeq: cursor?.spaceId === deps.spaceId ? cursor.deviceSeq : 0,
-        serverSeq: options.cursorSeq,
+        lastEpochByDevice: mergedEpochs,
       })
     }
-  })
+  }
+  if (stateRows.length > 0) {
+    await db.accountSyncState.bulkPut(stateRows)
+  }
 }
 
 /** Applies pulled batches in order and moves the cursor past each. */
@@ -345,6 +686,7 @@ export async function applyBatches(
   batches: readonly PulledBatch[]
 ): Promise<ApplyResult> {
   const result: ApplyResult = { applied: 0, parked: 0, tables: new Set() }
+  const keyCache = new Map<number, Promise<CryptoKey>>()
   for (const batch of batches) {
     const prepared: Prepared[] = []
     for (let index = 0; index < batch.ops.length; index++) {
@@ -356,7 +698,7 @@ export async function applyBatches(
           throw new OpIntegrityError(`malformed op at ${batch.firstSeq + index}`)
         throw error
       }
-      prepared.push(await prepare(deps, op, batch.firstSeq + index))
+      prepared.push(await prepare(deps, op, batch.firstSeq + index, keyCache))
     }
     await write(deps, prepared, { cursorSeq: batch.lastSeq }, result)
   }
@@ -367,10 +709,11 @@ export async function applyBatches(
 export async function replayInbox(deps: ApplyDeps): Promise<ApplyResult> {
   const result: ApplyResult = { applied: 0, parked: 0, tables: new Set() }
   const parked = await deps.db.accountSyncInbox.orderBy("serverSeq").toArray()
+  const keyCache = new Map<number, Promise<CryptoKey>>()
   const ready: Prepared[] = []
   const done: number[] = []
   for (const row of parked) {
-    const prepared = await prepare(deps, row.op, row.serverSeq)
+    const prepared = await prepare(deps, row.op, row.serverSeq, keyCache)
     if (prepared.kind === "park") continue
     ready.push(prepared)
     done.push(row.serverSeq)

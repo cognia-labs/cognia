@@ -148,7 +148,7 @@ function ownSettingKeys(row: Record<string, unknown> | undefined): string[] {
   return [...SYNCED_SETTINGS_KEYS].filter((key) => holdsOwnSetting(key, row[key]))
 }
 
-/** How much synced data this device holds (built-ins and project memories do not count). */
+/** How much synced data this device holds (built-ins do not count). */
 export async function summarizeLocalData(db: CogniaDB): Promise<LocalDataSummary> {
   const counts = {} as Record<SyncedTableName, number>
   for (const table of RECORD_TABLES) {
@@ -226,6 +226,9 @@ async function arm(target: JoinTarget, options: { seed: boolean }): Promise<void
     }
     const cursor: AccountSyncCursorState = { id: "cursor", spaceId, serverSeq: 0, deviceSeq: 0 }
     await db.accountSyncState.bulkPut([state, cursor])
+    if (previous?.spaceId && previous.spaceId !== spaceId) {
+      await db.accountSyncState.delete("origin")
+    }
     await db.accountSyncInbox.clear()
   })
 }
@@ -407,7 +410,7 @@ export async function seedClass(target: JoinTarget, cls: keyof SyncClasses): Pro
 }
 
 /**
- * Removes this device's synced rows (built-ins and project memories stay) and
+ * Removes this device's synced rows (built-ins stay) and
  * everything queued for them, then arms with the cursor at the start, so the
  * next round pulls the whole account. Settings keep their values, but their
  * clocks go, so the account's values win.
@@ -439,6 +442,7 @@ export async function replaceWithAccount(target: JoinTarget): Promise<void> {
     await db.accountSyncInbox.clear()
   })
   await db.accountSyncState.delete("capture")
+  await db.accountSyncState.delete("origin")
   await arm(target, { seed: false })
 }
 

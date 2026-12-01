@@ -20,7 +20,8 @@ import { ACCOUNT_SYNC_POLL_MS, type PollResult } from "@/lib/account-sync/poll"
 import { officialSyncSession } from "@/lib/account-sync/sync-session"
 import { useAccountSyncStore } from "@/stores/account-sync/account-sync-store"
 
-import { useAccountSyncPoller } from "./use-account-sync-poller"
+import { ACCOUNT_SYNC_SOCKET_POLL_MS, useAccountSyncPoller } from "./use-account-sync-poller"
+import type { LockManagerLike } from "@/lib/account-sync/data/engine"
 
 const context = {} as AccountSyncContext
 const request = (requestId: string) =>
@@ -208,5 +209,116 @@ describe("useAccountSyncPoller", () => {
     await flush()
     expect(officialSyncSession).toHaveBeenCalled()
     expect(poll).toHaveBeenCalledWith(null)
+  })
+
+  it("elects a single polling leader across tabs via Web Locks", async () => {
+    const tails = new Map<string, Promise<void>>()
+    const locks: LockManagerLike = {
+      request(name, { signal }, callback) {
+        const before = tails.get(name) ?? Promise.resolve()
+        let release!: () => void
+        const held = new Promise<void>((resolve) => {
+          release = resolve
+        })
+        tails.set(
+          name,
+          before.then(() => held)
+        )
+        return before.then(async () => {
+          if (signal.aborted) {
+            release()
+            return
+          }
+          try {
+            await callback()
+          } finally {
+            release()
+          }
+        })
+      },
+    }
+    const pollA = jest.fn(async (): Promise<PollResult> => ({
+      view: { kind: "signed-out" },
+      incoming: [],
+    }))
+    const pollB = jest.fn(async (): Promise<PollResult> => ({
+      view: { kind: "signed-out" },
+      incoming: [],
+    }))
+    const first = renderHook(() =>
+      useAccountSyncPoller({
+        enabled: true,
+        notificationText: text,
+        poll: pollA,
+        resolveContext: async () => context,
+        locks,
+      })
+    )
+    renderHook(() =>
+      useAccountSyncPoller({
+        enabled: true,
+        notificationText: text,
+        poll: pollB,
+        resolveContext: async () => context,
+        locks,
+      })
+    )
+    await flush()
+    await act(async () => {
+      jest.advanceTimersByTime(0)
+    })
+    await flush()
+    expect(pollA).toHaveBeenCalledTimes(1)
+    expect(pollB).not.toHaveBeenCalled()
+
+    // Unmounting leader hands the lock to the waiting tab.
+    first.unmount()
+    await flush()
+    await act(async () => {
+      jest.advanceTimersByTime(0)
+    })
+    await flush()
+    expect(pollB).toHaveBeenCalledTimes(1)
+  })
+
+  it("backs off to 60s cadence while the data engine socket is live and no requests are pending", async () => {
+    useAccountSyncStore.getState().setEngineStatus({
+      kind: "running",
+      live: "socket",
+      pending: 0,
+      parked: { schema: 0, key: 0 },
+      lastSyncedAt: 1,
+      tooLarge: [],
+      error: null,
+      classes: { content: true, settings: true },
+    })
+    const poll = jest.fn(async (): Promise<PollResult> => ({
+      view: { kind: "signed-out" },
+      incoming: [],
+    }))
+    renderHook(() =>
+      useAccountSyncPoller({
+        enabled: true,
+        notificationText: text,
+        poll,
+        resolveContext: async () => context,
+        locks: null,
+      })
+    )
+    await act(async () => {
+      jest.advanceTimersByTime(0)
+    })
+    await flush()
+    expect(poll).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      jest.advanceTimersByTime(ACCOUNT_SYNC_POLL_MS)
+    })
+    await flush()
+    expect(poll).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      jest.advanceTimersByTime(ACCOUNT_SYNC_SOCKET_POLL_MS - ACCOUNT_SYNC_POLL_MS)
+    })
+    await flush()
+    expect(poll).toHaveBeenCalledTimes(2)
   })
 })

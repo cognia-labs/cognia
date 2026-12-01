@@ -134,7 +134,9 @@ function RunningState({ status, onSyncNow }: { status: Running; onSyncNow: () =>
         <p role="alert" className="text-xs text-destructive" data-testid="account-sync-data-error">
           {/empty device list|sync space was deleted|space_purged/i.test(status.error)
             ? t("spaceCleared")
-            : t("error", { message: status.error })}
+            : status.error === "clock_skew"
+              ? t("clockSkew")
+              : t("error", { message: status.error })}
         </p>
       ) : null}
       {status.parked.schema > 0 ? (
