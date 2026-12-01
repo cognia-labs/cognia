@@ -82,7 +82,15 @@ export interface PairView {
   invitation: string
   hasRelay: boolean
   expiresAtMs: number
+  /** Direct HTTPS URL used when pairing bypassed the Signaling Relay (D1.5). */
+  directUrl?: string
 }
+
+/** Optional non-Relay pairing path when the remote Host cannot reach a Signaling Relay. */
+export type PairFallback =
+  | { mode: "relay" }
+  | { mode: "direct_url"; url: string }
+  | { mode: "ephemeral_ssh_tunnel"; remotePort?: number }
 
 export type UnsupportedReason =
   | { cause: "windows" }
@@ -230,8 +238,15 @@ export function pairHost(input: {
   inspectionId: string
   plan: Exclude<PlanKind, "uninstall">
   deviceName: string
+  fallback?: PairFallback
 }): Promise<InstallerResult<PairView>> {
-  return call("host_installer_pair", input)
+  return call("host_installer_pair", {
+    sessionId: input.sessionId,
+    inspectionId: input.inspectionId,
+    plan: input.plan,
+    deviceName: input.deviceName,
+    ...(input.fallback ? { fallback: input.fallback } : {}),
+  })
 }
 
 export function uninstallHost(input: {

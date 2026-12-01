@@ -1,0 +1,14 @@
+{
+  "name": "@cognia/devtunnel-helper",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Session-scoped Microsoft Dev Tunnels / VS Code Tunnel NDJSON helper (ADR-0235 §2).",
+  "main": "./index.mjs",
+  "scripts": {
+    "test": "node --test ./index.test.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

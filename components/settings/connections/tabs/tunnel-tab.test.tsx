@@ -157,7 +157,10 @@ describe("TunnelTab", () => {
     fireEvent.click(screen.getByTestId("tunnel-start"))
     await waitFor(() => expect(screen.getByTestId("tunnel-conflict")).toBeInTheDocument())
     expect(screen.getByTestId("tunnel-conflict")).toHaveTextContent("https://127.0.0.1:27890")
-    expect(mockStart).toHaveBeenLastCalledWith(expect.any(String), undefined, { replace: false })
+    expect(mockStart).toHaveBeenLastCalledWith(expect.any(String), undefined, {
+      replace: false,
+      slot: "connectors",
+    })
     mockStart.mockResolvedValueOnce({
       kind: "started",
       info: { publicUrl: "https://new.trycloudflare.com", localUrl: "http://127.0.0.1:7891" },
@@ -166,7 +169,10 @@ describe("TunnelTab", () => {
     await waitFor(() =>
       expect(screen.getByTestId("tunnel-public-url")).toHaveTextContent("new.trycloudflare.com")
     )
-    expect(mockStart).toHaveBeenLastCalledWith(expect.any(String), undefined, { replace: true })
+    expect(mockStart).toHaveBeenLastCalledWith(expect.any(String), undefined, {
+      replace: true,
+      slot: "connectors",
+    })
     expect(screen.queryByTestId("tunnel-conflict")).toBeNull()
   })
 
@@ -249,7 +255,10 @@ describe("TunnelTab", () => {
       })
     )
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
-    expect(mockStart).toHaveBeenLastCalledWith(expect.any(String), undefined, { replace: true })
+    expect(mockStart).toHaveBeenLastCalledWith(expect.any(String), undefined, {
+      replace: true,
+      slot: "connectors",
+    })
     expect(screen.getByTestId("tunnel-stop")).toHaveFocus()
   })
 

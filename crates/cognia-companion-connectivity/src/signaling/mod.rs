@@ -17,6 +17,7 @@ pub mod datachannel_framing;
 pub mod envelope;
 pub mod peer;
 pub mod registration_store;
+pub mod relay_mux;
 
 use serde::{Deserialize, Serialize};
 use webrtc::peer_connection::RTCIceServer;

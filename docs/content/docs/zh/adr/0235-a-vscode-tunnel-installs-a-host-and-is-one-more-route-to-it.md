@@ -225,3 +225,9 @@ UI 复用现有组件：
 - **由 Host 持有密封的隧道凭据**来自行修复转发。暂时否决：为了桌面已能提供的便利，在远端机器上长期存放账号令牌。
 - **由远端自行下载归档。** 否决：多出第二个信任锚，并要求远端能访问更新服务。
 - **内嵌 `vscode.dev`。** 适合人工编辑，但不会给 Cognia 带来 Host，因此与本记录无关。
+
+## 2026-11-29 修订 — 开放 Host Installer、非 Relay 配对回退与 `services/devtunnel-helper`
+
+- **默认开放 Host Installer（`D1.5`）**：`lib/host-installer/feature-flag.ts` 默认开启（可通过 `NEXT_PUBLIC_COGNIA_HOST_INSTALLER=0|false|off` 关闭）。
+- **非 Relay 配对回退（`D1.5`）**：当远端 Host 返回 `relay_unavailable` 时，桌面配对支持局域网直连 URL 核销及临时 `ssh -L` 回环隧道回退（`HostedSshExec::start_ephemeral_loopback_forward`、`crates/cognia-host-installer/src/desktop.rs` 中的 `PairFallback` 与 `HostInstallFlow` 回退控件）。
+- **Dev Tunnels 助手与路由发布（`D1.5`）**：落地封闭 stdio NDJSON 助手 `services/devtunnel-helper`（凭据仅走 stdin）及 Rust 客户端 `crates/cognia-host-installer/src/devtunnel.rs`，并新增 `host.admin` RPC `companion_tunnel_route_{get,set,clear}`，将校验后的 `published_url` 持久化至 `tunnel-ingress.json` 并通过 `companion_endpoints.tunnelBaseUrl` 上报。

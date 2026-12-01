@@ -18,7 +18,7 @@ use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 
 use crate::desktop::{
     wall_clock_ms, InspectionView, InstallChoice, InstalledView, InstallerFailure,
-    InstallerSessions, OpenedView, PairView, ReleaseConfig,
+    InstallerSessions, OpenedView, PairFallback, PairView, ReleaseConfig,
 };
 use crate::session::{PlanKind, StageEvent, StageObserver};
 
@@ -133,13 +133,15 @@ pub async fn host_installer_pair<R: Runtime>(
     inspection_id: String,
     plan: PlanKind,
     device_name: String,
+    fallback: Option<PairFallback>,
 ) -> Result<PairView, InstallerFailure> {
     sessions
-        .pair(
+        .pair_with_fallback(
             &session_id,
             &inspection_id,
             plan,
             &device_name,
+            fallback,
             &observer(&app, &session_id),
         )
         .await

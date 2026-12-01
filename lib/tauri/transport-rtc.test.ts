@@ -1229,7 +1229,7 @@ describe("TransportRtc", () => {
     const offerIdx = sig.sent.findIndex((m) => m.kind === "rtc:offer")
     expect(helloIdx).toBeGreaterThanOrEqual(0)
     expect(offerIdx).toBeGreaterThan(helloIdx)
-    expect(sig.sent[helloIdx].body).toEqual({ deviceId: "dev-1", relay: true })
+    expect(sig.sent[helloIdx].body).toEqual({ deviceId: "dev-1", relay: true, relayMux: true })
     rtc.close()
   })
 
@@ -1849,8 +1849,11 @@ describe("TransportRtc", () => {
       const { rtc, sig, pcs } = makeRtc()
       const connect = rtc.connect()
       await new Promise((r) => setTimeout(r, 5))
-      // hello went out first and carries the relay opt-in.
-      expect(sig.sent[0]).toEqual({ kind: "hello", body: { deviceId: "dev-1", relay: true } })
+      // hello went out first and carries the relay + relayMux opt-in.
+      expect(sig.sent[0]).toEqual({
+        kind: "hello",
+        body: { deviceId: "dev-1", relay: true, relayMux: true },
+      })
       // ICE is in flight (P2P on by default) but nothing is open yet.
       expect(pcs).toHaveLength(1)
       expect(rtc.getState()).toBe("negotiating")
@@ -1866,6 +1869,38 @@ describe("TransportRtc", () => {
           m.kind === "data" && String((m.body as { text?: string }).text).includes("event-resume")
       )
       expect(resume).toBeDefined()
+      rtc.close()
+    })
+
+    it("opens bounded relayMux virtual channels for terminal, worker, and degraded RFB (D2.1)", async () => {
+      const { rtc, sig } = makeRtc()
+      const connect = rtc.connect()
+      await new Promise((r) => setTimeout(r, 5))
+      sig.emitEnvelope(envelope("hello", { deviceId: "host", relay: true, relayMux: true }, 1))
+      await connect
+
+      const term = rtc.getTerminalDataChannel()
+      expect(term).not.toBeNull()
+      expect(term?.label).toBe("cognia.terminal")
+
+      const rfb = rtc.openRfbDataChannel() as unknown as {
+        label: string
+        degradedRfb?: boolean
+        rfbFpsCap?: number
+      } | null
+      expect(rfb).not.toBeNull()
+      expect(rfb?.label).toBe("cognia.rfb")
+      expect(rfb?.degradedRfb).toBe(true)
+      expect(rfb?.rfbFpsCap).toBe(4)
+
+      const worker = rtc.openWorkerMuxChannel()
+      expect(worker).not.toBeNull()
+      expect(worker?.label).toBe("cognia.worker")
+
+      const muxOpens = sig.sent.filter(
+        (m) => m.kind === "data" && typeof (m.body as { mux?: unknown }).mux === "object"
+      )
+      expect(muxOpens.length).toBeGreaterThanOrEqual(3)
       rtc.close()
     })
 

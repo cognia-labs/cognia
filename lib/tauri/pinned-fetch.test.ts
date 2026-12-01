@@ -9,6 +9,7 @@ import {
   isPinnedRouteUnavailable,
   NativePinningUnavailableError,
   nativeSpkiPinningAttested,
+  pickTrustMode,
   pinnedFetch,
   sendsWithoutCorsPreflight,
   usesNativePinnedRoute,
@@ -300,6 +301,67 @@ describe("pinnedFetch", () => {
     expect(usesNativePinnedRoute(tunnel, "deadbeef")).toBe(false)
     await expect(isPinnedRouteUnavailable(tunnel, "deadbeef")).resolves.toBe(false)
     await expect(isPinnedRouteUnavailable(lan, undefined)).resolves.toBe(false)
+  })
+
+  it("uses system CA default trust mode for named Cloudflared tunnels and devtunnels.ms (G5)", async () => {
+    expect(
+      pickTrustMode("https://cognia.example.com/api/_rpc/x", true, {
+        tunnelBaseUrl: "https://cognia.example.com",
+      })
+    ).toBe("default")
+    expect(pickTrustMode("https://abc-27896.usw2.devtunnels.ms/api/_rpc/x", true)).toBe("default")
+    expect(
+      pickTrustMode("https://192.168.1.42:7890/api/_rpc/x", true, {
+        tunnelBaseUrl: "https://cognia.example.com",
+      })
+    ).toBe("pinned")
+
+    const request = jest.fn(async () => ({
+      data: '{"ok":true}',
+      status: 200,
+      headers: { "content-type": "application/json" },
+      url: "https://cognia.example.com/api/_rpc/x",
+    }))
+    ;(globalThis as unknown as { Capacitor?: unknown }).Capacitor = {
+      isNativePlatform: () => true,
+      Plugins: { CapacitorHttp: { request } },
+    }
+    const resp = await pinnedFetch("https://cognia.example.com/api/_rpc/x", {
+      serverFingerprint: "deadbeef",
+      tunnelBaseUrl: "https://cognia.example.com",
+    })
+    expect(resp.status).toBe(200)
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({ serverTrustMode: "default" }))
+    expect(
+      ((request.mock.calls[0] as unknown[] | undefined)?.[0] as Record<string, unknown> | undefined)
+        ?.serverFingerprint
+    ).toBeUndefined()
+  })
+
+  it("routes desktop SPKI-pinned HTTPS requests through companion_pinned_fetch instead of unpinned fetch (G5)", async () => {
+    const fetchSpy = jest.fn()
+    globalThis.fetch = fetchSpy as unknown as typeof fetch
+    const desktopInvoke = jest.fn(async () => ({
+      status: 200,
+      headers: [["content-type", "application/json"]] as Array<[string, string]>,
+      bodyBase64: btoa('{"pinned":true}'),
+    }))
+    const resp = await pinnedFetch("https://192.168.1.42:7890/api/_rpc/sessions_list", {
+      method: "POST",
+      headers: { Authorization: "Bearer tok" },
+      body: '{"args":{}}',
+      serverFingerprint: "deadbeef",
+      desktopInvoke,
+    })
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(desktopInvoke).toHaveBeenCalledWith("companion_pinned_fetch", {
+      request: expect.objectContaining({
+        url: "https://192.168.1.42:7890/api/_rpc/sessions_list",
+        method: "POST",
+        serverFingerprint: "deadbeef",
+      }),
+    })
+    expect(await resp.json()).toEqual({ pinned: true })
   })
 
   it("uses default trust mode for trycloudflare hosts", async () => {

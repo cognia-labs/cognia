@@ -39,6 +39,7 @@
 // CapacitorHttp shim — types + runtime detector are owned by the
 // connectivity layer so the LAN scanner, healthz probe, and this fetch
 // wrapper all speak the same plugin shape.
+import { isTauri } from "@/lib/platform/detect"
 import {
   getCapacitorHttp,
   requestCapacitorHttp,
@@ -108,9 +109,48 @@ export function nativeSpkiPinningAttested(
  * its await) entirely off Capacitor, where nothing is ever pinned, and for
  * tunnel hosts, which present a publicly trusted certificate.
  */
-export function usesNativePinnedRoute(url: string, serverFingerprint: string | undefined): boolean {
+export interface TrustModeOptions {
+  /** Host-reported public-CA tunnel origin (e.g. named Cloudflared tunnel or Dev Tunnel). */
+  tunnelBaseUrl?: string | null
+}
+
+function sameOrigin(a: string, b: string): boolean {
+  try {
+    return new URL(a).origin === new URL(b).origin
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Whether `url` terminates TLS at a publicly trusted tunnel CA (ADR-0235):
+ * - Quick Cloudflared tunnels (`*.trycloudflare.com`)
+ * - Microsoft Dev Tunnels / VS Code Tunnels (`*.devtunnels.ms`)
+ * - Any Host-reported `tunnelBaseUrl` (including custom-domain named Cloudflared tunnels)
+ */
+export function isPublicCaTunnelUrl(url: string, tunnelBaseUrl?: string | null): boolean {
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol !== "https:") return false
+    if (/\.(?:trycloudflare\.com|devtunnels\.ms)$/i.test(parsed.hostname)) {
+      return true
+    }
+    if (tunnelBaseUrl && sameOrigin(url, tunnelBaseUrl)) {
+      return true
+    }
+  } catch {
+    return false
+  }
+  return false
+}
+
+export function usesNativePinnedRoute(
+  url: string,
+  serverFingerprint: string | undefined,
+  options?: TrustModeOptions
+): boolean {
   if (!getCapacitorHttp()) return false
-  return pickTrustMode(url, Boolean(serverFingerprint)) === "pinned"
+  return pickTrustMode(url, Boolean(serverFingerprint), options) === "pinned"
 }
 
 /**
@@ -143,18 +183,20 @@ export function sendsWithoutCorsPreflight(url: string): boolean {
  */
 export async function isPinnedRouteUnavailable(
   url: string,
-  serverFingerprint: string | undefined
+  serverFingerprint: string | undefined,
+  options?: TrustModeOptions
 ): Promise<boolean> {
-  if (!usesNativePinnedRoute(url, serverFingerprint)) return false
+  if (!usesNativePinnedRoute(url, serverFingerprint, options)) return false
   return !(await nativeSpkiPinningAttested())
 }
 
-function pickTrustMode(
+export function pickTrustMode(
   url: string,
-  hasPinnedFingerprint: boolean
+  hasPinnedFingerprint: boolean,
+  options?: TrustModeOptions
 ): "default" | "self-signed" | "pinned" {
-  // Tunnel hosts get Cloudflare's real cert — standard validation.
-  if (/\.trycloudflare\.com$/i.test(new URL(url).hostname)) {
+  // Public-CA tunnel hosts present a publicly trusted certificate — use OS CA validation.
+  if (isPublicCaTunnelUrl(url, options?.tunnelBaseUrl)) {
     return "default"
   }
   return hasPinnedFingerprint ? "pinned" : "default"
@@ -166,29 +208,181 @@ export interface PinnedFetchInit extends Omit<RequestInit, "body"> {
   binaryResponse?: boolean
   /** Pinned SHA-256 SPKI fingerprint (lower-case hex) from the pair payload. */
   serverFingerprint?: string
+  /** Host-reported public-CA tunnel origin (ADR-0235) for trust-mode selection. */
+  tunnelBaseUrl?: string | null
+  /** Test seam for desktop Rust SPKI-pinned HTTP invocation. */
+  desktopInvoke?: (
+    cmd: string,
+    args: Record<string, unknown>
+  ) => Promise<DesktopPinnedFetchResponse>
+}
+
+export interface DesktopPinnedFetchResponse {
+  status: number
+  headers: Array<[string, string]>
+  bodyBase64: string
+}
+
+function encodeBytesBase64(bytes: Uint8Array): string {
+  let binary = ""
+  const stride = 0x8000
+  for (let i = 0; i < bytes.length; i += stride) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + stride))
+  }
+  return btoa(binary)
+}
+
+function decodeBase64Bytes(encoded: string): Uint8Array {
+  if (!encoded) return new Uint8Array(0)
+  const binary = atob(encoded)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i)
+  }
+  return bytes
+}
+
+function flattenHeaders(headers: HeadersInit | undefined): Array<[string, string]> {
+  if (!headers) return []
+  const pairs: Array<[string, string]> = []
+  if (headers instanceof Headers) {
+    headers.forEach((value, key) => pairs.push([key, value]))
+  } else if (Array.isArray(headers)) {
+    for (const [key, value] of headers) pairs.push([key, value])
+  } else {
+    for (const [key, value] of Object.entries(headers)) {
+      if (value !== undefined) pairs.push([key, String(value)])
+    }
+  }
+  return pairs
+}
+
+async function serializeDesktopBody(
+  url: string,
+  init: PinnedFetchInit
+): Promise<{ bodyBase64?: string; extraContentType?: string }> {
+  const { body } = init
+  if (body === undefined || body === null) return {}
+  if (typeof body === "string") {
+    return { bodyBase64: encodeBytesBase64(new TextEncoder().encode(body)) }
+  }
+  if (body instanceof ArrayBuffer) {
+    return { bodyBase64: encodeBytesBase64(new Uint8Array(body)) }
+  }
+  if (ArrayBuffer.isView(body)) {
+    return {
+      bodyBase64: encodeBytesBase64(new Uint8Array(body.buffer, body.byteOffset, body.byteLength)),
+    }
+  }
+  if (typeof Blob !== "undefined" && body instanceof Blob) {
+    const buf = new Uint8Array(await body.arrayBuffer())
+    return {
+      bodyBase64: encodeBytesBase64(buf),
+      ...(body.type ? { extraContentType: body.type } : {}),
+    }
+  }
+  const req = new Request(url, { method: init.method ?? "POST", body })
+  const buf = new Uint8Array(await req.arrayBuffer())
+  return {
+    bodyBase64: encodeBytesBase64(buf),
+    ...(req.headers.get("content-type")
+      ? { extraContentType: req.headers.get("content-type")! }
+      : {}),
+  }
+}
+
+async function desktopPinnedFetch(
+  url: string,
+  init: PinnedFetchInit,
+  serverFingerprint: string
+): Promise<Response> {
+  const method = (init.method ?? "GET").toUpperCase()
+  const headers = flattenHeaders(init.headers)
+  const serialized = await serializeDesktopBody(url, init)
+  if (
+    serialized.extraContentType &&
+    !headers.some(([name]) => name.toLowerCase() === "content-type")
+  ) {
+    headers.push(["content-type", serialized.extraContentType])
+  }
+  const invoke =
+    init.desktopInvoke ??
+    (async (cmd: string, args: Record<string, unknown>) => {
+      const { localTransport } = await import("./transport-instance")
+      return localTransport.call<DesktopPinnedFetchResponse>(cmd, args)
+    })
+  const resp = await waitForCapacitorResult(
+    () =>
+      invoke("companion_pinned_fetch", {
+        request: {
+          url,
+          method,
+          headers,
+          ...(serialized.bodyBase64 !== undefined ? { bodyBase64: serialized.bodyBase64 } : {}),
+          serverFingerprint,
+          timeoutMs: 30_000,
+        },
+      }),
+    { signal: init.signal, timeoutMs: 30_000 }
+  )
+  const headerMap: Record<string, string> = {}
+  for (const [k, v] of resp.headers) {
+    headerMap[k] = v
+  }
+  const rawBytes =
+    resp.status === 204 || resp.status === 304 || method === "HEAD"
+      ? new Uint8Array(0)
+      : decodeBase64Bytes(resp.bodyBase64)
+  return buildResponseLike(
+    resp.status,
+    headerMap,
+    init.binaryResponse ? rawBytes : new TextDecoder().decode(rawBytes)
+  )
 }
 
 /**
- * Fetch wrapper that uses CapacitorHttp on native platforms (with the right
- * `serverTrustMode`) and falls through to the platform `fetch` elsewhere.
+ * Fetch wrapper that enforces SPKI pinning on both Capacitor (`CapacitorHttp`)
+ * and Desktop Tauri (Rust `companion_pinned_fetch` over `rustls`), uses system
+ * CA validation for public-CA tunnels (quick/named Cloudflared & Dev Tunnels),
+ * and falls through to platform `fetch` elsewhere.
  *
  * Returns a standard `Response` so the caller code shape is unchanged.
  */
 export async function pinnedFetch(url: string, init: PinnedFetchInit = {}): Promise<Response> {
   if (init.signal?.aborted)
     throw init.signal.reason ?? new DOMException("Request aborted", "AbortError")
+  const trustMode = pickTrustMode(url, Boolean(init.serverFingerprint), {
+    tunnelBaseUrl: init.tunnelBaseUrl,
+  })
   const cap = getCapacitorHttp()
   if (!cap) {
-    // Web / dev / fallback path — strip the non-standard option before
+    // Desktop Tauri enforces SPKI pinning through the native Rust proxy rather
+    // than silently stripping `serverFingerprint` to unpinned WebView `fetch()`.
+    if (
+      trustMode === "pinned" &&
+      init.serverFingerprint &&
+      /^https:\/\//i.test(url) &&
+      (init.desktopInvoke !== undefined || isTauri())
+    ) {
+      return desktopPinnedFetch(url, init, init.serverFingerprint)
+    }
+    // Web / dev / public-CA tunnel path — strip non-standard options before
     // delegating to platform fetch.
-    const { serverFingerprint: _unused, binaryResponse: _binaryResponse, ...standard } = init
+    const {
+      serverFingerprint: _unused,
+      binaryResponse: _binaryResponse,
+      tunnelBaseUrl: _tunnelBaseUrl,
+      desktopInvoke: _desktopInvoke,
+      ...standard
+    } = init
     void _binaryResponse
     void _unused
+    void _tunnelBaseUrl
+    void _desktopInvoke
     return fetch(url, standard)
   }
 
   const method = (init.method ?? "GET").toUpperCase() as CapacitorHttpRequest["method"]
-  const trustMode = pickTrustMode(url, Boolean(init.serverFingerprint))
   if (trustMode === "pinned") {
     const attested = await waitForCapacitorResult(() => nativeSpkiPinningAttested(cap), {
       signal: init.signal,

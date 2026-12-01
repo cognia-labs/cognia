@@ -1,16 +1,11 @@
 /**
  * Whether this build offers installing a Cognia Host on a machine
- * (ADR-0235 P5): the "Install a Cognia Host" action on a saved SSH host and
- * the "This machine" controls of a Host installed that way.
+ * (ADR-0235 P5 / D1.5): the "Install a Cognia Host" action on a saved SSH host
+ * and the "This machine" controls of a Host installed that way.
  *
- * DORMANT BY DEFAULT until the real-machine smoke passes (install, pair, a
- * chat turn over the relay, uninstall). It is on when
- * `NEXT_PUBLIC_COGNIA_HOST_INSTALLER` is `1`/`true`/`on`, and in `next dev`
- * unless that variable says `0`/`false`/`off`. With the flag off nothing
- * opens a bootstrap session: the SSH host card says the installer is "not in
- * this build" in place of the action (`SshHostInstallEntry`), and
- * `feature-flag.test.ts` and that entry's test pin it. The native commands
- * stay registered; only this UI reaches them.
+ * Enabled by default so desktop builds expose one-click Host installation out
+ * of the box (D1.5). Can still be explicitly disabled at build time via
+ * `NEXT_PUBLIC_COGNIA_HOST_INSTALLER=0|false|off` (kill-switch).
  */
 
 export interface HostInstallerFlagEnv {
@@ -25,7 +20,7 @@ function buildEnv(): HostInstallerFlagEnv {
 
 export function hostInstallerEnabled(env: HostInstallerFlagEnv = buildEnv()): boolean {
   const flag = env.flag?.trim().toLowerCase()
-  if (flag === "1" || flag === "true" || flag === "on") return true
   if (flag === "0" || flag === "false" || flag === "off") return false
-  return env.nodeEnv === "development"
+  if (flag === "1" || flag === "true" || flag === "on") return true
+  return true
 }

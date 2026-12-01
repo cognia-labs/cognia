@@ -225,3 +225,19 @@ The feature is behind a local flag, off by default, until Phase 5 passes its smo
 - **The Host holding a sealed tunnel credential** to repair its own forward. Rejected for now: it puts a long-lived account token on the remote machine for a convenience the desktop already provides.
 - **Remote download of the archive.** Rejected: a second trust anchor, and it requires the remote to reach the update service.
 - **Embedding `vscode.dev`.** Useful for manual editing, but it gives Cognia no Host, so it is independent of this record.
+
+## 2026-11-29 amendment — Host Installer un-gated, non-Relay pairing fallback, and `services/devtunnel-helper`
+
+- **Host Installer enabled by default (`D1.5`)**: `lib/host-installer/feature-flag.ts`
+  defaults to enabled (opt-out via `NEXT_PUBLIC_COGNIA_HOST_INSTALLER=0|false|off`).
+- **Non-Relay pairing fallback (`D1.5`)**: When a Host reports
+  `relay_unavailable`, desktop pairing supports direct LAN URL redemption and an
+  ephemeral `ssh -L` loopback forward (`HostedSshExec::start_ephemeral_loopback_forward`,
+  `PairFallback` in `crates/cognia-host-installer/src/desktop.rs`, and fallback
+  controls in `HostInstallFlow`).
+- **Dev Tunnels helper & route publishing (`D1.5`)**: Implemented the closed
+  stdio NDJSON helper `services/devtunnel-helper` (with stdin-only token passing
+  and Rust client `crates/cognia-host-installer/src/devtunnel.rs`) plus
+  `host.admin` RPCs `companion_tunnel_route_{get,set,clear}` persisting
+  validated `published_url` (`*.devtunnels.ms` / `*.trycloudflare.com`) in
+  `tunnel-ingress.json` and reporting it via `companion_endpoints.tunnelBaseUrl`.

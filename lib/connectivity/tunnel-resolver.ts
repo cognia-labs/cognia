@@ -71,9 +71,13 @@ export function parseTunnelBusy(message: string): TunnelInfo | null {
   return match ? { localUrl: match[1], publicUrl: match[2] } : null
 }
 
+export type TunnelSlot = "companion" | "connectors"
+
 export interface StartTunnelOptions {
-  /** Take over a tunnel that is exposing another origin. */
+  /** Take over a tunnel that is exposing another origin within the same slot. */
   replace?: boolean
+  /** Independent cloudflared slot (`companion` by default; `connectors` for webhook ingress). */
+  slot?: TunnelSlot
 }
 
 export async function startTunnel(
@@ -87,6 +91,7 @@ export async function startTunnel(
     const info = await invoker.invoke<TunnelInfo>("companion_tunnel_start", {
       localUrl,
       replace: options.replace === true,
+      ...(options.slot ? { slot: options.slot } : {}),
     })
     return { kind: "started", info }
   } catch (err: unknown) {
@@ -125,12 +130,17 @@ export async function probeTunnel(
 }
 
 export async function stopTunnel(
-  loader: () => Promise<TauriInvoker | null> = tauriInvoker
+  loader: () => Promise<TauriInvoker | null> = tauriInvoker,
+  slot?: TunnelSlot
 ): Promise<{ kind: "stopped" } | { kind: "unsupported" }> {
   const invoker = await loader()
   if (!invoker) return { kind: "unsupported" }
   try {
-    await invoker.invoke("companion_tunnel_stop")
+    if (slot) {
+      await invoker.invoke("companion_tunnel_stop", { slot })
+    } else {
+      await invoker.invoke("companion_tunnel_stop")
+    }
   } catch {
     // Stop is best-effort.
   }
@@ -138,12 +148,15 @@ export async function stopTunnel(
 }
 
 export async function getTunnelInfo(
-  loader: () => Promise<TauriInvoker | null> = tauriInvoker
+  loader: () => Promise<TauriInvoker | null> = tauriInvoker,
+  slot?: TunnelSlot
 ): Promise<TunnelInfo | null> {
   const invoker = await loader()
   if (!invoker) return null
   try {
-    return await invoker.invoke<TunnelInfo | null>("companion_tunnel_current")
+    return slot
+      ? await invoker.invoke<TunnelInfo | null>("companion_tunnel_current", { slot })
+      : await invoker.invoke<TunnelInfo | null>("companion_tunnel_current")
   } catch {
     return null
   }

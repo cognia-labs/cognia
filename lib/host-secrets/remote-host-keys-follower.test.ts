@@ -20,6 +20,7 @@ import {
   resetRemoteHostKeysForTests,
   setRemoteHostKeyedProviders,
 } from "./remote-host-keys"
+import { useRemoteHostStore } from "@/stores/remote-host/remote-host-store"
 
 let mockConfig: { targetId?: string } | null = null
 let mockActive: { accountId: string; targetId: string } | null = null
@@ -27,6 +28,7 @@ let mockActive: { accountId: string; targetId: string } | null = null
 afterEach(() => {
   resetRemoteHostKeysForTests()
   __resetRuntimeSnapshotForTesting()
+  useRemoteHostStore.setState({ hosts: [], activeHostId: null })
   mockConfig = null
   mockActive = null
 })
@@ -197,6 +199,47 @@ describe("followRemoteHostKeys", () => {
     })
     await settle()
     expect(listProviders).toHaveBeenCalledTimes(1)
+    follower.stop()
+  })
+
+  it("follows desktop remote-host switches via useRemoteHostStore once ready (G9)", async () => {
+    const listProviders = jest.fn().mockResolvedValue(["anthropic", "openai"])
+    const follower = followRemoteHostKeys({ listProviders })
+    await follower.ready
+    expect(listProviders).not.toHaveBeenCalled()
+
+    // Connecting state waits before querying secrets.
+    useRemoteHostStore.setState({
+      activeHostId: "host-desktop-remote",
+      hosts: [
+        {
+          id: "host-desktop-remote",
+          label: "GPU Box",
+          config: { baseUrl: "https://gpu.example:27890" } as never,
+          credentialRef: "remote-host:host-desktop-remote",
+          addedAt: 1,
+          connectionState: "connecting",
+        },
+      ],
+    })
+    await settle()
+    expect(drivenPairedHostId()).toBe("host-desktop-remote")
+    expect(listProviders).not.toHaveBeenCalled()
+
+    // Transition to ready triggers a provider key refresh.
+    useRemoteHostStore.setState((state) => ({
+      hosts: state.hosts.map((h) =>
+        h.id === "host-desktop-remote" ? { ...h, connectionState: "ready" as const } : h
+      ),
+    }))
+    await settle()
+    expect(listProviders).toHaveBeenCalledWith("host-desktop-remote")
+    expect([...remoteHostKeyedProviders()].sort()).toEqual(["anthropic", "openai"])
+
+    // Deactivating clears the remote host keys immediately.
+    useRemoteHostStore.setState({ activeHostId: null })
+    await settle()
+    expect(remoteHostKeyedProviders().size).toBe(0)
     follower.stop()
   })
 })

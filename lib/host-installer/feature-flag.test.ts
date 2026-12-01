@@ -1,22 +1,19 @@
 import { hostInstallerEnabled } from "./feature-flag"
 
 describe("hostInstallerEnabled", () => {
-  it("is off in a production build unless the build turns it on", () => {
-    expect(hostInstallerEnabled({ nodeEnv: "production" })).toBe(false)
-    expect(hostInstallerEnabled({ flag: "", nodeEnv: "production" })).toBe(false)
+  it("is enabled by default across builds unless explicitly disabled (D1.5)", () => {
+    expect(hostInstallerEnabled({ nodeEnv: "production" })).toBe(true)
+    expect(hostInstallerEnabled({ flag: "", nodeEnv: "production" })).toBe(true)
     expect(hostInstallerEnabled({ flag: "1", nodeEnv: "production" })).toBe(true)
     expect(hostInstallerEnabled({ flag: " ON ", nodeEnv: "production" })).toBe(true)
-    expect(hostInstallerEnabled({ flag: "true", nodeEnv: "test" })).toBe(true)
-  })
-
-  it("is on in next dev unless switched off", () => {
     expect(hostInstallerEnabled({ nodeEnv: "development" })).toBe(true)
-    expect(hostInstallerEnabled({ flag: "0", nodeEnv: "development" })).toBe(false)
-    expect(hostInstallerEnabled({ flag: "off", nodeEnv: "development" })).toBe(false)
+    expect(hostInstallerEnabled({ nodeEnv: "test" })).toBe(true)
+    expect(hostInstallerEnabled()).toBe(true)
   })
 
-  it("is off under test unless a test turns it on", () => {
-    expect(hostInstallerEnabled({ nodeEnv: "test" })).toBe(false)
-    expect(hostInstallerEnabled()).toBe(false)
+  it("honors an explicit kill-switch flag (0 / false / off)", () => {
+    expect(hostInstallerEnabled({ flag: "0", nodeEnv: "production" })).toBe(false)
+    expect(hostInstallerEnabled({ flag: "false", nodeEnv: "production" })).toBe(false)
+    expect(hostInstallerEnabled({ flag: " OFF ", nodeEnv: "development" })).toBe(false)
   })
 })

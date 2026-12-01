@@ -178,6 +178,49 @@ describe("addHost", () => {
     expect(host.config.baseUrl).toBe("https://box.example:27890")
   })
 
+  it("deduplicates by stable targetId across DHCP IP changes and avoids loopback collisions (G9)", () => {
+    const store = useRemoteHostStore.getState()
+    const first = store.addHost({
+      label: "Office Linux",
+      config: makeConfig({
+        baseUrl: "https://192.168.1.10:27890",
+        targetId: "stable-host-a",
+        serverFingerprint: "sha256:fp-a",
+      }),
+    })
+    // Same targetId on a new DHCP IP updates the existing record instead of duplicating.
+    const moved = useRemoteHostStore.getState().addHost({
+      config: makeConfig({
+        baseUrl: "https://192.168.1.99:27890",
+        targetId: "stable-host-a",
+        serverFingerprint: "sha256:fp-a",
+      }),
+    })
+    expect(moved.id).toBe(first.id)
+    expect(moved.config.baseUrl).toBe("https://192.168.1.99:27890")
+    expect(useRemoteHostStore.getState().hosts).toHaveLength(1)
+
+    // Two distinct hosts forwarded through the same loopback port stay separate.
+    const tunA = useRemoteHostStore.getState().addHost({
+      label: "Tunnel A",
+      config: makeConfig({
+        baseUrl: "https://127.0.0.1:27890",
+        targetId: "stable-host-b",
+        serverFingerprint: "sha256:fp-b",
+      }),
+    })
+    const tunB = useRemoteHostStore.getState().addHost({
+      label: "Tunnel B",
+      config: makeConfig({
+        baseUrl: "https://127.0.0.1:27890",
+        targetId: "stable-host-c",
+        serverFingerprint: "sha256:fp-c",
+      }),
+    })
+    expect(tunA.id).not.toBe(tunB.id)
+    expect(useRemoteHostStore.getState().hosts).toHaveLength(3)
+  })
+
   it("never persists device or signaling private keys to localStorage", () => {
     useRemoteHostStore.getState().addHost({
       config: makeConfig({

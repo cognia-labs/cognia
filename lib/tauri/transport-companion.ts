@@ -1029,8 +1029,12 @@ export class CompanionTransport implements Transport {
     )
     if (
       devicePlane &&
-      usesNativePinnedRoute(config.baseUrl, config.serverFingerprint) &&
-      (await isPinnedRouteUnavailable(config.baseUrl, config.serverFingerprint))
+      usesNativePinnedRoute(config.baseUrl, config.serverFingerprint, {
+        tunnelBaseUrl: config.tunnelBaseUrl,
+      }) &&
+      (await isPinnedRouteUnavailable(config.baseUrl, config.serverFingerprint, {
+        tunnelBaseUrl: config.tunnelBaseUrl,
+      }))
     ) {
       return this.relayCatalog(config)
     }
@@ -1089,6 +1093,7 @@ export class CompanionTransport implements Transport {
         method: "GET",
         headers,
         serverFingerprint: config.serverFingerprint,
+        tunnelBaseUrl: config.tunnelBaseUrl,
       })
     } catch (err: unknown) {
       this.setPlaneHealth({ rpc: "unavailable" })
@@ -1441,6 +1446,7 @@ export class CompanionTransport implements Transport {
       },
       body,
       serverFingerprint: config.serverFingerprint,
+      tunnelBaseUrl: config.tunnelBaseUrl,
     })
     if (!response.ok) {
       throw new Error(
@@ -1466,6 +1472,7 @@ export class CompanionTransport implements Transport {
         "X-Cognia-Content-Context": encodeContentContext(context),
       },
       serverFingerprint: config.serverFingerprint,
+      tunnelBaseUrl: config.tunnelBaseUrl,
     })
     if (!response.ok) {
       throw new Error(
@@ -2308,6 +2315,7 @@ export class CompanionTransport implements Transport {
           body,
           signal,
           serverFingerprint: initialConfig.serverFingerprint,
+          tunnelBaseUrl: initialConfig.tunnelBaseUrl,
         })
       } catch (err: unknown) {
         // Typed issuer refusals retain their identity: the outer routing
@@ -2453,6 +2461,7 @@ export class CompanionTransport implements Transport {
           headers,
           signal: controller.signal,
           serverFingerprint: initialConfig.serverFingerprint,
+          tunnelBaseUrl: initialConfig.tunnelBaseUrl,
         })
       } catch (err: unknown) {
         if (isAbortError(err)) {

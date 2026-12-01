@@ -89,6 +89,8 @@ export interface RemoteHostEndpoint {
    * Required before opening a remote raw-socket surface.
    */
   serverFingerprint?: string
+  /** Host-reported public-CA tunnel origin (e.g. named Cloudflared or devtunnels.ms). */
+  tunnelBaseUrl?: string
 }
 
 /**

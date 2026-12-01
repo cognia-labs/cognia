@@ -56,6 +56,11 @@ import {
 import type { CommandDescriptor } from "@/lib/tauri/command-descriptors"
 import { remoteEventResyncCoordinator } from "@/lib/tauri/resync-coordinator"
 import {
+  RelayMuxHub,
+  type RelayMuxFrame,
+  type RelayMuxVirtualChannel,
+} from "@/lib/connectivity/relay-mux"
+import {
   DATACHANNEL_LABEL,
   type DataBody,
   type Envelope,
@@ -509,6 +514,10 @@ export class TransportRtc {
   private signalingDetach: (() => void) | null = null
   /** The Host answered our `hello` with `relay: true` on this signaling session. */
   private relayOpen = false
+  /** The Host also advertised `relayMux: true` for bounded byte-stream multiplexing (D2.1). */
+  private relayMuxSupported = false
+  private relayMuxHub: RelayMuxHub | null = null
+  private relayTerminalChannel: RelayMuxVirtualChannel | null = null
   /** Epoch ms until which the room's relay byte quota is spent. */
   private relayQuotaUntil = 0
   private relayQuotaTimer: ReturnType<typeof setTimeout> | null = null
@@ -718,18 +727,43 @@ export class TransportRtc {
    * the Companion RPC channel never inspects terminal bytes.
    */
   getTerminalDataChannel(): RTCDataChannel | null {
+    if (this.terminalDc?.readyState === "open") return this.terminalDc
+    if (this.relayUsable() && this.relayMuxSupported && this.relayMuxHub) {
+      if (!this.relayTerminalChannel || this.relayTerminalChannel.readyState !== "open") {
+        this.relayTerminalChannel = this.relayMuxHub.openChannel("cognia.terminal")
+      }
+      return this.relayTerminalChannel as unknown as RTCDataChannel
+    }
     return this.terminalDc
   }
 
   /**
    * Open a fresh reliable, ordered `cognia.rfb` channel for one remote
-   * desktop session, or null when no peer is open. The SCTP association
-   * already exists, so the channel opens in band without renegotiation. The
-   * caller owns it: it attaches it to a session and closes it.
+   * desktop session, or null when no peer is open. Falls back to a degraded-FPS
+   * Relay mux stream (D2.1) when WebRTC ICE is unavailable and the Host
+   * supports `relayMux`.
    */
   openRfbDataChannel(): RTCDataChannel | null {
-    if (this.state !== "open" || !this.pc) return null
-    return this.pc.createDataChannel(RFB_DATACHANNEL_LABEL, { ordered: true })
+    if (this.state !== "open") return null
+    if (this.pc && this.dc?.readyState === "open") {
+      return this.pc.createDataChannel(RFB_DATACHANNEL_LABEL, { ordered: true })
+    }
+    if (this.relayUsable() && this.relayMuxSupported && this.relayMuxHub) {
+      return this.relayMuxHub.openChannel("cognia.rfb") as unknown as RTCDataChannel
+    }
+    if (this.pc) {
+      return this.pc.createDataChannel(RFB_DATACHANNEL_LABEL, { ordered: true })
+    }
+    return null
+  }
+
+  /**
+   * Open a multiplexed `cognia.worker` byte stream over the Signaling Relay
+   * data lane when WebRTC ICE is unavailable (D2.1).
+   */
+  openWorkerMuxChannel(): RelayMuxVirtualChannel | null {
+    if (!this.relayUsable() || !this.relayMuxSupported || !this.relayMuxHub) return null
+    return this.relayMuxHub.openChannel("cognia.worker")
   }
 
   onStateChange(handler: (state: RtcState) => void): () => void {
@@ -793,6 +827,10 @@ export class TransportRtc {
     })
     this.signaling = signaling
     this.relayOpen = false
+    this.relayMuxSupported = false
+    this.relayMuxHub?.closeAll()
+    this.relayMuxHub = null
+    this.relayTerminalChannel = null
     this.helloSent = false
 
     const opened = new Promise<void>((resolve, reject) => {
@@ -968,7 +1006,7 @@ export class TransportRtc {
     // not from whenever the signaling queue drains.
     const signaling = this.signaling
     const generation = this.signalingGeneration
-    const hello: HelloBody = { deviceId: this.opts.deviceId, relay: true }
+    const hello: HelloBody = { deviceId: this.opts.deviceId, relay: true, relayMux: true }
     const sent = signaling.send("hello", hello)
     this.armRelayHandshakeTimer()
     if (this.opts.p2p && !this.pc) {
@@ -1134,7 +1172,19 @@ export class TransportRtc {
    * The Host's `hello` acknowledged the relay lane: the session is open now,
    * whatever ICE does later. Idempotent per signaling session.
    */
-  private openRelay(): void {
+  private openRelay(supportsMux: boolean = false): void {
+    if (supportsMux) {
+      this.relayMuxSupported = true
+      if (!this.relayMuxHub) {
+        this.relayMuxHub = new RelayMuxHub(async (frame) => {
+          const signaling = this.signaling
+          if (!this.relayUsable() || !signaling) {
+            throw new RtcCarrierError("TransportRtc: relay unavailable for mux frame")
+          }
+          await signaling.send("data", { mux: frame } satisfies DataBody)
+        })
+      }
+    }
     if (this.relayOpen) return
     this.relayOpen = true
     if (this.relayHandshakeTimer) {
@@ -1181,6 +1231,10 @@ export class TransportRtc {
       this.closePeerConnection()
     }
     this.relayOpen = false
+    this.relayMuxSupported = false
+    this.relayMuxHub?.closeAll()
+    this.relayMuxHub = null
+    this.relayTerminalChannel = null
     this.helloSent = false
     if (this.relayHandshakeTimer) {
       clearTimeout(this.relayHandshakeTimer)
@@ -1194,6 +1248,10 @@ export class TransportRtc {
   /** The opposite peer left the rendezvous. */
   private handlePeerLeft(): void {
     this.relayOpen = false
+    this.relayMuxSupported = false
+    this.relayMuxHub?.closeAll()
+    this.relayMuxHub = null
+    this.relayTerminalChannel = null
     this.helloSent = false
     if (this.state === "open") {
       if (this.dc?.readyState === "open") {
@@ -1626,6 +1684,10 @@ export class TransportRtc {
       this.relayHandshakeTimer = null
     }
     this.relayOpen = false
+    this.relayMuxSupported = false
+    this.relayMuxHub?.closeAll()
+    this.relayMuxHub = null
+    this.relayTerminalChannel = null
     this.helloSent = false
     this.acknowledgedChannels.clear()
     this.acceptedChannels.clear()
@@ -1802,7 +1864,9 @@ export class TransportRtc {
   private async handleSignalingEnvelope(envelope: Envelope): Promise<void> {
     if (envelope.kind === "hello") {
       const body = envelope.body as HelloBody | null
-      if (body && typeof body === "object" && body.relay === true) this.openRelay()
+      if (body && typeof body === "object" && body.relay === true) {
+        this.openRelay(body.relayMux === true)
+      }
       return
     }
     if (envelope.kind === "data") {
@@ -1889,6 +1953,10 @@ export class TransportRtc {
   /** One `data` envelope from the Host: exactly one DataChannel frame. */
   private handleRelayData(body: DataBody | null | undefined): void {
     if (!body || typeof body !== "object") return
+    if (body.mux && typeof body.mux === "object") {
+      this.relayMuxHub?.handleInbound(body.mux as RelayMuxFrame)
+      return
+    }
     if (typeof body.text === "string") {
       this.handleDataChannelMessage(body.text)
       return
@@ -2074,6 +2142,10 @@ export class TransportRtc {
     this.cancelP2pRetry()
     this.p2pRetryAttempt = 0
     this.relayOpen = false
+    this.relayMuxSupported = false
+    this.relayMuxHub?.closeAll()
+    this.relayMuxHub = null
+    this.relayTerminalChannel = null
     this.helloSent = false
     // The dispatcher these answered for is gone with the peer. Parked waiters
     // keep their own timeout; the next lane re-sends their channels.
@@ -2717,6 +2789,10 @@ export class TransportRtc {
       this.peerWaitTimer = null
     }
     this.relayOpen = false
+    this.relayMuxSupported = false
+    this.relayMuxHub?.closeAll()
+    this.relayMuxHub = null
+    this.relayTerminalChannel = null
     this.helloSent = false
     if (this.relayHandshakeTimer) {
       clearTimeout(this.relayHandshakeTimer)

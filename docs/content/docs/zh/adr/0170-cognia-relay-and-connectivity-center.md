@@ -66,3 +66,10 @@ host.admin`，HTTP、WebSocket、WebRTC）：信令状态、配置、设备状�
 - 契约：`protocol/companion-commands.json`、`protocol/companion-response-schemas.json`、`protocol/headless-command-dispositions.json`、`pnpm companion-api:gen`。
 - 设置：`components/settings/connectivity/`、`lib/connectivity/host-admin-reach.ts`、`hooks/connectivity/use-host-admin-reach.ts`。
 - 设备：`lib/devices/lifecycle-http.ts`、`lib/companion/device-presence-registry.ts`。
+
+## 2026-11-29 修订 — Relay 有界字节流多路复用、桌面 SPKI 钉扎与配对房间即关
+
+- **Signaling Relay 有界字节流多路复用（`D2.1`）**：在不引入托管 TURN 的前提下，Signaling Relay 数据通道支持受信用窗口流控的字节流多路复用（`hello` 协商 `relayMux: true`，实现位于 `crates/cognia-companion-connectivity/src/signaling/relay_mux.rs` 与 `lib/connectivity/relay-mux.ts`），覆盖 `cognia.terminal`、`cognia.worker` 及降级帧率 `cognia.rfb`（上限 4 FPS / 8 MiB/min，并在查看器中提示升级至 Cloudflared / Dev Tunnels / Tailscale）。硬上限为 16 条并发流、16 KiB 分片、128 KiB 初始窗口及 64 MiB/min 会话配额。
+- **桌面 SPKI TLS 钉扎与隧道信任（`G5`）**：桌面端 Companion HTTP 请求通过 Rust `companion_pinned_fetch` 对自签证书执行 SPKI 钉扎，同时将 Host 上报的公网 CA 隧道（`*.trycloudflare.com`、`*.devtunnels.ms` 及 `tunnelBaseUrl`）路由到系统 CA 信任链。
+- **配对房间核销即关（`G7`）**：`/api/auth/token` 成功核销邀请后立即关闭一次性配对信令房间。
+- **独立 `cloudflared` 槽位与 `/devices` 收口（`G11`、`D3.4`）**：Companion 与 Connectors 使用独立命名 `cloudflared` 槽位避免互杀；`设置 → 连接 → 远程主机` 中的重复 CRUD 已统一收口并引导至 `/devices`。

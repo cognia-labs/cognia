@@ -119,7 +119,10 @@
     "reachDirect": "Same network",
     "reachRelayHint": "This invitation carries a relay room: the device may redeem it from any network, and the direct address is tried first.",
     "reachDirectHint": "This invitation has no relay room: the device must reach the address above directly. Turn the relay on under Cloud & relay to pair from anywhere.",
-    "ownerWarning": "Whoever redeems this invitation becomes an owner of this Host: it can open terminals, run commands, manage secrets and administer the Host. Show it only to your own device and don't share it. You can narrow a device's grants afterwards in the device console."
+    "ownerWarning": "Whoever redeems this invitation becomes an owner of this Host: it can open terminals, run commands, manage secrets and administer the Host. Show it only to your own device and don't share it. You can narrow a device's grants afterwards in the device console.",
+    "restrictedToggle": "Restricted device (zero initial grants)",
+    "restrictedDescription": "Enrols with no capabilities. Grant per-workspace file or session access afterwards in the Device Console (ADR-0245).",
+    "restrictedWarning": "This invitation enrols a restricted device with zero capabilities. Add per-workspace file/session grants in the Device Console; avoid granting Host-level shell or agent access unless the workspace runs inside a container sandbox."
   },
   "remoteHosts": {
     "registryTitle": "Registered hosts",
@@ -144,7 +147,11 @@
     },
     "connect": "Connect",
     "disconnect": "Disconnect",
-    "removeAria": "Remove {label}"
+    "removeAria": "Remove {label}",
+    "consolidatedBody": "Adding, switching, renaming, removing remote Hosts, and managing SSH workspaces now live in the Device Console.",
+    "openDevices": "Open Device Console",
+    "activeSummary": "Active host: {label}",
+    "localSummary": "Currently executing on this machine."
   },
   "push": {
     "testTitle": "Test notification",

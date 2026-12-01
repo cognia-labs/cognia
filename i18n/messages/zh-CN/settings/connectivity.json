@@ -119,7 +119,10 @@
     "reachDirect": "同一网络",
     "reachRelayHint": "这个邀请携带中继房间：设备可以从任何网络兑换，并且会先尝试直连地址。",
     "reachDirectHint": "这个邀请没有中继房间：设备必须直接访问上面的地址。到「云与中继」打开中继即可从任何地方配对。",
-    "ownerWarning": "兑换这个邀请的设备会成为这台主机的所有者：可以打开终端、运行命令、管理密钥并管理主机。只给你自己的设备扫描，不要分享给他人。配对后可以在设备控制台收窄该设备的授权。"
+    "ownerWarning": "兑换这个邀请的设备会成为这台主机的所有者：可以打开终端、运行命令、管理密钥并管理主机。只给你自己的设备扫描，不要分享给他人。配对后可以在设备控制台收窄该设备的授权。",
+    "restrictedToggle": "受限设备（零初始授权）",
+    "restrictedDescription": "配对后默认不拥有任何能力；随后在设备控制台中按工作区授予文件或会话访问权限（ADR-0245）。",
+    "restrictedWarning": "该邀请将注册一台零初始授权的受限设备。请在设备控制台中按工作区分配文件/会话权限；除非工作区运行在容器沙箱内，否则不要为其开启主机级 Shell 或 Agent 授权。"
   },
   "remoteHosts": {
     "registryTitle": "已登记的主机",
@@ -144,7 +147,11 @@
     },
     "connect": "连接",
     "disconnect": "断开",
-    "removeAria": "移除 {label}"
+    "removeAria": "移除 {label}",
+    "consolidatedBody": "远程主机的添加、切换、重命名、移除以及 SSH 工作区管理已统一收纳到「设备控制台」。",
+    "openDevices": "打开设备控制台",
+    "activeSummary": "当前活动主机：{label}",
+    "localSummary": "当前在本机执行。"
   },
   "push": {
     "testTitle": "测试通知",

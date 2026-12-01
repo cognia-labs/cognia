@@ -88,4 +88,20 @@ describe("PairInvitationBlock", () => {
     expect(screen.getByRole("button")).toBeDisabled()
     expect(screen.getByTestId("pair-reach")).toHaveAttribute("data-reach", "not-owner")
   })
+
+  it("mints a restricted zero-grant invitation when toggled (ADR-0245)", async () => {
+    const issueOwner = jest.fn(async () => base)
+    const issueRestricted = jest.fn(async () => ({ ...base, invitation: "inv-restricted" }))
+    render(<PairInvitationBlock issue={issueOwner} issueRestricted={issueRestricted} />)
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("pair-restricted-toggle"))
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button"))
+    })
+    expect(issueRestricted).toHaveBeenCalledTimes(1)
+    expect(issueOwner).not.toHaveBeenCalled()
+    expect(screen.getByTestId("pair-restricted-warning")).toHaveTextContent("restrictedWarning")
+    expect(screen.queryByTestId("pair-owner-warning")).not.toBeInTheDocument()
+  })
 })

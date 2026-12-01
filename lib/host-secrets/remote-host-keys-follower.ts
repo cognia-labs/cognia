@@ -22,6 +22,7 @@ import {
   getActiveRuntimeTargetContext,
   subscribeRuntimeTargetContext,
 } from "@/lib/runtime/runtime-target-context"
+import { useRemoteHostStore } from "@/stores/remote-host/remote-host-store"
 
 import {
   clearRemoteHostKeyedProviders,
@@ -47,8 +48,19 @@ export interface RemoteHostKeysFollowerDeps {
   log?: (message: string) => void
 }
 
-/** The `/pair` Host the app's own transport is connected to, if any. */
+/**
+ * The remote Host the app is currently driving, if any:
+ * - On desktop driving a paired Host via `useRemoteHostStore.activateHost`,
+ *   returns that Host's `id`.
+ * - In `/pair` companion mode, returns `config.targetId` when it matches the
+ *   active runtime target.
+ */
 export function drivenPairedHostId(): string | null {
+  const remoteState = useRemoteHostStore.getState()
+  if (remoteState.activeHostId) {
+    const activeHost = remoteState.hosts.find((host) => host.id === remoteState.activeHostId)
+    if (activeHost) return activeHost.id
+  }
   const active = getActiveRuntimeTargetContext()
   const config = loadCompanionConfig()
   if (!active || !config?.targetId || config.targetId !== active.targetId) return null
@@ -60,7 +72,9 @@ async function listProviderKeys(hostId: string): Promise<string[]> {
     import("@/lib/remote-host/host-secrets"),
     import("@/lib/remote-host/target-transport"),
   ])
-  const entries = await listHostSecrets(`${PAIRED_HOST_REF_PREFIX}${hostId}`)
+  const isRemoteStoreHost = useRemoteHostStore.getState().hosts.some((host) => host.id === hostId)
+  const ref = isRemoteStoreHost ? hostId : `${PAIRED_HOST_REF_PREFIX}${hostId}`
+  const entries = await listHostSecrets(ref)
   return entries.filter((entry) => entry.kind === "provider").map((entry) => entry.name)
 }
 
@@ -68,6 +82,16 @@ async function listProviderKeys(hostId: string): Promise<string[]> {
 const HOST_SECRET_LIST_CAPABILITY = getCommandDescriptor("host_secret_list")?.capability
 
 function secretsAccess(): HostGrantGate {
+  const remoteState = useRemoteHostStore.getState()
+  if (remoteState.activeHostId) {
+    const host = remoteState.hosts.find((candidate) => candidate.id === remoteState.activeHostId)
+    if (!host) return "lacks"
+    if (host.connectionState === "connecting") return "wait"
+    if (host.connectionState === "revoked" || host.connectionState === "disconnected") {
+      return "lacks"
+    }
+    return "ask"
+  }
   return HOST_SECRET_LIST_CAPABILITY
     ? hostGrantGate(getRuntimeSnapshot(), HOST_SECRET_LIST_CAPABILITY)
     : "ask"
@@ -84,9 +108,24 @@ function subscribeDrivenHost(onChange: () => void): () => void {
     onChange()
   })
   const stopRuntimeTarget = subscribeRuntimeTargetContext(onChange)
+  let prevRemoteHostId = useRemoteHostStore.getState().activeHostId
+  let prevRemoteState = prevRemoteHostId
+    ? useRemoteHostStore.getState().hosts.find((h) => h.id === prevRemoteHostId)?.connectionState
+    : undefined
+  const stopRemoteHost = useRemoteHostStore.subscribe((state) => {
+    const nextId = state.activeHostId
+    const nextState = nextId ? state.hosts.find((h) => h.id === nextId)?.connectionState : undefined
+    if (nextId !== prevRemoteHostId || nextState !== prevRemoteState) {
+      prevRemoteHostId = nextId
+      prevRemoteState = nextState
+      access = secretsAccess()
+      onChange()
+    }
+  })
   const stopTarget = () => {
     stopSnapshot()
     stopRuntimeTarget()
+    stopRemoteHost()
   }
   if (typeof window === "undefined") return stopTarget
   const onVisible = () => {

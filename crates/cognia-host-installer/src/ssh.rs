@@ -76,6 +76,23 @@ impl SshLink for HostedSshExec {
     }
 }
 
+#[async_trait]
+impl SshLink for std::sync::Arc<HostedSshExec> {
+    async fn exec(
+        &self,
+        command: &str,
+        stdin: &[u8],
+        wait: Duration,
+        max_output_bytes: usize,
+    ) -> Result<SshExecOutput, SshExecError> {
+        HostedSshExec::exec(self, command, stdin, wait, max_output_bytes).await
+    }
+
+    async fn sftp(&self) -> Result<SftpSession, String> {
+        HostedSshExec::sftp(self).await
+    }
+}
+
 /// A [`RemoteShell`] over one SSH connection.
 pub struct SshShell<L: SshLink = HostedSshExec> {
     link: L,

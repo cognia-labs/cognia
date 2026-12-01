@@ -144,7 +144,10 @@ export function TunnelTab({ defaultLocalUrl = DEFAULT_LOCAL_URL }: TunnelTabProp
           }
           return
         }
-        const [current, cfg] = await Promise.all([getTunnelInfo(), getTunnelConfig()])
+        const [current, cfg] = await Promise.all([
+          getTunnelInfo(undefined, "connectors"),
+          getTunnelConfig(),
+        ])
         if (!cancelled) {
           setInfo(current)
           setConfig(cfg)
@@ -182,7 +185,7 @@ export function TunnelTab({ defaultLocalUrl = DEFAULT_LOCAL_URL }: TunnelTabProp
     setBusy(true)
     setNotInstalled(false)
     try {
-      const result = await startTunnel(defaultLocalUrl, undefined, { replace })
+      const result = await startTunnel(defaultLocalUrl, undefined, { replace, slot: "connectors" })
       if (result.kind === "started") {
         setInfo(result.info)
         closeConflict()
@@ -206,7 +209,7 @@ export function TunnelTab({ defaultLocalUrl = DEFAULT_LOCAL_URL }: TunnelTabProp
     if (!desktop) return
     setBusy(true)
     try {
-      await stopTunnel()
+      await stopTunnel(undefined, "connectors")
       setInfo(null)
       closeConflict()
       toast.success(t("stopped"))

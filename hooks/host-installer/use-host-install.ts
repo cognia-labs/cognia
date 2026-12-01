@@ -48,6 +48,7 @@ import type {
   InspectionView,
   InstallerFailure,
   OpenedView,
+  PairFallback,
   PlanKind,
   StageName,
 } from "@/lib/host-installer/client"
@@ -117,6 +118,8 @@ export interface RunChoice {
   connectAfter: boolean
   /** The machine's name, typed, to also delete the Host's data on uninstall. */
   deleteDataConfirmation?: string
+  /** Optional non-Relay pairing path (LAN/DevTunnel URL or ephemeral SSH tunnel, D1.5). */
+  pairFallback?: PairFallback
 }
 
 export interface HostInstallDeps {
@@ -146,6 +149,8 @@ export interface HostInstall {
   run: (choice: RunChoice) => Promise<void>
   /** Repeat the step that failed. Only meaningful when `next` is `retry`. */
   retry: () => Promise<void>
+  /** Retry pairing using an explicit non-Relay fallback (LAN/DevTunnel URL or ephemeral SSH tunnel). */
+  pairWithFallback: (fallback: PairFallback) => Promise<void>
   /** The host-switch confirmation `connectAfter` may raise. Render it once. */
   dialog: ReactElement
 }
@@ -307,6 +312,7 @@ export function useHostInstall(
         inspectionId: inspection.inspectionId,
         plan: choice.plan,
         deviceName: await deviceName(),
+        ...(choice.pairFallback ? { fallback: choice.pairFallback } : {}),
       })
       if (!minted.ok) {
         fail({ source: "installer", failure: minted.failure }, choice.plan)
@@ -485,6 +491,16 @@ export function useHostInstall(
     await runFrom(last.choice, last.step)
   }, [runFrom])
 
+  const pairWithFallback = useCallback(
+    async (fallback: PairFallback) => {
+      const last = lastRef.current
+      if (!last || last.choice.plan === "uninstall") return
+      const nextChoice: RunChoice = { ...last.choice, pairFallback: fallback }
+      await runFrom(nextChoice, "pair")
+    },
+    [runFrom]
+  )
+
   // The session closes on unmount only, whatever the callers' deps do.
   const closeRef = useRef(closeCurrent)
   useEffect(() => {
@@ -498,5 +514,5 @@ export function useHostInstall(
     }
   }, [])
 
-  return { phase, connect, reinspect: inspect, run, retry, dialog }
+  return { phase, connect, reinspect: inspect, run, retry, pairWithFallback, dialog }
 }

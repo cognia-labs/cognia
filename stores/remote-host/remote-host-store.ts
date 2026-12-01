@@ -100,6 +100,18 @@ export interface RemoteHost {
    */
   installBinding?: HostInstallBinding
   /**
+   * Optional Microsoft Dev Tunnel route binding (ADR-0235 §5). Public metadata
+   * only (never stores GitHub/Entra tokens); survives persist unchanged.
+   */
+  tunnelBinding?: {
+    provider: "github" | "microsoft"
+    accountRef: string
+    clusterId: string
+    tunnelId: string
+    label?: string
+    ingressPort: number
+  }
+  /**
    * The last liveness probe through the management channel (ADR-0224 A4).
    *
    * A host this desktop is not routing to has no live connection to report on,
@@ -151,6 +163,18 @@ export interface RemoteHostState {
     config: CompanionConfig
     alwaysOn?: boolean
     installBinding?: HostInstallBinding
+    /**
+     * Optional Microsoft Dev Tunnel route binding (ADR-0235 §5). Public metadata
+     * only (never stores GitHub/Entra tokens); survives persist unchanged.
+     */
+    tunnelBinding?: {
+      provider: "github" | "microsoft"
+      accountRef: string
+      clusterId: string
+      tunnelId: string
+      label?: string
+      ingressPort: number
+    }
   }) => RemoteHost
   /** Rename a host. No-op if the id is unknown. */
   updateHostLabel: (id: string, label: string) => void
@@ -165,6 +189,52 @@ export interface RemoteHostState {
 /** Strip a trailing slash so `https://h:1/` and `https://h:1` dedupe. */
 function normalizeBaseUrl(baseUrl: string): string {
   return baseUrl.replace(/\/+$/, "")
+}
+
+function isLoopbackBaseUrl(baseUrl: string): boolean {
+  try {
+    const host = new URL(baseUrl).hostname.toLowerCase()
+    return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]"
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Identify whether an incoming pairing belongs to an existing host row (G9).
+ *
+ * Prefer stable Host identity (`targetId`) so DHCP IP changes update the same
+ * record instead of duplicating it, and two distinct machines forwarded over
+ * the same loopback port (`127.0.0.1:<port>`) never overwrite each other.
+ */
+function matchesExistingRemoteHost(
+  candidate: RemoteHost,
+  incoming: CompanionConfig,
+  normalizedUrl: string
+): boolean {
+  const incomingTarget = incoming.targetId?.trim()
+  const candidateTarget = candidate.config.targetId?.trim()
+  if (incomingTarget && candidateTarget) {
+    return incomingTarget === candidateTarget
+  }
+  const sameOrigin = normalizeBaseUrl(candidate.config.baseUrl) === normalizedUrl
+  if (!sameOrigin) return false
+  // On loopback (e.g. two distinct SSH-tunneled Hosts sharing 127.0.0.1:27890),
+  // distinct pinned TLS SPKI fingerprints prove they are different machines.
+  if (isLoopbackBaseUrl(normalizedUrl)) {
+    const incomingFp = incoming.serverFingerprint?.trim()
+    const candidateFp = candidate.config.serverFingerprint?.trim()
+    if (
+      incomingFp &&
+      candidateFp &&
+      incomingFp !== "system-ca" &&
+      candidateFp !== "system-ca" &&
+      incomingFp !== candidateFp
+    ) {
+      return false
+    }
+  }
+  return true
 }
 
 function withoutPersistedSecrets(config: CompanionConfig): CompanionConfig {
@@ -623,7 +693,9 @@ export const useRemoteHostStore = create<RemoteHostState>()(
           devicePrivateKeyJwk: config.devicePrivateKeyJwk,
           signalingPrivateKeyJwk: config.signalingPrivateKeyJwk,
         }
-        const existing = get().hosts.find((h) => normalizeBaseUrl(h.config.baseUrl) === normalized)
+        const existing = get().hosts.find((h) =>
+          matchesExistingRemoteHost(h, cleanConfig, normalized)
+        )
         if (existing) {
           // Re-pairing the same origin refreshes credentials; keep id + label.
           const updated: RemoteHost = {
@@ -704,6 +776,7 @@ export const useRemoteHostStore = create<RemoteHostState>()(
         setActiveRemoteEndpoint({
           remoteHost: { id: host.id, label: host.label },
           baseUrl: host.config.baseUrl,
+          ...(host.config.tunnelBaseUrl ? { tunnelBaseUrl: host.config.tunnelBaseUrl } : {}),
           deviceId: host.config.deviceId,
           devicePrivateKeyJwk: host.config.devicePrivateKeyJwk,
           deviceKeyThumbprint: host.config.deviceKeyThumbprint,

@@ -30,6 +30,7 @@
 #[cfg(feature = "tauri-host")]
 pub mod commands;
 pub mod desktop;
+pub mod devtunnel;
 pub mod probe;
 pub mod release;
 pub mod session;

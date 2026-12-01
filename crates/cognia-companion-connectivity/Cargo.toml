@@ -23,6 +23,7 @@ name = "cognia_companion_connectivity"
 path = "src/lib.rs"
 
 [dependencies]
+cognia-core = { path = "../cognia-core", features = ["sqlite"] }
 # `ensure_crypto_provider` before the first DTLS handshake (`signaling::peer`).
 cognia-net = { path = "../cognia-net" }
 # The tunnel token (`tunnel_config`) and the per-device signaling keys

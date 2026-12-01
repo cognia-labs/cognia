@@ -26,6 +26,7 @@ use super::datachannel_framing::{
     BINARY_RESOURCE_HEADER_BYTES,
 };
 use super::peer::{PeerSendError, PeerSession};
+use super::relay_mux::RelayMuxFrame;
 
 /// One physical frame bound for the relay's data lane.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +36,9 @@ pub enum RelayFrame {
     /// A raw binary-resource chunk (`CGM1` header + payload): what would
     /// have been a binary DataChannel message.
     Binary(Vec<u8>),
+    /// A multiplexed byte-stream frame (`cognia.terminal`, `cognia.worker`,
+    /// or degraded `cognia.rfb`, D2.1).
+    Mux(RelayMuxFrame),
 }
 
 /// Payload bytes per binary-resource chunk on the relay. Smaller than the

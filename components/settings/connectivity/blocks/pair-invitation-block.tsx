@@ -25,9 +25,12 @@ import { SettingsBlock } from "@/components/settings/common/settings-block"
 import { SettingsAlert } from "@/components/settings/common/settings-section"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { Label } from "@/components/ui/label"
+import { Switch } from "@/components/ui/switch"
 import { Surface } from "@/components/surface/surface"
 import { useHostAdminReachForCommand } from "@/hooks/connectivity/use-host-admin-reach"
 import { APP_VERSION } from "@/lib/app-version"
+import { createRestrictedInvitation } from "@/lib/devices/workspace-grants"
 import { encodePairPayload, type PairRelay } from "@/lib/qr/pair-payload"
 import { transport } from "@/lib/tauri"
 import { cn } from "@/lib/utils"
@@ -46,22 +49,42 @@ export interface OwnerInvitationIssue {
   tenantId: string
   /** ADR-0170: the one-shot relay room this invitation may be redeemed through. */
   relay?: PairRelay
+  /** ADR-0245: `"restricted"` enrols with zero initial grants. */
+  invitationKind?: "owner" | "restricted"
 }
 
 export interface PairInvitationBlockProps {
   /** Test seam. Defaults to the routed `companion_create_owner_invitation`. */
   issue?: () => Promise<OwnerInvitationIssue>
+  /** Test seam for zero-grant restricted invitations (ADR-0245). */
+  issueRestricted?: () => Promise<OwnerInvitationIssue>
 }
 
 const defaultIssue = () => transport.call<OwnerInvitationIssue>("companion_create_owner_invitation")
+const defaultIssueRestricted = async (): Promise<OwnerInvitationIssue> => {
+  const res = await createRestrictedInvitation()
+  return {
+    invitation: res.invitation,
+    expiresAtMs: res.expiresAtMs,
+    baseUrl: res.baseUrl,
+    fingerprint: res.fingerprint,
+    appVersion: res.appVersion,
+    hostId: res.hostId,
+    tenantId: res.tenantId,
+    invitationKind: "restricted",
+    relay: res.relay as PairRelay | undefined,
+  }
+}
 
 export function PairInvitationBlock({
   issue: issueInvitation = defaultIssue,
+  issueRestricted = defaultIssueRestricted,
 }: PairInvitationBlockProps) {
   const t = useTranslations("mobile.companion.pair")
   const tc = useTranslations("settings.connectivity.pairing")
   const reach = useHostAdminReachForCommand("companion_create_owner_invitation")
   const localAccountId = useAccountStore((state) => state.unlockedAccountId)
+  const [restricted, setRestricted] = useState(false)
   const [issue, setIssue] = useState<OwnerInvitationIssue | null>(null)
   const [busy, setBusy] = useState(false)
   const [now, setNow] = useState<number>(() => Date.now())
@@ -80,14 +103,18 @@ export function PairInvitationBlock({
     }
     setBusy(true)
     try {
-      setIssue(await issueInvitation())
+      const next = restricted ? await issueRestricted() : await issueInvitation()
+      setIssue({
+        ...next,
+        invitationKind: next.invitationKind ?? (restricted ? "restricted" : "owner"),
+      })
       setNow(Date.now())
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))
     } finally {
       setBusy(false)
     }
-  }, [issueInvitation, localAccountId, reach.available, t])
+  }, [issueInvitation, issueRestricted, localAccountId, reach.available, restricted, t])
 
   const expired = issue ? now >= issue.expiresAtMs : false
   const remainingSecs = issue ? Math.max(0, Math.floor((issue.expiresAtMs - now) / 1000)) : 0
@@ -142,6 +169,24 @@ export function PairInvitationBlock({
       settingId="companion-pair"
     >
       {reach.block ? <HostReachNotice block={reach.block} testid="pair-reach" /> : null}
+      <div className="flex items-start justify-between gap-3 rounded-md border bg-background/40 px-3 py-2">
+        <div className="min-w-0 space-y-0.5">
+          <Label htmlFor="pair-invitation-restricted" className="text-xs font-medium">
+            {tc("restrictedToggle")}
+          </Label>
+          <p className="text-[11px] text-muted-foreground">{tc("restrictedDescription")}</p>
+        </div>
+        <Switch
+          id="pair-invitation-restricted"
+          checked={restricted}
+          onCheckedChange={(checked) => {
+            setRestricted(checked)
+            setIssue(null)
+          }}
+          disabled={!reach.available || busy}
+          data-testid="pair-restricted-toggle"
+        />
+      </div>
       {issue ? (
         <p
           className={cn("text-xs", expired ? "text-destructive" : "text-muted-foreground")}
@@ -162,7 +207,11 @@ export function PairInvitationBlock({
       ) : null}
       {issue && qrPayload && !expired ? (
         <SettingsAlert icon={<ShieldAlertIcon className="size-4" aria-hidden="true" />}>
-          <span data-testid="pair-owner-warning">{tc("ownerWarning")}</span>
+          {issue.invitationKind === "restricted" ? (
+            <span data-testid="pair-restricted-warning">{tc("restrictedWarning")}</span>
+          ) : (
+            <span data-testid="pair-owner-warning">{tc("ownerWarning")}</span>
+          )}
         </SettingsAlert>
       ) : null}
       {issue ? (

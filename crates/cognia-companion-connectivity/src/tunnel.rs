@@ -11,6 +11,7 @@
 //! cloudflared` / `winget install cloudflare.cloudflared` / apt). We don't
 //! ship the binary; we just orchestrate it.
 
+use std::collections::HashMap;
 use std::process::Stdio;
 use std::sync::Arc;
 
@@ -307,32 +308,60 @@ pub async fn launch_named(token: &str, public_url: &str) -> Result<Arc<TunnelHan
     Ok(handle)
 }
 
-/// Tauri-managed wrapper so the tunnel lifecycle follows the companion
-/// server's start/stop. Exactly one tunnel can run at a time per app.
+/// Default slot used by the Companion HTTPS remote-access listener.
+pub const COMPANION_TUNNEL_SLOT: &str = "companion";
+/// Independent slot used by the Connectors webhook receiver so starting it
+/// never terminates or collides with the Companion tunnel (G11).
+pub const CONNECTORS_TUNNEL_SLOT: &str = "connectors";
+
+fn normalize_slot(slot: Option<&str>) -> &str {
+    match slot.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(CONNECTORS_TUNNEL_SLOT) => CONNECTORS_TUNNEL_SLOT,
+        _ => COMPANION_TUNNEL_SLOT,
+    }
+}
+
+/// Tauri-managed wrapper so tunnel lifecycles follow the companion server's
+/// start/stop. Each named slot (`companion`, `connectors`) owns its own
+/// independent `cloudflared` child so remote access and webhook ingress never
+/// clobber one another (G11).
 pub struct TunnelState {
-    inner: Mutex<Option<Arc<TunnelHandle>>>,
-    /// Cached named config so `current()` can report the public URL even
-    /// when the tunnel process was started by a previous session.
+    slots: Mutex<HashMap<String, Arc<TunnelHandle>>>,
+    /// Cached named config for the default Companion slot so `current()` can
+    /// report the public URL even when the tunnel process was started by a
+    /// previous session.
     named_config: Mutex<Option<super::tunnel_config::NamedTunnelConfig>>,
 }
 
 impl TunnelState {
     pub fn new() -> Self {
         Self {
-            inner: Mutex::new(None),
+            slots: Mutex::new(HashMap::new()),
             named_config: Mutex::new(None),
         }
     }
 
-    /// Start a Quick Tunnel (`cloudflared tunnel --url`).
-    ///
-    /// Idempotent for the origin already being exposed: asking again for the
-    /// same `local_url` answers the live tunnel. A *different* origin is a
-    /// conflict the caller has to resolve explicitly with `replace`, because
-    /// the process holds one child and the other surface is still showing
-    /// the URL that would die.
+    /// Start a Quick Tunnel (`cloudflared tunnel --url`) in the default
+    /// Companion slot.
     pub async fn start(&self, local_url: &str, replace: bool) -> Result<TunnelInfo, TunnelError> {
-        if let Some(current) = self.current() {
+        self.start_for_slot(COMPANION_TUNNEL_SLOT, local_url, replace)
+            .await
+    }
+
+    /// Start a Quick Tunnel (`cloudflared tunnel --url`) in a specific slot
+    /// (`companion` or `connectors`).
+    ///
+    /// Idempotent for the origin already being exposed in the same slot; a
+    /// different origin in the *same* slot requires `replace = true`, while
+    /// distinct slots run independent `cloudflared` children in parallel.
+    pub async fn start_for_slot(
+        &self,
+        slot: &str,
+        local_url: &str,
+        replace: bool,
+    ) -> Result<TunnelInfo, TunnelError> {
+        let slot = normalize_slot(Some(slot));
+        if let Some(current) = self.current_for_slot(slot) {
             if current.local_url == local_url {
                 return Ok(current);
             }
@@ -343,47 +372,104 @@ impl TunnelState {
                 });
             }
         }
-        self.stop();
+        self.stop_slot(slot);
         let handle = launch(local_url).await?;
         let info = handle.wait_for_url(20).await?;
-        *self.inner.lock() = Some(handle);
+        self.slots.lock().insert(slot.to_string(), handle);
         Ok(info)
     }
 
-    /// Start a Named Tunnel (`cloudflared tunnel run --token`).
+    /// Start a Named Tunnel (`cloudflared tunnel run --token`) in the default
+    /// Companion slot.
     pub async fn start_named(
         &self,
         token: &str,
         config: &super::tunnel_config::NamedTunnelConfig,
     ) -> Result<TunnelInfo, TunnelError> {
-        self.stop();
+        self.start_named_for_slot(COMPANION_TUNNEL_SLOT, token, config)
+            .await
+    }
+
+    /// Start a Named Tunnel in a specific slot.
+    pub async fn start_named_for_slot(
+        &self,
+        slot: &str,
+        token: &str,
+        config: &super::tunnel_config::NamedTunnelConfig,
+    ) -> Result<TunnelInfo, TunnelError> {
+        let slot = normalize_slot(Some(slot));
+        self.stop_slot(slot);
         let handle = launch_named(token, &config.hostname).await?;
         let info = handle.wait_for_url(20).await?;
-        *self.inner.lock() = Some(handle);
-        *self.named_config.lock() = Some(config.clone());
+        self.slots.lock().insert(slot.to_string(), handle);
+        if slot == COMPANION_TUNNEL_SLOT {
+            *self.named_config.lock() = Some(config.clone());
+        }
         Ok(info)
     }
 
+    /// Stop the default Companion tunnel slot.
     pub fn stop(&self) {
-        if let Some(handle) = self.inner.lock().take() {
+        self.stop_slot(COMPANION_TUNNEL_SLOT);
+    }
+
+    /// Stop one specific tunnel slot.
+    pub fn stop_slot(&self, slot: &str) {
+        let slot = normalize_slot(Some(slot));
+        if let Some(handle) = self.slots.lock().remove(slot) {
             handle.stop();
         }
     }
 
-    pub fn current(&self) -> Option<TunnelInfo> {
-        self.inner.lock().as_ref().and_then(|h| h.info())
+    /// Stop every running tunnel slot (app shutdown / process-registry kill).
+    pub fn stop_all(&self) {
+        let handles: Vec<Arc<TunnelHandle>> = self.slots.lock().drain().map(|(_, h)| h).collect();
+        for handle in handles {
+            handle.stop();
+        }
     }
 
-    /// Snapshot for the managed-process registry. `None` when no tunnel is
-    /// running — a handle with no live child does not count.
+    /// Active tunnel info for the default Companion slot.
+    pub fn current(&self) -> Option<TunnelInfo> {
+        self.current_for_slot(COMPANION_TUNNEL_SLOT)
+    }
+
+    /// Active tunnel info for a specific slot.
+    pub fn current_for_slot(&self, slot: &str) -> Option<TunnelInfo> {
+        let slot = normalize_slot(Some(slot));
+        self.slots.lock().get(slot).and_then(|h| h.info())
+    }
+
+    /// Snapshot for the managed-process registry (default Companion slot,
+    /// falling back to any other live slot so managed-process views stay honest).
     pub fn managed_snapshot(&self) -> Option<TunnelManagedInfo> {
-        let guard = self.inner.lock();
-        let handle = guard.as_ref()?;
+        let guard = self.slots.lock();
+        let handle = guard
+            .get(COMPANION_TUNNEL_SLOT)
+            .or_else(|| guard.values().next())?;
         let pid = handle.pid()?;
         Some(TunnelManagedInfo {
             pid: Some(pid),
             public_url: handle.info().map(|i| i.public_url),
         })
+    }
+
+    /// Snapshots for all live tunnel slots.
+    pub fn managed_snapshots(&self) -> Vec<(String, TunnelManagedInfo)> {
+        let guard = self.slots.lock();
+        guard
+            .iter()
+            .filter_map(|(slot, handle)| {
+                let pid = handle.pid()?;
+                Some((
+                    slot.clone(),
+                    TunnelManagedInfo {
+                        pid: Some(pid),
+                        public_url: handle.info().map(|i| i.public_url),
+                    },
+                ))
+            })
+            .collect()
     }
 
     /// Set the cached named config (used when loading persisted config at
@@ -400,10 +486,10 @@ impl TunnelState {
             .map(|c| c.hostname.clone())
     }
 
-    /// Whether a tunnel is currently being managed by this state.
+    /// Whether a tunnel is currently being managed in the default slot.
     #[cfg(test)]
     pub fn is_running(&self) -> bool {
-        self.inner.lock().is_some()
+        self.slots.lock().contains_key(COMPANION_TUNNEL_SLOT)
     }
 }
 
@@ -502,7 +588,10 @@ mod tests {
             info_rx: rx,
         });
         let state = TunnelState::new();
-        *state.inner.lock() = Some(handle);
+        state
+            .slots
+            .lock()
+            .insert(COMPANION_TUNNEL_SLOT.to_string(), handle);
 
         // Same origin: idempotent, no relaunch.
         let same = state
@@ -511,7 +600,7 @@ mod tests {
             .expect("same origin");
         assert_eq!(same.public_url, "https://a.trycloudflare.com");
 
-        // Different origin, no replace: refused, and the first tunnel survives.
+        // Different origin, no replace, in the same slot: refused, and the first tunnel survives.
         match state.start("https://127.0.0.1:27890", false).await {
             Err(TunnelError::Busy {
                 local_url,
@@ -523,6 +612,35 @@ mod tests {
             other => panic!("expected Busy, got {other:?}"),
         }
         assert!(state.is_running());
+
+        // An independent Connectors slot holds its own handle without conflicting with Companion.
+        let (_tx2, rx2) = watch::channel::<Option<TunnelInfo>>(None);
+        let connectors_handle = Arc::new(TunnelHandle {
+            child: Mutex::new(None),
+            info: Mutex::new(Some(TunnelInfo {
+                public_url: "https://webhooks.trycloudflare.com".into(),
+                local_url: "http://127.0.0.1:27891".into(),
+            })),
+            info_rx: rx2,
+        });
+        state
+            .slots
+            .lock()
+            .insert(CONNECTORS_TUNNEL_SLOT.to_string(), connectors_handle);
+        assert_eq!(
+            state.current_for_slot(COMPANION_TUNNEL_SLOT).unwrap().public_url,
+            "https://a.trycloudflare.com"
+        );
+        assert_eq!(
+            state
+                .current_for_slot(CONNECTORS_TUNNEL_SLOT)
+                .unwrap()
+                .public_url,
+            "https://webhooks.trycloudflare.com"
+        );
+        state.stop_slot(CONNECTORS_TUNNEL_SLOT);
+        assert!(state.current_for_slot(CONNECTORS_TUNNEL_SLOT).is_none());
+        assert!(state.current_for_slot(COMPANION_TUNNEL_SLOT).is_some());
     }
 
     #[tokio::test]

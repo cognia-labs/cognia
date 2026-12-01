@@ -131,3 +131,26 @@ operator's action (`wrangler deploy` in `services/signaling-server/worker`).
 - Settings: `components/settings/connectivity/`, `lib/connectivity/host-admin-reach.ts`,
   `hooks/connectivity/use-host-admin-reach.ts`.
 - Devices: `lib/devices/lifecycle-http.ts`, `lib/companion/device-presence-registry.ts`.
+
+## 2026-11-29 amendment — Bounded Relay byte-stream multiplexing, desktop SPKI pinning, and pairing-room closure
+
+- **Bounded byte-stream multiplexing on the Relay data lane (`D2.1`)**: Without
+  introducing hosted TURN, the Signaling Relay data lane carries bounded,
+  credit-flow-controlled multiplexed byte streams (`relayMux: true` in `hello`;
+  `crates/cognia-companion-connectivity/src/signaling/relay_mux.rs` and
+  `lib/connectivity/relay-mux.ts`) for `cognia.terminal`, `cognia.worker`, and
+  degraded-FPS `cognia.rfb` (capped at 4 FPS / 8 MiB/min, with a viewer banner
+  guiding upgrades to Cloudflared, Dev Tunnels, or Tailscale). Limits enforce
+  16 max concurrent streams, 16 KiB chunks, 128 KiB initial window credits, and
+  a 64 MiB/min session budget.
+- **Desktop SPKI TLS pinning & tunnel trust (`G5`)**: Desktop companion HTTP
+  requests enforce SPKI certificate pinning via Rust `companion_pinned_fetch`
+  for self-signed Host certs while routing Host-reported public-CA tunnel URLs
+  (`*.trycloudflare.com`, `*.devtunnels.ms`, and `tunnelBaseUrl`) through the
+  system CA trust store.
+- **Immediate pairing room closure (`G7`)**: Redeeming an invitation on
+  `/api/auth/token` immediately closes the one-shot signaling pairing room.
+- **Independent Cloudflared slots & `/devices` consolidation (`G11`, `D3.4`)**:
+  Companion and Connectors tunnels use separate named `cloudflared` slots so
+  restarting one cannot tear down the other. Duplicate Remote Host CRUD in
+  `Settings → Connectivity` now redirects cleanly to `/devices`.

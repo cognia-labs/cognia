@@ -46,7 +46,7 @@ impl Body for DrivenBody {
     }
 }
 
-fn native_tls_config() -> Result<Arc<rustls::ClientConfig>, String> {
+pub fn native_tls_config() -> Result<Arc<rustls::ClientConfig>, String> {
     static CONFIG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
     if let Some(config) = CONFIG.get() {
         return Ok(config.clone());
