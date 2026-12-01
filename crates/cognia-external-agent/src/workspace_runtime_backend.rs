@@ -49,13 +49,22 @@ impl std::fmt::Debug for WorkspaceRuntimeEndpoint {
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceRuntimeEvent {
     pub sequence: u64,
-    #[serde(rename = "type")]
+    #[serde(default, rename = "type")]
     pub kind: String,
+    #[serde(default)]
     pub agent_id: Option<String>,
+    #[serde(default)]
     pub data: Option<String>,
+    #[serde(default)]
     pub code: Option<i32>,
+    #[serde(default)]
     pub signal: Option<String>,
+    #[serde(default)]
     pub state: Option<String>,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, Value>,
 }
 
 #[async_trait]
@@ -315,27 +324,76 @@ pub fn locator_from_env() -> Result<Option<Arc<dyn WorkspaceRuntimeLocator>>, St
 
 /// HTTP client for the workspace runtime's control plane.
 ///
-/// Stateless on purpose. It used to hold a single `reqwest::Client::new()`
-/// built at construction, which is wrong here twice over: that client captures
-/// the ambient proxy environment at the instant it is built — during the
-/// renderer hydration window that is
-/// `install_uninitialized_proxy_environment`'s deliberate black hole
-/// (`http://127.0.0.1:9`) — and it never sees a later Off/Manual/Auto change.
-/// Each call now builds a client bound to the live policy for its own target,
-/// which also lets the bypass list route a loopback runtime direct while a
-/// remote one goes through the proxy.
+/// Pools `reqwest::Client` instances keyed by `(proxy_policy_revision, target_origin)`
+/// while the live proxy policy is `ready`, so hot-path media/ACK/input requests reuse
+/// HTTP keep-alive connections without ever leaking a stale proxy policy or bypassing
+/// `cognia_net::proxy_config::managed_client`.
 #[cfg(feature = "workspace-runtime-exec")]
-pub struct HttpWorkspaceRuntimeClient;
+pub struct HttpWorkspaceRuntimeClient {
+    clients: Mutex<HashMap<(String, String), reqwest::Client>>,
+}
 
 #[cfg(feature = "workspace-runtime-exec")]
 impl HttpWorkspaceRuntimeClient {
+    const MAX_POOLED_CLIENTS: usize = 64;
+    const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+    const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
+    const POLL_TIMEOUT: Duration = Duration::from_secs(15);
+    const ACK_TIMEOUT: Duration = Duration::from_secs(2);
+    const FAST_CONTROL_TIMEOUT: Duration = Duration::from_secs(10);
+    const DEFAULT_CONTROL_TIMEOUT: Duration = Duration::from_secs(180);
+
     pub fn new() -> Arc<Self> {
-        Arc::new(Self)
+        Arc::new(Self {
+            clients: Mutex::new(HashMap::new()),
+        })
     }
 
-    fn client_for(target: &str) -> Result<reqwest::Client, String> {
-        cognia_net::proxy_config::managed_client(reqwest::Client::builder(), target)
-            .map_err(|error| format!("runtime proxy policy: {error}"))
+    fn origin_key(target: &str) -> String {
+        if let Some(scheme_end) = target.find("://") {
+            let rest = &target[scheme_end + 3..];
+            let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+            target[..scheme_end + 3 + authority_end].to_ascii_lowercase()
+        } else {
+            target.to_string()
+        }
+    }
+
+    fn control_timeout(operation: &str) -> Duration {
+        match operation {
+            "browser.screencast.ack" => Self::ACK_TIMEOUT,
+            "browser.screencast.start" | "browser.screencast.stop" | "browser.cancel" => {
+                Self::FAST_CONTROL_TIMEOUT
+            }
+            _ => Self::DEFAULT_CONTROL_TIMEOUT,
+        }
+    }
+
+    fn client_for(&self, target: &str) -> Result<reqwest::Client, String> {
+        let status = cognia_net::proxy_config::runtime_status();
+        if status.state != "ready" {
+            return cognia_net::proxy_config::managed_client(
+                reqwest::Client::builder().connect_timeout(Self::CONNECT_TIMEOUT),
+                target,
+            )
+            .map_err(|error| format!("runtime proxy policy: {error}"));
+        }
+        let key = (status.revision.clone(), Self::origin_key(target));
+        if let Some(client) = self.clients.lock().get(&key).cloned() {
+            return Ok(client);
+        }
+        let client = cognia_net::proxy_config::managed_client(
+            reqwest::Client::builder().connect_timeout(Self::CONNECT_TIMEOUT),
+            target,
+        )
+        .map_err(|error| format!("runtime proxy policy: {error}"))?;
+        let mut cache = self.clients.lock();
+        cache.retain(|(revision, _), _| revision == &status.revision);
+        if cache.len() >= Self::MAX_POOLED_CLIENTS {
+            cache.clear();
+        }
+        cache.insert(key, client.clone());
+        Ok(client)
     }
 }
 
@@ -349,8 +407,10 @@ impl WorkspaceRuntimeClient for HttpWorkspaceRuntimeClient {
         payload: Value,
     ) -> Result<Value, String> {
         let url = format!("{}/v1/control", endpoint.base_url.trim_end_matches('/'));
-        let response = Self::client_for(&url)?
+        let response = self
+            .client_for(&url)?
             .post(&url)
+            .timeout(Self::control_timeout(operation))
             .bearer_auth(&endpoint.secret)
             .json(&json!({
                 "version": 1,
@@ -384,11 +444,13 @@ impl WorkspaceRuntimeClient for HttpWorkspaceRuntimeClient {
         after: u64,
     ) -> Result<Vec<WorkspaceRuntimeEvent>, String> {
         let url = format!(
-            "{}/v1/events?after={after}",
+            "{}/v1/events?after={after}&waitMs=500",
             endpoint.base_url.trim_end_matches('/')
         );
-        let response = Self::client_for(&url)?
+        let response = self
+            .client_for(&url)?
             .get(&url)
+            .timeout(Self::POLL_TIMEOUT)
             .bearer_auth(&endpoint.secret)
             .send()
             .await
@@ -414,12 +476,14 @@ impl WorkspaceRuntimeClient for HttpWorkspaceRuntimeClient {
         after: u64,
     ) -> Result<Option<(u64, Vec<u8>)>, String> {
         let url = format!(
-            "{}/v1/media/{}?after={after}",
+            "{}/v1/media/{}?after={after}&waitMs=500",
             endpoint.base_url.trim_end_matches('/'),
             session_id
         );
-        let response = Self::client_for(&url)?
+        let response = self
+            .client_for(&url)?
             .get(&url)
+            .timeout(Self::POLL_TIMEOUT)
             .bearer_auth(&endpoint.secret)
             .send()
             .await
@@ -448,8 +512,10 @@ impl WorkspaceRuntimeClient for HttpWorkspaceRuntimeClient {
 
     async fn healthy(&self, endpoint: &WorkspaceRuntimeEndpoint) -> Result<bool, String> {
         let url = format!("{}/v1/health", endpoint.base_url.trim_end_matches('/'));
-        let response = Self::client_for(&url)?
+        let response = self
+            .client_for(&url)?
             .get(&url)
+            .timeout(Self::HEALTH_TIMEOUT)
             .bearer_auth(&endpoint.secret)
             .send()
             .await
@@ -1008,21 +1074,33 @@ mod tests {
 
         use super::HttpWorkspaceRuntimeClient;
 
+        let client = HttpWorkspaceRuntimeClient::new();
+
         // Fail-closed: a blocked policy must not yield a client that quietly
         // goes direct around the proxy the user configured.
         block_current(ProxyError::new(
             ProxyErrorCode::ProxyCredentialUnavailable,
             "test",
         ));
-        let error = HttpWorkspaceRuntimeClient::client_for("http://runtime-a:27910/v1/health")
+        let error = client
+            .client_for("http://runtime-a:27910/v1/health")
             .expect_err("a blocked policy must not yield a client");
         assert!(error.contains("runtime proxy policy"), "got: {error}");
 
         apply_current(ProxyConfig::default()).unwrap();
-        assert!(HttpWorkspaceRuntimeClient::client_for("http://runtime-a:27910/v1/health").is_ok());
-        // A different workspace is a different target, and the bypass list is
-        // evaluated per host — which is exactly why this is not cached.
-        assert!(HttpWorkspaceRuntimeClient::client_for("http://runtime-b:27910/v1/health").is_ok());
+        assert!(client.client_for("http://runtime-a:27910/v1/health").is_ok());
+        // A different workspace is a different target origin, so it gets its own
+        // pooled entry under the current policy revision.
+        assert!(client.client_for("http://runtime-b:27910/v1/health").is_ok());
+        assert_eq!(client.clients.lock().len(), 2);
+
+        // A later policy block must never return a previously cached client.
+        block_current(ProxyError::new(
+            ProxyErrorCode::ProxyCredentialUnavailable,
+            "revoked",
+        ));
+        assert!(client.client_for("http://runtime-a:27910/v1/health").is_err());
+        apply_current(ProxyConfig::default()).unwrap();
     }
 
     #[derive(Default)]
@@ -1365,5 +1443,51 @@ mod tests {
         );
         assert!(router.use_runtime(&config("a", "/workspaces/ws-enabled")));
         assert!(!router.use_runtime(&config("b", "/workspaces/ws-legacy")));
+    }
+
+    #[test]
+    fn runtime_events_deserialize_browser_and_audit_entries() {
+        let parsed: Vec<WorkspaceRuntimeEvent> = serde_json::from_value(json!([
+            {
+                "sequence": 1,
+                "kind": "runtime.operation",
+                "operation": "browser.navigate"
+            },
+            {
+                "sequence": 2,
+                "kind": "browser.event",
+                "type": "dialog.opened",
+                "sessionId": "s-1",
+                "pageId": "p-1",
+                "dialog": { "type": "alert", "message": "hi" }
+            }
+        ]))
+        .expect("deserialize events");
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].kind, "");
+        assert_eq!(parsed[1].kind, "dialog.opened");
+        assert_eq!(parsed[1].session_id.as_deref(), Some("s-1"));
+        assert_eq!(parsed[1].extra["dialog"]["message"], "hi");
+    }
+
+    #[cfg(feature = "workspace-runtime-exec")]
+    #[test]
+    fn http_runtime_client_derives_origin_keys_and_per_op_timeouts() {
+        assert_eq!(
+            HttpWorkspaceRuntimeClient::origin_key("http://127.0.0.1:27910/v1/media/s1?after=1"),
+            "http://127.0.0.1:27910"
+        );
+        assert_eq!(
+            HttpWorkspaceRuntimeClient::control_timeout("browser.screencast.ack"),
+            Duration::from_secs(2)
+        );
+        assert_eq!(
+            HttpWorkspaceRuntimeClient::control_timeout("browser.screencast.stop"),
+            Duration::from_secs(10)
+        );
+        assert_eq!(
+            HttpWorkspaceRuntimeClient::control_timeout("browser.navigate"),
+            Duration::from_secs(180)
+        );
     }
 }

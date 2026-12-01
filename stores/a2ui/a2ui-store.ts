@@ -5,7 +5,7 @@
 
 import { create } from "zustand"
 import { persist, subscribeWithSelector } from "zustand/middleware"
-import { persistLocalStorage } from "@/stores/persist-storage"
+import { persistCoalescedLocalStorage } from "@/stores/persist-storage"
 import type {
   A2UISurfaceState,
   A2UISurfaceType,
@@ -264,6 +264,8 @@ export interface A2UIActions {
   clearEventHistory: () => void
   reset: () => void
 }
+
+const a2uiPersistStorage = persistCoalescedLocalStorage<Partial<A2UIState>>()
 
 /**
  * Initial state
@@ -1350,6 +1352,7 @@ export const useA2UIStore = create<A2UIState & A2UIActions>()(
 
         flushPersistence: () => {
           set((state) => ({ surfaces: state.surfaces }))
+          a2uiPersistStorage.flush("cognia-a2ui-surfaces")
         },
 
         clearEventHistory: () => {
@@ -1363,7 +1366,7 @@ export const useA2UIStore = create<A2UIState & A2UIActions>()(
       }),
       {
         name: "cognia-a2ui-surfaces",
-        storage: persistLocalStorage(),
+        storage: a2uiPersistStorage,
         version: 3,
         onRehydrateStorage: () => (state) => {
           if (!state) {

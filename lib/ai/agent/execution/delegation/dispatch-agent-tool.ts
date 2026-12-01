@@ -51,6 +51,8 @@ export interface NormalizedDispatch {
    * scouting run and an expensive synthesis run can target the same agent.
    */
   model?: string
+  /** Optional explicit skill ids granted to this subagent run (isolated by default). */
+  skillIds?: string[]
 }
 
 /**
@@ -89,6 +91,13 @@ const MODEL_SCHEMA = {
     "Defaults to the subagent's own model, else the session model.",
 } as const
 
+const SKILL_IDS_SCHEMA = {
+  type: "array",
+  items: { type: "string" },
+  description:
+    "Optional explicit skill ids to grant this subagent run (subagents inherit no parent skills by default).",
+} as const
+
 const DISPATCH_ITEM_SCHEMA = {
   type: "object",
   properties: {
@@ -104,6 +113,7 @@ const DISPATCH_ITEM_SCHEMA = {
         "Detach the run and return a runId immediately. Collect the result later with `collect`.",
     },
     model: MODEL_SCHEMA,
+    skillIds: SKILL_IDS_SCHEMA,
   },
   required: ["subagentId", "prompt"],
 } as const
@@ -150,6 +160,7 @@ export function buildDispatchAgentSchema(available: DispatchAgentAvailableSubage
         description: "Detach this single dispatch and return a runId immediately.",
       },
       model: MODEL_SCHEMA,
+      skillIds: SKILL_IDS_SCHEMA,
       dispatches: {
         type: "array",
         description: "Parallel form: dispatch several subagents at once.",
@@ -230,6 +241,17 @@ function normalizeOne(raw: unknown): NormalizedDispatch | null {
   if (typeof subagentId !== "string" || !subagentId.trim()) return null
   if (typeof prompt !== "string" || !prompt.trim()) return null
   const model = normalizeModel((raw as { model?: unknown }).model)
+  const rawSkills = (raw as { skillIds?: unknown }).skillIds
+  const skillIds = Array.isArray(rawSkills)
+    ? [
+        ...new Set(
+          rawSkills
+            .filter((v): v is string => typeof v === "string")
+            .map((s) => s.trim())
+            .filter(Boolean)
+        ),
+      ]
+    : undefined
   return {
     subagentId: subagentId.trim(),
     prompt,
@@ -237,6 +259,7 @@ function normalizeOne(raw: unknown): NormalizedDispatch | null {
     toolsEnabled: (raw as { toolsEnabled?: unknown }).toolsEnabled !== false,
     background: (raw as { background?: unknown }).background === true,
     ...(model ? { model } : {}),
+    ...(skillIds && skillIds.length > 0 ? { skillIds } : {}),
   }
 }
 

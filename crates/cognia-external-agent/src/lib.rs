@@ -97,7 +97,7 @@ pub(crate) fn real_workspace_env_fixture(
         .tempdir()
         .unwrap();
     // Match the frontend subject registration API, including the host probe.
-    cognia_task_workspace_host::host_surface::task_workspace_port_lease_subject_ensure(
+    cognia_task_workspace_host::host_surface::ensure_subject_port_lease_sync(
         serde_json::from_value(serde_json::json!(kind)).unwrap(),
         root.path().to_string_lossy().into_owned(),
         root.path().to_string_lossy().into_owned(),

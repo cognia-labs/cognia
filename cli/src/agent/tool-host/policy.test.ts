@@ -105,6 +105,17 @@ describe("visibleBuiltinTools", () => {
     expect(out).toEqual(["git_status"])
   })
 
+  it("honors Claude-Code tool aliases in allowlists and denylists", () => {
+    expect(visibleBuiltinTools(options({ allowedTools: ["Read", "Grep"] }))).toEqual([
+      "grep",
+      "read",
+    ])
+    const withoutBash = visibleBuiltinTools(options({ disallowedTools: ["Bash", "Write"] }))
+    expect(withoutBash).not.toContain("bash")
+    expect(withoutBash).not.toContain("write")
+    expect(withoutBash).toContain("read")
+  })
+
   it("hides every mutating tool in plan mode but keeps the read-only surface", () => {
     const out = visibleBuiltinTools(options({ permissionMode: "plan" }))
     expect(out.length).toBeGreaterThan(0)
@@ -133,6 +144,13 @@ describe("visibleHostTools", () => {
       "load_skill_resource",
       "web_search",
     ])
+  })
+
+  it("honors WebSearch/WebFetch aliases in host tool allow/deny lists", () => {
+    expect(visibleHostTools(withPlugins({ disallowedTools: ["WebSearch"] }))).not.toContain(
+      "web_search"
+    )
+    expect(visibleHostTools(withPlugins({ allowedTools: ["WebSearch"] }))).toEqual(["web_search"])
   })
 
   it("keeps the explore→plan tools callable in plan mode and drops the rest", () => {

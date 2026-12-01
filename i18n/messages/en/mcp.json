@@ -376,6 +376,7 @@
     "allowToolAria": "Allow {name}",
     "countBadge": "{denied}/{total} off",
     "deniedByPattern": "rule {pattern}",
+    "destructiveHint": "Destructive",
     "denyAll": "Deny all",
     "denyMatching": "Rule",
     "denyMatchingTooltip": "Save the current filter as a rule that also covers future tools",

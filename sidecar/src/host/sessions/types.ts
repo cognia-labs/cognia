@@ -49,6 +49,8 @@ export interface HostSession {
   setNextTurnLedger?(ledger: unknown, remoteExecutionContext?: unknown): void
   /** The trace and execution identity (trace, parent, run, turn, attempt) of the next turn. */
   setNextTurnTelemetry?(options: SendOptions | undefined): void
+  /** Per-turn volatile dynamic context (dynamicSystemPrompt / dynamicTurnContext) without cache busting. */
+  setNextTurnDynamicContext?(options: SendOptions | undefined): void
   setNextTurnVerificationBudget?(stamp: SendOptions["verificationBudget"]): void
   setNextTurnSemanticInterceptors?(
     stamp: SendOptions["semanticInterceptors"],

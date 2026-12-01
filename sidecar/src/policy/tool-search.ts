@@ -12,33 +12,70 @@
 // unit-testable without spawning a real `query()` (which needs the bundled CLI
 // binary).
 
+export type ToolSearchMode = "auto" | "on" | "off"
+
+/**
+ * Essential Host tools that stay resident under deferred loading on BOTH
+ * Claude Agent SDK and AI SDK rails so interactive clarification, progressive
+ * skill loading, web access, subagent dispatch, and working-set state remain
+ * immediately callable on Turn 1.
+ */
+export const CORE_ALWAYS_LOAD_HOST_TOOLS: ReadonlySet<string> = new Set([
+  "ask_user",
+  "load_skill",
+  "load_skill_resource",
+  "web_search",
+  "web_fetch",
+  "dispatch_agent",
+  "working_set",
+])
+
 /** The `SendOptions` fields that carry the tool-search policy. */
 export interface ToolSearchOptions {
+  toolSearchMode?: unknown
   toolSearchEnabled?: unknown
   alwaysLoadServers?: unknown
   alwaysLoadTools?: unknown
   [field: string]: unknown
 }
 
+/** Resolve the effective 3-state tool-search mode (backward-compatible with `toolSearchEnabled`). */
+export function resolveToolSearchMode(
+  sendOptions: ToolSearchOptions | null | undefined,
+  defaultMode: ToolSearchMode = "off"
+): ToolSearchMode {
+  if (
+    sendOptions?.toolSearchMode === "auto" ||
+    sendOptions?.toolSearchMode === "on" ||
+    sendOptions?.toolSearchMode === "off"
+  ) {
+    return sendOptions.toolSearchMode
+  }
+  if (sendOptions?.toolSearchEnabled === true) return "on"
+  if (sendOptions?.toolSearchEnabled === false) return "off"
+  return defaultMode
+}
+
 /**
  * Build a `serverAlwaysLoad(name)` predicate from a SendOptions blob.
  *
- * - Tool search OFF (default): EVERY server stays resident (`true`) so all
+ * - `"off"` (or legacy unspecified): EVERY server stays resident (`true`) so all
  *   tools are loaded up-front — reproduces the legacy behaviour even if the
  *   bundled CLI would otherwise auto-defer past its context threshold.
- * - Tool search ON: only servers named in `alwaysLoadServers` stay resident;
- *   the rest defer behind tool search (`false`).
+ * - `"auto"` or `"on"`: only servers named in `alwaysLoadServers` are stamped
+ *   `alwaysLoad: true`; the rest leave deferral up to the runtime (Claude CLI's
+ *   native auto-deferral in `"auto"`, explicit deferral in `"on"`).
  */
 export function makeServerAlwaysLoad(
   sendOptions: ToolSearchOptions | null | undefined
 ): (serverName: string) => boolean {
-  const enabled = sendOptions?.toolSearchEnabled === true
+  const mode = resolveToolSearchMode(sendOptions, "off")
   const names = new Set<unknown>(
     Array.isArray(sendOptions?.alwaysLoadServers)
       ? (sendOptions.alwaysLoadServers as unknown[])
       : []
   )
-  return (serverName) => !enabled || names.has(serverName)
+  return (serverName) => mode === "off" || names.has(serverName)
 }
 
 /**

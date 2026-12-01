@@ -175,8 +175,11 @@ const CATEGORIES = [
   category({
     id: "exitPlan",
     // Anthropic already provides ExitPlanMode. Keep this absent for unspecified
-    // dispatch paths, preserving the bare "no categories → no tools" invariant.
-    isEnabled: ({ dispatchPath }) => dispatchPath === "ai-sdk",
+    // dispatch paths and when no builtin category is enabled (`enabled: {}`),
+    // preserving the bare "no categories → no tools" invariant.
+    isEnabled: ({ dispatchPath, enabled }) =>
+      dispatchPath === "ai-sdk" &&
+      Boolean(enabled && Object.values(enabled).some((value) => value === true)),
     tools: () => [createExitPlanTool()],
   }),
   category({

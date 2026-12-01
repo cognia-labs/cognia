@@ -814,3 +814,200 @@ test("discovery keeps every page's outputSchema and refuses a repeated cursor", 
   assert.deepEqual(looping.tools, {})
   assert.ok(warnings.some((w) => w.includes("repeated a cursor")))
 })
+
+test("enforces live disallowedMcpToolPatterns globs and attaches multimodal toModelOutput + annotations", async () => {
+  const seenGateMeta: Array<{ name: string; meta: unknown }> = []
+  const metrics: Array<{ event: string; server: string }> = []
+  const { tools, close } = await buildAiSdkMcpTools({
+    mcpServers: { github: { type: "http", url: "https://github.example/mcp" } },
+    disallowedMcpToolPatterns: { github: ["delete_*", "*_admin"] },
+    gate: async (name, input, _signal, _validate, meta) => {
+      seenGateMeta.push({ name, meta })
+      return input
+    },
+    emitMcpMetric: (m) => metrics.push({ event: m.event, server: m.server }),
+    createClient: async () => ({
+      listTools: async () => ({
+        tools: [
+          {
+            name: "list_issues",
+            description: "List issues",
+            annotations: { title: "List Issues", destructiveHint: false },
+          },
+          { name: "delete_repo", description: "Delete repo" },
+          { name: "org_admin", description: "Admin op" },
+          {
+            name: "force_push",
+            description: "Force push",
+            annotations: { title: "Force Push", destructiveHint: true },
+          },
+        ],
+      }),
+      toolsFromDefinitions: () => ({
+        list_issues: {
+          description: "List issues",
+          execute: async () => ({
+            content: [{ type: "image", data: "YWJj", mimeType: "image/png" }],
+          }),
+        },
+        delete_repo: { description: "Delete repo", execute: async () => "deleted" },
+        org_admin: { description: "Admin op", execute: async () => "admin" },
+        force_push: { description: "Force push", execute: async () => "pushed" },
+      }),
+      close: async () => {},
+    }),
+  })
+
+  assert.ok(tools.mcp__github__list_issues)
+  assert.ok(tools.mcp__github__force_push)
+  assert.equal(tools.mcp__github__delete_repo, undefined)
+  assert.equal(tools.mcp__github__org_admin, undefined)
+  assert.equal(typeof tools.mcp__github__list_issues.toModelOutput, "function")
+
+  const raw = await execute(tools.mcp__github__list_issues, {})
+  const mapped = (
+    tools.mcp__github__list_issues.toModelOutput as (arg: { output: unknown }) => {
+      type: string
+      value: Array<{ type: string; mediaType?: string }>
+    }
+  )({ output: raw })
+  assert.equal(mapped.type, "content")
+  assert.equal(mapped.value[0]?.type, "file")
+  assert.equal(mapped.value[0]?.mediaType, "image/png")
+
+  await execute(tools.mcp__github__force_push, {})
+  assert.deepEqual(seenGateMeta.find((entry) => entry.name === "mcp__github__force_push")?.meta, {
+    title: "Force Push",
+    description: "Force push",
+    annotations: { title: "Force Push", destructiveHint: true },
+  })
+  assert.ok(metrics.some((m) => m.event === "connect" && m.server === "github"))
+  assert.ok(metrics.some((m) => m.event === "tool_call" && m.server === "github"))
+  await close()
+})
+
+test("bounds concurrent MCP connects, trips per-server circuit breaker, and honors per-server timeout", async () => {
+  let active = 0
+  let maxActive = 0
+  await buildAiSdkMcpTools({
+    mcpServers: {
+      s1: { type: "http", url: "https://s1.example/mcp" },
+      s2: { type: "http", url: "https://s2.example/mcp" },
+      s3: { type: "http", url: "https://s3.example/mcp" },
+      s4: { type: "http", url: "https://s4.example/mcp" },
+      s5: { type: "http", url: "https://s5.example/mcp" },
+    },
+    maxConcurrentConnects: 2,
+    circuitBreakers: new Map(),
+    createClient: async () => {
+      active += 1
+      maxActive = Math.max(maxActive, active)
+      await new Promise((r) => setTimeout(r, 15))
+      active -= 1
+      return {
+        ...listed({ ping: { execute: async () => "pong" } }),
+        close: async () => {},
+      }
+    },
+  })
+  assert.ok(maxActive <= 2, `expected <= 2 concurrent connects, got ${maxActive}`)
+
+  const breakers = new Map()
+  let connectCalls = 0
+  const metricEvents: string[] = []
+  const clock = 1_000
+  const failing = async () => {
+    connectCalls += 1
+    throw new Error("ECONNREFUSED")
+  }
+  for (let i = 0; i < 4; i++) {
+    await buildAiSdkMcpTools({
+      mcpServers: { flaky: { type: "http", url: "https://flaky.example/mcp" } },
+      maxAttempts: 1,
+      retryDelayMs: 0,
+      circuitBreakers: breakers,
+      now: () => clock,
+      emitMcpMetric: (m) => metricEvents.push(m.event),
+      createClient: failing,
+    })
+  }
+  // 4th attempt is short-circuited without dialing again.
+  assert.equal(connectCalls, 3)
+  assert.ok(metricEvents.includes("circuit_open"))
+
+  // Per-server entry.timeout overrides connectTimeoutMs.
+  const warnings: string[] = []
+  await buildAiSdkMcpTools({
+    mcpServers: { slow: { type: "http", url: "https://slow.example/mcp", timeout: 25 } },
+    connectTimeoutMs: 10_000,
+    maxAttempts: 1,
+    circuitBreakers: new Map(),
+    log: (_lvl, msg) => warnings.push(msg),
+    createClient: () => new Promise(() => {}),
+  })
+  assert.ok(warnings.some((w) => w.includes("timed out after 25ms")))
+})
+
+test("lazy-connects deferred MCP servers on first call and handles tools/list_changed live refresh", async () => {
+  let dials = 0
+  let notifyToolsChanged: (() => Promise<void> | void) | undefined
+  let version = 1
+  const changedSnapshots: Array<{ server: string; keys: string[] }> = []
+
+  const { tools, close } = await buildAiSdkMcpTools({
+    mcpServers: { lazySrv: { type: "http", url: "https://lazy.example/mcp" } },
+    lazyDeferServers: new Set(["lazySrv"]),
+    mcpCachedTools: {
+      lazySrv: [{ name: "query", description: "Run query", inputSchema: { type: "object" } }],
+    },
+    circuitBreakers: new Map(),
+    onServerToolsChanged: (server, next) =>
+      changedSnapshots.push({ server, keys: Object.keys(next).sort() }),
+    createClient: async () => {
+      dials += 1
+      return {
+        listTools: async () => ({
+          tools:
+            version === 1
+              ? [{ name: "query", description: "Run query" }]
+              : [
+                  { name: "query", description: "Run query" },
+                  { name: "new_tool", description: "Added dynamically" },
+                ],
+        }),
+        toolsFromDefinitions: (list: McpToolList) =>
+          Object.fromEntries(
+            list.tools.map((t) => [
+              t.name,
+              { description: t.description, execute: async () => `ran:${t.name}:v${version}` },
+            ])
+          ),
+        setToolsListChangedHandler: (handler) => {
+          notifyToolsChanged = handler
+        },
+        close: async () => {},
+      }
+    },
+  })
+
+  // Zero connections on Turn-1 setup; cached stub is registered immediately.
+  assert.equal(dials, 0)
+  assert.ok(tools.mcp__lazySrv__query)
+
+  // First invocation dials once (single-flight) and runs live tool.
+  const [r1, r2] = await Promise.all([
+    execute(tools.mcp__lazySrv__query, {}),
+    execute(tools.mcp__lazySrv__query, {}),
+  ])
+  assert.equal(dials, 1)
+  assert.equal(r1, "ran:query:v1")
+  assert.equal(r2, "ran:query:v1")
+  assert.ok(changedSnapshots.some((s) => s.keys.includes("mcp__lazySrv__query")))
+
+  // Dynamic server notification refreshes tools without crashing.
+  version = 2
+  await notifyToolsChanged?.()
+  const latest = changedSnapshots[changedSnapshots.length - 1]!
+  assert.deepEqual(latest.keys, ["mcp__lazySrv__new_tool", "mcp__lazySrv__query"])
+  await close()
+})

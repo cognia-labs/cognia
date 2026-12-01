@@ -45,7 +45,7 @@ describe("ToolSearchOverride", () => {
     render(<Harness initial={undefined} onChange={onChange} />)
     await user.click(screen.getByRole("combobox", { name: "label" }))
     await user.click(screen.getByRole("option", { name: "disabled" }))
-    expect(onChange).toHaveBeenLastCalledWith({ enabled: false })
+    expect(onChange).toHaveBeenLastCalledWith({ mode: "off", enabled: false })
   })
 
   it("enables deferral and pins servers and tools", async () => {
@@ -54,12 +54,13 @@ describe("ToolSearchOverride", () => {
     render(<Harness initial={undefined} onChange={onChange} />)
     await user.click(screen.getByRole("combobox", { name: "label" }))
     await user.click(screen.getByRole("option", { name: "enabled" }))
-    expect(onChange).toHaveBeenLastCalledWith({ enabled: true })
+    expect(onChange).toHaveBeenLastCalledWith({ mode: "on", enabled: true })
 
     const servers = screen.getByLabelText("serversLabel")
     fireEvent.change(servers, { target: { value: "cognia-tools" } })
     fireEvent.keyDown(servers, { key: "Enter" })
     expect(onChange).toHaveBeenLastCalledWith({
+      mode: "on",
       enabled: true,
       alwaysLoadServers: ["cognia-tools"],
     })
@@ -68,6 +69,7 @@ describe("ToolSearchOverride", () => {
     fireEvent.change(tools, { target: { value: "read_file" } })
     fireEvent.keyDown(tools, { key: "Enter" })
     expect(onChange).toHaveBeenLastCalledWith({
+      mode: "on",
       enabled: true,
       alwaysLoadServers: ["cognia-tools"],
       alwaysLoadTools: ["read_file"],
@@ -82,7 +84,11 @@ describe("ToolSearchOverride", () => {
     )
     await user.click(screen.getByRole("combobox", { name: "label" }))
     await user.click(screen.getByRole("option", { name: "disabled" }))
-    expect(onChange).toHaveBeenLastCalledWith({ enabled: false, alwaysLoadTools: ["read_file"] })
+    expect(onChange).toHaveBeenLastCalledWith({
+      mode: "off",
+      enabled: false,
+      alwaysLoadTools: ["read_file"],
+    })
 
     await user.click(screen.getByRole("combobox", { name: "label" }))
     await user.click(screen.getByRole("option", { name: "inherit" }))

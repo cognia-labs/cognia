@@ -44,7 +44,8 @@ export function retainedRuntimeSendIsSafe(
     existing?.multiTurn === true &&
     existing.sendOptions?.execution?.runtimeAdapter === "ai-sdk" &&
     !Array.isArray(options?.initialConversation) &&
-    restartReason(existing, options) === "runtime feature policy changed"
+    (restartReason(existing, options) === "runtime feature policy changed" ||
+      restartReason(existing, options) === "runtime surface changed")
   )
     return false
   if (typeof options?.expectedRuntimeSessionId !== "string") return true

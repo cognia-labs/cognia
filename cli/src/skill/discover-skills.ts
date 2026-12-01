@@ -28,12 +28,20 @@ import nodeFs from "node:fs/promises"
 import path from "node:path"
 
 import { parseSkillMarkdown, nameFromFilename } from "@/lib/skills/markdown-io"
+import { inferResourceKind } from "@/lib/skills/bundle/classify"
+import {
+  MAX_RESOURCE_BYTES_DISK,
+  MAX_RESOURCES_PER_SKILL,
+  validateResourcePath,
+} from "@/lib/skills/bundle/limits"
+import type { SkillResourceDraft } from "@/lib/db/skill-resources"
 
 /** The minimal fs surface discovery needs (matches `AgentFs`). */
 export interface SkillFs {
   exists(path: string): Promise<boolean>
   readDir(path: string): Promise<string[]>
   readText(path: string): Promise<string>
+  readBytes?(path: string): Promise<Uint8Array>
   isDirectory(path: string): Promise<boolean>
   realPath?(path: string): Promise<string>
 }
@@ -56,6 +64,7 @@ const defaultFs: SkillFs = {
     }
   },
   readText: (p) => nodeFs.readFile(p, "utf8"),
+  readBytes: async (p) => new Uint8Array(await nodeFs.readFile(p)),
   async isDirectory(p) {
     try {
       return (await nodeFs.stat(p)).isDirectory()
@@ -119,6 +128,75 @@ function idFromName(name: string): string {
   )
 }
 
+function looksBinary(bytes: Uint8Array): boolean {
+  const sampleLen = Math.min(bytes.byteLength, 8192)
+  for (let i = 0; i < sampleLen; i++) {
+    if (bytes[i] === 0) return true
+  }
+  return false
+}
+
+async function readBundledSkillResources(
+  skillDir: string,
+  fs: SkillFs,
+  warnings: string[]
+): Promise<Array<Omit<SkillResourceDraft, "skillId">>> {
+  const bundled = await listSkillBundledFiles(skillDir, fs, 8)
+  const resources: Array<Omit<SkillResourceDraft, "skillId">> = []
+  for (const file of bundled) {
+    if (file.relPath === "SKILL.md") continue
+    if (resources.length >= MAX_RESOURCES_PER_SKILL) {
+      warnings.push(
+        `Skill bundle exceeded ${MAX_RESOURCES_PER_SKILL} resources; remaining files were skipped.`
+      )
+      break
+    }
+    const pathError = validateResourcePath(file.relPath)
+    if (pathError) {
+      warnings.push(`Skipped invalid resource path "${file.relPath}": ${pathError}`)
+      continue
+    }
+    try {
+      let content: string
+      let encoding: "utf-8" | "base64" = "utf-8"
+      let size: number
+      if (fs.readBytes) {
+        const bytes = await fs.readBytes(file.absPath)
+        size = bytes.byteLength
+        if (size > MAX_RESOURCE_BYTES_DISK) {
+          warnings.push(`Skipped oversized resource "${file.relPath}" (${size} bytes).`)
+          continue
+        }
+        if (looksBinary(bytes)) {
+          encoding = "base64"
+          content = Buffer.from(bytes).toString("base64")
+        } else {
+          content = new TextDecoder("utf-8").decode(bytes)
+        }
+      } else {
+        content = await fs.readText(file.absPath)
+        size = Buffer.byteLength(content, "utf8")
+        if (size > MAX_RESOURCE_BYTES_DISK) {
+          warnings.push(`Skipped oversized resource "${file.relPath}" (${size} bytes).`)
+          continue
+        }
+      }
+      resources.push({
+        name: file.relPath.split("/").pop() ?? file.relPath,
+        path: file.relPath,
+        kind: inferResourceKind(file.relPath),
+        content,
+        encoding,
+        size,
+        inline: false,
+      })
+    } catch {
+      warnings.push(`Could not read bundled resource "${file.relPath}".`)
+    }
+  }
+  return resources
+}
+
 /**
  * Scan each directory for SKILL.md folders and flat `*.md` skills, parse them,
  * and return the discovered skills. Project dirs (passed first) win over global
@@ -172,11 +250,17 @@ export async function discoverDiskSkills(
       try {
         const text = await fs.readText(filePath)
         const { draft, warnings } = parseSkillMarkdown(text, { fallbackName: fallback })
+        const resources = skillDir ? await readBundledSkillResources(skillDir, fs, warnings) : []
         byId.set(id, {
           canonicalId: `cli-disk:${source}:${id}`,
           id,
           source,
-          draft: { ...draft, source: "imported" },
+          draft: {
+            ...draft,
+            source: "imported",
+            ...(skillDir ? { nativeDirectory: skillDir } : {}),
+            ...(resources.length > 0 ? { resources } : {}),
+          },
           warnings,
           filePath,
           ...(skillDir ? { dir: skillDir } : {}),

@@ -212,6 +212,10 @@ describe("derived key lists", () => {
     expect(SETTINGS_SYNC.evalSettings.category).toBe("shared")
     expect(mirrored.has("evalSettings")).toBe(true)
     expect(writable.has("evalSettings")).toBe(true)
+    // Custom CSS content, toggle, and scope all travel together.
+    expect(SETTINGS_SYNC.customCssScope.category).toBe("shared")
+    expect(mirrored.has("customCssScope")).toBe(true)
+    expect(writable.has("customCssScope")).toBe(true)
   })
 })
 

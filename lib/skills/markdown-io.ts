@@ -56,6 +56,8 @@ const KNOWN_FRONTMATTER_KEYS = new Set<string>([
   "license",
   "disable-model-invocation",
   "allow_implicit_invocation",
+  "context",
+  "agent",
 ])
 
 const KNOWN_BUT_UNMODELLED_KEYS = new Set<string>([
@@ -89,6 +91,8 @@ export type ExportableSkill = Pick<
   | "compatibility"
   | "metadata"
   | "invocationPolicy"
+  | "context"
+  | "agent"
   | "frontmatterExtensions"
   | "content"
   | "allowedTools"
@@ -128,6 +132,8 @@ export function serializeSkill(skill: ExportableSkill): string {
   if (skill.invocationPolicy) metadata["cognia.invocation-policy"] = skill.invocationPolicy
   if (Object.keys(metadata).length > 0) data.metadata = metadata
   if (skill.invocationPolicy === "explicit") data["disable-model-invocation"] = true
+  if (skill.context === "fork") data.context = "fork"
+  if (skill.agent?.trim()) data.agent = skill.agent.trim()
   if (skill.license?.trim()) data.license = skill.license.trim()
 
   const body = skill.content.endsWith("\n") ? skill.content : `${skill.content}\n`
@@ -200,6 +206,17 @@ export function parseSkillMarkdown(
       : invocationMetadata === "implicit"
         ? ("implicit" as const)
         : undefined
+  const contextRaw = stringOrUndef(fm.context)?.toLowerCase()
+  const context =
+    contextRaw === "fork"
+      ? ("fork" as const)
+      : contextRaw === "inline"
+        ? ("inline" as const)
+        : undefined
+  if (contextRaw && !context) {
+    warnings.push(`Unknown context "${contextRaw}" — falling back to "inline".`)
+  }
+  const agent = stringOrUndef(fm.agent)
   const displayName = metadata?.["cognia.display-name"]?.trim() || portableName
   const slug = deriveSkillSlug({ id: `skill-${portableName}`, name: portableName })
 
@@ -252,6 +269,8 @@ export function parseSkillMarkdown(
       author: author ?? metadata?.author,
       license,
       invocationPolicy,
+      ...(context ? { context } : {}),
+      ...(agent ? { agent } : {}),
       frontmatterExtensions:
         Object.keys(frontmatterExtensions).length > 0 ? frontmatterExtensions : undefined,
     },

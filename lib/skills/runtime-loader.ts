@@ -15,14 +15,25 @@ interface SkillLoadContext {
   explicitSkillIds: Set<string>
   allowDisabledSkillIds: Set<string>
   loadedSkillIds: Set<string>
+  allowScriptMaterialization: boolean
+  forkDepth: number
+  forkChain: string[]
   getSkill(id: string): Promise<Skill | undefined>
   listResources(skillId: string): Promise<SkillResource[]>
   recordUsage(ids: string[]): Promise<void>
+  materializeSkill?: (
+    skill: Skill,
+    resources: readonly SkillResource[]
+  ) => Promise<{ baseDir: string } | undefined>
 }
 
 export interface RuntimeLoaderDeps {
   listResources(skillId: string): Promise<SkillResource[]>
   recordUsage(ids: string[]): Promise<void>
+  materializeSkill?: (
+    skill: Skill,
+    resources: readonly SkillResource[]
+  ) => Promise<{ baseDir: string } | undefined>
 }
 
 export interface CreateSkillLoadContextInput {
@@ -35,9 +46,19 @@ export interface CreateSkillLoadContextInput {
   explicitSkillIds?: Iterable<string>
   /** Request-scoped exceptions such as an onboarding card authorization. */
   allowDisabledSkillIds?: Iterable<string>
+  /**
+   * True ONLY when the session has local host shell access (desktop Tauri or
+   * CLI with local cwd). Enables lazy `scripts/` materialization + `baseDir`.
+   */
+  allowScriptMaterialization?: boolean
+  /** Current `context: fork` nesting depth (0 for top-level chat). */
+  forkDepth?: number
+  /** Active `context: fork` ancestor skill ids for cycle detection. */
+  forkChain?: readonly string[]
   getSkill?: SkillLoadContext["getSkill"]
   listResources?: SkillLoadContext["listResources"]
   recordUsage?: SkillLoadContext["recordUsage"]
+  materializeSkill?: SkillLoadContext["materializeSkill"]
 }
 
 export interface SkillResourceManifestEntry {
@@ -125,10 +146,26 @@ export function createSkillLoadContext(input: CreateSkillLoadContextInput): void
       [...(input.allowDisabledSkillIds ?? [])].map(normalizeBuiltInStorageId)
     ),
     loadedSkillIds: new Set(),
+    allowScriptMaterialization: input.allowScriptMaterialization === true,
+    forkDepth: input.forkDepth ?? 0,
+    forkChain: [...(input.forkChain ?? [])],
     getSkill: input.getSkill ?? getStoredSkill,
     listResources: input.listResources ?? listRuntimeResources,
     recordUsage: input.recordUsage ?? recordSkillUsage,
+    materializeSkill: input.materializeSkill,
   })
+}
+
+export function getSkillLoadForkState(scopeInput: SkillLoadScopeInput): {
+  forkDepth: number
+  forkChain: string[]
+} {
+  const scope = typeof scopeInput === "string" ? { sessionId: scopeInput } : scopeInput
+  const context = contexts.get(scope.sessionId)
+  return {
+    forkDepth: context?.forkDepth ?? 0,
+    forkChain: [...(context?.forkChain ?? [])],
+  }
 }
 
 export function releaseSkillLoadContext(sessionId: string): void {
@@ -147,6 +184,10 @@ export function registerSkillLoadContext(
      * Evolution probes, ADR-0237). Looked up before the skill library.
      */
     resourcesBySkillId?: ReadonlyMap<string, SkillResource[]>
+    allowScriptMaterialization?: boolean
+    forkDepth?: number
+    forkChain?: readonly string[]
+    materializeSkill?: SkillLoadContext["materializeSkill"]
     turnId?: string
     attemptId?: string
   }
@@ -165,6 +206,10 @@ export function registerSkillLoadContext(
     allowedSkillIds: byId.keys(),
     explicitSkillIds: input.explicitSkillIds,
     allowDisabledSkillIds: input.allowDisabledSkillIds,
+    allowScriptMaterialization: input.allowScriptMaterialization,
+    forkDepth: input.forkDepth,
+    forkChain: input.forkChain,
+    materializeSkill: input.materializeSkill,
     getSkill: async (id) =>
       byId.get(id) ?? byId.get(resolveBuiltinSkillIdentity(id)?.bundleId ?? ""),
     ...(inMemoryResources?.size
@@ -269,7 +314,13 @@ export async function loadSkillForSession(
   skillId: string,
   deps?: RuntimeLoaderDeps
 ): Promise<
-  | { ok: true; skill: Skill; resources: SkillResourceManifestEntry[]; content: string }
+  | {
+      ok: true
+      skill: Skill
+      resources: SkillResourceManifestEntry[]
+      content: string
+      baseDir?: string
+    }
   | {
       ok: false
       code: "missing_context" | "out_of_scope" | "stale_context" | "not_found"
@@ -315,15 +366,34 @@ export async function loadSkillForSession(
     await (deps?.recordUsage ?? context.recordUsage)([resolvedSkillId]).catch(() => undefined)
   }
   const manifest = resources.map(manifestEntry)
+  let baseDir: string | undefined
+  const shouldMaterialize =
+    context.allowScriptMaterialization &&
+    (Boolean(skill.nativeDirectory?.trim()) ||
+      resources.some((resource) => resource.kind === "script"))
+  if (shouldMaterialize) {
+    try {
+      const materializer =
+        deps?.materializeSkill ??
+        context.materializeSkill ??
+        (async (s: Skill, res: readonly SkillResource[]) =>
+          (await import("@/lib/skills/materialize")).materializeSkillResources(s, res))
+      const materialized = await materializer(skill, resources)
+      if (materialized?.baseDir) baseDir = materialized.baseDir
+    } catch {
+      // Best-effort materialization — never fail skill loading if disk write is unavailable.
+    }
+  }
   const content = [
     renderSkillWithResources(skill, resources).replace(/^## /, "# "),
+    baseDir ? `Base directory for scripts and bundled files: ${baseDir}` : "",
     resources.some((resource) => !resource.inline || resource.encoding === "base64")
       ? "Use load_skill_resource to read non-inline UTF-8 resources when needed."
       : "",
   ]
     .filter(Boolean)
     .join("\n\n")
-  return { ok: true, skill, resources: manifest, content }
+  return { ok: true, skill, resources: manifest, content, ...(baseDir ? { baseDir } : {}) }
 }
 
 function sliceUtf8(text: string, offset: number, limit: number): { text: string; end: number } {

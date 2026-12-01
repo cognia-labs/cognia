@@ -498,6 +498,55 @@ export async function resolveMcpDisallowedToolNames(
   return buildMcpDisallowedToolNames(servers, knownTools)
 }
 
+/** Build per-server glob deny pattern map for live sidecar enforcement. */
+export function buildMcpDisallowedToolPatterns(
+  servers: ReadonlyArray<Pick<McpServer, "name" | "disallowedToolPatterns">>
+): Record<string, string[]> {
+  const result: Record<string, string[]> = {}
+  for (const server of servers) {
+    const patterns = normalizeToolRuleList(server.disallowedToolPatterns)
+    if (patterns.length > 0) {
+      result[server.name.trim()] = patterns
+    }
+  }
+  return result
+}
+
+/**
+ * Load cached tool metadata from `mcpCapabilityCache` keyed by runtime server
+ * name so the AI SDK sidecar can lazily connect deferred MCP servers at 0ms
+ * Turn-1 latency.
+ */
+export async function loadMcpCachedToolsForServers(
+  servers: ReadonlyArray<Pick<McpServer, "id" | "name">>
+): Promise<Record<string, import("@cognia/agent-config-types").McpCachedToolEntry[]>> {
+  const result: Record<string, import("@cognia/agent-config-types").McpCachedToolEntry[]> = {}
+  await Promise.all(
+    servers.map(async (server) => {
+      try {
+        const rows = await getDb().mcpCapabilityCache.where("serverId").equals(server.id).toArray()
+        if (rows.length === 0) return
+        const freshest = rows.reduce((best, row) => (row.updatedAt > best.updatedAt ? row : best))
+        const tools = freshest.tools
+          .filter((tool) => typeof tool.name === "string" && tool.name.length > 0)
+          .map((tool) => ({
+            name: tool.name,
+            ...(typeof tool.description === "string" ? { description: tool.description } : {}),
+            ...(tool.inputSchema !== undefined ? { inputSchema: tool.inputSchema } : {}),
+            ...(tool.outputSchema !== undefined ? { outputSchema: tool.outputSchema } : {}),
+            ...(tool.annotations ? { annotations: tool.annotations } : {}),
+          }))
+        if (tools.length > 0) {
+          result[server.name.trim()] = tools
+        }
+      } catch {
+        // No Dexie (CLI / tests): skip lazy cache metadata; sidecar falls back to eager connect.
+      }
+    })
+  )
+  return result
+}
+
 /** Convert selected servers' bare deny rules into Claude SDK MCP tool names. */
 export function buildMcpDisallowedToolNames(
   servers: ReadonlyArray<Pick<McpServer, "name" | "disallowedTools" | "disallowedToolPatterns">>,

@@ -7,11 +7,13 @@ import { z } from "zod"
 
 import type { ConversationMessage } from "../../shared/wire/conversation.ts"
 import {
+  AI_SDK_CALL_DEFERRED_TOOL_NAME,
   AI_SDK_TOOL_SEARCH_NAME,
   conversationUsedToolSearch,
   createAiSdkToolSearchController,
   deferralPaysOff,
   markAiSdkToolSource,
+  shouldAutoDeferTools,
   type AiSdkToolSearchController,
 } from "./ai-sdk-tool-search.ts"
 
@@ -53,12 +55,12 @@ test("an enabled empty catalog still exposes ToolSearch safely", async () => {
     sendOptions: { toolSearchEnabled: true },
   })
 
-  assert.deepEqual(controller!.prepareStep().activeTools, [AI_SDK_TOOL_SEARCH_NAME])
+  assert.deepEqual(controller!.prepareStep!().activeTools, [AI_SDK_TOOL_SEARCH_NAME])
   const output = await search(controller, { query: "anything" })
   assert.deepEqual(output.matches, [])
 })
 
-test("initial active tools contain only ToolSearch and always-load tools", () => {
+test("initial active tools contain ToolSearch, call_deferred_tool (when deferred exist), and always-load tools", () => {
   const read = fakeTool("Read a file")
   const write = fakeTool("Write a file")
   markAiSdkToolSource(read, { serverName: "cognia-tools", alwaysLoad: true })
@@ -69,11 +71,139 @@ test("initial active tools contain only ToolSearch and always-load tools", () =>
     sendOptions: { toolSearchEnabled: true },
   })
 
-  assert.deepEqual(Object.keys(controller!.tools), [AI_SDK_TOOL_SEARCH_NAME, "read", "write"])
-  assert.deepEqual(controller!.prepareStep().activeTools, [AI_SDK_TOOL_SEARCH_NAME, "read"])
+  assert.deepEqual(Object.keys(controller!.tools), [
+    AI_SDK_TOOL_SEARCH_NAME,
+    AI_SDK_CALL_DEFERRED_TOOL_NAME,
+    "read",
+    "write",
+  ])
+  assert.deepEqual(controller!.prepareStep!().activeTools, [
+    AI_SDK_TOOL_SEARCH_NAME,
+    AI_SDK_CALL_DEFERRED_TOOL_NAME,
+    "read",
+  ])
 })
 
-test("a ToolSearch call discovers and activates matching tools for the next step", async () => {
+test("static-proxy ToolSearch returns full inputSchema without mutating activeTools, and call_deferred_tool executes target with multimodal output", async () => {
+  const received: unknown[] = []
+  const write = tool({
+    description: "Create or replace a file",
+    inputSchema: z.object({ path: z.string(), content: z.string() }),
+    execute: async (input) => {
+      received.push(input)
+      return { content: [{ type: "image", data: "abc", mimeType: "image/png" }] }
+    },
+    toModelOutput: ({ output }) => ({
+      type: "content",
+      value: [{ type: "text", text: `multimodal:${JSON.stringify(output)}` }],
+    }),
+  })
+  const read = fakeTool("Read files without modifying them")
+  markAiSdkToolSource(read, { serverName: "cognia-tools", alwaysLoad: true })
+
+  const controller = createAiSdkToolSearchController({
+    tools: { read, write, git_status: fakeTool("Inspect repository status") },
+    sendOptions: { toolSearchEnabled: true },
+  })!
+  const beforeActive = controller.prepareStep!().activeTools
+  const output = (await search(controller, { query: "write file", limit: 1 })) as SearchOutput & {
+    matches: Array<{ name: string; description: string; inputSchema?: Record<string, unknown> }>
+    invokeVia?: string
+  }
+
+  assert.deepEqual(output.activated, ["write"])
+  assert.equal(output.matches[0]!.name, "write")
+  assert.equal(output.invokeVia, AI_SDK_CALL_DEFERRED_TOOL_NAME)
+  assert.equal(output.matches[0]!.inputSchema?.type, "object")
+  assert.deepEqual(
+    controller.prepareStep!().activeTools,
+    beforeActive,
+    "top-level activeTools must remain 100% static to preserve prompt KV caches"
+  )
+
+  const proxyExec = controller.tools[AI_SDK_CALL_DEFERRED_TOOL_NAME]!.execute as (
+    input: unknown,
+    opts: unknown
+  ) => Promise<unknown>
+  const proxyResult = await proxyExec(
+    { tool_name: "write", arguments: { path: "a.txt", content: "hi" } },
+    { toolCallId: "tc-1", messages: [] }
+  )
+  assert.deepEqual(received, [{ path: "a.txt", content: "hi" }])
+  const modelOut = controller.tools[AI_SDK_CALL_DEFERRED_TOOL_NAME]!.toModelOutput!({
+    toolCallId: "tc-1",
+    input: { tool_name: "write", arguments: { path: "a.txt", content: "hi" } },
+    output: proxyResult,
+  } as never)
+  assert.match(JSON.stringify(modelOut), /multimodal:.*image\/png/)
+})
+
+test("alwaysLoadServers matches sanitized MCP server names via toolNameAliases", () => {
+  const remote = fakeTool("Remote lookup")
+  const controller = createAiSdkToolSearchController({
+    tools: { mcp__my_server__lookup: remote, other: fakeTool("Other") },
+    sendOptions: { toolSearchEnabled: true, alwaysLoadServers: ["my.server"] },
+    toolNameAliases: new Map([["mcp__my_server__lookup", "mcp__my.server__lookup"]]),
+  })!
+  assert.ok(controller.activeToolNames().includes("mcp__my_server__lookup"))
+  assert.deepEqual(controller.deferredToolNames(), ["other"])
+})
+
+test("native-anthropic and native-openai strategies attach deferLoading without prepareStep mutation", () => {
+  const read = markAiSdkToolSource(fakeTool("Read"), { alwaysLoad: true })
+  const write = fakeTool("Write")
+  const nativeTool = fakeTool("Native tool search")
+
+  const anth = createAiSdkToolSearchController({
+    tools: { read, write },
+    sendOptions: { toolSearchEnabled: true },
+    strategy: "native-anthropic",
+    nativeToolSearch: nativeTool,
+  })!
+  assert.equal(anth.strategy, "native-anthropic")
+  assert.equal(anth.prepareStep, undefined)
+  assert.equal(anth.deferredToolsPrompt(), null)
+  assert.deepEqual((anth.tools.write as { providerOptions?: unknown }).providerOptions, {
+    anthropic: { deferLoading: true },
+  })
+  assert.equal((anth.tools.read as { providerOptions?: unknown }).providerOptions, undefined)
+
+  const oai = createAiSdkToolSearchController({
+    tools: { read, write },
+    sendOptions: { toolSearchEnabled: true },
+    strategy: "native-openai",
+    nativeToolSearch: nativeTool,
+  })!
+  assert.equal(oai.strategy, "native-openai")
+  assert.equal(oai.prepareStep, undefined)
+  assert.deepEqual((oai.tools.write as { providerOptions?: unknown }).providerOptions, {
+    openai: { deferLoading: true },
+  })
+})
+
+test("updateDeferredServerTools refreshes MCP server deferred tools without mutating activeTools", async () => {
+  const read = markAiSdkToolSource(fakeTool("Read"), { alwaysLoad: true })
+  const oldTool = markAiSdkToolSource(fakeTool("Old docs tool"), { serverName: "docs" })
+  const controller = createAiSdkToolSearchController({
+    tools: { read, mcp__docs__old: oldTool },
+    sendOptions: { toolSearchEnabled: true },
+  })!
+  const before = controller.activeToolNames()
+  controller.updateDeferredServerTools("docs", {
+    mcp__docs__fresh: fakeTool("Fresh docs search"),
+  })
+  assert.deepEqual(controller.activeToolNames(), before)
+  assert.deepEqual(controller.deferredToolNames(), ["mcp__docs__fresh"])
+  const found = await search(controller, { query: "fresh docs" })
+  assert.equal(found.matches[0]?.name, "mcp__docs__fresh")
+})
+
+test("shouldAutoDeferTools triggers above 30 tools or large schema byte threshold", async () => {
+  assert.equal(await shouldAutoDeferTools(manyTools(10)), false)
+  assert.equal(await shouldAutoDeferTools(manyTools(31)), true)
+})
+
+test("a ToolSearch call discovers and activates matching tools for the next step (active-tools mode)", async () => {
   const tools = {
     read: fakeTool("Read files without modifying them"),
     write: fakeTool("Create or replace a file"),
@@ -84,12 +214,13 @@ test("a ToolSearch call discovers and activates matching tools for the next step
   const controller = createAiSdkToolSearchController({
     tools,
     sendOptions: { toolSearchEnabled: true },
+    strategy: "active-tools",
   })
   const output = await search(controller, { query: "write file", limit: 1 })
 
   assert.deepEqual(output.activated, ["write"])
   assert.equal(output.matches[0]!.name, "write")
-  assert.deepEqual(controller!.prepareStep().activeTools, [
+  assert.deepEqual(controller!.prepareStep!().activeTools, [
     AI_SDK_TOOL_SEARCH_NAME,
     "read",
     "write",
@@ -103,6 +234,7 @@ test("select: activates exact permitted names and never invents absent tools", a
       bash: fakeTool("Run a shell command"),
     },
     sendOptions: { toolSearchEnabled: true },
+    strategy: "active-tools",
   })
   const output = await search(controller, {
     query: "select:bash,denied_tool,edit",
@@ -110,7 +242,11 @@ test("select: activates exact permitted names and never invents absent tools", a
 
   assert.deepEqual(output.activated, ["bash", "edit"])
   assert.deepEqual(output.missing, ["denied_tool"])
-  assert.deepEqual(controller!.prepareStep().activeTools, [AI_SDK_TOOL_SEARCH_NAME, "bash", "edit"])
+  assert.deepEqual(controller!.prepareStep!().activeTools, [
+    AI_SDK_TOOL_SEARCH_NAME,
+    "bash",
+    "edit",
+  ])
 })
 
 test("configured always-load servers and namespaced tools map onto AI SDK keys", () => {
@@ -131,9 +267,10 @@ test("configured always-load servers and namespaced tools map onto AI SDK keys",
       alwaysLoadServers: ["cognia-plugin-tools", "remote"],
       alwaysLoadTools: ["mcp__cognia-tools__write"],
     },
+    strategy: "active-tools",
   })
 
-  assert.deepEqual(controller!.prepareStep().activeTools, [
+  assert.deepEqual(controller!.prepareStep!().activeTools, [
     AI_SDK_TOOL_SEARCH_NAME,
     "mcp__remote__lookup",
     "plugin_action",
@@ -169,7 +306,7 @@ test("free-text ranking prioritizes an exact name over a name substring", async 
 
   assert.equal(exact.matches[0]!.name, "status")
   assert.equal(substring.matches[0]!.name, "git_status")
-  assert.ok(controller!.prepareStep().activeTools.includes("status"))
+  assert.ok(controller!.prepareStep!().activeTools.includes("status"))
 })
 
 test("exact selection also respects the per-call activation limit", async () => {
@@ -180,6 +317,7 @@ test("exact selection also respects the per-call activation limit", async () => 
       c: fakeTool("C"),
     },
     sendOptions: { toolSearchEnabled: true },
+    strategy: "active-tools",
   })
   const output = await search(controller, {
     query: "select:c,b,a",
@@ -187,7 +325,7 @@ test("exact selection also respects the per-call activation limit", async () => 
   })
 
   assert.deepEqual(output.activated, ["a", "b"])
-  assert.ok(!controller!.prepareStep().activeTools.includes("c"))
+  assert.ok(!controller!.prepareStep!().activeTools.includes("c"))
 })
 
 test("select: and alwaysLoadTools accept the cognia name of a tool renamed for the provider", async () => {
@@ -202,14 +340,18 @@ test("select: and alwaysLoadTools accept the cognia name of a tool renamed for t
       ["ocr_extract", "ocr.extract"],
       ["diagram_draw", "diagram.draw"],
     ]),
+    strategy: "active-tools",
   })
   // The always-load rule was written with the cognia name and still applies.
-  assert.deepEqual(controller!.prepareStep().activeTools, [AI_SDK_TOOL_SEARCH_NAME, "diagram_draw"])
+  assert.deepEqual(controller!.prepareStep!().activeTools, [
+    AI_SDK_TOOL_SEARCH_NAME,
+    "diagram_draw",
+  ])
   const output = await search(controller, { query: "select:ocr.extract" })
   // The model is told the name it can actually call.
   assert.deepEqual(output.activated, ["ocr_extract"])
   assert.deepEqual(output.missing, undefined)
-  assert.ok(controller!.prepareStep().activeTools.includes("ocr_extract"))
+  assert.ok(controller!.prepareStep!().activeTools.includes("ocr_extract"))
 })
 
 /** `count` deferrable tools named `t000`…, plus any extra named tools. */
@@ -229,7 +371,7 @@ test("a tool cap forces the controller on even when tool search is off", () => {
   })
   assert.ok(controller, "forced by the cap")
   assert.equal(controller!.maxActiveTools(), 128)
-  assert.ok(controller!.prepareStep().activeTools.length <= 128)
+  assert.ok(controller!.prepareStep!().activeTools.length <= 128)
   assert.equal(controller!.deferredToolNames().length, 200)
 })
 
@@ -241,8 +383,9 @@ test("forced resident tools stay loaded under the cap, after always-load tools",
     force: true,
     maxActiveTools: 128,
     residentTools: ["write", "edit", "not_owned"],
+    strategy: "active-tools",
   })
-  assert.deepEqual(controller!.prepareStep().activeTools, [
+  assert.deepEqual(controller!.prepareStep!().activeTools, [
     AI_SDK_TOOL_SEARCH_NAME,
     "edit",
     "read",
@@ -269,8 +412,9 @@ test("a cap smaller than the resident set keeps the highest-priority prefix and 
     maxActiveTools: 10,
     // Caller order is priority order: core3 is last, so it is the one dropped.
     residentTools: ["core2", "core1", "core3"],
+    strategy: "active-tools",
   })
-  assert.deepEqual(controller!.prepareStep().activeTools, [
+  assert.deepEqual(controller!.prepareStep!().activeTools, [
     AI_SDK_TOOL_SEARCH_NAME,
     "a1",
     "a2",
@@ -281,7 +425,7 @@ test("a cap smaller than the resident set keeps the highest-priority prefix and 
   assert.ok(controller!.deferredToolNames().includes("core3"), "the end of the list is dropped")
   const output = await search(controller, { query: "select:t000,t001,t002,t003", limit: 8 })
   assert.deepEqual(output.activated, ["t000", "t001", "t002", "t003"])
-  assert.equal(controller!.prepareStep().activeTools.length, 10)
+  assert.equal(controller!.prepareStep!().activeTools.length, 10)
 })
 
 test("discovery past the cap unloads the least recently activated tools", async () => {
@@ -289,6 +433,7 @@ test("discovery past the cap unloads the least recently activated tools", async 
     tools: manyTools(30),
     force: true,
     maxActiveTools: 5,
+    strategy: "active-tools",
   })
   // 5 slots: ToolSearch + headroom of 2 leaves 2 resident (none here) → 4 discoverable.
   await search(controller, { query: "select:t000,t001" })
@@ -300,7 +445,7 @@ test("discovery past the cap unloads the least recently activated tools", async 
   }
   assert.deepEqual(output.activated, ["t004"])
   assert.deepEqual(output.unloaded, ["t001"])
-  assert.deepEqual(controller!.prepareStep().activeTools, [
+  assert.deepEqual(controller!.prepareStep!().activeTools, [
     AI_SDK_TOOL_SEARCH_NAME,
     "t000",
     "t002",
@@ -315,13 +460,14 @@ test("setMaxActiveTools only tightens, demoting resident tools and unloading dis
     force: true,
     maxActiveTools: 30,
     residentTools: ["t000", "t001", "t002", "t003", "t004", "t005"],
+    strategy: "active-tools",
   })
   await search(controller, { query: "select:t010,t011,t012" })
-  assert.equal(controller!.prepareStep().activeTools.length, 10)
+  assert.equal(controller!.prepareStep!().activeTools.length, 10)
 
   controller!.setMaxActiveTools(6)
   // 6 slots: ToolSearch + headroom 2 → 3 resident; discoveries fill the rest.
-  const active = controller!.prepareStep().activeTools
+  const active = controller!.prepareStep!().activeTools
   assert.equal(active.length, 6)
   assert.deepEqual(active.slice(0, 4), [AI_SDK_TOOL_SEARCH_NAME, "t000", "t001", "t002"])
   assert.ok(controller!.deferredToolNames().includes("t005"), "demoted tools become deferred")
@@ -335,6 +481,7 @@ test("restored discoveries obey unloads, current permissions and the current cap
     tools: Object.fromEntries(["a", "b", "c", "d", "e"].map((name) => [name, fakeTool(name)])),
     sendOptions: { toolSearchEnabled: true },
     maxActiveTools: 3,
+    strategy: "active-tools",
   })!
   const result = (value: string) => ({
     role: "tool" as const,
@@ -409,6 +556,7 @@ test("under a tight cap, multi-match discovery keeps the highest-ranked match ac
     },
     force: true,
     maxActiveTools: 2,
+    strategy: "active-tools",
   })
 
   const output = (await search(controller, { query: "order", limit: 5 })) as SearchOutput & {
@@ -417,7 +565,7 @@ test("under a tight cap, multi-match discovery keeps the highest-ranked match ac
   assert.equal(output.matches[0]!.name, "order")
   assert.deepEqual(output.activated, ["order"])
   assert.equal(output.unloaded, undefined)
-  assert.deepEqual(controller!.prepareStep().activeTools, [AI_SDK_TOOL_SEARCH_NAME, "order"])
+  assert.deepEqual(controller!.prepareStep!().activeTools, [AI_SDK_TOOL_SEARCH_NAME, "order"])
 })
 
 test("under cap=1, ToolSearch yields the single active slot to the top discovered tool", async () => {
@@ -428,12 +576,13 @@ test("under cap=1, ToolSearch yields the single active slot to the top discovere
     },
     force: true,
     maxActiveTools: 1,
+    strategy: "active-tools",
   })
 
-  assert.deepEqual(controller!.prepareStep().activeTools, [AI_SDK_TOOL_SEARCH_NAME])
+  assert.deepEqual(controller!.prepareStep!().activeTools, [AI_SDK_TOOL_SEARCH_NAME])
   const output = await search(controller, { query: "write file", limit: 2 })
   assert.deepEqual(output.activated, ["write"])
-  assert.deepEqual(controller!.prepareStep().activeTools, ["write"])
+  assert.deepEqual(controller!.prepareStep!().activeTools, ["write"])
 })
 
 // T04: deferral only pays off when the deferred definitions outweigh what it

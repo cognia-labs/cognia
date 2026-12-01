@@ -1,4 +1,7 @@
-import { runtimeFeaturePolicyKey } from "@cognia/agent-contracts/session-operations"
+import {
+  runtimeFeaturePolicyKey,
+  runtimeSurfaceDigest,
+} from "@cognia/agent-contracts/session-operations"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import { assertSafeModelHistory } from "@cognia/content-safety"
 import type { SendOptions, Prompt } from "../../shared/wire/inbound.ts"
@@ -234,6 +237,18 @@ export function restartReason(existing: HostSession, options?: SendOptions) {
   ) {
     return "provider changed"
   }
+  // Structural surface drift on a retained multi-turn loop (system prompt,
+  // stable append head, plugin/MCP/builtin tool catalogs, allow/deny lists,
+  // permission ruleset, etc.) requires a clean restart so the loop rebuilds its
+  // static prefix and `toolsCache`. Volatile `dynamicSystemPrompt` and
+  // `dynamicTurnContext` are excluded from the digest and delivered per turn.
+  if (
+    options &&
+    existing.multiTurn === true &&
+    runtimeSurfaceDigest(options) !== runtimeSurfaceDigest(existing.sendOptions)
+  ) {
+    return "runtime surface changed"
+  }
   // ai-sdk (multi-turn) exposes a live `active` getter on its `q`: when true a
   // turn is genuinely in flight (e.g. a timeout's interrupt could not stop a
   // wedged stream before the renderer reused the session).
@@ -332,10 +347,14 @@ export async function routeSendIntoLiveLoop(
     existing.turnRef.id = next.id
     existing.turnRef.identity = next.identity
   }
+  if (options?.permissionMode !== undefined && existing.sendOptions) {
+    existing.sendOptions.permissionMode = options.permissionMode
+  }
   // The send's own trace context and execution identity: without it the
   // loop's model calls kept the first send's traceparent, run, turn and
   // attempt, and every later turn was traced as part of the first.
   existing.setNextTurnTelemetry?.(options)
+  existing.setNextTurnDynamicContext?.(options)
   existing.setNextTurnLedger?.(options?.ledger, options?.remoteExecutionContext)
   existing.setNextTurnVerificationBudget?.(options?.verificationBudget)
   existing.setNextTurnSemanticInterceptors?.(options?.semanticInterceptors, options?.approvalTtlMs)

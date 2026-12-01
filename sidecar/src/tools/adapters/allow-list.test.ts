@@ -50,3 +50,28 @@ test("every Claude alias shares one allow/deny candidate set", () => {
     }
   }
 })
+
+test("web_search and web_fetch honor WebSearch/WebFetch aliases on cognia-plugin-tools only", () => {
+  assert.deepEqual(toolNameCandidates("web_search", "cognia-plugin-tools"), [
+    "web_search",
+    "mcp__cognia-plugin-tools__web_search",
+    "WebSearch",
+  ])
+  assert.deepEqual(toolNameCandidates("web_fetch", "cognia-plugin-tools"), [
+    "web_fetch",
+    "mcp__cognia-plugin-tools__web_fetch",
+    "WebFetch",
+  ])
+  assert.equal(
+    passesToolLists("web_search", "cognia-plugin-tools", null, new Set(["WebSearch"])),
+    false
+  )
+  assert.equal(
+    passesToolLists("web_fetch", "cognia-plugin-tools", new Set(["WebFetch"]), new Set()),
+    true
+  )
+  assert.deepEqual(toolNameCandidates("web_search", "external"), [
+    "web_search",
+    "mcp__external__web_search",
+  ])
+})

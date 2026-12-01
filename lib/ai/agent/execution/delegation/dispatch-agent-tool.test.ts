@@ -228,6 +228,40 @@ describe("dispatch-agent-tool — parseDispatchAgentArgs", () => {
     expect(JSON.stringify(entry.jsonSchema)).toContain('"resume"')
     expect(entry.description).toContain('{resume:"<runId>"')
   })
+
+  it("threads explicit skillIds through schema and single/parallel parsing (Q11)", () => {
+    const entry = buildDispatchAgentManifestEntry(available)
+    expect(JSON.stringify(entry.jsonSchema)).toContain('"skillIds"')
+    expect(
+      parseDispatchAgentArgs({
+        subagentId: "coder",
+        prompt: "implement",
+        skillIds: ["skill-a", " ", "skill-a", "skill-b"],
+      })
+    ).toEqual({
+      mode: "dispatch",
+      dispatches: [
+        {
+          subagentId: "coder",
+          prompt: "implement",
+          toolsEnabled: true,
+          background: false,
+          skillIds: ["skill-a", "skill-b"],
+        },
+      ],
+    })
+    expect(
+      parseDispatchAgentArgs({
+        dispatches: [
+          { subagentId: "researcher", prompt: "audit", skillIds: ["sec-audit"] },
+          { subagentId: "coder", prompt: "fix" },
+        ],
+      })
+    ).toMatchObject({
+      mode: "dispatch",
+      dispatches: [{ skillIds: ["sec-audit"] }, { subagentId: "coder" }],
+    })
+  })
 })
 
 describe("dispatch-agent-tool, collect helpers", () => {

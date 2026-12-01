@@ -305,6 +305,8 @@ export interface StartDispatchRunParams {
    * SDK-registered id with no inline definition to overlay.
    */
   model?: string
+  /** Optional explicit skill ids granted to this subagent run (isolated by default). */
+  skillIds?: string[]
 }
 
 export interface DispatchRunHandle {
@@ -397,8 +399,13 @@ export async function startDispatchRun(p: StartDispatchRunParams): Promise<Dispa
     }
   }
   // Resolved now, while the parent's own route (if it is a subagent) is live.
+  const explicitSkillIds = p.skillIds ?? resolved?.skillIds ?? resolved?.skills
   let target = resolved
-    ? structuredClone(p.model ? { ...resolved, model: p.model } : resolved)
+    ? structuredClone({
+        ...resolved,
+        ...(p.model ? { model: p.model } : {}),
+        ...(explicitSkillIds !== undefined ? { skillIds: [...explicitSkillIds] } : {}),
+      })
     : p.subagentId
   const tracker = createDispatchRunTracker(childRunId)
   const policy: DispatchRetryPolicy = {

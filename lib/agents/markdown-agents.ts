@@ -59,6 +59,7 @@ export function serializeMarkdownAgent(id: string, def: AgentDefinition): string
   if (def.maxTurns) data.maxTurns = def.maxTurns
   if (def.tools?.length) data.tools = [...def.tools]
   if (def.disallowedTools?.length) data.disallowedTools = [...def.disallowedTools]
+  if (def.skills?.length) data.skills = [...def.skills]
   if (def.color) data.color = def.color
   const body = def.prompt.endsWith("\n") ? def.prompt : `${def.prompt}\n`
   return matter.stringify(body, data)
@@ -153,6 +154,10 @@ export function parseMarkdownAgent(
   const mcpServerIds = normalizeToolList(data.mcpServerIds ?? data["mcp-server-ids"])
   if (mcpServerIds) def.mcpServerIds = mcpServerIds
 
+  // Explicit skills preloaded into this subagent (isolated-by-default parity).
+  const skills = normalizeToolList(data.skills ?? data.skillIds ?? data["skill-ids"])
+  if (skills) def.skills = skills
+
   // Nested dispatch opt-in (depth-N subagents).
   const allowNesting = data.allowNesting ?? data["allow-nesting"]
   if (allowNesting === true || allowNesting === "true") def.allowNesting = true
@@ -181,7 +186,6 @@ export function parseMarkdownAgent(
   // behaves differently here. `temperature`, `mode` and `permission` are
   // OpenCode's, the rest are Claude Code's.
   const unsupportedFields = [
-    "skills",
     "memory",
     "background",
     "isolation",

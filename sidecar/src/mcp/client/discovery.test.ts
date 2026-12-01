@@ -2,7 +2,7 @@ import type { MCPClientConfig } from "@ai-sdk/mcp"
 import test from "node:test"
 import assert from "node:assert/strict"
 
-import { discoverMcpServer } from "./discovery.ts"
+import { discoverMcpServer, getMcpPromptViaClient, readMcpResourceViaClient } from "./discovery.ts"
 
 test("discovers normalized capabilities and guarantees teardown", async () => {
   const calls: string[] = []
@@ -292,4 +292,67 @@ test("preserves the metadata downstream consumers read", async () => {
   assert.deepEqual(result.prompts, [
     { name: "review", arguments: [{ name: "path", description: "File", required: true }] },
   ])
+})
+
+test("preserves ToolAnnotations during discovery and supports sidecar readResource / getPrompt", async () => {
+  const discovered = await discoverMcpServer(stdioServer, {
+    StdioTransport: NoopStdioTransport,
+    createClient: async () => ({
+      initializeResult: { capabilities: { tools: {} } },
+      listTools: async () => ({
+        tools: [
+          {
+            name: "drop_table",
+            description: "Drop table",
+            annotations: { title: "Drop Table", destructiveHint: true, readOnlyHint: false },
+          },
+        ],
+      }),
+      listResources: undeclared("resources"),
+      experimental_listPrompts: undeclared("prompts"),
+      close: async () => undefined,
+    }),
+  })
+  assert.deepEqual(discovered.tools[0]?.annotations, {
+    title: "Drop Table",
+    destructiveHint: true,
+    readOnlyHint: false,
+  })
+
+  let closedCount = 0
+  const res = await readMcpResourceViaClient(stdioServer, "docs://guide", {
+    openClient: async () => ({
+      readResource: async ({ uri }) => ({
+        contents: [{ uri, mimeType: "text/markdown", text: "# Guide" }],
+      }),
+      getPrompt: async () => ({ messages: [] }),
+      close: async () => {
+        closedCount += 1
+      },
+    }),
+  })
+  assert.deepEqual(res.contents, [
+    { uri: "docs://guide", mimeType: "text/markdown", text: "# Guide" },
+  ])
+
+  const prompt = await getMcpPromptViaClient(
+    stdioServer,
+    "review",
+    { path: "a.ts" },
+    {
+      openClient: async () => ({
+        readResource: async () => ({ contents: [] }),
+        getPrompt: async ({ name, arguments: args }) => ({
+          description: `Review ${name}`,
+          messages: [{ role: "user", content: { type: "text", text: `Inspect ${args?.path}` } }],
+        }),
+        close: async () => {
+          closedCount += 1
+        },
+      }),
+    }
+  )
+  assert.equal(prompt.description, "Review review")
+  assert.equal(prompt.messages.length, 1)
+  assert.equal(closedCount, 2)
 })

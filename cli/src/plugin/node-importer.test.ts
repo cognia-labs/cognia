@@ -1,8 +1,9 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { definePlugin } from "@cognia/plugin-sdk"
 import { registerPluginI18n } from "@cognia/plugin-sdk/api/i18n"
+import { PluginLoader } from "@/lib/plugin/core/loader"
 import { makeNodeFrontendImporter } from "./node-importer"
 
 describe("makeNodeFrontendImporter", () => {
@@ -75,6 +76,46 @@ describe("independent installed bundles", () => {
     expect((await importer(entry, "reload")).version).toBe(1)
     await writeFile(entry, "module.exports = { version: 2 }")
     expect((await importer(entry, "reload")).version).toBe(2)
+  })
+
+  // A published bundle loads each `import()` the builder split out through
+  // `require.__cogniaImportChunk`; the Node importer used to evaluate the
+  // bundle without the loader's chunk loader, so every lazy import failed on
+  // the CLI and the Node Host.
+  it("loads a published bundle's lazy chunks through the plugin loader", async () => {
+    const manifest = {
+      id: "lazy-node",
+      name: "Lazy",
+      version: "1.0.0",
+      type: "frontend",
+      main: "dist/index.js",
+    }
+    await mkdir(join(dir, "dist/chunks"), { recursive: true })
+    await writeFile(
+      join(dir, "dist/index.js"),
+      `module.exports = {
+        default: { manifest: ${JSON.stringify(manifest)}, activate() {} },
+        loadHeavy: () => require.__cogniaImportChunk("dist/chunks/heavy.0123456789.cjs"),
+      }`
+    )
+    await writeFile(
+      join(dir, "dist/chunks/heavy.0123456789.cjs"),
+      'module.exports = { run: () => "lazy-ok" }'
+    )
+    const loader = new PluginLoader({ frontendImporter: makeNodeFrontendImporter() })
+    await loader.load({
+      manifest,
+      path: dir,
+      status: "installed",
+      source: "local",
+      config: {},
+    } as never)
+    const exports = loader.getModuleExports("lazy-node") as {
+      loadHeavy: () => Promise<{ run: () => string }>
+    }
+    const chunk = await exports.loadHeavy()
+    expect(chunk.run()).toBe("lazy-ok")
+    expect(await exports.loadHeavy()).toBe(chunk)
   })
 
   it("rejects private host imports and undeclared external dependencies", async () => {

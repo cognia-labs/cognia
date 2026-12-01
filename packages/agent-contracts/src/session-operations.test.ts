@@ -7,6 +7,8 @@ import {
   requestedRuntimeCapabilities,
   runtimeFeatureValidationError,
   runtimeFeaturePolicyKey,
+  runtimeSurfaceDigest,
+  stableAppendSystemPrompt,
 } from "./session-operations"
 
 describe("portable runtime feature intent", () => {
@@ -96,6 +98,105 @@ describe("portable runtime feature intent", () => {
     expect(runtimeFeatureValidationError({ agents: { child: null } } as never)).toBe(
       "invalid_subagent_compaction_window"
     )
+  })
+
+  it("computes a secret-free runtimeSurfaceDigest covering structural surface drift only", () => {
+    expect(runtimeSurfaceDigest({})).toBeUndefined()
+    expect(
+      runtimeSurfaceDigest({ execution: { composition: { toolPresentation: "native" } } })
+    ).toBeUndefined()
+    expect(stableAppendSystemPrompt("STATIC\n\nDYN_1", "DYN_1")).toBe("STATIC")
+    expect(stableAppendSystemPrompt("DYN_ONLY", "DYN_ONLY")).toBeUndefined()
+
+    const base = {
+      systemPrompt: "Base prompt",
+      appendSystemPrompt: "Stable section\n\nMemory turn 1",
+      dynamicSystemPrompt: "Memory turn 1",
+      builtinTools: { coreFiles: true, git: false },
+      allowedTools: ["Read", "Grep"],
+      disallowedTools: ["Bash"],
+      pluginTools: [
+        { name: "load_skill", description: "Load skill", jsonSchema: { type: "object" } },
+      ],
+      mcpServers: {
+        docs: {
+          type: "http",
+          url: "https://mcp.example",
+          headers: { Authorization: "Bearer super-secret-token" },
+        },
+      },
+    }
+    const baseDigest = runtimeSurfaceDigest(base)
+    expect(baseDigest).toMatch(/^surface-v1:[0-9a-f]{64}$/)
+    expect(baseDigest).not.toContain("super-secret-token")
+    expect(baseDigest).not.toContain("Base prompt")
+
+    // Changing only per-turn dynamicSystemPrompt keeps the digest identical.
+    expect(
+      runtimeSurfaceDigest({
+        ...base,
+        appendSystemPrompt: "Stable section\n\nMemory turn 2",
+        dynamicSystemPrompt: "Memory turn 2",
+      })
+    ).toBe(baseDigest)
+    // Order-insensitive sets stay identical.
+    expect(
+      runtimeSurfaceDigest({
+        ...base,
+        allowedTools: ["Grep", "Read", "Read"],
+      })
+    ).toBe(baseDigest)
+
+    // Any structural change alters the digest.
+    expect(runtimeSurfaceDigest({ ...base, systemPrompt: "Changed prompt" })).not.toBe(baseDigest)
+    expect(
+      runtimeSurfaceDigest({ ...base, appendSystemPrompt: "Changed stable\n\nMemory turn 1" })
+    ).not.toBe(baseDigest)
+    expect(
+      runtimeSurfaceDigest({ ...base, disallowedTools: ["Bash", "mcp__docs__delete"] })
+    ).not.toBe(baseDigest)
+    expect(
+      runtimeSurfaceDigest({
+        ...base,
+        pluginTools: [
+          { name: "load_skill", description: "Updated", jsonSchema: { type: "object" } },
+        ],
+      })
+    ).not.toBe(baseDigest)
+    expect(
+      runtimeSurfaceDigest({
+        ...base,
+        execution: { composition: { toolPresentation: "code" } },
+      })
+    ).not.toBe(baseDigest)
+    expect(
+      runtimeSurfaceDigest({ ...base, builtinTools: { coreFiles: true, git: true } })
+    ).not.toBe(baseDigest)
+  })
+
+  // The digest read `disallowedToolPatterns`, a name no send option carries,
+  // so a retained session kept its old MCP deny globs after they changed.
+  it("changes when only the MCP tool deny patterns change", () => {
+    const options = {
+      allowedTools: ["Read"],
+      disallowedMcpToolPatterns: { docs: ["delete_*"] },
+    }
+    const digest = runtimeSurfaceDigest(options)
+    expect(
+      runtimeSurfaceDigest({
+        ...options,
+        disallowedMcpToolPatterns: { docs: ["delete_*", "drop_*"] },
+      })
+    ).not.toBe(digest)
+    expect(runtimeSurfaceDigest({ ...options, disallowedMcpToolPatterns: undefined })).not.toBe(
+      digest
+    )
+    expect(
+      runtimeSurfaceDigest({
+        ...options,
+        disallowedMcpToolPatterns: { docs: ["delete_*", "delete_*"] },
+      })
+    ).toBe(digest)
   })
 })
 

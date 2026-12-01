@@ -1,5 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { SYSTEM_PROMPT_DYNAMIC_BOUNDARY } from "@anthropic-ai/claude-agent-sdk"
 import { foldSystemPrompt, thinkingFromBudget } from "./system-prompt.ts"
 
 test("foldSystemPrompt: neither part → undefined", () => {
@@ -116,4 +117,22 @@ test("explicit SDK snapshot choices survive prompt composition", () => {
       { type: "preset", preset: "claude_code", append: "next", snapshot }
     )
   }
+})
+
+test("foldSystemPrompt splits appendSystemPrompt at dynamicSystemPrompt with SYSTEM_PROMPT_DYNAMIC_BOUNDARY", () => {
+  assert.deepEqual(foldSystemPrompt("BASE", "STABLE_SECTION\n\nDYNAMIC_TAIL", "DYNAMIC_TAIL"), {
+    type: "custom",
+    prompt: ["BASE", "STABLE_SECTION", SYSTEM_PROMPT_DYNAMIC_BOUNDARY, "DYNAMIC_TAIL"],
+    snapshot: false,
+  })
+  assert.deepEqual(foldSystemPrompt("BASE", "DYNAMIC_ONLY", "DYNAMIC_ONLY"), {
+    type: "custom",
+    prompt: ["BASE", SYSTEM_PROMPT_DYNAMIC_BOUNDARY, "DYNAMIC_ONLY"],
+    snapshot: false,
+  })
+  assert.deepEqual(foldSystemPrompt(undefined, "DYNAMIC_ONLY", "DYNAMIC_ONLY"), {
+    type: "custom",
+    prompt: [SYSTEM_PROMPT_DYNAMIC_BOUNDARY, "DYNAMIC_ONLY"],
+    snapshot: false,
+  })
 })

@@ -42,6 +42,7 @@ import type {
 } from "@cognia/agent-config-types"
 import {
   isControlResponseEvent,
+  isPluginToolCancelEvent,
   isPluginToolExecEvent,
   isProtocolAdapterCancelEvent,
   isSessionApiResponseEvent,
@@ -76,7 +77,10 @@ import {
   resolveApproval as resolveLocalApproval,
 } from "@/lib/ai/agent/execution/hitl/approval-registry"
 import { stableHash } from "@/lib/notifications/result/materiality"
-import { abortPluginToolCallsForSession } from "@/lib/claude/plugin-tool-dispatch-bridge"
+import {
+  abortPluginToolCall,
+  abortPluginToolCallsForSession,
+} from "@/lib/claude/plugin-tool-dispatch-bridge"
 
 const SIDECAR_EVENT = "claude://message"
 /** Canonical agent-event channel (ADR-0090 Phase 3). */
@@ -1609,6 +1613,13 @@ export async function onClaudeMessage(
     if (isPluginToolExecEvent(event)) {
       if (remoteContext) contexts.set(event.sessionId, remoteContext)
       else contexts.delete(event.sessionId)
+    }
+    if (isPluginToolCancelEvent(event)) {
+      const context = remoteContext ?? contexts.get(event.sessionId)
+      const remote = from ? from.remote : getActiveRemoteTransport() !== null
+      if (context || !remote) {
+        abortPluginToolCall(event.sessionId, event.toolUseId, event.reason ?? "cancelled", context)
+      }
     }
     if (event.type === "session_ended") {
       const context = remoteContext ?? contexts.get(event.sessionId)

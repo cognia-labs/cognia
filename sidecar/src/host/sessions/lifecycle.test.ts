@@ -462,6 +462,50 @@ test("restartReason: an idle ai-sdk (multiTurn) session is kept (pushUserMessage
   assert.equal(restartReason(idle, { cwd: "/x" }), null)
 })
 
+test("restartReason: structural surface drift restarts multi-turn AI SDK while dynamic tail keeps it live", () => {
+  const base: SendOptions = {
+    provider: "openai",
+    cwd: "/x",
+    systemPrompt: "Base v1",
+    appendSystemPrompt: "Stable\n\nDynamic 1",
+    dynamicSystemPrompt: "Dynamic 1",
+    pluginTools: [{ name: "load_skill", description: "Load" }],
+    disallowedTools: ["Bash"],
+  }
+  const existing = { multiTurn: true, q: { active: false }, sendOptions: base }
+  // Volatile per-turn dynamicSystemPrompt or dynamicTurnContext keeps the loop live.
+  assert.equal(
+    restartReason(existing, {
+      ...base,
+      appendSystemPrompt: "Stable\n\nDynamic 2",
+      dynamicSystemPrompt: "Dynamic 2",
+      dynamicTurnContext: "<contextual-skills>foo</contextual-skills>",
+    }),
+    null
+  )
+  // Live permissionMode updates without restart.
+  assert.equal(restartReason(existing, { ...base, permissionMode: "plan" }), null)
+  // Structural changes force a clean restart.
+  assert.equal(
+    restartReason(existing, { ...base, systemPrompt: "Base v2" }),
+    "runtime surface changed"
+  )
+  assert.equal(
+    restartReason(existing, { ...base, disallowedTools: ["Bash", "mcp__docs__delete"] }),
+    "runtime surface changed"
+  )
+  assert.equal(
+    restartReason(existing, {
+      ...base,
+      pluginTools: [
+        { name: "load_skill", description: "Load" },
+        { name: "new_tool", description: "New" },
+      ],
+    }),
+    "runtime surface changed"
+  )
+})
+
 test("restartReason: a newer transcript generation cannot reuse stale live context", () => {
   const existing = {
     multiTurn: true,

@@ -79,9 +79,32 @@ export function namespacedHostTool(name: string): string {
 
 export { BUILTIN_SERVER_NAME }
 
+/** Claude-Code canonical aliases mirroring `sidecar/src/tools/adapters/allow-list.ts`. */
+const CLAUDE_BUILTIN_ALIAS: Readonly<Record<string, string>> = Object.freeze({
+  read: "Read",
+  write: "Write",
+  edit: "Edit",
+  multi_edit: "MultiEdit",
+  bash: "Bash",
+  grep: "Grep",
+  glob: "Glob",
+  ls: "LS",
+  web_search: "WebSearch",
+  web_fetch: "WebFetch",
+})
+
+const CLAUDE_HOST_ALIAS: Readonly<Record<string, string>> = Object.freeze({
+  web_search: "WebSearch",
+  web_fetch: "WebFetch",
+})
+
+function candidateNamesFor(name: string, full: string, alias?: string): string[] {
+  return alias ? [name, full, alias] : [name, full]
+}
+
 /** Hard visibility restrictions may use the same tool-name globs as permissions. */
-function listed(rules: readonly string[], name: string, full: string): boolean {
-  return rules.some((rule) => matchGlob(rule, name) || matchGlob(rule, full))
+function listed(rules: readonly string[], candidates: readonly string[]): boolean {
+  return rules.some((rule) => candidates.some((candidate) => matchGlob(rule, candidate)))
 }
 
 /**
@@ -102,12 +125,13 @@ export function visibleBuiltinTools(options: SendOptions): string[] {
     if (enabled[category] !== true) continue
     for (const name of names) {
       const full = namespaced(name)
-      if (disallowed.includes(name) || disallowed.includes(full)) continue
+      const candidates = candidateNamesFor(name, full, CLAUDE_BUILTIN_ALIAS[name])
+      if (candidates.some((candidate) => disallowed.includes(candidate))) continue
       const inherited = options.inheritedRunAuthority?.tools
-      if (inherited?.deny && listed(inherited.deny, name, full)) continue
-      if (inherited?.allow && !listed(inherited.allow, name, full)) continue
+      if (inherited?.deny && listed(inherited.deny, candidates)) continue
+      if (inherited?.allow && !listed(inherited.allow, candidates)) continue
       // A non-empty allowlist is exhaustive — anything unlisted is out.
-      if (allowed && !allowed.includes(name) && !allowed.includes(full)) continue
+      if (allowed && !candidates.some((candidate) => allowed.includes(candidate))) continue
       // Plan mode is read-only: a mutating tool must not even be discoverable,
       // or the model wastes a turn calling something that will be refused.
       if (planMode && !READ_ONLY_BUILTIN_TOOLS.has(name)) continue
@@ -126,11 +150,12 @@ export function visibleHostTools(options: SendOptions): string[] {
   const out: string[] = []
   for (const entry of options.pluginTools ?? []) {
     const full = namespacedHostTool(entry.name)
-    if (disallowed.includes(entry.name) || disallowed.includes(full)) continue
+    const candidates = candidateNamesFor(entry.name, full, CLAUDE_HOST_ALIAS[entry.name])
+    if (candidates.some((candidate) => disallowed.includes(candidate))) continue
     const inherited = options.inheritedRunAuthority?.tools
-    if (inherited?.deny && listed(inherited.deny, entry.name, full)) continue
-    if (inherited?.allow && !listed(inherited.allow, entry.name, full)) continue
-    if (allowed && !allowed.includes(entry.name) && !allowed.includes(full)) continue
+    if (inherited?.deny && listed(inherited.deny, candidates)) continue
+    if (inherited?.allow && !listed(inherited.allow, candidates)) continue
+    if (allowed && !candidates.some((candidate) => allowed.includes(candidate))) continue
     if (planMode && !PLAN_ALLOWED_HOST_TOOLS.has(entry.name)) continue
     out.push(entry.name)
   }

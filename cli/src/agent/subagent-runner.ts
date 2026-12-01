@@ -33,6 +33,10 @@ import type { UsageInfo } from "@/lib/chat/sdk-message-adapter"
 import type { McpServer, SendOptions } from "@cognia/agent-config-types"
 import type { PluginToolManifestEntry } from "@/lib/plugin/bridge/sidecar-tools-bridge"
 import type { PluginSubagentDef } from "@/types/plugin/plugin-subagent"
+import {
+  AGENT_CAPABILITY_GRANT_SCHEMA_VERSION,
+  type AgentCapabilityGrantV1,
+} from "@cognia/agent-config-types/agent-capability-grant"
 
 import { composeSubagentSystemPrompt } from "@/lib/agent/prompts/subagent-frame"
 
@@ -99,6 +103,9 @@ export interface RunCliSubagentDeps {
    * advertises `dispatch_agent` to the child and registers its dispatch
    * context for the duration of the run. Omitted ⇒ the child is a leaf. */
   nesting?: CliSubagentNesting
+  /** Fork nesting depth/chain propagated when invoked via a `context: fork` skill (Q9). */
+  forkDepth?: number
+  forkChain?: readonly string[]
   /**
    * The fenced root session whose admission authority every tool of this child
    * must pass (ADR-0244 WP2b). Absent outside worker dispatch.
@@ -138,6 +145,22 @@ function defaultMintId(): string {
 }
 
 /**
+ * The child's own tool limit, as a per-run capability grant (ADR-0198).
+ * `restrictTo` intersects the allowlist the child resolves from its parent's
+ * config after every other layer, so the child keeps only tools both allow.
+ * A definition's `tools` used to replace the parent's allowlist, so a dispatch
+ * could hand a child tools its parent session was never allowed.
+ */
+export function childToolGrant(def: PluginSubagentDef): AgentCapabilityGrantV1 | undefined {
+  if (!def.tools?.length) return undefined
+  return {
+    schemaVersion: AGENT_CAPABILITY_GRANT_SCHEMA_VERSION,
+    source: { kind: "subagent", id: def.id },
+    tools: { restrictTo: [...def.tools] },
+  }
+}
+
+/**
  * Build the cloned config the subagent runs with: the parent config with the
  * subagent's identity (`prompt`), provider, model, and tool allowlist overlaid.
  * The `outputStyle` is dropped so the parent's response-mode append never leaks
@@ -155,11 +178,12 @@ function defaultMintId(): string {
  *     swaps the model within it.
  */
 function buildChildConfig(config: ResolvedConfig, def: PluginSubagentDef): ResolvedConfig {
+  // The parent's allowlist stays: the child's own limit narrows it through
+  // `childToolGrant`, never replaces it.
   const child: ResolvedConfig = {
     ...config,
     systemPrompt: def.prompt,
     outputStyle: undefined,
-    ...(def.tools && def.tools.length > 0 ? { allowedTools: def.tools } : {}),
   }
   // `null` = a provider was requested but isn't configured (inherit parent, no
   // model swap); a string = the effective provider; `undefined` = none requested.
@@ -239,6 +263,7 @@ export async function runCliSubagent(
   deps.signal?.addEventListener("abort", cancel, { once: true })
   if (deps.signal?.aborted) cancel()
   const releaseHostRuntime = bindCliSessionHostRuntime(childConfig, childSessionId)
+  const toolGrant = childToolGrant(def)
   let unsubscribe: (() => void) | undefined
   try {
     const assembler = createCliContextAssembler({
@@ -252,12 +277,22 @@ export async function runCliSubagent(
       resolveDisabledMcpTools: () => deps.disabledMcpTools,
       resolveHooks: deps.resolveHooks,
       primePromptOverrides: deps.primePromptOverrides,
-      resolveSkillIds: deps.resolveSkillIds,
+      // Q11: Subagents are isolated-by-default (matching desktop) and inherit
+      // zero parent skills unless explicitly declared via `def.skillIds` / `def.skills`.
+      resolveSkillIds: () => {
+        const declared = def.skillIds ?? def.skills
+        if (!declared || declared.length === 0) return []
+        const parentAllowed = deps.resolveSkillIds ? new Set(deps.resolveSkillIds()) : null
+        return parentAllowed && parentAllowed.size > 0
+          ? declared.filter((id) => parentAllowed.has(id))
+          : [...declared]
+      },
       resolveLoadableSkills: deps.resolveLoadableSkills,
       ensureDb: deps.ensureDb,
       loadPluginRuntime: deps.loadPluginRuntime,
       agentKind: "subagent",
       agentRef: def.id,
+      ...(toolGrant ? { capabilityGrants: [toolGrant] } : {}),
     })
     const session = await assembler.resolveSession()
     const sendOptions = session.sendOptions
@@ -286,6 +321,8 @@ export async function runCliSubagent(
       allowedSkillIds: session.skillLoadScope?.allowedSkillIds ?? session.activeSkillIds,
       explicitSkillIds: session.skillLoadScope?.explicitSkillIds,
       allowDisabledSkillIds: session.skillLoadScope?.allowDisabledSkillIds,
+      ...(deps.forkDepth !== undefined ? { forkDepth: deps.forkDepth } : {}),
+      ...(deps.forkChain !== undefined ? { forkChain: deps.forkChain } : {}),
       turnId,
       attemptId,
     })

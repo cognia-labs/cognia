@@ -49,8 +49,7 @@ see `lib/workflow/nodes/ai/structured-turn.ts`.
 ### Skill _(in this domain)_
 
 A **capability/playbook** — flat markdown + `allowedTools` — that an agent loads
-on demand. A skill **never executes** (`lib/skills/executor.ts` is a deliberate
-stub; "there is no skill VM"). In a graph a skill is **loaded into** a harness
+on demand (either inline or via `context: fork` in an isolated subagent). In a graph a skill is **loaded into** a harness
 unit (via `skillIds` / the `action.skill.invoke` seam), it is **not itself a
 node**. This mirrors the Agent SDK: skills are the _capability layer_, subagents
 (harness units) are the _orchestration layer_ — two layers, never merged.

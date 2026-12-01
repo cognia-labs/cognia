@@ -78,6 +78,7 @@ export interface PermissionSendOptions {
   alwaysAllowTools?: unknown
   toolPermissionRules?: unknown
   mcpToolAllowlist?: unknown
+  disallowedMcpToolPatterns?: unknown
   confinement?: ConfinementPolicy | null
   /** The whole sandbox launch policy; the ladder reads only its scope. */
   builtinProcessSandbox?: (SandboxScopePolicy & { [field: string]: unknown }) | null
@@ -123,6 +124,8 @@ export interface LadderPolicy {
   toolPermissionRules?: unknown
   /** Per-server MCP tool allowlists; see {@link mcpToolAllowlistDenies}. */
   mcpToolAllowlist?: unknown
+  /** Per-server MCP glob deny patterns; see {@link mcpToolGlobDenies}. */
+  disallowedMcpToolPatterns?: unknown
   /** An unattended run's permission profile; absent on interactive turns. */
   profile?: ResolvedPermissionProfile | null
   /** Plugin tool classes and the first-party sandboxed tools, from `pluginTools`. */
@@ -421,6 +424,41 @@ export function mcpToolAllowlistDenies(toolName: string, allowlist: unknown): bo
   return false
 }
 
+const MCP_GLOB_REGEXP_SPECIALS = /[.+^${}()|[\]\\]/g
+
+function matchesMcpGlobPattern(bareName: string, pattern: string): boolean {
+  const trimmed = pattern.trim()
+  if (!trimmed) return false
+  const source = trimmed
+    .replace(MCP_GLOB_REGEXP_SPECIALS, "\\$&")
+    .replace(/\*/g, "[\\s\\S]*")
+    .replace(/\?/g, "[\\s\\S]")
+  return new RegExp(`^${source}$`, "i").test(bareName.trim())
+}
+
+/**
+ * Whether a per-server MCP glob deny pattern (`*`, `?`, case-insensitive) rules
+ * out `toolName` (`mcp__<server>__<bare>`). Evaluated live so tools an MCP
+ * server adds after capability discovery are still covered.
+ */
+export function mcpToolGlobDenies(toolName: string, patterns: unknown): boolean {
+  if (patterns === undefined || patterns === null) return false
+  if (typeof patterns !== "object" || Array.isArray(patterns)) {
+    throw new Error("disallowedMcpToolPatterns must be an object")
+  }
+  if (!toolName.startsWith("mcp__")) return false
+  for (const [server, list] of Object.entries(patterns as Record<string, unknown>)) {
+    if (!Array.isArray(list) || list.some((entry) => typeof entry !== "string")) {
+      throw new Error(`disallowedMcpToolPatterns entry for ${server} must be a list of patterns`)
+    }
+    const prefix = `mcp__${server}__`
+    if (!toolName.startsWith(prefix)) continue
+    const bare = toolName.slice(prefix.length)
+    return (list as string[]).some((pattern) => matchesMcpGlobPattern(bare, pattern))
+  }
+  return false
+}
+
 function deny(reason: DenyReason): LadderOutcome {
   return { kind: "deny", reason }
 }
@@ -437,7 +475,8 @@ function runStep(step: LadderStep, state: CallState): LadderOutcome | undefined 
     case "ruleset":
       return state.rulesetVerdict() === "deny" ||
         toolPermissionDecision(toolName, policy.toolPermissionRules) === "deny" ||
-        mcpToolAllowlistDenies(toolName, policy.mcpToolAllowlist)
+        mcpToolAllowlistDenies(toolName, policy.mcpToolAllowlist) ||
+        mcpToolGlobDenies(toolName, policy.disallowedMcpToolPatterns)
         ? deny({ code: "ruleset" })
         : undefined
     case "sandbox-scope":

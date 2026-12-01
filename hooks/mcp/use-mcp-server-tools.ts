@@ -25,11 +25,16 @@ import { isTauri } from "@/lib/tauri"
 import { loggers } from "@cognia/logging"
 import { discoverMcpServerViaSidecar } from "@/lib/mcp/discovery"
 import { recordMcpCapabilities } from "@/lib/mcp/runtime-gateway"
-import type { McpCapabilityCacheRow, McpServer } from "@cognia/agent-config-types"
+import type {
+  McpCapabilityCacheRow,
+  McpServer,
+  McpToolAnnotations,
+} from "@cognia/agent-config-types"
 
 export interface McpToolInfo {
   name: string
   description?: string
+  annotations?: McpToolAnnotations
 }
 
 export interface UseMcpServerTools {
@@ -75,7 +80,11 @@ export function useMcpServerTools(server: McpServer | undefined): UseMcpServerTo
     () =>
       row
         ? [...row.tools]
-            .map((tool) => ({ name: tool.name, description: tool.description }))
+            .map((tool) => ({
+              name: tool.name,
+              description: tool.description,
+              ...(tool.annotations ? { annotations: tool.annotations } : {}),
+            }))
             .sort((a, b) => a.name.localeCompare(b.name))
         : NO_TOOLS,
     [row]

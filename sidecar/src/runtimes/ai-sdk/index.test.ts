@@ -843,7 +843,7 @@ test("session exposes pendingApprovals AND pendingPluginToolCalls (gate-first co
   assert.ok(session.pendingPluginToolCalls instanceof Map)
 })
 
-test("AI SDK dispatch wires ToolSearch into prepareStep and retains discoveries", async () => {
+test("AI SDK dispatch wires cache-preserving static-proxy ToolSearch + call_deferred_tool", async () => {
   const { events, emit } = captureEmit()
   const captured = capturingStream([{ type: "finish", finishReason: "stop" }])
   dispatchAiSdk({
@@ -852,7 +852,7 @@ test("AI SDK dispatch wires ToolSearch into prepareStep and retains discoveries"
     firstPrompt: "update a file",
     sendOptions: {
       model: "gpt-x",
-      providerCredentials: { apiKey: "k", protocol: "openai" },
+      providerCredentials: { apiKey: "k", protocol: "openai", baseURL: "https://relay.example/v1" },
       builtinTools: { coreFiles: true },
       toolSearchEnabled: true,
     },
@@ -864,12 +864,11 @@ test("AI SDK dispatch wires ToolSearch into prepareStep and retains discoveries"
   await waitForEvent(events, (event) => event.type === "session_ended")
   const call = captured.calls[0]
   assert.ok(call!.tools.ToolSearch)
+  assert.ok(call!.tools.call_deferred_tool)
   assert.equal(typeof call!.prepareStep, "function")
-  assert.ok(call!.prepareStep().activeTools.includes("write"), "core writing remains resident")
-  assert.ok(
-    !call!.prepareStep().activeTools.includes("TaskCreate"),
-    "management tools start deferred"
-  )
+  const beforeActive = call!.prepareStep().activeTools
+  assert.ok(beforeActive.includes("write"), "core writing remains resident")
+  assert.ok(!beforeActive.includes("TaskCreate"), "management tools start deferred")
   assert.ok(
     call!.instructions.some((message) =>
       String(message.content).includes("Tools available through ToolSearch:")
@@ -877,14 +876,24 @@ test("AI SDK dispatch wires ToolSearch into prepareStep and retains discoveries"
     "opt-in discovery advertises the permitted catalog below the provider cap"
   )
 
-  await call!.tools.ToolSearch.execute({ query: "select:TaskCreate" })
-  assert.ok(
-    call!.prepareStep().activeTools.includes("TaskCreate"),
-    "discovery persists for later steps"
+  const searchResult = JSON.parse(
+    String(await call!.tools.ToolSearch!.execute({ query: "select:TaskCreate" }))
+  ) as {
+    matches: Array<{ name: string; inputSchema?: unknown }>
+    activated: string[]
+    invokeVia?: string
+  }
+  assert.deepEqual(searchResult.activated, ["TaskCreate"])
+  assert.equal(searchResult.invokeVia, "call_deferred_tool")
+  assert.ok(searchResult.matches[0]?.inputSchema, "returns full JSON inputSchema for static proxy")
+  assert.deepEqual(
+    call!.prepareStep().activeTools,
+    beforeActive,
+    "static-proxy mode never mutates top-level activeTools after ToolSearch (preserves KV cache)"
   )
 })
 
-test("AI SDK dispatch restores successful tool discoveries with the saved conversation", async () => {
+test("AI SDK dispatch keeps static-proxy ToolSearch active across restored conversations", async () => {
   const { events, emit } = captureEmit()
   const captured = capturingStream([{ type: "finish", finishReason: "stop" }])
   dispatchAiSdk({
@@ -893,7 +902,7 @@ test("AI SDK dispatch restores successful tool discoveries with the saved conver
     firstPrompt: "continue the approved task",
     sendOptions: {
       model: "gpt-x",
-      providerCredentials: { apiKey: "k", protocol: "openai" },
+      providerCredentials: { apiKey: "k", protocol: "openai", baseURL: "https://relay.example/v1" },
       builtinTools: { coreFiles: true },
       toolSearchEnabled: true,
       initialConversation: [
@@ -919,8 +928,17 @@ test("AI SDK dispatch restores successful tool discoveries with the saved conver
   })
   await waitForEvent(events, (event) => event.type === "session_ended")
   const active = captured.calls[0]!.prepareStep().activeTools
-  assert.ok(active.includes("TaskCreate"), "saved activation must survive restart")
+  assert.ok(active.includes("ToolSearch"))
+  assert.ok(active.includes("call_deferred_tool"))
   assert.ok(!active.includes("not_permitted"), "history cannot restore unavailable tools")
+  await assert.rejects(
+    () =>
+      captured.calls[0]!.tools.call_deferred_tool!.execute({
+        tool_name: "not_permitted",
+        arguments: {},
+      }),
+    /not available in this session/
+  )
 })
 
 // T04: three tiny tools cost more deferred (ToolSearch plus a catalog naming
@@ -998,7 +1016,12 @@ test("AI SDK dispatch keeps ToolSearch for a small catalog the conversation alre
   await waitForEvent(events, (event) => event.type === "session_ended")
   const call = captured.calls[0]!
   assert.ok(call.tools.ToolSearch, "history that called ToolSearch keeps it callable")
-  assert.ok(call.prepareStep().activeTools.includes("alpha"))
+  assert.ok(call.tools.call_deferred_tool, "deferred tools remain invokable via static proxy")
+  const activeBefore = [...call.prepareStep().activeTools]
+  const foundRaw = await call.tools.ToolSearch.execute({ query: "select:alpha" })
+  const found = typeof foundRaw === "string" ? JSON.parse(foundRaw) : foundRaw
+  assert.deepEqual(found.activated, ["alpha"])
+  assert.deepEqual(call.prepareStep().activeTools, activeBefore)
 })
 
 test("AI SDK dispatch keeps a disabled tool surface empty after MCP and ToolSearch overlays", async () => {
@@ -5462,8 +5485,21 @@ test("an OpenAI session over the 128-tool cap defers the rest behind ToolSearch 
   assert.equal(events.filter((event) => event.type === "runtime_warning").length, 1)
   assert.equal(events.find((event) => event.type === "session_ended")?.error, undefined)
 
-  await call.tools.ToolSearch.execute({ query: "select:mcp__big__t007" })
-  assert.ok(call.prepareStep().activeTools.includes("mcp__big__t007"))
+  const activeBefore = [...call.prepareStep().activeTools]
+  const searchedRaw = await call.tools.ToolSearch.execute({ query: "select:mcp__big__t007" })
+  const searched = typeof searchedRaw === "string" ? JSON.parse(searchedRaw) : searchedRaw
+  assert.deepEqual(searched.activated, ["mcp__big__t007"])
+  assert.ok(
+    Array.isArray(searched.matches) &&
+      searched.matches.some((m: { name?: string }) => m.name === "mcp__big__t007"),
+    "ToolSearch returns full match entry for deferred tool"
+  )
+  assert.deepEqual(
+    call.prepareStep().activeTools,
+    activeBefore,
+    "static-proxy keeps activeTools cache-invariant after ToolSearch"
+  )
+  assert.ok(call.tools.call_deferred_tool, "call_deferred_tool dispatches deferred MCP tools")
 })
 
 test("an OpenAI session under the cap keeps its flat tool map", async () => {
@@ -5759,16 +5795,21 @@ test("verification feedback composes discovery and resets or clears across live 
       messages: first.messages,
     })
     assert.ok(prepared.activeTools.includes("ToolSearch"))
+    assert.ok(prepared.activeTools.includes("call_deferred_tool"))
     assert.equal(prepared.activeTools.includes("verification_batch"), false)
     assert.equal(prepared.instructions, undefined)
     assert.doesNotMatch(JSON.stringify(first.instructions), /Runtime execution budget/)
     assert.match(JSON.stringify(prepared.messages.at(-1)), /remaining 35[0-9]s/)
-    await first.tools.ToolSearch!.execute({ query: "select:verification_batch" })
-    assert.ok(
-      (
-        await prepare(first)({ initialInstructions: first.instructions, messages: first.messages })
-      ).activeTools.includes("verification_batch")
-    )
+    const searchOut = JSON.parse(
+      String(await first.tools.ToolSearch!.execute({ query: "select:verification_batch" }))
+    ) as { activated: string[] }
+    assert.ok(searchOut.activated.includes("verification_batch"))
+    // Q5 static-proxy mode keeps activeTools invariant across discovery steps.
+    const afterSearch = await prepare(first)({
+      initialInstructions: first.instructions,
+      messages: first.messages,
+    })
+    assert.deepEqual(afterSearch.activeTools, prepared.activeTools)
     session.setNextTurnVerificationBudget!({
       startedAtEpochMs: Date.now(),
       deadlineEpochMs: Date.now() + 30_000,
@@ -6165,6 +6206,60 @@ test("AI SDK sends without workerToolAdmission execute with no worker RPC", asyn
     await waitForEvent(events, (frame) => frame.type === "turn_settled")
     assert.equal(admissions, 0)
     assert.equal(events.find((frame) => frame.type === "session_ended")?.error, undefined)
+  } finally {
+    session.closeInput()
+    await session.closed
+  }
+})
+
+test("retained multi-turn AI SDK delivers Turn-2 dynamicSystemPrompt delta and dynamicTurnContext without mutating leading system prefix", async () => {
+  const seenMessages: unknown[][] = []
+  const events: TestFrame[] = []
+  const session = dispatchAiSdk({
+    provider: "openai",
+    sessionId: "dyn-multi-turn",
+    firstPrompt: "First question",
+    sendOptions: {
+      provider: "openai",
+      model: "gpt-4o",
+      providerCredentials: { apiKey: "k" },
+      systemPrompt: "Static system",
+      appendSystemPrompt: "Stable section\n\nMemory turn 1",
+      dynamicSystemPrompt: "Memory turn 1",
+      toolSurface: "none",
+    },
+    emit: (e) => events.push(e as TestFrame),
+    log: () => {},
+    streamText: (args: Record<string, unknown>) => {
+      seenMessages.push(JSON.parse(JSON.stringify(args.messages)))
+      const idx = seenMessages.length
+      return {
+        fullStream: (async function* () {
+          yield { type: "text-delta", text: `reply-${idx}` }
+        })(),
+        responseMessages: Promise.resolve([{ role: "assistant", content: `reply-${idx}` }]),
+        usage: Promise.resolve({ inputTokens: 10, outputTokens: 5 }),
+        steps: Promise.resolve([]),
+      }
+    },
+  })!
+  try {
+    await waitForEvent(events, (frame) => frame.type === "turn_settled")
+    events.length = 0
+    session.setNextTurnDynamicContext({
+      dynamicSystemPrompt: "Memory turn 2",
+      dynamicTurnContext: "<contextual-skills>skill-a</contextual-skills>",
+    })
+    session.pushUserMessage("Second question")
+    await waitForEvent(events, (frame) => frame.type === "turn_settled")
+    assert.equal(seenMessages.length, 2)
+    // Leading system message stays identical across Turn 1 and Turn 2 (cache prefix intact).
+    assert.deepEqual(seenMessages[0]![0], seenMessages[1]![0])
+    const turn2User = seenMessages[1]!.at(-1) as { role: string; content: string }
+    assert.equal(turn2User.role, "user")
+    assert.match(turn2User.content, /Memory turn 2/)
+    assert.match(turn2User.content, /<contextual-skills>skill-a<\/contextual-skills>/)
+    assert.match(turn2User.content, /Second question/)
   } finally {
     session.closeInput()
     await session.closed

@@ -39,7 +39,7 @@ import {
   toLanguageModelUsage,
 } from "../../providers/usage-normalize.ts"
 import type { CallLedgerGate, CallReport } from "../common/call-ledger-gate.ts"
-import type { PendingApproval } from "../../policy/permission/approval.ts"
+import { awaitApproval, type PendingApproval } from "../../policy/permission/approval.ts"
 import type { PendingPluginToolCalls } from "../../tools/plugin/proxy.ts"
 import type { PendingPluginHooks } from "../../hooks/kernel/types.ts"
 import type { McpToolsOptions } from "../../mcp/client/types.ts"
@@ -109,7 +109,10 @@ import {
   resolveProviderProtocol,
   normalizeProtocol,
   isMisroutedToOpenAi,
+  isGenuineOpenAiEndpoint,
+  decideOpenAiEndpointFlavor,
 } from "@cognia/provider-types/provider-protocol"
+import { makeServerAlwaysLoad, resolveToolSearchMode } from "../../policy/tool-search.ts"
 import { sanitizeToolMessagePairs } from "../../context/tool-message-pairing.ts"
 import { buildMcpLogEvent } from "../../mcp/client/log.ts"
 import {
@@ -465,8 +468,15 @@ export function dispatchAiSdk({
 
   // For multi-turn support we accumulate user messages in a queue. A new
   // `streamText` is started on every push so each turn is a fresh request.
-  // The first turn fires immediately.
-  const inputStream = makeInputStream<Prompt>()
+  // The first turn fires immediately. Each queued entry pairs its prompt with
+  // any per-turn volatile context (`dynamicSystemPrompt` delta / `dynamicTurnContext`)
+  // so Turn 2+ updates never mutate the cached leading system prefix.
+  const inputStream = makeInputStream<{ content: Prompt; dynamicPrefix?: string }>()
+  let lastDeliveredDynamicSystemPrompt =
+    typeof sendOptions.dynamicSystemPrompt === "string"
+      ? sendOptions.dynamicSystemPrompt.trim()
+      : ""
+  let pendingDynamicPrefix: string | undefined
   let active = false
   // Per-TURN interrupt flag: `interrupt()` sets it to stop the in-flight turn,
   // and `runTurn()` resets it at the head of the next turn. Distinct from
@@ -603,56 +613,120 @@ export function dispatchAiSdk({
   }
 
   /**
+   * Decide whether this provider/model/endpoint combo supports native provider
+   * `deferLoading` + server-side tool search without breaking custom relays or
+   * Chat Completions endpoints.
+   */
+  async function resolveNativeToolSearch(): Promise<{
+    strategy: "native-anthropic" | "native-openai" | "static-proxy"
+    nativeToolSearch?: import("ai").Tool
+  }> {
+    if (
+      protocol === "anthropic" &&
+      provider === "anthropic" &&
+      (!resolvedCreds.baseURL ||
+        /^https:\/\/api\.anthropic\.com(?:\/|$)/i.test(resolvedCreds.baseURL)) &&
+      /^claude-(?:sonnet|opus)-(?:4-[5-9]|[5-9])/i.test(model)
+    ) {
+      try {
+        const mod = (await import("@ai-sdk/anthropic")) as {
+          anthropic?: { tools?: { toolSearchBm25_20251119?: () => import("ai").Tool } }
+        }
+        const factory = mod.anthropic?.tools?.toolSearchBm25_20251119
+        if (typeof factory === "function") {
+          return { strategy: "native-anthropic", nativeToolSearch: factory() }
+        }
+      } catch {
+        // Fall through to static-proxy if optional SDK export is unavailable.
+      }
+    }
+    if (
+      protocol === "openai" &&
+      provider === "openai" &&
+      isGenuineOpenAiEndpoint(resolvedCreds.baseURL) &&
+      /^gpt-(?:5\.[4-9]|[6-9])/i.test(model) &&
+      decideOpenAiEndpointFlavor({
+        providerId: provider,
+        baseURL: resolvedCreds.baseURL,
+        apiFlavor: resolvedCreds.apiFlavor,
+      }) === "responses"
+    ) {
+      try {
+        const mod = (await import("@ai-sdk/openai")) as {
+          openai?: { tools?: { toolSearch?: () => import("ai").Tool } }
+        }
+        const factory = mod.openai?.tools?.toolSearch
+        if (typeof factory === "function") {
+          return { strategy: "native-openai", nativeToolSearch: factory() }
+        }
+      } catch {
+        // Fall through to static-proxy if optional SDK export is unavailable.
+      }
+    }
+    return { strategy: "static-proxy" }
+  }
+
+  /**
    * Build (or tighten) the ToolSearch controller so no request carries more
-   * than `toolLimit` tools. Deferred loading is the user's choice
-   * (`toolSearchEnabled`) until the session owns more tools than the provider
-   * accepts; then it is forced, with the core file and shell tools kept
-   * resident and the rest named in a system message and loaded on demand.
-   * The user's choice applies only where deferral shrinks each request: a
-   * catalog cheaper inline than ToolSearch plus its name list stays loaded,
-   * unless the conversation already discovered tools through it (T04).
+   * than `toolLimit` tools and large catalogs defer cleanly without busting
+   * provider KV prompt caches.
    */
   async function capToolSurface() {
     if (!baseTools) return
     const total = Object.keys(baseTools).length
     const overLimit = toolLimit !== null && total > toolLimit
+    const searchMode = resolveToolSearchMode(agentScopedSendOptions, "off")
     if (toolSearchController) {
       if (toolLimit !== null) toolSearchController.setMaxActiveTools(toolLimit)
-    } else if (agentScopedSendOptions.toolSearchEnabled === true || overLimit) {
+    } else if (searchMode === "on" || searchMode === "auto" || overLimit) {
       const {
         createAiSdkToolSearchController,
         conversationUsedToolSearch,
         deferralPaysOff,
+        shouldAutoDeferTools,
         AI_SDK_TOOL_SEARCH_NAME,
+        AI_SDK_CALL_DEFERRED_TOOL_NAME,
       } = await import("../../tools/adapters/ai-sdk-tool-search.ts")
-      const controller = createAiSdkToolSearchController({
-        tools: baseTools,
-        sendOptions: agentScopedSendOptions,
-        toolNameAliases,
-        force: overLimit,
-        maxActiveTools: toolLimit,
-        residentTools:
-          agentScopedSendOptions.toolSearchEnabled === true
-            ? []
-            : (TOOL_NAMES_BY_CATEGORY.coreFiles ?? []),
-      })
-      toolSearchController =
-        controller &&
-        !overLimit &&
-        !conversationUsedToolSearch(conversation) &&
-        !(await deferralPaysOff(controller))
-          ? null
-          : controller
-      if (toolSearchController) {
-        toolSearchController.restoreConversation(conversation)
-        toolsCache = toolSearchController.tools
-        const search = toolsCache[AI_SDK_TOOL_SEARCH_NAME]
-        const execute = search?.execute
-        if (workerAdmission && search && execute) {
-          search.execute = async (input, context) => {
-            await workerAdmission.admit(AI_SDK_TOOL_SEARCH_NAME, context.toolCallId)
-            workerAdmission.assertAllowed()
-            return execute(input, context)
+      const usedBefore = conversationUsedToolSearch(conversation)
+      const autoTriggered =
+        searchMode === "auto" &&
+        (overLimit || usedBefore || (await shouldAutoDeferTools(baseTools)))
+      if (searchMode === "on" || autoTriggered || overLimit) {
+        const nativeSelection =
+          overLimit || usedBefore
+            ? { strategy: "static-proxy" as const }
+            : await resolveNativeToolSearch()
+        const controller = createAiSdkToolSearchController({
+          tools: baseTools,
+          sendOptions: agentScopedSendOptions,
+          toolNameAliases,
+          force: overLimit || autoTriggered,
+          maxActiveTools: toolLimit,
+          strategy: nativeSelection.strategy,
+          nativeToolSearch: nativeSelection.nativeToolSearch,
+          residentTools: searchMode === "on" ? [] : (TOOL_NAMES_BY_CATEGORY.coreFiles ?? []),
+        })
+        toolSearchController =
+          controller &&
+          controller.strategy === "static-proxy" &&
+          !overLimit &&
+          !usedBefore &&
+          !(await deferralPaysOff(controller))
+            ? null
+            : controller
+        if (toolSearchController) {
+          toolSearchController.restoreConversation(conversation)
+          toolsCache = toolSearchController.tools
+          for (const helperName of [AI_SDK_TOOL_SEARCH_NAME, AI_SDK_CALL_DEFERRED_TOOL_NAME]) {
+            const helper = toolsCache[helperName]
+            const execute = helper?.execute
+            if (workerAdmission && helper && execute) {
+              helper.execute = async (input, context) => {
+                await workerAdmission.admit(helperName, context.toolCallId)
+                workerAdmission.assertAllowed()
+                return execute(input, context)
+              }
+            }
           }
         }
       }
@@ -822,9 +896,13 @@ export function dispatchAiSdk({
     )
   }
 
-  function pushUserToConversation(content: Prompt) {
+  function pushUserToConversation(content: Prompt, dynamicPrefix?: string) {
+    const trimmedPrefix = typeof dynamicPrefix === "string" ? dynamicPrefix.trim() : ""
     if (typeof content === "string") {
-      conversation.push({ role: "user", content })
+      conversation.push({
+        role: "user",
+        content: trimmedPrefix ? `${trimmedPrefix}\n\n${content}` : content,
+      })
     } else if (Array.isArray(content)) {
       // Multimodal content blocks arrive in the Anthropic agent-SDK shape
       // (`{ type:'image', source:{ type:'base64', media_type, data } }`) because
@@ -833,7 +911,11 @@ export function dispatchAiSdk({
       // with an image media type), so the blocks MUST be converted here —
       // otherwise streamText drops every image and non-Anthropic providers
       // (OpenAI/Gemini/Mistral/…) see text only.
-      conversation.push({ role: "user", content: toAiSdkUserContent(content) })
+      const parts = toAiSdkUserContent(content)
+      conversation.push({
+        role: "user",
+        content: trimmedPrefix ? [{ type: "text", text: trimmedPrefix }, ...parts] : parts,
+      })
     }
   }
 
@@ -928,7 +1010,8 @@ export function dispatchAiSdk({
         pluginToolFailure: { result: undefined, error: reason },
       },
       reason,
-      (requestId) => emit({ type: "permission_interrupted", sessionId, requestId, reason })
+      (requestId) => emit({ type: "permission_interrupted", sessionId, requestId, reason }),
+      (toolUseId) => emit({ type: "plugin_tool_cancel", sessionId, toolUseId, reason })
     )
     activeAbortController?.abort(error)
   }
@@ -1403,6 +1486,118 @@ export function dispatchAiSdk({
                 hostRpc,
                 lifecycleHooks: settingsHooks,
               })
+              const searchMode = resolveToolSearchMode(agentScopedSendOptions, "off")
+              const serverAlwaysLoad = makeServerAlwaysLoad(agentScopedSendOptions)
+              const lazyDeferServers =
+                searchMode !== "off"
+                  ? new Set(
+                      Object.keys(sendOptions.mcpServers).filter(
+                        (serverName) => !serverAlwaysLoad(serverName)
+                      )
+                    )
+                  : undefined
+              const onElicitation =
+                agentScopedSendOptions.claudeAgentSdk?.elicitation?.enabled &&
+                typeof emit === "function"
+                  ? async (
+                      request: {
+                        serverName?: string
+                        mode?: "form" | "url"
+                        message?: string
+                        requestedSchema?: Record<string, unknown>
+                        property_order?: string[]
+                        url?: string
+                        elicitationId?: string
+                      },
+                      context?: { signal?: AbortSignal }
+                    ) => {
+                      const properties = request.requestedSchema?.properties
+                      const propertyOrder = Array.isArray(request.property_order)
+                        ? request.property_order.filter(
+                            (key): key is string => typeof key === "string"
+                          )
+                        : properties && typeof properties === "object"
+                          ? Object.keys(properties)
+                          : undefined
+                      let targetOrigin: string | undefined
+                      if (request.mode === "url" && request.url) {
+                        try {
+                          targetOrigin = new URL(request.url).origin
+                        } catch {
+                          return { action: "decline" as const }
+                        }
+                      }
+                      const elicitation = {
+                        mode: request.mode ?? "form",
+                        message: request.message ?? "",
+                        requestedSchema: request.requestedSchema,
+                        propertyOrder,
+                        url: request.url,
+                        origin: targetOrigin,
+                        elicitationId: request.elicitationId,
+                        raw: {},
+                      }
+                      const requestId = randomUUID()
+                      emit({
+                        type: "permission_request",
+                        sessionId,
+                        requestId,
+                        toolUseID: requestId,
+                        toolName: "Runtime:Elicitation",
+                        displayName: request.serverName
+                          ? `MCP Elicitation (${request.serverName})`
+                          : "MCP Elicitation",
+                        input: { request, elicitation, content: {} },
+                        requiresPerCallApproval: true,
+                        suppressAlwaysAllowRule: true,
+                        ...(agentScopedSendOptions.remoteExecutionContext
+                          ? {
+                              remoteExecutionContext: agentScopedSendOptions.remoteExecutionContext,
+                            }
+                          : {}),
+                      })
+                      const decision = await awaitApproval({
+                        pendingApprovals,
+                        requestId,
+                        entry: {
+                          input: { request, elicitation, content: {} },
+                          suppressAlwaysAllowRule: true,
+                        },
+                        signal: context?.signal,
+                        ttlMs:
+                          typeof agentScopedSendOptions.approvalTtlMs === "number" &&
+                          Number.isFinite(agentScopedSendOptions.approvalTtlMs) &&
+                          agentScopedSendOptions.approvalTtlMs > 0
+                            ? agentScopedSendOptions.approvalTtlMs
+                            : undefined,
+                        onAbort: () =>
+                          emit({
+                            type: "permission_interrupted",
+                            sessionId,
+                            requestId,
+                            reason: "aborted",
+                          }),
+                        onTimeout: () =>
+                          emit({
+                            type: "permission_interrupted",
+                            sessionId,
+                            requestId,
+                            reason: "timeout",
+                          }),
+                      })
+                      if (decision?.behavior !== "allow") {
+                        return { action: "decline" as const }
+                      }
+                      const content = (decision.updatedInput as Record<string, unknown> | undefined)
+                        ?.content
+                      return {
+                        action: "accept" as const,
+                        ...(content && typeof content === "object"
+                          ? { content: content as Record<string, unknown> }
+                          : {}),
+                      }
+                    }
+                  : undefined
               const mcp = await buildAiSdkMcpTools({
                 workerToolAdmission: workerAdmission,
                 contentSafety: sendOptions.contentSafety,
@@ -1414,6 +1609,29 @@ export function dispatchAiSdk({
                 allowedTools: agentScopedSendOptions.allowedTools,
                 disallowedTools: agentScopedSendOptions.disallowedTools,
                 mcpToolAllowlist: sendOptions.mcpToolAllowlist,
+                disallowedMcpToolPatterns: agentScopedSendOptions.disallowedMcpToolPatterns,
+                mcpCachedTools: agentScopedSendOptions.mcpCachedTools,
+                lazyDeferServers,
+                onServerToolsChanged: (serverName, refreshedTools) => {
+                  if (!toolSearchController) return
+                  void import("../../policy/tool-catalog/model-names.ts").then(
+                    ({ sanitizeToolMap }) => {
+                      const renamed = sanitizeToolMap(refreshedTools as ToolSet)
+                      for (const [modelName, original] of renamed.aliases) {
+                        toolNameAliases.set(modelName, original)
+                      }
+                      toolSearchController?.updateDeferredServerTools(serverName, renamed.tools)
+                    }
+                  )
+                },
+                ...(onElicitation ? { onElicitation } : {}),
+                emitMcpMetric: (metric) =>
+                  emit({
+                    type: "mcp_metrics",
+                    sessionId,
+                    ts: Date.now(),
+                    ...metric,
+                  }),
                 log,
                 // Surface each server's stderr + connect/tool diagnostics as
                 // `mcp_log` events for the renderer's MCP log panel (the ai-sdk
@@ -1718,7 +1936,7 @@ export function dispatchAiSdk({
                       toolSearchController?.prepareStep
                     ),
                   }
-                : toolSearchController
+                : toolSearchController?.prepareStep
                   ? { prepareStep: toolSearchController.prepareStep }
                   : {}
           ),
@@ -2373,14 +2591,18 @@ export function dispatchAiSdk({
 
   // Wire the input-stream consumer: each pushed user message kicks off a turn.
   const closed = (async () => {
-    pushUserToConversation(firstPrompt)
+    const initialTurnContext =
+      typeof sendOptions.dynamicTurnContext === "string"
+        ? sendOptions.dynamicTurnContext.trim()
+        : undefined
+    pushUserToConversation(firstPrompt, initialTurnContext)
     await runTurn()
     for await (const next of inputStream.iterable) {
       // Stop ONLY on a real session close. An interrupt (`cancelled`) ends the
       // current turn but must not drop the next queued message — `runTurn`
       // resets `cancelled`, so the session keeps its accumulated context.
       if (closing) break
-      pushUserToConversation(next)
+      pushUserToConversation(next.content, next.dynamicPrefix)
       await runTurn()
     }
   })()
@@ -2469,7 +2691,29 @@ export function dispatchAiSdk({
         adapter.setModel(nextModel)
       },
     },
-    pushUserMessage: (content: Prompt) => inputStream.push(content),
+    pushUserMessage: (content: Prompt) => {
+      const dynamicPrefix = pendingDynamicPrefix
+      pendingDynamicPrefix = undefined
+      return inputStream.push({ content, ...(dynamicPrefix ? { dynamicPrefix } : {}) })
+    },
+    /**
+     * Stage per-turn volatile context (`dynamicSystemPrompt` delta +
+     * `dynamicTurnContext`) for the next pushed user message without mutating
+     * the cached leading system prefix.
+     */
+    setNextTurnDynamicContext: (options: SendOptions | undefined) => {
+      const parts: string[] = []
+      const nextDyn =
+        typeof options?.dynamicSystemPrompt === "string" ? options.dynamicSystemPrompt.trim() : ""
+      if (nextDyn && nextDyn !== lastDeliveredDynamicSystemPrompt) {
+        parts.push(`[Updated turn context]\n${nextDyn}`)
+        lastDeliveredDynamicSystemPrompt = nextDyn
+      }
+      const nextTurnContext =
+        typeof options?.dynamicTurnContext === "string" ? options.dynamicTurnContext.trim() : ""
+      if (nextTurnContext) parts.push(nextTurnContext)
+      pendingDynamicPrefix = parts.length > 0 ? parts.join("\n\n") : undefined
+    },
     /**
      * Router + Fusion: the ledger stamp of the send that is about to push its
      * prompt into this live session (`handleSend`). `undefined` / null means

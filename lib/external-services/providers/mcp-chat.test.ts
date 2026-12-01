@@ -27,7 +27,9 @@ import { defaultMcpRuntimeGateway } from "@/lib/mcp/runtime-gateway"
 import {
   __resetManagedMcpChatSurfacesForTesting,
   syncManagedMcpChatSurfaces,
+  syncMcpChatSurfaces,
   unregisterManagedMcpChatSurfacesByPlugin,
+  unregisterMcpChatSurfaces,
 } from "./mcp-chat"
 
 const readResource = defaultMcpRuntimeGateway.readResource as jest.Mock
@@ -168,5 +170,18 @@ describe("managed MCP chat surfaces", () => {
       dispatchSlashCommand('/external-mcp:server-1:implement {"framework":"React"}')
     ).rejects.toThrow(/no longer configured/)
     expect(getPrompt).not.toHaveBeenCalled()
+  })
+
+  it("projects resources and prompts for ordinary user-configured enabled servers too (F9)", () => {
+    const userServer = { ...server, id: "user-srv-1", name: "User Docs", managedBy: undefined }
+    syncMcpChatSurfaces(userServer, discovery)
+    expect(getDocsProvider("mcp:user-srv-1")).toBeDefined()
+    expect(listSlashCommands()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: "mcp__user_docs__implement", source: "builtin" }),
+      ])
+    )
+    expect(unregisterMcpChatSurfaces("user-srv-1")).toBe(true)
+    expect(getDocsProvider("mcp:user-srv-1")).toBeUndefined()
   })
 })

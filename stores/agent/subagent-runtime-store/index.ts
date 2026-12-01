@@ -366,7 +366,7 @@ export const useSubagentRuntimeStore = create<SubagentRuntimeState>()(
     }),
     {
       name: "cognia.subagent-runtime",
-      storage: persistLocalStorage(),
+      storage: persistLocalStorage({ skipShallowEqual: true }),
       // Only persist templates; runtime data is ephemeral by design.
       partialize: (state) => ({ templates: state.templates }) as Partial<SubagentRuntimeState>,
       // On rehydrate, re-seed any missing built-ins so a contributor

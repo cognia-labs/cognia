@@ -99,6 +99,39 @@ describe("runCliSubagent", () => {
       )
     }
   )
+  // A definition's `tools` used to replace the parent session's allowlist, so
+  // a dispatch could give a child tools the parent was never allowed. The
+  // child now keeps the parent's allowlist and carries its own limit as a
+  // capability grant, which the resolver intersects after every other layer.
+  it.each([
+    { parent: ["Read", "Grep"], tools: ["Read", "Bash"] },
+    { parent: undefined, tools: ["Read", "Bash"] },
+    { parent: ["Read"], tools: undefined },
+  ])(
+    "keeps the parent's allowlist and grants the child's own limit ($parent / $tools)",
+    async ({ parent, tools }) => {
+      let seen: BuildOptionsContext | undefined
+      const deps = setupDeps()
+      deps.config = { ...deps.config, ...(parent ? { allowedTools: parent } : {}) }
+      deps.resolveOptions = async (ctx) => {
+        seen = ctx
+        return {} as SendOptions
+      }
+      await runCliSubagent(def(tools ? { tools } : {}), "go", "parent", deps)
+      expect(seen?.character?.allowedTools).toEqual(parent)
+      if (tools === undefined) {
+        expect(seen?.capabilityGrants).toBeUndefined()
+      } else {
+        expect(seen?.capabilityGrants).toEqual([
+          {
+            schemaVersion: 1,
+            source: { kind: "subagent", id: "reviewer" },
+            tools: { restrictTo: tools },
+          },
+        ])
+      }
+    }
+  )
   it("stamps a fenced root's admission authority onto the child send and nothing otherwise", async () => {
     const seen: Array<Record<string, unknown>> = []
     const fenced = setupDeps()
@@ -292,7 +325,7 @@ describe("runCliSubagent", () => {
       ).resolves.toMatchObject({ ok: false, code: "stale_context" })
       return captureResult()
     }
-    await runCliSubagent(def(), "go", "parent", deps)
+    await runCliSubagent(def({ skillIds: ["child-skill"] }), "go", "parent", deps)
     await expect(
       loadSkillResourceForSession(
         scope,
@@ -303,6 +336,18 @@ describe("runCliSubagent", () => {
         resources
       )
     ).resolves.toMatchObject({ ok: false, code: "missing_context" })
+  })
+
+  it("keeps subagents isolated from parent skills unless def.skillIds/skills is declared (Q11)", async () => {
+    const deps = setupDeps()
+    let seenSkillIds: string[] | undefined
+    deps.resolveSkillIds = () => ["parent-only-skill"]
+    deps.resolveOptions = async (ctx) => {
+      seenSkillIds = ctx.character?.skillIds
+      return {}
+    }
+    await runCliSubagent(def(), "go", "parent", deps)
+    expect(seenSkillIds ?? []).toEqual([])
   })
 
   it("closes and releases a child when subscribing its tool bridge fails", async () => {
@@ -598,7 +643,7 @@ describe("runCliSubagent", () => {
     expect(systemPrompt).toContain("Tool usage:")
     expect(systemPrompt).not.toContain("You are Cognia's command-line coding agent")
     expect(ctxSeen!.session?.model).toBe("sub-model")
-    expect(ctxSeen!.character?.allowedTools).toEqual(["Read"])
+    expect(ctxSeen!.capabilityGrants?.[0]?.tools?.restrictTo).toEqual(["Read"])
 
     // Auto-approve + disabled overlay applied to the child's send options.
     expect((sendOptions as SendOptions).suppressApprovalForTools).not.toContain(

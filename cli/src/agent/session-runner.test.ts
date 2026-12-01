@@ -1198,6 +1198,83 @@ describe("createAgentSession", () => {
     expect(onActiveSkills).toHaveBeenCalledTimes(2)
   })
 
+  it("preserves Anthropic resumeSessionId across invalidateOptions and rehydrates AI SDK on surface drift (F11)", async () => {
+    const anthropicSeen: Array<string | undefined> = []
+    const anthropicClose = jest.fn(async () => {})
+    let version = 1
+    const anthropicSession = createAgentSession({
+      config: cfg({ provider: "anthropic" }),
+      home: HOME,
+      sessionId: "s-invalidate-anthropic",
+      transcriptFs: memFs().fsx,
+      resolveSkillIds: () => (version === 1 ? ["builtin:a"] : ["builtin:b"]),
+      ensureDb: jest.fn(async () => undefined),
+      bootstrap: jest.fn().mockResolvedValue({
+        transport: {} as never,
+        shutdown: jest.fn().mockResolvedValue(undefined),
+      } as unknown as SidecarBootstrap),
+      closeSession: anthropicClose,
+      resolveOptions: async () =>
+        ({
+          provider: "anthropic",
+          model: "claude-x",
+          appendSystemPrompt: `surface-v${version}`,
+        }) as SendOptions,
+      capture: jest.fn(async (_id, _prompt, opts?: SendOptions) => {
+        anthropicSeen.push(opts?.resumeSessionId)
+        return { ...result("ok"), sdkSessionId: "native-sdk-1" }
+      }),
+    })
+    await anthropicSession.send("one", { gate: createPermissionGate({ yes: true }) })
+    version = 2
+    anthropicSession.invalidateOptions?.()
+    await anthropicSession.send("two", { gate: createPermissionGate({ yes: true }) })
+    await anthropicSession.close()
+    expect(anthropicSeen).toEqual([undefined, "native-sdk-1"])
+    expect(anthropicClose).toHaveBeenCalledWith("s-invalidate-anthropic")
+
+    const aiSdkClose = jest.fn(async () => {})
+    const aiSdkHistoryLengths: number[] = []
+    let aiVersion = 1
+    const aiSdkSession = createAgentSession({
+      config: cfg({ provider: "openai", providers: { openai: { apiKey: "sk-oai" } } }),
+      home: HOME,
+      sessionId: "s-invalidate-aisdk",
+      transcriptFs: memFs().fsx,
+      resolveSkillIds: () => [],
+      ensureDb: jest.fn(async () => undefined),
+      bootstrap: jest.fn().mockResolvedValue({
+        transport: {} as never,
+        shutdown: jest.fn().mockResolvedValue(undefined),
+      } as unknown as SidecarBootstrap),
+      closeSession: aiSdkClose,
+      resolveOptions: async () =>
+        ({
+          provider: "openai",
+          model: "gpt-5.4",
+          appendSystemPrompt: `oai-v${aiVersion}`,
+        }) as SendOptions,
+      capture: jest.fn(async (_id, _prompt, opts?: SendOptions) => {
+        aiSdkHistoryLengths.push(opts?.initialConversation?.length ?? 0)
+        return {
+          ...result(`reply-${aiVersion}`),
+          conversationSnapshot: [
+            { role: "user", content: "turn one" },
+            { role: "assistant", content: `reply-${aiVersion}` },
+          ],
+        }
+      }),
+    })
+    await aiSdkSession.send("turn one", { gate: createPermissionGate({ yes: true }) })
+    aiVersion = 2
+    aiSdkSession.invalidateOptions?.()
+    await aiSdkSession.send("turn two", { gate: createPermissionGate({ yes: true }) })
+    await aiSdkSession.close()
+    expect(aiSdkClose).toHaveBeenCalledWith("s-invalidate-aisdk")
+    expect(aiSdkHistoryLengths[0]).toBe(0)
+    expect(aiSdkHistoryLengths[1]).toBeGreaterThanOrEqual(2)
+  })
+
   it("loads the sandbox tool runtime even with pluginTools off and subscribes the relay", async () => {
     const loadPluginRuntime = jest.fn()
     const subscribePluginTools = jest.fn().mockResolvedValue(() => {})

@@ -1,10 +1,12 @@
 import type {
   McpCapabilityCacheRow,
+  McpMetricsEvent,
   McpRuntimeStatusSnapshot,
   McpServer,
 } from "@cognia/agent-config-types"
 
 import { getDb } from "@/lib/db/schema"
+import { isTauri } from "@/lib/tauri"
 import { fingerprintMcpDefinition } from "./server-definition"
 import { openMcpClient, type McpClientInfo, type OpenedMcp } from "./transport"
 import { gatewayDenial, type McpExecutionGrant, type McpExecutionSurface } from "./policy"
@@ -181,6 +183,46 @@ export class McpRuntimeGateway {
     return { ...this.metrics }
   }
 
+  /**
+   * Ingest live sidecar `mcp_metrics` telemetry from chat turns so the MCP
+   * Health tab reflects actual sidecar connection, latency, tool-call, and
+   * circuit-breaker activity.
+   */
+  recordExternalMetric(event: McpMetricsEvent): void {
+    const scopeId = event.sessionId || "sidecar"
+    switch (event.event) {
+      case "connect":
+        this.bumpMetric("connectionAttempts")
+        this.bumpMetric("successfulConnections")
+        if (typeof event.latencyMs === "number" && Number.isFinite(event.latencyMs)) {
+          this.bumpMetric("connectionLatencyMs", Math.max(0, Math.round(event.latencyMs)))
+        }
+        this.emit(scopeId, event.server, "ready")
+        break
+      case "connect_error":
+        this.bumpMetric("connectionAttempts")
+        this.bumpMetric("failedConnections")
+        if (typeof event.latencyMs === "number" && Number.isFinite(event.latencyMs)) {
+          this.bumpMetric("connectionLatencyMs", Math.max(0, Math.round(event.latencyMs)))
+        }
+        this.emit(scopeId, event.server, "failed", classifyError(event.error ?? ""))
+        break
+      case "circuit_open":
+        this.emit(scopeId, event.server, "degraded", "circuit-open")
+        break
+      case "tool_call":
+        this.bumpMetric("toolCalls")
+        break
+      case "tool_error":
+        this.bumpMetric("toolCalls")
+        this.recordOperationError(event.error ?? "")
+        break
+      case "tools_changed":
+        this.emit(scopeId, event.server, "ready")
+        break
+    }
+  }
+
   async invoke(input: RuntimeInvokeInput): Promise<{
     isError: boolean
     content: unknown[]
@@ -230,6 +272,20 @@ export class McpRuntimeGateway {
     const startedAt = this.now()
     try {
       const runtimeInput = { ...input, toolName: "resources/read" }
+      // Desktop WebViews cannot spawn stdio MCP processes or open Node raw
+      // sockets directly; route through the sidecar's guarded feature_call.
+      if (isTauri() && this.open === openMcpClient) {
+        await this.authorize(runtimeInput, false)
+        const { assertPersonalEgress } = await import("@/lib/execution/personal-egress")
+        await assertPersonalEgress(input.credentialContext ?? {})
+        const { readMcpResourceViaSidecar } = await import("./discovery")
+        const result = await readMcpResourceViaSidecar(input.server, input.uri, {
+          abortSignal: input.signal,
+          surface: input.surface,
+          interactive: input.interactive,
+        })
+        return { contents: result.contents ?? [] }
+      }
       const result = await this.withAuthRefreshRetry(runtimeInput, (lease, activeInput) =>
         withTimeout(
           lease.opened.client.readResource({ uri: input.uri }),
@@ -261,6 +317,23 @@ export class McpRuntimeGateway {
     const startedAt = this.now()
     try {
       const runtimeInput = { ...input, toolName: "prompts/get" }
+      if (isTauri() && this.open === openMcpClient) {
+        await this.authorize(runtimeInput, false)
+        const { assertPersonalEgress } = await import("@/lib/execution/personal-egress")
+        await assertPersonalEgress(input.credentialContext ?? {})
+        const { getMcpPromptViaSidecar } = await import("./discovery")
+        const result = await getMcpPromptViaSidecar(
+          input.server,
+          input.promptName,
+          input.arguments,
+          {
+            abortSignal: input.signal,
+            surface: input.surface,
+            interactive: input.interactive,
+          }
+        )
+        return { description: result.description, messages: result.messages ?? [] }
+      }
       const result = await this.withAuthRefreshRetry(runtimeInput, (lease, activeInput) =>
         withTimeout(
           lease.opened.client.getPrompt({
@@ -604,6 +677,19 @@ export async function recordMcpCapabilities(
     expiresAt: now + ttlMs,
     updatedAt: now,
   })
+  await projectChatCapabilities(server, capabilities)
+}
+
+async function projectChatCapabilities(
+  server: McpServer,
+  row: Pick<McpCapabilityCacheRow, "tools" | "resources" | "prompts">
+): Promise<void> {
+  try {
+    const { syncMcpChatSurfaces } = await import("@/lib/external-services/providers/mcp-chat")
+    syncMcpChatSurfaces(server, row)
+  } catch {
+    // Best-effort: chat surfaces may not be loaded in bare CLI/test harnesses.
+  }
 }
 
 async function readCapabilityCache(id: string, now: number): Promise<McpCapabilityCacheRow | null> {
@@ -635,6 +721,7 @@ async function projectManagedCapabilities(
   server: McpServer,
   row: Pick<McpCapabilityCacheRow, "tools" | "resources" | "prompts">
 ): Promise<void> {
+  await projectChatCapabilities(server, row)
   if (!server.managedBy) return
   try {
     const { projectManagedMcpCapabilities } = await import("@/lib/external-services/providers/mcp")

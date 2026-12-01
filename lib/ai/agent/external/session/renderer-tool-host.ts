@@ -412,7 +412,12 @@ export function createRendererToolHost(
           input: event.args,
         })
         try {
-          result = await deps.execute({ ...event, abortSignal: controller.signal })
+          result = await deps.execute({
+            ...event,
+            turnId: event.turnId ?? turn.options.sendOptions.turnId,
+            attemptId: event.attemptId ?? turn.options.sendOptions.execution?.identity?.attemptId,
+            abortSignal: controller.signal,
+          })
         } catch {
           result = { error: "Cognia tool execution failed" }
         }
@@ -503,6 +508,7 @@ export function createRendererToolHost(
             sendOptions:
               remote || sandbox
                 ? {
+                    turnId: options.sendOptions.turnId,
                     pluginTools: options.sendOptions.pluginTools,
                     permissionMode: options.sendOptions.permissionMode,
                     permissionRuleset: options.sendOptions.permissionRuleset,

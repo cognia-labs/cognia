@@ -376,6 +376,7 @@
     "allowToolAria": "允许 {name}",
     "countBadge": "已禁用 {denied}/{total}",
     "deniedByPattern": "规则 {pattern}",
+    "destructiveHint": "破坏性",
     "denyAll": "全部禁用",
     "denyMatching": "存为规则",
     "denyMatchingTooltip": "把当前筛选存成规则，之后新增的同名工具也会被禁用",

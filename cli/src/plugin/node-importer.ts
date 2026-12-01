@@ -8,23 +8,28 @@
 import { readFile } from "node:fs/promises"
 import { extname } from "node:path"
 import { evaluatePluginBundle } from "@/lib/plugin/core/evaluate-plugin-bundle"
-import { primeSharedModulesFor } from "@/lib/plugin/core/shared-modules"
+import { primeSharedModulesFor, type PluginChunkLoader } from "@/lib/plugin/core/shared-modules"
 import { installPluginReloadHook, pluginEntryUrl } from "./esm-reload-hook"
 
+/**
+ * `loadChunk` is the plugin's lazy-chunk loader: a published bundle loads each
+ * `import()` it split out as `require.__cogniaImportChunk(path)`.
+ */
 export type NodeFrontendImporter = (
   absPath: string,
-  pluginId: string
+  pluginId: string,
+  loadChunk?: PluginChunkLoader
 ) => Promise<Record<string, unknown>>
 
 type DynamicImport = (spec: string) => Promise<Record<string, unknown>>
 
 export function makeNodeFrontendImporter(dynamicImport?: DynamicImport): NodeFrontendImporter {
   const generation = new Map<string, number>()
-  return async (absPath: string, pluginId: string) => {
+  return async (absPath: string, pluginId: string, loadChunk?: PluginChunkLoader) => {
     if (!dynamicImport && ![".mjs", ".mts", ".ts", ".tsx"].includes(extname(absPath))) {
       const code = await readFile(absPath, "utf8")
       await primeSharedModulesFor(code)
-      return evaluatePluginBundle(code, absPath)
+      return evaluatePluginBundle(code, absPath, loadChunk)
     }
     const gen = (generation.get(pluginId) ?? 0) + 1
     generation.set(pluginId, gen)

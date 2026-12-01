@@ -401,4 +401,44 @@ describe("registerSkillLoadContext with in-memory resources (ADR-0237)", () => {
       resources: [{ path: "scripts/summarize.py" }],
     })
   })
+
+  it("lazily materializes bundled scripts and appends baseDir only when allowScriptMaterialization is enabled (Q10)", async () => {
+    const materializeSkill = jest.fn(async () => ({
+      baseDir: "/tmp/cognia-skills/csv-report-abc123",
+      reusedNative: false,
+      writtenFiles: ["scripts/summarize.py"],
+    }))
+    createSkillLoadContext({
+      sessionId: "mat-disabled",
+      allowedSkillIds: [overlay.id],
+      allowScriptMaterialization: false,
+      getSkill: async () => overlay,
+      listResources: async () => overlayResources,
+      materializeSkill,
+    })
+    const noMat = await loadSkillForSession("mat-disabled", overlay.id)
+    expect(noMat.ok && noMat.baseDir).toBeUndefined()
+    expect(noMat.ok && noMat.content).not.toContain("Base directory for scripts")
+    expect(materializeSkill).not.toHaveBeenCalled()
+    releaseSkillLoadContext("mat-disabled")
+
+    createSkillLoadContext({
+      sessionId: "mat-enabled",
+      allowedSkillIds: [overlay.id],
+      allowScriptMaterialization: true,
+      getSkill: async () => overlay,
+      listResources: async () => overlayResources,
+      materializeSkill,
+    })
+    const withMat = await loadSkillForSession("mat-enabled", overlay.id)
+    expect(materializeSkill).toHaveBeenCalledTimes(1)
+    expect(withMat).toMatchObject({
+      ok: true,
+      baseDir: "/tmp/cognia-skills/csv-report-abc123",
+      content: expect.stringContaining(
+        "Base directory for scripts and bundled files: /tmp/cognia-skills/csv-report-abc123"
+      ),
+    })
+    releaseSkillLoadContext("mat-enabled")
+  })
 })

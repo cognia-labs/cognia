@@ -27,6 +27,9 @@ export interface FeatureCallMessage {
   remoteExecutionContext?: Record<string, unknown>
   toolHost?: ToolHostInput
   mcpServer?: Parameters<typeof defaultDiscoverMcpServer>[0] & { id?: string; name?: string }
+  mcpResourceUri?: string
+  mcpPromptName?: string
+  mcpPromptArgs?: Record<string, string>
   protocolAdapterSpec?: unknown
   /** `code-graph-search`: the session's directory, sandbox and query. */
   codeGraphSearch?: CodeSearchRequest
@@ -57,6 +60,8 @@ export interface FeatureCallOptions {
   buildEmbeddingModel?: (message: FeatureCallMessage) => Promise<EmbeddingModel>
   discoverOpenCodeV2?: (options: { signal?: AbortSignal }) => Promise<unknown>
   discoverMcpServer?: typeof defaultDiscoverMcpServer
+  readMcpResource?: typeof defaultReadMcpResource
+  getMcpPrompt?: typeof defaultGetMcpPrompt
   resolveProtocolAdapter?: typeof defaultResolveProtocolAdapter
   /** Omitted: the Code Graph search, loaded on the first `code-graph-search`. */
   searchCode?: (request: CodeSearchRequest) => Promise<CodeSearchResult>
@@ -64,7 +69,11 @@ export interface FeatureCallOptions {
 import { buildModel as defaultBuildModel } from "../../providers/protocol-adapters/ai-sdk-adapter.ts"
 import { resolveAdapter as defaultResolveProtocolAdapter } from "../../providers/protocol-adapters/registry.ts"
 import { buildBedrockProviderOptions, discoverBedrockModels } from "../../providers/bedrock.ts"
-import { discoverMcpServer as defaultDiscoverMcpServer } from "../../mcp/client/discovery.ts"
+import {
+  discoverMcpServer as defaultDiscoverMcpServer,
+  getMcpPromptViaClient as defaultGetMcpPrompt,
+  readMcpResourceViaClient as defaultReadMcpResource,
+} from "../../mcp/client/discovery.ts"
 import { toLanguageModelUsage } from "../../providers/usage-normalize.ts"
 import { createToolHostManager } from "../../mcp/servers/tool-host.ts"
 import { createAiSdkSettingsHooks } from "../../hooks/ai-sdk-lifecycle.ts"
@@ -285,6 +294,8 @@ export function createFeatureCallHandler({
   buildEmbeddingModel = defaultBuildEmbeddingModel,
   discoverOpenCodeV2 = discoverOpenCodeV2Service,
   discoverMcpServer = defaultDiscoverMcpServer,
+  readMcpResource = defaultReadMcpResource,
+  getMcpPrompt = defaultGetMcpPrompt,
   resolveProtocolAdapter = defaultResolveProtocolAdapter,
   searchCode = async (request) =>
     (await import("../../services/code-graph/code-search.ts")).searchCode(request),
@@ -361,6 +372,25 @@ export function createFeatureCallHandler({
         const result = await discoverMcpServer(message.mcpServer!, {
           signal: controller.signal,
         })
+        emit({ type: "feature_call_result", requestId, result })
+        return
+      }
+
+      if (operation === "mcp-read-resource") {
+        const result = await readMcpResource(message.mcpServer!, message.mcpResourceUri ?? "", {
+          signal: controller.signal,
+        })
+        emit({ type: "feature_call_result", requestId, result })
+        return
+      }
+
+      if (operation === "mcp-get-prompt") {
+        const result = await getMcpPrompt(
+          message.mcpServer!,
+          message.mcpPromptName ?? "",
+          message.mcpPromptArgs,
+          { signal: controller.signal }
+        )
         emit({ type: "feature_call_result", requestId, result })
         return
       }

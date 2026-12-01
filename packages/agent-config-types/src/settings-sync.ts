@@ -149,6 +149,7 @@ export const SETTINGS_SYNC = {
   builtinTools: { category: "desktop-only" },
   toolFilter: { category: "desktop-only" },
   toolSearchRuntime: { category: "desktop-only" },
+  externalAgentBridgeFullBuiltins: { category: "desktop-only" },
   apiKey: { category: "desktop-only" },
   apiBaseUrl: { category: "desktop-only" },
   activeProviderId: { category: "desktop-only" },
@@ -401,7 +402,7 @@ export const SETTINGS_SYNC = {
   autoMode: { category: "shared" },
   monacoLink: { category: "desktop-only" },
   activeThemePackId: { category: "desktop-only" },
-  customCssScope: { category: "desktop-only" },
+  customCssScope: { category: "shared" },
   componentStyles: { category: "desktop-only" },
   // Pointer art and the pointer-effect layer are inert on a touch device — the
   // applier and the effect overlay both stand down on a coarse pointer. Syncing

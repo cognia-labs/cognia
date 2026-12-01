@@ -17,7 +17,11 @@ jest.mock("@/lib/db/mcp-servers", () => ({
 }))
 
 const toolsState = {
-  tools: [] as { name: string; description?: string }[],
+  tools: [] as {
+    name: string
+    description?: string
+    annotations?: import("@cognia/agent-config-types").McpToolAnnotations
+  }[],
   discoveredAt: null as number | null,
   discovering: false,
   error: null as string | null,
@@ -206,5 +210,20 @@ describe("McpToolRulesCard", () => {
     toolsState.error = "spawn ENOENT"
     render(<McpToolRulesCard server={server()} />)
     expect(screen.getByText("spawn ENOENT")).toBeInTheDocument()
+  })
+
+  it("renders ToolAnnotations title and destructive badge on discovered tool rows", () => {
+    toolsState.tools = [
+      {
+        name: "drop_table",
+        description: "Drops a table",
+        annotations: { title: "Drop Table", destructiveHint: true },
+      },
+    ]
+    render(<McpToolRulesCard server={server()} />)
+    expect(screen.getByText("(Drop Table)")).toBeInTheDocument()
+    expect(screen.getByTestId("mcp-tool-destructive-drop_table")).toHaveTextContent(
+      "destructiveHint"
+    )
   })
 })

@@ -10,6 +10,7 @@ import type {
   CustomProviderSettings,
   ProviderModelDiscoveryEntry,
 } from "@cognia/provider-types/provider"
+import type { AppSettings } from "@cognia/agent-config-types"
 import { getModelDisplayName } from "@/lib/ai/icons"
 import { getRuntimeSnapshot, isMemberOnPartition } from "@/lib/runtime/runtime-snapshot-store"
 import { getCachedOpenRouterCatalogModels } from "@cognia/provider-core/providers/openrouter-catalog-sync"
@@ -17,6 +18,11 @@ import {
   getCatalogModelMetadata,
   resolveProviderModelLifecycle,
 } from "@cognia/provider-core/providers/models-dev-sync"
+import {
+  evaluateBuiltInProviderCompleteness,
+  evaluateCustomProviderCompleteness,
+  getProviderRequirements,
+} from "@cognia/provider-core/providers/completeness"
 import {
   isModelLifecycleAllowed,
   type ModelLifecycle,
@@ -31,6 +37,9 @@ import {
   remoteHostKeyedProviders,
   withRemoteHostKeyedProviders,
 } from "@/lib/host-secrets/remote-host-keys"
+import { hostProviderKey } from "@/lib/host-secrets/provider-key-store"
+import { ccswitchApiKeyEnv } from "@/lib/ccswitch/provider"
+import { getSubscriptionProvider } from "@/lib/subscription/core/provider-registry"
 
 /**
  * The synced OpenRouter live-models catalog (Dexie v93), as the synchronous
@@ -502,4 +511,168 @@ export function collectModelOptions(
     }
   }
   return out
+}
+
+export type ProviderAvailabilityStatus = "ready" | "needs_setup" | "unknown"
+export type ProviderAvailabilitySource = "account" | "catalog" | "host" | "local"
+export type ProviderAvailabilityReason =
+  | "missing_credential"
+  | "missing_base_url"
+  | "invalid_base_url"
+  | "host_keyed"
+  | "subscription_account"
+  | "local_provider"
+
+export interface ProviderAvailability {
+  status: ProviderAvailabilityStatus
+  source: ProviderAvailabilitySource
+  reason?: ProviderAvailabilityReason
+  /** True when the provider's listed models come only from the bundled static catalog fallback. */
+  catalogFallback?: boolean
+}
+
+export interface ProviderAvailabilityContext {
+  providerSettings?: Record<string, UserProviderSettings>
+  customProviders?: CustomProviderSettings[]
+  hostKeyed?: ReadonlySet<string>
+  /** Subscription providers confirmed to have an active account in the vault; `undefined` while async probe is pending. */
+  subscriptionActiveProviders?: ReadonlySet<string>
+  /** Desktop Anthropic sidecar key/OAuth readiness; `null` while pending or unavailable outside Tauri. */
+  desktopAnthropicReady?: boolean | null
+  /** Optional settings snapshot for CCSwitch Anthropic API key detection. */
+  settings?: AppSettings | null
+}
+
+function guardCodeToReason(
+  code?: string
+): Extract<
+  ProviderAvailabilityReason,
+  "missing_credential" | "missing_base_url" | "invalid_base_url"
+> {
+  if (code === "missing_base_url") return "missing_base_url"
+  if (code === "invalid_base_url") return "invalid_base_url"
+  return "missing_credential"
+}
+
+/**
+ * Distinguish "listed via catalog fallback" from "credentials/account ready to call"
+ * for a provider group in the model picker. Reuses the shared completeness contract
+ * plus paired-Host keys, subscription vault accounts, local providers, and Anthropic
+ * desktop runtime auth so ready providers are never falsely flagged.
+ */
+export function resolveProviderAvailability(
+  providerId: string,
+  ctx: ProviderAvailabilityContext
+): ProviderAvailability {
+  const hostKeyed = ctx.hostKeyed ?? remoteHostKeyedProviders()
+  const cp = ctx.customProviders?.find((c) => c.id === providerId)
+  if (cp) {
+    if (hostKeyed.has(providerId)) {
+      return { status: "ready", source: "host", reason: "host_keyed", catalogFallback: false }
+    }
+    const evaluated = evaluateCustomProviderCompleteness(cp, null)
+    if (cp.subscription) {
+      if (ctx.subscriptionActiveProviders?.has(providerId)) {
+        return {
+          status: "ready",
+          source: "account",
+          reason: "subscription_account",
+          catalogFallback: false,
+        }
+      }
+      if (evaluated.hasCredential || Boolean(hostProviderKey(providerId))) {
+        return { status: "ready", source: "account", catalogFallback: false }
+      }
+      if (ctx.subscriptionActiveProviders === undefined) {
+        return { status: "unknown", source: "account", catalogFallback: false }
+      }
+      return {
+        status: "needs_setup",
+        source: "catalog",
+        reason: "missing_credential",
+        catalogFallback: false,
+      }
+    }
+    if (evaluated.readiness !== "unconfigured" || Boolean(hostProviderKey(providerId))) {
+      return { status: "ready", source: "account", catalogFallback: false }
+    }
+    return {
+      status: "needs_setup",
+      source: "catalog",
+      reason: guardCodeToReason(evaluated.eligibility.enable.code),
+      catalogFallback: false,
+    }
+  }
+
+  const ps = ctx.providerSettings?.[providerId]
+  const hasAccountModels = Boolean(
+    ps?.enabledModels?.length ||
+    ps?.discoveredModels?.length ||
+    (providerId === "openrouter" && openRouterCatalogModels().length > 0)
+  )
+  const catalogFallback = !hasAccountModels
+  const requirements = getProviderRequirements(providerId)
+  const evaluated = evaluateBuiltInProviderCompleteness(providerId, ps, null)
+
+  if (hostKeyed.has(providerId)) {
+    return { status: "ready", source: "host", reason: "host_keyed", catalogFallback }
+  }
+  if (requirements.isLocal || !requirements.requiresCredential) {
+    if (evaluated.eligibility.enable.allowed) {
+      return { status: "ready", source: "local", reason: "local_provider", catalogFallback }
+    }
+    return {
+      status: "needs_setup",
+      source: "local",
+      reason: guardCodeToReason(evaluated.eligibility.enable.code),
+      catalogFallback,
+    }
+  }
+  const hasDirectCredential =
+    evaluated.hasCredential ||
+    Boolean(hostProviderKey(providerId)) ||
+    (providerId === "anthropic" && Boolean(ctx.settings && ccswitchApiKeyEnv(ctx.settings)))
+  if (hasDirectCredential) {
+    if (requirements.requiresBaseUrl && !evaluated.eligibility.enable.allowed) {
+      return {
+        status: "needs_setup",
+        source: hasAccountModels ? "account" : "catalog",
+        reason: guardCodeToReason(evaluated.eligibility.enable.code),
+        catalogFallback,
+      }
+    }
+    return {
+      status: "ready",
+      source: hasAccountModels ? "account" : "catalog",
+      catalogFallback,
+    }
+  }
+  if (
+    ctx.subscriptionActiveProviders?.has(providerId) ||
+    (providerId === "anthropic" && ctx.desktopAnthropicReady === true)
+  ) {
+    return {
+      status: "ready",
+      source: "account",
+      reason: "subscription_account",
+      catalogFallback,
+    }
+  }
+  const hasSubscriptionDef = Boolean(getSubscriptionProvider(providerId, ctx.customProviders))
+  if (
+    (providerId === "anthropic" && ctx.desktopAnthropicReady === null) ||
+    (hasSubscriptionDef && ctx.subscriptionActiveProviders === undefined)
+  ) {
+    return {
+      status: "unknown",
+      source: hasAccountModels ? "account" : "catalog",
+      catalogFallback,
+    }
+  }
+  return {
+    status: "needs_setup",
+    source: hasAccountModels ? "account" : "catalog",
+    reason: "missing_credential",
+    catalogFallback,
+  }
 }

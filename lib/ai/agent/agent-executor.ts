@@ -192,6 +192,15 @@ export interface ExecuteAgentConfig {
    */
   disallowedTools?: string[]
   /**
+   * Explicit MCP server IDs this run may access. Without a `characterId` it
+   * scopes the synthesised character; with one it restricts via grant.mcpServers.only.
+   */
+  mcpServerIds?: string[]
+  /**
+   * Explicit skill IDs this run may access (isolated-by-default subagent skills).
+   */
+  skillIds?: string[]
+  /**
    * Extra per-invocation capability grants, outermost first (skills, MCP
    * servers, knowledge bases, prompt fragments, tool additions, a permission
    * cap). Applied inside `resolveSendOptions` after the grant derived from this
@@ -465,6 +474,8 @@ function synthesizeCharacter(config: ExecuteAgentConfig, fallbackSystemPrompt: s
     ...(config.allowedTools && config.allowedTools.length > 0
       ? { allowedTools: [...config.allowedTools] }
       : {}),
+    ...(config.mcpServerIds !== undefined ? { mcpServerIds: [...config.mcpServerIds] } : {}),
+    ...(config.skillIds !== undefined ? { skillIds: [...config.skillIds] } : {}),
     ...(config.cwd ? { workingDir: config.cwd } : {}),
   }
 }
@@ -497,6 +508,14 @@ export function executeAgentConfigGrant(
   }
   if (config.disallowedTools && config.disallowedTools.length > 0) {
     grant.tools = { ...grant.tools, deny: [...config.disallowedTools] }
+    touched = true
+  }
+  if (hasPersona && config.mcpServerIds !== undefined) {
+    grant.mcpServers = { only: [...config.mcpServerIds] }
+    touched = true
+  }
+  if (hasPersona && config.skillIds !== undefined) {
+    grant.skills = { only: [...config.skillIds] }
     touched = true
   }
   if (config.appendSystem?.trim()) {

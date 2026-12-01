@@ -608,5 +608,12 @@ export function buildStandaloneTools(
     loggers.chat.warn("standalone: excluded tools with unsupported JSON schema", {
       names: excludedSchemaTools.join(", "),
     })
-  return Object.keys(tools).length ? { tools, aliases } : undefined
+  if (!Object.keys(tools).length) return undefined
+  // Sort keys deterministically for provider prompt-cache prefix stability.
+  const sortedTools: ToolSet = Object.fromEntries(
+    Object.keys(tools)
+      .sort()
+      .map((key) => [key, tools[key]!])
+  )
+  return { tools: sortedTools, aliases }
 }

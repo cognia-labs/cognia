@@ -3,6 +3,7 @@
 import { createContext, useContext, useState, useSyncExternalStore, type ReactNode } from "react"
 
 import type { AgentExecutionHandle } from "@/lib/ai/agent/execution/agent-execution-handle"
+import { registerDirectChatSessionCanceller } from "@/lib/execution/direct-chat-run"
 
 export interface AgentExecutionHandleDirectory {
   get(sessionId: string): AgentExecutionHandle | undefined
@@ -13,6 +14,7 @@ export interface AgentExecutionHandleDirectory {
 
 function createDirectory(): AgentExecutionHandleDirectory {
   const handles = new Map<string, AgentExecutionHandle>()
+  const unregisterCancellers = new Map<string, () => void>()
   const listeners = new Set<() => void>()
   const notify = () => listeners.forEach((listener) => listener())
 
@@ -20,12 +22,19 @@ function createDirectory(): AgentExecutionHandleDirectory {
     get: (sessionId) => handles.get(sessionId),
     register: (handle) => {
       if (handles.get(handle.sessionId) === handle) return
+      unregisterCancellers.get(handle.sessionId)?.()
       handles.set(handle.sessionId, handle)
+      unregisterCancellers.set(
+        handle.sessionId,
+        registerDirectChatSessionCanceller(handle.sessionId, () => handle.cancel())
+      )
       notify()
     },
     unregister: (sessionId, expectedHandle) => {
       if (expectedHandle && handles.get(sessionId) !== expectedHandle) return
       if (!handles.delete(sessionId)) return
+      unregisterCancellers.get(sessionId)?.()
+      unregisterCancellers.delete(sessionId)
       notify()
     },
     subscribe: (listener) => {

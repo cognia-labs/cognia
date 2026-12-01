@@ -16,8 +16,9 @@
 // subscription returning an async unsubscribe.
 
 import { onClaudeMessage } from "@/lib/ai/agent/execution/sidecar-client"
-import { isMcpLogEvent, type McpLogEvent } from "@cognia/agent-config-types"
+import { isMcpLogEvent, isMcpMetricsEvent, type McpLogEvent } from "@cognia/agent-config-types"
 import { loggers } from "@cognia/logging"
+import { defaultMcpRuntimeGateway } from "./runtime-gateway"
 
 /** Module suffix used when a log line can't be attributed to a named server. */
 export const MCP_LOG_UNKNOWN_SERVER = "unknown"
@@ -88,8 +89,13 @@ export function forwardMcpLog(evt: McpLogEvent): void {
  */
 export async function subscribeToMcpLogs(): Promise<() => void> {
   const unlisten = await onClaudeMessage((evt) => {
-    if (!isMcpLogEvent(evt)) return
-    forwardMcpLog(evt)
+    if (isMcpLogEvent(evt)) {
+      forwardMcpLog(evt)
+      return
+    }
+    if (isMcpMetricsEvent(evt)) {
+      defaultMcpRuntimeGateway.recordExternalMetric(evt)
+    }
   })
   return unlisten
 }

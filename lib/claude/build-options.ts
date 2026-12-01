@@ -28,11 +28,7 @@ import {
   RESTRICTED_MODE_DENIED_TOOLS,
   withRestrictedModeDenials,
 } from "@/lib/workspace/restricted-tools"
-import {
-  externalAgentIdFromProviderId,
-  isExternalAgentProviderId,
-} from "@/lib/ai/agent/external/session/session-models"
-import { resolveAppDefaultModel } from "@/lib/ai/app-default-model"
+import { resolveEffectiveBuiltInModelSelection } from "@/lib/ai/app-default-model"
 
 export type TargetAgentUnavailableReason =
   "disabled" | "runtime_incompatible" | "grant_restricted" | "not_found"
@@ -120,7 +116,9 @@ import {
   renderHarnessSections,
 } from "@/lib/harness/render"
 import {
+  buildMcpDisallowedToolPatterns,
   listEnabledMcpServers,
+  loadMcpCachedToolsForServers,
   loadMcpServerToolNames,
   resolveMcpDisallowedToolNames,
 } from "@/lib/db/mcp-servers"
@@ -216,6 +214,7 @@ import {
   ProviderRoutingEngine,
   RoutingNoCandidatesError,
   createMappingRegistry,
+  isProviderAllowedByDataPolicy,
   scoreDifficulty,
   type RoutingEngineDeps,
 } from "@cognia/provider-routing"
@@ -682,6 +681,8 @@ export interface BuildOptionsContext {
     attachmentKinds?: Array<"image" | "audio" | "video" | "document">
     /** Prior message count — a depth signal for the difficulty score. */
     messageCount?: number
+    /** Estimated token count of prior visible conversation history. */
+    estimatedHistoryTokens?: number
     /**
      * Caller-declared task category (e.g. a team dispatch's `taskKind`). An
      * authoritative hint — it beats the text-derived classification, so only
@@ -1987,37 +1988,19 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   // One rule, shared with every other reader of the app-wide pair: an agent's
   // own model id is invisible to the provider lane, and the reserved marker is
   // never handed on as a provider. See `lib/ai/app-default-model.ts`.
-  const appDefault = resolveAppDefaultModel(appSettings, {
-    forExternalAgentId: ctx.externalRuntimeId,
+  const characterRoleModel = resolveAgentModel(ctx.modelRole ?? "execute", character, undefined)
+  const effectiveSelection = resolveEffectiveBuiltInModelSelection({
+    session,
+    character,
+    appSettings,
+    externalRuntimeId: ctx.externalRuntimeId,
+    overrideModel: grant?.model ?? imModelOverride,
+    overrideProvider: grant?.provider ?? imProviderOverride,
+    characterModel:
+      memberOverride?.modelOverride ?? modeUpdate?.model ?? imDefaultModel ?? characterRoleModel,
   })
-  const agentModel = resolveAgentModel(ctx.modelRole ?? "execute", character, appDefault.model)
-  // A model picked from an external agent's OWN list is stamped with the
-  // reserved provider id, because it is the agent's vocabulary rather than any
-  // provider's. The row is kept so the agent replays the choice on its next
-  // session, and it must be invisible to every other lane: switching the
-  // conversation back to the built-in runtime otherwise dispatched at an id no
-  // configured provider offers. The marker is never handed downstream as a
-  // provider on either lane, since it does not name one.
-  const sessionModelBelongsToAgent = isExternalAgentProviderId(session?.providerOverride)
-  const sessionModelAgentId = externalAgentIdFromProviderId(session?.providerOverride)
-  const sessionModelMatchesAgent =
-    sessionModelAgentId !== null && sessionModelAgentId === ctx.externalRuntimeId
-  const sessionModel =
-    (sessionModelBelongsToAgent && !sessionModelMatchesAgent) ||
-    // Auto is a routing request, not a provider model. Keep the stored choice
-    // for re-enabling Auto, but inherit the normal model chain while it is off.
-    (session?.model === "auto" && !appSettings?.autoRouting?.enabled && !ctx.externalRuntimeId)
-      ? undefined
-      : session?.model
-  const sessionProviderOverride = sessionModelBelongsToAgent ? undefined : session?.providerOverride
-  let model: string | undefined =
-    grant?.model ??
-    imModelOverride ??
-    sessionModel ??
-    memberOverride?.modelOverride ??
-    modeUpdate?.model ??
-    imDefaultModel ??
-    agentModel
+  const appDefault = effectiveSelection.appDefault
+  let model: string | undefined = effectiveSelection.model
 
   // --- Provider: IM channel override > per-session override > bot default > character > app default > "anthropic" -----
   // The sidecar uses `provider` to pick which dispatcher (`anthropic` vs the
@@ -2029,7 +2012,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   let providerId =
     grant?.provider ??
     imProviderOverride ??
-    sessionProviderOverride ??
+    effectiveSelection.sessionProviderOverride ??
     imDefaultProvider ??
     character?.providerId ??
     appDefault.provider ??
@@ -2043,9 +2026,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     character?.executionPolicy?.effort ??
     appSettings?.defaultEffort
 
-  // Rough text of the outgoing prompt (CJK-aware sizing happens later). Only the
-  // text the caller handed us — history/system additions are not counted, which
-  // keeps auto-routing + the token estimate conservative-but-cheap.
+  // Rough text of the outgoing prompt (CJK-aware sizing happens below).
   const promptText = ctx.routingContextHint?.promptText ?? ctx.twinUserMessage
 
   // Concrete provider:model choices remain hard overrides, while still
@@ -2056,10 +2037,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
       .filter((mapping) => mapping.enabled !== false)
       .map((mapping) => mapping.alias.toLowerCase())
   )
-  const autoRequested = Boolean(
-    appSettings?.autoRouting?.enabled &&
-    (model === "auto" || (!sessionModel && appSettings.autoRouting.defaultSelection === "auto"))
-  )
+  const autoRequested = effectiveSelection.autoRequested
   const aliasRequested =
     !autoRequested && model && enabledAliases.has(model.toLowerCase()) ? model : undefined
   const manualRequested = Boolean(!autoRequested && !aliasRequested && model && providerId)
@@ -2145,11 +2123,24 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
           : {}),
       }
     )
-    // Rough token estimate of the outgoing prompt (CJK-aware). Uses the hoisted
-    // `promptText` (also feeds auto-routing above). History/system additions are
-    // not counted, keeping the check conservative-but-cheap (no awaits).
+    // Rough token estimate of the outgoing turn (CJK-aware): current prompt,
+    // prior visible conversation history (when supplied by caller), and the
+    // base system prompt. Keeps context-window pre-checks honest on long
+    // threads without adding awaits.
+    const promptTokens = promptText && promptText.length > 0 ? estimateCJKTokenCount(promptText) : 0
+    const historyTokens = Math.max(0, ctx.routingContextHint?.estimatedHistoryTokens ?? 0)
+    const baseSystemEstimateText =
+      session?.systemPrompt ??
+      memberOverride?.systemPromptOverride ??
+      character?.systemPrompt ??
+      appSettings?.defaultSystemPrompt
+    const systemTokens =
+      baseSystemEstimateText && baseSystemEstimateText.length > 0
+        ? estimateCJKTokenCount(baseSystemEstimateText)
+        : 0
+    const totalEstimatedInputTokens = promptTokens + historyTokens + systemTokens
     const estimatedInputTokens =
-      promptText && promptText.length > 0 ? estimateCJKTokenCount(promptText) : undefined
+      totalEstimatedInputTokens > 0 ? totalEstimatedInputTokens : undefined
     const engine = new ProviderRoutingEngine(registry, routingConfig, deps)
     // Task hints for the local classifier: what the send path already knows
     // without re-reading prompt content. `toolCount`/`hasCode` are always
@@ -2189,6 +2180,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
               activePreset?.defaultToolSet?.length ||
               skills.some((skill) => (skill.allowedTools?.length ?? 0) > 0)
             ),
+            ...(taskHints.attachmentKinds?.includes("image") ? { vision: true } : {}),
             reasoning: Boolean(requestedEffort),
             streaming: appSettings.streamPartialMessages !== false,
           },
@@ -2331,21 +2323,36 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
         bypassRouterFusion(error)
       }
     }
-    const manualFallbackModel = autoRequested && model !== "auto" ? model : undefined
-    const manualFallbackProvider = providerId
+    const isAllowedFallbackTarget = (
+      candidateProviderId: string,
+      candidateModelId?: string
+    ): boolean => {
+      if (
+        !isProviderAllowedByDataPolicy(
+          candidateProviderId,
+          routingRequest.dataPolicy,
+          appSettings.autoRouting?.excludedProviders,
+          deps.isLocalProvider
+        )
+      ) {
+        return false
+      }
+      if (routingRequest.requirements?.vision === true && candidateModelId) {
+        if (deps.getCapabilities?.(candidateProviderId, candidateModelId)?.vision === false) {
+          return false
+        }
+      }
+      return true
+    }
     let plan: import("@cognia/provider-types/auto-router").RoutingPlan | undefined
     try {
       if (!fusionSelection && !fusionRunStamp) plan = await engine.planRoute(routingRequest)
     } catch (err) {
-      if (err instanceof RoutingNoCandidatesError && manualFallbackModel) {
-        model = manualFallbackModel
-        providerId = manualFallbackProvider
-        delete opts.autoRouting
-      } else if (err instanceof RoutingNoCandidatesError && autoRequested && model === "auto") {
-        // Literal "auto" with no viable candidate: try the configured
-        // fallback tier alias once, then the configured fallback provider,
-        // then the app default. A second no-candidates on the tier alias
-        // falls through to the provider/default branch.
+      if (err instanceof RoutingNoCandidatesError && autoRequested) {
+        // Auto with no viable candidate: try the configured fallback tier alias
+        // once (which enforces the same hard constraints), then the configured
+        // fallback provider, then the app default — rejecting any fallback that
+        // violates hard data policy or declared vision constraints.
         const fallbackTier = appSettings.autoRouting?.fallbackTier
         let retried = false
         if (fallbackTier && enabledAliases.has(fallbackTier.toLowerCase())) {
@@ -2360,16 +2367,50 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
           }
         }
         if (!retried) {
+          let fallbackProviderId: string
+          let fallbackModelId: string | undefined
+          let checkModelId: string | undefined
           if (appSettings.autoRouting?.fallbackProvider) {
-            providerId = appSettings.autoRouting.fallbackProvider
+            fallbackProviderId = appSettings.autoRouting.fallbackProvider
             // `resolveProviderAttemptOptions` fills the provider's default
             // model below.
-            model = undefined
+            fallbackModelId = undefined
+            checkModelId =
+              appSettings.customProviders?.find((p) => p.id === fallbackProviderId)?.defaultModel ??
+              getBuiltInProviderDefaultModel(fallbackProviderId)
           } else {
-            providerId = appDefault.provider ?? providerId
-            model = appDefault.model
+            fallbackProviderId = appDefault.provider ?? providerId
+            fallbackModelId = appDefault.model
+            checkModelId =
+              fallbackModelId ??
+              appSettings.customProviders?.find((p) => p.id === fallbackProviderId)?.defaultModel ??
+              getBuiltInProviderDefaultModel(fallbackProviderId)
           }
+          if (!isAllowedFallbackTarget(fallbackProviderId, checkModelId)) {
+            throw err
+          }
+          providerId = fallbackProviderId
+          model = fallbackModelId
           delete opts.autoRouting
+          const fallbackSelectedModel = fallbackModelId ?? checkModelId ?? ""
+          const fallbackCandidate: import("@cognia/provider-types/auto-router").RouteCandidate = {
+            providerId: fallbackProviderId,
+            modelId: fallbackSelectedModel,
+            deploymentId: `${fallbackProviderId}::${fallbackSelectedModel}`,
+            reasonCodes: ["auto-no-candidates-fallback"],
+          }
+          opts.routingPlan = {
+            decisionId: `auto-fallback-${Date.now()}`,
+            surface: routingRequest.surface,
+            requested: { kind: "auto" },
+            strategy: routingConfig.strategy,
+            selected: fallbackCandidate,
+            orderedCandidates: [fallbackCandidate],
+            reasonCodes: ["auto-no-candidates-fallback"],
+            rejected: [],
+            replayPolicy: "pre-commit-only",
+            createdAt: Date.now(),
+          }
           opts.routingDecision = {
             strategy: routingConfig.strategy,
             reason: "auto-no-candidates-fallback",
@@ -2428,12 +2469,13 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
       // Activate the Claude Agent SDK's NATIVE in-turn model fallback. When the
       // alias resolved to Anthropic and the chain has a sibling Anthropic model,
       // hand it to the SDK so a mid-turn overload / 5xx retries against that
-      // model WITHOUT a renderer round-trip. The renderer-side
-      // `attemptRoutingFallback` still covers cross-provider + cross-request
-      // failover; this is purely the cheap same-provider in-turn path. Only the
-      // Anthropic dispatcher reads `fallbackModel`; the ai-sdk path ignores it,
-      // so we skip non-Anthropic resolutions to keep the wire shape honest.
-      if (selected.providerId === "anthropic") {
+      // model WITHOUT a renderer round-trip. Respect the global fallback switch
+      // and max-fallback budget so disabling fallbacks also disables SDK swaps.
+      if (
+        selected.providerId === "anthropic" &&
+        appSettings.routingFallbackEnabled !== false &&
+        (routingConfig.maxFallbackAttempts ?? DEFAULT_ROUTING_CONFIG.maxFallbackAttempts) > 0
+      ) {
         const sibling = fallbackEntries.find(
           (entry) => entry.providerId === "anthropic" && entry.modelId !== selected.modelId
         )
@@ -2498,7 +2540,28 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
       opts.protocolAdapterSpec = attemptOptions.protocolAdapterSpec
       opts.modelParams = attemptOptions.modelParams
       opts.providerConcurrencyLimit = attemptOptions.concurrentLimit
-      if (!opts.model && attemptOptions.defaultModel) opts.model = attemptOptions.defaultModel
+      if (!opts.model && attemptOptions.defaultModel) {
+        opts.model = attemptOptions.defaultModel
+        if (opts.routingPlan?.selected && !opts.routingPlan.selected.modelId) {
+          opts.routingPlan = {
+            ...opts.routingPlan,
+            selected: {
+              ...opts.routingPlan.selected,
+              modelId: attemptOptions.defaultModel,
+              deploymentId: `${opts.routingPlan.selected.providerId}::${attemptOptions.defaultModel}`,
+            },
+            orderedCandidates: opts.routingPlan.orderedCandidates.map((candidate, index) =>
+              index === 0 && !candidate.modelId
+                ? {
+                    ...candidate,
+                    modelId: attemptOptions.defaultModel!,
+                    deploymentId: `${candidate.providerId}::${attemptOptions.defaultModel!}`,
+                  }
+                : candidate
+            ),
+          }
+        }
+      }
       // Unresolved providers (no key, disabled, etc.) fall through with
       // `opts.provider` set but no credentials — for "anthropic" that means
       // the sidecar still works via the legacy ANTHROPIC_API_KEY env path
@@ -2618,6 +2681,86 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     }
   }
 
+  // --- Plugin-contributed skills (M4, unified under F12) ------------------
+  // Resolve registry-sourced plugin skills BEFORE rendering so body-bearing
+  // plugin skills obey `session.disabledSkillIds`, `skillRenderMode`
+  // (`hybrid`/`name`/`full`), `skillBudget`, and `registerSkillLoadContext`
+  // identically to chat skills.
+  const disabledSkillSet = new Set(session?.disabledSkillIds ?? [])
+  const pluginAllowedTools = new Set<string>()
+  const pluginUsageIds: string[] = []
+  const pluginIdMap = new Map<string, string>()
+  const resolvedPluginBodySkills: Skill[] = []
+  if (
+    character?.pluginSkillIds?.length ||
+    explicitSkillIds.size > 0 ||
+    (grant?.skills?.add?.length ?? 0) > 0
+  ) {
+    try {
+      const { resolveSkillsForCharacter, extractContainerSkillIds } =
+        await import("@/lib/skills/character-skills")
+      const { getSkill } = await import("@/lib/plugin/registries/skill-registry")
+      const pluginSkillIds = applyCapabilityIdDelta(
+        [
+          ...(character?.pluginSkillIds ?? []),
+          ...[...explicitSkillIds].filter((id) => getSkill(id)),
+        ],
+        {
+          add: (grant?.skills?.add ?? []).filter((id) => getSkill(id)),
+          remove: grant?.skills?.remove,
+        }
+      ).filter((id) => permittedSkill(id) && !disabledSkillSet.has(id))
+      const resolvedPlugin = await resolveSkillsForCharacter(pluginSkillIds, capabilityScope, [
+        ...explicitSkillIds,
+      ])
+      const containerSkillIds = extractContainerSkillIds(resolvedPlugin)
+      if (containerSkillIds.length > 0) {
+        console.warn(
+          `[cognia] ${containerSkillIds.length} Anthropic-managed (container) skill(s) are ` +
+            `selected but cannot be attached — the Claude Agent SDK exposes no option to ` +
+            `attach uploaded skill_ids, so these skills will not run: ` +
+            containerSkillIds.map((s) => s.skill_id).join(", ")
+        )
+      }
+      for (const r of resolvedPlugin) {
+        for (const t of r.pluginSkill?.allowedTools ?? []) {
+          pluginAllowedTools.add(t)
+        }
+        pluginUsageIds.push(r.id)
+        if (r.pluginId) pluginIdMap.set(r.id, r.pluginId)
+        if (r.body && r.body.trim().length > 0) {
+          resolvedPluginBodySkills.push({
+            id: r.id,
+            name: r.name,
+            description: r.description,
+            content: r.body.trim(),
+            allowedTools: r.pluginSkill?.allowedTools,
+            invocationPolicy: r.pluginSkill?.invocationPolicy,
+            status: "enabled",
+            source: "custom",
+            createdAt: 0,
+            updatedAt: 0,
+          })
+        }
+      }
+    } catch (err) {
+      console.warn("plugin skill resolution failed", err)
+    }
+  }
+  if (pluginUsageIds.length > 0) {
+    void recordPluginSkillUsage(pluginUsageIds, pluginIdMap).catch(() => undefined)
+  }
+  if (resolvedPluginBodySkills.length > 0) {
+    const existingIds = new Set(skills.map((s) => s.id))
+    for (const ps of resolvedPluginBodySkills) {
+      if (existingIds.has(ps.id)) continue
+      existingIds.add(ps.id)
+      skills.push(ps)
+      if (explicitSkillIds.has(ps.id)) explicitSkills.push(ps)
+      else implicitSkills.push(ps)
+    }
+  }
+
   // The skills block is the one part of the system prompt that grows with the
   // user's library rather than with the turn, so it gets a ceiling. Bounded
   // and NAMED: a block that shrank silently is indistinguishable from skills
@@ -2632,6 +2775,9 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
       })
     },
   }
+
+  const renderExplicitForkDirective = (skill: Skill): string =>
+    `## ${skill.name}\n\nThis skill executes in an isolated forked subagent (\`context: fork\`). Invoke \`load_skill({ skill_id: ${JSON.stringify(skill.id)}, input: "..." })\` with the task context instead of running its body inline.`
 
   // Name-only mode (CLI progressive disclosure) renders a compact catalog
   // instead of every skill's full body — the agent pulls a skill's instructions
@@ -2661,7 +2807,11 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
       (resources) => resources.length > 0
     )
     const explicitSection = explicitSkills
-      .map((skill) => runtime.renderSkillWithResources(skill, resourcesById.get(skill.id) ?? []))
+      .map((skill) =>
+        skill.context === "fork"
+          ? renderExplicitForkDirective(skill)
+          : runtime.renderSkillWithResources(skill, resourcesById.get(skill.id) ?? [])
+      )
       .join("\n\n")
     const catalogSection = renderSkillsCatalog(implicitSkills, skillBudget)
     skillSection = [explicitSection, catalogSection].filter(Boolean).join("\n\n")
@@ -2674,14 +2824,21 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     // one that does not is not offered at all — with no body and no loader,
     // its tools are withdrawn too.
     let omittedIds: readonly string[] = []
-    const implicitSection = renderSkillsSection(implicitSkills, {
+    const inlineImplicit = implicitSkills.filter((skill) => skill.context !== "fork")
+    const forkImplicit = implicitSkills.filter((skill) => skill.context === "fork")
+    const implicitSection = renderSkillsSection(inlineImplicit, {
       ...skillBudget,
       onDegrade: (report) => {
         omittedIds = report.omitted
         skillBudget.onDegrade(report)
       },
     })
-    skillSection = [renderSkillsSection(explicitSkills), implicitSection]
+    const inlineExplicit = explicitSkills.filter((skill) => skill.context !== "fork")
+    const forkExplicit = explicitSkills.filter((skill) => skill.context === "fork")
+    const forkDirectives = [...forkExplicit, ...forkImplicit]
+      .map(renderExplicitForkDirective)
+      .join("\n\n")
+    skillSection = [renderSkillsSection(inlineExplicit), implicitSection, forkDirectives]
       .filter(Boolean)
       .join("\n\n")
     if (omittedIds.length > 0) {
@@ -2689,9 +2846,15 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
       skills = skills.filter((skill) => !omitted.has(skill.id))
     }
     if (skills.length > 0) {
-      void recordSkillUsage(skills.map((s) => s.id)).catch(() => undefined)
+      const chatOnlyIds = skills
+        .filter((s) => !pluginIdMap.has(s.id) && !pluginUsageIds.includes(s.id))
+        .map((s) => s.id)
+      if (chatOnlyIds.length > 0) {
+        void recordSkillUsage(chatOnlyIds).catch(() => undefined)
+      }
     }
   }
+  const pluginSkillSection = ""
   // Substitute agent-mode prompt template variables ({{date}} / {{tools_list}} /
   // {{mode_name}} / …) the custom-mode editor advertises — without this the
   // literal `{{…}}` tokens are sent to the model verbatim.
@@ -2717,80 +2880,6 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
         tools: activePreset?.defaultToolSet ? [...activePreset.defaultToolSet] : undefined,
       })
     : ""
-
-  // --- Plugin-contributed skills (M4) -------------------------------------
-  // Resolve registry-sourced skills (the skill-registry overlay landed in
-  // M1·T3, lifecycle wiring landed in M1·T5). Plugin skills with
-  // local-folder / inline source append their body to the system prompt
-  // like chat skills; anthropic-managed plugin skills become
-  // `container.skill_id` entries on the sidecar request. Best-effort —
-  // a resolution failure must never block the send.
-  let pluginSkillSection = ""
-  const pluginAllowedTools = new Set<string>()
-  const pluginUsageIds: string[] = []
-  const pluginIdMap = new Map<string, string>()
-  if (
-    character?.pluginSkillIds?.length ||
-    explicitSkillIds.size > 0 ||
-    (grant?.skills?.add?.length ?? 0) > 0
-  ) {
-    try {
-      const { resolveSkillsForCharacter, extractContainerSkillIds, renderResolvedSkillsSection } =
-        await import("@/lib/skills/character-skills")
-      const { getSkill } = await import("@/lib/plugin/registries/skill-registry")
-      // A grant's skill ids reach this path only when they name a plugin skill;
-      // host ids were already resolved with the character's own set above.
-      const pluginSkillIds = applyCapabilityIdDelta(
-        [
-          ...(character?.pluginSkillIds ?? []),
-          ...[...explicitSkillIds].filter((id) => getSkill(id)),
-        ],
-        {
-          add: (grant?.skills?.add ?? []).filter((id) => getSkill(id)),
-          remove: grant?.skills?.remove,
-        }
-      )
-      const resolvedPlugin = await resolveSkillsForCharacter(
-        pluginSkillIds.filter(permittedSkill),
-        capabilityScope,
-        [...explicitSkillIds]
-      )
-      // Anthropic-managed ("container") skills cannot be delivered through the
-      // Claude Agent SDK: no `query()` option attaches uploaded skill_ids
-      // (verified against sdk 0.3.x — see `skills-bridge.ts`). Rather than
-      // silently drop them (the old `opts.containerSkillIds` was ignored by the
-      // SDK), surface a clear warning so users aren't misled. `inline` /
-      // `local-folder` plugin skills still work — they fold into the prompt via
-      // `renderResolvedSkillsSection` below.
-      const containerSkillIds = extractContainerSkillIds(resolvedPlugin)
-      if (containerSkillIds.length > 0) {
-        console.warn(
-          `[cognia] ${containerSkillIds.length} Anthropic-managed (container) skill(s) are ` +
-            `selected but cannot be attached — the Claude Agent SDK exposes no option to ` +
-            `attach uploaded skill_ids, so these skills will not run: ` +
-            containerSkillIds.map((s) => s.skill_id).join(", ")
-        )
-      }
-      pluginSkillSection = renderResolvedSkillsSection(resolvedPlugin)
-      // Union each plugin skill's allowedTools into the whitelist so a
-      // plugin that declares required tools doesn't get silently denied.
-      // Symmetric with chat skills' allowedTools handling below.
-      for (const r of resolvedPlugin) {
-        for (const t of r.pluginSkill?.allowedTools ?? []) {
-          pluginAllowedTools.add(t)
-        }
-        pluginUsageIds.push(r.id)
-        if (r.pluginId) pluginIdMap.set(r.id, r.pluginId)
-      }
-    } catch (err) {
-      console.warn("plugin skill resolution failed", err)
-    }
-  }
-  // Bump usage counters for plugin skills that resolved. Mirrors the
-  // `recordSkillUsage` call for chat skills above. Fire-and-forget.
-  if (pluginUsageIds.length > 0) {
-    void recordPluginSkillUsage(pluginUsageIds, pluginIdMap).catch(() => undefined)
-  }
 
   // ADR-0237: the agent's always-on harness sections (standing rules, domain
   // facts, tool guidance), right after who the agent is.
@@ -3116,19 +3205,31 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   }
 
   // --- Tool whitelist/blacklist --------------------------------------------
+  // Narrowing sources (explicit allowlist) vs additive contributors:
+  // Only explicit narrowing sources (`memberOverride.allowedToolsOverride`,
+  // `character.allowedTools`, `activePreset.defaultToolSet`, and later
+  // `toolFilter.mode === "allow"`, `grant.tools.restrictTo`, and
+  // `permissionCeiling`) convert an unrestricted turn ("all tools") into a
+  // restrictive whitelist. Additive contributors (skills' `allowedTools`,
+  // `pluginAllowedTools`, IM scheduler tools, A2UI tools, ADR-0026 built-in
+  // skills, and `grant.tools.add`) union into `allowed` ONLY when the turn was
+  // already narrowed (`allowed.size > 0`), so attaching a skill or toggling
+  // A2UI / built-in skills on an unrestricted turn never silently hides every
+  // other built-in/plugin/MCP tool or flips `surfaceNarrowed` / `load_skill`.
   // Member override REPLACES the character's allowedTools (does not union).
-  // Skills still contribute their tools so an override doesn't accidentally
-  // strip a skill's required permissions.
   const allowed = new Set<string>()
   const baseAllowed = memberOverride?.allowedToolsOverride ?? character?.allowedTools
   for (const t of baseAllowed ?? []) allowed.add(t)
-  for (const sk of skills) for (const t of sk.allowedTools ?? []) allowed.add(t)
-  // Plugin-contributed skills' allowedTools (Task M4) — same treatment as
-  // chat skills so a plugin declaring required tools isn't silently denied.
-  for (const t of pluginAllowedTools) allowed.add(t)
-  // Agent mode tools union in too — picking "Code Generator" should grant
-  // execute_code without forcing the user to also tweak the character.
+  // Agent mode preset tools narrow the surface when a preset declares an
+  // explicit defaultToolSet.
   for (const t of activePreset?.defaultToolSet ?? []) allowed.add(t)
+  const addIfNarrowed = (names: Iterable<string>) => {
+    if (allowed.size === 0) return
+    for (const t of names) allowed.add(t)
+  }
+  for (const sk of skills) addIfNarrowed(sk.allowedTools ?? [])
+  // Plugin-contributed skills' allowedTools (Task M4) — union only when narrowed.
+  addIfNarrowed(pluginAllowedTools)
   // The user's "may agents manage the schedule" switch, read once and only
   // for turns that could be offered scheduler tools. Read from settings at
   // call time rather than `appSettings`, which the scheduler store's policy
@@ -3142,12 +3243,11 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
       // the user saying yes to agents reading and changing their schedule.
       .catch(() => false))
   if (imHostCapabilities.schedule_tools && (await readAgentSchedulerToolsEnabled())) {
-    for (const tool of SCHEDULER_AGENT_TOOL_NAMES) allowed.add(tool)
+    addIfNarrowed(SCHEDULER_AGENT_TOOL_NAMES)
   }
-  // A2UI on: fold the 4 bridge tools into the whitelist (`a2uiEnabled` is
-  // resolved above, before the module tool surfaces that also read it).
+  // A2UI on: fold the 4 bridge tools into the whitelist only when narrowed.
   if (a2uiEnabled) {
-    for (const t of namespacedA2UIToolNames()) allowed.add(t)
+    addIfNarrowed(namespacedA2UIToolNames())
   }
 
   // ── ADR-0026 — Built-in skills manifest ──────────────────────────────
@@ -3266,11 +3366,12 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
           // The user turned "Allow agents to manage scheduled tasks" off.
           (schedulerToolsAllowed || !entry.skillId.startsWith("schedule."))
       )
-      // Family-only entries reach the sidecar through `pluginTools` alone. The
-      // allowlist is a narrowing: adding them to an EMPTY one would turn "every
-      // tool" into "these nine", and flip `surfaceNarrowed` for web search. A
-      // turn something else already narrowed gets them added like any skill.
-      if (!schedulerFamilyOnly || allowed.size > 0) {
+      // Built-in skill entries reach the sidecar through `pluginTools` alone on
+      // an unrestricted turn. The allowlist is a narrowing: adding them to an
+      // empty one would turn "every tool" into "only these skills" and flip
+      // `surfaceNarrowed` / `load_skill`. A turn already narrowed gets them
+      // unioned in so the skill remains callable.
+      if (allowed.size > 0) {
         for (const entry of builtInSkillsManifest) {
           allowed.add(entry.name)
         }
@@ -3280,8 +3381,9 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     }
   }
 
-  // A grant's tools join the allow list the way a skill's declared tools do.
-  for (const t of grant?.tools?.add ?? []) allowed.add(t)
+  // A grant's additive tools union only when the surface is already narrowed;
+  // on an unrestricted turn every non-denied tool is already reachable.
+  addIfNarrowed(grant?.tools?.add ?? [])
   if (allowed.size > 0) opts.allowedTools = [...allowed]
   {
     const denied = new Set([...(character?.disallowedTools ?? []), ...(grant?.tools?.deny ?? [])])
@@ -3315,16 +3417,32 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   }
 
   // --- Runtime tool-search (deferred loading) policy -----------------------
-  // claude-agent-sdk `alwaysLoad` semantics (Phase 0): when enabled, the
-  // bundled CLI defers MCP tools behind tool search and only the always-load
-  // set stays resident. The sidecar dispatcher consumes these fields.
+  // 3-state policy (`"auto" | "on" | "off"`, default `"auto"`):
+  //   - `"auto"`: Claude Agent SDK uses its native auto-deferral without Cognia
+  //     force-stamping `alwaysLoad: true` on every server; AI SDK defers once
+  //     the catalog crosses thresholds (>30 tools / >10k schema tokens / cap).
+  //   - `"on"`: always defer non-pinned tools when deferral shrinks the prompt.
+  //   - `"off"`: keep all servers resident (except when a provider hard cap forces deferral).
   const toolSearchRuntime = character?.toolSearchRuntimeOverride ?? appSettings?.toolSearchRuntime
-  if (toolSearchRuntime?.enabled) {
+  const toolSearchMode: "auto" | "on" | "off" =
+    toolSearchRuntime?.mode === "auto" ||
+    toolSearchRuntime?.mode === "on" ||
+    toolSearchRuntime?.mode === "off"
+      ? toolSearchRuntime.mode
+      : toolSearchRuntime?.enabled === true
+        ? "on"
+        : toolSearchRuntime?.enabled === false
+          ? "off"
+          : "auto"
+  opts.toolSearchMode = toolSearchMode
+  if (toolSearchMode === "on") {
     opts.toolSearchEnabled = true
-    if (toolSearchRuntime.alwaysLoadServers?.length) {
+  }
+  if (toolSearchMode !== "off") {
+    if (toolSearchRuntime?.alwaysLoadServers?.length) {
       opts.alwaysLoadServers = [...toolSearchRuntime.alwaysLoadServers]
     }
-    if (toolSearchRuntime.alwaysLoadTools?.length) {
+    if (toolSearchRuntime?.alwaysLoadTools?.length) {
       opts.alwaysLoadTools = [...toolSearchRuntime.alwaysLoadTools]
     }
   }
@@ -3433,6 +3551,13 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
       // a pattern the user saved has to keep covering tools the server grew
       // after they saved it.
       for (const tool of await resolveMcpDisallowedToolNames(chosen)) denied.add(tool)
+      const disallowedPatterns =
+        typeof buildMcpDisallowedToolPatterns === "function"
+          ? buildMcpDisallowedToolPatterns(chosen)
+          : {}
+      if (Object.keys(disallowedPatterns).length > 0) {
+        opts.disallowedMcpToolPatterns = disallowedPatterns
+      }
       if (modeMcp) {
         // The allowlist is what the runtime enforces, including tools a
         // server adds after discovery. The expanded deny list repeats it for
@@ -3463,6 +3588,8 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
           opts.alwaysLoadTools = opts.alwaysLoadTools?.filter((tool) => !tool.startsWith(prefix))
           opts.alwaysLoadServers = opts.alwaysLoadServers?.filter((name) => name !== server.name)
           if (opts.mcpToolAllowlist) delete opts.mcpToolAllowlist[server.name]
+          if (opts.disallowedMcpToolPatterns) delete opts.disallowedMcpToolPatterns[server.name]
+          if (opts.mcpCachedTools) delete opts.mcpCachedTools[server.name]
           opts.toolPermissionRules = opts.toolPermissionRules?.filter(
             (rule) => !rule.tool.startsWith(prefix)
           )
@@ -3470,6 +3597,12 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
       })
       chosen = chosen.filter((server) => Object.hasOwn(opts.mcpServers ?? {}, server.name))
       setRunAuthorityMcpServerIds(opts, chosen)
+      if (chosen.length > 0 && typeof loadMcpCachedToolsForServers === "function") {
+        const cachedTools = await loadMcpCachedToolsForServers(chosen)
+        if (Object.keys(cachedTools).length > 0) {
+          opts.mcpCachedTools = cachedTools
+        }
+      }
 
       // `declared_by` locators for hook tool_provenance — same keys as the
       // wire map above. File-loaded rows carry `declaredBy` from the loader;
@@ -3890,12 +4023,33 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
       loggers.app.warn("failed to append web built-in tools", { error: String(err) })
     }
   }
+  // Track Anthropic-native WebSearch/WebFetch suppressions added solely to avoid
+  // duplicate native tools on Claude Agent SDK when Cognia's host web tools
+  // serve the turn. If the turn ultimately resolves onto `ai-sdk` (where native
+  // Claude SDK tools do not exist and `cognia-plugin-tools` matches the same
+  // Claude aliases), these native-only suppressions are removed so they never
+  // self-block Cognia's `web_search`/`web_fetch`.
+  const suppressedNativeWebTools = new Set<string>()
   if (
     sdkNativeWeb &&
     ((sdkNativeAvailable && (webAccess.search === "cognia" || webAccess.fetch === "cognia")) ||
       webAccess.reason === "disabled")
   ) {
     const denied = new Set(opts.disallowedTools ?? [])
+    if (
+      webAccess.search === "cognia" &&
+      webAccess.reason !== "disabled" &&
+      !denied.has("WebSearch")
+    ) {
+      suppressedNativeWebTools.add("WebSearch")
+    }
+    if (
+      webAccess.fetch === "cognia" &&
+      webAccess.reason !== "disabled" &&
+      !denied.has("WebFetch")
+    ) {
+      suppressedNativeWebTools.add("WebFetch")
+    }
     if (webAccess.search === "cognia" || webAccess.reason === "disabled") denied.add("WebSearch")
     if (webAccess.fetch === "cognia" || webAccess.reason === "disabled") denied.add("WebFetch")
     opts.disallowedTools = [...denied]
@@ -5046,6 +5200,9 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     const child: AgentPermissionCeiling = {
       ...(opts.allowedTools ? { allowedTools: opts.allowedTools } : {}),
       ...(opts.disallowedTools ? { disallowedTools: opts.disallowedTools } : {}),
+      ...(opts.mcpServers !== undefined
+        ? { mcpServers: Object.keys(opts.mcpServers).map((name) => ({ name })) }
+        : {}),
       // `auto` is a Claude-Agent-SDK-only mode (model-classifier approval); the
       // external/ACP permission cascade (`AcpPermissionMode`) has no equivalent,
       // so it never enters the ceiling spec. The other five modes map 1:1.
@@ -5065,12 +5222,36 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     if (merged.permissionMode) {
       opts.permissionMode = merged.permissionMode
     }
-    if (asideBinding && merged.mcpServers !== undefined) {
+    // Enforce parent MCP server ceiling for ALL dispatched children (not only
+    // session asides): a child may never connect an MCP server its parent did
+    // not hold, and on-disk discovery must not reopen a withheld server.
+    if (ctx.permissionCeiling.mcpServers !== undefined && merged.mcpServers !== undefined) {
       const allowedServers = new Set(merged.mcpServers.map((server) => server.name))
       opts.mcpServers = Object.fromEntries(
         Object.entries(opts.mcpServers ?? {}).filter(([name]) => allowedServers.has(name))
       )
-      // On-disk discovery must not reopen a server the parent withheld.
+      if (opts.mcpToolAllowlist) {
+        opts.mcpToolAllowlist = Object.fromEntries(
+          Object.entries(opts.mcpToolAllowlist).filter(([name]) => allowedServers.has(name))
+        )
+        if (Object.keys(opts.mcpToolAllowlist).length === 0) delete opts.mcpToolAllowlist
+      }
+      if (opts.disallowedMcpToolPatterns) {
+        opts.disallowedMcpToolPatterns = Object.fromEntries(
+          Object.entries(opts.disallowedMcpToolPatterns).filter(([name]) =>
+            allowedServers.has(name)
+          )
+        )
+        if (Object.keys(opts.disallowedMcpToolPatterns).length === 0) {
+          delete opts.disallowedMcpToolPatterns
+        }
+      }
+      if (opts.mcpCachedTools) {
+        opts.mcpCachedTools = Object.fromEntries(
+          Object.entries(opts.mcpCachedTools).filter(([name]) => allowedServers.has(name))
+        )
+        if (Object.keys(opts.mcpCachedTools).length === 0) delete opts.mcpCachedTools
+      }
       opts.settingSources = []
     }
   }
@@ -5391,7 +5572,8 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   // Literal rather than the imported constant so `skill-builtin-tools` stays a
   // dynamic import here, the same way every other tool name in this file is
   // written. `lib/skills/agent-tools.ts` owns the name.
-  const progressiveLoaderReachable = projectedAllowsTool(["load_skill"])
+  const progressiveLoaderReachable =
+    ctx.skillRenderMode !== "full" && projectedAllowsTool(["load_skill"])
   const builtInCatalogSection =
     contextualCatalogRows.length && progressiveLoaderReachable
       ? [
@@ -5402,17 +5584,42 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
           ),
         ].join("\n")
       : ""
-  const builtInSection = [builtInBodySection, builtInCatalogSection].filter(Boolean).join("\n\n")
-  if (builtInSection) {
+  if (builtInBodySection) {
     opts.appendSystemPrompt = appendStableSection(
       opts.appendSystemPrompt,
-      builtInSection,
+      builtInBodySection,
       opts.dynamicSystemPrompt
     )
+  }
+  // Contextual skills (`## Contextual skills`) vary with each user turn's
+  // inferred intents. Place them at the trailing dynamic tail (inside
+  // `dynamicSystemPrompt`) rather than `appendStableSection` so:
+  //   1. Claude Agent SDK places `SYSTEM_PROMPT_DYNAMIC_BOUNDARY` ahead of them,
+  //   2. AI SDK keeps Turn-1's cached system prefix and `runtimeSurfaceDigest`
+  //      unchanged across turns, delivering Turn-2+ deltas on the user-turn side.
+  if (builtInCatalogSection) {
+    const existingAppend = opts.appendSystemPrompt?.trim() ?? ""
+    opts.appendSystemPrompt = existingAppend
+      ? `${existingAppend}\n\n${builtInCatalogSection}`
+      : builtInCatalogSection
+    const existingDyn = opts.dynamicSystemPrompt?.trim() ?? ""
+    opts.dynamicSystemPrompt = existingDyn
+      ? `${existingDyn}\n\n${builtInCatalogSection}`
+      : builtInCatalogSection
+  }
+  if (builtInBodySection || builtInCatalogSection) {
     void recordSkillUsage(deliveredBuiltInRows.map((skill) => skill.id)).catch(() => undefined)
   }
 
-  if (session?.id && ctx.skillRenderMode === "hybrid") {
+  const hasForkedSkills = skills.some((skill) => skill.context === "fork")
+  const allowScriptMaterialization = Boolean(
+    opts.cwd &&
+    !scratchWorkspace &&
+    opts.toolSurface !== "none" &&
+    !ctx.deferredExecutionRun &&
+    sandboxBinding.shellTier === "os"
+  )
+  if (session?.id && (ctx.skillRenderMode === "hybrid" || hasForkedSkills)) {
     const runtime = await import("@/lib/skills/runtime-loader")
     const scopedSkills = [...skills, ...deliveredBuiltInRows]
     if (scopedSkills.length > 0) {
@@ -5424,6 +5631,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
         ],
         allowDisabledSkillIds: skillDelivery.requestScoped.map((skill) => skill.storageId),
         ...(harnessResourcesById.size > 0 ? { resourcesBySkillId: harnessResourcesById } : {}),
+        allowScriptMaterialization,
         turnId: ctx.turnId,
         attemptId: ctx.executionIdentity?.attemptId,
       })
@@ -5555,6 +5763,48 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     }
   }
 
+  // F7: When a narrow allowlist (e.g. read-only Explore/Plan/code-reviewer
+  // subagents) permits ZERO external MCP tools, prune `opts.mcpServers` so the
+  // runtime never eagerly spawns or connects unreachable MCP servers.
+  if (
+    opts.allowedTools &&
+    opts.allowedTools.length > 0 &&
+    !opts.allowedTools.includes("*") &&
+    !opts.allowedTools.some(
+      (tool) =>
+        tool.startsWith("mcp__") &&
+        !tool.startsWith("mcp__cognia-tools__") &&
+        !tool.startsWith("mcp__cognia-plugin-tools__")
+    ) &&
+    opts.mcpServers &&
+    Object.keys(opts.mcpServers).length > 0
+  ) {
+    opts.mcpServers = {}
+    delete opts.mcpToolAllowlist
+    delete opts.disallowedMcpToolPatterns
+    delete opts.mcpCachedTools
+    delete opts.mcpDeclaredBy
+  }
+
+  // Q8: Enable interactive MCP Elicitation on interactive chat sessions when at
+  // least one external MCP server is attached, routing server-initiated forms
+  // and URLs through the unified `Runtime:Elicitation` approval surface.
+  if (
+    !supportAgent &&
+    !ctx.isDispatchedSubagent &&
+    (ctx.traceSurface === undefined || ctx.traceSurface === "chat") &&
+    opts.toolSurface !== "none" &&
+    opts.mcpServers &&
+    Object.keys(opts.mcpServers).length > 0 &&
+    opts.claudeAgentSdk?.elicitation === undefined
+  ) {
+    opts.claudeAgentSdk = {
+      version: 1,
+      ...opts.claudeAgentSdk,
+      elicitation: { enabled: true },
+    }
+  }
+
   // ADR-0139 — describe only the visual route that survived the final tool
   // clamp. When the dock and detector exist but artifact tools were filtered,
   // a supported fenced payload can still be lifted lazily. A user authoring
@@ -5614,6 +5864,9 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     recordResolvedPermissionCeiling(session.id, {
       ...(opts.allowedTools ? { allowedTools: opts.allowedTools } : {}),
       ...(opts.disallowedTools ? { disallowedTools: opts.disallowedTools } : {}),
+      ...(opts.mcpServers !== undefined
+        ? { mcpServers: Object.keys(opts.mcpServers).map((name) => ({ name })) }
+        : {}),
       // See note above: `auto` has no external/ACP equivalent.
       ...(opts.permissionMode && opts.permissionMode !== "auto"
         ? { permissionMode: opts.permissionMode }
@@ -5773,6 +6026,14 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
       }
     } else {
       opts.execution = sendSpecFromResolved(spec, undefined, composition)
+    }
+    if (
+      spec.runtimeAdapter === "ai-sdk" &&
+      suppressedNativeWebTools.size > 0 &&
+      opts.disallowedTools
+    ) {
+      const remaining = opts.disallowedTools.filter((tool) => !suppressedNativeWebTools.has(tool))
+      opts.disallowedTools = remaining.length > 0 ? remaining : undefined
     }
     if (spec.runtimeAdapter === "claude-agent-sdk") {
       const { claudeSdkRolloutOptions, sdkOptionsForStorage } =

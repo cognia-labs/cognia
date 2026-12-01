@@ -233,10 +233,12 @@ describe("serializeMarkdownAgent", () => {
       maxTurns: 9,
       tools: ["Read", "Grep"],
       disallowedTools: ["Bash"],
+      skills: ["audit-skill", "sec-check"],
     })
     const parsed = parseMarkdownAgent("fallback", markdown)
     if (!("def" in parsed)) throw new Error(parsed.error)
     expect(parsed.id).toBe("reviewer")
+    expect(parsed.unsupportedFields).toEqual([])
     expect(parsed.def).toEqual({
       description: "Reviews code",
       prompt: "Review every changed line.",
@@ -245,6 +247,7 @@ describe("serializeMarkdownAgent", () => {
       maxTurns: 9,
       tools: ["Read", "Grep"],
       disallowedTools: ["Bash"],
+      skills: ["audit-skill", "sec-check"],
     })
   })
 })

@@ -439,4 +439,17 @@ describe("subagent-runtime-store — runtime slice", () => {
     expect(Object.keys(snapshot().subAgents)).toHaveLength(0)
     expect(Object.keys(snapshot().templates).length).toBeGreaterThan(0)
   })
+
+  it("does not synchronously serialize localStorage on repeated pushStreamText chunks", () => {
+    snapshot().upsert(makeSubAgent({ id: "stream-1" }))
+    const spy = jest.spyOn(Storage.prototype, "setItem")
+    try {
+      for (let i = 0; i < 50; i += 1) {
+        snapshot().pushStreamText("stream-1", `chunk-${i}`)
+      }
+      expect(spy).not.toHaveBeenCalled()
+    } finally {
+      spy.mockRestore()
+    }
+  })
 })

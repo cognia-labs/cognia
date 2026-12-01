@@ -47,16 +47,23 @@ beforeEach(() => {
 })
 
 describe("ToolSearchRuntimeCard", () => {
-  it("renders the enable toggle and hides editors when disabled", async () => {
+  it("defaults to auto mode with pin editors visible and hides editors when set to off", async () => {
+    const { unmount } = render(<ToolSearchRuntimeCard />)
+    await waitFor(() => expect(getToolCatalogMock).toHaveBeenCalled())
+    expect(screen.getByText("modeLabel")).toBeInTheDocument()
+    expect(screen.getByTestId("tool-search-servers")).toBeInTheDocument()
+    unmount()
+
+    mockSettings = { toolSearchRuntime: { mode: "off", enabled: false } }
     await renderCard()
-    expect(screen.getByText("enableLabel")).toBeInTheDocument()
     expect(screen.queryByTestId("tool-search-servers")).not.toBeInTheDocument()
+    expect(screen.getByText("bridgeFullBuiltinsLabel")).toBeInTheDocument()
   })
 
-  it("toggling enable persists { enabled: true }", async () => {
+  it("toggling externalAgentBridgeFullBuiltins persists the boolean setting", async () => {
     await renderCard()
     fireEvent.click(screen.getByRole("switch"))
-    expect(saveMock).toHaveBeenCalledWith({ toolSearchRuntime: { enabled: true } })
+    expect(saveMock).toHaveBeenCalledWith({ externalAgentBridgeFullBuiltins: true })
   })
 
   it("shows both list editors when enabled", async () => {

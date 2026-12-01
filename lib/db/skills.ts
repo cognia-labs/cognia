@@ -55,6 +55,8 @@ export type SkillDraft = Pick<Skill, "name" | "content"> &
       | "compatibility"
       | "metadata"
       | "invocationPolicy"
+      | "context"
+      | "agent"
       | "frontmatterExtensions"
       | "codexOpenAiYaml"
       | "allowedTools"
@@ -86,6 +88,41 @@ export type SkillDraft = Pick<Skill, "name" | "content"> &
      */
     resources?: Array<Omit<SkillResourceDraft, "skillId">>
   }
+
+/** The fields a skill's own source defines, as a parsed draft carries them. */
+export const SKILL_SOURCE_FIELDS = [
+  "description",
+  "compatibility",
+  "metadata",
+  "invocationPolicy",
+  "context",
+  "agent",
+  "frontmatterExtensions",
+  "codexOpenAiYaml",
+  "content",
+  "allowedTools",
+  "tags",
+] as const satisfies readonly (keyof Skill)[]
+
+type SkillSourceField = (typeof SKILL_SOURCE_FIELDS)[number]
+
+/**
+ * The fields a skill's own source defines: its SKILL.md frontmatter and body,
+ * and the Codex `openai.yaml` beside it. A write from a parsed draft takes
+ * every one of them, absent ones included, so a key the source dropped leaves
+ * the row too. One list, because writers that each listed these by hand
+ * drifted: none kept `context` or `agent`, so a `context: fork` skill was saved
+ * (and re-synced) as an inline one.
+ */
+export function skillSourceFields(
+  draft: Pick<Skill, "content"> & Partial<Pick<Skill, SkillSourceField>>
+): Pick<Skill, "content"> & Partial<Pick<Skill, SkillSourceField>> {
+  const fields: Partial<Pick<Skill, SkillSourceField>> = {}
+  for (const field of SKILL_SOURCE_FIELDS) {
+    ;(fields as Record<string, unknown>)[field] = draft[field]
+  }
+  return fields as Pick<Skill, "content"> & Partial<Pick<Skill, SkillSourceField>>
+}
 
 /** Atomically store a skill row and, when supplied, replace its complete resource set. */
 export async function persistSkillBundle(input: {
@@ -124,15 +161,7 @@ export async function createSkill(
     id,
     slug: draft.slug,
     name: draft.name.trim() || "Untitled skill",
-    description: draft.description,
-    compatibility: draft.compatibility,
-    metadata: draft.metadata,
-    invocationPolicy: draft.invocationPolicy,
-    frontmatterExtensions: draft.frontmatterExtensions,
-    codexOpenAiYaml: draft.codexOpenAiYaml,
-    content: draft.content,
-    allowedTools: draft.allowedTools,
-    tags: draft.tags,
+    ...skillSourceFields(draft),
     category: draft.category ?? "custom",
     source: draft.source ?? "custom",
     status: draft.status ?? "enabled",
@@ -404,15 +433,7 @@ export function upsertSkillByCanonicalId(input: {
       await db.skills.update(existing.id, {
         slug,
         name: draft.name,
-        description: draft.description,
-        compatibility: draft.compatibility,
-        metadata: draft.metadata,
-        invocationPolicy: draft.invocationPolicy,
-        frontmatterExtensions: draft.frontmatterExtensions,
-        codexOpenAiYaml: draft.codexOpenAiYaml,
-        content: draft.content,
-        allowedTools: draft.allowedTools,
-        tags: draft.tags,
+        ...skillSourceFields(draft),
         category: draft.category ?? existing.category,
         source: draft.source ?? existing.source,
         status: draft.status ?? existing.status,
@@ -524,15 +545,7 @@ export async function bulkImportSkills(
             : collision.slug
           await updateSkill(collision.id, {
             slug: nextSlug,
-            description: draft.description,
-            compatibility: draft.compatibility,
-            metadata: draft.metadata,
-            invocationPolicy: draft.invocationPolicy,
-            frontmatterExtensions: draft.frontmatterExtensions,
-            codexOpenAiYaml: draft.codexOpenAiYaml,
-            content: draft.content,
-            allowedTools: draft.allowedTools,
-            tags: draft.tags,
+            ...skillSourceFields(draft),
             category: draft.category ?? collision.category,
             source: draft.source ?? collision.source,
             version: draft.version ?? collision.version,

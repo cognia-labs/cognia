@@ -352,7 +352,7 @@ describe("standalone project policies and schema compatibility", () => {
         },
         "project"
       )!
-      expect(Object.keys(result.tools)).toEqual(["web_search", "metadata", "opaque"])
+      expect(Object.keys(result.tools)).toEqual(["metadata", "opaque", "web_search"])
       await expect(runTool(result.tools.web_search, { q: "x" })).resolves.toBe("executed")
       expect(warning).toHaveBeenCalledWith(
         expect.stringContaining("host"),
@@ -566,7 +566,7 @@ describe("standalone project policies and schema compatibility", () => {
       },
       "schema"
     )!
-    expect(Object.keys(result.tools)).toEqual(["before", "after"])
+    expect(Object.keys(result.tools)).toEqual(["after", "before"])
     expect([...result.aliases.values()]).not.toContain("broken.schema")
     await expect(runTool(result.tools.before, { q: "x" })).resolves.toBe("executed")
     await expect(runTool(result.tools.after, { q: "x" })).resolves.toBe("executed")
@@ -841,7 +841,7 @@ describe("buildStandaloneTools", () => {
       "s1"
     )
 
-    expect(Object.keys(result!.tools)).toEqual(["web_search", "web_fetch"])
+    expect(Object.keys(result!.tools)).toEqual(["web_fetch", "web_search"])
     expect(result!.aliases.size).toBe(0)
     expect((result!.tools.web_search as { description?: string }).description).toBe(
       "web_search description"

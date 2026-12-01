@@ -40,6 +40,7 @@ jest.mock("@/lib/db/skills", () => ({
   updateSkill: jest.fn(),
   getSkill: jest.fn(),
   persistSkillBundle: jest.fn(),
+  skillSourceFields: jest.requireActual("@/lib/db/skills").skillSourceFields,
 }))
 jest.mock("@/lib/db/skill-resources", () => ({
   listResourcesForSkill: jest.fn(),
@@ -470,6 +471,28 @@ describe("pullAllFromNative", () => {
           syncOrigin: "native",
           nativeDirectory: "/native/alpha",
         }),
+      })
+    )
+  })
+
+  // A native SKILL.md's `context: fork` and `agent` were parsed and then
+  // left out of the row the pull wrote, so the skill ran inline.
+  it("writes a native skill's fork settings into the row it updates", async () => {
+    mockedIsTauri.mockReturnValue(true)
+    mockedScan.mockResolvedValue([
+      { dirName: "alpha", filePath: "/native/alpha/SKILL.md", content: "MD", resources: [] },
+    ])
+    mockedListSkills.mockResolvedValueOnce([
+      { id: "abc", name: "Alpha", nativeDirectory: "/native/alpha", updatedAt: 0 },
+    ])
+    mockedParse.mockReturnValue({
+      draft: { name: "Alpha", content: "BODY", context: "fork", agent: "reviewer" },
+    })
+    const r = await pullAllFromNative()
+    expect(r.pulled).toBe(1)
+    expect(mockedPersistBundle).toHaveBeenCalledWith(
+      expect.objectContaining({
+        skill: expect.objectContaining({ id: "abc", context: "fork", agent: "reviewer" }),
       })
     )
   })

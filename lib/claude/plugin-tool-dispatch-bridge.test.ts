@@ -211,7 +211,13 @@ it("does not cancel a newer turn on a delayed session-ended event", async () => 
       "old-turn"
     )
     expect(h.handle.mock.calls.map(([req]) => req.abortSignal?.aborted)).toEqual([false, true])
-    abortPluginToolCallsForSession(request.sessionId, "interrupted", request.remoteExecutionContext)
+    const { abortPluginToolCall } = await import("./plugin-tool-dispatch-bridge")
+    abortPluginToolCall(
+      request.sessionId,
+      request.toolUseId,
+      "sidecar drained",
+      request.remoteExecutionContext
+    )
     await flush()
     expect(h.handle.mock.calls[0][0].abortSignal?.aborted).toBe(true)
     expect(h.send).not.toHaveBeenCalled()

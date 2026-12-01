@@ -142,3 +142,223 @@ export async function discoverMcpServerViaSidecar(
     return result
   }
 }
+
+export interface McpSidecarResourceResult {
+  contents: Array<{
+    uri: string
+    mimeType?: string
+    text?: string
+    blob?: string
+    _meta?: Record<string, unknown>
+  }>
+}
+
+export interface McpSidecarPromptResult {
+  description?: string
+  messages: Array<{ role: "user" | "assistant"; content: unknown }>
+}
+
+/**
+ * Read an MCP resource through the sidecar (`mcp-read-resource` feature call).
+ * Used on desktop WebViews where direct Node/stdio MCP transports cannot run.
+ */
+export async function readMcpResourceViaSidecar(
+  server: McpServer,
+  uri: string,
+  options: {
+    abortSignal?: AbortSignal
+    surface?: import("@/lib/mcp/policy").McpExecutionSurface
+    interactive?: boolean
+  } = {},
+  dependencies: McpDiscoveryDependencies = {}
+): Promise<McpSidecarResourceResult> {
+  const now = dependencies.now ?? (() => Date.now())
+  const requestResult = dependencies.requestResult ?? defaultClient.requestResult
+  const resolveSecrets = dependencies.resolveSecrets ?? resolveMcpSecrets
+  const appendAudit = dependencies.appendAudit ?? appendMcpAuditLog
+  const surface = options.surface ?? "chat"
+  const startedAt = now()
+  const policy = evaluateMcpPolicy({
+    server,
+    surface,
+    interactive: options.interactive ?? true,
+  })
+  if (policy.decision !== "allow") {
+    appendMcpAuditSafely(
+      {
+        ts: startedAt,
+        tool: "resources/read",
+        scope: "n/a",
+        allowed: false,
+        latencyMs: now() - startedAt,
+        direction: "outbound",
+        phase: "call",
+        serverId: server.id,
+        executionSurface: surface,
+        decision: policy.decision,
+        durationMs: now() - startedAt,
+        errorCode: "policy-denied",
+      },
+      appendAudit
+    )
+    throw new Error(policy.reason)
+  }
+  try {
+    const config = await resolveSecrets(server.config)
+    const result = (await requestResult(
+      {
+        operation: "mcp-read-resource",
+        credentials: {},
+        mcpServer: {
+          id: server.id,
+          name: server.name,
+          transport: server.transport,
+          config,
+        },
+        mcpResourceUri: uri,
+      },
+      options.abortSignal
+    )) as McpSidecarResourceResult
+    appendMcpAuditSafely(
+      {
+        ts: startedAt,
+        tool: "resources/read",
+        scope: "n/a",
+        allowed: true,
+        latencyMs: now() - startedAt,
+        direction: "outbound",
+        phase: "call",
+        serverId: server.id,
+        executionSurface: surface,
+        decision: "allow",
+        durationMs: now() - startedAt,
+      },
+      appendAudit
+    )
+    return { contents: Array.isArray(result?.contents) ? result.contents : [] }
+  } catch (error) {
+    appendMcpAuditSafely(
+      {
+        ts: startedAt,
+        tool: "resources/read",
+        scope: "n/a",
+        allowed: true,
+        latencyMs: now() - startedAt,
+        direction: "outbound",
+        phase: "call",
+        serverId: server.id,
+        executionSurface: surface,
+        decision: "allow",
+        durationMs: now() - startedAt,
+        errorCode: options.abortSignal?.aborted ? "aborted" : "resource-read-failed",
+      },
+      appendAudit
+    )
+    throw error
+  }
+}
+
+/**
+ * Retrieve an MCP prompt through the sidecar (`mcp-get-prompt` feature call).
+ * Used on desktop WebViews where direct Node/stdio MCP transports cannot run.
+ */
+export async function getMcpPromptViaSidecar(
+  server: McpServer,
+  promptName: string,
+  args?: Record<string, string>,
+  options: {
+    abortSignal?: AbortSignal
+    surface?: import("@/lib/mcp/policy").McpExecutionSurface
+    interactive?: boolean
+  } = {},
+  dependencies: McpDiscoveryDependencies = {}
+): Promise<McpSidecarPromptResult> {
+  const now = dependencies.now ?? (() => Date.now())
+  const requestResult = dependencies.requestResult ?? defaultClient.requestResult
+  const resolveSecrets = dependencies.resolveSecrets ?? resolveMcpSecrets
+  const appendAudit = dependencies.appendAudit ?? appendMcpAuditLog
+  const surface = options.surface ?? "chat"
+  const startedAt = now()
+  const policy = evaluateMcpPolicy({
+    server,
+    surface,
+    interactive: options.interactive ?? true,
+  })
+  if (policy.decision !== "allow") {
+    appendMcpAuditSafely(
+      {
+        ts: startedAt,
+        tool: "prompts/get",
+        scope: "n/a",
+        allowed: false,
+        latencyMs: now() - startedAt,
+        direction: "outbound",
+        phase: "call",
+        serverId: server.id,
+        executionSurface: surface,
+        decision: policy.decision,
+        durationMs: now() - startedAt,
+        errorCode: "policy-denied",
+      },
+      appendAudit
+    )
+    throw new Error(policy.reason)
+  }
+  try {
+    const config = await resolveSecrets(server.config)
+    const result = (await requestResult(
+      {
+        operation: "mcp-get-prompt",
+        credentials: {},
+        mcpServer: {
+          id: server.id,
+          name: server.name,
+          transport: server.transport,
+          config,
+        },
+        mcpPromptName: promptName,
+        ...(args ? { mcpPromptArgs: args } : {}),
+      },
+      options.abortSignal
+    )) as McpSidecarPromptResult
+    appendMcpAuditSafely(
+      {
+        ts: startedAt,
+        tool: "prompts/get",
+        scope: "n/a",
+        allowed: true,
+        latencyMs: now() - startedAt,
+        direction: "outbound",
+        phase: "call",
+        serverId: server.id,
+        executionSurface: surface,
+        decision: "allow",
+        durationMs: now() - startedAt,
+      },
+      appendAudit
+    )
+    return {
+      ...(typeof result?.description === "string" ? { description: result.description } : {}),
+      messages: Array.isArray(result?.messages) ? result.messages : [],
+    }
+  } catch (error) {
+    appendMcpAuditSafely(
+      {
+        ts: startedAt,
+        tool: "prompts/get",
+        scope: "n/a",
+        allowed: true,
+        latencyMs: now() - startedAt,
+        direction: "outbound",
+        phase: "call",
+        serverId: server.id,
+        executionSurface: surface,
+        decision: "allow",
+        durationMs: now() - startedAt,
+        errorCode: options.abortSignal?.aborted ? "aborted" : "prompt-get-failed",
+      },
+      appendAudit
+    )
+    throw error
+  }
+}

@@ -923,10 +923,23 @@ export function createExternalAgentSession(params: ExternalAgentSessionParams): 
       handle: makeConfiguredCliPluginToolHandle(params.config),
     })
     try {
+      const { deduplicateExternalBridgeBuiltins } =
+        await import("@/lib/ai/agent/external/capability/bridge-dedup")
+      const bridgedSession: ResolvedCliSessionContext = {
+        ...session,
+        sendOptions: {
+          ...session.sendOptions,
+          builtinTools: deduplicateExternalBridgeBuiltins(
+            session.sendOptions.builtinTools,
+            negotiated,
+            params.config.externalAgentBridgeFullBuiltins === true
+          ),
+        },
+      }
       broker = await startToolHost({
         executionRunId: () =>
           toolCallExecutionRunId(sessionId, activeToolScope?.turnId, activeToolScope?.attemptId),
-        session,
+        session: bridgedSession,
         attempt: brokerAttempt,
         // The settings hooks the broker runs read the agent as `agent_ref`,
         // as the agent's own events do (ADR-0040, D12).

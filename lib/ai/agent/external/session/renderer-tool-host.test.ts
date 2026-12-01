@@ -587,14 +587,15 @@ describe("remote renderer tool-host transport", () => {
     setActiveRemoteTransport(target as Transport)
     let toolSignal: AbortSignal | undefined
     let finishTool: ((value: never) => void) | undefined
-    const host = createRendererToolHost("chat-remote", {
-      execute: jest.fn((request) => {
+    const execute = jest.fn(
+      (request): Promise<import("@/lib/plugin/bridge/agent-tool-types").PluginToolExecResponse> => {
         toolSignal = request.abortSignal
         return new Promise((resolve) => {
           finishTool = resolve
         })
-      }),
-    })
+      }
+    )
+    const host = createRendererToolHost("chat-remote", { execute })
     const result = await host.start({ sendOptions })
     expect(result.mcpServers[0].name).toBe("cognia-tools")
     expect(target.call).toHaveBeenCalledWith("agent_tool_host_control", {
@@ -608,6 +609,10 @@ describe("remote renderer tool-host transport", () => {
     })
     expect(target.whenSubscribed).toHaveBeenCalledWith(["claude://message"])
     expect(target.call.mock.calls[0][1].request.toolHost.sendOptions).not.toHaveProperty("cwd")
+    expect(target.call.mock.calls[0][1].request.toolHost.sendOptions).toHaveProperty(
+      "turnId",
+      sendOptions.turnId
+    )
     for (const receive of listeners)
       receive({
         type: "tool_host_event",
@@ -623,6 +628,13 @@ describe("remote renderer tool-host transport", () => {
         },
       })
     await flush()
+    expect(execute).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "plugin",
+        turnId: sendOptions.turnId,
+        attemptId: sendOptions.execution?.identity?.attemptId,
+      })
+    )
     expect(toolSignal?.aborted).toBe(false)
     const other = { call: jest.fn(), subscribe: jest.fn() }
     setActiveRemoteTransport(other as Transport)

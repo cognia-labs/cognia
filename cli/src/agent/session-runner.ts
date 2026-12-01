@@ -31,6 +31,7 @@ import {
   setSessionMode as defaultSetSessionMode,
 } from "@/lib/ai/agent/execution/sidecar-client"
 import type { SendOptions } from "@cognia/agent-config-types"
+import { runtimeSurfaceDigest } from "@cognia/agent-contracts/session-operations"
 import type { AgentEventEnvelope } from "@cognia/agent-config-types/agent-execution"
 import type { ResolvedAgentExecutionSpec } from "@cognia/agent-config-types/agent-execution"
 import type { AgentCompositionSelectionV1 } from "@cognia/agent-config-types/agent-composition"
@@ -632,6 +633,9 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
   let turnSequence = 0
   let workerToolAdmissionEnabled = false
   let personalVisibilityDigest: string | undefined
+  let lastSdkSessionId: string | undefined
+  let lastSurfaceDigest: string | undefined
+  let optionsInvalidated = false
   const baseAppendPrompts = new WeakMap<SendOptions, string | undefined>()
 
   function recordPersonalVisibility(
@@ -768,12 +772,26 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
         pendingRestoreNotice = undefined
       }
       const sendOptions = session.sendOptions
+      // F11: Preserve Anthropic resumeSessionId across `invalidateOptions()`
+      // rebuilds so toggling `/skill` or `/mcp` mid-session never wipes
+      // conversation history.
+      if (!sendOptions.resumeSessionId && lastSdkSessionId) {
+        sendOptions.resumeSessionId = lastSdkSessionId
+      }
       const personalHistory = await prepareCliPersonalHistory(home, sessionId, params.transcriptFs)
       const admissionEnabled = opts.workerToolAdmission === true
-      if (turnSequence > 0 && admissionEnabled !== workerToolAdmissionEnabled) {
-        // A generic RPC session may receive its first fence on a later turn.
-        // Retained sidecars keep their initial policy: recreate through the
-        // existing close/restore path before sending the new authority stamp.
+      const nextSurfaceDigest = runtimeSurfaceDigest(sendOptions)
+      const surfaceChanged =
+        optionsInvalidated &&
+        turnSequence > 0 &&
+        lastSurfaceDigest !== undefined &&
+        nextSurfaceDigest !== lastSurfaceDigest
+      optionsInvalidated = false
+      if ((turnSequence > 0 && admissionEnabled !== workerToolAdmissionEnabled) || surfaceChanged) {
+        // Retained sidecars keep their initial tool/skill/MCP surface: close
+        // and rehydrate via transcript/resumeSessionId so the updated surface
+        // takes effect immediately on both Anthropic and AI SDK without losing
+        // conversation history.
         await (params.closeSession ?? defaultCloseSession)(sessionId)
         restoreRuntimeHistory(
           sendOptions,
@@ -781,7 +799,11 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
           personalHistory,
           baseAppendPrompts.get(sendOptions)
         )
+        if (!sendOptions.resumeSessionId && lastSdkSessionId) {
+          sendOptions.resumeSessionId = lastSdkSessionId
+        }
       }
+      lastSurfaceDigest = nextSurfaceDigest
       workerToolAdmissionEnabled = admissionEnabled
       if (admissionEnabled) sendOptions.workerToolAdmission = true
       else delete sendOptions.workerToolAdmission
@@ -973,7 +995,10 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
         ...(snapshot ? { messages: snapshot } : {}),
       })
       const saveInterruptedTurn = (partial: RunAndCapturePartial): void => {
-        if (partial.sdkSessionId) sendOptions.resumeSessionId = partial.sdkSessionId
+        if (partial.sdkSessionId) {
+          lastSdkSessionId = partial.sdkSessionId
+          sendOptions.resumeSessionId = partial.sdkSessionId
+        }
         // Only a history a later restore accepts is worth recording: an entry
         // it would reject would turn a resumable session into a refused one.
         // The native SDK keeps its own record and needs only the session id.
@@ -1083,7 +1108,10 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
           })
         }
       }
-      if (result.sdkSessionId) sendOptions.resumeSessionId = result.sdkSessionId
+      if (result.sdkSessionId) {
+        lastSdkSessionId = result.sdkSessionId
+        sendOptions.resumeSessionId = result.sdkSessionId
+      }
       // A restored provider snapshot seeds the first completed turn only. The
       // sidecar restarts any session whose send carries one (`restartReason`),
       // so leaving it set replayed the saved history on every later turn and
@@ -1115,6 +1143,7 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
       // twin persona, which the assembler re-emits on the next grounded turn.
       skillsAnnounced = false
       sendOptionsOverrideMode = null
+      optionsInvalidated = true
     },
     async setPermissionMode(mode) {
       // Before the sidecar has spawned there is no live session to mutate — the

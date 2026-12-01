@@ -1229,6 +1229,7 @@
       "affinity-pin": "Session affinity",
       "alias-match": "Alias policy matched",
       "auto-category-fit": "Task-category alias",
+      "auto-no-candidates-fallback": "Fallback after no Auto candidate matched",
       "auto-task-fit": "Automatic task fit",
       "budget-exceeded": "Budget limit exceeded",
       "capability-required": "Required capability unavailable",

@@ -4,6 +4,7 @@
 
 import { DEFAULT_BACKUP_AUTO_SCHEDULE, isPluginToolExecEvent } from "./index"
 import type { AppSettings, ClaudeEvent, SendContentBlock, SendOptions } from "./index"
+import type { RuntimeSurfaceDigestInput } from "@cognia/agent-contracts/session-operations"
 
 describe("AppSettings outbound categories", () => {
   it("carries integration's independent shadow/enforce switch", () => {
@@ -93,4 +94,17 @@ it("carries a provider refusal code and cap reset on terminal events", () => {
     resetAt: 123,
   }
   expect(event).toMatchObject({ code: "member_usage_cap_reached", resetAt: 123 })
+})
+
+// `runtimeSurfaceDigest` takes its own input shape, which every caller fills
+// with send options. It read `disallowedToolPatterns`, a name no send option
+// carries, so MCP deny globs never reached the digest; this fails to
+// type-check when an input names a field send options do not have.
+it("reads every runtime surface digest input under a send option's own name", () => {
+  const everyInputIsASendOption: [
+    Exclude<keyof RuntimeSurfaceDigestInput, keyof SendOptions>,
+  ] extends [never]
+    ? true
+    : false = true
+  expect(everyInputIsASendOption).toBe(true)
 })

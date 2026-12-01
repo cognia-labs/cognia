@@ -973,3 +973,27 @@ test("remote tool-host lifecycle frames retain device targeting", async (t) => {
   assert.ok(frames.length > 0)
   assert.ok(frames.every((frame) => frame.remoteExecutionContext === remoteExecutionContext))
 })
+
+test("cognia-plugin-tools never leaks exit_plan_mode even when allowedTools is unrestricted", async (t) => {
+  withoutListener(t)
+  const seenToolNames: string[][] = []
+  const host = createToolHostManager({
+    emit: () => {},
+    buildTools: (args) => {
+      const built = buildAiSdkTools(args)
+      seenToolNames.push(Object.keys(built))
+      return built
+    },
+  })
+  t.after(() => host.close())
+  const callerSendOptions = {
+    cwd: process.cwd(),
+    builtinTools: { coreFiles: true },
+    pluginTools: [{ name: "echo", description: "Echo", jsonSchema: { type: "object" } }],
+  }
+  await host.start({ ...identity, sendOptions: callerSendOptions })
+  assert.equal(seenToolNames.length, 2)
+  assert.equal(seenToolNames[1]!.includes("exit_plan_mode"), false)
+  assert.deepEqual(seenToolNames[1], ["echo"])
+  assert.deepEqual(callerSendOptions.builtinTools, { coreFiles: true })
+})

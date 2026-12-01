@@ -1,8 +1,10 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import {
+  CORE_ALWAYS_LOAD_HOST_TOOLS,
   makeServerAlwaysLoad,
   alwaysLoadToolSet,
+  resolveToolSearchMode,
   stampUserServersAlwaysLoad,
 } from "./tool-search.ts"
 
@@ -90,4 +92,31 @@ test("end-to-end: ON policy stamps only the allowlisted user server", () => {
   const out = stampUserServersAlwaysLoad(sendOptions.mcpServers, pred) as Record<string, Json>
   assert.equal(out.a?.alwaysLoad, true)
   assert.equal("alwaysLoad" in (out.b ?? {}), false)
+})
+
+test("3-state toolSearchMode: auto does not force-stamp unpinned servers; off stamps all; core host tools are pinned", () => {
+  assert.equal(resolveToolSearchMode({ toolSearchMode: "auto" }), "auto")
+  assert.equal(resolveToolSearchMode({ toolSearchMode: "on" }), "on")
+  assert.equal(resolveToolSearchMode({ toolSearchMode: "off" }), "off")
+  assert.equal(resolveToolSearchMode({ toolSearchEnabled: true }), "on")
+  assert.equal(resolveToolSearchMode({}), "off")
+
+  const autoPred = makeServerAlwaysLoad({ toolSearchMode: "auto", alwaysLoadServers: ["pinned"] })
+  assert.equal(autoPred("pinned"), true)
+  assert.equal(autoPred("other-mcp"), false)
+
+  const offPred = makeServerAlwaysLoad({ toolSearchMode: "off" })
+  assert.equal(offPred("other-mcp"), true)
+
+  for (const name of [
+    "ask_user",
+    "load_skill",
+    "load_skill_resource",
+    "web_search",
+    "web_fetch",
+    "dispatch_agent",
+    "working_set",
+  ]) {
+    assert.equal(CORE_ALWAYS_LOAD_HOST_TOOLS.has(name), true, `${name} should be pinned resident`)
+  }
 })

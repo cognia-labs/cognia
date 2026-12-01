@@ -33,6 +33,7 @@ function cfg(overrides: Partial<ResolvedConfig> = {}): ResolvedConfig {
   return {
     ...DEFAULT_RESOLVED_CONFIG,
     builtinTools: { ...DEFAULT_BUILTIN_TOOLS, git: true, coreFiles: true },
+    externalAgentBridgeFullBuiltins: true,
     providers: { anthropic: { apiKey: "sk" } },
     cwd: "/work",
     agentBackend: "claude-code",

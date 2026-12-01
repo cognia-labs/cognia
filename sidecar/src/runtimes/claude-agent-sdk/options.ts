@@ -384,7 +384,11 @@ export function buildAnthropicOptions({
     // `Options` type. Fold the stable base + dynamic appended sections into the
     // typed `systemPrompt: string | string[]` form (array = separate system
     // blocks, stable→dynamic order) — no reliance on the untyped runtime field.
-    systemPrompt: foldSystemPrompt(sendOptions.systemPrompt, sendOptions.appendSystemPrompt),
+    systemPrompt: foldSystemPrompt(
+      sendOptions.systemPrompt,
+      sendOptions.appendSystemPrompt,
+      sendOptions.dynamicSystemPrompt
+    ),
     allowedTools: modelAllowedTools,
     disallowedTools: disallowed.size > 0 ? [...disallowed] : sendOptions.disallowedTools,
     additionalDirectories: sendOptions.additionalDirectories,
@@ -549,7 +553,8 @@ export function buildAnthropicOptions({
   }
   options.systemPrompt = foldSystemPrompt(
     sendOptions.claudeAgentSdk?.systemPrompt ?? sendOptions.systemPrompt,
-    sendOptions.appendSystemPrompt
+    sendOptions.appendSystemPrompt,
+    sendOptions.dynamicSystemPrompt
   )
   Object.assign(
     options,

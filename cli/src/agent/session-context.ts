@@ -26,6 +26,7 @@ import {
 import type { SendContent, SendOptions, SessionKind, McpServer } from "@cognia/agent-config-types"
 import type { ResolvedAgentExecutionSpec } from "@cognia/agent-config-types/agent-execution"
 import type { AgentCompositionSelectionV1 } from "@cognia/agent-config-types/agent-composition"
+import type { AgentCapabilityGrantV1 } from "@cognia/agent-config-types/agent-capability-grant"
 
 import { buildAttachmentContent, type BuiltAttachmentContent } from "./attachments/build"
 import { type ResolvedConfig } from "../config/schema"
@@ -165,6 +166,11 @@ export interface CliContextAssemblerParams {
   onResolvedExecutionSpec?: (spec: ResolvedAgentExecutionSpec) => void
   /** Definition-owned composition selection for SDK-created sessions. */
   compositionSelection?: AgentCompositionSelectionV1
+  /**
+   * Per-run capability grants (ADR-0198) for these turns: a dispatched
+   * subagent's own tool limit, narrowed onto the allowlist its config gives.
+   */
+  capabilityGrants?: readonly AgentCapabilityGrantV1[]
   /**
    * The user's merged lifecycle-hook config, injected into `sendOptions.hooks`
    * so the sidecar registers them as SDK-native hooks. See
@@ -331,6 +337,9 @@ export function createCliContextAssembler(params: CliContextAssemblerParams): Cl
       skillLoadScope = scope
     }
     ctx.compositionSelection = params.compositionSelection
+    if (params.capabilityGrants?.length) {
+      ctx.capabilityGrants = [...(ctx.capabilityGrants ?? []), ...params.capabilityGrants]
+    }
     const sendOptions = withCliDisabledMcpTools(
       withCliAutoApprovedTools(await resolveOptions(ctx), resolveApprovedTools()),
       // Two overlays share this union: the `/mcp` panel's per-tool toggles and

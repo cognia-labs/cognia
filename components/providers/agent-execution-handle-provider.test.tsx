@@ -6,6 +6,7 @@ import {
   createAgentExecutionHandle,
   type AgentExecutionHandle,
 } from "@/lib/ai/agent/execution/agent-execution-handle"
+import { cancelDirectChatSession } from "@/lib/execution/direct-chat-run"
 import type { ResolvedAgentExecutionSpec } from "@cognia/agent-config-types/agent-execution"
 import {
   AgentExecutionHandleProvider,
@@ -152,5 +153,36 @@ describe("AgentExecutionHandleProvider", () => {
         </AgentExecutionHandleProvider>
       )
     ).toContain("empty")
+  })
+
+  it("bridges handle registration into cancelDirectChatSession so modules can cancel without importing shell providers", async () => {
+    const cancel = jest.fn().mockResolvedValue(undefined)
+    const cancellableHandle = Object.assign(createAgentExecutionHandle("session-cancel", spec), {
+      cancel,
+    })
+    function Controls() {
+      const directory = useAgentExecutionHandleDirectory()
+      return (
+        <>
+          <button onClick={() => directory.register(cancellableHandle)}>register-cancel</button>
+          <button onClick={() => directory.unregister("session-cancel", cancellableHandle)}>
+            unregister-cancel
+          </button>
+        </>
+      )
+    }
+    const user = userEvent.setup()
+    render(
+      <AgentExecutionHandleProvider>
+        <Controls />
+      </AgentExecutionHandleProvider>
+    )
+
+    await user.click(screen.getByRole("button", { name: "register-cancel" }))
+    await expect(cancelDirectChatSession("session-cancel")).resolves.toBe(true)
+    expect(cancel).toHaveBeenCalledTimes(1)
+
+    await user.click(screen.getByRole("button", { name: "unregister-cancel" }))
+    await expect(cancelDirectChatSession("session-cancel")).resolves.toBe(false)
   })
 })

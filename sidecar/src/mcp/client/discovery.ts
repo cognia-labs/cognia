@@ -1,6 +1,10 @@
 import type { MCPClientConfig } from "@ai-sdk/mcp"
+import { Client as OfficialMcpClient } from "@modelcontextprotocol/sdk/client/index.js"
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js"
+import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js"
 import type { EgressGuard } from "../../platform/net/egress-guard.ts"
-import type { McpServerEntry, StdioTransportConstructor } from "./types.ts"
+import type { McpServerEntry, McpToolAnnotations, StdioTransportConstructor } from "./types.ts"
 interface ListParams {
   params?: { cursor?: string }
   options: object
@@ -11,6 +15,7 @@ interface DiscoveredTool {
   inputSchema?: unknown
   outputSchema?: unknown
   _meta?: Record<string, unknown>
+  annotations?: McpToolAnnotations
 }
 interface DiscoveredResource {
   uri: string
@@ -48,7 +53,10 @@ interface DiscoveryServer {
 }
 import { createMCPClient } from "@ai-sdk/mcp"
 
-import { createEgressGuard as createDefaultEgressGuard } from "../../platform/net/egress-guard.ts"
+import {
+  createEgressGuard as createDefaultEgressGuard,
+  validateRemoteUrl,
+} from "../../platform/net/egress-guard.ts"
 import { toMcpTransport } from "./tools.ts"
 
 const DEFAULT_TIMEOUT_MS = 15_000
@@ -140,6 +148,17 @@ function normalizePromptArguments(value: unknown) {
   })
 }
 
+function normalizeToolAnnotations(value: unknown): McpToolAnnotations | undefined {
+  if (!isRecord(value)) return undefined
+  const out: McpToolAnnotations = {}
+  if (typeof value.title === "string" && value.title.trim()) out.title = value.title.trim()
+  if (typeof value.readOnlyHint === "boolean") out.readOnlyHint = value.readOnlyHint
+  if (typeof value.destructiveHint === "boolean") out.destructiveHint = value.destructiveHint
+  if (typeof value.idempotentHint === "boolean") out.idempotentHint = value.idempotentHint
+  if (typeof value.openWorldHint === "boolean") out.openWorldHint = value.openWorldHint
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
 function normalizeServer(server: DiscoveryServer): McpServerEntry {
   if (!server || typeof server !== "object") throw new Error("missing MCP server definition")
   if (!server.config || typeof server.config !== "object") {
@@ -209,13 +228,17 @@ export async function discoverMcpServer(
     // Keep what downstream consumers read from the capability cache: `_meta`
     // links a tool to its MCP App (`_meta.ui.resourceUri`), `outputSchema`
     // describes structured results, and prompt `arguments` drive prompt forms.
-    const tools = rawTools.map((tool) => ({
-      name: tool.name,
-      ...(typeof tool.description === "string" ? { description: tool.description } : {}),
-      ...(tool.inputSchema !== undefined ? { inputSchema: tool.inputSchema } : {}),
-      ...(isRecord(tool.outputSchema) ? { outputSchema: tool.outputSchema } : {}),
-      ...(isRecord(tool._meta) ? { _meta: tool._meta } : {}),
-    }))
+    const tools = rawTools.map((tool) => {
+      const annotations = normalizeToolAnnotations(tool.annotations)
+      return {
+        name: tool.name,
+        ...(typeof tool.description === "string" ? { description: tool.description } : {}),
+        ...(tool.inputSchema !== undefined ? { inputSchema: tool.inputSchema } : {}),
+        ...(isRecord(tool.outputSchema) ? { outputSchema: tool.outputSchema } : {}),
+        ...(isRecord(tool._meta) ? { _meta: tool._meta } : {}),
+        ...(annotations ? { annotations } : {}),
+      }
+    })
     const resources = rawResources.map((resource) => ({
       uri: resource.uri,
       ...(typeof resource.name === "string" ? { name: resource.name } : {}),
@@ -245,4 +268,172 @@ export async function discoverMcpServer(
       await guard?.close?.()
     }
   }
+}
+
+export interface OfficialMcpClientLike {
+  readResource(
+    params: { uri: string },
+    options?: { timeout?: number; signal?: AbortSignal }
+  ): Promise<{
+    contents?: Array<{
+      uri: string
+      mimeType?: string
+      text?: string
+      blob?: string
+      _meta?: Record<string, unknown>
+    }>
+  }>
+  getPrompt(
+    params: { name: string; arguments?: Record<string, string> },
+    options?: { timeout?: number; signal?: AbortSignal }
+  ): Promise<{
+    description?: string
+    messages?: Array<{ role: "user" | "assistant"; content: unknown }>
+  }>
+  close(): Promise<unknown>
+}
+
+export interface McpEphemeralCallOptions {
+  signal?: AbortSignal
+  timeoutMs?: number
+  createEgressGuard?: (options: { allowPrivateNetwork: boolean }) => EgressGuard
+  openClient?: (entry: McpServerEntry, guard?: EgressGuard) => Promise<OfficialMcpClientLike>
+}
+
+async function openOfficialClientForEntry(
+  entry: McpServerEntry,
+  guard: EgressGuard | undefined,
+  timeoutMs: number,
+  signal?: AbortSignal
+): Promise<OfficialMcpClientLike> {
+  const client = new OfficialMcpClient(
+    { name: "cognia-runtime-gateway", version: "1.0.0" },
+    { capabilities: {} }
+  )
+  let transport: StdioClientTransport | StreamableHTTPClientTransport | SSEClientTransport
+  if (entry.type === "stdio") {
+    if (typeof entry.command !== "string" || !entry.command) {
+      throw new Error("invalid MCP stdio command")
+    }
+    transport = new StdioClientTransport({
+      command: entry.command,
+      ...(Array.isArray(entry.args) ? { args: entry.args } : {}),
+      ...(entry.env && typeof entry.env === "object" ? { env: entry.env } : {}),
+      ...(typeof entry.cwd === "string" ? { cwd: entry.cwd } : {}),
+      stderr: "pipe",
+    })
+  } else if (entry.type === "http" || entry.type === "sse") {
+    if (typeof entry.url !== "string" || !entry.url) {
+      throw new Error("invalid MCP remote URL")
+    }
+    validateRemoteUrl(entry.url, entry.allowPrivateNetwork === true)
+    const url = new URL(entry.url)
+    const requestInit: RequestInit = {
+      ...(entry.headers && typeof entry.headers === "object" ? { headers: entry.headers } : {}),
+      redirect: "error",
+    }
+    const fetchLike = guard?.fetch as unknown as typeof fetch | undefined
+    transport =
+      entry.type === "http"
+        ? new StreamableHTTPClientTransport(url, {
+            requestInit,
+            ...(fetchLike ? { fetch: fetchLike } : {}),
+          })
+        : new SSEClientTransport(url, {
+            requestInit,
+            ...(fetchLike ? { fetch: fetchLike } : {}),
+          })
+  } else {
+    throw new Error(`unsupported MCP transport: ${String(entry.type ?? "unknown")}`)
+  }
+  await client.connect(transport, { timeout: timeoutMs, ...(signal ? { signal } : {}) })
+  return client as unknown as OfficialMcpClientLike
+}
+
+async function withEphemeralOfficialClient<T>(
+  server: DiscoveryServer,
+  options: McpEphemeralCallOptions,
+  fn: (client: OfficialMcpClientLike, timeoutMs: number) => Promise<T>
+): Promise<T> {
+  const entry = normalizeServer(server)
+  const timeoutMs =
+    typeof entry.timeout === "number" && entry.timeout > 0
+      ? entry.timeout
+      : (options.timeoutMs ?? DEFAULT_TIMEOUT_MS)
+  const remote = entry.type === "http" || entry.type === "sse"
+  const createGuard = options.createEgressGuard ?? createDefaultEgressGuard
+  const guard = remote
+    ? createGuard({ allowPrivateNetwork: entry.allowPrivateNetwork === true })
+    : undefined
+  let client: OfficialMcpClientLike | undefined
+  try {
+    client = options.openClient
+      ? await options.openClient(entry, guard)
+      : await openOfficialClientForEntry(entry, guard, timeoutMs, options.signal)
+    return await fn(client, timeoutMs)
+  } finally {
+    try {
+      await client?.close?.()
+    } finally {
+      await guard?.close?.()
+    }
+  }
+}
+
+/**
+ * Ephemeral sidecar MCP `resources/read` call used by desktop WebView surfaces
+ * (`@resource` mentions and MCP Apps) so renderer processes never attempt to
+ * spawn stdio processes or open raw Node transports directly.
+ */
+export async function readMcpResourceViaClient(
+  server: DiscoveryServer,
+  uri: string,
+  options: McpEphemeralCallOptions = {}
+): Promise<{
+  contents: Array<{
+    uri: string
+    mimeType?: string
+    text?: string
+    blob?: string
+    _meta?: Record<string, unknown>
+  }>
+}> {
+  if (typeof uri !== "string" || !uri.trim()) {
+    throw new Error("MCP resource URI is required")
+  }
+  return withEphemeralOfficialClient(server, options, async (client, timeoutMs) => {
+    const result = await client.readResource(
+      { uri },
+      { timeout: timeoutMs, ...(options.signal ? { signal: options.signal } : {}) }
+    )
+    return { contents: Array.isArray(result?.contents) ? result.contents : [] }
+  })
+}
+
+/**
+ * Ephemeral sidecar MCP `prompts/get` call used by desktop WebView slash
+ * commands (`/mcp__<server>__<prompt>`).
+ */
+export async function getMcpPromptViaClient(
+  server: DiscoveryServer,
+  promptName: string,
+  args?: Record<string, string>,
+  options: McpEphemeralCallOptions = {}
+): Promise<{
+  description?: string
+  messages: Array<{ role: "user" | "assistant"; content: unknown }>
+}> {
+  if (typeof promptName !== "string" || !promptName.trim()) {
+    throw new Error("MCP prompt name is required")
+  }
+  return withEphemeralOfficialClient(server, options, async (client, timeoutMs) => {
+    const result = await client.getPrompt(
+      { name: promptName, ...(args ? { arguments: args } : {}) },
+      { timeout: timeoutMs, ...(options.signal ? { signal: options.signal } : {}) }
+    )
+    return {
+      ...(typeof result?.description === "string" ? { description: result.description } : {}),
+      messages: Array.isArray(result?.messages) ? result.messages : [],
+    }
+  })
 }

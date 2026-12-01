@@ -304,6 +304,20 @@ export function McpToolRulesCard({ server }: Props) {
                           >
                             {tool.name}
                           </span>
+                          {tool.annotations?.title && tool.annotations.title !== tool.name && (
+                            <span className="truncate text-[10px] text-muted-foreground">
+                              ({tool.annotations.title})
+                            </span>
+                          )}
+                          {tool.annotations?.destructiveHint === true && (
+                            <Badge
+                              variant="destructive"
+                              className="h-4 px-1 text-[9px]"
+                              data-testid={`mcp-tool-destructive-${tool.name}`}
+                            >
+                              {t("destructiveHint")}
+                            </Badge>
+                          )}
                           {matched.length > 0 && (
                             <Badge variant="outline" className="h-4 px-1 text-[9px]">
                               {t("deniedByPattern", { pattern: matched[0] })}

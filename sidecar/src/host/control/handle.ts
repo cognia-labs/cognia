@@ -13,7 +13,10 @@ import type {
   AgentExtensionReloadOptions,
   AgentExtensionReloadResult,
 } from "@cognia/agent-contracts/session-operations"
-import { runtimeFeaturePolicyKey } from "@cognia/agent-contracts/session-operations"
+import {
+  runtimeFeaturePolicyKey,
+  runtimeSurfaceDigest,
+} from "@cognia/agent-contracts/session-operations"
 import { runtimeFeatureSupported } from "../../runtimes/capabilities.ts"
 
 /** A neutral operation is admitted only when the session's frozen spec grants it. */
@@ -104,6 +107,9 @@ export function runtimeStatus(session: HostSession | undefined) {
       : {}),
     ...(runtimeFeaturePolicyKey(session.sendOptions ?? {})
       ? { featurePolicyKey: runtimeFeaturePolicyKey(session.sendOptions ?? {}) }
+      : {}),
+    ...(runtimeSurfaceDigest(session.sendOptions)
+      ? { surfaceDigest: runtimeSurfaceDigest(session.sendOptions) }
       : {}),
     active: session.q?.active === true,
   }

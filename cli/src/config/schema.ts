@@ -1436,6 +1436,8 @@ export interface ResolvedConfig {
   builtinTools: BuiltinToolsConfig
   /** Deferred discovery shares the desktop policy and never grants tool permissions. */
   toolSearchRuntime?: ToolSearchRuntimeConfig
+  /** Opt in to bridging all Cognia built-in categories 1:1 to external coding agents (default deduplicated). */
+  externalAgentBridgeFullBuiltins?: boolean
   providers: Record<string, ProviderConfig>
   /** Per-external-backend model memory, keyed by executable preset id. Separate
    * from {@link providers} on purpose — see the config-file schema field. */

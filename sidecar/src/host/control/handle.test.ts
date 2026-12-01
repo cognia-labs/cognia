@@ -198,6 +198,23 @@ test("runtimeStatus reports only the owning live AI runtime's nonsecret identity
   })
   assert.deepEqual(runtimeStatus({ ...session, q: { closed: true } }), { retained: false })
   assert.deepEqual(runtimeStatus({ ...session, multiTurn: false }), { retained: false })
+  const withSurface = runtimeStatus({
+    ...session,
+    sendOptions: {
+      ...session.sendOptions,
+      systemPrompt: "System prompt",
+      mcpServers: {
+        docs: {
+          type: "http",
+          url: "https://mcp.example",
+          headers: { Authorization: "Bearer top-secret" },
+        },
+      },
+    },
+  })
+  assert.equal(withSurface.retained, true)
+  assert.match(withSurface.surfaceDigest ?? "", /^surface-v1:[0-9a-f]{64}$/)
+  assert.equal(JSON.stringify(withSurface).includes("top-secret"), false)
 })
 
 // ---- control frame preflight -------------------------------------------------

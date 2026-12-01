@@ -14,10 +14,14 @@
  */
 
 import {
+  getSkillLoadForkState,
   loadSkillForSession,
   loadSkillResourceForSession,
   type SkillLoadScope,
 } from "@/lib/skills/runtime-loader"
+import type { Skill } from "@cognia/agent-config-types"
+
+export const MAX_FORK_SKILL_DEPTH = 3
 
 export const SKILL_TOOL_NAME = "Skill"
 export const LOAD_SKILL_TOOL_NAME = "load_skill"
@@ -67,26 +71,36 @@ export function buildSkillManifestEntries(): SkillBuiltinManifestEntry[] {
   ]
 }
 
-/** Scoped, non-side-effecting loader tools used by desktop progressive disclosure. */
+/**
+ * Scoped, non-side-effecting loader tools used by desktop progressive disclosure.
+ *
+ * The tool definitions stay 100% static (no duplicated unbudgeted catalog prose
+ * and no volatile `enum: ids` array) so the provider's leading `tools[]` prompt
+ * cache prefix never invalidates when contextual skills change. Available skills
+ * are listed once in the budgeted system/turn catalog, and `loadSkillForSession`
+ * validates every requested id against the active session scope.
+ */
 export function buildProgressiveSkillManifestEntries(
-  available: Array<{ id: string; slug?: string; name: string; description?: string }>,
+  _available: Array<{ id: string; slug?: string; name: string; description?: string }>,
   includeResourceLoader: boolean
 ): SkillBuiltinManifestEntry[] {
-  const ids = available.map((skill) => skill.id)
-  const catalog = available
-    .map(
-      (skill) => `- ${skill.id}: ${skill.slug ?? skill.name} — ${skill.description ?? skill.name}`
-    )
-    .join("\n")
   const entries: SkillBuiltinManifestEntry[] = [
     {
       name: LOAD_SKILL_TOOL_NAME,
       description:
-        "Load one Skill available in this send. The id must come from the scoped catalog.\n" +
-        catalog,
+        "Load one Skill listed in the scoped skills catalog for this session. Pass its `skill_id` (and optional `input` when invoking a forked skill). Unscoped skill ids are rejected.",
       jsonSchema: {
         type: "object",
-        properties: { skill_id: { type: "string", enum: ids } },
+        properties: {
+          skill_id: {
+            type: "string",
+            description: "Skill id from the scoped skills catalog.",
+          },
+          input: {
+            type: "string",
+            description: "Optional arguments or task context for the skill.",
+          },
+        },
         required: ["skill_id"],
       },
       pluginId: SKILL_BUILTIN_PLUGIN_ID,
@@ -95,11 +109,14 @@ export function buildProgressiveSkillManifestEntries(
   if (includeResourceLoader) {
     entries.push({
       name: LOAD_SKILL_RESOURCE_TOOL_NAME,
-      description: "Read a paged UTF-8 resource from a Skill listed for this send.",
+      description: "Read a paged UTF-8 resource from a Skill listed in the scoped skills catalog.",
       jsonSchema: {
         type: "object",
         properties: {
-          skill_id: { type: "string", enum: ids },
+          skill_id: {
+            type: "string",
+            description: "Skill id from the scoped skills catalog.",
+          },
           path: { type: "string" },
           offset: { type: "number", minimum: 0 },
           limit: { type: "number", minimum: 1, maximum: 65536 },
@@ -128,15 +145,89 @@ export interface ResolvedSkill {
   content: string
 }
 
+export interface ForkSkillInvocation {
+  skill: Skill
+  renderedContent: string
+  input?: string
+  sessionId: string
+  forkDepth: number
+  forkChain: string[]
+}
+
+export type ForkSkillRunner = (
+  invocation: ForkSkillInvocation
+) => Promise<{ ok: true; text: string; runId?: string } | { ok: false; error: string }>
+
 export interface SkillToolRunDeps {
   listSkillResources?: import("@/lib/skills/runtime-loader").RuntimeLoaderDeps["listResources"]
   recordSkillUsage?: import("@/lib/skills/runtime-loader").RuntimeLoaderDeps["recordUsage"]
+  materializeSkill?: import("@/lib/skills/runtime-loader").RuntimeLoaderDeps["materializeSkill"]
+  /** Runs a `context: fork` skill inside an isolated subagent and returns only its final output. */
+  forkSkill?: ForkSkillRunner
+}
+
+async function resolveLoadedOrForkedSkill(
+  loaderScope: string | SkillLoadScope,
+  loaded: Extract<Awaited<ReturnType<typeof loadSkillForSession>>, { ok: true }>,
+  inputText: string | undefined,
+  deps: SkillToolRunDeps
+): Promise<unknown> {
+  if (loaded.skill?.context !== "fork") {
+    const inputNote =
+      typeof inputText === "string" && inputText.trim().length > 0
+        ? `\n\nCaller-provided input:\n${inputText}`
+        : ""
+    return inputNote ? { ...loaded, content: loaded.content + inputNote } : loaded
+  }
+  const { forkDepth, forkChain } = getSkillLoadForkState(loaderScope)
+  if (forkChain.includes(loaded.skill.id)) {
+    return {
+      ok: false,
+      code: "fork_cycle",
+      error: `Forked skill "${loaded.skill.id}" cannot invoke itself recursively.`,
+    }
+  }
+  if (forkDepth >= MAX_FORK_SKILL_DEPTH) {
+    return {
+      ok: false,
+      code: "fork_depth_exceeded",
+      error: `Forked skill nesting depth limit (${MAX_FORK_SKILL_DEPTH}) reached.`,
+    }
+  }
+  if (!deps.forkSkill) {
+    return {
+      ok: false,
+      code: "fork_unavailable",
+      error: `Skill "${loaded.skill.name}" requires context: fork execution, which is unavailable in this environment.`,
+    }
+  }
+  const sessionId = typeof loaderScope === "string" ? loaderScope : loaderScope.sessionId
+  const forked = await deps.forkSkill({
+    skill: loaded.skill,
+    renderedContent: loaded.content,
+    ...(inputText?.trim() ? { input: inputText.trim() } : {}),
+    sessionId,
+    forkDepth: forkDepth + 1,
+    forkChain: [...forkChain, loaded.skill.id],
+  })
+  if (!forked.ok) {
+    return { ok: false, code: "fork_failed", error: forked.error }
+  }
+  return {
+    ok: true,
+    forked: true,
+    skillId: loaded.skill.id,
+    skillName: loaded.skill.name,
+    ...(forked.runId ? { runId: forked.runId } : {}),
+    content: forked.text,
+  }
 }
 
 /**
  * Execute the Skill tool host-side: resolve the requested skill (built-in
  * catalog first, then custom skills) and return its instructions as text the
- * model follows. Returns an error string when the skill can't be found.
+ * model follows. For `context: fork` skills, runs inside an isolated subagent
+ * and returns only the final output summary.
  */
 export async function runSkillBuiltinTool(
   name: string,
@@ -148,16 +239,23 @@ export async function runSkillBuiltinTool(
     context?.turnId !== undefined || context?.attemptId !== undefined
       ? (context ?? { sessionId: "" })
       : (context?.sessionId ?? "")
+  const runtimeDeps =
+    deps.listSkillResources || deps.materializeSkill
+      ? {
+          listResources:
+            deps.listSkillResources ??
+            (await import("@/lib/skills/runtime-loader")).listRuntimeResources,
+          recordUsage: deps.recordSkillUsage ?? (async () => undefined),
+          ...(deps.materializeSkill ? { materializeSkill: deps.materializeSkill } : {}),
+        }
+      : undefined
   if (name === LOAD_SKILL_TOOL_NAME) {
     const skillId = String(args.skill_id ?? "").trim()
     if (!skillId) return { ok: false, code: "invalid_args", error: "skill_id is required." }
-    const runtimeDeps = deps.listSkillResources
-      ? {
-          listResources: deps.listSkillResources,
-          recordUsage: deps.recordSkillUsage ?? (async () => undefined),
-        }
-      : undefined
-    return loadSkillForSession(loaderScope, skillId, runtimeDeps)
+    const loaded = await loadSkillForSession(loaderScope, skillId, runtimeDeps)
+    if (!loaded.ok) return loaded
+    const inputText = typeof args.input === "string" ? args.input : undefined
+    return resolveLoadedOrForkedSkill(loaderScope, loaded, inputText, deps)
   }
   if (name === LOAD_SKILL_RESOURCE_TOOL_NAME) {
     const skillId = String(args.skill_id ?? "").trim()
@@ -165,12 +263,6 @@ export async function runSkillBuiltinTool(
     if (!skillId || !path) {
       return { ok: false, code: "invalid_args", error: "skill_id and path are required." }
     }
-    const runtimeDeps = deps.listSkillResources
-      ? {
-          listResources: deps.listSkillResources,
-          recordUsage: deps.recordSkillUsage ?? (async () => undefined),
-        }
-      : undefined
     return loadSkillResourceForSession(
       loaderScope,
       skillId,
@@ -183,17 +275,8 @@ export async function runSkillBuiltinTool(
   if (name !== SKILL_TOOL_NAME) return `Error: unknown skill tool: ${name}`
   const key = String(args?.name ?? "").trim()
   if (!key) return "Error: the Skill tool requires a `name` (skill id or name)."
-  const runtimeDeps = deps.listSkillResources
-    ? {
-        listResources: deps.listSkillResources,
-        recordUsage: deps.recordSkillUsage ?? (async () => undefined),
-      }
-    : undefined
   const loaded = await loadSkillForSession(loaderScope, key, runtimeDeps)
   if (!loaded.ok) return loaded
-  const inputNote =
-    typeof args?.input === "string" && args.input.trim().length > 0
-      ? `\n\nCaller-provided input:\n${args.input}`
-      : ""
-  return { ...loaded, content: loaded.content + inputNote }
+  const inputText = typeof args?.input === "string" ? args.input : undefined
+  return resolveLoadedOrForkedSkill(loaderScope, loaded, inputText, deps)
 }

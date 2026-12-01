@@ -122,7 +122,8 @@
       "toolSearch": {
         "label": "延迟加载工具",
         "description": "为此智能体替换应用级延迟加载策略。",
-        "enabled": "启用",
+        "auto": "自动",
+        "enabled": "始终延迟",
         "disabled": "停用",
         "remove": "移除"
       },

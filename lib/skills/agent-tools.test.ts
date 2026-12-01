@@ -1,8 +1,13 @@
 const loadSkillForSessionMock = jest.fn()
 const loadSkillResourceForSessionMock = jest.fn()
+const getSkillLoadForkStateMock = jest.fn((..._args: unknown[]) => ({
+  forkDepth: 0,
+  forkChain: [] as string[],
+}))
 jest.mock("@/lib/skills/runtime-loader", () => ({
   loadSkillForSession: (...args: unknown[]) => loadSkillForSessionMock(...args),
   loadSkillResourceForSession: (...args: unknown[]) => loadSkillResourceForSessionMock(...args),
+  getSkillLoadForkState: (...args: unknown[]) => getSkillLoadForkStateMock(...args),
 }))
 
 import {
@@ -21,9 +26,11 @@ describe("skill-builtin-tools", () => {
   beforeEach(() => {
     loadSkillForSessionMock.mockReset()
     loadSkillResourceForSessionMock.mockReset()
+    getSkillLoadForkStateMock.mockReset()
+    getSkillLoadForkStateMock.mockReturnValue({ forkDepth: 0, forkChain: [] })
   })
 
-  it("builds scoped progressive loader manifests", () => {
+  it("builds static, cache-stable progressive loader manifests without volatile enum or catalog duplication", () => {
     const entries = buildProgressiveSkillManifestEntries(
       [{ id: "s1", slug: "demo", name: "Demo", description: "Does demos" }],
       true
@@ -32,13 +39,19 @@ describe("skill-builtin-tools", () => {
       LOAD_SKILL_TOOL_NAME,
       LOAD_SKILL_RESOURCE_TOOL_NAME,
     ])
+    expect(entries[0].description).not.toContain("Does demos")
     expect(entries[0].jsonSchema).toEqual(
       expect.objectContaining({
         properties: expect.objectContaining({
-          skill_id: expect.objectContaining({ enum: ["s1"] }),
+          skill_id: expect.objectContaining({ type: "string" }),
+          input: expect.objectContaining({ type: "string" }),
         }),
       })
     )
+    expect(
+      (entries[0].jsonSchema as { properties: { skill_id: { enum?: unknown } } }).properties
+        .skill_id.enum
+    ).toBeUndefined()
   })
 
   it("routes load_skill through the session scope", async () => {
@@ -117,5 +130,118 @@ describe("skill-builtin-tools", () => {
     ).toEqual({ ok: false, code: "out_of_scope" })
     expect(await runSkillBuiltinTool(SKILL_TOOL_NAME, {}, deps)).toMatch(/requires a `name`/)
     expect(await runSkillBuiltinTool("other", { name: "x" }, deps)).toMatch(/unknown skill tool/)
+  })
+
+  it("executes context: fork skills through deps.forkSkill and returns only the isolated summary (Q9)", async () => {
+    const forkedSkill = {
+      id: "skill_forked",
+      slug: "audit-repo",
+      name: "Audit Repo",
+      description: "Runs an isolated audit",
+      content: "Inspect every module carefully.",
+      context: "fork" as const,
+      agent: "code-reviewer",
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    loadSkillForSessionMock.mockResolvedValueOnce({
+      ok: true,
+      skill: forkedSkill,
+      resources: [],
+      content: "# Audit Repo\n\nInspect every module carefully.",
+    })
+    const forkSkill = jest.fn(async () => ({
+      ok: true as const,
+      text: "Summary: 0 issues found.",
+      runId: "run_fork_1",
+    }))
+    const out = await runSkillBuiltinTool(
+      LOAD_SKILL_TOOL_NAME,
+      { skill_id: "skill_forked", input: "check lib/skills" },
+      { forkSkill },
+      { sessionId: "sess" }
+    )
+    expect(forkSkill).toHaveBeenCalledWith(
+      expect.objectContaining({
+        skill: forkedSkill,
+        input: "check lib/skills",
+        sessionId: "sess",
+        forkDepth: 1,
+        forkChain: ["skill_forked"],
+      })
+    )
+    expect(out).toEqual({
+      ok: true,
+      forked: true,
+      skillId: "skill_forked",
+      skillName: "Audit Repo",
+      runId: "run_fork_1",
+      content: "Summary: 0 issues found.",
+    })
+  })
+
+  it("blocks context: fork cycles, max nesting depth, and missing fork runners (Q9)", async () => {
+    const forkedSkill = {
+      id: "skill_forked",
+      slug: "audit-repo",
+      name: "Audit Repo",
+      content: "body",
+      context: "fork" as const,
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    // Cycle guard
+    loadSkillForSessionMock.mockResolvedValueOnce({
+      ok: true,
+      skill: forkedSkill,
+      resources: [],
+      content: "body",
+    })
+    getSkillLoadForkStateMock.mockReturnValueOnce({ forkDepth: 1, forkChain: ["skill_forked"] })
+    await expect(
+      runSkillBuiltinTool(
+        LOAD_SKILL_TOOL_NAME,
+        { skill_id: "skill_forked" },
+        {},
+        { sessionId: "s" }
+      )
+    ).resolves.toMatchObject({ ok: false, code: "fork_cycle" })
+
+    // Depth guard
+    loadSkillForSessionMock.mockResolvedValueOnce({
+      ok: true,
+      skill: forkedSkill,
+      resources: [],
+      content: "body",
+    })
+    getSkillLoadForkStateMock.mockReturnValueOnce({
+      forkDepth: 3,
+      forkChain: ["a", "b", "c"],
+    })
+    await expect(
+      runSkillBuiltinTool(
+        LOAD_SKILL_TOOL_NAME,
+        { skill_id: "skill_forked" },
+        {},
+        { sessionId: "s" }
+      )
+    ).resolves.toMatchObject({ ok: false, code: "fork_depth_exceeded" })
+
+    // Missing fork runner
+    loadSkillForSessionMock.mockResolvedValueOnce({
+      ok: true,
+      skill: forkedSkill,
+      resources: [],
+      content: "body",
+    })
+    getSkillLoadForkStateMock.mockReturnValueOnce({ forkDepth: 0, forkChain: [] })
+    await expect(
+      runSkillBuiltinTool(
+        LOAD_SKILL_TOOL_NAME,
+        { skill_id: "skill_forked" },
+        {},
+        { sessionId: "s" }
+      )
+    ).resolves.toMatchObject({ ok: false, code: "fork_unavailable" })
   })
 })

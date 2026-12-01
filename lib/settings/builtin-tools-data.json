@@ -155,28 +155,28 @@
           "descriptionKey": "tools.coreEdit",
           "riskLevel": "medium",
           "requiresApproval": true,
-          "alwaysLoad": false
+          "alwaysLoad": true
         },
         {
           "name": "multi_edit",
           "descriptionKey": "tools.coreMultiEdit",
           "riskLevel": "medium",
           "requiresApproval": true,
-          "alwaysLoad": false
+          "alwaysLoad": true
         },
         {
           "name": "write",
           "descriptionKey": "tools.coreWrite",
           "riskLevel": "medium",
           "requiresApproval": true,
-          "alwaysLoad": false
+          "alwaysLoad": true
         },
         {
           "name": "bash",
           "descriptionKey": "tools.coreBash",
           "riskLevel": "high",
           "requiresApproval": true,
-          "alwaysLoad": false
+          "alwaysLoad": true
         },
         {
           "name": "verification_batch",
@@ -190,14 +190,14 @@
           "descriptionKey": "tools.coreTodoWrite",
           "riskLevel": "low",
           "requiresApproval": false,
-          "alwaysLoad": true
+          "alwaysLoad": false
         },
         {
           "name": "bash_output",
           "descriptionKey": "tools.coreBashOutput",
           "riskLevel": "low",
           "requiresApproval": false,
-          "alwaysLoad": true
+          "alwaysLoad": false
         },
         {
           "name": "kill_shell",
@@ -218,35 +218,35 @@
           "descriptionKey": "tools.coreApplyPatch",
           "riskLevel": "medium",
           "requiresApproval": true,
-          "alwaysLoad": false
+          "alwaysLoad": true
         },
         {
           "name": "TaskCreate",
           "descriptionKey": "tools.coreTaskCreate",
           "riskLevel": "low",
           "requiresApproval": false,
-          "alwaysLoad": true
+          "alwaysLoad": false
         },
         {
           "name": "TaskGet",
           "descriptionKey": "tools.coreTaskGet",
           "riskLevel": "low",
           "requiresApproval": false,
-          "alwaysLoad": true
+          "alwaysLoad": false
         },
         {
           "name": "TaskList",
           "descriptionKey": "tools.coreTaskList",
           "riskLevel": "low",
           "requiresApproval": false,
-          "alwaysLoad": true
+          "alwaysLoad": false
         },
         {
           "name": "TaskUpdate",
           "descriptionKey": "tools.coreTaskUpdate",
           "riskLevel": "low",
           "requiresApproval": false,
-          "alwaysLoad": true
+          "alwaysLoad": false
         },
         {
           "name": "list_shells",
@@ -260,21 +260,21 @@
           "descriptionKey": "tools.coreMonitor",
           "riskLevel": "high",
           "requiresApproval": true,
-          "alwaysLoad": true
+          "alwaysLoad": false
         },
         {
           "name": "monitor_cancel",
           "descriptionKey": "tools.coreMonitorCancel",
           "riskLevel": "low",
           "requiresApproval": false,
-          "alwaysLoad": true
+          "alwaysLoad": false
         },
         {
           "name": "monitor_list",
           "descriptionKey": "tools.coreMonitorList",
           "riskLevel": "low",
           "requiresApproval": false,
-          "alwaysLoad": true
+          "alwaysLoad": false
         }
       ]
     },

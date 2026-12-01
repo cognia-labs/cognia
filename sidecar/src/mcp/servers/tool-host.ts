@@ -499,7 +499,9 @@ export function createToolHostManager({
     try {
       await active.ready
       if (active.closing) throw new Error("Cognia tool host was closed during startup")
-      const sendOptions = input.sendOptions
+      // Clone caller sendOptions so sandbox/server-specific overrides never mutate
+      // the caller's object in place across servers or retries.
+      const sendOptions = { ...input.sendOptions }
       active.contentSafety = sendOptions.contentSafety
       if (active.sandboxAgentId && active.sandboxAgentId !== input.sandboxAgentId)
         throw new Error("Cognia tool host belongs to another sandbox agent")
@@ -510,7 +512,7 @@ export function createToolHostManager({
         // builtins would bypass its execution admission and are never exposed.
         if (!hostRpc || !input.sandboxAgentId || input.sandboxAgentId.length > 256)
           throw new Error("Sandbox hosted services are unavailable")
-        sendOptions.builtinTools = {}
+        sendOptions.builtinTools = undefined
         sendOptions.planTools = false
         active.sandboxAgentId = input.sandboxAgentId
         active.deferSandbox = Boolean(input.deferSandbox)
@@ -689,7 +691,7 @@ export function createToolHostManager({
         [SERVERS[0]]: buildTools({ ...common, sendOptions: { ...sendOptions, pluginTools: [] } }),
         [SERVERS[1]]: buildTools({
           ...common,
-          sendOptions: { ...sendOptions, builtinTools: {}, planTools: false },
+          sendOptions: { ...sendOptions, builtinTools: undefined, planTools: false },
         }),
       }
       active.paused = false

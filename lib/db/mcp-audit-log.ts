@@ -12,6 +12,7 @@
  * rows also expire after 30 days.
  */
 
+import Dexie from "dexie"
 import type { McpAuditLogRow } from "@/types/external-bridge"
 import { getDb } from "./schema"
 
@@ -66,10 +67,12 @@ export async function listMcpAuditLog(filter?: {
   limit?: number
 }): Promise<McpAuditLogRow[]> {
   const db = getDb()
-  let coll = db.mcpAuditLog.orderBy("ts").reverse()
-  if (filter?.tool) {
-    coll = coll.filter((r) => r.tool === filter.tool)
-  }
+  let coll = filter?.tool
+    ? db.mcpAuditLog
+        .where("[tool+ts]")
+        .between([filter.tool, Dexie.minKey], [filter.tool, Dexie.maxKey], true, true)
+        .reverse()
+    : db.mcpAuditLog.orderBy("ts").reverse()
   if (filter?.deniedOnly) {
     coll = coll.filter((r) => r.allowed === false)
   }

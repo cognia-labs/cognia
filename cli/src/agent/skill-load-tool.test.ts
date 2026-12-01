@@ -53,12 +53,17 @@ const resources: SkillResource[] = [
 ]
 
 describe("buildLoadSkillSchema / manifest", () => {
-  it("constrains skill_id to the known ids when available", () => {
+  it("keeps skill_id as a static string schema without volatile enums", () => {
     const schema = buildLoadSkillSchema([
       { id: "a", name: "A" },
       { id: "b", name: "B" },
-    ]) as { properties: { skill_id: { enum?: string[] } }; required: string[] }
-    expect(schema.properties.skill_id.enum).toEqual(["a", "b"])
+    ]) as {
+      properties: { skill_id: { type: string; enum?: string[] }; input?: { type: string } }
+      required: string[]
+    }
+    expect(schema.properties.skill_id.type).toBe("string")
+    expect(schema.properties.skill_id.enum).toBeUndefined()
+    expect(schema.properties.input?.type).toBe("string")
     expect(schema.required).toEqual(["skill_id"])
   })
 
@@ -69,16 +74,19 @@ describe("buildLoadSkillSchema / manifest", () => {
     expect(schema.properties.skill_id.enum).toBeUndefined()
   })
 
-  it("manifest lists the skills in the description", () => {
+  it("manifest stays compact and static without duplicating the system prompt catalog", () => {
     const entry = buildLoadSkillManifestEntry([
       { id: "deep-research", name: "Deep Research", description: "Fan out" },
     ])
     expect(entry.name).toBe(LOAD_SKILL_TOOL_NAME)
-    expect(entry.description).toContain("deep-research: Fan out")
+    expect(entry.description).toContain("skills catalog")
+    expect(entry.description).not.toContain("deep-research: Fan out")
   })
 
-  it("manifest description falls back to a generic line with no skills", () => {
-    expect(buildLoadSkillManifestEntry([]).description).not.toContain("Available skills:")
+  it("manifest description stays identical regardless of skill list length", () => {
+    expect(buildLoadSkillManifestEntry([]).description).toBe(
+      buildLoadSkillManifestEntry([{ id: "a", name: "A", description: "desc" }]).description
+    )
   })
 
   it("advertises both scoped read-only loaders", () => {
@@ -89,23 +97,21 @@ describe("buildLoadSkillSchema / manifest", () => {
     ).toEqual([LOAD_SKILL_TOOL_NAME, LOAD_SKILL_RESOURCE_TOOL_NAME])
   })
 
-  it("allows injected builtin resource identities without adding them to the progressive body catalog", () => {
+  it("keeps both body and resource schemas static across skill sets (scope is enforced at call time)", () => {
     const entries = buildLoadSkillManifestEntries(
       [{ id: "skill_builtin_ocr_extraction", name: "OCR" }],
       ["skill_builtin_workflow_authoring"]
     )
-    const body = entries[0].jsonSchema as { properties: { skill_id: { enum: string[] } } }
-    const resource = entries[1].jsonSchema as { properties: { skill_id: { enum: string[] } } }
-    expect(body.properties.skill_id.enum).toEqual(["skill_builtin_ocr_extraction"])
-    expect(resource.properties.skill_id.enum).toEqual(
-      expect.arrayContaining([
-        "skill_builtin_ocr_extraction",
-        "builtin:ocr-extraction",
-        "skill_builtin_workflow_authoring",
-        "builtin:workflow-authoring",
-      ])
-    )
-    expect(resource.properties.skill_id.enum).not.toContain("builtin:github-delivery")
+    const body = entries[0].jsonSchema as {
+      properties: { skill_id: { type: string; enum?: string[] } }
+    }
+    const resource = entries[1].jsonSchema as {
+      properties: { skill_id: { type: string; enum?: string[] } }
+    }
+    expect(body.properties.skill_id.type).toBe("string")
+    expect(body.properties.skill_id.enum).toBeUndefined()
+    expect(resource.properties.skill_id.type).toBe("string")
+    expect(resource.properties.skill_id.enum).toBeUndefined()
   })
 
   it("keeps the resource id schema open when catalog metadata lookup degrades", () => {
@@ -207,5 +213,38 @@ describe("handleCliLoadSkill", () => {
       content: "Verify",
       nextOffset: 6,
     })
+  })
+
+  it("forks context: fork skills through deps.forkSkill and enforces cycle/depth guards (Q9)", async () => {
+    registerCliSkillLoadContext("sess-1", {
+      allowedSkillIds: ["deep-research"],
+      get: async () => skill({ context: "fork", agent: "researcher" }),
+      listResources: async () => [],
+      forkDepth: 0,
+      forkChain: [],
+    })
+    const forkSkill = jest.fn(async () => ({ ok: true as const, text: "Fork summary" }))
+    const okRes = await handleCliLoadSkill(
+      req({ skill_id: "deep-research", input: "analyze repo" }),
+      { forkSkill }
+    )
+    expect(forkSkill).toHaveBeenCalledWith(
+      expect.objectContaining({
+        input: "analyze repo",
+        forkDepth: 1,
+        forkChain: ["deep-research"],
+      })
+    )
+    expect(okRes.result).toMatchObject({ ok: true, forked: true, content: "Fork summary" })
+
+    registerCliSkillLoadContext("sess-1", {
+      allowedSkillIds: ["deep-research"],
+      get: async () => skill({ context: "fork" }),
+      listResources: async () => [],
+      forkDepth: 1,
+      forkChain: ["deep-research"],
+    })
+    const cycleRes = await handleCliLoadSkill(req({ skill_id: "deep-research" }), { forkSkill })
+    expect(cycleRes.result).toMatchObject({ ok: false, code: "fork_cycle" })
   })
 })

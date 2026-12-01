@@ -19,7 +19,15 @@ import type { ToolSearchRuntimeConfig } from "@cognia/agent-config-types"
 import { ChipInput } from "@/components/settings/gateway/shared/chip-input"
 import { InheritSelect } from "./inherit-select"
 
-type ToolSearchChoice = "enabled" | "disabled"
+type ToolSearchChoice = "auto" | "enabled" | "disabled"
+
+function choiceOf(value: ToolSearchRuntimeConfig | undefined): ToolSearchChoice | undefined {
+  if (value === undefined) return undefined
+  if (value.mode === "auto") return "auto"
+  if (value.mode === "on") return "enabled"
+  if (value.mode === "off") return "disabled"
+  return value.enabled ? "enabled" : "disabled"
+}
 
 export interface ToolSearchOverrideProps {
   value: ToolSearchRuntimeConfig | undefined
@@ -29,6 +37,7 @@ export interface ToolSearchOverrideProps {
 export function ToolSearchOverride({ value, onChange }: ToolSearchOverrideProps) {
   const t = useTranslations("settings.characters.editor.advanced.toolSearch")
   const tCard = useTranslations("settings.agentRuntimeSection.toolSearch")
+  const choice = choiceOf(value)
 
   return (
     <div className="space-y-2" data-testid="agent-override-tool-search">
@@ -36,24 +45,32 @@ export function ToolSearchOverride({ value, onChange }: ToolSearchOverrideProps)
         id="agent-override-tool-search"
         label={t("label")}
         description={t("description")}
-        value={value === undefined ? undefined : value.enabled ? "enabled" : "disabled"}
+        value={choice}
         options={[
+          { value: "auto", label: t("auto") },
           { value: "enabled", label: t("enabled") },
           { value: "disabled", label: t("disabled") },
         ]}
-        // Pins survive an enabled ↔ disabled flip, so turning deferral back on
-        // restores the resident set the user already chose.
-        onChange={(choice) =>
-          onChange(choice === undefined ? undefined : { ...value, enabled: choice === "enabled" })
+        // Pins survive mode switches so re-enabling restores the resident set.
+        onChange={(next) =>
+          onChange(
+            next === undefined
+              ? undefined
+              : {
+                  ...value,
+                  mode: next === "auto" ? "auto" : next === "enabled" ? "on" : "off",
+                  enabled: next === "enabled",
+                }
+          )
         }
       />
-      {value?.enabled && (
+      {choice && choice !== "disabled" && (
         <Surface className="space-y-3 rounded-md border bg-background p-2">
           <div className="space-y-1">
             <Label className="text-xs">{tCard("serversLabel")}</Label>
             <p className="text-[10px] text-muted-foreground">{tCard("serversHelp")}</p>
             <ChipInput
-              values={value.alwaysLoadServers ?? []}
+              values={value?.alwaysLoadServers ?? []}
               onCommit={(next) =>
                 onChange({ ...value, alwaysLoadServers: next.length > 0 ? next : undefined })
               }
@@ -67,7 +84,7 @@ export function ToolSearchOverride({ value, onChange }: ToolSearchOverrideProps)
             <Label className="text-xs">{tCard("toolsLabel")}</Label>
             <p className="text-[10px] text-muted-foreground">{tCard("toolsHelp")}</p>
             <ChipInput
-              values={value.alwaysLoadTools ?? []}
+              values={value?.alwaysLoadTools ?? []}
               onCommit={(next) =>
                 onChange({ ...value, alwaysLoadTools: next.length > 0 ? next : undefined })
               }

@@ -1229,6 +1229,7 @@
       "affinity-pin": "会话亲和",
       "alias-match": "已匹配别名策略",
       "auto-category-fit": "任务类别别名匹配",
+      "auto-no-candidates-fallback": "无 Auto 候选时的回退",
       "auto-task-fit": "自动任务适配",
       "budget-exceeded": "超出预算限制",
       "capability-required": "缺少必需能力",

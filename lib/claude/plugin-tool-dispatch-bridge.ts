@@ -69,6 +69,28 @@ export function abortPluginToolCallsForSession(
   }
 }
 
+/** Cancel one specific in-flight plugin tool call identified by `toolUseId`. */
+export function abortPluginToolCall(
+  sessionId: string,
+  toolUseId: string,
+  reason: string,
+  remoteExecutionContext?: RemoteExecutionContext
+): void {
+  for (const state of subscriptions.values()) {
+    for (const { request, controller } of state.inFlight.values()) {
+      const remote = request.remoteExecutionContext
+      if (request.sessionId !== sessionId || request.toolUseId !== toolUseId) continue
+      if (
+        remote?.hostId !== remoteExecutionContext?.hostId ||
+        remote?.originDeviceId !== remoteExecutionContext?.originDeviceId ||
+        remote?.generation !== remoteExecutionContext?.generation
+      )
+        continue
+      controller.abort(reason)
+    }
+  }
+}
+
 async function execute(
   request: PluginToolExecRequest,
   owner: PluginToolDispatchBridgeDeps,

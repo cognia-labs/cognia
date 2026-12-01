@@ -4,6 +4,7 @@
  */
 
 import { registerComponent, unregisterComponent } from "@/lib/a2ui/catalog"
+import { flushPendingPersistWrites } from "@/stores/persist-storage"
 import { act } from "@testing-library/react"
 import {
   __resetA2UISurfacePersistenceForTesting,
@@ -71,6 +72,8 @@ describe("useA2UIStore", () => {
     act(() => {
       useA2UIStore.getState().reset()
     })
+    flushPendingPersistWrites()
+    localStorage.clear()
   })
 
   describe("Dexie surface persistence", () => {
@@ -1585,6 +1588,7 @@ describe("useA2UIStore", () => {
         }
       })
 
+      flushPendingPersistWrites()
       const raw = localStorage.getItem("cognia-a2ui-surfaces")
       expect(raw).toBeTruthy()
       expect(Object.keys(JSON.parse(raw as string).state.surfaces)).toHaveLength(5)
@@ -1604,6 +1608,7 @@ describe("useA2UIStore", () => {
         }
       })
 
+      flushPendingPersistWrites()
       expect(
         Object.keys(
           JSON.parse(localStorage.getItem("cognia-a2ui-surfaces") as string).state.surfaces
@@ -1634,6 +1639,7 @@ describe("useA2UIStore", () => {
 
       // partialize output is the ONLY durable copy — it must carry the heavy
       // data, otherwise the surface rehydrates empty and never becomes ready.
+      flushPendingPersistWrites()
       const raw = localStorage.getItem("cognia-a2ui-surfaces")
       expect(raw).toBeTruthy()
       const persistedSurface = JSON.parse(raw as string).state.surfaces["surface-1"]

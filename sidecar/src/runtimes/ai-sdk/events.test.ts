@@ -47,6 +47,24 @@ test("emits a system init message before the first content event", () => {
   assert.equal(out[1]!.event!.type, "message_start")
 })
 
+test("unwraps call_deferred_tool into the real restored tool name and arguments", () => {
+  const adapter = createEventAdapter({
+    ...baseCtx(),
+    toolNameAliases: new Map([["ocr_extract", "ocr.extract"]]),
+  })
+  const frames = adapter.handle({
+    type: "tool-call",
+    toolCallId: "tc-deferred-1",
+    toolName: "call_deferred_tool",
+    input: { tool_name: "ocr_extract", arguments: { file: "invoice.png" } },
+  })
+  const assistant = frames.find((f) => f.type === "assistant")!
+  const toolUse = assistant.message!.content.find((b) => b.type === "tool_use")!
+  assert.equal(toolUse.id, "tc-deferred-1")
+  assert.equal(toolUse.name, "ocr.extract")
+  assert.deepEqual(toolUse.input, { file: "invoice.png" })
+})
+
 test("text/reasoning deltas stream as message_start + content_block_delta frames", () => {
   const adapter = createEventAdapter(baseCtx())
   const first = adapter.handle({ type: "text-delta", text: "Hel" })

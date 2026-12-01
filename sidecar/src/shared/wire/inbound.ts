@@ -51,12 +51,34 @@ export interface SendOptions {
   toolSurface?: string
   systemPrompt?: unknown
   appendSystemPrompt?: unknown
+  dynamicSystemPrompt?: string
+  /** Per-turn volatile turn-level context (e.g. contextual skills) delivered on the user turn side. */
+  dynamicTurnContext?: string
   agents?: Record<string, AgentDefinition>
   subagentRuntime?: AgentSubagentRuntimeOptions
   runtimeExtensions?: AgentLocalExtensionRef[]
   toolPermissionRules?: AgentQualifiedToolPermissionRule[]
   /** Per-server MCP tool allowlists (server key → bare tool names). */
   mcpToolAllowlist?: Record<string, string[]>
+  /** Per-server MCP glob deny patterns (server key → bare tool patterns). */
+  disallowedMcpToolPatterns?: Record<string, string[]>
+  /** Cached tool metadata per MCP server for lazy connection of deferred servers. */
+  mcpCachedTools?: Record<
+    string,
+    Array<{
+      name: string
+      description?: string
+      inputSchema?: unknown
+      outputSchema?: unknown
+      annotations?: {
+        title?: string
+        readOnlyHint?: boolean
+        destructiveHint?: boolean
+        idempotentHint?: boolean
+        openWorldHint?: boolean
+      }
+    }>
+  >
   pluginTools?: readonly {
     name: string
     description?: string
@@ -158,6 +180,7 @@ export interface SendOptions {
     optical?: import("./optical-options.ts").OpticalCompactionOptions
   }
   toolSearchEnabled?: boolean
+  toolSearchMode?: "auto" | "on" | "off"
   alwaysLoadServers?: string[]
   alwaysLoadTools?: string[]
   includePartialMessages?: boolean

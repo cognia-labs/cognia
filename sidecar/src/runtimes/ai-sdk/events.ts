@@ -42,6 +42,7 @@ import type {
 import { randomUUID } from "node:crypto"
 import { normalizeUsageBlock } from "../../providers/usage-normalize.ts"
 import { restoreToolName } from "../../policy/tool-catalog/model-names.ts"
+import { AI_SDK_CALL_DEFERRED_TOOL_NAME } from "../../tools/adapters/ai-sdk-tool-search.ts"
 
 function isRawAnalysis(event: AiStreamEvent) {
   return event?.providerMetadata?.cognia?.reasoningSource === "raw-analysis"
@@ -142,6 +143,35 @@ export function createEventAdapter(ctx: EventAdapterContext) {
           ? event.toolCall.toolName
           : fallback
     return restoreToolName(ctx.toolNameAliases, raw)
+  }
+
+  /**
+   * Unwrap `call_deferred_tool({ tool_name, arguments })` so UI transcripts
+   * display the real target tool name and arguments instead of the proxy wrapper.
+   */
+  function unwrapDeferredCall(
+    name: string,
+    input: unknown
+  ): { name: string; input: Record<string, unknown> } {
+    const obj =
+      input && typeof input === "object" && !Array.isArray(input)
+        ? (input as Record<string, unknown>)
+        : {}
+    if (
+      name === AI_SDK_CALL_DEFERRED_TOOL_NAME &&
+      typeof obj.tool_name === "string" &&
+      obj.tool_name.trim().length > 0
+    ) {
+      const innerArgs =
+        obj.arguments && typeof obj.arguments === "object" && !Array.isArray(obj.arguments)
+          ? (obj.arguments as Record<string, unknown>)
+          : {}
+      return {
+        name: restoreToolName(ctx.toolNameAliases, obj.tool_name.trim()),
+        input: innerArgs,
+      }
+    }
+    return { name, input: obj }
   }
 
   function upsertToolUse(block: EventBlock) {
@@ -412,11 +442,12 @@ export function createEventAdapter(ctx: EventAdapterContext) {
       // stay stuck on "input-streaming" (and later snapshots would keep
       // re-asserting it) when the provider never follows up with a
       // tool-call / tool-input-available finalizer.
+      const unwrapped = unwrapDeferredCall(prior.name, prior.input ?? {})
       upsertToolUse({
         type: "tool_use",
         id,
-        name: prior.name,
-        input: prior.input ?? {},
+        name: unwrapped.name,
+        input: unwrapped.input,
         ...getToolMetadata(event),
       })
       out.push(buildAssistantSnapshot())
@@ -425,11 +456,12 @@ export function createEventAdapter(ctx: EventAdapterContext) {
     "tool-input-available": (event, out) => {
       activeBlockKind = "tool_use"
       const id = getToolCallId(event) ?? randomUUID()
+      const unwrapped = unwrapDeferredCall(getToolName(event), getToolInput(event))
       upsertToolUse({
         type: "tool_use",
         id,
-        name: getToolName(event),
-        input: getToolInput(event),
+        name: unwrapped.name,
+        input: unwrapped.input,
         ...getToolMetadata(event),
       })
       streamedToolInputs.delete(id)
@@ -448,11 +480,15 @@ export function createEventAdapter(ctx: EventAdapterContext) {
       activeBlockKind = "tool_use"
       const id = getToolCallId(event) ?? randomUUID()
       const prior = streamedToolInputs.get(id)
+      const unwrapped = unwrapDeferredCall(
+        getToolName(event, prior?.name ?? "unknown"),
+        getToolInput(event, prior?.input ?? {})
+      )
       upsertToolUse({
         type: "tool_use",
         id,
-        name: getToolName(event, prior?.name ?? "unknown"),
-        input: getToolInput(event, prior?.input ?? {}),
+        name: unwrapped.name,
+        input: unwrapped.input,
         ...getToolMetadata(event),
       })
       streamedToolInputs.delete(id)

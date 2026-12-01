@@ -31,6 +31,7 @@ import type { DbLike } from "../db/snapshot"
 import {
   buildCliSubagentToolManifest,
   clearCliSubagentContext,
+  createCliForkSkillRunner,
   getCliSubagentContext,
   handleCliDispatchAgent,
   makeCliPluginToolHandle,
@@ -1131,5 +1132,69 @@ describe("live-output wiring, display colour", () => {
     await handleCliDispatchAgent(req({ subagentId: "scout", prompt: "x" }))
     expect(liveId).not.toBe("")
     expect(getLiveSubagent(liveId)?.color).toBe("cyan")
+  })
+})
+
+// A `context: fork` skill without `agent:` inherited the whole session's tools,
+// its own `allowed-tools` ignored; with an agent, the agent's tools replaced
+// the session's allowlist instead of narrowing it.
+describe("createCliForkSkillRunner tool scope", () => {
+  const skill = (allowedTools?: string[], agentName?: string) =>
+    ({
+      id: "sk1",
+      slug: "review",
+      name: "Review",
+      description: "review",
+      content: "Review it.",
+      ...(allowedTools ? { allowedTools } : {}),
+      ...(agentName ? { agent: agentName } : {}),
+    }) as never
+
+  async function forkWith(
+    ctxOverrides: Partial<CliSubagentDispatchContext>,
+    forkSkill: unknown
+  ): Promise<Record<string, unknown>> {
+    const run = jest.fn(async () => ({ text: "forked" }))
+    registerCliSubagentContext("fork-s", makeCtx({ ...ctxOverrides, run }))
+    try {
+      const runner = createCliForkSkillRunner("fork-s")!
+      const result = await runner({
+        skill: forkSkill,
+        renderedContent: "Review it.",
+        input: "",
+        forkDepth: 1,
+        forkChain: ["sk1"],
+      } as never)
+      expect(result).toMatchObject({ ok: true })
+      return (run.mock.calls[0] as unknown[])[0] as Record<string, unknown>
+    } finally {
+      clearCliSubagentContext("fork-s")
+    }
+  }
+
+  // Without `agent:` the fork used to run with the parent session's whole
+  // tool scope, ignoring the skill's own `allowed-tools`.
+  it("limits the fork to the skill's allowed-tools without an agent", async () => {
+    const forkDef = await forkWith({}, skill(["Read", "Grep"]))
+    expect(forkDef.tools).toEqual(["Read", "Grep"])
+  })
+
+  it("prefers the skill's allowed-tools over its agent's tools, as the desktop does", async () => {
+    const reviewer = agent("reviewer", "reviews code")
+    reviewer.def = { ...reviewer.def, tools: ["Read", "Bash"] }
+    const forkDef = await forkWith({ agents: [reviewer] }, skill(["Read", "Grep"], "reviewer"))
+    expect(forkDef.tools).toEqual(["Read", "Grep"])
+  })
+
+  it("falls back to its agent's tools when the skill names none", async () => {
+    const reviewer = agent("reviewer", "reviews code")
+    reviewer.def = { ...reviewer.def, tools: ["Read", "Bash"] }
+    const forkDef = await forkWith({ agents: [reviewer] }, skill(undefined, "reviewer"))
+    expect(forkDef.tools).toEqual(["Read", "Bash"])
+  })
+
+  it("runs without a restriction of its own when neither names tools", async () => {
+    const forkDef = await forkWith({}, skill())
+    expect(forkDef).not.toHaveProperty("tools")
   })
 })

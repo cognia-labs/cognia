@@ -27,6 +27,18 @@ export const CLAUDE_TOOL_NAME_BY_COGNIA_BARE: Readonly<Record<string, string>> =
 })
 
 /**
+ * Host-routed Cognia tools on `cognia-plugin-tools` whose Claude-Code canonical
+ * names are `WebSearch` / `WebFetch`. Keeping this narrower than the full
+ * built-in alias table ensures a third-party plugin tool named `read` is never
+ * conflated with the built-in `Read` alias, while an explicit deny or allow of
+ * `WebSearch` / `WebFetch` governs Cognia's web tools consistently.
+ */
+export const CLAUDE_PLUGIN_TOOL_NAME_BY_BARE: Readonly<Record<string, string>> = Object.freeze({
+  web_search: "WebSearch",
+  web_fetch: "WebFetch",
+})
+
+/**
  * Decide whether a tool with the given candidate allow-names passes the
  * `allowedTools` whitelist. An absent/empty whitelist means "no restriction"
  * (every enabled tool is exposed). A non-empty whitelist exposes a tool only
@@ -46,7 +58,12 @@ export function passesAllowList(
 /** One identity set for both admission and exclusion on every tool server. */
 export function toolNameCandidates(bare: string, server: string): string[] {
   const candidates = [bare, `mcp__${server}__${bare}`]
-  const alias = server === BUILTIN_SERVER_NAME ? CLAUDE_TOOL_NAME_BY_COGNIA_BARE[bare] : undefined
+  const alias =
+    server === BUILTIN_SERVER_NAME
+      ? CLAUDE_TOOL_NAME_BY_COGNIA_BARE[bare]
+      : server === "cognia-plugin-tools"
+        ? CLAUDE_PLUGIN_TOOL_NAME_BY_BARE[bare]
+        : undefined
   if (alias) candidates.push(alias)
   return candidates
 }

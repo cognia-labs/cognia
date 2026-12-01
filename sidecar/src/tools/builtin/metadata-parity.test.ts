@@ -71,6 +71,33 @@ test("every emitted def is either in metadata or a known non-metadata signal too
   }
 })
 
+test("alwaysLoad flags in builtin-tools-data.json match runtime tool definitions with zero drift", () => {
+  const withOptional = collectCogniaToolDefs({
+    enabled: ALL_ENABLED,
+    readTracker: fakeReadTracker,
+    lspResolver: fakeLspResolver,
+    codeGraphResolver: fakeCodeGraphResolver,
+    dispatchPath: "ai-sdk",
+    verificationBudget: {
+      snapshot: () => ({ enabled: true }),
+      reserveBatch: () => undefined,
+    } as never,
+    authorizeVerificationCommand: async (input: unknown) => input,
+  })
+  const byName = new Map(withOptional.map((def) => [def.name, def]))
+  for (const category of data.categories) {
+    for (const meta of category.tools) {
+      const def = byName.get(meta.name)
+      assert.ok(def, `missing runtime def for ${meta.name}`)
+      assert.equal(
+        def.alwaysLoad === true,
+        meta.alwaysLoad === true,
+        `alwaysLoad drift for ${category.id}.${meta.name}: runtime=${def.alwaysLoad === true} metadata=${meta.alwaysLoad === true}`
+      )
+    }
+  }
+})
+
 test("READ_ONLY_TOOL_NAMES is exactly the set of requiresApproval===false tools", () => {
   const expected = new Set(
     data.categories.flatMap((c) =>

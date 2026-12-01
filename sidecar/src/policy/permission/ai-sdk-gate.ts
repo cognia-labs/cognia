@@ -160,7 +160,18 @@ export type ToolPermissionGate = (
   toolName: string,
   input: unknown,
   signal?: AbortSignal,
-  validateInput?: (input: unknown) => unknown
+  validateInput?: (input: unknown) => unknown,
+  meta?: {
+    title?: string
+    description?: string
+    annotations?: {
+      title?: string
+      readOnlyHint?: boolean
+      destructiveHint?: boolean
+      idempotentHint?: boolean
+      openWorldHint?: boolean
+    }
+  }
 ) => Promise<unknown>
 
 /**
@@ -221,7 +232,7 @@ export function createToolPermissionGate({
   )
 
   if (sendOptions) personalEgressState(sendOptions)
-  return async function gate(toolName, input, signal, validateInput) {
+  return async function gate(toolName, input, signal, validateInput, meta) {
     if (personalToolDenied(toolName, sendOptions ?? {})) throw new Error(PERSONAL_EGRESS_DENIAL)
     // No Host channel, no trust check, and no extra tick before the call runs.
     if (trustGate) {
@@ -246,6 +257,7 @@ export function createToolPermissionGate({
         perCallApproval,
         toolPermissionRules: sendOptions?.toolPermissionRules,
         mcpToolAllowlist: sendOptions?.mcpToolAllowlist,
+        disallowedMcpToolPatterns: sendOptions?.disallowedMcpToolPatterns,
         profile,
         pluginClasses,
         sandboxAttested,
@@ -318,7 +330,10 @@ export function createToolPermissionGate({
       sessionId,
       requestId,
       toolName,
-      displayName: toolName,
+      displayName: meta?.title?.trim() || toolName,
+      ...(meta?.title?.trim() ? { title: meta.title.trim() } : {}),
+      ...(meta?.description?.trim() ? { description: meta.description.trim() } : {}),
+      ...(meta?.annotations ? { toolAnnotations: meta.annotations } : {}),
       input: candidate,
       ...(requiresPerCallApproval(toolName, approvalRequired) ? { requiresApproval: true } : {}),
       ...(alwaysAsk || requiresPerCallApproval(toolName, perCallApproval)

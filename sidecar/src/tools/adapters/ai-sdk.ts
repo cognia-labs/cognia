@@ -37,6 +37,7 @@ import { createDoomLoopGuard } from "../../policy/doom-loop.ts"
 import { prepareModelToolOutput as assertModelSafeToolOutput } from "../../policy/content-safety.ts"
 import { assertSafeToolDefinitions } from "@cognia/content-safety"
 import { markAiSdkToolSource } from "./ai-sdk-tool-search.ts"
+import { CORE_ALWAYS_LOAD_HOST_TOOLS } from "../../policy/tool-search.ts"
 import { builtinToModelOutput, callToolResultToText, hasRichContentBlock } from "./ai-sdk-output.ts"
 import { passesToolLists } from "./allow-list.ts"
 import type { ToolDefinition } from "../kernel/define.ts"
@@ -667,7 +668,10 @@ export function buildAiSdkTools({
               attemptId: sendOptions.execution?.identity?.attemptId,
             })),
         }),
-        { serverName: PLUGIN_TOOLS_SERVER_NAME }
+        {
+          serverName: PLUGIN_TOOLS_SERVER_NAME,
+          alwaysLoad: CORE_ALWAYS_LOAD_HOST_TOOLS.has(manifest.name),
+        }
       )
       toolPolicyNames.set(
         tools[manifest.name]!,

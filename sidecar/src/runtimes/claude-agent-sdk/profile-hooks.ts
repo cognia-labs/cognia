@@ -28,7 +28,11 @@ import type { HookCallbackMatcher } from "@anthropic-ai/claude-agent-sdk"
 
 import type { ApprovalAnswer } from "../../policy/permission/approval.ts"
 import type { PermissionSendOptions } from "../../policy/permission/ladder.ts"
-import { mcpToolAllowlistDenies, toolPermissionDecision } from "../../policy/permission/ladder.ts"
+import {
+  mcpToolAllowlistDenies,
+  mcpToolGlobDenies,
+  toolPermissionDecision,
+} from "../../policy/permission/ladder.ts"
 import {
   buildPluginClassIndex,
   explicitPolicyObserves,
@@ -92,6 +96,7 @@ export function buildProfileToolHooks({
     !profile &&
     !sendOptions.toolPermissionRules &&
     !sendOptions.mcpToolAllowlist &&
+    !sendOptions.disallowedMcpToolPatterns &&
     !explicitTools
   )
     return undefined
@@ -142,6 +147,11 @@ export function buildProfileToolHooks({
             if (mcpToolAllowlistDenies(toolName, sendOptions.mcpToolAllowlist)) {
               return decision("deny", {
                 permissionDecisionReason: "not in this mode's MCP tool selection",
+              })
+            }
+            if (mcpToolGlobDenies(toolName, sendOptions.disallowedMcpToolPatterns)) {
+              return decision("deny", {
+                permissionDecisionReason: "denied by MCP server tool deny pattern",
               })
             }
             if (toolPolicy === "deny") {

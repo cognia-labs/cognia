@@ -323,4 +323,24 @@ describe("parseSkillMarkdown — frontmatter warnings", () => {
     )
     expect(warnings).toEqual([])
   })
+
+  it("parses and round-trips context: fork and agent frontmatter without warnings (Q9)", () => {
+    const { draft, warnings } = parseSkillMarkdown(
+      "---\nname: deep-audit\ncontext: fork\nagent: Explore\nallowed-tools: [Read, Grep]\n---\nAudit the codebase."
+    )
+    expect(warnings).toEqual([])
+    expect(draft.context).toBe("fork")
+    expect(draft.agent).toBe("Explore")
+    const serialized = serializeSkill({
+      name: draft.name,
+      slug: draft.slug,
+      content: draft.content,
+      context: draft.context,
+      agent: draft.agent,
+      allowedTools: draft.allowedTools,
+    })
+    const reparsed = parseSkillMarkdown(serialized)
+    expect(reparsed.draft.context).toBe("fork")
+    expect(reparsed.draft.agent).toBe("Explore")
+  })
 })

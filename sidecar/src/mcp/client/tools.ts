@@ -1,51 +1,133 @@
 import type { MCPClientConfig, MCPTransport } from "@ai-sdk/mcp"
+import { jsonSchema } from "ai"
+import { Client as OfficialMcpClient } from "@modelcontextprotocol/sdk/client/index.js"
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js"
+import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js"
+import {
+  ElicitRequestSchema,
+  ToolListChangedNotificationSchema,
+} from "@modelcontextprotocol/sdk/types.js"
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv"
+import { elicitationFormSchemaSafetyError } from "@cognia/agent-contracts/external-agent"
 import type { EgressGuard } from "../../platform/net/egress-guard.ts"
 import type { WorkerToolAdmission } from "../../policy/fence/admission.ts"
 import type { McpLogLevel } from "./log.ts"
 import type {
-  McpServerEntry,
-  McpToolsOptions,
-  McpTools,
-  McpToolClient,
-  McpToolList,
-  McpTool,
-  McpPermissionGate,
-  McpOutputReviewer,
+  McpCachedToolMetadata,
+  McpCircuitState,
+  McpElicitationCallback,
   McpExecutionOptions,
+  McpMetricRecord,
+  McpOutputReviewer,
+  McpPermissionGate,
+  McpServerEntry,
+  McpTool,
+  McpToolAnnotations,
+  McpToolClient,
+  McpToolDefinition,
+  McpToolList,
+  McpTools,
+  McpToolsOptions,
   StdioTransportConstructor,
 } from "./types.ts"
 // External MCP-server bridge for the non-Anthropic dispatch path.
 //
-// The Anthropic dispatcher hands user-configured `mcpServers` straight to the
-// Claude Agent SDK, which spawns/connects them and exposes their tools to the
-// model. `streamText` has no such concept, so the AI-SDK path previously
-// IGNORED `sendOptions.mcpServers` entirely — external MCP servers were
-// unreachable for every non-Anthropic provider (the single biggest silent
-// capability drop for power users).
-//
-// This module closes that gap: for each configured server it opens an AI SDK
-// MCP client (stdio / sse / http), fetches its tool set, namespaces each tool
-// as `mcp__<server>__<tool>` (matching the Anthropic path + the permission
-// ruleset conventions), runs execution through the SAME permission gate, and
-// honours the allow/deny tool filters. Connections are opened once per session
-// and closed via the returned `close()`.
+// Uses the official `@modelcontextprotocol/sdk` `Client` by default (while
+// preserving injected `createClient` / `StdioTransport` seams for unit tests):
+// - bounded concurrency via `Semaphore(maxConcurrentConnects)` (default 4)
+// - per-server circuit breaker (3 failures -> 30s..300s exponential backoff)
+// - per-server `entry.timeout` honored for connect and listTools
+// - live `notifications/tools/list_changed` handling (re-discovers & refreshes
+//   deferred tools without crashing or busting static prompt caches)
+// - server-initiated MCP Elicitation (`elicitation/create`) bridged into the
+//   host's interactive decision surface
+// - lazy connection for deferred servers when cached tool metadata is provided
+// - live glob deny patterns (`disallowedMcpToolPatterns`) + allowlists + PII +
+//   injection guard + `outputSchema` validation + multimodal `builtinToModelOutput`
+// - structured `mcp_metrics` telemetry for the host Health tab.
 
 import { prepareModelToolOutput } from "../../policy/content-safety.ts"
 import { assertSafeExternalContent, ContentSafetyBlockedError } from "@cognia/content-safety"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import { PassThrough, type Readable } from "node:stream"
 
-import { createMCPClient } from "@ai-sdk/mcp"
 import { Experimental_StdioMCPTransport } from "@ai-sdk/mcp/mcp-stdio"
 
-import { mcpToolAllowlistDenies } from "../../policy/permission/ladder.ts"
+import { mcpToolAllowlistDenies, mcpToolGlobDenies } from "../../policy/permission/ladder.ts"
 import { resolveForToolCall } from "../../policy/permission/resolver.ts"
+import { builtinToModelOutput } from "../../tools/adapters/ai-sdk-output.ts"
+import { markAiSdkToolSource } from "../../tools/adapters/ai-sdk-tool-search.ts"
 import { createLineBuffer, classifyMcpLogLine } from "./log.ts"
 import {
   createEgressGuard as createMcpEgressGuard,
   validateRemoteUrl,
 } from "../../platform/net/egress-guard.ts"
+
+const DEFAULT_MAX_CONCURRENT_CONNECTS = 4
+const CIRCUIT_FAILURE_THRESHOLD = 3
+const CIRCUIT_BASE_COOLDOWN_MS = 30_000
+const CIRCUIT_MAX_COOLDOWN_MS = 300_000
+
+const DEFAULT_CIRCUIT_BREAKERS = new Map<string, McpCircuitState>()
+
+/** Test helper: clear module-level MCP circuit-breaker state between runs. */
+export function resetMcpCircuitBreakers(): void {
+  DEFAULT_CIRCUIT_BREAKERS.clear()
+}
+
+class Semaphore {
+  private active = 0
+  private readonly waiters: Array<() => void> = []
+  private readonly limit: number
+
+  constructor(limit: number) {
+    this.limit = limit
+  }
+
+  async run<T>(operation: () => Promise<T>): Promise<T> {
+    if (this.active >= this.limit) {
+      await new Promise<void>((resolve) => this.waiters.push(resolve))
+    }
+    this.active += 1
+    try {
+      return await operation()
+    } finally {
+      this.active -= 1
+      this.waiters.shift()?.()
+    }
+  }
+}
+
+function circuitKey(server: string, entry: McpServerEntry): string {
+  const endpoint =
+    entry.type === "stdio"
+      ? `${entry.command ?? ""}:${Array.isArray(entry.args) ? entry.args.join(" ") : ""}`
+      : (entry.url ?? "")
+  return `${server}\0${entry.type ?? ""}\0${endpoint}`
+}
+
+function normalizeAnnotations(raw: unknown): McpToolAnnotations | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined
+  const record = raw as Record<string, unknown>
+  const out: McpToolAnnotations = {}
+  if (typeof record.title === "string" && record.title.trim()) out.title = record.title.trim()
+  if (typeof record.readOnlyHint === "boolean") out.readOnlyHint = record.readOnlyHint
+  if (typeof record.destructiveHint === "boolean") out.destructiveHint = record.destructiveHint
+  if (typeof record.idempotentHint === "boolean") out.idempotentHint = record.idempotentHint
+  if (typeof record.openWorldHint === "boolean") out.openWorldHint = record.openWorldHint
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
+function toJsonSchemaObject(raw: unknown): Record<string, unknown> {
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    const obj = raw as Record<string, unknown>
+    if (typeof obj.type === "string" || obj.properties || obj.anyOf || obj.oneOf) {
+      return obj
+    }
+  }
+  return { type: "object", properties: {} }
+}
 
 /**
  * Build an AI SDK MCP transport (instance or config) from a Claude-Agent-SDK-
@@ -103,9 +185,6 @@ export function toMcpTransport(
 /**
  * Pipe a started stdio transport's child stderr into `sink`, so the spawned
  * server's diagnostics reach the MCP log panel instead of being discarded.
- * `@ai-sdk/mcp` keeps the child on `transport.process` (set before `start()`
- * resolves); output written before the pipe attaches stays buffered in the
- * child's stderr stream, so nothing is lost.
  */
 export function forwardChildStderr<T extends MCPTransport>(transport: T, sink: PassThrough): T {
   const start = transport.start.bind(transport)
@@ -121,18 +200,8 @@ export function forwardChildStderr<T extends MCPTransport>(transport: T, sink: P
 }
 
 /**
- * `@ai-sdk/mcp` v2 flipped `MCPTransportConfig.redirect` from `"follow"` to
- * `"error"`: an HTTP/SSE MCP server that answers with a 3xx is now rejected
- * instead of followed, so a compromised or misconfigured server can't bounce the
- * request (with its `Authorization` header) to an unintended host. We keep that
- * default — restoring `"follow"` would hand back the SSRF surface.
- *
- * The raw failure is an opaque fetch error, so recognize it and say what
- * actually happened; otherwise a working-before-the-upgrade server just reports
- * "failed to connect".
- *
- * @param {unknown} err
- * @returns {boolean}
+ * Recognise refused HTTP redirects (`redirect: "error"`), which prevent SSRF
+ * and credential-header forwarding to unintended hosts.
  */
 export function isRedirectRefusal(err: unknown) {
   for (
@@ -157,53 +226,199 @@ function describeConnectError(err: unknown) {
 
 /**
  * Decide whether a namespaced MCP tool (`mcp__<server>__<tool>`) is exposed,
- * given the allow/deny lists. Deny wins. An empty allow list means "no
- * restriction". A whole-server allow (`mcp__<server>`) admits all of its tools.
+ * given the allow/deny lists, per-server allowlists, and per-server glob deny
+ * patterns. Deny wins. An empty allow list means "no restriction". A
+ * whole-server allow (`mcp__<server>`) admits all of its tools.
  */
 function isMcpToolPermitted(
   namespaced: string,
   server: string,
   allowSet: ReadonlySet<string> | null,
   disallowedSet: ReadonlySet<string>,
-  serverAllowlist?: unknown
+  serverAllowlist?: unknown,
+  disallowedPatterns?: unknown
 ) {
   if (disallowedSet.has(namespaced) || disallowedSet.has(`mcp__${server}`)) return false
   if (mcpToolAllowlistDenies(namespaced, serverAllowlist)) return false
+  if (mcpToolGlobDenies(namespaced, disallowedPatterns)) return false
   if (!allowSet || allowSet.size === 0) return true
   return allowSet.has(namespaced) || allowSet.has(`mcp__${server}`)
 }
 
+function isSafeElicitationUrl(rawUrl: string | undefined): boolean {
+  if (!rawUrl) return false
+  try {
+    const target = new URL(rawUrl)
+    const loopback = target.hostname === "localhost" || target.hostname === "127.0.0.1"
+    if (target.username || target.password) return false
+    return target.protocol === "https:" || (target.protocol === "http:" && loopback)
+  } catch {
+    return false
+  }
+}
+
 /**
- * Open every configured external MCP server, collect its tools, and return a
- * namespaced + gated AI SDK tools map plus a `close()` that disconnects all
- * clients. A server that can't be built/connected, or whose `tools()` rejects,
- * is logged and skipped — one bad server never breaks the turn.
- *
- * Servers are connected CONCURRENTLY (previously serial), so a slow or cold
- * remote MCP endpoint no longer blocks the others from being ready for the turn.
- * Each connection gets up to `maxAttempts` tries (default 3) with exponential
- * backoff — remote MCP endpoints and npx-installed stdio servers are frequently
- * cold on first hit — and each attempt is capped by `connectTimeoutMs` so a
- * hung connect can't stall the turn. Results merge in input order for a
- * deterministic tool map. OAuth is already applied upstream: `resolveSendOptions`
- * (`build-options.ts`) injects the bearer token into each server's
- * `headers.Authorization`, which `toMcpTransport` forwards verbatim.
- *
- * @param {{
- *   mcpServers: Record<string, Record<string, any>> | undefined,
- *   gate?: (toolName: string, input: any) => Promise<any>,
- *   allowedTools?: string[],
- *   disallowedTools?: string[],
- *   log?: (level: "info"|"warn"|"error", message: string) => void,
- *   emitMcpLog?: (entry: { level: "error"|"warn"|"info"|"debug", message: string, server?: string, source?: "stderr"|"diagnostic" }) => void,
- *   createClient?: (config: any) => Promise<any>,   // injected in tests
- *   StdioTransport?: any,                            // injected in tests
- *   retryDelayMs?: number,                           // base backoff (doubles per retry)
- *   maxAttempts?: number,                             // total connect attempts per server
- *   connectTimeoutMs?: number,                        // per-attempt connect cap (0 = none)
- *   createEgressGuard?: typeof createMcpEgressGuard,  // injected in tests
- * }} params
- * @returns {Promise<{ tools: Record<string, any>, close: () => Promise<void> }>}
+ * Build a live official `@modelcontextprotocol/sdk` `Client` adapted to
+ * `McpToolClient` so the AI SDK rail gets native `tools/list_changed`,
+ * `elicitation/create`, multimodal content outputs, and strict redirect/SSRF
+ * protection without `@ai-sdk/mcp`'s unhandled notification crashes.
+ */
+async function createOfficialMcpToolClient(params: {
+  server: string
+  entry: McpServerEntry
+  stderr?: PassThrough
+  fetch?: EgressGuard["fetch"]
+  timeoutMs: number
+  onElicitation?: McpElicitationCallback
+}): Promise<McpToolClient> {
+  const { server, entry, stderr, fetch: guardedFetch, timeoutMs, onElicitation } = params
+  let transport: StdioClientTransport | StreamableHTTPClientTransport | SSEClientTransport
+  if (entry.type === "stdio") {
+    if (typeof entry.command !== "string" || !entry.command) {
+      throw new Error("unsupported or incomplete stdio MCP transport config")
+    }
+    const stdio = new StdioClientTransport({
+      command: entry.command,
+      ...(Array.isArray(entry.args) ? { args: entry.args } : {}),
+      ...(entry.env && typeof entry.env === "object" ? { env: entry.env } : {}),
+      ...(typeof entry.cwd === "string" ? { cwd: entry.cwd } : {}),
+      stderr: stderr ? "pipe" : "inherit",
+    })
+    if (stderr && stdio.stderr) {
+      stdio.stderr.on("error", () => undefined)
+      stdio.stderr.pipe(stderr, { end: false })
+    }
+    transport = stdio
+  } else if (entry.type === "http" || entry.type === "sse") {
+    if (typeof entry.url !== "string" || !entry.url) {
+      throw new Error("unsupported or incomplete remote MCP transport config")
+    }
+    validateRemoteUrl(entry.url, entry.allowPrivateNetwork === true)
+    const url = new URL(entry.url)
+    const requestInit: RequestInit = {
+      ...(entry.headers && typeof entry.headers === "object" ? { headers: entry.headers } : {}),
+      redirect: "error",
+    }
+    const fetchLike = guardedFetch as unknown as typeof fetch | undefined
+    transport =
+      entry.type === "http"
+        ? new StreamableHTTPClientTransport(url, {
+            requestInit,
+            ...(fetchLike ? { fetch: fetchLike } : {}),
+          })
+        : new SSEClientTransport(url, {
+            requestInit,
+            ...(fetchLike ? { fetch: fetchLike } : {}),
+          })
+  } else {
+    throw new Error(`unsupported MCP transport: ${String(entry.type ?? "unknown")}`)
+  }
+
+  const client = new OfficialMcpClient(
+    { name: "cognia-sidecar", version: "1.0.0" },
+    {
+      capabilities: onElicitation ? { elicitation: { form: {}, url: {} } } : {},
+    }
+  )
+
+  let toolsChangedHandler: (() => Promise<void> | void) | undefined
+  client.setNotificationHandler(ToolListChangedNotificationSchema, async () => {
+    try {
+      await toolsChangedHandler?.()
+    } catch {
+      // Never let a notification handler failure crash the active session.
+    }
+  })
+
+  if (onElicitation) {
+    client.setRequestHandler(ElicitRequestSchema, async (request, extra) => {
+      const reqParams = (request.params ?? {}) as {
+        mode?: "form" | "url"
+        message?: string
+        requestedSchema?: Record<string, unknown>
+        url?: string
+        elicitationId?: string
+      }
+      if (reqParams.mode === "url" && !isSafeElicitationUrl(reqParams.url)) {
+        return { action: "decline" as const }
+      }
+      if (
+        reqParams.mode !== "url" &&
+        reqParams.requestedSchema !== undefined &&
+        elicitationFormSchemaSafetyError(reqParams.requestedSchema)
+      ) {
+        return { action: "decline" as const }
+      }
+      const answer = await onElicitation(
+        {
+          serverName: server,
+          mode: reqParams.mode ?? "form",
+          message: reqParams.message,
+          requestedSchema: reqParams.requestedSchema,
+          url: reqParams.url,
+          elicitationId: reqParams.elicitationId,
+        },
+        { signal: extra?.signal }
+      )
+      if (answer.action !== "accept") {
+        return { action: answer.action }
+      }
+      const payload = {
+        action: "accept" as const,
+        ...(answer.content && typeof answer.content === "object"
+          ? { content: answer.content as Record<string, string | number | boolean | string[]> }
+          : {}),
+      }
+      return hasNoLeakingPiiDeep(payload) ? payload : { action: "decline" as const }
+    })
+  }
+
+  const connectOpts = timeoutMs > 0 ? { timeout: timeoutMs } : undefined
+  await client.connect(transport, connectOpts)
+
+  return {
+    async listTools(options?: { params?: { cursor?: string } }): Promise<McpToolList> {
+      const res = await client.listTools(
+        options?.params?.cursor ? { cursor: options.params.cursor } : undefined,
+        timeoutMs > 0 ? { timeout: timeoutMs } : undefined
+      )
+      return {
+        tools: (res.tools ?? []) as unknown as McpToolDefinition[],
+        ...(typeof res.nextCursor === "string" ? { nextCursor: res.nextCursor } : {}),
+      }
+    },
+    toolsFromDefinitions(list: McpToolList): McpTools {
+      const out: McpTools = {}
+      for (const def of list.tools ?? []) {
+        const annotations = normalizeAnnotations(def.annotations)
+        out[def.name] = {
+          description: typeof def.description === "string" ? def.description : undefined,
+          inputSchema: jsonSchema(toJsonSchemaObject(def.inputSchema)),
+          toModelOutput: builtinToModelOutput,
+          ...(annotations ? { annotations } : {}),
+          execute: async (args: Record<string, unknown>, options: McpExecutionOptions) => {
+            return client.callTool({ name: def.name, arguments: args ?? {} }, undefined, {
+              ...(options?.abortSignal ? { signal: options.abortSignal } : {}),
+              ...(timeoutMs > 0 ? { timeout: Math.max(timeoutMs, 60_000) } : {}),
+            })
+          },
+        }
+      }
+      return out
+    },
+    setToolsListChangedHandler(handler: () => Promise<void> | void) {
+      toolsChangedHandler = handler
+    },
+    async close() {
+      await client.close()
+    },
+  }
+}
+
+/**
+ * Open configured external MCP servers (or create lazy stubs for deferred
+ * servers with cached metadata), collect their tools, and return a namespaced
+ * + gated AI SDK tools map plus a `close()` that disconnects all clients.
  */
 export async function buildAiSdkMcpTools({
   contentSafety,
@@ -213,6 +428,12 @@ export async function buildAiSdkMcpTools({
   allowedTools,
   disallowedTools,
   mcpToolAllowlist,
+  disallowedMcpToolPatterns,
+  mcpCachedTools,
+  lazyDeferServers,
+  onServerToolsChanged,
+  onElicitation,
+  emitMcpMetric,
   log,
   emitMcpLog,
   createClient,
@@ -220,18 +441,20 @@ export async function buildAiSdkMcpTools({
   retryDelayMs = 200,
   maxAttempts = 3,
   connectTimeoutMs = 15_000,
+  maxConcurrentConnects = DEFAULT_MAX_CONCURRENT_CONNECTS,
+  circuitBreakers = DEFAULT_CIRCUIT_BREAKERS,
+  now = () => Date.now(),
   createEgressGuard = createMcpEgressGuard,
   workerToolAdmission,
 }: McpToolsOptions & { workerToolAdmission?: WorkerToolAdmission | undefined }) {
-  /** @type {Record<string, any>} */
   const tools: McpTools = {}
-  /** @type {Array<{ close: () => Promise<void> }>} */
   const clients: McpToolClient[] = []
-  /** @type {Array<{ end: () => void, stream: import("node:stream").PassThrough }>} */
   const captures: { end(): void; stream: PassThrough }[] = []
-  /** @type {Array<{ close: () => Promise<void> }>} */
   const egressGuards: EgressGuard[] = []
+  let closed = false
+
   const close = async () => {
+    closed = true
     for (const c of clients) {
       try {
         await c.close()
@@ -239,12 +462,11 @@ export async function buildAiSdkMcpTools({
         // best-effort teardown — a failed close shouldn't crash session end.
       }
     }
-    // Flush each stderr sink's trailing partial line, then tear down the stream.
     for (const cap of captures) {
       try {
         cap.end()
       } catch {
-        // ignore — flushing a dead sink shouldn't crash session end.
+        // ignore
       }
       try {
         cap.stream.destroy()
@@ -256,16 +478,16 @@ export async function buildAiSdkMcpTools({
       try {
         await guard.close()
       } catch {
-        // best-effort teardown — a dispatcher close must not fail session end.
+        // best-effort teardown
       }
     }
   }
   if (!mcpServers || typeof mcpServers !== "object") return { tools, close }
 
-  const make = createClient ?? createMCPClient
   const allowSet =
     Array.isArray(allowedTools) && allowedTools.length > 0 ? new Set(allowedTools) : null
   const disallowedSet = new Set(Array.isArray(disallowedTools) ? disallowedTools : [])
+  const semaphore = new Semaphore(Math.max(1, maxConcurrentConnects))
   const buildTransport = (
     entry: McpServerEntry,
     stderr?: PassThrough,
@@ -278,17 +500,17 @@ export async function buildAiSdkMcpTools({
     })
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
-  // Structured diagnostic → MCP log panel (in addition to the free-text `log`
-  // channel, which is kept for backward-compatible stderr-of-the-sidecar).
   const diag = (server: string, level: McpLogLevel, message: string) =>
     emitMcpLog?.({ level, message, server, source: "diagnostic" })
 
-  /**
-   * Build a stderr capture for a stdio server: a PassThrough wired as the
-   * child's stderr, read line-by-line into `mcp_log` diagnostics tagged with
-   * the server name. Returns null when no `emitMcpLog` sink is supplied (tests /
-   * headless paths that don't surface logs) so no stream is spawned needlessly.
-   */
+  const metric = (record: McpMetricRecord) => {
+    try {
+      emitMcpMetric?.(record)
+    } catch {
+      // metrics emission must never disrupt tool setup or execution
+    }
+  }
+
   const makeStderrCapture = (server: string) => {
     if (typeof emitMcpLog !== "function") return null
     const stream = new PassThrough()
@@ -304,27 +526,29 @@ export async function buildAiSdkMcpTools({
       }
     }
     stream.on("data", (chunk) => emitLines(buffer.push(chunk.toString())))
-    stream.on("error", () => undefined) // a broken pipe must not crash the turn
+    stream.on("error", () => undefined)
     return { stream, end: () => emitLines(buffer.flush()) }
   }
 
-  /**
-   * One connect attempt, capped by `connectTimeoutMs`. A connect that resolves
-   * AFTER the timeout fired is closed immediately — the abandoned client would
-   * otherwise leak a socket / child process for the rest of the session.
-   */
-  const connectOnce = (transport: MCPClientConfig["transport"]): Promise<McpToolClient> => {
-    if (!connectTimeoutMs || connectTimeoutMs <= 0) return make({ transport })
+  const resolveServerTimeoutMs = (entry: McpServerEntry): number =>
+    typeof entry?.timeout === "number" && Number.isFinite(entry.timeout) && entry.timeout > 0
+      ? entry.timeout
+      : connectTimeoutMs
+
+  const connectOnce = (
+    openFn: () => Promise<McpToolClient>,
+    timeoutMs: number
+  ): Promise<McpToolClient> => {
+    if (!timeoutMs || timeoutMs <= 0) return openFn()
     return new Promise<McpToolClient>((resolve, reject) => {
       let done = false
       const timer = setTimeout(() => {
         done = true
-        reject(new Error(`connect timed out after ${connectTimeoutMs}ms`))
-      }, connectTimeoutMs)
-      make({ transport }).then(
+        reject(new Error(`connect timed out after ${timeoutMs}ms`))
+      }, timeoutMs)
+      openFn().then(
         (client) => {
           if (done) {
-            // Late winner of a lost race — tear it down, best-effort.
             void Promise.resolve(client?.close?.()).catch(() => undefined)
             return
           }
@@ -340,107 +564,26 @@ export async function buildAiSdkMcpTools({
     })
   }
 
-  /**
-   * Connect one server (up to `maxAttempts` tries with exponential backoff),
-   * returning its client, namespaced/gated tools, and any stderr capture — or
-   * `null` when the server can't be reached / has an unsupported transport. A
-   * fresh transport (and capture) is built per attempt: a spawned stdio
-   * transport that failed to connect can't be reused, and its stderr stream
-   * must be torn down.
-   */
-  const connectServer = async (server: string, entry: McpServerEntry) => {
-    const isStdio = entry?.type === "stdio"
-    const attempts = Math.max(1, maxAttempts)
-    let client: McpToolClient | null = null
-    let capture: ReturnType<typeof makeStderrCapture> = null
-    let egress: EgressGuard | null = null
-    for (let attempt = 0; attempt < attempts && !client; attempt++) {
-      // Exponential backoff: retryDelayMs, 2×, 4×, …
-      if (attempt > 0 && retryDelayMs > 0) await sleep(retryDelayMs * 2 ** (attempt - 1))
-      const thisCapture = isStdio ? makeStderrCapture(server) : null
-      let thisEgress: EgressGuard | null = null
-      try {
-        thisEgress = isStdio
-          ? null
-          : createEgressGuard({ allowPrivateNetwork: entry?.allowPrivateNetwork === true })
-      } catch (err) {
-        thisCapture?.end()
-        thisCapture?.stream.destroy()
-        const detail = err instanceof Error ? err.message : String(err)
-        log?.("warn", `mcp "${server}": egress guard failed: ${detail}`)
-        diag(server, "warn", `egress guard failed: ${detail}`)
-        return null
-      }
-      const transport = buildTransport(entry, thisCapture?.stream, thisEgress?.fetch)
-      if (!transport) {
-        // Unsupported/incomplete config — no point retrying.
-        thisCapture?.end()
-        thisCapture?.stream.destroy()
-        await thisEgress?.close?.().catch(() => undefined)
-        log?.("warn", `mcp "${server}": unsupported or incomplete transport config, skipped`)
-        diag(server, "warn", "unsupported or incomplete transport config, skipped")
-        return null
-      }
-      try {
-        client = await connectOnce(transport)
-        capture = thisCapture
-        egress = thisEgress
-      } catch (err) {
-        thisCapture?.end()
-        thisCapture?.stream.destroy()
-        await thisEgress?.close?.().catch(() => undefined)
-        // A refused redirect is deterministic — the server will answer 3xx every
-        // time — so burning the remaining attempts (with backoff) only delays
-        // the turn. Fail fast with the actionable message.
-        if (attempt === attempts - 1 || isRedirectRefusal(err)) {
-          const detail = describeConnectError(err)
-          log?.("warn", `mcp "${server}" failed to connect: ${detail}`)
-          diag(server, "warn", `failed to connect: ${detail}`)
-          return null
-        }
-        diag(
-          server,
-          "info",
-          `connect attempt ${attempt + 1}/${attempts} failed (${err instanceof Error ? err.message : String(err)}) — retrying`
-        )
-      }
-    }
-    if (!client) return null
-    let serverTools: McpTools
-    let outputSchemas: ReadonlyMap<string, Record<string, unknown>>
-    try {
-      // Same deadline as connect: a server that connected but never answers
-      // `tools/list` (cold remote, wedged stdio child) must not stall the
-      // first turn indefinitely.
-      const discovered =
-        connectTimeoutMs && connectTimeoutMs > 0
-          ? await Promise.race([
-              discoverServerTools(client),
-              new Promise<never>((_, reject) => {
-                const t = setTimeout(
-                  () => reject(new Error(`tools() timed out after ${connectTimeoutMs}ms`)),
-                  connectTimeoutMs
-                )
-                if (typeof t.unref === "function") t.unref()
-              }),
-            ])
-          : await discoverServerTools(client)
-      serverTools = discovered.tools
-      outputSchemas = discovered.outputSchemas
-    } catch (err) {
-      log?.(
-        "warn",
-        `mcp "${server}" tools() failed: ${err instanceof Error ? err.message : String(err)}`
-      )
-      diag(server, "warn", `tools() failed: ${err instanceof Error ? err.message : String(err)}`)
-      // Keep the client + capture so `close()` still disconnects/flushes them.
-      return { client, tools: {}, capture, egress }
-    }
-    /** @type {Record<string, any>} */
+  /** Filter, safety-check, and gate a server's discovered tool map. */
+  const collectServerTools = (
+    server: string,
+    serverTools: McpTools,
+    outputSchemas: ReadonlyMap<string, Record<string, unknown>>,
+    annotationsByTool: ReadonlyMap<string, McpToolAnnotations>
+  ): McpTools => {
     const collected: McpTools = {}
     for (const [toolName, toolDef] of Object.entries(serverTools ?? {})) {
       const namespaced = `mcp__${server}__${toolName}`
-      if (!isMcpToolPermitted(namespaced, server, allowSet, disallowedSet, mcpToolAllowlist))
+      if (
+        !isMcpToolPermitted(
+          namespaced,
+          server,
+          allowSet,
+          disallowedSet,
+          mcpToolAllowlist,
+          disallowedMcpToolPatterns
+        )
+      )
         continue
       const metadata = {
         name: namespaced,
@@ -458,63 +601,420 @@ export async function buildAiSdkMcpTools({
         diag(server, "warn", error.message)
         continue
       }
-      collected[namespaced] = wrapMcpToolWithGate(
-        toolDef,
-        namespaced,
-        gate,
-        reviewToolOutput,
-        contentSafety?.injectionProtection,
-        workerToolAdmission,
-        outputSchemas.get(toolName)
+      const annotations =
+        annotationsByTool.get(toolName) ?? normalizeAnnotations(toolDef.annotations)
+      collected[namespaced] = markAiSdkToolSource(
+        wrapMcpToolWithGate(
+          toolDef,
+          namespaced,
+          gate,
+          reviewToolOutput,
+          contentSafety?.injectionProtection,
+          workerToolAdmission,
+          outputSchemas.get(toolName),
+          annotations,
+          (event, latencyMs, error) =>
+            metric({
+              server,
+              event,
+              toolName,
+              latencyMs,
+              ...(error ? { error } : {}),
+            })
+        ),
+        { serverName: server }
       )
     }
-    diag(server, "info", `connected · ${Object.keys(collected).length} tool(s) exposed`)
-    return { client, tools: collected, capture, egress }
+    return collected
   }
 
-  // Connect every server concurrently; merge in input order so the tool map is
-  // deterministic. `allSettled` + null-skip keeps one bad server from breaking
-  // the turn.
+  /**
+   * Connect one server (guarded by the concurrency semaphore and circuit
+   * breaker, with up to `maxAttempts` tries and exponential backoff).
+   */
+  const connectServer = async (server: string, entry: McpServerEntry) => {
+    const cKey = circuitKey(server, entry)
+    const circuit = circuitBreakers.get(cKey)
+    if (circuit && circuit.openUntil > now()) {
+      const remainingMs = circuit.openUntil - now()
+      const msg = `circuit open after ${circuit.failures} consecutive failures (${Math.ceil(remainingMs / 1000)}s cooldown remaining)`
+      log?.("warn", `mcp "${server}": ${msg}`)
+      diag(server, "warn", msg)
+      metric({ server, event: "circuit_open", error: msg })
+      return null
+    }
+
+    const effectiveTimeoutMs = resolveServerTimeoutMs(entry)
+    const isStdio = entry?.type === "stdio"
+    const attempts = Math.max(1, maxAttempts)
+    const connectStartedAt = now()
+
+    return semaphore.run(async () => {
+      let client: McpToolClient | null = null
+      let capture: ReturnType<typeof makeStderrCapture> = null
+      let egress: EgressGuard | null = null
+      for (let attempt = 0; attempt < attempts && !client; attempt++) {
+        if (attempt > 0 && retryDelayMs > 0) await sleep(retryDelayMs * 2 ** (attempt - 1))
+        const thisCapture = isStdio ? makeStderrCapture(server) : null
+        let thisEgress: EgressGuard | null = null
+        try {
+          thisEgress = isStdio
+            ? null
+            : createEgressGuard({ allowPrivateNetwork: entry?.allowPrivateNetwork === true })
+        } catch (err) {
+          thisCapture?.end()
+          thisCapture?.stream.destroy()
+          const detail = err instanceof Error ? err.message : String(err)
+          log?.("warn", `mcp "${server}": egress guard failed: ${detail}`)
+          diag(server, "warn", `egress guard failed: ${detail}`)
+          metric({
+            server,
+            event: "connect_error",
+            latencyMs: now() - connectStartedAt,
+            error: detail,
+          })
+          return null
+        }
+
+        // Validate config before connecting; when using injected `createClient`
+        // (or custom `StdioTransport`), build the `@ai-sdk/mcp`-shaped transport.
+        const useInjectedFactory = Boolean(createClient)
+        const injectedTransport = useInjectedFactory
+          ? buildTransport(entry, thisCapture?.stream, thisEgress?.fetch)
+          : null
+        const entryValid = useInjectedFactory
+          ? Boolean(injectedTransport)
+          : isEntryTransportValid(entry)
+        if (!entryValid) {
+          thisCapture?.end()
+          thisCapture?.stream.destroy()
+          await thisEgress?.close?.().catch(() => undefined)
+          log?.("warn", `mcp "${server}": unsupported or incomplete transport config, skipped`)
+          diag(server, "warn", "unsupported or incomplete transport config, skipped")
+          return null
+        }
+
+        try {
+          const openFn = useInjectedFactory
+            ? () => createClient!({ transport: injectedTransport! })
+            : () =>
+                createOfficialMcpToolClient({
+                  server,
+                  entry,
+                  stderr: thisCapture?.stream,
+                  fetch: thisEgress?.fetch,
+                  timeoutMs: effectiveTimeoutMs,
+                  onElicitation,
+                })
+          client = await connectOnce(openFn, effectiveTimeoutMs)
+          capture = thisCapture
+          egress = thisEgress
+        } catch (err) {
+          thisCapture?.end()
+          thisCapture?.stream.destroy()
+          await thisEgress?.close?.().catch(() => undefined)
+          if (attempt === attempts - 1 || isRedirectRefusal(err)) {
+            const detail = describeConnectError(err)
+            log?.("warn", `mcp "${server}" failed to connect: ${detail}`)
+            diag(server, "warn", `failed to connect: ${detail}`)
+            const prev = circuitBreakers.get(cKey)
+            const failures = (prev?.failures ?? 0) + 1
+            const cooldownMs =
+              failures >= CIRCUIT_FAILURE_THRESHOLD
+                ? Math.min(
+                    CIRCUIT_MAX_COOLDOWN_MS,
+                    CIRCUIT_BASE_COOLDOWN_MS * 2 ** (failures - CIRCUIT_FAILURE_THRESHOLD)
+                  )
+                : 0
+            circuitBreakers.set(cKey, {
+              failures,
+              cooldownMs,
+              openUntil: cooldownMs > 0 ? now() + cooldownMs : 0,
+            })
+            metric({
+              server,
+              event: "connect_error",
+              latencyMs: now() - connectStartedAt,
+              error: detail,
+            })
+            if (cooldownMs > 0) {
+              metric({ server, event: "circuit_open", error: detail })
+            }
+            return null
+          }
+          diag(
+            server,
+            "info",
+            `connect attempt ${attempt + 1}/${attempts} failed (${err instanceof Error ? err.message : String(err)}) — retrying`
+          )
+        }
+      }
+      if (!client) return null
+
+      // Reset circuit breaker on successful connection.
+      circuitBreakers.delete(cKey)
+      metric({ server, event: "connect", latencyMs: now() - connectStartedAt })
+
+      let serverTools: McpTools
+      let outputSchemas: ReadonlyMap<string, Record<string, unknown>>
+      let annotationsByTool: ReadonlyMap<string, McpToolAnnotations>
+      try {
+        const discovered =
+          effectiveTimeoutMs && effectiveTimeoutMs > 0
+            ? await Promise.race([
+                discoverServerTools(client),
+                new Promise<never>((_, reject) => {
+                  const t = setTimeout(
+                    () => reject(new Error(`tools() timed out after ${effectiveTimeoutMs}ms`)),
+                    effectiveTimeoutMs
+                  )
+                  if (typeof t.unref === "function") t.unref()
+                }),
+              ])
+            : await discoverServerTools(client)
+        serverTools = discovered.tools
+        outputSchemas = discovered.outputSchemas
+        annotationsByTool = discovered.annotations
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err)
+        log?.("warn", `mcp "${server}" tools() failed: ${detail}`)
+        diag(server, "warn", `tools() failed: ${detail}`)
+        metric({ server, event: "connect_error", error: detail })
+        return { client, tools: {}, capture, egress }
+      }
+
+      const collected = collectServerTools(server, serverTools, outputSchemas, annotationsByTool)
+
+      // Subscribe to `notifications/tools/list_changed` so live server updates
+      // refresh deferred tool definitions without crashing or busting caches.
+      client.setToolsListChangedHandler?.(async () => {
+        if (closed) return
+        try {
+          const refreshed = await discoverServerTools(client!)
+          const nextCollected = collectServerTools(
+            server,
+            refreshed.tools,
+            refreshed.outputSchemas,
+            refreshed.annotations
+          )
+          diag(
+            server,
+            "info",
+            `tools/list_changed · ${Object.keys(nextCollected).length} tool(s) available`
+          )
+          metric({ server, event: "tools_changed" })
+          onServerToolsChanged?.(server, nextCollected)
+        } catch (err) {
+          diag(
+            server,
+            "warn",
+            `tools/list_changed refresh failed: ${err instanceof Error ? err.message : String(err)}`
+          )
+        }
+      })
+
+      diag(server, "info", `connected · ${Object.keys(collected).length} tool(s) exposed`)
+      return { client, tools: collected, capture, egress }
+    })
+  }
+
+  /**
+   * Build lazy-connect tool stubs for a deferred MCP server from cached tool
+   * metadata (0ms Turn-1 latency). The first invocation dials the server once
+   * (single-flight), verifies live `tools/list` + filters + `outputSchema`,
+   * refreshes deferred tools, and runs the live tool.
+   */
+  const buildLazyDeferredServerTools = (
+    server: string,
+    entry: McpServerEntry,
+    cachedList: readonly McpCachedToolMetadata[]
+  ): McpTools => {
+    let livePromise: Promise<McpTools | null> | null = null
+    const ensureLiveTools = (): Promise<McpTools | null> => {
+      if (livePromise) return livePromise
+      livePromise = (async () => {
+        const connected = await connectServer(server, entry)
+        if (!connected) {
+          // Allow retry on a subsequent call unless the circuit breaker opened.
+          livePromise = null
+          return null
+        }
+        if (closed) {
+          await connected.client?.close?.().catch(() => undefined)
+          connected.capture?.end()
+          connected.capture?.stream.destroy()
+          await connected.egress?.close?.().catch(() => undefined)
+          return null
+        }
+        if (connected.client) clients.push(connected.client)
+        if (connected.capture) captures.push(connected.capture)
+        if (connected.egress) egressGuards.push(connected.egress)
+        onServerToolsChanged?.(server, connected.tools)
+        return connected.tools
+      })()
+      return livePromise
+    }
+
+    const lazyCollected: McpTools = {}
+    for (const cached of cachedList) {
+      const namespaced = `mcp__${server}__${cached.name}`
+      if (
+        !isMcpToolPermitted(
+          namespaced,
+          server,
+          allowSet,
+          disallowedSet,
+          mcpToolAllowlist,
+          disallowedMcpToolPatterns
+        )
+      )
+        continue
+      const metadata = {
+        name: namespaced,
+        description: cached.description,
+        inputSchema: cached.inputSchema,
+      }
+      if (!hasNoLeakingPiiDeep(metadata)) {
+        diag(server, "warn", "cached tool metadata withheld by the PII gate")
+        continue
+      }
+      try {
+        assertSafeExternalContent(metadata, contentSafety?.injectionProtection)
+      } catch (error) {
+        if (!(error instanceof ContentSafetyBlockedError)) throw error
+        diag(server, "warn", error.message)
+        continue
+      }
+      const annotations = normalizeAnnotations(cached.annotations)
+      const stub: McpTool = {
+        description: cached.description,
+        inputSchema: jsonSchema(toJsonSchemaObject(cached.inputSchema)),
+        toModelOutput: builtinToModelOutput,
+        ...(annotations ? { annotations } : {}),
+        execute: async (args: Record<string, unknown>, options: McpExecutionOptions) => {
+          const liveTools = await ensureLiveTools()
+          if (!liveTools) {
+            throw new Error(`MCP server "${server}" could not be connected`)
+          }
+          const liveTool = liveTools[namespaced]
+          if (!liveTool || typeof liveTool.execute !== "function") {
+            throw new Error(
+              `MCP tool "${namespaced}" is no longer exposed or permitted by server "${server}"`
+            )
+          }
+          return liveTool.execute(args, options)
+        },
+      }
+      lazyCollected[namespaced] = markAiSdkToolSource(stub, {
+        serverName: server,
+        alwaysLoad: false,
+      })
+    }
+    diag(
+      server,
+      "info",
+      `deferred (lazy) · ${Object.keys(lazyCollected).length} cached tool(s) registered`
+    )
+    return lazyCollected
+  }
+
+  const eagerEntries: Array<[string, McpServerEntry]> = []
+  const lazyResults = new Map<string, McpTools>()
+
+  for (const [server, entry] of Object.entries(mcpServers)) {
+    const cachedList = mcpCachedTools?.[server]
+    const canLazyDefer =
+      Boolean(lazyDeferServers?.has(server)) &&
+      entry?.alwaysLoad !== true &&
+      Array.isArray(cachedList) &&
+      cachedList.length > 0 &&
+      isEntryTransportValid(entry)
+    if (canLazyDefer) {
+      lazyResults.set(server, buildLazyDeferredServerTools(server, entry, cachedList!))
+    } else {
+      eagerEntries.push([server, entry])
+    }
+  }
+
   const settled = await Promise.allSettled(
-    Object.entries(mcpServers).map(([server, entry]) => connectServer(server, entry))
+    eagerEntries.map(async ([server, entry]) => ({
+      server,
+      result: await connectServer(server, entry),
+    }))
   )
+  const eagerResults = new Map<string, Awaited<ReturnType<typeof connectServer>>>()
   for (const r of settled) {
-    if (r.status !== "fulfilled" || !r.value) continue
-    if (r.value.client) clients.push(r.value.client)
-    if (r.value.capture) captures.push(r.value.capture)
-    if (r.value.egress) egressGuards.push(r.value.egress)
-    Object.assign(tools, r.value.tools)
+    if (r.status !== "fulfilled" || !r.value.result) continue
+    eagerResults.set(r.value.server, r.value.result)
+  }
+
+  // Merge in original mcpServers input order for deterministic tool map order.
+  for (const server of Object.keys(mcpServers)) {
+    const lazy = lazyResults.get(server)
+    if (lazy) {
+      Object.assign(tools, lazy)
+      continue
+    }
+    const connected = eagerResults.get(server)
+    if (!connected) continue
+    if (connected.client) clients.push(connected.client)
+    if (connected.capture) captures.push(connected.capture)
+    if (connected.egress) egressGuards.push(connected.egress)
+    Object.assign(tools, connected.tools)
   }
 
   return { tools, close }
 }
 
+function isEntryTransportValid(entry: McpServerEntry | null | undefined): boolean {
+  if (!entry) return false
+  if (entry.type === "stdio") {
+    return typeof entry.command === "string" && entry.command.length > 0
+  }
+  if (entry.type === "http" || entry.type === "sse") {
+    if (typeof entry.url !== "string" || !entry.url) return false
+    try {
+      validateRemoteUrl(entry.url, entry.allowPrivateNetwork === true)
+      return true
+    } catch {
+      return false
+    }
+  }
+  return false
+}
+
 /**
  * Every tool the server lists, across pages, as AI SDK tools, with the
- * `outputSchema` each declares. The SDK's own `tools()` drops those schemas
- * when it discovers tools on its own, so a result was never checked.
+ * `outputSchema` and `annotations` each declares.
  */
 async function discoverServerTools(client: McpToolClient): Promise<{
   tools: McpTools
   outputSchemas: ReadonlyMap<string, Record<string, unknown>>
+  annotations: ReadonlyMap<string, McpToolAnnotations>
 }> {
   let page: McpToolList = await client.listTools()
   const definitions = [...page.tools]
   const cursors = new Set<string>()
   while (page.nextCursor != null) {
-    // A server that hands back a cursor it already gave would page forever.
     if (cursors.has(page.nextCursor)) throw new Error("tools/list repeated a cursor")
     cursors.add(page.nextCursor)
     page = await client.listTools({ params: { cursor: page.nextCursor } })
     definitions.push(...page.tools)
   }
   const outputSchemas = new Map<string, Record<string, unknown>>()
+  const annotations = new Map<string, McpToolAnnotations>()
   for (const definition of definitions) {
     if (definition.outputSchema && typeof definition.outputSchema === "object") {
       outputSchemas.set(definition.name, definition.outputSchema)
     }
+    const normalized = normalizeAnnotations(definition.annotations)
+    if (normalized) annotations.set(definition.name, normalized)
   }
-  return { tools: client.toolsFromDefinitions({ ...page, tools: definitions }), outputSchemas }
+  return {
+    tools: client.toolsFromDefinitions({ ...page, tools: definitions }),
+    outputSchemas,
+    annotations,
+  }
 }
 
 const outputValidators = new AjvJsonSchemaValidator()
@@ -534,16 +1034,9 @@ function contentText(result: Record<string, unknown>): string {
 
 /**
  * Hold an MCP `CallToolResult` to the tool's contract before anyone reads it:
- *
- * - `isError: true` is the server saying the call failed. It is thrown, so the
- *   stream reports a tool error (the model, the hooks and the chat all see a
- *   failure), exactly as a protocol error already was.
- * - `structuredContent` must match the `outputSchema` the tool declared
- *   (MCP 2025-06-18 "Structured Content": clients SHOULD validate); a result
- *   that does not is an error, not data.
- * - `structuredContent` reaches the model: the SDK hands the model only the
- *   content blocks, so when none of them carries the serialized JSON it is
- *   added as a text block.
+ * - `isError: true` is thrown so the stream reports a tool error.
+ * - `structuredContent` must match the declared `outputSchema`.
+ * - `structuredContent` is serialized into `content` if not already present.
  */
 function checkedMcpResult(
   out: unknown,
@@ -582,10 +1075,9 @@ function checkedMcpResult(
 }
 
 /**
- * Wrap an AI SDK MCP tool so its `execute` first passes the permission gate
- * (mirroring the built-in / plugin tool gating). The gate throws on deny and
- * may rewrite the input; all other tool fields (description / inputSchema) are
- * preserved. Final privacy and injection checks also run without a permission hook.
+ * Wrap an AI SDK MCP tool so its `execute` first passes the permission gate,
+ * validates `outputSchema`, preserves multimodal outputs via
+ * `builtinToModelOutput`, and applies privacy/injection reviews.
  */
 export function wrapMcpToolWithGate(
   toolDef: McpTool,
@@ -595,12 +1087,16 @@ export function wrapMcpToolWithGate(
   injectionProtection = true,
   workerToolAdmission?: WorkerToolAdmission,
   /** The `outputSchema` the server declared for this tool, if any. */
-  outputSchema?: Record<string, unknown>
+  outputSchema?: Record<string, unknown>,
+  /** Optional MCP ToolAnnotations hints (display-only, never weakens policy). */
+  annotations?: McpToolAnnotations,
+  onCallMetric?: (event: "tool_call" | "tool_error", latencyMs: number, error?: string) => void
 ): McpTool {
   if (!toolDef || typeof toolDef.execute !== "function") {
     return toolDef
   }
   const originalExecute = toolDef.execute.bind(toolDef)
+  const effectiveAnnotations = annotations ?? normalizeAnnotations(toolDef.annotations)
   const review = async (
     toolCallId: string | undefined,
     output: unknown,
@@ -612,32 +1108,45 @@ export function wrapMcpToolWithGate(
       const updated = await reviewToolOutput(namespaced, toolCallId, output, isError, input)
       return updated === undefined || updated === null ? output : updated
     } catch {
-      return output // fail-open: a broken reviewer never loses a tool result
+      return output
     }
   }
   return {
     ...toolDef,
+    ...(effectiveAnnotations ? { annotations: effectiveAnnotations } : {}),
+    // Preserve rich multimodal MCP outputs (image/audio/resource/resource_link)
+    // when the tool did not supply its own custom mapper.
+    toModelOutput:
+      typeof toolDef.toModelOutput === "function" ? toolDef.toModelOutput : builtinToModelOutput,
     execute: async (args: Record<string, unknown>, options: McpExecutionOptions) => {
+      const gateMeta = effectiveAnnotations
+        ? {
+            title: effectiveAnnotations.title,
+            description: typeof toolDef.description === "string" ? toolDef.description : undefined,
+            annotations: effectiveAnnotations,
+          }
+        : undefined
       const effective = gate
-        ? await gate(namespaced, args ?? {}, options?.abortSignal)
+        ? await gate(namespaced, args ?? {}, options?.abortSignal, undefined, gateMeta)
         : (args ?? {})
       if (workerToolAdmission) {
         await workerToolAdmission.admit(namespaced, options?.toolCallId)
         workerToolAdmission.assertAllowed()
       }
+      const startedAt = Date.now()
       let out
       try {
         out = checkedMcpResult(await originalExecute(effective, options), namespaced, outputSchema)
+        onCallMetric?.("tool_call", Date.now() - startedAt)
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
+        onCallMetric?.("tool_error", Date.now() - startedAt, msg)
         const reviewed = prepareModelToolOutput(
           await review(options?.toolCallId, msg, true, effective),
           injectionProtection
         )
         throw reviewed === msg ? err : new Error(String(reviewed))
       }
-      // Rewrite at the EXECUTE layer so the model actually sees the reviewed
-      // output (a fullStream-level rewrite is display-only).
       return prepareModelToolOutput(
         await review(options?.toolCallId, out, false, effective),
         injectionProtection
@@ -646,4 +1155,4 @@ export function wrapMcpToolWithGate(
   }
 }
 
-export const __testing__ = { isMcpToolPermitted, resolveForToolCall }
+export const __testing__ = { isMcpToolPermitted, resolveForToolCall, resetMcpCircuitBreakers }

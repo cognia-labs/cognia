@@ -47,6 +47,7 @@ import {
   handleCliLoadSkill,
   handleCliLoadSkillResource,
 } from "./skill-load-tool"
+import type { ForkSkillRunner } from "@/lib/skills/agent-tools"
 import {
   startCliBackgroundRun,
   hasCliBackgroundRun,
@@ -562,11 +563,77 @@ export async function handleCliDispatchAgent(
 }
 
 /**
+ * The `context: fork` skill runner for one CLI session: the skill runs as an
+ * isolated subagent with its `agent:`'s identity, limited to the skill's
+ * `allowed-tools` (else its agent's tools), and never beyond the session's own
+ * allowlist. The desktop fork runner (`lib/plugin/bridge/agent-tool-dispatch.ts`)
+ * picks the same tools. `undefined` when the session has no dispatch context.
+ */
+export function createCliForkSkillRunner(sessionId: string): ForkSkillRunner | undefined {
+  const ctx = contexts.get(sessionId)
+  if (!ctx) return undefined
+  return async ({ skill, renderedContent, input, forkDepth, forkChain }) => {
+    const baseAgent = skill.agent
+      ? ctx.agents.find((a) => a.id === skill.agent || a.name === skill.agent)?.def
+      : undefined
+    const promptHeader = [
+      baseAgent?.prompt?.trim() ?? "",
+      renderedContent.trim(),
+      "Execute this skill in an isolated subagent context and return a concise, self-contained summary of findings and actions for the caller.",
+    ]
+      .filter(Boolean)
+      .join("\n\n")
+    // The runner narrows these by this session's allowlist (`childToolGrant`).
+    const forkTools = skill.allowedTools?.length
+      ? [...skill.allowedTools]
+      : baseAgent?.tools?.length
+        ? [...baseAgent.tools]
+        : undefined
+    const forkDef: AgentSummary["def"] = {
+      id: `skill-fork:${skill.slug || skill.id}`,
+      name: skill.name,
+      description: skill.description || skill.name,
+      prompt: promptHeader,
+      ...(forkTools ? { tools: forkTools } : {}),
+      ...(baseAgent?.model ? { model: baseAgent.model } : {}),
+      ...(baseAgent?.provider ? { provider: baseAgent.provider } : {}),
+      ...(baseAgent?.maxTurns ? { maxTurns: baseAgent.maxTurns } : {}),
+      skillIds: [],
+    }
+    const runner = ctx.run ?? runCliSubagent
+    const taskPrompt = input
+      ? `Apply skill "${skill.name}" to the following request:\n\n${input}`
+      : `Execute skill "${skill.name}" according to its instructions and return the final summary.`
+    try {
+      const res = await runner(forkDef, taskPrompt, sessionId, {
+        config: ctx.config,
+        home: ctx.home,
+        cwd: ctx.cwd,
+        gate: ctx.gate,
+        awaitApprovals: ctx.awaitApprovals,
+        allowUserInteraction: ctx.allowUserInteraction,
+        signal: ctx.signal,
+        mcpServers: ctx.mcpServers,
+        approvedTools: ctx.approvedTools,
+        disabledMcpTools: ctx.disabledMcpTools,
+        workerToolAdmissionSessionId: ctx.workerToolAdmissionSessionId,
+        forkDepth,
+        forkChain,
+      })
+      return { ok: true, text: res.text }
+    } catch (err) {
+      return { ok: false, error: errorMessage(err) }
+    }
+  }
+}
+
+/**
  * Wrap the default `plugin_tool_exec` handler so `dispatch_agent` / `Task` calls
  * resolve through {@link handleCliDispatchAgent} (CLI-native subagent run) and
  * `load_skill` calls resolve through {@link handleCliLoadSkill} (read the skill
- * body from the CLI-local Dexie for name-only progressive disclosure), while
- * every other plugin/web/skill tool still flows through `handlePluginToolExec`.
+ * body from the CLI-local Dexie for name-only progressive disclosure, or fork
+ * an isolated subagent for `context: fork` skills), while every other
+ * plugin/web/skill tool still flows through `handlePluginToolExec`.
  */
 export function makeCliPluginToolHandle(
   fallback: (req: PluginToolExecRequest) => Promise<PluginToolExecResponse> = handlePluginToolExec
@@ -575,7 +642,10 @@ export function makeCliPluginToolHandle(
     if (req.name === DISPATCH_AGENT_TOOL_NAME || req.name === TASK_TOOL_NAME) {
       return handleCliDispatchAgent(req)
     }
-    if (req.name === LOAD_SKILL_TOOL_NAME) return handleCliLoadSkill(req)
+    if (req.name === LOAD_SKILL_TOOL_NAME) {
+      const forkSkill = createCliForkSkillRunner(req.sessionId)
+      return handleCliLoadSkill(req, forkSkill ? { forkSkill } : {})
+    }
     if (req.name === LOAD_SKILL_RESOURCE_TOOL_NAME) return handleCliLoadSkillResource(req)
     return fallback(req)
   }

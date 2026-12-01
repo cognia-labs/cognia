@@ -84,6 +84,7 @@ export function createAnthropicSession({
       // ends after one without a finished `result` was interrupted. A cause
       // recorded first (a budget, a fence, a ledger refusal) is kept.
       state.stopCause ??= "interrupted"
+      const effectiveReason = typeof reason === "string" && reason !== "" ? reason : "interrupted"
       drainPendingRoundTrips(
         { pendingApprovals, pendingPluginToolCalls, pendingPluginHookCalls, ledgerGate },
         reason,
@@ -92,7 +93,14 @@ export function createAnthropicSession({
             type: "permission_interrupted",
             sessionId,
             requestId,
-            reason: typeof reason === "string" && reason !== "" ? reason : "interrupted",
+            reason: effectiveReason,
+          }),
+        (toolUseId) =>
+          emit({
+            type: "plugin_tool_cancel",
+            sessionId,
+            toolUseId,
+            reason: effectiveReason,
           })
       )
     },

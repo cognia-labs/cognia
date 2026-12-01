@@ -132,6 +132,7 @@ function livePolicy(sendOptions: PermissionSendOptions): LadderPolicy {
     perCallApproval: buildPerCallApprovalSet(sendOptions.pluginTools),
     toolPermissionRules: sendOptions.toolPermissionRules,
     mcpToolAllowlist: sendOptions.mcpToolAllowlist,
+    disallowedMcpToolPatterns: sendOptions.disallowedMcpToolPatterns,
     profile: readPermissionProfile(sendOptions.permissionProfile),
     pluginClasses: buildPluginClassIndex(sendOptions.pluginTools),
     sandboxAttested: readSandboxAttested(sendOptions.sandboxAttestation),

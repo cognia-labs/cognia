@@ -96,7 +96,7 @@ test("buildAiSdkTools keeps always-load built-ins resident under tool search", (
     tools,
     sendOptions: { toolSearchEnabled: true },
   })!
-  const active = controller.prepareStep().activeTools
+  const active = controller.prepareStep!().activeTools
   // file_info is defined with `alwaysLoad`; git_diff is not.
   assert.ok(active.includes("file_info"))
   assert.ok(!active.includes("git_diff"))
@@ -119,7 +119,7 @@ test("buildAiSdkTools keeps run_code resident under tool search", () => {
       tools,
       sendOptions: { toolSearchEnabled: true },
     })!
-    assert.ok(controller.prepareStep().activeTools.includes("run_code"))
+    assert.ok(controller.prepareStep!().activeTools.includes("run_code"))
     assert.deepEqual(controller.deferredToolNames(), [])
   } finally {
     delete process.env.COGNIA_CODE_SANDBOX_LAUNCHER

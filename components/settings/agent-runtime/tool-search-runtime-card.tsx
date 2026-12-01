@@ -26,13 +26,29 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { SettingsBlock, SettingsField } from "@/components/settings/common/settings-block"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { useSettingsStore } from "@/stores/settings"
-import type { ToolSearchRuntimeConfig } from "@cognia/agent-config-types"
+import type { ToolSearchMode, ToolSearchRuntimeConfig } from "@cognia/agent-config-types"
 import { BUILTIN_SERVER_NAME } from "@/lib/settings/builtin-tools"
 import { getToolCatalog, PLUGIN_TOOLS_SERVER_NAME } from "@/lib/tools/tool-catalog"
 
-const DEFAULT_CONFIG: ToolSearchRuntimeConfig = { enabled: false }
+const DEFAULT_CONFIG: ToolSearchRuntimeConfig = { mode: "auto", enabled: false }
+
+function resolvedMode(config: ToolSearchRuntimeConfig | undefined): ToolSearchMode {
+  if (config?.mode === "auto" || config?.mode === "on" || config?.mode === "off") {
+    return config.mode
+  }
+  if (config?.enabled === true) return "on"
+  if (config?.enabled === false) return "off"
+  return "auto"
+}
 
 const sortedUnique = (values: Iterable<string>): string[] => [...new Set(values)].sort()
 
@@ -42,6 +58,8 @@ export function ToolSearchRuntimeCard() {
   const save = useSettingsStore((s) => s.save)
 
   const config = settings?.toolSearchRuntime ?? DEFAULT_CONFIG
+  const mode = resolvedMode(settings?.toolSearchRuntime)
+  const bridgeFullBuiltins = settings?.externalAgentBridgeFullBuiltins === true
 
   // Live names the two allow-lists can legitimately reference. Server pins
   // match by server name (`mcpServers` is keyed by name; the synthetic builtin
@@ -82,19 +100,26 @@ export function ToolSearchRuntimeCard() {
 
   return (
     <SettingsBlock icon={<SearchCodeIcon />} title={t("title")} description={t("description")}>
-      <SettingsField
-        htmlFor="tool-search-enabled"
-        label={t("enableLabel")}
-        description={t("enableHelp")}
-      >
-        <Switch
-          id="tool-search-enabled"
-          checked={config.enabled}
-          onCheckedChange={(v) => update({ enabled: v })}
-        />
+      <SettingsField htmlFor="tool-search-mode" label={t("modeLabel")} description={t("modeHelp")}>
+        <Select
+          value={mode}
+          onValueChange={(next) => {
+            const nextMode = next as ToolSearchMode
+            update({ mode: nextMode, enabled: nextMode === "on" })
+          }}
+        >
+          <SelectTrigger id="tool-search-mode" aria-label={t("modeLabel")} className="w-[210px]">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="auto">{t("modeAuto")}</SelectItem>
+            <SelectItem value="on">{t("modeOn")}</SelectItem>
+            <SelectItem value="off">{t("modeOff")}</SelectItem>
+          </SelectContent>
+        </Select>
       </SettingsField>
 
-      {config.enabled && (
+      {mode !== "off" && (
         <div className="space-y-4">
           <TagListEditor
             label={t("serversLabel")}
@@ -124,6 +149,18 @@ export function ToolSearchRuntimeCard() {
           />
         </div>
       )}
+
+      <SettingsField
+        htmlFor="external-agent-bridge-full-builtins"
+        label={t("bridgeFullBuiltinsLabel")}
+        description={t("bridgeFullBuiltinsHelp")}
+      >
+        <Switch
+          id="external-agent-bridge-full-builtins"
+          checked={bridgeFullBuiltins}
+          onCheckedChange={(checked) => void save({ externalAgentBridgeFullBuiltins: checked })}
+        />
+      </SettingsField>
     </SettingsBlock>
   )
 }

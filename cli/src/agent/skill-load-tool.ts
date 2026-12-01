@@ -18,15 +18,16 @@ import type {
   PluginToolExecRequest,
   PluginToolExecResponse,
 } from "@/lib/plugin/bridge/agent-tool-types"
-import { resolveBuiltinSkillIdentity } from "@/lib/skills/built-in-catalog"
 import {
   createSkillLoadContext,
+  getSkillLoadForkState,
   loadSkillForSession,
   loadSkillResourceForSession,
   releaseSkillLoadContext,
   type CreateSkillLoadContextInput,
   type SkillLoadScope,
 } from "@/lib/skills/runtime-loader"
+import { MAX_FORK_SKILL_DEPTH, type ForkSkillRunner } from "@/lib/skills/agent-tools"
 
 export const LOAD_SKILL_TOOL_NAME = "load_skill"
 export const LOAD_SKILL_RESOURCE_TOOL_NAME = "load_skill_resource"
@@ -41,30 +42,32 @@ export interface LoadableSkill {
   description?: string
 }
 
-/** Build the tool's JSON schema; constrains `skill_id` to the known ids. */
-export function buildLoadSkillSchema(available: LoadableSkill[]): object {
-  const ids = available.map((s) => s.id)
-  const idSchema: Record<string, unknown> = {
-    type: "string",
-    description: "Id of the skill whose full instructions to load (see the skills catalog).",
-  }
-  if (ids.length > 0) idSchema.enum = ids
+/** Build the static JSON schema for `load_skill` (scope enforcement happens in `loadSkillForSession`). */
+export function buildLoadSkillSchema(_available: LoadableSkill[] = []): object {
   return {
     type: "object",
-    properties: { skill_id: idSchema },
+    properties: {
+      skill_id: {
+        type: "string",
+        description: "Id of the skill whose full instructions to load (see the skills catalog).",
+      },
+      input: {
+        type: "string",
+        description: "Optional arguments or task context for the skill.",
+      },
+    },
     required: ["skill_id"],
   }
 }
 
-/** Description lists the loadable skills so the model picks the right id. */
-function buildDescription(available: LoadableSkill[]): string {
-  const base =
+/** Compact, cache-stable description referencing the budgeted skills catalog. */
+function buildDescription(_available: LoadableSkill[]): string {
+  return (
     "Load the full instructions for one of the available skills by its id. Call this when a " +
     "skill listed in your system prompt's skills catalog is relevant to the task, then follow " +
-    "the instructions it returns. Pass `{skill_id}`."
-  if (available.length === 0) return base
-  const list = available.map((s) => `- ${s.id}: ${s.description ?? s.name}`).join("\n")
-  return `${base}\n\nAvailable skills:\n${list}`
+    "the instructions it returns. Pass `{skill_id}` (and optional `input` for forked skills); " +
+    "unscoped skill ids are rejected."
+  )
 }
 
 /** The manifest entry that surfaces `load_skill` to the sidecar tool server. */
@@ -80,21 +83,8 @@ export function buildLoadSkillManifestEntry(available: LoadableSkill[]): PluginT
 /** Build the complete read-only progressive loader surface for the CLI. */
 export function buildLoadSkillManifestEntries(
   available: LoadableSkill[],
-  additionalResourceSkillIds: Iterable<string> = []
+  _additionalResourceSkillIds: Iterable<string> = []
 ): PluginToolManifestEntry[] {
-  // Injected bodies are absent from the progressive catalog but their
-  // references remain readable. Advertise the same builtin aliases accepted
-  // by the scoped runtime loader so canonical ids in injected guidance fit.
-  const ids = [
-    ...new Set(
-      [...available.map((skill) => skill.id), ...additionalResourceSkillIds].flatMap((id) => {
-        const identity = resolveBuiltinSkillIdentity(id)
-        return identity ? [id, identity.storageId, identity.canonicalId] : [id]
-      })
-    ),
-  ]
-  const resourceSkillIdSchema: Record<string, unknown> = { type: "string" }
-  if (ids.length > 0) resourceSkillIdSchema.enum = ids
   return [
     buildLoadSkillManifestEntry(available),
     {
@@ -103,7 +93,10 @@ export function buildLoadSkillManifestEntries(
       jsonSchema: {
         type: "object",
         properties: {
-          skill_id: resourceSkillIdSchema,
+          skill_id: {
+            type: "string",
+            description: "Skill id from the scoped skills catalog.",
+          },
           path: { type: "string" },
           offset: { type: "number", minimum: 0 },
           limit: { type: "number", minimum: 1, maximum: 65536 },
@@ -135,6 +128,8 @@ export interface LoadSkillDeps {
   get?: CreateSkillLoadContextInput["getSkill"]
   listResources?: CreateSkillLoadContextInput["listResources"]
   recordUsage?: CreateSkillLoadContextInput["recordUsage"]
+  materializeSkill?: CreateSkillLoadContextInput["materializeSkill"]
+  forkSkill?: ForkSkillRunner
 }
 
 /** Register the exact enabled skill set for one resolved CLI session. */
@@ -144,6 +139,9 @@ export function registerCliSkillLoadContext(
     allowedSkillIds: Iterable<string>
     explicitSkillIds?: Iterable<string>
     allowDisabledSkillIds?: Iterable<string>
+    allowScriptMaterialization?: boolean
+    forkDepth?: number
+    forkChain?: readonly string[]
     turnId?: string
     attemptId?: string
   }
@@ -155,9 +153,13 @@ export function registerCliSkillLoadContext(
     allowedSkillIds: input.allowedSkillIds,
     explicitSkillIds: input.explicitSkillIds,
     allowDisabledSkillIds: input.allowDisabledSkillIds,
+    allowScriptMaterialization: input.allowScriptMaterialization ?? true,
+    forkDepth: input.forkDepth,
+    forkChain: input.forkChain,
     getSkill: input.get,
     listResources: input.listResources,
     recordUsage: input.recordUsage,
+    materializeSkill: input.materializeSkill,
   })
 }
 
@@ -180,7 +182,7 @@ function requestScope(req: PluginToolExecRequest): SkillLoadScope {
  */
 export async function handleCliLoadSkill(
   req: PluginToolExecRequest,
-  _deps: LoadSkillDeps = {}
+  deps: LoadSkillDeps = {}
 ): Promise<PluginToolExecResponse> {
   const base = {
     type: "plugin_tool_response" as const,
@@ -195,7 +197,65 @@ export async function handleCliLoadSkill(
     }
   }
   try {
-    return { ...base, result: await loadSkillForSession(requestScope(req), id) }
+    const scope = requestScope(req)
+    const loaded = await loadSkillForSession(scope, id)
+    if (!loaded.ok || loaded.skill.context !== "fork") {
+      return { ...base, result: loaded }
+    }
+    const { forkDepth, forkChain } = getSkillLoadForkState(scope)
+    if (forkChain.includes(loaded.skill.id)) {
+      return {
+        ...base,
+        result: {
+          ok: false,
+          code: "fork_cycle",
+          error: `Forked skill "${loaded.skill.id}" cannot invoke itself recursively.`,
+        },
+      }
+    }
+    if (forkDepth >= MAX_FORK_SKILL_DEPTH) {
+      return {
+        ...base,
+        result: {
+          ok: false,
+          code: "fork_depth_exceeded",
+          error: `Forked skill nesting depth limit (${MAX_FORK_SKILL_DEPTH}) reached.`,
+        },
+      }
+    }
+    if (!deps.forkSkill) {
+      return {
+        ...base,
+        result: {
+          ok: false,
+          code: "fork_unavailable",
+          error: `Skill "${loaded.skill.name}" requires context: fork execution, which is unavailable in this CLI runner.`,
+        },
+      }
+    }
+    const inputText = typeof req.args.input === "string" ? req.args.input.trim() : undefined
+    const forked = await deps.forkSkill({
+      skill: loaded.skill,
+      renderedContent: loaded.content,
+      ...(inputText ? { input: inputText } : {}),
+      sessionId: req.sessionId,
+      forkDepth: forkDepth + 1,
+      forkChain: [...forkChain, loaded.skill.id],
+    })
+    if (!forked.ok) {
+      return { ...base, result: { ok: false, code: "fork_failed", error: forked.error } }
+    }
+    return {
+      ...base,
+      result: {
+        ok: true,
+        forked: true,
+        skillId: loaded.skill.id,
+        skillName: loaded.skill.name,
+        ...(forked.runId ? { runId: forked.runId } : {}),
+        content: forked.text,
+      },
+    }
   } catch (err) {
     return {
       ...base,

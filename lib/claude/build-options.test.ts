@@ -123,11 +123,14 @@ jest.mock("@/lib/db/mcp-servers", () => ({
   buildMcpServerMapResolved: jest.fn(),
   buildMcpDisallowedToolNames:
     jest.requireActual("@/lib/db/mcp-servers").buildMcpDisallowedToolNames,
+  buildMcpDisallowedToolPatterns:
+    jest.requireActual("@/lib/db/mcp-servers").buildMcpDisallowedToolPatterns,
   // Real implementation: it is what expands glob deny rules, and the send-path
   // assertions below are about the tool names it emits.
   resolveMcpDisallowedToolNames:
     jest.requireActual("@/lib/db/mcp-servers").resolveMcpDisallowedToolNames,
   loadMcpServerToolNames: jest.fn(async () => []),
+  loadMcpCachedToolsForServers: jest.fn(async () => ({})),
 }))
 
 jest.mock("@/lib/db/teams", () => ({
@@ -1502,9 +1505,133 @@ describe("resolveSendOptions — opt-in Auto routing", () => {
       })
       expect(opts.model).not.toBe("auto")
       expect(opts.model).toBeDefined()
+      expect(opts.routingPlan?.reasonCodes).toContain("auto-no-candidates-fallback")
     } finally {
       spy.mockRestore()
     }
+  })
+
+  it("refuses cloud fallback when local-only dataPolicy has no qualifying local candidates", async () => {
+    await expect(
+      resolveSendOptions({
+        session: makeSession({ id: "s-local", model: "auto" }),
+        appSettings: settings({
+          enabled: true,
+          candidateAliases: ["fast", "balanced", "powerful"],
+          dataPolicy: { locality: "local-only" },
+          fallbackProvider: "openai",
+        }),
+        routingContextHint: { promptText: "hi" },
+      })
+    ).rejects.toThrow(RoutingNoCandidatesError)
+  })
+
+  it("enforces vision capability on image turns and includes history tokens in input estimate", async () => {
+    const appSettings = {
+      ...settings({ enabled: true, candidateAliases: ["fast", "balanced", "powerful"] }),
+      providerSettings: {
+        deepseek: {
+          enabled: true,
+          apiKey: "ds-key",
+          discoveredModels: [
+            {
+              id: "deepseek-text-only",
+              supportsVision: false,
+              supportsStreaming: true,
+              contextLength: 8_000,
+            },
+          ],
+        },
+        openai: {
+          enabled: true,
+          apiKey: "oa-key",
+          discoveredModels: [
+            {
+              id: "gpt-vision-long",
+              supportsVision: true,
+              supportsStreaming: true,
+              contextLength: 128_000,
+            },
+          ],
+        },
+      },
+      modelMappings: [
+        {
+          id: "m-fast",
+          alias: "fast",
+          enabled: true,
+          providers: [
+            { providerId: "deepseek", modelId: "deepseek-text-only" },
+            { providerId: "openai", modelId: "gpt-vision-long" },
+          ],
+        },
+      ],
+    } as unknown as AppSettings
+
+    const imageOpts = await resolveSendOptions({
+      session: makeSession({ id: "s-img", model: "auto" }),
+      appSettings,
+      routingContextHint: { promptText: "hi", attachmentKinds: ["image"] },
+    })
+    expect(imageOpts.provider).toBe("openai")
+    expect(imageOpts.model).toBe("gpt-vision-long")
+
+    const longHistoryOpts = await resolveSendOptions({
+      session: makeSession({ id: "s-long", model: "auto" }),
+      appSettings,
+      routingContextHint: { promptText: "hi", estimatedHistoryTokens: 20_000 },
+    })
+    expect(longHistoryOpts.provider).toBe("openai")
+    expect(longHistoryOpts.model).toBe("gpt-vision-long")
+  })
+
+  it("prefers Character model over global defaultSelection: auto and inherits Character model when Auto is off", async () => {
+    const char = makeChar({
+      id: "char-sonnet",
+      providerId: "anthropic",
+      model: "claude-sonnet-4-6",
+    })
+    const autoDefaultOpts = await resolveSendOptions({
+      session: makeSession({ id: "s-char-auto", model: undefined }),
+      character: char,
+      appSettings: settings({ enabled: true, defaultSelection: "auto" }),
+      routingContextHint: { promptText: HARD_PROMPT },
+    })
+    expect(autoDefaultOpts.model).toBe("claude-sonnet-4-6")
+    expect(autoDefaultOpts.routingPlan?.requested.kind).toBe("manual")
+
+    const disabledAutoOpts = await resolveSendOptions({
+      session: makeSession({ id: "s-char-off", model: "auto" }),
+      character: char,
+      appSettings: settings({ enabled: false, defaultSelection: "auto" }),
+      routingContextHint: { promptText: HARD_PROMPT },
+    })
+    expect(disabledAutoOpts.model).toBe("claude-sonnet-4-6")
+    expect(disabledAutoOpts.routingPlan?.requested.kind).toBe("manual")
+  })
+
+  it("suppresses native Anthropic fallbackModel when routingFallbackEnabled is false", async () => {
+    const appSettings = {
+      ...settings({ enabled: true }),
+      routingFallbackEnabled: false,
+      modelMappings: [
+        {
+          id: "m-fast",
+          alias: "fast",
+          enabled: true,
+          providers: [
+            { providerId: "anthropic", modelId: "claude-haiku-4-5-20251001" },
+            { providerId: "anthropic", modelId: "claude-sonnet-4-6" },
+          ],
+        },
+      ],
+    } as unknown as AppSettings
+    const opts = await resolveSendOptions({
+      session: makeSession({ id: "s-no-fb", model: "auto" }),
+      appSettings,
+      routingContextHint: { promptText: "hi" },
+    })
+    expect(opts.fallbackModel).toBeUndefined()
   })
 })
 
@@ -3097,11 +3224,53 @@ describe("resolveSendOptions — character + skills", () => {
     expect(mListSkills).toHaveBeenCalledWith(["sk1"], { projectId: null })
     expect(mRecordUsage).toHaveBeenCalledWith(["sk1"])
     expect(opts.systemPrompt).toContain("Skill 1")
-    expect(opts.allowedTools).toEqual(expect.arrayContaining(["X"]))
+    // Unrestricted turn stays unrestricted (skill allowedTools must not convert an open turn into a whitelist).
+    expect(opts.allowedTools).toBeUndefined()
+  })
+
+  it("unions skill, A2UI, built-in skill, and grant.tools.add only when the turn already has a narrowing allowlist", async () => {
+    const sk = {
+      id: "sk1",
+      name: "Skill 1",
+      content: "body",
+      allowedTools: ["X"],
+    } as unknown as Skill
+    mListSkills.mockResolvedValueOnce([sk])
+    mRender.mockReturnValueOnce("## Skill 1\n\nbody")
+    const openOpts = await resolveSendOptions({
+      character: makeChar({ id: "c1", skillIds: ["sk1"], a2uiEnabled: true }),
+      capabilityGrants: [
+        {
+          schemaVersion: 1,
+          source: "test",
+          tools: { add: ["Bash"] },
+        } as never,
+      ],
+    })
+    expect(openOpts.allowedTools).toBeUndefined()
+
+    mListSkills.mockResolvedValueOnce([sk])
+    mRender.mockReturnValueOnce("## Skill 1\n\nbody")
+    const narrowedOpts = await resolveSendOptions({
+      character: makeChar({
+        id: "c1",
+        skillIds: ["sk1"],
+        allowedTools: ["Read"],
+        a2uiEnabled: true,
+      }),
+      capabilityGrants: [
+        {
+          schemaVersion: 1,
+          source: "test",
+          tools: { add: ["Bash"] },
+        } as never,
+      ],
+    })
+    expect(narrowedOpts.allowedTools).toEqual(expect.arrayContaining(["Read", "X", "Bash"]))
   })
 
   it("skillRenderMode 'name' renders the catalog, not the full bodies", async () => {
-    const ch = makeChar({ id: "c1", skillIds: ["sk1"] })
+    const ch = makeChar({ id: "c1", skillIds: ["sk1"], allowedTools: ["Read"] })
     mListSkills.mockResolvedValueOnce([
       { id: "sk1", name: "Skill 1", content: "FULL BODY", allowedTools: ["X"] } as unknown as Skill,
     ])
@@ -3114,12 +3283,12 @@ describe("resolveSendOptions — character + skills", () => {
     expect(mRender).not.toHaveBeenCalled()
     expect(opts.systemPrompt).toContain("Available skills")
     expect(opts.systemPrompt).not.toContain("FULL BODY")
-    // allowedTools still unions (a skill's declared tools must stay granted).
-    expect(opts.allowedTools).toEqual(expect.arrayContaining(["X"]))
+    // On a narrowed character, allowedTools still unions the skill's declared tools.
+    expect(opts.allowedTools).toEqual(expect.arrayContaining(["Read", "X"]))
   })
 
   it("hybrid mode injects ephemeral skills fully and catalogs implicit character skills", async () => {
-    const ch = makeChar({ id: "c1", skillIds: ["implicit"] })
+    const ch = makeChar({ id: "c1", skillIds: ["implicit"], allowedTools: ["Grep"] })
     mListSkills.mockResolvedValueOnce([
       {
         id: "implicit",
@@ -3170,7 +3339,7 @@ describe("resolveSendOptions — character + skills", () => {
     expect(opts.systemPrompt).not.toContain("HIDDEN BODY")
     expect(toolNames(opts)).toEqual(expect.arrayContaining(["load_skill", "load_skill_resource"]))
     expect(mRecordUsage).toHaveBeenCalledWith(["explicit"])
-    expect(opts.allowedTools).toEqual(expect.arrayContaining(["Read", "WebSearch"]))
+    expect(opts.allowedTools).toEqual(expect.arrayContaining(["Grep", "Read", "WebSearch"]))
   })
 
   it("hybrid mode excludes explicit-only character skills from catalog and allowed tools", async () => {
@@ -3225,7 +3394,7 @@ describe("resolveSendOptions — character + skills", () => {
 
     expect(mListSkillsByIds).toHaveBeenCalledWith(["rec-1"])
     expect(opts.systemPrompt).toContain("Recorded")
-    expect(opts.allowedTools).toEqual(expect.arrayContaining(["X"]))
+    expect(opts.allowedTools).toBeUndefined()
   })
 
   it("makes the trial skill the whole set, so nothing else can explain the result", async () => {
@@ -6020,15 +6189,27 @@ describe("resolveSendOptions — Computer Use plugin-tool gating", () => {
 
   it("offers scheduler agent tools only after the conversation opts in", async () => {
     mReadOverride.mockResolvedValueOnce({ allowScheduleTools: true })
-    const opts = await resolveSendOptions({
+    const openOpts = await resolveSendOptions({
       session: makeSession({
         id: "s1",
         platformBinding: { adapterId: "telegram", conversationKey: "telegram:telegram:123" },
       } as ChatSession),
       character: makeChar(),
     })
-    expect(opts.allowedTools).toEqual(
+    // Unrestricted turn stays unrestricted rather than turning into a scheduler-only whitelist.
+    expect(openOpts.allowedTools).toBeUndefined()
+
+    mReadOverride.mockResolvedValueOnce({ allowScheduleTools: true })
+    const narrowedOpts = await resolveSendOptions({
+      session: makeSession({
+        id: "s1",
+        platformBinding: { adapterId: "telegram", conversationKey: "telegram:telegram:123" },
+      } as ChatSession),
+      character: makeChar({ allowedTools: ["Read"] }),
+    })
+    expect(narrowedOpts.allowedTools).toEqual(
       expect.arrayContaining([
+        "Read",
         "mcp__cognia__schedule_task",
         "mcp__cognia__list_scheduled_tasks",
         "mcp__cognia__cancel_scheduled_task",
@@ -10309,4 +10490,122 @@ it("withdraws inline mermaid rendering claims when messageDisplay or session ove
   expect(fromSession.appendSystemPrompt).toContain(
     "Mermaid rendering is disabled in display settings"
   )
+})
+
+describe("Wave 3 — Subagent MCP isolation, read-only pruning, glob patterns, and interactive elicitation", () => {
+  it("intersects child mcpServers against permissionCeiling.mcpServers for non-aside subagents (F7)", async () => {
+    mListMcp.mockResolvedValue([
+      { id: "m1", name: "github", transport: "stdio", config: { command: "gh" }, enabled: true },
+      { id: "m2", name: "db", transport: "stdio", config: { command: "db" }, enabled: true },
+    ])
+    mBuildMap.mockImplementation((srvs: Array<{ name: string }>) =>
+      Object.fromEntries(srvs.map((s) => [s.name, { type: "stdio", command: s.name }]))
+    )
+    const opts = await resolveSendOptions({
+      character: makeChar({ id: "c1" }),
+      isDispatchedSubagent: true,
+      permissionCeiling: { mcpServers: [{ name: "github" }] },
+    })
+    expect(Object.keys(opts.mcpServers ?? {})).toEqual(["github"])
+    expect(opts.settingSources).toEqual([])
+  })
+
+  it("prunes mcpServers for read-only subagents whose allowlist admits zero external MCP tools (F7)", async () => {
+    mListMcp.mockResolvedValue([
+      { id: "m1", name: "github", transport: "stdio", config: { command: "gh" }, enabled: true },
+    ])
+    mBuildMap.mockImplementation((srvs: Array<{ name: string }>) =>
+      Object.fromEntries(srvs.map((s) => [s.name, { type: "stdio", command: s.name }]))
+    )
+    const opts = await resolveSendOptions({
+      character: makeChar({ id: "c1", allowedTools: ["Read", "Grep", "Glob"] }),
+      isDispatchedSubagent: true,
+    })
+    expect(opts.mcpServers).toEqual({})
+  })
+
+  it("forwards disallowedMcpToolPatterns and enables interactive MCP elicitation on chat turns", async () => {
+    mListMcp.mockResolvedValue([
+      {
+        id: "m1",
+        name: "github",
+        transport: "stdio",
+        config: { command: "gh" },
+        enabled: true,
+        disallowedToolPatterns: ["delete_*"],
+      },
+    ])
+    mBuildMap.mockImplementation((srvs: Array<{ name: string }>) =>
+      Object.fromEntries(srvs.map((s) => [s.name, { type: "stdio", command: s.name }]))
+    )
+    const opts = await resolveSendOptions({
+      character: makeChar({ id: "c1" }),
+      session: makeSession({ id: "s-mcp-elicit" }),
+    })
+    expect(opts.disallowedMcpToolPatterns).toEqual({ github: ["delete_*"] })
+    expect(opts.claudeAgentSdk?.elicitation).toEqual({ enabled: true })
+  })
+})
+
+describe("Wave 4 — Plugin skill unification (F12), context: fork (Q9), and script materialization (Q10)", () => {
+  it("routes plugin skills through disabledSkillIds and hybrid progressive disclosure (F12)", async () => {
+    mResolveSkillsForCharacter.mockResolvedValue([
+      {
+        id: "plg-guide",
+        name: "Plugin Guide",
+        description: "Guides plugin work",
+        source: "plugin",
+        body: "SECRET_PLUGIN_BODY_NOT_INLINED",
+      },
+    ])
+    mExtractContainerSkillIds.mockReturnValue([])
+
+    const optsDisabled = await resolveSendOptions({
+      character: makeChar({ id: "c1", pluginSkillIds: ["plg-guide"] }),
+      session: makeSession({ id: "s-plg-disabled", disabledSkillIds: ["plg-guide"] }),
+      skillRenderMode: "full",
+    })
+    expect(mResolveSkillsForCharacter).toHaveBeenCalledWith([], expect.anything(), [])
+    expect(optsDisabled.systemPrompt ?? "").not.toContain("SECRET_PLUGIN_BODY_NOT_INLINED")
+
+    mResolveSkillsForCharacter.mockClear()
+    mRenderCatalog.mockImplementation((list: Skill[]) =>
+      list.map((s) => `- ${s.id}: ${s.name}`).join("\n")
+    )
+    const optsHybrid = await resolveSendOptions({
+      character: makeChar({ id: "c1", pluginSkillIds: ["plg-guide"] }),
+      session: makeSession({ id: "s-plg-hybrid" }),
+      skillRenderMode: "hybrid",
+    })
+    expect(optsHybrid.systemPrompt ?? "").not.toContain("SECRET_PLUGIN_BODY_NOT_INLINED")
+    expect(optsHybrid.systemPrompt ?? "").toContain("Plugin Guide")
+    expect(optsHybrid.pluginTools?.map((t) => t.name)).toContain("load_skill")
+  })
+
+  it("renders explicit context: fork skills as compact fork directives and exposes load_skill even in full mode (Q9)", async () => {
+    const forkSkill = {
+      id: "sk-fork",
+      slug: "deep-audit",
+      name: "Deep Audit",
+      description: "Runs isolated audit",
+      content: "FORKED_SKILL_INTERNAL_INSTRUCTIONS",
+      context: "fork" as const,
+      agent: "reviewer",
+      status: "enabled" as const,
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    mListSkills.mockResolvedValue([forkSkill])
+    mListSkillsByIds.mockResolvedValue([forkSkill])
+    const opts = await resolveSendOptions({
+      character: makeChar({ id: "c1", skillIds: ["sk-fork"] }),
+      session: makeSession({ id: "s-fork-full" }),
+      ephemeralSkillIds: ["sk-fork"],
+      skillRenderMode: "full",
+    })
+    expect(opts.systemPrompt ?? "").not.toContain("FORKED_SKILL_INTERNAL_INSTRUCTIONS")
+    expect(opts.systemPrompt ?? "").toContain("context: fork")
+    expect(opts.systemPrompt ?? "").toContain('load_skill({ skill_id: "sk-fork"')
+    expect(opts.pluginTools?.map((t) => t.name)).toContain("load_skill")
+  })
 })

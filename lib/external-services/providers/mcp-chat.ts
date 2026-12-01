@@ -161,14 +161,25 @@ function createResourceProvider(server: McpServer, discovery: Discovery): DocsPr
   }
 }
 
-export function syncManagedMcpChatSurfaces(server: McpServer, discovery: Discovery): void {
-  const managed = server.managedBy
-  if (!managed) return
-  unregisterManagedMcpChatSurfaces(server.id)
+/**
+ * Project discovered MCP `resources` (as `@mention` DocsProvider) and `prompts`
+ * (as `/mcp__<server>__<prompt>` slash commands) into chat for ANY enabled MCP
+ * server — both plugin-managed and ordinary user-configured servers.
+ */
+export function syncMcpChatSurfaces(server: McpServer, discovery: Discovery): void {
+  unregisterMcpChatSurfaces(server.id)
+  if (!server.enabled) return
+  if (discovery.resources.length === 0 && discovery.prompts.length === 0) return
 
-  const docsProvider = createResourceProvider(server, discovery)
-  if (getDocsProvider(docsProvider.id)) unregisterDocsProvider(docsProvider.id)
-  registerDocsProvider(docsProvider)
+  const managed = server.managedBy
+  const pluginId = managed?.pluginId ?? `mcp-server:${server.id}`
+  let docsProviderId = ""
+  if (discovery.resources.length > 0) {
+    const docsProvider = createResourceProvider(server, discovery)
+    if (getDocsProvider(docsProvider.id)) unregisterDocsProvider(docsProvider.id)
+    registerDocsProvider(docsProvider)
+    docsProviderId = docsProvider.id
+  }
 
   const commandIds = discovery.prompts.map((prompt) => {
     const commandId = `external-mcp:${server.id}:${prompt.name}`
@@ -178,8 +189,8 @@ export function syncManagedMcpChatSurfaces(server: McpServer, discovery: Discove
       name: token,
       description: prompt.description,
       shortcut: prompt.arguments?.map((argument) => argument.name).join(", ") || null,
-      source: "plugin",
-      pluginId: managed.pluginId,
+      source: managed ? "plugin" : "builtin",
+      ...(managed ? { pluginId: managed.pluginId } : {}),
       category: "plugins",
       async handler(raw, context) {
         const definitions = prompt.arguments ?? []
@@ -205,19 +216,28 @@ export function syncManagedMcpChatSurfaces(server: McpServer, discovery: Discove
   })
 
   registrations.set(server.id, {
-    pluginId: managed.pluginId,
-    docsProviderId: docsProvider.id,
+    pluginId,
+    docsProviderId,
     commandIds,
   })
 }
 
-export function unregisterManagedMcpChatSurfaces(serverId: string): boolean {
+export function unregisterMcpChatSurfaces(serverId: string): boolean {
   const registration = registrations.get(serverId)
   if (!registration) return false
-  unregisterDocsProvider(registration.docsProviderId)
+  if (registration.docsProviderId) unregisterDocsProvider(registration.docsProviderId)
   registration.commandIds.forEach(unregisterSlashCommand)
   registrations.delete(serverId)
   return true
+}
+
+export function syncManagedMcpChatSurfaces(server: McpServer, discovery: Discovery): void {
+  if (!server.managedBy) return
+  syncMcpChatSurfaces(server, discovery)
+}
+
+export function unregisterManagedMcpChatSurfaces(serverId: string): boolean {
+  return unregisterMcpChatSurfaces(serverId)
 }
 
 export function unregisterManagedMcpChatSurfacesByPlugin(pluginId: string): number {

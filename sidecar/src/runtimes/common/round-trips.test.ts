@@ -70,6 +70,18 @@ test("drainPendingRoundTrips does not notify for plugin tool calls", () => {
   assert.deepEqual(notified, [])
 })
 
+test("drainPendingRoundTrips notifies plugin tool cancellation via dedicated callback before resolving", () => {
+  const order: string[] = []
+  const pendingPluginToolCalls = new Map([
+    ["t1", { resolve: () => order.push("resolve:t1") }],
+    ["t2", { resolve: () => order.push("resolve:t2") }],
+  ])
+  drainPendingRoundTrips({ pendingPluginToolCalls }, "aborted", undefined, (id) =>
+    order.push(`cancel:${id}`)
+  )
+  assert.deepEqual(order, ["cancel:t1", "resolve:t1", "cancel:t2", "resolve:t2"])
+})
+
 test("drainPendingRoundTrips survives a throwing notifier (deny still resolves)", () => {
   const results: unknown[] = []
   const pendingApprovals = new Map([["r1", { resolve: (r: unknown) => results.push(r) }]])

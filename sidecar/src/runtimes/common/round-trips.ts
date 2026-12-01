@@ -25,11 +25,16 @@ export function drainPendingRoundTrips(
     pluginToolFailure?: PluginToolResponse
   } = {},
   reason = "interrupted",
-  notifyInterrupted?: (requestId: string) => void
+  notifyInterrupted?: (requestId: string) => void,
+  notifyPluginToolCancelled?: (toolUseId: string) => void
 ) {
   ledgerGate?.drain(reason)
   drainPending(pendingApprovals, { behavior: "deny", message: reason }, notifyInterrupted)
-  drainPending(pendingPluginToolCalls, pluginToolFailure ?? { error: reason })
+  drainPending(
+    pendingPluginToolCalls,
+    pluginToolFailure ?? { error: reason },
+    notifyPluginToolCancelled
+  )
   drainPending(pendingPluginHookCalls, { error: reason })
   drainPending(pendingToolResultReviews, undefined)
   if (pendingProtocolExecs) {

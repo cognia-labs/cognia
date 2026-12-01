@@ -32,6 +32,7 @@ import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import { permissionDecisionHasUnprovenRewrite } from "../../policy/permission/delegated-approval.ts"
 import { planPluginToolNames } from "../../policy/tool-catalog/plugin-aliases.ts"
 import { PLUGIN_TOOLS_SERVER_NAME } from "../../policy/tool-catalog/names.ts"
+import { CORE_ALWAYS_LOAD_HOST_TOOLS } from "../../policy/tool-search.ts"
 import { awaitPending } from "../../shared/pending.ts"
 import { tool, type ToolDefinition } from "../kernel/define.ts"
 import { toolError, toolText } from "../kernel/result.ts"
@@ -296,7 +297,12 @@ export function buildPluginToolDefinitions({
           finish?.()
         }
       },
-      { alwaysLoad: alwaysLoad === true || perToolAlways.has(t.name) }
+      {
+        alwaysLoad:
+          alwaysLoad === true ||
+          perToolAlways.has(t.name) ||
+          CORE_ALWAYS_LOAD_HOST_TOOLS.has(t.name),
+      }
     )
     return { ...definition, inputSchema: jsonSchemaToZodObject(t.jsonSchema) }
   })

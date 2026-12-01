@@ -22,6 +22,7 @@ import {
   upsertSkillByCanonicalId,
 } from "./skills"
 import { createResource, listResourcesForSkill } from "./skill-resources"
+import { parseSkillMarkdown } from "@/lib/skills/markdown-io"
 import { getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
 import { BUILT_IN_SKILL_CATALOG } from "@/lib/skills/built-in-catalog"
@@ -775,5 +776,55 @@ describe("seedBuiltInSkills", () => {
     // Reseed restores the catalog content for the drifted row.
     expect((await getSkill(target.id))?.content).toBe(fresh)
     putSpy.mockRestore()
+  })
+})
+
+// A SKILL.md with `context: fork` and `agent:` parsed into both fields, and
+// every writer then dropped them, so the imported skill ran inline.
+describe("a skill's fork settings survive every write", () => {
+  const forkMarkdown = [
+    "---",
+    "name: Review",
+    "description: Review a change",
+    "context: fork",
+    "agent: reviewer",
+    "---",
+    "",
+    "Review the diff.",
+  ].join("\n")
+
+  function forkDraft() {
+    const parsed = parseSkillMarkdown(forkMarkdown)
+    expect(parsed.draft).toMatchObject({ context: "fork", agent: "reviewer" })
+    return parsed.draft
+  }
+
+  it("creates a skill with them", async () => {
+    const created = await createSkill(forkDraft())
+    expect(await getSkill(created.id)).toMatchObject({ context: "fork", agent: "reviewer" })
+  })
+
+  it("updates a skill by canonical id with them, and drops them when the source does", async () => {
+    const first = await upsertSkillByCanonicalId({
+      draft: { name: "Review", content: "Review the diff." },
+      canonicalId: "market:review",
+    })
+    await upsertSkillByCanonicalId({ draft: forkDraft(), canonicalId: "market:review" })
+    expect(await getSkill(first.skill.id)).toMatchObject({ context: "fork", agent: "reviewer" })
+
+    await upsertSkillByCanonicalId({
+      draft: { name: "Review", content: "Review the diff." },
+      canonicalId: "market:review",
+    })
+    const inline = await getSkill(first.skill.id)
+    expect(inline?.context).toBeUndefined()
+    expect(inline?.agent).toBeUndefined()
+  })
+
+  it("overwrites an imported skill with them", async () => {
+    const existing = await createSkill({ name: "Review", content: "old" })
+    const result = await bulkImportSkills([forkDraft()], "overwrite")
+    expect(result.updated).toBe(1)
+    expect(await getSkill(existing.id)).toMatchObject({ context: "fork", agent: "reviewer" })
   })
 })

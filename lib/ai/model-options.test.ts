@@ -9,6 +9,7 @@ import {
   resolveModelMaxOutputTokens,
   resolveDefaultModelForProvider,
   resolveModelLifecycle,
+  resolveProviderAvailability,
 } from "./model-options"
 import { PROVIDERS } from "@cognia/provider-types/provider"
 import {
@@ -653,5 +654,140 @@ describe("compactModelLabel", () => {
     expect(compactModelLabel("Claude")).toBe("Claude")
     expect(compactModelLabel("vendor/")).toBe("vendor/")
     expect(compactModelLabel("Vendor: ")).toBe("Vendor:")
+  })
+})
+
+describe("resolveProviderAvailability", () => {
+  it("flags an enabled cloud provider without credentials as needs_setup with catalogFallback", () => {
+    const result = resolveProviderAvailability("openai", {
+      providerSettings: { openai: { providerId: "openai", enabled: true } as UserProviderSettings },
+      hostKeyed: new Set(),
+      subscriptionActiveProviders: new Set(),
+      desktopAnthropicReady: false,
+    })
+    expect(result).toEqual({
+      status: "needs_setup",
+      source: "catalog",
+      reason: "missing_credential",
+      catalogFallback: true,
+    })
+  })
+
+  it("marks a cloud provider with an API key and discovered models as ready from account", () => {
+    const result = resolveProviderAvailability("openai", {
+      providerSettings: {
+        openai: {
+          providerId: "openai",
+          enabled: true,
+          apiKey: "sk-test",
+          discoveredModels: [{ id: "gpt-5", name: "GPT-5" }],
+        } as UserProviderSettings,
+      },
+      hostKeyed: new Set(),
+      subscriptionActiveProviders: new Set(),
+      desktopAnthropicReady: false,
+    })
+    expect(result).toEqual({
+      status: "ready",
+      source: "account",
+      catalogFallback: false,
+    })
+  })
+
+  it("treats paired Host keyed providers as ready via host", () => {
+    const result = resolveProviderAvailability("openai", {
+      providerSettings: { openai: { providerId: "openai", enabled: true } as UserProviderSettings },
+      hostKeyed: new Set(["openai"]),
+      subscriptionActiveProviders: new Set(),
+      desktopAnthropicReady: false,
+    })
+    expect(result).toMatchObject({
+      status: "ready",
+      source: "host",
+      reason: "host_keyed",
+    })
+  })
+
+  it("treats local providers like ollama as ready without an API key", () => {
+    const result = resolveProviderAvailability("ollama", {
+      providerSettings: { ollama: { providerId: "ollama", enabled: true } as UserProviderSettings },
+      hostKeyed: new Set(),
+      subscriptionActiveProviders: new Set(),
+      desktopAnthropicReady: false,
+    })
+    expect(result).toMatchObject({
+      status: "ready",
+      source: "local",
+      reason: "local_provider",
+    })
+  })
+
+  it("marks Anthropic ready when desktop sidecar auth or subscription vault account is active", () => {
+    const desktopReady = resolveProviderAvailability("anthropic", {
+      providerSettings: {
+        anthropic: { providerId: "anthropic", enabled: true } as UserProviderSettings,
+      },
+      hostKeyed: new Set(),
+      subscriptionActiveProviders: new Set(),
+      desktopAnthropicReady: true,
+    })
+    expect(desktopReady).toMatchObject({
+      status: "ready",
+      source: "account",
+      reason: "subscription_account",
+    })
+
+    const pending = resolveProviderAvailability("anthropic", {
+      providerSettings: {
+        anthropic: { providerId: "anthropic", enabled: true } as UserProviderSettings,
+      },
+      hostKeyed: new Set(),
+      subscriptionActiveProviders: undefined,
+      desktopAnthropicReady: null,
+    })
+    expect(pending.status).toBe("unknown")
+  })
+
+  it("distinguishes missing base URL from missing credential on custom providers", () => {
+    const missingUrl = resolveProviderAvailability("custom-1", {
+      customProviders: [
+        {
+          id: "custom-1",
+          name: "Custom",
+          enabled: true,
+          apiKey: "sk-custom",
+          baseURL: "",
+          customModels: ["m1"],
+        } as CustomProviderSettings,
+      ],
+      hostKeyed: new Set(),
+      subscriptionActiveProviders: new Set(),
+    })
+    expect(missingUrl).toEqual({
+      status: "needs_setup",
+      source: "catalog",
+      reason: "missing_base_url",
+      catalogFallback: false,
+    })
+
+    const readyCustom = resolveProviderAvailability("custom-1", {
+      customProviders: [
+        {
+          id: "custom-1",
+          name: "Custom",
+          enabled: true,
+          apiKey: "sk-custom",
+          baseURL: "https://api.example.com/v1",
+          customModels: ["m1"],
+        } as CustomProviderSettings,
+      ],
+      hostKeyed: new Set(),
+      subscriptionActiveProviders: new Set(),
+    })
+    expect(readyCustom).toEqual({
+      status: "ready",
+      source: "account",
+      catalogFallback: false,
+    })
   })
 })

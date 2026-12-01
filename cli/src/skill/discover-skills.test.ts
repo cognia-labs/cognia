@@ -265,6 +265,41 @@ describe("listSkillBundledFiles", () => {
     expect(files.map((f) => f.relPath)).toEqual(["SKILL.md", "notes.md", "scripts/run.py"])
     expect(files[2].absPath.replace(/\\/g, "/")).toBe("/s/folder/scripts/run.py")
   })
+
+  it("ingests scripts/, references/, and assets/ into draft.resources and records nativeDirectory (F11)", async () => {
+    const fs = memFs(
+      {
+        "/proj/.cognia/skills": ["pdf-helper"],
+        "/proj/.cognia/skills/pdf-helper": ["SKILL.md", "scripts", "references"],
+        "/proj/.cognia/skills/pdf-helper/scripts": ["extract.py"],
+        "/proj/.cognia/skills/pdf-helper/references": ["guide.md"],
+      },
+      {
+        "/proj/.cognia/skills/pdf-helper/SKILL.md": "---\nname: PDF Helper\n---\nExtract PDFs.",
+        "/proj/.cognia/skills/pdf-helper/scripts/extract.py": "print('hi')\n",
+        "/proj/.cognia/skills/pdf-helper/references/guide.md": "# Guide\n",
+      }
+    )
+    const found = await discoverDiskSkills([{ dir: "/proj/.cognia/skills", source: "project" }], fs)
+    expect(found).toHaveLength(1)
+    expect(found[0].draft.nativeDirectory).toBe("/proj/.cognia/skills/pdf-helper")
+    expect(found[0].draft.resources).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          path: "scripts/extract.py",
+          kind: "script",
+          encoding: "utf-8",
+          content: "print('hi')\n",
+        }),
+        expect.objectContaining({
+          path: "references/guide.md",
+          kind: "reference",
+          encoding: "utf-8",
+          content: "# Guide\n",
+        }),
+      ])
+    )
+  })
 })
 
 describe("skillScanDirs", () => {

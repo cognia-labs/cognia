@@ -122,7 +122,8 @@
       "toolSearch": {
         "label": "Deferred tool loading",
         "description": "Replaces the app-wide deferred-loading policy for this agent.",
-        "enabled": "Enabled",
+        "auto": "Automatic",
+        "enabled": "Always defer",
         "disabled": "Disabled",
         "remove": "Remove"
       },
