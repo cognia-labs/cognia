@@ -41,6 +41,7 @@ import {
   parsePendingStarts,
   withPendingStart,
   withoutPendingStarts,
+  type PendingQueuedStart,
   type PendingSlotClaim,
   type PendingStart,
 } from "./pending-starts"
@@ -610,15 +611,26 @@ class SchedulerDatabase {
 
   /**
    * Write the placeholder row of a start an overlap policy or the host cap is
-   * holding back, so the id its caller was handed names a row at once. Does
-   * nothing when a row with that id already exists (the start may already
-   * have run). The row is replaced when the start runs or is dropped; a
-   * restart settles one left behind (`interruptStaleExecutions`).
+   * holding back, so the id its caller was handed names a row at once. When
+   * `pending` is provided, also writes the durable `PendingQueuedStart` entry
+   * onto `task.pendingStarts` in the same transaction so a restart recovers it
+   * (`recoverPendingStarts`) instead of cancelling it as interrupted.
+   *
+   * Does nothing when a row with that id already exists (the start may already
+   * have run).
    */
-  async recordBufferedStart(execution: TaskExecution): Promise<void> {
-    await this.transaction("rw", [this.executions], async () => {
+  async recordBufferedStart(execution: TaskExecution, pending?: PendingQueuedStart): Promise<void> {
+    await this.transaction("rw", [this.tasks, this.executions], async () => {
       if (await this.executions.get(execution.id)) return
       await this.executions.add({ ...serializeExecution(execution), dispatch: "queued" })
+      if (pending) {
+        const task = await this.tasks.get(execution.taskId)
+        if (task) {
+          await this.tasks.update(execution.taskId, {
+            pendingStarts: withPendingStart(task.pendingStarts, pending),
+          })
+        }
+      }
     })
   }
 
@@ -750,14 +762,38 @@ class SchedulerDatabase {
     const nowIso = now.toISOString()
     const stale = await this.executions.where("status").anyOf("running", "pending").toArray()
     if (stale.length === 0) return 0
-    const patched = stale.map((e) => ({
+
+    // Preserve `dispatch: "queued"` placeholders that are backed by a durable
+    // `PendingQueuedStart` on an existing task row so `recoverPendingStarts`
+    // can re-queue, expire, or cancel them cleanly after authority settles.
+    const durableQueuedIds = new Set<string>()
+    if (stale.some((entry) => entry.status === "pending" && entry.dispatch === "queued")) {
+      const tasksWithPending = await this.tasks
+        .filter((row) => Boolean(row.pendingStarts))
+        .toArray()
+      for (const row of tasksWithPending) {
+        for (const start of parsePendingStarts(row.pendingStarts)) {
+          if (start.kind === "queued") durableQueuedIds.add(start.executionId)
+        }
+      }
+    }
+
+    const toInterrupt = stale.filter(
+      (entry) =>
+        !(
+          entry.status === "pending" &&
+          entry.dispatch === "queued" &&
+          durableQueuedIds.has(entry.id)
+        )
+    )
+    if (toInterrupt.length === 0) return 0
+
+    const patched = toInterrupt.map((e) => ({
       ...e,
       status: "cancelled" as const,
       terminalReason: "interrupted-on-restart" as const,
       error: e.error ?? "Interrupted by app restart",
       completedAt: e.completedAt ?? nowIso,
-      // A buffered start left behind is settled, not resumed: what it was
-      // waiting for ended with the process that queued it.
       dispatch: undefined,
     }))
     await this.executions.bulkPut(patched)

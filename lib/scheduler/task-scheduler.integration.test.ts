@@ -1231,7 +1231,91 @@ it("F1: a retry a pause called off stays off across a restart", async () => {
   expect(executor).toHaveBeenCalledTimes(1)
 })
 
-it("F3: a buffered start has a row at once, and a restart settles it instead of losing it", async () => {
+it("F3/F04: durable buffered starts survive a restart and drain in FIFO order with payloadOverride", async () => {
+  const task = liveDraft()
+  task.config.overlapPolicy = "queue-all"
+  await schedulerDb.createTask(task)
+  const entered = latch()
+  const hold = latch()
+  const observedPayloads: unknown[] = []
+  let callIndex = 0
+  const executor = jest.fn(async (runningTask: ScheduledTask) => {
+    callIndex += 1
+    observedPayloads.push(runningTask.payload?.echo)
+    if (callIndex === 1) {
+      entered.release()
+      await hold.promise
+    }
+    return { success: true }
+  })
+  registerTaskExecutor("test", executor)
+
+  const first = scheduler.runTaskNow(task.id)
+  await entered.promise
+  const queued1 = await scheduler.runTaskNow(task.id, { payload: { echo: "first-queued" } })
+  const queued2 = await scheduler.runTaskNow(task.id, { payload: { echo: "second-queued" } })
+  expect(queued1?.status).toBe("pending")
+  expect(queued2?.status).toBe("pending")
+  expect(await schedulerDb.getExecution(queued1!.id)).toMatchObject({ status: "pending" })
+  expect(await schedulerDb.getExecution(queued2!.id)).toMatchObject({ status: "pending" })
+
+  // Stop scheduler mid-flight and start a fresh instance (simulating restart).
+  scheduler.stop()
+  hold.release()
+  await first
+  scheduler = createTaskScheduler(timing())
+  await scheduler.initialize()
+
+  await until(
+    async () =>
+      (await schedulerDb.getExecution(queued1!.id))?.status === "completed" &&
+      (await schedulerDb.getExecution(queued2!.id))?.status === "completed",
+    "both durable queued starts execute and complete after restart"
+  )
+  expect(executor).toHaveBeenCalledTimes(3)
+  expect(observedPayloads).toEqual([undefined, "first-queued", "second-queued"])
+  expect(await rawPendingStarts(task.id)).toBeUndefined()
+})
+
+it("F04: expired durable queued starts settle as skipped with queue-expired on restart", async () => {
+  const task = liveDraft()
+  task.config.overlapPolicy = "queue-all"
+  task.config.queueRetentionMs = 20
+  await schedulerDb.createTask(task)
+  const entered = latch()
+  const hold = latch()
+  const executor = jest.fn(async () => {
+    entered.release()
+    await hold.promise
+    return { success: true }
+  })
+  registerTaskExecutor("test", executor)
+
+  const first = scheduler.runTaskNow(task.id)
+  await entered.promise
+  const queued = await scheduler.runTaskNow(task.id)
+  expect(queued?.status).toBe("pending")
+
+  scheduler.stop()
+  hold.release()
+  await first
+  await settle(40)
+
+  scheduler = createTaskScheduler(timing())
+  await scheduler.initialize()
+  await until(
+    async () => (await schedulerDb.getExecution(queued!.id))?.status === "skipped",
+    "expired queued start settles as skipped"
+  )
+  expect(await schedulerDb.getExecution(queued!.id)).toMatchObject({
+    status: "skipped",
+    terminalReason: "queue-expired",
+  })
+  expect(executor).toHaveBeenCalledTimes(1)
+  expect(await rawPendingStarts(task.id)).toBeUndefined()
+})
+
+it("F04: a task paused or moved before restart cancels durable queued starts without running them", async () => {
   const task = liveDraft()
   task.config.overlapPolicy = "queue-all"
   await schedulerDb.createTask(task)
@@ -1243,22 +1327,38 @@ it("F3: a buffered start has a row at once, and a restart settles it instead of 
     return { success: true }
   })
   registerTaskExecutor("test", executor)
+
   const first = scheduler.runTaskNow(task.id)
   await entered.promise
   const queued = await scheduler.runTaskNow(task.id)
-  expect(queued?.status).toBe("pending")
-  expect(await schedulerDb.getExecution(queued!.id)).toMatchObject({ status: "pending" })
   scheduler.stop()
   hold.release()
   await first
+
+  // Simulate another surface moving the task to a remote host while the daemon was down.
+  await schedulerDb.mutateTask(task.id, () => ({
+    owner: {
+      kind: "remote-host",
+      hostId: "remote-1",
+      hostLabel: "Brain",
+      remoteItemId: "r-1",
+      operationId: "op-1",
+      movedAt: Date.now(),
+    },
+  }))
+
   scheduler = createTaskScheduler(timing())
   await scheduler.initialize()
-  await settle(30)
+  await until(
+    async () => (await schedulerDb.getExecution(queued!.id))?.status === "cancelled",
+    "remote-owned queued start is settled cancelled"
+  )
   expect(await schedulerDb.getExecution(queued!.id)).toMatchObject({
     status: "cancelled",
-    terminalReason: "interrupted-on-restart",
+    terminalReason: "owned-elsewhere",
   })
   expect(executor).toHaveBeenCalledTimes(1)
+  expect(await rawPendingStarts(task.id)).toBeUndefined()
 })
 
 it("F3: a pause settles the starts it drops from the buffer", async () => {

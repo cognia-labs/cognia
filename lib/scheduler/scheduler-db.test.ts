@@ -871,6 +871,43 @@ describe("SchedulerDatabase", () => {
       )
       expect(await schedulerDb.interruptStaleExecutions()).toBe(0)
     })
+
+    it("interruptStaleExecutions preserves durable queued placeholders while cancelling orphaned running rows (F04)", async () => {
+      const task = createMockTask({ id: "task-durable-q" })
+      await schedulerDb.createTask(task)
+      const now = new Date()
+      await schedulerDb.createExecution(
+        createMockExecution(task.id, {
+          id: "run-orphan",
+          status: "running",
+          completedAt: undefined,
+        })
+      )
+      await schedulerDb.recordBufferedStart(
+        createMockExecution(task.id, {
+          id: "queued-durable",
+          status: "pending",
+          completedAt: undefined,
+        }),
+        {
+          kind: "queued",
+          executionId: "queued-durable",
+          triggerSource: "run-now",
+          queuedAt: now,
+          expiresAt: new Date(now.getTime() + 60_000),
+        }
+      )
+
+      const reconciled = await schedulerDb.interruptStaleExecutions()
+      expect(reconciled).toBe(1)
+      expect(await schedulerDb.getExecution("run-orphan")).toMatchObject({
+        status: "cancelled",
+        terminalReason: "interrupted-on-restart",
+      })
+      expect(await schedulerDb.getExecution("queued-durable")).toMatchObject({
+        status: "pending",
+      })
+    })
   })
 
   describe("Statistics", () => {

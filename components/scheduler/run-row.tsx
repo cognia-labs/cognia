@@ -76,6 +76,7 @@ const TERMINAL_REASON_KEYS = {
   "interrupted-on-restart": "interruptedOnRestart",
   "overlap-skipped": "overlapSkipped",
   "overlap-cancelled": "overlapCancelled",
+  "queue-expired": "queueExpired",
   "concurrency-blocked": "concurrencyBlocked",
   "missed-run-skipped": "missedRunSkipped",
   "missed-run-coalesced": "missedRunCoalesced",

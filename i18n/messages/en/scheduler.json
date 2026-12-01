@@ -1098,6 +1098,7 @@
     "overlapSkipped": "Skipped by overlap policy",
     "ownedElsewhere": "Skipped: owned by another host",
     "pluginVetoed": "Skipped: denied by plugin",
+    "queueExpired": "Skipped: queued start expired before resume",
     "retryChainActive": "Skipped: retry chain active",
     "retryScheduled": "Failed: retry scheduled",
     "schedulerStopped": "Cancelled: scheduler stopped",

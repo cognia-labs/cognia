@@ -1,12 +1,17 @@
 import type { ScheduledTask } from "@/types/scheduler"
 import {
+  DEFAULT_QUEUED_START_TTL_MS,
+  MAX_DURABLE_PAYLOAD_OVERRIDE_BYTES,
   MAX_PENDING_STARTS,
+  buildPendingQueuedStart,
+  decideRecoveredQueuedStart,
   decideRecoveredSlot,
   parsePendingStarts,
   serializePendingStarts,
   withPendingStart,
   withdrawnStartReason,
   withoutPendingStarts,
+  type PendingQueuedStart,
   type PendingRetry,
   type PendingSlotClaim,
 } from "./pending-starts"
@@ -165,5 +170,60 @@ describe("withdrawnStartReason", () => {
         } as Partial<ScheduledTask>)
       )
     ).toBe("owned-elsewhere")
+  })
+})
+
+describe("PendingQueuedStart serialization and recovery decisions (F04)", () => {
+  it("round-trips durable queued starts including payloadOverride and custom TTL", () => {
+    const t = task({ config: { ...task().config, queueRetentionMs: 5 * 60_000 } })
+    const queued = buildPendingQueuedStart({
+      task: t,
+      executionId: "q-1",
+      triggerSource: "run-now",
+      queuedAt: SLOT,
+      scheduledFor: SLOT,
+      deferNextRunUpdate: true,
+      payloadOverride: { echo: "hello", nested: { count: 2 } },
+    })
+    expect(queued).not.toBeNull()
+    expect(queued!.expiresAt.getTime()).toBe(SLOT.getTime() + 5 * 60_000)
+
+    const parsed = parsePendingStarts(serializePendingStarts([queued!]))
+    expect(parsed).toEqual([queued])
+  })
+
+  it("uses DEFAULT_QUEUED_START_TTL_MS when queueRetentionMs is absent and rejects oversized overrides", () => {
+    const queued = buildPendingQueuedStart({
+      task: task(),
+      executionId: "q-default",
+      triggerSource: "event",
+      queuedAt: SLOT,
+    })
+    expect(queued?.expiresAt.getTime()).toBe(SLOT.getTime() + DEFAULT_QUEUED_START_TTL_MS)
+
+    const oversized = buildPendingQueuedStart({
+      task: task(),
+      executionId: "q-big",
+      triggerSource: "event",
+      queuedAt: SLOT,
+      payloadOverride: { blob: "x".repeat(MAX_DURABLE_PAYLOAD_OVERRIDE_BYTES + 10) },
+    })
+    expect(oversized).toBeNull()
+  })
+
+  it("decides queue-expired once now passes expiresAt", () => {
+    const queued: PendingQueuedStart = {
+      kind: "queued",
+      executionId: "q-exp",
+      triggerSource: "run-now",
+      queuedAt: SLOT,
+      expiresAt: new Date(SLOT.getTime() + 60_000),
+    }
+    expect(decideRecoveredQueuedStart({ queued, now: new Date(SLOT.getTime() + 60_000) })).toEqual({
+      run: true,
+    })
+    expect(
+      decideRecoveredQueuedStart({ queued, now: new Date(SLOT.getTime() + 60_001) })
+    ).toMatchObject({ run: false, terminalReason: "queue-expired" })
   })
 })

@@ -46119,6 +46119,7 @@
       "overlapSkipped": "按重叠策略跳过",
       "ownedElsewhere": "已跳过：由其他主机负责执行",
       "pluginVetoed": "已跳过：插件拒绝执行",
+      "queueExpired": "已跳过：排队项在恢复前已过期",
       "retryChainActive": "已跳过：存在进行中的重试链",
       "retryScheduled": "失败：已安排重试",
       "schedulerStopped": "已取消：调度器已停止",

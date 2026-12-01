@@ -143,6 +143,7 @@ export type TaskExecutionTerminalReason =
   | "retry-scheduled"
   | "overlap-skipped"
   | "overlap-cancelled"
+  | "queue-expired"
   | "catchup-window-expired"
   | "max-runs-reached"
   | "ended"
@@ -709,6 +710,12 @@ export interface TaskExecutionConfig {
   overlapPolicy?: TaskOverlapPolicy
   /** Max buffered starts for `queue-all` (overflow is dropped as "overlap-skipped"). */
   maxQueueSize?: number
+  /**
+   * Max age (ms) a durably queued start remains eligible to run after a restart.
+   * Defaults to 1 hour (`DEFAULT_QUEUED_START_TTL_MS`); older queued starts
+   * settle as `skipped` with terminal reason `queue-expired`.
+   */
+  queueRetentionMs?: number
   /** Auto-expire the task after this many total runs (failures count). */
   maxRuns?: number
   /** Auto-pause the task after this many consecutive terminal failures. */

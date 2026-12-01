@@ -144,8 +144,11 @@ import { normalizeConversationalTaskPayload } from "./conversational-task-author
 import { resolveCatchupDefaults } from "./catchup-policy"
 import { latestElapsedSlot, scheduledOccurrenceExecutionId } from "./occurrence"
 import {
+  buildPendingQueuedStart,
+  decideRecoveredQueuedStart,
   decideRecoveredSlot,
   withdrawnStartReason,
+  type PendingQueuedStart,
   type PendingRetry,
   type PendingSlotClaim,
 } from "./pending-starts"
@@ -1151,15 +1154,152 @@ class TaskSchedulerImpl {
   private async recoverPendingStarts(version: number): Promise<void> {
     const rows = await schedulerDb.listTasksWithPendingStarts()
     for (const { task, pending } of rows) {
+      const queuedStarts: PendingQueuedStart[] = []
       for (const start of pending) {
         if (version !== this.lifecycleVersion) return
         try {
           if (start.kind === "retry") await this.recoverPendingRetry(task, start, version)
-          else await this.recoverClaimedSlot(task, start, version)
+          else if (start.kind === "slot") await this.recoverClaimedSlot(task, start, version)
+          else queuedStarts.push(start)
         } catch (error) {
           log.error(`Could not recover the pending start ${start.executionId}:`, error)
         }
       }
+      if (queuedStarts.length > 0 && version === this.lifecycleVersion) {
+        try {
+          await this.recoverQueuedStarts(task, queuedStarts, version)
+        } catch (error) {
+          log.error(`Could not recover queued starts for ${task.name}:`, error)
+        }
+      }
+    }
+  }
+
+  /**
+   * Recover durably queued starts (`kind: "queued"`) in FIFO order after a
+   * restart, re-verifying task eligibility, host ownership, timing authority,
+   * retention TTL, and lifecycle bounds before re-enqueueing them into the live
+   * drain loop under their original execution ids.
+   */
+  private async recoverQueuedStarts(
+    task: ScheduledTask,
+    queuedStarts: readonly PendingQueuedStart[],
+    version: number
+  ): Promise<void> {
+    const home = schedulerDb.pinned()
+    const now = new Date()
+    const eligible: QueuedStart[] = []
+    let taskExpiredReason: "max-runs-reached" | "ended" | null = null
+
+    for (const queued of queuedStarts) {
+      if (version !== this.lifecycleVersion || !home.isActive()) return
+      const existing = await home.getExecution(queued.executionId)
+      if (existing && existing.status !== "pending") {
+        await home.removePendingStarts(task.id, (start) => start.executionId === queued.executionId)
+        continue
+      }
+      if (task.status !== "active" || isOwnedElsewhere(task.owner)) {
+        await this.createSettledExecution(
+          task,
+          {
+            id: queued.executionId,
+            status: "cancelled",
+            triggerSource: queued.triggerSource,
+            scheduledFor: queued.scheduledFor,
+            terminalReason:
+              task.status === "active" ? "owned-elsewhere" : withdrawnStartReason(task),
+            message:
+              "Not started: the task stopped taking runs here before this queued start resumed",
+          },
+          home
+        )
+        continue
+      }
+      if (!this.isTimingAuthorityFor(task)) {
+        // Another host/tab currently holds timing authority; keep the durable
+        // queued entries intact until authority returns here.
+        return
+      }
+      const ttlDecision = decideRecoveredQueuedStart({ queued, now })
+      if (!ttlDecision.run) {
+        await this.createSkippedExecution(
+          task,
+          {
+            id: queued.executionId,
+            triggerSource: queued.triggerSource,
+            scheduledFor: queued.scheduledFor,
+            terminalReason: ttlDecision.terminalReason,
+            message: ttlDecision.message,
+          },
+          home
+        )
+        continue
+      }
+      if (isPastEndAt(task, now) || isAtMaxRuns(task)) {
+        taskExpiredReason = isAtMaxRuns(task) ? "max-runs-reached" : "ended"
+        await this.createSettledExecution(
+          task,
+          {
+            id: queued.executionId,
+            status: "cancelled",
+            triggerSource: queued.triggerSource,
+            scheduledFor: queued.scheduledFor,
+            terminalReason: taskExpiredReason,
+            message:
+              "Not started: the task reached its lifecycle limit before this queued start resumed",
+          },
+          home
+        )
+        continue
+      }
+      eligible.push({
+        triggerSource: queued.triggerSource,
+        scheduledFor: queued.scheduledFor,
+        deferNextRunUpdate: queued.deferNextRunUpdate,
+        executionId: queued.executionId,
+        ...(queued.payloadOverride ? { payloadOverride: queued.payloadOverride } : {}),
+        home,
+      })
+    }
+
+    if (taskExpiredReason) {
+      await this.expireTask(task, taskExpiredReason, home)
+      return
+    }
+    if (eligible.length === 0 || version !== this.lifecycleVersion || !home.isActive()) return
+
+    // Honor `queue-one` if multiple durable entries survived recovery: newest wins.
+    let toEnqueue = eligible
+    if (resolveOverlapPolicy(task.config) === "queue-one" && eligible.length > 1) {
+      const displaced = eligible.slice(0, -1)
+      toEnqueue = [eligible[eligible.length - 1]]
+      for (const old of displaced) {
+        await this.createSkippedExecution(
+          task,
+          {
+            id: old.executionId,
+            triggerSource: old.triggerSource,
+            scheduledFor: old.scheduledFor,
+            terminalReason: "overlap-skipped",
+            message: "Skipped: displaced by a newer queued start (queue-one)",
+          },
+          home
+        )
+      }
+    }
+
+    const existingQueue = this.queues.get(task.id) ?? []
+    const existingIds = new Set(existingQueue.map((entry) => entry.executionId))
+    const merged = [
+      ...existingQueue,
+      ...toEnqueue.filter((entry) => !existingIds.has(entry.executionId)),
+    ]
+    if (merged.length > 0) {
+      log.info(
+        `Re-queueing ${merged.length} durable buffered start(s) for ${task.name} after restart`
+      )
+      this.queues.set(task.id, merged)
+      this.drainQueuedStart(task.id)
     }
   }
 
@@ -4339,6 +4479,51 @@ class TaskSchedulerImpl {
     const dropped = this.queues.get(taskId) ?? []
     this.queues.delete(taskId)
     if (dropped.length > 0) void this.settleDroppedStarts(taskId, dropped, disposition)
+    // Also drop/settle any durable queued starts persisted on the task row
+    // that were not yet loaded into memory (e.g. paused while boot replay held).
+    if (disposition !== "deleted") {
+      const droppedIds = new Set(dropped.map((entry) => entry.executionId))
+      void this.settleUnloadedDurableQueuedStarts(taskId, droppedIds, disposition)
+    }
+  }
+
+  private async settleUnloadedDurableQueuedStarts(
+    taskId: string,
+    alreadySettledIds: ReadonlySet<string>,
+    disposition: Exclude<QueueDropDisposition, "deleted">
+  ): Promise<void> {
+    const home = schedulerDb.pinned()
+    if (!home.isActive()) return
+    try {
+      const rows = await home.listTasksWithPendingStarts()
+      const match = rows.find((row) => row.task.id === taskId)
+      if (!match) return
+      const leftover = match.pending.filter(
+        (start): start is PendingQueuedStart =>
+          start.kind === "queued" && !alreadySettledIds.has(start.executionId)
+      )
+      for (const start of leftover) {
+        if (!home.isActive()) return
+        await this.createSettledExecution(
+          match.task,
+          {
+            id: start.executionId,
+            status: "cancelled",
+            triggerSource: start.triggerSource,
+            scheduledFor: start.scheduledFor,
+            terminalReason: disposition.reason,
+            message: disposition.message,
+          },
+          home
+        )
+      }
+    } catch (error) {
+      if (!isSchedulerDatabaseMovedError(error)) {
+        log.warn(`Could not settle durable queued starts of ${taskId}:`, {
+          error: String(error),
+        })
+      }
+    }
   }
 
   /** Write what became of starts that left a buffer without running. */
@@ -4510,10 +4695,19 @@ class TaskSchedulerImpl {
   ): Promise<TaskExecution> {
     const placeholder = this.createQueuedPlaceholderExecution(task, executionId, queued)
     if (!queued.scheduledSlotClaimed && db.isActive()) {
+      const pendingQueued = buildPendingQueuedStart({
+        task,
+        executionId,
+        triggerSource: queued.triggerSource,
+        queuedAt: placeholder.startedAt,
+        scheduledFor: queued.scheduledFor,
+        deferNextRunUpdate: queued.deferNextRunUpdate,
+        payloadOverride: queued.payloadOverride,
+      })
       try {
-        await db.recordBufferedStart(placeholder)
+        await db.recordBufferedStart(placeholder, pendingQueued ?? undefined)
       } catch (error) {
-        // The start still waits in memory; only its record is missing.
+        // The start still waits in memory; only its durable record is missing.
         log.warn(`Could not record the buffered start ${executionId} of ${task.name}:`, {
           error: String(error),
         })
