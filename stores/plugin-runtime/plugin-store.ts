@@ -93,6 +93,47 @@ function resolvePluginPolicyFlag(field: "signatureRequired" | "autoUpdate"): boo
 
 const log = loggers.plugin
 
+/**
+ * Out-of-band last-used timestamps keyed by pluginId.
+ *
+ * Kept outside `usePluginStore.plugins` so high-frequency tool/command
+ * invocations (`updateLastUsedAt`) never replace `state.plugins`, never fan
+ * out to `usePluginStore(s => s.plugins)` subscribers (e.g. character packs),
+ * and never trigger full-store `localStorage` serialization.
+ */
+const pluginLastUsedAtRegistry = new Map<string, number>()
+
+export function getPluginLastUsedAt(pluginId: string): number | undefined {
+  return (
+    pluginLastUsedAtRegistry.get(pluginId) ??
+    usePluginStore.getState().plugins[pluginId]?.lastUsedAt
+  )
+}
+
+export interface DiscoverPluginBatchItem {
+  manifest: PluginManifest
+  source: PluginSource
+  path: string
+  options?: PluginDiscoveryOptions
+  autoInstall?: boolean
+  forceStatus?: PluginStatus
+}
+
+function slimBuiltinManifestForPersist(manifest: PluginManifest): PluginManifest {
+  // Built-in manifests are rehydrated from the static registry during
+  // `scanBrowserBuiltins()` on every boot. Persisting only the compact identity
+  // shell avoids writing 150–400 KB of redundant i18n/schema/tool metadata into
+  // localStorage on every store flush.
+  return {
+    id: manifest.id,
+    name: manifest.name,
+    version: manifest.version,
+    description: manifest.description,
+    type: manifest.type,
+    capabilities: manifest.capabilities,
+  }
+}
+
 // =============================================================================
 // Store State Interface
 // =============================================================================
@@ -107,6 +148,7 @@ interface PluginState extends PluginStoreState {
     path: string,
     options?: PluginDiscoveryOptions
   ) => void
+  discoverPluginsBatch: (items: DiscoverPluginBatchItem[]) => void
   installPlugin: (pluginId: string) => Promise<void>
   loadPlugin: (pluginId: string, options?: PluginLifecycleActionOptions) => Promise<void>
   enablePlugin: (pluginId: string, options?: PluginLifecycleActionOptions) => Promise<void>
@@ -360,6 +402,88 @@ export const usePluginStore = create<PluginState>()(
         get().emitEvent({ type: "plugin:discovered", pluginId: manifest.id, manifest })
       },
 
+      discoverPluginsBatch: (items) => {
+        if (items.length === 0) return
+        const stateSnapshot = get()
+        const pluginDirectory = stateSnapshot.pluginDirectory || undefined
+        const nextPlugins: Record<string, Plugin> = { ...stateSnapshot.plugins }
+        let nextRemoved = stateSnapshot.removedPlugins
+        let removedMutated = false
+        const discoveredEvents: Array<{ pluginId: string; manifest: PluginManifest }> = []
+        const installedIds: string[] = []
+        let changed = false
+
+        for (const item of items) {
+          const { manifest, source, path, options, autoInstall, forceStatus } = item
+          const existing = nextPlugins[manifest.id]
+          if (
+            source === "builtin" &&
+            (nextRemoved[manifest.id] || (existing && existing.source !== "builtin"))
+          ) {
+            continue
+          }
+          const observedSources = mergeObservedSources(existing, source)
+          const mergedDiagnostics = withSourceTransitionDiagnostics(
+            existing,
+            source,
+            options?.compatibilityDiagnostics
+          )
+          const descriptor =
+            options?.descriptor ||
+            buildExtensionDescriptor({
+              manifest,
+              source,
+              path,
+              pluginDirectory,
+              installRootKind: options?.installRootKind,
+              observedSources,
+              compatibilityDiagnostics: mergedDiagnostics,
+            })
+          const shouldInstall = Boolean(autoInstall && !existing)
+          const status: PluginStatus = shouldInstall
+            ? "installed"
+            : (forceStatus ?? existing?.status ?? "discovered")
+          nextPlugins[manifest.id] = {
+            ...existing,
+            manifest,
+            status,
+            source,
+            path,
+            descriptor,
+            resolvedIcon: resolvePluginIcon({ icon: manifest.icon, pluginRoot: path }),
+            config: existing?.config || manifest.defaultConfig || {},
+            ...(shouldInstall ? { installedAt: new Date() } : {}),
+          }
+          discoveredEvents.push({ pluginId: manifest.id, manifest })
+          if (shouldInstall) {
+            installedIds.push(manifest.id)
+            if (manifest.id in nextRemoved) {
+              if (!removedMutated) {
+                nextRemoved = { ...nextRemoved }
+                removedMutated = true
+              }
+              delete nextRemoved[manifest.id]
+            }
+          }
+          changed = true
+        }
+
+        if (!changed) return
+
+        set(() => ({
+          plugins: nextPlugins,
+          ...(removedMutated ? { removedPlugins: nextRemoved } : {}),
+        }))
+
+        const emit = get().emitEvent
+        for (const ev of discoveredEvents) {
+          emit({ type: "plugin:discovered", pluginId: ev.pluginId, manifest: ev.manifest })
+        }
+        for (const id of installedIds) {
+          emit({ type: "plugin:installed", pluginId: id })
+        }
+      },
+
       installPlugin: async (pluginId) => {
         const plugin = get().plugins[pluginId]
         if (!plugin) {
@@ -392,7 +516,11 @@ export const usePluginStore = create<PluginState>()(
           throw new Error(`Plugin not found: ${pluginId}`)
         }
 
-        if (plugin.status !== "installed" && plugin.status !== "disabled") {
+        if (
+          plugin.status !== "installed" &&
+          plugin.status !== "disabled" &&
+          plugin.status !== "suspended"
+        ) {
           throw new Error(`Plugin ${pluginId} cannot be loaded from status: ${plugin.status}`)
         }
 
@@ -659,6 +787,8 @@ export const usePluginStore = create<PluginState>()(
       // =====================================================================
 
       setPluginStatus: (pluginId, status) => {
+        const current = get().plugins[pluginId]
+        if (current && current.status === status) return
         set((state) => ({
           plugins: {
             ...state.plugins,
@@ -668,6 +798,14 @@ export const usePluginStore = create<PluginState>()(
       },
 
       setPluginError: (pluginId, error) => {
+        const currentState = get()
+        if (
+          error === null &&
+          currentState.plugins[pluginId]?.error === undefined &&
+          !(pluginId in currentState.errors)
+        ) {
+          return
+        }
         set((state) => {
           if (error === null) {
             const { [pluginId]: _, ...remainingErrors } = state.errors
@@ -740,15 +878,8 @@ export const usePluginStore = create<PluginState>()(
       },
 
       updateLastUsedAt: (pluginId) => {
-        const plugin = get().plugins[pluginId]
-        if (!plugin) return
-
-        set((state) => ({
-          plugins: {
-            ...state.plugins,
-            [pluginId]: { ...state.plugins[pluginId], lastUsedAt: Date.now() },
-          },
-        }))
+        if (!get().plugins[pluginId]) return
+        pluginLastUsedAtRegistry.set(pluginId, Date.now())
       },
 
       updatePluginSettings: (updates) => {
@@ -1150,6 +1281,7 @@ export const usePluginStore = create<PluginState>()(
       // =====================================================================
 
       reset: () => {
+        pluginLastUsedAtRegistry.clear()
         set({
           ...initialState,
           eventListeners: new Map(),
@@ -1167,7 +1299,10 @@ export const usePluginStore = create<PluginState>()(
           Object.entries(state.plugins).map(([id, plugin]) => [
             id,
             {
-              manifest: plugin.manifest,
+              manifest:
+                plugin.source === "builtin"
+                  ? slimBuiltinManifestForPersist(plugin.manifest)
+                  : plugin.manifest,
               status: normalizePersistedPluginStatus(plugin.status),
               source: plugin.source,
               path: plugin.path,

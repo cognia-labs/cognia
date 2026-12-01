@@ -46,6 +46,13 @@ export function installStreamHookSource(): () => void {
   }
   const observe = (frame: ClaudeEvent) => {
     if (stopped) return
+    const eventHooks = getPluginEventHooks()
+    const hasStreamListeners =
+      typeof eventHooks.hasAnyHook !== "function" ||
+      eventHooks.hasAnyHook("onStreamStart") ||
+      eventHooks.hasAnyHook("onStreamChunk") ||
+      eventHooks.hasAnyHook("onStreamEnd")
+    if (!hasStreamListeners && streams.size === 0) return
     if (frame.type === "sidecar_exited") {
       for (const sessionId of [...streams.keys()]) end(sessionId)
       return

@@ -34,6 +34,7 @@ export interface PluginLifecycleStateAdapter {
     expectedRevision: number,
     patch: PluginLifecyclePatch
   ): Promise<PluginLifecycleRecord>
+  preload?(): Promise<void>
 }
 
 export class PluginLifecycleRevisionError extends Error {
@@ -98,6 +99,7 @@ interface PersistentLifecycleRow {
 
 export function createPersistentPluginLifecycleStateAdapter(deps: {
   readRow: (pluginId: string) => Promise<PersistentLifecycleRow | undefined>
+  readAllRows?: () => Promise<Array<{ id: string } & PersistentLifecycleRow>>
   writeLifecycle: (pluginId: string, lifecycle: PluginLifecycleRecord) => Promise<void>
   compareAndWriteLifecycle?: (
     pluginId: string,
@@ -105,19 +107,36 @@ export function createPersistentPluginLifecycleStateAdapter(deps: {
     lifecycle: PluginLifecycleRecord
   ) => Promise<boolean>
 }): PluginLifecycleStateAdapter {
-  const read = async (pluginId: string): Promise<PluginLifecycleRecord> => {
-    const row = await deps.readRow(pluginId)
+  const cache = new Map<string, PluginLifecycleRecord>()
+  const toRecord = (row: PersistentLifecycleRow | undefined): PluginLifecycleRecord => {
     if (row?.lifecycle) return row.lifecycle
     return {
       ...initialRecord(),
       intent: deriveLegacyPluginIntent(row ?? {}),
     }
   }
+  const read = async (pluginId: string): Promise<PluginLifecycleRecord> => {
+    const cached = cache.get(pluginId)
+    if (cached) return cached
+    const row = await deps.readRow(pluginId)
+    const record = toRecord(row)
+    cache.set(pluginId, record)
+    return record
+  }
+  const preload = async (): Promise<void> => {
+    if (!deps.readAllRows) return
+    const rows = await deps.readAllRows()
+    for (const row of rows) {
+      cache.set(row.id, toRecord(row))
+    }
+  }
   return {
     read,
+    preload,
     async write(pluginId, expectedRevision, patch) {
       const current = await read(pluginId)
       if (current.revision !== expectedRevision) {
+        cache.delete(pluginId)
         throw new PluginLifecycleRevisionError(pluginId)
       }
       const next: PluginLifecycleRecord = {
@@ -130,10 +149,14 @@ export function createPersistentPluginLifecycleStateAdapter(deps: {
       if (patch.lastError === undefined && "lastError" in patch) delete next.lastError
       if (deps.compareAndWriteLifecycle) {
         const written = await deps.compareAndWriteLifecycle(pluginId, expectedRevision, next)
-        if (!written) throw new PluginLifecycleRevisionError(pluginId)
+        if (!written) {
+          cache.delete(pluginId)
+          throw new PluginLifecycleRevisionError(pluginId)
+        }
       } else {
         await deps.writeLifecycle(pluginId, next)
       }
+      cache.set(pluginId, next)
       return next
     },
   }

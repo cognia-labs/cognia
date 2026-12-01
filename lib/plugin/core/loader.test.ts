@@ -241,7 +241,8 @@ describe("PluginLoader", () => {
       expect(frontendImporter).toHaveBeenCalledTimes(1)
       expect(frontendImporter).toHaveBeenCalledWith(
         "/plugins/pending-frontend/index.js",
-        "pending-frontend"
+        "pending-frontend",
+        expect.any(Function)
       )
     })
 
@@ -367,7 +368,8 @@ describe("PluginLoader", () => {
 
       expect(frontendImporter).toHaveBeenCalledWith(
         "/plugins/browser-entry/dist/browser.js",
-        "browser-entry"
+        "browser-entry",
+        expect.any(Function)
       )
     })
 
@@ -1278,6 +1280,70 @@ describe("PluginLoader", () => {
             "builtin://multi-entry"
           )
         ).rejects.toThrow("Unsafe plugin-relative path")
+      } finally {
+        registry.mockRestore()
+      }
+    })
+
+    it("loads SHA-256-verified dynamic chunks via require.__cogniaImportChunk, caches them, and rejects traversal", async () => {
+      const manifest = createMockManifest("chunked-plugin")
+      const registry = jest
+        .spyOn(builtinRegistry, "getBrowserBuiltinRegistryEntry")
+        .mockReturnValue({
+          manifest,
+          path: "builtin://chunked-plugin",
+          compatibilityDiagnostics: [],
+          asset: {
+            url: "/builtin/chunked-plugin/main.cjs",
+            sha256: "main-hash",
+            sharedModules: [],
+            resourcesUrl: "/builtin/chunked-plugin/resources",
+            entryHashes: { "dist/chunks/heavy.abc123.cjs": "chunk-hash" },
+          },
+        })
+      builtinAssetModule.fetchAndVerifyBrowserBuiltinAsset
+        .mockResolvedValueOnce(
+          `module.exports = {
+            default: {
+              manifest: ${JSON.stringify(manifest)},
+              activate() {},
+            },
+            loadHeavy: () => require.__cogniaImportChunk("dist/chunks/heavy.abc123.cjs"),
+            loadBad: (p) => require.__cogniaImportChunk(p),
+          }`
+        )
+        .mockResolvedValueOnce(`module.exports = { parse: () => "parsed-ok" }`)
+      try {
+        await loader.load({
+          manifest,
+          path: "builtin://chunked-plugin",
+          status: "installed",
+          source: "builtin",
+          config: {},
+        })
+        const exports = loader.getModuleExports("chunked-plugin") as {
+          loadHeavy: () => Promise<{ parse: () => string; default: { parse: () => string } }>
+          loadBad: (p: string) => Promise<unknown>
+        }
+        const first = await exports.loadHeavy()
+        const second = await exports.loadHeavy()
+        expect(first.parse()).toBe("parsed-ok")
+        expect(first.default.parse()).toBe("parsed-ok")
+        expect(second).toBe(first)
+        // 1 fetch for main + 1 cached fetch for heavy chunk
+        expect(builtinAssetModule.fetchAndVerifyBrowserBuiltinAsset).toHaveBeenCalledTimes(2)
+
+        await expect(exports.loadBad("../escape.cjs")).rejects.toThrow(
+          "Unsafe plugin-relative path"
+        )
+        await expect(exports.loadBad("dist/index.js")).rejects.toThrow(
+          "Invalid lazy plugin chunk path"
+        )
+
+        await loader.unload("chunked-plugin")
+        expect(
+          (loader as unknown as { loadedChunks: Map<string, unknown> }).loadedChunks.size
+        ).toBe(0)
       } finally {
         registry.mockRestore()
       }

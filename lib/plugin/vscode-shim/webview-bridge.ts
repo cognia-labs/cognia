@@ -62,7 +62,12 @@ let snapshot: readonly VscodeWebviewRecord[] = []
 let selected: string | null = null
 const listeners = new Set<() => void>()
 const frames = new Map<string, Poster>()
-type WebviewMutation = { kind: "save" | "remove" | "detach"; record: VscodeWebviewRecord }
+type WebviewMutation = {
+  kind: "save" | "remove" | "detach"
+  record: VscodeWebviewRecord
+  /** Present when triggered by high-frequency iframe `setState` calls. */
+  source?: "state"
+}
 const mutationListeners = new Set<(change: WebviewMutation) => void>()
 
 /** Durable state observes mutations without causing iframe reloads on setState. */
@@ -73,10 +78,14 @@ export function subscribeWebviewMutations(listener: (change: WebviewMutation) =>
   }
 }
 
-function mutated(kind: WebviewMutation["kind"], record: VscodeWebviewRecord): void {
+function mutated(
+  kind: WebviewMutation["kind"],
+  record: VscodeWebviewRecord,
+  source?: WebviewMutation["source"]
+): void {
   for (const listener of mutationListeners) {
     try {
-      listener({ kind, record })
+      listener(source ? { kind, record, source } : { kind, record })
     } catch (error) {
       console.warn("webview-bridge: persistence listener threw:", error)
     }
@@ -192,7 +201,7 @@ export function setWebviewState(handle: string, state: unknown): void {
   if (current) {
     const next = { ...current, state }
     webviews.set(handle, next)
-    mutated("save", next)
+    mutated("save", next, "state")
   }
 }
 

@@ -11,6 +11,11 @@ const ALGORITHM = "AES-GCM"
 const KEY_LENGTH = 256
 const IV_LENGTH = 12 // 96 bits recommended for AES-GCM
 const SALT_PREFIX = "cognia:plugin:encryption:"
+const MAX_CACHED_KEYS = 128
+const BASE64_CHUNK_SIZE = 0x8000 // 32 KiB chunks avoid call-stack overflow in String.fromCharCode
+
+let cachedMasterRef: string | null = null
+const derivedKeyCache = new Map<string, Promise<CryptoKey>>()
 
 async function deriveKeyFromMaterial(material: string, salt: string): Promise<CryptoKey> {
   const encoder = new TextEncoder()
@@ -36,6 +41,39 @@ async function deriveKeyFromMaterial(material: string, salt: string): Promise<Cr
   )
 }
 
+function getCachedDerivedKey(master: string, material: string, salt: string): Promise<CryptoKey> {
+  if (cachedMasterRef !== master) {
+    derivedKeyCache.clear()
+    cachedMasterRef = master
+  }
+  const existing = derivedKeyCache.get(salt)
+  if (existing) {
+    // Refresh LRU order.
+    derivedKeyCache.delete(salt)
+    derivedKeyCache.set(salt, existing)
+    return existing
+  }
+  if (derivedKeyCache.size >= MAX_CACHED_KEYS) {
+    const oldest = derivedKeyCache.keys().next().value
+    if (oldest !== undefined) derivedKeyCache.delete(oldest)
+  }
+  const pending = deriveKeyFromMaterial(material, salt).catch((error) => {
+    if (derivedKeyCache.get(salt) === pending) derivedKeyCache.delete(salt)
+    throw error
+  })
+  derivedKeyCache.set(salt, pending)
+  return pending
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  const chunks: string[] = []
+  for (let i = 0; i < bytes.length; i += BASE64_CHUNK_SIZE) {
+    const slice = bytes.subarray(i, Math.min(i + BASE64_CHUNK_SIZE, bytes.length))
+    chunks.push(String.fromCharCode(...slice))
+  }
+  return btoa(chunks.join(""))
+}
+
 /**
  * Derive the AES-GCM key for `setSecure` from the per-install master key
  * (the stable per-install credential root — the same root `ctx.secrets` uses on
@@ -56,12 +94,13 @@ export async function deriveInstallKey(
   }
   if (localAccountId !== undefined) {
     const coordinates = JSON.stringify([localAccountId, pluginId])
-    return deriveKeyFromMaterial(
+    return getCachedDerivedKey(
+      master,
       JSON.stringify([master, localAccountId, pluginId]),
       `${SALT_PREFIX}v3:${coordinates}`
     )
   }
-  return deriveKeyFromMaterial(`${master}:${pluginId}`, `${SALT_PREFIX}v2:${pluginId}`)
+  return getCachedDerivedKey(master, `${master}:${pluginId}`, `${SALT_PREFIX}v2:${pluginId}`)
 }
 
 /**
@@ -79,7 +118,7 @@ export async function encrypt(data: string, key: CryptoKey): Promise<string> {
   combined.set(iv, 0)
   combined.set(new Uint8Array(ciphertext), iv.length)
 
-  return btoa(String.fromCharCode(...combined))
+  return bytesToBase64(combined)
 }
 
 /**

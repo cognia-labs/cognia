@@ -127,4 +127,37 @@ describe("PluginWebviewHost", () => {
     fireEvent.load(iframe)
     expect(postSpy).not.toHaveBeenCalled()
   })
+
+  it("does not detach or re-invoke onFrameReady when parent re-renders with a fresh callback", () => {
+    const firstCb = jest.fn()
+    const secondCb = jest.fn()
+    const { rerender } = render(
+      <PluginWebviewHost fullId="p:dash" srcDoc="x" onFrameReady={firstCb} />
+    )
+    expect(firstCb).toHaveBeenCalledTimes(1)
+    rerender(<PluginWebviewHost fullId="p:dash" srcDoc="x" onFrameReady={secondCb} />)
+    expect(firstCb).toHaveBeenCalledTimes(1)
+    expect(secondCb).not.toHaveBeenCalled()
+    expect(postMessageToWebview("p:dash", { ok: true })).toBe(true)
+  })
+
+  it("rejects oversized set-state payloads (> 1 MiB) to protect renderer memory", () => {
+    const { container } = render(<PluginWebviewHost fullId="p:dash" srcDoc="x" />)
+    const iframe = container.querySelector("iframe")!
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          data: { __cogniaWebview: "set-state", state: { ok: true } },
+          source: iframe.contentWindow,
+        })
+      )
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          data: { __cogniaWebview: "set-state", state: { huge: "x".repeat(1_200_000) } },
+          source: iframe.contentWindow,
+        })
+      )
+    })
+    expect(getWebviewState("p:dash")).toEqual({ ok: true })
+  })
 })

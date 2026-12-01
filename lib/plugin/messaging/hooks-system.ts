@@ -50,6 +50,7 @@ import {
 } from "@/lib/plugin/bridge/commands-bridge"
 import {
   getPluginHookContribution,
+  hasHookContributor,
   listEnabledHookPlugins,
   listHookContributors,
   listRegisteredHookPlugins,
@@ -1040,25 +1041,23 @@ export class PluginEventHooks {
     // orders by registration priority; the per-hook overrides recorded via
     // `setPriority` are layered on top of that here.
     const contributors = listHookContributors(hookName)
+    if (contributors.length <= 1) return contributors
     return contributors
-      .map((id) => ({ id, priority: this.getPriority(id, hookName) }))
+      .map((id, index) => ({ id, index, priority: this.getPriority(id, hookName) }))
       .sort((a, b) => {
         const byPriority = priorityToNumber(b.priority) - priorityToNumber(a.priority)
-        return byPriority !== 0
-          ? byPriority
-          : contributors.indexOf(a.id) - contributors.indexOf(b.id)
+        return byPriority !== 0 ? byPriority : a.index - b.index
       })
       .map((p) => p.id)
   }
 
   /**
    * Cheap existence check: is there at least one ENABLED plugin contributing
-   * `hookName`? Reuses `getPluginsByPriority` so the enabled-only + has-handler
-   * filter stays identical to the dispatch path. Powers the adapter-hooks
-   * no-listener fast path.
+   * `hookName`? Avoids allocating and sorting contributor arrays on hot paths
+   * such as `onStreamChunk`.
    */
   hasAnyHook(hookName: keyof PluginHooksAll): boolean {
-    return this.getPluginsByPriority(hookName).length > 0
+    return hasHookContributor(hookName)
   }
 
   /** Default timeout for hook execution in milliseconds */
@@ -1073,6 +1072,7 @@ export class PluginEventHooks {
     timeoutMs: number = PluginEventHooks.HOOK_TIMEOUT_MS,
     execution?: PersonalCredentialContext
   ): Promise<HookSandboxExecutionResult<T>[]> {
+    if (!hasHookContributor(hookName)) return []
     const binding = execution && copyPersonalOperation(execution, { ...execution })
     const store = usePluginStore.getState()
     const pluginIds = this.getPluginsByPriority(hookName)

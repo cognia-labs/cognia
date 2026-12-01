@@ -26,7 +26,10 @@ import {
   piBudgetLevel,
   type PiContextBudget,
 } from "@/lib/pi-packages/budget"
+import { piPackageShortName } from "@/lib/pi-packages/types"
 import { cn } from "@/lib/utils"
+
+export { piPackageShortName }
 
 /** Bars taller than this crowd the axis; the rest are in the row list anyway. */
 const MAX_BARS = 8
@@ -175,16 +178,4 @@ export function PiContextBudget({ budget }: Props) {
       )}
     </Card>
   )
-}
-
-/**
- * Display name for a spec: drop the `npm:` prefix and the version pin, but keep
- * an `@scope/` prefix — stripping that would make `@narumitw/pi-subagents` and
- * `@gotgenes/pi-subagents` render identically, and those two are exactly the
- * pair the overlap view exists to distinguish.
- */
-export function piPackageShortName(spec: string): string {
-  const withoutPrefix = spec.replace(/^(npm|git|local):/, "")
-  const at = withoutPrefix.lastIndexOf("@")
-  return at > 0 ? withoutPrefix.slice(0, at) : withoutPrefix
 }

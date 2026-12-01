@@ -332,6 +332,10 @@ export async function dispatchSubagent(
       ...(def.disallowedTools && def.disallowedTools.length > 0
         ? { disallowedTools: [...def.disallowedTools] }
         : {}),
+      ...(def.mcpServerIds !== undefined ? { mcpServerIds: [...def.mcpServerIds] } : {}),
+      ...((def.skillIds ?? def.skills) !== undefined
+        ? { skillIds: [...(def.skillIds ?? def.skills ?? [])] }
+        : {}),
       ...(def.effort ? { effort: def.effort } : {}),
       // Parent ceiling: clamp THIS child's resolved tool surface against the
       // dispatching agent's ceiling (fail-closed). The child's own dispatchContext

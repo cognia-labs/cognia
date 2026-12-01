@@ -602,4 +602,56 @@ describe("launchPluginJs", () => {
       })
     ).rejects.toThrow(/wildcard grants are forbidden/)
   })
+
+  it("uses event-driven frame notifications with zero idle polling and releases callbacks", async () => {
+    const receivedFrames: Frame[] = []
+    let notifyFrame: (() => void) | null = null
+    const unlisten = jest.fn()
+    const inbox: Frame[] = []
+    let exchangeCalls = 0
+    const invoker = jest.fn(async (command: string, args: Record<string, unknown>) => {
+      if (command === "plugin_launch_js") {
+        return { command: "node", argv: ["--permission"], generation: "gen-ev" }
+      }
+      if (command === "plugin_stop_js" || command === "plugin_deactivate_js") return undefined
+      exchangeCalls += 1
+      for (const frame of (args.args as { frames: Frame[] }).frames) {
+        receivedFrames.push(frame)
+        if (frame.type === "activate") {
+          inbox.push({
+            type: "activated",
+            id: frame.id,
+            hooks: { onPing: { $callback: "cb:1" } },
+            exports: {},
+          })
+          notifyFrame?.()
+        } else if (frame.type === "invoke") {
+          inbox.push({ type: "result", id: frame.id, value: "pong" })
+          notifyFrame?.()
+        }
+      }
+      return { frames: inbox.splice(0) }
+    })
+
+    const result = await launchPluginJs({
+      ...launchOptions,
+      hostInvoker: invoker as PluginJsHostInvoker,
+      frameNotifier: async (onFrame) => {
+        notifyFrame = onFrame
+        return unlisten
+      },
+    })
+    const callsAfterActivate = exchangeCalls
+    // Stay idle for 60ms: event-push mode must NOT spin 10Hz $exchange polls.
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(exchangeCalls).toBe(callsAfterActivate)
+
+    // Explicit releaseCallback queues a releaseCallback frame on the wire.
+    result.releaseCallback("cb:1")
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(receivedFrames).toContainEqual({ type: "releaseCallback", callbackId: "cb:1" })
+
+    await result.process.kill()
+    expect(unlisten).toHaveBeenCalledTimes(1)
+  })
 })

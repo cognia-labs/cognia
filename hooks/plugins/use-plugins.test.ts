@@ -23,6 +23,7 @@ import {
   pluginRowMatchesStatus,
   usePlugins,
 } from "./use-plugins"
+import { PluginsViewProvider } from "./use-plugins-provider"
 import { usePluginsStore, DEFAULT_PLUGIN_FILTERS } from "@/stores/plugins"
 
 function row(over: Partial<PluginRow>): PluginRow {
@@ -370,5 +371,23 @@ describe("countLibrarySubFilters", () => {
   it("counts updates from manifest.updateAvailable", () => {
     const rows = [row({ name: "u", manifest: { updateAvailable: true } }), row({ name: "n" })]
     expect(countLibrarySubFilters(rows)).toMatchObject({ all: 2, updates: 1 })
+  })
+})
+
+describe("PluginsViewProvider memoization", () => {
+  it("preserves unfiltered counts and totals object identities across search keystrokes", () => {
+    mockRows = [
+      row({ name: "Alpha", source: "builtin", capabilities: ["tools"] }),
+      row({ name: "Beta", source: "marketplace", capabilities: ["themes"] }),
+    ]
+    const { result } = renderHook(() => usePlugins(), { wrapper: PluginsViewProvider })
+    const initialTotals = result.current.totals
+    const initialCounts = result.current.countsBySource
+    expect(result.current.filtered).toHaveLength(2)
+
+    act(() => usePluginsStore.getState().setQuery("alpha"))
+    expect(result.current.filtered).toHaveLength(1)
+    expect(result.current.totals).toBe(initialTotals)
+    expect(result.current.countsBySource).toBe(initialCounts)
   })
 })

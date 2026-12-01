@@ -126,14 +126,44 @@ impl Installer {
     }
 }
 
+static UV_PROBE_CACHE: std::sync::OnceLock<
+    parking_lot::Mutex<Option<(std::time::Instant, Option<(String, String)>)>>,
+> = std::sync::OnceLock::new();
+const UV_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Clear the cached default `uv --version` probe (called after `install_uv`).
+pub fn invalidate_uv_cache() {
+    if let Some(cell) = UV_PROBE_CACHE.get() {
+        *cell.lock() = None;
+    }
+}
+
+/// Locate `uv` and return `(program, version)` in a single subprocess probe.
+/// Default (`explicit == None`) lookups are cached for 30s to avoid spawning
+/// multiple `uv --version` probes on every runtime-info query.
+pub fn discover_uv_with_version(explicit: Option<&str>) -> Option<(String, String)> {
+    if let Some(path) = explicit.map(str::trim).filter(|p| !p.is_empty()) {
+        return uv_version(path).map(|version| (path.to_string(), version));
+    }
+    let cell = UV_PROBE_CACHE.get_or_init(|| parking_lot::Mutex::new(None));
+    {
+        let guard = cell.lock();
+        if let Some((at, cached)) = guard.as_ref() {
+            if at.elapsed() < UV_CACHE_TTL {
+                return cached.clone();
+            }
+        }
+    }
+    let candidate = "uv";
+    let result = uv_version(candidate).map(|version| (candidate.to_string(), version));
+    *cell.lock() = Some((std::time::Instant::now(), result.clone()));
+    result
+}
+
 /// Locate `uv`, preferring an explicit path. Validated by running it, the same
 /// way the interpreter probe validates a python.
 pub fn discover_uv(explicit: Option<&str>) -> Option<String> {
-    if let Some(path) = explicit.map(str::trim).filter(|p| !p.is_empty()) {
-        return uv_version(path).map(|_| path.to_string());
-    }
-    let candidate = "uv";
-    uv_version(candidate).map(|_| candidate.to_string())
+    discover_uv_with_version(explicit).map(|(program, _)| program)
 }
 
 /// Public probe: `uv --version` output, or `None` when it will not run.

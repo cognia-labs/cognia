@@ -330,6 +330,11 @@ describe("dispatchSubagent", () => {
     expect(mockExecute.mock.calls[0][1]).not.toHaveProperty("provider")
   })
 
+  it("forwards def.mcpServerIds to executeAgent so subagents scope their MCP servers (F7)", async () => {
+    await dispatchSubagent({ ...subagent, mcpServerIds: ["srv-github"] }, "go")
+    expect(mockExecute.mock.calls[0][1]).toMatchObject({ mcpServerIds: ["srv-github"] })
+  })
+
   it("resolves a registered subagent by id", async () => {
     mockGetSubagent.mockReturnValue(subagent)
     await dispatchSubagent("reviewer", "go")

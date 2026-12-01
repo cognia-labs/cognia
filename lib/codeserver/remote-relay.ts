@@ -26,6 +26,7 @@
 import { companionAuthorizationHeaders } from "@/lib/tauri/companion-auth"
 import type { CompanionConfig } from "@/lib/tauri/companion-storage"
 import { transport } from "@/lib/tauri"
+import { isPublicCaTunnelUrl } from "@/lib/tauri/pinned-fetch"
 import type { RemoteHostEndpoint } from "@/lib/tauri/transport-routing"
 
 /** Mirror of `codeserver::relay::DesktopRelayStatus`. */
@@ -116,12 +117,9 @@ async function bindRelay(
   relayId?: string,
   previous?: RelayBinding
 ): Promise<RelayBinding> {
-  // Re-checked here rather than only at the entry point: the refresh timer
-  // calls straight into this, and the Rust side takes a non-optional
-  // fingerprint — passing `undefined` would surface as an opaque deserialize
-  // error instead of the reason.
+  const trustSystemCa = isPublicCaTunnelUrl(endpoint.baseUrl, endpoint.tunnelBaseUrl)
   const serverFingerprint = endpoint.serverFingerprint
-  if (!serverFingerprint) {
+  if (!trustSystemCa && !serverFingerprint) {
     throw new Error("remote host is missing its paired certificate fingerprint")
   }
   const devicePrivateKeyJwk = endpoint.devicePrivateKeyJwk
@@ -142,7 +140,8 @@ async function bindRelay(
     baseUrl: endpoint.baseUrl,
     deviceJwt,
     devicePrivateKeyJwk,
-    serverFingerprint,
+    ...(serverFingerprint ? { serverFingerprint } : {}),
+    ...(trustSystemCa ? { trustSystemCa: true } : {}),
     relayPath,
     ...(relayId ? { relayId } : {}),
   })

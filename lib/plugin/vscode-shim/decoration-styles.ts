@@ -91,24 +91,41 @@ const THEME_FALLBACKS: Record<string, string> = {
   descriptionForeground: "#717171",
 }
 
+const UNSAFE_CSS_VALUE_RE = /[{};]|<\/style|\/\*|\*\/|[\r\n\0]|url\s*\(|expression\s*\(|@import/i
+
+function sanitizeCssValue(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined
+  const trimmed = value.trim()
+  if (!trimmed || UNSAFE_CSS_VALUE_RE.test(trimmed)) return undefined
+  return trimmed
+}
+
 /** A color option as CSS. */
 export function cssColor(color: Color | undefined): string | undefined {
   if (color === undefined) return undefined
-  if (typeof color === "string") return color
-  const variable = `--vscode-${color.id.replace(/\./g, "-")}`
+  if (typeof color === "string") return sanitizeCssValue(color)
+  const safeId = color.id.replace(/[^a-zA-Z0-9._-]/g, "")
+  if (!safeId) return undefined
+  const variable = `--vscode-${safeId.replace(/\./g, "-")}`
   const fallback = THEME_FALLBACKS[color.id]
   return fallback ? `var(${variable}, ${fallback})` : `var(${variable})`
 }
 
 function cssString(text: string): string {
-  return `"${text.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\a ")}"`
+  return `"${text
+    .replace(/\\/g, "\\\\")
+    .replace(/"/g, '\\"')
+    .replace(/\n/g, "\\a ")
+    .replace(/\r/g, "")
+    .replace(/<\/style/gi, "<\\/style")}"`
 }
 
 /** Declarations for the decorated text itself. */
 function textDeclarations(options: ThemableDecorationRenderOptions): string[] {
   const out: string[] = []
   const add = (property: string, value: string | undefined) => {
-    if (value !== undefined && value !== "") out.push(`${property}: ${value};`)
+    const safe = sanitizeCssValue(value)
+    if (safe !== undefined) out.push(`${property}: ${safe};`)
   }
   add("background-color", cssColor(options.backgroundColor))
   add("outline", options.outline)
@@ -132,10 +149,14 @@ function textDeclarations(options: ThemableDecorationRenderOptions): string[] {
 
 function attachmentDeclarations(attachment: ThemableDecorationAttachment): string[] {
   const out: string[] = []
-  const add = (property: string, value: string | undefined) => {
-    if (value !== undefined && value !== "") out.push(`${property}: ${value};`)
+  const addRaw = (property: string, value: string) => {
+    out.push(`${property}: ${value};`)
   }
-  if (attachment.contentText !== undefined) add("content", cssString(attachment.contentText))
+  const add = (property: string, value: string | undefined) => {
+    const safe = sanitizeCssValue(value)
+    if (safe !== undefined) out.push(`${property}: ${safe};`)
+  }
+  if (attachment.contentText !== undefined) addRaw("content", cssString(attachment.contentText))
   add("border", attachment.border)
   add("border-color", cssColor(attachment.borderColor))
   add("font-style", attachment.fontStyle)
@@ -222,8 +243,14 @@ export function unsupportedDecorationOptions(options: DecorationRenderOptions): 
 
 const STYLE_ELEMENT_ID = "cognia-vscode-decorations"
 const installed = new Map<string, string>()
+let batchDepth = 0
+let batchDirty = false
 
 function render(): void {
+  if (batchDepth > 0) {
+    batchDirty = true
+    return
+  }
   if (typeof document === "undefined") return
   let element = document.getElementById(STYLE_ELEMENT_ID) as HTMLStyleElement | null
   if (!element) {
@@ -232,6 +259,20 @@ function render(): void {
     document.head.appendChild(element)
   }
   element.textContent = [...installed.values()].join("\n")
+}
+
+/** Batch multiple decoration CSS mutations into a single `<style>` DOM flush. */
+export function batchDecorationCssUpdates<T>(fn: () => T): T {
+  batchDepth += 1
+  try {
+    return fn()
+  } finally {
+    batchDepth -= 1
+    if (batchDepth === 0 && batchDirty) {
+      batchDirty = false
+      render()
+    }
+  }
 }
 
 /** Add (or replace) the rules owned by `owner`. */
@@ -246,6 +287,8 @@ export function removeDecorationCss(owner: string): void {
 }
 
 export function __resetDecorationCssForTesting(): void {
+  batchDepth = 0
+  batchDirty = false
   installed.clear()
   render()
 }

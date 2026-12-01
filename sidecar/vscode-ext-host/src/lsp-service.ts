@@ -681,61 +681,86 @@ export class LspService {
     const tracked = this.requireServer(params.ownerId, params.serverId)
     const client = tracked.client
     const p = params.payload as Record<string, unknown>
-    if (params.method.includes("/")) {
-      if (!params.requestId) return client.requestRaw(params.method, params.payload)
+    let source: InstanceType<typeof jsonrpc.CancellationTokenSource> | undefined
+    if (params.requestId) {
       if (tracked.cancellations.has(params.requestId)) {
         throw new Error(`LSP_DUPLICATE_REQUEST_ID: ${params.requestId}`)
       }
-      const source = new jsonrpc.CancellationTokenSource()
+      source = new jsonrpc.CancellationTokenSource()
       tracked.cancellations.set(params.requestId, source)
-      try {
-        return await client.requestRaw(params.method, params.payload, source.token)
-      } finally {
+    }
+    const token = source?.token
+    try {
+      if (params.method.includes("/")) {
+        return await client.requestRaw(params.method, params.payload, token)
+      }
+      switch (params.method) {
+        case "completion":
+          return await client.completion(
+            p.uri as string,
+            p.position as { line: number; character: number },
+            token
+          )
+        case "hover":
+          return await client.hover(
+            p.uri as string,
+            p.position as { line: number; character: number },
+            token
+          )
+        case "definition":
+          return await client.definition(
+            p.uri as string,
+            p.position as { line: number; character: number },
+            token
+          )
+        case "references":
+          return await client.references(
+            p.uri as string,
+            p.position as { line: number; character: number },
+            token
+          )
+        case "formatting":
+          return await client.formatting(p.uri as string, token)
+        case "rangeFormatting":
+          return await client.rangeFormatting(
+            p.uri as string,
+            p.range as Parameters<CogniaLspClient["rangeFormatting"]>[1],
+            token
+          )
+        case "codeActions":
+          return await client.codeActions(
+            p.uri as string,
+            p.range as Parameters<CogniaLspClient["codeActions"]>[1],
+            (p.diagnostics as unknown[]) ?? [],
+            token
+          )
+        case "signatureHelp":
+          return await client.signatureHelp(
+            p.uri as string,
+            p.position as { line: number; character: number },
+            token
+          )
+        case "documentSymbol":
+          return await client.documentSymbol(p.uri as string, token)
+        case "rename":
+          return await client.rename(
+            p.uri as string,
+            p.position as { line: number; character: number },
+            p.newName as string,
+            token
+          )
+        case "foldingRange":
+          return await client.foldingRange(p.uri as string, token)
+        case "semanticTokens":
+          return await client.semanticTokens(p.uri as string, token)
+        default:
+          throw new Error(`lsp:request — unknown method '${params.method}'`)
+      }
+    } finally {
+      if (params.requestId && source) {
         tracked.cancellations.delete(params.requestId)
         source.dispose()
       }
-    }
-    switch (params.method) {
-      case "completion":
-        return client.completion(p.uri as string, p.position as { line: number; character: number })
-      case "hover":
-        return client.hover(p.uri as string, p.position as { line: number; character: number })
-      case "definition":
-        return client.definition(p.uri as string, p.position as { line: number; character: number })
-      case "references":
-        return client.references(p.uri as string, p.position as { line: number; character: number })
-      case "formatting":
-        return client.formatting(p.uri as string)
-      case "rangeFormatting":
-        return client.rangeFormatting(
-          p.uri as string,
-          p.range as Parameters<CogniaLspClient["rangeFormatting"]>[1]
-        )
-      case "codeActions":
-        return client.codeActions(
-          p.uri as string,
-          p.range as Parameters<CogniaLspClient["codeActions"]>[1],
-          (p.diagnostics as unknown[]) ?? []
-        )
-      case "signatureHelp":
-        return client.signatureHelp(
-          p.uri as string,
-          p.position as { line: number; character: number }
-        )
-      case "documentSymbol":
-        return client.documentSymbol(p.uri as string)
-      case "rename":
-        return client.rename(
-          p.uri as string,
-          p.position as { line: number; character: number },
-          p.newName as string
-        )
-      case "foldingRange":
-        return client.foldingRange(p.uri as string)
-      case "semanticTokens":
-        return client.semanticTokens(p.uri as string)
-      default:
-        throw new Error(`lsp:request — unknown method '${params.method}'`)
     }
   }
 

@@ -229,6 +229,7 @@ export function PluginMarketplace() {
   // driven by different clients, and only one can have a live target at a time
   // (a dialog is modal), so the dialogs below never both open.
   const vscodePreInstall = usePluginPreInstall(vscodeClient)
+  const [installingEntryId, setInstallingEntryId] = useState<string | null>(null)
 
   const runInstall = (entry: PluginMarketplaceEntry, version?: string) => {
     // The client is a lazy import; a click that lands before it resolves
@@ -238,18 +239,22 @@ export function PluginMarketplace() {
       toast.message(t("installerLoading"))
       return
     }
-    void preInstall.install(entry.id, version, entry.name).then((result) => {
-      if (result.status === "installed") {
-        toast.success(t("installSucceeded", { name: entry.name }), {
-          action: viewInstalled(entry.id),
-        })
-        void market.refresh()
-      } else if (result.status === "cancelled") {
-        toast.message(t(`installCancelled.${result.stage}` as never))
-      } else if (result.status === "failed") {
-        toast.error(t("installFailed", { message: result.message }))
-      }
-    })
+    setInstallingEntryId(entry.id)
+    void preInstall
+      .install(entry.id, version, entry.name)
+      .then((result) => {
+        if (result.status === "installed") {
+          toast.success(t("installSucceeded", { name: entry.name }), {
+            action: viewInstalled(entry.id),
+          })
+          void market.refresh()
+        } else if (result.status === "cancelled") {
+          toast.message(t(`installCancelled.${result.stage}` as never))
+        } else if (result.status === "failed") {
+          toast.error(t("installFailed", { message: result.message }))
+        }
+      })
+      .finally(() => setInstallingEntryId((current) => (current === entry.id ? null : current)))
   }
 
   /**
@@ -534,10 +539,7 @@ export function PluginMarketplace() {
                   key={entry.id}
                   entry={entry}
                   installed={installedIds.has(entry.id)}
-                  installing={
-                    market.installingId === entry.id ||
-                    (isVscodeSection ? vscodePreInstall.busy : preInstall.busy)
-                  }
+                  installing={market.installingId === entry.id || installingEntryId === entry.id}
                   // Absent for every non-Open-VSX entry, which keeps the
                   // existing sections' render byte-identical.
                   verifiedPublisher={(entry as { verifiedPublisher?: boolean }).verifiedPublisher}
@@ -586,7 +588,8 @@ export function PluginMarketplace() {
         entry={selectedEntry}
         installed={selectedEntry ? installedIds.has(selectedEntry.id) : false}
         installing={
-          selectedEntry !== null && (market.installingId === selectedEntry.id || preInstall.busy)
+          selectedEntry !== null &&
+          (market.installingId === selectedEntry.id || installingEntryId === selectedEntry.id)
         }
         onClose={() => setSelectedEntry(null)}
         onInstall={(id, version) => onInstallById(id, version)}
@@ -657,17 +660,21 @@ export function PluginMarketplace() {
         toast.message(t("installerLoading"))
         return
       }
-      void vscodePreInstall.install(id, version, vscodeEntry.name).then((result) => {
-        if (result.status === "installed") {
-          toast.success(t("installSucceeded", { name: vscodeEntry.name }), {
-            action: viewInstalled(id),
-          })
-        } else if (result.status === "cancelled") {
-          toast.message(t(`installCancelled.${result.stage}` as never))
-        } else if (result.status === "failed") {
-          toast.error(t("installFailed", { message: result.message }))
-        }
-      })
+      setInstallingEntryId(id)
+      void vscodePreInstall
+        .install(id, version, vscodeEntry.name)
+        .then((result) => {
+          if (result.status === "installed") {
+            toast.success(t("installSucceeded", { name: vscodeEntry.name }), {
+              action: viewInstalled(id),
+            })
+          } else if (result.status === "cancelled") {
+            toast.message(t(`installCancelled.${result.stage}` as never))
+          } else if (result.status === "failed") {
+            toast.error(t("installFailed", { message: result.message }))
+          }
+        })
+        .finally(() => setInstallingEntryId((current) => (current === id ? null : current)))
       return
     }
 

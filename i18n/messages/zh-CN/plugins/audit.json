@@ -12,5 +12,6 @@
   "filterPermissionLabel": "权限",
   "filterPluginAll": "全部插件",
   "filterPluginLabel": "插件",
+  "showMore": "显示更多（{shown} / {total}）",
   "title": "审计日志"
 }

@@ -147,8 +147,8 @@ function changedKeys(before: Snapshot, after: Snapshot): string[] {
  * Bring one host up to date. Its first snapshot carries no changed keys
  * (nothing has changed for an extension that has not seen any settings).
  */
-async function deliver(pluginId: string): Promise<void> {
-  const next = snapshot()
+async function deliver(pluginId: string, precomputed?: Snapshot): Promise<void> {
+  const next = precomputed ?? snapshot()
   const previous = delivered.get(pluginId)
   const changed = previous ? changedKeys(previous, next) : []
   if (previous && changed.length === 0) return
@@ -168,9 +168,16 @@ export function configureVscodeConfiguration(next: VscodeConfigurationDependenci
   delivered.clear()
   deps = next
   if (!next) return
+  let lastBroadcastFingerprint = ""
   unsubscribe = next.subscribe(() => {
-    for (const pluginId of next.hosts()) {
-      if (delivered.has(pluginId)) void deliver(pluginId).catch(() => undefined)
+    const hosts = next.hosts().filter((pluginId) => delivered.has(pluginId))
+    if (hosts.length === 0) return
+    const snap = snapshot()
+    const fingerprint = JSON.stringify(snap)
+    if (fingerprint === lastBroadcastFingerprint) return
+    lastBroadcastFingerprint = fingerprint
+    for (const pluginId of hosts) {
+      void deliver(pluginId, snap).catch(() => undefined)
     }
   })
 }

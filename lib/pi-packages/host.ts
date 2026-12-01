@@ -16,6 +16,7 @@
 import { loggers } from "@cognia/logging"
 
 import { executeShell, type ShellResult } from "@/lib/shell/exec"
+import { detectOsFamily } from "@/lib/platform/os"
 import { isTauri } from "@/lib/tauri"
 import { piPackageIdentity } from "./identity"
 import {
@@ -40,6 +41,14 @@ const log = loggers.ui
 /** Pi's own CLI is quick, but an npm install behind it is not. */
 const CLI_TIMEOUT_SECS = 180
 const VERSION_TIMEOUT_SECS = 15
+const CLI_CACHE_TTL_MS = 60_000
+
+let cachedCliAvailability: { result: PiCliAvailability; expiresAt: number } | null = null
+
+/** Clear the cached `detectPiCli()` probe so the next read re-probes `pi --version`. */
+export function invalidatePiCliCache(): void {
+  cachedCliAvailability = null
+}
 
 export interface PiHostDeps {
   exec: (cmd: string, cwd: string, timeoutSecs?: number) => Promise<ShellResult>
@@ -76,18 +85,30 @@ function defaultDeps(): PiHostDeps {
  * that the pane is specifically designed to cope with.
  */
 export async function detectPiCli(deps?: Partial<PiHostDeps>): Promise<PiCliAvailability> {
+  const useCache = deps === undefined
+  if (useCache && cachedCliAvailability && cachedCliAvailability.expiresAt > Date.now()) {
+    return cachedCliAvailability.result
+  }
   const resolved = { ...defaultDeps(), ...deps }
   if (!resolved.isDesktop()) return { available: false }
+  let outcome: PiCliAvailability
   try {
     const result = await resolved.exec("pi --version", ".", VERSION_TIMEOUT_SECS)
-    if (result.exitCode !== 0) return { available: false }
-    // Pi prints a bare semver; tolerate a `pi 0.84.1` prefix either way.
-    const version = /\d+\.\d+\.\d+[\w.-]*/.exec(result.stdout)?.[0]
-    return { available: true, version }
+    if (result.exitCode !== 0) {
+      outcome = { available: false }
+    } else {
+      // Pi prints a bare semver; tolerate a `pi 0.84.1` prefix either way.
+      const version = /\d+\.\d+\.\d+[\w.-]*/.exec(result.stdout)?.[0]
+      outcome = { available: true, version }
+    }
   } catch (error) {
     log.debug("pi cli probe failed", { error: String(error) })
-    return { available: false }
+    outcome = { available: false }
   }
+  if (useCache) {
+    cachedCliAvailability = { result: outcome, expiresAt: Date.now() + CLI_CACHE_TTL_MS }
+  }
+  return outcome
 }
 
 /** Both scopes, read separately. Never a merged view — see `resolve.ts`. */
@@ -116,7 +137,7 @@ export async function loadPiPackages(
     cwd
       ? resolved.readProject(cwd)
       : Promise.resolve({ packages: [], unparseable: false, missing: true, warnings: [] }),
-    detectPiCli(resolved),
+    deps ? detectPiCli(deps) : detectPiCli(),
     resolved.piAgentDir(),
   ])
   return { user, project, cli, projectCwd: cwd, userBaseDir }
@@ -144,7 +165,7 @@ export async function runPiMutation(
   deps?: Partial<PiHostDeps>
 ): Promise<PiMutationOutcome> {
   const resolved = { ...defaultDeps(), ...deps }
-  const plan = planPiMutation(request, context.cli)
+  const plan = planPiMutation(request, context.cli, detectOsFamily())
 
   if (request.scope === "project" && !context.cwd) {
     return {

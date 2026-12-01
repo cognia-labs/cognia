@@ -20,7 +20,7 @@ use base64::Engine as _;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "tauri-host")]
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 use super::{
@@ -159,6 +159,7 @@ pub async fn plugin_enable(state: State<'_, PluginRuntimeState>, plugin_id: Stri
 #[tauri::command]
 pub async fn plugin_disable(state: State<'_, PluginRuntimeState>, plugin_id: String) -> Result<()> {
     stop_node_plugin_process(state.inner(), &plugin_id, None).await?;
+    state.inner().cleanup_plugin_resources(&plugin_id);
     flip_status(&state, &plugin_id, "disabled")
 }
 
@@ -166,6 +167,7 @@ pub async fn plugin_disable(state: State<'_, PluginRuntimeState>, plugin_id: Str
 #[tauri::command]
 pub async fn plugin_unload(state: State<'_, PluginRuntimeState>, plugin_id: String) -> Result<()> {
     stop_node_plugin_process(state.inner(), &plugin_id, None).await?;
+    state.inner().cleanup_plugin_resources(&plugin_id);
     state.plugins.write().remove(&plugin_id);
     Ok(())
 }
@@ -181,6 +183,8 @@ pub struct NodeLaunchResult {
 const NODE_PLUGIN_HOST_SOURCE: &str = include_str!("../../../scripts/plugin/node-plugin-host.mjs");
 const NODE_PLUGIN_RESULT_PREFIX: &str = "COGNIA_PLUGIN_RESULT:";
 const NODE_PLUGIN_FRAME_LIMIT: usize = 2 * 1024 * 1024;
+const NODE_PLUGIN_STDERR_LINE_LIMIT: usize = 8 * 1024;
+const NODE_PLUGIN_MAX_WAIT_MS: u64 = 30_000;
 const NODE_PLUGIN_CALLBACK_ID_LIMIT: usize = 96 * 1024;
 const NODE_PLUGIN_ARGUMENT_LIMIT: usize = 64 * 1024;
 
@@ -195,6 +199,7 @@ fn node_plugin_host_argv(
     let plugin_entry = argv.remove(entry_index);
     let plugin_args = argv.split_off(entry_index);
     argv.extend([
+        "--max-old-space-size=512".into(),
         "--input-type=module".into(),
         "--eval".into(),
         NODE_PLUGIN_HOST_SOURCE.into(),
@@ -224,6 +229,7 @@ struct NodePluginRelay {
     stdin: tokio::sync::Mutex<tokio::process::ChildStdin>,
     frames: tokio::sync::Mutex<NodePluginFrameQueue>,
     reader: tokio::task::AbortHandle,
+    stderr_reader: Option<tokio::task::AbortHandle>,
     state: PluginRuntimeState,
     plugin_id: String,
     generation: uuid::Uuid,
@@ -255,6 +261,9 @@ impl NodePluginRelay {
         }
         // A pipe containing a partial JSON line can never be reused safely.
         self.reader.abort();
+        if let Some(stderr_reader) = &self.stderr_reader {
+            stderr_reader.abort();
+        }
         remove_node_generation(&self.state, &self.plugin_id, self.generation);
         let child = self.child.clone();
         self.runtime.spawn(async move {
@@ -286,6 +295,9 @@ impl NodePluginRelay {
 impl Drop for NodePluginRelay {
     fn drop(&mut self) {
         self.reader.abort();
+        if let Some(stderr_reader) = self.stderr_reader.take() {
+            stderr_reader.abort();
+        }
         if let Some(deadline) = self.deactivation.get_mut().take() {
             deadline.abort();
         }
@@ -315,29 +327,90 @@ static NODE_PLUGIN_RETIRING: std::sync::LazyLock<
     parking_lot::Mutex<std::collections::HashMap<uuid::Uuid, usize>>,
 > = std::sync::LazyLock::new(|| parking_lot::Mutex::new(std::collections::HashMap::new()));
 
+#[cfg(test)]
 async fn attach_node_plugin_relay(
     state: &PluginRuntimeState,
     plugin_id: &str,
     generation: uuid::Uuid,
     child: &std::sync::Arc<tokio::sync::Mutex<tokio::process::Child>>,
 ) -> Result<(std::sync::Arc<NodePluginRelay>, serde_json::Value)> {
-    let (stdin, stdout) =
-        {
-            let mut child = child.lock().await;
-            (
-                child.stdin.take().ok_or_else(|| {
-                    PluginError::Internal("Node plugin stdin was not piped".into())
-                })?,
-                child.stdout.take().ok_or_else(|| {
-                    PluginError::Internal("Node plugin stdout was not piped".into())
-                })?,
-            )
-        };
+    let (relay, ready, _reader_done) =
+        attach_node_plugin_relay_with_notifier(state, plugin_id, generation, child, None).await?;
+    Ok((relay, ready))
+}
+
+async fn attach_node_plugin_relay_with_notifier(
+    state: &PluginRuntimeState,
+    plugin_id: &str,
+    generation: uuid::Uuid,
+    child: &std::sync::Arc<tokio::sync::Mutex<tokio::process::Child>>,
+    on_frame: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+) -> Result<(
+    std::sync::Arc<NodePluginRelay>,
+    serde_json::Value,
+    tokio::sync::oneshot::Receiver<()>,
+)> {
+    let (stdin, stdout, stderr) = {
+        let mut child = child.lock().await;
+        (
+            child.stdin.take().ok_or_else(|| {
+                PluginError::Internal("Node plugin stdin was not piped".into())
+            })?,
+            child.stdout.take().ok_or_else(|| {
+                PluginError::Internal("Node plugin stdout was not piped".into())
+            })?,
+            child.stderr.take(),
+        )
+    };
+    let stderr_reader = stderr.map(|stderr| {
+        let stderr_plugin_id = plugin_id.to_string();
+        tokio::spawn(async move {
+            let mut reader = BufReader::new(stderr);
+            loop {
+                let mut bytes = Vec::new();
+                match (&mut reader)
+                    .take((NODE_PLUGIN_STDERR_LINE_LIMIT + 1) as u64)
+                    .read_until(b'\n', &mut bytes)
+                    .await
+                {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        let truncated = bytes.len() > NODE_PLUGIN_STDERR_LINE_LIMIT;
+                        if truncated {
+                            bytes.truncate(NODE_PLUGIN_STDERR_LINE_LIMIT);
+                            // Drain remainder of the oversized line without buffering it.
+                            let mut discard = [0u8; 4096];
+                            loop {
+                                match reader.read(&mut discard).await {
+                                    Ok(0) | Err(_) => break,
+                                    Ok(n) if discard[..n].contains(&b'\n') => break,
+                                    Ok(_) => continue,
+                                }
+                            }
+                        }
+                        let text = String::from_utf8_lossy(&bytes);
+                        let trimmed = text.trim_end_matches(['\r', '\n']);
+                        if !trimmed.is_empty() {
+                            if truncated {
+                                log::warn!("[node.{stderr_plugin_id}] {trimmed}...(truncated)");
+                            } else {
+                                log::warn!("[node.{stderr_plugin_id}] {trimmed}");
+                            }
+                        }
+                    }
+                }
+            }
+        })
+        .abort_handle()
+    });
     let (sender, receiver) = tokio::sync::mpsc::channel(32);
+    let (reader_done_tx, reader_done_rx) = tokio::sync::oneshot::channel();
     let reader = tokio::spawn(async move {
+        let _done_guard = reader_done_tx;
         let mut stdout = BufReader::new(stdout);
         let mut token: Option<String> = None;
         let mut stray_bytes = 0_usize;
+        let mut ready_seen = false;
         loop {
             let mut bytes = Vec::new();
             let read = (&mut stdout)
@@ -406,7 +479,20 @@ async fn attach_node_plugin_relay(
                 Err(error) => Err(PluginError::Io(error)),
             };
             let failed = frame.is_err();
-            if sender.send(frame).await.is_err() || failed {
+            let is_initial_ready = !ready_seen
+                && frame.as_ref().is_ok_and(|value| {
+                    value.get("type").and_then(serde_json::Value::as_str) == Some("ready")
+                });
+            if is_initial_ready {
+                ready_seen = true;
+            }
+            let send_err = sender.send(frame).await.is_err();
+            if !is_initial_ready {
+                if let Some(cb) = &on_frame {
+                    cb();
+                }
+            }
+            if send_err || failed {
                 break;
             }
         }
@@ -418,6 +504,7 @@ async fn attach_node_plugin_relay(
             deferred: None,
         }),
         reader: reader.abort_handle(),
+        stderr_reader,
         state: state.clone(),
         plugin_id: plugin_id.into(),
         generation,
@@ -445,7 +532,7 @@ async fn attach_node_plugin_relay(
             "Node plugin host did not report ready".into(),
         ));
     }
-    Ok((relay, ready))
+    Ok((relay, ready, reader_done_rx))
 }
 
 async fn write_node_plugin_frames(
@@ -1000,10 +1087,13 @@ fn spawn_node_reaper(
     plugin_id: String,
     generation: uuid::Uuid,
     child: std::sync::Arc<tokio::sync::Mutex<tokio::process::Child>>,
+    reader_done: tokio::sync::oneshot::Receiver<()>,
 ) {
     tokio::spawn(async move {
+        // Sleep completely idle (0 timer wakeups, no child lock held) until the
+        // stdout relay exits on child EOF or transport failure.
+        let _ = reader_done.await;
         loop {
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
             if !processes
                 .lock()
                 .get(&plugin_id)
@@ -1029,6 +1119,9 @@ fn spawn_node_reaper(
                 NODE_PLUGIN_RETIRING.lock().remove(&generation);
                 break;
             }
+            // Rare fallback: child closed stdout before exiting; poll gently
+            // without holding `child.lock()` across the sleep so kill never blocks.
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
     });
 }
@@ -1066,7 +1159,7 @@ fn spawn_reserved_node_process(
         .env("NO_COLOR", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn();
     let child = match spawned {
@@ -1103,13 +1196,31 @@ pub async fn plugin_launch_js(
     let resource_dir = app.path().resource_dir().map_err(|error| {
         PluginError::Internal(format!("cannot resolve resource directory: {error}"))
     })?;
-    plugin_launch_js_for_state(
+    let emit_app = app.clone();
+    let frame_factory: Box<
+        dyn Fn(&str, uuid::Uuid) -> std::sync::Arc<dyn Fn() + Send + Sync> + Send + Sync,
+    > = Box::new(move |pid: &str, gen: uuid::Uuid| {
+        let app = emit_app.clone();
+        let plugin_id = pid.to_string();
+        let generation = gen.to_string();
+        std::sync::Arc::new(move || {
+            let _ = app.emit(
+                "plugin:node:frame",
+                serde_json::json!({
+                    "pluginId": plugin_id,
+                    "generation": generation,
+                }),
+            );
+        })
+    });
+    plugin_launch_js_inner(
         state.inner(),
         plugin_id,
         plugin_path,
         entry,
         extra_args,
         Some(resource_dir),
+        Some(frame_factory),
     )
     .await
 }
@@ -1121,6 +1232,29 @@ pub async fn plugin_launch_js_for_state(
     entry: String,
     extra_args: Vec<String>,
     resource_dir: Option<PathBuf>,
+) -> Result<NodeLaunchResult> {
+    plugin_launch_js_inner(
+        state,
+        plugin_id,
+        plugin_path,
+        entry,
+        extra_args,
+        resource_dir,
+        None,
+    )
+    .await
+}
+
+async fn plugin_launch_js_inner(
+    state: &PluginRuntimeState,
+    plugin_id: String,
+    plugin_path: String,
+    entry: String,
+    extra_args: Vec<String>,
+    resource_dir: Option<PathBuf>,
+    on_frame_factory: Option<
+        Box<dyn Fn(&str, uuid::Uuid) -> std::sync::Arc<dyn Fn() + Send + Sync> + Send + Sync>,
+    >,
 ) -> Result<NodeLaunchResult> {
     crate::validate_plugin_id_path_component(&plugin_id)?;
     let grants = match state.permissions.read().get(&plugin_id).cloned() {
@@ -1178,14 +1312,16 @@ pub async fn plugin_launch_js_for_state(
     };
     let argv = node_plugin_host_argv(argv, &plugin_id)?;
     let child = spawn_reserved_node_process(state, &plugin_id, generation, &command, &argv, &root)?;
-    let (relay, activation) = match attach_node_plugin_relay(state, &plugin_id, generation, &child).await {
-        Ok(ready) => ready,
-        Err(error) => {
-            let _ = child.lock().await.kill().await;
-            remove_node_generation(state, &plugin_id, generation);
-            return Err(error);
-        }
-    };
+    let on_frame = on_frame_factory.map(|factory| factory(&plugin_id, generation));
+    let (relay, activation, reader_done) =
+        match attach_node_plugin_relay_with_notifier(state, &plugin_id, generation, &child, on_frame).await {
+            Ok(ready) => ready,
+            Err(error) => {
+                let _ = child.lock().await.kill().await;
+                remove_node_generation(state, &plugin_id, generation);
+                return Err(error);
+            }
+        };
     {
         let processes = state.node_plugin_processes.lock();
         if !processes
@@ -1203,6 +1339,7 @@ pub async fn plugin_launch_js_for_state(
         plugin_id,
         generation,
         child,
+        reader_done,
     );
     Ok(NodeLaunchResult {
         command: command.to_string_lossy().into_owned(),
@@ -1232,7 +1369,10 @@ async fn run_node_plugin_action(
         })?;
     for frame in &frames {
         let kind = frame.get("type").and_then(serde_json::Value::as_str);
-        if !matches!(kind, Some("activate" | "invoke" | "deactivate" | "reply")) {
+        if !matches!(
+            kind,
+            Some("activate" | "invoke" | "deactivate" | "reply" | "releaseCallback")
+        ) {
             return Err(PluginError::InvalidArgument(
                 "Invalid Node plugin frame type".into(),
             ));
@@ -1258,7 +1398,7 @@ async fn run_node_plugin_action(
     let mut queue = relay.frames.lock().await;
     let mut output = Vec::new();
     let mut response_bytes = b"{\"frames\":[]}".len();
-    let wait = std::time::Duration::from_millis(wait_ms.min(1000));
+    let wait = std::time::Duration::from_millis(wait_ms.min(NODE_PLUGIN_MAX_WAIT_MS));
     let first = match queue.deferred.take() {
         Some(frame) => Some(frame),
         None => match tokio::time::timeout(wait, queue.receiver.recv()).await {
@@ -1664,6 +1804,7 @@ pub async fn plugin_uninstall_for_state(
 ) -> Result<()> {
     crate::validate_plugin_id_path_component(&plugin_id)?;
     stop_node_plugin_process(state, &plugin_id, None).await?;
+    state.cleanup_plugin_resources(&plugin_id);
     let install_path = state.plugin_dir(&plugin_id);
     let host_state_path = state.plugin_host_state_dir(&plugin_id);
     let secret_owner = plugin_id.clone();

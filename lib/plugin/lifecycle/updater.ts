@@ -75,28 +75,15 @@ import type { OpenVsxClient } from "@/lib/plugin/vscode-shim/openvsx-client"
 // Types
 // =============================================================================
 
-export interface UpdateInfo {
-  pluginId: string
-  currentVersion: string
-  latestVersion: string
-  changelog?: string
-  releaseDate?: Date
-  downloadSize?: number
-  breaking?: boolean
-  minAppVersion?: string
-  /**
-   * Set when the active cogset pins this plugin to another version (ADR-0209).
-   * Auto-update never installs such an update; it is offered to the user.
-   */
-  pinnedByCogset?: CogsetPin
-}
+import {
+  PLUGIN_UPDATES_AVAILABLE_EVENT,
+  type CogsetPin,
+  type PluginUpdatesAvailableDetail,
+  type UpdateInfo,
+} from "./update-events"
 
-/** A version the applied cogset expects for one plugin. */
-export interface CogsetPin {
-  cogsetId: string
-  cogsetName: string
-  pinnedVersion: string
-}
+export { PLUGIN_UPDATES_AVAILABLE_EVENT }
+export type { CogsetPin, PluginUpdatesAvailableDetail, UpdateInfo }
 
 /** Pins of the applied cogset, by plugin id. */
 export async function resolveAppliedCogsetPins(): Promise<Map<string, CogsetPin>> {
@@ -231,13 +218,6 @@ async function mapWithConcurrency<T, R>(
 // Plugin Updater
 // =============================================================================
 
-/**
- * Fired when "notify only" auto-update finds something. Exported with its
- * detail type so the listener binds to the same name rather than a string
- * literal it can silently mistype.
- */
-export const PLUGIN_UPDATES_AVAILABLE_EVENT = "plugin:updates-available"
-
 /** Where an installed plugin came from (ADR-0209); `undefined` when unknown. */
 export type ResolveInstallOrigin = (pluginId: string) => Promise<PluginInstallOrigin | undefined>
 
@@ -261,10 +241,6 @@ function describeOrigin(origin: PluginInstallOrigin | undefined): string {
 
 /** Stands in for a pin when the pins could not be read. */
 const UNKNOWN_PIN: CogsetPin = { cogsetId: "", cogsetName: "", pinnedVersion: "" }
-
-export interface PluginUpdatesAvailableDetail {
-  updates: UpdateInfo[]
-}
 
 export class PluginUpdater {
   private config: UpdaterConfig

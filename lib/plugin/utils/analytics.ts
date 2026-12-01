@@ -84,6 +84,7 @@ export interface LearningInsight {
 
 class PluginAnalyticsStore {
   private events: PluginUsageEvent[] = []
+  private totalRecordedEvents = 0
   private stats: Map<string, PluginUsageStats> = new Map()
   private maxEventsInMemory = 1000
   private persistKey = "plugin_analytics"
@@ -161,17 +162,18 @@ class PluginAnalyticsStore {
 
   async recordEvent(event: PluginUsageEvent): Promise<void> {
     this.events.push(event)
+    this.totalRecordedEvents++
 
-    // Trim events if too many
-    if (this.events.length > this.maxEventsInMemory) {
+    // Trim events if too many (batch-trim to avoid copying 1,000 elements per push)
+    if (this.events.length > this.maxEventsInMemory + 256) {
       this.events = this.events.slice(-this.maxEventsInMemory)
     }
 
     // Update stats
     this.updateStats(event)
 
-    // Persist periodically
-    if (this.events.length % 10 === 0) {
+    // Persist periodically using monotonic counter (not capped array length)
+    if (this.totalRecordedEvents % 10 === 0) {
       await this.persist()
     }
   }
@@ -307,6 +309,7 @@ class PluginAnalyticsStore {
 
   async clear(): Promise<void> {
     this.events = []
+    this.totalRecordedEvents = 0
     this.stats.clear()
     try {
       this.removePersistedValue(this.persistKey)

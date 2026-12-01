@@ -58,6 +58,17 @@ pub async fn plugin_backup_create_for_state(
     label: Option<String>,
 ) -> Result<BackupPayload> {
     crate::validate_plugin_id_path_component(&plugin_id)?;
+    let state = state.clone();
+    tokio::task::spawn_blocking(move || plugin_backup_create_blocking(&state, plugin_id, label))
+        .await
+        .map_err(|e| PluginError::Internal(format!("backup create worker panicked: {e}")))?
+}
+
+fn plugin_backup_create_blocking(
+    state: &PluginRuntimeState,
+    plugin_id: String,
+    label: Option<String>,
+) -> Result<BackupPayload> {
     let plugin_dir = state.plugin_dir(&plugin_id);
     let trees = BackupTrees::for_plugin(state, &plugin_id);
     if !plugin_dir.exists() && !trees.vscode_install.exists() {
@@ -131,6 +142,17 @@ pub async fn plugin_backup_restore_for_state(
     backup_id: String,
 ) -> Result<()> {
     crate::validate_plugin_id_path_component(&plugin_id)?;
+    let state = state.clone();
+    tokio::task::spawn_blocking(move || plugin_backup_restore_blocking(&state, plugin_id, backup_id))
+        .await
+        .map_err(|e| PluginError::Internal(format!("backup restore worker panicked: {e}")))?
+}
+
+fn plugin_backup_restore_blocking(
+    state: &PluginRuntimeState,
+    plugin_id: String,
+    backup_id: String,
+) -> Result<()> {
     let _guard = crate::marketplace::INSTALL_COMMIT_LOCK
         .lock()
         .map_err(|_| PluginError::Internal("install commit lock poisoned".into()))?;
@@ -161,10 +183,19 @@ pub async fn plugin_backup_restore_for_state(
     let archive_file = File::open(&archive_path)?;
     let decoder = GzDecoder::new(archive_file);
     let mut archive = tar::Archive::new(decoder);
+    let mut entry_count: usize = 0;
+    let mut total_unpacked: u64 = 0;
     for entry in archive
         .entries()
         .map_err(|e| PluginError::Internal(format!("read backup entries: {e}")))?
     {
+        entry_count += 1;
+        if entry_count > crate::archive_limits::MAX_ARCHIVE_ENTRIES {
+            return Err(PluginError::InvalidArgument(format!(
+                "backup archive exceeds {} entries",
+                crate::archive_limits::MAX_ARCHIVE_ENTRIES
+            )));
+        }
         let mut entry =
             entry.map_err(|e| PluginError::Internal(format!("read backup entry: {e}")))?;
         let path = entry
@@ -187,9 +218,23 @@ pub async fn plugin_backup_restore_for_state(
                 "backup entries must be regular files or directories".into(),
             ));
         }
-        entry
-            .unpack_in(&extracted)
-            .map_err(|e| PluginError::Internal(format!("unpack backup entry: {e}")))?;
+        let target = extracted.join(&path);
+        if entry_type.is_dir() {
+            fs::create_dir_all(&target)?;
+        } else {
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let mut out = File::create(&target)?;
+            crate::archive_limits::copy_with_budget(
+                &mut entry,
+                &mut out,
+                &mut total_unpacked,
+                crate::archive_limits::MAX_UNPACKED_BYTES,
+                &path.to_string_lossy(),
+            )
+            .map_err(PluginError::InvalidArgument)?;
+        }
     }
 
     let trees = BackupTrees::for_plugin(state, &plugin_id);

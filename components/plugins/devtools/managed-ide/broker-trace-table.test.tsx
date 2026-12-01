@@ -82,6 +82,16 @@ it("opens a frame's payload", async () => {
   expect(screen.getByTestId("managed-ide-trace-payload-1")).toHaveTextContent('"path": "string(9)"')
 })
 
+it("virtualizes large trace rings instead of mounting all rows in the DOM", () => {
+  const many = Array.from({ length: 200 }, (_, index) => row(index + 1))
+  renderTable(many)
+  const mounted = screen.getAllByTestId(/managed-ide-trace-row-/)
+  expect(mounted.length).toBeGreaterThan(0)
+  expect(mounted.length).toBeLessThan(60)
+  // Newest frame is still rendered at the top of the virtual window.
+  expect(mounted[0].dataset.testid).toBe("managed-ide-trace-row-200")
+})
+
 describe("displayPayload", () => {
   it("shows a shape as recorded and redacts values", () => {
     expect(displayPayload(null, true)).toBeNull()

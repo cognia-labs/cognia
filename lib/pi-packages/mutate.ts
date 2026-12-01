@@ -63,13 +63,17 @@ export interface PiCliAvailability {
  * `-l`/`--local` is Pi's project-scope flag; omitting it targets user scope.
  * There is no `--global` flag — user scope is the default.
  */
-export function planPiMutation(request: PiMutationRequest, cli: PiCliAvailability): PiMutationPlan {
+export function planPiMutation(
+  request: PiMutationRequest,
+  cli: PiCliAvailability,
+  osFamily?: string
+): PiMutationPlan {
   if (!cli.available) {
     return { strategy: "settings-edit", degradedReason: "pi-unavailable" }
   }
 
   const scopeFlag = request.scope === "project" ? " -l" : ""
-  const spec = shellQuote(request.spec)
+  const spec = shellQuote(request.spec, osFamily)
 
   switch (request.kind) {
     case "install":
@@ -86,10 +90,14 @@ export function planPiMutation(request: PiMutationRequest, cli: PiCliAvailabilit
 /**
  * Quote a spec for the shell. Pi specs are npm/git/path strings, but they can
  * contain `@`, `/` and (for local paths) spaces, and this string is handed to
- * a shell.
+ * a shell. On Windows (`cmd /C`), single quotes are literal characters, so
+ * double-quoting is used instead.
  */
-export function shellQuote(value: string): string {
+export function shellQuote(value: string, osFamily?: string): string {
   if (/^[A-Za-z0-9@._:/-]+$/.test(value)) return value
+  if (osFamily === "windows") {
+    return `"${value.replace(/"/g, '\\"')}"`
+  }
   return `'${value.replace(/'/g, `'\\''`)}'`
 }
 

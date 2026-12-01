@@ -692,23 +692,33 @@ function serializeExports(exports: unknown): unknown {
 // Tell the renderer we're ready.
 connection.sendNotification("sidecar:ready", { pid: process.pid })
 
+let shuttingDown = false
 process.on("SIGTERM", () => {
-  // Best-effort: clean up every active extension before exit.
-  for (const extensionId of ACTIVE_CONTEXTS.keys()) {
-    try {
-      void deactivateExtension(extensionId)
-      unloadExtension(extensionId)
-    } catch {
-      /* swallow */
+  if (shuttingDown) return
+  shuttingDown = true
+  // Best-effort async teardown with a hard 3s cap so child LSP/protocol
+  // processes actually exit cleanly instead of being orphaned by immediate exit.
+  const hardExit = setTimeout(() => process.exit(0), 3_000)
+  hardExit.unref?.()
+  void (async () => {
+    const tasks: Promise<unknown>[] = []
+    for (const extensionId of ACTIVE_CONTEXTS.keys()) {
+      tasks.push(
+        Promise.resolve()
+          .then(() => deactivateExtension(extensionId))
+          .finally(() => {
+            try {
+              unloadExtension(extensionId)
+            } catch {
+              /* swallow */
+            }
+          })
+      )
     }
-  }
-  // Phase B — also tear down any LSP clients before exit so child
-  // processes don't outlive the sidecar.
-  if (lspService) {
-    void lspService.stopAll()
-  }
-  if (protocolService) {
-    void protocolService.stopAll()
-  }
-  process.exit(0)
+    if (lspService) tasks.push(lspService.stopAll())
+    if (protocolService) tasks.push(protocolService.stopAll())
+    await Promise.allSettled(tasks)
+    clearTimeout(hardExit)
+    process.exit(0)
+  })()
 })

@@ -46,10 +46,13 @@ export interface ReadFile {
 }
 
 const DEFAULT_MAX_MODELS = 50
+const DEFAULT_MAX_BYTES = 32 * 1024 * 1024
 
 interface PoolEntry {
   uri: string
   model: MonacoTextModel
+  /** Estimated UTF-16 byte size of the model's content. */
+  byteSize: number
   /** Wall-clock time of last access — `Date.now()`. */
   lastTouched: number
 }
@@ -57,6 +60,7 @@ interface PoolEntry {
 let monacoAdapter: MonacoModelAdapter | null = null
 let readFileImpl: ReadFile | null = null
 let maxModels = DEFAULT_MAX_MODELS
+let maxBytes = DEFAULT_MAX_BYTES
 
 const pool = new Map<string, PoolEntry>()
 const inflight = new Map<string, Promise<MonacoTextModel>>()
@@ -67,17 +71,22 @@ const inflight = new Map<string, Promise<MonacoTextModel>>()
  *   - `adapter`: thin wrapper around `monaco.editor.createModel`.
  *   - `readFile`: thin wrapper around `ctx.fs.readText`.
  *
- * Optional `maxModels` sets the LRU cap (default 50).
+ * Optional `maxModels` sets the LRU cap (default 50) and `maxBytes` caps the
+ * cumulative model text budget (default 32 MiB).
  */
 export function configureFileDocPool(input: {
   adapter: MonacoModelAdapter
   readFile: ReadFile
   maxModels?: number
+  maxBytes?: number
 }): void {
   monacoAdapter = input.adapter
   readFileImpl = input.readFile
   if (typeof input.maxModels === "number" && input.maxModels > 0) {
     maxModels = input.maxModels
+  }
+  if (typeof input.maxBytes === "number" && input.maxBytes > 0) {
+    maxBytes = input.maxBytes
   }
 }
 
@@ -142,7 +151,7 @@ export async function openModel(uri: string): Promise<MonacoTextModel> {
     const path = decodeFileUri(uri)
     const { content, language } = await readFileImpl!(path)
     const model = monacoAdapter!.createModel({ uri, content, language })
-    pool.set(uri, { uri, model, lastTouched: Date.now() })
+    pool.set(uri, { uri, model, byteSize: content.length * 2, lastTouched: Date.now() })
     enforceLruCap()
     return model
   })()
@@ -156,13 +165,16 @@ export async function openModel(uri: string): Promise<MonacoTextModel> {
 
 /** Force the LRU eviction loop to run. Mostly useful for tests. */
 export function enforceLruCap(): void {
-  if (pool.size <= maxModels) return
+  let totalBytes = 0
+  for (const entry of pool.values()) totalBytes += entry.byteSize
+  if (pool.size <= maxModels && totalBytes <= maxBytes) return
   const sorted = [...pool.values()].sort((a, b) => a.lastTouched - b.lastTouched)
-  const overage = pool.size - maxModels
-  for (let i = 0; i < overage; i += 1) {
-    const entry = sorted[i]
-    if (!entry) break
+  for (const entry of sorted) {
+    if (pool.size <= maxModels && totalBytes <= maxBytes) break
+    // Never evict the sole most-recently-opened model even if it exceeds maxBytes.
+    if (pool.size <= 1) break
     pool.delete(entry.uri)
+    totalBytes -= entry.byteSize
     try {
       entry.model.dispose()
     } catch (err) {

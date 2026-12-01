@@ -134,4 +134,19 @@ describe("PluginAuditLog", () => {
     expect(container.querySelector("[data-slot='scroll-area']")).toBeNull()
     expect(screen.getByTestId("plugin-audit-log")).toHaveClass("@container")
   })
+
+  it("progressively windows large audit logs while remaining flat", () => {
+    mockAuditLog = Array.from({ length: 120 }, (_, i) => ({
+      timestamp: Date.UTC(2026, 0, 1, 10, 0, i),
+      pluginId: "alpha",
+      permission: "clipboard:read",
+      action: "check" as const,
+      allowed: true,
+    }))
+    render(<PluginAuditLog />)
+    const list = screen.getByTestId("plugin-audit-log-list")
+    expect(list.querySelectorAll("li").length).toBe(50)
+    fireEvent.click(screen.getByTestId("plugin-audit-show-more"))
+    expect(list.querySelectorAll("li").length).toBe(100)
+  })
 })

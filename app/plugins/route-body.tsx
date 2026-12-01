@@ -1,10 +1,19 @@
 "use client"
 
 import { Suspense } from "react"
+import dynamic from "next/dynamic"
 
-import { PluginsMobileBody } from "@/components/mobile/plugins/plugins-mobile-body"
-import { PluginPanel } from "@/components/plugins"
 import { useCompactLayout } from "@/hooks/ui/use-compact-layout"
+
+const PluginsMobileBody = dynamic(
+  () => import("@/components/mobile/plugins/plugins-mobile-body").then((m) => m.PluginsMobileBody),
+  { ssr: false }
+)
+
+const PluginPanel = dynamic(
+  () => import("@/components/plugins/plugin-panel").then((m) => m.PluginPanel),
+  { ssr: false }
+)
 
 /**
  * `/plugins`, the plugin workspace.

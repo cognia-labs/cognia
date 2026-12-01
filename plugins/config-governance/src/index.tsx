@@ -22,12 +22,14 @@
  * slots for every model-facing text, tool hooks for adopted rules, and a
  * weekly drift check that is off until the user resumes it.
  */
+import { lazy, Suspense } from "react"
 import {
   definePlugin,
   definePluginManifest,
   type PluginContext,
   type PluginHooksAll,
   type PluginTaskResult,
+  type PluginViewProps,
 } from "@cognia/plugin-sdk"
 
 import { PLUGIN_ID } from "./model"
@@ -40,7 +42,18 @@ import { handleGovernanceCommand } from "./slash"
 import { createGovernanceTools } from "./tool"
 import manifestJson from "../plugin.json"
 
-export { GovernanceView } from "./ui/governance-view"
+const LazyGovernanceView = lazy(() =>
+  import("./ui/governance-view").then((module) => ({ default: module.GovernanceView }))
+)
+
+/** The rail view; its module loads on first render, and the host's view props pass through. */
+export function GovernanceView(props: PluginViewProps) {
+  return (
+    <Suspense fallback={null}>
+      <LazyGovernanceView {...props} />
+    </Suspense>
+  )
+}
 
 export const VIEW_CONTAINER_ID = "config-governance"
 export const DRIFT_HANDLER = "governanceDrift"

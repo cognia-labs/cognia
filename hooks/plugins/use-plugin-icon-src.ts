@@ -23,6 +23,23 @@ import {
 import type { PluginResolvedIcon } from "@/types/plugin"
 
 let cachedConverter: FileSrcConverter | null = null
+let converterPromise: Promise<FileSrcConverter> | null = null
+
+function loadFileSrcConverter(): Promise<FileSrcConverter> {
+  if (cachedConverter) return Promise.resolve(cachedConverter)
+  if (!converterPromise) {
+    converterPromise = import("@tauri-apps/api/core")
+      .then((mod) => {
+        cachedConverter = mod.convertFileSrc
+        return mod.convertFileSrc
+      })
+      .catch((error) => {
+        converterPromise = null
+        throw error
+      })
+  }
+  return converterPromise
+}
 
 /**
  * Tauri's `convertFileSrc`, or undefined off the desktop shell.
@@ -40,10 +57,13 @@ export function usePluginFileSrcConverter(enabled: boolean): FileSrcConverter | 
   useEffect(() => {
     if (!enabled || converter || !canUseTauriInvoke()) return
     let cancelled = false
-    void import("@tauri-apps/api/core").then((mod) => {
-      cachedConverter = mod.convertFileSrc
-      if (!cancelled) setConverter(() => mod.convertFileSrc)
-    })
+    void loadFileSrcConverter()
+      .then((fn) => {
+        if (!cancelled) setConverter(() => fn)
+      })
+      .catch(() => {
+        // Off-shell or failed dynamic import falls back to initial avatar.
+      })
     return () => {
       cancelled = true
     }

@@ -91,9 +91,41 @@ export function unregisterWebviewsByPlugin(pluginId: string): number {
   return removed
 }
 
+/**
+ * Maximum UTF-8 byte budget for a single webview's persisted `setState` blob.
+ * Guards the host renderer heap against a buggy or hostile iframe posting
+ * multi-megabyte snapshots on every frame.
+ */
+export const MAX_WEBVIEW_STATE_BYTES = 1024 * 1024
+
+function estimateStateBytes(state: unknown): number | null {
+  if (state === undefined) return 0
+  try {
+    const json = JSON.stringify(state)
+    if (json === undefined) return 0
+    return new TextEncoder().encode(json).byteLength
+  } catch {
+    return null
+  }
+}
+
 /** Store the frame's `setState` payload so a future mount can be seeded with it. */
-export function setWebviewState(fullId: string, state: unknown): void {
+export function setWebviewState(fullId: string, state: unknown): boolean {
+  if (state === undefined) {
+    webviewStates.delete(fullId)
+    return true
+  }
+  const bytes = estimateStateBytes(state)
+  if (bytes === null || bytes > MAX_WEBVIEW_STATE_BYTES) {
+    loggers.plugin.warn("rejected oversized or unserializable webview state", {
+      fullId,
+      bytes,
+      maxBytes: MAX_WEBVIEW_STATE_BYTES,
+    })
+    return false
+  }
   webviewStates.set(fullId, state)
+  return true
 }
 
 export function getWebviewState(fullId: string): unknown {

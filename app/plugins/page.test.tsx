@@ -3,6 +3,7 @@
  */
 
 import { render, screen } from "@testing-library/react"
+import { TooltipProvider } from "@/components/ui/tooltip"
 import type { PluginRow } from "@/lib/db/plugin-types"
 
 jest.mock("next-intl", () => ({
@@ -39,6 +40,7 @@ jest.mock("@/lib/db/plugins", () => ({
 }))
 
 jest.mock("@/lib/db/schema", () => ({
+  onActiveDatabaseChange: () => () => {},
   getDb: () => ({
     pluginAnalytics: {
       orderBy: () => ({ reverse: () => ({ toArray: async () => [] }) }),
@@ -52,11 +54,17 @@ jest.mock("@/lib/db/schema", () => ({
 import PluginsRoutePage from "./page"
 
 describe("PluginsRoutePage", () => {
-  it("renders the PluginPanel's 3-pane shell inside the page container", () => {
-    const { container } = render(<PluginsRoutePage />)
-    expect(container.querySelector("[data-bg-target='chat']")).toBeInTheDocument()
+  it("renders the PluginPanel's 3-pane shell inside the page container", async () => {
+    const { container } = render(
+      <TooltipProvider>
+        <PluginsRoutePage />
+      </TooltipProvider>
+    )
     // The 3-pane shell renders the left-nav library section button as a
     // stable affordance of the new layout.
-    expect(screen.getByTestId("plugin-nav-library")).toBeInTheDocument()
+    expect(
+      await screen.findByTestId("plugin-nav-library", undefined, { timeout: 10_000 })
+    ).toBeInTheDocument()
+    expect(container.querySelector("[data-bg-target='chat']")).toBeInTheDocument()
   })
 })

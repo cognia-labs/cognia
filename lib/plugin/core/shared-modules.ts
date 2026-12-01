@@ -172,6 +172,13 @@ export function primeSharedModulesFor(code: string): Promise<void> {
   return Promise.all([primeSharedModules(), primeSharedModules(referenced)]).then(() => undefined)
 }
 
+export type PluginChunkLoader = (chunkPath: string) => Promise<Record<string, unknown>>
+
+export interface PluginRequireFunction {
+  (specifier: string): unknown
+  __cogniaImportChunk?: PluginChunkLoader
+}
+
 /**
  * Build the `require` a plugin bundle is invoked with. Non-whitelisted
  * specifiers keep throwing — the diagnostic names the offending specifier and
@@ -179,8 +186,11 @@ export function primeSharedModulesFor(code: string): Promise<void> {
  * `undefined`) surfaces later as an unreadable `undefined is not a function`
  * deep inside the plugin.
  */
-export function createPluginRequire(originalPath: string): (specifier: string) => unknown {
-  return (specifier: string) => {
+export function createPluginRequire(
+  originalPath: string,
+  loadChunk?: PluginChunkLoader
+): PluginRequireFunction {
+  const pluginRequire: PluginRequireFunction = (specifier: string) => {
     if (isSharedModuleSpecifier(specifier)) {
       if (registry.has(specifier)) return registry.get(specifier)
       throw new Error(
@@ -195,6 +205,21 @@ export function createPluginRequire(originalPath: string): (specifier: string) =
         `Path: ${originalPath}`
     )
   }
+  Object.defineProperty(pluginRequire, "__cogniaImportChunk", {
+    enumerable: false,
+    configurable: false,
+    writable: false,
+    value:
+      loadChunk ??
+      ((chunkPath: string) =>
+        Promise.reject(
+          new Error(
+            `Lazy plugin chunk "${chunkPath}" cannot be loaded without a plugin chunk loader. ` +
+              `Path: ${originalPath}`
+          )
+        )),
+  })
+  return pluginRequire
 }
 
 /** Test seam — drops the primed table so a suite can re-prime with fresh mocks. */

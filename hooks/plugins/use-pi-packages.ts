@@ -15,6 +15,7 @@ import { useCallback, useEffect, useMemo, useState } from "react"
 import { computePiContextBudget, type PiContextBudget } from "@/lib/pi-packages/budget"
 import { detectPiOverlaps, piDiscouragedPackages } from "@/lib/pi-packages/conflicts"
 import {
+  invalidatePiCliCache,
   loadPiPackages,
   runPiMutation,
   setPiPackageEnabled,
@@ -24,7 +25,7 @@ import {
 import type { PiMutationRequest } from "@/lib/pi-packages/mutate"
 import { resolvePiPackages, type ResolvedPiPackage } from "@/lib/pi-packages/resolve"
 import { projectSettingsPath } from "@/lib/pi-packages/settings-io"
-import type { PiPackageScope } from "@/lib/pi-packages/types"
+import { isPiPackageAutoloaded, type PiPackageScope } from "@/lib/pi-packages/types"
 import { primaryRootOf } from "@/lib/workspace/roots"
 import { useProjectStore } from "@/stores/project/project-store"
 
@@ -85,6 +86,9 @@ export function usePiPackages(): UsePiPackagesResult {
   const snapshot = loaded?.snapshot ?? null
 
   const reload = useCallback(async () => {
+    if (typeof invalidatePiCliCache === "function") {
+      invalidatePiCliCache()
+    }
     setNonce((current) => current + 1)
   }, [])
 
@@ -109,10 +113,12 @@ export function usePiPackages(): UsePiPackagesResult {
     })
   }, [snapshot])
 
-  // The budget and conflict views describe what Pi will actually load, so they
-  // read the resolved list — not the raw user array, which can contain entries
-  // a project scope has replaced.
-  const activeSpecs = useMemo(() => resolved.map((entry) => entry.pkg), [resolved])
+  // The budget and conflict views describe what Pi will actually auto-load, so
+  // they read the resolved list and exclude `autoload: false` (disabled) entries.
+  const activeSpecs = useMemo(
+    () => resolved.filter((entry) => isPiPackageAutoloaded(entry.pkg)).map((entry) => entry.pkg),
+    [resolved]
+  )
 
   const mutate = useCallback(
     async (request: PiMutationRequest) => {

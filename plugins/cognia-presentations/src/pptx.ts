@@ -1,4 +1,4 @@
-import JSZip from "jszip"
+import type JSZip from "jszip"
 import {
   chartSeries,
   assertSlideElements,
@@ -12,12 +12,18 @@ import {
   type SlideTextRun,
 } from "./model"
 
+async function loadJsZip(): Promise<typeof JSZip> {
+  const loaded = (await import("jszip")) as { default?: typeof JSZip } & typeof JSZip
+  return loaded.default ?? loaded
+}
+
 const EMU = 914400
 type ChartElement = Extract<SlideElement, { type: "chart" }>
 
 export async function exportPptx(deck: PresentationDeck): Promise<Uint8Array> {
   for (const slide of deck.slides) assertSlideElements(slide.elements, `Slide ${slide.id}`)
-  const zip = new JSZip()
+  const JSZipCtor = await loadJsZip()
+  const zip = new JSZipCtor()
   const media: Array<{ path: string; base64: string }> = []
   const charts: ChartElement[] = []
   zip.file("[Content_Types].xml", contentTypes(deck))
@@ -105,7 +111,8 @@ export async function importPptx(
   bytes: Uint8Array,
   filename = "presentation.pptx"
 ): Promise<PresentationDeck> {
-  const zip = await JSZip.loadAsync(bytes).catch(() => {
+  const JSZipCtor = await loadJsZip()
+  const zip = await JSZipCtor.loadAsync(bytes).catch(() => {
     throw new Error("Invalid PPTX package: not a readable ZIP archive.")
   })
   const presentationXml = await zip.file("ppt/presentation.xml")?.async("string")
@@ -658,7 +665,8 @@ export async function validatePptxRoundTrip(
   bytes: Uint8Array,
   expected?: PresentationDeck
 ): Promise<{ valid: boolean; slideCount: number; issues: string[] }> {
-  const zip = await JSZip.loadAsync(bytes)
+  const JSZipCtor = await loadJsZip()
+  const zip = await JSZipCtor.loadAsync(bytes)
   const presentation = zip.file("ppt/presentation.xml")
   if (!presentation)
     return { valid: false, slideCount: 0, issues: ["The package has no presentation part."] }

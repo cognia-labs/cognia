@@ -21,7 +21,7 @@ import { toast } from "sonner"
 import {
   PLUGIN_UPDATES_AVAILABLE_EVENT,
   type PluginUpdatesAvailableDetail,
-} from "@/lib/plugin/lifecycle/updater"
+} from "@/lib/plugin/lifecycle/update-events"
 
 /** One toast per set of ids inside this window, so an interval cannot nag. */
 const DEDUPE_WINDOW_MS = 60_000

@@ -217,6 +217,20 @@ export function listEnabledHookPlugins(): string[] {
 }
 
 /**
+ * Zero-allocation existence check: is at least one ENABLED plugin contributing
+ * `hookName`? Powers hot-path short circuits (`onStreamChunk`, etc.) without
+ * allocating arrays or sorting every contributor.
+ */
+export function hasHookContributor(hookName: keyof PluginHooksAll): boolean {
+  for (const { id, entry } of registry.entries()) {
+    if (typeof entry.hooks?.[hookName] === "function" && isPluginHooksEnabled(id)) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
  * Plugin ids contributing `hookName`, enabled-filtered and ordered:
  * priority descending, then plugin id ascending for a deterministic tie-break.
  */

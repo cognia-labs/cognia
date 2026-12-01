@@ -230,6 +230,18 @@ export function getExtensionsForPoint(point: ExtensionPoint): ExtensionRegistrat
   return pointExtensions.filter(passesVisibility)
 }
 
+/**
+ * O(1) check for whether ANY extension (regardless of its current `when`
+ * visibility) is registered at `point`. Lets high-density slots such as
+ * per-message chat slots skip context-key and projection subscriptions when
+ * nothing targets that point yet, while still reacting immediately when an
+ * extension registers later.
+ */
+export function hasRegisteredExtensionsForPoint(point: ExtensionPoint): boolean {
+  const pointExtensions = extensions.get(point)
+  return pointExtensions !== undefined && pointExtensions.length > 0
+}
+
 export function getPluginExtensions(pluginId: string): ExtensionRegistration[] {
   const registrations: ExtensionRegistration[] = []
 

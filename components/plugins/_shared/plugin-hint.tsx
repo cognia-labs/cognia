@@ -20,7 +20,7 @@
 import type { ReactNode } from "react"
 
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useHasHover } from "@/hooks/ui/use-pointer"
 import { cn } from "@/lib/utils"
 
@@ -74,16 +74,12 @@ export function PluginHint({
 
   if (hasHover) {
     return (
-      // Self-contained provider: these hints render in stories, dialogs and
-      // unit tests with no `app/layout.tsx` above them.
-      <TooltipProvider delayDuration={150}>
-        <Tooltip>
-          <TooltipTrigger asChild>{trigger}</TooltipTrigger>
-          <TooltipContent side={side} align={align} className={contentClassName}>
-            <div className="max-w-64 space-y-1 text-xs">{content}</div>
-          </TooltipContent>
-        </Tooltip>
-      </TooltipProvider>
+      <Tooltip delayDuration={150}>
+        <TooltipTrigger asChild>{trigger}</TooltipTrigger>
+        <TooltipContent side={side} align={align} className={contentClassName}>
+          <div className="max-w-64 space-y-1 text-xs">{content}</div>
+        </TooltipContent>
+      </Tooltip>
     )
   }
 

@@ -118,16 +118,23 @@ export interface HelloBody {
    * answers, and the peer then waits for the DataChannel exactly as before.
    */
   relay?: boolean
+  /**
+   * D2.1: the sender supports bounded byte-stream multiplexing (`data.mux`)
+   * over the Signaling Relay data lane for `cognia.terminal`, `cognia.worker`,
+   * and degraded `cognia.rfb`.
+   */
+  relayMux?: boolean
 }
 
 /**
  * Body of a `data` envelope: exactly one physical DataChannel frame, either a
- * text frame (JSON RPC / event / chunk frame from `datachannel-framing`) or a
- * binary-resource chunk carried as base64url.
+ * text frame (JSON RPC / event / chunk frame from `datachannel-framing`), a
+ * binary-resource chunk carried as base64url, or a bounded byte-stream mux frame.
  */
 export interface DataBody {
   text?: string
   b64?: string
+  mux?: unknown
 }
 
 export interface RtcOfferBody {

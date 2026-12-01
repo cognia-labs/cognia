@@ -16,14 +16,14 @@ use axum::middleware::{from_fn_with_state, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use axum::Router;
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use base64::{engine::general_purpose::{STANDARD as B64_STANDARD, URL_SAFE_NO_PAD}, Engine as _};
 use futures_util::{SinkExt, StreamExt};
 use p256::ecdsa::{signature::Signer, Signature, SigningKey};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::WebPkiSupportedAlgorithms;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, Error as RustlsError, SignatureScheme};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::{connect_async_tls_with_config, Connector};
@@ -256,9 +256,20 @@ impl RelayTarget {
             );
         }
         let credentials = RelayCredentials::new(device_jwt, device_private_key_jwk)?;
-        let fingerprint = normalize_fingerprint(&server_fingerprint)?;
+        let (fingerprint, tls) = if server_fingerprint.trim().is_empty()
+            || server_fingerprint.trim().eq_ignore_ascii_case("system-ca")
+        {
+            (
+                "system-ca".to_string(),
+                cognia_net::pinned_http::native_tls_config()
+                    .map_err(|error| format!("build system-CA relay TLS config: {error}"))?,
+            )
+        } else {
+            let fingerprint = normalize_fingerprint(&server_fingerprint)?;
+            let tls = pinned_tls_config(&fingerprint)?;
+            (fingerprint, tls)
+        };
         let relay_path = normalize_relay_path(&relay_path)?;
-        let tls = pinned_tls_config(&fingerprint)?;
         let http = reqwest::Client::builder()
             .use_preconfigured_tls((*tls).clone())
             .redirect(reqwest::redirect::Policy::none())
@@ -500,6 +511,113 @@ fn pinned_tls_config(fingerprint: &str) -> Result<Arc<ClientConfig>, String> {
         }))
         .with_no_client_auth();
     Ok(Arc::new(config))
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PinnedFetchRequest {
+    pub url: String,
+    pub method: String,
+    #[serde(default)]
+    pub headers: Vec<(String, String)>,
+    #[serde(default)]
+    pub body_base64: Option<String>,
+    pub server_fingerprint: String,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PinnedFetchResponse {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body_base64: String,
+}
+
+/// Execute one SPKI-pinned HTTPS request from the desktop Tauri shell (G5).
+///
+/// The desktop WebView's built-in `fetch()` uses the OS trust store and cannot
+/// pin a paired Host's self-signed SPKI fingerprint. This helper enforces the
+/// exact SHA-256 SPKI pin via `PinnedSpkiVerifier` before any request headers
+/// or device credentials are transmitted, disables redirects so an upstream
+/// cannot bounce to an unpinned origin, and bounds the response payload.
+pub async fn pinned_https_fetch(request: PinnedFetchRequest) -> Result<PinnedFetchResponse, String> {
+    let parsed = url::Url::parse(&request.url)
+        .map_err(|error| format!("invalid pinned fetch URL: {error}"))?;
+    if parsed.scheme() != "https"
+        || parsed.host_str().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return Err("pinned_https_fetch requires a credential-free https URL".to_string());
+    }
+    let method_upper = request.method.trim().to_ascii_uppercase();
+    let method = match method_upper.as_str() {
+        "GET" => reqwest::Method::GET,
+        "POST" => reqwest::Method::POST,
+        "PUT" => reqwest::Method::PUT,
+        "PATCH" => reqwest::Method::PATCH,
+        "DELETE" => reqwest::Method::DELETE,
+        "HEAD" => reqwest::Method::HEAD,
+        "OPTIONS" => reqwest::Method::OPTIONS,
+        other => return Err(format!("unsupported HTTP method for pinned fetch: {other}")),
+    };
+    let fingerprint = normalize_fingerprint(&request.server_fingerprint)?;
+    let tls = pinned_tls_config(&fingerprint)?;
+    let timeout = Duration::from_millis(request.timeout_ms.unwrap_or(30_000).clamp(1_000, 120_000));
+    let client = reqwest::Client::builder()
+        .use_preconfigured_tls((*tls).clone())
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(timeout)
+        .build()
+        .map_err(|error| format!("build pinned HTTPS client: {error}"))?;
+
+    let mut builder = client.request(method, parsed);
+    for (name, value) in &request.headers {
+        let header_name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
+            .map_err(|error| format!("invalid request header name '{name}': {error}"))?;
+        let header_value = reqwest::header::HeaderValue::from_str(value)
+            .map_err(|error| format!("invalid request header value for '{name}': {error}"))?;
+        builder = builder.header(header_name, header_value);
+    }
+    if let Some(encoded) = request.body_base64.as_deref() {
+        let body = B64_STANDARD
+            .decode(encoded.as_bytes())
+            .map_err(|error| format!("invalid request body base64: {error}"))?;
+        builder = builder.body(body);
+    }
+
+    let response = builder
+        .send()
+        .await
+        .map_err(|error| format!("pinned HTTPS request failed: {error}"))?;
+    let status = response.status().as_u16();
+    let headers: Vec<(String, String)> = response
+        .headers()
+        .iter()
+        .filter_map(|(name, value)| {
+            value
+                .to_str()
+                .ok()
+                .map(|val| (name.as_str().to_string(), val.to_string()))
+        })
+        .collect();
+    let mut body = Vec::new();
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|error| format!("read pinned HTTPS response: {error}"))?;
+        if body.len().saturating_add(chunk.len()) > MAX_RELAY_MESSAGE_BYTES {
+            return Err("pinned HTTPS response exceeds 64 MiB limit".to_string());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(PinnedFetchResponse {
+        status,
+        headers,
+        body_base64: B64_STANDARD.encode(&body),
+    })
 }
 
 async fn desktop_relay_handler(
@@ -1252,5 +1370,44 @@ mod tests {
                 UnixTime::since_unix_epoch(Duration::ZERO),
             )
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn pinned_https_fetch_rejects_non_https_bad_method_and_invalid_fingerprint() {
+        let http_err = pinned_https_fetch(PinnedFetchRequest {
+            url: "http://127.0.0.1:7890/api/catalog".into(),
+            method: "GET".into(),
+            headers: vec![],
+            body_base64: None,
+            server_fingerprint: "aa".repeat(32),
+            timeout_ms: None,
+        })
+        .await
+        .unwrap_err();
+        assert!(http_err.contains("https"));
+
+        let method_err = pinned_https_fetch(PinnedFetchRequest {
+            url: "https://127.0.0.1:7890/api/catalog".into(),
+            method: "TRACE".into(),
+            headers: vec![],
+            body_base64: None,
+            server_fingerprint: "aa".repeat(32),
+            timeout_ms: None,
+        })
+        .await
+        .unwrap_err();
+        assert!(method_err.contains("unsupported HTTP method"));
+
+        let fp_err = pinned_https_fetch(PinnedFetchRequest {
+            url: "https://127.0.0.1:7890/api/catalog".into(),
+            method: "GET".into(),
+            headers: vec![],
+            body_base64: None,
+            server_fingerprint: "not-hex".into(),
+            timeout_ms: None,
+        })
+        .await
+        .unwrap_err();
+        assert!(fp_err.contains("fingerprint"));
     }
 }

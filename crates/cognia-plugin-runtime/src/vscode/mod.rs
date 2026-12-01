@@ -97,6 +97,19 @@ pub struct ExtensionRuntime {
     pub registered_language_providers: Vec<String>,
 }
 
+/// Live process metadata for one running VS Code extension or device-LSP sidecar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VscodeSidecarManagedInfo {
+    /// Namespaced id routed by the managed-process registry (`vscode:<id>` or
+    /// `vscode-lsp:<device>:<workspace>`).
+    pub id: String,
+    /// Display label prefix (`vscode` or `vscode-lsp`).
+    pub kind: &'static str,
+    pub label: String,
+    pub pid: u32,
+    pub detail: Option<String>,
+}
+
 pub struct VscodeExtensionState {
     /// One spawned sidecar per loaded extension.
     pub sidecars: Arc<RwLock<HashMap<String, Arc<host::Sidecar>>>>,
@@ -123,6 +136,17 @@ type DeviceLspSlot = Arc<tokio::sync::Mutex<Option<DeviceLspHost>>>;
 struct DeviceLspHost {
     sidecar: Arc<host::Sidecar>,
     events: Arc<RwLock<VscodeEventSink>>,
+    last_used_ms: std::sync::atomic::AtomicU64,
+}
+
+pub(crate) const MAX_DEVICE_LSP_HOSTS: usize = 8;
+pub(crate) const DEVICE_LSP_IDLE_TTL_MS: u64 = 30 * 60 * 1000;
+
+pub(crate) fn now_epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 /// A staged `.vsix` as its download verified it.
@@ -215,6 +239,91 @@ impl VscodeExtensionState {
         }
         Ok(paths)
     }
+
+    /// Non-blocking snapshot of all live VS Code extension sidecars and
+    /// paired-device LSP sidecars for the managed-process registry.
+    pub fn managed_snapshot(&self) -> Vec<VscodeSidecarManagedInfo> {
+        let mut out = Vec::new();
+        for (extension_id, sidecar) in self.sidecars.read().iter() {
+            out.push(VscodeSidecarManagedInfo {
+                id: format!("vscode:{extension_id}"),
+                kind: "vscode",
+                label: extension_id.clone(),
+                pid: sidecar.pid,
+                detail: Some(extension_id.clone()),
+            });
+        }
+        let slots: Vec<((String, String), DeviceLspSlot)> = self
+            .device_lsp_hosts
+            .read()
+            .iter()
+            .map(|(k, v)| (k.clone(), Arc::clone(v)))
+            .collect();
+        for ((device_id, workspace_root), slot) in slots {
+            if let Ok(guard) = slot.try_lock() {
+                if let Some(host) = guard.as_ref() {
+                    out.push(VscodeSidecarManagedInfo {
+                        id: format!("vscode-lsp:{device_id}:{workspace_root}"),
+                        kind: "vscode-lsp",
+                        label: device_id.clone(),
+                        pid: host.sidecar.pid,
+                        detail: Some(workspace_root),
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    /// Kill a single managed VS Code sidecar by its registry id (`vscode:<id>`
+    /// or `vscode-lsp:<device>:<workspace>`). Returns `true` if one was stopped.
+    pub async fn stop_managed_sidecar(&self, managed_id: &str) -> bool {
+        if let Some(ext_id) = managed_id.strip_prefix("vscode:") {
+            let sidecar = self.sidecars.write().remove(ext_id);
+            self.runtimes.write().remove(ext_id);
+            if let Some(sidecar) = sidecar {
+                sidecar.kill().await;
+                return true;
+            }
+            return false;
+        }
+        if let Some(rest) = managed_id.strip_prefix("vscode-lsp:") {
+            if let Some((device_id, workspace_root)) = rest.split_once(':') {
+                let key = (device_id.to_string(), workspace_root.to_string());
+                let slot = self.device_lsp_hosts.write().remove(&key);
+                if let Some(slot) = slot {
+                    let host = slot.lock().await.take();
+                    if let Some(host) = host {
+                        host.sidecar.kill().await;
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Kill every running VS Code extension sidecar and device-LSP host (app exit).
+    pub async fn stop_all_sidecars(&self) {
+        let sidecars: Vec<Arc<host::Sidecar>> = {
+            let mut map = self.sidecars.write();
+            map.drain().map(|(_, s)| s).collect()
+        };
+        self.runtimes.write().clear();
+        for sidecar in sidecars {
+            sidecar.kill().await;
+        }
+        let slots: Vec<DeviceLspSlot> = {
+            let mut map = self.device_lsp_hosts.write();
+            map.drain().map(|(_, slot)| slot).collect()
+        };
+        for slot in slots {
+            let host = slot.lock().await.take();
+            if let Some(host) = host {
+                host.sidecar.kill().await;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -297,5 +406,15 @@ mod tests {
             )]
         );
         assert_eq!(state.node_binary.read().as_deref(), Some("node22"));
+    }
+
+    #[tokio::test]
+    async fn managed_snapshot_and_stop_are_noop_when_empty() {
+        let state = VscodeExtensionState::new(PathBuf::from("/tmp"));
+        assert!(state.managed_snapshot().is_empty());
+        assert!(!state.stop_managed_sidecar("vscode:missing").await);
+        assert!(!state.stop_managed_sidecar("vscode-lsp:dev1:/work").await);
+        state.stop_all_sidecars().await;
+        assert!(state.managed_snapshot().is_empty());
     }
 }

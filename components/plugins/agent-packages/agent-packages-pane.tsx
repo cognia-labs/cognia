@@ -18,6 +18,7 @@
 //     rather than presenting the two as equivalent.
 
 import { useCallback, useMemo, useState } from "react"
+import dynamic from "next/dynamic"
 import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import { useTranslations } from "next-intl"
 import { AlertTriangleIcon, PackageIcon, RefreshCwIcon, TerminalIcon } from "lucide-react"
@@ -33,15 +34,25 @@ import type { PiCatalogEntry, PiStackPresetId } from "@/lib/pi-packages/catalog"
 import { piConfigPath } from "@/lib/pi-packages/config-templates"
 import { PI_INSTALL_PARAM, readPiInstallParam } from "@/lib/pi-packages/deep-link"
 import { planPiMutation, type PiMutationPlan } from "@/lib/pi-packages/mutate"
-import type { PiPackageScope } from "@/lib/pi-packages/types"
+import { piPackageShortName, type PiPackageScope } from "@/lib/pi-packages/types"
 import { useContributedPiPackageEntries } from "@/hooks/plugins/use-contributed-pi-packages"
 import { ContributedPiPackageList } from "./contributed-pi-package-list"
 import { PiCatalogList } from "./pi-catalog-list"
-import { PiContextBudget, piPackageShortName } from "./pi-context-budget"
 import { PiInstallDialog, type PiInstallRequest } from "./pi-install-dialog"
 import { PiInstalledList } from "./pi-installed-list"
-import { PiOverlapGraph } from "./pi-overlap-graph"
 import { PiPackageConfigEditor } from "./pi-package-config-editor"
+
+// Lazy-load recharts (`PiContextBudget`) and @xyflow/react (`PiOverlapGraph`)
+// so opening the Agent Packages pane does not pull heavy visualization bundles
+// into the initial plugins chunk.
+const PiContextBudget = dynamic(
+  () => import("./pi-context-budget").then((mod) => mod.PiContextBudget),
+  { ssr: false }
+)
+const PiOverlapGraph = dynamic(
+  () => import("./pi-overlap-graph").then((mod) => mod.PiOverlapGraph),
+  { ssr: false }
+)
 
 export function AgentPackagesPane() {
   const t = useTranslations("plugins.agentPackages")

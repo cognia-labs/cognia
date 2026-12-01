@@ -9,16 +9,23 @@
  * are tabs in the terminal dock.
  */
 
+import { useSyncExternalStore } from "react"
+import dynamic from "next/dynamic"
+
+import { listWebviews, subscribeWebviews } from "@/lib/plugin/vscode-shim/webview-bridge"
 import { cn } from "@/lib/utils"
 
-import { useVscodeWebviews, VscodeExtensionPanel } from "./vscode-extension-panel"
+const VscodeExtensionPanel = dynamic(
+  () => import("./vscode-extension-panel").then((mod) => mod.VscodeExtensionPanel),
+  { ssr: false }
+)
 
 export interface VscodeExtensionHostBarProps {
   className?: string
 }
 
 export function VscodeExtensionHostBar({ className }: VscodeExtensionHostBarProps = {}) {
-  const { webviews } = useVscodeWebviews()
+  const webviews = useSyncExternalStore(subscribeWebviews, listWebviews, listWebviews)
   if (webviews.length === 0) return null
   return (
     <div

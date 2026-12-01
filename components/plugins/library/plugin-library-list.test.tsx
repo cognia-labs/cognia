@@ -167,6 +167,18 @@ describe("PluginLibraryList", () => {
     const activeRow = container.querySelector('[data-plugin-id="b"]')
     expect(activeRow?.getAttribute("data-active")).toBe("true")
   })
+
+  it("virtualizes large installed libraries instead of mounting every row", () => {
+    const rows = Array.from({ length: 200 }, (_, i) => makePlugin(`plugin-${i}`))
+    mockState.filtered = rows
+    mockState.all = rows
+    mockState.totals = { total: 200, enabled: 200, errored: 0, loading: 0, updateAvailable: 0 }
+    render(<PluginLibraryList />)
+    const mounted = screen.getAllByRole("listitem")
+    expect(mounted.length).toBeGreaterThan(0)
+    expect(mounted.length).toBeLessThan(60)
+    expect(screen.getByTestId("plugin-library-row-plugin-0")).toBeInTheDocument()
+  })
 })
 
 describe("head bar and selection by layout", () => {

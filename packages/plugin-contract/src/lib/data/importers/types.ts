@@ -5,7 +5,15 @@ import type { ChatSession, StoredMessage } from "@cognia/plugin-contract/types/a
 
 /** Formats the host itself knows how to sniff and parse. */
 export type BuiltInChatImportFormat =
-  "chatgpt" | "claude" | "gemini" | "cognia-v3" | "cognia-v1" | "unknown"
+  | "chatgpt"
+  | "claude"
+  | "gemini"
+  | "cognia-json"
+  | "cognia-jsonl"
+  | "cognia-zip"
+  | "cognia-v3"
+  | "cognia-v1"
+  | "unknown"
 
 /**
  * A plugin-contributed format, always namespaced `${pluginId}:${format}`.
@@ -21,6 +29,26 @@ export type PluginChatImportFormat = `${string}:${string}`
 
 export type ChatImportFormat = BuiltInChatImportFormat | PluginChatImportFormat
 
+/** Structured, machine-readable warnings surfaced in chat-import previews (F4 / F5). */
+export type ChatImportWarningCode =
+  | "branches-omitted"
+  | "non-text-omitted"
+  | "inferred-sessions"
+  | "heuristic-roles"
+  | "missing-media"
+  | "empty-conversations-skipped"
+  | "invalid-lines-skipped"
+  | "unsupported-zip-entries"
+
+export interface ChatImportWarning {
+  code: ChatImportWarningCode
+  count?: number
+  detail?: string
+}
+
+/** How to handle an incoming conversation whose deterministic id already exists (F5). */
+export type ChatImportConflictStrategy = "skip" | "duplicate" | "overwrite"
+
 export interface ImportedConversation {
   session: ChatSession
   messages: StoredMessage[]
@@ -31,11 +59,17 @@ export interface ImportedConversation {
    * Flattened by `parseSessions` before `applyImported`.
    */
   nested?: ImportedConversation[]
+  /** Non-fatal conversion degradations or assumptions surfaced to the user (F4 / F5). */
+  warnings?: ChatImportWarning[]
 }
 
 export interface ChatImportOptions {
   /** Overwrite the title with this value (used when source has no title). */
   defaultTitle?: string
+  /** Target workspace/project id for newly imported conversations (F5). */
+  projectId?: string
+  /** Original filename for fallback title & deterministic session id seeding (F4). */
+  sourceFileName?: string
 }
 
 export interface ChatImporter<TData = unknown> {

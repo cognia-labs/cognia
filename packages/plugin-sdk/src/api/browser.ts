@@ -9,6 +9,8 @@
  */
 
 export type {
+  BrowserActAtAction,
+  BrowserActAtArgs,
   BrowserEngine,
   BrowserMutationResult,
   BrowserNetworkRule,
@@ -27,7 +29,17 @@ export type {
   BrowserActionResult,
   BrowserDialogState,
   BrowserSelection,
+  BrowserSnapshot,
+  SnapshotClipped,
+  SnapshotNode,
+  SnapshotOptions,
 } from "@cognia/plugin-contract/lib/browser/protocol"
+
+export {
+  diffSnapshotYaml,
+  formatSnapshotYaml,
+  type SnapshotDiffResult,
+} from "./browser-snapshot-format"
 
 export type {
   BrowserAnnotationIntent,

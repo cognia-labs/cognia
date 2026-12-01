@@ -14,7 +14,7 @@ import {
   localizePluginText,
   type LocalizedPluginText,
 } from "@/hooks/plugins/use-localized-plugin-text"
-import { usePluginsStore, type PluginFilters } from "@/stores/plugins"
+import { DEFAULT_PLUGIN_FILTERS, usePluginsStore, type PluginFilters } from "@/stores/plugins"
 
 export interface PluginsView {
   /** Raw rows from Dexie (unfiltered, unsorted). */
@@ -55,24 +55,36 @@ export const PluginsViewContext = createContext<PluginsView | null>(null)
 export function usePlugins(): PluginsView {
   const shared = useContext(PluginsViewContext)
   const hasShared = shared !== null
-  // When a provider supplies the view, the querier touches no Dexie table,
-  // so this live-query never re-fires — hooks stay unconditional without a
-  // duplicate subscription.
+  // When a provider supplies the view, skip both the Dexie subscription and
+  // the Zustand `filters` subscription so consumers under `PluginsViewProvider`
+  // never duplicate filtering or aggregation work on keystrokes.
   const rows = useLiveQuery(() => (hasShared ? undefined : listPlugins()), [hasShared])
-  const filters = usePluginsStore((s) => s.filters)
+  const filters = usePluginsStore((s) => (hasShared ? DEFAULT_PLUGIN_FILTERS : s.filters))
   const locale = useLocale()
   // Defer filter application so fast keystrokes in the search input update
   // the input immediately and re-filter the (potentially large) list at
   // lower priority.
   const deferredFilters = useDeferredValue(filters)
-  // Pass `rows` (possibly undefined) straight through so buildView can
-  // distinguish "no live-query response yet" (loading) from "rows resolved
-  // to []" (empty database) — `rows ?? null` collapsed both cases.
-  const standalone = useMemo(
-    () => buildView(rows, deferredFilters, locale),
-    [rows, deferredFilters, locale]
+  const aggregations = useMemo(
+    () => (hasShared ? null : buildAggregations(rows)),
+    [hasShared, rows]
   )
-  return shared ?? standalone
+  const localized = useMemo(
+    () => (aggregations ? buildLocalizedMap(aggregations.all, locale) : null),
+    [aggregations, locale]
+  )
+  const filtered = useMemo(
+    () =>
+      aggregations && localized
+        ? filterAndSortPlugins(aggregations.all, deferredFilters, localized, locale)
+        : null,
+    [aggregations, deferredFilters, localized, locale]
+  )
+  const standalone = useMemo(
+    () => (aggregations && filtered ? { ...aggregations, filtered } : null),
+    [aggregations, filtered]
+  )
+  return shared ?? standalone!
 }
 
 /**
@@ -150,17 +162,13 @@ export function countLibrarySubFilters(rows: readonly PluginRow[]): PluginLibrar
   return counts
 }
 
+export type PluginAggregations = Omit<PluginsView, "filtered">
+
 /**
- * `locale` is the UI language the rows are shown in. Rows display their
- * manifest's localized name (`nameKey`), so search has to find that name and
- * the name sort has to order by it, or a zh-CN user searching for the name on
- * screen finds nothing and sees a list sorted by names they cannot see.
+ * Unfiltered aggregations over the Dexie plugin table. Independent of search
+ * and facet filters so typing in the search bar never re-tallies counts.
  */
-export function buildView(
-  rows: PluginRow[] | undefined,
-  filters: PluginFilters,
-  locale = "en"
-): PluginsView {
+export function buildAggregations(rows: PluginRow[] | undefined): PluginAggregations {
   const all = rows ?? []
   const countsBySource: Record<string, number> = {}
   const countsByCapability: Record<string, number> = {}
@@ -184,19 +192,8 @@ export function buildView(
     if (rowHasUpdate(row)) updateAvailable++
   }
 
-  const localized = new Map(
-    all.map((row) => [
-      row.id,
-      localizePluginText({ name: row.name, manifest: row.manifest }, locale),
-    ])
-  )
-  const filtered = applyFilters(all, filters, localized).sort(
-    sortFor(filters.sort, localized, locale)
-  )
-
   return {
     all,
-    filtered,
     countsBySource,
     countsByCapability,
     countsByStatus,
@@ -208,6 +205,50 @@ export function buildView(
       updateAvailable,
     },
     loading: rows === undefined,
+  }
+}
+
+/** Pre-resolve manifest localized text once per `(rows, locale)` change. */
+export function buildLocalizedMap(
+  all: readonly PluginRow[],
+  locale = "en"
+): Map<string, LocalizedPluginText> {
+  return new Map(
+    all.map((row) => [
+      row.id,
+      localizePluginText({ name: row.name, manifest: row.manifest }, locale),
+    ])
+  )
+}
+
+/** Apply active filters and sort using a precomputed localized map. */
+export function filterAndSortPlugins(
+  all: PluginRow[],
+  filters: PluginFilters,
+  localized: ReadonlyMap<string, LocalizedPluginText>,
+  locale = "en"
+): PluginRow[] {
+  return applyFilters(all, filters, localized).sort(sortFor(filters.sort, localized, locale))
+}
+
+/**
+ * `locale` is the UI language the rows are shown in. Rows display their
+ * manifest's localized name (`nameKey`), so search has to find that name and
+ * the name sort has to order by it, or a zh-CN user searching for the name on
+ * screen finds nothing and sees a list sorted by names they cannot see.
+ */
+export function buildView(
+  rows: PluginRow[] | undefined,
+  filters: PluginFilters,
+  locale = "en"
+): PluginsView {
+  const aggregations = buildAggregations(rows)
+  const localized = buildLocalizedMap(aggregations.all, locale)
+  const filtered = filterAndSortPlugins(aggregations.all, filters, localized, locale)
+
+  return {
+    ...aggregations,
+    filtered,
   }
 }
 

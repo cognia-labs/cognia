@@ -355,6 +355,48 @@ describe("PluginMarketplace", () => {
     expect(mockToast.message).toHaveBeenCalledWith("installerLoading")
   })
 
+  it("marks only the clicked plugin card as installing while pre-install is in progress", async () => {
+    let finishInstall!: () => void
+    const install = jest.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finishInstall = resolve
+        })
+    )
+    __resetPluginMarketplaceClientForTests({
+      searchPlugins: jest.fn(async () => ENTRIES),
+      getFeaturedPlugins: jest.fn(async () => []),
+      getPopularPlugins: jest.fn(async () => []),
+      getRecentPlugins: jest.fn(async () => []),
+      getPlugin: jest.fn(async () => ({
+        manifest: {
+          id: "alpha",
+          name: "Alpha",
+          version: "1.0.0",
+          type: "frontend" as const,
+          capabilities: [] as never[],
+        } as never,
+        name: "Alpha",
+      })),
+      installPlugin: install,
+    })
+    render(<PluginMarketplace />)
+    await waitFor(() => expect(screen.getByText("Alpha")).toBeInTheDocument())
+    const installButtons = screen.getAllByRole("button", { name: "install" })
+    expect(installButtons).toHaveLength(2)
+
+    fireEvent.click(installButtons[0])
+    await waitFor(() => expect(install).toHaveBeenCalledTimes(1))
+
+    // Only Alpha switches to the "installing" spinner; Beta stays idle.
+    expect(screen.getAllByRole("button", { name: "installing" })).toHaveLength(1)
+    expect(screen.getAllByRole("button", { name: "install" })).toHaveLength(1)
+
+    await act(async () => {
+      finishInstall()
+    })
+  })
+
   it("shows a featured plugin that is already installed as installed", async () => {
     installedRows.push({ id: "alpha", name: "Alpha", manifest: {} } as never)
     render(<PluginMarketplace />)

@@ -50,6 +50,19 @@ const ACCOUNT_STORAGE_PREFIX = "cognia:plugin:account-storage:"
 const mutations = new Map<string, Promise<void>>()
 const purgeRevisions = new Map<string, number>()
 
+interface CachedUsageEntry {
+  storageRef: Storage
+  storageLength: number
+  bytes: number
+}
+const browserUsageCache = new Map<string, CachedUsageEntry>()
+
+function invalidateUsageByPrefix(prefixRoot: string): void {
+  for (const key of browserUsageCache.keys()) {
+    if (key.startsWith(prefixRoot)) browserUsageCache.delete(key)
+  }
+}
+
 class PluginStorageAccountError extends Error {
   constructor() {
     super("Plugin storage requires the same active runtime account.")
@@ -108,14 +121,33 @@ function readBrowserValue(scope: BrowserStorageScope, key: string): string | nul
 function clearBrowserStorage(scope: BrowserStorageScope): number {
   const keys = storageKeys(scope.prefix)
   for (const key of keys) localStorage.removeItem(key)
+  browserUsageCache.set(scope.prefix, {
+    storageRef: localStorage,
+    storageLength: localStorage.length,
+    bytes: 0,
+  })
   return keys.length
 }
 
 function browserUsage(prefix: string): number {
-  return storageKeys(prefix).reduce(
+  const cached = browserUsageCache.get(prefix)
+  if (
+    cached &&
+    cached.storageRef === localStorage &&
+    cached.storageLength === localStorage.length
+  ) {
+    return cached.bytes
+  }
+  const bytes = storageKeys(prefix).reduce(
     (total, key) => total + 2 * (key.length + (localStorage.getItem(key)?.length ?? 0)),
     0
   )
+  browserUsageCache.set(prefix, {
+    storageRef: localStorage,
+    storageLength: localStorage.length,
+    bytes,
+  })
+  return bytes
 }
 
 function writeBrowserValue(scope: BrowserStorageScope, key: string, serialized: string): void {
@@ -125,13 +157,42 @@ function writeBrowserValue(scope: BrowserStorageScope, key: string, serialized: 
   const existingRaw = localStorage.getItem(storageKey)
   const existingSize = existingRaw === null ? 0 : 2 * (storageKey.length + existingRaw.length)
   const newEntrySize = 2 * (storageKey.length + serialized.length)
-  if (currentUsage - existingSize + newEntrySize > MAX_PLUGIN_STORAGE_BYTES) {
+  const nextUsage = currentUsage - existingSize + newEntrySize
+  if (nextUsage > MAX_PLUGIN_STORAGE_BYTES) {
     throw new Error(
       `Plugin storage limit exceeded (${MAX_PLUGIN_STORAGE_BYTES} bytes). ` +
         `Current: ${currentUsage}, New entry: ${newEntrySize}`
     )
   }
   localStorage.setItem(storageKey, serialized)
+  browserUsageCache.set(scope.prefix, {
+    storageRef: localStorage,
+    storageLength: localStorage.length,
+    bytes: nextUsage,
+  })
+}
+
+function removeBrowserValue(scope: BrowserStorageScope, key: string): void {
+  const storageKey = scope.prefix + key
+  const existingRaw = localStorage.getItem(storageKey)
+  if (existingRaw === null) {
+    localStorage.removeItem(storageKey)
+    return
+  }
+  const cached = browserUsageCache.get(scope.prefix)
+  const hadValidCache =
+    cached && cached.storageRef === localStorage && cached.storageLength === localStorage.length
+  const removedSize = 2 * (storageKey.length + existingRaw.length)
+  localStorage.removeItem(storageKey)
+  if (hadValidCache) {
+    browserUsageCache.set(scope.prefix, {
+      storageRef: localStorage,
+      storageLength: localStorage.length,
+      bytes: Math.max(0, cached.bytes - removedSize),
+    })
+  } else {
+    browserUsageCache.delete(scope.prefix)
+  }
 }
 
 function mutateBrowserStorage<T>(scope: BrowserStorageScope, fn: () => T | Promise<T>): Promise<T> {
@@ -168,7 +229,7 @@ async function withHeadlessStorage<T>(
   fn: (values: Record<string, string>) => T
 ): Promise<T> {
   const db = getDb()
-  return db.transaction("rw", db.plugins, async () => {
+  return db.transaction(mutate ? "rw" : "r", db.plugins, async () => {
     const plugin = await db.plugins.get(pluginId)
     if (!plugin) throw new Error("Plugin storage owner is not installed")
     const values = Object.assign(Object.create(null) as Record<string, string>, plugin.storage)
@@ -242,7 +303,7 @@ export function createStorageAPI(pluginId: string): PluginStorageAPI {
         })
       const scope = browserScope(pluginId)
       await mutateBrowserStorage(scope, () => {
-        localStorage.removeItem(scope.prefix + key)
+        removeBrowserValue(scope, key)
       })
     },
 
@@ -348,7 +409,9 @@ export function clearPluginStorage(pluginId: string): void {
 /** Account deletion must not leave plugin payloads or pending writes behind. */
 export function purgePluginAccountData(localAccountId: string): void {
   purgeRevisions.set(localAccountId, (purgeRevisions.get(localAccountId) ?? 0) + 1)
-  for (const key of storageKeys(accountStoragePrefix(localAccountId))) localStorage.removeItem(key)
+  const accountPrefix = accountStoragePrefix(localAccountId)
+  for (const key of storageKeys(accountPrefix)) localStorage.removeItem(key)
+  invalidateUsageByPrefix(accountPrefix)
 }
 
 /**

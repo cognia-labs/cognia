@@ -669,6 +669,76 @@ pub async fn ensure_system_lsp_host_for_state(
     Ok(())
 }
 
+/// Evict idle or over-capacity paired-device LSP hosts so disconnected remote
+/// devices do not accumulate orphaned Node sidecar processes indefinitely.
+async fn evict_stale_device_lsp_hosts(
+    state: &VscodeExtensionState,
+    preserve_key: &(String, String),
+) {
+    let entries: Vec<((String, String), super::DeviceLspSlot)> = state
+        .device_lsp_hosts
+        .read()
+        .iter()
+        .map(|(k, v)| (k.clone(), Arc::clone(v)))
+        .collect();
+    let now = super::now_epoch_ms();
+    let mut live: Vec<((String, String), u64, super::DeviceLspSlot)> = Vec::new();
+    let mut to_remove: Vec<((String, String), Option<Arc<Sidecar>>)> = Vec::new();
+    for (key, slot) in entries {
+        let mut guard = slot.lock().await;
+        let remove_reason = match guard.as_ref() {
+            None => key != *preserve_key,
+            Some(host) => {
+                if host.sidecar.exit().is_some() {
+                    key != *preserve_key
+                } else {
+                    let last = host
+                        .last_used_ms
+                        .load(std::sync::atomic::Ordering::Relaxed);
+                    key != *preserve_key && now.saturating_sub(last) > super::DEVICE_LSP_IDLE_TTL_MS
+                }
+            }
+        };
+        if remove_reason {
+            let sidecar = guard.take().map(|h| h.sidecar);
+            to_remove.push((key, sidecar));
+        } else if let Some(host) = guard.as_ref() {
+            let last = host
+                .last_used_ms
+                .load(std::sync::atomic::Ordering::Relaxed);
+            drop(guard);
+            live.push((key, last, slot));
+        }
+    }
+    // Enforce LRU capacity ceiling across remaining live hosts.
+    if live.len() >= super::MAX_DEVICE_LSP_HOSTS {
+        live.sort_by_key(|(_, last, _)| *last);
+        let overflow = live.len().saturating_sub(super::MAX_DEVICE_LSP_HOSTS - 1);
+        for (key, _, slot) in live.into_iter().take(overflow) {
+            if key == *preserve_key {
+                continue;
+            }
+            let sidecar = slot.lock().await.take().map(|h| h.sidecar);
+            to_remove.push((key, sidecar));
+        }
+    }
+    if !to_remove.is_empty() {
+        let mut to_kill = Vec::new();
+        {
+            let mut hosts = state.device_lsp_hosts.write();
+            for (key, sidecar) in to_remove {
+                hosts.remove(&key);
+                if let Some(sidecar) = sidecar {
+                    to_kill.push(sidecar);
+                }
+            }
+        }
+        for sidecar in to_kill {
+            sidecar.kill().await;
+        }
+    }
+}
+
 /// Start the caller's private system host. The Companion dispatcher supplies
 /// both the authenticated device identity and the device-targeted sink.
 pub async fn ensure_device_lsp_host(
@@ -677,19 +747,20 @@ pub async fn ensure_device_lsp_host(
     device_id: &str,
     event_sink: super::VscodeEventSink,
 ) -> Result<(), VscodeCommandError> {
+    let key = (tenant_id.to_owned(), device_id.to_owned());
+    evict_stale_device_lsp_hosts(state, &key).await;
     let slot = {
         let mut hosts = state.device_lsp_hosts.write();
-        Arc::clone(
-            hosts
-                .entry((tenant_id.to_owned(), device_id.to_owned()))
-                .or_default(),
-        )
+        Arc::clone(hosts.entry(key).or_default())
     };
     let mut host = slot.lock().await;
     if let Some(current) = host
         .as_ref()
         .filter(|current| current.sidecar.exit().is_none())
     {
+        current
+            .last_used_ms
+            .store(super::now_epoch_ms(), std::sync::atomic::Ordering::Relaxed);
         *current.events.write() = event_sink;
         return Ok(());
     }
@@ -703,7 +774,11 @@ pub async fn ensure_device_lsp_host(
         }),
     )
     .await?;
-    *host = Some(super::DeviceLspHost { sidecar, events });
+    *host = Some(super::DeviceLspHost {
+        sidecar,
+        events,
+        last_used_ms: std::sync::atomic::AtomicU64::new(super::now_epoch_ms()),
+    });
     Ok(())
 }
 
@@ -720,13 +795,25 @@ pub async fn invoke_device_lsp_host(
         .get(&(tenant_id.to_owned(), device_id.to_owned()))
         .cloned()
         .ok_or_else(|| VscodeCommandError::new("not_loaded", "device LSP host not loaded"))?;
-    let sidecar = slot
-        .lock()
-        .await
-        .as_ref()
-        .filter(|host| host.sidecar.exit().is_none())
-        .map(|host| Arc::clone(&host.sidecar))
-        .ok_or_else(|| VscodeCommandError::new("not_loaded", "device LSP host not loaded"))?;
+    let sidecar = {
+        let guard = slot.lock().await;
+        match guard
+            .as_ref()
+            .filter(|host| host.sidecar.exit().is_none())
+        {
+            Some(host) => {
+                host.last_used_ms
+                    .store(super::now_epoch_ms(), std::sync::atomic::Ordering::Relaxed);
+                Arc::clone(&host.sidecar)
+            }
+            None => {
+                return Err(VscodeCommandError::new(
+                    "not_loaded",
+                    "device LSP host not loaded",
+                ));
+            }
+        }
+    };
     request_sidecar(sidecar.as_ref(), method, payload)
         .await
         .map(|result| result.to_string())

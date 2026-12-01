@@ -1,5 +1,6 @@
+import { render, screen } from "@testing-library/react"
 import { validatePluginManifest } from "@cognia/plugin-sdk/manifest"
-import type { PluginContext, PluginHooksAll } from "@cognia/plugin-sdk"
+import type { PluginContext, PluginHooksAll, PluginViewProps } from "@cognia/plugin-sdk"
 
 import manifestJson from "../plugin.json"
 import definition, {
@@ -93,6 +94,24 @@ describe("config-governance plugin", () => {
       OPEN_COMMAND_ID,
     ])
     expect(manifestJson.permissions).toContain("hooks:chat-intercept")
+  })
+
+  // The lazy wrapper used to render the view without the host's props.
+  it("passes the host's view props through to the lazily loaded view", async () => {
+    const seen: PluginViewProps[] = []
+    jest.doMock("./ui/governance-view", () => ({
+      GovernanceView: (props: PluginViewProps) => {
+        seen.push(props)
+        return <span>governance-view</span>
+      },
+    }))
+    try {
+      render(<GovernanceView pluginId="config-governance" viewId="governance" />)
+      expect(await screen.findByText("governance-view")).toBeTruthy()
+      expect(seen[0]).toEqual({ pluginId: "config-governance", viewId: "governance" })
+    } finally {
+      jest.dontMock("./ui/governance-view")
+    }
   })
 
   it("has the same keys in both locales", () => {

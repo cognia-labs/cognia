@@ -185,6 +185,54 @@ impl Sidecar {
             }
         });
 
+        let (memento_tx, mut memento_rx) =
+            mpsc::unbounded_channel::<(std::path::PathBuf, Vec<u8>)>();
+        let extension_id_for_memento = req.extension_id.clone();
+        // Coalesce bursty `memento:write` notifications by target path and
+        // flush asynchronously via `spawn_blocking` so disk I/O never stalls
+        // the JSON-RPC stdout reader task.
+        tokio::spawn(async move {
+            let mut dirty: HashMap<std::path::PathBuf, Vec<u8>> = HashMap::new();
+            let mut open = true;
+            while open {
+                if dirty.is_empty() {
+                    match memento_rx.recv().await {
+                        Some((path, bytes)) => {
+                            dirty.insert(path, bytes);
+                        }
+                        None => break,
+                    }
+                }
+                let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(100);
+                loop {
+                    match tokio::time::timeout_at(deadline, memento_rx.recv()).await {
+                        Ok(Some((path, bytes))) => {
+                            dirty.insert(path, bytes);
+                        }
+                        Ok(None) => {
+                            open = false;
+                            break;
+                        }
+                        Err(_) => break,
+                    }
+                }
+                if !dirty.is_empty() {
+                    let batch = std::mem::take(&mut dirty);
+                    let ext_id = extension_id_for_memento.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        for (path, bytes) in batch {
+                            if let Err(error) = super::memento::write_atomically(&path, &bytes) {
+                                log::warn!(
+                                    "VS Code extension {ext_id} memento flush failed: {error}"
+                                );
+                            }
+                        }
+                    })
+                    .await;
+                }
+            }
+        });
+
         // Stdout reader task — classify each line:
         //   * Has `id` and (`result` xor `error`) but no `method` → response
         //     → fire the matching pending oneshot.
@@ -221,20 +269,32 @@ impl Sidecar {
                     && id_value.is_none()
                 {
                     // Persisted here, never forwarded: the renderer has no
-                    // part in an extension's own state.
+                    // part in an extension's own state. Stage under the short
+                    // mutex and hand disk I/O to the background coalescer.
                     let params = parsed.get("params").cloned().unwrap_or_default();
-                    let mut guard = mementos_for_reader.lock();
-                    match guard.as_mut() {
-                        Some(mementos) => {
-                            if let Err(error) = mementos.apply_write(&params) {
+                    let staged = {
+                        let mut guard = mementos_for_reader.lock();
+                        match guard.as_mut() {
+                            Some(mementos) => Some(mementos.stage_write(&params)),
+                            None => {
+                                log::warn!(
+                                    "VS Code extension {extension_id_for_reader} wrote a memento before activation"
+                                );
+                                None
+                            }
+                        }
+                    };
+                    if let Some(result) = staged {
+                        match result {
+                            Ok(entry) => {
+                                let _ = memento_tx.send(entry);
+                            }
+                            Err(error) => {
                                 log::warn!(
                                     "VS Code extension {extension_id_for_reader} memento write refused: {error}"
                                 );
                             }
                         }
-                        None => log::warn!(
-                            "VS Code extension {extension_id_for_reader} wrote a memento before activation"
-                        ),
                     }
                     continue;
                 }

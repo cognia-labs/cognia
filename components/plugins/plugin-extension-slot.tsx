@@ -16,7 +16,11 @@ import { useEffect, useSyncExternalStore, type ReactNode } from "react"
 import { PluginSurface } from "@/components/plugins/plugin-surface"
 import { ModuleSlotContributions, moduleSlotEntries } from "@/components/modules/slots"
 import { useSurfaceProjections } from "./use-surface-projections"
-import { getExtensionRevision, subscribeExtensionChanges } from "@/lib/plugin/api/extension-api"
+import {
+  getExtensionRevision,
+  hasRegisteredExtensionsForPoint,
+  subscribeExtensionChanges,
+} from "@/lib/plugin/api/extension-api"
 import {
   getContextKeyRevision,
   subscribeContextKeys,
@@ -28,13 +32,25 @@ import {
 import type { PluginSurfaceFormFactor } from "@/types/plugin/plugin-surface"
 import {
   ensureBootCapability,
-  getBootCapabilitySnapshot,
   isBootCapabilityRequested,
   subscribeBootCapabilities,
 } from "@/lib/boot/capabilities"
+import { usePluginStore } from "@/stores/plugin-runtime"
 
 /** Hoisted so the slot wrapper's style prop keeps a stable identity. */
 const INLINE_SIZE_CONTAINER = { containerType: "inline-size" } as const
+
+const getRuntimeRequested = () => isBootCapabilityRequested("plugin-runtime")
+
+/**
+ * Deduplicate `onView:<point>` lazy activation dispatches per manager instance
+ * and discovered plugin set, so mounting 50+ chat message rows with 4 slots
+ * each dispatches `handleActivationEvent("onView:chat.message.*")` once rather
+ * than 200+ times during scroll/virtualization. Automatically resets whenever
+ * `resetPluginManager()` creates a new manager or when the installed plugin
+ * count changes.
+ */
+const dispatchedViewPoints = new WeakMap<object, Map<string, number>>()
 
 interface Props {
   point: CanonicalExtensionPoint
@@ -55,54 +71,17 @@ interface Props {
   context?: Readonly<Record<string, unknown>>
 }
 
-export function PluginExtensionSlot({ point, className, limit, fallback, context }: Props) {
-  // Re-render whenever the registry mutates. Snapshot is the revision number
-  // (a primitive — stable identity), not the registration array, so React's
-  // "snapshot should be cached" check passes.
-  useSyncExternalStore(subscribeExtensionChanges, getExtensionRevision, () => 0)
-  // Also re-render when context keys flip, so `when`-gated extensions
-  // (ExtensionOptions.when) appear/disappear live as app state changes.
+function PluginExtensionSlotActive({
+  point,
+  className,
+  limit,
+  fallback,
+  context,
+  shownModules,
+}: Props & { shownModules: ReturnType<typeof moduleSlotEntries> }) {
+  // Re-render when context keys flip so `when`-gated extensions appear/disappear live.
   useSyncExternalStore(subscribeContextKeys, getContextKeyRevision, () => 0)
-  // Lazy activation also follows the capability request: the startup probe
-  // resolves asynchronously, so a slot can mount before `plugin-runtime` is
-  // even requested. When the request lands (or is already there in the eager
-  // profile) the effect re-runs and the `onView` event fires once the runtime
-  // reports ready — instead of hitting an uninitialized `getPluginManager`,
-  // being swallowed below, and losing the event for the rest of the session.
-  useSyncExternalStore(
-    subscribeBootCapabilities,
-    getBootCapabilitySnapshot,
-    getBootCapabilitySnapshot
-  )
-  const runtimeRequested = isBootCapabilityRequested("plugin-runtime")
-
-  // Lazy activation: a plugin gated on `onView:<point>` activates the first
-  // time a slot for that point mounts. Fire-and-forget — the manager dedups
-  // in-flight activations, so re-mounts are harmless. The dynamic import keeps
-  // the manager out of every host page's bundle and tolerates the web profile
-  // / an uninitialized manager.
-  useEffect(() => {
-    let cancelled = false
-    void import("@/lib/plugin/core/manager")
-      .then(async ({ getPluginManager }) => {
-        if (cancelled) return undefined
-        if (runtimeRequested) {
-          await ensureBootCapability("plugin-runtime")
-          if (cancelled) return undefined
-        }
-        return getPluginManager().handleActivationEvent(`onView:${point}`)
-      })
-      .catch(() => {
-        // Plugin manager not initialized — nothing to activate.
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [point, runtimeRequested])
-
   const ordered = useSurfaceProjections(point, context)
-  const modules = moduleSlotEntries(point)
-  const shownModules = typeof limit === "number" ? modules.slice(0, limit) : modules
   const visible =
     typeof limit === "number" ? ordered.slice(0, Math.max(0, limit - shownModules.length)) : ordered
 
@@ -152,6 +131,101 @@ export function PluginExtensionSlot({ point, className, limit, fallback, context
           </PluginSurface>
         )
       })}
+    </div>
+  )
+}
+
+/**
+ * Shared lazy-activation hook for slot renderers (`PluginExtensionSlot` and
+ * `PluginExtensionSlotWithOverflow`). Dispatches `onView:<point>` once per
+ * manager instance + discovered plugin count so virtualized lists never replay
+ * redundant activation scans.
+ */
+export function useLazySlotActivation(point: CanonicalExtensionPoint): void {
+  // Primitive boolean selector avoids re-rendering every chat message slot on
+  // unrelated boot capability updates.
+  const runtimeRequested = useSyncExternalStore(
+    subscribeBootCapabilities,
+    getRuntimeRequested,
+    getRuntimeRequested
+  )
+
+  useEffect(() => {
+    let cancelled = false
+    void import("@/lib/plugin/core/manager")
+      .then(async ({ getPluginManager }) => {
+        if (cancelled) return undefined
+        if (runtimeRequested) {
+          await ensureBootCapability("plugin-runtime")
+          if (cancelled) return undefined
+        }
+        const manager = getPluginManager()
+        const pluginCount = Object.keys(usePluginStore.getState().plugins).length
+        const key = `${point}:${runtimeRequested ? "1" : "0"}`
+        let seen = dispatchedViewPoints.get(manager)
+        if (!seen) {
+          seen = new Map()
+          dispatchedViewPoints.set(manager, seen)
+        }
+        if (seen.get(key) === pluginCount) return undefined
+        seen.set(key, pluginCount)
+        try {
+          return await manager.handleActivationEvent(`onView:${point}`)
+        } catch (error) {
+          if (seen.get(key) === pluginCount) seen.delete(key)
+          throw error
+        }
+      })
+      .catch(() => {
+        // Plugin manager not initialized — nothing to activate.
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [point, runtimeRequested])
+}
+
+export function PluginExtensionSlot({ point, className, limit, fallback, context }: Props) {
+  // Re-render whenever the registry mutates. Snapshot is the revision number
+  // (a primitive — stable identity), not the registration array, so React's
+  // "snapshot should be cached" check passes.
+  useSyncExternalStore(subscribeExtensionChanges, getExtensionRevision, () => 0)
+  useLazySlotActivation(point)
+
+  const modules = moduleSlotEntries(point)
+  const shownModules = typeof limit === "number" ? modules.slice(0, limit) : modules
+  const hasPluginEntries =
+    typeof hasRegisteredExtensionsForPoint === "function"
+      ? hasRegisteredExtensionsForPoint(point)
+      : true
+
+  if (hasPluginEntries) {
+    return (
+      <PluginExtensionSlotActive
+        point={point}
+        className={className}
+        limit={limit}
+        fallback={fallback}
+        context={context}
+        shownModules={shownModules}
+      />
+    )
+  }
+
+  if (shownModules.length === 0) {
+    return fallback ? <>{fallback}</> : null
+  }
+
+  const formFactor = getExtensionPointFormFactor(point)
+  return (
+    <div
+      className={className}
+      data-plugin-extension-slot={point}
+      data-extension-count={shownModules.length}
+      data-form-factor={formFactor}
+      style={INLINE_SIZE_CONTAINER}
+    >
+      <ModuleSlotContributions entries={shownModules} formFactor={formFactor} context={context} />
     </div>
   )
 }

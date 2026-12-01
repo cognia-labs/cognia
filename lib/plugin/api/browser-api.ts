@@ -53,6 +53,7 @@ const FACADE_METHODS = [
   "navigate",
   "snapshot",
   "act",
+  "actAt",
   "pressKey",
   "scroll",
   "readConsole",
@@ -116,6 +117,7 @@ export function createPluginBrowserEngineFacade(engine: BrowserEngine): PluginBr
   if (cached) return cached
   const facade: Record<string, unknown> = Object.create(null)
   for (const method of FACADE_METHODS) {
+    if (method === "actAt" && typeof engine.actAt !== "function") continue
     facade[method] = (...args: unknown[]) =>
       (engine[method] as (...a: unknown[]) => unknown).apply(engine, args)
   }

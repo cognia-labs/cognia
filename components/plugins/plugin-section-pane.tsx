@@ -9,35 +9,56 @@
 // grows a controls row, arrives on both shells at once instead of on whichever
 // one someone remembered.
 
+import dynamic from "next/dynamic"
+import { PerfBoundary } from "@/lib/perf/profiler-boundary"
 import type { PluginNavSection } from "@/stores/plugins"
 
-import { AgentPackagesPane } from "./agent-packages/agent-packages-pane"
-import { PluginDevtoolsPane } from "./devtools/plugin-devtools-pane"
 import { PluginDiscoverHeader } from "./discover/plugin-discover-header"
-import { PluginDiscoverPane } from "./discover/plugin-discover-pane"
 import { PluginGovernanceHeader } from "./governance/plugin-governance-header"
-import { PluginGovernancePane } from "./governance/plugin-governance-pane"
 import { PluginLibraryHeader } from "./library/plugin-library-header"
 import { PluginLibraryPane } from "./library/plugin-library-pane"
 import type { PluginSectionToolbarProps } from "./plugin-section-toolbar"
+
+// Non-default section panes are loaded on demand so opening /plugins on the
+// default Library tab never pulls marketplace, governance, agent-packages
+// (charts/graphs), or devtools bundles into the initial route chunk.
+const PluginDiscoverPane = dynamic(
+  () => import("./discover/plugin-discover-pane").then((m) => m.PluginDiscoverPane),
+  { ssr: false }
+)
+const AgentPackagesPane = dynamic(
+  () => import("./agent-packages/agent-packages-pane").then((m) => m.AgentPackagesPane),
+  { ssr: false }
+)
+const PluginGovernancePane = dynamic(
+  () => import("./governance/plugin-governance-pane").then((m) => m.PluginGovernancePane),
+  { ssr: false }
+)
+const PluginDevtoolsPane = dynamic(
+  () => import("./devtools/plugin-devtools-pane").then((m) => m.PluginDevtoolsPane),
+  { ssr: false }
+)
 
 // Lives in its own leaf module so the nav rail can use it without importing
 // every section pane (and, through them, half the app).
 export { useVisiblePluginSection } from "./plugin-visible-section"
 
 export function PluginSectionPane({ section }: { section: PluginNavSection }) {
-  switch (section) {
-    case "discover":
-      return <PluginDiscoverPane />
-    case "agent-packages":
-      return <AgentPackagesPane />
-    case "governance":
-      return <PluginGovernancePane />
-    case "devtools":
-      return <PluginDevtoolsPane />
-    default:
-      return <PluginLibraryPane />
-  }
+  const pane = (() => {
+    switch (section) {
+      case "discover":
+        return <PluginDiscoverPane />
+      case "agent-packages":
+        return <AgentPackagesPane />
+      case "governance":
+        return <PluginGovernancePane />
+      case "devtools":
+        return <PluginDevtoolsPane />
+      default:
+        return <PluginLibraryPane />
+    }
+  })()
+  return <PerfBoundary id={`plugins:${section}`}>{pane}</PerfBoundary>
 }
 
 export interface PluginSectionControlsProps {

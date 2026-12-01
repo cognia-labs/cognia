@@ -4,6 +4,7 @@
 
 export {
   usePluginStore,
+  getPluginLastUsedAt,
   selectPlugin,
   selectEnabledPlugins,
   selectPluginsByStatus,

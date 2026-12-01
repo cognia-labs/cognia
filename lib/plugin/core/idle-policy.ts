@@ -16,6 +16,8 @@ export const DEFAULT_IDLE_SUSPEND_MS = 30 * 60 * 1000
 export interface SuspendEligibilityInput {
   /** Wall-clock ms of the plugin's most recent invocation, if any. */
   lastUsedAt?: number
+  /** Wall-clock ms when the plugin was enabled; fallback baseline if never invoked. */
+  enabledAt?: number
   /** Current wall-clock ms. */
   nowMs: number
   /** Idle window override (defaults to {@link DEFAULT_IDLE_SUSPEND_MS}). */
@@ -23,7 +25,8 @@ export interface SuspendEligibilityInput {
 }
 
 export function isPluginSuspendEligible(input: SuspendEligibilityInput): boolean {
-  if (input.lastUsedAt == null) return false
+  const baseline = input.lastUsedAt ?? input.enabledAt
+  if (baseline == null) return false
   const threshold = input.idleThresholdMs ?? DEFAULT_IDLE_SUSPEND_MS
-  return input.nowMs - input.lastUsedAt >= threshold
+  return input.nowMs - baseline >= threshold
 }

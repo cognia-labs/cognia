@@ -27,6 +27,16 @@ export interface BrowserEngine {
     action: string,
     args: Record<string, unknown>
   ): Promise<BrowserActionResult>
+  /**
+   * Coordinate-based fallback action (`click`, `double_click`, `hover`) for
+   * canvas/WebGL/SVG targets without a DOM accessibility ref.
+   */
+  actAt?(
+    x: number,
+    y: number,
+    action: BrowserActAtAction,
+    args?: BrowserActAtArgs
+  ): Promise<BrowserActionResult>
   /** Press a key chord (Enter, Tab, ctrl+a, …); ref optional (focused element). */
   pressKey(key: string, reference?: string): Promise<BrowserActionResult>
   /** Scroll an element into view (ref) or the page (direction/amount). */
@@ -375,9 +385,18 @@ export interface FindOptions {
   matchCase?: boolean
 }
 
+export type BrowserActAtAction = "click" | "double_click" | "hover"
+
+export interface BrowserActAtArgs {
+  modifiers?: string[]
+  button?: "left" | "middle" | "right"
+}
+
 export interface ScreenshotOptions {
   scope?: "viewport" | "fullPage" | "element"
   ref?: string
+  /** Overlay Set-of-Mark ref badges on interactive elements before capture. */
+  annotate?: boolean
 }
 
 export interface ScrollArgs {

@@ -1,5 +1,5 @@
 import { assertNoHostPrivateImports } from "../security/import-boundary"
-import { createPluginRequire } from "./shared-modules"
+import { createPluginRequire, type PluginChunkLoader } from "./shared-modules"
 
 /**
  * The plugin's code was retrieved and then threw while evaluating.
@@ -19,14 +19,18 @@ export class PluginEvaluationError extends Error {
 }
 
 /** Evaluate a bundled CJS entry against primed host modules, without a module cache. */
-export function evaluatePluginBundle(code: string, originalPath: string): Record<string, unknown> {
+export function evaluatePluginBundle(
+  code: string,
+  originalPath: string,
+  loadChunk?: PluginChunkLoader
+): Record<string, unknown> {
   assertNoHostPrivateImports(code, originalPath)
   const pluginExports: Record<string, unknown> = {}
   const pluginModule = { exports: pluginExports }
   const wrappedCode = `(function(module, exports, require) { ${code}\n})`
   try {
     const factory = (0, eval)(wrappedCode)
-    factory(pluginModule, pluginExports, createPluginRequire(originalPath))
+    factory(pluginModule, pluginExports, createPluginRequire(originalPath, loadChunk))
     return pluginModule.exports
   } catch (error) {
     throw new PluginEvaluationError(
@@ -47,11 +51,11 @@ let browserEvaluationSequence = 0
 export async function evaluatePluginBundleAsync(
   code: string,
   originalPath: string,
-  { timeoutMs = 15_000 }: { timeoutMs?: number } = {}
+  { timeoutMs = 15_000, loadChunk }: { timeoutMs?: number; loadChunk?: PluginChunkLoader } = {}
 ): Promise<Record<string, unknown>> {
   assertNoHostPrivateImports(code, originalPath)
   if (typeof document === "undefined" || typeof URL.createObjectURL !== "function") {
-    return evaluatePluginBundle(code, originalPath)
+    return evaluatePluginBundle(code, originalPath, loadChunk)
   }
   const key = `__cogniaPluginEvaluation_${Date.now()}_${++browserEvaluationSequence}`
   const pluginModule = { exports: {} as Record<string, unknown> }
@@ -94,7 +98,7 @@ export async function evaluatePluginBundleAsync(
         configurable: true,
         value: {
           module: pluginModule,
-          require: createPluginRequire(originalPath),
+          require: createPluginRequire(originalPath, loadChunk),
           done: () => finish(),
           fail: (error: unknown) =>
             finish(error ?? new Error("Plugin threw without an error value")),

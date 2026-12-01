@@ -50,8 +50,10 @@ impl MementoStore {
         &self.values
     }
 
-    /// Set `key` (or remove it, with `None`) and write the scope back.
-    pub fn apply(&mut self, key: &str, value: Option<Value>) -> io::Result<()> {
+    /// Set `key` (or remove it, with `None`) in memory, returning the target
+    /// path and serialized bytes so callers can coalesce and flush disk I/O
+    /// asynchronously off the async reader loop.
+    pub fn stage(&mut self, key: &str, value: Option<Value>) -> io::Result<(PathBuf, Vec<u8>)> {
         let previous = match value {
             Some(value) => self.values.insert(key.to_string(), value),
             None => self.values.remove(key),
@@ -71,7 +73,13 @@ impl MementoStore {
                 "VS Code memento would exceed {MAX_MEMENTO_BYTES} bytes"
             )));
         }
-        write_atomically(&self.path, &bytes)
+        Ok((self.path.clone(), bytes))
+    }
+
+    /// Set `key` (or remove it, with `None`) and write the scope back.
+    pub fn apply(&mut self, key: &str, value: Option<Value>) -> io::Result<()> {
+        let (path, bytes) = self.stage(key, value)?;
+        write_atomically(&path, &bytes)
     }
 }
 
@@ -83,8 +91,9 @@ pub struct ExtensionMementos {
 }
 
 impl ExtensionMementos {
-    /// Apply one `memento:write` notification's parameters.
-    pub fn apply_write(&mut self, params: &Value) -> io::Result<()> {
+    /// Validate and apply one `memento:write` notification in memory,
+    /// returning the `(path, serialized_bytes)` pair to flush asynchronously.
+    pub fn stage_write(&mut self, params: &Value) -> io::Result<(PathBuf, Vec<u8>)> {
         let key = params
             .get("key")
             .and_then(Value::as_str)
@@ -106,11 +115,17 @@ impl ExtensionMementos {
         } else {
             Some(params.get("value").cloned().unwrap_or(Value::Null))
         };
-        store.apply(key, value)
+        store.stage(key, value)
+    }
+
+    /// Apply one `memento:write` notification's parameters synchronously.
+    pub fn apply_write(&mut self, params: &Value) -> io::Result<()> {
+        let (path, bytes) = self.stage_write(params)?;
+        write_atomically(&path, &bytes)
     }
 }
 
-fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }

@@ -22,7 +22,7 @@ import { VscodeExtensionHostBar } from "./vscode-extension-host-bar"
 beforeEach(() => __resetWebviewBridgeForTesting())
 
 describe("VscodeExtensionHostBar", () => {
-  it("takes no room until an extension shows a webview, and goes when it closes", () => {
+  it("takes no room until an extension shows a webview, and goes when it closes", async () => {
     const { container } = render(<VscodeExtensionHostBar className="w-72" />)
     expect(container).toBeEmptyDOMElement()
     act(() => {
@@ -40,7 +40,7 @@ describe("VscodeExtensionHostBar", () => {
       )
     })
     expect(screen.getByTestId("vscode-extension-host-bar")).toHaveClass("w-72")
-    expect(screen.getByTestId("mock-webview-panel")).toBeInTheDocument()
+    expect(await screen.findByTestId("mock-webview-panel")).toBeInTheDocument()
     act(() => {
       removeWebview("p1")
     })

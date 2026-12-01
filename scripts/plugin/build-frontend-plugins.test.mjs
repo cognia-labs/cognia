@@ -412,3 +412,94 @@ test("node runtime source collection rejects traversal and symlinked files or di
     /symlink/
   )
 })
+
+// esbuild reports symlink-resolved importers (`/private/var/...` for macOS's
+// `/var/...` temp root); comparing them with the unresolved plugin root split
+// out no chunk at all, so lazy imports were bundled into the main entry.
+test("splits dynamic imports when the repository root is reached through a symlink", async (t) => {
+  const real = await mkdtemp(path.join(tmpdir(), "standalone-lazy-real-"))
+  const linkParent = await mkdtemp(path.join(tmpdir(), "standalone-lazy-link-"))
+  t.after(() =>
+    Promise.all([real, linkParent].map((dir) => rm(dir, { recursive: true, force: true })))
+  )
+  const root = path.join(linkParent, "repo")
+  await symlink(real, root)
+  const pluginRoot = path.join(root, "plugins/lazy-linked")
+  await mkdir(path.join(pluginRoot, "src"), { recursive: true })
+  const manifest = { id: "lazy-linked", version: "1.0.0", type: "frontend", main: "src/index.ts" }
+  await writeFile(path.join(pluginRoot, "plugin.json"), JSON.stringify(manifest))
+  await writeFile(
+    path.join(pluginRoot, "src/heavy.ts"),
+    `export const run = () => "LINKED_LAZY_PAYLOAD"`
+  )
+  await writeFile(
+    path.join(pluginRoot, "src/index.ts"),
+    `export async function invoke() { return (await import("./heavy")).run() }
+export default { manifest: ${JSON.stringify(manifest)}, activate() {} }`
+  )
+  const linked = await buildFrontendPlugin({
+    root,
+    directory: "lazy-linked",
+    moduleManifest: manifest,
+  })
+  const direct = await buildFrontendPlugin({
+    root: real,
+    directory: "lazy-linked",
+    moduleManifest: manifest,
+  })
+  const chunks = (result) =>
+    [...result.files.keys()].filter((name) => name.startsWith("dist/chunks/"))
+  assert.equal(chunks(linked).length, 1)
+  assert.ok(!linked.files.get("dist/index.js").toString("utf8").includes("LINKED_LAZY_PAYLOAD"))
+  // The chunk name hashes the module's repository-relative path, so the same
+  // source builds the same chunk however its root was reached.
+  assert.deepEqual(chunks(linked), chunks(direct))
+})
+
+test("splits plugin-authored dynamic imports into dedicated dist/chunks/*.cjs bundles", async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), "standalone-lazy-chunks-"))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const pluginRoot = path.join(root, "plugins/lazy-demo")
+  await mkdir(path.join(pluginRoot, "src"), { recursive: true })
+  const manifest = {
+    id: "lazy-demo",
+    version: "1.0.0",
+    type: "frontend",
+    main: "src/index.ts",
+  }
+  await writeFile(path.join(pluginRoot, "plugin.json"), JSON.stringify(manifest))
+  await writeFile(
+    path.join(pluginRoot, "src/heavy.ts"),
+    `export const HEAVY_SENTINEL = "ONLY_IN_LAZY_CHUNK_PAYLOAD"; export function run() { return HEAVY_SENTINEL }`
+  )
+  await writeFile(
+    path.join(pluginRoot, "src/index.ts"),
+    `export async function invoke() { const m = await import("./heavy"); return m.run() }
+export default { manifest: ${JSON.stringify(manifest)}, activate() {} }`
+  )
+  const result = await buildFrontendPlugin({
+    root,
+    directory: "lazy-demo",
+    moduleManifest: manifest,
+  })
+  const mainCode = result.files.get("dist/index.js").toString("utf8")
+  const chunkEntries = [...result.files.entries()].filter(([name]) =>
+    name.startsWith("dist/chunks/")
+  )
+  assert.equal(chunkEntries.length, 1)
+  const [chunkPath, chunkBytes] = chunkEntries[0]
+  assert.match(chunkPath, /^dist\/chunks\/heavy\.[0-9a-f]{10}\.cjs$/)
+  assert.ok(
+    !mainCode.includes("ONLY_IN_LAZY_CHUNK_PAYLOAD"),
+    "heavy payload must not be inlined in main"
+  )
+  assert.ok(
+    mainCode.includes(`require.__cogniaImportChunk("${chunkPath}")`),
+    "main must load split chunk via require.__cogniaImportChunk"
+  )
+  assert.ok(chunkBytes.toString("utf8").includes("ONLY_IN_LAZY_CHUNK_PAYLOAD"))
+  assert.ok(
+    !result.sharedModules.some((spec) => spec.startsWith("__cognia_chunk__:")),
+    "lazy chunk sentinel must not leak into sharedModules"
+  )
+})

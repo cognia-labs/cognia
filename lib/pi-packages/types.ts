@@ -80,3 +80,13 @@ export function asPiPackageEntry(pkg: PiPackageSource): PiPackageEntry {
 export function isPiPackageAutoloaded(pkg: PiPackageSource): boolean {
   return typeof pkg === "string" ? true : pkg.autoload !== false
 }
+
+/**
+ * Display name for a spec: drop the `npm:`/`git:`/`local:` prefix and version
+ * pin while preserving an `@scope/` prefix.
+ */
+export function piPackageShortName(spec: string): string {
+  const withoutPrefix = spec.replace(/^(npm|git|local):/, "")
+  const at = withoutPrefix.lastIndexOf("@")
+  return at > 0 ? withoutPrefix.slice(0, at) : withoutPrefix
+}

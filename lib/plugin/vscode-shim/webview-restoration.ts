@@ -62,7 +62,57 @@ let deps: WebviewRestorationDependencies | undefined
 let stop: (() => void) | undefined
 const serializers = new Map<string, { token: string }>()
 const queues = new Map<string, Promise<void>>()
+const STATE_DEBOUNCE_MS = 150
+const pendingStateWrites = new Map<
+  string,
+  {
+    deps: WebviewRestorationDependencies
+    pluginId: string
+    workspace: string
+    panels: Map<string, SavedPanel>
+    timer: ReturnType<typeof setTimeout>
+  }
+>()
 const scopes = new Map<string, string>()
+
+function flushPendingStateWrite(key: string): void {
+  const pending = pendingStateWrites.get(key)
+  if (!pending) return
+  clearTimeout(pending.timer)
+  pendingStateWrites.delete(key)
+  const updates = [...pending.panels.values()]
+  if (updates.length === 0) return
+  const updatedIds = new Set(updates.map((item) => item.id))
+  mutate(pending.deps, pending.pluginId, pending.workspace, (panels) => [
+    ...panels.filter((item) => !updatedIds.has(item.id)),
+    ...updates,
+  ])
+}
+
+function flushAllPendingStateWrites(): void {
+  for (const key of [...pendingStateWrites.keys()]) {
+    flushPendingStateWrite(key)
+  }
+}
+
+function scheduleStateWrite(
+  d: WebviewRestorationDependencies,
+  pluginId: string,
+  workspace: string,
+  panel: SavedPanel
+): void {
+  const key = queueKey(pluginId, workspace)
+  const existing = pendingStateWrites.get(key)
+  if (existing) {
+    existing.panels.set(panel.id, panel)
+    clearTimeout(existing.timer)
+    existing.timer = setTimeout(() => flushPendingStateWrite(key), STATE_DEBOUNCE_MS)
+    return
+  }
+  const panels = new Map<string, SavedPanel>([[panel.id, panel]])
+  const timer = setTimeout(() => flushPendingStateWrite(key), STATE_DEBOUNCE_MS)
+  pendingStateWrites.set(key, { deps: d, pluginId, workspace, panels, timer })
+}
 const removedPanels = new Set<string>()
 const restoring = new Map<
   string,
@@ -234,6 +284,7 @@ export async function restoreVscodeWebviewPanelsForPlugin(
   const d = deps
   if (!d) return
   const workspace = d.workspaceKey()
+  flushPendingStateWrite(queueKey(pluginId, workspace))
   await queues.get(queueKey(pluginId, workspace))
   const panels = saved(await d.read(pluginId, workspace))
   await Promise.all(panels.map((panel) => restorePanel(d, pluginId, workspace, panel, activate)))
@@ -283,7 +334,7 @@ export function installVscodeWebviewRestoration(next: WebviewRestorationDependen
     for (const id of next.pluginIds())
       void restoreVscodeWebviewPanelsForPlugin(id).catch((error) => warn(id, error))
   }
-  const detach = subscribeWebviewMutations(({ kind, record }) => {
+  const detach = subscribeWebviewMutations(({ kind, record, source }) => {
     if (record.kind !== "panel") return
     const workspace = scopes.get(record.handle) ?? next.workspaceKey()
     scopes.set(record.handle, workspace)
@@ -293,6 +344,15 @@ export function installVscodeWebviewRestoration(next: WebviewRestorationDependen
       return
     }
     if (kind === "remove") {
+      const qk = queueKey(record.pluginId, workspace)
+      const pending = pendingStateWrites.get(qk)
+      if (pending) {
+        pending.panels.delete(panel.id)
+        if (pending.panels.size === 0) {
+          clearTimeout(pending.timer)
+          pendingStateWrites.delete(qk)
+        }
+      }
       removedPanels.add(JSON.stringify([record.pluginId, workspace, panel.id]))
       for (const entry of restoring.values())
         if (entry.pluginId === record.pluginId && entry.panelId === panel.id)
@@ -301,7 +361,11 @@ export function installVscodeWebviewRestoration(next: WebviewRestorationDependen
       mutate(next, record.pluginId, workspace, (panels) =>
         panels.filter((item) => item.id !== panel.id)
       )
+    } else if (source === "state") {
+      removedPanels.delete(JSON.stringify([record.pluginId, workspace, panel.id]))
+      scheduleStateWrite(next, record.pluginId, workspace, panel)
     } else {
+      flushPendingStateWrite(queueKey(record.pluginId, workspace))
       removedPanels.delete(JSON.stringify([record.pluginId, workspace, panel.id]))
       mutate(next, record.pluginId, workspace, (panels) => [
         ...panels.filter((item) => item.id !== panel.id),
@@ -311,6 +375,7 @@ export function installVscodeWebviewRestoration(next: WebviewRestorationDependen
   })
   const detachWorkspace = next.subscribeWorkspace(restore)
   const dispose = () => {
+    flushAllPendingStateWrites()
     detach()
     detachWorkspace()
     for (const entry of restoring.values()) entry.controller.abort()
@@ -339,9 +404,12 @@ export function installVscodeWebviewRestoration(next: WebviewRestorationDependen
 }
 
 export async function __settleWebviewRestorationForTesting(): Promise<void> {
+  flushAllPendingStateWrites()
   await Promise.all([...queues.values(), ...[...restoring.values()].map((entry) => entry.done)])
 }
 export function __resetWebviewRestorationForTesting(): void {
+  for (const pending of pendingStateWrites.values()) clearTimeout(pending.timer)
+  pendingStateWrites.clear()
   stop?.()
   stop = undefined
   serializers.clear()

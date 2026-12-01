@@ -357,6 +357,7 @@ export class PluginServiceRegistry {
   }
 
   private emit(): void {
+    if (this.listeners.size === 0) return
     const snapshot = this.snapshot()
     for (const listener of this.listeners) listener(snapshot)
   }

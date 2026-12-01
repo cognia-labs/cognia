@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 
-import { act, renderHook } from "@testing-library/react"
+import { act, renderHook, waitFor } from "@testing-library/react"
 import { useMemo } from "react"
 import { resetPermissionGuard, getPermissionGuard } from "@/lib/plugin/security/permission-guard"
 import { usePluginPermissions } from "./use-plugin-permissions"
@@ -217,5 +217,23 @@ describe("usePluginPermissions", () => {
     expect(
       result.current.auditLog.some((e) => e.pluginId === "plugin_e" && e.action === "grant")
     ).toBe(true)
+  })
+
+  it("streams background guard audit entries into auditLog live", async () => {
+    const guard = getPermissionGuard()
+    guard.registerPlugin("bg-plugin", ["clipboard:read"])
+    const { result } = renderHook(() => usePluginPermissions())
+    expect(result.current.auditLog.some((e) => e.pluginId === "bg-plugin")).toBe(false)
+
+    act(() => {
+      guard.check("bg-plugin", "clipboard:read", "background-read")
+    })
+    await waitFor(() =>
+      expect(
+        result.current.auditLog.some(
+          (e) => e.pluginId === "bg-plugin" && e.context === "background-read"
+        )
+      ).toBe(true)
+    )
   })
 })

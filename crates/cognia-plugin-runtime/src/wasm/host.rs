@@ -15,7 +15,7 @@ use wasmtime::component::{Component, Linker};
 
 use super::bridge::{CancelReason, WasmRendererBridge};
 use super::capabilities::logger::WasmLogBuffer;
-use super::engine::{api_version_compatible, engine, parse_plugin_api_version};
+use super::engine::{api_version_compatible, parse_plugin_api_version};
 use super::errors::upgrade_required;
 use super::services::WasmHostServices;
 use super::store::{
@@ -190,7 +190,7 @@ impl WasmPluginHost {
                 )
             });
         }
-        let component = Component::from_binary(engine(), &bytes)
+        let component = super::engine::compile_or_load_cached_component(&bytes)
             .map_err(|e| format!("compile component: {e}"))?;
         // Build the typed pre-instantiation handle once, here at load time,
         // so per-call work is just a fresh Store + instantiate. This also
@@ -359,6 +359,7 @@ impl WasmPluginHost {
         }
         state.pres.write().remove(plugin_id);
         state.activated.write().remove(plugin_id);
+        state.logs.remove_plugin(plugin_id);
         loaded.remove(plugin_id).is_some()
     }
 
@@ -385,6 +386,7 @@ impl WasmPluginHost {
         let mut activated = state.activated.write();
         pres.remove(plugin_id);
         activated.remove(plugin_id);
+        state.logs.remove_plugin(plugin_id);
         Ok(loaded.remove(plugin_id).is_some())
     }
 
@@ -415,6 +417,7 @@ fn major_minor(v: &str) -> Option<(u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::engine::engine;
 
     fn manifest_v02() -> WasmManifestSlice {
         WasmManifestSlice {

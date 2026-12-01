@@ -3,7 +3,7 @@
 - Status: verifying
 - Lane: standard
 - Created: 2026-11-17
-- Updated: 2026-11-28
+- Updated: 2026-11-30
 - Related: ADR-0117, ADR-0239, ADR-0243, ADR-0252, [Phase 2 实施计划](../plans/2026-11-22-personal-assistant-phase2-implementation.md)
 
 ## Original request
@@ -397,6 +397,8 @@ executor 将 AbortSignal 命名为 `_signal`，调用 runner 时没有传递。�
 | V14 | R2, R6, R8     | 复查遗留队列授权、拒绝与外发、数据源、续办及删除来源                           | tool           | 5 个行为观察探针均重现缺口，详见 2026-11-23 复查。                                                                                                                                                   | 本地 IndexedDB、模型结果与平台回执替身。                                   | failed  |
 | V15 | R4, R5, R6     | 重跑上一轮 44 套件，另测 Inbox 远程写入、会话覆盖、Workflow 投递和新版记忆检索 | tool           | 51/51 套件、1,607/1,607 个用例通过，包含 F14 同事务回归和修正后的 shadow 夹具。[日志](../../.cache/personal-assistant-recheck-20261126.53S7x0/regressions-db9130906d.log)                            | 2026-11-26，本地 dev `db9130906d` 工作区，标准 pnpm test。                 | passed  |
 | V16 | R2, R4, R8     | 重跑仍相关的遗留队列授权、数据源自检、续办和来源删除观察探针                   | tool           | 4 个观察性断言通过，各自复现 F2、F7、F8 和 B1 当前缺口。[日志](../../.cache/personal-assistant-recheck-20261126.53S7x0/observations-db9130906d.log)                                                  | 本地 IndexedDB、合成数据、测试适配器及依赖替身。                           | failed  |
+| V17 | R4, R5, R6 | 重跑上轮 51 套件及修复新增的 7 套件 | tool | 58 套件、1,738 个断言通过，Jest 打印汇总后未自行退出，终止本次 Jest 进程。[日志](../../.cache/personal-assistant-recheck-20261130.C7WsYm/regressions.log) | 本地 dev `e59fe49e12` 工作区。 | failed |
+| V18 | R3, R4, R5 | 复核续办快照、审批卡投递失败、探测与采集一致性及健康记录时效 | tool | 4 个观察性用例复现当前缺口。[日志](../../.cache/personal-assistant-recheck-20261130.C7WsYm/observations-final.log) | 本地 IndexedDB、固定时钟和模拟工具/投递，无外部调用。 | failed |
 
 ### 命令与复现
 
@@ -440,6 +442,7 @@ V3 复用 `bus.workflow-trigger.test.ts` fixture，设置 observe/human、欢迎
 | D6  | 2026-11-22 | 完成 F1–F23 与 B1–B3 全量代码落地及本地回归验证：F2 采用无人值守/跨会话默认 enforce（同会话直接回复不误拦）并提供一键全量升级；F4 区分三类执行目标审批对象并限制仅 operator 批准；B1/B2/B3 落地来源删除重洗、治理过滤对齐及同账户单飞+强制重算；Phase 2 完成 `/inbox/needs-me`（F10）、宿主本人验证绑定码与私聊跨渠道 `/sessions all` + `/resume`（F8）、个人数据源配置与探测向导（F7）。 | implement | G1, G2, O1, O2, O4, O5, O6, O10, O11, O12, O13, O14, O15, O16, O17 | 实机演练（V6）发现外部平台或 OS 休眠唤醒差异时补充适配。 |
 | D7  | 2026-11-23 | 重开 F2、F5–F9、F14、B1 的完整关闭判断，具体边界见当日复查。                                                                                                                                                                                                                                                                                                                              | diagnose  | G2                                                                 | 相应调用链补齐且行为回归、已有测试夹具复查通过。         |
 | D8  | 2026-11-26 | F14 的本地新入队竞态和 X11 的夹具失败关闭。继续保留 F2、F5–F9、B1 与 V6 实机验收。                                                                                                                                                                                                                                                                                                        | diagnose  | G2                                                                 | 生产入口绕开草稿事务，或剩余缺口取得对应验证结果。       |
+| D9 | 2026-11-30 | 保留 F2、B1、F5 的本地通过结论，重新打开 F6/F7、F8、F9 的完整关闭判断。 | diagnose | G2 | 编号失效、迁移失败、工具名和过期心跳均有正确行为回归。 |
 
 ## Residual risks
 
@@ -454,8 +457,9 @@ V3 复用 `bus.workflow-trigger.test.ts` fixture，设置 observe/human、欢迎
 | X7  | F15–F21 的暂停、重试、取消和通知缺陷仍存在。     | R7, V9, V10     | 已修复暂停保留、once 重试恢复、取消信号透传、稳定幂等键、周期通知广播与 runner 停止围栏；真实 crash 待 V6。                                    | 随 V6 执行宿主重启与断网恢复演练。                               | open     |
 | X8  | F11/F12/F22/F23 的作用域和生命周期缺陷仍需修复。 | R8, V11         | 已完成数据库作用域围栏、路由目标重校验、取消透传与旧报告保留保护。                                                                             | 已由单元与真实 IndexedDB 交错用例覆盖。                          | closed   |
 | X9  | 3 项 Radar 机制观察的产品契约未定。              | H2, V11         | 用户已拍板 B1/B2/B3 契约并完成源码与测试落地。                                                                                                 | 契约已固化。                                                     | closed   |
-| X10 | F2、F5–F9、B1 仍有行为或功能缺口。               | R2, R4, R8, V16 | 2026-11-28 已完成全部 7 项根因修复与回归测试（`fa2d5f1031`、`b6f62a00a1`、`2bd40b663e`、`77058d6683`、`2f5069617d`）；实机联调继续由 V6 跟踪。 | 25 个定向回归套件、807 个用例全部通过，零新增模块/TS/i18n 违规。 | closed   |
+| X10 | F6/F7、F8、F9 仍有包含时效和失败恢复的行为缺口。 | R3, R4, R5, V18 | 外部工具名不一致、续办快照过期回退、审批卡失败后无法重试、就绪依赖旧心跳。 | 见 2026-11-30 复查。 | open |
 | X11 | 出站队列回归的旧 shadow 夹具。                   | R4, V13, V15    | 新夹具显式指定 shadow，正式套件已通过。                                                                                                        | 2026-11-26 回归通过。                                            | closed   |
+| X12 | 58 套件断言通过后 Jest 进程仍在运行。 | R4, V17 | 标准 pnpm test 打印汇总和未退出提示，本次进程被终止。 | 核查仍存活的测试句柄。 | open |
 
 ### V6 实机验收清单（待在真实 IM 与常驻宿主环境执行）
 
@@ -545,6 +549,25 @@ F1–F23 有 16 项达到本地检查范围，7 项部分修复（F2、F5–F9�
 
 V6 实机验收清单（真实 IM 平台、第三方 OAuth、手机配对与常驻 Host 休眠/重启）仍需在真机环境执行，保持 `open`。
 
+## 2026-11-30 独立复查
+
+本地 dev HEAD 为 `e59fe49e12`。通过 `git ls-remote` 核实远端 dev 为 `3a61f87f9d`，本地领先 152 个提交。七项直接实现与 HEAD 一致，测试使用含并发未提交改动的工作区。以下更新 2026-11-28 的完整关闭判断。
+
+| 项目 | 状态 | 当日证据 |
+| --- | --- | --- |
+| F2 | 本地通过 | 未设置外发策略的遗留无人值守任务重审进入草稿。显式 shadow 和同会话策略仍有回归覆盖。[队列授权回归](../../lib/connectors/outbound-runner.test.ts#L451) |
+| B1 | 本地通过 | 部分本地来源失效时整份报告拒绝落库，并用剩余输入最多重生成一次。[落库保护](../../lib/db/radar-reports.ts#L105) · [重生成回归](../../lib/radar/radar-runner.test.ts#L227) |
+| F5 | 本地通过 | Direct 入口创建持久委派及子执行，完成状态可投影。暂停、恢复入队和停止转发有本地回归覆盖。[生产运行时回归](../../lib/connectors/runtime.test.ts#L6751) · [控制转发回归](../../lib/execution/control-handlers.test.ts#L272) |
+| F6/F7 | 部分修复 | 已接入逐来源外部采集和真实握手路径。自检把 `list_events` 和 `list-events` 视为同一能力，Radar 仍固定调用 `list-events`。模拟服务仅公开前者时，健康显示 Ready，采集静默返回空。[工具名匹配](../../lib/integrations/personal-sources/health-probe.ts#L93) · [固定调用名](../../lib/integrations/personal-sources/radar-signals.ts#L386) |
+| F8 | 部分修复 | 有效快照内能锁定原会话。快照超过 15 分钟后按实时列表取同一序号，独立用例复现错选。审批卡入队失败被吞掉且仍累加迁移计数，已持久化的新私聊回调会让再次续办跳过卡片重发。[编号回退](../../lib/connectors/commands/dispatch.ts#L823) · [迁移去重与失败分支](../../lib/connectors/cross-channel-continuity.ts#L246) |
+| F9 | 部分修复 | 无健康记录时已显示未知，并新增逐项检查。就绪条仍从 24 小时历史读取最新心跳，不校验心跳时效，12 小时前唯一一次 running 心跳仍显示健康。[历史窗口](../../hooks/connectors/use-adapter-health.ts#L98) · [就绪判定](../../lib/connectors/delegation-readiness.ts#L119) |
+
+真实 IM、第三方账号授权和工具调用、手机配对与常驻 Host 断网、休眠、重启仍待按 V6 验收。首次 58 个测试套件的断言全部通过，退出阶段挂起，单独记录为 X12。用 `--detectOpenHandles --forceExit` 复跑 12 个核心套件，631 个用例通过，命令退出 0，未定位首次运行挂起的句柄。
+
+- [58 套件命令](../../.cache/personal-assistant-recheck-20261130.C7WsYm/command.txt) · [日志](../../.cache/personal-assistant-recheck-20261130.C7WsYm/regressions.log)
+- [12 个核心套件复跑日志](../../.cache/personal-assistant-recheck-20261130.C7WsYm/focused.log)
+- [4 个观察用例脚本](../../.cache/personal-assistant-recheck-20261130.C7WsYm/observations.mjs) · [日志](../../.cache/personal-assistant-recheck-20261130.C7WsYm/observations-final.log)
+
 ## Outcome
 
 | ID  | Signal                                                     | How / when measured                                                          | Result                                                             | Status  |
@@ -555,6 +578,7 @@ V6 实机验收清单（真实 IM 平台、第三方 OAuth、手机配对与常�
 | M4  | 对 F1–F23 及 B1–B3 给出当前复查状态。                      | 2026-11-23 的源码与测试。                                                    | 16 项历史问题本地通过，7 项部分修复；B1 部分修复，B2/B3 本地通过。 | met     |
 | M5  | 复查尚未关闭的产品缺口和上轮测试失败。                     | 2026-11-26 的源码、51 套件及 4 个观察用例。                                  | F14 与 X11 本地通过，F2、F5–F9、B1 和 V6 继续跟踪。                | met     |
 | M6  | 闭环修复 F2、B1、F7、F6、F8、F9、F5 并验证回归与静态门禁。 | 2026-11-28 的源码、25 套件（807 用例）、i18n/module/TS/colocated-test 门禁。 | 全部 7 项产品缺口在本地回归闭环，V6 实机验收保留待执行。           | met     |
+| M7 | 基于最新本地代码独立复查原七项。 | 2026-11-30 的 58 套件断言和 4 个观察用例。 | F2、B1、F5 本地通过，F6/F7、F8、F9 继续跟踪。 | met |
 
 ## Sources
 

@@ -66,6 +66,7 @@ export function createImportAPI(pluginId: string): PluginImportAPI {
       const chatImporter: ChatImporter<T> = {
         format: `${pluginId}:${importer.format}`,
         label: importer.label,
+        ...(importer.extensions ? { extensions: importer.extensions } : {}),
         detect: importer.detect,
         parse: importer.parse,
       }

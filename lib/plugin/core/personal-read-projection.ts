@@ -121,8 +121,18 @@ export function withPluginPersonalReads<T extends object>(
   context: T,
   execution: () => { executionRunId?: string } = () => ({})
 ): T {
-  const wrap = (target: object, namespace: string): object =>
-    facade(target, (key) => {
+  const wrappedNamespaces = new WeakMap<object, Map<string, object>>()
+  const wrappedMethods = new WeakMap<object, Map<PropertyKey, { fn: unknown; wrapped: unknown }>>()
+  const wrap = (target: object, namespace: string): object => {
+    let byNs = wrappedNamespaces.get(target)
+    if (!byNs) {
+      byNs = new Map()
+      wrappedNamespaces.set(target, byNs)
+    }
+    const existingFacade = byNs.get(namespace)
+    if (existingFacade) return existingFacade
+
+    const created = facade(target, (key) => {
       const value: unknown = Reflect.get(target, key)
       if (
         value &&
@@ -135,7 +145,10 @@ export function withPluginPersonalReads<T extends object>(
         (namespace !== "agent" && !reads[namespace]?.includes(String(key)))
       )
         return value
-      return (...args: unknown[]) => {
+      let methodMap = wrappedMethods.get(target)
+      const cached = methodMap?.get(key)
+      if (cached && cached.fn === value) return cached.wrapped
+      const wrappedFn = (...args: unknown[]) => {
         const messageRead =
           (namespace === "session" && ["getMessages", "onMessagesChange"].includes(String(key))) ||
           (namespace === "handle" && key === "history")
@@ -238,7 +251,16 @@ export function withPluginPersonalReads<T extends object>(
         }
         return result
       }
+      if (!methodMap) {
+        methodMap = new Map()
+        wrappedMethods.set(target, methodMap)
+      }
+      methodMap.set(key, { fn: value, wrapped: wrappedFn })
+      return wrappedFn
     })
+    byNs.set(namespace, created)
+    return created
+  }
   return facade(context, (key) => {
     const value: unknown = Reflect.get(context, key)
     return value && typeof value === "object" && (String(key) === "agent" || reads[String(key)])

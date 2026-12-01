@@ -151,8 +151,25 @@ export function createDocumentSync(deps: DocumentSyncDependencies): DocumentSync
    * one instead of queueing behind it, so a busy host only gets the latest.
    */
   const waitingEditors = new Map<string, { payload: unknown }>()
+  /**
+   * Per host and URI, a documentChanged report still waiting at the end of
+   * its queue. Rapid typing coalesces intermediate full-document payloads so
+   * a busy host jumps straight to the latest version.
+   */
+  const waitingDocChanges = new Map<string, { payload: unknown }>()
   /** Per host, the documents only it sees, oldest first. */
   const detachedByHost = new Map<string, Map<string, SyncedDocument>>()
+
+  function clearWaitingDocChanges(pluginId: string, uri?: string): void {
+    const prefix = `${pluginId}\0`
+    if (uri !== undefined) {
+      waitingDocChanges.delete(`${prefix}${uri}`)
+      return
+    }
+    for (const key of waitingDocChanges.keys()) {
+      if (key.startsWith(prefix)) waitingDocChanges.delete(key)
+    }
+  }
 
   function enqueue(pluginId: string, method: string, payload: unknown): Promise<void> {
     const waiting = waitingEditors.get(pluginId)
@@ -160,13 +177,39 @@ export function createDocumentSync(deps: DocumentSyncDependencies): DocumentSync
       waiting.payload = payload
       return queues.get(pluginId)!.then(() => undefined)
     }
+    const docUri =
+      method === "workspace:documentChanged" &&
+      payload &&
+      typeof payload === "object" &&
+      typeof (payload as { uri?: unknown }).uri === "string"
+        ? (payload as { uri: string }).uri
+        : null
+    const docKey = docUri !== null ? `${pluginId}\0${docUri}` : null
+    if (docKey !== null) {
+      const waitingDoc = waitingDocChanges.get(docKey)
+      if (waitingDoc) {
+        waitingDoc.payload = payload
+        return queues.get(pluginId)!.then(() => undefined)
+      }
+    }
     const entry = { payload }
-    if (method === "window:editorsChanged") waitingEditors.set(pluginId, entry)
-    else waitingEditors.delete(pluginId)
+    if (method === "window:editorsChanged") {
+      waitingEditors.set(pluginId, entry)
+    } else {
+      waitingEditors.delete(pluginId)
+      if (docKey !== null) {
+        waitingDocChanges.set(docKey, entry)
+      } else {
+        clearWaitingDocChanges(pluginId)
+      }
+    }
     const previous = queues.get(pluginId) ?? Promise.resolve()
     const next = previous
       .then(() => {
         if (waitingEditors.get(pluginId) === entry) waitingEditors.delete(pluginId)
+        if (docKey !== null && waitingDocChanges.get(docKey) === entry) {
+          waitingDocChanges.delete(docKey)
+        }
         return deps.send(pluginId, method, entry.payload)
       })
       .catch((error: unknown) => {
@@ -337,6 +380,7 @@ export function createDocumentSync(deps: DocumentSyncDependencies): DocumentSync
     forget(pluginId) {
       queues.delete(pluginId)
       waitingEditors.delete(pluginId)
+      clearWaitingDocChanges(pluginId)
       detachedByHost.delete(pluginId)
     },
     openDocuments() {
@@ -403,6 +447,7 @@ export function createDocumentSync(deps: DocumentSyncDependencies): DocumentSync
       editorUris.clear()
       queues.clear()
       waitingEditors.clear()
+      waitingDocChanges.clear()
       detachedByHost.clear()
     },
   }

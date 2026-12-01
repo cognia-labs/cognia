@@ -56,6 +56,10 @@ describe("PluginLoader frontendImporter seam", () => {
 
     await loader.importEntry("/abs/plugins/p/secondary.js", "p", "/abs/plugins/p")
 
-    expect(frontendImporter).toHaveBeenCalledWith("/abs/plugins/p/secondary.js", "p")
+    expect(frontendImporter).toHaveBeenCalledWith(
+      "/abs/plugins/p/secondary.js",
+      "p",
+      expect.any(Function)
+    )
   })
 })

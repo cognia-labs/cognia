@@ -35,7 +35,7 @@ afterEach(() => {
 
 describe("shouldTracePluginApiCall", () => {
   it("traces every call from a runtime that crosses a process boundary", () => {
-    for (const runtime of ["python", "wasm", "vscode"] as const) {
+    for (const runtime of ["python", "wasm", "vscode", "node"] as const) {
       expect(shouldTracePluginApiCall(audit({ runtime }))).toBe(true)
     }
   })

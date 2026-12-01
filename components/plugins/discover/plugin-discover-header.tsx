@@ -26,7 +26,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { isVscodeHostAvailable } from "@/lib/plugin/core/vscode-loader"
 import {
   curationAnswerableBy,
@@ -125,22 +125,18 @@ export function PluginDiscoverHeader({ layout }: PluginDiscoverHeaderProps = {})
             curationSelect
           ) : (
             // A disabled trigger swallows pointer events, so the tooltip
-            // trigger has to wrap it rather than be it.
-            // Self-contained provider: the app mounts one in
-            // `app/layout.tsx`, but this header is rendered by stories and
-            // unit tests that have no layout above them.
-            <TooltipProvider delayDuration={150}>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <span className="inline-flex" data-testid="plugin-discover-curation-blocked">
-                    {curationSelect}
-                  </span>
-                </TooltipTrigger>
-                <TooltipContent>
-                  <p className="max-w-64 text-xs">{t("curationUnavailable")}</p>
-                </TooltipContent>
-              </Tooltip>
-            </TooltipProvider>
+            // trigger has to wrap it rather than be it. Reuses the global
+            // TooltipProvider mounted in app-runtime.tsx.
+            <Tooltip delayDuration={150}>
+              <TooltipTrigger asChild>
+                <span className="inline-flex" data-testid="plugin-discover-curation-blocked">
+                  {curationSelect}
+                </span>
+              </TooltipTrigger>
+              <TooltipContent>
+                <p className="max-w-64 text-xs">{t("curationUnavailable")}</p>
+              </TooltipContent>
+            </Tooltip>
           )}
         </>
       }

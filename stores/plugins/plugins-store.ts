@@ -33,7 +33,7 @@
 
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
-import { persistLocalStorage } from "@/stores/persist-storage"
+import { persistCoalescedLocalStorage } from "@/stores/persist-storage"
 
 // `agent-packages` is the Pi package manager (ADR-0119). It is a section of
 // /plugins rather than a page of its own because it answers the same question
@@ -432,7 +432,7 @@ export const usePluginsStore = create<PluginsStoreState>()(
     {
       name: "plugins-ui-prefs",
       version: 1,
-      storage: persistLocalStorage(),
+      storage: persistCoalescedLocalStorage(),
       // Only `listViewMode` survives reloads. Everything else is ephemeral UI
       // state and should reset every session.
       partialize: (s) => ({ listViewMode: s.listViewMode }),

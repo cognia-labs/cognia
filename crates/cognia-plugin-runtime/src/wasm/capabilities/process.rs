@@ -143,10 +143,15 @@ pub async fn execute(
             "process stdin exceeds 4 MiB",
         ));
     }
+    // Always bound stdout/stderr so an untrusted subprocess cannot OOM the host.
+    // The newer stdin-capable operation caps at MAX_OUTPUT_BYTES (8 MiB); the
+    // legacy null-stdin path keeps a higher 64 MiB hard ceiling for backward
+    // compatibility while still preventing unbounded heap growth.
+    const MAX_LEGACY_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
     let output_limit = if input.is_some() {
         MAX_OUTPUT_BYTES
     } else {
-        usize::MAX
+        MAX_LEGACY_OUTPUT_BYTES
     };
     let cancellation = state.process_cancel.clone();
     let live_grants = state.process_grants.clone();

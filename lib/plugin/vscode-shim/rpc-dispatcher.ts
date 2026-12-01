@@ -63,7 +63,26 @@ interface RuntimeEventEnvelope {
 }
 
 const handlers = new Map<string, RpcHandler>()
-const subscriptions = new Map<string, { generation?: string; dispose: () => void }>()
+const subscriptions = new Map<
+  string,
+  { generation?: string | (() => string | undefined); dispose: () => void }
+>()
+
+let cachedPersonalEgress: Promise<{
+  runPersonalEgressOperation: typeof import("@/lib/execution/personal-egress").runPersonalEgressOperation
+  PERSONAL_EGRESS_DENIAL: typeof import("@cognia/plugin-contract/types/execution/personal-egress").PERSONAL_EGRESS_DENIAL
+}> | null = null
+
+function loadPersonalEgress() {
+  cachedPersonalEgress ??= Promise.all([
+    import("@/lib/execution/personal-egress"),
+    import("@cognia/plugin-contract/types/execution/personal-egress"),
+  ]).then(([egress, contract]) => ({
+    runPersonalEgressOperation: egress.runPersonalEgressOperation,
+    PERSONAL_EGRESS_DENIAL: contract.PERSONAL_EGRESS_DENIAL,
+  }))
+  return cachedPersonalEgress
+}
 
 let sendResponseImpl: SendResponseFn | null = null
 let listenImpl: ListenFn | null = null
@@ -143,7 +162,7 @@ export function vscodeRpcEventName(pluginId: string): string {
  */
 export async function subscribeToVscodeEvents(
   pluginId: string,
-  generation?: string
+  generation?: string | (() => string | undefined)
 ): Promise<() => void> {
   if (!listenImpl) {
     throw new Error(
@@ -164,14 +183,15 @@ export async function subscribeToVscodeEvents(
       dispatcherLogger.warn("dropping VS Code event without a runtime envelope", { pluginId })
       return
     }
+    const expectedGeneration = typeof generation === "function" ? generation() : generation
     if (
       typeof envelope.generation !== "string" ||
       typeof envelope.rawFrame !== "string" ||
-      (generation !== undefined && envelope.generation !== generation)
+      (expectedGeneration !== undefined && envelope.generation !== expectedGeneration)
     ) {
       dispatcherLogger.warn("dropping stale VS Code runtime event", {
         pluginId,
-        expectedGeneration: generation,
+        expectedGeneration,
         receivedGeneration: envelope.generation,
       })
       return
@@ -328,9 +348,7 @@ async function sendGuestResponse(
   const send = sendResponseImpl
   if (!send) return
   const source = pluginExecutionContext(pluginId) ?? pluginDispatchContext(pluginId)
-  const { runPersonalEgressOperation } = await import("@/lib/execution/personal-egress")
-  const { PERSONAL_EGRESS_DENIAL } =
-    await import("@cognia/plugin-contract/types/execution/personal-egress")
+  const { runPersonalEgressOperation, PERSONAL_EGRESS_DENIAL } = await loadPersonalEgress()
   try {
     await runPersonalEgressOperation(source, async () =>
       send(pluginId, generation, JSON.stringify(frame))

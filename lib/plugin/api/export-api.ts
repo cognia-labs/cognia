@@ -102,7 +102,31 @@ export function createExportAPI(pluginId: string): PluginExportAPI {
           return { success: false, error: "Session not found" }
         }
 
-        const messages = await messageRepository.getBySessionId(sessionId)
+        const messages = await (async () => {
+          const { historyReferencesLiveOnHost } =
+            await import("@/lib/chat/mentions/host-references")
+          const { getSessionHistoryMode } = await import("@/lib/sync/session-history")
+          if (historyReferencesLiveOnHost() && getSessionHistoryMode(sessionId) !== "local") {
+            const { resolveAuthoritativeSessionMessages } =
+              await import("@/lib/export/resolve-session-messages")
+            const asChatSession: ChatSession = {
+              ...(session as unknown as ChatSession),
+              createdAt:
+                session.createdAt instanceof Date
+                  ? session.createdAt.getTime()
+                  : Number(session.createdAt ?? 0),
+              updatedAt:
+                session.updatedAt instanceof Date
+                  ? session.updatedAt.getTime()
+                  : Number(session.updatedAt ?? 0),
+            }
+            const resolved = await resolveAuthoritativeSessionMessages(asChatSession)
+            return resolved.messages as unknown as Awaited<
+              ReturnType<typeof messageRepository.getBySessionId>
+            >
+          }
+          return messageRepository.getBySessionId(sessionId)
+        })()
         const exportedAt = new Date()
 
         const exportData: ExportData = {
@@ -316,72 +340,90 @@ async function performExport(
     }
   }
 
+  const { visibleThread } = await import("@/lib/chat/branch-visibility")
+  const activeWriterMessages =
+    writerSession && writerMessages
+      ? visibleThread(writerMessages, writerSession.activeBranchByGroup ?? {})
+      : writerMessages
+
   switch (format) {
     case "markdown":
-      if (!writerSession || !writerMessages) {
+      if (!writerSession || !activeWriterMessages) {
         return { success: false, error: "Session and messages required for markdown export" }
       }
       content = exportToRichMarkdown({
         session: writerSession,
-        messages: writerMessages,
+        messages: activeWriterMessages,
         exportedAt: data.exportedAt,
         labels: await loadExportLabels(),
         includeMetadata: restOptions.includeMetadata,
+        includeTimestamps: restOptions.showTimestamps,
+        includeTokens: restOptions.showTokens,
       })
       mimeType = "text/markdown"
       extension = "md"
       break
 
     case "json":
-      if (!writerSession || !writerMessages) {
+      if (!writerSession || !activeWriterMessages) {
         return { success: false, error: "Session and messages required for JSON export" }
       }
       content = exportToRichJSON({
         session: writerSession,
-        messages: writerMessages,
+        messages: activeWriterMessages,
         exportedAt: data.exportedAt,
+        includeMetadata: restOptions.includeMetadata,
+        includeTimestamps: restOptions.showTimestamps,
+        includeTokens: restOptions.showTokens,
       })
       mimeType = "application/json"
       extension = "json"
       break
 
     case "html":
-      if (!writerSession || !writerMessages) {
+      if (!writerSession || !activeWriterMessages) {
         return { success: false, error: "Session and messages required for HTML export" }
       }
       content = exportToHTML({
         session: writerSession,
-        messages: writerMessages,
+        messages: activeWriterMessages,
         exportedAt: data.exportedAt,
         labels: await loadExportLabels(),
+        includeMetadata: restOptions.includeMetadata,
+        includeTimestamps: restOptions.showTimestamps,
+        includeTokens: restOptions.showTokens,
       })
       mimeType = "text/html"
       extension = "html"
       break
 
     case "animated-html":
-      if (!writerSession || !writerMessages) {
+      if (!writerSession || !activeWriterMessages) {
         return { success: false, error: "Session and messages required for animated HTML export" }
       }
       content = exportToAnimatedHTML({
         session: writerSession,
-        messages: writerMessages,
+        messages: activeWriterMessages,
         exportedAt: data.exportedAt,
         labels: await loadExportLabels(),
+        includeMetadata: restOptions.includeMetadata,
+        includeTimestamps: restOptions.showTimestamps,
+        includeTokens: restOptions.showTokens,
       })
       mimeType = "text/html"
       extension = "html"
       break
 
     case "text":
-      if (!writerSession || !writerMessages) {
+      if (!writerSession || !activeWriterMessages) {
         return { success: false, error: "Session and messages required for text export" }
       }
       content = exportToPlainText({
         session: writerSession,
-        messages: writerMessages,
+        messages: activeWriterMessages,
         exportedAt: data.exportedAt,
         labels: await loadExportLabels(),
+        includeTimestamps: restOptions.showTimestamps,
       })
       mimeType = "text/plain"
       extension = "txt"

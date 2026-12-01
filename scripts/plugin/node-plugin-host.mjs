@@ -315,6 +315,12 @@ async function main() {
       bridge?.reply(frame)
       return
     }
+    if (frame.type === "releaseCallback") {
+      if (typeof frame.callbackId === "string") {
+        bridge?.callbacks.delete(frame.callbackId)
+      }
+      return
+    }
     const id = frame.id
     try {
       if (frame.type === "activate") {
@@ -348,6 +354,7 @@ async function main() {
         if (!bridge || deactivating) throw new Error("Node plugin is not active")
         deactivating = true
         await bridge.run(id, () => definition?.deactivate?.(bridge.context), 5_000)
+        bridge.callbacks.clear()
         activated = false
         deactivating = false
         send({ type: "result", id, value: { $undefined: true } })

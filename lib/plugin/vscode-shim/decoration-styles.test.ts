@@ -88,4 +88,15 @@ describe("decoration styles", () => {
     removeDecorationCss("a")
     expect(element?.textContent).toBe(".b {}")
   })
+
+  it("drops unsafe CSS injection values from decoration options", () => {
+    const built = buildDecorationStyles("safe", {
+      color: "red; } body { display: none; } .x {",
+      backgroundColor: "url(https://evil.example/leak)",
+      border: "1px solid #00f",
+    })
+    expect(built.css).not.toContain("display: none")
+    expect(built.css).not.toContain("evil.example")
+    expect(built.css).toContain("border: 1px solid #00f;")
+  })
 })

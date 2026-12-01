@@ -146,17 +146,26 @@ function defaultDeps(): PiPackageOperationDeps {
 }
 
 /**
- * POSIX `find` in the package directory (desktop only, like the marker
- * probe). Windows npm writes `.cmd` shims rather than links, so it is skipped
- * there.
+ * Locate the first symbolic link or NTFS junction inside `dir` (desktop only).
+ * POSIX uses `find . -type l -print -quit` to stop at the very first hit;
+ * Windows uses `dir /AL /S /B` to detect both symlinks and junctions.
  */
 async function defaultFindSymlink(dir: string): Promise<string | null> {
   const [{ executeShell }, { detectOsFamily }] = await Promise.all([
     import("@/lib/shell/exec"),
     import("@/lib/platform/os"),
   ])
-  if (detectOsFamily() === "windows") return null
-  const result = await executeShell("find . -type l -print", dir, 60)
+  if (detectOsFamily() === "windows") {
+    const result = await executeShell("dir /AL /S /B", dir, 60)
+    if (result.timedOut) throw new Error("symlink probe timed out")
+    // `dir /AL` exits 1 with empty stdout when no reparse points exist.
+    const first = result.stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find((line) => line.length > 0)
+    return first ?? null
+  }
+  const result = await executeShell("find . -type l -print -quit", dir, 60)
   if (result.timedOut || result.exitCode !== 0) {
     throw new Error(`symlink probe exited ${result.exitCode ?? "?"}`)
   }

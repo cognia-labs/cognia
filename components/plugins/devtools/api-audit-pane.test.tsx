@@ -145,4 +145,15 @@ describe("ApiAuditPane", () => {
     await userEvent.click(screen.getByTestId("api-audit-clear"))
     expect(screen.getByTestId("api-audit-empty")).toBeInTheDocument()
   })
+
+  it("virtualizes large audit rings instead of mounting all rows", () => {
+    for (let i = 0; i < 200; i += 1) {
+      recordPluginApiAudit(event({ methodId: `call.${i}` }))
+    }
+    const { container } = renderPane()
+    const dataRows = container.querySelectorAll("tbody tr[data-outcome]")
+    expect(dataRows.length).toBeGreaterThan(0)
+    expect(dataRows.length).toBeLessThan(60)
+    expect(dataRows[0]).toHaveTextContent("call.199")
+  })
 })

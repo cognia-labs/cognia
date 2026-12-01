@@ -12,5 +12,6 @@
   "filterPermissionLabel": "Permission",
   "filterPluginAll": "All plugins",
   "filterPluginLabel": "Plugin",
+  "showMore": "Show more ({shown} / {total})",
   "title": "Audit log"
 }

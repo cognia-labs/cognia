@@ -58,6 +58,7 @@ export function firePluginContextMenuItem(
   entry: PluginContextMenuEntry,
   context: ContextMenuClickContext
 ): void {
+  if (typeof window === "undefined") return
   if (isContextMenuItemDisabled(entry, context)) return
   window.dispatchEvent(
     new CustomEvent<ContextMenuClickContext>(`plugin-context-menu:${entry.id}`, {

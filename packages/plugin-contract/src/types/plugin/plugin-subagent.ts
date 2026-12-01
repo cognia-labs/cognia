@@ -114,6 +114,13 @@ export interface PluginSubagentDef {
    */
   mcpServerIds?: string[]
   /**
+   * Explicit skill ids/slugs preloaded for this subagent. Subagents are
+   * isolated-by-default and inherit zero parent skills unless declared here.
+   */
+  skillIds?: string[]
+  /** Alias for {@link skillIds} matching Claude Code / markdown agent `skills:`. */
+  skills?: string[]
+  /**
    * Opt this subagent into nested dispatch — i.e. when it runs, expose the
    * `dispatch_agent` tool so it can itself dispatch further subagents (up to the
    * effective depth cap). Default `false`: a subagent is a leaf unless it opts

@@ -40,6 +40,8 @@ export interface HostSupervisorDependencies {
   restart(pluginId: string): Promise<void>
   /** Mark the plugin errored (`null` clears it). */
   setError(pluginId: string, message: string | null): void
+  /** Clean up stale extension registrations after restart exhaustion. */
+  onCrashed?(pluginId: string): void
   now(): number
   setTimer(callback: () => void, delayMs: number): unknown
   clearTimer(handle: unknown): void
@@ -66,6 +68,7 @@ export function createHostSupervisor(deps: HostSupervisorDependencies) {
   function fail(pluginId: string, exit: VscodeHostExit, restarts: number): void {
     if (restarts >= MAX_RESTARTS) {
       states.set(pluginId, { status: "crashed", restarts, lastExit: exit })
+      deps.onCrashed?.(pluginId)
       deps.setError(
         pluginId,
         `The VS Code extension host stopped with ${describeExit(exit)} and was restarted ${MAX_RESTARTS} times; it stays stopped until the plugin is enabled again.`
@@ -172,6 +175,14 @@ export function getVscodeHostSupervisor(): HostSupervisor {
           usePluginStore.getState().setPluginError(pluginId, message)
         }
       })
+    },
+    onCrashed: (pluginId) => {
+      void import("./monaco-bridge")
+        .then(({ unregisterByExtension }) => unregisterByExtension(pluginId))
+        .catch(() => undefined)
+      void import("./webview-handlers")
+        .then(({ clearVscodeWebviewsForPlugin }) => clearVscodeWebviewsForPlugin(pluginId))
+        .catch(() => undefined)
     },
     now: () => Date.now(),
     setTimer: (callback, delayMs) => setTimeout(callback, delayMs),

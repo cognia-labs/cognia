@@ -10,9 +10,14 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { getExtensionRevision, subscribeExtensionChanges } from "@/lib/plugin/api/extension-api"
 import {
+  getContextKeyRevision,
+  subscribeContextKeys,
+} from "@/lib/plugin/context-keys/context-key-store"
+import {
   getExtensionPointFormFactor,
   type CanonicalExtensionPoint,
 } from "@/lib/plugin/contracts/plugin-points"
+import { useLazySlotActivation } from "./plugin-extension-slot"
 
 const EMPTY_FAILED_IDS: ReadonlySet<string> = new Set()
 
@@ -58,6 +63,10 @@ export function PluginExtensionSlotWithOverflow({
   compact = false,
 }: Props) {
   useSyncExternalStore(subscribeExtensionChanges, getExtensionRevision, () => 0)
+  // Re-render when context keys flip so `when`-gated extensions update live.
+  useSyncExternalStore(subscribeContextKeys, getContextKeyRevision, () => 0)
+  // Trigger `onView:<point>` lazy activation just like `PluginExtensionSlot`.
+  useLazySlotActivation(point)
   const [failedIds, setFailedIds] = useState<ReadonlySet<string>>(EMPTY_FAILED_IDS)
 
   const ordered = useSurfaceProjections(point, context)

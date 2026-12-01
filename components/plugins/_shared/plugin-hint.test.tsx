@@ -4,6 +4,7 @@
 
 import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { TooltipProvider } from "@/components/ui/tooltip"
 
 jest.mock("@/hooks/ui/use-pointer", () => ({
   useHasHover: jest.fn(() => false),
@@ -45,9 +46,11 @@ describe("PluginHint", () => {
     ;(useHasHover as jest.Mock).mockReturnValue(true)
     const user = userEvent.setup()
     render(
-      <PluginHint label="Why" content="Because the desktop runs it.">
-        ?
-      </PluginHint>
+      <TooltipProvider>
+        <PluginHint label="Why" content="Because the desktop runs it.">
+          ?
+        </PluginHint>
+      </TooltipProvider>
     )
     await user.tab()
     expect(screen.getByRole("button", { name: "Why" })).toHaveFocus()

@@ -8,7 +8,8 @@
  * address or a key in a file the plugin read is never put on screen as is.
  */
 
-import { Fragment, useMemo, useState } from "react"
+import { Fragment, useMemo, useRef, useState } from "react"
+import { useVirtualizer } from "@tanstack/react-virtual"
 import { useTranslations } from "next-intl"
 import { redactText } from "@cognia/redact"
 
@@ -45,10 +46,14 @@ function time(atMs: number): string {
   return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.${pad(date.getMilliseconds(), 3)}`
 }
 
+const VIRTUALIZE_THRESHOLD = 60
+const VIRTUALIZE_FALLBACK_WINDOW = 30
+
 export function BrokerTraceTable({ rows, includePayloads, error }: BrokerTraceTableProps) {
   const t = useTranslations("plugins.devtools.managedIde.trace")
   const [filter, setFilter] = useState("")
   const [open, setOpen] = useState<number | null>(null)
+  const scrollContainerRef = useRef<HTMLDivElement>(null)
 
   const visible = useMemo(() => {
     const needle = filter.trim().toLowerCase()
@@ -62,6 +67,28 @@ export function BrokerTraceTable({ rows, includePayloads, error }: BrokerTraceTa
     // Newest first: the frame you just caused is the one you are looking for.
     return [...matching].reverse()
   }, [rows, filter])
+
+  const shouldVirtualize = visible.length > VIRTUALIZE_THRESHOLD
+  // TanStack Virtual's useVirtualizer returns non-memoizable functions by design.
+  // eslint-disable-next-line react-hooks/incompatible-library
+  const virtualizer = useVirtualizer({
+    count: shouldVirtualize ? visible.length : 0,
+    getScrollElement: () => scrollContainerRef.current,
+    estimateSize: () => 36,
+    overscan: 8,
+    initialRect: { width: 800, height: 420 },
+  })
+  const virtualItems = shouldVirtualize ? virtualizer.getVirtualItems() : []
+  const topPadding = virtualItems.length > 0 ? virtualItems[0].start : 0
+  const bottomPadding =
+    virtualItems.length > 0
+      ? Math.max(0, virtualizer.getTotalSize() - virtualItems[virtualItems.length - 1].end)
+      : 0
+  const renderedRows = shouldVirtualize
+    ? virtualItems.length > 0
+      ? virtualItems.map((item) => visible[item.index])
+      : visible.slice(0, VIRTUALIZE_FALLBACK_WINDOW)
+    : visible
 
   return (
     <div className="space-y-2" data-testid="managed-ide-trace">
@@ -84,7 +111,7 @@ export function BrokerTraceTable({ rows, includePayloads, error }: BrokerTraceTa
       ) : visible.length === 0 ? (
         <p className="text-xs text-muted-foreground">{t("noMatch")}</p>
       ) : (
-        <div className="max-h-[420px] overflow-auto rounded-md border">
+        <div ref={scrollContainerRef} className="max-h-[420px] overflow-auto rounded-md border">
           <Table className="text-xs">
             <TableHeader>
               <TableRow>
@@ -99,7 +126,12 @@ export function BrokerTraceTable({ rows, includePayloads, error }: BrokerTraceTa
               </TableRow>
             </TableHeader>
             <TableBody>
-              {visible.map((row) => {
+              {topPadding > 0 && (
+                <TableRow aria-hidden="true" className="border-0 hover:bg-transparent">
+                  <TableCell colSpan={8} className="p-0" style={{ height: topPadding }} />
+                </TableRow>
+              )}
+              {renderedRows.map((row) => {
                 const payload =
                   open === row.seq ? displayPayload(row.payload, includePayloads) : null
                 return (
@@ -161,6 +193,11 @@ export function BrokerTraceTable({ rows, includePayloads, error }: BrokerTraceTa
                   </Fragment>
                 )
               })}
+              {bottomPadding > 0 && (
+                <TableRow aria-hidden="true" className="border-0 hover:bg-transparent">
+                  <TableCell colSpan={8} className="p-0" style={{ height: bottomPadding }} />
+                </TableRow>
+              )}
             </TableBody>
           </Table>
         </div>

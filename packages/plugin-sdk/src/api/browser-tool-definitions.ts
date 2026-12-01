@@ -110,10 +110,15 @@ export const BROWSER_TOOL_DEFINITIONS = {
   browser_snapshot: def({
     name: "browser_snapshot",
     description:
-      "Capture the accessibility-tree snapshot of the page. Returns ref'd nodes (incl. shadow-DOM and same-origin iframe nodes); prefer this over a screenshot. Pass includeText:true to also surface salient non-interactive text (headings, list items, etc.).",
+      'Capture the accessibility-tree snapshot of the page. Returns ref\'d nodes (incl. shadow-DOM and same-origin iframe nodes); prefer this over a screenshot. Pass includeText:true to also surface salient non-interactive text (headings, list items, etc.), viewportOnly:true to clip off-screen nodes, format:"yaml" for compact indented ARIA YAML (~60-80% fewer tokens), and diff:true (with format:"yaml") to return only changes since the previous snapshot.',
     parametersSchema: {
       type: "object",
-      properties: { includeText: { type: "boolean" } },
+      properties: {
+        includeText: { type: "boolean" },
+        viewportOnly: { type: "boolean" },
+        format: { type: "string", enum: ["json", "yaml"] },
+        diff: { type: "boolean" },
+      },
     },
   }),
   browser_annotate: def({
@@ -178,6 +183,22 @@ export const BROWSER_TOOL_DEFINITIONS = {
   browser_double_click: submitting(
     refTool("browser_double_click", "Double-click the element with the given ref.")
   ),
+  browser_act_at: submitting({
+    name: "browser_act_at",
+    description:
+      "Coordinate-based fallback for canvas, WebGL, SVG, or visual Set-of-Mark targets that lack an accessibility ref: click, double_click, or hover at viewport CSS pixels (x, y). Prefer browser_click/browser_hover with a ref whenever available.",
+    parametersSchema: {
+      type: "object",
+      properties: {
+        x: { type: "number" },
+        y: { type: "number" },
+        action: { type: "string", enum: ["click", "double_click", "hover"] },
+        button: { type: "string", enum: ["left", "middle", "right"] },
+        modifiers: { type: "array", items: { type: "string" } },
+      },
+      required: ["x", "y"],
+    },
+  }),
   browser_type: submitting(
     refTool("browser_type", "Type text into the ref'd field.", {
       text: { type: "string" },
@@ -249,12 +270,13 @@ export const BROWSER_TOOL_DEFINITIONS = {
   browser_screenshot: def({
     name: "browser_screenshot",
     description:
-      "Capture the current page as an image the model can see (vision fallback — prefer browser_snapshot for structure). Scoped (fullPage / element) captures need a Chromium backend (local or cloud).",
+      "Capture the current page as an image the model can see (vision fallback — prefer browser_snapshot for structure). Pass annotate:true to draw Set-of-Mark ref badges on visible interactive elements so you can pair visual layout with exact refs. Scoped (fullPage / element) captures need a Chromium backend (local or cloud).",
     parametersSchema: {
       type: "object",
       properties: {
         scope: { type: "string", enum: ["viewport", "fullPage", "element"] },
         ref: { type: "string" },
+        annotate: { type: "boolean" },
       },
     },
   }),

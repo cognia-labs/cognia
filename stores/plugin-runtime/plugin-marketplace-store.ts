@@ -7,7 +7,7 @@
 
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
-import { persistLocalStorage } from "@/stores/persist-storage"
+import { persistCoalescedLocalStorage } from "@/stores/persist-storage"
 import type { PluginSource } from "@/types/plugin"
 import type {
   InstallProgressInfo,
@@ -636,7 +636,7 @@ export const usePluginMarketplaceStore = create<PluginMarketplaceState>()(
     {
       name: "cognia-plugin-marketplace",
       version: 3,
-      storage: persistLocalStorage(),
+      storage: persistCoalescedLocalStorage({ skipShallowEqual: true }),
       partialize: (state) => ({
         favorites: state.favorites,
         recentlyViewed: state.recentlyViewed,

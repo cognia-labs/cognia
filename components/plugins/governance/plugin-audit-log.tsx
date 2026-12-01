@@ -36,6 +36,7 @@ import type { PermissionAuditEntry } from "@/lib/plugin/security/permission-guar
 import { AuditLogEntry } from "../audit-log-entry"
 
 const ALL = "__all__"
+const AUDIT_PAGE_SIZE = 50
 
 function entriesToCsv(entries: PermissionAuditEntry[]): string {
   const header = "timestamp,pluginId,permission,action,allowed,context"
@@ -68,6 +69,13 @@ export function PluginAuditLog() {
   const { all } = usePlugins()
   const [pluginFilter, setPluginFilter] = useState<string>(ALL)
   const [permissionFilter, setPermissionFilter] = useState<string>(ALL)
+  const [visibleCount, setVisibleCount] = useState<number>(AUDIT_PAGE_SIZE)
+  const filterKey = `${pluginFilter}|${permissionFilter}`
+  const [trackedFilterKey, setTrackedFilterKey] = useState<string>(filterKey)
+  if (trackedFilterKey !== filterKey) {
+    setTrackedFilterKey(filterKey)
+    setVisibleCount(AUDIT_PAGE_SIZE)
+  }
 
   /** id → the name the Library shows, for every installed plugin. */
   const nameById = useMemo(() => {
@@ -171,16 +179,34 @@ export function PluginAuditLog() {
       {filtered.length === 0 ? (
         <p className="border-t py-3 text-xs text-muted-foreground">{t("empty")}</p>
       ) : (
-        <ul className="divide-y border-y" data-testid="plugin-audit-log-list">
-          {filtered.map((entry, idx) => (
-            <AuditLogEntry
-              key={`${entry.timestamp}-${idx}`}
-              entry={entry}
-              showPlugin
-              pluginName={nameById.get(entry.pluginId)}
-            />
-          ))}
-        </ul>
+        <>
+          <ul className="divide-y border-y" data-testid="plugin-audit-log-list">
+            {filtered.slice(0, visibleCount).map((entry, idx) => (
+              <AuditLogEntry
+                key={`${entry.timestamp}-${idx}`}
+                entry={entry}
+                showPlugin
+                pluginName={nameById.get(entry.pluginId)}
+              />
+            ))}
+          </ul>
+          {filtered.length > visibleCount && (
+            <div className="flex justify-center pt-1">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setVisibleCount((count) => count + AUDIT_PAGE_SIZE)}
+                data-testid="plugin-audit-show-more"
+              >
+                {t("showMore", {
+                  shown: Math.min(visibleCount, filtered.length),
+                  total: filtered.length,
+                })}
+              </Button>
+            </div>
+          )}
+        </>
       )}
     </div>
   )

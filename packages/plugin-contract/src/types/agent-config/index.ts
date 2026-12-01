@@ -558,6 +558,19 @@ export type SendOptions = {
    */
   mcpToolAllowlist?: Record<string, string[]>
   /**
+   * Per-server glob deny patterns (`*`, `?`, case-insensitive), keyed by the
+   * `mcpServers` map key with bare tool patterns. Enforced live by the sidecar
+   * on both dispatch rails so newly added server tools are covered even before
+   * capability rediscovery.
+   */
+  disallowedMcpToolPatterns?: Record<string, string[]>
+  /**
+   * Cached tool metadata from `mcpCapabilityCache`, keyed by `mcpServers` key.
+   * Allows the AI SDK sidecar rail to register lazy-connect stubs for deferred
+   * MCP servers at 0ms Turn-1 latency and dial on first invocation.
+   */
+  mcpCachedTools?: Record<string, McpCachedToolEntry[]>
+  /**
    * Run THIS turn's main thread AS the named subagent (its system prompt, tool
    * restrictions, and model). Must be a key present in {@link agents}. Equivalent
    * to Claude Code's `@agent` / `--agent`. Set by `resolveSendOptions` from the
@@ -649,6 +662,12 @@ export type SendOptions = {
    * ignore this field (the native Anthropic SDK) lose nothing.
    */
   dynamicSystemPrompt?: string
+  /**
+   * Per-turn volatile turn-level context (e.g., matched contextual skills or
+   * ephemeral attachments) delivered on the user-turn side so retained multi-turn
+   * sessions preserve their cached leading system prefix.
+   */
+  dynamicTurnContext?: string
   /**
    * Resolved conversation-compaction config for the sidecar. The renderer
    * resolves session ← character ← appSettings (`resolveSendOptions`) and
@@ -941,6 +960,8 @@ export type SendOptions = {
    * {@link AppSettings.toolSearchRuntime} / {@link Character.toolSearchRuntimeOverride}.
    */
   toolSearchEnabled?: boolean
+  /** 3-state deferred loading policy (`"auto" | "on" | "off"`). */
+  toolSearchMode?: ToolSearchMode
   /** MCP server names to keep always-resident when tool search is on. */
   alwaysLoadServers?: string[]
   /** Bare tool names to keep always-resident when tool search is on. */
@@ -1374,6 +1395,8 @@ export interface PermissionRequestEvent {
    * request" (`CapturePermissionDecision.forRequest`).
    */
   outbound?: PendingOutboundReview
+  /** Optional MCP ToolAnnotations hints for UX display only (never weakens permission policy). */
+  toolAnnotations?: McpToolAnnotations
 }
 
 /**
@@ -1453,6 +1476,18 @@ export interface PluginToolExecEvent {
 
 export function isPluginToolExecEvent(evt: ClaudeEvent): evt is PluginToolExecEvent {
   return evt.type === "plugin_tool_exec"
+}
+
+/** Emitted by the sidecar when an in-flight `plugin_tool_exec` waiter is drained/aborted. */
+export interface PluginToolCancelEvent {
+  type: "plugin_tool_cancel"
+  sessionId: string
+  toolUseId: string
+  reason?: string
+}
+
+export function isPluginToolCancelEvent(evt: ClaudeEvent): evt is PluginToolCancelEvent {
+  return evt.type === "plugin_tool_cancel"
 }
 
 export interface ProtocolAdapterCancelEvent {
@@ -1564,6 +1599,7 @@ export type RuntimeSessionStatus =
       transcriptInvalidationId?: string
       personalVisibilityDigest?: string
       featurePolicyKey?: string
+      surfaceDigest?: string
       active: boolean
     }
 
@@ -1784,6 +1820,8 @@ export type FeatureCallOperation =
   | "bedrock-discover"
   | "opencode-v2-discover"
   | "mcp-discover"
+  | "mcp-read-resource"
+  | "mcp-get-prompt"
   | "tool-host-start"
   | "tool-host-stop"
   | "tool-host-reply"
@@ -1877,6 +1915,11 @@ export interface FeatureCallRequest {
   model?: string
   credentials: FeatureCallCredentials
   mcpServer?: McpFeatureServer
+  /** `mcp-read-resource`: URI to read from `mcpServer`. */
+  mcpResourceUri?: string
+  /** `mcp-get-prompt`: prompt name and string arguments for `mcpServer`. */
+  mcpPromptName?: string
+  mcpPromptArgs?: Record<string, string>
   toolHost?: ToolHostControl
   /** Same protocol-adapter descriptor used by ordinary provider execution. */
   protocolAdapterSpec?: SendOptions["protocolAdapterSpec"]
@@ -1988,6 +2031,26 @@ export function isMcpLogEvent(evt: ClaudeEvent): evt is McpLogEvent {
 }
 
 /**
+ * Structured MCP runtime metric emitted from sidecar chat turns so the host's
+ * MCP Health tab reflects live sidecar connections, latency, tool calls, and
+ * circuit-breaker transitions rather than staying at zero.
+ */
+export interface McpMetricsEvent {
+  type: "mcp_metrics"
+  sessionId: string
+  ts: number
+  server: string
+  event: "connect" | "connect_error" | "tool_call" | "tool_error" | "circuit_open" | "tools_changed"
+  latencyMs?: number
+  toolName?: string
+  error?: string
+}
+
+export function isMcpMetricsEvent(evt: ClaudeEvent): evt is McpMetricsEvent {
+  return evt.type === "mcp_metrics"
+}
+
+/**
  * One finished span measured INSIDE the sidecar, handed back to the renderer.
  *
  * Sidecar spans previously existed only as OTLP, so a default install — which
@@ -2043,6 +2106,7 @@ export type ClaudeEvent =
   | SDKEventEnvelope
   | UsageHeadersEvent
   | PluginToolExecEvent
+  | PluginToolCancelEvent
   | ProtocolAdapterCancelEvent
   | ToolResultReviewEvent
   | CallReserveRequestEvent
@@ -2054,6 +2118,7 @@ export type ClaudeEvent =
   | FeatureCallEvent
   | ToolHostEvent
   | McpLogEvent
+  | McpMetricsEvent
   | AgentTraceSpanEvent
   | CapabilityErrorEvent
 
@@ -3637,8 +3702,19 @@ export interface ToolFilterConfig {
  * `resolveSendOptions` marks every in-process server `alwaysLoad` to reproduce
  * the legacy "everything resident" behaviour.
  */
+export type ToolSearchMode = "auto" | "on" | "off"
+
 export interface ToolSearchRuntimeConfig {
-  enabled: boolean
+  /**
+   * 3-state deferred loading mode (default `"auto"`):
+   * - `"auto"`: defer automatically when the tool surface exceeds thresholds or
+   *   provider caps, while letting Claude Agent SDK use its native deferral.
+   * - `"on"`: always defer non-pinned tools when deferral shrinks the request.
+   * - `"off"`: keep all tools resident up front (except when a provider hard cap forces deferral).
+   */
+  mode?: ToolSearchMode
+  /** Legacy boolean toggle retained for backward compatibility with saved settings. */
+  enabled?: boolean
   /** MCP server names kept always-resident (never deferred). */
   alwaysLoadServers?: string[]
   /** Bare tool names kept always-resident. */
@@ -4818,6 +4894,13 @@ export interface AppSettings {
    * disabled (legacy "all tools resident" behaviour).
    */
   toolSearchRuntime?: ToolSearchRuntimeConfig
+  /**
+   * When `true`, local external-agent MCP bridges expose Cognia's full built-in
+   * suite (`coreFiles`, `fileExtras`, `git`, `environment`) alongside native
+   * external tools. Default `false` deduplicates overlapping categories when the
+   * external agent already advertises native file/shell execution.
+   */
+  externalAgentBridgeFullBuiltins?: boolean
   /**
    * Anthropic API key. v1 stores the key in IndexedDB plaintext — the user is
    * told this in the settings UI. Future iterations should migrate to an OS
@@ -6223,6 +6306,8 @@ export interface AppSettings {
     lastSyncAt?: string
     /** ISO mtime of the newest remote snapshot the startup check has seen. */
     lastRemoteSeenAt?: string
+    /** Last observed server ETag for `latest.enc.cbk` (used for conflict detection). */
+    lastRemoteEtag?: string
     /**
      * Opt-in: persist the sync passphrase in the OS keyring so scheduled
      * uploads and the remote-newer check run unattended across restarts.
@@ -6828,6 +6913,24 @@ export interface McpSyncJob {
   lastError?: string
 }
 
+/** MCP ToolAnnotations hints (display/warning metadata only; never an authorization bypass). */
+export interface McpToolAnnotations {
+  title?: string
+  readOnlyHint?: boolean
+  destructiveHint?: boolean
+  idempotentHint?: boolean
+  openWorldHint?: boolean
+}
+
+/** Cached MCP tool metadata forwarded to sidecar for lazy deferred-server stubs. */
+export interface McpCachedToolEntry {
+  name: string
+  description?: string
+  inputSchema?: unknown
+  outputSchema?: unknown
+  annotations?: McpToolAnnotations
+}
+
 export interface McpCapabilityCacheRow {
   /** `${serverId}:${fingerprint}` */
   id: string
@@ -6839,6 +6942,7 @@ export interface McpCapabilityCacheRow {
     inputSchema?: unknown
     outputSchema?: unknown
     _meta?: Record<string, unknown>
+    annotations?: McpToolAnnotations
   }>
   resources: Array<{ uri: string; name?: string; description?: string; mimeType?: string }>
   prompts: Array<{
@@ -6937,6 +7041,8 @@ export interface PendingApproval {
    * denial list.
    */
   outbound?: PendingOutboundReview
+  /** Optional MCP ToolAnnotations hints for UX display only (never weakens permission policy). */
+  toolAnnotations?: McpToolAnnotations
 }
 
 // ---- Characters / Skills / Teams -----------------------------------------
@@ -7435,6 +7541,15 @@ export interface Skill {
   metadata?: Record<string, string>
   /** Whether the skill may appear in an implicit discovery catalog. */
   invocationPolicy?: "implicit" | "explicit"
+  /**
+   * Execution context mode (Agent Skills / Claude Code parity):
+   * - `"inline"` (default): instructions load into the active conversation.
+   * - `"fork"`: runs inside an isolated subagent so intermediate tool calls stay
+   *   out of the parent context and only the final output returns.
+   */
+  context?: "inline" | "fork"
+  /** Optional subagent role/type used when `context === "fork"`. */
+  agent?: string
   /** Unknown SKILL.md frontmatter retained for lossless round-trips. */
   frontmatterExtensions?: Record<string, unknown>
   /** Original Codex agents/openai.yaml text, retained until explicitly edited. */

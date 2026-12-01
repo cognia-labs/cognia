@@ -138,6 +138,11 @@ impl WasmLogBuffer {
         }
     }
 
+    /// Release all buffered log records owned by `plugin_id` on unload.
+    pub fn remove_plugin(&self, plugin_id: &str) {
+        self.plugins.lock().remove(plugin_id);
+    }
+
     /// Append one line. Returns the stored record, or `None` when the line
     /// came from an instance of a generation that is no longer current.
     pub fn record(

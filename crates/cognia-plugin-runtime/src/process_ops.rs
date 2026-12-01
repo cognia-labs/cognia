@@ -44,9 +44,22 @@ pub fn kill_all_tracked_processes_for_state(state: &PluginRuntimeState) {
     }
 }
 
+pub fn kill_plugin_processes_for_state(state: &PluginRuntimeState, plugin_id: &str) {
+    let process_ids: Vec<String> = state
+        .processes
+        .read()
+        .iter()
+        .filter(|(_, record)| record.plugin_id == plugin_id)
+        .map(|(id, _)| id.clone())
+        .collect();
+    for process_id in process_ids {
+        kill_tracked_process(state, &process_id, Some("KILL"));
+    }
+}
+
 fn kill_tracked_process(state: &PluginRuntimeState, process_id: &str, signal: Option<&str>) {
-    let mut processes = state.processes.write();
-    if let Some(record) = processes.remove(process_id) {
+    let record = state.processes.write().remove(process_id);
+    if let Some(record) = record {
         if let Some(pid) = record.pid {
             #[cfg(unix)]
             {

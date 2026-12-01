@@ -48,8 +48,33 @@ export function useBrokerTrace(enabled: boolean): {
     if (!enabled) return
     let active = true
     let unlisten: (() => void) | undefined
+    let pending: CodeServerBrokerTraceEntry[] = []
+    let flushHandle: number | ReturnType<typeof setTimeout> | null = null
+    let usedRaf = false
+
+    const flushPending = () => {
+      flushHandle = null
+      if (!active || pending.length === 0) return
+      const batch = pending
+      pending = []
+      setEntries((current) => append(current, batch))
+    }
+
+    const scheduleFlush = () => {
+      if (flushHandle !== null) return
+      if (typeof requestAnimationFrame === "function") {
+        usedRaf = true
+        flushHandle = requestAnimationFrame(flushPending)
+      } else {
+        usedRaf = false
+        flushHandle = setTimeout(flushPending, 16)
+      }
+    }
+
     void onTauriEvent<CodeServerBrokerTraceEntry>(CODESERVER_EVENTS.brokerTrace, (entry) => {
-      if (active) setEntries((current) => append(current, [entry]))
+      if (!active) return
+      pending.push(entry)
+      scheduleFlush()
     })
       .then((off) => {
         if (active) unlisten = off
@@ -69,6 +94,15 @@ export function useBrokerTrace(enabled: boolean): {
       })
     return () => {
       active = false
+      pending = []
+      if (flushHandle !== null) {
+        if (usedRaf && typeof cancelAnimationFrame === "function") {
+          cancelAnimationFrame(flushHandle as number)
+        } else {
+          clearTimeout(flushHandle as ReturnType<typeof setTimeout>)
+        }
+        flushHandle = null
+      }
       unlisten?.()
       setEntries([])
     }

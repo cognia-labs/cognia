@@ -157,7 +157,7 @@ pub struct PluginRuntimeState {
     pub plugin_state_dir: PathBuf,
     /// Filesystem watchers keyed by `watch_id`. Holding a watcher in this
     /// map is what keeps it alive — dropping it cancels the watch.
-    pub fs_watchers: Arc<RwLock<HashMap<String, notify::RecommendedWatcher>>>,
+    pub fs_watchers: Arc<RwLock<HashMap<String, fs_watcher::FsWatchHandle>>>,
     /// Registered shortcuts keyed by `<plugin_id>:<shortcut>`.
     pub shortcuts: Arc<RwLock<HashMap<String, shortcut_ops::ShortcutRecord>>>,
     /// Registered context-menu items keyed by `<plugin_id>:<item.id>`.
@@ -312,6 +312,28 @@ impl PluginRuntimeState {
     /// Install directory for one plugin. `pub` (not `pub(crate)`) because the
     /// app-side cli_bridge install/uninstall handlers resolve target dirs
     /// through it (ADR-0067 extraction widened this from crate-private).
+    /// Reclaim every host-side resource owned by `plugin_id` (watchers, DB
+    /// connections, shortcuts, context menus, tray items, and tracked
+    /// processes). Invoked on disable, unload, and uninstall so OS handles and
+    /// SQLite connections never leak across plugin restarts.
+    pub fn cleanup_plugin_resources(&self, plugin_id: &str) {
+        process_ops::kill_plugin_processes_for_state(self, plugin_id);
+        self.fs_watchers
+            .write()
+            .retain(|_, handle| handle.plugin_id != plugin_id);
+        self.db_connections.write().remove(plugin_id);
+        self.managed_ide_connections.write().remove(plugin_id);
+        self.shortcuts
+            .write()
+            .retain(|_, record| record.plugin_id != plugin_id);
+        self.context_menus
+            .write()
+            .retain(|_, record| record.plugin_id != plugin_id);
+        self.tray_items
+            .write()
+            .retain(|_, record| record.plugin_id != plugin_id);
+    }
+
     pub fn plugin_dir(&self, plugin_id: &str) -> PathBuf {
         self.plugin_install_dir.join(sanitize_plugin_id(plugin_id))
     }

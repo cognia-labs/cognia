@@ -1,7 +1,11 @@
-import { render, screen, waitFor } from "@testing-library/react"
+import { act, render, screen, waitFor } from "@testing-library/react"
 import { registerInterceptor } from "@/lib/plugin/interceptors/registry"
 import { createInterceptorRegistration } from "@/lib/plugin/interceptors/normalize"
 import { TooltipProvider } from "@/components/ui/tooltip"
+import {
+  setContextKey,
+  __resetContextKeysForTesting,
+} from "@/lib/plugin/context-keys/context-key-store"
 import { PluginExtensionSlotWithOverflow } from "./plugin-extension-slot-with-overflow"
 import {
   getExtensionsForPoint,
@@ -305,5 +309,31 @@ describe("PluginExtensionSlotWithOverflow host context", () => {
     // A popover, not a menu: the plugin's own control takes focus normally.
     overflowed.focus()
     expect(overflowed).toHaveFocus()
+  })
+
+  it("re-renders live when context keys flip for when-gated contributions", () => {
+    __resetContextKeysForTesting()
+    let visibleWhenReady = false
+    ;(getExtensionsForPoint as jest.Mock).mockImplementation(() =>
+      visibleWhenReady ? [makeExt("gated", 1, "Gated")] : []
+    )
+    renderUI(
+      <PluginExtensionSlotWithOverflow
+        point={POINT}
+        limit={2}
+        overflowLabel="More"
+        fallback={<span>waiting</span>}
+      />
+    )
+    expect(screen.getByText("waiting")).toBeInTheDocument()
+
+    act(() => {
+      visibleWhenReady = true
+      setContextKey("feature.ready", true)
+    })
+    expect(screen.getByText("Gated")).toBeInTheDocument()
+    act(() => {
+      __resetContextKeysForTesting()
+    })
   })
 })

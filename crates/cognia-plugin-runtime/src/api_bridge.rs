@@ -256,7 +256,7 @@ fn err_response(
 /// Resolve a plugin-supplied path inside the plugin's own data sandbox.
 /// Rejects absolute paths and any `..` component so a plugin can never reach
 /// outside `<install_dir>/<plugin_id>/data`. The base dir is created on demand.
-fn resolve_scoped(
+pub(crate) fn resolve_scoped(
     state: &PluginRuntimeState,
     plugin_id: &str,
     raw: &str,
@@ -317,6 +317,10 @@ fn payload_bool(payload: &Value, key: &str, default: bool) -> bool {
 // Domain handlers
 // ─────────────────────────────────────────────────────────────────────────────
 
+const MAX_PLUGIN_FS_READ_BYTES: usize = 32 * 1024 * 1024; // 32 MiB hard read ceiling
+const MAX_SHELL_OUTPUT_BYTES: usize = 4 * 1024 * 1024; // 4 MiB cap per stream
+const MAX_SHELL_TIMEOUT_MS: u64 = 600_000; // 10 min hard timeout cap
+
 fn handle_fs(
     state: &PluginRuntimeState,
     plugin_id: &str,
@@ -332,6 +336,11 @@ fn handle_fs(
                 &data_handle_path(&relative)?.to_string_lossy(),
             )
             .map_err(|e| PluginApiError::internal(format!("fs:readText: {e}")))?;
+            if bytes.len() > MAX_PLUGIN_FS_READ_BYTES {
+                return Err(PluginApiError::invalid(format!(
+                    "fs:readText exceeds {MAX_PLUGIN_FS_READ_BYTES}-byte limit"
+                )));
+            }
             let text = String::from_utf8(bytes)
                 .map_err(|e| PluginApiError::internal(format!("fs:readText utf8: {e}")))?;
             Ok(Value::String(text))
@@ -344,6 +353,11 @@ fn handle_fs(
                 &data_handle_path(&relative)?.to_string_lossy(),
             )
             .map_err(|e| PluginApiError::internal(format!("fs:readBinary: {e}")))?;
+            if bytes.len() > MAX_PLUGIN_FS_READ_BYTES {
+                return Err(PluginApiError::invalid(format!(
+                    "fs:readBinary exceeds {MAX_PLUGIN_FS_READ_BYTES}-byte limit"
+                )));
+            }
             Ok(json!(bytes))
         }
         "writeText" => {
@@ -490,20 +504,23 @@ fn plugin_db_connection(
     if let Some(conn) = state.db_connections.read().get(plugin_id).cloned() {
         return Ok(conn);
     }
-    let mut connections = state.db_connections.write();
-    if let Some(conn) = connections.get(plugin_id).cloned() {
-        return Ok(conn);
-    }
+    // Open the database file outside the global `db_connections` write lock so
+    // slow disk I/O / WAL recovery for one plugin never stalls other plugins.
     let data_dir = state.plugin_dir(plugin_id).join("data");
     std::fs::create_dir_all(&data_dir)
         .map_err(|e| PluginApiError::internal(format!("db: create data dir: {e}")))?;
-    let conn = Connection::open(data_dir.join("plugin.db"))
-        .map_err(|e| PluginApiError::internal(format!("db: open: {e}")))?;
-    conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")
-        .map_err(|e| PluginApiError::internal(format!("db: pragma: {e}")))?;
-    let handle = Arc::new(Mutex::new(conn));
-    connections.insert(plugin_id.to_string(), handle.clone());
-    Ok(handle)
+    let conn = cognia_core::sqlite::open_configured(
+        data_dir.join("plugin.db"),
+        cognia_core::sqlite::SqliteOpenProfile::DurableFull,
+    )
+    .map_err(|e| PluginApiError::internal(format!("db: open: {e}")))?;
+    let candidate = Arc::new(Mutex::new(conn));
+    let mut connections = state.db_connections.write();
+    if let Some(existing) = connections.get(plugin_id).cloned() {
+        return Ok(existing);
+    }
+    connections.insert(plugin_id.to_string(), candidate.clone());
+    Ok(candidate)
 }
 
 /// Map a JSON parameter to a bindable SQLite value. Objects/arrays are stored as
@@ -1232,17 +1249,23 @@ fn managed_ide_key(payload: &Value) -> std::result::Result<String, PluginApiErro
     })
 }
 
+fn ensure_managed_ide_account_unlocked(
+    state: &PluginRuntimeState,
+) -> std::result::Result<(), PluginApiError> {
+    if state.active_account.read().is_none() {
+        return Err(PluginApiError::permission_denied(
+            "plugin account is locked or unbound",
+        ));
+    }
+    Ok(())
+}
+
 fn managed_ide_state_connection(
     state: &PluginRuntimeState,
     plugin_id: &str,
 ) -> std::result::Result<Arc<Mutex<Connection>>, PluginApiError> {
     // Keep revocation ordered before cache clearing, including cold opens.
-    let account = state.active_account.read();
-    if account.is_none() {
-        return Err(PluginApiError::permission_denied(
-            "plugin account is locked or unbound",
-        ));
-    }
+    ensure_managed_ide_account_unlocked(state)?;
     if let Some(connection) = state.managed_ide_connections.read().get(plugin_id).cloned() {
         return Ok(connection);
     }
@@ -1253,12 +1276,14 @@ fn managed_ide_state_connection(
     let data_dir = state.plugin_host_state_dir(plugin_id);
     std::fs::create_dir_all(&data_dir)
         .map_err(|error| PluginApiError::internal(format!("managed IDE state mkdir: {error}")))?;
-    let connection = Connection::open(data_dir.join("managed-ide-state.db"))
-        .map_err(|error| PluginApiError::internal(format!("managed IDE state open: {error}")))?;
+    let connection = cognia_core::sqlite::open_configured(
+        data_dir.join("managed-ide-state.db"),
+        cognia_core::sqlite::SqliteOpenProfile::DurableFull,
+    )
+    .map_err(|error| PluginApiError::internal(format!("managed IDE state open: {error}")))?;
     connection
         .execute_batch(
-            "PRAGMA journal_mode = WAL;
-             CREATE TABLE IF NOT EXISTS managed_ide_state (
+            "CREATE TABLE IF NOT EXISTS managed_ide_state (
                partition TEXT NOT NULL,
                key TEXT NOT NULL,
                value_json TEXT NOT NULL,
@@ -1416,8 +1441,9 @@ fn handle_managed_ide_secrets(
 ) -> std::result::Result<Value, PluginApiError> {
     let partition = managed_ide_partition(payload)?;
     let namespace = format!("plugin-ide:{plugin_id}:{partition}");
-    let connection = managed_ide_state_connection(state, plugin_id)?;
-    let connection = connection.lock();
+    // Enforce the account-lock gate before touching either keyring or SQLite,
+    // and NEVER hold a SQLite connection mutex across OS keyring I/O.
+    ensure_managed_ide_account_unlocked(state)?;
     match op {
         "get" => {
             let key = managed_ide_key(payload)?;
@@ -1433,14 +1459,20 @@ fn handle_managed_ide_secrets(
             cognia_secrets::keyring_secrets::set(&namespace, &key, &value).map_err(|error| {
                 PluginApiError::from_secret_store("managed IDE secrets set", error)
             })?;
-            if let Err(error) = connection.execute(
-                "INSERT OR IGNORE INTO managed_ide_secret_keys (partition, key) VALUES (?1, ?2)",
-                (&partition, &key),
-            ) {
+            let index_result = managed_ide_state_connection(state, plugin_id).and_then(|conn| {
+                conn.lock()
+                    .execute(
+                        "INSERT OR IGNORE INTO managed_ide_secret_keys (partition, key) VALUES (?1, ?2)",
+                        (&partition, &key),
+                    )
+                    .map(|_| ())
+                    .map_err(|error| {
+                        PluginApiError::internal(format!("managed IDE secret index set: {error}"))
+                    })
+            });
+            if let Err(error) = index_result {
                 let _ = cognia_secrets::keyring_secrets::clear(&namespace, &key);
-                return Err(PluginApiError::internal(format!(
-                    "managed IDE secret index set: {error}"
-                )));
+                return Err(error);
             }
             Ok(Value::Null)
         }
@@ -1449,7 +1481,9 @@ fn handle_managed_ide_secrets(
             cognia_secrets::keyring_secrets::clear(&namespace, &key).map_err(|error| {
                 PluginApiError::from_secret_store("managed IDE secrets delete", error)
             })?;
+            let connection = managed_ide_state_connection(state, plugin_id)?;
             connection
+                .lock()
                 .execute(
                     "DELETE FROM managed_ide_secret_keys WHERE partition = ?1 AND key = ?2",
                     (&partition, &key),
@@ -1460,40 +1494,33 @@ fn handle_managed_ide_secrets(
             Ok(Value::Null)
         }
         "keys" => {
-            let mut statement = connection
-                .prepare(
-                    "SELECT key FROM managed_ide_secret_keys WHERE partition = ?1 ORDER BY key ASC",
-                )
-                .map_err(|error| {
-                    PluginApiError::internal(format!("managed IDE secret index keys: {error}"))
-                })?;
-            let keys = statement
-                .query_map([partition.as_str()], |row| row.get::<_, String>(0))
-                .map_err(|error| {
-                    PluginApiError::internal(format!("managed IDE secret index keys: {error}"))
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .map_err(|error| {
-                    PluginApiError::internal(format!("managed IDE secret index keys: {error}"))
-                })?;
-            drop(statement);
+            let connection = managed_ide_state_connection(state, plugin_id)?;
+            let keys = {
+                let guard = connection.lock();
+                let mut statement = guard
+                    .prepare(
+                        "SELECT key FROM managed_ide_secret_keys WHERE partition = ?1 ORDER BY key ASC",
+                    )
+                    .map_err(|error| {
+                        PluginApiError::internal(format!("managed IDE secret index keys: {error}"))
+                    })?;
+                let rows = statement
+                    .query_map([partition.as_str()], |row| row.get::<_, String>(0))
+                    .map_err(|error| {
+                        PluginApiError::internal(format!("managed IDE secret index keys: {error}"))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .map_err(|error| {
+                        PluginApiError::internal(format!("managed IDE secret index keys: {error}"))
+                    })?;
+                rows
+            };
             let mut live_keys = Vec::with_capacity(keys.len());
+            let mut stale_keys = Vec::new();
             for key in keys {
                 match cognia_secrets::keyring_secrets::get(&namespace, &key) {
                     Ok(Some(_)) => live_keys.push(key),
-                    Ok(None) => {
-                        connection
-                            .execute(
-                                "DELETE FROM managed_ide_secret_keys
-                                 WHERE partition = ?1 AND key = ?2",
-                                (&partition, &key),
-                            )
-                            .map_err(|error| {
-                                PluginApiError::internal(format!(
-                                    "managed IDE secret index reconcile: {error}"
-                                ))
-                            })?;
-                    }
+                    Ok(None) => stale_keys.push(key),
                     Err(error) => {
                         return Err(PluginApiError::from_secret_store(
                             "managed IDE secrets enumerate",
@@ -1501,6 +1528,31 @@ fn handle_managed_ide_secrets(
                         ));
                     }
                 }
+            }
+            if !stale_keys.is_empty() {
+                let mut guard = connection.lock();
+                let tx = guard.transaction().map_err(|error| {
+                    PluginApiError::internal(format!(
+                        "managed IDE secret index reconcile tx: {error}"
+                    ))
+                })?;
+                for key in stale_keys {
+                    tx.execute(
+                        "DELETE FROM managed_ide_secret_keys
+                         WHERE partition = ?1 AND key = ?2",
+                        (&partition, &key),
+                    )
+                    .map_err(|error| {
+                        PluginApiError::internal(format!(
+                            "managed IDE secret index reconcile: {error}"
+                        ))
+                    })?;
+                }
+                tx.commit().map_err(|error| {
+                    PluginApiError::internal(format!(
+                        "managed IDE secret index reconcile commit: {error}"
+                    ))
+                })?;
             }
             Ok(json!(live_keys))
         }
@@ -1939,9 +1991,28 @@ async fn handle_shell(
     }
 }
 
+/// Read at most `cap` bytes from `reader`, then drain remaining bytes to EOF
+/// without buffering them so the child never blocks on a full OS pipe.
+fn read_stream_capped<R: std::io::Read>(mut reader: R, cap: usize) -> Vec<u8> {
+    let mut captured = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if captured.len() < cap {
+                    let take = n.min(cap - captured.len());
+                    captured.extend_from_slice(&buf[..take]);
+                }
+            }
+        }
+    }
+    captured
+}
+
 /// Spawn an allow-listed command on a blocking pool, enforce a wall-clock
-/// timeout, and capture stdout/stderr. The environment is cleared (only `PATH`
-/// + caller-supplied `env`) so a plugin can't exfiltrate host secrets.
+/// timeout, drain stdout/stderr concurrently with a memory cap (preventing OS
+/// pipe deadlocks and OOM), and reap the child on timeout.
 async fn run_shell_exec(
     command: String,
     args: Vec<String>,
@@ -1950,6 +2021,7 @@ async fn run_shell_exec(
     timeout_ms: u64,
     plugin_id: String,
 ) -> std::result::Result<Value, PluginApiError> {
+    let bounded_timeout_ms = timeout_ms.clamp(1, MAX_SHELL_TIMEOUT_MS);
     let out = tokio::task::spawn_blocking(
         move || -> std::result::Result<(i32, String, String), String> {
             let mut cmd = std::process::Command::new(&command);
@@ -1980,19 +2052,29 @@ async fn run_shell_exec(
                 .stderr(std::process::Stdio::piped())
                 .spawn()
                 .map_err(|e| format!("spawn {command}: {e}"))?;
-            let dur = std::time::Duration::from_millis(timeout_ms);
+
+            // Take stdout/stderr and drain them concurrently BEFORE waiting so
+            // output larger than the 64 KiB OS pipe buffer cannot deadlock.
+            let stdout_handle = child
+                .stdout
+                .take()
+                .map(|s| std::thread::spawn(move || read_stream_capped(s, MAX_SHELL_OUTPUT_BYTES)));
+            let stderr_handle = child
+                .stderr
+                .take()
+                .map(|s| std::thread::spawn(move || read_stream_capped(s, MAX_SHELL_OUTPUT_BYTES)));
+
+            let dur = std::time::Duration::from_millis(bounded_timeout_ms);
             match wait_timeout::ChildExt::wait_timeout(&mut child, dur)
                 .map_err(|e| format!("wait_timeout: {e}"))?
             {
                 Some(status) => {
-                    let mut so = Vec::new();
-                    let mut se = Vec::new();
-                    if let Some(mut s) = child.stdout.take() {
-                        std::io::Read::read_to_end(&mut s, &mut so).ok();
-                    }
-                    if let Some(mut s) = child.stderr.take() {
-                        std::io::Read::read_to_end(&mut s, &mut se).ok();
-                    }
+                    let so = stdout_handle
+                        .and_then(|h| h.join().ok())
+                        .unwrap_or_default();
+                    let se = stderr_handle
+                        .and_then(|h| h.join().ok())
+                        .unwrap_or_default();
                     Ok((
                         status.code().unwrap_or(-1),
                         String::from_utf8_lossy(&so).into_owned(),
@@ -2001,8 +2083,16 @@ async fn run_shell_exec(
                 }
                 None => {
                     let _ = child.kill();
+                    // Reap child to avoid leaking zombie processes on Unix.
+                    let _ = child.wait();
+                    if let Some(h) = stdout_handle {
+                        let _ = h.join();
+                    }
+                    if let Some(h) = stderr_handle {
+                        let _ = h.join();
+                    }
                     Err(format!(
-                        "shell:execute timed out after {timeout_ms}ms (plugin {plugin_id})"
+                        "shell:execute timed out after {bounded_timeout_ms}ms (plugin {plugin_id})"
                     ))
                 }
             }
@@ -2081,11 +2171,52 @@ async fn dispatch(
         "nodeRuntime" => crate::node_runtime::handle(state, plugin_id, op, payload)
             .await
             .map_err(|error| PluginApiError::new(&error.code, error.message)),
-        "fs" => handle_fs(state, plugin_id, op, payload),
-        "secrets" => handle_secrets(plugin_id, op, payload),
+        "fs" => {
+            let state = state.clone();
+            let plugin_id = plugin_id.to_owned();
+            let op = op.to_owned();
+            let payload = payload.clone();
+            tokio::task::spawn_blocking(move || handle_fs(&state, &plugin_id, &op, &payload))
+                .await
+                .map_err(|error| PluginApiError::internal(format!("fs worker panicked: {error}")))?
+        }
+        "secrets" => {
+            let plugin_id = plugin_id.to_owned();
+            let op = op.to_owned();
+            let payload = payload.clone();
+            tokio::task::spawn_blocking(move || handle_secrets(&plugin_id, &op, &payload))
+                .await
+                .map_err(|error| {
+                    PluginApiError::internal(format!("secrets worker panicked: {error}"))
+                })?
+        }
         "auth" => handle_auth(state, plugin_id, op, payload).await,
-        "managedIdeState" => handle_managed_ide_state(state, plugin_id, op, payload),
-        "managedIdeSecrets" => handle_managed_ide_secrets(state, plugin_id, op, payload),
+        "managedIdeState" => {
+            let state = state.clone();
+            let plugin_id = plugin_id.to_owned();
+            let op = op.to_owned();
+            let payload = payload.clone();
+            tokio::task::spawn_blocking(move || {
+                handle_managed_ide_state(&state, &plugin_id, &op, &payload)
+            })
+            .await
+            .map_err(|error| {
+                PluginApiError::internal(format!("managedIdeState worker panicked: {error}"))
+            })?
+        }
+        "managedIdeSecrets" => {
+            let state = state.clone();
+            let plugin_id = plugin_id.to_owned();
+            let op = op.to_owned();
+            let payload = payload.clone();
+            tokio::task::spawn_blocking(move || {
+                handle_managed_ide_secrets(&state, &plugin_id, &op, &payload)
+            })
+            .await
+            .map_err(|error| {
+                PluginApiError::internal(format!("managedIdeSecrets worker panicked: {error}"))
+            })?
+        }
         "clipboard" => match app {
             #[cfg(feature = "tauri-host")]
             Some(app) => handle_clipboard(app, op, payload).await,
@@ -2101,7 +2232,15 @@ async fn dispatch(
             None => Err(PluginApiError::not_supported(api)),
         },
         "network" => handle_network(state, plugin_id, op, payload).await,
-        "db" => handle_db(state, plugin_id, op, payload),
+        "db" => {
+            let state = state.clone();
+            let plugin_id = plugin_id.to_owned();
+            let op = op.to_owned();
+            let payload = payload.clone();
+            tokio::task::spawn_blocking(move || handle_db(&state, &plugin_id, &op, &payload))
+                .await
+                .map_err(|error| PluginApiError::internal(format!("db worker panicked: {error}")))?
+        }
         "shell" => handle_shell(app, state, plugin_id, op, payload).await,
         // `process:*` (spawn/kill of long-lived children) has no host backend;
         // `shell:execute` covers one-shot command execution.
@@ -4437,6 +4576,61 @@ mod tests {
     }
 
     #[test]
+    fn plugin_and_managed_ide_databases_use_durable_wal_pragmas() {
+        let tmp = TempDir::new().unwrap();
+        let state = seeded_state(&tmp);
+        state.activate_account("acct-pragmas").unwrap();
+
+        handle_db(&state, "demo", "tableExists", &json!({ "name": "notes" })).unwrap();
+        let db_conn = state
+            .db_connections
+            .read()
+            .get("demo")
+            .cloned()
+            .expect("plugin.db opened");
+        {
+            let guard = db_conn.lock();
+            let mode: String = guard
+                .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+                .unwrap();
+            let sync: i64 = guard
+                .query_row("PRAGMA synchronous", [], |r| r.get(0))
+                .unwrap();
+            let busy: i64 = guard
+                .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+                .unwrap();
+            let fk: i64 = guard
+                .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(mode.to_ascii_lowercase(), "wal");
+            assert_eq!(sync, 2);
+            assert!(busy >= 5_000);
+            assert_eq!(fk, 1);
+        }
+
+        let ide_conn = managed_ide_state_connection(&state, "demo").expect("managed-ide-state.db opened");
+        {
+            let guard = ide_conn.lock();
+            let mode: String = guard
+                .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+                .unwrap();
+            let sync: i64 = guard
+                .query_row("PRAGMA synchronous", [], |r| r.get(0))
+                .unwrap();
+            let busy: i64 = guard
+                .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+                .unwrap();
+            let fk: i64 = guard
+                .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(mode.to_ascii_lowercase(), "wal");
+            assert_eq!(sync, 2);
+            assert!(busy >= 5_000);
+            assert_eq!(fk, 1);
+        }
+    }
+
+    #[test]
     fn request_deserializes_camel_case_envelope() {
         let req: PluginApiInvokeRequest = serde_json::from_value(json!({
             "sdkVersion": "2.0.0",
@@ -4715,5 +4909,29 @@ mod tests {
             first, second,
             "one plugin must not read another's checkouts"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_shell_exec_drains_large_stdout_without_pipe_deadlock() {
+        // Emit >128 KiB to stdout (larger than macOS/Linux 64 KiB pipe buffer).
+        // Previously `wait_timeout` ran before draining stdout, deadlocking here.
+        let args = vec![
+            "-c".to_string(),
+            "yes 0123456789abcdef | head -c 140000".to_string(),
+        ];
+        let out = run_shell_exec(
+            "/bin/sh".to_string(),
+            args,
+            None,
+            HashMap::new(),
+            5_000,
+            "demo".to_string(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(out["code"], 0);
+        let stdout = out["stdout"].as_str().unwrap();
+        assert!(stdout.len() >= 140_000, "got {} bytes", stdout.len());
     }
 }

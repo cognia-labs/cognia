@@ -181,7 +181,12 @@ impl CogpackUploadService {
             .and_then(|mut file| {
                 file.seek(SeekFrom::Start(offset))?;
                 file.write_all(&data)?;
-                file.sync_data()
+                // Sync once on the final chunk instead of fsyncing every 32 KiB
+                // frame (avoids 1,000+ fsync stalls on a 32 MiB cogpack upload).
+                if next == upload.expected_size {
+                    file.sync_data()?;
+                }
+                Ok(())
             })
             .map_err(|error| format!("write cogpack upload {}: {error}", upload.path.display()))?;
         upload.written = next;

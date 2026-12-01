@@ -208,6 +208,24 @@ describe("createImportAPI", () => {
       expect(getImporterLabel("a:x")).toBe("A")
       expect(getImporterLabel("b:x")).toBe("B")
     })
+
+    it("forwards declared file extensions into the chat import picker filter (F26)", async () => {
+      const { getAcceptedChatImportExtensions } = await import("@/lib/data/import-registry")
+      const api = createImportAPI("acme")
+      const dispose = api.registerChatImporter({
+        ...slackImporter,
+        format: "log",
+        label: "Plain Log",
+        extensions: [".txt", "log"],
+      })
+      try {
+        const exts = getAcceptedChatImportExtensions()
+        expect(exts).toContain("txt")
+        expect(exts).toContain("log")
+      } finally {
+        dispose()
+      }
+    })
   })
 
   it("isolates importers across plugins by namespacing", () => {

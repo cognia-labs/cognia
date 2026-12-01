@@ -76,6 +76,13 @@ export interface LaunchPluginJsOptions {
   extraArgs?: ReadonlyArray<string>
   cwd?: string
   hostInvoker?: PluginJsHostInvoker
+  /**
+   * Optional event-push notifier triggered whenever the native host buffers an
+   * inbound frame for this plugin generation. When omitted and using the
+   * default Tauri invoker, `launchPluginJs` automatically subscribes to the
+   * `"plugin:node:frame"` Tauri event so idle resident plugins do 0 Hz polling.
+   */
+  frameNotifier?: (onFrame: () => void) => Promise<() => void>
   context?: object
   manifest?: PluginManifest
   requestTimeoutMs?: number
@@ -88,6 +95,7 @@ export interface LaunchPluginJsResult {
   process: HostPluginProcess
   activation: NodePluginActivationSnapshot
   invokeCallback(callbackId: string, args: unknown[]): Promise<unknown>
+  releaseCallback(callbackId: string): void
   deactivate(): Promise<void>
 }
 
@@ -237,17 +245,18 @@ export function encodeNodePluginValue(
 export function reviveNodePluginValue(
   value: unknown,
   callback: (id: string, args: unknown[]) => Promise<unknown>,
-  hostHandle?: (reference: { id: string; path?: string[] }) => unknown
+  hostHandle?: (reference: { id: string; path?: string[] }) => unknown,
+  onCallbackCreated?: (fn: (...args: unknown[]) => Promise<unknown>, id: string) => void
 ): unknown {
   if (Array.isArray(value))
-    return value.map((item) => reviveNodePluginValue(item, callback, hostHandle))
+    return value.map((item) => reviveNodePluginValue(item, callback, hostHandle, onCallbackCreated))
   if (!value || typeof value !== "object") return value
   const record = value as Record<string, unknown>
   const reviveObject = (object: Record<string, unknown>) =>
     Object.fromEntries(
       Object.entries(object).map(([key, item]) => [
         key,
-        reviveNodePluginValue(item, callback, hostHandle),
+        reviveNodePluginValue(item, callback, hostHandle, onCallbackCreated),
       ])
     )
   if (Object.keys(record).length === 1) {
@@ -256,7 +265,7 @@ export function reviveNodePluginValue(
       return Object.fromEntries(
         record.$cogniaPlainObject.map(([key, item]: [string, unknown]) => [
           key,
-          reviveNodePluginValue(item, callback, hostHandle),
+          reviveNodePluginValue(item, callback, hostHandle, onCallbackCreated),
         ])
       )
     }
@@ -267,8 +276,12 @@ export function reviveNodePluginValue(
         { value: true }
       )
     }
-    if (typeof record.$callback === "string")
-      return (...args: unknown[]) => callback(record.$callback as string, args)
+    if (typeof record.$callback === "string") {
+      const callbackId = record.$callback
+      const fn = (...args: unknown[]) => callback(callbackId, args)
+      onCallbackCreated?.(fn, callbackId)
+      return fn
+    }
     if (record.$hostHandle && hostHandle)
       return hostHandle(record.$hostHandle as { id: string; path?: string[] })
   }
@@ -338,6 +351,61 @@ export async function launchPluginJs(
   let closed = false
   let terminalError: Error | undefined
   let stopping: Promise<void> | undefined
+  let eventPushActive = false
+  let unlistenFrameEvents: (() => void) | null = null
+  let wakeSignal = false
+  let wakeResolver: (() => void) | null = null
+  const wakePump = () => {
+    wakeSignal = true
+    const resolver = wakeResolver
+    wakeResolver = null
+    resolver?.()
+  }
+  const waitForWake = (maxWaitMs: number): Promise<void> => {
+    if (wakeSignal || closed) {
+      wakeSignal = false
+      return Promise.resolve()
+    }
+    return new Promise<void>((resolve) => {
+      const timer = setTimeout(() => {
+        wakeResolver = null
+        wakeSignal = false
+        resolve()
+      }, maxWaitMs)
+      wakeResolver = () => {
+        clearTimeout(timer)
+        wakeResolver = null
+        wakeSignal = false
+        resolve()
+      }
+    })
+  }
+  const enqueueOutbox = (frame: WireFrame) => {
+    if (closed) return
+    outbox.push(frame)
+    wakePump()
+  }
+  const releaseCallback = (callbackId: string) => {
+    if (closed || !callbackId) return
+    enqueueOutbox({ type: "releaseCallback", callbackId })
+  }
+  const callbackFinalizer =
+    typeof FinalizationRegistry === "function"
+      ? new FinalizationRegistry<string>((callbackId) => {
+          releaseCallback(callbackId)
+        })
+      : null
+  const reviveWithCleanup = (value: unknown): unknown =>
+    reviveNodePluginValue(
+      value,
+      invokeCallback,
+      resolveHostHandle,
+      callbackFinalizer
+        ? (fn, id) => {
+            callbackFinalizer.register(fn, id)
+          }
+        : undefined
+    )
   const errorOf = (error: unknown) => (error instanceof Error ? error : new Error(String(error)))
   const disposeHandle = async (value: unknown) => {
     if (typeof value === "function") await value()
@@ -376,6 +444,14 @@ export async function launchPluginJs(
       if (stopping) return stopping
       stopping = (async () => {
         closed = true
+        wakePump()
+        const unlisten = unlistenFrameEvents
+        unlistenFrameEvents = null
+        try {
+          unlisten?.()
+        } catch {
+          // Best-effort event cleanup on teardown.
+        }
         for (const pending of requests.values()) {
           clearTimeout(pending.timer)
           pending.reject(new Error("Node plugin stopped"))
@@ -426,7 +502,7 @@ export async function launchPluginJs(
         reject(new Error("Node plugin request timed out"))
       }, budget)
       requests.set(id, { resolve, reject, timer, kind: frame.type })
-      outbox.push({ ...frame, id })
+      enqueueOutbox({ ...frame, id })
     })
   }
   const encode = (value: unknown, id: string, cleanup = true) => {
@@ -487,7 +563,7 @@ export async function launchPluginJs(
       callbackId,
       args: encode(args, id, false),
     })
-    return reviveNodePluginValue(frame.value, invokeCallback, resolveHostHandle)
+    return reviveWithCleanup(frame.value)
   }
   const execute = async (frame: WireFrame) => {
     const id = frame.id as string
@@ -511,7 +587,7 @@ export async function launchPluginJs(
       throw new Error(`Node plugin requested unavailable context method: ${frame.path}`)
     await awaitHostHandles(frame.args)
     if (closed) throw new Error("Node plugin stopped")
-    const args = reviveNodePluginValue(frame.args, invokeCallback, resolveHostHandle)
+    const args = reviveWithCleanup(frame.args)
     if (!Array.isArray(args)) throw new Error("Node plugin context arguments must be an array")
     const value = await method.apply(owner, args)
     if (
@@ -541,10 +617,10 @@ export async function launchPluginJs(
       task
         .then(
           (value) => {
-            if (!closed) outbox.push({ type: "reply", id, value })
+            if (!closed) enqueueOutbox({ type: "reply", id, value })
           },
           (error) => {
-            if (!closed) outbox.push({ type: "reply", id, error: errorOf(error).message })
+            if (!closed) enqueueOutbox({ type: "reply", id, error: errorOf(error).message })
             const pending = requests.get(ownerId)
             if (pending?.kind === "activate") {
               clearTimeout(pending.timer)
@@ -585,6 +661,11 @@ export async function launchPluginJs(
   const pump = async () => {
     try {
       while (!closed) {
+        if (eventPushActive && outbox.length === 0 && !wakeSignal) {
+          await waitForWake(requests.size > 0 ? 250 : 15_000)
+          if (closed) break
+        }
+        wakeSignal = false
         const frames: WireFrame[] = []
         let bytes = 0
         while (outbox.length && frames.length < 32) {
@@ -595,19 +676,23 @@ export async function launchPluginJs(
           bytes += size
           frames.push(outbox.shift() as WireFrame)
         }
+        const waitMs = frames.length ? 0 : eventPushActive ? 0 : 100
         const batch = await bounded(
           hostInvoker<{ frames: WireFrame[] }>("plugin_invoke_js_callback", {
             ...identity,
             callbackId: "$exchange",
-            args: { frames, waitMs: frames.length ? 0 : 100 },
+            args: { frames, waitMs },
           }),
           5_000,
           "exchange"
         )
         if (!Array.isArray(batch.frames)) throw new Error("Invalid Node plugin exchange response")
         for (const frame of batch.frames) receive(frame)
-        if (!batch.frames.length && !outbox.length)
+        if (batch.frames.length >= 32) {
+          wakeSignal = true
+        } else if (!eventPushActive && !batch.frames.length && !outbox.length) {
           await new Promise((resolve) => setTimeout(resolve, 1))
+        }
       }
     } catch (error) {
       terminalError = errorOf(error)
@@ -617,6 +702,7 @@ export async function launchPluginJs(
       }
       requests.clear()
       closed = true
+      wakePump()
       try {
         await process.kill()
       } catch (cleanupError) {
@@ -665,15 +751,38 @@ export async function launchPluginJs(
         throw new Error("Node plugin snapshot contains a function")
       }
     )
+    if (options.frameNotifier) {
+      try {
+        unlistenFrameEvents = await options.frameNotifier(() => wakePump())
+        eventPushActive = true
+      } catch {
+        eventPushActive = false
+      }
+    } else if (!options.hostInvoker) {
+      try {
+        const { listen } = await import("@tauri-apps/api/event")
+        unlistenFrameEvents = await listen<{ pluginId?: string; generation?: string }>(
+          "plugin:node:frame",
+          (event) => {
+            if (
+              event.payload?.pluginId === options.pluginId &&
+              event.payload?.generation === launched.generation
+            ) {
+              wakePump()
+            }
+          }
+        )
+        eventPushActive = true
+      } catch {
+        eventPushActive = false
+      }
+    }
     const activationRequest = request({ type: "activate", snapshot }, Math.min(timeoutMs, 30_000))
     void pump()
     const frame = await activationRequest
     const activation: NodePluginActivationSnapshot = {
-      hooks: reviveNodePluginValue(frame.hooks, invokeCallback, resolveHostHandle),
-      exports: reviveNodePluginValue(frame.exports, invokeCallback, resolveHostHandle) as Record<
-        string,
-        unknown
-      >,
+      hooks: reviveWithCleanup(frame.hooks),
+      exports: reviveWithCleanup(frame.exports) as Record<string, unknown>,
     }
     return {
       command: launched.command,
@@ -682,6 +791,7 @@ export async function launchPluginJs(
       process,
       activation,
       invokeCallback,
+      releaseCallback,
       async deactivate() {
         if (closed) {
           await process.kill()

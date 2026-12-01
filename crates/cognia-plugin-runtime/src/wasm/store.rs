@@ -107,6 +107,33 @@ impl WasiView for HostState {
     }
 }
 
+/// Hard Rust-side upper bounds independent of untrusted manifest declarations.
+pub const MAX_MEMORY_LIMIT_MB: u32 = 4096;
+pub const MAX_CALL_TIMEOUT_MS: u64 = 600_000;
+
+fn is_forbidden_preopen_path(path: &Path) -> bool {
+    let canonical = match path.canonicalize() {
+        Ok(p) => p,
+        Err(_) => return true,
+    };
+    // Never allow preopening filesystem root or drive root.
+    if canonical.parent().is_none() {
+        return true;
+    }
+    let lower = canonical.to_string_lossy().to_ascii_lowercase();
+    for forbidden in [".host-state", "/.ssh", "\\.ssh", "/.aws", "\\.aws", "/.gnupg", "\\.gnupg"] {
+        if lower.contains(forbidden) {
+            return true;
+        }
+    }
+    if let Some(home) = dirs::home_dir().and_then(|h| h.canonicalize().ok()) {
+        if canonical == home {
+            return true;
+        }
+    }
+    false
+}
+
 /// Construct a fresh `Store<HostState>` ready for component instantiation.
 /// `data_dir` is preopened read+write as `/`; the plugin sees it as its
 /// filesystem root. Extra preopens are layered on top.
@@ -119,6 +146,8 @@ pub fn build_store(
     call_timeout_ms: u64,
 ) -> wasmtime::Result<Store<HostState>> {
     let plugin_id = plugin_id.into();
+    let bounded_memory_mb = memory_limit_mb.clamp(1, MAX_MEMORY_LIMIT_MB);
+    let bounded_timeout_ms = call_timeout_ms.clamp(1, MAX_CALL_TIMEOUT_MS);
     let mut wasi_builder = WasiCtxBuilder::new();
     wasi_builder
         // Guest stdout/stderr remain closed so plugins cannot bypass the
@@ -132,6 +161,11 @@ pub fn build_store(
         })?;
     }
     wasi_builder.preopened_dir(data_dir, "/", FsPerms::ReadWrite)?;
+    let extra_perms = if capabilities.allows("filesystem:write") {
+        FsPerms::ReadWrite
+    } else {
+        FsPerms::ReadOnly
+    };
     for extra in extra_preopens {
         // Skip non-existent extra preopens silently — the user may have
         // granted a path that no longer exists, and a hard failure here
@@ -139,11 +173,23 @@ pub fn build_store(
         if !extra.exists() {
             continue;
         }
+        if let Ok(meta) = std::fs::symlink_metadata(extra) {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                continue;
+            }
+        }
+        if is_forbidden_preopen_path(extra) {
+            log::warn!(
+                "[wasm.{plugin_id}] refusing forbidden extra preopen path: {}",
+                extra.display()
+            );
+            continue;
+        }
         let guest_path = format!("/extra/{}", sanitize_extra_label(extra));
-        wasi_builder.preopened_dir(extra, &guest_path, FsPerms::ReadWrite)?;
+        wasi_builder.preopened_dir(extra, &guest_path, extra_perms)?;
     }
 
-    let memory_bytes = (memory_limit_mb as usize).saturating_mul(1024 * 1024);
+    let memory_bytes = (bounded_memory_mb as usize).saturating_mul(1024 * 1024);
     let limits = StoreLimitsBuilder::new()
         .memory_size(memory_bytes)
         .table_elements(DEFAULT_TABLE_ELEMENTS as usize)
@@ -162,7 +208,7 @@ pub fn build_store(
             // Empty by default; `build_activation_store` mirrors the plugin's
             // declared `shellCommands` in after construction.
             shell_allowlist: Vec::new(),
-            call_timeout_ms,
+            call_timeout_ms: bounded_timeout_ms,
             // Headless-safe default; `build_activation_store` installs the real
             // set when the host has one.
             services: None,
@@ -173,7 +219,7 @@ pub fn build_store(
         },
     );
     store.limiter(|s| &mut s.limits);
-    store.set_epoch_deadline(deadline_from_timeout_ms(call_timeout_ms));
+    store.set_epoch_deadline(deadline_from_timeout_ms(bounded_timeout_ms));
     Ok(store)
 }
 
@@ -263,10 +309,10 @@ mod tests {
     #[test]
     fn deadline_from_timeout_ms_rounds_up() {
         assert_eq!(deadline_from_timeout_ms(0), 1);
-        assert_eq!(deadline_from_timeout_ms(50), 1); // <100ms still gets 1 tick
-        assert_eq!(deadline_from_timeout_ms(100), 1);
-        assert_eq!(deadline_from_timeout_ms(101), 2);
-        assert_eq!(deadline_from_timeout_ms(30_000), 300);
+        assert_eq!(deadline_from_timeout_ms(5), 1); // <10ms still gets 1 tick
+        assert_eq!(deadline_from_timeout_ms(10), 1);
+        assert_eq!(deadline_from_timeout_ms(11), 2);
+        assert_eq!(deadline_from_timeout_ms(30_000), 3_000);
     }
 
     #[test]
@@ -338,5 +384,24 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[test]
+    fn build_store_clamps_limits_and_blocks_forbidden_preopens() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let store = build_store(
+            "clamped",
+            tmp.path(),
+            &[],
+            CapabilitySet::default(),
+            999_999,
+            999_999_999,
+        )
+        .unwrap();
+        assert_eq!(store.data().call_timeout_ms, MAX_CALL_TIMEOUT_MS);
+        assert!(is_forbidden_preopen_path(Path::new("/")));
+        let host_state = tmp.path().join(".host-state");
+        std::fs::create_dir_all(&host_state).unwrap();
+        assert!(is_forbidden_preopen_path(&host_state));
     }
 }

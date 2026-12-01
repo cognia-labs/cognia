@@ -64,7 +64,25 @@ it("loads what the host recorded, then appends streamed frames once each", async
     mockHandler?.(entry(2))
     mockHandler?.(entry(3))
   })
-  expect(result.current.rows.map((row) => row.seq)).toEqual([1, 2, 3])
+  await waitFor(() => expect(result.current.rows.map((row) => row.seq)).toEqual([1, 2, 3]))
+})
+
+it("coalesces bursty streamed frames into a single render per animation frame", async () => {
+  mockBrokerTrace.mockResolvedValue([entry(1)])
+  let renders = 0
+  const { result } = renderHook(() => {
+    renders += 1
+    return useBrokerTrace(true)
+  })
+  await waitFor(() => expect(result.current.rows).toHaveLength(1))
+  const beforeBurst = renders
+  act(() => {
+    for (let seq = 2; seq <= 21; seq += 1) {
+      mockHandler?.(entry(seq))
+    }
+  })
+  await waitFor(() => expect(result.current.rows).toHaveLength(21))
+  expect(renders - beforeBurst).toBeLessThanOrEqual(2)
 })
 
 it("marks a request the renderer decided under a simulated permission", async () => {

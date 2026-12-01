@@ -32,9 +32,12 @@ const bundles = new Map<string, PluginI18nBundle>()
 const listeners = new Set<() => void>()
 
 let version = 0
+let batchDepth = 0
+let batchDirty = false
+let cachedMergedVersion = -1
+let cachedMergedMessages: Record<LocaleCode, Record<string, string>> = {}
 
-function emit(): void {
-  version += 1
+function notifyListeners(): void {
   for (const fn of listeners) {
     try {
       fn()
@@ -42,6 +45,37 @@ function emit(): void {
       // Listener errors must not break notification for the rest of the
       // subscriber set.
     }
+  }
+}
+
+function emit(): void {
+  version += 1
+  if (batchDepth > 0) {
+    batchDirty = true
+    return
+  }
+  notifyListeners()
+}
+
+export function beginPluginI18nBatch(): void {
+  batchDepth += 1
+}
+
+export function endPluginI18nBatch(): void {
+  if (batchDepth === 0) return
+  batchDepth -= 1
+  if (batchDepth === 0 && batchDirty) {
+    batchDirty = false
+    notifyListeners()
+  }
+}
+
+export function batchPluginI18nUpdates<T>(fn: () => T): T {
+  beginPluginI18nBatch()
+  try {
+    return fn()
+  } finally {
+    endPluginI18nBatch()
   }
 }
 
@@ -69,13 +103,23 @@ export function getPluginI18nBundle(pluginId: string): PluginI18nBundle | undefi
  * plugin messages into the host bundle.
  */
 export function getMergedPluginMessages(): Record<LocaleCode, Record<string, string>> {
+  if (cachedMergedVersion === version) {
+    return cachedMergedMessages
+  }
   const merged: Record<LocaleCode, Record<string, string>> = {}
   for (const bundle of bundles.values()) {
     for (const [locale, dict] of Object.entries(bundle.messages)) {
       if (!dict) continue
-      merged[locale] = { ...(merged[locale] ?? {}), ...dict }
+      let target = merged[locale]
+      if (!target) {
+        target = {}
+        merged[locale] = target
+      }
+      Object.assign(target, dict)
     }
   }
+  cachedMergedVersion = version
+  cachedMergedMessages = merged
   return merged
 }
 
@@ -147,4 +191,8 @@ export function __resetPluginI18nForTesting(): void {
   bundles.clear()
   listeners.clear()
   version = 0
+  batchDepth = 0
+  batchDirty = false
+  cachedMergedVersion = -1
+  cachedMergedMessages = {}
 }

@@ -173,6 +173,33 @@ describe("useElementWidth", () => {
     expect(MockResizeObserver.instances[1]?.observed).toEqual([b.el])
   })
 
+  it("skips re-renders when quantized widths stay inside the same bucket", () => {
+    const { el, geometry } = setup(800)
+    const quantize = (width: number) => (width >= 680 ? 680 : 460)
+    let renders = 0
+    const { result } = renderHook(() => {
+      renders += 1
+      const ref = useRef(el)
+      return useElementWidth(ref, undefined, quantize)
+    })
+    expect(result.current).toBe(680)
+    const before = renders
+    act(() => {
+      geometry.width = 760
+      MockResizeObserver.instances.at(-1)?.trigger()
+      geometry.width = 700
+      MockResizeObserver.instances.at(-1)?.trigger()
+    })
+    expect(renders).toBe(before)
+    expect(result.current).toBe(680)
+    act(() => {
+      geometry.width = 600
+      MockResizeObserver.instances.at(-1)?.trigger()
+    })
+    expect(result.current).toBe(460)
+    expect(renders).toBe(before + 1)
+  })
+
   it("drops back to 0 and releases the observer when the element detaches", () => {
     const { el } = setup(240)
     const { result, rerender, unmount } = renderHook(

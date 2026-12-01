@@ -42,7 +42,7 @@
 //      until the user selects (`selectable`), and a long press on a row is a
 //      shortcut into that mode (`onLongPress`).
 
-import { memo, useMemo, useRef } from "react"
+import { memo, useEffect, useMemo, useRef } from "react"
 import { useTranslations } from "next-intl"
 import { CircleAlertIcon, ShieldCheckIcon, TriangleAlertIcon } from "lucide-react"
 import type { PluginRow } from "@/lib/db/plugin-types"
@@ -375,6 +375,8 @@ function useLongPress(onLongPress: (() => void) | undefined) {
     timer.current = null
     start.current = null
   }
+
+  useEffect(() => cancel, [])
 
   if (!onLongPress) {
     return { handlers: {}, swallowClickAfterPress: undefined }

@@ -15,6 +15,7 @@ import {
 } from "@/lib/plugin/context-keys/context-key-store"
 
 let mockRegistrations: ExtensionRegistration[] = []
+let mockHasRegisteredOverride: boolean | null = null
 const subscribers = new Set<() => void>()
 let revision = 0
 
@@ -49,6 +50,7 @@ it("forwards accepted projection titles into the mounted surface", async () => {
 
 jest.mock("@/lib/plugin/api/extension-api", () => ({
   getExtensionsForPoint: () => mockRegistrations,
+  hasRegisteredExtensionsForPoint: () => mockHasRegisteredOverride ?? mockRegistrations.length > 0,
   getExtensionRevision: () => revision,
   subscribeExtensionChanges: (l: () => void) => {
     subscribers.add(l)
@@ -148,20 +150,24 @@ describe("PluginExtensionSlot", () => {
     __resetContextKeysForTesting()
 
     const Gated = () => <span>gated-ext</span>
-    // Initially hidden (clause unmet).
+    // Extension is registered at this point, but initially hidden (when-clause unmet).
+    mockHasRegisteredOverride = true
     mockRegistrations = []
-    const { container } = render(<PluginExtensionSlot point="chat.input.above" />)
-    expect(container.textContent).not.toContain("gated-ext")
+    try {
+      const { container } = render(<PluginExtensionSlot point="chat.input.above" />)
+      expect(container.textContent).not.toContain("gated-ext")
 
-    // Plugin's when-clause becomes true: the registry would now return it, and
-    // the context-key change forces the slot to re-read.
-    mockRegistrations = [makeReg("g", Gated)]
-    act(() => {
-      setContextKey("chat.active", true)
-    })
-    expect(container.textContent).toContain("gated-ext")
-
-    __resetContextKeysForTesting()
+      // Plugin's when-clause becomes true: the registry would now return it, and
+      // the context-key change forces the slot to re-read.
+      mockRegistrations = [makeReg("g", Gated)]
+      act(() => {
+        setContextKey("chat.active", true)
+      })
+      expect(container.textContent).toContain("gated-ext")
+    } finally {
+      mockHasRegisteredOverride = null
+      __resetContextKeysForTesting()
+    }
   })
 
   it("delivers the host context bag to a chat.tool-call.actions extension", () => {
@@ -391,5 +397,24 @@ describe("width hints", () => {
     const first = renderWithHints({ minWidth: 150, maxWidth: 300 })
     const second = renderWithHints({ minWidth: 150, maxWidth: 300 })
     expect(first.getAttribute("style")).toBe(second.getAttribute("style"))
+  })
+})
+
+describe("empty slot fast path", () => {
+  it("skips context serialization when no extensions or surface interceptors are active", () => {
+    mockRegistrations = []
+    const stringifySpy = jest.spyOn(JSON, "stringify")
+    try {
+      const { container } = render(
+        <PluginExtensionSlot
+          point="chat.message.actions"
+          context={{ messageId: "m1", huge: "payload" }}
+        />
+      )
+      expect(container).toBeEmptyDOMElement()
+      expect(stringifySpy).not.toHaveBeenCalled()
+    } finally {
+      stringifySpy.mockRestore()
+    }
   })
 })

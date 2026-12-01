@@ -119,6 +119,7 @@ export class MessageBus {
   private readonly executions = new WeakMap<BusEvent, PersonalCredentialContext>()
   private config: MessageBusConfig
   private subscriptions: Map<string, EventSubscription> = new Map()
+  private exactSubscriptionsByType: Map<string, Set<EventSubscription>> = new Map()
   private eventHistory: BusEvent[] = []
   private wildcardSubscriptions: EventSubscription[] = []
   private patternSubscriptions: Array<{ pattern: RegExp; subscription: EventSubscription }> = []
@@ -255,11 +256,10 @@ export class MessageBus {
   /** Remove a subscription only when `ownerId` created it (W3.7). */
   offOwned(ownerId: string, subscriptionId: string): void {
     const owns = (sub: EventSubscription) => sub.id === subscriptionId && sub.source.id === ownerId
-    for (const sub of this.subscriptions.values()) {
-      if (owns(sub)) {
-        this.subscriptions.delete(sub.id)
-        return
-      }
+    const direct = this.subscriptions.get(subscriptionId)
+    if (direct && owns(direct)) {
+      this.removeExactSubscription(direct)
+      return
     }
     if (this.wildcardSubscriptions.some(owns)) {
       this.wildcardSubscriptions = this.wildcardSubscriptions.filter((sub) => !owns(sub))
@@ -272,9 +272,9 @@ export class MessageBus {
 
   offAll(sourceId: string): void {
     // Remove from regular subscriptions
-    for (const [id, sub] of this.subscriptions.entries()) {
+    for (const sub of this.subscriptions.values()) {
       if (sub.source.id === sourceId) {
-        this.subscriptions.delete(id)
+        this.removeExactSubscription(sub)
       }
     }
 
@@ -289,6 +289,19 @@ export class MessageBus {
     )
   }
 
+  private removeExactSubscription(subscription: EventSubscription): void {
+    this.subscriptions.delete(subscription.id)
+    if (typeof subscription.eventType === "string") {
+      const bucket = this.exactSubscriptionsByType.get(subscription.eventType)
+      if (bucket) {
+        bucket.delete(subscription)
+        if (bucket.size === 0) {
+          this.exactSubscriptionsByType.delete(subscription.eventType)
+        }
+      }
+    }
+  }
+
   private addSubscription(subscription: EventSubscription): void {
     if (typeof subscription.eventType === "string") {
       if (subscription.eventType === "*") {
@@ -296,6 +309,12 @@ export class MessageBus {
         this.wildcardSubscriptions.sort((a, b) => b.priority - a.priority)
       } else {
         this.subscriptions.set(subscription.id, subscription)
+        let bucket = this.exactSubscriptionsByType.get(subscription.eventType)
+        if (!bucket) {
+          bucket = new Set()
+          this.exactSubscriptionsByType.set(subscription.eventType, bucket)
+        }
+        bucket.add(subscription)
       }
     } else {
       this.patternSubscriptions.push({ pattern: subscription.eventType, subscription })
@@ -305,8 +324,9 @@ export class MessageBus {
 
   private removeSubscription(subscriptionId: string): void {
     // Check regular subscriptions
-    if (this.subscriptions.has(subscriptionId)) {
-      this.subscriptions.delete(subscriptionId)
+    const direct = this.subscriptions.get(subscriptionId)
+    if (direct) {
+      this.removeExactSubscription(direct)
       return
     }
 
@@ -357,10 +377,13 @@ export class MessageBus {
     // Collect matching subscriptions
     const matchingSubscriptions: EventSubscription[] = []
 
-    // Check exact matches
-    for (const subscription of this.subscriptions.values()) {
-      if (subscription.eventType === event.type && this.matchesFilter(event, subscription.filter)) {
-        matchingSubscriptions.push(subscription)
+    // Check exact matches in O(1) via type index
+    const exactBucket = this.exactSubscriptionsByType.get(event.type)
+    if (exactBucket) {
+      for (const subscription of exactBucket) {
+        if (this.matchesFilter(event, subscription.filter)) {
+          matchingSubscriptions.push(subscription)
+        }
       }
     }
 
@@ -596,6 +619,7 @@ export class MessageBus {
 
   clear(): void {
     this.subscriptions.clear()
+    this.exactSubscriptionsByType.clear()
     this.wildcardSubscriptions = []
     this.patternSubscriptions = []
     this.eventHistory = []

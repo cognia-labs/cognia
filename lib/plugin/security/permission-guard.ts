@@ -454,6 +454,7 @@ export class PermissionGuard {
   private grants: Map<string, Map<PluginPermission, PermissionGrant>> = new Map()
   private denials: Map<string, PermissionDenial[]> = new Map()
   private auditLog: PermissionAuditEntry[] = []
+  private auditListeners = new Set<() => void>()
   private requestHandler: PermissionRequestHandler | null = null
   private pendingRequests: Map<string, Promise<boolean>> = new Map()
   private permissionListeners = new Set<() => void>()
@@ -891,8 +892,26 @@ export class PermissionGuard {
       context,
     })
 
-    if (this.auditLog.length > this.config.maxAuditEntries) {
+    if (this.auditLog.length > this.config.maxAuditEntries + 256) {
       this.auditLog = this.auditLog.slice(-this.config.maxAuditEntries)
+    }
+    this.notifyAuditListeners()
+  }
+
+  subscribeAuditLog(listener: () => void): () => void {
+    this.auditListeners.add(listener)
+    return () => {
+      this.auditListeners.delete(listener)
+    }
+  }
+
+  private notifyAuditListeners(): void {
+    for (const listener of this.auditListeners) {
+      try {
+        listener()
+      } catch {
+        // Listener failures must never disrupt permission enforcement.
+      }
     }
   }
 
@@ -903,7 +922,10 @@ export class PermissionGuard {
     since?: number
     limit?: number
   }): PermissionAuditEntry[] {
-    let entries = [...this.auditLog]
+    let entries =
+      this.auditLog.length > this.config.maxAuditEntries
+        ? this.auditLog.slice(-this.config.maxAuditEntries)
+        : [...this.auditLog]
 
     if (options?.pluginId) {
       entries = entries.filter((e) => e.pluginId === options.pluginId)
@@ -931,6 +953,7 @@ export class PermissionGuard {
 
   clearAuditLog(): void {
     this.auditLog = []
+    this.notifyAuditListeners()
   }
 
   // ===========================================================================
@@ -991,6 +1014,7 @@ export class PermissionGuard {
     this.tiers.clear()
     this.tierListeners.clear()
     this.permissionListeners.clear()
+    this.auditListeners.clear()
   }
 }
 

@@ -84,6 +84,22 @@ it("refuses to bind without a pinned certificate fingerprint", async () => {
   expect(isRemoteIdeRelayActive()).toBe(false)
 })
 
+it("passes trustSystemCa when targeting a public-CA named tunnel or devtunnels.ms URL", async () => {
+  const tunnelEndpoint = {
+    ...ENDPOINT,
+    baseUrl: "https://cognia.example.com",
+    tunnelBaseUrl: "https://cognia.example.com",
+  }
+  await ensureRemoteIdeRelay(tunnelEndpoint, RELAY_PATH)
+  expect(call).toHaveBeenCalledWith(
+    "codeserver_remote_relay_ensure",
+    expect.objectContaining({
+      baseUrl: "https://cognia.example.com",
+      trustSystemCa: true,
+    })
+  )
+})
+
 it("rejects when the host will not issue a device access token", async () => {
   mockAuthHeaders.mockResolvedValue({} as { Authorization: string })
   await expect(ensureRemoteIdeRelay(ENDPOINT, RELAY_PATH)).rejects.toThrow(

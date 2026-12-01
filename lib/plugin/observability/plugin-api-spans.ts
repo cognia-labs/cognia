@@ -33,7 +33,7 @@ export const PLUGIN_API_SPAN_PROVIDER = "cognia.plugin-api"
 export const PLUGIN_API_SPAN_SESSION = "plugin-runtime"
 
 /** Runtimes whose calls cross a process boundary and so earn a span. */
-const OUT_OF_PROCESS_RUNTIMES = new Set(["python", "wasm", "vscode"])
+const OUT_OF_PROCESS_RUNTIMES = new Set(["python", "wasm", "vscode", "node"])
 
 /** Whether one audit event should become a span. Exported for the test. */
 export function shouldTracePluginApiCall(event: PluginApiAuditEvent): boolean {

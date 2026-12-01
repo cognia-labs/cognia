@@ -6,16 +6,73 @@
 //! with `Store::set_epoch_deadline`, this implements cheap cooperative
 //! interruption (~10 % overhead in published wasmtime benchmarks).
 
+use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use sha2::{Digest, Sha256};
+use wasmtime::component::Component;
 use wasmtime::{Config, Engine};
 
 use super::API_VERSION_SECTION;
 
-/// Tick interval — fast enough to cancel runaways promptly, slow enough to
-/// not burn CPU. Zed uses 100 ms in `crates/extension_host/src/wasm_host.rs`.
-pub const EPOCH_TICK_MS: u64 = 100;
+/// Tick interval — 10 ms yields tight cooperative preemption without
+/// starving Tokio async workers during CPU-heavy WASM invocations.
+pub const EPOCH_TICK_MS: u64 = 10;
+
+/// Compile a WASM component or load a previously compiled AOT artifact from the
+/// host-owned cache directory, keyed by `(wasm_bytes, engine_compat_hash)`.
+/// Any I/O or deserialization mismatch falls back transparently to fresh
+/// Cranelift compilation so upgrades never fail.
+pub fn compile_or_load_cached_component(bytes: &[u8]) -> wasmtime::Result<Component> {
+    let eng = engine();
+    let cache_path = aot_cache_path(eng, bytes);
+    if let Some(path) = &cache_path {
+        if let Ok(meta) = std::fs::symlink_metadata(path) {
+            if meta.is_file() && !meta.file_type().is_symlink() {
+                if let Ok(serialized) = std::fs::read(path) {
+                    // SAFETY: Only loads artifacts written atomically by this
+                    // host process into its own non-symlink cache directory
+                    // keyed by the exact SHA-256 of the source binary and
+                    // wasmtime's precompile compatibility hash.
+                    if let Ok(component) = unsafe { Component::deserialize(eng, &serialized) } {
+                        return Ok(component);
+                    }
+                }
+            }
+        }
+    }
+
+    let component = Component::from_binary(eng, bytes)?;
+    if let Some(path) = cache_path {
+        if let Ok(serialized) = component.serialize() {
+            if let Some(parent) = path.parent() {
+                if std::fs::create_dir_all(parent).is_ok() {
+                    let tmp = parent.join(format!(".tmp-{}.cwasm", uuid::Uuid::now_v7()));
+                    if std::fs::write(&tmp, &serialized).is_ok() {
+                        let _ = std::fs::rename(&tmp, &path);
+                    }
+                }
+            }
+        }
+    }
+    Ok(component)
+}
+
+fn aot_cache_path(eng: &Engine, bytes: &[u8]) -> Option<PathBuf> {
+    use std::hash::{Hash, Hasher};
+    let mut compat = std::collections::hash_map::DefaultHasher::new();
+    eng.precompile_compatibility_hash().hash(&mut compat);
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hasher.update(compat.finish().to_le_bytes());
+    let key = hex::encode(hasher.finalize());
+    let base = dirs::cache_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("cognia")
+        .join("wasm-aot");
+    Some(base.join(format!("{key}.cwasm")))
+}
 
 static ENGINE: OnceLock<Engine> = OnceLock::new();
 

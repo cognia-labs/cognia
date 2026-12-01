@@ -136,7 +136,7 @@ describe("file-doc-pool", () => {
       // each wait above one tick so each lastTouched is strictly newer.
       const TICK_MS = 20
       const a = await openModel("file:///a")
-      await new Promise((r) => setTimeout(r, TICK_MS))
+      await new Promise((r) => setTimeout(r, 10))
       const b = await openModel("file:///b")
       // Bump 'a' so it becomes the newer-touched of the two — now `b`
       // is the LRU victim on the next eviction.
@@ -156,6 +156,18 @@ describe("file-doc-pool", () => {
       await openModel("file:///a")
       enforceLruCap()
       enforceLruCap()
+      expect(getPoolStats().size).toBe(1)
+    })
+
+    it("evicts LRU models when cumulative content exceeds maxBytes", async () => {
+      const adapter = makeFakeAdapter()
+      const readFile = jest.fn(async () => ({ content: "a".repeat(200), language: "text" }))
+      configureFileDocPool({ adapter, readFile, maxModels: 50, maxBytes: 500 })
+      const a = await openModel("file:///a")
+      await new Promise((r) => setTimeout(r, 10))
+      const b = await openModel("file:///b")
+      expect(a.isDisposed()).toBe(true)
+      expect(b.isDisposed()).toBe(false)
       expect(getPoolStats().size).toBe(1)
     })
   })

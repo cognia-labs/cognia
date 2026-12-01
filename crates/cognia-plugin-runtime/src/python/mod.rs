@@ -78,6 +78,10 @@ pub struct RespawnSpec {
     /// ADR-0028 Phase 3 — carry the OS-sandbox choice across respawns so a host
     /// demoted to lazy and later revived stays sandboxed.
     pub sandboxed: bool,
+    /// Plugin install root mounted read-only inside the OS sandbox.
+    pub plugin_path: Option<PathBuf>,
+    /// Whether the plugin holds any `network:*` grant (governs sandbox `NetworkPolicy`).
+    pub allow_network: bool,
 }
 
 /// Live or dormant host for one loaded plugin.
@@ -102,6 +106,13 @@ pub struct HostEntry {
 
 type HostMap = Arc<RwLock<HashMap<String, HostEntry>>>;
 
+/// Live process metadata for one spawned Python plugin host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PythonPluginManagedInfo {
+    pub plugin_id: String,
+    pub pid: Option<u32>,
+}
+
 /// Tauri-managed state for the Python runtime — separate from
 /// `PluginRuntimeState` (different lock granularity: subprocess handles vs
 /// install-dir bookkeeping). Registered once via `.manage()` in `lib.rs`.
@@ -120,9 +131,9 @@ pub struct PythonRuntimeState {
     /// Plugin -> host RPC sink, set alongside `event_sink`. `None` refuses
     /// every `ctx.*` call with a clear error rather than hanging the plugin.
     pub host_request_sink: RwLock<Option<HostRequestSink>>,
-    /// Serializes lazy materialization so concurrent first-calls spawn
-    /// exactly one subprocess.
-    materialize_lock: tokio::sync::Mutex<()>,
+    /// Per-plugin locks serialize lazy materialization so concurrent first-calls
+    /// for one plugin spawn one subprocess without blocking other plugins.
+    materialize_locks: parking_lot::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     sweep_started: AtomicBool,
     /// Environment preparations running now, or the last one that failed.
     pub preparations: readiness::Preparations,
@@ -137,14 +148,23 @@ impl PythonRuntimeState {
             counters: PythonCounters::default(),
             event_sink: RwLock::new(None),
             host_request_sink: RwLock::new(None),
-            materialize_lock: tokio::sync::Mutex::new(()),
+            materialize_locks: parking_lot::Mutex::new(HashMap::new()),
             sweep_started: AtomicBool::new(false),
             preparations: readiness::Preparations::default(),
         }
     }
 
-    /// Clone the live host handle for a plugin — `None` when unknown OR
-    /// currently demoted (guard dropped before any await).
+    fn materialize_lock_for(&self, plugin_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.materialize_locks.lock();
+        Arc::clone(
+            locks
+                .entry(plugin_id.to_string())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+        )
+    }
+
+    /// Clone the live host handle for a plugin — `None` when unknown, currently
+    /// demoted, or exited after a crash/timeout kill (guard dropped before await).
     pub fn host(&self, plugin_id: &str) -> Option<Arc<PluginHost>> {
         match self
             .hosts
@@ -152,7 +172,7 @@ impl PythonRuntimeState {
             .get(plugin_id)
             .map(|entry| entry.slot.clone())
         {
-            Some(PythonHostSlot::Spawned(host)) => Some(host),
+            Some(PythonHostSlot::Spawned(host)) if !host.is_exited() => Some(host),
             _ => None,
         }
     }
@@ -217,6 +237,65 @@ impl PythonRuntimeState {
             .count()
     }
 
+    /// Live snapshot of spawned (non-exited) Python plugin host subprocesses
+    /// for the desktop managed-process registry. Dormant `Lazy` entries own no
+    /// OS process and are omitted.
+    pub fn managed_snapshot(&self) -> Vec<PythonPluginManagedInfo> {
+        self.hosts
+            .read()
+            .iter()
+            .filter_map(|(plugin_id, entry)| match &entry.slot {
+                PythonHostSlot::Spawned(host) if !host.is_exited() => {
+                    Some(PythonPluginManagedInfo {
+                        plugin_id: plugin_id.clone(),
+                        pid: host.pid(),
+                    })
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Kill a single spawned Python plugin host and demote it to `Lazy`.
+    /// Returns `true` if a live host existed and was stopped.
+    pub async fn stop_plugin_host(&self, plugin_id: &str) -> bool {
+        let host = {
+            let mut hosts = self.hosts.write();
+            match hosts.get_mut(plugin_id) {
+                Some(entry) => match std::mem::replace(&mut entry.slot, PythonHostSlot::Lazy) {
+                    PythonHostSlot::Spawned(host) => Some(host),
+                    PythonHostSlot::Lazy => None,
+                },
+                None => None,
+            }
+        };
+        if let Some(host) = host {
+            host.kill().await;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Kill every spawned Python plugin host (used on app exit teardown).
+    pub async fn stop_all_hosts(&self) {
+        let to_kill: Vec<Arc<PluginHost>> = {
+            let mut hosts = self.hosts.write();
+            hosts
+                .values_mut()
+                .filter_map(|entry| {
+                    match std::mem::replace(&mut entry.slot, PythonHostSlot::Lazy) {
+                        PythonHostSlot::Spawned(host) => Some(host),
+                        PythonHostSlot::Lazy => None,
+                    }
+                })
+                .collect()
+        };
+        for host in to_kill {
+            host.kill().await;
+        }
+    }
+
     /// Clone the renderer event sink (guard dropped before any await).
     pub fn sink(&self) -> Option<EventSink> {
         self.event_sink.read().clone()
@@ -270,20 +349,27 @@ impl PythonRuntimeState {
             if let Some(entry) = hosts.get(plugin_id) {
                 assert_generation(entry)?;
                 if let PythonHostSlot::Spawned(host) = &entry.slot {
-                    return Ok(Arc::clone(host));
+                    if !host.is_exited() {
+                        return Ok(Arc::clone(host));
+                    }
                 }
             }
         }
-        // Serialize spawns; double-check after acquiring the lock.
-        let _guard = self.materialize_lock.lock().await;
+        // Serialize spawns per plugin; double-check after acquiring the lock.
+        let lock = self.materialize_lock_for(plugin_id);
+        let _guard = lock.lock().await;
         let (spec, generation) = {
-            let hosts = self.hosts.read();
-            let entry = hosts.get(plugin_id).ok_or_else(|| {
+            let mut hosts = self.hosts.write();
+            let entry = hosts.get_mut(plugin_id).ok_or_else(|| {
                 PluginError::NotFound(format!("python plugin not loaded: {plugin_id}"))
             })?;
             assert_generation(entry)?;
             if let PythonHostSlot::Spawned(host) = &entry.slot {
-                return Ok(Arc::clone(host));
+                if !host.is_exited() {
+                    return Ok(Arc::clone(host));
+                }
+                // Crashed/killed host: demote to Lazy before respawning.
+                entry.slot = PythonHostSlot::Lazy;
             }
             (entry.spec.clone(), entry.generation.clone())
         };
@@ -299,6 +385,8 @@ impl PythonRuntimeState {
                 max_outbound_host_calls: spec.max_outbound_host_calls,
                 env: spec.env.clone(),
                 sandboxed: spec.sandboxed,
+                plugin_path: spec.plugin_path.clone(),
+                allow_network: spec.allow_network,
             },
         )
         .await?;
@@ -521,6 +609,8 @@ mod tests {
                 idle_shutdown_min: idle_min,
                 call_timeout_ms: None,
                 sandboxed: false,
+                plugin_path: None,
+                allow_network: false,
             },
             generation: "test-generation".into(),
             tool_count: 2,
@@ -536,6 +626,17 @@ mod tests {
         assert!(state.host("demo").is_none());
         assert_eq!(state.entry_counts("demo"), Some((2, 1)));
         assert_eq!(state.lazy_count(), 1);
+        assert!(state.managed_snapshot().is_empty());
+    }
+
+    #[tokio::test]
+    async fn stop_plugin_host_returns_false_for_lazy_or_missing() {
+        let state = PythonRuntimeState::new(PathBuf::from("/tmp/python"));
+        state.hosts.write().insert("demo".into(), lazy_entry(5));
+        assert!(!state.stop_plugin_host("demo").await);
+        assert!(!state.stop_plugin_host("missing").await);
+        state.stop_all_hosts().await;
+        assert!(state.managed_snapshot().is_empty());
     }
 
     #[test]

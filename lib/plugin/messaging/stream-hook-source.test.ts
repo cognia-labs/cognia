@@ -10,7 +10,9 @@ jest.mock("./hooks-system", () => {
     dispatchStreamChunk: jest.fn(),
     dispatchStreamEnd: jest.fn(),
   }
-  return { getPluginEventHooks: () => hooks }
+  return {
+    getPluginEventHooks: () => hooks,
+  }
 })
 
 it("observes real transport frames once, including snapshots, errors and teardown races", async () => {
@@ -152,4 +154,34 @@ it("R2: stream content retains its exact Host run through a later turn", async (
     { sessionId: "exact-stream", executionRunId: "unresolved-tool-producer" }
   )
   stop()
+})
+
+it("short-circuits stream observation when no stream hooks are registered", async () => {
+  jest.clearAllMocks()
+  let receive!: (event: ClaudeEvent) => void
+  jest.mocked(onClaudeMessage).mockImplementation(async (handler) => {
+    receive = handler
+    return jest.fn()
+  })
+  const hooks = getPluginEventHooks() as unknown as Record<string, jest.Mock>
+  hooks.hasAnyHook = jest.fn(() => false)
+  try {
+    const stop = installStreamHookSource()
+    await Promise.resolve()
+    receive({
+      type: "event",
+      sessionId: "no-hook-session",
+      event: {
+        type: "stream_event",
+        event: { type: "content_block_delta", delta: { type: "text_delta", text: "ignored" } },
+      },
+    } as unknown as ClaudeEvent)
+    expect(hooks.hasAnyHook).toHaveBeenCalledWith("onStreamStart")
+    expect(hooks.dispatchStreamStart).not.toHaveBeenCalled()
+    expect(hooks.dispatchStreamChunk).not.toHaveBeenCalled()
+    expect(hooks.dispatchStreamEnd).not.toHaveBeenCalled()
+    stop()
+  } finally {
+    delete hooks.hasAnyHook
+  }
 })

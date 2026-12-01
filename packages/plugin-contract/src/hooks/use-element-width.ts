@@ -29,11 +29,18 @@ interface Binding {
  * An optional layout key requests a synchronous remeasurement when a known
  * layout change must settle before ResizeObserver's next delivery.
  */
-export function useElementWidth(ref: RefObject<HTMLElement | null>, layoutKey?: unknown): number {
+export function useElementWidth(
+  ref: RefObject<HTMLElement | null>,
+  layoutKey?: unknown,
+  quantize?: (width: number) => number
+): number {
   const [width, setWidth] = useState(0)
+  const lastWidthRef = useRef(0)
   const bound = useRef<Binding | null>(null)
+  const quantizeRef = useRef(quantize)
 
   useIsomorphicLayoutEffect(() => {
+    quantizeRef.current = quantize
     const el = ref.current
     if ((bound.current?.el ?? null) === el) {
       // A known layout commit can resize the element before ResizeObserver
@@ -49,13 +56,19 @@ export function useElementWidth(ref: RefObject<HTMLElement | null>, layoutKey?: 
     bound.current = null
 
     if (!el) {
-      setWidth(0)
+      if (lastWidthRef.current !== 0) {
+        lastWidthRef.current = 0
+        setWidth(0)
+      }
       return
     }
 
     const measure = () => {
-      const next = el.getBoundingClientRect().width
-      setWidth((prev) => (Math.abs(prev - next) < 0.5 ? prev : next))
+      const raw = el.getBoundingClientRect().width
+      const next = quantizeRef.current ? quantizeRef.current(raw) : raw
+      if (Math.abs(lastWidthRef.current - next) < 0.5) return
+      lastWidthRef.current = next
+      setWidth(next)
     }
 
     measure()

@@ -14,7 +14,8 @@
  * values, so there is nothing here to leak.
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useVirtualizer } from "@tanstack/react-virtual"
 import { useTranslations } from "next-intl"
 import { NetworkIcon, Trash2Icon } from "lucide-react"
 
@@ -22,7 +23,6 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Label } from "@/components/ui/label"
-import { ScrollArea } from "@/components/ui/scroll-area"
 import {
   Select,
   SelectContent,
@@ -119,12 +119,16 @@ const OUTCOME_VARIANT: Record<ApiAuditOutcome, "secondary" | "outline" | "destru
   error: "destructive",
 }
 
+const API_AUDIT_VIRTUALIZE_THRESHOLD = 60
+const API_AUDIT_FALLBACK_WINDOW = 30
+
 export function ApiAuditPane({ className }: { className?: string }) {
   const t = useTranslations("plugins.devtools.apiAudit")
   const { events, clear } = useApiAuditEvents()
   const [pluginId, setPluginId] = useState<string>(ALL_FILTER)
   const [outcome, setOutcome] = useState<string>(ALL_FILTER)
   const [tracedOnly, setTracedOnly] = useState(false)
+  const scrollContainerRef = useRef<HTMLDivElement>(null)
 
   const pluginIds = useMemo(
     () => [...new Set(events.map((event) => event.pluginId))].sort(),
@@ -135,6 +139,32 @@ export function ApiAuditPane({ className }: { className?: string }) {
     [events, pluginId, outcome, tracedOnly]
   )
   const summary = useMemo(() => summarizeApiAudit(filtered), [filtered])
+  const ordered = useMemo(
+    () => filtered.map((event, index) => ({ event, index })).reverse(),
+    [filtered]
+  )
+
+  const shouldVirtualize = ordered.length > API_AUDIT_VIRTUALIZE_THRESHOLD
+  // TanStack Virtual's useVirtualizer returns non-memoizable functions by design.
+  // eslint-disable-next-line react-hooks/incompatible-library
+  const virtualizer = useVirtualizer({
+    count: shouldVirtualize ? ordered.length : 0,
+    getScrollElement: () => scrollContainerRef.current,
+    estimateSize: () => 36,
+    overscan: 8,
+    initialRect: { width: 800, height: 360 },
+  })
+  const virtualItems = shouldVirtualize ? virtualizer.getVirtualItems() : []
+  const topPadding = virtualItems.length > 0 ? virtualItems[0].start : 0
+  const bottomPadding =
+    virtualItems.length > 0
+      ? Math.max(0, virtualizer.getTotalSize() - virtualItems[virtualItems.length - 1].end)
+      : 0
+  const renderedRows = shouldVirtualize
+    ? virtualItems.length > 0
+      ? virtualItems.map((item) => ordered[item.index])
+      : ordered.slice(0, API_AUDIT_FALLBACK_WINDOW)
+    : ordered
 
   return (
     <Card className={cn("space-y-3 p-4", className)} data-testid="api-audit-pane">
@@ -220,7 +250,7 @@ export function ApiAuditPane({ className }: { className?: string }) {
           dataTestId="api-audit-empty"
         />
       ) : (
-        <ScrollArea className="max-h-[45vh]">
+        <div ref={scrollContainerRef} className="max-h-[45vh] overflow-auto">
           <Table>
             <TableHeader>
               <TableRow>
@@ -239,36 +269,43 @@ export function ApiAuditPane({ className }: { className?: string }) {
                 position in it. Newest first: the call you just made is the one
                 you are looking for.
               */}
-              {filtered
-                .map((event, index) => ({ event, index }))
-                .reverse()
-                .map(({ event, index }) => (
-                  <TableRow
-                    key={`${event.pluginId}-${event.methodId}-${index}`}
-                    data-outcome={event.outcome}
-                  >
-                    <TableCell className="font-mono text-[11px]">{event.methodId}</TableCell>
-                    <TableCell className="text-xs">{event.pluginId}</TableCell>
-                    <TableCell className="text-xs">{event.runtime}</TableCell>
-                    <TableCell>
-                      <Badge variant={OUTCOME_VARIANT[event.outcome]} className="text-[10px]">
-                        {t(`outcome.${event.outcome}` as never)}
-                      </Badge>
-                    </TableCell>
-                    <TableCell className="text-right text-xs tabular-nums">
-                      {t("durationMs", { ms: Math.round(event.durationMs) })}
-                    </TableCell>
-                    <TableCell className="hidden text-xs md:table-cell">
-                      {event.dataClassification}
-                    </TableCell>
-                    <TableCell className="max-w-40 truncate text-[10px] text-destructive">
-                      {event.errorCode ?? ""}
-                    </TableCell>
-                  </TableRow>
-                ))}
+              {topPadding > 0 && (
+                <TableRow aria-hidden="true" className="border-0 hover:bg-transparent">
+                  <TableCell colSpan={7} className="p-0" style={{ height: topPadding }} />
+                </TableRow>
+              )}
+              {renderedRows.map(({ event, index }) => (
+                <TableRow
+                  key={`${event.pluginId}-${event.methodId}-${index}`}
+                  data-outcome={event.outcome}
+                >
+                  <TableCell className="font-mono text-[11px]">{event.methodId}</TableCell>
+                  <TableCell className="text-xs">{event.pluginId}</TableCell>
+                  <TableCell className="text-xs">{event.runtime}</TableCell>
+                  <TableCell>
+                    <Badge variant={OUTCOME_VARIANT[event.outcome]} className="text-[10px]">
+                      {t(`outcome.${event.outcome}` as never)}
+                    </Badge>
+                  </TableCell>
+                  <TableCell className="text-right text-xs tabular-nums">
+                    {t("durationMs", { ms: Math.round(event.durationMs) })}
+                  </TableCell>
+                  <TableCell className="hidden text-xs md:table-cell">
+                    {event.dataClassification}
+                  </TableCell>
+                  <TableCell className="max-w-40 truncate text-[10px] text-destructive">
+                    {event.errorCode ?? ""}
+                  </TableCell>
+                </TableRow>
+              ))}
+              {bottomPadding > 0 && (
+                <TableRow aria-hidden="true" className="border-0 hover:bg-transparent">
+                  <TableCell colSpan={7} className="p-0" style={{ height: bottomPadding }} />
+                </TableRow>
+              )}
             </TableBody>
           </Table>
-        </ScrollArea>
+        </div>
       )}
     </Card>
   )

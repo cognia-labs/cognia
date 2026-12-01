@@ -37,6 +37,16 @@ let dispatcherConfigured = false
 let dispatcherSetup: Promise<void> | null = null
 const vscodeGenerations = new Map<string, string>()
 let documentSync: import("@/lib/plugin/vscode-shim/document-sync").DocumentSync | null = null
+let cachedRunPersonalEgress: Promise<
+  typeof import("@/lib/execution/personal-egress").runPersonalEgressOperation
+> | null = null
+
+function getRunPersonalEgressOperation() {
+  cachedRunPersonalEgress ??= import("@/lib/execution/personal-egress").then(
+    (mod) => mod.runPersonalEgressOperation
+  )
+  return cachedRunPersonalEgress
+}
 
 /**
  * Call a provider an extension registered. The host finds it by the token it
@@ -454,26 +464,35 @@ export async function loadVscodeDefinition(
     pluginPath,
   }
 
-  try {
-    const loaded = await invoke<VscodeLoadResult>("plugin_load_vscode", { ...args })
-    if (!loaded?.generation) {
-      throw new Error(`VS Code host did not return a runtime generation for ${manifest.id}`)
-    }
-    vscodeGenerations.set(manifest.id, loaded.generation)
-  } catch (error) {
-    throw new Error(
-      `Failed to load VS Code extension ${manifest.id}: ${error instanceof Error ? error.message : String(error)}`
-    )
-  }
-
+  // Subscribe BEFORE spawning the sidecar so early frames (such as `sidecar:ready`
+  // or module-top-level notifications) are never dropped in the race window
+  // between `plugin_load_vscode` and listener registration. The dynamic getter
+  // pins the subscription to the new generation as soon as `plugin_load_vscode`
+  // returns, while clearing any stale prior generation up front.
+  vscodeGenerations.delete(manifest.id)
+  let acceptedGeneration: string | undefined
   let unsubscribe: (() => void) | undefined
   try {
-    unsubscribe = await subscribeToVscodeEvents(manifest.id, requireVscodeGeneration(manifest.id))
+    unsubscribe = await subscribeToVscodeEvents(manifest.id, () => acceptedGeneration)
   } catch (error) {
     vscodeLoaderLogger.warn("subscribe failed; sidecar→renderer notifications will not arrive", {
       pluginId: manifest.id,
       error: error instanceof Error ? error.message : String(error),
     })
+  }
+
+  try {
+    const loaded = await invoke<VscodeLoadResult>("plugin_load_vscode", { ...args })
+    if (!loaded?.generation) {
+      throw new Error(`VS Code host did not return a runtime generation for ${manifest.id}`)
+    }
+    acceptedGeneration = loaded.generation
+    vscodeGenerations.set(manifest.id, loaded.generation)
+  } catch (error) {
+    unsubscribe?.()
+    throw new Error(
+      `Failed to load VS Code extension ${manifest.id}: ${error instanceof Error ? error.message : String(error)}`
+    )
   }
 
   return {
@@ -566,7 +585,7 @@ export async function invokeVscodeRpc<T = unknown>(
   if (!isVscodeHostAvailable()) throw new Error("VS Code extension host unavailable (browser mode)")
   if (method !== "extension:cancel") {
     const source = pluginExecutionContext(pluginId) ?? pluginDispatchContext(pluginId)
-    const { runPersonalEgressOperation } = await import("@/lib/execution/personal-egress")
+    const runPersonalEgressOperation = await getRunPersonalEgressOperation()
     return runPersonalEgressOperation(
       source,
       (operation) => {

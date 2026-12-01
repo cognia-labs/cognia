@@ -237,7 +237,31 @@ pub async fn plugin_python_initialize_for_state(
 pub async fn plugin_python_runtime_info(
     state: State<'_, PythonRuntimeState>,
 ) -> Result<PythonRuntimeInfo> {
-    Ok(plugin_python_runtime_info_for_state(state.inner()))
+    let available = state.interpreter.read().is_some();
+    let version = state.interpreter.read().as_ref().and_then(|i| i.version.clone());
+    let plugin_count = state.hosts.read().len();
+    let lazy_hosts = state.lazy_count();
+    let total_calls = state.counters.total_calls.load(Ordering::Relaxed);
+    let total_execution_time_ms = state
+        .counters
+        .total_execution_time_ms
+        .load(Ordering::Relaxed);
+    let failed_calls = state.counters.failed_calls.load(Ordering::Relaxed);
+    let uv_version = tokio::task::spawn_blocking(|| {
+        super::venv::discover_uv_with_version(None).map(|(_, v)| v)
+    })
+    .await
+    .map_err(|e| PluginError::Internal(format!("uv probe task panicked: {e}")))?;
+    Ok(PythonRuntimeInfo {
+        available,
+        version,
+        uv_version,
+        plugin_count,
+        lazy_hosts,
+        total_calls,
+        total_execution_time_ms,
+        failed_calls,
+    })
 }
 
 pub fn plugin_python_runtime_info_for_state(state: &PythonRuntimeState) -> PythonRuntimeInfo {
@@ -1026,7 +1050,9 @@ pub async fn plugin_python_install_uv(state: State<'_, PythonRuntimeState>) -> R
 
 pub async fn plugin_python_install_uv_for_state(state: &PythonRuntimeState) -> Result<String> {
     let base = require_interpreter(state)?;
-    super::venv::install_uv(&base, &state.sink()).await
+    let version = super::venv::install_uv(&base, &state.sink()).await?;
+    super::venv::invalidate_uv_cache();
+    Ok(version)
 }
 
 #[cfg(feature = "tauri-host")]
@@ -1111,10 +1137,9 @@ fn runtime_info_inner(state: &PythonRuntimeState) -> PythonRuntimeInfo {
     PythonRuntimeInfo {
         available: interpreter.is_some(),
         version: interpreter.as_ref().and_then(|i| i.version.clone()),
-        // Probed per call rather than cached: the user may install uv from
-        // the settings panel and expect the panel to notice.
-        uv_version: super::venv::discover_uv(None)
-            .and_then(|program| super::venv::uv_version_of(&program)),
+        // Single cached probe (30s TTL, invalidated after `install_uv`) instead
+        // of spawning `uv --version` twice per call.
+        uv_version: super::venv::discover_uv_with_version(None).map(|(_, v)| v),
         plugin_count: state.hosts.read().len(),
         lazy_hosts: state.lazy_count(),
         total_calls: state.counters.total_calls.load(Ordering::Relaxed),
@@ -1309,6 +1334,10 @@ async fn load_inner(
         "max_inflight_host_calls": max_inflight_host_calls(&settings),
     });
     let sandboxed = settings.sandboxed.unwrap_or(false);
+    let allow_network = plugins.has_permission(&plugin_id, "network:fetch")
+        || plugins.has_permission(&plugin_id, "network:websocket")
+        || plugins.has_permission(&plugin_id, "network:upload");
+    let plugin_path_buf = PathBuf::from(&plugin_path);
     let spec = super::RespawnSpec {
         interpreter: interpreter.clone(),
         host_script: host_script.clone(),
@@ -1316,9 +1345,11 @@ async fn load_inner(
         env: settings.env.clone(),
         max_concurrent_calls: settings.max_concurrent_calls,
         max_outbound_host_calls: settings.max_outbound_host_calls,
-        idle_shutdown_min: settings.idle_shutdown_min.unwrap_or(0),
+        idle_shutdown_min: settings.idle_shutdown_min.unwrap_or(15),
         call_timeout_ms: settings.call_timeout_ms,
         sandboxed,
+        plugin_path: Some(plugin_path_buf.clone()),
+        allow_network,
     };
 
     let generation = uuid::Uuid::now_v7().to_string();
@@ -1348,6 +1379,8 @@ async fn load_inner(
             max_outbound_host_calls: settings.max_outbound_host_calls,
             env: settings.env,
             sandboxed,
+            plugin_path: Some(plugin_path_buf),
+            allow_network,
         },
     )
     .await?;

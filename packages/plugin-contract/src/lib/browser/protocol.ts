@@ -45,12 +45,27 @@ export interface SnapshotNode {
    * frame-relative — act on it by `ref`, not by coordinate.
    */
   frame?: boolean
+  /** Semantic landmark nesting depth (`0` for top-level, capped at `8`) for YAML formatting. */
+  depth?: number
+}
+
+/** Counts of nodes omitted when `viewportOnly: true` clips off-screen elements. */
+export interface SnapshotClipped {
+  above: number
+  below: number
+  total: number
 }
 
 /** Options for `browser_snapshot`. */
 export interface SnapshotOptions {
   /** Also surface salient non-interactive text (headings, list items, …). */
   includeText?: boolean
+  /** Clip nodes outside the current viewport and report off-screen counts in `clipped`. */
+  viewportOnly?: boolean
+  /** Output format (`"json"` default, or compact indented ARIA `"yaml"`). */
+  format?: "json" | "yaml"
+  /** When `true` with `"yaml"`, emit an incremental diff against the previous snapshot. */
+  diff?: boolean
   /**
    * ADR-0127: bypass the embedded engine's snapshot cache and re-walk the DOM
    * even when no `browser://snapshot` invalidation arrived since the last
@@ -82,6 +97,10 @@ export interface BrowserSnapshot {
   nodes: SnapshotNode[]
   /** Third-party subresource domains blocked by the remote session policy. */
   blockedDomains?: string[]
+  /** Off-viewport counts when captured with `viewportOnly: true`. */
+  clipped?: SnapshotClipped
+  /** Compact indented ARIA YAML representation when formatted for low-token consumption. */
+  yaml?: string
 }
 
 export interface BrowserDialog {

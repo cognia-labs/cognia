@@ -31,6 +31,7 @@ import {
   primeSharedModules,
   primeSharedModulesFor,
   sharedModulesReferencedBy,
+  type PluginChunkLoader,
 } from "./shared-modules"
 import { evaluatePluginBundleAsync, PluginEvaluationError } from "./evaluate-plugin-bundle"
 export { PluginEvaluationError } from "./evaluate-plugin-bundle"
@@ -134,10 +135,15 @@ export interface PluginLoaderOptions {
    * Inject a frontend-module importer (CLI / Node hosts). When set, non-builtin
    * `frontend` plugins load through this instead of the Tauri / fetch / eval
    * strategies in {@link PluginLoader.importModule}, which don't exist under
-   * Node. Receives the absolute `main` path and the plugin id (the id lets the
-   * importer cache-bust per plugin for hot reload).
+   * Node. Receives the absolute `main` path, the plugin id (the id lets the
+   * importer cache-bust per plugin for hot reload) and the plugin's lazy-chunk
+   * loader, which a published bundle calls as `require.__cogniaImportChunk`.
    */
-  frontendImporter?: (absPath: string, pluginId: string) => Promise<Record<string, unknown>>
+  frontendImporter?: (
+    absPath: string,
+    pluginId: string,
+    loadChunk?: PluginChunkLoader
+  ) => Promise<Record<string, unknown>>
   /**
    * Inject a fetcher for the generated browser built-in plugin chunks
    * (`/_cognia/builtin-plugins/<id>/<sha>.cjs`). Those URLs are root-relative,
@@ -152,9 +158,23 @@ export interface PluginLoaderOptions {
   nodeHostInvoker?: PluginJsHostInvoker
 }
 
+function normalizeDynamicChunkExports(raw: unknown): Record<string, unknown> {
+  if (raw === null || (typeof raw !== "object" && typeof raw !== "function")) {
+    return { default: raw }
+  }
+  const record = raw as Record<string, unknown>
+  if (record.__esModule) return record
+  const namespace: Record<string, unknown> = { default: raw }
+  for (const key of Object.keys(record)) {
+    if (key !== "default") namespace[key] = record[key]
+  }
+  return namespace
+}
+
 export class PluginLoader {
   private loadedModules: Map<string, LoadedModule> = new Map()
   private loadingPromises: Map<string, Promise<PluginDefinition>> = new Map()
+  private loadedChunks: Map<string, Promise<Record<string, unknown>>> = new Map()
   private dirtyTeardowns: Map<string, DirtyTeardownRecord> = new Map()
   private readonly teardownTimeoutMs: number
   private readonly frontendImporter?: PluginLoaderOptions["frontendImporter"]
@@ -284,7 +304,11 @@ export class PluginLoader {
           ...builtinRegistryEntry.asset.sharedModules,
           ...sharedModulesReferencedBy(code),
         ])
-        const moduleExports = await this.evaluatePluginCode(code, builtinRegistryEntry.asset.url)
+        const moduleExports = await this.evaluatePluginCode(
+          code,
+          builtinRegistryEntry.asset.url,
+          this.createPluginChunkLoader(manifest.id, pluginPath)
+        )
         const definition = this.extractDefinition(moduleExports, manifest)
         this.loadedModules.set(manifest.id, {
           definition,
@@ -317,7 +341,11 @@ export class PluginLoader {
       // strategies below don't exist under Node). Otherwise fall back to the
       // browser / Tauri strategies in `importModule`.
       const moduleExports = this.frontendImporter
-        ? await this.frontendImporter(modulePath, manifest.id)
+        ? await this.frontendImporter(
+            modulePath,
+            manifest.id,
+            this.createPluginChunkLoader(manifest.id, pluginPath)
+          )
         : await this.importInstalledEntry(manifest.id, pluginPath, runtimeEntry!, modulePath)
 
       // Extract the plugin definition
@@ -517,12 +545,12 @@ export class PluginLoader {
    * unavailable `require`, a syntax error) with a blob-URL script tag that
    * never resolves.
    */
-  private async importModule(modulePath: string): Promise<unknown> {
+  private async importModule(modulePath: string, loadChunk?: PluginChunkLoader): Promise<unknown> {
     // Strategy 1: Try Tauri asset protocol if available
     try {
       const { convertFileSrc } = await import("@tauri-apps/api/core")
       const assetUrl = convertFileSrc(modulePath)
-      return await this.loadViaFetch(assetUrl, modulePath)
+      return await this.loadViaFetch(assetUrl, modulePath, loadChunk)
     } catch (error) {
       if (error instanceof PluginEvaluationError) throw error
       // Tauri not available or convertFileSrc failed
@@ -530,7 +558,7 @@ export class PluginLoader {
 
     // Strategy 2: Try fetch + eval with file:// protocol or direct path
     try {
-      return await this.loadViaFetch(modulePath, modulePath)
+      return await this.loadViaFetch(modulePath, modulePath, loadChunk)
     } catch (error) {
       if (error instanceof PluginEvaluationError) throw error
       // Fetch failed
@@ -543,7 +571,11 @@ export class PluginLoader {
   /**
    * Load module by fetching its content and evaluating it
    */
-  private async loadViaFetch(url: string, originalPath: string): Promise<unknown> {
+  private async loadViaFetch(
+    url: string,
+    originalPath: string,
+    loadChunk?: PluginChunkLoader
+  ): Promise<unknown> {
     const response = await fetch(url)
     if (!response.ok) {
       throw new Error(`Failed to fetch plugin: ${response.status} ${response.statusText}`)
@@ -551,7 +583,7 @@ export class PluginLoader {
 
     const code = await response.text()
     await primeSharedModulesFor(code)
-    return this.evaluatePluginCode(code, originalPath)
+    return this.evaluatePluginCode(code, originalPath, loadChunk)
   }
 
   /**
@@ -563,8 +595,35 @@ export class PluginLoader {
    * `primeSharedModulesFor(code)` first: `require` is synchronous, so the instances
    * have to already be in hand by the time the bundle runs.
    */
-  private evaluatePluginCode(code: string, originalPath: string): Promise<Record<string, unknown>> {
-    return evaluatePluginBundleAsync(code, originalPath)
+  private evaluatePluginCode(
+    code: string,
+    originalPath: string,
+    loadChunk?: PluginChunkLoader
+  ): Promise<Record<string, unknown>> {
+    return evaluatePluginBundleAsync(code, originalPath, loadChunk ? { loadChunk } : undefined)
+  }
+
+  private createPluginChunkLoader(pluginId: string, pluginRoot: string): PluginChunkLoader {
+    return async (chunkPath: string) => {
+      const normalized = normalizePluginRelativePath(chunkPath)
+      if (!/^dist\/chunks\/[a-zA-Z0-9._-]+\.cjs$/.test(normalized)) {
+        throw new Error(`Invalid lazy plugin chunk path for ${pluginId}: ${chunkPath}`)
+      }
+      const cacheKey = `${pluginId}:${normalized}`
+      const existing = this.loadedChunks.get(cacheKey)
+      if (existing) return existing
+      const absolutePath = resolvePluginPath(pluginRoot, normalized)
+      const pending = this.importInstalledEntry(pluginId, pluginRoot, normalized, absolutePath)
+        .then((raw) => normalizeDynamicChunkExports(raw))
+        .catch((error) => {
+          if (this.loadedChunks.get(cacheKey) === pending) {
+            this.loadedChunks.delete(cacheKey)
+          }
+          throw error
+        })
+      this.loadedChunks.set(cacheKey, pending)
+      return pending
+    }
   }
 
   private async importInstalledEntry(
@@ -602,12 +661,13 @@ export class PluginLoader {
         this.builtinAssetFetcher
       )
       await primeSharedModules([...asset.sharedModules, ...sharedModulesReferencedBy(code)])
-      return this.evaluatePluginCode(code, url)
+      return this.evaluatePluginCode(code, url, this.createPluginChunkLoader(pluginId, pluginRoot))
     }
     if (!isTauri()) {
+      const loadChunk = this.createPluginChunkLoader(pluginId, pluginRoot)
       return this.frontendImporter
-        ? this.frontendImporter(absolutePath, pluginId)
-        : this.importModule(absolutePath)
+        ? this.frontendImporter(absolutePath, pluginId, loadChunk)
+        : this.importModule(absolutePath, loadChunk)
     }
     const { invoke } = await import("@tauri-apps/api/core")
     const code = await invoke<string>("plugin_read_entry", {
@@ -616,7 +676,11 @@ export class PluginLoader {
       entry: relativeEntry,
     })
     await primeSharedModulesFor(code)
-    return this.evaluatePluginCode(code, absolutePath)
+    return this.evaluatePluginCode(
+      code,
+      absolutePath,
+      this.createPluginChunkLoader(pluginId, pluginRoot)
+    )
   }
 
   /**
@@ -647,31 +711,47 @@ export class PluginLoader {
 
       // Try to convert file path to asset URL for Tauri
       script.src = modulePath
+      let settled = false
+      const finish = (outcome: () => void) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timeoutId)
+        script.onload = null
+        script.onerror = null
+        script.remove()
+        outcome()
+      }
       script.onload = () => {
         const result = checkExport()
-        if (result) {
-          resolve(result)
-        } else {
-          reject(new Error(`Plugin loaded but did not export anything: ${modulePath}`))
-        }
-        script.remove()
+        finish(() => {
+          if (result) {
+            resolve(result)
+          } else {
+            reject(new Error(`Plugin loaded but did not export anything: ${modulePath}`))
+          }
+        })
       }
       script.onerror = () => {
         checkExport()
-        reject(new Error(`Failed to load script: ${modulePath}`))
-        script.remove()
+        finish(() => {
+          reject(new Error(`Failed to load script: ${modulePath}`))
+        })
       }
 
-      document.head.appendChild(script)
-
-      // Timeout after 30 seconds
-      setTimeout(() => {
+      // Timeout after 30 seconds. Armed before the script is attached so
+      // `finish` (reached only from these callbacks) always sees it.
+      const timeoutId = setTimeout(() => {
         const result = checkExport()
-        if (!result) {
-          reject(new Error(`Timeout loading script: ${modulePath}`))
-          script.remove()
-        }
+        finish(() => {
+          if (result) {
+            resolve(result)
+          } else {
+            reject(new Error(`Timeout loading script: ${modulePath}`))
+          }
+        })
       }, 30000)
+
+      document.head.appendChild(script)
     })
   }
 
@@ -749,6 +829,10 @@ export class PluginLoader {
 
     this.loadedModules.delete(pluginId)
     this.loadingPromises.delete(pluginId)
+    const chunkPrefix = `${pluginId}:`
+    for (const key of this.loadedChunks.keys()) {
+      if (key.startsWith(chunkPrefix)) this.loadedChunks.delete(key)
+    }
   }
 
   private async runTeardown(
@@ -913,5 +997,6 @@ export class PluginLoader {
   clear(): void {
     this.loadedModules.clear()
     this.loadingPromises.clear()
+    this.loadedChunks.clear()
   }
 }

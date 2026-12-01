@@ -257,6 +257,7 @@
     "0260-a-crash-looping-host-boots-safe-and-skips-the-suspect-before-it-loads",
     "0261-an-artifact-app-runs-a-published-revision-in-a-window-the-cognia-host-owns",
     "0262-team-files-are-a-files-location-the-collaboration-server-stores",
+    "0263-third-party-vsix-extensions-converge-on-code-server",
     "0264-a-delivery-plugin-drives-the-stages-and-the-host-keeps-acceptance"
   ]
 }

@@ -30,6 +30,7 @@
 // only; this matches the wiring already done by `plugin-panel-grid.tsx`.
 
 import { useCallback, useRef, type KeyboardEvent } from "react"
+import { useVirtualizer } from "@tanstack/react-virtual"
 import { useLocale, useTranslations } from "next-intl"
 import { BoxesIcon, CheckIcon, CompassIcon, ListChecksIcon, SearchXIcon } from "lucide-react"
 import type { PluginRow } from "@/lib/db/plugin-types"
@@ -52,6 +53,22 @@ import {
 import { PluginPanelGrid } from "../plugin-panel-grid"
 import { PluginLibraryRow } from "./plugin-library-row"
 import { PluginLibraryListSkeleton, PluginLibraryGridSkeleton } from "./plugin-library-skeleton"
+
+const LIBRARY_VIRTUALIZE_THRESHOLD = 80
+const LIBRARY_FALLBACK_WINDOW = 30
+const ESTIMATED_ROW_HEIGHT = 52
+
+function findScrollParent(el: HTMLElement | null): HTMLElement | null {
+  let node = el?.parentElement ?? null
+  while (node) {
+    const overflowY = getComputedStyle(node).overflowY
+    if (overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay") {
+      return node
+    }
+    node = node.parentElement
+  }
+  return el
+}
 
 export function PluginLibraryList() {
   const t = useTranslations("plugins.grid")
@@ -131,6 +148,19 @@ export function PluginLibraryList() {
       setDeleteTarget({ pluginId: plugin.id, name: localizePluginText(plugin, locale).name }),
     [setDeleteTarget, locale]
   )
+
+  const shouldVirtualize =
+    !loading && viewMode === "list" && filtered.length > LIBRARY_VIRTUALIZE_THRESHOLD
+  // TanStack Virtual's useVirtualizer returns non-memoizable functions by design.
+  // eslint-disable-next-line react-hooks/incompatible-library
+  const virtualizer = useVirtualizer({
+    count: shouldVirtualize ? filtered.length : 0,
+    getScrollElement: () => findScrollParent(listRef.current),
+    estimateSize: () => ESTIMATED_ROW_HEIGHT,
+    overscan: 8,
+    initialRect: { width: 800, height: 600 },
+  })
+  const virtualItems = shouldVirtualize ? virtualizer.getVirtualItems() : []
 
   if (loading) {
     return (
@@ -272,23 +302,55 @@ export function PluginLibraryList() {
         data-testid="plugin-library-list"
         onKeyDown={handleListKeyDown}
       >
-        {filtered.map((row) => (
-          <PluginLibraryRow
-            key={row.id}
-            plugin={row}
-            selected={selection.has(row.id)}
-            selectable={selectable}
-            active={detailPluginId === row.id}
-            onToggleSelect={toggleSelection}
-            onOpen={handleOpen}
-            onLongPress={phone && !selectionMode ? handleLongPress : undefined}
-            onConfigure={openConfigure}
-            onToggleEnabled={handleToggleEnabled}
-            onUninstall={handleUninstall}
-            onReviewPermissions={openPermissionReview}
-            onRollback={setRollbackTarget}
-          />
-        ))}
+        {shouldVirtualize && virtualItems.length > 0 ? (
+          <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
+            {virtualItems.map((item) => {
+              const row = filtered[item.index]
+              return (
+                <div
+                  key={row.id}
+                  data-index={item.index}
+                  ref={virtualizer.measureElement}
+                  className="absolute left-0 top-0 w-full pb-px"
+                  style={{ transform: `translateY(${item.start}px)` }}
+                >
+                  <PluginLibraryRow
+                    plugin={row}
+                    selected={selection.has(row.id)}
+                    selectable={selectable}
+                    active={detailPluginId === row.id}
+                    onToggleSelect={toggleSelection}
+                    onOpen={handleOpen}
+                    onLongPress={phone && !selectionMode ? handleLongPress : undefined}
+                    onConfigure={openConfigure}
+                    onToggleEnabled={handleToggleEnabled}
+                    onUninstall={handleUninstall}
+                    onReviewPermissions={openPermissionReview}
+                    onRollback={setRollbackTarget}
+                  />
+                </div>
+              )
+            })}
+          </div>
+        ) : (
+          (shouldVirtualize ? filtered.slice(0, LIBRARY_FALLBACK_WINDOW) : filtered).map((row) => (
+            <PluginLibraryRow
+              key={row.id}
+              plugin={row}
+              selected={selection.has(row.id)}
+              selectable={selectable}
+              active={detailPluginId === row.id}
+              onToggleSelect={toggleSelection}
+              onOpen={handleOpen}
+              onLongPress={phone && !selectionMode ? handleLongPress : undefined}
+              onConfigure={openConfigure}
+              onToggleEnabled={handleToggleEnabled}
+              onUninstall={handleUninstall}
+              onReviewPermissions={openPermissionReview}
+              onRollback={setRollbackTarget}
+            />
+          ))
+        )}
       </div>
     </>
   )

@@ -633,18 +633,14 @@ export class CogniaLspClient {
     )?.textDocumentSync
     const mode = typeof sync === "object" ? sync?.change : sync
     if (mode === 0) return
-    const lines = mode === 2 ? entry.text.split(/\r\n|\r|\n/) : undefined
-    const range = lines
-      ? {
-          start: { line: 0, character: 0 },
-          end: { line: lines.length - 1, character: lines.at(-1)!.length },
-        }
-      : undefined
+    const previous = entry.text
+    if (previous === text) return
     entry.version += 1
     entry.text = text
+    const change = mode === 2 ? computeIncrementalChange(previous, text) : { text }
     this.connection!.sendNotification("textDocument/didChange", {
       textDocument: { uri, version: entry.version },
-      contentChanges: [range ? { range, text } : { text }],
+      contentChanges: [change],
     })
   }
 
@@ -675,101 +671,159 @@ export class CogniaLspClient {
   // enums); the renderer side translates via lsp-protocol-adapter.
   // ────────────────────────────────────────────────────────────────────
 
-  async completion(uri: string, position: LspPosition): Promise<unknown> {
+  async completion(uri: string, position: LspPosition, token?: unknown): Promise<unknown> {
     this.assertRunning()
-    return this.connection!.sendRequest("textDocument/completion", {
-      textDocument: { uri },
-      position,
-    })
+    return this.connection!.sendRequest(
+      "textDocument/completion",
+      {
+        textDocument: { uri },
+        position,
+      },
+      token
+    )
   }
 
-  async hover(uri: string, position: LspPosition): Promise<unknown> {
+  async hover(uri: string, position: LspPosition, token?: unknown): Promise<unknown> {
     this.assertRunning()
-    return this.connection!.sendRequest("textDocument/hover", {
-      textDocument: { uri },
-      position,
-    })
+    return this.connection!.sendRequest(
+      "textDocument/hover",
+      {
+        textDocument: { uri },
+        position,
+      },
+      token
+    )
   }
 
-  async definition(uri: string, position: LspPosition): Promise<unknown> {
+  async definition(uri: string, position: LspPosition, token?: unknown): Promise<unknown> {
     this.assertRunning()
-    return this.connection!.sendRequest("textDocument/definition", {
-      textDocument: { uri },
-      position,
-    })
+    return this.connection!.sendRequest(
+      "textDocument/definition",
+      {
+        textDocument: { uri },
+        position,
+      },
+      token
+    )
   }
 
-  async references(uri: string, position: LspPosition): Promise<unknown> {
+  async references(uri: string, position: LspPosition, token?: unknown): Promise<unknown> {
     this.assertRunning()
-    return this.connection!.sendRequest("textDocument/references", {
-      textDocument: { uri },
-      position,
-      context: { includeDeclaration: true },
-    })
+    return this.connection!.sendRequest(
+      "textDocument/references",
+      {
+        textDocument: { uri },
+        position,
+        context: { includeDeclaration: true },
+      },
+      token
+    )
   }
 
-  async formatting(uri: string): Promise<unknown> {
+  async formatting(uri: string, token?: unknown): Promise<unknown> {
     this.assertRunning()
-    return this.connection!.sendRequest("textDocument/formatting", {
-      textDocument: { uri },
-      options: { tabSize: 2, insertSpaces: true },
-    })
+    return this.connection!.sendRequest(
+      "textDocument/formatting",
+      {
+        textDocument: { uri },
+        options: { tabSize: 2, insertSpaces: true },
+      },
+      token
+    )
   }
 
-  async rangeFormatting(uri: string, range: LspRange): Promise<unknown> {
+  async rangeFormatting(uri: string, range: LspRange, token?: unknown): Promise<unknown> {
     this.assertRunning()
-    return this.connection!.sendRequest("textDocument/rangeFormatting", {
-      textDocument: { uri },
-      range,
-      options: { tabSize: 2, insertSpaces: true },
-    })
+    return this.connection!.sendRequest(
+      "textDocument/rangeFormatting",
+      {
+        textDocument: { uri },
+        range,
+        options: { tabSize: 2, insertSpaces: true },
+      },
+      token
+    )
   }
 
-  async codeActions(uri: string, range: LspRange, diagnostics: unknown[] = []): Promise<unknown> {
+  async codeActions(
+    uri: string,
+    range: LspRange,
+    diagnostics: unknown[] = [],
+    token?: unknown
+  ): Promise<unknown> {
     this.assertRunning()
-    return this.connection!.sendRequest("textDocument/codeAction", {
-      textDocument: { uri },
-      range,
-      context: { diagnostics },
-    })
+    return this.connection!.sendRequest(
+      "textDocument/codeAction",
+      {
+        textDocument: { uri },
+        range,
+        context: { diagnostics },
+      },
+      token
+    )
   }
 
-  async signatureHelp(uri: string, position: LspPosition): Promise<unknown> {
+  async signatureHelp(uri: string, position: LspPosition, token?: unknown): Promise<unknown> {
     this.assertRunning()
-    return this.connection!.sendRequest("textDocument/signatureHelp", {
-      textDocument: { uri },
-      position,
-    })
+    return this.connection!.sendRequest(
+      "textDocument/signatureHelp",
+      {
+        textDocument: { uri },
+        position,
+      },
+      token
+    )
   }
 
-  async documentSymbol(uri: string): Promise<unknown> {
+  async documentSymbol(uri: string, token?: unknown): Promise<unknown> {
     this.assertRunning()
-    return this.connection!.sendRequest("textDocument/documentSymbol", {
-      textDocument: { uri },
-    })
+    return this.connection!.sendRequest(
+      "textDocument/documentSymbol",
+      {
+        textDocument: { uri },
+      },
+      token
+    )
   }
 
-  async rename(uri: string, position: LspPosition, newName: string): Promise<unknown> {
+  async rename(
+    uri: string,
+    position: LspPosition,
+    newName: string,
+    token?: unknown
+  ): Promise<unknown> {
     this.assertRunning()
-    return this.connection!.sendRequest("textDocument/rename", {
-      textDocument: { uri },
-      position,
-      newName,
-    })
+    return this.connection!.sendRequest(
+      "textDocument/rename",
+      {
+        textDocument: { uri },
+        position,
+        newName,
+      },
+      token
+    )
   }
 
-  async foldingRange(uri: string): Promise<unknown> {
+  async foldingRange(uri: string, token?: unknown): Promise<unknown> {
     this.assertRunning()
-    return this.connection!.sendRequest("textDocument/foldingRange", {
-      textDocument: { uri },
-    })
+    return this.connection!.sendRequest(
+      "textDocument/foldingRange",
+      {
+        textDocument: { uri },
+      },
+      token
+    )
   }
 
-  async semanticTokens(uri: string): Promise<unknown> {
+  async semanticTokens(uri: string, token?: unknown): Promise<unknown> {
     this.assertRunning()
-    return this.connection!.sendRequest("textDocument/semanticTokens/full", {
-      textDocument: { uri },
-    })
+    return this.connection!.sendRequest(
+      "textDocument/semanticTokens/full",
+      {
+        textDocument: { uri },
+      },
+      token
+    )
   }
 
   /**
@@ -915,4 +969,68 @@ async function connectLoopbackSocket(
     await new Promise((resolve) => setTimeout(resolve, 50))
   }
   throw new Error(`LSP_SOCKET_ENDPOINT_TIMEOUT: ${url.origin}`)
+}
+
+function offsetToLspPosition(text: string, offset: number): LspPosition {
+  let line = 0
+  let character = 0
+  for (let i = 0; i < offset; i += 1) {
+    const code = text.charCodeAt(i)
+    if (code === 13) {
+      // CR or CRLF
+      if (i + 1 < offset && text.charCodeAt(i + 1) === 10) i += 1
+      line += 1
+      character = 0
+    } else if (code === 10) {
+      line += 1
+      character = 0
+    } else {
+      character += 1
+    }
+  }
+  return { line, character }
+}
+
+/**
+ * Compute a minimal single-range LSP incremental edit transforming `previous`
+ * into `next`, preserving `\r\n` boundaries so offsets never split a CRLF pair.
+ */
+export function computeIncrementalChange(
+  previous: string,
+  next: string
+): { range: LspRange; text: string } {
+  const minLen = Math.min(previous.length, next.length)
+  let prefix = 0
+  while (prefix < minLen && previous.charCodeAt(prefix) === next.charCodeAt(prefix)) {
+    prefix += 1
+  }
+  if (prefix > 0 && previous.charCodeAt(prefix - 1) === 13 && previous.charCodeAt(prefix) === 10) {
+    prefix -= 1
+  }
+  let prevEnd = previous.length
+  let nextEnd = next.length
+  while (
+    prevEnd > prefix &&
+    nextEnd > prefix &&
+    previous.charCodeAt(prevEnd - 1) === next.charCodeAt(nextEnd - 1)
+  ) {
+    prevEnd -= 1
+    nextEnd -= 1
+  }
+  if (
+    prevEnd < previous.length &&
+    previous.charCodeAt(prevEnd) === 10 &&
+    ((prevEnd > 0 && previous.charCodeAt(prevEnd - 1) === 13) ||
+      (nextEnd > 0 && next.charCodeAt(nextEnd - 1) === 13))
+  ) {
+    prevEnd += 1
+    nextEnd += 1
+  }
+  return {
+    range: {
+      start: offsetToLspPosition(previous, prefix),
+      end: offsetToLspPosition(previous, prevEnd),
+    },
+    text: next.slice(prefix, nextEnd),
+  }
 }

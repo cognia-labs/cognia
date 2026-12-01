@@ -842,23 +842,72 @@ pub(crate) fn is_full_commit_sha(value: &str) -> bool {
     value.len() == 40 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+const GIT_COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
 fn run_git(args: &[&std::ffi::OsStr], context: &str) -> Result<std::process::Output, String> {
     // Never prompt: a cogpack names the repository, and a private or missing
     // HTTPS repo must fail instead of blocking this thread on a credential ask.
-    let output = Command::new("git")
+    let mut child = Command::new("git")
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "never")
         .stdin(std::process::Stdio::null())
-        .output()
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .map_err(|e| format!("{context} (is git installed?): {e}"))?;
-    if !output.status.success() {
+
+    let stdout_handle = child.stdout.take().map(|mut s| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut s, &mut buf);
+            buf
+        })
+    });
+    let stderr_handle = child.stderr.take().map(|mut s| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut s, &mut buf);
+            buf
+        })
+    });
+
+    let status = match wait_timeout::ChildExt::wait_timeout(&mut child, GIT_COMMAND_TIMEOUT)
+        .map_err(|e| format!("{context} wait failed: {e}"))?
+    {
+        Some(status) => status,
+        None => {
+            let _ = child.kill();
+            let _ = child.wait();
+            if let Some(h) = stdout_handle {
+                let _ = h.join();
+            }
+            if let Some(h) = stderr_handle {
+                let _ = h.join();
+            }
+            return Err(format!(
+                "{context} timed out after {}s",
+                GIT_COMMAND_TIMEOUT.as_secs()
+            ));
+        }
+    };
+    let stdout = stdout_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let stderr = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    if !status.success() {
         return Err(format!(
             "{context} failed: {}",
-            String::from_utf8_lossy(&output.stderr)
+            String::from_utf8_lossy(&stderr)
         ));
     }
-    Ok(output)
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
 }
 
 /// Check the repository out into `staging` and return the commit it is at.

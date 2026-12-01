@@ -12,16 +12,72 @@
 //! child exits.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{oneshot, Mutex, OwnedSemaphorePermit, Semaphore};
+
+const MAX_STDOUT_LINE_BYTES: usize = 16 * 1024 * 1024; // 16 MiB cap per NDJSON frame
+const MAX_STDERR_LINE_BYTES: usize = 64 * 1024; // 64 KiB cap per log line
+const OUTBOUND_PERMIT_TTL: Duration = Duration::from_secs(65);
+
+/// Read a single `\n`-terminated line up to `max_bytes`, discarding any excess
+/// bytes until `\n` or EOF so an unbounded line cannot OOM the host process.
+async fn read_line_capped<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> std::io::Result<Option<(String, bool)>> {
+    let mut collected = Vec::new();
+    let mut truncated = false;
+    loop {
+        let buf = reader.fill_buf().await?;
+        if buf.is_empty() {
+            if collected.is_empty() && !truncated {
+                return Ok(None);
+            }
+            break;
+        }
+        if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+            let chunk = &buf[..pos];
+            if !truncated {
+                let remaining = max_bytes.saturating_sub(collected.len());
+                if chunk.len() <= remaining {
+                    collected.extend_from_slice(chunk);
+                } else {
+                    collected.extend_from_slice(&chunk[..remaining]);
+                    truncated = true;
+                }
+            }
+            reader.consume(pos + 1);
+            break;
+        } else {
+            if !truncated {
+                let remaining = max_bytes.saturating_sub(collected.len());
+                if buf.len() <= remaining {
+                    collected.extend_from_slice(buf);
+                } else {
+                    collected.extend_from_slice(&buf[..remaining]);
+                    truncated = true;
+                }
+            }
+            let len = buf.len();
+            reader.consume(len);
+        }
+    }
+    if collected.ends_with(b"\r") {
+        collected.pop();
+    }
+    Ok(Some((
+        String::from_utf8_lossy(&collected).into_owned(),
+        truncated,
+    )))
+}
 
 use super::discover::Interpreter;
 use super::events::{EventSink, HostRequestSink, PythonEvent, PythonHostRequest};
@@ -70,26 +126,38 @@ pub struct HostOptions {
     /// live-pipe variant is a follow-up). Strict: a sandboxed spawn fails
     /// closed when no backend is available rather than running unsandboxed.
     pub sandboxed: bool,
+    /// Plugin install directory bound read-only inside the OS sandbox so the
+    /// interpreter can import the plugin's own `.py` source files.
+    pub plugin_path: Option<PathBuf>,
+    /// Whether the plugin has a `network:*` grant; sandbox defaults to `Off`.
+    pub allow_network: bool,
 }
 
 /// Build the launcher scope for a sandboxed Python host. Pure (no I/O) so the
 /// bind set is host-unit-testable on every platform.
 ///
-/// Two binds matter beyond the launcher's standard system paths:
+/// Three binds matter beyond the launcher's standard system paths:
 ///   * the host-script's directory — re-exposed read-only *after* the
 ///     launcher's `--tmpfs /tmp`, so the embedded `host.py` (written to a temp
 ///     path by the loader) stays visible inside the sandbox;
+///   * the plugin's install directory (read-only) so Python can import the
+///     plugin's own modules;
 ///   * the interpreter's prefix — a venv root (covering its
 ///     `lib/.../site-packages`) or a no-op under `/usr` (already bound).
 ///
-/// Writes are confined to a scratch tmp dir; network stays on (plugins fetch).
+/// Writes are confined to a scratch tmp dir; network is Off unless granted.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn python_host_scope(
     host_script: &Path,
     interpreter_program: &str,
+    plugin_path: Option<&Path>,
+    allow_network: bool,
 ) -> cognia_exec_sandbox::launcher::LaunchScope {
     let mut readable: Vec<String> = Vec::new();
     if let Some(dir) = host_script.parent() {
+        readable.push(dir.to_string_lossy().into_owned());
+    }
+    if let Some(dir) = plugin_path {
         readable.push(dir.to_string_lossy().into_owned());
     }
     if let Some(prefix) = interpreter_prefix(interpreter_program) {
@@ -101,7 +169,11 @@ pub fn python_host_scope(
         writable: vec![scratch],
         readable,
         denied_readable: Vec::new(),
-        network: cognia_exec_sandbox::types::NetworkPolicy::On,
+        network: if allow_network {
+            cognia_exec_sandbox::types::NetworkPolicy::On
+        } else {
+            cognia_exec_sandbox::types::NetworkPolicy::Off
+        },
         ..Default::default()
     }
 }
@@ -134,17 +206,20 @@ fn build_host_command(
     program: &str,
     args: &[String],
     host_script: &Path,
+    plugin_path: Option<&Path>,
+    allow_network: bool,
 ) -> Result<Command> {
     if sandboxed {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
-            let prefix = python_launch_prefix(host_script, program).ok_or_else(|| {
-                PluginError::PythonHost(
-                    "sandboxed python host requested but no sandbox backend \
-                     (bwrap / sandbox-exec) is available"
-                        .into(),
-                )
-            })?;
+            let prefix = python_launch_prefix(host_script, program, plugin_path, allow_network)
+                .ok_or_else(|| {
+                    PluginError::PythonHost(
+                        "sandboxed python host requested but no sandbox backend \
+                         (bwrap / sandbox-exec) is available"
+                            .into(),
+                    )
+                })?;
             let mut cmd = Command::new(&prefix[0]);
             for a in &prefix[1..] {
                 cmd.arg(a);
@@ -154,6 +229,7 @@ fn build_host_command(
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
+            let _ = (plugin_path, allow_network);
             // The Windows restricted-token runner captures output to a temp
             // file and can't host a long-lived stdio JSON-RPC process; a
             // live-pipe variant is a follow-up.
@@ -162,13 +238,19 @@ fn build_host_command(
             ));
         }
     }
+    let _ = (plugin_path, allow_network);
     let mut cmd = Command::new(program);
     cmd.args(args).arg("-u").arg(host_script);
     Ok(cmd)
 }
 
 #[cfg(target_os = "linux")]
-fn python_launch_prefix(host_script: &Path, program: &str) -> Option<Vec<String>> {
+fn python_launch_prefix(
+    host_script: &Path,
+    program: &str,
+    plugin_path: Option<&Path>,
+    allow_network: bool,
+) -> Option<Vec<String>> {
     let bwrap = which_on_path("bwrap")?;
     // Shared empty read-only dir bound over secret stores so the confined host
     // can't read `~/.ssh` / `~/.aws` / cognia's credential store (mirrors the
@@ -177,7 +259,7 @@ fn python_launch_prefix(host_script: &Path, program: &str) -> Option<Vec<String>
     let _ = std::fs::create_dir_all(&empty_dir);
     Some(cognia_exec_sandbox::launcher::bwrap_prefix(
         &bwrap,
-        &python_host_scope(host_script, program),
+        &python_host_scope(host_script, program, plugin_path, allow_network),
         &empty_dir,
     ))
 }
@@ -193,12 +275,17 @@ fn scrub_host_env(sandboxed: bool, env: HashMap<String, String>) -> Vec<(String,
 }
 
 #[cfg(target_os = "macos")]
-fn python_launch_prefix(host_script: &Path, program: &str) -> Option<Vec<String>> {
+fn python_launch_prefix(
+    host_script: &Path,
+    program: &str,
+    plugin_path: Option<&Path>,
+    allow_network: bool,
+) -> Option<Vec<String>> {
     if !Path::new("/usr/bin/sandbox-exec").exists() {
         return None;
     }
     Some(cognia_exec_sandbox::launcher::sandbox_exec_prefix(
-        &python_host_scope(host_script, program),
+        &python_host_scope(host_script, program, plugin_path, allow_network),
     ))
 }
 
@@ -292,6 +379,7 @@ struct HostInner {
 /// A live Python host subprocess for one plugin.
 pub struct PluginHost {
     plugin_id: String,
+    pid: Option<u32>,
     inner: Mutex<HostInner>,
     next_id: AtomicU64,
     pending: PendingMap,
@@ -305,9 +393,22 @@ pub struct PluginHost {
     outbound_permits: Arc<parking_lot::Mutex<HashMap<u64, OwnedSemaphorePermit>>>,
     /// Epoch ms of the most recent request activity (for idle shutdown).
     pub last_activity: AtomicU64,
+    /// Set once stdout reaches EOF or `kill()` runs so callers can auto-demote
+    /// and respawn a crashed/timed-out subprocess.
+    exited: Arc<AtomicBool>,
 }
 
 impl PluginHost {
+    /// OS process id captured when the host subprocess was spawned.
+    pub fn pid(&self) -> Option<u32> {
+        self.pid
+    }
+
+    /// True once the host subprocess has exited or been killed.
+    pub fn is_exited(&self) -> bool {
+        self.exited.load(Ordering::Acquire)
+    }
+
     /// Spawn `<interpreter argv> -u <host_script>` and wire the stdio tasks.
     pub async fn spawn(
         plugin_id: &str,
@@ -323,13 +424,22 @@ impl PluginHost {
             max_outbound_host_calls,
             env,
             sandboxed,
+            plugin_path,
+            allow_network,
         } = options;
         let (program, args) = interpreter
             .argv_prefix
             .split_first()
             .ok_or_else(|| PluginError::PythonHost("empty interpreter argv".into()))?;
 
-        let mut cmd = build_host_command(sandboxed, program, args, host_script)?;
+        let mut cmd = build_host_command(
+            sandboxed,
+            program,
+            args,
+            host_script,
+            plugin_path.as_deref(),
+            allow_network,
+        )?;
         cmd.envs(scrub_host_env(sandboxed, env))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -350,6 +460,7 @@ impl PluginHost {
             ))
         })?;
 
+        let pid = child.id();
         let stdout = child
             .stdout
             .take()
@@ -365,6 +476,7 @@ impl PluginHost {
 
         let host = Arc::new(Self {
             plugin_id: plugin_id.to_string(),
+            pid,
             inner: Mutex::new(HostInner {
                 child: Some(child),
                 stdin: Some(stdin),
@@ -383,6 +495,7 @@ impl PluginHost {
             )),
             outbound_permits: Arc::new(parking_lot::Mutex::new(HashMap::new())),
             last_activity: AtomicU64::new(now_epoch_ms()),
+            exited: Arc::new(AtomicBool::new(false)),
         });
 
         // stdout reader: resolve pending requests by id; route notification
@@ -395,12 +508,20 @@ impl PluginHost {
             let host_request_sink = host_request_sink.clone();
             let outbound_gate = Arc::clone(&host.outbound_gate);
             let outbound_permits = Arc::clone(&host.outbound_permits);
+            let exited = Arc::clone(&host.exited);
             let weak_host = Arc::downgrade(&host);
             tokio::spawn(async move {
-                let mut lines = BufReader::new(stdout).lines();
+                let mut reader = BufReader::new(stdout);
                 loop {
-                    match lines.next_line().await {
-                        Ok(Some(line)) => {
+                    match read_line_capped(&mut reader, MAX_STDOUT_LINE_BYTES).await {
+                        Ok(Some((line, truncated))) => {
+                            if truncated {
+                                log::warn!(
+                                    "[python.{plugin_id}] stdout protocol line exceeded {} bytes; dropping",
+                                    MAX_STDOUT_LINE_BYTES
+                                );
+                                continue;
+                            }
                             let trimmed = line.trim();
                             if trimmed.is_empty() {
                                 continue;
@@ -457,8 +578,9 @@ impl PluginHost {
                         }
                     }
                 }
-                // Child is gone: tell the renderer, then fail everything
-                // still in flight.
+                // Child is gone: mark exited so callers auto-demote/respawn,
+                // tell the renderer, then fail everything still in flight.
+                exited.store(true, Ordering::Release);
                 if let Some(sink) = &sink {
                     sink(PythonEvent {
                         plugin_id: plugin_id.clone(),
@@ -485,16 +607,23 @@ impl PluginHost {
             let plugin_id = host.plugin_id.clone();
             let generation = generation.clone();
             tokio::spawn(async move {
-                let mut lines = BufReader::new(stderr).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    log::info!("[python.{plugin_id}] {line}");
+                let mut reader = BufReader::new(stderr);
+                while let Ok(Some((line, truncated))) =
+                    read_line_capped(&mut reader, MAX_STDERR_LINE_BYTES).await
+                {
+                    let display_line = if truncated {
+                        format!("{line} [truncated]")
+                    } else {
+                        line
+                    };
+                    log::info!("[python.{plugin_id}] {display_line}");
                     if let Some(sink) = &sink {
                         sink(PythonEvent {
                             plugin_id: plugin_id.clone(),
                             generation: generation.clone(),
                             kind: "log".into(),
                             call_id: None,
-                            data: serde_json::json!({ "line": line }),
+                            data: serde_json::json!({ "line": display_line }),
                         });
                     }
                 }
@@ -551,7 +680,6 @@ impl PluginHost {
             .acquire()
             .await
             .map_err(|_| PluginError::PythonHost("host request gate closed".into()))?;
-        self.last_activity.store(now_epoch_ms(), Ordering::Relaxed);
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         self.pending.lock().insert(id, tx);
@@ -566,6 +694,7 @@ impl PluginHost {
             self.pending.lock().remove(&id);
             return Err(e);
         }
+        self.last_activity.store(now_epoch_ms(), Ordering::Relaxed);
 
         let outcome = match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(Ok(result))) => Ok(result),
@@ -602,14 +731,16 @@ impl PluginHost {
         self.kill().await;
     }
 
-    /// Terminate the subprocess. Idempotent.
+    /// Terminate the subprocess and reap it cleanly. Idempotent.
     pub async fn kill(&self) {
+        self.exited.store(true, Ordering::Release);
         let mut guard = self.inner.lock().await;
         guard.stdin = None;
         if let Some(mut child) = guard.child.take() {
             if let Err(e) = child.kill().await {
                 log::warn!("[python.{}] kill failed: {e}", self.plugin_id);
             }
+            let _ = child.wait().await;
         }
     }
 
@@ -678,6 +809,20 @@ fn route_host_request(route: RouteHostRequest, id: u64, method: String, params: 
             }
         };
         permits.lock().insert(id, permit);
+        // Watchdog: if the renderer dies/reloads without answering `request_id`,
+        // evict the held permit after OUTBOUND_PERMIT_TTL so the 8-slot gate
+        // cannot permanently deadlock.
+        let permits_for_ttl = Arc::clone(&permits);
+        let plugin_for_ttl = plugin_id.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(OUTBOUND_PERMIT_TTL).await;
+            if permits_for_ttl.lock().remove(&id).is_some() {
+                log::warn!(
+                    "[python.{plugin_for_ttl}] evicted unanswered outbound host_request permit {id} after {}s",
+                    OUTBOUND_PERMIT_TTL.as_secs()
+                );
+            }
+        });
         log::debug!("[python.{plugin_id}] host request {id}: {method}");
         sink(PythonHostRequest {
             plugin_id,
@@ -769,7 +914,7 @@ mod tests {
 
     #[test]
     fn build_host_command_unsandboxed_always_ok() {
-        assert!(build_host_command(false, "python3", &[], Path::new("/tmp/h.py")).is_ok());
+        assert!(build_host_command(false, "python3", &[], Path::new("/tmp/h.py"), None, false).is_ok());
     }
 
     #[test]
@@ -795,7 +940,7 @@ mod tests {
 
     #[test]
     fn build_host_command_sandboxed_is_platform_appropriate() {
-        let res = build_host_command(true, "python3", &[], Path::new("/tmp/cognia/host.py"));
+        let res = build_host_command(true, "python3", &[], Path::new("/tmp/cognia/host.py"), None, false);
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         assert!(res.is_err(), "windows python sandbox must fail closed");
         // On Linux/macOS: Ok when bwrap/sandbox-exec resolves, strict Err
@@ -821,13 +966,28 @@ mod tests {
         let scope = python_host_scope(
             Path::new("/tmp/cognia-xyz/host.py"),
             "/home/u/.venv/bin/python3",
+            Some(Path::new("/plugins/demo")),
+            false,
         );
         // host-script dir re-exposed (so the tmpfs /tmp can't hide host.py).
         assert!(scope.readable.iter().any(|r| r == "/tmp/cognia-xyz"));
+        // plugin source directory mounted read-only inside sandbox.
+        assert!(scope.readable.iter().any(|r| r == "/plugins/demo"));
         // venv prefix bound so site-packages resolves.
         assert!(scope.readable.iter().any(|r| r == "/home/u/.venv"));
-        assert_eq!(scope.network, cognia_exec_sandbox::types::NetworkPolicy::On);
+        assert_eq!(scope.network, cognia_exec_sandbox::types::NetworkPolicy::Off);
         assert!(!scope.writable.is_empty());
+
+        let net_scope = python_host_scope(
+            Path::new("/tmp/cognia-xyz/host.py"),
+            "/home/u/.venv/bin/python3",
+            Some(Path::new("/plugins/demo")),
+            true,
+        );
+        assert_eq!(
+            net_scope.network,
+            cognia_exec_sandbox::types::NetworkPolicy::On
+        );
     }
 
     /// Resolve a real interpreter or skip (mirrors the repo's gated-test

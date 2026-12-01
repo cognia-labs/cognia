@@ -10,18 +10,30 @@ import { useLiveQuery } from "dexie-react-hooks"
 import { useLocale } from "next-intl"
 import { listPlugins } from "@/lib/db/plugins"
 import { usePluginsStore } from "@/stores/plugins"
-import { PluginsViewContext, buildView } from "./use-plugins"
+import {
+  PluginsViewContext,
+  buildAggregations,
+  buildLocalizedMap,
+  filterAndSortPlugins,
+} from "./use-plugins"
 
 export function PluginsViewProvider({ children }: { children: ReactNode }) {
   const rows = useLiveQuery(() => listPlugins(), [])
   const filters = usePluginsStore((s) => s.filters)
   const locale = useLocale()
   // Keystrokes update the search input at normal priority; the O(n)
-  // re-filter of every consumer happens at deferred priority.
+  // re-filter of every consumer happens at deferred priority while
+  // unfiltered counts and localized manifest strings stay cached.
   const deferredFilters = useDeferredValue(filters)
-  const view = useMemo(
-    () => buildView(rows, deferredFilters, locale),
-    [rows, deferredFilters, locale]
+  const aggregations = useMemo(() => buildAggregations(rows), [rows])
+  const localized = useMemo(
+    () => buildLocalizedMap(aggregations.all, locale),
+    [aggregations.all, locale]
   )
+  const filtered = useMemo(
+    () => filterAndSortPlugins(aggregations.all, deferredFilters, localized, locale),
+    [aggregations.all, deferredFilters, localized, locale]
+  )
+  const view = useMemo(() => ({ ...aggregations, filtered }), [aggregations, filtered])
   return <PluginsViewContext.Provider value={view}>{children}</PluginsViewContext.Provider>
 }

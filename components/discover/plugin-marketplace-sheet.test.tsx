@@ -56,8 +56,9 @@ interface FakeMarketplaceState {
 }
 
 let market: FakeMarketplaceState
+const usePluginMarketplaceMock = jest.fn((_opts?: unknown) => market)
 jest.mock("@/hooks/plugins/use-plugin-marketplace", () => ({
-  usePluginMarketplace: () => market,
+  usePluginMarketplace: (opts?: unknown) => usePluginMarketplaceMock(opts),
   loadPluginMarketplaceClient: jest.fn(async () => ({})),
 }))
 jest.mock("@/hooks/plugins/use-plugin-pre-install", () => ({
@@ -114,6 +115,7 @@ function makeMarket(overrides: Partial<FakeMarketplaceState> = {}): FakeMarketpl
 
 beforeEach(() => {
   market = makeMarket()
+  usePluginMarketplaceMock.mockClear()
   platformValue = "web"
   toastSuccess.mockReset()
   toastError.mockReset()
@@ -192,5 +194,32 @@ describe("<PluginMarketplaceSheet />", () => {
     render(<PluginMarketplaceSheet installedIds={new Set()} />)
     await user.click(screen.getByTestId("discover-marketplace-trigger"))
     expect(screen.getByTestId("discover-marketplace-empty")).toBeInTheDocument()
+  })
+
+  it("defers catalog loading until the sheet opens and does not mislabel sibling cards desktop-only during install", async () => {
+    let finishInstall!: () => void
+    market = makeMarket({
+      install: jest.fn<Promise<void>, [string, string?]>(
+        () =>
+          new Promise<void>((resolve) => {
+            finishInstall = resolve
+          })
+      ),
+    })
+    const user = userEvent.setup()
+    render(<PluginMarketplaceSheet installedIds={new Set()} />)
+    expect(usePluginMarketplaceMock).toHaveBeenCalledWith({ autoLoad: false })
+
+    await user.click(screen.getByTestId("discover-marketplace-trigger"))
+    await user.click(screen.getByTestId("discover-marketplace-install-plug-alpha"))
+
+    // Sibling install button is temporarily disabled while alpha installs,
+    // without falsely showing the "desktopOnly" notice on desktop.
+    expect(screen.getByTestId("discover-marketplace-install-plug-beta")).toBeDisabled()
+    expect(screen.queryByText("marketplace.desktopOnly")).not.toBeInTheDocument()
+
+    await act(async () => {
+      finishInstall()
+    })
   })
 })

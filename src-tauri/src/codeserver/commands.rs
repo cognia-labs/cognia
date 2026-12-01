@@ -140,6 +140,7 @@ pub async fn codeserver_remote_relay_ensure(
     base_url: Option<String>,
     device_jwt: Option<String>,
     server_fingerprint: Option<String>,
+    trust_system_ca: Option<bool>,
     relay_path: Option<String>,
     device_private_key_jwk: Option<serde_json::Value>,
 ) -> Result<DesktopRelayStatus, String> {
@@ -147,6 +148,7 @@ pub async fn codeserver_remote_relay_ensure(
         if base_url.is_some()
             || device_jwt.is_some()
             || server_fingerprint.is_some()
+            || trust_system_ca.is_some()
             || relay_path.is_some()
             || device_private_key_jwk.is_some()
         {
@@ -161,7 +163,11 @@ pub async fn codeserver_remote_relay_ensure(
     }
     let base_url = base_url.ok_or("remote relay requires baseUrl")?;
     let device_jwt = device_jwt.ok_or("remote relay requires deviceJwt")?;
-    let server_fingerprint = server_fingerprint.ok_or("remote relay requires serverFingerprint")?;
+    let server_fingerprint = if trust_system_ca == Some(true) {
+        "system-ca".to_string()
+    } else {
+        server_fingerprint.ok_or("remote relay requires serverFingerprint")?
+    };
     let relay_path = relay_path.ok_or("remote relay requires relayPath")?;
     let device_private_key_jwk =
         device_private_key_jwk.ok_or("remote relay requires devicePrivateKeyJwk")?;
@@ -187,6 +193,14 @@ pub async fn codeserver_remote_relay_ensure(
             )
             .await
     }
+}
+
+/// SPKI-pinned HTTPS proxy for desktop Tauri Companion RPCs (G5).
+#[tauri::command]
+pub async fn companion_pinned_fetch(
+    request: cognia_codeserver::relay::PinnedFetchRequest,
+) -> Result<cognia_codeserver::relay::PinnedFetchResponse, String> {
+    cognia_codeserver::relay::pinned_https_fetch(request).await
 }
 
 #[tauri::command]

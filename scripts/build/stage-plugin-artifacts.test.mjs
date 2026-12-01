@@ -644,3 +644,58 @@ test("an artifact lease protects compilation and final copying from a second val
     "print('new valid artifact')"
   )
 })
+
+test("staging deduplicates byte-identical main resource copies and mobile prunes blocked built-ins", async (t) => {
+  const { filterHostBuiltinChunks } = await import("./stage-plugin-artifacts.mjs")
+  const chunks = new Map([
+    [`alpha/${CHUNK_DIGEST}.cjs`, Buffer.from(CHUNK)],
+    ["alpha/resources/dist/index.js", Buffer.from(CHUNK)],
+    ["alpha/resources/plugin.json", Buffer.from(JSON.stringify(ALPHA))],
+    ["alpha/resources/dist/secondary.cjs", Buffer.from("module.exports = 2")],
+    [`desktop-only/${CHUNK_DIGEST}.cjs`, Buffer.from(CHUNK)],
+    ["desktop-only/resources/assets/icon.svg", Buffer.from("<svg/>")],
+    [WORKER_PATH.replace(/^builtin-plugins\//, ""), Buffer.from(WORKER)],
+  ])
+  const indexBytes = Buffer.from(
+    JSON.stringify({
+      version: 1,
+      entries: {
+        alpha: {
+          manifest: {
+            ...ALPHA,
+            runtimeCompatibility: {
+              browser: { availability: "supported" },
+              mobile: { availability: "supported" },
+            },
+          },
+          asset: { sha256: CHUNK_DIGEST },
+        },
+        "desktop-only": {
+          manifest: {
+            id: "desktop-only",
+            version: "1.0.0",
+            type: "frontend",
+            main: "dist/index.js",
+            runtimeCompatibility: {
+              browser: { availability: "supported" },
+              mobile: { availability: "blocked" },
+            },
+          },
+          asset: { sha256: CHUNK_DIGEST },
+        },
+      },
+    })
+  )
+
+  const desktopStaged = filterHostBuiltinChunks(chunks, indexBytes, { mobile: false })
+  assert.equal(desktopStaged.has(`alpha/${CHUNK_DIGEST}.cjs`), true)
+  assert.equal(desktopStaged.has("alpha/resources/dist/index.js"), false)
+  assert.equal(desktopStaged.has("alpha/resources/dist/secondary.cjs"), true)
+  assert.equal(desktopStaged.has("alpha/resources/plugin.json"), true)
+  assert.equal(desktopStaged.has(`desktop-only/${CHUNK_DIGEST}.cjs`), true)
+
+  const mobileStaged = filterHostBuiltinChunks(chunks, indexBytes, { mobile: true })
+  assert.equal(mobileStaged.has(`alpha/${CHUNK_DIGEST}.cjs`), true)
+  assert.equal(mobileStaged.has(`desktop-only/${CHUNK_DIGEST}.cjs`), false)
+  assert.equal(mobileStaged.has("desktop-only/resources/assets/icon.svg"), false)
+})

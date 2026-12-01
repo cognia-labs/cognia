@@ -21,7 +21,7 @@ export interface PluginDisposableScopeDiagnostics {
 
 interface LedgerEntry {
   label: string
-  dispose: PluginDisposer
+  dispose: PluginDisposer | undefined
   state: "active" | "disposing" | "failed" | "disposed"
   attempt: number
 }
@@ -284,23 +284,45 @@ export class PluginDisposableScope {
   private async waitForPendingRegistrations(): Promise<void> {
     const pending = Promise.allSettled([...this.pendingRegistrations]).then(() => undefined)
     const graceMs = this.options.pendingGraceMs ?? 1_000
-    await Promise.race([
-      pending,
-      new Promise<void>((resolve) => {
-        setTimeout(resolve, graceMs)
-      }),
-    ])
+    let timeout: ReturnType<typeof setTimeout> | undefined
+    try {
+      await Promise.race([
+        pending,
+        new Promise<void>((resolve) => {
+          timeout = setTimeout(resolve, graceMs)
+        }),
+      ])
+    } finally {
+      if (timeout !== undefined) clearTimeout(timeout)
+    }
+  }
+
+  private removeEntry(entry: LedgerEntry): void {
+    entry.dispose = undefined
+    const index = this.entries.indexOf(entry)
+    if (index !== -1) {
+      this.entries.splice(index, 1)
+    }
   }
 
   private async disposeEntry(entry: LedgerEntry): Promise<void> {
     if (entry.state === "disposed" || entry.state === "disposing") return
+    const disposer = entry.dispose
+    if (!disposer) {
+      entry.state = "disposed"
+      this.removeEntry(entry)
+      return
+    }
     entry.state = "disposing"
     entry.attempt += 1
     const attempt = entry.attempt
-    const disposal = Promise.resolve().then(entry.dispose)
+    const disposal = Promise.resolve().then(disposer)
     void disposal.then(
       () => {
-        if (entry.attempt === attempt) entry.state = "disposed"
+        if (entry.attempt === attempt) {
+          entry.state = "disposed"
+          this.removeEntry(entry)
+        }
       },
       () => {
         if (entry.attempt === attempt) entry.state = "failed"
@@ -318,7 +340,10 @@ export class PluginDisposableScope {
           )
         }),
       ])
-      if (entry.attempt === attempt) entry.state = "disposed"
+      if (entry.attempt === attempt) {
+        entry.state = "disposed"
+        this.removeEntry(entry)
+      }
     } catch (error) {
       if (entry.attempt === attempt) entry.state = "failed"
       throw error

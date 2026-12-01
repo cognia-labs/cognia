@@ -545,12 +545,15 @@ export async function dispatchTransform<TValue>(
         throw new InterceptorRevokedError(pointId, registration.registrationId)
       // A transform that returns nothing is treated as "no change" rather than
       // as "the value is now undefined" — the latter would let a forgotten
-      // `return` blank the request.
-      const next = (produced ?? current) as TValue
-      assertInvariants(pointId, registration, current, next, context.invariantFields)
-      context.validateOutput?.(next)
-      // Detach accepted output from references retained by an extension.
-      current = structuredClone(next)
+      // `return` blank the request. Skipping invariant checks and output clone
+      // when `produced === undefined` avoids redundant cloning on no-op steps.
+      if (produced !== undefined) {
+        const next = produced as TValue
+        assertInvariants(pointId, registration, current, next, context.invariantFields)
+        context.validateOutput?.(next)
+        // Detach accepted output from references retained by an extension.
+        current = structuredClone(next)
+      }
       const ownMs = now() - started
       noteSuccess(report, registration, ownMs, context)
       emitSpan(registration, context, wallClock, ownMs)

@@ -66,6 +66,7 @@ import {
 } from "./lsp-protocol-adapter"
 import {
   __resetDecorationCssForTesting,
+  batchDecorationCssUpdates,
   buildDecorationStyles,
   installDecorationCss,
   removeDecorationCss,
@@ -467,7 +468,12 @@ const languageConfigurations = new Map<string, { extensionId: string; disposable
 const diagnostics = new Map<string, Map<string, MonacoMarker[]>>()
 const decorationTypes = new Map<
   string,
-  { extensionId: string; classes: DecorationClasses; instanceStyles: Set<string> }
+  {
+    extensionId: string
+    classes: DecorationClasses
+    instanceStyles: Set<string>
+    instanceStylesByEditor: Map<string, Set<string>>
+  }
 >()
 const workspaceSymbolProviders = new Map<
   string,
@@ -1354,7 +1360,12 @@ export function registerDecorationType(req: {
   disposeDecorationType(req.key)
   const { classes, css } = buildDecorationStyles(decorationClassBase(req.key), req.options)
   installDecorationCss(req.key, css)
-  decorationTypes.set(req.key, { extensionId: req.extensionId, classes, instanceStyles: new Set() })
+  decorationTypes.set(req.key, {
+    extensionId: req.extensionId,
+    classes,
+    instanceStyles: new Set(),
+    instanceStylesByEditor: new Map(),
+  })
   const dropped = unsupportedDecorationOptions(req.options)
   if (dropped.length > 0) {
     console.warn(
@@ -1370,8 +1381,12 @@ export function disposeDecorationType(key: string): boolean {
   if (!type) return false
   decorationTypes.delete(key)
   for (const editor of editors.values()) editor.setDecorations(key, [])
-  removeDecorationCss(key)
-  for (const owner of type.instanceStyles) removeDecorationCss(owner)
+  batchDecorationCssUpdates(() => {
+    removeDecorationCss(key)
+    for (const owner of type.instanceStyles) removeDecorationCss(owner)
+  })
+  type.instanceStyles.clear()
+  type.instanceStylesByEditor.clear()
   return true
 }
 
@@ -1386,7 +1401,8 @@ export interface DecorationInstance {
 /**
  * `editor.setDecorations(type, rangesOrOptions)`: replaces that editor's
  * decorations of the type. Per-range `renderOptions` get classes of their
- * own, shared by identical options.
+ * own, shared by identical options. Stale per-range CSS rules that are no
+ * longer used by any editor are removed in the same batched `<style>` flush.
  */
 export function setDecorations(req: {
   editorId: string
@@ -1396,9 +1412,10 @@ export function setDecorations(req: {
   const editor = editors.get(req.editorId)
   const type = decorationTypes.get(req.typeId)
   if (!editor || !type) return false
-  editor.setDecorations(
-    req.typeId,
-    req.decorations.map((decoration) => {
+  const prevEditorStyles = type.instanceStylesByEditor.get(req.editorId)
+  const nextEditorStyles = new Set<string>()
+  const monacoDecorations = batchDecorationCssUpdates(() => {
+    const builtList = req.decorations.map((decoration) => {
       let instance: DecorationClasses | undefined
       if (decoration.renderOptions) {
         const signature = JSON.stringify(decoration.renderOptions)
@@ -1406,6 +1423,7 @@ export function setDecorations(req: {
         const built = buildDecorationStyles(decorationClassBase(owner), decoration.renderOptions)
         installDecorationCss(owner, built.css)
         type.instanceStyles.add(owner)
+        nextEditorStyles.add(owner)
         instance = built.classes
       }
       const classes = { ...type.classes, ...(instance ?? {}) }
@@ -1427,7 +1445,30 @@ export function setDecorations(req: {
         },
       }
     })
-  )
+    if (nextEditorStyles.size > 0) {
+      type.instanceStylesByEditor.set(req.editorId, nextEditorStyles)
+    } else {
+      type.instanceStylesByEditor.delete(req.editorId)
+    }
+    if (prevEditorStyles) {
+      for (const staleOwner of prevEditorStyles) {
+        if (nextEditorStyles.has(staleOwner)) continue
+        let stillUsed = false
+        for (const otherSet of type.instanceStylesByEditor.values()) {
+          if (otherSet.has(staleOwner)) {
+            stillUsed = true
+            break
+          }
+        }
+        if (!stillUsed) {
+          type.instanceStyles.delete(staleOwner)
+          removeDecorationCss(staleOwner)
+        }
+      }
+    }
+    return builtList
+  })
+  editor.setDecorations(req.typeId, monacoDecorations)
   return true
 }
 

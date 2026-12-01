@@ -157,7 +157,74 @@ export function __setSkillToolDepsForTesting(
 
 async function resolveSkillToolDeps(): Promise<SkillToolRunDeps> {
   if (skillToolDepsOverride) return skillToolDepsOverride()
-  return {}
+  return {
+    forkSkill: async ({ skill, renderedContent, input, sessionId, forkDepth, forkChain }) => {
+      try {
+        const [
+          { dispatchSubagent },
+          { getDispatchableSubagentDef },
+          { resolveCaller },
+          { getResolvedPermissionCeiling },
+        ] = await Promise.all([
+          import("@/lib/plugin/agent-sdk/dispatch"),
+          import("@/lib/agent/builtin-catalog/projection"),
+          import("@/lib/ai/agent/execution/delegation/dispatch-run"),
+          import("@/lib/ai/agent/execution/delegation/dispatch-context-registry"),
+        ])
+        const baseAgent = skill.agent ? getDispatchableSubagentDef(skill.agent) : undefined
+        const caller = await resolveCaller(sessionId).catch(() => undefined)
+        const ceiling = caller?.parentCeiling ?? getResolvedPermissionCeiling(sessionId)
+        const effectiveTools = skill.allowedTools?.length
+          ? [...skill.allowedTools]
+          : baseAgent?.tools
+            ? [...baseAgent.tools]
+            : undefined
+        const promptParts = [
+          baseAgent?.prompt?.trim() ?? "",
+          renderedContent.trim(),
+          "Execute the skill above in isolation and return a concise, self-contained final result.",
+        ].filter(Boolean)
+        const taskPrompt = input?.trim()
+          ? `Run skill "${skill.name}" for the following request:\n\n${input.trim()}`
+          : `Execute skill "${skill.name}" according to its instructions.`
+        const result = await dispatchSubagent(
+          {
+            id: `fork-skill:${skill.id}`,
+            name: skill.name,
+            description: skill.description || `Forked skill execution for ${skill.name}`,
+            prompt: promptParts.join("\n\n"),
+            ...(effectiveTools ? { tools: effectiveTools } : {}),
+            ...(baseAgent?.disallowedTools
+              ? { disallowedTools: [...baseAgent.disallowedTools] }
+              : {}),
+            ...(baseAgent?.model ? { model: baseAgent.model } : {}),
+            ...(baseAgent?.provider ? { provider: baseAgent.provider } : {}),
+            ...(baseAgent?.maxTurns ? { maxTurns: baseAgent.maxTurns } : {}),
+            skillIds: [],
+          },
+          taskPrompt,
+          {
+            toolsEnabled: true,
+            ...(caller?.cwd ? { cwd: caller.cwd } : {}),
+            ...(ceiling ? { _permissionCeiling: ceiling } : {}),
+            ...(caller?.knowledgeAccess ? { _knowledgeAccess: caller.knowledgeAccess } : {}),
+            _depth: forkDepth,
+            _parentChain: forkChain,
+          }
+        )
+        return {
+          ok: true,
+          text: result.text,
+          ...(result.runId ? { runId: result.runId } : {}),
+        }
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        }
+      }
+    },
+  }
 }
 
 export async function resolveWebToolDeps(): Promise<WebToolRunDeps> {

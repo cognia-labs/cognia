@@ -31,7 +31,7 @@ tauri-host = [
 ]
 
 [dependencies]
-cognia-core = { path = "../cognia-core" }
+cognia-core = { path = "../cognia-core", features = ["sqlite"] }
 cognia-sidecar = { path = "../cognia-sidecar" }
 # Plugin `commandHooks` merge into the hooks runtime's settings shape
 # (`command_hooks`), and the headless server's hooks host.

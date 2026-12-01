@@ -174,24 +174,14 @@ function configValueToEnv(value: unknown): string | undefined {
 }
 
 async function defaultMarkerExists(pluginRoot: string, relative: string): Promise<boolean> {
-  const [{ executeShell }, { shellQuote }, { detectOsFamily }] = await Promise.all([
-    import("@/lib/shell/exec"),
-    import("@/lib/pi-packages/mutate"),
-    import("@/lib/platform/os"),
-  ])
-  // `shell_exec` is `sh -c` on POSIX and `cmd /C` on Windows. The path is a
-  // validated plugin-relative value (no `..`, no absolute, no control chars)
-  // and the probe runs with the plugin root as its cwd, so it cannot name a
-  // file outside the plugin.
-  const command =
-    detectOsFamily() === "windows"
-      ? `if exist "${relative.replace(/\//g, "\\").replace(/"/g, "")}" (exit 0) else (exit 1)`
-      : `test -e ${shellQuote(relative)}`
-  const result = await executeShell(command, pluginRoot, 15)
-  if (result.timedOut) throw new Error("marker probe timed out")
-  if (result.exitCode === 0) return true
-  if (result.exitCode === 1) return false
-  throw new Error(`marker probe exited ${result.exitCode ?? "?"}`)
+  // The path is already validated as plugin-relative (no `..`, no absolute, no
+  // control chars). Prefer native Tauri FS existence check to avoid spawning a
+  // shell subprocess on every package probe.
+  const target = isRootSelector(relative)
+    ? trimRoot(pluginRoot)
+    : resolvePluginPath(pluginRoot, relative)
+  const { exists } = await import("@/lib/file/file-operations")
+  return exists(target)
 }
 
 async function defaultGetPluginConfig(pluginId: string): Promise<Record<string, unknown>> {

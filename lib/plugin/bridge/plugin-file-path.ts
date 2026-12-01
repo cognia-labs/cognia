@@ -8,7 +8,23 @@
 import { getPluginPathViolations, resolvePluginPath } from "@/lib/plugin/core/plugin-path"
 import { readTextFile } from "@/lib/file/file-operations"
 import { isTauri } from "@/lib/platform/detect"
-import { getBrowserBuiltinRegistryEntry } from "@/lib/plugin/core/browser-builtin-registry"
+import productProfile from "@/lib/plugin/distribution/product-profile.json"
+
+const BROWSER_BUILTIN_RESOURCE_IDS: ReadonlySet<string> = new Set(
+  productProfile.browser.map((entry) => entry.id)
+)
+
+function hasBuiltInResourceRoot(pluginId: string): boolean {
+  if (!BROWSER_BUILTIN_RESOURCE_IDS.has(pluginId)) return false
+  if (
+    process.env.NEXT_PUBLIC_E2E === "1" &&
+    typeof window !== "undefined" &&
+    window.location.pathname === "/e2e/plugin-ui-surfaces"
+  ) {
+    return pluginId === "ui-surface-reference"
+  }
+  return pluginId !== "ui-surface-reference" || process.env.NEXT_PUBLIC_E2E === "1"
+}
 
 /** Reject paths that cannot be confined to the plugin root. */
 export function isUnsafeRelativePath(path: string): boolean {
@@ -34,10 +50,10 @@ export function publicBuiltinAssetUrl(pluginId: string, relative: string): strin
     .filter((segment) => segment.length > 0 && segment !== ".")
     .map(encodeURIComponent)
     .join("/")
-  const resourcesUrl = getBrowserBuiltinRegistryEntry(pluginId)?.asset?.resourcesUrl
-  return resourcesUrl
-    ? `${resourcesUrl}${encodedPath}`
-    : `/plugins/${encodeURIComponent(pluginId)}/${encodedPath}`
+  const encodedPluginId = encodeURIComponent(pluginId)
+  return hasBuiltInResourceRoot(pluginId)
+    ? `/_cognia/builtin-plugins/${encodedPluginId}/resources/${encodedPath}`
+    : `/plugins/${encodedPluginId}/${encodedPath}`
 }
 
 /** Resolve gallery images against package resources, keeping identity icons separate. */

@@ -42,6 +42,11 @@ export type WebviewFramePoster = (data: unknown, transfer?: Transferable[]) => b
 
 export function PluginWebviewHost({ fullId, srcDoc, title, onFrameReady }: Props) {
   const ref = useRef<HTMLIFrameElement | null>(null)
+  const onFrameReadyRef = useRef(onFrameReady)
+
+  useEffect(() => {
+    onFrameReadyRef.current = onFrameReady
+  }, [onFrameReady])
 
   useEffect(() => {
     const iframe = ref.current
@@ -56,7 +61,7 @@ export function PluginWebviewHost({ fullId, srcDoc, title, onFrameReady }: Props
 
     // plugin → iframe: install a poster the registry can call.
     const detachPoster = attachWebviewPoster(fullId, postToFrame)
-    onFrameReady?.(postToFrame)
+    onFrameReadyRef.current?.(postToFrame)
 
     // iframe → plugin: forward only messages from THIS iframe's window.
     const onMessage = (event: MessageEvent) => {
@@ -94,7 +99,7 @@ export function PluginWebviewHost({ fullId, srcDoc, title, onFrameReady }: Props
       window.removeEventListener("message", onMessage)
       iframe.removeEventListener("load", onLoad)
     }
-  }, [fullId, onFrameReady])
+  }, [fullId])
 
   return (
     <iframe

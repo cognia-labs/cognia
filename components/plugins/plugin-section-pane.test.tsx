@@ -61,9 +61,9 @@ describe("PluginSectionPane", () => {
     ["agent-packages", "pane-agent-packages"],
     ["governance", "pane-governance"],
     ["devtools", "pane-devtools"],
-  ] as const)("renders the %s pane", (section, testId) => {
+  ] as const)("renders the %s pane", async (section, testId) => {
     render(<PluginSectionPane section={section} />)
-    expect(screen.getByTestId(testId)).toBeInTheDocument()
+    expect(await screen.findByTestId(testId)).toBeInTheDocument()
   })
 })
 

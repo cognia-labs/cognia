@@ -42,7 +42,6 @@ import {
   type VscodeWebviewOptions,
 } from "./webview-bridge"
 import {
-  bytesToBase64,
   prepareWebviewDocument,
   type WebviewResource,
   type WebviewScript,
@@ -210,19 +209,31 @@ export interface PreparedWebviewFrame {
   baseUrl?: string
 }
 
+async function readResourceBase64ThroughHost(
+  pluginId: string,
+  handle: string,
+  url: string
+): Promise<{ data: string; mime: string }> {
+  const result = (await requireDeps().sendToHost(pluginId, "webview:resource", {
+    handle,
+    uri: url,
+  })) as { data?: unknown; mime?: unknown } | null
+  if (!result || typeof result.data !== "string") throw new Error(`${url} could not be read`)
+  return {
+    data: result.data,
+    mime: typeof result.mime === "string" ? result.mime : "application/octet-stream",
+  }
+}
+
 function readResourceThroughHost(pluginId: string, handle: string) {
   return async (url: string): Promise<WebviewResource> => {
-    const result = (await requireDeps().sendToHost(pluginId, "webview:resource", {
-      handle,
-      uri: url,
-    })) as { data?: unknown; mime?: unknown } | null
-    if (!result || typeof result.data !== "string") throw new Error(`${url} could not be read`)
+    const result = await readResourceBase64ThroughHost(pluginId, handle, url)
     const binary = atob(result.data)
     const bytes = new Uint8Array(binary.length)
     for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index)
     return {
       bytes,
-      mime: typeof result.mime === "string" ? result.mime : "application/octet-stream",
+      mime: result.mime,
     }
   }
 }
@@ -311,6 +322,7 @@ export function connectWebviewFrame(
     [MARK]: kind,
     ...fields,
   })
+  const MAX_QUEUED_WEBVIEW_MESSAGES = 256
   let ready = false
   let disposed = false
   const queued: unknown[] = []
@@ -318,23 +330,25 @@ export function connectWebviewFrame(
   const detach = attachWebviewFrame(handle, (message) => {
     if (disposed) return false
     if (ready) deliver(message)
-    else queued.push(message)
+    else {
+      if (queued.length >= MAX_QUEUED_WEBVIEW_MESSAGES) {
+        queued.shift()
+      }
+      queued.push(message)
+    }
     return true
   })
 
   const answerResource = (id: unknown, url: unknown) => {
     const webview = getWebview(handle)
     if (!webview || typeof url !== "string") return
-    readResourceThroughHost(
-      webview.pluginId,
-      handle
-    )(url).then(
+    readResourceBase64ThroughHost(webview.pluginId, handle, url).then(
       (resource) =>
         post(
           envelope("resource", {
             id,
             ok: true,
-            data: bytesToBase64(resource.bytes),
+            data: resource.data,
             mime: resource.mime,
           })
         ),
@@ -396,6 +410,7 @@ export function connectWebviewFrame(
     },
     dispose() {
       disposed = true
+      queued.length = 0
       detach()
     },
   }

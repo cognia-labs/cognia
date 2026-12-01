@@ -5,7 +5,7 @@ import {
 } from "@cognia/plugin-contract/contracts/catalog"
 import type { PluginPermission } from "../../../types/plugin"
 
-export type PluginApiRuntime = "frontend" | "hybrid" | "python" | "wasm" | "vscode"
+export type PluginApiRuntime = "frontend" | "hybrid" | "python" | "wasm" | "vscode" | "node"
 
 /**
  * Classify a plugin's manifest type as the runtime the API catalog reasons in.

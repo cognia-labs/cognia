@@ -4,7 +4,7 @@
 // marketplace panel without touching the singleton directly. Mirrors the
 // ergonomic shape of hooks/skills/use-skill-marketplace.
 
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { PluginResolvedIcon, PluginSource } from "@/types/plugin"
 import {
   usePluginMarketplaceStore,
@@ -235,6 +235,8 @@ export interface UsePluginMarketplaceOptions {
   autoLoad?: boolean
 }
 
+const SEARCH_DEBOUNCE_MS = 250
+
 export function usePluginMarketplace(options?: UsePluginMarketplaceOptions): UsePluginMarketplace {
   const autoLoad = options?.autoLoad ?? true
   const [query, setQuery] = useState("")
@@ -243,6 +245,10 @@ export function usePluginMarketplace(options?: UsePluginMarketplaceOptions): Use
   const [popular, setPopular] = useState<PluginMarketplaceEntry[]>([])
   const [recent, setRecent] = useState<PluginMarketplaceEntry[]>([])
   const [installingId, setInstallingId] = useState<string | null>(null)
+  const requestSeqRef = useRef(0)
+  const queryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const lastFetchedQueryRef = useRef<string | null>(null)
+  const prevQueryRef = useRef(query)
 
   /**
    * Report which mode the catalog is actually being served in.
@@ -258,7 +264,35 @@ export function usePluginMarketplace(options?: UsePluginMarketplaceOptions): Use
   const setFallbackMode = usePluginMarketplaceStore((s) => s.setFallbackMode)
   const recordDiagnostic = usePluginMarketplaceStore((s) => s.recordDiagnostic)
 
+  const runQuerySearch = useCallback(
+    async (searchQuery: string) => {
+      const seq = ++requestSeqRef.current
+      lastFetchedQueryRef.current = searchQuery
+      setState({ kind: "loading" })
+      try {
+        const client = await loadClient()
+        const s = await client.searchPlugins({ query: searchQuery })
+        if (seq !== requestSeqRef.current) return
+        setState({ kind: "ready", results: normalizeEntries(s) })
+        setRemoteMode()
+      } catch (err) {
+        if (seq !== requestSeqRef.current) return
+        const { message, category, retryable } = describeSearchFailure(err)
+        setState({ kind: "error", error: message })
+        setFallbackMode(category, message)
+        recordDiagnostic({ operation: "search", category, retryable, message })
+      }
+    },
+    [setRemoteMode, setFallbackMode, recordDiagnostic]
+  )
+
   const refresh = useCallback(async () => {
+    if (queryTimerRef.current) {
+      clearTimeout(queryTimerRef.current)
+      queryTimerRef.current = null
+    }
+    const seq = ++requestSeqRef.current
+    lastFetchedQueryRef.current = query
     setState({ kind: "loading" })
     try {
       const client = await loadClient()
@@ -268,12 +302,14 @@ export function usePluginMarketplace(options?: UsePluginMarketplaceOptions): Use
         client.getPopularPlugins?.(10) ?? Promise.resolve([]),
         client.getRecentPlugins?.(10) ?? Promise.resolve([]),
       ])
+      if (seq !== requestSeqRef.current) return
       setState({ kind: "ready", results: normalizeEntries(s) })
       setFeatured(normalizeEntries(f))
       setPopular(normalizeEntries(p))
       setRecent(normalizeEntries(r))
       setRemoteMode()
     } catch (err) {
+      if (seq !== requestSeqRef.current) return
       const { message, category, retryable } = describeSearchFailure(err)
       setState({ kind: "error", error: message })
       // The store redacts the message before storing it, so a token that
@@ -309,16 +345,38 @@ export function usePluginMarketplace(options?: UsePluginMarketplaceOptions): Use
     }
   }, [])
 
-  // Initial load — kept simple, no debounce here. Components that wire the
-  // search box should debounce setQuery before calling refresh(). Skipped
-  // entirely when `autoLoad` is false so consumers that only need the
-  // imperative refresh() don't trigger a marketplace search on mount.
+  // Initial load — skipped entirely when `autoLoad` is false so consumers that
+  // only need imperative `refresh()` don't trigger a marketplace search on mount.
   useEffect(() => {
     if (!autoLoad) return
     const timer = setTimeout(() => void refresh(), 0)
     return () => clearTimeout(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoLoad])
+
+  // Debounced search whenever `query` changes after mount. Re-queries only
+  // `searchPlugins` (leaving featured/popular/recent intact) and drops stale
+  // out-of-order responses via `requestSeqRef`.
+  useEffect(() => {
+    if (prevQueryRef.current === query) return
+    prevQueryRef.current = query
+    if (queryTimerRef.current) {
+      clearTimeout(queryTimerRef.current)
+      queryTimerRef.current = null
+    }
+    if (lastFetchedQueryRef.current === query) return
+    queryTimerRef.current = setTimeout(() => {
+      queryTimerRef.current = null
+      if (lastFetchedQueryRef.current === query) return
+      void runQuerySearch(query)
+    }, SEARCH_DEBOUNCE_MS)
+    return () => {
+      if (queryTimerRef.current) {
+        clearTimeout(queryTimerRef.current)
+        queryTimerRef.current = null
+      }
+    }
+  }, [query, runQuerySearch])
 
   return useMemo(
     () => ({

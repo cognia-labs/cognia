@@ -405,6 +405,7 @@ export class PluginLifecycleCoordinator {
   }
 
   private emitSnapshots(): void {
+    if (this.snapshotListeners.size === 0) return
     const snapshot = this.snapshot()
     for (const listener of this.snapshotListeners) listener(snapshot)
   }

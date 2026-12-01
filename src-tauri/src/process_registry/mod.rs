@@ -37,6 +37,8 @@ use crate::terminal::headless::{HeadlessManagedInfo, HeadlessTerminalState};
 use cognia_plugin_runtime::lifecycle::{
     node_plugin_snapshot, stop_all_node_plugins, stop_node_plugin, NodePluginManagedInfo,
 };
+use cognia_plugin_runtime::python::{PythonPluginManagedInfo, PythonRuntimeState};
+use cognia_plugin_runtime::vscode::{VscodeExtensionState, VscodeSidecarManagedInfo};
 use cognia_plugin_runtime::PluginRuntimeState;
 
 use crate::companion_api::tunnel::TunnelManagedInfo;
@@ -217,6 +219,32 @@ fn plugin_host_row(info: &NodePluginManagedInfo) -> ManagedProcess {
         // plugin manager's job, not this registry's.
         can_restart: false,
         detail: Some(info.plugin_id.clone()),
+    }
+}
+
+fn python_plugin_host_row(info: &PythonPluginManagedInfo) -> ManagedProcess {
+    ManagedProcess {
+        subsystem: ManagedSubsystem::PluginHost,
+        id: format!("python:{}", info.plugin_id),
+        name: format!("python ({})", info.plugin_id),
+        pid: info.pid,
+        status: ManagedStatus::Running,
+        can_kill: true,
+        can_restart: false,
+        detail: Some(info.plugin_id.clone()),
+    }
+}
+
+fn vscode_sidecar_host_row(info: &VscodeSidecarManagedInfo) -> ManagedProcess {
+    ManagedProcess {
+        subsystem: ManagedSubsystem::PluginHost,
+        id: info.id.clone(),
+        name: format!("{} ({})", info.kind, info.label),
+        pid: Some(info.pid),
+        status: ManagedStatus::Running,
+        can_kill: true,
+        can_restart: false,
+        detail: info.detail.clone(),
     }
 }
 
@@ -436,10 +464,20 @@ pub async fn collect(app: &AppHandle) -> Vec<ManagedProcess> {
         }
     }
 
-    // Node plugin hosts — long-lived children of the plugin runtime.
+    // Plugin hosts — long-lived Node, Python, and VS Code extension/LSP children.
     if let Some(st) = app.try_state::<PluginRuntimeState>() {
         for info in node_plugin_snapshot(st.inner()) {
             out.push(plugin_host_row(&info));
+        }
+    }
+    if let Some(st) = app.try_state::<PythonRuntimeState>() {
+        for info in st.inner().managed_snapshot() {
+            out.push(python_plugin_host_row(&info));
+        }
+    }
+    if let Some(st) = app.try_state::<VscodeExtensionState>() {
+        for info in st.inner().managed_snapshot() {
+            out.push(vscode_sidecar_host_row(&info));
         }
     }
 
@@ -520,11 +558,27 @@ async fn kill_subsystem(
             Ok(())
         }
         ManagedSubsystem::PluginHost => {
-            let st = app.state::<PluginRuntimeState>();
-            stop_node_plugin(st.inner(), id)
-                .await
-                .map(|_| ())
-                .map_err(|e| e.to_string())
+            if let Some(plugin_id) = id.strip_prefix("python:") {
+                let st = app.state::<PythonRuntimeState>();
+                if st.inner().stop_plugin_host(plugin_id).await {
+                    Ok(())
+                } else {
+                    Err(format!("python plugin host {plugin_id} not running"))
+                }
+            } else if id.starts_with("vscode:") || id.starts_with("vscode-lsp:") {
+                let st = app.state::<VscodeExtensionState>();
+                if st.inner().stop_managed_sidecar(id).await {
+                    Ok(())
+                } else {
+                    Err(format!("vscode sidecar {id} not running"))
+                }
+            } else {
+                let st = app.state::<PluginRuntimeState>();
+                stop_node_plugin(st.inner(), id)
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            }
         }
         ManagedSubsystem::HeadlessTerminal => {
             let st = app.state::<HeadlessTerminalState>();
@@ -536,7 +590,7 @@ async fn kill_subsystem(
         }
         ManagedSubsystem::Tunnel => {
             let st = app.state::<crate::companion_api::CompanionServerState>();
-            st.inner().tunnel.stop();
+            st.inner().tunnel.stop_all();
             Ok(())
         }
         ManagedSubsystem::LocalBrowser => {
@@ -696,6 +750,12 @@ async fn teardown_subsystem(app: &AppHandle, subsystem: ManagedSubsystem) {
         ManagedSubsystem::PluginHost => {
             if let Some(st) = app.try_state::<PluginRuntimeState>() {
                 stop_all_node_plugins(st.inner()).await;
+            }
+            if let Some(st) = app.try_state::<PythonRuntimeState>() {
+                st.inner().stop_all_hosts().await;
+            }
+            if let Some(st) = app.try_state::<VscodeExtensionState>() {
+                st.inner().stop_all_sidecars().await;
             }
         }
         ManagedSubsystem::Tunnel => {
@@ -1087,5 +1147,31 @@ mod tests {
         assert_eq!(sidecar_row(None, false).status, ManagedStatus::Starting);
         assert_eq!(sidecar_row(Some(1), true).status, ManagedStatus::Running);
         assert_eq!(sidecar_row(Some(1), true).id, SIDECAR_SINGLETON_ID);
+    }
+
+    #[test]
+    fn python_and_vscode_plugin_host_rows_use_namespaced_ids() {
+        let py = python_plugin_host_row(&PythonPluginManagedInfo {
+            plugin_id: "acme.py".into(),
+            pid: Some(9001),
+        });
+        assert_eq!(py.subsystem, ManagedSubsystem::PluginHost);
+        assert_eq!(py.id, "python:acme.py");
+        assert_eq!(py.name, "python (acme.py)");
+        assert_eq!(py.pid, Some(9001));
+        assert!(py.can_kill && !py.can_restart);
+
+        let vs = vscode_sidecar_host_row(&VscodeSidecarManagedInfo {
+            id: "vscode:esbenp.prettier-vscode".into(),
+            kind: "vscode",
+            label: "esbenp.prettier-vscode".into(),
+            pid: 9002,
+            detail: Some("esbenp.prettier-vscode".into()),
+        });
+        assert_eq!(vs.subsystem, ManagedSubsystem::PluginHost);
+        assert_eq!(vs.id, "vscode:esbenp.prettier-vscode");
+        assert_eq!(vs.name, "vscode (esbenp.prettier-vscode)");
+        assert_eq!(vs.pid, Some(9002));
+        assert!(vs.can_kill && !vs.can_restart);
     }
 }

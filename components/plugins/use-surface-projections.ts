@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useId, useState, useSyncExternalStore } from "react"
+import { useEffect, useId, useMemo, useState, useSyncExternalStore } from "react"
 import {
   getExtensionRevision,
   getExtensionsForPoint,
@@ -19,6 +19,8 @@ import { usePluginStore } from "@/stores/plugin-runtime"
 
 type ProjectedExtension = ExtensionRegistration & { projectionTitle?: string }
 
+const EMPTY_PROJECTIONS: ProjectedExtension[] = []
+
 /** Share asynchronous DTO projection while component functions remain in the extension registry. */
 export function useSurfaceProjections(
   point: CanonicalExtensionPoint,
@@ -31,31 +33,45 @@ export function useSurfaceProjections(
     getInterceptorRevision,
     () => 0
   )
-  const plugins = usePluginStore((state) => state.plugins)
   const all = getExtensionsForPoint(point)
-  const active = hasInterceptors("ui.surface.project")
-  const decorators = resolveInterceptorChain("ui.surface.project")
-    .ordered.map((entry) => `${entry.registrationId}:${entry.generation}`)
-    .join(";")
-  // The JSON boundary intentionally excludes callbacks/React nodes; projection never supplies authority.
-  let contextJson: string
-  try {
-    contextJson = JSON.stringify(context) ?? "null"
-  } catch {
-    contextJson = "null"
+  const hasEntries = all.length > 0
+  const active = hasEntries && hasInterceptors("ui.surface.project")
+
+  // Subscribe only to a primitive owner-status fingerprint for plugins actually
+  // contributing to this point, preventing global re-render fan-out when
+  // unrelated plugins mutate `usePluginStore.plugins`.
+  const owners = usePluginStore((state) => {
+    if (!active) return ""
+    let key = ""
+    for (let i = 0; i < all.length; i++) {
+      const ext = all[i]
+      if (i > 0) key += ";"
+      key += `${ext.id}:${state.plugins[ext.pluginId]?.status ?? "activating"}`
+    }
+    return key
+  })
+
+  const decorators = active
+    ? resolveInterceptorChain("ui.surface.project")
+        .ordered.map((entry) => `${entry.registrationId}:${entry.generation}`)
+        .join(";")
+    : ""
+
+  // Only serialize `context` when an active projection interceptor actually
+  // consumes it — avoids 60fps `JSON.stringify(tp.input)` on streaming tool
+  // calls when no `ui.surface.project` interceptor is registered.
+  let contextJson = "null"
+  if (active) {
+    try {
+      contextJson = JSON.stringify(context) ?? "null"
+    } catch {
+      contextJson = "null"
+    }
   }
-  const owners = all
-    .map((ext) => `${ext.id}:${plugins[ext.pluginId]?.status ?? "activating"}`)
-    .join(";")
-  const key = JSON.stringify([
-    point,
-    revision,
-    interceptorRevision,
-    contextJson,
-    owners,
-    decorators,
-    active,
-  ])
+
+  const key = active
+    ? JSON.stringify([point, revision, interceptorRevision, contextJson, owners, decorators, true])
+    : ""
   const [result, setResult] = useState<{ key: string; values: Map<string, string | undefined> }>()
   useEffect(() => {
     if (!active) return
@@ -91,12 +107,17 @@ export function useSurfaceProjections(
     })
     return () => controller.abort()
   }, [active, contextJson, key, point, instanceId])
-  const projected: ProjectedExtension[] = !active
-    ? all
-    : result?.key === key
+
+  return useMemo(() => {
+    if (!hasEntries) return EMPTY_PROJECTIONS
+    const projected: ProjectedExtension[] = !active
       ? all
-          .filter((ext) => result.values.has(ext.id))
-          .map((ext) => ({ ...ext, projectionTitle: result.values.get(ext.id) }))
-      : []
-  return [...projected].sort((a, b) => (b.options.priority ?? 0) - (a.options.priority ?? 0))
+      : result?.key === key
+        ? all
+            .filter((ext) => result.values.has(ext.id))
+            .map((ext) => ({ ...ext, projectionTitle: result.values.get(ext.id) }))
+        : []
+    if (projected.length === 0) return EMPTY_PROJECTIONS
+    return [...projected].sort((a, b) => (b.options.priority ?? 0) - (a.options.priority ?? 0))
+  }, [hasEntries, active, all, result, key])
 }

@@ -55,8 +55,10 @@ export function PluginMarketplaceSheet({
   const t = useTranslations("discover")
   const platform = usePlatform()
   const isMobile = platform === "mobile"
-  const market = usePluginMarketplace()
   const [open, setOpen] = useState(false)
+  // Do not fetch the catalog while the sheet is closed; `handleOpenChange`
+  // refreshes when the user opens the sheet and `setQuery` debounces search.
+  const market = usePluginMarketplace({ autoLoad: false })
   const preInstall = usePluginPreInstall(null)
   const [installingId, setInstallingId] = useState<string | null>(null)
   const install = async (entry: PluginMarketplaceEntry) => {
@@ -198,6 +200,7 @@ function MarketplaceListings({
             installed={installedIds.has(entry.id)}
             installing={installingId === entry.id}
             disabled={isMobile || installingId !== null}
+            desktopOnly={isMobile}
             onInstall={() => {
               void onInstall(entry)
             }}
@@ -213,12 +216,14 @@ function MarketplaceRow({
   installed,
   installing,
   disabled,
+  desktopOnly,
   onInstall,
 }: {
   entry: PluginMarketplaceEntry
   installed: boolean
   installing: boolean
   disabled: boolean
+  desktopOnly: boolean
   onInstall: () => void
 }) {
   const t = useTranslations("discover")
@@ -243,7 +248,7 @@ function MarketplaceRow({
         {entry.description ? (
           <span className="line-clamp-2 text-xs text-muted-foreground">{entry.description}</span>
         ) : null}
-        {disabled && !installed ? (
+        {desktopOnly && !installed ? (
           <span className="text-xs text-muted-foreground">{t("marketplace.desktopOnly")}</span>
         ) : null}
       </div>

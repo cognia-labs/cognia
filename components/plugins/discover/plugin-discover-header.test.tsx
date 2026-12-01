@@ -14,6 +14,7 @@ jest.mock("@/lib/plugin/core/vscode-loader", () => ({
 
 import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { TooltipProvider } from "@/components/ui/tooltip"
 
 import { usePluginsStore } from "@/stores/plugins"
 
@@ -58,7 +59,11 @@ describe("PluginDiscoverHeader", () => {
    */
   it("disables the ranking for an origin that cannot answer one", () => {
     usePluginsStore.setState({ discoverOrigin: "vscode" })
-    render(<PluginDiscoverHeader />)
+    render(
+      <TooltipProvider>
+        <PluginDiscoverHeader />
+      </TooltipProvider>
+    )
     expect(screen.getByTestId("plugin-discover-curation")).toBeDisabled()
     expect(screen.getByTestId("plugin-discover-curation-blocked")).toBeInTheDocument()
   })

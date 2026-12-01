@@ -109,6 +109,33 @@ describe("usePluginMarketplace", () => {
     expect(search).toHaveBeenCalledWith({ query: "search-term" })
   })
 
+  it("debounces searchPlugins automatically when setQuery changes without re-fetching curated lists", async () => {
+    const search = jest.fn(async ({ query }: { query: string }) => ({
+      entries: query === "beta" ? SAMPLE.slice(1) : SAMPLE,
+    }))
+    const featured = jest.fn(async () => SAMPLE.slice(0, 1))
+    const client = makeClient({ search, featured })
+    __resetPluginMarketplaceClientForTests(client)
+
+    const { result } = renderHook(() => usePluginMarketplace())
+    await waitFor(() => expect(result.current.state.kind).toBe("ready"))
+    expect(search).toHaveBeenCalledTimes(1)
+    expect(featured).toHaveBeenCalledTimes(1)
+
+    act(() => {
+      result.current.setQuery("b")
+      result.current.setQuery("be")
+      result.current.setQuery("beta")
+    })
+
+    await waitFor(() => expect(search).toHaveBeenLastCalledWith({ query: "beta" }))
+    expect(search).toHaveBeenCalledTimes(2)
+    expect(featured).toHaveBeenCalledTimes(1)
+    expect(result.current.state.kind === "ready" && result.current.state.results).toEqual(
+      SAMPLE.slice(1)
+    )
+  })
+
   it("error state captures thrown error message", async () => {
     const search = jest.fn(async () => {
       throw new Error("boom")

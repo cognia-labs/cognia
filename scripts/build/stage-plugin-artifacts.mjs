@@ -197,6 +197,58 @@ export const WEB_SECTIONS = Object.freeze(
 )
 
 /**
+ * Derive the host-staged `public/_cognia/builtin-plugins/` file map from a
+ * verified `builtinChunks` section.
+ *
+ * 1. Deduplicates `<id>/resources/<manifest.main>` whenever it is byte-identical
+ *    to `<id>/<sha256>.cjs`: `PluginLoader.loadFrontendModule` and
+ *    `loadPluginEntry` already route `manifest.main` through `asset.url`
+ *    (`/_cognia/builtin-plugins/<id>/<sha256>.cjs`), so staging both copies
+ *    wastes ~6.18 MiB across Web, Tauri, and Mobile.
+ * 2. When `mobile: true`, omits chunks and resources for built-ins whose
+ *    effective mobile compatibility (`mobile ?? browser`) is `"blocked"`,
+ *    keeping desktop-only built-in bundles out of Capacitor packages while
+ *    leaving the catalog index intact for discovery/compatibility badges.
+ */
+export function filterHostBuiltinChunks(builtinChunks, builtinIndexBytes, { mobile = false } = {}) {
+  const index = builtinIndexBytes ? JSON.parse(builtinIndexBytes.toString("utf8")) : null
+  const entries = index?.entries ?? {}
+  const blockedIds = new Set()
+  const duplicateMainPaths = new Set()
+
+  for (const [id, entry] of Object.entries(entries)) {
+    const compat = entry?.manifest?.runtimeCompatibility
+    const effectiveMobile = compat?.mobile ?? compat?.browser
+    if (mobile && effectiveMobile?.availability === "blocked") {
+      blockedIds.add(id)
+      continue
+    }
+    const rawMain = entry?.manifest?.main
+    const sha = entry?.asset?.sha256
+    if (typeof rawMain === "string" && typeof sha === "string") {
+      const normalizedMain = rawMain.replace(/\\/g, "/").replace(/^(?:\.\/)+/, "")
+      const chunkKey = `${id}/${sha}.cjs`
+      const mainResourceKey = `${id}/resources/${normalizedMain}`
+      const chunkBytes = builtinChunks.get(chunkKey)
+      const mainBytes = builtinChunks.get(mainResourceKey)
+      if (chunkBytes && mainBytes && chunkBytes.equals(mainBytes)) {
+        duplicateMainPaths.add(mainResourceKey)
+      }
+    }
+  }
+
+  const filtered = new Map()
+  for (const [relative, bytes] of builtinChunks) {
+    const slash = relative.indexOf("/")
+    const owner = slash > 0 ? relative.slice(0, slash) : relative
+    if (blockedIds.has(owner)) continue
+    if (duplicateMainPaths.has(relative)) continue
+    filtered.set(relative, bytes)
+  }
+  return filtered
+}
+
+/**
  * Stage a verified set into `root`. `sections` limits which host copies are
  * written (all by default); the whole set is still verified. Returns the set
  * directory, where it came from, and the sections whose host copy changed.
@@ -210,6 +262,7 @@ export async function stagePluginArtifacts({
   env,
   produce,
   sections: only = Object.keys(PLUGIN_ARTIFACT_SECTIONS),
+  mobile = false,
   profile,
   authoring,
   contractCatalog,
@@ -225,14 +278,22 @@ export async function stagePluginArtifacts({
   contractCatalog ??= JSON.parse(fs.readFileSync(path.join(root, "packages/plugin-contract/contract/catalog.json"), "utf8"))
   verifyPluginArtifactContract({ manifest, sections, profile, authoring, contractCatalog })
   const artifactSha256 = sha256(sections.manifestBytes)
+  const hostFilesBySection = Object.fromEntries(
+    Object.keys(PLUGIN_ARTIFACT_SECTIONS).map((name) => [
+      name,
+      name === "builtinChunks"
+        ? filterHostBuiltinChunks(sections.builtinChunks, sections.builtinIndex.get(""), { mobile })
+        : sections[name],
+    ])
+  )
   const sectionModes = Object.fromEntries(Object.entries(PLUGIN_ARTIFACT_SECTIONS).map(([name, section]) => [name, new Map([...sections[name].keys()].map((relative) => [relative, manifest.modes[relative ? `${section.set}/${relative}` : section.set]]))]))
   return withPluginArtifactLock(root, async (accessDirectory) => {
   const active = activePluginArtifactLeases(accessDirectory)
   const needsWrite = Object.entries(PLUGIN_ARTIFACT_SECTIONS).some(([name, section]) => {
     if (!only.includes(name)) return false
     const target = path.join(root, ...section.host.split("/"))
-    if (section.kind === "tree") return !treeMatches(target, sections[name], sectionModes[name])
-    return !fs.existsSync(target) || !fs.readFileSync(target).equals(sections[name].get(""))
+    if (section.kind === "tree") return !treeMatches(target, hostFilesBySection[name], sectionModes[name])
+    return !fs.existsSync(target) || !fs.readFileSync(target).equals(hostFilesBySection[name].get(""))
   })
   if (active.some((lease) => lease.artifactSha256 !== artifactSha256) || (active.length && needsWrite))
     throw new Error("artifact_in_use: active compilation or resource copy owns the generated plugin inputs; use an isolated checkout")
@@ -261,13 +322,13 @@ export async function stagePluginArtifacts({
     if (!only.includes(name)) continue
     const target = path.join(root, ...section.host.split("/"))
     if (section.kind === "file") {
-      const bytes = sections[name].get("")
+      const bytes = hostFilesBySection[name].get("")
       const current = fs.existsSync(target) ? fs.readFileSync(target) : null
       if (!current?.equals(bytes)) {
         writeIfChanged(target, bytes)
         changed.push(name)
       }
-    } else if (mirrorTree(target, sections[name], { replaceWhole: section.replaceWhole, modes: sectionModes[name] })) {
+    } else if (mirrorTree(target, hostFilesBySection[name], { replaceWhole: section.replaceWhole, modes: sectionModes[name] })) {
       changed.push(name)
     }
   }
@@ -289,6 +350,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     const { dir, source, changed } = await stagePluginArtifacts({
       from: argument("--from"),
       ...(process.argv.includes("--web-only") ? { sections: WEB_SECTIONS } : {}),
+      ...(process.argv.includes("--mobile") ? { mobile: true } : {}),
     })
     console.log(
       `[plugin-artifacts] staged ${source} set ${path.relative(repoRoot, dir) || dir}` +

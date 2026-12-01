@@ -196,10 +196,44 @@ export function usePluginPermissions(): UsePluginPermissions {
     [guard]
   )
 
-  // Changes may come from another mounted permissions view or the manager.
-  // Keep every consumer's derived grants and tiers synchronized.
+  // Changes may come from another mounted permissions view, the manager, or
+  // background plugin API checks. Keep every consumer's derived grants, tiers,
+  // and audit log synchronized — coalescing high-frequency audit check events
+  // to at most one React re-render per animation frame.
   useEffect(() => guard.subscribeTierChanges(bump), [guard, bump])
   useEffect(() => guard.subscribePermissionChanges(bump), [guard, bump])
+  useEffect(() => {
+    let handle: number | ReturnType<typeof setTimeout> | null = null
+    let usedRaf = false
+    const schedule = () => {
+      if (handle !== null) return
+      if (typeof requestAnimationFrame === "function") {
+        usedRaf = true
+        handle = requestAnimationFrame(() => {
+          handle = null
+          bump()
+        })
+      } else {
+        usedRaf = false
+        handle = setTimeout(() => {
+          handle = null
+          bump()
+        }, 16)
+      }
+    }
+    const off = guard.subscribeAuditLog(schedule)
+    return () => {
+      off()
+      if (handle !== null) {
+        if (usedRaf && typeof cancelAnimationFrame === "function") {
+          cancelAnimationFrame(handle as number)
+        } else {
+          clearTimeout(handle as ReturnType<typeof setTimeout>)
+        }
+        handle = null
+      }
+    }
+  }, [guard, bump])
 
   const getTier = useCallback(
     (pluginId: string, permission: PluginPermission) => guard.getTier(pluginId, permission),

@@ -11,6 +11,7 @@ import {
   rm,
   chmod,
 } from "node:fs/promises"
+import { createHash } from "node:crypto"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { createRequire } from "node:module"
@@ -540,11 +541,133 @@ export async function buildFrontendPlugin({
   }
   const shared = new Set()
   const emittedStyles = []
+  const LAZY_CHUNK_PREFIX = "__cognia_chunk__:"
+  const dynamicChunks = new Map()
+  const baseAssetLoaders = Object.fromEntries(
+    [
+      ".png",
+      ".jpg",
+      ".jpeg",
+      ".gif",
+      ".webp",
+      ".svg",
+      ".woff",
+      ".woff2",
+      ".ttf",
+      ".otf",
+      ".wasm",
+    ].map((extension) => [extension, "dataurl"])
+  )
+  const rejectHostPrivatePlugin = {
+    name: "reject-host-private-imports",
+    setup(api) {
+      api.onResolve({ filter: /^@\// }, (args) => ({
+        errors: [{ text: `Plugin imports host-private module ${args.path}; use the public SDK.` }],
+      }))
+    },
+  }
+  // esbuild reports importers and resolved paths with symlinks resolved
+  // (`/private/var/...` for a `/var/...` temp root on macOS), so the plugin and
+  // repository roots are compared and hashed in that same form.
+  const realPluginRoot = await realpath(pluginRoot)
+  const realRepositoryRoot = await realpath(root)
+  const splitDynamicImportsPlugin = {
+    name: "split-plugin-dynamic-imports",
+    setup(api) {
+      api.onResolve({ filter: /.*/ }, async (args) => {
+        if (args.kind !== "dynamic-import") return null
+        if (args.pluginData?.__cogniaSplitResolved) return null
+        if (!args.importer) return null
+        const absImporter = path.resolve(args.importer)
+        if (
+          !absImporter.startsWith(`${realPluginRoot}${path.sep}`) &&
+          !absImporter.startsWith(`${pluginRoot}${path.sep}`)
+        )
+          return null
+        if (
+          args.path.startsWith("@/") ||
+          SHARED_MODULES.includes(args.path) ||
+          args.path.startsWith("@cognia/plugin-sdk/")
+        ) {
+          return null
+        }
+        const resolved = await api.resolve(args.path, {
+          importer: args.importer,
+          resolveDir: args.resolveDir,
+          kind: "import-statement",
+          pluginData: { __cogniaSplitResolved: true },
+        })
+        if (resolved.errors.length > 0 || !resolved.path || resolved.external) {
+          return null
+        }
+        const safeName =
+          args.path
+            .replace(/^[.@/\\-]+/, "")
+            .replace(/[^a-zA-Z0-9._-]+/g, "-")
+            .replace(/^[.-]+|[.-]+$/g, "")
+            .slice(0, 48) || "chunk"
+        const keyHash = createHash("sha256")
+          .update(
+            path
+              .relative(realRepositoryRoot, await realpath(resolved.path))
+              .replaceAll(path.sep, "/")
+          )
+          .digest("hex")
+          .slice(0, 10)
+        const chunkOut = `dist/chunks/${safeName}.${keyHash}.cjs`
+        dynamicChunks.set(chunkOut, resolved.path)
+        return { path: `${LAZY_CHUNK_PREFIX}${chunkOut}`, external: true }
+      })
+    },
+  }
   for (const [entry, output] of entries) {
     const result = await bundle({
       absWorkingDir: root,
       entryPoints: [entry],
       outfile: path.join(pluginRoot, output),
+      bundle: true,
+      platform: "browser",
+      format: "cjs",
+      target: compiler.target,
+      supported: { "dynamic-import": true },
+      tsconfigRaw: { compilerOptions: compiler.compilerOptions },
+      minify: true,
+      sourcemap: false,
+      metafile: true,
+      write: false,
+      define,
+      loader: baseAssetLoaders,
+      external: [...SHARED_MODULES, "@cognia/plugin-sdk/*"],
+      plugins: [rejectHostPrivatePlugin, splitDynamicImportsPlugin],
+    })
+    for (const input of Object.keys(result.metafile.inputs)) inputs.add(path.resolve(root, input))
+    for (const out of Object.values(result.metafile.outputs))
+      for (const item of out.imports)
+        if (item.external && !item.path.startsWith(LAZY_CHUNK_PREFIX)) shared.add(item.path)
+    for (const file of result.outputFiles) {
+      const name = path.relative(pluginRoot, file.path).replaceAll(path.sep, "/")
+      let bytes = Buffer.from(file.contents)
+      if (name.endsWith(".css")) {
+        emittedStyles.push(bytes)
+      } else if (dynamicChunks.size > 0 && /\.[cm]?js$/.test(name)) {
+        const text = bytes.toString("utf8")
+        const rewritten = text.replace(
+          /(?<![.\w$])import\(\s*(["'])__cognia_chunk__:(dist\/chunks\/[a-zA-Z0-9._-]+\.cjs)\1\s*\)/g,
+          'require.__cogniaImportChunk("$2")'
+        )
+        if (rewritten !== text) bytes = Buffer.from(rewritten, "utf8")
+      }
+
+      files.set(name, bytes)
+    }
+  }
+  for (const [chunkOut, chunkTarget] of [...dynamicChunks.entries()].sort(([a], [b]) =>
+    a.localeCompare(b)
+  )) {
+    const result = await bundle({
+      absWorkingDir: root,
+      entryPoints: [chunkTarget],
+      outfile: path.join(pluginRoot, chunkOut),
       bundle: true,
       platform: "browser",
       format: "cjs",
@@ -555,34 +678,9 @@ export async function buildFrontendPlugin({
       metafile: true,
       write: false,
       define,
-      loader: Object.fromEntries(
-        [
-          ".png",
-          ".jpg",
-          ".jpeg",
-          ".gif",
-          ".webp",
-          ".svg",
-          ".woff",
-          ".woff2",
-          ".ttf",
-          ".otf",
-          ".wasm",
-        ].map((extension) => [extension, "dataurl"])
-      ),
+      loader: baseAssetLoaders,
       external: [...SHARED_MODULES, "@cognia/plugin-sdk/*"],
-      plugins: [
-        {
-          name: "reject-host-private-imports",
-          setup(api) {
-            api.onResolve({ filter: /^@\// }, (args) => ({
-              errors: [
-                { text: `Plugin imports host-private module ${args.path}; use the public SDK.` },
-              ],
-            }))
-          },
-        },
-      ],
+      plugins: [rejectHostPrivatePlugin],
     })
     for (const input of Object.keys(result.metafile.inputs)) inputs.add(path.resolve(root, input))
     for (const out of Object.values(result.metafile.outputs))
@@ -591,7 +689,6 @@ export async function buildFrontendPlugin({
       const name = path.relative(pluginRoot, file.path).replaceAll(path.sep, "/")
       const bytes = Buffer.from(file.contents)
       if (name.endsWith(".css")) emittedStyles.push(bytes)
-
       files.set(name, bytes)
     }
   }
