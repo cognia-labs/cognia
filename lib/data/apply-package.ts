@@ -13,7 +13,10 @@ import {
   authoredContentTable,
   AUTHORED_CONTENT_TABLES,
   remapAuthoredReferences,
+  renewRestoreTransactionZone,
+  type AuthoredIdMaps,
 } from "./authored-content"
+import { isSyncedTable } from "@/lib/account-sync/data/tables"
 import { recordTombstones } from "@/lib/db/tombstones"
 import type {
   AppSettings,
@@ -29,11 +32,29 @@ import type {
 import type { WorkspaceApproval } from "@cognia/plugin-contract/lib/db/workspace-approvals"
 import type { ChatTemplateRow } from "@/lib/db/chat-templates"
 import type { DocumentTemplateRow } from "@/lib/db/document-templates"
-import type { LibraryFolder, LibraryItemRow } from "@/lib/db/files-library-types"
+import type {
+  LibraryFolder,
+  LibraryItemRow,
+  LibrarySmartCollection,
+} from "@/lib/db/files-library-types"
+import type { BotDefinitionRow, BotInstallationRow } from "@/lib/db/bot-types"
+import type { SiteProjectRow, SiteResourceRow, SiteVersionRow } from "@/types/sites"
+import type { EvalCase, EvalDataset } from "@/types/eval/eval"
+import type { EvalDatasetVersion } from "@/types/eval/version"
+import type { TraceAnnotationRow } from "@/lib/db/trace-annotations"
+import type { Goal } from "@/types/goal"
+import type { Loop } from "@/types/loop"
+import type { AgentPlan } from "@/types/agent/plan"
+import type { WorkflowApp } from "@/types/workflow/app"
+import { deepStripSecrets } from "@/lib/settings/profile-transfer"
+import { invalidateStorageStatsCache } from "@/lib/storage/storage-manager"
+import { invalidateBuiltInSeedState } from "@/lib/db/seed"
+import { invalidateResidentCorpus } from "@/lib/chat/search/engine"
 import type { MediaGenerationJobRow } from "@/lib/ai/media/video-jobs/types"
 import { remapVideoJobSession } from "@/lib/db/media-generation-jobs"
 import { applyCogsetBackup } from "./apply-cogsets"
 import { applyPromptOverrideBackup } from "./prompt-overrides-backup"
+import { restoreWallpaperAssets } from "./wallpaper-assets-backup"
 import { parseInstallOriginRecord } from "@/lib/plugin/origin/install-origin"
 import { reconcileLibraryPins } from "@/lib/db/files-library-items"
 import type { DBScheduledTask } from "@/lib/db/scheduled-task-types"
@@ -42,10 +63,16 @@ import type { PetModelRow } from "@/lib/db/pet-models"
 import type { TemplateDefinitionRow, TemplatePackageRow } from "@/lib/db/template-platform"
 import type { TemplateInstanceRecord } from "@/lib/templates/repository"
 import type { BrowserRecordingRow } from "@/lib/db/browser-recordings"
-import type { CogniaDB, SessionStateRow, TtsProviderKeyRow } from "@/lib/db/schema"
+import {
+  captureDatabaseScope,
+  getDb,
+  type CogniaDB,
+  type DatabaseScopeSnapshot,
+  type SessionStateRow,
+  type TtsProviderKeyRow,
+} from "@/lib/db/schema"
 import type { ArtifactPublication } from "@/types/artifact/publication"
 import type { ArtifactAppDataRow, ArtifactAppDataSnapshot } from "@/types/artifact-app/install"
-import { getDb } from "@/lib/db/schema"
 import { contextCommentRowFromCanvas } from "@/lib/db/context-comments"
 import type {
   PluginAnalyticsRow,
@@ -53,7 +80,7 @@ import type {
   PluginReviewRow,
   PluginRow,
 } from "@/lib/db/plugin-types"
-import type { TwinChunk, TwinDraft, TwinJob, TwinProfile, TwinSource } from "@/types/twin"
+import type { Twin, TwinChunk, TwinDraft, TwinJob, TwinProfile, TwinSource } from "@/types/twin"
 import { computeBeliefInputs } from "@cognia/memory/lifecycle/belief"
 import {
   isMemoryRevisionReason,
@@ -118,6 +145,7 @@ import {
   isTwinSourceOriginalKey,
   reconcileTwinSourceOriginals,
 } from "@/lib/db/twin-source-originals"
+import { withBackupLock } from "./backup-write-lock"
 import { putMessageMedia } from "@/lib/db/message-media"
 
 interface BuiltInRow {
@@ -145,6 +173,8 @@ export interface ApplyBackupExtras {
   projectMcp?: () => Promise<SyncProjectionReport[]>
   /** Test/runtime seam for the native keyring or Browser Vault. */
   profileDekStore?: PortableImportStore
+  /** Optional pinned database scope from preview time; aborts if target switched (F25). */
+  expectedScope?: DatabaseScopeSnapshot
 }
 
 /**
@@ -160,13 +190,283 @@ export interface ApplyBackupExtras {
  *      file via `syncToAgent`;
  *   5) on any post-(2) failure, restore (1) and rethrow.
  */
+/**
+ * Apply a single section slice inside an enclosing streaming restore lock
+ * (`applyBackupStreamPackage`). Reuses all validation, redaction, and merge
+ * semantics of `applyBackupPackage` without acquiring a nested backup lock or
+ * running post-restore cache/MCP finalizers on every chunk.
+ */
+export async function applyBackupSectionSlice(
+  db: CogniaDB,
+  pkg: BackupPackageV3,
+  opts: ImportOptions,
+  extras: ApplyBackupExtras = {},
+  plan: SectionSlicePlan = {}
+): Promise<AppliedBackupPackage> {
+  return applyBackupPackageLocked(
+    db,
+    pkg,
+    opts,
+    {
+      ...extras,
+      storage: extras.storage ?? null,
+      projectMcp: extras.projectMcp ?? (async () => []),
+    },
+    plan
+  )
+}
+
+/** What a streamed restore decided before its slices apply. */
+export interface SectionSlicePlan {
+  /**
+   * The id every session in the package gets in this restore. A stream
+   * applies authored content (projects reference their sessions) before it
+   * reaches the sessions, so it decides the ids up front.
+   */
+  sessionMapping?: ReadonlyMap<string, string>
+  /** Authored ID remappings produced by an earlier authored slice in v4 streaming (F21/F24). */
+  authoredMaps?: AuthoredIdMaps
+  /** Source session IDs skipped due to local sync tombstones so children are also skipped (F22). */
+  skippedSessionIds?: ReadonlySet<string>
+}
+
+export interface DeferredMessageRefPatch {
+  messageId: string
+  field: "branchOwnerId" | "replyTo"
+  originalId: string
+}
+
+/**
+ * Remap message-level branch and reply references (`branchOwnerId`, `replyTo.messageId`)
+ * after duplicate conflict resolution assigns fresh message IDs (F2).
+ */
+export function remapMessageMetadataIds(
+  metadata: Record<string, unknown> | undefined,
+  messageIdMap: ReadonlyMap<string, string>,
+  writtenMessageId: string,
+  deferredPatches?: DeferredMessageRefPatch[]
+): Record<string, unknown> | undefined {
+  if (!metadata || typeof metadata !== "object") return metadata
+  let next: Record<string, unknown> | undefined
+  const branchOwnerId = metadata.branchOwnerId
+  if (typeof branchOwnerId === "string" && branchOwnerId) {
+    const mapped = messageIdMap.get(branchOwnerId)
+    if (mapped && mapped !== branchOwnerId) {
+      next = { ...(next ?? metadata), branchOwnerId: mapped }
+    } else if (!mapped && deferredPatches) {
+      deferredPatches.push({
+        messageId: writtenMessageId,
+        field: "branchOwnerId",
+        originalId: branchOwnerId,
+      })
+    }
+  }
+  const replyTo = metadata.replyTo
+  if (replyTo && typeof replyTo === "object" && !Array.isArray(replyTo)) {
+    const replyRecord = replyTo as Record<string, unknown>
+    const replyMessageId = replyRecord.messageId
+    if (typeof replyMessageId === "string" && replyMessageId) {
+      const mapped = messageIdMap.get(replyMessageId)
+      if (mapped && mapped !== replyMessageId) {
+        next = {
+          ...(next ?? metadata),
+          replyTo: { ...replyRecord, messageId: mapped },
+        }
+      } else if (!mapped && deferredPatches) {
+        deferredPatches.push({
+          messageId: writtenMessageId,
+          field: "replyTo",
+          originalId: replyMessageId,
+        })
+      }
+    }
+  }
+  return next ?? metadata
+}
+
+/**
+ * Remap session-level parent and message references (`parentSessionId`,
+ * `activeBranchByGroup`, `branchedFromMessageId`, `asidePinnedParentMessageIds`,
+ * `asideContextCursor.parentMessageId`) using the restored ID maps (F2).
+ */
+export function remapSessionGraphReferences(
+  session: ChatSession,
+  sessionMapping: ReadonlyMap<string, string>,
+  messageIdMap: ReadonlyMap<string, string>
+): { session: ChatSession; changed: boolean } {
+  let changed = false
+  let next: ChatSession = session
+
+  if (session.parentSessionId) {
+    const mappedParent = sessionMapping.get(session.parentSessionId)
+    if (mappedParent && mappedParent !== session.parentSessionId) {
+      next = { ...next, parentSessionId: mappedParent }
+      changed = true
+    }
+  }
+  if (session.activeBranchByGroup && typeof session.activeBranchByGroup === "object") {
+    let branchChanged = false
+    const remapped: Record<string, string> = {}
+    for (const [groupId, msgId] of Object.entries(session.activeBranchByGroup)) {
+      const mapped = messageIdMap.get(msgId)
+      if (mapped && mapped !== msgId) {
+        remapped[groupId] = mapped
+        branchChanged = true
+      } else {
+        remapped[groupId] = msgId
+      }
+    }
+    if (branchChanged) {
+      next = { ...next, activeBranchByGroup: remapped }
+      changed = true
+    }
+  }
+  if (session.branchedFromMessageId) {
+    const mapped = messageIdMap.get(session.branchedFromMessageId)
+    if (mapped && mapped !== session.branchedFromMessageId) {
+      next = { ...next, branchedFromMessageId: mapped }
+      changed = true
+    }
+  }
+  if (
+    Array.isArray(session.asidePinnedParentMessageIds) &&
+    session.asidePinnedParentMessageIds.length > 0
+  ) {
+    let pinsChanged = false
+    const remappedPins = session.asidePinnedParentMessageIds.map((id) => {
+      const mapped = messageIdMap.get(id)
+      if (mapped && mapped !== id) {
+        pinsChanged = true
+        return mapped
+      }
+      return id
+    })
+    if (pinsChanged) {
+      next = { ...next, asidePinnedParentMessageIds: remappedPins }
+      changed = true
+    }
+  }
+  if (
+    session.asideContextCursor &&
+    typeof session.asideContextCursor === "object" &&
+    typeof session.asideContextCursor.parentMessageId === "string"
+  ) {
+    const mapped = messageIdMap.get(session.asideContextCursor.parentMessageId)
+    if (mapped && mapped !== session.asideContextCursor.parentMessageId) {
+      next = {
+        ...next,
+        asideContextCursor: { ...session.asideContextCursor, parentMessageId: mapped },
+      }
+      changed = true
+    }
+  }
+  return { session: next, changed }
+}
+
+/**
+ * Finalize deferred message-reference patches and session branch/parent pointers
+ * after all messages for a restore have been written (F2).
+ */
+export async function finalizeRestoredMessageAndSessionRefs(args: {
+  db: CogniaDB
+  restoredSessionIds: ReadonlySet<string>
+  sessionMapping: ReadonlyMap<string, string>
+  messageIdMap: ReadonlyMap<string, string>
+  deferredMessagePatches: readonly DeferredMessageRefPatch[]
+}): Promise<void> {
+  const { db, restoredSessionIds, sessionMapping, messageIdMap, deferredMessagePatches } = args
+
+  if (deferredMessagePatches.length > 0 && messageIdMap.size > 0) {
+    const patchesByMessage = new Map<string, DeferredMessageRefPatch[]>()
+    for (const patch of deferredMessagePatches) {
+      if (!messageIdMap.has(patch.originalId)) continue
+      const list = patchesByMessage.get(patch.messageId) ?? []
+      list.push(patch)
+      patchesByMessage.set(patch.messageId, list)
+    }
+    if (patchesByMessage.size > 0) {
+      const ids = [...patchesByMessage.keys()]
+      const existing = await db.messages.bulkGet(ids)
+      const updates: StoredMessage[] = []
+      for (let i = 0; i < ids.length; i += 1) {
+        const row = existing[i]
+        if (!row) continue
+        const nextMeta = remapMessageMetadataIds(row.metadata, messageIdMap, row.id)
+        if (nextMeta !== row.metadata) {
+          updates.push({ ...row, metadata: nextMeta })
+        }
+      }
+      if (updates.length > 0) await db.messages.bulkPut(updates)
+    }
+  }
+
+  if (restoredSessionIds.size > 0 && (messageIdMap.size > 0 || sessionMapping.size > 0)) {
+    const ids = [...restoredSessionIds]
+    const existing = await db.sessions.bulkGet(ids)
+    const updates: ChatSession[] = []
+    for (const row of existing) {
+      if (!row) continue
+      const { session: remapped, changed } = remapSessionGraphReferences(
+        row,
+        sessionMapping,
+        messageIdMap
+      )
+      if (changed) updates.push(remapped)
+    }
+    if (updates.length > 0) await db.sessions.bulkPut(updates)
+  }
+}
+
+/** A restored package: its counts, and the ids its authored rows were given. */
+export interface AppliedBackupPackage {
+  summary: ImportSummary
+  authoredMaps: AuthoredIdMaps
+}
+
+export function mergeImportSummary(target: ImportSummary, part: ImportSummary): void {
+  for (const [k, v] of Object.entries(part.added)) target.added[k] = (target.added[k] ?? 0) + v
+  for (const [k, v] of Object.entries(part.overwritten))
+    target.overwritten[k] = (target.overwritten[k] ?? 0) + v
+  for (const [k, v] of Object.entries(part.skipped))
+    target.skipped[k] = (target.skipped[k] ?? 0) + v
+  for (const [k, v] of Object.entries(part.builtInsSkipped))
+    target.builtInsSkipped[k] = (target.builtInsSkipped[k] ?? 0) + v
+  if (part.localStorage) target.localStorage = part.localStorage
+  if (part.syncResults?.length) target.syncResults = part.syncResults
+  if (part.restoredRetrievalKeyProfiles?.length) {
+    target.restoredRetrievalKeyProfiles = [
+      ...new Set([
+        ...(target.restoredRetrievalKeyProfiles ?? []),
+        ...part.restoredRetrievalKeyProfiles,
+      ]),
+    ]
+  }
+  if (part.petProfileConflict) target.petProfileConflict = part.petProfileConflict
+}
+
 export async function applyBackupPackage(
   pkg: BackupPackageV3,
   opts: ImportOptions,
   extras: ApplyBackupExtras = {}
 ): Promise<ImportSummary> {
-  const summary = emptySummary()
+  const scope = extras.expectedScope ?? captureDatabaseScope()
+  scope.assertActive()
   const db = getDb()
+  const applied = await withBackupLock(`db-op:${db.name}`, () => {
+    scope.assertActive()
+    return applyBackupPackageLocked(db, pkg, opts, { ...extras, expectedScope: scope }, {})
+  })
+  return applied.summary
+}
+
+async function applyBackupPackageLocked(
+  db: CogniaDB,
+  pkg: BackupPackageV3,
+  opts: ImportOptions,
+  extras: ApplyBackupExtras,
+  plan: SectionSlicePlan
+): Promise<AppliedBackupPackage> {
+  const summary = emptySummary()
   const env = { ...pkg.payload }
   const attachmentBackup = opts.includeSessions
     ? await prepareSessionAssetBackup(
@@ -217,6 +517,16 @@ export async function applyBackupPackage(
   const importedProfiles = env.providerProfileStore
     ? validateProfilesImport(env.providerProfileStore)
     : undefined
+  // Wallpaper binary blobs live in their own IndexedDB (`cognia-wallpapers`)
+  // or Tauri disk directory, outside the Dexie transaction below. Restore them
+  // first so settings.wallpapers sources reconcile cleanly across platforms.
+  const restoredWallpaperAssets =
+    env.wallpaperAssets && env.wallpaperAssets.length > 0
+      ? await restoreWallpaperAssets(
+          env.wallpaperAssets,
+          env.settings?.wallpapers ?? (await db.settings.get("singleton"))?.wallpapers
+        )
+      : { restoredCount: 0 }
   if (importedProfiles && !importedProfiles.ok) {
     throw new Error(`provider profile import failed: ${importedProfiles.errors.join("; ")}`)
   }
@@ -273,6 +583,8 @@ export async function applyBackupPackage(
   // Media keys Twin sources stopped holding during the restore; collected
   // once the restore has committed.
   let releasedTwinOriginals: string[] = []
+  // The ids authored rows were given, for a streamed restore's later slices.
+  let authoredMaps: AuthoredIdMaps = {}
   // Select the array overload before binding a deferred transaction scope.
   const transaction: (
     mode: "rw",
@@ -319,6 +631,7 @@ export async function applyBackupPackage(
       db.pluginCogsets,
       db.pluginCogsetState,
       db.cogpackInstalls,
+      db.twins,
       db.twinSources,
       db.twinChunks,
       db.twinProfile,
@@ -347,24 +660,61 @@ export async function applyBackupPackage(
       db.browserRecordings,
       db.libraryItems,
       db.libraryFolders,
+      db.libraryCollections,
+      db.botDefinitions,
+      db.botInstallations,
+      db.siteProjects,
+      db.siteVersions,
+      db.siteResources,
+      db.evalDatasets,
+      db.evalCases,
+      db.evalDatasetVersions,
+      db.traceAnnotations,
+      db.chatGoals,
+      db.loops,
+      db.agentPlans,
+      db.workflowApps,
       db.mediaGenerationJobs,
       db.providerProfiles,
       db.deploymentProfiles,
       db.transportProfiles,
       db.profileStoreMeta,
       db.syncTombstones,
+      db.syncFieldClocks,
     ],
     async () => {
-      const sessionMapping = new Map<string, string>()
-      if (opts.includeSessions)
-        for (const session of env.sessions ?? []) {
-          const existing = await db.sessions.get(session.id)
-          sessionMapping.set(
-            session.id,
-            existing && opts.mergeStrategy === "duplicate" ? newId("s") : session.id
-          )
+      extras.expectedScope?.assertActive()
+      const sessionMapping = new Map<string, string>(plan.sessionMapping)
+      const skippedSessionIds = new Set<string>(plan.skippedSessionIds)
+      const checkSessionTombstones = opts.mergeStrategy === "skip" && !opts.restoreDeleted
+      if (opts.includeSessions && env.sessions?.length) {
+        for (let i = 0; i < env.sessions.length; i += IMPORT_BATCH_SIZE) {
+          const batch = env.sessions.slice(i, i + IMPORT_BATCH_SIZE)
+          const existingRows = await db.sessions.bulkGet(batch.map((session) => session.id))
+          const clockRows = checkSessionTombstones
+            ? await db.syncFieldClocks.bulkGet(
+                batch.map((session) => ["sessions", session.id] as [string, string])
+              )
+            : undefined
+          for (let j = 0; j < batch.length; j += 1) {
+            const session = batch[j]!
+            const existing = existingRows[j]
+            if (!existing && clockRows?.[j]?.tombstone !== undefined) {
+              // Parent session is tombstoned locally and will be skipped under
+              // `skip`: do not map it so child messages/state/assets/goals skip too (F22).
+              skippedSessionIds.add(session.id)
+              sessionMapping.delete(session.id)
+              continue
+            }
+            if (sessionMapping.has(session.id)) continue
+            sessionMapping.set(
+              session.id,
+              existing && opts.mergeStrategy === "duplicate" ? newId("s") : session.id
+            )
+          }
         }
-      const authoredMaps = await applyAuthoredContent(
+      }
+      authoredMaps = await applyAuthoredContent(
         db,
         env,
         opts,
@@ -377,10 +727,32 @@ export async function applyBackupPackage(
             opts,
             summary,
             idPrefix: name,
+            syncFieldClocks: db.syncFieldClocks,
           }),
         sessionMapping
       )
-      // Reuse the same authored-id plan in preexisting portable domains.
+      if (plan.authoredMaps) {
+        for (const [tableName, prevMap] of Object.entries(plan.authoredMaps)) {
+          if (!prevMap || prevMap.size === 0) continue
+          const key = tableName as keyof AuthoredIdMaps
+          const currentMap = authoredMaps[key]
+          if (!currentMap || currentMap.size === 0) {
+            authoredMaps[key] = new Map(prevMap)
+          } else {
+            const merged = new Map(prevMap)
+            for (const [from, to] of currentMap) merged.set(from, to)
+            authoredMaps[key] = merged
+          }
+        }
+      }
+      // Reuse the same authored-id plan across ALL project/authored-scoped portable domains (F21/F24).
+      // Session-scoped tables below (`chatGoals`, `loops`, `agentPlans`, `libraryItems`,
+      // `mediaGenerationJobs`) filter/remap `sessionId` explicitly against `skippedSessionIds`
+      // and `sessionMapping`, so exclude `sessions` from generic authored remapping for them.
+      const authoredMapsWithoutSessions: AuthoredIdMaps = {
+        ...authoredMaps,
+        sessions: undefined,
+      }
       for (const name of [
         "sessions",
         "memories",
@@ -389,14 +761,39 @@ export async function applyBackupPackage(
         "skills",
         "contextComments",
         "scheduledTasks",
+        "artifacts",
+        "artifactVersions",
+        "canvasDocuments",
+        "canvasVersions",
+        "canvasComments",
+        "canvasSessions",
+        "templateInstances",
+        "siteProjects",
+        "traceAnnotations",
       ] as const) {
         if (env[name])
           (env as Record<string, unknown>)[name] = remapAuthoredReferences(env[name], authoredMaps)
       }
+      for (const name of [
+        "chatGoals",
+        "agentPlans",
+        "loops",
+        "libraryItems",
+        "mediaGenerationJobs",
+      ] as const) {
+        if (env[name])
+          (env as Record<string, unknown>)[name] = remapAuthoredReferences(
+            env[name],
+            authoredMapsWithoutSessions
+          )
+      }
+      // Every section below starts by renewing the transaction's zone:
+      // `renewRestoreTransactionZone` says why a sparse package needs it.
+      await renewRestoreTransactionZone()
       // --- settings (singleton) -------------------------------------------
       if (env.settings && restoredSettings) {
         const existing = await db.settings.get("singleton")
-        const incoming = (
+        const baseIncoming = (
           opts.includeApiKey
             ? {
                 ...restoredSettings.publicRow,
@@ -408,6 +805,9 @@ export async function applyBackupPackage(
                 id: "singleton",
               }
         ) as AppSettings
+        const incoming: AppSettings = restoredWallpaperAssets.updatedWallpapers
+          ? { ...baseIncoming, wallpapers: restoredWallpaperAssets.updatedWallpapers }
+          : baseIncoming
         if (!existing) {
           await db.settings.put(incoming)
           incrementCounter(summary.added, "settings")
@@ -417,8 +817,20 @@ export async function applyBackupPackage(
           await db.settings.put({ ...existing, ...incoming })
           incrementCounter(summary.overwritten, "settings")
         }
+      } else if (restoredWallpaperAssets.updatedWallpapers) {
+        const existing = await db.settings.get("singleton")
+        if (existing) {
+          await db.settings.put({
+            ...existing,
+            wallpapers: restoredWallpaperAssets.updatedWallpapers,
+          })
+        }
+      }
+      if (restoredWallpaperAssets.restoredCount > 0) {
+        incrementCounter(summary.added, "wallpaperAssets")
       }
 
+      await renewRestoreTransactionZone()
       // --- characters / skills / teams (skip built-ins) -------------------
       await applyCollection<Character>({
         rows: env.characters,
@@ -427,6 +839,7 @@ export async function applyBackupPackage(
         opts,
         summary,
         idPrefix: "char",
+        syncFieldClocks: db.syncFieldClocks,
       })
       await applyCollection<Skill>({
         rows: env.skills,
@@ -435,6 +848,7 @@ export async function applyBackupPackage(
         opts,
         summary,
         idPrefix: "skill",
+        syncFieldClocks: db.syncFieldClocks,
       })
       // Skill resources: foreign-key parent. We respect the FK by skipping
       // resources whose parent skill no longer exists locally and isn't being
@@ -469,6 +883,7 @@ export async function applyBackupPackage(
         summary,
         idPrefix: "tpl",
         respectBuiltIn: false,
+        syncFieldClocks: db.syncFieldClocks,
       })
       // Same reasoning as chat templates: always something the user saved, so
       // "duplicate" mints a fresh id and keeps both copies.
@@ -490,6 +905,7 @@ export async function applyBackupPackage(
         opts,
         summary,
       })
+      await renewRestoreTransactionZone()
       // --- the desktop pet (singleton + what it earned) -------------------
       //
       // A pet is a singular thing, so none of the three generic strategies is
@@ -678,6 +1094,7 @@ export async function applyBackupPackage(
         })
       }
 
+      await renewRestoreTransactionZone()
       // --- presets / MCP servers / trusted workspaces / tts keys ---------
       await applyCollection<SystemPromptPreset>({
         rows: env.promptPresets,
@@ -691,6 +1108,7 @@ export async function applyBackupPackage(
         // respect the built-in flag so a stale import doesn't clobber the
         // seed payload.
         respectBuiltIn: true,
+        syncFieldClocks: db.syncFieldClocks,
       })
       await applyCollection<McpServer>({
         rows: env.mcpServers,
@@ -718,6 +1136,7 @@ export async function applyBackupPackage(
         keyOf: (r) => r.id,
       })
 
+      await renewRestoreTransactionZone()
       // --- artifacts (always applied) ------------------------------------
       // Versions are applied after their artifacts so a partial failure leaves
       // history without a parent rather than a parent with no history — the
@@ -755,6 +1174,7 @@ export async function applyBackupPackage(
         summary,
       })
 
+      await renewRestoreTransactionZone()
       // --- canvas (always applied) ---------------------------------------
       await applyCollection({
         rows: env.canvasDocuments,
@@ -793,6 +1213,7 @@ export async function applyBackupPackage(
         respectBuiltIn: false,
       })
 
+      await renewRestoreTransactionZone()
       // --- a2ui apps / templates / event history -------------------------
       await applyCollection({
         rows: env.a2uiApps,
@@ -823,6 +1244,7 @@ export async function applyBackupPackage(
         respectBuiltIn: false,
       })
 
+      await renewRestoreTransactionZone()
       // --- plugins (always applied; builtin protected; enabled forced false) ---
       // Plugin rows carry the user's installed catalog. We import them under
       // the same merge logic as characters/skills, with two extras:
@@ -924,6 +1346,7 @@ export async function applyBackupPackage(
         }
       }
 
+      await renewRestoreTransactionZone()
       // --- cogsets, cogpack imports and cogset state (schema v235) --------
       await applyCogsetBackup({
         db,
@@ -936,14 +1359,31 @@ export async function applyBackupPackage(
         newId,
       })
 
-      // --- twin tables (schema v14) --------------------------------------
+      await renewRestoreTransactionZone()
+      // --- twin tables (schema v14 / parent registry `twins`) ------------
+      // Parent `twins` rows apply first so duplicated twins remap their child
+      // `twinId` references (sources / chunks / profile / drafts / jobs) onto
+      // the newly minted twin id instead of leaving orphan children behind.
+      const twinIdMap = new Map<string, string>()
+      for (const twin of env.twins ?? []) {
+        const importedId = await applyMappedRow<Twin>({
+          row: twin,
+          table: db.twins,
+          kind: "twins",
+          idPrefix: "twin",
+          opts,
+          summary,
+        })
+        if (importedId) twinIdMap.set(twin.id, importedId)
+      }
+      const remapTwinId = (twinId: string): string => twinIdMap.get(twinId) ?? twinId
+
       // Sources / chunks / drafts / jobs use the standard applyCollection
       // strategy switch (skip / overwrite / duplicate). Profile is special:
-      // 1:1 with twinId, so duplicating would shadow the original — we
-      // collapse "duplicate" to "overwrite" here, matching the pattern used
-      // for other natural-key tables (workspaceApprovals, sessionState).
+      // 1:1 with twinId, so duplicating without a remapped twinId collapses
+      // "duplicate" to "overwrite" via applyKeyedCollection.
       await applyCollection<TwinSource>({
-        rows: env.twinSources,
+        rows: env.twinSources?.map((row) => ({ ...row, twinId: remapTwinId(row.twinId) })),
         table: db.twinSources,
         kind: "twinSources",
         opts,
@@ -952,7 +1392,7 @@ export async function applyBackupPackage(
         respectBuiltIn: false,
       })
       await applyCollection<TwinChunk>({
-        rows: env.twinChunks,
+        rows: env.twinChunks?.map((row) => ({ ...row, twinId: remapTwinId(row.twinId) })),
         table: db.twinChunks,
         kind: "twinChunks",
         opts,
@@ -961,7 +1401,16 @@ export async function applyBackupPackage(
         respectBuiltIn: false,
       })
       await applyKeyedCollection<TwinProfile>({
-        rows: env.twinProfile,
+        rows: env.twinProfile?.map((row) => {
+          const nextTwinId = remapTwinId(row.twinId)
+          return nextTwinId === row.twinId && row.id === row.twinId
+            ? row
+            : {
+                ...row,
+                id: row.id === row.twinId ? nextTwinId : remapTwinId(row.id),
+                twinId: nextTwinId,
+              }
+        }),
         table: db.twinProfile,
         kind: "twinProfile",
         opts,
@@ -969,7 +1418,7 @@ export async function applyBackupPackage(
         keyOf: (r) => r.id,
       })
       await applyCollection<TwinDraft>({
-        rows: env.twinDrafts,
+        rows: env.twinDrafts?.map((row) => ({ ...row, twinId: remapTwinId(row.twinId) })),
         table: db.twinDrafts,
         kind: "twinDrafts",
         opts,
@@ -978,7 +1427,7 @@ export async function applyBackupPackage(
         respectBuiltIn: false,
       })
       await applyCollection<TwinJob>({
-        rows: env.twinJobs,
+        rows: env.twinJobs?.map((row) => ({ ...row, twinId: remapTwinId(row.twinId) })),
         table: db.twinJobs,
         kind: "twinJobs",
         opts,
@@ -987,6 +1436,7 @@ export async function applyBackupPackage(
         respectBuiltIn: false,
       })
 
+      await renewRestoreTransactionZone()
       // --- learned memory + governance (schema v118) --------------------
       // These tables form one referential bundle. The duplicate strategy
       // remaps every colliding id and then rewrites child references so
@@ -1047,73 +1497,109 @@ export async function applyBackupPackage(
         summary,
       })
 
+      await renewRestoreTransactionZone()
       // --- sessions + messages + sessionState (off by default) -----------
       // Session ids are parents of both transcript rows and original-source
       // owners (and of kept Files items). Duplicate restore remaps them together.
       if (opts.includeSessions) {
-        for (const session of env.sessions ?? []) {
-          const id = sessionMapping.get(session.id) ?? session.id
-          const row = { ...session, id }
-          // Older backups lack the marker. Keep known provenance on overwrite
-          // and duplicate restores instead of promoting a plugin root to local.
-          if (row.programmaticCreator === undefined) {
-            const existing = await db.sessions.get(session.id)
-            if (existing?.programmaticCreator !== undefined)
-              row.programmaticCreator = existing.programmaticCreator
-          }
-          await applyCollection<ChatSession>({
-            rows: [row],
-            table: db.sessions,
-            kind: "sessions",
-            opts,
-            summary,
-            idPrefix: "s",
-            respectBuiltIn: false,
-          })
-        }
-        for (const media of previewMedia) await putMessageMedia(media)
-        for (const message of env.messages ?? []) {
-          const existing = await db.messages.get(message.id)
-          const skip = !!existing && opts.mergeStrategy === "skip"
-          const id = existing && opts.mergeStrategy === "duplicate" ? newId("m") : message.id
-          const row = {
-            ...message,
-            id,
-            sessionId: sessionMapping.get(message.sessionId) ?? message.sessionId,
-            metadata: preservePersonalMarkMetadata(message.metadata, existing?.metadata, {
-              rowExists: !!existing && id === message.id,
-            }),
-          }
-          await applyCollection<StoredMessage>({
-            rows: [row],
-            table: db.messages,
-            kind: "messages",
-            opts,
-            summary,
-            idPrefix: "m",
-            respectBuiltIn: false,
-          })
-          if (!skip) {
-            await db.messageMediaRefs.where("messageId").equals(id).delete()
-            const refs = messageMediaRefRows(id, row.sessionId, row.parts)
-            if (refs.length) await db.messageMediaRefs.bulkPut(refs)
+        const restoredSessionIds = new Set<string>()
+        const messageIdMap = new Map<string, string>()
+        const deferredMessagePatches: DeferredMessageRefPatch[] = []
+        if (env.sessions?.length) {
+          for (let i = 0; i < env.sessions.length; i += IMPORT_BATCH_SIZE) {
+            const batch = env.sessions.slice(i, i + IMPORT_BATCH_SIZE)
+            const existingRows = await db.sessions.bulkGet(batch.map((session) => session.id))
+            const prepared = batch.map((session, index) => {
+              const id = sessionMapping.get(session.id) ?? session.id
+              const mappedParent =
+                session.parentSessionId && sessionMapping.has(session.parentSessionId)
+                  ? sessionMapping.get(session.parentSessionId)!
+                  : session.parentSessionId
+              const row = {
+                ...session,
+                id,
+                ...(mappedParent !== undefined ? { parentSessionId: mappedParent } : {}),
+              }
+              if (!skippedSessionIds.has(session.id)) restoredSessionIds.add(id)
+              const existing = existingRows[index]
+              // Older backups lack the marker. Keep known provenance on overwrite
+              // and duplicate restores instead of promoting a plugin root to local.
+              if (
+                row.programmaticCreator === undefined &&
+                existing?.programmaticCreator !== undefined
+              ) {
+                row.programmaticCreator = existing.programmaticCreator
+              }
+              return row
+            })
+            await applyCollection<ChatSession>({
+              rows: prepared,
+              table: db.sessions,
+              kind: "sessions",
+              opts,
+              summary,
+              idPrefix: "s",
+              respectBuiltIn: false,
+              syncFieldClocks: db.syncFieldClocks,
+            })
           }
         }
-        await applyKeyedCollection<SessionStateRow>({
-          rows: env.sessionState?.map((state) => ({
+        for (const media of previewMedia) await putMessageMedia(media, db)
+        if (env.messages?.length) {
+          await applyMessagesBatch({
+            rows: env.messages,
+            db,
+            sessionMapping,
+            opts,
+            summary,
+            skippedSessionIds,
+            projectIdMap: authoredMaps.projects,
+            messageIdMap,
+            deferredMessagePatches,
+          })
+        }
+        await finalizeRestoredMessageAndSessionRefs({
+          db,
+          restoredSessionIds,
+          sessionMapping,
+          messageIdMap,
+          deferredMessagePatches,
+        })
+        const keptSessionStates: SessionStateRow[] = []
+        for (const state of env.sessionState ?? []) {
+          if (skippedSessionIds.has(state.sessionId)) {
+            incrementCounter(summary.skipped, "sessionState")
+            continue
+          }
+          keptSessionStates.push({
             ...state,
             sessionId: sessionMapping.get(state.sessionId) ?? state.sessionId,
-          })),
+          })
+        }
+        await applyKeyedCollection<SessionStateRow>({
+          rows: keptSessionStates,
           table: db.sessionState,
           kind: "sessionState",
           opts,
           summary,
           keyOf: (r) => r.sessionId,
         })
-        if (attachmentBackup)
-          await restoreSessionAssetBackup(attachmentBackup, sessionMapping, opts.mergeStrategy)
+        if (attachmentBackup) {
+          const liveAssets = skippedSessionIds.size
+            ? attachmentBackup.assets.filter((asset) => !skippedSessionIds.has(asset.sessionId))
+            : attachmentBackup.assets
+          if (liveAssets.length > 0) {
+            await restoreSessionAssetBackup(
+              { assets: liveAssets, sources: attachmentBackup.sources },
+              sessionMapping,
+              opts.mergeStrategy,
+              db
+            )
+          }
+        }
       }
 
+      await renewRestoreTransactionZone()
       // --- Files page (ADR-0200) -----------------------------------------
       // Bytes first (idempotent; a transcript import may already have put
       // them), then the folder tree, the items, Files-owned upload owners, and
@@ -1122,13 +1608,21 @@ export async function applyBackupPackage(
       // folder id is what items point at), so "duplicate" overwrites in place.
       if (!opts.includeSessions) {
         for (const media of previewMedia) {
-          if (libraryMediaHashes.has(media.hash)) await putMessageMedia(media)
+          if (libraryMediaHashes.has(media.hash)) await putMessageMedia(media, db)
         }
       }
       await applyKeyedCollection<LibraryFolder>({
         rows: env.libraryFolders,
         table: db.libraryFolders,
         kind: "libraryFolders",
+        opts,
+        summary,
+        keyOf: (row) => row.id,
+      })
+      await applyKeyedCollection<LibrarySmartCollection>({
+        rows: env.libraryCollections,
+        table: db.libraryCollections,
+        kind: "libraryCollections",
         opts,
         summary,
         keyOf: (row) => row.id,
@@ -1145,28 +1639,178 @@ export async function applyBackupPackage(
         summary,
         keyOf: (row) => row.key,
       })
-      const restoredAssets = await restoreLibraryAssets(libraryAssets, opts.mergeStrategy)
+      const restoredAssets = await restoreLibraryAssets(libraryAssets, opts.mergeStrategy, db)
       if (restoredAssets > 0) incrementCounter(summary.added, "libraryAssets")
-      if (env.libraryItems?.length || libraryAssets.length) await reconcileLibraryPins()
+      if (env.libraryItems?.length || libraryAssets.length) await reconcileLibraryPins(db)
 
+      await renewRestoreTransactionZone()
+      // --- Bots, Sites, Eval, Goals, Loops, Plans, Workflow Apps ----------
+      await applyCollection<BotDefinitionRow>({
+        rows: env.botDefinitions,
+        table: db.botDefinitions,
+        kind: "botDefinitions",
+        opts,
+        summary,
+        idPrefix: "botdef",
+        respectBuiltIn: false,
+      })
+      await applyCollection<BotInstallationRow>({
+        rows: env.botInstallations?.map((row) => sanitizeBotInstallationForRestore(row, opts)),
+        table: db.botInstallations,
+        kind: "botInstallations",
+        opts,
+        summary,
+        idPrefix: "botinst",
+        respectBuiltIn: false,
+      })
+      await applyUniqueIndexedCollection<SiteProjectRow>({
+        rows: env.siteProjects,
+        table: db.siteProjects,
+        kind: "siteProjects",
+        opts,
+        summary,
+        findUniqueConflict: (row) =>
+          db.siteProjects
+            .where("[projectId+sourceRoot+sourceSubpath+executionTargetKey]")
+            .equals([row.projectId, row.sourceRoot, row.sourceSubpath, row.executionTargetKey])
+            .first(),
+      })
+      await applyUniqueIndexedCollection<SiteVersionRow>({
+        rows: env.siteVersions,
+        table: db.siteVersions,
+        kind: "siteVersions",
+        opts,
+        summary,
+        findUniqueConflict: (row) =>
+          db.siteVersions.where("[siteId+sequence]").equals([row.siteId, row.sequence]).first(),
+      })
+      await applyCollection<SiteResourceRow>({
+        rows: env.siteResources,
+        table: db.siteResources,
+        kind: "siteResources",
+        opts,
+        summary,
+        idPrefix: "sres",
+        respectBuiltIn: false,
+      })
+      await applyCollection<EvalDataset>({
+        rows: env.evalDatasets,
+        table: db.evalDatasets,
+        kind: "evalDatasets",
+        opts,
+        summary,
+        idPrefix: "eds",
+        respectBuiltIn: false,
+      })
+      await applyCollection<EvalCase>({
+        rows: env.evalCases,
+        table: db.evalCases,
+        kind: "evalCases",
+        opts,
+        summary,
+        idPrefix: "ecase",
+        respectBuiltIn: false,
+      })
+      await applyCollection<EvalDatasetVersion>({
+        rows: env.evalDatasetVersions,
+        table: db.evalDatasetVersions,
+        kind: "evalDatasetVersions",
+        opts,
+        summary,
+        idPrefix: "edver",
+        respectBuiltIn: false,
+      })
+      await applyUniqueIndexedCollection<TraceAnnotationRow>({
+        rows: env.traceAnnotations,
+        table: db.traceAnnotations,
+        kind: "traceAnnotations",
+        opts,
+        summary,
+        findUniqueConflict: (row) =>
+          db.traceAnnotations.where("traceId").equals(row.traceId).first(),
+      })
+      const filterSkippedSession = <T extends { sessionId?: string }>(
+        rows: T[] | undefined,
+        kind: string
+      ): T[] | undefined => {
+        if (!rows || skippedSessionIds.size === 0) return rows
+        const kept: T[] = []
+        for (const row of rows) {
+          if (row.sessionId && skippedSessionIds.has(row.sessionId)) {
+            incrementCounter(summary.skipped, kind)
+            continue
+          }
+          kept.push(row)
+        }
+        return kept
+      }
+      await applyCollection<Goal>({
+        rows: filterSkippedSession(env.chatGoals, "chatGoals")?.map((row) =>
+          row.sessionId && sessionMapping.has(row.sessionId)
+            ? { ...row, sessionId: sessionMapping.get(row.sessionId)! }
+            : row
+        ),
+        table: db.chatGoals,
+        kind: "chatGoals",
+        opts,
+        summary,
+        idPrefix: "goal",
+        respectBuiltIn: false,
+      })
+      await applyCollection<Loop>({
+        rows: filterSkippedSession(env.loops, "loops")?.map((row) =>
+          sanitizeLoopForRestore(row, sessionMapping)
+        ),
+        table: db.loops,
+        kind: "loops",
+        opts,
+        summary,
+        idPrefix: "loop",
+        respectBuiltIn: false,
+      })
+      await applyCollection<AgentPlan>({
+        rows: filterSkippedSession(env.agentPlans, "agentPlans")?.map((row) =>
+          row.sessionId && sessionMapping.has(row.sessionId)
+            ? { ...row, sessionId: sessionMapping.get(row.sessionId)! }
+            : row
+        ),
+        table: db.agentPlans,
+        kind: "agentPlans",
+        opts,
+        summary,
+        idPrefix: "plan",
+        respectBuiltIn: false,
+      })
+      await applyUniqueIndexedCollection<WorkflowApp>({
+        rows: env.workflowApps,
+        table: db.workflowApps,
+        kind: "workflowApps",
+        opts,
+        summary,
+        findUniqueConflict: (row) =>
+          db.workflowApps.where("[accountId+slug]").equals([row.accountId, row.slug]).first(),
+      })
+
+      await renewRestoreTransactionZone()
       // --- Digital Twin originals ----------------------------------------
       // Bytes first (a transcript import has already put every preview), then
       // the owner rows rebuilt from the restored sources: a source whose bytes
       // arrived holds them again, one whose bytes did not becomes text-only.
       if (!opts.includeSessions) {
         for (const media of previewMedia) {
-          if (twinOriginalHashes.has(media.hash)) await putMessageMedia(media)
+          if (twinOriginalHashes.has(media.hash)) await putMessageMedia(media, db)
         }
       }
       if (env.twinSources?.length) {
-        releasedTwinOriginals = await reconcileTwinSourceOriginals()
+        releasedTwinOriginals = await reconcileTwinSourceOriginals(db)
       }
 
+      await renewRestoreTransactionZone()
       // --- Video jobs (ADR-0205) ----------------------------------------
       // Settled rows only (see `isPortableVideoJob`). A session-bound job is
       // restored only with its session, pointing at the id the session got.
       await applyKeyedCollection<MediaGenerationJobRow>({
-        rows: env.mediaGenerationJobs
+        rows: filterSkippedSession(env.mediaGenerationJobs, "mediaGenerationJobs")
           ?.filter(
             (row) => !row.sessionId || (opts.includeSessions && sessionMapping.has(row.sessionId))
           )
@@ -1186,6 +1830,11 @@ export async function applyBackupPackage(
     await withAgentTeamDefinitionRestore(restoreTransaction)
   } else await restoreTransaction()
   await collectReleasedTwinSourceOriginals(releasedTwinOriginals)
+  invalidateStorageStatsCache()
+  await invalidateBuiltInSeedState(db).catch(() => undefined)
+  if (opts.includeSessions && (env.sessions?.length || env.messages?.length)) {
+    invalidateResidentCorpus()
+  }
 
   // --- Stage 3: write the localStorage face --------------------------------
   // Dexie has committed. Anything that fails from here on triggers a
@@ -1241,7 +1890,7 @@ export async function applyBackupPackage(
     ]
   }
 
-  return summary
+  return { summary, authoredMaps }
 }
 
 function validateRetrievalProfileRow(row: RetrievalProfileRow): RetrievalProfileRow {
@@ -1412,61 +2061,281 @@ async function applyRetrievalTombstones(args: {
   }
 }
 
+/** Batch size for bulkGet/bulkPut during backup restore (bounds per-step I/O and memory). */
+export const IMPORT_BATCH_SIZE = 500
+
+interface BatchableTable<T> {
+  get(id: string): Promise<T | undefined>
+  put(row: T): Promise<unknown>
+  bulkGet?(ids: string[]): Promise<Array<T | undefined>>
+  bulkPut?(rows: readonly T[]): Promise<unknown>
+}
+
 interface ApplyArgs<T extends { id: string }> {
   rows: T[] | undefined
-  table: { get(id: string): Promise<T | undefined>; put(row: T): Promise<unknown> }
+  table: BatchableTable<NoInfer<T>>
   kind: string
   opts: ImportOptions
   summary: ImportSummary
   idPrefix: string
   /** Default true. When true, local rows with isBuiltIn=true are never overwritten. */
   respectBuiltIn?: boolean
+  /** Account Sync field clocks table for tombstone-aware `skip` restores (Q9). */
+  syncFieldClocks?: Pick<CogniaDB["syncFieldClocks"], "bulkGet">
 }
 
-async function applyCollection<T extends { id: string }>(args: ApplyArgs<T>): Promise<void> {
-  const { rows, table, kind, opts, summary, idPrefix } = args
+export async function applyCollection<T extends { id: string }>(args: ApplyArgs<T>): Promise<void> {
+  const { rows, table, kind, opts, summary, idPrefix, syncFieldClocks } = args
   const respectBuiltIn = args.respectBuiltIn ?? true
   if (!rows || rows.length === 0) return
+  const checkTombstones =
+    opts.mergeStrategy === "skip" &&
+    !opts.restoreDeleted &&
+    Boolean(syncFieldClocks) &&
+    isSyncedTable(kind)
 
-  for (const row of rows) {
-    const existing = await table.get(row.id)
-    if (existing && respectBuiltIn && (existing as BuiltInRow).isBuiltIn) {
-      incrementCounter(summary.builtInsSkipped, kind)
-      continue
-    }
-    if (!existing) {
-      await table.put(row)
-      incrementCounter(summary.added, kind)
-      continue
-    }
-    switch (opts.mergeStrategy) {
-      case "skip":
-        incrementCounter(summary.skipped, kind)
-        break
-      case "overwrite":
-        await table.put(row)
-        incrementCounter(summary.overwritten, kind)
-        break
-      case "duplicate": {
-        const copy = { ...row, id: newId(idPrefix) }
-        if ("isBuiltIn" in copy) {
-          ;(copy as Record<string, unknown>).isBuiltIn = false
-        }
-        await table.put(copy as T)
-        incrementCounter(summary.added, kind)
-        break
+  for (let offset = 0; offset < rows.length; offset += IMPORT_BATCH_SIZE) {
+    const batch = rows.slice(offset, offset + IMPORT_BATCH_SIZE)
+    const keys = batch.map((row) => row.id)
+    const fetched = table.bulkGet
+      ? await table.bulkGet(keys)
+      : await Promise.all(keys.map((key) => table.get(key)))
+    const clockRows = checkTombstones
+      ? await syncFieldClocks!.bulkGet(keys.map((id) => [kind, id] as [string, string]))
+      : undefined
+    const seen = new Map<string, T>()
+    const toPut: T[] = []
+
+    for (let index = 0; index < batch.length; index += 1) {
+      const row = batch[index]!
+      const existing = seen.get(row.id) ?? fetched[index]
+      if (existing && respectBuiltIn && (existing as BuiltInRow).isBuiltIn) {
+        incrementCounter(summary.builtInsSkipped, kind)
+        continue
       }
+      if (!existing) {
+        if (clockRows?.[index]?.tombstone !== undefined) {
+          incrementCounter(summary.skipped, kind)
+          continue
+        }
+        toPut.push(row)
+        seen.set(row.id, row)
+        incrementCounter(summary.added, kind)
+        continue
+      }
+      switch (opts.mergeStrategy) {
+        case "skip":
+          incrementCounter(summary.skipped, kind)
+          break
+        case "overwrite":
+          toPut.push(row)
+          seen.set(row.id, row)
+          incrementCounter(summary.overwritten, kind)
+          break
+        case "duplicate": {
+          const copy = { ...row, id: newId(idPrefix) }
+          if ("isBuiltIn" in copy) {
+            ;(copy as Record<string, unknown>).isBuiltIn = false
+          }
+          toPut.push(copy as T)
+          seen.set(copy.id, copy as T)
+          incrementCounter(summary.added, kind)
+          break
+        }
+      }
+    }
+
+    if (toPut.length > 0) {
+      if (table.bulkPut) await table.bulkPut(toPut)
+      else for (const item of toPut) await table.put(item)
     }
   }
 }
 
 interface KeyedApplyArgs<T> {
   rows: T[] | undefined
-  table: { get(id: string): Promise<T | undefined>; put(row: T): Promise<unknown> }
+  table: BatchableTable<NoInfer<T>>
   kind: string
   opts: ImportOptions
   summary: ImportSummary
   keyOf: (row: T) => string
+}
+
+/**
+ * Restore a table carrying a secondary unique index (e.g. `traceAnnotations.&traceId`,
+ * `siteVersions.&[siteId+sequence]`, `workflowApps.&[accountId+slug]`).
+ * `duplicate` collapses to overwrite/skip against the conflicting natural key
+ * so restoring never throws IndexedDB `ConstraintError`.
+ */
+async function applyUniqueIndexedCollection<T extends { id: string }>(args: {
+  rows: T[] | undefined
+  table: {
+    get(id: string): Promise<T | undefined>
+    put(row: T): Promise<unknown>
+    delete(id: string): Promise<unknown>
+  }
+  kind: string
+  opts: ImportOptions
+  summary: ImportSummary
+  findUniqueConflict: (row: T) => Promise<T | undefined>
+}): Promise<void> {
+  const { rows, table, kind, opts, summary, findUniqueConflict } = args
+  if (!rows || rows.length === 0) return
+  for (const row of rows) {
+    const existingById = await table.get(row.id)
+    const conflict = existingById ?? (await findUniqueConflict(row))
+    if (!conflict) {
+      await table.put(row)
+      incrementCounter(summary.added, kind)
+      continue
+    }
+    if (opts.mergeStrategy === "skip") {
+      incrementCounter(summary.skipped, kind)
+      continue
+    }
+    if (conflict.id !== row.id) {
+      await table.delete(conflict.id)
+    }
+    await table.put(row)
+    incrementCounter(summary.overwritten, kind)
+  }
+}
+
+export async function applyMessagesBatch(args: {
+  rows: StoredMessage[]
+  db: CogniaDB
+  sessionMapping: ReadonlyMap<string, string>
+  opts: ImportOptions
+  summary: ImportSummary
+  skippedSessionIds?: ReadonlySet<string>
+  projectIdMap?: ReadonlyMap<string, string>
+  messageIdMap?: Map<string, string>
+  deferredMessagePatches?: DeferredMessageRefPatch[]
+}): Promise<void> {
+  const {
+    rows,
+    db,
+    sessionMapping,
+    opts,
+    summary,
+    skippedSessionIds,
+    projectIdMap,
+    messageIdMap,
+    deferredMessagePatches,
+  } = args
+  const checkTombstones = opts.mergeStrategy === "skip" && !opts.restoreDeleted
+  const localMessageIdMap = messageIdMap ?? new Map<string, string>()
+
+  for (let offset = 0; offset < rows.length; offset += IMPORT_BATCH_SIZE) {
+    const batch = rows.slice(offset, offset + IMPORT_BATCH_SIZE)
+    const keys = batch.map((message) => message.id)
+    const existingRows = await db.messages.bulkGet(keys)
+    const clockRows = checkTombstones
+      ? await db.syncFieldClocks.bulkGet(keys.map((id) => ["messages", id] as [string, string]))
+      : undefined
+
+    // Pass 1: filter skipped/tombstoned rows and assign final IDs up front so
+    // intra-batch `branchOwnerId` and `replyTo.messageId` references resolve cleanly (F2).
+    const surviving: Array<{
+      message: StoredMessage
+      existing: StoredMessage | undefined
+      id: string
+    }> = []
+    for (let index = 0; index < batch.length; index += 1) {
+      const message = batch[index]!
+      if (skippedSessionIds?.has(message.sessionId)) {
+        incrementCounter(summary.skipped, "messages")
+        continue
+      }
+      const existing = existingRows[index]
+      if (existing && opts.mergeStrategy === "skip") {
+        incrementCounter(summary.skipped, "messages")
+        continue
+      }
+      if (!existing && clockRows?.[index]?.tombstone !== undefined) {
+        incrementCounter(summary.skipped, "messages")
+        continue
+      }
+      const id =
+        existing && opts.mergeStrategy === "duplicate"
+          ? (localMessageIdMap.get(message.id) ?? newId("m"))
+          : message.id
+      if (id !== message.id) {
+        localMessageIdMap.set(message.id, id)
+      }
+      surviving.push({ message, existing, id })
+    }
+
+    // Pass 2: materialize rows with remapped sessionId, projectId (F24), and branch/quote IDs (F2).
+    const toPut: StoredMessage[] = []
+    const mediaRefDeleteIds: string[] = []
+    const mediaRefsToPut = []
+    for (const { message, existing, id } of surviving) {
+      const remappedProjectId =
+        message.projectId && projectIdMap?.has(message.projectId)
+          ? projectIdMap.get(message.projectId)!
+          : message.projectId
+      const baseMeta = preservePersonalMarkMetadata(message.metadata, existing?.metadata, {
+        rowExists: !!existing && id === message.id,
+      })
+      const remappedMeta =
+        opts.mergeStrategy === "duplicate"
+          ? remapMessageMetadataIds(baseMeta, localMessageIdMap, id, deferredMessagePatches)
+          : baseMeta
+      const row: StoredMessage = {
+        ...message,
+        id,
+        sessionId: sessionMapping.get(message.sessionId) ?? message.sessionId,
+        ...(remappedProjectId !== undefined ? { projectId: remappedProjectId } : {}),
+        metadata: remappedMeta,
+      }
+      toPut.push(row)
+      mediaRefDeleteIds.push(id)
+      const refs = messageMediaRefRows(id, row.sessionId, row.parts)
+      if (refs.length > 0) mediaRefsToPut.push(...refs)
+      incrementCounter(
+        existing && opts.mergeStrategy === "overwrite" ? summary.overwritten : summary.added,
+        "messages"
+      )
+    }
+    if (toPut.length > 0) await db.messages.bulkPut(toPut)
+    if (mediaRefDeleteIds.length > 0) {
+      await db.messageMediaRefs.where("messageId").anyOf(mediaRefDeleteIds).delete()
+    }
+    if (mediaRefsToPut.length > 0) await db.messageMediaRefs.bulkPut(mediaRefsToPut)
+  }
+}
+
+function sanitizeBotInstallationForRestore(
+  row: BotInstallationRow,
+  opts: ImportOptions
+): BotInstallationRow {
+  const next: BotInstallationRow = {
+    ...row,
+    paused: true,
+    config: opts.includeApiKey
+      ? row.config
+      : (deepStripSecrets(row.config) as Record<string, unknown>),
+  }
+  delete next.syncedFromHost
+  delete next.triggerState
+  delete next.automationCancellations
+  delete next.monitor
+  delete next.owner
+  return next
+}
+
+function sanitizeLoopForRestore(row: Loop, sessionMapping: ReadonlyMap<string, string>): Loop {
+  const remappedSessionId =
+    row.sessionId && sessionMapping.has(row.sessionId)
+      ? sessionMapping.get(row.sessionId)!
+      : row.sessionId
+  const activeStatuses = new Set(["running", "waiting", "active"])
+  return {
+    ...row,
+    sessionId: remappedSessionId,
+    status: activeStatuses.has(String(row.status)) ? ("paused" as Loop["status"]) : row.status,
+  }
 }
 
 /**
@@ -1508,21 +2377,38 @@ function selectMediaBackup(
   }
 }
 
-async function applyKeyedCollection<T>(args: KeyedApplyArgs<T>): Promise<void> {
+export async function applyKeyedCollection<T>(args: KeyedApplyArgs<T>): Promise<void> {
   const { rows, table, kind, opts, summary, keyOf } = args
   if (!rows || rows.length === 0) return
-  for (const row of rows) {
-    const existing = await table.get(keyOf(row))
-    if (!existing) {
-      await table.put(row)
-      incrementCounter(summary.added, kind)
-      continue
+  for (let offset = 0; offset < rows.length; offset += IMPORT_BATCH_SIZE) {
+    const batch = rows.slice(offset, offset + IMPORT_BATCH_SIZE)
+    const keys = batch.map(keyOf)
+    const fetched = table.bulkGet
+      ? await table.bulkGet(keys)
+      : await Promise.all(keys.map((key) => table.get(key)))
+    const seen = new Map<string, T>()
+    const toPut: T[] = []
+    for (let index = 0; index < batch.length; index += 1) {
+      const row = batch[index]!
+      const key = keys[index]!
+      const existing = seen.get(key) ?? fetched[index]
+      if (!existing) {
+        toPut.push(row)
+        seen.set(key, row)
+        incrementCounter(summary.added, kind)
+        continue
+      }
+      if (opts.mergeStrategy === "skip") {
+        incrementCounter(summary.skipped, kind)
+      } else {
+        toPut.push(row)
+        seen.set(key, row)
+        incrementCounter(summary.overwritten, kind)
+      }
     }
-    if (opts.mergeStrategy === "skip") {
-      incrementCounter(summary.skipped, kind)
-    } else {
-      await table.put(row)
-      incrementCounter(summary.overwritten, kind)
+    if (toPut.length > 0) {
+      if (table.bulkPut) await table.bulkPut(toPut)
+      else for (const item of toPut) await table.put(item)
     }
   }
 }

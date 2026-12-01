@@ -4,6 +4,7 @@
 // default — they'd just be re-seeded on import — but `includeBuiltIns: true`
 // can override for "true full snapshot" use cases.
 
+import { personalMessageForCopy } from "@/lib/execution/personal-marks"
 import { projectRemoteDocumentData } from "@/lib/chat/attachments/remote-document"
 import { sha256 } from "@noble/hashes/sha2.js"
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
@@ -36,7 +37,7 @@ import { collectMessageMediaHashes } from "@/lib/db/message-media-refs"
 import { filterExposedSessions } from "@/lib/chat/session-exposure"
 import { listAllCanvasCommentRows } from "@/lib/db/context-comments"
 import { exportStoredProfilesRedacted } from "@/lib/db/provider-profiles"
-import { stripSettingsRowSecrets } from "@/lib/settings/profile-transfer"
+import { deepStripSecrets, stripSettingsRowSecrets } from "@/lib/settings/profile-transfer"
 import { createPagedTableReader } from "./paged-table-reader"
 import { redactMcpServerForExport } from "@/lib/mcp/credentials"
 
@@ -46,6 +47,7 @@ import {
   exportSessionAssetRecords,
   listOwnedMediaHashes,
 } from "./session-assets-backup"
+import { exportWallpaperAssets } from "./wallpaper-assets-backup"
 
 const APP_VERSION = "0.1.0"
 
@@ -110,6 +112,7 @@ export async function buildBackupPackage(
     a2uiApps,
     a2uiTemplates,
     a2uiEventHistory,
+    twins,
     twinSources,
     twinChunks,
     twinProfile,
@@ -147,39 +150,54 @@ export async function buildBackupPackage(
     providerProfileStore,
     libraryItems,
     libraryFolders,
+    libraryCollections,
     libraryAssets,
+    botDefinitions,
+    botInstallations,
+    siteProjects,
+    siteVersions,
+    siteResources,
+    evalDatasets,
+    evalCases,
+    evalDatasetVersions,
+    traceAnnotations,
+    chatGoals,
+    loops,
+    agentPlans,
+    workflowApps,
     ownedMediaHashes,
     mediaGenerationJobs,
   ] = await Promise.all([
-    getSettings(),
-    readTable(db.characters),
-    readTable(db.skills),
-    readTable(db.skillResources),
-    readTable(db.teams),
-    readTable(db.promptPresets),
-    readTable(db.mcpServers),
+    includeSettings ? getSettings() : Promise.resolve(undefined),
+    includeCoreData ? readTable(db.characters) : Promise.resolve([]),
+    includeCoreData ? readTable(db.skills) : Promise.resolve([]),
+    includeCoreData ? readTable(db.skillResources) : Promise.resolve([]),
+    includeCoreData ? readTable(db.teams) : Promise.resolve([]),
+    includeCoreData ? readTable(db.promptPresets) : Promise.resolve([]),
+    includeCoreData ? readTable(db.mcpServers) : Promise.resolve([]),
     opts.includeSessions ? readTable(db.sessions) : Promise.resolve([]),
     opts.includeSessions ? readTable(db.messages) : Promise.resolve([]),
     opts.includeSessions ? readTable(db.sessionState) : Promise.resolve([]),
-    readTable(db.workspaceApprovals),
-    readTable(db.artifacts),
-    readTable(db.artifactVersions),
-    readTable(db.artifactPublications),
-    readTable(db.artifactAppData),
-    readTable(db.artifactAppDataSnapshots),
-    readTable(db.canvasDocuments),
-    readTable(db.canvasVersions),
-    listAllCanvasCommentRows(),
-    readTable(db.contextComments),
-    readTable(db.canvasSessions),
-    readTable(db.a2uiApps),
-    readTable(db.a2uiTemplates),
-    readTable(db.a2uiEventHistory),
-    readTable(db.twinSources),
-    readTable(db.twinChunks),
-    readTable(db.twinProfile),
-    readTable(db.twinDrafts),
-    readTable(db.twinJobs),
+    includeCoreData ? readTable(db.workspaceApprovals) : Promise.resolve([]),
+    includeCoreData ? readTable(db.artifacts) : Promise.resolve([]),
+    includeCoreData ? readTable(db.artifactVersions) : Promise.resolve([]),
+    includeCoreData ? readTable(db.artifactPublications) : Promise.resolve([]),
+    includeCoreData ? readTable(db.artifactAppData) : Promise.resolve([]),
+    includeCoreData ? readTable(db.artifactAppDataSnapshots) : Promise.resolve([]),
+    includeCoreData ? readTable(db.canvasDocuments) : Promise.resolve([]),
+    includeCoreData ? readTable(db.canvasVersions) : Promise.resolve([]),
+    includeCoreData ? listAllCanvasCommentRows() : Promise.resolve([]),
+    includeCoreData ? readTable(db.contextComments) : Promise.resolve([]),
+    includeCoreData ? readTable(db.canvasSessions) : Promise.resolve([]),
+    includeCoreData ? readTable(db.a2uiApps) : Promise.resolve([]),
+    includeCoreData ? readTable(db.a2uiTemplates) : Promise.resolve([]),
+    includeCoreData ? readTable(db.a2uiEventHistory) : Promise.resolve([]),
+    includeCoreData ? readTable(db.twins) : Promise.resolve([]),
+    includeCoreData ? readTable(db.twinSources) : Promise.resolve([]),
+    includeCoreData ? readTable(db.twinChunks) : Promise.resolve([]),
+    includeCoreData ? readTable(db.twinProfile) : Promise.resolve([]),
+    includeCoreData ? readTable(db.twinDrafts) : Promise.resolve([]),
+    includeCoreData ? readTable(db.twinJobs) : Promise.resolve([]),
     includeMemories ? readTable(db.memories) : Promise.resolve([]),
     includeMemories ? readTable(db.memoryEvidence) : Promise.resolve([]),
     includeMemories ? readTable(db.memoryJobs) : Promise.resolve([]),
@@ -191,32 +209,46 @@ export async function buildBackupPackage(
     includeCoreData || opts.includeSessions
       ? readTable(db.retrievalTombstones)
       : Promise.resolve([]),
-    readTable(db.plugins),
-    readTable(db.pluginPermissions),
-    readTable(db.pluginReviews),
-    readTable(db.pluginAnalytics),
-    readTable(db.pluginInstallOrigins),
-    readTable(db.pluginCogsets),
-    db.pluginCogsetState.get(COGSET_STATE_ID),
-    readTable(db.cogpackInstalls),
-    readTable(db.chatTemplates),
-    readTable(db.documentTemplates),
-    readTable(db.promptOverrides),
-    readTable(db.promptOverrideRevisions),
-    readTable(db.scheduledTasks),
-    db.petProfile.get("global"),
-    readTable(db.petAchievements),
-    readTable(db.petInventory),
-    readTable(db.petCharacterBindings),
-    readTable(db.petModels),
-    readTable(db.templateDefinitions),
-    readTable(db.templatePackages),
-    readTable(db.templateInstances),
-    readTable(db.browserRecordings),
-    exportStoredProfilesRedacted(),
+    includePlugins ? readTable(db.plugins) : Promise.resolve([]),
+    includePlugins ? readTable(db.pluginPermissions) : Promise.resolve([]),
+    includePlugins ? readTable(db.pluginReviews) : Promise.resolve([]),
+    includePlugins ? readTable(db.pluginAnalytics) : Promise.resolve([]),
+    includePlugins ? readTable(db.pluginInstallOrigins) : Promise.resolve([]),
+    includePlugins ? readTable(db.pluginCogsets) : Promise.resolve([]),
+    includePlugins ? db.pluginCogsetState.get(COGSET_STATE_ID) : Promise.resolve(undefined),
+    includePlugins ? readTable(db.cogpackInstalls) : Promise.resolve([]),
+    includeCoreData ? readTable(db.chatTemplates) : Promise.resolve([]),
+    includeCoreData ? readTable(db.documentTemplates) : Promise.resolve([]),
+    includeCoreData ? readTable(db.promptOverrides) : Promise.resolve([]),
+    includeCoreData ? readTable(db.promptOverrideRevisions) : Promise.resolve([]),
+    includeCoreData ? readTable(db.scheduledTasks) : Promise.resolve([]),
+    includeCoreData ? db.petProfile.get("global") : Promise.resolve(undefined),
+    includeCoreData ? readTable(db.petAchievements) : Promise.resolve([]),
+    includeCoreData ? readTable(db.petInventory) : Promise.resolve([]),
+    includeCoreData ? readTable(db.petCharacterBindings) : Promise.resolve([]),
+    includeCoreData ? readTable(db.petModels) : Promise.resolve([]),
+    includeCoreData ? readTable(db.templateDefinitions) : Promise.resolve([]),
+    includeCoreData ? readTable(db.templatePackages) : Promise.resolve([]),
+    includeCoreData ? readTable(db.templateInstances) : Promise.resolve([]),
+    includeCoreData ? readTable(db.browserRecordings) : Promise.resolve([]),
+    includeSettings ? exportStoredProfilesRedacted() : Promise.resolve(undefined),
     includeCoreData ? readTable(db.libraryItems) : Promise.resolve([]),
     includeCoreData ? readTable(db.libraryFolders) : Promise.resolve([]),
+    includeCoreData ? readTable(db.libraryCollections) : Promise.resolve([]),
     includeCoreData ? exportLibraryAssets() : Promise.resolve([]),
+    includeCoreData ? readTable(db.botDefinitions) : Promise.resolve([]),
+    includeCoreData ? readTable(db.botInstallations) : Promise.resolve([]),
+    includeCoreData ? readTable(db.siteProjects) : Promise.resolve([]),
+    includeCoreData ? readTable(db.siteVersions) : Promise.resolve([]),
+    includeCoreData ? readTable(db.siteResources) : Promise.resolve([]),
+    includeCoreData ? readTable(db.evalDatasets) : Promise.resolve([]),
+    includeCoreData ? readTable(db.evalCases) : Promise.resolve([]),
+    includeCoreData ? readTable(db.evalDatasetVersions) : Promise.resolve([]),
+    includeCoreData ? readTable(db.traceAnnotations) : Promise.resolve([]),
+    includeCoreData ? readTable(db.chatGoals) : Promise.resolve([]),
+    includeCoreData ? readTable(db.loops) : Promise.resolve([]),
+    includeCoreData ? readTable(db.agentPlans) : Promise.resolve([]),
+    includeCoreData ? readTable(db.workflowApps) : Promise.resolve([]),
     includeCoreData ? listOwnedMediaHashes() : Promise.resolve([] as string[]),
     includeCoreData || opts.includeSessions
       ? readTable(db.mediaGenerationJobs)
@@ -225,9 +257,14 @@ export async function buildBackupPackage(
 
   // The setting face contains nested provider credentials. The row scrubber
   // projects provider rows by schema, then scrubs every other nested key.
-  const settings = (
-    opts.includeApiKey ? { ...settingsRow } : stripSettingsRowSecrets(settingsRow)
-  ) as typeof settingsRow
+  const settings = settingsRow
+    ? ((opts.includeApiKey
+        ? { ...settingsRow }
+        : stripSettingsRowSecrets(settingsRow)) as typeof settingsRow)
+    : undefined
+  const wallpaperAssets = includeSettings
+    ? await exportWallpaperAssets(settingsRow?.wallpapers)
+    : []
 
   const filteredCharacters = includeBuiltIns ? characters : characters.filter((c) => !c.isBuiltIn)
   const filteredSkills = includeBuiltIns ? skills : skills.filter((s) => !s.isBuiltIn)
@@ -295,6 +332,7 @@ export async function buildBackupPackage(
     // Twin tables (schema v14): no built-in concept, so includeBuiltIns
     // is a no-op here. Profile is exported in full — the apply path will
     // overwrite by twinId so the import side never accumulates duplicates.
+    twins,
     twinSources,
     twinChunks,
     twinProfile,
@@ -357,7 +395,27 @@ export async function buildBackupPackage(
     // Files page (ADR-0200). Gated with the rest of the core data below.
     libraryItems,
     libraryFolders,
+    libraryCollections,
     libraryAssets,
+    ...(wallpaperAssets.length > 0 ? { wallpaperAssets } : {}),
+    botDefinitions,
+    botInstallations: opts.includeApiKey
+      ? botInstallations
+      : botInstallations.map((row) => ({
+          ...row,
+          config: deepStripSecrets(row.config) as Record<string, unknown>,
+        })),
+    siteProjects,
+    siteVersions,
+    siteResources,
+    evalDatasets,
+    evalCases,
+    evalDatasetVersions,
+    traceAnnotations,
+    chatGoals,
+    loops,
+    agentPlans,
+    workflowApps,
   }
   const authoredMembership: AuthoredIdMaps = {}
   for await (const section of exportAuthoredContent(db, opts, {
@@ -368,17 +426,31 @@ export async function buildBackupPackage(
     const rows = ((payload as Record<string, unknown>)[section.section] ??= []) as unknown[]
     rows.push(...section.rows)
   }
+  const emittedMessageMediaHashes = new Set<string>()
   if (opts.includeSessions) {
     const exportedSessions = filterExposedSessions(sessions, "standard-export").map((row) =>
       portableSessionReferences(row, authoredMembership)
     )
-    const exportedSessionIds = new Set(exportedSessions.map((session) => session.id))
+    const exportedSessionById = new Map(exportedSessions.map((session) => [session.id, session]))
+    const exportedSessionIds = new Set(exportedSessionById.keys())
     payload.sessions = exportedSessions
-    payload.messages = messages
-      .filter((message) => exportedSessionIds.has(message.sessionId))
-      .map((message) => projectRemoteDocumentData(message, true))
+    const exportedMessages = []
+    for (const message of messages) {
+      if (!exportedSessionIds.has(message.sessionId)) continue
+      const marked = await personalMessageForCopy(
+        db,
+        message,
+        exportedSessionById.get(message.sessionId)
+      )
+      const projected = projectRemoteDocumentData(marked, true)
+      for (const hash of collectMessageMediaHashes(projected.parts)) {
+        emittedMessageMediaHashes.add(hash)
+      }
+      exportedMessages.push(projected)
+    }
+    payload.messages = exportedMessages
     payload.sessionState = sessionState.filter((state) => exportedSessionIds.has(state.sessionId))
-    for await (const record of exportSessionAssetRecords(exportedSessionIds)) {
+    for await (const record of exportSessionAssetRecords(exportedSessionIds, 48 * 1024, db)) {
       if (record.section === "sessionAssets") (payload.sessionAssets ??= []).push(...record.rows)
       else (payload.sessionAssetSourceChunks ??= []).push(...record.rows)
     }
@@ -396,11 +468,12 @@ export async function buildBackupPackage(
   // Emitted whenever the domains that own jobs are exported (the payload
   // carries every portable section, even empty); absent otherwise.
   if (includeCoreData || opts.includeSessions) payload.mediaGenerationJobs = portableJobs
-  if (exportedSessionIds.size > 0 || ownedMediaHashes.length > 0) {
+  if (emittedMessageMediaHashes.size > 0 || ownedMediaHashes.length > 0) {
     for await (const record of exportMessageMediaRecords(
       exportedSessionIds,
       48 * 1024,
-      ownedMediaHashes
+      ownedMediaHashes,
+      { db, messageMediaHashes: emittedMessageMediaHashes }
     )) {
       if (record.section === "messageMedia") (payload.messageMedia ??= []).push(...record.rows)
       else (payload.messageMediaChunks ??= []).push(...record.rows)
@@ -433,6 +506,7 @@ export async function buildBackupPackage(
       "a2uiApps",
       "a2uiTemplates",
       "a2uiEventHistory",
+      "twins",
       "twinSources",
       "twinChunks",
       "twinProfile",
@@ -459,7 +533,21 @@ export async function buildBackupPackage(
       "browserRecordings",
       "libraryItems",
       "libraryFolders",
+      "libraryCollections",
       "libraryAssets",
+      "botDefinitions",
+      "botInstallations",
+      "siteProjects",
+      "siteVersions",
+      "siteResources",
+      "evalDatasets",
+      "evalCases",
+      "evalDatasetVersions",
+      "traceAnnotations",
+      "chatGoals",
+      "loops",
+      "agentPlans",
+      "workflowApps",
     ] satisfies (keyof BackupPayloadV3)[]) {
       delete payload[key]
     }

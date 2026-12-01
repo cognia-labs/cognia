@@ -659,6 +659,12 @@ export interface SaveSettingsOptions {
    * adopt, and call this when it did.
    */
   onlyForCopiedProviderSecrets?: () => void
+  /**
+   * Stamp `webdavSync.lastSyncAt` with the exact `updatedAt` committed inside
+   * this transaction so the WebDAV auto-upload dirty check never observes a
+   * self-inflicted `settings.updatedAt > Date.parse(webdavSync.lastSyncAt)`.
+   */
+  stampWebDavLastSyncAt?: boolean
 }
 
 export async function saveSettings(
@@ -743,6 +749,12 @@ export async function saveSettings(
         // (`lib/sync/desktop-sync-source.ts:readSettingsDelta`). Never behind
         // what is stored, so a cursor taken from it still moves forward.
         row.updatedAt = Math.max(Date.now(), Number(theirs?.updatedAt ?? 0) + 1)
+        if (options.stampWebDavLastSyncAt) {
+          row.webdavSync = {
+            ...row.webdavSync,
+            lastSyncAt: new Date(row.updatedAt).toISOString(),
+          }
+        }
         await targetDb.settings.put(row)
         // In the same transaction: a paired client's edit either lands
         // locally together with the job that carries it to its Host, or not

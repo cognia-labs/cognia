@@ -2,26 +2,36 @@
   "dialog": {
     "applyButton": "Apply",
     "applying": "Applying…",
+    "applyingProgress": "Importing {processed} of {total} conversations…",
     "cancel": "Cancel",
-    "description": "Bring chat history from another AI assistant into Cognia. Pick a file and we'll auto-detect the format.",
+    "description": "Bring chat history from Cognia or another AI assistant into Cognia. Pick one or more export files (JSON, JSONL, or ZIP) and we'll auto-detect the format.",
     "done": "Close",
     "loading": "Reading file…",
     "pickButton": "Choose file…",
-    "pickPrompt": "Pick an export file to begin.",
+    "pickPrompt": "Pick export files or a ZIP archive to begin.",
     "title": "Import conversations",
     "tryAgain": "Try another file"
   },
   "errors": {
     "cogniaBackup": "This is a Cognia backup, not a conversation export. Restore it from Backup & restore.",
+    "empty": "This file matched a supported format, but no importable conversations or messages were found.",
     "encrypted": "This backup is encrypted. Restore it from Backup & restore, where you can enter its password.",
     "unrecognized": "This file wasn't recognized as a conversation export from a supported assistant."
   },
+  "options": {
+    "conflictDuplicate": "Create copy",
+    "conflictLabel": "If conversation already exists",
+    "conflictOverwrite": "Update existing",
+    "conflictSkip": "Skip duplicates",
+    "defaultWorkspace": "Default workspace",
+    "targetWorkspace": "Target workspace"
+  },
   "platform": {
     "chatgpt": {
-      "hint": "ChatGPT Data Export → conversations.json"
+      "hint": "ChatGPT Data Export → ZIP archive or conversations.json"
     },
     "claude": {
-      "hint": "Claude.ai Data Export → conversations.json"
+      "hint": "Claude.ai Data Export → ZIP archive or conversations.json"
     },
     "gemini": {
       "hint": "Google Takeout → Bard or Gemini → MyActivity.json"
@@ -34,7 +44,19 @@
   },
   "summary": {
     "body": "Added {sessions, plural, =1 {# conversation} other {# conversations}} and {messages, plural, =1 {# message} other {# messages}} from {format}.",
+    "bodyWithSkipped": "Added {sessions, plural, =1 {# conversation} other {# conversations}} and {messages, plural, =1 {# message} other {# messages}} from {format} ({skipped} skipped as duplicates).",
     "success": "Imported {sessions, plural, =1 {# conversation} other {# conversations}} ({messages, plural, =1 {# message} other {# messages}}).",
+    "successWithSkipped": "Imported {sessions, plural, =1 {# conversation} other {# conversations}} ({messages, plural, =1 {# message} other {# messages}}, {skipped} skipped).",
     "title": "Import complete"
+  },
+  "warnings": {
+    "branchesOmitted": "{count, plural, =1 {# alternate branch message was omitted} other {# alternate branch messages were omitted}} (only the active branch is imported).",
+    "emptyConversationsSkipped": "{count, plural, =1 {# empty conversation was skipped} other {# empty conversations were skipped}}.",
+    "heuristicRoles": "{count, plural, =1 {# message role was inferred heuristically} other {# message roles were inferred heuristically}}.",
+    "inferredSessions": "Conversation boundaries were inferred using a 30-minute time gap ({count, plural, =1 {# group} other {# groups}}).",
+    "invalidLinesSkipped": "{count, plural, =1 {# malformed line was skipped} other {# malformed lines were skipped}}.",
+    "missingMedia": "{count, plural, =1 {# local attachment reference is not present on this device} other {# local attachment references are not present on this device}} — use a full V4 backup to transfer media.",
+    "nonTextOmitted": "{count, plural, =1 {# non-text block or attachment was omitted} other {# non-text blocks or attachments were omitted}}.",
+    "unsupportedZipEntries": "{count, plural, =1 {# non-JSON/JSONL file in the ZIP archive was skipped} other {# non-JSON/JSONL files in the ZIP archive were skipped}}."
   }
 }

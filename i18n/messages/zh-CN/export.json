@@ -1,18 +1,22 @@
 {
   "batch": {
+    "cancel": "取消",
     "deselectAll": "清除选择",
     "empty": "没有可导出的会话。",
     "exportButton": "导出 ZIP",
     "exporting": "正在打包 ZIP…",
+    "noExportableMessages": "所选会话均没有可导出的消息。",
     "progress": "正在导出 {completed}/{total} — {current}",
     "selectAll": "全选",
     "selectedCount": "已选 {count} / {total}",
     "sessionsLabel": "会话",
+    "skippedWarning": "已跳过 {count} 个会话（无消息或无法读取）。",
     "someSelected": "部分选择",
     "success": "已导出 {count} 个会话。"
   },
   "batchDescription": "选择要打包到一个 ZIP 中的会话。",
   "batchTitle": "批量导出",
+  "branchPathsTruncated": "分支路径过多，仅导出前 {emitted} 条路径（上限 {limit} 条）。",
   "document": {
     "attachedContext": "附加上下文",
     "attachedContextOmitted": "[已省略附加上下文]",

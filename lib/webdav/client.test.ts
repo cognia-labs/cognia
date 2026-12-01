@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 
 import { WebDavClient } from "./client"
-import { WebDavAuthError, WebDavNotFoundError, WebDavError } from "./errors"
+import { WebDavAuthError, WebDavConflictError, WebDavNotFoundError, WebDavError } from "./errors"
 import type { WebDavRequest, WebDavResponse, WebDavTransport } from "./types"
 
 interface Canned {
@@ -90,6 +90,64 @@ describe("WebDavClient", () => {
   it("deleteFile treats 404 as success", async () => {
     const client = new WebDavClient(creds, new FakeTransport([{ status: 404 }]))
     await expect(client.deleteFile("/gone")).resolves.toBeUndefined()
+  })
+
+  it("copyFile sends COPY with encoded Destination and Overwrite headers", async () => {
+    const t = new FakeTransport([{ status: 204 }])
+    const client = new WebDavClient(creds, t)
+    await client.copyFile("/cognia backups/snap.enc.cbk", "/cognia backups/latest.enc.cbk")
+    expect(t.requests[0]).toMatchObject({
+      method: "COPY",
+      url: "https://dav.example.com/cognia%20backups/snap.enc.cbk",
+      headers: expect.objectContaining({
+        Destination: "https://dav.example.com/cognia%20backups/latest.enc.cbk",
+        Overwrite: "T",
+      }),
+    })
+  })
+
+  it("putFile sends If-Match and maps 412 to WebDavConflictError", async () => {
+    const t = new FakeTransport([{ status: 412 }])
+    const client = new WebDavClient(creds, t)
+    await expect(
+      client.putFile("/d/latest.enc.cbk", "body", { ifMatch: '"etag-1"' })
+    ).rejects.toBeInstanceOf(WebDavConflictError)
+    expect(t.requests[0].headers?.["If-Match"]).toBe('"etag-1"')
+  })
+
+  it("putFile sends If-None-Match for a write that must not replace anything", async () => {
+    const t = new FakeTransport([{ status: 412 }, { status: 201 }])
+    const client = new WebDavClient(creds, t)
+    await expect(
+      client.putFile("/d/latest.enc.cbk", "body", { ifNoneMatch: "*" })
+    ).rejects.toBeInstanceOf(WebDavConflictError)
+    expect(t.requests[0].headers?.["If-None-Match"]).toBe("*")
+    await client.putFile("/d/other.enc.cbk", "body")
+    expect(t.requests[1].headers).not.toHaveProperty("If-None-Match")
+  })
+
+  it("copyFile refuses to replace an existing destination with Overwrite: F", async () => {
+    const t = new FakeTransport([{ status: 412 }])
+    const client = new WebDavClient(creds, t)
+    await expect(
+      client.copyFile("/d/snap.enc.cbk", "/d/latest.enc.cbk", { overwrite: false })
+    ).rejects.toBeInstanceOf(WebDavConflictError)
+    expect(t.requests[0].headers?.Overwrite).toBe("F")
+  })
+
+  it("stat returns parsed etag and lastModified, or null on 404", async () => {
+    const xml = `<multistatus xmlns="DAV:"><response><href>/d/latest.cbk</href>
+      <propstat><prop><getlastmodified>Sat, 30 May 2026 12:30:00 GMT</getlastmodified><getetag>"abc-123"</getetag></prop></propstat>
+      </response></multistatus>`
+    const client = new WebDavClient(creds, new FakeTransport([{ status: 207, body: xml }]))
+    expect(await client.stat("/d/latest.cbk")).toMatchObject({
+      name: "latest.cbk",
+      etag: "abc-123",
+      lastModified: Date.parse("Sat, 30 May 2026 12:30:00 GMT"),
+    })
+
+    const missing = new WebDavClient(creds, new FakeTransport([{ status: 404 }]))
+    expect(await missing.stat("/d/latest.cbk")).toBeNull()
   })
 })
 /** @jest-environment jsdom */

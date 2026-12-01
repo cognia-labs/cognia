@@ -11,7 +11,8 @@ import {
 } from "@/lib/export/text/rich-markdown"
 import { exportToBeautifulHtml, type BeautifulHtmlOptions } from "@/lib/export/html/beautiful-html"
 import { exportToAnimatedHtml } from "@/lib/export/html/animated-html"
-import { exportToJsonlPerMessage, exportToJsonlChat } from "@/lib/export/jsonl"
+import { exportToJsonlPerMessage, exportToJsonlChatWithMeta } from "@/lib/export/jsonl"
+import { visibleThread } from "@/lib/chat/branch-visibility"
 import type { ThemeId, ThemeTokens } from "@/lib/export/html/syntax-themes"
 import type { ShareProvenance } from "@/lib/share/types"
 import { enforceExportDisclosure } from "@/lib/export/disclosure"
@@ -51,11 +52,16 @@ export interface SingleExportResult {
   content: string
   filename: string
   mimeType: string
+  /** Set when `jsonl-chat` all-branches hit the path enumeration cap (F3). */
+  truncatedPaths?: { emitted: number; limit: number }
 }
 
 export function renderSingleExport(opts: SingleExportOptions): SingleExportResult {
   const exportedAt = opts.exportedAt ?? new Date()
   const slug = exportFilenameStem(opts.session.title, "conversation")
+  const activeBranchByGroup = opts.session.activeBranchByGroup
+  // Readable formats always reflect the branch the user selected in the UI (F3).
+  const activeMessages = visibleThread(opts.messages, activeBranchByGroup ?? {})
   const finalize = (result: SingleExportResult): SingleExportResult => ({
     ...result,
     content: enforceExportDisclosure(result.content, opts.format, opts.provenance),
@@ -65,10 +71,11 @@ export function renderSingleExport(opts: SingleExportOptions): SingleExportResul
     case "markdown": {
       const content = exportToRichMarkdown({
         session: opts.session,
-        messages: opts.messages,
+        messages: activeMessages,
         exportedAt,
         labels: opts.labels,
         includeMetadata: opts.includeMetadata,
+        includeTimestamps: opts.includeTimestamps,
         includeTokens: opts.includeTokens,
       } satisfies RichExportData)
       return finalize({ content, filename: `${slug}.md`, mimeType: "text/markdown" })
@@ -76,30 +83,35 @@ export function renderSingleExport(opts: SingleExportOptions): SingleExportResul
     case "json": {
       const content = exportToRichJSON({
         session: opts.session,
-        messages: opts.messages,
+        messages: activeMessages,
         exportedAt,
+        includeMetadata: opts.includeMetadata,
+        includeTimestamps: opts.includeTimestamps,
+        includeTokens: opts.includeTokens,
       })
       return finalize({ content, filename: `${slug}.json`, mimeType: "application/json" })
     }
     case "text": {
       const content = exportToPlainText({
         session: opts.session,
-        messages: opts.messages,
+        messages: activeMessages,
         exportedAt,
         labels: opts.labels,
+        includeTimestamps: opts.includeTimestamps,
       })
       return finalize({ content, filename: `${slug}.txt`, mimeType: "text/plain" })
     }
     case "html": {
       const html = exportToBeautifulHtml({
         session: opts.session,
-        messages: opts.messages,
+        messages: activeMessages,
         exportedAt,
         labels: opts.labels,
         theme: opts.theme,
         customTheme: opts.customTheme,
         includeMetadata: opts.includeMetadata,
         includeTimestamps: opts.includeTimestamps,
+        includeTokens: opts.includeTokens,
         wallpaperDataUrl: opts.wallpaperDataUrl,
       } satisfies BeautifulHtmlOptions)
       return finalize({ content: html, filename: `${slug}.html`, mimeType: "text/html" })
@@ -107,13 +119,14 @@ export function renderSingleExport(opts: SingleExportOptions): SingleExportResul
     case "animated": {
       const html = exportToAnimatedHtml({
         session: opts.session,
-        messages: opts.messages,
+        messages: activeMessages,
         exportedAt,
         labels: opts.labels,
         theme: opts.theme,
         customTheme: opts.customTheme,
         includeMetadata: opts.includeMetadata,
         includeTimestamps: opts.includeTimestamps,
+        includeTokens: opts.includeTokens,
         wallpaperDataUrl: opts.wallpaperDataUrl,
       })
       return finalize({
@@ -123,15 +136,23 @@ export function renderSingleExport(opts: SingleExportOptions): SingleExportResul
       })
     }
     case "jsonl": {
-      const content = exportToJsonlPerMessage(opts.messages, opts.includeAllBranches ?? false)
+      const content = exportToJsonlPerMessage(opts.messages, opts.includeAllBranches ?? false, {
+        activeBranchByGroup,
+        includeTimestamps: opts.includeTimestamps,
+      })
       return finalize({ content, filename: `${slug}.jsonl`, mimeType: "application/x-ndjson" })
     }
     case "jsonl-chat": {
-      const content = exportToJsonlChat(opts.messages, opts.includeAllBranches ?? false)
+      const { content, truncatedPaths } = exportToJsonlChatWithMeta(
+        opts.messages,
+        opts.includeAllBranches ?? false,
+        { activeBranchByGroup }
+      )
       return finalize({
         content,
         filename: `${slug}.chat.jsonl`,
         mimeType: "application/x-ndjson",
+        ...(truncatedPaths ? { truncatedPaths } : {}),
       })
     }
   }

@@ -67,6 +67,8 @@ export async function listBackupHistory(filter?: {
   limit?: number
   /** Filter by pipeline; rows without the field count as "data". */
   payloadKind?: BackupPayloadKind
+  /** Exclude rows recorded for a specific destination (e.g. `"webdav"`). */
+  excludeDestination?: string
 }): Promise<BackupHistoryRow[]> {
   const db = getDb()
   let coll = db.backupHistory.orderBy("completedAt").reverse()
@@ -78,6 +80,9 @@ export async function listBackupHistory(filter?: {
   }
   if (filter?.payloadKind) {
     coll = coll.filter((r) => (r.payloadKind ?? "data") === filter.payloadKind)
+  }
+  if (filter?.excludeDestination) {
+    coll = coll.filter((r) => r.destination !== filter.excludeDestination)
   }
   if (filter?.limit && filter.limit > 0) {
     coll = coll.limit(filter.limit)
@@ -91,9 +96,15 @@ export async function listBackupHistory(filter?: {
  * local data changes), or undefined if no successful backup yet.
  */
 export async function getLatestSuccessful(
-  payloadKind: BackupPayloadKind = "data"
+  payloadKind: BackupPayloadKind = "data",
+  options?: { excludeDestination?: string }
 ): Promise<BackupHistoryRow | undefined> {
-  const rows = await listBackupHistory({ successOnly: true, limit: 1, payloadKind })
+  const rows = await listBackupHistory({
+    successOnly: true,
+    limit: 1,
+    payloadKind,
+    excludeDestination: options?.excludeDestination,
+  })
   return rows[0]
 }
 

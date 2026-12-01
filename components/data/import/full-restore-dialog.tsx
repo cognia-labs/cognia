@@ -23,19 +23,29 @@ import { PassphraseInput } from "@/components/data/shared/passphrase-input"
 import { ImportPreview } from "./import-preview"
 import { ImportSummary } from "./import-summary"
 import type { ImportMergeStrategy } from "@/lib/data/types"
+import { useAccountSyncStore } from "@/stores/account-sync/account-sync-store"
 
 export function FullRestoreDialog() {
   const t = useTranslations("settings.data")
   const flow = useImportFlow()
+  const accountSyncRunning = useAccountSyncStore((state) => state.engineStatus?.kind === "running")
   const [strategy, setStrategy] = useState<ImportMergeStrategy>("skip")
   const [includeSessions, setIncludeSessions] = useState(true)
   const [includeApiKey, setIncludeApiKey] = useState(false)
+  const [restoreDeleted, setRestoreDeleted] = useState(false)
+  const [confirmSyncOverwrite, setConfirmSyncOverwrite] = useState(false)
   const [passphrase, setPassphrase] = useState("")
 
   const busy = flow.state.status === "loading" || flow.state.status === "applying"
+  const needsSyncOverwriteConfirm = strategy === "overwrite" && accountSyncRunning
 
   const onApply = () => {
-    void flow.applyPreview({ mergeStrategy: strategy, includeSessions, includeApiKey })
+    void flow.applyPreview({
+      mergeStrategy: strategy,
+      includeSessions,
+      includeApiKey,
+      restoreDeleted: strategy === "skip" ? restoreDeleted : undefined,
+    })
   }
 
   return (
@@ -49,7 +59,13 @@ export function FullRestoreDialog() {
       <div className="grid gap-2 @md/full-restore:grid-cols-2">
         <div className="space-y-1">
           <Label className="text-[11px]">{t("mergeStrategyLabel")}</Label>
-          <Select value={strategy} onValueChange={(v) => setStrategy(v as ImportMergeStrategy)}>
+          <Select
+            value={strategy}
+            onValueChange={(v) => {
+              setStrategy(v as ImportMergeStrategy)
+              setConfirmSyncOverwrite(false)
+            }}
+          >
             <SelectTrigger className="min-w-0 max-w-full [&_[data-slot=select-value]]:min-w-0">
               <SelectValue />
             </SelectTrigger>
@@ -69,8 +85,24 @@ export function FullRestoreDialog() {
             <Switch checked={includeApiKey} onCheckedChange={setIncludeApiKey} />
             {t("includeApiKey")}
           </label>
+          {strategy === "skip" && (
+            <label className="flex items-center gap-2 text-xs">
+              <Switch checked={restoreDeleted} onCheckedChange={setRestoreDeleted} />
+              {t("restoreDeleted")}
+            </label>
+          )}
         </div>
       </div>
+
+      {needsSyncOverwriteConfirm && (
+        <div className="space-y-2 rounded-md border border-amber-500/40 bg-amber-500/5 p-3 text-xs">
+          <p className="text-amber-700 dark:text-amber-300">{t("overwriteSyncWarning")}</p>
+          <label className="flex items-center gap-2">
+            <Switch checked={confirmSyncOverwrite} onCheckedChange={setConfirmSyncOverwrite} />
+            {t("overwriteSyncConfirm")}
+          </label>
+        </div>
+      )}
 
       <div className="flex justify-end gap-2">
         <Button variant="ghost" size="sm" onClick={flow.reset} disabled={busy}>
@@ -106,12 +138,16 @@ export function FullRestoreDialog() {
 
       {flow.state.status === "preview" && (
         <>
-          <ImportPreview pkg={flow.state.pkg} />
+          <ImportPreview pkg={flow.state.pkg} sectionCounts={flow.state.streamSectionCounts} />
           <div className="flex justify-end gap-2">
             <Button variant="ghost" size="sm" onClick={flow.reset}>
               {t("cancel")}
             </Button>
-            <Button size="sm" onClick={onApply} disabled={busy}>
+            <Button
+              size="sm"
+              onClick={onApply}
+              disabled={busy || (needsSyncOverwriteConfirm && !confirmSyncOverwrite)}
+            >
               {flow.state.status === "preview" ? t("apply") : t("applying")}
             </Button>
           </div>
@@ -119,15 +155,29 @@ export function FullRestoreDialog() {
       )}
 
       {flow.state.status === "applying" && (
-        <p className="text-xs italic text-muted-foreground">{t("applying")}</p>
+        <p className="text-xs italic text-muted-foreground">
+          {flow.state.progress
+            ? t("applyingProgress", {
+                count: flow.state.progress.processedRows,
+              })
+            : t("applying")}
+        </p>
       )}
 
       {flow.state.status === "done" && <ImportSummary summary={flow.state.summary} />}
 
       {flow.state.status === "error" && (
-        <p className="rounded-md border border-destructive/40 bg-destructive/5 p-2 text-xs text-destructive">
-          {flow.state.message}
-        </p>
+        <div className="space-y-2">
+          <p className="rounded-md border border-destructive/40 bg-destructive/5 p-2 text-xs text-destructive">
+            {flow.state.message}
+          </p>
+          {flow.state.partialSummary && (
+            <div className="space-y-2 rounded-md border border-amber-500/40 bg-amber-500/5 p-2 text-xs">
+              <p className="text-amber-700 dark:text-amber-300">{t("partialRestoreWarning")}</p>
+              <ImportSummary summary={flow.state.partialSummary} />
+            </div>
+          )}
+        </div>
       )}
     </Card>
   )

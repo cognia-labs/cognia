@@ -14,8 +14,20 @@ import { createLogger } from "@cognia/logging"
 import { decryptBackupPackage } from "@/lib/data/crypto"
 import { getDefaultBackupPassphrase } from "@/lib/data/backup-key"
 import { migrateEnvelope, isEncryptedEnvelope } from "@/lib/data/migrate"
-import { readStreamPackage, type ReadStreamPackageResult } from "@/lib/data/read-stream-package"
+import {
+  applyBackupStreamPackage,
+  PartialBackupRestoreError,
+  readStreamForPreview,
+  type ReadStreamPackageResult,
+  type StreamIdentityDigest,
+} from "@/lib/data/read-stream-package"
 import { applyBackupPackage } from "@/lib/data/apply-package"
+import {
+  captureDatabaseScope,
+  onActiveDatabaseChange,
+  type DatabaseScopeSnapshot,
+} from "@/lib/db/schema"
+import { getRuntimeTargetScopeKey } from "@/lib/runtime/runtime-target-context"
 import {
   IsEncryptedError,
   type BackupPackageV3,
@@ -25,14 +37,24 @@ import {
 
 const log = createLogger("data-import")
 
+export interface ImportApplyProgress {
+  section: string
+  processedRows: number
+}
+
 export type ImportFlowState =
   | { status: "idle" }
   | { status: "loading" }
   | { status: "needsPassphrase"; lastError?: string }
-  | { status: "preview"; pkg: BackupPackageV3 }
-  | { status: "applying"; pkg: BackupPackageV3 }
+  | { status: "preview"; pkg: BackupPackageV3; streamSectionCounts?: Record<string, number> }
+  | { status: "applying"; pkg: BackupPackageV3; progress?: ImportApplyProgress }
   | { status: "done"; pkg: BackupPackageV3; summary: ImportSummary }
-  | { status: "error"; message: string }
+  | {
+      status: "error"
+      message: string
+      partialSummary?: ImportSummary
+      failedSection?: string
+    }
 
 export function useImportFlow() {
   const [state, setState] = useState<ImportFlowState>({ status: "idle" })
@@ -50,21 +72,44 @@ export function useImportFlow() {
   const rawRef = useRef<string | null>(null)
   const streamRef = useRef<PickedStreamFile | null>(null)
   const streamExtrasRef = useRef<ReadStreamPackageResult["extras"]>({})
+  const streamIdentityRef = useRef<StreamIdentityDigest | null>(null)
+  const streamingOnlyRef = useRef(false)
   const retrievalDekPassphraseRef = useRef<string | null>(null)
+  const dbScopeRef = useRef<DatabaseScopeSnapshot | null>(null)
+  const runtimeScopeRef = useRef<string | null>(null)
 
   const reset = useCallback(() => {
     operationRef.current += 1
     rawRef.current = null
     streamRef.current = null
     streamExtrasRef.current = {}
+    streamIdentityRef.current = null
+    streamingOnlyRef.current = false
     retrievalDekPassphraseRef.current = null
+    dbScopeRef.current = null
+    runtimeScopeRef.current = null
     setState({ status: "idle" })
   }, [])
+
+  // Drop any preview bound to a previous database target when the user switches targets (F25).
+  useEffect(() => {
+    if (typeof onActiveDatabaseChange !== "function") return
+    return onActiveDatabaseChange(() => {
+      if (stateRef.current.status === "preview" || stateRef.current.status === "needsPassphrase") {
+        reset()
+      }
+    })
+  }, [reset])
 
   /** Open the OS picker (or web file input) and start the flow. */
   const pickFile = useCallback(async () => {
     const operation = ++operationRef.current
-    const current = () => operationRef.current === operation
+    const dbScope = captureDatabaseScope()
+    const runtimeScope = getRuntimeTargetScopeKey()
+    const current = () =>
+      operationRef.current === operation &&
+      dbScope.isActive() &&
+      getRuntimeTargetScopeKey() === runtimeScope
     const setCurrentState: typeof setState = (next) => {
       if (current()) setState(next)
     }
@@ -82,7 +127,11 @@ export function useImportFlow() {
       rawRef.current = null
       streamRef.current = null
       streamExtrasRef.current = {}
+      streamIdentityRef.current = null
+      streamingOnlyRef.current = false
       retrievalDekPassphraseRef.current = null
+      dbScopeRef.current = dbScope
+      runtimeScopeRef.current = runtimeScope
       const detected = await inspectImportFile(guardImportFile(file, current))
       if (!current()) return
       if (detected.stream) {
@@ -94,14 +143,30 @@ export function useImportFlow() {
           return
         }
         try {
-          const restored = await readStreamPackage(
+          const preview = await readStreamForPreview(
             guardImportFile(file, current).stream(),
             key ?? undefined
           )
           if (!current()) return
-          streamExtrasRef.current = restored.extras
           retrievalDekPassphraseRef.current = key ?? null
-          setState({ status: "preview", pkg: restored.pkg })
+          streamIdentityRef.current = preview.streamIdentity
+          if (preview.mode === "streaming") {
+            streamExtrasRef.current = {}
+            streamingOnlyRef.current = true
+            setState({
+              status: "preview",
+              pkg: { version: "3.0", manifest: preview.manifest, payload: {} },
+              streamSectionCounts: preview.sectionCounts,
+            })
+          } else {
+            streamExtrasRef.current = preview.extras
+            streamingOnlyRef.current = false
+            setState({
+              status: "preview",
+              pkg: preview.pkg,
+              streamSectionCounts: preview.sectionCounts,
+            })
+          }
         } catch (error) {
           if (!current()) return
           if (!detected.encrypted) throw error
@@ -123,7 +188,19 @@ export function useImportFlow() {
   /** Submit an explicit passphrase after a `needsPassphrase` step. */
   const submitPassphrase = useCallback(async (passphrase: string) => {
     const operation = ++operationRef.current
-    const current = () => operationRef.current === operation
+    const dbScope = dbScopeRef.current ?? captureDatabaseScope()
+    const runtimeScope = runtimeScopeRef.current ?? getRuntimeTargetScopeKey()
+    if (!dbScope.isActive() || getRuntimeTargetScopeKey() !== runtimeScope) {
+      setState({
+        status: "error",
+        message: "Active target changed after selecting the backup file — pick the file again.",
+      })
+      return
+    }
+    const current = () =>
+      operationRef.current === operation &&
+      dbScope.isActive() &&
+      getRuntimeTargetScopeKey() === runtimeScope
     const raw = rawRef.current
     if (!raw && !streamRef.current) {
       setState({ status: "error", message: "Lost the import buffer — pick the file again." })
@@ -132,14 +209,30 @@ export function useImportFlow() {
     setState({ status: "loading" })
     try {
       if (streamRef.current) {
-        const restored = await readStreamPackage(
+        const preview = await readStreamForPreview(
           guardImportFile(streamRef.current, current).stream(),
           passphrase
         )
         if (!current()) return
-        streamExtrasRef.current = restored.extras
         retrievalDekPassphraseRef.current = passphrase
-        setState({ status: "preview", pkg: restored.pkg })
+        streamIdentityRef.current = preview.streamIdentity
+        if (preview.mode === "streaming") {
+          streamExtrasRef.current = {}
+          streamingOnlyRef.current = true
+          setState({
+            status: "preview",
+            pkg: { version: "3.0", manifest: preview.manifest, payload: {} },
+            streamSectionCounts: preview.sectionCounts,
+          })
+        } else {
+          streamExtrasRef.current = preview.extras
+          streamingOnlyRef.current = false
+          setState({
+            status: "preview",
+            pkg: preview.pkg,
+            streamSectionCounts: preview.sectionCounts,
+          })
+        }
         return
       }
       const parsed = JSON.parse(raw!)
@@ -166,24 +259,61 @@ export function useImportFlow() {
   const applyPreview = useCallback(async (opts: ImportOptions) => {
     const prev = stateRef.current
     if (prev.status !== "preview") return
+    const dbScope = dbScopeRef.current ?? captureDatabaseScope()
+    const runtimeScope = runtimeScopeRef.current ?? getRuntimeTargetScopeKey()
+    if (!dbScope.isActive() || getRuntimeTargetScopeKey() !== runtimeScope) {
+      setState({
+        status: "error",
+        message: "Active target changed after preview — pick the backup file again.",
+      })
+      return
+    }
     const operation = ++operationRef.current
-    const current = () => operationRef.current === operation
+    const current = () =>
+      operationRef.current === operation &&
+      dbScope.isActive() &&
+      getRuntimeTargetScopeKey() === runtimeScope
     const pkg = prev.pkg
+    let totalProcessedRows = 0
     setState({ status: "applying", pkg })
     try {
-      const summary = await applyBackupPackage(
-        pkg,
-        {
-          ...opts,
-          retrievalDekPassphrase: retrievalDekPassphraseRef.current ?? undefined,
-        },
-        streamExtrasRef.current
-      )
+      const applyOpts: ImportOptions = {
+        ...opts,
+        retrievalDekPassphrase: retrievalDekPassphraseRef.current ?? undefined,
+      }
+      const summary =
+        streamingOnlyRef.current && streamRef.current
+          ? await applyBackupStreamPackage(
+              () => guardImportFile(streamRef.current!, current).stream(),
+              applyOpts,
+              {
+                preAuthenticated: true,
+                expectedIdentity: streamIdentityRef.current ?? undefined,
+                expectedScope: dbScope,
+                onSectionProgress: ({ section, processedRows }) => {
+                  if (!current()) return
+                  totalProcessedRows += processedRows
+                  setState({
+                    status: "applying",
+                    pkg,
+                    progress: { section, processedRows: totalProcessedRows },
+                  })
+                },
+              }
+            )
+          : await applyBackupPackage(pkg, applyOpts, {
+              ...streamExtrasRef.current,
+              expectedScope: dbScope,
+            })
       if (!current()) return
       streamExtrasRef.current = {}
+      streamIdentityRef.current = null
+      streamingOnlyRef.current = false
       streamRef.current = null
       rawRef.current = null
       retrievalDekPassphraseRef.current = null
+      dbScopeRef.current = null
+      runtimeScopeRef.current = null
       setState({ status: "done", pkg, summary })
     } catch (err) {
       if (!current()) return
@@ -191,7 +321,16 @@ export function useImportFlow() {
         error: err,
         pkgVersion: pkg.manifest.version,
       })
-      setState({ status: "error", message: err instanceof Error ? err.message : String(err) })
+      if (err instanceof PartialBackupRestoreError) {
+        setState({
+          status: "error",
+          message: err.message,
+          partialSummary: err.partialSummary,
+          failedSection: err.failedSection,
+        })
+      } else {
+        setState({ status: "error", message: err instanceof Error ? err.message : String(err) })
+      }
     }
   }, [])
 

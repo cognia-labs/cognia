@@ -32,6 +32,10 @@ import { buildChatShare } from "@/lib/share/chat-export"
 import { InteractivePageDialog } from "@/components/a2ui/from-execution/interactive-page-dialog"
 import { saveExport } from "@/lib/files/save-export"
 import { getDb } from "@/lib/db/schema"
+import { getRuntimeTargetScopeKey } from "@/lib/runtime/runtime-target-context"
+import { resolveAuthoritativeSessionMessages } from "@/lib/export/resolve-session-messages"
+import { visibleThread } from "@/lib/chat/branch-visibility"
+import { toast } from "sonner"
 import { Link2Icon, LayoutDashboardIcon, ImageDownIcon } from "lucide-react"
 import { CustomThemeEditor } from "./custom-theme-editor"
 import { type ThemeId } from "@/lib/export/html/syntax-themes"
@@ -85,6 +89,11 @@ export function SingleExportDialog({
 
   const isHtml = format === "html" || format === "animated"
   const isJsonl = format === "jsonl" || format === "jsonl-chat"
+  const supportsMetadata =
+    format === "markdown" || format === "json" || format === "html" || format === "animated"
+  const supportsTimestamps = format !== "jsonl-chat"
+  const supportsTokens =
+    format === "markdown" || format === "json" || format === "html" || format === "animated"
 
   const onSubmit = async () => {
     const outcome = await run({
@@ -104,6 +113,14 @@ export function SingleExportDialog({
         format,
         platform: outcome.platform,
       })
+      if (outcome.truncatedPaths) {
+        toast.warning(
+          t("branchPathsTruncated", {
+            emitted: outcome.truncatedPaths.emitted,
+            limit: outcome.truncatedPaths.limit,
+          })
+        )
+      }
     } else if (outcome.kind === "error") {
       log.error("single-export-failed", { sessionId: session.id, format, error: outcome.message })
     }
@@ -111,21 +128,28 @@ export function SingleExportDialog({
   }
 
   const onDownloadPng = async () => {
+    const scope = getRuntimeTargetScopeKey()
+    const database = getDb()
+    const isCurrent = () => getRuntimeTargetScopeKey() === scope && getDb().name === database.name
     setDownloadingPng(true)
     setPngError(null)
     try {
-      const messages = await getDb()
-        .messages.where("sessionId")
-        .equals(session.id)
-        .sortBy("createdAt")
+      const resolved = await resolveAuthoritativeSessionMessages(session, { database })
+      if (!isCurrent()) return
+      const activeMessages = visibleThread(
+        resolved.messages,
+        resolved.session.activeBranchByGroup ?? {}
+      )
       const wallpaperDataUrl = await resolveThemeWallpaper(theme, withWallpaper)
+      if (!isCurrent()) return
       const { resolveSessionTwinProvenance } = await import("@/lib/twin/export-provenance")
-      const provenance = await resolveSessionTwinProvenance(session, messages)
+      const provenance = await resolveSessionTwinProvenance(resolved.session, activeMessages)
+      if (!isCurrent()) return
       const { renderChatToPng, ChatPngTooLongError } = await import("@/lib/export/html/chat-png")
       try {
         const blob = await renderChatToPng({
-          session,
-          messages,
+          session: resolved.session,
+          messages: activeMessages,
           exportedAt: new Date(),
           labels: exportLabelsFrom(tDocument, locale),
           theme,
@@ -135,8 +159,9 @@ export function SingleExportDialog({
           wallpaperDataUrl,
           provenance,
         })
+        if (!isCurrent()) return
         const slug =
-          session.title
+          resolved.session.title
             .toLowerCase()
             .replace(/[^a-z0-9]+/g, "-")
             .replace(/^-+|-+$/g, "") || "conversation"
@@ -144,11 +169,12 @@ export function SingleExportDialog({
           filename: `${slug}.png`,
           data: blob,
           mimeType: "image/png",
+          shouldContinue: isCurrent,
         })
         if (outcome.kind === "error") {
           throw new Error(outcome.message)
         }
-        notifyExportOutcome(outcome, { t, shareTitle: session.title })
+        notifyExportOutcome(outcome, { t, shareTitle: resolved.session.title })
       } catch (e) {
         if (e instanceof ChatPngTooLongError) {
           setPngError(t("pngTooLong"))
@@ -226,18 +252,24 @@ export function SingleExportDialog({
 
           <div className="space-y-2 rounded-md border p-3">
             <Label className="text-xs">{t("optionsLabel")}</Label>
-            <label className="flex items-center justify-between text-sm">
-              <span>{t("options.includeMetadata")}</span>
-              <Switch checked={includeMetadata} onCheckedChange={setIncludeMetadata} />
-            </label>
-            <label className="flex items-center justify-between text-sm">
-              <span>{t("options.includeTimestamps")}</span>
-              <Switch checked={includeTimestamps} onCheckedChange={setIncludeTimestamps} />
-            </label>
-            <label className="flex items-center justify-between text-sm">
-              <span>{t("options.includeTokens")}</span>
-              <Switch checked={includeTokens} onCheckedChange={setIncludeTokens} />
-            </label>
+            {supportsMetadata && (
+              <label className="flex items-center justify-between text-sm">
+                <span>{t("options.includeMetadata")}</span>
+                <Switch checked={includeMetadata} onCheckedChange={setIncludeMetadata} />
+              </label>
+            )}
+            {supportsTimestamps && (
+              <label className="flex items-center justify-between text-sm">
+                <span>{t("options.includeTimestamps")}</span>
+                <Switch checked={includeTimestamps} onCheckedChange={setIncludeTimestamps} />
+              </label>
+            )}
+            {supportsTokens && (
+              <label className="flex items-center justify-between text-sm">
+                <span>{t("options.includeTokens")}</span>
+                <Switch checked={includeTokens} onCheckedChange={setIncludeTokens} />
+              </label>
+            )}
             {isJsonl && (
               <label className="flex items-center justify-between text-sm">
                 <span>{t("options.includeAllBranches")}</span>
@@ -261,14 +293,18 @@ export function SingleExportDialog({
             </Button>
           )}
           <InteractivePageDialog
-            source={async () => ({
-              kind: "conversation",
-              session,
-              messages: await getDb()
-                .messages.where("sessionId")
-                .equals(session.id)
-                .sortBy("createdAt"),
-            })}
+            source={async () => {
+              const database = getDb()
+              const resolved = await resolveAuthoritativeSessionMessages(session, { database })
+              return {
+                kind: "conversation",
+                session: resolved.session,
+                messages: visibleThread(
+                  resolved.messages,
+                  resolved.session.activeBranchByGroup ?? {}
+                ),
+              }
+            }}
             trigger={
               <Button variant="outline">
                 <LayoutDashboardIcon className="mr-1.5 size-4" />

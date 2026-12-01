@@ -109,11 +109,20 @@ function descriptor(
           await saveSettings(
             (settings) => {
               assertActive()
+              const etag = "etag" in result ? result.etag : undefined
               return {
-                webdavSync: { ...settings.webdavSync, lastSyncAt: new Date().toISOString() },
+                webdavSync: {
+                  ...settings.webdavSync,
+                  lastSyncAt: new Date().toISOString(),
+                  ...(etag ? { lastRemoteEtag: etag } : {}),
+                },
               }
             },
-            { mirrorToHost: false, scope: { db: getDb(), assertActive } }
+            {
+              mirrorToHost: false,
+              stampWebDavLastSyncAt: true,
+              scope: { db: getDb(), assertActive },
+            }
           )
         } catch {
           assertActive()

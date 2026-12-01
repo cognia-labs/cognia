@@ -2,7 +2,7 @@
 // MKCOL/DELETE/exists). The transport is injected so tests pass a fake and
 // the platform routing lives entirely in `transport.ts`.
 
-import { WebDavError, WebDavNotFoundError, WebDavAuthError } from "./errors"
+import { WebDavError, WebDavNotFoundError, WebDavAuthError, WebDavConflictError } from "./errors"
 import { parseMultiStatus } from "./propfind"
 import { createWebDavTransport, type CreateTransportOptions } from "./transport"
 import type { WebDavCredentials, WebDavEntry, WebDavRequest, WebDavTransport } from "./types"
@@ -69,18 +69,49 @@ export class WebDavClient {
     if (status === 404) {
       throw new WebDavNotFoundError(`WebDAV ${action} not found`)
     }
+    if (status === 412 || status === 409) {
+      throw new WebDavConflictError(`WebDAV ${action} conflict (${status})`, status)
+    }
     throw new WebDavError(`WebDAV ${action} failed (${status})`, status)
   }
 
-  /** Upload a file, overwriting if present. */
-  async putFile(path: string, body: string): Promise<void> {
+  /**
+   * Upload a file, overwriting if present. `ifMatch` writes only over that
+   * entity tag and `ifNoneMatch: "*"` only where nothing exists yet; a server
+   * that refuses either answers 412, raised as `WebDavConflictError`.
+   */
+  async putFile(
+    path: string,
+    body: string,
+    opts?: { ifMatch?: string; ifNoneMatch?: "*" }
+  ): Promise<void> {
+    const headers: Record<string, string> = { "Content-Type": "application/octet-stream" }
+    if (opts?.ifMatch) headers["If-Match"] = opts.ifMatch
+    if (opts?.ifNoneMatch) headers["If-None-Match"] = opts.ifNoneMatch
     const resp = await this.send({
       method: "PUT",
       url: this.url(path),
-      headers: { "Content-Type": "application/octet-stream" },
+      headers,
       body,
     })
     if (!isSuccess(resp.status)) this.raiseFor(resp.status, "PUT")
+  }
+
+  /** Copy a resource server-side (RFC 4918 COPY) to avoid uploading large bodies twice. */
+  async copyFile(
+    sourcePath: string,
+    destinationPath: string,
+    opts?: { overwrite?: boolean }
+  ): Promise<void> {
+    const resp = await this.send({
+      method: "COPY",
+      url: this.url(sourcePath),
+      headers: {
+        Destination: this.url(destinationPath),
+        Overwrite: opts?.overwrite === false ? "F" : "T",
+      },
+    })
+    if (!isSuccess(resp.status)) this.raiseFor(resp.status, "COPY")
   }
 
   /** Download a file. Throws `WebDavNotFoundError` on 404. */
@@ -112,8 +143,8 @@ export class WebDavClient {
     return parseMultiStatus(resp.body)
   }
 
-  /** Read the last-modified time (epoch ms) of a single resource, or null. */
-  async lastModified(path: string): Promise<number | null> {
+  /** Read metadata (mtime, size, etag) of a single resource, or null on 404. */
+  async stat(path: string): Promise<WebDavEntry | null> {
     const resp = await this.send({
       method: "PROPFIND",
       url: this.url(path),
@@ -123,7 +154,12 @@ export class WebDavClient {
     if (resp.status === 404) return null
     if (resp.status !== 207 && !isSuccess(resp.status)) this.raiseFor(resp.status, "PROPFIND")
     const entries = parseMultiStatus(resp.body)
-    return entries[0]?.lastModified ?? null
+    return entries[0] ?? null
+  }
+
+  /** Read the last-modified time (epoch ms) of a single resource, or null. */
+  async lastModified(path: string): Promise<number | null> {
+    return (await this.stat(path))?.lastModified ?? null
   }
 
   /** Delete a file. A 404 is treated as success (already gone). */

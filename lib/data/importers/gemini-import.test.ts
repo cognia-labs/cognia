@@ -81,4 +81,20 @@ describe("parseGemini", () => {
     const out = await parseGemini(onlyAssistant, { defaultTitle: "Imported" })
     expect(out[0].session.title).toBe("Imported")
   })
+
+  it("mints deterministic IDs, recognizes localized user prompts, and emits session/role warnings (F5)", async () => {
+    const localized = [
+      { header: "Gemini", title: "提问：解释量子计算", time: "2024-01-01T10:00:00Z" },
+      { header: "Gemini", title: "Gemini 回答：量子比特叠加。", time: "2024-01-01T10:00:10Z" },
+      { header: "Gemini", title: "模糊记录", time: "2024-01-01T10:00:20Z" },
+    ]
+    const first = await parseGemini(localized, {})
+    const second = await parseGemini(localized, {})
+    expect(first[0].session.id).toBe(second[0].session.id)
+    expect(first[0].messages.map((m) => m.role)).toEqual(["user", "assistant", "assistant"])
+    expect(first[0].warnings).toEqual([
+      { code: "inferred-sessions", count: 1 },
+      { code: "heuristic-roles", count: 1 },
+    ])
+  })
 })

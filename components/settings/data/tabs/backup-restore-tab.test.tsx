@@ -111,6 +111,9 @@ jest.mock("@/components/settings/data/google-drive-backup-card", () => ({
 jest.mock("@/components/settings/data/plugin-backup-destinations", () => ({
   PluginBackupDestinations: () => <section aria-label="Plugin backup destinations" />,
 }))
+jest.mock("@/components/settings/data/desktop-hot-backup-card", () => ({
+  DesktopHotBackupCard: () => null,
+}))
 
 function packageWith(payload: Record<string, unknown>) {
   return {

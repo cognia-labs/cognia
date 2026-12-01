@@ -38,10 +38,22 @@ export interface CreateBackupStreamOptions {
   maxChunkBytes?: number
 }
 
+export interface StreamChainObserverEvent {
+  kind: "header" | "chunk" | "footer"
+  sequence: number
+  chainHash: string
+}
+
 export interface ReadBackupStreamOptions {
   passphrase?: string
   /** Reject malicious or corrupt NDJSON records before unbounded buffering. */
   maxRecordBytes?: number
+  /**
+   * Optional cryptographic hash-chain observer invoked as each header, logical
+   * chunk, and footer is verified (used to bind streaming apply passes to the
+   * exact previewed file content without mutating yielded event shapes).
+   */
+  onChainState?: (event: StreamChainObserverEvent) => void
 }
 
 export type BackupStreamReadEvent =
@@ -190,6 +202,7 @@ export async function* readBackupStream(
         if (!options.passphrase) throw new Error("Backup stream requires a passphrase")
         cipher = await createBackupChunkCipher(options.passphrase, header.encryption)
       }
+      options.onChainState?.({ kind: "header", sequence: 0, chainHash: chain })
       yield header
       continue
     }
@@ -244,6 +257,7 @@ export async function* readBackupStream(
         fragmented.length += fragment.data.length
         if (fragmented.length === fragmented.total) {
           const row: unknown = JSON.parse(fragmented.parts.join(""))
+          options.onChainState?.({ kind: "chunk", sequence: chunk.sequence, chainHash: chain })
           yield {
             kind: "chunk",
             sequence: chunk.sequence,
@@ -254,6 +268,7 @@ export async function* readBackupStream(
         }
       } else {
         if (fragmented) throw new TypeError("Backup row fragment is incomplete")
+        options.onChainState?.({ kind: "chunk", sequence: chunk.sequence, chainHash: chain })
         yield { kind: "chunk", sequence: chunk.sequence, section: chunk.section, rows: chunk.rows }
       }
       continue
@@ -269,6 +284,11 @@ export async function* readBackupStream(
         throw new Error("Backup stream footer integrity mismatch")
       }
       sawFooter = true
+      options.onChainState?.({
+        kind: "footer",
+        sequence: footer.sequence,
+        chainHash: footer.chainHash,
+      })
       yield {
         kind: "footer",
         sequence: footer.sequence,

@@ -40,6 +40,12 @@ interface FilesystemShape {
     encoding?: string
     recursive?: boolean
   }): Promise<{ uri: string }>
+  appendFile(opts: {
+    path: string
+    data: string
+    directory?: string
+    encoding?: string
+  }): Promise<void>
   readFile(opts: {
     path: string
     directory?: string
@@ -132,6 +138,27 @@ export async function writeFile(opts: WriteFileOptions): Promise<ValueOutcome<{ 
       recursive,
     })
     return { kind: "ok" as const, value: { uri: result.uri } }
+  })
+}
+
+export interface AppendFileOptions {
+  path: string
+  data: string
+  directory?: Directory
+  encoding?: Encoding
+  loader?: FilesystemLoader
+}
+
+export async function appendFile(opts: AppendFileOptions): Promise<ValueOutcome<null>> {
+  const { path, data, directory = "documents", encoding = "base64", loader = defaultLoader } = opts
+  return withPlugin(loader, async (fs) => {
+    await fs.appendFile({
+      path,
+      data,
+      directory: DIRECTORY_MAP[directory],
+      encoding: ENCODING_MAP[encoding],
+    })
+    return { kind: "ok" as const, value: null }
   })
 }
 

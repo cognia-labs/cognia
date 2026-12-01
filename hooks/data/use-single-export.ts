@@ -14,6 +14,7 @@ import type { ChatSession, StoredMessage } from "@cognia/agent-config-types"
 import type { ThemeId, ThemeTokens } from "@/lib/export/html/syntax-themes"
 import { resolveThemeWallpaper } from "@/lib/export/html/theme-wallpaper"
 import { getDb } from "@/lib/db/schema"
+import { resolveAuthoritativeSessionMessages } from "@/lib/export/resolve-session-messages"
 import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
 import { saveExport, type SaveExportOutcome } from "@/lib/files/save-export"
 import { resolveSessionTwinProvenance } from "@/lib/twin/export-provenance"
@@ -39,7 +40,10 @@ interface RunArgs {
  * Outcome of a single export. Mirrors {@link SaveExportOutcome} so callers feed
  * it straight into `notifyExportOutcome` for the where-did-it-go toast.
  */
-export type SingleExportResult = SaveExportOutcome
+export type SingleExportResult = SaveExportOutcome & {
+  /** Set when `jsonl-chat` all-branches hit the path cap (F3). */
+  truncatedPaths?: { emitted: number; limit: number }
+}
 
 export function useSingleExport() {
   const [busy, setBusy] = useState(false)
@@ -61,20 +65,22 @@ export function useSingleExport() {
       try {
         await hooks.dispatchExportStart(args.session.id, args.format)
         if (!isCurrent()) return { kind: "cancelled" }
-        const messages =
-          args.messages ??
-          (await database.messages.where("sessionId").equals(args.session.id).sortBy("createdAt"))
+        const resolved = args.messages
+          ? { session: args.session, messages: args.messages }
+          : await resolveAuthoritativeSessionMessages(args.session, { database })
+        const session = resolved.session
+        const messages = resolved.messages
 
         if (!isCurrent()) return { kind: "cancelled" }
         const [wallpaperDataUrl, provenance] = await Promise.all([
           resolveThemeWallpaper(args.theme, args.withWallpaper ?? false),
-          resolveSessionTwinProvenance(args.session, messages),
+          resolveSessionTwinProvenance(session, messages),
         ])
 
         if (!isCurrent()) return { kind: "cancelled" }
         const rendered = renderSingleExport({
           format: args.format,
-          session: args.session,
+          session,
           messages,
           labels,
           theme: args.theme,
@@ -104,7 +110,10 @@ export function useSingleExport() {
           shouldContinue: isCurrent,
         })
         saved = outcome.kind === "saved"
-        return outcome
+        return {
+          ...outcome,
+          ...(rendered.truncatedPaths ? { truncatedPaths: rendered.truncatedPaths } : {}),
+        }
       } catch (err) {
         return { kind: "error", message: err instanceof Error ? err.message : String(err) }
       } finally {

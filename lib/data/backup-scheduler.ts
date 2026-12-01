@@ -226,31 +226,53 @@ async function runIntervalBackup(
       // A metadata failure cannot undo a committed file; the next tick retries.
     }
 
+    // Re-read current retention and remote-sync settings after the async write
+    // so destructive pruning never acts on a stale schedule disabled, retargeted,
+    // or raised while the backup was in flight (F30).
+    let latestSettings = settings
     try {
-      const names = await opts.filesystem.readDirNames(config.dirPath)
-      assertActive()
-      const candidates = names.flatMap((name) => {
-        if (!name.endsWith(ownerSuffix)) return []
-        const timestamp = scheduledBackupCompletedAt(name)
-        if (timestamp === null) return []
-        return [
-          {
-            name: `${directory}${sep}${name}`,
-            completedAt: name === fileName ? completedAt : timestamp,
-          },
-        ]
-      })
-      const toRemove = pruneScheduledBackups(candidates, config.retainCount, target)
-      for (const candidate of toRemove) {
-        try {
-          assertActive()
-          await opts.filesystem.remove(candidate.name)
-        } catch {
-          // Retention is best-effort; the completed backup remains valid.
-        }
-      }
+      latestSettings = await getSettings({ db, assertActive })
     } catch {
-      // Directory enumeration/permissions failure is non-fatal.
+      assertActive()
+      // If preferences cannot be re-read, skip destructive pruning rather than
+      // acting on potentially stale retention limits.
+      latestSettings = {
+        ...settings,
+        backupAutoSchedule: undefined,
+      }
+    }
+    const latestConfig = latestSettings.backupAutoSchedule
+    const canPruneDirectory =
+      latestConfig?.enabled === true &&
+      normalizedBackupPath(latestConfig.dirPath ?? "") === directoryIdentity
+
+    if (canPruneDirectory) {
+      try {
+        const names = await opts.filesystem.readDirNames(latestConfig.dirPath!)
+        assertActive()
+        const candidates = names.flatMap((name) => {
+          if (!name.endsWith(ownerSuffix)) return []
+          const timestamp = scheduledBackupCompletedAt(name)
+          if (timestamp === null) return []
+          return [
+            {
+              name: `${directory}${sep}${name}`,
+              completedAt: name === fileName ? completedAt : timestamp,
+            },
+          ]
+        })
+        const toRemove = pruneScheduledBackups(candidates, latestConfig.retainCount, target)
+        for (const candidate of toRemove) {
+          try {
+            assertActive()
+            await opts.filesystem.remove(candidate.name)
+          } catch {
+            // Retention is best-effort; the completed backup remains valid.
+          }
+        }
+      } catch {
+        // Directory enumeration/permissions failure is non-fatal.
+      }
     }
 
     assertActive()
@@ -268,13 +290,17 @@ async function runIntervalBackup(
     })
 
     assertActive()
+    let sharedBasePackage: BackupPackageV3 | undefined = written.basePackage
     for (const entry of listBackupDestinations()) {
       assertActive()
-      if (entry.intervalEnabled && !entry.intervalEnabled(settings)) continue
+      if (entry.intervalEnabled && !entry.intervalEnabled(latestSettings)) continue
       await runRemoteBackupSyncNow(entry.id as Parameters<typeof runRemoteBackupSyncNow>[0], "", {
         historyType: "scheduled",
         producer: "interval",
-        basePackage: written.basePackage,
+        basePackage: sharedBasePackage,
+        onBasePackageBuilt: (pkg) => {
+          sharedBasePackage ??= pkg
+        },
         assertActive,
         missingPassphraseMessage: opts.messages.syncPassphraseLocked,
       })

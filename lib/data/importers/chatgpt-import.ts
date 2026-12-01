@@ -5,10 +5,13 @@
 // linearize by walking from `current_node` back through `parent` pointers
 // and reversing — the result is the conversation as the user last saw it.
 
-import type { ImportedConversation, ChatImportOptions } from "./types"
+import type { ChatImportOptions, ChatImportWarning, ImportedConversation } from "./types"
 import type { ChatSession, StoredMessage } from "@cognia/agent-config-types"
+import { stableImportId } from "./cognia-import"
 
 interface ChatGPTConversation {
+  id?: string
+  conversation_id?: string
   title?: string
   create_time?: number
   update_time?: number
@@ -44,10 +47,16 @@ export async function parseChatGPT(
   opts: ChatImportOptions
 ): Promise<ImportedConversation[]> {
   const out: ImportedConversation[] = []
-  for (const conv of data) {
-    const linearized = linearize(conv)
-    if (linearized.length === 0) continue
-    const sessionId = newSessionId()
+  for (let convIdx = 0; convIdx < data.length; convIdx++) {
+    const conv = data[convIdx]!
+    const { chain, omittedBranchMessages, omittedNonTextMessages } = linearize(conv)
+    if (chain.length === 0) continue
+
+    const sourceId =
+      conv.id ??
+      conv.conversation_id ??
+      `${conv.title ?? ""}:${conv.create_time ?? ""}:${conv.current_node ?? chain[chain.length - 1]?.id ?? convIdx}:${chain[0]?.id ?? ""}`
+    const sessionId = stableImportId("s_cgpt_", sourceId)
     const sessionCreatedAt = msFromMaybeSeconds(conv.create_time, Date.now())
     const sessionUpdatedAt = msFromMaybeSeconds(conv.update_time, sessionCreatedAt)
     const session: ChatSession = {
@@ -56,36 +65,71 @@ export async function parseChatGPT(
       kind: "direct",
       createdAt: sessionCreatedAt,
       updatedAt: sessionUpdatedAt,
+      ...(opts.projectId ? { projectId: opts.projectId } : {}),
     }
-    const messages: StoredMessage[] = linearized.map((msg, i) =>
-      toStoredMessage(msg, sessionId, i, sessionCreatedAt)
+    const messages: StoredMessage[] = chain.map((msg, i) =>
+      toStoredMessage(msg, sessionId, i, sessionCreatedAt, opts.projectId)
     )
-    out.push({ session, messages })
+    const warnings: ChatImportWarning[] = []
+    if (omittedBranchMessages > 0) {
+      warnings.push({ code: "branches-omitted", count: omittedBranchMessages })
+    }
+    if (omittedNonTextMessages > 0) {
+      warnings.push({ code: "non-text-omitted", count: omittedNonTextMessages })
+    }
+    out.push({
+      session,
+      messages,
+      ...(warnings.length > 0 ? { warnings } : {}),
+    })
   }
   return out
 }
 
 // ---------------------------------------------------------------------------
 
-function linearize(conv: ChatGPTConversation): ChatGPTMessage[] {
+function linearize(conv: ChatGPTConversation): {
+  chain: ChatGPTMessage[]
+  omittedBranchMessages: number
+  omittedNonTextMessages: number
+} {
   // Walk parent pointers from `current_node` backward, then reverse. If
   // current_node isn't set, fall back to the deepest leaf.
   const start = conv.current_node ?? findDeepestLeaf(conv)
-  if (!start) return []
+  if (!start) return { chain: [], omittedBranchMessages: 0, omittedNonTextMessages: 0 }
 
   const chain: ChatGPTMessage[] = []
+  const onActivePath = new Set<string>()
   let cursor: string | undefined = start
-  const seen = new Set<string>()
-  while (cursor && !seen.has(cursor)) {
-    seen.add(cursor)
+  let omittedNonTextMessages = 0
+  while (cursor && !onActivePath.has(cursor)) {
+    onActivePath.add(cursor)
     const node: ChatGPTConversation["mapping"][string] | undefined = conv.mapping[cursor]
     if (!node) break
-    if (node.message && shouldKeep(node.message)) {
-      chain.push(node.message)
+    if (node.message) {
+      if (shouldKeep(node.message)) {
+        chain.push(node.message)
+        if (hasNonStringMediaParts(node.message)) omittedNonTextMessages += 1
+      } else if (hasMeaningfulNonTextContent(node.message)) {
+        omittedNonTextMessages += 1
+      }
     }
     cursor = node.parent ?? undefined
   }
-  return chain.reverse()
+
+  let omittedBranchMessages = 0
+  for (const [nodeId, node] of Object.entries(conv.mapping)) {
+    if (onActivePath.has(nodeId)) continue
+    if (node.message && shouldKeep(node.message)) {
+      omittedBranchMessages += 1
+    }
+  }
+
+  return {
+    chain: chain.reverse(),
+    omittedBranchMessages,
+    omittedNonTextMessages,
+  }
 }
 
 function findDeepestLeaf(conv: ChatGPTConversation): string | undefined {
@@ -110,6 +154,23 @@ function findDeepestLeaf(conv: ChatGPTConversation): string | undefined {
     }
   }
   return best
+}
+
+function hasNonStringMediaParts(message: ChatGPTMessage): boolean {
+  const c = message.content
+  if (!c || typeof c === "string" || !Array.isArray(c.parts)) return false
+  return c.parts.some((p) => p !== null && typeof p === "object")
+}
+
+function hasMeaningfulNonTextContent(message: ChatGPTMessage): boolean {
+  const role = message.author?.role
+  if (role === "tool") return true
+  const c = message.content
+  if (!c || typeof c === "string") return false
+  if (c.content_type && c.content_type !== "text" && c.content_type !== "multimodal_text") {
+    return true
+  }
+  return hasNonStringMediaParts(message)
 }
 
 function shouldKeep(message: ChatGPTMessage): boolean {
@@ -139,14 +200,16 @@ function toStoredMessage(
   message: ChatGPTMessage,
   sessionId: string,
   index: number,
-  sessionCreatedAt: number
+  sessionCreatedAt: number,
+  projectId?: string
 ): StoredMessage {
   const role = (message.author?.role ?? "assistant") as StoredMessage["role"]
   const text = extractText(message)
   const createdAt = msFromMaybeSeconds(message.create_time, sessionCreatedAt + index)
   return {
-    id: newMessageId(message.id),
+    id: stableImportId("m_cgpt_", `${sessionId}:${message.id || index}`),
     sessionId,
+    ...(projectId ? { projectId } : {}),
     role: role === "user" || role === "assistant" || role === "system" ? role : "assistant",
     parts: [{ type: "text", text }],
     createdAt,
@@ -158,14 +221,6 @@ function msFromMaybeSeconds(value: number | null | undefined, fallback: number):
   // ChatGPT stores unix seconds with microsecond precision; multiply if it
   // looks like seconds (small enough that 2030 still fits in a 32-bit-second).
   return value > 1e12 ? Math.floor(value) : Math.floor(value * 1000)
-}
-
-function newSessionId(): string {
-  return "s_imp_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8)
-}
-
-function newMessageId(seed: string): string {
-  return "m_imp_" + seed.slice(0, 8) + "_" + Math.random().toString(36).slice(2, 6)
 }
 
 function safeJSON(value: unknown): string {

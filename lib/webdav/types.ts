@@ -24,7 +24,8 @@ export interface WebDavEntry {
   etag?: string
 }
 
-export type WebDavMethod = "GET" | "PUT" | "DELETE" | "MKCOL" | "PROPFIND" | "HEAD" | "OPTIONS"
+export type WebDavMethod =
+  "GET" | "PUT" | "DELETE" | "MKCOL" | "PROPFIND" | "HEAD" | "OPTIONS" | "COPY"
 
 export interface WebDavRequest {
   method: WebDavMethod

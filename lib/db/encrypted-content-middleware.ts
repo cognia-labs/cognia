@@ -8,6 +8,7 @@ import Dexie, {
 
 import {
   getActiveAccountContentCipher,
+  isCachedDecryptionTable,
   type EncryptedContentEnvelope,
 } from "@/lib/accounts/content-cipher"
 import { policyForTable } from "@/lib/data-governance/table-catalog"
@@ -87,6 +88,24 @@ function holdTransaction<T>(work: Promise<T>): Promise<T> {
   return hold.ok ? hold.work : work
 }
 
+function preserveHiddenSyncRevision(
+  source: Record<string, unknown>,
+  target: Record<string, unknown>
+): Record<string, unknown> {
+  if (
+    Object.prototype.hasOwnProperty.call(source, "syncRevision") &&
+    !Object.prototype.propertyIsEnumerable.call(source, "syncRevision")
+  ) {
+    Object.defineProperty(target, "syncRevision", {
+      value: source.syncRevision,
+      enumerable: false,
+      configurable: true,
+      writable: true,
+    })
+  }
+  return target
+}
+
 function encryptedTable(databaseName: string, table: DBCoreTable): DBCoreTable {
   const indexedRoots = indexedPropertyRoots(table)
   const cipher = () => {
@@ -109,11 +128,13 @@ function encryptedTable(databaseName: string, table: DBCoreTable): DBCoreTable {
     )
     const metadata = { ...row }
     delete metadata[ENCRYPTED_CONTENT_FIELD]
-    return { ...metadata, ...payload }
+    return preserveHiddenSyncRevision(row, { ...metadata, ...payload })
   }
 
+  const cachedTable = isCachedDecryptionTable(table.name)
+
   const cachedRow = (row: unknown, explicitKey?: unknown): unknown => {
-    if (table.name !== "sessionList" || !isRecord(row)) return undefined
+    if (!cachedTable || !isRecord(row)) return undefined
     const envelope = row[ENCRYPTED_CONTENT_FIELD]
     if (!isEncryptedEnvelope(envelope)) return undefined
     const cached = cipher().getCachedDecrypted<Record<string, unknown>>(
@@ -126,12 +147,12 @@ function encryptedTable(databaseName: string, table: DBCoreTable): DBCoreTable {
     if (!cached) return undefined
     const metadata = { ...row }
     delete metadata[ENCRYPTED_CONTENT_FIELD]
-    return { ...metadata, ...cached.value }
+    return preserveHiddenSyncRevision(row, { ...metadata, ...cached.value })
   }
 
   const decryptRows = (rows: unknown[], keys?: unknown[]): unknown[] | Promise<unknown[]> => {
     if (!rows.some(carriesEnvelope)) return rows
-    if (table.name !== "sessionList") {
+    if (!cachedTable) {
       return holdTransaction(Promise.all(rows.map((row, index) => decryptRow(row, keys?.[index]))))
     }
     const result = rows.slice()

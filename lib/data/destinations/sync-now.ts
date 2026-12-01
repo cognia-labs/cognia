@@ -8,6 +8,7 @@
  */
 
 import { buildBackupPackage, serializePackage } from "@/lib/data/build-package"
+import { withBackupLock } from "@/lib/data/backup-write-lock"
 import { attachPortableRetrievalKeys } from "@/lib/data/retrieval-key-backup"
 import { appendBackupHistory, type BackupHistoryType } from "@/lib/db/backup-history"
 import {
@@ -36,6 +37,8 @@ export interface RemoteBackupSyncNowOptions {
   credentialContext?: import("@/lib/execution/personal-credential").PersonalCredentialContext
   missingPassphraseMessage?: string
   basePackage?: BackupPackageV3
+  /** Invoked when this call builds a fresh `BackupPackageV3`, letting multi-destination callers reuse it. */
+  onBasePackageBuilt?: (pkg: BackupPackageV3) => void
   producer?: "interval" | "cron"
   assertActive?: () => void
   signal?: AbortSignal
@@ -50,11 +53,22 @@ export async function runRemoteBackupSyncNow(
   passphrase: string,
   opts: RemoteBackupSyncNowOptions = {}
 ): Promise<{ ok: true; target?: string } | { ok: false; error: string }> {
+  const db = getDb()
+  return withBackupLock(`db-op:${db.name}`, () =>
+    runRemoteBackupSyncNowLocked(db, destination, passphrase, opts)
+  )
+}
+
+async function runRemoteBackupSyncNowLocked(
+  db: ReturnType<typeof getDb>,
+  destination: RemoteBackupSyncDestination,
+  passphrase: string,
+  opts: RemoteBackupSyncNowOptions
+): Promise<{ ok: true; target?: string } | { ok: false; error: string }> {
   const historyType = opts.historyType ?? "manual"
   const onProgress = opts.onProgress ?? (() => undefined)
   const dispatch = opts.dispatch ?? dispatchBackupDestination
 
-  const db = getDb()
   const assertActive = () => {
     opts.signal?.throwIfAborted()
     opts.assertActive?.()
@@ -109,9 +123,11 @@ export async function runRemoteBackupSyncNow(
     }
     opts.signal?.throwIfAborted()
     onProgress("building")
-    const basePackage =
-      opts.basePackage ??
-      (await buildBackupPackage({ includeSessions: true, includeApiKey: false }))
+    let basePackage = opts.basePackage
+    if (!basePackage) {
+      basePackage = await buildBackupPackage({ includeSessions: true, includeApiKey: false })
+      opts.onBasePackageBuilt?.(basePackage)
+    }
     const pkg = await attachPortableRetrievalKeys(basePackage, pass)
     const plaintext = serializePackage(pkg)
     onProgress("encrypting")

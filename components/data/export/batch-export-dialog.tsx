@@ -4,8 +4,9 @@
 // (default: all), picks a format, and gets a single .zip file containing one
 // rendered file per session. Progress feedback wires through `useBatchExport`.
 
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
+import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Label } from "@/components/ui/label"
@@ -32,6 +33,8 @@ import { notifyExportOutcome } from "@/lib/files/export-feedback"
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { SingleExportFormat } from "@/lib/export/single"
 import { listSessions } from "@/lib/db/sessions"
+import { getDb, onActiveDatabaseChange, type CogniaDB } from "@/lib/db/schema"
+import { getRuntimeTargetScopeKey } from "@/lib/runtime/runtime-target-context"
 import { createLogger } from "@cognia/logging"
 import { filterExposedSessions } from "@/lib/chat/session-exposure"
 
@@ -47,20 +50,40 @@ export function BatchExportDialog({ trigger }: Props) {
   const [sessions, setSessions] = useState<ChatSession[]>([])
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [format, setFormat] = useState<SingleExportFormat>("markdown")
-  const { run, busy, progress } = useBatchExport()
+  const [reloadNonce, setReloadNonce] = useState(0)
+  const pinnedTargetRef = useRef<{ scope: string; database: CogniaDB } | null>(null)
+  const { run, cancel, busy, progress } = useBatchExport()
 
   useEffect(() => {
     if (!open) return
+    const unsub =
+      typeof onActiveDatabaseChange === "function"
+        ? onActiveDatabaseChange(() => setReloadNonce((n) => n + 1))
+        : undefined
+    return () => unsub?.()
+  }, [open])
+
+  useEffect(() => {
+    if (!open) return
+    let cancelled = false
+    const scope = getRuntimeTargetScopeKey()
+    const database = getDb()
     listSessions()
       .then((rows) => {
+        if (cancelled) return
+        if (getRuntimeTargetScopeKey() !== scope || getDb().name !== database.name) return
         const exposed = filterExposedSessions(rows, "standard-export")
+        pinnedTargetRef.current = { scope, database }
         setSessions(exposed)
         setSelectedIds(new Set(exposed.map((row) => row.id)))
       })
       .catch((error) => {
         log.error("batch-export-list-sessions-failed", { error })
       })
-  }, [open])
+    return () => {
+      cancelled = true
+    }
+  }, [open, reloadNonce])
 
   const allSelected = sessions.length > 0 && selectedIds.size === sessions.length
   const someSelected = selectedIds.size > 0 && !allSelected
@@ -82,13 +105,27 @@ export function BatchExportDialog({ trigger }: Props) {
   const onSubmit = async () => {
     const picked = sessions.filter((s) => selectedIds.has(s.id))
     if (picked.length === 0) return
-    const { outcome, exportedCount } = await run({ sessions: picked, format })
+    const pinned = pinnedTargetRef.current
+    const {
+      outcome,
+      exportedCount,
+      skippedSessions = [],
+    } = await run({
+      sessions: picked,
+      format,
+      pinnedScope: pinned?.scope,
+      pinnedDatabase: pinned?.database,
+    })
     if (outcome.kind === "saved") {
       log.info("batch-export-completed", {
         format,
         count: exportedCount,
+        skipped: skippedSessions.length,
         platform: outcome.platform,
       })
+      if (skippedSessions.length > 0) {
+        toast.warning(t("batch.skippedWarning", { count: skippedSessions.length }))
+      }
       setOpen(false)
     } else if (outcome.kind === "error") {
       log.error("batch-export-failed", { format, count: picked.length, error: outcome.message })
@@ -174,6 +211,11 @@ export function BatchExportDialog({ trigger }: Props) {
         </div>
 
         <DialogFooter>
+          {busy && (
+            <Button variant="ghost" onClick={cancel}>
+              {t("batch.cancel")}
+            </Button>
+          )}
           <Button onClick={() => void onSubmit()} disabled={busy || selectedIds.size === 0}>
             {busy ? t("batch.exporting") : t("batch.exportButton")}
           </Button>

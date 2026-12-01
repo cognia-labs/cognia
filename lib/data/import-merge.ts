@@ -23,15 +23,117 @@ import { preservePersonalMarkMetadata } from "@cognia/plugin-contract/types/exec
 // fresh random ids so `existing` is always undefined and the merge is a no-op —
 // behaviour is unchanged for that path.
 
-import type { ImportedConversation } from "./importers/types"
+import type { ChatImportConflictStrategy, ImportedConversation } from "./importers/types"
 import type { ChatSession, StoredMessage } from "@cognia/agent-config-types"
 import { normalizeStoredMessageMedia } from "@/lib/chat/media/normalize-message-media"
 import { invalidateResidentCorpus } from "@/lib/chat/search/engine"
 import { projectMessageToSearchRow, type ChatSearchTextRow } from "@/lib/db/chat-search-text"
 import { collectUnreferencedMessageMedia, messageMediaRefRows } from "@/lib/db/message-media-refs"
-import { getDb } from "@/lib/db/schema"
+import { getDb, type DatabaseScopeSnapshot } from "@/lib/db/schema"
+import { collectMediaRefsFromMessages } from "./importers/cognia-import"
 
 type Db = ReturnType<typeof getDb>
+
+export interface ApplyImportedOptions {
+  db?: Db
+  /** Target workspace/project id for newly imported sessions & messages (F5). */
+  projectId?: string
+  /** Conflict handling when a deterministic session id already exists (F5). */
+  conflictStrategy?: ChatImportConflictStrategy
+  /** Database scope captured when preview started (F25). */
+  expectedScope?: DatabaseScopeSnapshot
+  /** Checked between batches so cancellation or target switching stops cleanly (F10 / F25). */
+  shouldContinue?: () => boolean
+  /** Progress callback per committed batch (F10). */
+  onProgress?: (info: { processed: number; total: number }) => void
+}
+
+export interface ApplyImportedResult {
+  sessions: number
+  messages: number
+  skipped?: number
+}
+
+export class ChatImportCancelledError extends Error {
+  constructor() {
+    super("Chat import cancelled")
+    this.name = "ChatImportCancelledError"
+  }
+}
+
+/** Count distinct `cognia-media:` hashes referenced by conversations that do not exist in `db`. */
+export async function countMissingMediaRefs(
+  conversations: readonly ImportedConversation[],
+  db: Db = getDb()
+): Promise<number> {
+  const allHashes = new Set<string>()
+  for (const conv of conversations) {
+    for (const hash of collectMediaRefsFromMessages(conv.messages)) {
+      allHashes.add(hash)
+    }
+  }
+  if (allHashes.size === 0) return 0
+  const hashList = [...allHashes]
+  const existing = await db.messageMedia.bulkGet(hashList)
+  let missing = 0
+  for (const row of existing) {
+    if (!row) missing += 1
+  }
+  return missing
+}
+
+function isDbInstance(value: unknown): value is Db {
+  return Boolean(
+    value &&
+    typeof value === "object" &&
+    "sessions" in value &&
+    "messages" in value &&
+    "transaction" in value
+  )
+}
+
+function mintDuplicateConversation(conv: ImportedConversation): ImportedConversation {
+  const suffix = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`
+  const newSessionId = `${conv.session.id}_copy_${suffix}`
+  const msgIdMap = new Map<string, string>()
+  for (let i = 0; i < conv.messages.length; i++) {
+    const oldId = conv.messages[i]!.id
+    msgIdMap.set(oldId, `${oldId}_copy_${suffix}_${i}`)
+  }
+
+  const nextActiveBranches: Record<string, string> | undefined = conv.session.activeBranchByGroup
+    ? Object.fromEntries(
+        Object.entries(conv.session.activeBranchByGroup).map(([groupId, winnerId]) => [
+          groupId,
+          msgIdMap.get(winnerId) ?? winnerId,
+        ])
+      )
+    : undefined
+
+  const messages: StoredMessage[] = conv.messages.map((m) => {
+    const meta = m.metadata ? { ...(m.metadata as Record<string, unknown>) } : undefined
+    if (meta && typeof meta.branchOwnerId === "string" && msgIdMap.has(meta.branchOwnerId)) {
+      meta.branchOwnerId = msgIdMap.get(meta.branchOwnerId)
+    }
+    return {
+      ...m,
+      id: msgIdMap.get(m.id) ?? m.id,
+      sessionId: newSessionId,
+      ...(meta ? { metadata: meta } : {}),
+    }
+  })
+
+  const session: ChatSession = {
+    ...conv.session,
+    id: newSessionId,
+    ...(nextActiveBranches ? { activeBranchByGroup: nextActiveBranches } : {}),
+    ...(conv.session.branchedFromMessageId && msgIdMap.has(conv.session.branchedFromMessageId)
+      ? { branchedFromMessageId: msgIdMap.get(conv.session.branchedFromMessageId) }
+      : {}),
+  }
+
+  return { ...conv, session, messages }
+}
 
 /**
  * Fields owned by the user (or by SDK continuity), preserved verbatim from the
@@ -170,109 +272,183 @@ function isSourceOwnedMessage(message: StoredMessage, sessionId: string): boolea
  * (frozen sessions are excluded — but a frozen row whose source has moved is
  * flagged `importDiverged`, which is a metadata-only write).
  */
+const IMPORT_BATCH_SIZE = 25
+
 export async function applyImportedMerged(
   conversations: ImportedConversation[],
-  db: Db = getDb()
-): Promise<{ sessions: number; messages: number }> {
+  dbOrOptions?: Db | ApplyImportedOptions
+): Promise<ApplyImportedResult> {
+  const opts: ApplyImportedOptions = isDbInstance(dbOrOptions)
+    ? { db: dbOrOptions }
+    : (dbOrOptions ?? {})
+  const db = opts.db ?? getDb()
+  const conflictStrategy: ChatImportConflictStrategy = opts.conflictStrategy ?? "overwrite"
   if (conversations.length === 0) return { sessions: 0, messages: 0 }
 
   let sessionsWritten = 0
   let messagesWritten = 0
+  let sessionsSkipped = 0
   const orphanCandidates = new Set<string>()
-
-  // Image decoding/storage opens its own short Dexie transactions, so it must
-  // happen before the atomic sessions/messages/ref write below. Skip rows that
-  // are already frozen to avoid ingesting media for a conversation Cognia no
-  // longer mirrors. The transaction re-checks the guard before committing.
-  /** Frozen rows needing a source baseline or divergence update. */
   const frozenSourceUpdates: Array<{ id: string; digest: string; diverged: boolean }> = []
+  const total = conversations.length
+  let processed = 0
 
-  const prepared = await Promise.all(
-    conversations.map(async (conversation) => {
-      const existing = await db.sessions.get(conversation.session.id)
-      if (existing && isFrozenImport(existing)) {
-        // A verified native resume has one writer: Cognia's runtime event stream.
-        // The native log echoes those same turns with different importer ids;
-        // it must neither add duplicates nor report the echo as divergence.
-        if (existing.importOwnership === "native-bound") return null
-        // Frozen means "do not mirror", not "do not look". Comparing the cheap
-        // digest is what turns a silently-ignored source edit into something the
-        // user can see.
-        const digest = importSourceDigest(conversation.messages, conversation.session)
-        if (!existing.importSourceDigest) {
-          frozenSourceUpdates.push({ id: conversation.session.id, digest, diverged: false })
-        } else if (!existing.importSourceDigest.startsWith("src2-")) {
-          // First observation after the digest upgrade establishes a new
-          // baseline; the old count/last-id digest cannot be compared safely.
-          frozenSourceUpdates.push({ id: conversation.session.id, digest, diverged: false })
-        } else if (existing.importSourceDigest !== digest) {
-          frozenSourceUpdates.push({ id: conversation.session.id, digest, diverged: true })
-        }
-        return null
-      }
-      return {
-        conversation,
-        messages: await Promise.all(conversation.messages.map(normalizeStoredMessageMedia)),
-      }
-    })
-  )
+  const assertCanContinue = () => {
+    opts.expectedScope?.assertActive()
+    if (opts.shouldContinue?.() === false) throw new ChatImportCancelledError()
+  }
 
+  // Track stale graph children across the full incoming set (preserving ADR-0062 live-mirror behavior).
   const incomingByGraphRoot = new Map<string, Set<string>>()
-  for (const entry of prepared) {
-    const rootId = entry?.conversation.session.importGraphRootId
-    if (!entry || !rootId) continue
+  for (const conv of conversations) {
+    const rootId = conv.session.importGraphRootId
+    if (!rootId) continue
     const ids = incomingByGraphRoot.get(rootId) ?? new Set<string>()
-    ids.add(entry.conversation.session.id)
+    ids.add(conv.session.id)
     incomingByGraphRoot.set(rootId, ids)
   }
-  const staleGraphSessions: ChatSession[] = []
+
+  for (let start = 0; start < conversations.length; start += IMPORT_BATCH_SIZE) {
+    assertCanContinue()
+    const batch = conversations.slice(start, start + IMPORT_BATCH_SIZE)
+
+    const prepared = await Promise.all(
+      batch.map(async (rawConv) => {
+        const existing = await db.sessions.get(rawConv.session.id)
+        if (existing) {
+          if (conflictStrategy === "skip") {
+            sessionsSkipped += 1
+            return null
+          }
+          if (conflictStrategy === "duplicate") {
+            const duplicated = mintDuplicateConversation(rawConv)
+            const scopedSession: ChatSession = opts.projectId
+              ? { ...duplicated.session, projectId: opts.projectId }
+              : duplicated.session
+            const scopedMessages = opts.projectId
+              ? duplicated.messages.map((m) => ({ ...m, projectId: opts.projectId }))
+              : duplicated.messages
+            return {
+              conversation: { ...duplicated, session: scopedSession },
+              messages: await Promise.all(scopedMessages.map(normalizeStoredMessageMedia)),
+            }
+          }
+          if (isFrozenImport(existing)) {
+            if (existing.importOwnership === "native-bound") return null
+            const digest = importSourceDigest(rawConv.messages, rawConv.session)
+            if (!existing.importSourceDigest) {
+              frozenSourceUpdates.push({ id: rawConv.session.id, digest, diverged: false })
+            } else if (!existing.importSourceDigest.startsWith("src2-")) {
+              frozenSourceUpdates.push({ id: rawConv.session.id, digest, diverged: false })
+            } else if (existing.importSourceDigest !== digest) {
+              frozenSourceUpdates.push({ id: rawConv.session.id, digest, diverged: true })
+            }
+            return null
+          }
+        }
+        const scopedSession: ChatSession =
+          opts.projectId && !existing
+            ? { ...rawConv.session, projectId: opts.projectId }
+            : rawConv.session
+        const scopedMessages =
+          opts.projectId && !existing
+            ? rawConv.messages.map((m) => ({ ...m, projectId: opts.projectId }))
+            : rawConv.messages
+        return {
+          conversation: { ...rawConv, session: scopedSession },
+          messages: await Promise.all(scopedMessages.map(normalizeStoredMessageMedia)),
+        }
+      })
+    )
+
+    assertCanContinue()
+
+    await db.transaction(
+      "rw",
+      [db.sessions, db.messages, db.messageMediaRefs, db.chatSearchText],
+      async () => {
+        const sessionRows: ChatSession[] = []
+        const messageRows: StoredMessage[] = []
+        for (const entry of prepared) {
+          if (!entry) continue
+          const { conversation: conv } = entry
+          const existing = await db.sessions.get(conv.session.id)
+          if (existing && conflictStrategy === "skip") {
+            sessionsSkipped += 1
+            continue
+          }
+          if (existing && isFrozenImport(existing)) continue
+          const merged = mergeImportedSession(conv.session, existing)
+          const incomingMessageIds = new Set(entry.messages.map((message) => message.id))
+          const existingMessages = existing
+            ? await db.messages.where("sessionId").equals(conv.session.id).toArray()
+            : []
+          const staleSourceMessages = existingMessages.filter(
+            (message) =>
+              isSourceOwnedMessage(message, conv.session.id) && !incomingMessageIds.has(message.id)
+          )
+          if (staleSourceMessages.length > 0) {
+            const staleIds = staleSourceMessages.map((message) => message.id)
+            const staleRefs = await db.messageMediaRefs.where("messageId").anyOf(staleIds).toArray()
+            for (const ref of staleRefs) orphanCandidates.add(ref.hash)
+            await db.messageMediaRefs.where("messageId").anyOf(staleIds).delete()
+            await db.chatSearchText.bulkDelete(staleIds)
+            await db.messages.bulkDelete(staleIds)
+          }
+          sessionRows.push({
+            ...merged,
+            importSourceDigest: importSourceDigest(entry.messages, merged),
+            transcriptRevision:
+              (existing?.transcriptRevision ?? merged.transcriptRevision ?? 0) + 1,
+          })
+          for (const message of entry.messages) messageRows.push(message)
+        }
+        if (sessionRows.length > 0) await db.sessions.bulkPut(sessionRows)
+        if (messageRows.length > 0) {
+          const messageIds = messageRows.map((message) => message.id)
+          const oldRefs = await db.messageMediaRefs.where("messageId").anyOf(messageIds).toArray()
+          for (const ref of oldRefs) orphanCandidates.add(ref.hash)
+          const previousRows = await db.messages.bulkGet(messageIds)
+          messageRows.forEach((message, index) => {
+            message.metadata = preservePersonalMarkMetadata(
+              message.metadata,
+              previousRows[index]?.metadata,
+              { rowExists: !!previousRows[index] }
+            )
+          })
+          await db.messages.bulkPut(messageRows)
+          await db.messageMediaRefs.where("messageId").anyOf(messageIds).delete()
+          const replacementRefs = messageRows.flatMap((message) =>
+            messageMediaRefRows(message.id, message.sessionId, message.parts)
+          )
+          if (replacementRefs.length > 0) await db.messageMediaRefs.bulkPut(replacementRefs)
+          const searchRows: ChatSearchTextRow[] = []
+          for (const message of messageRows) {
+            const projected = projectMessageToSearchRow(message)
+            if (projected) searchRows.push(projected)
+          }
+          if (searchRows.length > 0) await db.chatSearchText.bulkPut(searchRows)
+        }
+        sessionsWritten += sessionRows.length
+        messagesWritten += messageRows.length
+      }
+    )
+
+    processed = Math.min(total, start + batch.length)
+    opts.onProgress?.({ processed, total })
+  }
+
   if (incomingByGraphRoot.size > 0) {
+    assertCanContinue()
+    const staleGraphSessions: ChatSession[] = []
     for (const row of await db.sessions.toArray()) {
       if (!row.importGraphRootId || !incomingByGraphRoot.has(row.importGraphRootId)) continue
       if (incomingByGraphRoot.get(row.importGraphRootId)!.has(row.id)) continue
       if (row.importOwnership === "cognia-owned" || isFrozenImport(row)) continue
       staleGraphSessions.push(row)
     }
-  }
-
-  await db.transaction(
-    "rw",
-    [db.sessions, db.messages, db.messageMediaRefs, db.chatSearchText],
-    async () => {
-      const sessionRows: ChatSession[] = []
-      const messageRows: StoredMessage[] = []
-      for (const entry of prepared) {
-        if (!entry) continue
-        const { conversation: conv } = entry
-        const existing = await db.sessions.get(conv.session.id)
-        // Frozen: the user continued this import in Cognia — leave it untouched.
-        if (existing && isFrozenImport(existing)) continue
-        const merged = mergeImportedSession(conv.session, existing)
-        const incomingMessageIds = new Set(entry.messages.map((message) => message.id))
-        const existingMessages = existing
-          ? await db.messages.where("sessionId").equals(conv.session.id).toArray()
-          : []
-        const staleSourceMessages = existingMessages.filter(
-          (message) =>
-            isSourceOwnedMessage(message, conv.session.id) && !incomingMessageIds.has(message.id)
-        )
-        if (staleSourceMessages.length > 0) {
-          const staleIds = staleSourceMessages.map((message) => message.id)
-          const staleRefs = await db.messageMediaRefs.where("messageId").anyOf(staleIds).toArray()
-          for (const ref of staleRefs) orphanCandidates.add(ref.hash)
-          await db.messageMediaRefs.where("messageId").anyOf(staleIds).delete()
-          await db.chatSearchText.bulkDelete(staleIds)
-          await db.messages.bulkDelete(staleIds)
-        }
-        sessionRows.push({
-          ...merged,
-          importSourceDigest: importSourceDigest(entry.messages, merged),
-          transcriptRevision: (existing?.transcriptRevision ?? merged.transcriptRevision ?? 0) + 1,
-        })
-        for (const message of entry.messages) messageRows.push(message)
-      }
-      if (sessionRows.length > 0) await db.sessions.bulkPut(sessionRows)
-      if (staleGraphSessions.length > 0) {
+    if (staleGraphSessions.length > 0) {
+      await db.transaction("rw", [db.sessions], async () => {
         const tombstonedAt = Date.now()
         for (const stale of staleGraphSessions) {
           await db.sessions.update(stale.id, {
@@ -294,57 +470,16 @@ export async function applyImportedMerged(
             },
           })
         }
-      }
-      if (messageRows.length > 0) {
-        const messageIds = messageRows.map((message) => message.id)
-        const oldRefs = await db.messageMediaRefs.where("messageId").anyOf(messageIds).toArray()
-        for (const ref of oldRefs) orphanCandidates.add(ref.hash)
-        const previousRows = await db.messages.bulkGet(messageIds)
-        messageRows.forEach((message, index) => {
-          message.metadata = preservePersonalMarkMetadata(
-            message.metadata,
-            previousRows[index]?.metadata,
-            { rowExists: !!previousRows[index] }
-          )
-        })
-        await db.messages.bulkPut(messageRows)
-        await db.messageMediaRefs.where("messageId").anyOf(messageIds).delete()
-        const replacementRefs = messageRows.flatMap((message) =>
-          messageMediaRefRows(message.id, message.sessionId, message.parts)
-        )
-        if (replacementRefs.length > 0) await db.messageMediaRefs.bulkPut(replacementRefs)
-        // Project into the search index in the SAME transaction (ADR-0099).
-        //
-        // Without this an imported conversation is unfindable by content: the
-        // idle indexer only projects sessions the chat paths marked dirty, and
-        // the lazy backfill is a one-way descending walk that latches
-        // `complete` — so on any account whose walk already finished, history
-        // imported afterwards would never be projected at all. Projecting here
-        // costs nothing extra because the rows are already in hand.
-        const searchRows: ChatSearchTextRow[] = []
-        for (const message of messageRows) {
-          const projected = projectMessageToSearchRow(message)
-          if (projected) searchRows.push(projected)
-        }
-        if (searchRows.length > 0) await db.chatSearchText.bulkPut(searchRows)
-      }
-      sessionsWritten = sessionRows.length
-      messagesWritten = messageRows.length
+      })
     }
-  )
+  }
 
-  // The resident corpus is ordered newest-first and an import is overwhelmingly
-  // back-dated, so rebuilding it from Dexie is both cheaper and more correct
-  // than folding thousands of old rows into the live one.
   if (messagesWritten > 0) invalidateResidentCorpus()
 
   if (orphanCandidates.size > 0) {
     await collectUnreferencedMessageMedia(orphanCandidates)
   }
 
-  // Metadata-only, and outside the content transaction: flagging divergence must
-  // never be able to fail the import it observed. `modify` leaves every other
-  // field — including the frozen transcript — untouched.
   for (const { id, digest, diverged } of frozenSourceUpdates) {
     await db.sessions
       .where("id")
@@ -354,12 +489,13 @@ export async function applyImportedMerged(
           row.importDiverged = true
           row.importDivergedAt = Date.now()
         }
-        // Record what we saw, so the same unchanged-since divergence does not
-        // re-stamp a new timestamp on every subsequent watch event. For a
-        // legacy frozen row this first observation establishes the baseline.
         row.importSourceDigest = digest
       })
   }
 
-  return { sessions: sessionsWritten, messages: messagesWritten }
+  return {
+    sessions: sessionsWritten,
+    messages: messagesWritten,
+    ...(sessionsSkipped > 0 ? { skipped: sessionsSkipped } : {}),
+  }
 }

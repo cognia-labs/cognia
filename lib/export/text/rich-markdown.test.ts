@@ -456,3 +456,62 @@ it("writes every heading and role from the labels it is given", () => {
   expect(md).toContain("## 对话")
   expect(md).toContain("👤 **«user»**")
 })
+
+describe("export options accuracy (F11)", () => {
+  it("omits systemPrompt, timestamps, and metadata in Markdown/JSON/Text when toggled off", () => {
+    const richSession = {
+      ...session,
+      systemPrompt: "TOP_SECRET_SYSTEM_PROMPT",
+      workingDir: "/private/workspace",
+      projectId: "proj-secret",
+    }
+    const richMessages = [
+      {
+        ...data.messages[0],
+        metadata: { usage: { inputTokens: 100, outputTokens: 200 }, custom: "x" },
+      },
+    ]
+
+    const md = exportToRichMarkdown({
+      session: richSession,
+      messages: richMessages,
+      labels,
+      exportedAt: data.exportedAt,
+      includeMetadata: false,
+      includeTimestamps: false,
+      includeTokens: false,
+    })
+    expect(md).not.toContain("TOP_SECRET_SYSTEM_PROMPT")
+    expect(md).not.toContain("/private/workspace")
+    expect(md).not.toContain("<sub>")
+    expect(md).not.toContain("Exported from Cognia")
+
+    const json = JSON.parse(
+      exportToRichJSON({
+        session: richSession,
+        messages: richMessages,
+        exportedAt: data.exportedAt,
+        includeMetadata: false,
+        includeTimestamps: false,
+        includeTokens: false,
+      })
+    )
+    expect(json).not.toHaveProperty("exportedAt")
+    expect(json).not.toHaveProperty("statistics")
+    expect(json.session).not.toHaveProperty("workingDir")
+    expect(json.session).not.toHaveProperty("systemPrompt")
+    expect(json.session).not.toHaveProperty("createdAt")
+    expect(json.messages[0]).not.toHaveProperty("createdAt")
+    expect(json.messages[0]?.metadata).toBeUndefined()
+
+    const plain = exportToPlainText({
+      session: richSession,
+      messages: richMessages,
+      labels,
+      exportedAt: data.exportedAt,
+      includeTimestamps: false,
+    })
+    expect(plain).toContain("[You]\n")
+    expect(plain).not.toContain(new Date(richMessages[0].createdAt).toLocaleString())
+  })
+})

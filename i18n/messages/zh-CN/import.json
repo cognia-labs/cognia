@@ -2,26 +2,36 @@
   "dialog": {
     "applyButton": "应用",
     "applying": "应用中…",
+    "applyingProgress": "正在导入 {processed} / {total} 个会话…",
     "cancel": "取消",
-    "description": "把其他 AI 助手的聊天记录导入到 Cognia。选择文件后我们会自动识别格式。",
+    "description": "把 Cognia 或其他 AI 助手的聊天记录导入到 Cognia。可选择一个或多个导出文件（JSON、JSONL 或 ZIP），系统会自动识别格式。",
     "done": "完成",
     "loading": "读取文件中…",
     "pickButton": "选择文件…",
-    "pickPrompt": "选择一个导出文件开始。",
+    "pickPrompt": "选择导出文件或 ZIP 压缩包开始。",
     "title": "导入会话",
     "tryAgain": "重新选择文件"
   },
   "errors": {
     "cogniaBackup": "这是 Cognia 备份文件，不是对话导出文件。请在「备份与恢复」中恢复它。",
+    "empty": "已识别到受支持的格式，但未提取出可导入的会话或消息。",
     "encrypted": "该备份已加密。请在「备份与恢复」中恢复，那里可以输入密码。",
     "unrecognized": "无法识别该文件，它不是受支持助手的对话导出文件。"
   },
+  "options": {
+    "conflictDuplicate": "创建副本",
+    "conflictLabel": "若会话已存在",
+    "conflictOverwrite": "更新已有会话",
+    "conflictSkip": "跳过重复会话",
+    "defaultWorkspace": "默认工作区",
+    "targetWorkspace": "目标工作区"
+  },
   "platform": {
     "chatgpt": {
-      "hint": "ChatGPT 数据导出 → conversations.json"
+      "hint": "ChatGPT 数据导出 → ZIP 压缩包或 conversations.json"
     },
     "claude": {
-      "hint": "Claude.ai 数据导出 → conversations.json"
+      "hint": "Claude.ai 数据导出 → ZIP 压缩包或 conversations.json"
     },
     "gemini": {
       "hint": "Google Takeout → Bard 或 Gemini → MyActivity.json"
@@ -34,7 +44,19 @@
   },
   "summary": {
     "body": "已从 {format} 添加 {sessions} 个会话 / {messages} 条消息。",
+    "bodyWithSkipped": "已从 {format} 添加 {sessions} 个会话 / {messages} 条消息（跳过 {skipped} 个重复会话）。",
     "success": "已导入 {sessions} 个会话（{messages} 条消息）。",
+    "successWithSkipped": "已导入 {sessions} 个会话（{messages} 条消息，跳过 {skipped} 个重复）。",
     "title": "导入完成"
+  },
+  "warnings": {
+    "branchesOmitted": "已略过 {count} 条非当前分支的历史消息（仅导入主分支）。",
+    "emptyConversationsSkipped": "已跳过 {count} 个空会话。",
+    "heuristicRoles": "有 {count} 条消息的角色由启发式规则推断。",
+    "inferredSessions": "原始数据不含会话边界，已按 30 分钟间隔推断为 {count} 组会话。",
+    "invalidLinesSkipped": "已跳过 {count} 行无法解析的记录。",
+    "missingMedia": "有 {count} 个本地附件引用在当前设备上不存在媒体文件——如需迁移附件请使用 V4 全量备份。",
+    "nonTextOmitted": "已略过 {count} 项非文本内容或附件。",
+    "unsupportedZipEntries": "ZIP 压缩包中有 {count} 个非 JSON/JSONL 文件已被跳过。"
   }
 }

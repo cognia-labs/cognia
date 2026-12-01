@@ -27,6 +27,7 @@ export interface RichExportData {
   exportedAt: Date
   labels: ExportLabels
   includeMetadata?: boolean
+  includeTimestamps?: boolean
   includeTokens?: boolean
 }
 
@@ -38,6 +39,7 @@ export function exportToRichMarkdown(data: RichExportData): string {
     exportedAt,
     labels,
     includeMetadata = true,
+    includeTimestamps = true,
     includeTokens = false,
   } = data
   const lines: string[] = []
@@ -51,25 +53,29 @@ export function exportToRichMarkdown(data: RichExportData): string {
     lines.push("")
     lines.push(`| ${labels.property} | ${labels.value} |`)
     lines.push("|----------|-------|")
-    lines.push(`| **${labels.date}** | ${new Date(session.createdAt).toLocaleDateString()} |`)
+    if (includeTimestamps) {
+      lines.push(`| **${labels.date}** | ${new Date(session.createdAt).toLocaleDateString()} |`)
+    }
     lines.push(`| **${labels.kind}** | ${session.kind ?? "direct"} |`)
     if (session.model) lines.push(`| **${labels.model}** | ${session.model} |`)
     if (session.workingDir) {
       lines.push(`| **${labels.workingDir}** | \`${session.workingDir}\` |`)
     }
     lines.push(`| **${labels.messages}** | ${messages.length} |`)
-    lines.push(`| **${labels.exported}** | ${exportedAt.toLocaleString()} |`)
+    if (includeTimestamps) {
+      lines.push(`| **${labels.exported}** | ${exportedAt.toLocaleString()} |`)
+    }
     lines.push("")
-  }
 
-  if (session.systemPrompt) {
-    const fence = markdownFence(session.systemPrompt)
-    lines.push(`## ${labels.systemPrompt}`)
-    lines.push("")
-    lines.push(fence)
-    lines.push(session.systemPrompt)
-    lines.push(fence)
-    lines.push("")
+    if (session.systemPrompt) {
+      const fence = markdownFence(session.systemPrompt)
+      lines.push(`## ${labels.systemPrompt}`)
+      lines.push("")
+      lines.push(fence)
+      lines.push(session.systemPrompt)
+      lines.push(fence)
+      lines.push("")
+    }
   }
 
   lines.push(`## ${labels.conversation}`)
@@ -79,7 +85,9 @@ export function exportToRichMarkdown(data: RichExportData): string {
 
   for (const message of messages) {
     lines.push(`### ${roleHeading(message.role, labels)}`)
-    lines.push(`<sub>${new Date(message.createdAt).toLocaleString()}</sub>`)
+    if (includeTimestamps) {
+      lines.push(`<sub>${new Date(message.createdAt).toLocaleString()}</sub>`)
+    }
     lines.push("")
 
     if (includeTokens && message.metadata?.usage) {
@@ -99,45 +107,130 @@ export function exportToRichMarkdown(data: RichExportData): string {
     lines.push("")
   }
 
-  lines.push("")
-  lines.push(`*${labels.footer(exportedAt.toLocaleString())}*`)
+  if (includeTimestamps) {
+    lines.push("")
+    lines.push(`*${labels.footer(exportedAt.toLocaleString())}*`)
+  }
   return lines.join("\n")
 }
 
-/** A pretty-printed JSON snapshot — full lossless dump of session + messages. */
-export function exportToRichJSON(
-  data: Pick<RichExportData, "session" | "messages" | "exportedAt">
-): string {
-  const { session: fullSession, messages, exportedAt } = data
-  // The Host binding names this device's Host registry; it never leaves it.
-  const { hostBinding: _hostBinding, ...session } = fullSession
-  return JSON.stringify(
-    {
-      version: "cognia-next-1.0",
-      exportedAt: exportedAt.toISOString(),
-      session,
-      messages: projectRemoteDocumentData(messages, true),
-      statistics: {
-        totalMessages: messages.length,
-        userMessages: messages.filter((m) => m.role === "user").length,
-        assistantMessages: messages.filter((m) => m.role === "assistant").length,
-        hasToolCalls: messages.some((m) =>
-          m.parts.some((p) => p.type.startsWith("tool-") || p.type === "dynamic-tool")
-        ),
-      },
-    },
-    null,
-    2
-  )
+export interface RichJsonExportData extends Pick<
+  RichExportData,
+  "session" | "messages" | "exportedAt"
+> {
+  includeMetadata?: boolean
+  includeTimestamps?: boolean
+  includeTokens?: boolean
 }
 
-/** Plain-text export: every part's plain representation, no formatting. */
+function sanitizeJsonMessage(
+  message: StoredMessage,
+  opts: { includeMetadata: boolean; includeTimestamps: boolean; includeTokens: boolean }
+): Record<string, unknown> {
+  const base: Record<string, unknown> = {
+    id: message.id,
+    sessionId: message.sessionId,
+    role: message.role,
+    parts: message.parts,
+  }
+  if (opts.includeTimestamps) {
+    base.createdAt = message.createdAt
+  }
+  if (message.senderId !== undefined) base.senderId = message.senderId
+  if (message.senderKind !== undefined) base.senderKind = message.senderKind
+  if (message.turnKey !== undefined && opts.includeMetadata) base.turnKey = message.turnKey
+  if (message.collaboration !== undefined && opts.includeMetadata) {
+    base.collaboration = message.collaboration
+  }
+  if (message.metadata && typeof message.metadata === "object") {
+    const rawMeta = { ...(message.metadata as Record<string, unknown>) }
+    if (!opts.includeTokens) {
+      delete rawMeta.usage
+      delete rawMeta.tokens
+    }
+    if (!opts.includeMetadata) {
+      const minimal: Record<string, unknown> = {}
+      for (const structuralKey of ["branchGroupId", "branchIndex", "branchOwnerId"] as const) {
+        if (rawMeta[structuralKey] !== undefined) minimal[structuralKey] = rawMeta[structuralKey]
+      }
+      if (opts.includeTokens && rawMeta.usage !== undefined) minimal.usage = rawMeta.usage
+      if (Object.keys(minimal).length > 0) base.metadata = minimal
+    } else if (Object.keys(rawMeta).length > 0) {
+      base.metadata = rawMeta
+    }
+  }
+  return base
+}
+
+/** A pretty-printed JSON snapshot honoring metadata, timestamp, and token options (F11). */
+export function exportToRichJSON(data: RichJsonExportData): string {
+  const {
+    session: fullSession,
+    messages,
+    exportedAt,
+    includeMetadata = true,
+    includeTimestamps = true,
+    includeTokens = true,
+  } = data
+  // The Host binding names this device's Host registry; it never leaves it.
+  const { hostBinding: _hostBinding, ...sessionRest } = fullSession
+  let sessionPayload: Record<string, unknown>
+  if (includeMetadata) {
+    sessionPayload = { ...sessionRest }
+    if (!includeTimestamps) {
+      delete sessionPayload.createdAt
+      delete sessionPayload.updatedAt
+      delete sessionPayload.lastMessageAt
+      delete sessionPayload.archivedAt
+    }
+  } else {
+    sessionPayload = {
+      id: sessionRest.id,
+      title: sessionRest.title,
+      ...(sessionRest.kind !== undefined ? { kind: sessionRest.kind } : {}),
+      ...(includeTimestamps
+        ? { createdAt: sessionRest.createdAt, updatedAt: sessionRest.updatedAt }
+        : {}),
+    }
+  }
+
+  const projectedMessages = projectRemoteDocumentData(messages, true).map((m) =>
+    sanitizeJsonMessage(m, { includeMetadata, includeTimestamps, includeTokens })
+  )
+
+  const payload: Record<string, unknown> = {
+    version: "cognia-next-1.0",
+    ...(includeTimestamps ? { exportedAt: exportedAt.toISOString() } : {}),
+    session: sessionPayload,
+    messages: projectedMessages,
+    ...(includeMetadata
+      ? {
+          statistics: {
+            totalMessages: messages.length,
+            userMessages: messages.filter((m) => m.role === "user").length,
+            assistantMessages: messages.filter((m) => m.role === "assistant").length,
+            hasToolCalls: messages.some((m) =>
+              m.parts.some((p) => p.type.startsWith("tool-") || p.type === "dynamic-tool")
+            ),
+          },
+        }
+      : {}),
+  }
+
+  return JSON.stringify(payload, null, 2)
+}
+
+/** Plain-text export: every part's plain representation, honoring timestamp option (F11). */
 export function exportToPlainText(data: RichExportData): string {
-  const { session, messages, labels } = data
+  const { session, messages, labels, includeTimestamps = true } = data
   const ctx: PartRenderContext = { labels: labels.parts }
   const lines: string[] = [session.title, ""]
   for (const message of messages) {
-    lines.push(`[${labels.role(message.role)}] ${new Date(message.createdAt).toLocaleString()}`)
+    lines.push(
+      includeTimestamps
+        ? `[${labels.role(message.role)}] ${new Date(message.createdAt).toLocaleString()}`
+        : `[${labels.role(message.role)}]`
+    )
     if (promptPreambleOfParts(message.parts)) lines.push(labels.attachedContextOmitted)
     for (const part of stripPromptPreambleFromParts(message.parts)) {
       const text = renderPartText(part, ctx)

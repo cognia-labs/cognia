@@ -1,11 +1,12 @@
 /**
  * @jest-environment jsdom
  */
-import { deleteFile, listDir, mkdir, readFile, writeFile } from "./filesystem"
+import { appendFile, deleteFile, listDir, mkdir, readFile, writeFile } from "./filesystem"
 
 function makeFs() {
   return {
     writeFile: jest.fn().mockResolvedValue({ uri: "file:///tmp/x.bak" }),
+    appendFile: jest.fn().mockResolvedValue(undefined),
     readFile: jest.fn().mockResolvedValue({ data: "PAYLOAD" }),
     deleteFile: jest.fn().mockResolvedValue(undefined),
     mkdir: jest.fn().mockResolvedValue(undefined),
@@ -103,5 +104,23 @@ describe("filesystem.deleteFile / mkdir / listDir", () => {
       kind: "ok",
       value: [{ name: "a.bak", type: "file", size: 12, mtime: 1, uri: "file://a" }],
     })
+  })
+
+  it("appendFile forwards directory and encoding to the plugin", async () => {
+    const fs = makeFs()
+    const out = await appendFile({
+      path: "cognia/backups/t.bak",
+      data: "ZGF0YQ==",
+      directory: "documents",
+      encoding: "base64",
+      loader: async () => fs,
+    })
+    expect(fs.appendFile).toHaveBeenCalledWith({
+      path: "cognia/backups/t.bak",
+      data: "ZGF0YQ==",
+      directory: "DOCUMENTS",
+      encoding: undefined,
+    })
+    expect(out).toEqual({ kind: "ok", value: null })
   })
 })

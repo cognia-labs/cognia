@@ -68,4 +68,24 @@ describe("backup http", () => {
     expect(parseJsonBody<{ a: number }>('{"a":1}')).toEqual({ a: 1 })
     expect(toBase64Utf8("héllo")).toBe(Buffer.from("héllo", "utf8").toString("base64"))
   })
+
+  it("encodes multi-chunk UTF-8 payloads without Buffer using chunked btoa", () => {
+    const large = "héllo-🌍-".repeat(8_000)
+    const expected = Buffer.from(large, "utf8").toString("base64")
+    const origBuffer = globalThis.Buffer
+    Object.defineProperty(globalThis, "Buffer", {
+      configurable: true,
+      writable: true,
+      value: undefined,
+    })
+    try {
+      expect(toBase64Utf8(large)).toBe(expected)
+    } finally {
+      Object.defineProperty(globalThis, "Buffer", {
+        configurable: true,
+        writable: true,
+        value: origBuffer,
+      })
+    }
+  })
 })

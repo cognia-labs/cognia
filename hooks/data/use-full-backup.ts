@@ -11,10 +11,11 @@ import { useTranslations } from "next-intl"
 import { useBackupExportGuard } from "@/hooks/data/use-backup-export-guard"
 import { useBiometricBlockReason } from "@/hooks/use-biometric-block-reason"
 import { isTauri } from "@/lib/tauri"
+import { isCapacitor } from "@/lib/platform/detect"
 import { defaultExportFileName } from "@/lib/data/build-package"
 import { buildBackupStream } from "@/lib/data/build-stream"
 import { backupStreamBlob, writeBackupStreamFile } from "@/lib/files/file-bridge"
-import { saveExport } from "@/lib/files/save-export"
+import { saveExport, saveExportStream } from "@/lib/files/save-export"
 import { getDefaultBackupPassphrase } from "@/lib/data/backup-key"
 import { appendBackupHistory } from "@/lib/db/backup-history"
 import { getDb } from "@/lib/db/schema"
@@ -103,6 +104,19 @@ export function useFullBackup() {
             }
             sizeBytes = await writeBackupStreamFile(path, stream, assertActive)
             writtenPath = String(path)
+          } else if (isCapacitor()) {
+            const saved = await saveExportStream({
+              filename: fileName,
+              stream,
+              mimeType: "application/octet-stream",
+              mobileSubdir: "cognia/backups",
+              shouldContinue: () => getDb() === db,
+            })
+            assertActive()
+            if (saved.kind === "cancelled") return { ok: true, canceled: true }
+            if (saved.kind === "error") throw new Error(saved.message)
+            sizeBytes = saved.sizeBytes
+            writtenPath = saved.location
           } else {
             const blob = await backupStreamBlob(stream)
             assertActive()

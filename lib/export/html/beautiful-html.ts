@@ -25,6 +25,7 @@ export interface BeautifulHtmlOptions {
   customTheme?: ThemeTokens
   includeMetadata?: boolean
   includeTimestamps?: boolean
+  includeTokens?: boolean
   /** Show <details> blocks for tool calls / reasoning. Default true. */
   expandDetails?: boolean
   /**
@@ -45,6 +46,7 @@ export function exportToBeautifulHtml(options: BeautifulHtmlOptions): string {
     customTheme,
     includeMetadata = true,
     includeTimestamps = true,
+    includeTokens = false,
     expandDetails = true,
     wallpaperDataUrl,
   } = options
@@ -68,11 +70,11 @@ export function exportToBeautifulHtml(options: BeautifulHtmlOptions): string {
 </head>
 <body>
 <main class="container">
-${banner}${renderHeader(session, exportedAt, includeMetadata, labels)}
+${banner}${renderHeader(session, exportedAt, includeMetadata, includeTimestamps, labels)}
 <section class="conversation">
-${messages.map((m) => renderMessage(m, { includeTimestamps, expandDetails, labels })).join("\n")}
+${messages.map((m) => renderMessage(m, { includeTimestamps, includeTokens, expandDetails, labels })).join("\n")}
 </section>
-<footer class="exported">${escapeHtml(labels.footer(exportedAt.toLocaleString()))}${footerTag}</footer>
+${includeTimestamps ? `<footer class="exported">${escapeHtml(labels.footer(exportedAt.toLocaleString()))}${footerTag}</footer>` : ""}
 </main>
 </body>
 </html>`
@@ -84,6 +86,7 @@ function renderHeader(
   session: ChatSession,
   exportedAt: Date,
   includeMetadata: boolean,
+  includeTimestamps: boolean,
   labels: ExportLabels
 ): string {
   if (!includeMetadata) {
@@ -92,10 +95,10 @@ function renderHeader(
   return `<header>
   <h1>${escapeHtml(session.title)}</h1>
   <dl class="meta">
-    <dt>${escapeHtml(labels.date)}</dt><dd>${escapeHtml(new Date(session.createdAt).toLocaleDateString())}</dd>
+    ${includeTimestamps ? `<dt>${escapeHtml(labels.date)}</dt><dd>${escapeHtml(new Date(session.createdAt).toLocaleDateString())}</dd>` : ""}
     ${session.model ? `<dt>${escapeHtml(labels.model)}</dt><dd>${escapeHtml(session.model)}</dd>` : ""}
     ${session.kind ? `<dt>${escapeHtml(labels.kind)}</dt><dd>${escapeHtml(session.kind)}</dd>` : ""}
-    <dt>${escapeHtml(labels.exported)}</dt><dd>${escapeHtml(exportedAt.toLocaleString())}</dd>
+    ${includeTimestamps ? `<dt>${escapeHtml(labels.exported)}</dt><dd>${escapeHtml(exportedAt.toLocaleString())}</dd>` : ""}
   </dl>
   ${session.systemPrompt ? `<details><summary>${escapeHtml(labels.systemPrompt)}</summary><pre>${escapeHtml(session.systemPrompt)}</pre></details>` : ""}
 </header>`
@@ -105,12 +108,21 @@ const ROLE_ICONS: Record<string, string> = { user: "👤", assistant: "🤖", sy
 
 function renderMessage(
   message: StoredMessage,
-  opts: { includeTimestamps: boolean; expandDetails: boolean; labels: ExportLabels }
+  opts: {
+    includeTimestamps: boolean
+    includeTokens: boolean
+    expandDetails: boolean
+    labels: ExportLabels
+  }
 ): string {
   const role = message.role
   const ts = opts.includeTimestamps
     ? `<time>${escapeHtml(new Date(message.createdAt).toLocaleString())}</time>`
     : ""
+  const tokenHtml =
+    opts.includeTokens && message.metadata?.usage
+      ? `<details class="token-usage"><summary>${escapeHtml(opts.labels.tokenUsage)}</summary><pre>${escapeHtml(JSON.stringify(message.metadata.usage, null, 2))}</pre></details>`
+      : ""
   const icon = ROLE_ICONS[role]
   const roleText = icon ? `${icon} ${opts.labels.role(role)}` : opts.labels.role(role)
   const ctx: PartRenderContext = { labels: opts.labels.parts, expandDetails: opts.expandDetails }
@@ -119,6 +131,7 @@ function renderMessage(
     <span class="role">${escapeHtml(roleText)}</span>
     ${ts}
   </header>
+  ${tokenHtml}
   <div class="parts">
     ${renderAttachedContext(message.parts, opts.expandDetails, opts.labels)}${stripPromptPreambleFromParts(
       message.parts

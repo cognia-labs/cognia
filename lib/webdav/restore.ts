@@ -5,6 +5,7 @@
 import { decryptBackupPackage } from "@/lib/data/crypto"
 import { migrateEnvelope, isEncryptedEnvelope } from "@/lib/data/migrate"
 import { applyBackupPackage } from "@/lib/data/apply-package"
+import { saveSettings } from "@/lib/db/settings"
 import type { BackupManifestV3, ImportMergeStrategy, ImportSummary } from "@/lib/data/types"
 import { makeWebDavClient } from "./config"
 import { persistSyncPassphrase, setSyncPassphrase } from "./passphrase-cache"
@@ -69,10 +70,31 @@ export async function restoreFromWebDav(opts: RestoreOptions): Promise<RestoreFr
   if (!made) throw new Error("WebDAV sync is not configured.")
   const { client, config } = made
 
-  const path = opts.path ?? `${config.remoteDir}/${LATEST_POINTER}`
+  const latestPath = `${config.remoteDir}/${LATEST_POINTER}`
+  const path = opts.path ?? latestPath
   const raw = await client.getFile(path)
 
-  return restoreBackupCiphertext(raw, opts)
+  const result = await restoreBackupCiphertext(raw, opts)
+
+  // Record the current `latest.enc.cbk` ETag when restoring from the latest
+  // pointer so subsequent uploads from this device recognize it is caught up.
+  if (path === latestPath && typeof client.stat === "function") {
+    try {
+      const entry = await client.stat(latestPath)
+      if (entry?.etag) {
+        await saveSettings(
+          (current) => ({
+            webdavSync: { ...current.webdavSync, lastRemoteEtag: entry.etag },
+          }),
+          { mirrorToHost: false }
+        )
+      }
+    } catch {
+      // Best-effort; restore already committed.
+    }
+  }
+
+  return result
 }
 
 /** Shared trust boundary for WebDAV and contributed destinations. */

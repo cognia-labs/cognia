@@ -1,5 +1,5 @@
 /** Portable authored graphs shared by v3/v4 writers and the existing importer. */
-import type { Table } from "dexie"
+import Dexie, { type Table } from "dexie"
 import type { CogniaDB } from "@/lib/db/schema"
 import type { BackupPayloadV3, ExportOptions, ImportOptions } from "./types"
 import { deepStripSecrets } from "@/lib/settings/profile-transfer"
@@ -249,6 +249,25 @@ export function remapAuthoredReferences(
   )
 }
 
+/**
+ * Keeps the restore transaction's zone through a run of sections with
+ * nothing to do.
+ *
+ * Dexie carries a transaction across native `await`s by echoing its zone into
+ * the following microtasks, but only for a bounded run of them after the last
+ * Dexie promise it saw (`ZONE_ECHO_LIMIT`, 100, in dexie.js). A sparse package
+ * (one streamed section, or a backup with few kinds of data) awaits dozens of
+ * empty sections in a row, each an async no-op of a few microtasks. That used
+ * up the budget: the writes after it ran in implicit transactions of their own,
+ * IndexedDB committed the restore transaction under them, and the restore
+ * failed with `PrematureCommitError` after part of it had landed. Awaiting a
+ * Dexie promise renews the budget, so the restore awaits this between
+ * sections. Outside a transaction it is a resolved promise.
+ */
+export function renewRestoreTransactionZone(): PromiseLike<void> {
+  return Dexie.Promise.resolve()
+}
+
 /** Called inside the existing full-restore transaction; the caller supplies its established row merger. */
 export async function applyAuthoredContent(
   db: CogniaDB,
@@ -260,6 +279,7 @@ export async function applyAuthoredContent(
 ): Promise<AuthoredIdMaps> {
   const maps: AuthoredIdMaps = { sessions: sessionIds }
   for (const name of AUTHORED_CONTENT_TABLES) {
+    await renewRestoreTransactionZone()
     const map = (maps[name] = new Map())
     const rows = payload[name]
     if (rows !== undefined && !Array.isArray(rows))
@@ -330,6 +350,7 @@ export async function applyAuthoredContent(
       rows.push(row)
     }
     await apply(name, rows)
+    await renewRestoreTransactionZone()
     if (name === "issues")
       for (const row of rows)
         await ensureIssueNumberAbove(String(row.issueProjectId), Number(row.number))

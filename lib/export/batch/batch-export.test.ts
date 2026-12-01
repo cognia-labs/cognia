@@ -59,9 +59,8 @@ const session = (id: string, title: string): ChatSession =>
   ({ id, title }) as unknown as ChatSession
 
 describe("exportBatch", () => {
-  it("skips sessions with no messages and reports progress", async () => {
-    mockedList.mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: "x" }])
-    msgs.sortBy.mockResolvedValueOnce([{ id: "row" }])
+  it("skips sessions with no messages and reports progress and skippedSessions", async () => {
+    msgs.sortBy.mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: "row" }])
     mockedRender.mockReturnValueOnce({
       content: "X",
       filename: "out.md",
@@ -75,6 +74,7 @@ describe("exportBatch", () => {
       onProgress,
     })
     expect(result.exportedCount).toBe(1)
+    expect(result.skippedSessions).toEqual([{ id: "a", title: "A", reason: "empty" }])
     expect(mockZipFile).toHaveBeenCalledWith("out.md", "X")
     expect(result.filename).toMatch(/^cognia-batch-export-\d{4}-\d{2}-\d{2}\.zip$/)
     // start + final
@@ -142,21 +142,29 @@ describe("exportBatch", () => {
     ])
   })
 
-  it("reconstitutes when DB returns no rows but UIMessage list is non-empty", async () => {
-    mockedList.mockResolvedValueOnce([
-      { id: "u1", role: "user", parts: [{ type: "text", text: "hi" }] },
-    ])
+  it("throws BatchExportEmptyError instead of writing an empty ZIP when all selected sessions have 0 messages (F1)", async () => {
     msgs.sortBy.mockResolvedValueOnce([])
-    mockedRender.mockImplementationOnce((opts: { messages: unknown[] }) => {
-      // Return a filename based on whether the messages list is non-empty.
-      expect(opts.messages.length).toBe(1)
-      return { content: "ok", filename: "ok.md", mimeType: "text/markdown" }
-    })
-    const out = await exportBatch({
-      sessions: [session("a", "A")],
-      format: "markdown",
-      labels,
-    })
-    expect(out.exportedCount).toBe(1)
+    const { BatchExportEmptyError } = await import("./batch-export")
+    await expect(
+      exportBatch({
+        sessions: [session("a", "A")],
+        format: "markdown",
+        labels,
+      })
+    ).rejects.toBeInstanceOf(BatchExportEmptyError)
+    expect(mockGenerateAsync).not.toHaveBeenCalled()
+  })
+
+  it("aborts cleanly with BatchExportCancelledError when shouldContinue returns false (F10 / F25)", async () => {
+    const { BatchExportCancelledError } = await import("./batch-export")
+    await expect(
+      exportBatch({
+        sessions: [session("a", "A")],
+        format: "markdown",
+        labels,
+        shouldContinue: () => false,
+      })
+    ).rejects.toBeInstanceOf(BatchExportCancelledError)
+    expect(mockGenerateAsync).not.toHaveBeenCalled()
   })
 })

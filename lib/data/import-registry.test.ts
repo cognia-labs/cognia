@@ -215,18 +215,18 @@ describe("import-registry gaps closed", () => {
     })
   })
 
-  it("derives picker extensions from the registry, defaulting built-ins to json", () => {
-    expect(getAcceptedChatImportExtensions()).toEqual(["json"])
+  it("derives picker extensions from the registry including built-in json, jsonl, zip and plugin extensions", () => {
+    expect(getAcceptedChatImportExtensions().sort()).toEqual(["json", "jsonl", "zip"])
 
     const slack: ChatImporter<{ slack: true }> = {
       format: "acme:slack",
       label: "Slack export",
-      extensions: [".ZIP", "jsonl"],
+      extensions: [".TXT", "log"],
       detect: (d): d is { slack: true } => (d as { slack?: boolean })?.slack === true,
       parse: async () => [],
     }
     registerChatImporter(slack, { pluginId: "acme" })
-    expect(getAcceptedChatImportExtensions().sort()).toEqual(["json", "jsonl", "zip"])
+    expect(getAcceptedChatImportExtensions().sort()).toEqual(["json", "jsonl", "log", "txt", "zip"])
   })
 
   it("parseChatImportPayload falls back to raw text so non-JSON exports are reachable", async () => {
@@ -250,5 +250,74 @@ describe("import-registry gaps closed", () => {
   it("a raw string never trips a built-in importer", () => {
     expect(detectFormat("[]")).toBe("unknown")
     expect(detectFormat("anything at all")).toBe("unknown")
+  })
+
+  it("unpacks a Cognia batch ZIP and merges multi-file ChatGPT shards (F4 / F10)", async () => {
+    const { importChatExportFiles } = await import("./import-registry")
+    const { default: JSZip } = await import("jszip")
+
+    const zip = new JSZip()
+    zip.file(
+      "chat-1.json",
+      JSON.stringify({
+        version: "cognia-next-1.0",
+        session: { id: "s-zip-1", title: "From ZIP 1", createdAt: 1000, updatedAt: 1000 },
+        messages: [
+          {
+            id: "m1",
+            sessionId: "s-zip-1",
+            role: "user",
+            parts: [{ type: "text", text: "Hello from zip" }],
+            createdAt: 1000,
+          },
+        ],
+      })
+    )
+    zip.file("readme.md", "# ignored markdown")
+    const zipBytes = await zip.generateAsync({ type: "uint8array" })
+
+    const zipResult = await importChatExportFiles([{ name: "cognia-batch.zip", bytes: zipBytes }])
+    expect(zipResult.format).toBe("cognia-zip")
+    expect(zipResult.conversations).toHaveLength(1)
+    expect(zipResult.warnings).toEqual([{ code: "unsupported-zip-entries", count: 1 }])
+
+    // Multi-file ChatGPT shards merge into a single preview.
+    const shard = (id: string, title: string, text: string) =>
+      JSON.stringify([
+        {
+          id,
+          title,
+          create_time: 1_700_000_000,
+          current_node: "n1",
+          mapping: {
+            n1: {
+              id: "n1",
+              parent: null,
+              children: [],
+              message: { id: "n1", author: { role: "user" }, content: { parts: [text] } },
+            },
+          },
+        },
+      ])
+    const shardsResult = await importChatExportFiles([
+      { name: "conversations-000.json", content: shard("c-0", "Shard 0", "Hello 0") },
+      { name: "conversations-001.json", content: shard("c-1", "Shard 1", "Hello 1") },
+    ])
+    expect(shardsResult.format).toBe("chatgpt")
+    expect(shardsResult.conversations).toHaveLength(2)
+  })
+
+  it("rejects empty conversions with reason 'empty' instead of returning 0/0 (F27)", async () => {
+    const { importChatExportFiles } = await import("./import-registry")
+    const emptyClaude = JSON.stringify([
+      {
+        uuid: "c-empty",
+        name: "Empty",
+        chat_messages: [{ uuid: "m1", sender: "human", text: "" }],
+      },
+    ])
+    await expect(
+      importChatExportFiles([{ name: "conversations.json", content: emptyClaude }])
+    ).rejects.toMatchObject({ reason: "empty", format: "claude" })
   })
 })

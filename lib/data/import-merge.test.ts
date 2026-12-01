@@ -528,3 +528,58 @@ it.each([undefined, { note: "legacy" }])(
     )
   }
 )
+
+describe("conflict strategies, target projectId, cancellation and media checks (F4 / F5 / F10)", () => {
+  it("supports skip and duplicate (with remapped branch links) conflict strategies and applies projectId", async () => {
+    const base = makeConv("s-conflict", {
+      title: "Original",
+      activeBranchByGroup: { g1: "s-conflict:m0" },
+    })
+    base.messages[0]!.metadata = { branchGroupId: "g1", branchIndex: 0 }
+    base.messages[1]!.metadata = { branchOwnerId: "s-conflict:m0" }
+
+    const first = await applyImportedMerged([base], {
+      projectId: "proj-A",
+      conflictStrategy: "skip",
+    })
+    expect(first).toEqual({ sessions: 1, messages: 2 })
+    expect((await getDb().sessions.get("s-conflict"))?.projectId).toBe("proj-A")
+    expect((await getDb().messages.get("s-conflict:m0"))?.projectId).toBe("proj-A")
+
+    // Re-import with skip does not duplicate or overwrite.
+    const skipped = await applyImportedMerged([base], {
+      projectId: "proj-A",
+      conflictStrategy: "skip",
+    })
+    expect(skipped).toEqual({ sessions: 0, messages: 0, skipped: 1 })
+
+    // Re-import with duplicate mints a copy AND remaps branchOwnerId + activeBranchByGroup.
+    const dup = await applyImportedMerged([base], {
+      projectId: "proj-B",
+      conflictStrategy: "duplicate",
+    })
+    expect(dup).toEqual({ sessions: 1, messages: 2 })
+    const allSessions = await getDb().sessions.toArray()
+    const copySession = allSessions.find((s) => s.id !== "s-conflict")!
+    expect(copySession.projectId).toBe("proj-B")
+    const copyMsgs = await getDb()
+      .messages.where("sessionId")
+      .equals(copySession.id)
+      .sortBy("createdAt")
+    expect(copySession.activeBranchByGroup?.g1).toBe(copyMsgs[0]!.id)
+    expect(copyMsgs[1]!.metadata?.branchOwnerId).toBe(copyMsgs[0]!.id)
+  })
+
+  it("detects missing local cognia-media hashes before import (F4)", async () => {
+    const { countMissingMediaRefs } = await import("./import-merge")
+    const conv = makeConv("s-media-check")
+    conv.messages[0]!.parts = [
+      {
+        type: "file",
+        url: "cognia-media:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        mediaType: "image/png",
+      } as never,
+    ]
+    expect(await countMissingMediaRefs([conv])).toBe(1)
+  })
+})

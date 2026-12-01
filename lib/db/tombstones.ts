@@ -74,10 +74,10 @@ export async function readTombstonesSince(
 ): Promise<{ ids: string[]; maxDeletedAt: number }> {
   let rows: SyncTombstoneRow[]
   try {
+    const upper = Number.isFinite(until) ? until : Dexie.maxKey
     rows = await getDb()
-      .syncTombstones.where("deletedAt")
-      .between(since, until, false, true)
-      .filter((row) => row.table === table)
+      .syncTombstones.where("[table+deletedAt]")
+      .between([table, since], [table, upper], false, true)
       .toArray()
   } catch {
     return { ids: [], maxDeletedAt: since }
@@ -106,9 +106,8 @@ export async function readTombstonesFrom(
   from: number
 ): Promise<SyncTombstoneRow[]> {
   return db.syncTombstones
-    .where("deletedAt")
-    .aboveOrEqual(from)
-    .filter((row) => row.table === table)
+    .where("[table+deletedAt]")
+    .between([table, from], [table, Dexie.maxKey], true, true)
     .toArray()
 }
 

@@ -34,3 +34,11 @@ export class WebDavAuthError extends WebDavError {
     this.name = "WebDavAuthError"
   }
 }
+
+/** Remote resource changed concurrently (HTTP 412 Precondition Failed / 409 Conflict). */
+export class WebDavConflictError extends WebDavError {
+  constructor(message = "WebDAV remote resource changed since last sync", status = 412) {
+    super(message, status)
+    this.name = "WebDavConflictError"
+  }
+}

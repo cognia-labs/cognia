@@ -9,6 +9,7 @@
 import type { IssueCounter } from "@/types/issues"
 import type { AuthoredContentPayload } from "./authored-content"
 import type { SessionAsset } from "@/lib/db/session-assets"
+import type { WallpaperAssetBackupRow } from "./wallpaper-assets-backup"
 import type { SessionAssetSourceChunk, MessageMediaBackupRow } from "./session-assets-backup"
 import type { DBScheduledTask } from "@/lib/db/scheduled-task-types"
 import type { PromptOverrideBindingRow, PromptOverrideRevisionRow } from "@/lib/db/prompt-overrides"
@@ -35,7 +36,7 @@ import type { ArtifactRow, ArtifactVersionRow } from "@/lib/db/artifact-types"
 import type { ArtifactPublication } from "@/types/artifact/publication"
 import type { ArtifactAppDataRow, ArtifactAppDataSnapshot } from "@/types/artifact-app/install"
 import type { A2UIAppRow, A2UITemplateRow, A2UIEventHistoryRow } from "@/lib/db/a2ui-types"
-import type { TwinChunk, TwinDraft, TwinJob, TwinProfile, TwinSource } from "@/types/twin"
+import type { Twin, TwinChunk, TwinDraft, TwinJob, TwinProfile, TwinSource } from "@/types/twin"
 import type { Memory } from "@/types/memory/memory"
 import type {
   PetAchievementRecord,
@@ -48,7 +49,20 @@ import type { MemoryAuditEvent, MemoryEvidence, MemoryJob } from "@/types/memory
 import type { LocalStorageSnapshot } from "./snapshots/types"
 import type { ChatTemplateRow } from "@/lib/db/chat-templates"
 import type { DocumentTemplateRow } from "@/lib/db/document-templates"
-import type { LibraryFolder, LibraryItemRow } from "@/lib/db/files-library-types"
+import type {
+  LibraryFolder,
+  LibraryItemRow,
+  LibrarySmartCollection,
+} from "@/lib/db/files-library-types"
+import type { BotDefinitionRow, BotInstallationRow } from "@/lib/db/bot-types"
+import type { SiteProjectRow, SiteResourceRow, SiteVersionRow } from "@/types/sites"
+import type { EvalCase, EvalDataset } from "@/types/eval/eval"
+import type { EvalDatasetVersion } from "@/types/eval/version"
+import type { TraceAnnotationRow } from "@/lib/db/trace-annotations"
+import type { Goal } from "@/types/goal"
+import type { Loop } from "@/types/loop"
+import type { AgentPlan } from "@/types/agent/plan"
+import type { WorkflowApp } from "@/types/workflow/app"
 import type { MediaGenerationJobRow } from "@/lib/ai/media/video-jobs/types"
 import type { TemplateDefinitionRow, TemplatePackageRow } from "@/lib/db/template-platform"
 import type { TemplateInstanceRecord } from "@/lib/templates/repository"
@@ -179,8 +193,29 @@ export interface BackupPayloadV3 extends AuthoredContentPayload {
    */
   libraryItems?: LibraryItemRow[]
   libraryFolders?: LibraryFolder[]
+  /** User-authored smart collections over Files items. */
+  libraryCollections?: LibrarySmartCollection[]
   /** Files uploaded straight into Files: owner metadata. Bytes ride `messageMedia` as `original:<sha>`. */
   libraryAssets?: SessionAsset[]
+  /** Uploaded/disk wallpaper image bytes paired with `settings.wallpapers` references. */
+  wallpaperAssets?: WallpaperAssetBackupRow[]
+  /** Bot definitions and installations (installations restore paused without host-local runtime state). */
+  botDefinitions?: BotDefinitionRow[]
+  botInstallations?: BotInstallationRow[]
+  /** Site authoring metadata (projects, version records, declared resources). */
+  siteProjects?: SiteProjectRow[]
+  siteVersions?: SiteVersionRow[]
+  siteResources?: SiteResourceRow[]
+  /** Evaluation datasets, cases, version snapshots, and permanent trace annotations. */
+  evalDatasets?: EvalDataset[]
+  evalCases?: EvalCase[]
+  evalDatasetVersions?: EvalDatasetVersion[]
+  traceAnnotations?: TraceAnnotationRow[]
+  /** User-authored goals, recurring prompt loops (restored paused), execution plans, and workflow apps. */
+  chatGoals?: Goal[]
+  loops?: Loop[]
+  agentPlans?: AgentPlan[]
+  workflowApps?: WorkflowApp[]
   /**
    * Settled video-generation jobs (ADR-0205, schema v234). Session-bound jobs
    * travel with their conversation (their video is a session asset); the rest
@@ -286,6 +321,7 @@ export interface BackupPayloadV3 extends AuthoredContentPayload {
    * runtime uses anyway), but the redaction map can no longer be reversed.
    * `applyBackupPackage` surfaces this via the import summary.
    */
+  twins?: Twin[]
   twinSources?: TwinSource[]
   twinChunks?: TwinChunk[]
   /**
@@ -364,6 +400,12 @@ export interface ImportOptions {
   includeSessions: boolean
   /** Carry the API key field over too. Off by default. */
   includeApiKey: boolean
+  /**
+   * Under `skip` strategy, rows with an Account Sync tombstone are skipped by
+   * default so restoring an older backup never silently resurrects deleted data.
+   * Set true to explicitly resurrect tombstoned rows.
+   */
+  restoreDeleted?: boolean
   /** Required when the package contains portable retrieval DEKs. The value is
    * held only for the duration of import and is never persisted in Dexie. */
   retrievalDekPassphrase?: string

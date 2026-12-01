@@ -3,12 +3,15 @@ import type { WebDavEntry } from "@/lib/webdav/types"
 interface FakeClient {
   ensureCollection: jest.Mock
   putFile: jest.Mock
+  copyFile?: jest.Mock
+  stat?: jest.Mock
   propfindList: jest.Mock
   deleteFile: jest.Mock
 }
 
 let fakeClient: FakeClient | null = null
 let retainCount = 5
+let lastRemoteEtag: string | undefined
 
 jest.mock("@/lib/webdav/config", () => ({
   makeWebDavClient: async () =>
@@ -16,7 +19,10 @@ jest.mock("@/lib/webdav/config", () => ({
 }))
 
 jest.mock("@/lib/db/settings", () => ({
-  getSettings: async () => ({ backupAutoSchedule: { retainCount } }),
+  getSettings: async () => ({
+    backupAutoSchedule: { retainCount },
+    webdavSync: lastRemoteEtag ? { lastRemoteEtag } : {},
+  }),
 }))
 
 jest.mock("@/lib/data/crypto", () => ({
@@ -30,6 +36,7 @@ jest.mock("@/lib/data/crypto", () => ({
 }))
 
 import type { BackupPackageV3 } from "@/lib/data/types"
+import { WebDavConflictError } from "@/lib/webdav/errors"
 import { encryptSnapshotBody, uploadSnapshotToWebDav, webdavSnapshotName } from "./webdav"
 
 function makeClient(entries: WebDavEntry[] = []): FakeClient {
@@ -48,6 +55,7 @@ function snapshotEntry(name: string, lastModified: number): WebDavEntry {
 beforeEach(() => {
   fakeClient = null
   retainCount = 5
+  lastRemoteEtag = undefined
 })
 
 describe("webdavSnapshotName", () => {
@@ -142,5 +150,124 @@ describe("uploadSnapshotToWebDav", () => {
     fakeClient.putFile.mockRejectedValueOnce(new Error("507 insufficient storage"))
     const result = await uploadSnapshotToWebDav("body", meta)
     expect(result).toEqual({ ok: false, error: "507 insufficient storage" })
+  })
+
+  const latestEntry = (etag: string): WebDavEntry => ({
+    href: "/cognia-backups/latest.enc.cbk",
+    name: "latest.enc.cbk",
+    isCollection: false,
+    etag,
+  })
+  const snapshotPath = "/cognia-backups/cognia-backup-2026-05-30T12-30-00-000Z.enc.cbk"
+
+  it("copies the first latest.enc.cbk server-side, never over one that appeared meanwhile", async () => {
+    fakeClient = {
+      ...makeClient(),
+      stat: jest.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(latestEntry("etag-new")),
+      copyFile: jest.fn(async () => {}),
+    }
+    const result = await uploadSnapshotToWebDav("body", meta)
+    expect(result).toEqual({ ok: true, remotePath: snapshotPath, etag: "etag-new" })
+    expect(fakeClient.putFile).toHaveBeenCalledTimes(1)
+    expect(fakeClient.copyFile).toHaveBeenCalledWith(
+      snapshotPath,
+      "/cognia-backups/latest.enc.cbk",
+      { overwrite: false }
+    )
+  })
+
+  it("reports a conflict when another device created latest.enc.cbk before the COPY", async () => {
+    fakeClient = {
+      ...makeClient(),
+      stat: jest.fn().mockResolvedValueOnce(null),
+      copyFile: jest.fn(async () => {
+        throw new WebDavConflictError("WebDAV COPY conflict (412)", 412)
+      }),
+    }
+    const result = await uploadSnapshotToWebDav("body", meta)
+    expect(result).toMatchObject({ ok: false, conflict: true })
+    expect(fakeClient.putFile).toHaveBeenCalledTimes(1)
+  })
+
+  it("puts the first latest.enc.cbk with If-None-Match when COPY is rejected", async () => {
+    fakeClient = {
+      ...makeClient(),
+      stat: jest.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(latestEntry("etag-v1")),
+      copyFile: jest.fn(async () => {
+        throw new Error("WebDAV COPY failed (405)")
+      }),
+    }
+    const result = await uploadSnapshotToWebDav("body", meta)
+    expect(result.ok).toBe(true)
+    expect(fakeClient.putFile).toHaveBeenCalledTimes(2)
+    expect(fakeClient.putFile).toHaveBeenLastCalledWith("/cognia-backups/latest.enc.cbk", "body", {
+      ifNoneMatch: "*",
+    })
+  })
+
+  // COPY can only condition its destination through RFC 4918's tagged `If`
+  // list, which partial WebDAV servers ignore: replacing a latest.enc.cbk
+  // another device may update after the ETag check above used to COPY over
+  // it unconditionally.
+  it("replaces an existing latest.enc.cbk only through a PUT conditioned on its ETag", async () => {
+    fakeClient = {
+      ...makeClient(),
+      stat: jest
+        .fn()
+        .mockResolvedValueOnce(latestEntry("etag-v1"))
+        .mockResolvedValueOnce(latestEntry("etag-v2")),
+      copyFile: jest.fn(async () => {}),
+    }
+    lastRemoteEtag = "etag-v1"
+    const result = await uploadSnapshotToWebDav("body", meta)
+    expect(result).toEqual({ ok: true, remotePath: snapshotPath, etag: "etag-v2" })
+    expect(fakeClient.copyFile).not.toHaveBeenCalled()
+    expect(fakeClient.putFile).toHaveBeenCalledTimes(2)
+    expect(fakeClient.putFile).toHaveBeenLastCalledWith("/cognia-backups/latest.enc.cbk", "body", {
+      ifMatch: '"etag-v1"',
+    })
+  })
+
+  it("reports a conflict when latest.enc.cbk changed between the ETag check and the PUT", async () => {
+    fakeClient = {
+      ...makeClient(),
+      stat: jest.fn().mockResolvedValueOnce(latestEntry("etag-v1")),
+      copyFile: jest.fn(async () => {}),
+    }
+    fakeClient.putFile
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new WebDavConflictError("WebDAV PUT conflict (412)", 412))
+    lastRemoteEtag = "etag-v1"
+    const result = await uploadSnapshotToWebDav("body", meta)
+    expect(result).toMatchObject({ ok: false, conflict: true })
+  })
+
+  it("refuses to overwrite latest.enc.cbk on ETag mismatch unless forceOverwrite is set", async () => {
+    fakeClient = {
+      ...makeClient(),
+      stat: jest.fn(async () => ({
+        href: "/cognia-backups/latest.enc.cbk",
+        name: "latest.enc.cbk",
+        isCollection: false,
+        etag: "etag-from-other-device",
+      })),
+      copyFile: jest.fn(async () => {}),
+    }
+    lastRemoteEtag = "etag-local"
+
+    const blocked = await uploadSnapshotToWebDav("body", meta)
+    expect(blocked).toMatchObject({ ok: false, conflict: true })
+    expect(fakeClient.putFile).not.toHaveBeenCalled()
+
+    const forced = await uploadSnapshotToWebDav("body", meta, undefined, { forceOverwrite: true })
+    expect(forced.ok).toBe(true)
+    expect(fakeClient.putFile).toHaveBeenCalledTimes(1)
+    expect(fakeClient.copyFile).toHaveBeenCalledWith(
+      snapshotPath,
+      "/cognia-backups/latest.enc.cbk",
+      {
+        overwrite: true,
+      }
+    )
   })
 })

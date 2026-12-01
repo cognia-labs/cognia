@@ -97,11 +97,16 @@ export function parseJsonBody<T>(body: string): T | null {
   }
 }
 
+const BASE64_CHUNK_SIZE = 0x4000
+
 /** UTF-8 → base64 (GitHub contents API expects base64 file content). */
 export function toBase64Utf8(text: string): string {
   if (typeof Buffer !== "undefined") return Buffer.from(text, "utf8").toString("base64")
   const bytes = new TextEncoder().encode(text)
-  let binary = ""
-  for (const b of bytes) binary += String.fromCharCode(b)
-  return btoa(binary)
+  const parts: string[] = []
+  for (let offset = 0; offset < bytes.length; offset += BASE64_CHUNK_SIZE) {
+    const slice = bytes.subarray(offset, offset + BASE64_CHUNK_SIZE)
+    parts.push(String.fromCharCode.apply(null, slice as unknown as number[]))
+  }
+  return btoa(parts.join(""))
 }

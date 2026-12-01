@@ -93,11 +93,14 @@ describe("SingleExportDialog", () => {
     )
     fireEvent.click(screen.getByTestId("export-download-png"))
     await waitFor(() =>
-      expect(mockSaveExport).toHaveBeenCalledWith({
-        filename: "my-chat.png",
-        data: blob,
-        mimeType: "image/png",
-      })
+      expect(mockSaveExport).toHaveBeenCalledWith(
+        expect.objectContaining({
+          filename: "my-chat.png",
+          data: blob,
+          mimeType: "image/png",
+          shouldContinue: expect.any(Function),
+        })
+      )
     )
   })
 

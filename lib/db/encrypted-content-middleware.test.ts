@@ -770,6 +770,40 @@ describe("synchronous session list cache hits", () => {
       db.close()
     }
   })
+
+  it("serves warm sessions reads synchronously from the authenticated hot-table cache", async () => {
+    const cipher = await AccountContentCipher.createForTesting("acct_crypto", DATABASE_NAME)
+    activateAccountContentCipher(cipher)
+    const db = new Dexie(DATABASE_NAME)
+    db.version(1).stores({ sessions: "id, updatedAt" })
+    db.use(createEncryptedContentMiddleware(DATABASE_NAME))
+    await db.open()
+    const sessions = db.table("sessions")
+    try {
+      await sessions.bulkPut([
+        { id: "s1", updatedAt: 10, title: "Session One" },
+        { id: "s2", updatedAt: 20, title: "Session Two" },
+      ])
+      await sessions.toArray()
+      const waitFor = jest.spyOn(Dexie, "waitFor")
+      const decrypt = jest.spyOn(cipher, "decrypt")
+      try {
+        expect(await sessions.get("s1")).toMatchObject({ id: "s1", title: "Session One" })
+        expect(await sessions.bulkGet(["s1", "s2"])).toMatchObject([
+          { id: "s1", title: "Session One" },
+          { id: "s2", title: "Session Two" },
+        ])
+        expect(await sessions.toArray()).toHaveLength(2)
+        expect(decrypt).not.toHaveBeenCalled()
+        expect(waitFor).not.toHaveBeenCalled()
+      } finally {
+        decrypt.mockRestore()
+        waitFor.mockRestore()
+      }
+    } finally {
+      db.close()
+    }
+  })
 })
 
 /**

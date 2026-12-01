@@ -9,12 +9,14 @@ import { PROFILE_STORE_SCHEMA_VERSION } from "@cognia/provider-types"
 import { isPortableVideoJob } from "@/lib/db/media-generation-jobs"
 import { COGSET_STATE_ID } from "@/types/plugin/plugin-cogset"
 import { portableCogset, portableCogsetState } from "./apply-cogsets"
+import { canvasCommentRowFromContext } from "@/lib/db/context-comments"
 import { isSessionExposed } from "@/lib/chat/session-exposure"
+import { collectMessageMediaHashes } from "@/lib/db/message-media-refs"
 import { getDb } from "@/lib/db/schema"
 import { getSettings } from "@/lib/db/settings"
 import { getDeviceMetadata } from "@/lib/device/device-identity"
 import { redactMcpServerForExport } from "@/lib/mcp/credentials"
-import { stripSettingsRowSecrets } from "@/lib/settings/profile-transfer"
+import { deepStripSecrets, stripSettingsRowSecrets } from "@/lib/settings/profile-transfer"
 import { isTauri } from "@/lib/tauri"
 import { artifactsSnapshot } from "./snapshots/artifacts"
 import { readAllSnapshots } from "./snapshots/helpers"
@@ -35,6 +37,7 @@ import {
   exportSessionAssetRecords,
   listOwnedMediaHashes,
 } from "./session-assets-backup"
+import { exportWallpaperAssets } from "./wallpaper-assets-backup"
 
 type RowFilter<T> = (row: T) => boolean | Promise<boolean>
 const APP_VERSION = "0.1.0"
@@ -109,6 +112,10 @@ export async function* buildBackupSections(
       ? { ...settingsRow }
       : stripSettingsRowSecrets(settingsRow)
     yield { section: "settings", rows: [settings] }
+    const wallpaperAssets = await exportWallpaperAssets(settingsRow.wallpapers)
+    if (wallpaperAssets.length > 0) {
+      yield { section: "wallpaperAssets", rows: wallpaperAssets }
+    }
   }
 
   if (includeCoreData) {
@@ -150,7 +157,28 @@ export async function* buildBackupSections(
     yield* tableSections("artifactAppDataSnapshots", db.artifactAppDataSnapshots, iterate)
     yield* tableSections("canvasDocuments", db.canvasDocuments, iterate)
     yield* tableSections("canvasVersions", db.canvasVersions, iterate)
-    yield* tableSections("canvasComments", db.canvasComments, iterate)
+    const emittedCanvasCommentIds = new Set<string>()
+    let emittedCanvasComments = false
+    for await (const page of iterate(db.contextComments)) {
+      const rows = page
+        .filter((row) => row.resourceKind === "canvas-document")
+        .map((row) => {
+          emittedCanvasCommentIds.add(row.id)
+          return canvasCommentRowFromContext(row)
+        })
+      if (rows.length > 0) {
+        emittedCanvasComments = true
+        yield { section: "canvasComments", rows }
+      }
+    }
+    for await (const page of iterate(db.canvasComments)) {
+      const rows = page.filter((row) => !emittedCanvasCommentIds.has(row.id))
+      if (rows.length > 0) {
+        emittedCanvasComments = true
+        yield { section: "canvasComments", rows }
+      }
+    }
+    if (!emittedCanvasComments) yield { section: "canvasComments", rows: [] }
     yield* tableSections("contextComments", db.contextComments, iterate)
     yield* tableSections("canvasSessions", db.canvasSessions, iterate)
     yield* tableSections("a2uiApps", db.a2uiApps, iterate, (row) =>
@@ -158,6 +186,7 @@ export async function* buildBackupSections(
     )
     yield* tableSections("a2uiTemplates", db.a2uiTemplates, iterate)
     yield* tableSections("a2uiEventHistory", db.a2uiEventHistory, iterate)
+    yield* tableSections("twins", db.twins, iterate)
     yield* tableSections("twinSources", db.twinSources, iterate)
     yield* tableSections("twinChunks", db.twinChunks, iterate)
     yield* tableSections("twinProfile", db.twinProfile, iterate)
@@ -181,8 +210,22 @@ export async function* buildBackupSections(
     // section below, together with the transcripts' media.
     yield* tableSections("libraryItems", db.libraryItems, iterate)
     yield* tableSections("libraryFolders", db.libraryFolders, iterate)
+    yield* tableSections("libraryCollections", db.libraryCollections, iterate)
     const libraryAssets = await exportLibraryAssets()
     if (libraryAssets.length > 0) yield { section: "libraryAssets", rows: libraryAssets }
+    yield* tableSections("botDefinitions", db.botDefinitions, iterate)
+    yield* tableSections("botInstallations", db.botInstallations, iterate, undefined, (row) =>
+      options.includeApiKey
+        ? row
+        : { ...row, config: deepStripSecrets(row.config) as Record<string, unknown> }
+    )
+    yield* tableSections("siteProjects", db.siteProjects, iterate)
+    yield* tableSections("siteVersions", db.siteVersions, iterate)
+    yield* tableSections("siteResources", db.siteResources, iterate)
+    yield* tableSections("evalDatasets", db.evalDatasets, iterate)
+    yield* tableSections("evalCases", db.evalCases, iterate)
+    yield* tableSections("evalDatasetVersions", db.evalDatasetVersions, iterate)
+    yield* tableSections("workflowApps", db.workflowApps, iterate)
   }
 
   if (includeMemories) {
@@ -225,6 +268,11 @@ export async function* buildBackupSections(
   }
 
   const portableSessionIds = new Set<string>()
+  const emittedMessageMediaHashes = new Set<string>()
+  const portableSessionsById = new Map<
+    string,
+    Pick<import("@cognia/agent-config-types").ChatSession, "platformBinding">
+  >()
   const sourceChunkBytes = extras.maxChunkBytes
     ? Math.max(1, Math.floor(((extras.maxChunkBytes - 256) * 3) / 4))
     : undefined
@@ -238,6 +286,9 @@ export async function* buildBackupSections(
       (row) => {
         if (!isSessionExposed(row, "standard-export")) return false
         portableSessionIds.add(row.id)
+        if (row.platformBinding) {
+          portableSessionsById.set(row.id, { platformBinding: row.platformBinding })
+        }
         return true
       },
       (row) => portableSessionReferences(row, authoredMembership)
@@ -247,12 +298,33 @@ export async function* buildBackupSections(
       db.messages,
       iterate,
       (row) => portableSessionIds.has(row.sessionId),
-      (row) => personalMessageForCopy(db, row)
+      async (row) => {
+        const projected = await personalMessageForCopy(
+          db,
+          row,
+          portableSessionsById.get(row.sessionId)
+        )
+        // Collect media hashes directly from the exact emitted messages so a
+        // concurrent edit cannot make exported messages and media diverge (F29).
+        for (const hash of collectMessageMediaHashes(projected.parts)) {
+          emittedMessageMediaHashes.add(hash)
+        }
+        return projected
+      }
     )
     yield* tableSections("sessionState", db.sessionState, iterate, (row) =>
       portableSessionIds.has(row.sessionId)
     )
-    yield* exportSessionAssetRecords(portableSessionIds, sourceChunkBytes)
+    yield* exportSessionAssetRecords(portableSessionIds, sourceChunkBytes, db)
+  }
+
+  // Session-linked core tables follow `sessions` so streaming restores already
+  // have the session ID mapping when these rows arrive (F21).
+  if (includeCoreData) {
+    yield* tableSections("traceAnnotations", db.traceAnnotations, iterate)
+    yield* tableSections("chatGoals", db.chatGoals, iterate)
+    yield* tableSections("loops", db.loops, iterate)
+    yield* tableSections("agentPlans", db.agentPlans, iterate)
   }
 
   // Video jobs (ADR-0205): settled ones, scoped like the video they point at.
@@ -264,9 +336,12 @@ export async function* buildBackupSections(
 
   // Transcript media plus the bytes Files and Twin sources keep, in one pass so a hash
   // shared by both is emitted once (the reader requires contiguous chunks).
-  const ownedMediaHashes = includeCoreData ? await listOwnedMediaHashes() : []
-  if (portableSessionIds.size > 0 || ownedMediaHashes.length > 0) {
-    yield* exportMessageMediaRecords(portableSessionIds, sourceChunkBytes, ownedMediaHashes)
+  const ownedMediaHashes = includeCoreData ? await listOwnedMediaHashes(db) : []
+  if (emittedMessageMediaHashes.size > 0 || ownedMediaHashes.length > 0) {
+    yield* exportMessageMediaRecords(portableSessionIds, sourceChunkBytes, ownedMediaHashes, {
+      db,
+      messageMediaHashes: emittedMessageMediaHashes,
+    })
   }
 
   if (includePlugins) {
@@ -353,16 +428,16 @@ async function* taggedTableSections<T, TKey>(
   }
 }
 
-async function* tableSections<T, TKey>(
+async function* tableSections<T, TKey, TOut = T>(
   section: string,
   table: PagedReadable<T, TKey>,
   iterate: <TRow, TPrimaryKey>(source: PagedReadable<TRow, TPrimaryKey>) => AsyncIterable<TRow[]>,
   filter?: RowFilter<T>,
-  transform?: (row: T) => T | Promise<T>
+  transform?: (row: T) => TOut | Promise<TOut>
 ): AsyncIterable<BackupStreamSection> {
   let emitted = false
   for await (const page of iterate(table)) {
-    const rows: T[] = []
+    const rows: unknown[] = []
     for (const row of page) {
       if (!filter || (await filter(row))) {
         const projected = transform ? await transform(row) : row

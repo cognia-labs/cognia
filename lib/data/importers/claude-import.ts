@@ -3,8 +3,9 @@
 // Each conversation has a flat `chat_messages` array — much simpler than
 // ChatGPT's tree. Roles are `human` / `assistant`; we map `human` → `user`.
 
-import type { ImportedConversation, ChatImportOptions } from "./types"
+import type { ChatImportOptions, ChatImportWarning, ImportedConversation } from "./types"
 import type { ChatSession, StoredMessage } from "@cognia/agent-config-types"
+import { stableImportId } from "./cognia-import"
 
 interface ClaudeConversation {
   uuid: string
@@ -14,13 +15,21 @@ interface ClaudeConversation {
   chat_messages: ClaudeMessage[]
 }
 
+interface ClaudeContentBlock {
+  type: string
+  text?: string
+  thinking?: string
+}
+
 interface ClaudeMessage {
   uuid: string
   text?: string
   sender: "human" | "assistant" | string
   created_at?: string
   updated_at?: string
-  content?: Array<{ type: string; text?: string }>
+  content?: ClaudeContentBlock[]
+  attachments?: unknown[]
+  files?: unknown[]
 }
 
 export function detectClaude(data: unknown): data is ClaudeConversation[] {
@@ -41,7 +50,7 @@ export async function parseClaude(
   const out: ImportedConversation[] = []
   for (const conv of data) {
     if (!Array.isArray(conv.chat_messages) || conv.chat_messages.length === 0) continue
-    const sessionId = newSessionId()
+    const sessionId = stableImportId("s_clde_", conv.uuid)
     const createdAt = parseISO(conv.created_at) ?? Date.now()
     const updatedAt = parseISO(conv.updated_at) ?? createdAt
     const session: ChatSession = {
@@ -50,58 +59,104 @@ export async function parseClaude(
       kind: "direct",
       createdAt,
       updatedAt,
+      ...(opts.projectId ? { projectId: opts.projectId } : {}),
     }
-    const messages: StoredMessage[] = conv.chat_messages
-      .map((msg, i) => toStoredMessage(msg, sessionId, i, createdAt))
-      .filter((m): m is StoredMessage => m !== null)
+    let omittedNonText = 0
+    const messages: StoredMessage[] = []
+    for (let i = 0; i < conv.chat_messages.length; i++) {
+      const converted = toStoredMessage(
+        conv.chat_messages[i]!,
+        conv.uuid,
+        sessionId,
+        i,
+        createdAt,
+        opts.projectId
+      )
+      omittedNonText += converted.omittedNonText
+      if (converted.message) messages.push(converted.message)
+    }
     // Skip conversations whose messages all got filtered out — an empty
     // session adds noise to the UI without carrying any content.
     if (messages.length === 0) continue
-    out.push({ session, messages })
+    const warnings: ChatImportWarning[] = []
+    if (omittedNonText > 0) {
+      warnings.push({ code: "non-text-omitted", count: omittedNonText })
+    }
+    out.push({
+      session,
+      messages,
+      ...(warnings.length > 0 ? { warnings } : {}),
+    })
   }
   return out
 }
 
 function toStoredMessage(
   message: ClaudeMessage,
+  convUuid: string,
   sessionId: string,
   index: number,
-  baseCreatedAt: number
-): StoredMessage | null {
-  const text = extractText(message)
-  if (!text) return null
+  baseCreatedAt: number,
+  projectId?: string
+): { message: StoredMessage | null; omittedNonText: number } {
+  const { parts, omittedNonText } = extractParts(message)
+  if (parts.length === 0) return { message: null, omittedNonText }
   const role: StoredMessage["role"] = message.sender === "human" ? "user" : "assistant"
   const createdAt = parseISO(message.created_at) ?? baseCreatedAt + index
   return {
-    id: newMessageId(message.uuid),
-    sessionId,
-    role,
-    parts: [{ type: "text", text }],
-    createdAt,
+    message: {
+      id: stableImportId("m_clde_", `${convUuid}:${message.uuid || index}`),
+      sessionId,
+      ...(projectId ? { projectId } : {}),
+      role,
+      parts,
+      createdAt,
+    },
+    omittedNonText,
   }
 }
 
-function extractText(message: ClaudeMessage): string {
-  if (typeof message.text === "string" && message.text.length > 0) return message.text
-  if (Array.isArray(message.content)) {
-    return message.content
-      .map((c) => (c.type === "text" ? (c.text ?? "") : ""))
-      .filter(Boolean)
-      .join("\n")
+function extractParts(message: ClaudeMessage): {
+  parts: StoredMessage["parts"]
+  omittedNonText: number
+} {
+  let omittedNonText = 0
+  if (Array.isArray(message.attachments)) omittedNonText += message.attachments.length
+  if (Array.isArray(message.files)) omittedNonText += message.files.length
+
+  const parts: StoredMessage["parts"] = []
+  if (Array.isArray(message.content) && message.content.length > 0) {
+    const textChunks: string[] = []
+    for (const block of message.content) {
+      if (block.type === "text" && typeof block.text === "string" && block.text.length > 0) {
+        textChunks.push(block.text)
+      } else if (block.type === "thinking") {
+        const thinkingText = block.thinking ?? block.text ?? ""
+        if (thinkingText.length > 0) {
+          parts.push({ type: "reasoning", text: thinkingText } as StoredMessage["parts"][number])
+        }
+      } else {
+        omittedNonText += 1
+      }
+    }
+    if (textChunks.length > 0) {
+      parts.push({ type: "text", text: textChunks.join("\n") })
+    }
   }
-  return ""
+
+  if (
+    !parts.some((p) => p.type === "text") &&
+    typeof message.text === "string" &&
+    message.text.length > 0
+  ) {
+    parts.push({ type: "text", text: message.text })
+  }
+
+  return { parts, omittedNonText }
 }
 
 function parseISO(value: string | undefined): number | null {
   if (!value) return null
   const parsed = Date.parse(value)
   return Number.isFinite(parsed) ? parsed : null
-}
-
-function newSessionId(): string {
-  return "s_imp_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8)
-}
-
-function newMessageId(seed: string): string {
-  return "m_imp_" + seed.slice(0, 8) + "_" + Math.random().toString(36).slice(2, 6)
 }

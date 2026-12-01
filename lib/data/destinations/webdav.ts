@@ -12,6 +12,7 @@
 
 import { getSettings } from "@/lib/db/settings"
 import { makeWebDavClient } from "@/lib/webdav/config"
+import { WebDavAuthError, WebDavConflictError } from "@/lib/webdav/errors"
 import { encryptBackupPackage } from "@/lib/data/crypto"
 import { loggers } from "@cognia/logging"
 import type { BackupPackageV3 } from "@/lib/data/types"
@@ -29,7 +30,13 @@ export interface SnapshotMeta {
   sizeBytes: number
 }
 
-export type WebDavUploadResult = { ok: true; remotePath: string } | { ok: false; error: string }
+export type WebDavUploadResult =
+  { ok: true; remotePath: string; etag?: string } | { ok: false; error: string; conflict?: boolean }
+
+export interface WebDavUploadOptions {
+  /** Skip the ETag pre-check and overwrite `latest.enc.cbk` unconditionally. */
+  forceOverwrite?: boolean
+}
 
 /** Server filename for a timestamped snapshot, derived from the manifest time. */
 export function webdavSnapshotName(exportedAt: string): string {
@@ -66,6 +73,9 @@ export async function encryptSnapshotBody(
   return JSON.stringify(env)
 }
 
+/** `latest.enc.cbk` before an upload replaces it. */
+type RemoteLatest = { state: "absent" } | { state: "tagged"; etag: string } | { state: "unknown" }
+
 async function resolveRetainCount(): Promise<number> {
   try {
     const settings = await getSettings()
@@ -79,7 +89,8 @@ async function resolveRetainCount(): Promise<number> {
 export async function uploadSnapshotToWebDav(
   envelopeJson: string,
   meta: SnapshotMeta,
-  assertActive: () => void = () => undefined
+  assertActive: () => void = () => undefined,
+  opts: WebDavUploadOptions = {}
 ): Promise<WebDavUploadResult> {
   assertActive()
   const made = await makeWebDavClient()
@@ -91,22 +102,131 @@ export async function uploadSnapshotToWebDav(
     await client.ensureCollection(config.remoteDir)
     assertActive()
 
+    const latestPath = `${config.remoteDir}/${LATEST_POINTER}`
+    const settings = await getSettings().catch(() => undefined)
+    assertActive()
+    const expectedEtag = settings?.webdavSync?.lastRemoteEtag
+
+    // What `latest.enc.cbk` is now: absent (a 404), present with an entity
+    // tag, or unknown (no PROPFIND, or it failed, or no ETag came back).
+    let remoteLatest: RemoteLatest = { state: "unknown" }
+    if (typeof client.stat === "function") {
+      try {
+        const entry = await client.stat(latestPath)
+        assertActive()
+        remoteLatest = !entry
+          ? { state: "absent" }
+          : entry.etag
+            ? { state: "tagged", etag: entry.etag }
+            : { state: "unknown" }
+      } catch (statErr) {
+        if (statErr instanceof WebDavAuthError) throw statErr
+        assertActive()
+      }
+      if (
+        !opts.forceOverwrite &&
+        expectedEtag &&
+        remoteLatest.state === "tagged" &&
+        remoteLatest.etag !== expectedEtag
+      ) {
+        return {
+          ok: false,
+          conflict: true,
+          error:
+            "Remote WebDAV snapshot changed on another device since last sync (ETag mismatch). Restore or review the newer remote backup before uploading.",
+        }
+      }
+    }
+
     const snapshotName = webdavSnapshotName(meta.exportedAt)
     const snapshotPath = `${config.remoteDir}/${snapshotName}`
     await client.putFile(snapshotPath, envelopeJson)
     assertActive()
-    await client.putFile(`${config.remoteDir}/${LATEST_POINTER}`, envelopeJson)
+    await writeLatest(client, {
+      snapshotPath,
+      latestPath,
+      envelopeJson,
+      remoteLatest,
+      forceOverwrite: opts.forceOverwrite === true,
+      assertActive,
+    })
+
+    assertActive()
+    let nextEtag: string | undefined
+    if (typeof client.stat === "function") {
+      nextEtag = (await client.stat(latestPath).catch(() => null))?.etag
+    }
 
     await pruneSnapshots(client, config.remoteDir, assertActive)
     assertActive()
 
-    return { ok: true, remotePath: snapshotPath }
+    return { ok: true, remotePath: snapshotPath, ...(nextEtag ? { etag: nextEtag } : {}) }
   } catch (err) {
     assertActive()
     const error = err instanceof Error ? err.message : String(err)
     log.error("webdav_upload_failed", undefined, { error })
-    return { ok: false, error }
+    return {
+      ok: false,
+      error,
+      ...(err instanceof WebDavConflictError ? { conflict: true } : {}),
+    }
   }
+}
+
+/**
+ * Point `latest.enc.cbk` at the snapshot just uploaded, without overwriting a
+ * newer one another device wrote after the ETag check above.
+ *
+ * A server-side COPY saves uploading the ciphertext twice, but only its
+ * `Overwrite: F` form is a precondition every WebDAV server enforces: an HTTP
+ * `If-Match` on COPY tests the source, and the destination's entity tag can
+ * only ride RFC 4918's tagged `If` list, which servers implementing part of
+ * WebDAV ignore. So COPY runs only where the destination must not exist (or
+ * the user chose to overwrite it); replacing a tagged `latest` is a PUT with
+ * `If-Match`. A 412 from either surfaces as a conflict.
+ */
+async function writeLatest(
+  client: NonNullable<Awaited<ReturnType<typeof makeWebDavClient>>>["client"],
+  {
+    snapshotPath,
+    latestPath,
+    envelopeJson,
+    remoteLatest,
+    forceOverwrite,
+    assertActive,
+  }: {
+    snapshotPath: string
+    latestPath: string
+    envelopeJson: string
+    remoteLatest: RemoteLatest
+    forceOverwrite: boolean
+    assertActive: () => void
+  }
+): Promise<void> {
+  const precondition = forceOverwrite
+    ? undefined
+    : remoteLatest.state === "absent"
+      ? ({ ifNoneMatch: "*" } as const)
+      : remoteLatest.state === "tagged"
+        ? { ifMatch: `"${remoteLatest.etag}"` }
+        : undefined
+  const canCopy = forceOverwrite || remoteLatest.state === "absent"
+  if (canCopy && typeof client.copyFile === "function") {
+    try {
+      await client.copyFile(snapshotPath, latestPath, { overwrite: forceOverwrite })
+      return
+    } catch (copyErr) {
+      if (copyErr instanceof WebDavAuthError || copyErr instanceof WebDavConflictError) {
+        throw copyErr
+      }
+      assertActive()
+      log.warn("webdav_copy_fallback_to_put", {
+        error: copyErr instanceof Error ? copyErr.message : String(copyErr),
+      })
+    }
+  }
+  assertActive()
+  await client.putFile(latestPath, envelopeJson, precondition)
 }
 
 async function pruneSnapshots(

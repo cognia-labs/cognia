@@ -5,18 +5,42 @@
 // We treat every "asked X" entry as a user turn and every "Bard answered"
 // (or "Gemini answered") as an assistant turn, pairing them in time order.
 
-import type { ImportedConversation, ChatImportOptions } from "./types"
+import type { ChatImportOptions, ChatImportWarning, ImportedConversation } from "./types"
 import type { ChatSession, StoredMessage } from "@cognia/agent-config-types"
+import { stableImportId } from "./cognia-import"
 
 interface GeminiActivity {
   header?: string
   title?: string
-  titleUrl?: string
   time?: string
-  details?: Array<{ name?: string }>
   products?: string[]
   subtitles?: Array<{ name?: string }>
 }
+
+const USER_PREFIXES = [
+  "asked",
+  "you asked",
+  "prompted",
+  "提问",
+  "你问",
+  "已提示",
+  "提示",
+  "質問",
+  "질문",
+  "preguntaste",
+  "vous avez demandé",
+  "gefragt",
+]
+
+const ASSISTANT_PREFIXES = [
+  "bard answered",
+  "gemini answered",
+  "answered",
+  "回答",
+  "回复",
+  "bard 回答",
+  "gemini 回答",
+]
 
 export function detectGemini(data: unknown): data is GeminiActivity[] {
   if (!Array.isArray(data) || data.length === 0) return false
@@ -44,7 +68,7 @@ export async function parseGemini(
 
   // Group adjacent user-question + answer pairs into a single conversation.
   // Gemini Takeout doesn't preserve session boundaries; we use a 30-minute
-  // gap as the heuristic.
+  // gap as the heuristic and warn the user explicitly (F5).
   const SESSION_GAP_MS = 30 * 60 * 1000
   const conversations: GeminiActivity[][] = []
   let current: GeminiActivity[] = []
@@ -62,27 +86,36 @@ export async function parseGemini(
 
   const out: ImportedConversation[] = []
   for (const group of conversations) {
-    const messages: StoredMessage[] = []
-    const sessionId = newSessionId()
-    let firstUserText: string | null = null
     const baseCreatedAt = parseISO(group[0]?.time) ?? Date.now()
+    const firstRawTitle = stripHtmlPrefix(group[0]?.title ?? "")
+    const sessionId = stableImportId(
+      "s_gem_",
+      `${baseCreatedAt}:${group.length}:${firstRawTitle.slice(0, 80)}`
+    )
+    const messages: StoredMessage[] = []
+    let firstUserText: string | null = null
+    let heuristicRolesCount = 0
 
     for (let i = 0; i < group.length; i++) {
-      const act = group[i]
+      const act = group[i]!
       const t = parseISO(act.time) ?? baseCreatedAt + i
       const titleText = stripHtmlPrefix(act.title ?? "")
       if (!titleText) continue
-      const isUser =
-        titleText.toLowerCase().startsWith("asked") ||
-        titleText.toLowerCase().startsWith("you asked") ||
-        titleText.toLowerCase().startsWith("prompted")
+      const lower = titleText.toLowerCase()
+      const explicitUser = USER_PREFIXES.some((p) => lower.startsWith(p))
+      const explicitAssistant = ASSISTANT_PREFIXES.some((p) => lower.startsWith(p))
+      if (!explicitUser && !explicitAssistant) {
+        heuristicRolesCount += 1
+      }
+      const isUser = explicitUser
       const role: StoredMessage["role"] = isUser ? "user" : "assistant"
       const text = extractText(titleText)
       if (!text) continue
       if (firstUserText === null && isUser) firstUserText = text
       messages.push({
-        id: newMessageId(),
+        id: stableImportId("m_gem_", `${sessionId}:${i}:${t}:${role}:${text.slice(0, 64)}`),
         sessionId,
+        ...(opts.projectId ? { projectId: opts.projectId } : {}),
         role,
         parts: [{ type: "text", text }],
         createdAt: t,
@@ -90,6 +123,10 @@ export async function parseGemini(
     }
 
     if (messages.length === 0) continue
+    const warnings: ChatImportWarning[] = [{ code: "inferred-sessions", count: 1 }]
+    if (heuristicRolesCount > 0) {
+      warnings.push({ code: "heuristic-roles", count: heuristicRolesCount })
+    }
     const session: ChatSession = {
       id: sessionId,
       title:
@@ -98,9 +135,10 @@ export async function parseGemini(
           : (opts.defaultTitle ?? "Imported from Gemini"),
       kind: "direct",
       createdAt: baseCreatedAt,
-      updatedAt: messages[messages.length - 1].createdAt,
+      updatedAt: messages[messages.length - 1]!.createdAt,
+      ...(opts.projectId ? { projectId: opts.projectId } : {}),
     }
-    out.push({ session, messages })
+    out.push({ session, messages, warnings })
   }
   return out
 }
@@ -108,8 +146,8 @@ export async function parseGemini(
 // ---------------------------------------------------------------------------
 
 function extractText(title: string): string {
-  // Strip the leading "Asked: " or "Bard answered: " labels.
-  const colon = title.indexOf(":")
+  // Strip leading "Asked: " / "Bard answered: " / "提问：" labels.
+  const colon = title.search(/[:：]/)
   if (colon > 0 && colon < 32) {
     return title.slice(colon + 1).trim()
   }
@@ -131,12 +169,4 @@ function parseISO(value: string | undefined): number | null {
 function truncate(text: string, max: number): string {
   if (text.length <= max) return text
   return text.slice(0, max - 1) + "…"
-}
-
-function newSessionId(): string {
-  return "s_imp_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8)
-}
-
-function newMessageId(): string {
-  return "m_imp_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8)
 }

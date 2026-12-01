@@ -46,15 +46,30 @@ const FIELDS: Array<{
  * `ImportPreview`. Keeping one counting loop means the two dialogs can't drift
  * on what "12 characters" means.
  */
-export function PayloadRowCounts({ payload }: { payload: BackupPayloadV3 }) {
-  const snapshotCount = Object.keys(payload.localStorageSnapshots ?? {}).length
+export function PayloadRowCounts({
+  payload,
+  sectionCounts,
+}: {
+  payload: BackupPayloadV3
+  sectionCounts?: Record<string, number>
+}) {
+  const snapshotCount =
+    sectionCounts?.localStorageSnapshots ?? Object.keys(payload.localStorageSnapshots ?? {}).length
   return (
     <ul className="grid grid-cols-2 gap-x-3 gap-y-0.5 text-muted-foreground [overflow-wrap:anywhere]">
       {FIELDS.map((f) => {
+        const key = f.key as string
         const v = payload[f.key]
-        const count = Array.isArray(v) ? v.length : v ? 1 : 0
+        const count =
+          sectionCounts && Object.hasOwn(sectionCounts, key)
+            ? sectionCounts[key]!
+            : Array.isArray(v)
+              ? v.length
+              : v
+                ? 1
+                : 0
         return (
-          <li key={f.key as string}>
+          <li key={key}>
             <span className="font-mono">{f.labelKey}:</span>{" "}
             <span className={count > 0 ? "" : "italic"}>{count}</span>
           </li>
@@ -70,7 +85,13 @@ export function PayloadRowCounts({ payload }: { payload: BackupPayloadV3 }) {
   )
 }
 
-export function ImportPreview({ pkg }: { pkg: BackupPackageV3 }) {
+export function ImportPreview({
+  pkg,
+  sectionCounts,
+}: {
+  pkg: BackupPackageV3
+  sectionCounts?: Record<string, number>
+}) {
   const t = useTranslations("settings.data")
   const integrityShort = pkg.manifest.integrity.checksum.slice(0, 12)
   return (
@@ -88,7 +109,7 @@ export function ImportPreview({ pkg }: { pkg: BackupPackageV3 }) {
         schema v{pkg.manifest.schemaVersion} · integrity {integrityShort}… · trace{" "}
         {pkg.manifest.traceId.slice(0, 8)}
       </p>
-      <PayloadRowCounts payload={pkg.payload} />
+      <PayloadRowCounts payload={pkg.payload} sectionCounts={sectionCounts} />
     </div>
   )
 }

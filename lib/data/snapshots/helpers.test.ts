@@ -6,6 +6,7 @@ import {
   writeAllSnapshots,
 } from "./helpers"
 import { makeSnapshot, type SnapshotEnv, type SnapshotModule } from "./types"
+import { persistCoalescedLocalStorage } from "@/stores/persist-storage"
 
 function makeModule(key: string, overrides: Partial<SnapshotModule> = {}): SnapshotModule {
   return {
@@ -94,9 +95,78 @@ describe("snapshot helpers", () => {
         expect.objectContaining({ error: "string-error" })
       )
     })
+
+    it("flushes pending coalesced persist writes before reading window.localStorage", () => {
+      jest.useFakeTimers()
+      const { storage } = createMemoryStorage()
+      const origWindow = (globalThis as Record<string, unknown>).window
+      Object.defineProperty(globalThis, "window", {
+        configurable: true,
+        writable: true,
+        value: { localStorage: storage },
+      })
+      try {
+        const coalesced = persistCoalescedLocalStorage<{ x: number }>({ waitMs: 500 })
+        coalesced.setItem("coalesced-snap", { state: { x: 42 }, version: 1 })
+        expect(storage.getItem("coalesced-snap")).toBeNull()
+
+        const mod = makeModule("coalesced-snap")
+        const result = readAllSnapshots([mod], { storage })
+        expect(result.snapshots["coalesced-snap"]?.raw.state).toEqual({ x: 42 })
+        expect(coalesced.hasPending("coalesced-snap")).toBe(false)
+      } finally {
+        if (origWindow === undefined) {
+          delete (globalThis as Record<string, unknown>).window
+        } else {
+          Object.defineProperty(globalThis, "window", {
+            configurable: true,
+            writable: true,
+            value: origWindow,
+          })
+        }
+        jest.useRealTimers()
+      }
+    })
   })
 
   describe("writeAllSnapshots", () => {
+    it("invalidates pending coalesced timers so stale queued writes cannot overwrite restored snapshots", () => {
+      jest.useFakeTimers()
+      const { storage, data } = createMemoryStorage()
+      const origWindow = (globalThis as Record<string, unknown>).window
+      Object.defineProperty(globalThis, "window", {
+        configurable: true,
+        writable: true,
+        value: { localStorage: storage },
+      })
+      try {
+        const coalesced = persistCoalescedLocalStorage<{ x: number }>({ waitMs: 500 })
+        coalesced.setItem("restored-key", { state: { x: 1 }, version: 1 })
+        expect(coalesced.hasPending("restored-key")).toBe(true)
+
+        const mod = makeModule("restored-key")
+        writeAllSnapshots(
+          [mod],
+          { "restored-key": makeSnapshot("restored-key", { state: { x: 99 }, version: 1 }) },
+          "overwrite",
+          { storage }
+        )
+        expect(coalesced.hasPending("restored-key")).toBe(false)
+        jest.advanceTimersByTime(1000)
+        expect(data.get("restored-key")).toContain('"x":99')
+      } finally {
+        if (origWindow === undefined) {
+          delete (globalThis as Record<string, unknown>).window
+        } else {
+          Object.defineProperty(globalThis, "window", {
+            configurable: true,
+            writable: true,
+            value: origWindow,
+          })
+        }
+        jest.useRealTimers()
+      }
+    })
     it("writes via matching modules and skips unknown keys", () => {
       const a = makeModule("a")
       const { storage, data } = createMemoryStorage()

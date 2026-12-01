@@ -154,3 +154,53 @@ it("strips provenance from citation-free JSONL exports", () => {
   expect(exported.parts[0]).not.toHaveProperty("remoteDocument")
   expect(JSON.stringify(exported)).not.toMatch(/private-account|authorizationEpoch|accountBinding/)
 })
+
+describe("branch fidelity and options (F3 / F11)", () => {
+  const branchedMessages = [
+    msg("u1", "user", "original q", {
+      metadata: { branchGroupId: "edit::u1", branchIndex: 0 },
+    }),
+    msg("a1", "assistant", "original a", {
+      metadata: { branchOwnerId: "u1" },
+    }),
+    msg("u2", "user", "edited q", {
+      metadata: { branchGroupId: "edit::u1", branchIndex: 1 },
+    }),
+    msg("a2", "assistant", "edited a", {
+      metadata: { branchOwnerId: "u2" },
+    }),
+  ]
+
+  it("exports the UI-selected branch instead of always picking newest, and excludes hidden follow-ups", () => {
+    const raw = exportToJsonlPerMessage(branchedMessages, false, {
+      activeBranchByGroup: { "edit::u1": "u1" },
+      includeTimestamps: false,
+    })
+    const rows = raw.split("\n").map((line) => JSON.parse(line))
+    expect(rows.map((r) => r.id)).toEqual(["u1", "a1"])
+    expect(rows[0]).not.toHaveProperty("createdAt")
+  })
+
+  it("preserves branchOwnerId on full-branch per-message JSONL", () => {
+    const rows = exportToJsonlPerMessage(branchedMessages, true)
+      .split("\n")
+      .map((line) => JSON.parse(line))
+    expect(rows.find((r) => r.id === "a1")?.branchOwnerId).toBe("u1")
+    expect(rows.find((r) => r.id === "a2")?.branchOwnerId).toBe("u2")
+  })
+
+  it("reports truncation metadata when allBranches exceeds the path limit", async () => {
+    const { exportToJsonlChatWithMeta } = await import("./index")
+    // 9 independent 2-way branch groups = 512 paths > 200 cap.
+    const manyBranches = Array.from({ length: 9 }, (_, g) => [
+      msg(`g${g}-a`, "assistant", `opt A ${g}`, {
+        metadata: { branchGroupId: `g${g}`, branchIndex: 0 },
+      }),
+      msg(`g${g}-b`, "assistant", `opt B ${g}`, {
+        metadata: { branchGroupId: `g${g}`, branchIndex: 1 },
+      }),
+    ]).flat()
+    const res = exportToJsonlChatWithMeta(manyBranches, true)
+    expect(res.truncatedPaths).toEqual({ emitted: 200, limit: 200 })
+  })
+})

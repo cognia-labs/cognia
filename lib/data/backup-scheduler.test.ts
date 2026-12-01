@@ -918,3 +918,100 @@ it("fans interval backups through the registry, preserves producer/readiness, an
     for (const dispose of disposers) dispose()
   }
 })
+
+it("reuses a single built BackupPackageV3 across multiple enabled remote destinations on stream hosts", async () => {
+  const { registerBackupDestination } = await import("./destinations/registry")
+  mockGetSyncPassphrase.mockReturnValue("sync-passphrase")
+  mockHasSyncPassphrase.mockReturnValue(true)
+  mockPrune.mockReturnValue([])
+  mockEncrypt.mockResolvedValue(
+    JSON.stringify({ version: "enc-v1", kdf: {}, ciphertext: "ciphertext" })
+  )
+  mockBuildStream.mockImplementation(async function* () {
+    yield new TextEncoder().encode('{"manifest":{"device":{"id":"dev-1"}}}\n')
+  })
+  const uploadA = jest.fn(async () => ({ remoteId: "a", bytes: 4 }))
+  const uploadB = jest.fn(async () => ({ remoteId: "b", bytes: 4 }))
+  const disposers = [
+    registerBackupDestination(
+      {
+        id: "dest-a",
+        label: "Dest A",
+        readiness: async () => ({ state: "ready" }),
+        upload: uploadA,
+      },
+      { pluginId: "reuse", declarations: [{ id: "dest-a", label: "Dest A" }] }
+    ),
+    registerBackupDestination(
+      {
+        id: "dest-b",
+        label: "Dest B",
+        readiness: async () => ({ state: "ready" }),
+        upload: uploadB,
+      },
+      { pluginId: "reuse", declarations: [{ id: "dest-b", label: "Dest B" }] }
+    ),
+  ]
+  try {
+    expect(
+      await runScheduledBackupOnce({
+        filesystem: {
+          writeTextFile: jest.fn(),
+          readDirNames: async () => [],
+          remove: async () => undefined,
+          writeStream: async (_path, source) => {
+            let size = 0
+            for await (const chunk of source) size += chunk.byteLength
+            return size
+          },
+        },
+        messages,
+      })
+    ).toBe(true)
+    expect(uploadA).toHaveBeenCalledTimes(1)
+    expect(uploadB).toHaveBeenCalledTimes(1)
+    // Built once for Dest A and reused for Dest B instead of scanning Dexie twice.
+    expect(mockBuildPackage).toHaveBeenCalledTimes(1)
+  } finally {
+    for (const dispose of disposers) dispose()
+  }
+})
+
+it("re-checks live retention settings after writing so stale pre-write schedule cannot prune files (F30)", async () => {
+  const remove = jest.fn(async () => undefined)
+  const readDirNames = jest.fn(async () => [
+    "cognia-backup-2026-01-01-interval-20260101T000000000Z-owner-" + "a".repeat(64) + ".enc.cbk",
+    "cognia-backup-2026-01-02-interval-20260102T000000000Z-owner-" + "a".repeat(64) + ".enc.cbk",
+  ])
+  // Initial read before write: enabled in /old-dir with retainCount: 1.
+  // Second read after write: user disabled schedule, changed dir to /new-dir, raised retainCount to 5.
+  mockGetSettings
+    .mockResolvedValueOnce({
+      backupAutoSchedule: {
+        enabled: true,
+        intervalDays: 1,
+        dirPath: "/old-dir",
+        retainCount: 1,
+      },
+    })
+    .mockResolvedValueOnce({
+      backupAutoSchedule: {
+        enabled: false,
+        intervalDays: 1,
+        dirPath: "/new-dir",
+        retainCount: 5,
+      },
+    })
+
+  const ran = await runScheduledBackupOnce({
+    filesystem: {
+      writeTextFile: jest.fn(async () => undefined),
+      readDirNames,
+      remove,
+    },
+    messages,
+  })
+  expect(ran).toBe(true)
+  expect(readDirNames).not.toHaveBeenCalled()
+  expect(remove).not.toHaveBeenCalled()
+})

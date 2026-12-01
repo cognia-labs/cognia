@@ -1,18 +1,22 @@
 {
   "batch": {
+    "cancel": "Cancel",
     "deselectAll": "Clear selection",
     "empty": "No conversations to export.",
     "exportButton": "Export ZIP",
     "exporting": "Building ZIP…",
+    "noExportableMessages": "None of the selected conversations contain exportable messages.",
     "progress": "Exporting {completed}/{total} — {current}",
     "selectAll": "Select all",
     "selectedCount": "{count} of {total} selected",
     "sessionsLabel": "Sessions",
+    "skippedWarning": "{count, plural, =1 {# conversation was skipped (empty or unavailable)} other {# conversations were skipped (empty or unavailable)}}.",
     "someSelected": "partial selection",
     "success": "{count, plural, =1 {# session} other {# sessions}} exported."
   },
   "batchDescription": "Pick the sessions to bundle into a single ZIP archive.",
   "batchTitle": "Bulk export",
+  "branchPathsTruncated": "Exported the first {emitted} branch paths (limit: {limit}).",
   "document": {
     "attachedContext": "Attached context",
     "attachedContextOmitted": "[attached context omitted]",

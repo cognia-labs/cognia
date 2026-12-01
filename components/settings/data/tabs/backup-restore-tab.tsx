@@ -57,12 +57,14 @@ import { WebDavSyncCard } from "@/components/settings/data/webdav-sync-card"
 import { GithubBackupCard } from "@/components/settings/data/github-backup-card"
 import { GoogleDriveBackupCard } from "@/components/settings/data/google-drive-backup-card"
 import { PluginBackupDestinations } from "@/components/settings/data/plugin-backup-destinations"
+import { DesktopHotBackupCard } from "@/components/settings/data/desktop-hot-backup-card"
 import { requireBiometric } from "@/lib/biometric/prompt"
 
 export function BackupRestoreTab() {
   return (
     <div className="space-y-6">
       <ExportBlock />
+      <DesktopHotBackupCard />
       <ScheduleCard />
       <CronScheduleBlock />
       <QuickSessionExportBlock />

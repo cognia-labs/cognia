@@ -235,13 +235,23 @@ describe("payloadKind (subscription vs data rows)", () => {
     expect(subs.map((r) => r.completedAt)).toEqual([2])
   })
 
-  it("getLatestSuccessful defaults to the data pipeline", async () => {
+  it("getLatestSuccessful defaults to the data pipeline and supports excludeDestination", async () => {
     // The newest row overall is the data row at t=3; the subscription row at
     // t=2 must NOT leak into the data dirty check.
     const latest = await getLatestSuccessful()
     expect(latest?.completedAt).toBe(3)
     const latestSub = await getLatestSuccessful("subscription")
     expect(latestSub?.completedAt).toBe(2)
+
+    await appendBackupHistory({
+      completedAt: 10,
+      type: "auto",
+      success: true,
+      encryption: "passphrase",
+      destination: "webdav",
+    })
+    const excludingWebdav = await getLatestSuccessful("data", { excludeDestination: "webdav" })
+    expect(excludingWebdav?.completedAt).toBe(3)
   })
 })
 

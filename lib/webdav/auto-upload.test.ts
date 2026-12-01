@@ -151,7 +151,7 @@ describe("maybeAutoUploadNow", () => {
     expect(await maybeAutoUploadNow(NOW)).toEqual({ ran: false, reason: "fresh" })
   })
 
-  it("uses the newest backup-history success as a change signal", async () => {
+  it("uses the newest non-WebDAV backup-history success as a change signal", async () => {
     mockHas.mockReturnValue(true)
     mockGet.mockReturnValue("pass")
     const lastSync = NOW - 2 * MIN_AUTO_SYNC_INTERVAL_MS
@@ -161,7 +161,25 @@ describe("maybeAutoUploadNow", () => {
     }
     mockLatest.mockResolvedValue({ completedAt: lastSync + 60_000 })
     const out = await maybeAutoUploadNow(NOW)
+    expect(mockLatest).toHaveBeenCalledWith("data", { excludeDestination: "webdav" })
     expect(out).toEqual({ ran: true, ok: true })
+  })
+
+  it("ignores WebDAV's own backup-history row so idle devices do not re-upload forever", async () => {
+    mockHas.mockReturnValue(true)
+    mockGet.mockReturnValue("pass")
+    const lastSync = NOW - 2 * MIN_AUTO_SYNC_INTERVAL_MS
+    settings = {
+      webdavSync: { enabled: true, lastSyncAt: new Date(lastSync).toISOString() },
+      updatedAt: lastSync,
+    }
+    mockLatest.mockResolvedValue({
+      completedAt: lastSync + 250,
+      destination: "webdav",
+    })
+    const out = await maybeAutoUploadNow(NOW)
+    expect(out).toEqual({ ran: false, reason: "fresh" })
+    expect(mockRun).not.toHaveBeenCalled()
   })
 
   it("propagates upload failure without throwing", async () => {

@@ -18,15 +18,21 @@ export interface BackupChunkCipher {
   open(sequence: number, cipherText: string, additionalData: string): Promise<string>
 }
 
+const BASE64_CHUNK_SIZE = 0x4000
+
 function encodeBase64(bytes: Uint8Array): string {
-  if (typeof btoa === "function") {
-    let binary = ""
-    for (const byte of bytes) {
-      binary += String.fromCharCode(byte)
-    }
-    return btoa(binary)
+  if (typeof Buffer === "function") {
+    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64")
   }
-  return Buffer.from(bytes).toString("base64")
+  if (typeof btoa === "function") {
+    const parts: string[] = []
+    for (let offset = 0; offset < bytes.length; offset += BASE64_CHUNK_SIZE) {
+      const slice = bytes.subarray(offset, offset + BASE64_CHUNK_SIZE)
+      parts.push(String.fromCharCode.apply(null, slice as unknown as number[]))
+    }
+    return btoa(parts.join(""))
+  }
+  throw new Error("Base64 encoding is unavailable in this runtime")
 }
 
 function decodeBase64(value: string): Uint8Array {

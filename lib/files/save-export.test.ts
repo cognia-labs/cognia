@@ -17,10 +17,14 @@ jest.mock("@/lib/files/allowed-roots-sync", () => ({
 }))
 
 const capWriteFileMock = jest.fn()
+const capAppendFileMock = jest.fn()
+const capDeleteFileMock = jest.fn()
 const capListDirMock = jest.fn()
 const capMkdirMock = jest.fn()
 jest.mock("@/lib/capacitor/filesystem", () => ({
   writeFile: (opts: unknown) => capWriteFileMock(opts),
+  appendFile: (opts: unknown) => capAppendFileMock(opts),
+  deleteFile: (opts: unknown) => capDeleteFileMock(opts),
   listDir: (opts: unknown) => capListDirMock(opts),
   mkdir: (opts: unknown) => capMkdirMock(opts),
 }))
@@ -53,13 +57,16 @@ jest.mock(
   { virtual: true }
 )
 
-import { saveExport } from "./save-export"
+import { saveExport, saveExportStream } from "./save-export"
+import { decodeBase64 } from "@/lib/share/encoding"
 
 beforeEach(() => {
   isTauriMock.mockReset().mockReturnValue(false)
   isCapacitorMock.mockReset().mockReturnValue(false)
   registerDialogPathInRustMock.mockClear()
   capWriteFileMock.mockReset()
+  capAppendFileMock.mockReset().mockResolvedValue({ kind: "ok", value: null })
+  capDeleteFileMock.mockReset().mockResolvedValue({ kind: "ok", value: null })
   capListDirMock.mockReset().mockResolvedValue(dirEntries())
   capMkdirMock.mockReset().mockResolvedValue({ kind: "ok", value: null })
   downloadBlobMock.mockReset()
@@ -317,5 +324,102 @@ describe("saveExport — web", () => {
     const blob = new Blob(["data"])
     await saveExport({ filename: "x.bin", data: blob, mimeType: "application/octet-stream" })
     expect(downloadBlobMock.mock.calls[0][0]).toBe(blob)
+  })
+})
+
+describe("saveExportStream — Capacitor chunked streaming", () => {
+  beforeEach(() => isCapacitorMock.mockReturnValue(true))
+
+  it("writes 3-byte aligned base64 chunks via writeFile + appendFile with byte-for-byte fidelity", async () => {
+    const writtenChunks: Uint8Array[] = []
+    capWriteFileMock.mockImplementationOnce(async (opts: { data: string }) => {
+      writtenChunks.push(decodeBase64(opts.data))
+      return { kind: "ok", value: { uri: "file:///docs/cognia/backups/b.cbk" } }
+    })
+    capAppendFileMock.mockImplementation(async (opts: { data: string }) => {
+      writtenChunks.push(decodeBase64(opts.data))
+      return { kind: "ok", value: null }
+    })
+
+    const original = Uint8Array.from({ length: 25 }, (_, i) => i + 65)
+    const outcome = await saveExportStream({
+      filename: "b.cbk",
+      mimeType: "application/octet-stream",
+      mobileSubdir: "cognia/backups",
+      mobileChunkBytes: 10, // aligns down to 9 (multiple of 3)
+      stream: (async function* () {
+        yield original.subarray(0, 5)
+        yield original.subarray(5, 19)
+        yield original.subarray(19)
+      })(),
+    })
+
+    expect(outcome).toEqual({
+      kind: "saved",
+      platform: "mobile",
+      location: "file:///docs/cognia/backups/b.cbk",
+      uri: "file:///docs/cognia/backups/b.cbk",
+      filename: "b.cbk",
+      sizeBytes: 25,
+    })
+    expect(capWriteFileMock).toHaveBeenCalledTimes(1)
+    expect(capAppendFileMock).toHaveBeenCalledTimes(2)
+    // Non-final chunks must be exact multiples of 3 bytes for base64 alignment.
+    expect(writtenChunks.map((c) => c.byteLength)).toEqual([9, 9, 7])
+    const reassembled = new Uint8Array(25)
+    let offset = 0
+    for (const part of writtenChunks) {
+      reassembled.set(part, offset)
+      offset += part.byteLength
+    }
+    expect(reassembled).toEqual(original)
+  })
+
+  it("deletes the partial file if appendFile fails or shouldContinue cancels mid-stream", async () => {
+    capWriteFileMock.mockResolvedValueOnce({ kind: "ok", value: { uri: "file:///docs/partial" } })
+    capAppendFileMock.mockResolvedValueOnce({ kind: "error", message: "ENOSPC" })
+
+    const outcome = await saveExportStream({
+      filename: "b.cbk",
+      mimeType: "application/octet-stream",
+      mobileSubdir: "cognia/backups",
+      mobileChunkBytes: 6,
+      stream: (async function* () {
+        yield new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9])
+      })(),
+    })
+
+    expect(outcome).toEqual({ kind: "error", message: "ENOSPC" })
+    expect(capDeleteFileMock).toHaveBeenCalledWith({
+      path: "cognia/backups/b.cbk",
+      directory: "documents",
+    })
+  })
+
+  it("reserves distinct filenames for concurrent mobile saves with the same name (F28)", async () => {
+    const written = new Map<string, string>()
+    capListDirMock.mockImplementation(async () => ({
+      kind: "ok",
+      value: [...written.keys()].map((p) => ({ name: p.split("/").pop()! })),
+    }))
+    capWriteFileMock.mockImplementation(async (opts: { path: string; data: string }) => {
+      // Yield a tick so both saves are in flight concurrently before disk reflects either.
+      await new Promise((r) => setTimeout(r, 10))
+      written.set(opts.path, opts.data)
+      return { kind: "ok", value: { uri: `file:///docs/${opts.path}` } }
+    })
+
+    const [first, second] = await Promise.all([
+      saveExport({ filename: "chat.md", data: "first-payload", mimeType: "text/markdown" }),
+      saveExport({ filename: "chat.md", data: "second-payload", mimeType: "text/markdown" }),
+    ])
+
+    expect(first.kind).toBe("saved")
+    expect(second.kind).toBe("saved")
+    if (first.kind === "saved" && second.kind === "saved") {
+      expect(first.filename).not.toBe(second.filename)
+      expect([first.filename, second.filename].sort()).toEqual(["chat (2).md", "chat.md"])
+      expect(written.size).toBe(2)
+    }
   })
 })

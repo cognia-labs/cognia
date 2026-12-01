@@ -10,11 +10,24 @@ import { listBackupHistory } from "@/lib/db/backup-history"
 import { readStreamPackage } from "@/lib/data/read-stream-package"
 import { blobFileStream } from "@/lib/files/file-bridge"
 import { getDefaultBackupPassphrase } from "@/lib/data/backup-key"
-import type { SaveExportOptions, SaveExportOutcome } from "@/lib/files/save-export"
+import type {
+  SaveExportOptions,
+  SaveExportOutcome,
+  SaveExportStreamOptions,
+  SaveExportStreamOutcome,
+} from "@/lib/files/save-export"
 const mockSaveExport = jest.fn<Promise<SaveExportOutcome>, [SaveExportOptions]>()
+const mockSaveExportStream = jest.fn<Promise<SaveExportStreamOutcome>, [SaveExportStreamOptions]>()
 jest.mock("@/lib/files/save-export", () => ({
   saveExport: (options: SaveExportOptions) => mockSaveExport(options),
+  saveExportStream: (options: SaveExportStreamOptions) => mockSaveExportStream(options),
 }))
+jest.mock("@/lib/platform/detect", () => ({
+  ...jest.requireActual("@/lib/platform/detect"),
+  isCapacitor: jest.fn(() => false),
+}))
+import { isCapacitor } from "@/lib/platform/detect"
+const mockIsCapacitorFn = isCapacitor as jest.MockedFunction<typeof isCapacitor>
 let mockBiometricBlock: string | null = null
 jest.mock("@/hooks/data/use-backup-export-guard", () => ({
   useBackupExportGuard: () => async (action: () => Promise<unknown>) =>
@@ -49,9 +62,13 @@ beforeAll(() => {
 })
 
 beforeEach(async () => {
+  mockIsCapacitorFn.mockReset().mockReturnValue(false)
   mockSaveExport
     .mockReset()
     .mockImplementation(jest.requireActual("@/lib/files/save-export").saveExport)
+  mockSaveExportStream
+    .mockReset()
+    .mockImplementation(jest.requireActual("@/lib/files/save-export").saveExportStream)
   mockBiometricBlock = null
   mockExportPortableRetrievalKeys.mockClear()
   await getDb().delete()
@@ -273,5 +290,38 @@ describe("useFullBackup", () => {
     expect(restored.pkg.payload.settings).toBeDefined()
     expect(restored.pkg.payload.providerProfileStore).toBeDefined()
     await expect(readStreamPackage(blobFileStream(captured!), "wrong")).rejects.toThrow()
+  })
+
+  it("streams directly via saveExportStream on Capacitor mobile without buffering a whole-file Blob", async () => {
+    mockIsCapacitorFn.mockReturnValue(true)
+    mockSaveExportStream.mockImplementationOnce(async (opts) => {
+      let sizeBytes = 0
+      for await (const chunk of opts.stream) sizeBytes += chunk.byteLength
+      return {
+        kind: "saved",
+        platform: "mobile",
+        location: "file:///Documents/cognia/backups/mobile.cbk",
+        uri: "file:///Documents/cognia/backups/mobile.cbk",
+        filename: "mobile.cbk",
+        sizeBytes,
+      }
+    })
+    const { result } = renderHook(() => useFullBackup())
+    let outcome: Awaited<ReturnType<typeof result.current.run>> | undefined
+    await act(async () => {
+      outcome = await result.current.run({
+        includeSessions: false,
+        includeApiKey: false,
+        encryption: "plaintext",
+        plaintextConfirmed: true,
+      })
+    })
+    expect(mockSaveExportStream).toHaveBeenCalledTimes(1)
+    expect(mockSaveExport).not.toHaveBeenCalled()
+    expect(outcome).toMatchObject({ ok: true, canceled: false })
+    expect(outcome && outcome.ok && !outcome.canceled ? outcome.sizeBytes : 0).toBeGreaterThan(0)
+    const history = await listBackupHistory()
+    expect(history).toHaveLength(1)
+    expect(history[0]).toMatchObject({ success: true, filename: "mobile.cbk" })
   })
 })

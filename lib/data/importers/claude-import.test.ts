@@ -82,4 +82,33 @@ describe("parseClaude", () => {
     const expected = Date.parse("2024-01-01T10:01:00Z")
     expect(out[0].messages[0].createdAt).toBe(expected)
   })
+
+  it("mints deterministic IDs, preserves thinking blocks as reasoning, and warns on omitted non-text blocks (F5)", async () => {
+    const rich = [
+      {
+        ...SAMPLE[0],
+        chat_messages: [
+          {
+            uuid: "m-think",
+            sender: "assistant",
+            content: [
+              { type: "thinking", thinking: "Step by step" },
+              { type: "text", text: "Final answer" },
+              { type: "tool_use" },
+            ],
+            attachments: [{ file_name: "a.pdf" }],
+          },
+        ],
+      },
+    ]
+    const first = await parseClaude(rich as never, {})
+    const second = await parseClaude(rich as never, {})
+    expect(first[0].session.id).toBe(second[0].session.id)
+    expect(first[0].messages[0].id).toBe(second[0].messages[0].id)
+    expect(first[0].messages[0].parts).toEqual([
+      { type: "reasoning", text: "Step by step" },
+      { type: "text", text: "Final answer" },
+    ])
+    expect(first[0].warnings).toEqual([{ code: "non-text-omitted", count: 2 }])
+  })
 })

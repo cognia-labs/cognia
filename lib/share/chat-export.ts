@@ -188,11 +188,10 @@ function bindChatSnapshot(
 /** Render one conversation for a share, with its media resolved. */
 export async function buildChatShare(args: BuildChatShareArgs): Promise<ShareBuild> {
   await assertSharedSessionExport(args.session)
-  const stored = await getDb()
-    .messages.where("sessionId")
-    .equals(args.session.id)
-    .sortBy("createdAt")
-  const snapshot = await anonymousChatSnapshot(args.session, stored)
+  const { resolveAuthoritativeSessionMessages } =
+    await import("@/lib/export/resolve-session-messages")
+  const resolved = await resolveAuthoritativeSessionMessages(args.session)
+  const snapshot = await anonymousChatSnapshot(resolved.session, resolved.messages)
   const [wallpaperDataUrl, provenance, media, labels] = await Promise.all([
     resolveThemeWallpaper(args.theme, args.withWallpaper ?? false),
     resolveSessionTwinProvenance(snapshot.session, snapshot.messages),
@@ -243,19 +242,34 @@ export async function buildMultiChatShare(args: BuildMultiChatShareArgs): Promis
   await assertChatShareAccess(args.sessions)
 
   const db = getDb()
-  const sessionIds = args.sessions.map((session) => session.id)
-  const [wallpaperDataUrl, rows] = await Promise.all([
+  const { historyReferencesLiveOnHost } = await import("@/lib/chat/mentions/host-references")
+  const [wallpaperDataUrl, snapshots] = await Promise.all([
     resolveThemeWallpaper(args.theme, args.withWallpaper ?? false),
-    db.messages.where("sessionId").anyOf(sessionIds).sortBy("createdAt"),
-  ])
-  const snapshots = await Promise.all(
-    args.sessions.map((session) =>
-      anonymousChatSnapshot(
-        session,
-        rows.filter((row) => row.sessionId === session.id)
+    (async () => {
+      if (historyReferencesLiveOnHost()) {
+        const { resolveAuthoritativeSessionMessages } =
+          await import("@/lib/export/resolve-session-messages")
+        const resolvedList = await Promise.all(
+          args.sessions.map((session) =>
+            resolveAuthoritativeSessionMessages(session, { database: db })
+          )
+        )
+        return Promise.all(
+          resolvedList.map(({ session, messages }) => anonymousChatSnapshot(session, messages))
+        )
+      }
+      const sessionIds = args.sessions.map((session) => session.id)
+      const rows = await db.messages.where("sessionId").anyOf(sessionIds).sortBy("createdAt")
+      return Promise.all(
+        args.sessions.map((session) =>
+          anonymousChatSnapshot(
+            session,
+            rows.filter((row) => row.sessionId === session.id)
+          )
+        )
       )
-    )
-  )
+    })(),
+  ])
   // One budget for the whole bundle: the envelope is one request however many
   // conversations it carries.
   const media = await materializeChatShareMedia(snapshots.flatMap((entry) => entry.messages))

@@ -12,60 +12,98 @@
 //    root→leaf path.
 
 import { projectRemoteDocumentData } from "@/lib/chat/attachments/remote-document"
+import { visibleThread } from "@/lib/chat/branch-visibility"
 import type { StoredMessage } from "@cognia/agent-config-types"
 import { extractPlainText } from "@/lib/inbox/extract-plain-text"
 
 interface BranchMeta {
   branchGroupId?: string
   branchIndex?: number
+  branchOwnerId?: string
 }
 
 function branchMeta(m: StoredMessage): BranchMeta {
   const meta = (m.metadata ?? {}) as BranchMeta
-  return { branchGroupId: meta.branchGroupId, branchIndex: meta.branchIndex }
+  return {
+    branchGroupId: typeof meta.branchGroupId === "string" ? meta.branchGroupId : undefined,
+    branchIndex: typeof meta.branchIndex === "number" ? meta.branchIndex : undefined,
+    branchOwnerId: typeof meta.branchOwnerId === "string" ? meta.branchOwnerId : undefined,
+  }
+}
+
+export interface JsonlExportOptions {
+  /** Active branch selections from `session.activeBranchByGroup` (F3). */
+  activeBranchByGroup?: Record<string, string>
+  /** When false, omit `createdAt` from per-message JSONL rows (F11). Default true. */
+  includeTimestamps?: boolean
 }
 
 /**
  * Per-message archival JSONL. Emits one JSON object per line in chronological
  * order. When `allBranches` is true every passed row is emitted (preserving
- * regeneration siblings); when false the list is first collapsed to the
- * default visible path (highest-`branchIndex` sibling per group).
+ * regeneration/edit siblings AND `branchOwnerId` follow-up attribution, F3);
+ * when false the list is collapsed with `visibleThread` using the session's
+ * selected branches (`activeBranchByGroup`).
  */
-export function exportToJsonlPerMessage(messages: StoredMessage[], allBranches = true): string {
-  const rows = allBranches ? messages : enumerateBranchPaths(messages, false)[0]
+export function exportToJsonlPerMessage(
+  messages: StoredMessage[],
+  allBranches = true,
+  options: JsonlExportOptions = {}
+): string {
+  const rows = allBranches ? messages : visibleThread(messages, options.activeBranchByGroup ?? {})
+  const includeTimestamps = options.includeTimestamps !== false
   return rows
     .map((m) => {
-      const { branchGroupId, branchIndex } = branchMeta(m)
+      const { branchGroupId, branchIndex, branchOwnerId } = branchMeta(m)
       return JSON.stringify({
         id: m.id,
         role: m.role,
-        createdAt: m.createdAt,
+        ...(includeTimestamps ? { createdAt: m.createdAt } : {}),
         parts: projectRemoteDocumentData(m.parts, false),
         ...(m.senderId !== undefined ? { senderId: m.senderId } : {}),
         ...(branchGroupId !== undefined ? { branchGroupId } : {}),
         ...(branchIndex !== undefined ? { branchIndex } : {}),
+        ...(branchOwnerId !== undefined ? { branchOwnerId } : {}),
       })
     })
     .join("\n")
 }
 
 /** Hard cap on enumerated branch paths — realistic chats never approach it. */
-const MAX_PATHS = 200
+export const MAX_JSONL_BRANCH_PATHS = 200
+
+export interface EnumeratedBranchPaths {
+  paths: StoredMessage[][]
+  /** True when the conversation contains more reachable paths than `maxPaths` (F3). */
+  truncated: boolean
+  maxPaths: number
+}
 
 /**
- * Collapse a flat message list (which may interleave regeneration siblings)
- * into one or more linear root→leaf paths.
+ * Collapse a flat message list (which may interleave edit and regeneration
+ * branches) into reachable linear root→leaf paths (F3).
  *
- * When `allBranches` is false, or there are no branch groups, a single path is
- * returned: the highest-`branchIndex` sibling per group (the chat UI's default
- * visible choice). When `allBranches` is true, the cartesian product of every
- * group's siblings is returned (capped at {@link MAX_PATHS}).
+ * When `allBranches` is false, returns the single UI-visible path resolved via
+ * `visibleThread(messages, activeBranchByGroup ?? {})` so hidden edit follow-ups
+ * never leak in. When `allBranches` is true, walks branch groups via DFS while
+ * pruning groups whose `branchOwnerId` is not on the current prefix, avoiding
+ * impossible cross-branch combinations, and reports `truncated: true` if the
+ * `MAX_JSONL_BRANCH_PATHS` ceiling is exceeded.
  */
-export function enumerateBranchPaths(
+export function enumerateBranchPathsDetailed(
   messages: StoredMessage[],
-  allBranches: boolean
-): StoredMessage[][] {
-  // Group siblings by branchGroupId, in encounter order.
+  allBranches: boolean,
+  activeBranchByGroup?: Record<string, string>,
+  maxPaths = MAX_JSONL_BRANCH_PATHS
+): EnumeratedBranchPaths {
+  if (!allBranches) {
+    return {
+      paths: [visibleThread(messages, activeBranchByGroup ?? {})],
+      truncated: false,
+      maxPaths,
+    }
+  }
+
   const groups = new Map<string, StoredMessage[]>()
   for (const m of messages) {
     const gid = branchMeta(m).branchGroupId
@@ -75,57 +113,87 @@ export function enumerateBranchPaths(
     else groups.set(gid, [m])
   }
 
+  if (groups.size === 0) {
+    return { paths: [messages], truncated: false, maxPaths }
+  }
+
   const sortByIndex = (a: StoredMessage, b: StoredMessage) =>
     (branchMeta(a).branchIndex ?? 0) - (branchMeta(b).branchIndex ?? 0)
-
-  if (groups.size === 0) return [messages]
-
-  // Build the per-group choice lists (sorted by branchIndex).
   const groupIds = [...groups.keys()]
   const choices = groupIds.map((gid) => [...groups.get(gid)!].sort(sortByIndex))
 
-  // Default single path: pick the last (highest-index) sibling per group.
-  const pickLast = new Map<string, string>()
-  for (const list of choices) {
-    const gid = branchMeta(list[0]).branchGroupId!
-    pickLast.set(gid, list[list.length - 1].id)
-  }
-  const buildPath = (chosen: Map<string, string>): StoredMessage[] =>
-    messages.filter((m) => {
-      const gid = branchMeta(m).branchGroupId
-      if (!gid) return true
-      return chosen.get(gid) === m.id
-    })
-
-  if (!allBranches) return [buildPath(pickLast)]
-
-  // Cartesian product of every group's siblings, capped.
-  let combos: Map<string, string>[] = [new Map()]
-  for (let i = 0; i < groupIds.length; i++) {
-    const gid = groupIds[i]
-    const next: Map<string, string>[] = []
-    for (const combo of combos) {
-      for (const sib of choices[i]) {
-        const m = new Map(combo)
-        m.set(gid, sib.id)
-        next.push(m)
-        if (next.length >= MAX_PATHS) break
+  // Index each message's ancestor owner chain so we can tell whether a group is
+  // reachable under a partial branch assignment without expanding dead subtrees.
+  const msgById = new Map(messages.map((m) => [m.id, m] as const))
+  const isReachable = (msg: StoredMessage, chosen: Record<string, string>): boolean => {
+    const visited = new Set<string>()
+    let ownerId = branchMeta(msg).branchOwnerId
+    while (ownerId && !visited.has(ownerId)) {
+      visited.add(ownerId)
+      const owner = msgById.get(ownerId)
+      if (!owner) return false
+      const ownerGid = branchMeta(owner).branchGroupId
+      if (ownerGid && chosen[ownerGid] !== undefined && chosen[ownerGid] !== owner.id) {
+        return false
       }
-      if (next.length >= MAX_PATHS) break
+      ownerId = branchMeta(owner).branchOwnerId
     }
-    combos = next
+    return true
   }
-  return combos.map(buildPath)
+
+  const paths: StoredMessage[][] = []
+  let truncated = false
+
+  const walk = (groupIdx: number, chosen: Record<string, string>) => {
+    if (groupIdx >= groupIds.length) {
+      if (paths.length >= maxPaths) {
+        truncated = true
+        return
+      }
+      paths.push(visibleThread(messages, chosen))
+      return
+    }
+    const gid = groupIds[groupIdx]!
+    const reachableSiblings = choices[groupIdx]!.filter((sib) => isReachable(sib, chosen))
+    if (reachableSiblings.length === 0) {
+      // Group sits inside an unselected branch — skip without multiplying combos.
+      walk(groupIdx + 1, chosen)
+      return
+    }
+    for (const sib of reachableSiblings) {
+      if (truncated) return
+      walk(groupIdx + 1, { ...chosen, [gid]: sib.id })
+    }
+  }
+
+  walk(0, {})
+  return { paths: paths.length > 0 ? paths : [[]], truncated, maxPaths }
 }
 
-/**
- * Per-conversation training/interop JSONL. One line per root→leaf path:
- * `{"messages":[{role,content}]}` with `content` the plain-text projection of
- * each message's parts. Empty messages (tool-only turns) are dropped.
- */
-export function exportToJsonlChat(messages: StoredMessage[], allBranches = false): string {
-  const paths = enumerateBranchPaths(messages, allBranches)
-  return paths
+export function enumerateBranchPaths(
+  messages: StoredMessage[],
+  allBranches: boolean,
+  activeBranchByGroup?: Record<string, string>
+): StoredMessage[][] {
+  return enumerateBranchPathsDetailed(messages, allBranches, activeBranchByGroup).paths
+}
+
+export interface JsonlChatExportResult {
+  content: string
+  truncatedPaths?: { emitted: number; limit: number }
+}
+
+export function exportToJsonlChatWithMeta(
+  messages: StoredMessage[],
+  allBranches = false,
+  options: JsonlExportOptions = {}
+): JsonlChatExportResult {
+  const { paths, truncated, maxPaths } = enumerateBranchPathsDetailed(
+    messages,
+    allBranches,
+    options.activeBranchByGroup
+  )
+  const content = paths
     .map((path) => {
       const msgs = path
         .map((m) => ({ role: m.role, content: extractPlainText(m.parts) }))
@@ -133,4 +201,21 @@ export function exportToJsonlChat(messages: StoredMessage[], allBranches = false
       return JSON.stringify({ messages: msgs })
     })
     .join("\n")
+  return {
+    content,
+    ...(truncated ? { truncatedPaths: { emitted: paths.length, limit: maxPaths } } : {}),
+  }
+}
+
+/**
+ * Per-conversation training/interop JSONL. One line per root→leaf path:
+ * `{"messages":[{role,content}]}` with `content` the plain-text projection of
+ * each message's parts. Empty messages (tool-only turns) are dropped.
+ */
+export function exportToJsonlChat(
+  messages: StoredMessage[],
+  allBranches = false,
+  options: JsonlExportOptions = {}
+): string {
+  return exportToJsonlChatWithMeta(messages, allBranches, options).content
 }

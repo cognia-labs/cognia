@@ -862,4 +862,21 @@ describe("connection closed mid-operation (plugin schema bump)", () => {
       get.mockRestore()
     }
   })
+
+  it("aligns webdavSync.lastSyncAt with committed updatedAt when stampWebDavLastSyncAt is set", async () => {
+    const futureUpdatedAt = Date.now() + 60_000
+    await getDb().settings.put({
+      ...(await getSettings()),
+      id: "singleton",
+      updatedAt: futureUpdatedAt,
+    })
+    const saved = await saveSettings(
+      (current) => ({
+        webdavSync: { ...current.webdavSync, enabled: true, lastSyncAt: new Date(0).toISOString() },
+      }),
+      { mirrorToHost: false, stampWebDavLastSyncAt: true }
+    )
+    expect(saved.updatedAt).toBe(futureUpdatedAt + 1)
+    expect(Date.parse(saved.webdavSync?.lastSyncAt ?? "")).toBe(saved.updatedAt)
+  })
 })

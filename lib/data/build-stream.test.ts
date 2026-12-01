@@ -478,3 +478,59 @@ it("exports an explicit legacy personal mark without rewriting connector history
   })
   expect((await db.messages.get("legacy-backup-message"))?.metadata).toBeUndefined()
 })
+
+it("streams parent twins and projects canvasComments from contextComments like v3", async () => {
+  const db = getDb()
+  await db.twins.put({
+    id: "twin_stream_1",
+    name: "Stream Twin",
+    createdAt: 10,
+    updatedAt: 20,
+  })
+  await db.contextComments.put({
+    id: "ctx_canvas_1",
+    resourceKind: "canvas-document",
+    resourceId: "doc_1",
+    anchor: {
+      kind: "text-range",
+      start: 0,
+      end: 5,
+      lineRange: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 6 },
+    },
+    authorId: "u1",
+    authorName: "Alice",
+    content: "Canvas note",
+    reactions: [],
+    createdAt: 100,
+  })
+  await db.contextComments.put({
+    id: "ctx_other_1",
+    resourceKind: "artifact",
+    resourceId: "art_1",
+    anchor: { kind: "resource" },
+    authorId: "u1",
+    authorName: "Alice",
+    content: "Artifact note",
+    reactions: [],
+    createdAt: 101,
+  })
+
+  const events = await collect(
+    readBackupStream(
+      buildBackupStream(
+        { includeSessions: false, includeApiKey: false, includeLocalStorage: false },
+        { storage: null }
+      )
+    )
+  )
+  const twinsRows = events.flatMap((e) =>
+    e.kind === "chunk" && e.section === "twins" ? e.rows : []
+  )
+  const canvasCommentRows = events.flatMap((e) =>
+    e.kind === "chunk" && e.section === "canvasComments" ? e.rows : []
+  )
+  expect(twinsRows).toEqual([expect.objectContaining({ id: "twin_stream_1", name: "Stream Twin" })])
+  expect(canvasCommentRows).toEqual([
+    expect.objectContaining({ id: "ctx_canvas_1", documentId: "doc_1", content: "Canvas note" }),
+  ])
+})

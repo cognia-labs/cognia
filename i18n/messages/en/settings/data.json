@@ -51,6 +51,28 @@
     "title": "Managed workspace maintenance"
   },
   "backup": {
+    "desktopHotBackup": {
+      "badge": "Desktop disaster recovery (.cgdh)",
+      "createButton": "Create hot backup…",
+      "createFailed": "Desktop hot backup failed: {error}",
+      "createSuccess": "Verified hot backup saved ({databases} SQLite databases, {files} files).",
+      "creating": "Creating snapshot…",
+      "description": "Take a passphrase-encrypted, WAL-safe online snapshot of all native desktop SQLite stores (agent sessions, jobs, workflows, environments, task workspaces, file shares, and plugin databases). Rebuildable vector caches are excluded. Distinct from portable .cbk packages.",
+      "lastVerifySummary": "Last integrity check passed: {checks} checks across {files} files.",
+      "passphraseLabel": "Snapshot passphrase",
+      "passphrasePlaceholder": "At least 8 characters (required for restore)",
+      "passphraseRequiredForRestore": "Enter the snapshot passphrase before choosing an archive to restore.",
+      "passphraseTooShort": "Snapshot passphrase must be at least {min} characters.",
+      "restoreButton": "Restore to folder…",
+      "restoreFailed": "Desktop hot backup restore failed: {error}",
+      "restoreSuccess": "Restored and verified {files} files into {destination}.",
+      "restoring": "Restoring…",
+      "title": "Whole-machine SQLite hot backup",
+      "verifyButton": "Verify databases",
+      "verifyFailed": "SQLite integrity check failed: {error}",
+      "verifySuccess": "All desktop SQLite databases passed integrity check ({checks} checks, {files} files).",
+      "verifying": "Verifying…"
+    },
     "encryptedFileDetected": "Encrypted backup detected",
     "encryption": {
       "autoKey": {
@@ -177,17 +199,25 @@
       "canvas": "Canvas documents",
       "character": "Characters",
       "chat": "Messages",
+      "connector": "Connectors & bots",
+      "issue": "Projects & issues",
+      "knowledge": "Knowledge & twins",
       "mcp": "MCP servers",
+      "memory": "Memories",
       "other": "Other",
       "pet": "Desktop pet",
+      "plugin": "Plugins & extensions",
       "preset": "Prompt presets",
       "session": "Sessions",
       "settings": "Settings",
+      "site": "Sites",
       "skill": "Skills",
       "system": "System",
       "team": "Teams",
+      "telemetry": "Traces & diagnostics",
       "ttsKey": "TTS keys",
       "vector": "Vector store",
+      "workflow": "Workflows",
       "workspaceApproval": "Workspace approvals"
     },
     "clearCategory": "Clear this category",
@@ -630,6 +660,9 @@
       "title": "UI layout"
     }
   },
+  "overwriteSyncConfirm": "I understand this will overwrite data across all synced devices",
+  "overwriteSyncWarning": "Account Sync is active. Overwriting rows here will propagate to every device linked to this account.",
+  "restoreDeleted": "Restore previously deleted items",
   "strategyDuplicate": "Add as a duplicate (new id)",
   "strategyOverwrite": "Overwrite the local row",
   "strategySkip": "Skip the import row",
@@ -889,5 +922,7 @@
       "cancelled": "Cancelled"
     },
     "importing": "Importing backup…"
-  }
+  },
+  "applyingProgress": "Applying backup… ({count} records processed)",
+  "partialRestoreWarning": "Earlier sections were already written before this failure. Re-running with Skip keeps committed items and restores the remaining ones."
 }

@@ -82,4 +82,25 @@ describe("encryptBackupPackage / decryptBackupPackage", () => {
     const env = await encryptBackupPackage(SAMPLE_PLAINTEXT, "p", MANIFEST)
     expect(env.checksum).toBe(await sha256Hex(SAMPLE_PLAINTEXT))
   })
+
+  it("round-trips multi-chunk payloads via the browser chunked btoa path", async () => {
+    const bigPayload = JSON.stringify({ data: "你好世界-".repeat(12_000) })
+    const origBuffer = globalThis.Buffer
+    Object.defineProperty(globalThis, "Buffer", {
+      configurable: true,
+      writable: true,
+      value: undefined,
+    })
+    try {
+      const env = await encryptBackupPackage(bigPayload, "chunk-pass", MANIFEST)
+      const recovered = await decryptBackupPackage(env, "chunk-pass")
+      expect(recovered).toBe(bigPayload)
+    } finally {
+      Object.defineProperty(globalThis, "Buffer", {
+        configurable: true,
+        writable: true,
+        value: origBuffer,
+      })
+    }
+  })
 })

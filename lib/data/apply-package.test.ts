@@ -635,6 +635,42 @@ describe("sessions slice", () => {
   })
 })
 
+describe("restore transaction", () => {
+  // Dexie keeps a transaction's zone across native awaits only for a bounded
+  // run of microtasks after its last Dexie promise. A package with one kind
+  // of data awaits every other section as an async no-op; before the restore
+  // renewed the zone between sections, the writes after that run left the
+  // transaction and IndexedDB committed it early (PrematureCommitError), with
+  // the project copy already written.
+  it.each(["duplicate", "overwrite"] as const)(
+    "applies a package with only a project in one transaction (%s)",
+    async (mergeStrategy) => {
+      const db = getDb()
+      const project = {
+        id: "p1",
+        name: "Project",
+        roots: [],
+        knowledgeBase: [],
+        sessionIds: [],
+        sessionCount: 0,
+        messageCount: 0,
+        createdAt: new Date(1),
+        updatedAt: new Date(1),
+        lastAccessedAt: new Date(1),
+      }
+      await db.projects.put(project as never)
+      await expect(
+        applyBackupPackage(
+          pkg({ projects: [{ ...project, name: "Imported" }] } as unknown as BackupPayloadV3),
+          { mergeStrategy, includeSessions: true, includeApiKey: false }
+        )
+      ).resolves.toBeDefined()
+      const names = (await db.projects.toArray()).map((row) => row.name).sort()
+      expect(names).toEqual(mergeStrategy === "duplicate" ? ["Imported", "Project"] : ["Imported"])
+    }
+  )
+})
+
 describe("video generation jobs (ADR-0205)", () => {
   const job = (id: string, sessionId?: string) => ({
     id,
@@ -1025,6 +1061,14 @@ describe("applyBackupPackage — plugins domain", () => {
 describe("applyBackupPackage — twin tables", () => {
   function twinSnapshot(): BackupPayloadV3 {
     return {
+      twins: [
+        {
+          id: "twin_alice",
+          name: "Alice Twin",
+          createdAt: 1,
+          updatedAt: 2,
+        },
+      ],
       twinSources: [
         {
           id: "tsrc_1",
@@ -1107,12 +1151,15 @@ describe("applyBackupPackage — twin tables", () => {
       { projectMcp: async () => [] }
     )
 
+    expect(await db.twins.toArray()).toHaveLength(1)
+    expect((await db.twins.get("twin_alice"))?.name).toBe("Alice Twin")
     expect(await db.twinSources.toArray()).toHaveLength(1)
     expect(await db.twinChunks.toArray()).toHaveLength(1)
     expect((await db.twinProfile.get("twin_alice"))?.twinId).toBe("twin_alice")
     expect(await db.twinDrafts.toArray()).toHaveLength(1)
     expect(await db.twinJobs.toArray()).toHaveLength(1)
 
+    expect(summary.added.twins).toBe(1)
     expect(summary.added.twinSources).toBe(1)
     expect(summary.added.twinChunks).toBe(1)
     expect(summary.added.twinProfile).toBe(1)
@@ -1120,9 +1167,48 @@ describe("applyBackupPackage — twin tables", () => {
     expect(summary.added.twinJobs).toBe(1)
   })
 
-  it("twin profile uses overwrite-by-id even with duplicate strategy", async () => {
+  it("remaps child twinId references when duplicating a colliding parent twin", async () => {
     const db = getDb()
-    // Pre-existing profile for the same twin.
+    await db.twins.put({
+      id: "twin_alice",
+      name: "Local Alice",
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    await db.twinProfile.put({
+      id: "twin_alice",
+      twinId: "twin_alice",
+      styleSamples: [],
+      playbooks: [],
+      entities: [],
+      decisions: [],
+      voiceSummary: "LOCAL",
+      updatedAt: 1,
+    })
+
+    const summary = await applyBackupPackage(
+      pkg(twinSnapshot()),
+      { mergeStrategy: "duplicate", includeSessions: false, includeApiKey: false },
+      { projectMcp: async () => [] }
+    )
+
+    const twins = await db.twins.toArray()
+    expect(twins).toHaveLength(2)
+    const duplicated = twins.find((t) => t.id !== "twin_alice")!
+    expect(duplicated.name).toBe("Alice Twin")
+    // Existing twin profile is untouched; duplicated twin gets its own profile & children.
+    expect((await db.twinProfile.get("twin_alice"))?.voiceSummary).toBe("LOCAL")
+    expect((await db.twinProfile.get(duplicated.id))?.twinId).toBe(duplicated.id)
+    expect((await db.twinSources.toArray())[0]?.twinId).toBe(duplicated.id)
+    expect((await db.twinChunks.toArray())[0]?.twinId).toBe(duplicated.id)
+    expect((await db.twinDrafts.toArray())[0]?.twinId).toBe(duplicated.id)
+    expect((await db.twinJobs.toArray())[0]?.twinId).toBe(duplicated.id)
+    expect(summary.added.twins).toBe(1)
+  })
+
+  it("twin profile uses overwrite-by-id even with duplicate strategy when parent twins is absent", async () => {
+    const db = getDb()
+    // Pre-existing profile for the same twin (legacy package without `twins`).
     await db.twinProfile.put({
       id: "twin_alice",
       twinId: "twin_alice",
@@ -1133,8 +1219,10 @@ describe("applyBackupPackage — twin tables", () => {
       voiceSummary: "OLD",
       updatedAt: 1,
     })
+    const legacy = twinSnapshot()
+    delete legacy.twins
     await applyBackupPackage(
-      pkg(twinSnapshot()),
+      pkg(legacy),
       { mergeStrategy: "duplicate", includeSessions: false, includeApiKey: false },
       { projectMcp: async () => [] }
     )
@@ -2430,5 +2518,52 @@ describe("Artifact Apps (ADR-0261)", () => {
       "pub2",
     ])
     expect(summary.overwritten).toMatchObject({ artifactAppData: 2, artifactAppDataSnapshots: 1 })
+  })
+
+  it("respects Account Sync tombstones under 'skip' unless restoreDeleted is enabled (Q9)", async () => {
+    const db = getDb()
+    await db.syncFieldClocks.put({
+      table: "sessions",
+      rowId: "s-deleted-remotely",
+      fields: {},
+      tombstone: "0000000010000000dev_" + "A".repeat(26),
+    })
+    const backup = pkg({
+      sessions: [
+        {
+          id: "s-deleted-remotely",
+          title: "Old Deleted Chat",
+          createdAt: 1,
+          updatedAt: 2,
+        } as never,
+        {
+          id: "s-brand-new",
+          title: "Alive Chat",
+          createdAt: 1,
+          updatedAt: 2,
+        } as never,
+      ],
+    })
+    const skippedSummary = await applyBackupPackage(backup, {
+      mergeStrategy: "skip",
+      includeSessions: true,
+      includeApiKey: false,
+    })
+    expect(await db.sessions.get("s-deleted-remotely")).toBeUndefined()
+    expect(await db.sessions.get("s-brand-new")).toMatchObject({ title: "Alive Chat" })
+    expect(skippedSummary.skipped.sessions).toBe(1)
+    expect(skippedSummary.added.sessions).toBe(1)
+
+    // With restoreDeleted: true, the tombstoned session IS resurrected.
+    const resurrectedSummary = await applyBackupPackage(backup, {
+      mergeStrategy: "skip",
+      includeSessions: true,
+      includeApiKey: false,
+      restoreDeleted: true,
+    })
+    expect(await db.sessions.get("s-deleted-remotely")).toMatchObject({
+      title: "Old Deleted Chat",
+    })
+    expect(resurrectedSummary.added.sessions).toBe(1)
   })
 })

@@ -9,9 +9,27 @@ jest.mock("@/lib/tauri", () => ({
 }))
 
 const exportBatchMock = jest.fn()
-jest.mock("@/lib/export/batch/batch-export", () => ({
-  exportBatch: (args: unknown) => exportBatchMock(args),
-}))
+jest.mock("@/lib/export/batch/batch-export", () => {
+  class BatchExportCancelledError extends Error {
+    constructor() {
+      super("Batch export cancelled")
+      this.name = "BatchExportCancelledError"
+    }
+  }
+  class BatchExportEmptyError extends Error {
+    readonly skippedSessions: unknown[]
+    constructor(skippedSessions: unknown[] = []) {
+      super("No exportable messages")
+      this.name = "BatchExportEmptyError"
+      this.skippedSessions = skippedSessions
+    }
+  }
+  return {
+    exportBatch: (args: unknown) => exportBatchMock(args),
+    BatchExportCancelledError,
+    BatchExportEmptyError,
+  }
+})
 
 // The platform write is delegated to the unified saver; mock it so these tests
 // focus on the hook's orchestration + result shaping.
@@ -48,19 +66,27 @@ const baseArgs = (): { sessions: unknown[]; format: "markdown" } => ({
 describe("useBatchExport", () => {
   it("saves the ZIP and returns outcome + count on success", async () => {
     const blob = fakeBlob()
-    exportBatchMock.mockResolvedValueOnce({ filename: "out.zip", blob, exportedCount: 2 })
+    exportBatchMock.mockResolvedValueOnce({
+      filename: "out.zip",
+      blob,
+      exportedCount: 2,
+      skippedSessions: [],
+    })
     const { result } = renderHook(() => useBatchExport())
     let res: unknown
     await act(async () => {
       res = await result.current.run(baseArgs() as never)
     })
-    expect(saveExportMock).toHaveBeenCalledWith({
-      filename: "out.zip",
-      data: blob,
-      mimeType: "application/zip",
-      filters: [{ name: "ZIP", extensions: ["zip"] }],
-    })
-    expect(res).toEqual({ outcome: SAVED, exportedCount: 2 })
+    expect(saveExportMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filename: "out.zip",
+        data: blob,
+        mimeType: "application/zip",
+        filters: [{ name: "ZIP", extensions: ["zip"] }],
+        shouldContinue: expect.any(Function),
+      })
+    )
+    expect(res).toEqual({ outcome: SAVED, exportedCount: 2, skippedSessions: [] })
   })
 
   it("reports exportedCount 0 when the save was cancelled", async () => {
@@ -68,6 +94,7 @@ describe("useBatchExport", () => {
       filename: "out.zip",
       blob: fakeBlob(),
       exportedCount: 3,
+      skippedSessions: [],
     })
     saveExportMock.mockResolvedValueOnce({ kind: "cancelled" })
     const { result } = renderHook(() => useBatchExport())
@@ -75,7 +102,11 @@ describe("useBatchExport", () => {
     await act(async () => {
       res = await result.current.run(baseArgs() as never)
     })
-    expect(res).toEqual({ outcome: { kind: "cancelled" }, exportedCount: 0 })
+    expect(res).toEqual({
+      outcome: { kind: "cancelled" },
+      exportedCount: 0,
+      skippedSessions: [],
+    })
   })
 
   it("propagates exportBatch errors as an error outcome", async () => {
@@ -85,7 +116,11 @@ describe("useBatchExport", () => {
     await act(async () => {
       res = await result.current.run(baseArgs() as never)
     })
-    expect(res).toEqual({ outcome: { kind: "error", message: "kaboom" }, exportedCount: 0 })
+    expect(res).toEqual({
+      outcome: { kind: "error", message: "kaboom" },
+      exportedCount: 0,
+      skippedSessions: [],
+    })
   })
 
   it("non-Error throws are stringified", async () => {
@@ -95,7 +130,11 @@ describe("useBatchExport", () => {
     await act(async () => {
       res = await result.current.run(baseArgs() as never)
     })
-    expect(res).toEqual({ outcome: { kind: "error", message: "oops" }, exportedCount: 0 })
+    expect(res).toEqual({
+      outcome: { kind: "error", message: "oops" },
+      exportedCount: 0,
+      skippedSessions: [],
+    })
   })
 
   it("busy/progress lifecycle", async () => {

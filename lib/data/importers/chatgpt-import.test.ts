@@ -110,4 +110,32 @@ describe("parseChatGPT", () => {
     const out = await parseChatGPT(noCurrent as never, {})
     expect(out[0].messages.length).toBeGreaterThan(0)
   })
+
+  it("mints deterministic IDs across re-imports and warns about omitted alternate branches (F5)", async () => {
+    const withBranch = [
+      {
+        ...SAMPLE[0],
+        id: "chatgpt-conv-1",
+        mapping: {
+          ...SAMPLE[0].mapping,
+          n2_alt: {
+            id: "n2_alt",
+            parent: "n1",
+            children: [],
+            message: {
+              id: "n2_alt",
+              create_time: 1_700_000_002,
+              author: { role: "assistant" },
+              content: { content_type: "text", parts: ["Alternate answer"] },
+            },
+          },
+        },
+      },
+    ]
+    const first = await parseChatGPT(withBranch as never, {})
+    const second = await parseChatGPT(withBranch as never, {})
+    expect(first[0].session.id).toBe(second[0].session.id)
+    expect(first[0].messages.map((m) => m.id)).toEqual(second[0].messages.map((m) => m.id))
+    expect(first[0].warnings).toEqual([{ code: "branches-omitted", count: 1 }])
+  })
 })

@@ -85,3 +85,18 @@ it("allows technical payload keys to wrap inside narrow grid columns", () => {
   render(<PayloadRowCounts payload={payload({ localStorageSnapshots: { theme: "x" } as never })} />)
   expect(screen.getByRole("list")).toHaveClass("[overflow-wrap:anywhere]")
 })
+
+it("renders streaming sectionCounts when the payload is not buffered in memory", () => {
+  render(
+    <ImportPreview
+      pkg={pkg()}
+      sectionCounts={{ sessions: 42, messages: 12500, localStorageSnapshots: 3 }}
+    />
+  )
+  const sessionsRow = screen.getByText("sessions:").closest("li")!
+  const messagesRow = screen.getByText("messages:").closest("li")!
+  const snapshotsRow = screen.getByText("localStorageSnapshots:").closest("li")!
+  expect(within(sessionsRow).getByText("42")).toBeInTheDocument()
+  expect(within(messagesRow).getByText("12500")).toBeInTheDocument()
+  expect(within(snapshotsRow).getByText("3")).toBeInTheDocument()
+})

@@ -160,6 +160,7 @@ describe("useChatImport", () => {
       await result.current.pickFile()
     })
     expect(pickAndReadFilesMock).toHaveBeenCalledWith({
+      multiple: true,
       filters: [{ name: "Chat export", extensions: ["json", "zip", "jsonl"] }],
     })
   })
@@ -168,13 +169,26 @@ describe("useChatImport", () => {
     // The old flow did `JSON.parse(raw)` before dispatch, so a non-JSON export
     // could never reach an importer even when one was registered for it.
     pickAndReadFilesMock.mockResolvedValueOnce([{ content: "not json at all" }])
-    importChatExportMock.mockResolvedValueOnce({ format: "acme:txt", conversations: [] })
+    importChatExportMock.mockResolvedValueOnce({
+      format: "acme:txt",
+      conversations: [{ session: { id: "s1", title: "Log" }, messages: [{ id: "m1" }] }],
+    })
     const { result } = renderHook(() => useChatImport())
     await act(async () => {
       await result.current.pickFile()
     })
     expect(importChatExportMock).toHaveBeenCalledWith("not json at all")
     expect(result.current.state.status).toBe("preview")
+  })
+
+  it("rejects empty conversions instead of allowing 0/0 preview/success (F27)", async () => {
+    pickAndReadFilesMock.mockResolvedValueOnce([{ content: '{"empty":true}' }])
+    importChatExportMock.mockResolvedValueOnce({ format: "claude", conversations: [] })
+    const { result } = renderHook(() => useChatImport())
+    await act(async () => {
+      await result.current.pickFile()
+    })
+    expect(result.current.state).toMatchObject({ status: "error", rejection: "empty" })
   })
 
   it("carries a typed rejection so the dialog can name the right flow", async () => {

@@ -1,7 +1,7 @@
 /** Portable source metadata and bounded binary records shared by v3 and v4 backups. */
 import { readBlobAsArrayBuffer } from "@cognia/ocr/blob-utils"
 import { readAttachmentExtractedContent } from "@cognia/agent-config-types/attachment"
-import { getDb } from "@/lib/db/schema"
+import { getDb, type CogniaDB } from "@/lib/db/schema"
 import {
   checkSessionAssetQuota,
   hashSessionAssetSource,
@@ -60,11 +60,22 @@ async function* encodeSourceChunks(
 export async function* exportMessageMediaRecords(
   sessionIds: ReadonlySet<string>,
   chunkBytes = 48 * 1024,
-  extraHashes: Iterable<string> = []
+  extraHashes: Iterable<string> = [],
+  options: {
+    db?: CogniaDB
+    /**
+     * Media hashes already collected from the exact exported messages snapshot.
+     * When provided, avoids re-scanning live `db.messages` (preventing cross-time
+     * skew between exported messages and exported media bytes).
+     */
+    messageMediaHashes?: Iterable<string>
+  } = {}
 ): AsyncIterable<MessageMediaBackupRecord> {
-  const db = getDb()
+  const db = options.db ?? getDb()
   const hashes = new Set<string>()
-  if (sessionIds.size) {
+  if (options.messageMediaHashes !== undefined) {
+    for (const hash of options.messageMediaHashes) hashes.add(hash)
+  } else if (sessionIds.size) {
     await db.messages
       .where("sessionId")
       .anyOf([...sessionIds])
@@ -119,9 +130,9 @@ export async function* exportMessageMediaRecords(
 /** Every referenced original must exist; an incomplete backup is an error. */
 export async function* exportSessionAssetRecords(
   sessionIds: ReadonlySet<string>,
-  chunkBytes = 48 * 1024
+  chunkBytes = 48 * 1024,
+  db: CogniaDB = getDb()
 ): AsyncIterable<SessionAssetBackupRecord> {
-  const db = getDb()
   const refs = await db.messageMediaRefs.filter((row) => !!row.sessionAsset).toArray()
   const assets = refs.flatMap((row) =>
     row.sessionAsset && sessionIds.has(row.sessionId) ? [row.sessionAsset] : []
@@ -370,13 +381,13 @@ export async function prepareMessageMediaBackup(
   })
 }
 
-/** Caller owns the transaction containing sessions, media and references. */
+/** Caller owns the transaction containing sessions, media, references and memory tables. */
 export async function restoreSessionAssetBackup(
   prepared: PreparedSessionAssetBackup,
   sessionMapping: ReadonlyMap<string, string>,
-  strategy: "skip" | "overwrite" | "duplicate"
+  strategy: "skip" | "overwrite" | "duplicate",
+  db: CogniaDB = getDb()
 ): Promise<void> {
-  const db = getDb()
   const refs = await db.messageMediaRefs.filter((row) => !!row.sessionAsset).toArray()
   const combined = new Map(refs.map((row) => [row.messageId, row.sessionAsset!]))
   const writes: SessionAsset[] = []
@@ -444,8 +455,7 @@ export async function restoreSessionAssetBackup(
  * pin or Files-owned upload, or a Digital Twin source's kept original. Their
  * bytes travel with the core data the owners belong to.
  */
-export async function listOwnedMediaHashes(): Promise<string[]> {
-  const db = getDb()
+export async function listOwnedMediaHashes(db: CogniaDB = getDb()): Promise<string[]> {
   const [library, twin] = await Promise.all([
     db.messageMediaRefs.where("messageId").startsWith(LIBRARY_OWNER_PREFIX).toArray(),
     db.messageMediaRefs.where("messageId").startsWith(TWIN_SOURCE_OWNER_PREFIX).toArray(),
@@ -511,10 +521,10 @@ export function prepareLibraryAssets(input: SessionAsset[] | undefined): Session
  */
 export async function restoreLibraryAssets(
   assets: readonly SessionAsset[],
-  strategy: "skip" | "overwrite" | "duplicate"
+  strategy: "skip" | "overwrite" | "duplicate",
+  db: CogniaDB = getDb()
 ): Promise<number> {
   if (assets.length === 0) return 0
-  const db = getDb()
   const refs = await db.messageMediaRefs.filter((row) => !!row.sessionAsset).toArray()
   const combined = new Map(refs.map((row) => [row.messageId, row.sessionAsset!]))
   let written = 0

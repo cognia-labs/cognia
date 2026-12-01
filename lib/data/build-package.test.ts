@@ -631,6 +631,12 @@ describe("buildBackupPackage — localStorage snapshots", () => {
 describe("buildBackupPackage — twin tables", () => {
   it("captures every twin table in the payload", async () => {
     const db = getDb()
+    await db.twins.put({
+      id: "twin_alice",
+      name: "Alice Twin",
+      createdAt: 1,
+      updatedAt: 2,
+    })
     await db.twinSources.put({
       id: "tsrc_1",
       twinId: "twin_alice",
@@ -698,6 +704,8 @@ describe("buildBackupPackage — twin tables", () => {
       { storage: null }
     )
 
+    expect(pkg.payload.twins).toHaveLength(1)
+    expect(pkg.payload.twins?.[0].id).toBe("twin_alice")
     expect(pkg.payload.twinSources).toHaveLength(1)
     expect(pkg.payload.twinSources?.[0].id).toBe("tsrc_1")
     expect(pkg.payload.twinChunks).toHaveLength(1)
@@ -713,11 +721,42 @@ describe("buildBackupPackage — twin tables", () => {
       { includeSessions: false, includeApiKey: false },
       { storage: null }
     )
+    expect(pkg.payload.twins).toEqual([])
     expect(pkg.payload.twinSources).toEqual([])
     expect(pkg.payload.twinChunks).toEqual([])
     expect(pkg.payload.twinProfile).toEqual([])
     expect(pkg.payload.twinDrafts).toEqual([])
     expect(pkg.payload.twinJobs).toEqual([])
+  })
+
+  it("skips reading excluded domains when includeCoreData/includePlugins/includeSettings are false", async () => {
+    const db = getDb()
+    const charsSpy = jest.spyOn(db.characters, "toCollection")
+    const pluginsSpy = jest.spyOn(db.plugins, "toCollection")
+    const twinsSpy = jest.spyOn(db.twins, "toCollection")
+    try {
+      const pkg = await buildBackupPackage(
+        {
+          includeSessions: false,
+          includeApiKey: false,
+          includeCoreData: false,
+          includePlugins: false,
+          includeSettings: false,
+          includeLocalStorage: false,
+        },
+        { storage: null }
+      )
+      expect(charsSpy).not.toHaveBeenCalled()
+      expect(pluginsSpy).not.toHaveBeenCalled()
+      expect(twinsSpy).not.toHaveBeenCalled()
+      expect(pkg.payload.twins).toBeUndefined()
+      expect(pkg.payload.settings).toBeUndefined()
+      expect(pkg.payload.plugins).toBeUndefined()
+    } finally {
+      charsSpy.mockRestore()
+      pluginsSpy.mockRestore()
+      twinsSpy.mockRestore()
+    }
   })
 })
 

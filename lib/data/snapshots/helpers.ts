@@ -9,8 +9,18 @@
 // calls; tests pass a fake `SnapshotStorage` and assert on the resulting
 // internal map.
 
+import { flushPendingPersistWrites, invalidatePendingPersistWrites } from "@/stores/persist-storage"
 import type { ImportMergeStrategy } from "./../types"
 import type { LocalStorageSnapshot, SnapshotEnv, SnapshotModule, SnapshotStorage } from "./types"
+
+function isBrowserLocalStorage(storage: SnapshotStorage): boolean {
+  if (typeof window === "undefined") return false
+  try {
+    return storage === window.localStorage
+  } catch {
+    return false
+  }
+}
 
 export interface ReadAllResult {
   /** Snapshots successfully captured, keyed by persist name. */
@@ -24,6 +34,7 @@ export function readAllSnapshots(
   modules: ReadonlyArray<SnapshotModule>,
   env: SnapshotEnv
 ): ReadAllResult {
+  if (isBrowserLocalStorage(env.storage)) flushPendingPersistWrites()
   const snapshots: Record<string, LocalStorageSnapshot> = {}
   const missing: string[] = []
   for (const mod of modules) {
@@ -63,6 +74,7 @@ export function writeAllSnapshots(
   const written: string[] = []
   const skipped: string[] = []
   const errors: { key: string; error: string }[] = []
+  const isLocal = isBrowserLocalStorage(env.storage)
   const byKey = new Map<string, SnapshotModule>(modules.map((m) => [m.key, m]))
   for (const [key, snap] of Object.entries(payload)) {
     const mod = byKey.get(key)
@@ -71,6 +83,7 @@ export function writeAllSnapshots(
       continue
     }
     try {
+      if (isLocal) invalidatePendingPersistWrites(key)
       mod.write(snap, strategy, env)
       written.push(key)
     } catch (err) {
@@ -94,12 +107,14 @@ export function restoreFromPreSnap(
   env: SnapshotEnv,
   removeMissingKeys = true
 ): { restored: string[]; cleared: string[] } {
+  const isLocal = isBrowserLocalStorage(env.storage)
   const restored: string[] = []
   const cleared: string[] = []
   for (const mod of modules) {
     const prev = preSnap[mod.key]
     if (prev) {
       try {
+        if (isLocal) invalidatePendingPersistWrites(mod.key)
         // Restore ALWAYS overwrites — we want the key in lockstep with
         // pre-import state, regardless of the user's chosen merge strategy.
         mod.write(prev, "overwrite", env)
@@ -113,6 +128,7 @@ export function restoreFromPreSnap(
     }
     if (removeMissingKeys) {
       try {
+        if (isLocal) invalidatePendingPersistWrites(mod.key)
         env.storage.removeItem(mod.key)
         cleared.push(mod.key)
       } catch (err) {
