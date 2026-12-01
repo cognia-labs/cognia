@@ -492,3 +492,47 @@ test("fail_fast under concurrency stops unstarted commands and cancels slow sibl
   assert.equal(result.results[2].status, "not_executed")
   assert.ok(result.pending.includes("third-unstarted"))
 })
+
+test("denial under max_concurrency > 1 skips queued approvals instead of prompting for unexecuted checks", async () => {
+  const { budget } = fixture()
+  const authorizedCommands: string[] = []
+  const batch = createVerificationBatchTool({
+    cwd: os.tmpdir(),
+    verificationBudget: budget,
+    authorizeVerificationCommand: async (args) => {
+      const cmd = (args as { command: string }).command
+      authorizedCommands.push(cmd)
+      if (cmd.includes("deny-me")) {
+        await new Promise((r) => setTimeout(r, 15))
+        throw new Error("Permission denied by user")
+      }
+      return args
+    },
+  })
+  const result = decode(
+    await batch.handler({
+      max_concurrency: 2,
+      commands: [
+        { label: "first-denied", command: "echo deny-me" },
+        { label: "second-queued", command: "echo second" },
+        { label: "third-unstarted", command: "echo third" },
+      ],
+    })
+  )
+  assert.deepEqual(
+    authorizedCommands,
+    ["echo deny-me"],
+    "queued commands must not invoke authorization after an earlier command is denied"
+  )
+  assert.equal(result.conclusion, "incomplete")
+  assert.equal(result.reason, "command_denied")
+  assert.deepEqual(
+    result.results.map((r: { label: string; status: string }) => [r.label, r.status]),
+    [
+      ["first-denied", "denied"],
+      ["second-queued", "not_executed"],
+      ["third-unstarted", "not_executed"],
+    ]
+  )
+  assert.deepEqual(result.pending, ["second-queued", "third-unstarted"])
+})

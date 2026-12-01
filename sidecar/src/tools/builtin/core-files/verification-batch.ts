@@ -128,6 +128,14 @@ class VerificationInvalidCommandError extends Error {
   }
 }
 
+/** Sentinel error when a queued approval is skipped because the batch already stopped. */
+class VerificationBatchStoppedError extends Error {
+  constructor() {
+    super("Verification batch already stopped")
+    this.name = "VerificationBatchStoppedError"
+  }
+}
+
 function resultText(result: ToolResult): string {
   return result.content
     .filter((block): block is { type: "text"; text: string } => block.type === "text")
@@ -292,6 +300,10 @@ export function createVerificationBatchTool(context: CoreFileToolContext) {
             const abort = () => reject(signal.reason ?? new Error("Verification batch interrupted"))
             if (signal.aborted) {
               abort()
+              return
+            }
+            if (stopped) {
+              reject(new VerificationBatchStoppedError())
               return
             }
             signal.addEventListener("abort", abort, { once: true })
@@ -496,8 +508,11 @@ export function createVerificationBatchTool(context: CoreFileToolContext) {
               reason: message,
             }
             stopBatch("batch_deadline_elapsed", "batch_deadline_elapsed")
-          } else if (failFastAbort.signal.aborted) {
-            // Left undefined so it becomes `not_executed` with the fail_fast reason.
+          } else if (
+            error instanceof VerificationBatchStoppedError ||
+            failFastAbort.signal.aborted
+          ) {
+            // Left undefined so it becomes `not_executed` with the batch stop reason.
             return
           } else if (error instanceof VerificationInvalidCommandError) {
             resultsByIndex[index] = {
