@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { mkdtempSync, readFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import type { HookEnvelope, PluginHookFrame } from "./kernel/types.ts"
@@ -299,4 +299,28 @@ test("hook output carrying PII is refused before it reaches the model", async ()
   assert.deepEqual(await hooks.preToolUse({ toolName: "x", input: {} }), {
     deny: HOOK_PII_BLOCK_REASON,
   })
+})
+
+test("workspaceSnapshot injects a budgeted startup/resume summary via SessionStart even without user hooks", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ai-sdk-snap-"))
+  writeFileSync(join(dir, "package.json"), "{}")
+  const hooks = createAiSdkSettingsHooks(
+    undefined,
+    session({
+      cwd: dir,
+      workspaceSnapshot: {
+        enabled: true,
+        maxChars: 500,
+        runGit: async (_cwd: string, args: string[]) =>
+          args.includes("--abbrev-ref") ? "main" : args.includes("--short") ? "1234567" : "",
+      },
+    })
+  )
+  assert.ok(hooks)
+  assert.equal(hooks!.has("SessionStart"), true)
+  const startup = await hooks!.sessionStart("startup")
+  assert.match(startup.additionalContext ?? "", /Workspace startup snapshot \(startup:/)
+  assert.match(startup.additionalContext ?? "", /branch=main head=1234567 dirty=0/)
+  const resumed = await hooks!.sessionStart("resume")
+  assert.match(resumed.additionalContext ?? "", /Workspace startup snapshot \(resume:/)
 })

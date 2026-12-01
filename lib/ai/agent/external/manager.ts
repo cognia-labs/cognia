@@ -2142,12 +2142,29 @@ export class ExternalAgentManager {
     if (!adapter) throw new Error("Agent is not connected")
     if (surface.write.kind === "config-option") {
       if (!adapter.setConfigOption) throw new Error("Agent does not support config options")
-      await adapter.setConfigOption(sessionId, surface.write.optionId, modelId)
+      try {
+        const updated = await adapter.setConfigOption(sessionId, surface.write.optionId, modelId)
+        this.assertModelLanded(updated, modelId)
+        const tracked = this.instances.get(agentId)?.sessions.get(sessionId)
+        if (tracked) {
+          tracked.metadata = { ...(tracked.metadata ?? {}), selectedModel: modelId }
+        }
+      } catch (error) {
+        throw modelRefusedError(modelId, error)
+      }
       return
     }
     if (surface.write.kind === "session-model") {
       if (!adapter.setSessionModel) throw new Error("Agent does not support model selection")
-      await adapter.setSessionModel(sessionId, modelId)
+      try {
+        await adapter.setSessionModel(sessionId, modelId)
+        const tracked = this.instances.get(agentId)?.sessions.get(sessionId)
+        if (tracked) {
+          tracked.metadata = { ...(tracked.metadata ?? {}), selectedModel: modelId }
+        }
+      } catch (error) {
+        throw modelRefusedError(modelId, error)
+      }
       return
     }
     // No session yet: the caller records the choice on the conversation and

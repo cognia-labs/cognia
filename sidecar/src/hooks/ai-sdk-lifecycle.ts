@@ -30,6 +30,10 @@ import type {
 import { runSettingsHookEvent } from "./settings-event.ts"
 import type { HookDecision, HookDeps, HookInput, HooksConfig } from "./kernel/types.ts"
 import { groupsForEvent } from "./run-groups.ts"
+import {
+  buildWorkspaceStartupSnapshot,
+  type WorkspaceSnapshotOptions,
+} from "../shared/workspace-snapshot.ts"
 
 /** The events this rail fires. */
 export const AI_SDK_HOOK_EVENTS = [
@@ -72,6 +76,15 @@ export interface AiSdkHookSession extends HookDeps {
   sdkSessionId: string
   /** The session's permission mode as of the event (it can change mid-session). */
   permissionMode: () => string | undefined
+  /**
+   * Optional budgeted dynamic workspace snapshot injected via `SessionStart`
+   * (only when enabled for repo-exploration sessions; keeps cached system prompt intact).
+   */
+  workspaceSnapshot?:
+    | (Pick<WorkspaceSnapshotOptions, "maxChars" | "timeoutMs" | "runGit"> & {
+        enabled?: boolean | undefined
+      })
+    | undefined
 }
 
 function textOf(value: unknown): string | undefined {
@@ -86,18 +99,20 @@ export function createAiSdkSettingsHooks(
   hooksConfig: HooksConfig | null | undefined,
   session: AiSdkHookSession
 ): AiSdkSettingsHooks | null {
-  if (!hooksConfig || typeof hooksConfig !== "object") return null
+  const snapshotEnabled = session.workspaceSnapshot?.enabled === true
   const configured = new Set<AiSdkHookEvent>(
-    AI_SDK_HOOK_EVENTS.filter((event) => groupsForEvent(hooksConfig, event).length > 0)
+    hooksConfig && typeof hooksConfig === "object"
+      ? AI_SDK_HOOK_EVENTS.filter((event) => groupsForEvent(hooksConfig, event).length > 0)
+      : []
   )
-  if (configured.size === 0) return null
+  if (configured.size === 0 && !snapshotEnabled) return null
 
   const fire = async (
     event: AiSdkHookEvent,
     fields: Record<string, unknown>,
     signal?: AbortSignal
   ): Promise<HookDecision | null> => {
-    if (!configured.has(event)) return null
+    if (!configured.has(event) || !hooksConfig) return null
     const mode = session.permissionMode()
     const input: HookInput = {
       hook_event_name: event,
@@ -121,7 +136,7 @@ export function createAiSdkSettingsHooks(
   }
 
   return {
-    has: (event) => configured.has(event),
+    has: (event) => configured.has(event) || (event === "SessionStart" && snapshotEnabled),
 
     async userPromptSubmit(prompt, signal) {
       const decision = await fire("UserPromptSubmit", { prompt }, signal)
@@ -168,8 +183,21 @@ export function createAiSdkSettingsHooks(
     },
 
     async sessionStart(source, signal) {
+      const parts: string[] = []
+      if (snapshotEnabled) {
+        const snap = await buildWorkspaceStartupSnapshot(session.cwd, {
+          source,
+          maxChars: session.workspaceSnapshot?.maxChars,
+          timeoutMs: session.workspaceSnapshot?.timeoutMs,
+          runGit: session.workspaceSnapshot?.runGit,
+          signal,
+        })
+        if (snap?.text) parts.push(snap.text)
+      }
       const decision = await fire("SessionStart", { source }, signal)
-      const additionalContext = textOf(decision?.additionalContext)
+      const hookContext = textOf(decision?.additionalContext)
+      if (hookContext) parts.push(hookContext)
+      const additionalContext = parts.join("\n\n")
       return additionalContext ? { additionalContext } : {}
     },
 
