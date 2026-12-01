@@ -265,6 +265,25 @@ export function describeToolResult(part: ToolPartLike): ToolResultDescriptor | n
   if (name === "bash" || name === "shell") {
     return { kind: "lines", count: countLines(text), tone: "neutral" }
   }
+  if (name === "verification_batch") {
+    const verification = extractVerificationConclusion(text)
+    if (verification) {
+      const s = verification.summary
+      if (verification.conclusion === "failed") {
+        const preview = s ? `batch_failed (${s.failed}/${s.total} failed)` : "batch_failed"
+        return { kind: "error", preview, tone: "error" }
+      }
+      if (verification.conclusion === "incomplete") {
+        const suffix =
+          verification.pending.length > 0 ? `, ${verification.pending.length} pending` : ""
+        const preview = s
+          ? `incomplete (${s.passed}/${s.total} passed${suffix})`
+          : `incomplete${suffix ? ` (${verification.pending.length} pending)` : ""}`
+        return { kind: "error", preview, tone: "error" }
+      }
+      return { kind: "entries", count: s?.total ?? 1, tone: "neutral" }
+    }
+  }
 
   // Any other completed tool that produced output text still gets a size hint —
   // a raw line count — so *every* collapsed row shows some result体量, matching

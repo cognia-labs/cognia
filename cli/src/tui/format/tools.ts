@@ -8,6 +8,7 @@ import { truncateToWidth } from "../markdown/width"
 import type { Todo, ToolCell } from "../state/types"
 import { deriveSessionTasks } from "@/lib/chat/session-tasks"
 import { parseTodoInput } from "@/lib/chat/todos"
+import { extractVerificationConclusion } from "@/lib/chat/tool-result-summary"
 
 /** Tools whose input describes a file edit we render as a diff. */
 const DIFF_TOOLS = new Set(["edit", "write", "multi_edit", "multiedit", "str_replace", "create"])
@@ -76,6 +77,7 @@ const ICON_BY_NAME: Record<string, ToolIconKey> = {
   notebookedit: "notebook",
   bash: "terminal",
   shell: "terminal",
+  verification_batch: "terminal",
   grep: "search",
   search: "search",
   glob: "glob",
@@ -591,6 +593,23 @@ export function summarizeResult(result: unknown): ResultSize {
  */
 export function resultPreview(result: unknown, max = 60): string {
   if (result == null) return ""
+  const verification = extractVerificationConclusion(result)
+  if (verification) {
+    const s = verification.summary
+    const detail =
+      verification.conclusion === "passed"
+        ? s
+          ? `passed (${s.passed}/${s.total})`
+          : "passed"
+        : verification.conclusion === "failed"
+          ? s
+            ? `failed (${s.failed}/${s.total} failed)`
+            : "failed"
+          : s
+            ? `incomplete (${s.passed}/${s.total} passed${verification.pending.length > 0 ? `, ${verification.pending.length} pending` : ""})`
+            : `incomplete${verification.pending.length > 0 ? ` (${verification.pending.length} pending)` : ""}`
+    return detail.length > max ? detail.slice(0, max - 1) + "…" : detail
+  }
   const text = toolResultPreviewText(result)
   const line =
     text

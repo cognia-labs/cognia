@@ -293,4 +293,33 @@ describe("extractVerificationConclusion", () => {
     expect(extractVerificationConclusion("plain text")).toBeNull()
     expect(extractVerificationConclusion(JSON.stringify({ status: "other" }))).toBeNull()
   })
+
+  it("surfaces verification_batch failure/incomplete conclusions in describeToolResult", () => {
+    const failedPayload = JSON.stringify({
+      kind: "verification_batch",
+      toolStatus: "ok",
+      conclusion: "failed",
+      status: "batch_failed",
+      pending: [],
+      summary: { total: 2, passed: 1, failed: 1 },
+    })
+    expect(describeToolResult(tool("tool-verification_batch", { output: failedPayload }))).toEqual({
+      kind: "error",
+      preview: "batch_failed (1/2 failed)",
+      tone: "error",
+    })
+    const passedPayload = JSON.stringify({
+      kind: "verification_batch",
+      toolStatus: "ok",
+      conclusion: "passed",
+      status: "batch_passed",
+      pending: [],
+      summary: { total: 2, passed: 2, failed: 0 },
+    })
+    expect(describeToolResult(tool("tool-verification_batch", { output: passedPayload }))).toEqual({
+      kind: "entries",
+      count: 2,
+      tone: "neutral",
+    })
+  })
 })

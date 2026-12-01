@@ -396,3 +396,33 @@ describe("realCheckpointFs", () => {
     expect(realCheckpointFs.listDir(path.join(os.tmpdir(), "missing-cp-dir-xyz"))).toEqual([])
   })
 })
+
+describe("restoreVerified (version-checked rewind)", () => {
+  it("refuses to overwrite files modified after the checkpoint and restores untouched files", () => {
+    const fs = memFs()
+    fs.files.set("/proj/untouched.ts", "v0")
+    fs.files.set("/proj/edited.ts", "e0")
+    const store = createCheckpointStore({ home: "/home", fs })
+    store.openSegment("s1")
+    store.recordPreMutation("s1", "/proj/untouched.ts")
+    store.recordPreMutation("s1", "/proj/edited.ts")
+    fs.files.set("/proj/untouched.ts", "v1")
+    fs.files.set("/proj/edited.ts", "e1")
+    const cp = store.commitCheckpoint("s1", { cellCount: 1, label: "turn", ts: 1, seq: 1 })
+
+    // User subsequently edits `/proj/edited.ts` after the checkpoint committed.
+    fs.files.set("/proj/edited.ts", "user-manual-edit")
+
+    const report = store.restoreVerified(cp, { files: true, conversation: false })
+    expect(report.restored).toEqual(["/proj/untouched.ts"])
+    expect(report.conflicts).toHaveLength(1)
+    expect(report.conflicts[0]!.absPath).toBe("/proj/edited.ts")
+    expect(fs.read("/proj/untouched.ts")).toBe("v0")
+    expect(fs.read("/proj/edited.ts")).toBe("user-manual-edit")
+
+    // Explicit `force: true` overrides the conflict when requested.
+    const forced = store.restoreVerified(cp, { files: true, conversation: false }, { force: true })
+    expect(forced.conflicts).toEqual([])
+    expect(fs.read("/proj/edited.ts")).toBe("e0")
+  })
+})

@@ -608,3 +608,31 @@ it("includes alias read ranges, glob roots and generic actions", () => {
   expect(summarizeToolCall("list", { cwd: "src" })).toBe("src")
   expect(summarizeToolCall("custom", { action: "restart" })).toBe("restart")
 })
+
+it("renders verification_batch conclusions directly in resultPreview", () => {
+  expect(toolIconKey("verification_batch")).toBe("terminal")
+  expect(
+    resultPreview(
+      JSON.stringify({
+        kind: "verification_batch",
+        toolStatus: "ok",
+        conclusion: "failed",
+        status: "batch_failed",
+        pending: [],
+        summary: { total: 2, passed: 1, failed: 1 },
+      })
+    )
+  ).toBe("failed (1/2 failed)")
+  expect(
+    resultPreview(
+      JSON.stringify({
+        kind: "verification_batch",
+        toolStatus: "ok",
+        conclusion: "incomplete",
+        status: "incomplete",
+        pending: ["lint"],
+        summary: { total: 2, passed: 1, not_executed: 1 },
+      })
+    )
+  ).toBe("incomplete (1/2 passed, 1 pending)")
+})

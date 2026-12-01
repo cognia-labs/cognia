@@ -18,6 +18,7 @@
  * the durable record (shadows + meta) lives under
  * `<home>/checkpoints/<sessionId>/<segment>/`.
  */
+import { createHash } from "node:crypto"
 import nodeFs from "node:fs"
 import path from "node:path"
 
@@ -59,6 +60,27 @@ export interface ShadowRef {
    * path is removed, whole tree included.
    */
   before?: "file" | "absent" | "directory"
+  /**
+   * SHA-256 of the file's bytes at checkpoint commit time (`null` if absent),
+   * used by {@link CheckpointStore.restoreVerified} to detect subsequent user
+   * edits before overwriting or deleting on rewind.
+   */
+  afterSha256?: string | null
+}
+
+/** One path whose current disk content diverged from the committed checkpoint. */
+export interface CheckpointRestoreConflict {
+  absPath: string
+  expectedAfterSha256: string | null
+  actualSha256: string | null
+  reason: string
+}
+
+/** Per-path report from {@link CheckpointStore.restoreVerified}. */
+export interface CheckpointRestoreReport {
+  restored: string[]
+  conflicts: CheckpointRestoreConflict[]
+  skipped: string[]
 }
 
 /** A path the checkpoint could not snapshot, so a restore cannot bring it back. */
@@ -125,6 +147,16 @@ export interface CheckpointStore {
   listCheckpoints(sessionId: string): Checkpoint[]
   /** Restore a checkpoint's file effects. `scope.conversation` is ignored here. */
   restore(cp: Checkpoint, scope: RestoreScope): void
+  /**
+   * Version-checked restore: verifies each file's current bytes against the
+   * SHA-256 recorded at checkpoint commit time before overwriting or deleting,
+   * reporting any subsequent user edits as conflicts unless `force: true`.
+   */
+  restoreVerified(
+    cp: Checkpoint,
+    scope: RestoreScope,
+    opts?: { force?: boolean }
+  ): CheckpointRestoreReport
 }
 
 /** In-memory state for one open segment. */
@@ -271,8 +303,24 @@ export function createCheckpointStore(opts: { home: string; fs: CheckpointFs }):
     seg.refs.set(absPath, { absPath, shadowPath: null, before: snapshot.before })
   }
 
+  const sha256OfPath = (absPath: string): string | null | undefined => {
+    try {
+      const bytes = readBytes(absPath)
+      if (bytes == null) return null
+      return createHash("sha256").update(bytes).digest("hex")
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === "EISDIR") return undefined
+      throw err
+    }
+  }
+
   function commitCheckpoint(sessionId: string, meta: CheckpointMeta): Checkpoint {
     const seg = ensureSegment(sessionId)
+    const files: ShadowRef[] = [...seg.refs.values()].map((ref) => {
+      if (ref.before === "directory") return ref
+      const afterSha256 = sha256OfPath(ref.absPath)
+      return afterSha256 === undefined ? ref : { ...ref, afterSha256 }
+    })
     const cp: Checkpoint = {
       id: `${sessionId}-${seg.index}`,
       seq: meta.seq,
@@ -280,7 +328,7 @@ export function createCheckpointStore(opts: { home: string; fs: CheckpointFs }):
       ts: meta.ts,
       label: meta.label,
       cellCount: meta.cellCount,
-      files: [...seg.refs.values()],
+      files,
       ...(seg.unrestorable.size > 0 ? { unrestorable: [...seg.unrestorable.values()] } : {}),
     }
 
@@ -312,25 +360,62 @@ export function createCheckpointStore(opts: { home: string; fs: CheckpointFs }):
     return metas.sort((a, b) => b.ts - a.ts || b.seq - a.seq)
   }
 
-  function restore(cp: Checkpoint, scope: RestoreScope): void {
+  function restoreVerified(
+    cp: Checkpoint,
+    scope: RestoreScope,
+    opts: { force?: boolean } = {}
+  ): CheckpointRestoreReport {
+    const report: CheckpointRestoreReport = { restored: [], conflicts: [], skipped: [] }
     // `scope.conversation` is intentionally ignored — conversation rewind is the
     // controller's job; this store only owns file effects.
-    if (!scope.files) return
+    if (!scope.files) return report
     const kindOf = (ref: ShadowRef) => ref.before ?? (ref.shadowPath == null ? "absent" : "file")
     const byDepth = (a: ShadowRef, b: ShadowRef) => a.absPath.length - b.absPath.length
+
+    const hasConflict = (ref: ShadowRef): boolean => {
+      if (opts.force || ref.afterSha256 === undefined) return false
+      const actualSha256 = sha256OfPath(ref.absPath)
+      if (actualSha256 === undefined || actualSha256 !== ref.afterSha256) {
+        report.conflicts.push({
+          absPath: ref.absPath,
+          expectedAfterSha256: ref.afterSha256,
+          actualSha256: actualSha256 ?? null,
+          reason:
+            "file changed on disk after this checkpoint; refusing to overwrite subsequent edits",
+        })
+        return true
+      }
+      return false
+    }
+
     // Removals first (whatever was created after the checkpoint, a tree
     // included), then directories parent-first, then file contents — so a
     // move or a recursive delete comes back whole.
-    for (const ref of cp.files.filter((r) => kindOf(r) === "absent")) fs.rm(ref.absPath)
+    for (const ref of cp.files.filter((r) => kindOf(r) === "absent")) {
+      if (hasConflict(ref)) continue
+      fs.rm(ref.absPath)
+      report.restored.push(ref.absPath)
+    }
     for (const ref of cp.files.filter((r) => kindOf(r) === "directory").sort(byDepth)) {
       fs.mkdirp(ref.absPath)
+      report.restored.push(ref.absPath)
     }
     for (const ref of cp.files) {
       if (kindOf(ref) !== "file" || ref.shadowPath == null) continue
+      if (hasConflict(ref)) continue
       const bytes = readBytes(ref.shadowPath)
-      if (bytes == null) continue // shadow missing — best-effort, skip.
+      if (bytes == null) {
+        report.skipped.push(ref.absPath)
+        continue // shadow missing — best-effort, skip.
+      }
       writeBytes(ref.absPath, bytes)
+      report.restored.push(ref.absPath)
     }
+    return report
+  }
+
+  function restore(cp: Checkpoint, scope: RestoreScope): void {
+    restoreVerified(cp, scope, { force: true })
   }
 
   return {
@@ -340,6 +425,7 @@ export function createCheckpointStore(opts: { home: string; fs: CheckpointFs }):
     commitCheckpoint,
     listCheckpoints,
     restore,
+    restoreVerified,
   }
 }
 
