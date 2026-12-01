@@ -7,8 +7,11 @@ import { createPatch } from "diff"
 
 import {
   createApplyPatchTool,
+  disposeSessionPartialRecoveries,
   getPartialPatchRecovery,
+  listPartialPatchRecoveries,
   restorePartialPatch,
+  restorePartialPatchForSession,
   type PatchPartialReport,
 } from "./apply-patch.ts"
 import { createReadTracker } from "../../state/read-tracker.ts"
@@ -650,6 +653,93 @@ test("dry_run validates and previews targets and expectedVersions without writin
     assert.equal(await fsp.readFile(absExisting, "utf-8"), "a\nB\n")
     assert.equal(await fsp.readFile(absNew, "utf-8"), "hello\nworld\n")
   } finally {
+    await fsp.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test("partial recoveries enforce session ownership, prune restored files on retry, and clean up on dispose", async (t) => {
+  const dir = await tmp()
+  const tracker = createReadTracker()
+  const tool = asCallable(
+    createApplyPatchTool({
+      cwd: dir,
+      readTracker: tracker,
+      sessionId: "exec-owner",
+      delivery: { sessionId: "conv-owner" },
+    })
+  )
+  try {
+    const absA = path.join(dir, "a.txt")
+    const absB = path.join(dir, "b.txt")
+    const absC = path.join(dir, "c.txt")
+    await fsp.writeFile(absA, "a1\n")
+    await fsp.writeFile(absB, "b1\n")
+    await fsp.writeFile(absC, "c1\n")
+    tracker.record(absA, await fsp.stat(absA))
+    tracker.record(absB, await fsp.stat(absB))
+    tracker.record(absC, await fsp.stat(absC))
+
+    const realWriteFile = fsp.writeFile.bind(fsp)
+    t.mock.method(fsp, "writeFile", async (...args: Parameters<typeof fsp.writeFile>) => {
+      if (String(args[0]) === absC) throw new Error("EIO on c.txt")
+      return realWriteFile(...args)
+    })
+
+    const patch = [
+      createPatch("a.txt", "a1\n", "a2\n"),
+      createPatch("b.txt", "b1\n", "b2\n"),
+      createPatch("c.txt", "c1\n", "c2\n"),
+    ].join("\n")
+    const res = await tool.handler({ patch }, {})
+    t.mock.restoreAll()
+
+    const report = res._meta?.["cognia/patchPartial"] as PatchPartialReport | undefined
+    assert.ok(report?.recoveryId)
+    const id = report!.recoveryId!
+
+    // Visible to owning conversation/executor session, invisible to other sessions.
+    assert.equal(
+      listPartialPatchRecoveries("conv-owner").some((r) => r.recoveryId === id),
+      true
+    )
+    assert.equal(
+      listPartialPatchRecoveries("other-session").some((r) => r.recoveryId === id),
+      false
+    )
+
+    // Cross-session restore is forbidden.
+    const forbidden = await restorePartialPatchForSession("other-session", id)
+    assert.equal(forbidden.ok, false)
+    assert.equal(forbidden.error, "forbidden")
+
+    // User edits b.txt while a.txt remains untouched. First restore reverts a.txt
+    // and reports conflict on b.txt, pruning a.txt so a retry only touches b.txt.
+    await fsp.writeFile(absB, "user-edit-b\n")
+    const first = await restorePartialPatchForSession("conv-owner", id)
+    assert.equal(first.ok, true)
+    assert.equal(await fsp.readFile(absA, "utf-8"), "a1\n")
+    assert.equal(await fsp.readFile(absB, "utf-8"), "user-edit-b\n")
+    assert.equal(first.outcomes.find((o) => o.path === absA)?.status, "restored")
+    assert.equal(first.outcomes.find((o) => o.path === absB)?.status, "conflict")
+    assert.equal(getPartialPatchRecovery(id)?.length, 1)
+
+    // After user puts back post-patch content on b.txt, retry restores b.txt cleanly
+    // without false-conflicting on already-restored a.txt.
+    await fsp.writeFile(absB, "b2\n")
+    const second = await restorePartialPatchForSession("conv-owner", id)
+    assert.equal(second.ok, true)
+    assert.equal(second.outcomes.length, 1)
+    assert.equal(second.outcomes[0]!.path, absB)
+    assert.equal(second.outcomes[0]!.status, "restored")
+    assert.equal(await fsp.readFile(absB, "utf-8"), "b1\n")
+    assert.equal(getPartialPatchRecovery(id), null)
+
+    // Disposing a session clears any lingering partial recoveries it owns.
+    disposeSessionPartialRecoveries("exec-owner")
+    assert.equal(listPartialPatchRecoveries("conv-owner").length, 0)
+  } finally {
+    t.mock.restoreAll()
+    disposeSessionPartialRecoveries("exec-owner")
     await fsp.rm(dir, { recursive: true, force: true })
   }
 })

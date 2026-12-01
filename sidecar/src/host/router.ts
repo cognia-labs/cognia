@@ -5,6 +5,10 @@ import { fencePersonalEgress, personalEgressState } from "../policy/personal-egr
 import { routeClose } from "./sessions/lifecycle.ts"
 import { commandSupported, capabilityError } from "../runtimes/registry.ts"
 import {
+  listPartialPatchRecoveries,
+  restorePartialPatchForSession,
+} from "../tools/builtin/core-files/apply-patch.ts"
+import {
   configureTelemetry,
   parseTelemetryConfig,
   type TelemetryApplied,
@@ -155,6 +159,102 @@ export function routeCommand(
         error: "no_active_session",
       })
     }
+    return
+  }
+  // Host-owned partial-patch recovery carried over the allowlisted `rewindFiles`
+  // control transport (works on both AI SDK and Claude Agent SDK rails without
+  // touching the SDK `Query` or changing `apply_patch`'s tool schema).
+  if (
+    msg.type === "control" &&
+    msg.method === "rewindFiles" &&
+    typeof (msg.params as Record<string, unknown> | undefined)?.patchRecovery === "string"
+  ) {
+    const params = msg.params as Record<string, unknown>
+    const op = params.patchRecovery
+    if (!msg.sessionId) {
+      emitFn({
+        type: "control_response",
+        sessionId: msg.sessionId,
+        requestId: msg.requestId,
+        method: msg.method,
+        ok: false,
+        error: "invalid_session_id",
+      })
+      return
+    }
+    if (op === "list") {
+      emitFn({
+        type: "control_response",
+        sessionId: msg.sessionId,
+        requestId: msg.requestId,
+        method: msg.method,
+        ok: true,
+        result: { recoveries: listPartialPatchRecoveries(msg.sessionId) },
+      })
+      return
+    }
+    if (op === "restore") {
+      const recoveryId = typeof params.recoveryId === "string" ? params.recoveryId.trim() : ""
+      if (!recoveryId) {
+        emitFn({
+          type: "control_response",
+          sessionId: msg.sessionId,
+          requestId: msg.requestId,
+          method: msg.method,
+          ok: false,
+          error: "invalid_recovery_id",
+        })
+        return
+      }
+      void restorePartialPatchForSession(msg.sessionId, recoveryId).then(
+        (res) => {
+          if (!res.ok) {
+            emitFn({
+              type: "control_response",
+              sessionId: msg.sessionId,
+              requestId: msg.requestId,
+              method: msg.method,
+              ok: false,
+              error: res.error ?? "not_found",
+            })
+            return
+          }
+          emitFn({
+            type: "control_response",
+            sessionId: msg.sessionId,
+            requestId: msg.requestId,
+            method: msg.method,
+            ok: true,
+            result: {
+              recoveryId: res.recoveryId,
+              outcomes: res.outcomes,
+              restored: res.outcomes.filter((o) => o.status === "restored").map((o) => o.path),
+              conflicts: res.outcomes.filter((o) => o.status === "conflict"),
+              errors: res.outcomes.filter((o) => o.status === "error"),
+            },
+          })
+        },
+        (error) => {
+          emitFn({
+            type: "control_response",
+            sessionId: msg.sessionId,
+            requestId: msg.requestId,
+            method: msg.method,
+            ok: false,
+            error: errorMessage(error),
+          })
+        }
+      )
+      return
+    }
+    emitFn({
+      type: "control_response",
+      sessionId: msg.sessionId,
+      requestId: msg.requestId,
+      method: msg.method,
+      ok: false,
+      error: "invalid_patch_recovery_op",
+    })
     return
   }
   if (msg.type === "send" && msg.options) personalEgressState(msg.options)

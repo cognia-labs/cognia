@@ -146,22 +146,91 @@ export type PartialPatchRestoreOutcome =
     }
   | { path: string; status: "error"; reason: string }
 
-const partialRecoveries = new Map<string, PatchRecoveryRecord[]>()
+/** Structured result returned by {@link restorePartialPatchForSession}. */
+export interface PartialPatchRestoreResponse {
+  ok: boolean
+  recoveryId: string
+  error?: "not_found" | "forbidden"
+  report?: PatchPartialReport
+  outcomes: PartialPatchRestoreOutcome[]
+}
 
-function storePartialRecovery(records: PatchRecoveryRecord[]): string {
+interface StoredPartialRecovery {
+  id: string
+  ownerSessionIds: Set<string>
+  readTracker?: ReadTracker | undefined
+  records: PatchRecoveryRecord[]
+  report: PatchPartialReport
+  createdAtMs: number
+}
+
+const partialRecoveries = new Map<string, StoredPartialRecovery>()
+
+function storePartialRecovery({
+  records,
+  report,
+  ownerSessionIds,
+  readTracker,
+}: {
+  records: PatchRecoveryRecord[]
+  report: Omit<PatchPartialReport, "recoveryId">
+  ownerSessionIds: Iterable<string>
+  readTracker?: ReadTracker | undefined
+}): PatchPartialReport {
   const id = randomUUID()
-  partialRecoveries.set(id, records)
+  const fullReport: PatchPartialReport = { ...report, recoveryId: id }
+  partialRecoveries.set(id, {
+    id,
+    ownerSessionIds: new Set(ownerSessionIds),
+    readTracker,
+    records,
+    report: fullReport,
+    createdAtMs: Date.now(),
+  })
   while (partialRecoveries.size > MAX_STORED_RECOVERIES) {
     const oldest = partialRecoveries.keys().next().value
     if (oldest === undefined) break
     partialRecoveries.delete(oldest)
   }
-  return id
+  return fullReport
 }
 
 /** Look up a stored partial-commit recovery snapshot by its reported `recoveryId`. */
 export function getPartialPatchRecovery(recoveryId: string): readonly PatchRecoveryRecord[] | null {
-  return partialRecoveries.get(recoveryId) ?? null
+  return partialRecoveries.get(recoveryId)?.records ?? null
+}
+
+/**
+ * List active partial-commit recovery reports owned by `sessionId` (newest first).
+ * Unowned snapshots (e.g. from sessionless direct invocations) are only visible
+ * when no `sessionId` filter is supplied.
+ */
+export function listPartialPatchRecoveries(sessionId?: string): PatchPartialReport[] {
+  const out: StoredPartialRecovery[] = []
+  for (const entry of partialRecoveries.values()) {
+    if (sessionId) {
+      if (entry.ownerSessionIds.has(sessionId)) out.push(entry)
+    } else {
+      out.push(entry)
+    }
+  }
+  out.sort((a, b) => b.createdAtMs - a.createdAtMs)
+  return out.map((entry) => ({
+    ...entry.report,
+    written: entry.report.written.map((w) => ({ ...w })),
+    failed: { ...entry.report.failed },
+    pending: entry.report.pending.map((p) => ({ ...p })),
+  }))
+}
+
+/** Remove all stored partial-commit recovery snapshots owned by `sessionId`. */
+export function disposeSessionPartialRecoveries(sessionId: string | undefined): void {
+  if (!sessionId) return
+  for (const [id, entry] of partialRecoveries) {
+    if (entry.ownerSessionIds.has(sessionId)) {
+      partialRecoveries.delete(id)
+    }
+  }
 }
 
 function sha256Buffer(buf: Buffer): string {
@@ -183,13 +252,15 @@ export async function restorePartialPatch(
   recoveryOrId: string | readonly PatchRecoveryRecord[],
   { readTracker }: { readTracker?: ReadTracker | undefined } = {}
 ): Promise<PartialPatchRestoreOutcome[]> {
-  const records =
-    typeof recoveryOrId === "string" ? partialRecoveries.get(recoveryOrId) : recoveryOrId
+  const stored = typeof recoveryOrId === "string" ? partialRecoveries.get(recoveryOrId) : undefined
+  const records = typeof recoveryOrId === "string" ? stored?.records : recoveryOrId
   if (!records || records.length === 0) return []
+  const effectiveReadTracker = readTracker ?? stored?.readTracker
 
   const keys = records.map((record) => canonicalKey(record.path))
   return withFileLocks(keys, async () => {
     const outcomes: PartialPatchRestoreOutcome[] = []
+    const restoredPaths = new Set<string>()
     for (const record of [...records].reverse()) {
       try {
         let currentBuf: Buffer | null = null
@@ -213,6 +284,7 @@ export async function restorePartialPatch(
         }
         if (record.action === "create") {
           await fsp.rm(record.path, { force: true })
+          restoredPaths.add(record.path)
           outcomes.push({ path: record.path, status: "restored", version: null })
           continue
         }
@@ -227,11 +299,12 @@ export async function restorePartialPatch(
         await fsp.mkdir(path.dirname(record.path), { recursive: true })
         await fsp.writeFile(record.path, record.beforeRaw)
         const st = await fsp.stat(record.path)
-        readTracker?.record(record.path, {
+        effectiveReadTracker?.record(record.path, {
           mtimeMs: st.mtimeMs,
           size: st.size,
           sha256: record.beforeVersion ?? undefined,
         })
+        restoredPaths.add(record.path)
         outcomes.push({ path: record.path, status: "restored", version: record.beforeVersion })
       } catch (err) {
         outcomes.push({
@@ -241,14 +314,42 @@ export async function restorePartialPatch(
         })
       }
     }
-    if (
-      typeof recoveryOrId === "string" &&
-      outcomes.every((outcome) => outcome.status === "restored")
-    ) {
-      partialRecoveries.delete(recoveryOrId)
+    if (typeof recoveryOrId === "string" && stored) {
+      if (outcomes.every((outcome) => outcome.status === "restored")) {
+        partialRecoveries.delete(recoveryOrId)
+      } else if (restoredPaths.size > 0) {
+        // Prune already-restored entries so a retry after resolving conflicts
+        // does not false-conflict on files already reverted to `beforeVersion`.
+        stored.records = stored.records.filter((r) => !restoredPaths.has(r.path))
+        stored.report = {
+          ...stored.report,
+          written: stored.report.written.filter((w) => !restoredPaths.has(w.path)),
+        }
+      }
     }
     return outcomes
   })
+}
+
+/**
+ * Session-authorized wrapper around {@link restorePartialPatch} for the Host
+ * control plane: refuses cross-session recovery and reports `not_found` /
+ * `forbidden` explicitly.
+ */
+export async function restorePartialPatchForSession(
+  sessionId: string,
+  recoveryId: string
+): Promise<PartialPatchRestoreResponse> {
+  const entry = partialRecoveries.get(recoveryId)
+  if (!entry) {
+    return { ok: false, recoveryId, error: "not_found", outcomes: [] }
+  }
+  if (entry.ownerSessionIds.size > 0 && !entry.ownerSessionIds.has(sessionId)) {
+    return { ok: false, recoveryId, error: "forbidden", outcomes: [] }
+  }
+  const report = entry.report
+  const outcomes = await restorePartialPatch(recoveryId)
+  return { ok: true, recoveryId, report, outcomes }
 }
 
 /** A diff header naming /dev/null means the file is being created or deleted. */
@@ -605,7 +706,16 @@ function normalizeExpectedVersions(
   return out
 }
 
-export function createApplyPatchTool({ cwd, readTracker, lspResolver }: CoreFileToolContext) {
+export function createApplyPatchTool({
+  cwd,
+  readTracker,
+  lspResolver,
+  sessionId,
+  delivery,
+}: CoreFileToolContext) {
+  const ownerSessionIds = [sessionId, delivery?.sessionId].filter(
+    (id): id is string => typeof id === "string" && id.length > 0
+  )
   async function execApplyPatch(args: ToolArgs<typeof applyPatchShape>) {
     let parsed: StructuredPatch[]
     try {
@@ -751,9 +861,7 @@ export function createApplyPatchTool({ cwd, readTracker, lspResolver }: CoreFile
           path: p.abs,
           action: p.action,
         }))
-        const recoveryId = written.length > 0 ? storePartialRecovery(written) : null
-        const partialReport: PatchPartialReport = {
-          recoveryId,
+        const reportBase: Omit<PatchPartialReport, "recoveryId"> = {
           written: written.map((w) => ({
             path: w.path,
             action: w.action,
@@ -764,12 +872,22 @@ export function createApplyPatchTool({ cwd, readTracker, lspResolver }: CoreFile
           failed: { path: target, reason: failureReason },
           pending,
         }
+        const partialReport: PatchPartialReport =
+          written.length > 0
+            ? storePartialRecovery({
+                records: written,
+                report: reportBase,
+                ownerSessionIds,
+                readTracker,
+              })
+            : { recoveryId: null, ...reportBase }
+        const recoveryId = partialReport.recoveryId
         const pendingText =
           pending.length > 0
             ? `\nPending (not written):\n${pending.map((p) => `${p.action} ${p.path}`).join("\n")}`
             : ""
         const recoveryText = recoveryId
-          ? `\nRecovery snapshot: ${recoveryId} (version-checked)`
+          ? `\nRecovery snapshot: ${recoveryId} (version-checked — run /rewind patch ${recoveryId} to restore unmodified files)`
           : ""
         return {
           ok: false as const,

@@ -1,6 +1,17 @@
 import test from "node:test"
 import assert from "node:assert/strict"
+import fsp from "node:fs/promises"
+import os from "node:os"
+import path from "node:path"
+import { createPatch } from "diff"
 import { blockUnsupportedCommand, routeCommand } from "./router.ts"
+import {
+  createApplyPatchTool,
+  disposeSessionPartialRecoveries,
+  type PatchPartialReport,
+} from "../tools/builtin/core-files/apply-patch.ts"
+import { createReadTracker } from "../tools/state/read-tracker.ts"
+import { asCallable } from "../../test-support/tool-result.ts"
 
 test("commands unsupported by the frozen adapter emit a typed capability_error", () => {
   const sessions = new Map([
@@ -277,4 +288,99 @@ test("a destination that could not start is logged and reported with the ones th
   assert.deepEqual(logged, [
     "warn: telemetry destination langfuse unavailable: Cannot find package '@langfuse/otel'",
   ])
+})
+
+test("Host control plane lists and restores partial apply_patch snapshots with session isolation", async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "router-patch-recover-"))
+  const tracker = createReadTracker()
+  const tool = asCallable(
+    createApplyPatchTool({
+      cwd: dir,
+      readTracker: tracker,
+      sessionId: "exec-router-patch",
+      delivery: { sessionId: "host-session-1" },
+    })
+  )
+  try {
+    const absA = path.join(dir, "a.txt")
+    const absB = path.join(dir, "b.txt")
+    await fsp.writeFile(absA, "a1\n")
+    await fsp.writeFile(absB, "b1\n")
+    tracker.record(absA, await fsp.stat(absA))
+    tracker.record(absB, await fsp.stat(absB))
+
+    const realWriteFile = fsp.writeFile.bind(fsp)
+    t.mock.method(fsp, "writeFile", async (...args: Parameters<typeof fsp.writeFile>) => {
+      if (String(args[0]) === absB) throw new Error("ENOSPC on b.txt")
+      return realWriteFile(...args)
+    })
+
+    const patch = [createPatch("a.txt", "a1\n", "a2\n"), createPatch("b.txt", "b1\n", "b2\n")].join(
+      "\n"
+    )
+    const patchRes = await tool.handler({ patch }, {})
+    t.mock.restoreAll()
+
+    const report = patchRes._meta?.["cognia/patchPartial"] as PatchPartialReport | undefined
+    assert.ok(report?.recoveryId)
+    const recoveryId = report!.recoveryId!
+
+    const emitted: Array<Record<string, unknown>> = []
+    const sendControl = (sessionId: string, requestId: string, params: Record<string, unknown>) =>
+      routeCommand(
+        {
+          type: "control",
+          sessionId,
+          requestId,
+          method: "rewindFiles",
+          params,
+        },
+        {
+          emit: (payload) => emitted.push(payload as Record<string, unknown>),
+          log: () => {},
+          sessions: new Map(),
+          handlers: {
+            control: () => {
+              throw new Error("partial patch recovery must be handled before SDK control dispatch")
+            },
+          },
+        }
+      )
+
+    // 1. List recoveries for owning session.
+    sendControl("host-session-1", "req-list", { patchRecovery: "list" })
+    const listResp = emitted.shift()
+    assert.equal(listResp?.ok, true)
+    const listed = (listResp?.result as { recoveries: PatchPartialReport[] }).recoveries
+    assert.equal(listed.length, 1)
+    assert.equal(listed[0]!.recoveryId, recoveryId)
+
+    // 2. Another session cannot restore it.
+    sendControl("host-session-other", "req-forbid", { patchRecovery: "restore", recoveryId })
+    await new Promise((r) => setTimeout(r, 20))
+    const forbidResp = emitted.shift()
+    assert.equal(forbidResp?.ok, false)
+    assert.equal(forbidResp?.error, "forbidden")
+
+    // 3. Owning session restores unmodified file cleanly.
+    sendControl("host-session-1", "req-restore", { patchRecovery: "restore", recoveryId })
+    await new Promise((r) => setTimeout(r, 30))
+    const restoreResp = emitted.shift()
+    assert.equal(restoreResp?.ok, true)
+    const restoreResult = restoreResp?.result as {
+      recoveryId: string
+      restored: string[]
+      conflicts: unknown[]
+      errors: unknown[]
+    }
+    assert.equal(restoreResult.recoveryId, recoveryId)
+    assert.deepEqual(restoreResult.restored, [absA])
+    assert.deepEqual(restoreResult.conflicts, [])
+    assert.deepEqual(restoreResult.errors, [])
+    assert.equal(await fsp.readFile(absA, "utf-8"), "a1\n")
+  } finally {
+    t.mock.restoreAll()
+    disposeSessionPartialRecoveries("exec-router-patch")
+    await fsp.rm(dir, { recursive: true, force: true })
+  }
 })
