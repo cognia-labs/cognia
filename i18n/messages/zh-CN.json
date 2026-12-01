@@ -39813,6 +39813,7 @@
     "row": {
       "actionFailed": "线程操作失败：{error}",
       "actions": "{title} 的线程操作",
+      "notDelivered": "线程未接收任务说明，仍未开始。打开线程查看原因。",
       "refused": {
         "daily-cap": "项目已达到今日线程上限。",
         "disabled": "此工作区未开启项目协调。",

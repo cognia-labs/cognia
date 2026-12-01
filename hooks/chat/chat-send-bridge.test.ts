@@ -4,6 +4,7 @@ import {
   retryChatTurn,
   sendAutomatedChatMessage,
   sendChatMessage,
+  submitAutomatedChatMessage,
   __resetChatSendBridgeForTesting,
 } from "./chat-send-bridge"
 
@@ -55,6 +56,65 @@ describe("chat-send-bridge", () => {
     sendChatMessage("s-1", "hi")
     expect(first).not.toHaveBeenCalled()
     expect(second).toHaveBeenCalledWith("hi", "s-1")
+  })
+})
+
+describe("submitAutomatedChatMessage", () => {
+  beforeEach(() => __resetChatSendBridgeForTesting())
+  afterEach(() => __resetChatSendBridgeForTesting())
+
+  it("settles true at admission, without waiting for the send (and its turn) to end", async () => {
+    let accept!: () => void
+    const send = jest.fn((_text: string, _sessionId: string, _producer, onInputAccepted) => {
+      accept = onInputAccepted!
+      // A lane whose promise settles only when the turn ends.
+      return new Promise<boolean>(() => undefined)
+    })
+    registerChatSendBridge(send)
+    const admission = submitAutomatedChatMessage("s-1", "brief", "project-coordinator")
+    expect(send).toHaveBeenCalledWith("brief", "s-1", "project-coordinator", expect.any(Function))
+    accept()
+    await expect(admission).resolves.toBe(true)
+  })
+
+  it("settles false for a send refused before the transcript, a rejection or a throw", async () => {
+    registerChatSendBridge(jest.fn(async () => false))
+    await expect(submitAutomatedChatMessage("s-1", "brief", "project-coordinator")).resolves.toBe(
+      false
+    )
+    registerChatSendBridge(jest.fn(async () => Promise.reject(new Error("session_turn_busy"))))
+    await expect(submitAutomatedChatMessage("s-1", "brief", "project-coordinator")).resolves.toBe(
+      false
+    )
+    registerChatSendBridge(
+      jest.fn(() => {
+        throw new Error("unmounted")
+      })
+    )
+    await expect(submitAutomatedChatMessage("s-1", "brief", "project-coordinator")).resolves.toBe(
+      false
+    )
+  })
+
+  it("keeps an acceptance that came first when the send later reports failure", async () => {
+    registerChatSendBridge(
+      jest.fn(async (_text: string, _sessionId: string, _producer, onInputAccepted) => {
+        onInputAccepted?.()
+        return false
+      })
+    )
+    await expect(submitAutomatedChatMessage("s-1", "brief", "project-coordinator")).resolves.toBe(
+      true
+    )
+  })
+
+  it("returns null with no runtime or unusable input, without calling send", () => {
+    expect(submitAutomatedChatMessage("s-1", "brief", "project-coordinator")).toBeNull()
+    const send = jest.fn()
+    registerChatSendBridge(send)
+    expect(submitAutomatedChatMessage("", "brief", "project-coordinator")).toBeNull()
+    expect(submitAutomatedChatMessage("s-1", "  ", "project-coordinator")).toBeNull()
+    expect(send).not.toHaveBeenCalled()
   })
 })
 

@@ -66,7 +66,7 @@ function setup(
     consumeStagedPrompt: jest.fn(async (id, mode) => {
       table.set(id, { ...table.get(id)!, spawnedTask: { mode } })
     }),
-    send: jest.fn(() => true),
+    send: jest.fn(() => Promise.resolve(true)),
     stopTurn: jest.fn(async () => true),
     cancelQueued: jest.fn(() => false),
     hold: jest.fn((id) => held.add(id)),
@@ -89,7 +89,7 @@ describe("startThread", () => {
 
   it("records the start but keeps the brief when the runtime is not mounted", async () => {
     const { deps, table, held } = setup([thread("t1")])
-    ;(deps.send as jest.Mock).mockReturnValue(false)
+    ;(deps.send as jest.Mock).mockReturnValue(null)
     await expect(startThread("t1", "coordinator", deps)).resolves.toEqual({
       kind: "pending-runtime",
     })
@@ -132,6 +132,115 @@ describe("startThread", () => {
   })
 })
 
+/** A send whose admission the test settles by hand (the chat's async refusal or acceptance). */
+function deferredSend() {
+  let settle!: (admitted: boolean) => void
+  let markSent!: () => void
+  const sent = new Promise<void>((resolve) => {
+    markSent = resolve
+  })
+  const admission = new Promise<boolean>((resolve) => {
+    settle = resolve
+  })
+  return {
+    send: () => {
+      markSent()
+      return admission
+    },
+    sent,
+    settle,
+  }
+}
+
+describe("brief delivery waits for the chat to admit it", () => {
+  it("keeps a brief the chat refused because the project paused mid-Start, and a later Start delivers it", async () => {
+    const config: ProjectCoordinatorConfig = { enabled: true }
+    const { deps, table, held } = setup([thread("t1")], config)
+    const pending = deferredSend()
+    ;(deps.send as jest.Mock).mockImplementationOnce(pending.send)
+
+    const start = startThread("t1", "user", deps)
+    await pending.sent
+    expect(deps.send).toHaveBeenCalledWith("t1", "# Do the thing")
+    // Admission passed, the send is in flight; the project is paused before
+    // the chat controller reaches its own paused check, which refuses it.
+    expect(table.get("t1")?.spawnedTask?.pendingPrompt).toBe("# Do the thing")
+    config.paused = { at: 1 }
+    pending.settle(false)
+
+    await expect(start).resolves.toEqual({ kind: "refuse", reason: "paused" })
+    expect(table.get("t1")?.spawnedTask?.pendingPrompt).toBe("# Do the thing")
+    expect(table.get("t1")?.attachedChild?.status).toBe("staged")
+    expect(held.has("t1")).toBe(false)
+    expect(deps.consumeStagedPrompt).not.toHaveBeenCalled()
+
+    delete config.paused
+    await expect(startThread("t1", "user", deps)).resolves.toEqual({ kind: "started" })
+    expect(deps.send).toHaveBeenCalledTimes(2)
+    expect(deps.send).toHaveBeenLastCalledWith("t1", "# Do the thing")
+    expect(table.get("t1")?.spawnedTask).toEqual({ mode: "aside" })
+    expect(table.get("t1")?.attachedChild?.status).toBe("running")
+  })
+
+  it("reports any other refusal as not delivered and leaves the thread startable", async () => {
+    const { deps, table } = setup([thread("t1")])
+    ;(deps.send as jest.Mock).mockResolvedValueOnce(false)
+    await expect(startThread("t1", "coordinator", deps)).resolves.toEqual({
+      kind: "not-delivered",
+    })
+    expect(table.get("t1")?.attachedChild?.status).toBe("staged")
+    expect(table.get("t1")?.spawnedTask?.pendingPrompt).toBe("# Do the thing")
+  })
+
+  it("retires an admitted brief exactly once, after recording the start", async () => {
+    const { deps, table } = setup([thread("t1")])
+    const pending = deferredSend()
+    ;(deps.send as jest.Mock).mockImplementationOnce(pending.send)
+
+    const first = startThread("t1", "user", deps)
+    await pending.sent
+    // A second Start (the coordinator, another pane) while the first is in flight.
+    await expect(startThread("t1", "coordinator", deps)).resolves.toEqual({
+      kind: "not-startable",
+      reason: "already-started",
+    })
+    expect(table.get("t1")?.spawnedTask?.pendingPrompt).toBe("# Do the thing")
+
+    pending.settle(true)
+    await expect(first).resolves.toEqual({ kind: "started" })
+    expect(deps.send).toHaveBeenCalledTimes(1)
+    expect(deps.consumeStagedPrompt).toHaveBeenCalledTimes(1)
+    expect(deps.consumeStagedPrompt).toHaveBeenCalledWith("t1", "aside")
+    expect((deps.markRunning as jest.Mock).mock.invocationCallOrder[0]).toBeLessThan(
+      (deps.consumeStagedPrompt as jest.Mock).mock.invocationCallOrder[0]
+    )
+    await expect(startThread("t1", "user", deps)).resolves.toMatchObject({
+      reason: "already-started",
+    })
+    // Retired: a reload in the middle of the admitted turn redelivers nothing.
+    await resumeProjectThreads("coord", deps)
+    expect(deps.send).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps a brief the chat refused on resume, and the next resume delivers it", async () => {
+    const running = { ...thread("x").attachedChild!, status: "running" as const }
+    const { deps, table, held } = setup([thread("t1", { attachedChild: running })])
+    ;(deps.send as jest.Mock).mockResolvedValueOnce(false)
+
+    await resumeProjectThreads("coord", deps)
+    expect(deps.send).toHaveBeenCalledTimes(1)
+    expect(table.get("t1")?.spawnedTask?.pendingPrompt).toBe("# Do the thing")
+    expect(table.get("t1")?.attachedChild?.status).toBe("running")
+    expect(held.has("t1")).toBe(false)
+
+    await resumeProjectThreads("coord", deps)
+    expect(deps.send).toHaveBeenCalledTimes(2)
+    expect(table.get("t1")?.spawnedTask).toEqual({ mode: "aside" })
+    expect(deps.consumeStagedPrompt).toHaveBeenCalledTimes(1)
+    expect(held.has("t1")).toBe(true)
+  })
+})
+
 describe("sendToThread", () => {
   it("holds, sends and re-marks a finished thread running", async () => {
     const { deps, table } = setup([
@@ -149,9 +258,24 @@ describe("sendToThread", () => {
     const paused = setup([thread("t1")], { enabled: true, paused: { at: 1 } })
     await expect(sendToThread("t1", "x", paused.deps)).resolves.toBe(false)
     const { deps, held } = setup([thread("t1")])
-    ;(deps.send as jest.Mock).mockReturnValue(false)
+    ;(deps.send as jest.Mock).mockReturnValue(null)
     await expect(sendToThread("t1", "x", deps)).resolves.toBe(false)
     expect(held.size).toBe(0)
+  })
+
+  it("reports a send the chat refused, dropping the hold only when no turn is live", async () => {
+    const idle = setup([thread("t1", { spawnedTask: { mode: "aside" } })])
+    ;(idle.deps.send as jest.Mock).mockResolvedValue(false)
+    await expect(sendToThread("t1", "x", idle.deps)).resolves.toBe(false)
+    expect(idle.held.has("t1")).toBe(false)
+    expect(idle.deps.markRunning).not.toHaveBeenCalled()
+
+    // A steer refused mid-turn must not take the hold the live turn runs under.
+    const live = setup([thread("t1")], { enabled: true }, { t1: "streaming" })
+    live.held.add("t1")
+    ;(live.deps.send as jest.Mock).mockResolvedValue(false)
+    await expect(sendToThread("t1", "x", live.deps)).resolves.toBe(false)
+    expect(live.held.has("t1")).toBe(true)
   })
 })
 
@@ -253,10 +377,20 @@ describe("resolveThread / reopenThread", () => {
 describe("sendCoordinatorMessage", () => {
   afterEach(() => __resetChatSendBridgeForTesting())
 
-  it("sends as the coordinator, so the row is never the person's instruction (ADR-0239)", () => {
-    const send = jest.fn()
+  it("sends as the coordinator, so the row is never the person's instruction (ADR-0239)", async () => {
+    const send = jest.fn(async (_text, _sessionId, _producer, onInputAccepted?: () => void) => {
+      onInputAccepted?.()
+      return true
+    })
     registerChatSendBridge(send)
-    expect(sendCoordinatorMessage("thread-1", "PR checks failed")).toBe(true)
-    expect(send).toHaveBeenCalledWith("PR checks failed", "thread-1", "project-coordinator")
+    await expect(sendCoordinatorMessage("thread-1", "PR checks failed")).resolves.toBe(true)
+    expect(send).toHaveBeenCalledWith(
+      "PR checks failed",
+      "thread-1",
+      "project-coordinator",
+      expect.any(Function)
+    )
+    __resetChatSendBridgeForTesting()
+    expect(sendCoordinatorMessage("thread-1", "PR checks failed")).toBeNull()
   })
 })

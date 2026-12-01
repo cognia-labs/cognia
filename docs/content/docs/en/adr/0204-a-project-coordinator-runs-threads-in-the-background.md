@@ -89,11 +89,16 @@ any of its threads is active, so a report can wake it.
 ### 4. Starting a thread goes through the same send
 
 A thread moves `staged → running → completed | interrupted`, recorded on
-`attachedChild.status`. `startThread` admits it, marks it running, holds it and
-submits the staged brief with `sendChatMessage` — the full-fidelity send a
-person's message takes, so the worktree, leases, budget and every send-time
-gate apply. While the brief is still present the thread is "started but
-undelivered", and the host redelivers it after a reload
+`attachedChild.status`. `startThread` admits it, holds it and submits the
+staged brief through the chat send bridge (`submitAutomatedChatMessage`) — the
+full-fidelity send a person's message takes, so the worktree, leases, budget
+and every send-time gate apply. The bridge reports admission: the thread is
+marked running and its brief retired only once the brief reached the
+transcript, never when the send was merely requested. A send refused before
+that (the project paused in between, a busy session) leaves the thread staged
+with its brief. While a running thread's brief is still present it is "started
+but undelivered" (the chat runtime was not mounted yet, or a redelivery was
+refused), and the host redelivers it after a reload or a project resume
 (`resumeProjectThreads`); a running thread whose turn died with the previous
 process is marked interrupted.
 

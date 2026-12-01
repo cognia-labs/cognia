@@ -279,6 +279,15 @@ describe("thread operations", () => {
     })
   })
 
+  it("reports a brief the thread's chat did not take as still staged", async () => {
+    const d = deps({ startThread: jest.fn(async () => ({ kind: "not-delivered" as const })) })
+    await expect(run(T.startThread, { thread_id: "t1" }, d)).resolves.toMatchObject({
+      ok: true,
+      status: "staged",
+      reason: expect.stringContaining("did not accept the brief"),
+    })
+  })
+
   it("reports an undeliverable or gated message as an error", async () => {
     await expect(
       run(

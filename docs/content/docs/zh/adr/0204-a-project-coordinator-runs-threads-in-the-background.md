@@ -49,7 +49,7 @@ Cognia 已经具备其中大部分零件：
 
 ### 4. 启动线程走同一条发送路径
 
-线程状态为 `staged → running → completed | interrupted`，记录在 `attachedChild.status` 上。`startThread` 先做准入，再标记为运行中、持有它，并用 `sendChatMessage` 提交暂存的简报——这正是用户发消息所走的完整发送路径，因此 worktree、租约、预算以及每一道发送时闸门都会生效。只要简报还在，线程就处于"已启动但未送达"，宿主在重新加载后会重新投递（`resumeProjectThreads`）；回合随上一个进程终止的运行中线程会被标记为已中断。
+线程状态为 `staged → running → completed | interrupted`，记录在 `attachedChild.status` 上。`startThread` 先做准入，再持有它，并通过聊天发送桥（`submitAutomatedChatMessage`）提交暂存的简报——这正是用户发消息所走的完整发送路径，因此 worktree、租约、预算以及每一道发送时闸门都会生效。发送桥会回报准入结果：只有简报进入对话记录后，线程才标记为运行中并清除简报，而不是在发出请求时就清除。在此之前被拒绝的发送（期间项目被暂停、会话忙）会让线程保持暂存并保留简报。运行中线程的简报只要还在，就处于"已启动但未送达"（聊天运行时尚未挂载，或重新投递被拒绝），宿主在重新加载或恢复项目后会重新投递（`resumeProjectThreads`）；回合随上一个进程终止的运行中线程会被标记为已中断。
 
 准入（`admission.ts`）在协调关闭、项目暂停或达到每日上限时拒绝创建；启动时还检查软并发上限，用户明确点击"启动"时可以越过这一上限。
 

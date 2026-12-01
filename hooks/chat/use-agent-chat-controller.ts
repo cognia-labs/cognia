@@ -917,16 +917,22 @@ export function useAgentChat() {
   // Same bridge for surfaces that answer the agent with an ordinary user
   // message — currently the inline async-question card (`data-async-questions`
   // parts). One registration covers every session: the callback carries the
-  // target sessionId.
+  // target sessionId. It reports admission back for callers that keep a
+  // staged copy until the chat takes it (a project thread's brief).
   useEffect(() => {
-    return registerChatSendBridge((text, targetSessionId, automatedTurn) => {
-      void sendRef
-        .current?.(text, undefined, {
-          sessionId: targetSessionId,
-          ...(automatedTurn ? { automatedTurn } : { localAuthorization: LOCAL_PERSON_RUN }),
-        })
-        .catch(() => undefined)
-    })
+    return registerChatSendBridge(
+      (text, targetSessionId, automatedTurn, onInputAccepted) =>
+        sendRef
+          .current?.(text, undefined, {
+            sessionId: targetSessionId,
+            ...(automatedTurn ? { automatedTurn } : { localAuthorization: LOCAL_PERSON_RUN }),
+            ...(onInputAccepted ? { onInputAccepted } : {}),
+          })
+          .then(
+            (reached) => reached === true,
+            () => false
+          ) ?? Promise.resolve(false)
+    )
   }, [])
 
   // Retry for a transcript row that records a turn which never ran (see

@@ -12890,6 +12890,46 @@ describe("paused project (ADR-0204)", () => {
     expect(persistSessionAssetsMock).not.toHaveBeenCalled()
     expect(sendPromptMock).not.toHaveBeenCalled()
   })
+
+  it("reports a staged brief's refusal and its admission through the send bridge", async () => {
+    const { submitAutomatedChatMessage } = await import("./chat-send-bridge")
+    const thread = { id: "sess-1", title: "Thread", projectId: "project-1", projectRole: "thread" }
+    getSessionMock.mockResolvedValue(thread)
+    isProjectRoleSessionPausedMock.mockReturnValue(true)
+    renderHook(useAgentChat)
+    await flush()
+    await act(async () => {
+      await expect(
+        submitAutomatedChatMessage("sess-1", "# Brief", "project-coordinator")
+      ).resolves.toBe(false)
+    })
+    expect(sendPromptMock).not.toHaveBeenCalled()
+
+    // Admitted: settles once the brief is the transcript's, while the turn
+    // is still being dispatched — not when the send (or the turn) ends.
+    isProjectRoleSessionPausedMock.mockReturnValue(false)
+    let dispatched!: () => void
+    sendPromptMock.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          dispatched = resolve
+        })
+    )
+    await act(async () => {
+      await expect(
+        submitAutomatedChatMessage("sess-1", "# Brief", "project-coordinator")
+      ).resolves.toBe(true)
+    })
+    const appended = chatState.replaceSessionMessages.mock.calls.at(-1)?.[1] as Array<{
+      metadata?: Record<string, unknown>
+    }>
+    expect(appended.at(-1)?.metadata).toMatchObject({
+      automatedTurn: { producer: "project-coordinator" },
+    })
+    await waitFor(() => expect(sendPromptMock).toHaveBeenCalledTimes(1))
+    dispatched()
+    await flush()
+  })
 })
 
 describe("durable background result admission", () => {

@@ -8,7 +8,7 @@ import {
   markAttachedSessionRunning,
 } from "@/lib/chat/attached-session"
 import { cancelQueuedChatTurn } from "@/lib/execution/chat-lease"
-import { sendAutomatedChatMessage } from "@/hooks/chat/chat-send-bridge"
+import { submitAutomatedChatMessage } from "@/hooks/chat/chat-send-bridge"
 import { stopChatTurn } from "@/hooks/chat/chat-control-bridge"
 import { sessionStatusOf } from "@/lib/chat/steer-runtime"
 import {
@@ -31,9 +31,15 @@ import { projectAccess, type ProjectAccess } from "./project-access"
  *
  * Lifecycle, as recorded on `attachedChild.status`:
  *   staged  → created, waiting for admission or for the user to press Start
+ *             (a Start whose send the chat refused leaves it here, brief kept)
  *   running → started; while `spawnedTask.pendingPrompt` is still present the
- *             brief has not reached the runtime yet (redelivered on resume)
+ *             brief has not reached the transcript yet (redelivered on resume)
  *   completed / interrupted → a turn ended; a new message makes it running
+ *
+ * The brief is retired only once the send admitted it — the moment it reached
+ * the transcript, after which the turn owns it — never before: the send can
+ * still refuse it (the project paused in between, a busy session), and a brief
+ * retired first would be lost with nothing left to redeliver.
  */
 
 export const THREAD_HOLDER_ID = "project-thread"
@@ -48,7 +54,12 @@ export interface ThreadRuntimeDeps extends Pick<ProjectAccess, "getProject"> {
     threadId: string,
     mode: NonNullable<ChatSession["spawnedTask"]>["mode"]
   ) => Promise<void>
-  send: (sessionId: string, text: string) => boolean
+  /**
+   * Submit coordinator-written text into a session. Null when no chat runtime
+   * is mounted; otherwise settles true once the text reached the transcript
+   * and false when the send refused it first.
+   */
+  send: (sessionId: string, text: string) => Promise<boolean> | null
   stopTurn: (sessionId: string) => Promise<boolean>
   cancelQueued: (sessionId: string) => boolean
   hold: (sessionId: string) => void
@@ -59,11 +70,12 @@ export interface ThreadRuntimeDeps extends Pick<ProjectAccess, "getProject"> {
 
 /**
  * Send coordinator-written text into a session: routing, a PR nudge, a staged
- * brief, a continue seed. Marked as an automation's turn, so it is never read
- * as the person's own instruction (ADR-0239).
+ * brief. Marked as an automation's turn, so it is never read as the person's
+ * own instruction (ADR-0239). Settles with whether the chat admitted it (see
+ * {@link ThreadRuntimeDeps.send}).
  */
-export function sendCoordinatorMessage(sessionId: string, text: string): boolean {
-  return sendAutomatedChatMessage(sessionId, text, "project-coordinator")
+export function sendCoordinatorMessage(sessionId: string, text: string): Promise<boolean> | null {
+  return submitAutomatedChatMessage(sessionId, text, "project-coordinator")
 }
 
 export function defaultThreadRuntimeDeps(): ThreadRuntimeDeps {
@@ -135,11 +147,24 @@ export type StartThreadResult =
   | { kind: "pending-runtime" }
   | Exclude<ThreadAdmission, { kind: "start" }>
   | { kind: "not-startable"; reason: "missing" | "not-thread" | "already-started" }
+  | { kind: "not-delivered" }
+
+/** Threads whose staged brief is being submitted right now (Start or resume). */
+const delivering = new Set<string>()
+
+function claimDelivery(threadId: string): boolean {
+  if (delivering.has(threadId)) return false
+  delivering.add(threadId)
+  return true
+}
 
 /**
  * Admit and start a staged thread. `pending-runtime` means the chat runtime is
  * not mounted yet (app bootstrap): the thread is recorded as started and its
- * brief is delivered by {@link resumeProjectThreads} once it is.
+ * brief is delivered by {@link resumeProjectThreads} once it is. When the
+ * chat refuses the brief after admission — the project paused in between
+ * (`refuse`/`paused`) or any other send-time refusal (`not-delivered`) — the
+ * thread stays staged with its brief, so a later Start delivers it.
  */
 export async function startThread(
   threadId: string,
@@ -151,37 +176,83 @@ export async function startThread(
   if (thread.projectRole !== "thread" || !thread.projectThread || !thread.projectId) {
     return { kind: "not-startable", reason: "not-thread" }
   }
-  if (!thread.spawnedTask?.pendingPrompt || thread.attachedChild?.status !== "staged") {
+  if (
+    !thread.spawnedTask?.pendingPrompt ||
+    thread.attachedChild?.status !== "staged" ||
+    !claimDelivery(threadId)
+  ) {
     return { kind: "not-startable", reason: "already-started" }
   }
-  const admission = admitThreadStart({
-    config: resolveCoordinatorConfig(deps.getProject(thread.projectId)),
-    running: await countActiveThreads(thread.projectThread.coordinatorSessionId, deps),
-    requestedBy,
-  })
-  if (admission.kind !== "start") return admission
-  await deps.markRunning(threadId)
-  return (await deliverStagedPrompt(thread, deps))
-    ? { kind: "started" }
-    : { kind: "pending-runtime" }
+  try {
+    const admission = admitThreadStart({
+      config: resolveCoordinatorConfig(deps.getProject(thread.projectId)),
+      running: await countActiveThreads(thread.projectThread.coordinatorSessionId, deps),
+      requestedBy,
+    })
+    if (admission.kind !== "start") return admission
+    // Recorded as started only once the brief is the transcript's (or, with
+    // no runtime yet, as started-but-undelivered for resume to deliver).
+    switch (await deliverStagedPrompt(thread, deps, () => deps.markRunning(threadId))) {
+      case "delivered":
+        return { kind: "started" }
+      case "no-runtime":
+        await deps.markRunning(threadId)
+        return { kind: "pending-runtime" }
+      case "refused":
+        return resolveCoordinatorConfig(deps.getProject(thread.projectId)).paused
+          ? { kind: "refuse", reason: "paused" }
+          : { kind: "not-delivered" }
+    }
+  } finally {
+    delivering.delete(threadId)
+  }
 }
 
-async function deliverStagedPrompt(thread: ChatSession, deps: ThreadRuntimeDeps): Promise<boolean> {
+/**
+ * Drop the hold a refused send took, unless a turn of the thread is live and
+ * still needs it (its approvals must keep waiting for a person).
+ */
+function releaseUnlessLive(threadId: string, deps: ThreadRuntimeDeps): void {
+  const status = deps.statusOf(threadId)
+  if (status !== "streaming" && status !== "awaiting_approval") deps.release(threadId)
+}
+
+/**
+ * Submit a thread's staged brief and retire it once the chat admitted it; a
+ * refusal leaves the brief staged. `onAdmitted` (recording the start) runs
+ * before the brief is retired, so a thread is never left staged without one.
+ */
+async function deliverStagedPrompt(
+  thread: ChatSession,
+  deps: ThreadRuntimeDeps,
+  onAdmitted?: () => Promise<void>
+): Promise<"delivered" | "no-runtime" | "refused"> {
   const prompt = thread.spawnedTask?.pendingPrompt
-  if (!prompt) return false
+  if (!prompt) return "refused"
   deps.hold(thread.id)
-  if (!deps.send(thread.id, prompt)) {
+  const admission = deps.send(thread.id, prompt)
+  if (!admission) {
     deps.release(thread.id)
-    return false
+    return "no-runtime"
   }
-  await deps.consumeStagedPrompt(thread.id, thread.spawnedTask?.mode ?? "aside")
-  return true
+  if (!(await admission)) {
+    releaseUnlessLive(thread.id, deps)
+    return "refused"
+  }
+  try {
+    await onAdmitted?.()
+  } finally {
+    // The transcript owns the brief now, whatever recording the start did.
+    await deps.consumeStagedPrompt(thread.id, thread.spawnedTask?.mode ?? "aside")
+  }
+  return "delivered"
 }
 
 /**
  * Deliver a follow-up into a thread (coordinator routing, a PR nudge). Holds
  * it so the resulting turn runs — and can ask for approval — with no surface
- * open; a finished thread becomes running again.
+ * open; a finished thread becomes running again. False when nothing reached
+ * the thread: no runtime, a paused project, or a send the chat refused.
  */
 export async function sendToThread(
   threadId: string,
@@ -192,8 +263,9 @@ export async function sendToThread(
   if (thread?.projectRole !== "thread" || !thread.projectId) return false
   if (resolveCoordinatorConfig(deps.getProject(thread.projectId)).paused) return false
   deps.hold(threadId)
-  if (!deps.send(threadId, text)) {
-    deps.release(threadId)
+  const admission = deps.send(threadId, text)
+  if (!admission || !(await admission)) {
+    releaseUnlessLive(threadId, deps)
     return false
   }
   if (thread.attachedChild?.status !== "running") await deps.markRunning(threadId)
@@ -276,10 +348,11 @@ export function releaseThreadHold(threadId: string): void {
 }
 
 /**
- * Reconcile after a reload: deliver every brief that was started but never
- * reached the runtime, and mark threads whose turn died with the previous
- * process as interrupted — a turn does not survive a restart, and leaving
- * them `running` would show work that is not happening.
+ * Reconcile after a reload (and on resuming a paused project): deliver every
+ * brief that was started but never reached the transcript — one the chat
+ * refuses again stays for the next pass — and mark threads whose turn died
+ * with the previous process as interrupted — a turn does not survive a
+ * restart, and leaving them `running` would show work that is not happening.
  */
 export async function resumeProjectThreads(
   coordinatorSessionId: string,
@@ -292,7 +365,12 @@ export async function resumeProjectThreads(
       if (thread.projectId && resolveCoordinatorConfig(deps.getProject(thread.projectId)).paused) {
         continue
       }
-      await deliverStagedPrompt(thread, deps)
+      if (!claimDelivery(thread.id)) continue
+      try {
+        await deliverStagedPrompt(thread, deps)
+      } finally {
+        delivering.delete(thread.id)
+      }
     } else if (deps.statusOf(thread.id) === "idle") {
       await deps.interrupt(thread.id, coordinatorSessionId)
     }

@@ -37,6 +37,17 @@ describe("ThreadActions", () => {
     await waitFor(() => expect(toastInfo).toHaveBeenCalledWith("The project is paused."))
   })
 
+  it("says so when the thread's chat did not take the brief", async () => {
+    ;(startThread as jest.Mock).mockResolvedValue({ kind: "not-delivered" })
+    render(<ThreadActions threadId="t1" title="Fix" state="staged" />)
+    fireEvent.click(screen.getByTestId("thread-start-t1"))
+    await waitFor(() =>
+      expect(toastInfo).toHaveBeenCalledWith(
+        "The thread did not take its brief and stays not started. Open it to see why."
+      )
+    )
+  })
+
   it("offers stop while working and resolve otherwise", async () => {
     const { rerender } = render(<ThreadActions threadId="t1" title="Fix" state="working" />)
     expect(screen.queryByTestId("thread-resolve-t1")).toBeNull()

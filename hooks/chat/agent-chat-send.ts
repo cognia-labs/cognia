@@ -485,6 +485,13 @@ export async function runChatSend(
   const localAuthorization = localChatRunAuthorization(callOptions)
   const sessionId = callOptions?.sessionId ?? useChatStore.getState().activeSessionId
   let inputReachedTranscript = false
+  // The transcript owns the input from here: tell a caller that staged it
+  // (`onInputAccepted`), once, so it retires its copy now, not at turn end.
+  const markInputReachedTranscript = (): void => {
+    if (inputReachedTranscript) return
+    inputReachedTranscript = true
+    callOptions?.onInputAccepted?.()
+  }
   // Branch bookkeeping this send arms for the turn it starts: a
   // regenerate's pending reply tag, and an edit's owner entry plus the
   // navigator pick that shows the edit. Every refusal goes through
@@ -993,7 +1000,7 @@ export async function runChatSend(
           })
           if (queued) {
             appendSteerMessage(sessionId, optimistic)
-            inputReachedTranscript = true
+            markInputReachedTranscript()
             mergeSteerWebSearchIntoLastSend(sessionId, callOptions?.webSearchContext)
             setSteerMessageState(sessionId, entryId, "accepted")
             return true
@@ -1009,7 +1016,7 @@ export async function runChatSend(
         }
       }
       appendSteerMessage(sessionId, optimistic)
-      inputReachedTranscript = true
+      markInputReachedTranscript()
 
       // Live steer — the message reaches the model without ending the turn.
       // Two lanes, both best-effort: an external adapter implementing
@@ -2330,7 +2337,7 @@ export async function runChatSend(
         // Runtime dispatch, transcript persistence and authoritative title
         // updates now belong to HostStateService on every attached surface.
         store.getState().replaceSessionMessages(sessionId, next)
-        inputReachedTranscript = true
+        markInputReachedTranscript()
         store.getState().setSessionError(sessionId, null)
         store.getState().setSessionStatus(sessionId, "streaming")
         lastUserContentRef.current.set(sessionId, {
@@ -2372,7 +2379,7 @@ export async function runChatSend(
     store.getState().replaceSessionMessages(sessionId, next)
   }
   // A skipped append reuses a user turn already owned by the transcript.
-  inputReachedTranscript = true
+  markInputReachedTranscript()
   // Register this chat turn with the global execution broker so it counts
   // toward — and is observable / cancellable via — the same governor as
   // every headless leg. Acquired before the `streaming` flip so the broker

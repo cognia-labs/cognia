@@ -286,6 +286,12 @@ function describeStart(result: StartThreadResult): { status: string; reason?: st
       return { status: "refused", reason: result.reason }
     case "not-startable":
       return { status: "not-startable", reason: result.reason }
+    case "not-delivered":
+      return {
+        status: "staged",
+        reason:
+          "the thread's conversation did not accept the brief (its own error says why); the thread stays staged and can be started again",
+      }
   }
 }
 

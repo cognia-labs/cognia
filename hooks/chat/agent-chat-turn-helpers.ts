@@ -681,6 +681,13 @@ export interface AgentChatSendCallOptions {
    * `background-result`.
    */
   automatedTurn?: AutomatedTurnProducer
+  /**
+   * Called once, the moment the input reaches the transcript (a user or a
+   * steer row takes it): the point from which this send resolves true, and
+   * which a refusal never reaches. Lets an automation that staged the text
+   * retire its copy at admission rather than at turn end (ADR-0204).
+   */
+  onInputAccepted?: () => void
   /** Let approval continuations retain a retry action when dispatch is refused. */
   throwOnError?: boolean
   /** Skip Thread-B delegation routing. Set on the built-in fallback

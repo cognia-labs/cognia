@@ -16,11 +16,18 @@
 
 import type { AutomatedTurnProducer } from "@cognia/agent-config-types/automated-turn"
 
+/**
+ * The chat hook's send, as registered. Settles with whether the input reached
+ * the transcript (false: refused before it; never rejects). `onInputAccepted`
+ * runs once, the moment a user or steer row takes the input — for some lanes
+ * well before the promise settles, which may wait for the turn itself.
+ */
 export type ChatSendBridge = (
   text: string,
   sessionId: string,
-  automatedTurn?: AutomatedTurnProducer
-) => void
+  automatedTurn?: AutomatedTurnProducer,
+  onInputAccepted?: () => void
+) => Promise<boolean>
 
 let bridge: ChatSendBridge | undefined
 
@@ -40,7 +47,7 @@ export function registerChatSendBridge(send: ChatSendBridge): () => void {
  */
 export function sendChatMessage(sessionId: string, text: string): boolean {
   if (!bridge || !sessionId || !text.trim()) return false
-  bridge(text, sessionId)
+  void bridge(text, sessionId)
   return true
 }
 
@@ -56,8 +63,36 @@ export function sendAutomatedChatMessage(
   producer: AutomatedTurnProducer
 ): boolean {
   if (!bridge || !sessionId || !text.trim()) return false
-  bridge(text, sessionId, producer)
+  void bridge(text, sessionId, producer)
   return true
+}
+
+/**
+ * Like {@link sendAutomatedChatMessage}, for an automation that keeps its own
+ * copy of the text until the chat takes it (a project thread's staged brief,
+ * ADR-0204). Null when no chat runtime is registered or the input is
+ * unusable. Otherwise settles true as soon as the input reaches the
+ * transcript — from then on the turn owns it, with its own failure marks,
+ * retry and queue — and false when the send refused it first (a paused
+ * project, a busy session, a failed gate). It never waits for the turn to end.
+ */
+export function submitAutomatedChatMessage(
+  sessionId: string,
+  text: string,
+  producer: AutomatedTurnProducer
+): Promise<boolean> | null {
+  const send = bridge
+  if (!send || !sessionId || !text.trim()) return null
+  return new Promise<boolean>((resolve) => {
+    try {
+      Promise.resolve(send(text, sessionId, producer, () => resolve(true))).then(
+        (reached) => resolve(reached === true),
+        () => resolve(false)
+      )
+    } catch {
+      resolve(false)
+    }
+  })
 }
 
 /**

@@ -39813,6 +39813,7 @@
     "row": {
       "actionFailed": "The thread action failed: {error}",
       "actions": "Thread actions for {title}",
+      "notDelivered": "The thread did not take its brief and stays not started. Open it to see why.",
       "refused": {
         "daily-cap": "The project reached its daily thread limit.",
         "disabled": "Project coordination is off for this workspace.",

@@ -36,6 +36,8 @@ function startNotice(
       return t(`staged.${result.reason}`)
     case "pending-runtime":
       return t("starting")
+    case "not-delivered":
+      return t("notDelivered")
     default:
       return undefined
   }
