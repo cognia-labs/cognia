@@ -49,12 +49,14 @@ export async function pickAndReadFiles(opts: PickFilesOptions = {}): Promise<Pic
         out.push({ name: basename(path), path, content })
       } catch (err) {
         console.error("read file failed", path, err)
+        const detail = err instanceof Error ? err.message : String(err)
+        throw new Error(`Failed to read ${basename(path)}: ${detail}`)
       }
     }
     return out
   }
   // Browser fallback: hidden file input.
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const input = document.createElement("input")
     input.type = "file"
     input.multiple = !!opts.multiple
@@ -62,17 +64,21 @@ export async function pickAndReadFiles(opts: PickFilesOptions = {}): Promise<Pic
       input.accept = opts.filters.flatMap((f) => f.extensions.map((e) => "." + e)).join(",")
     }
     input.onchange = async () => {
-      if (!input.files || input.files.length === 0) {
-        resolve([])
-        return
+      try {
+        if (!input.files || input.files.length === 0) {
+          resolve([])
+          return
+        }
+        const files = Array.from(input.files)
+        const out: PickedFile[] = []
+        for (const f of files) {
+          const content = await f.text()
+          out.push({ name: f.name, path: "", content })
+        }
+        resolve(out)
+      } catch (err) {
+        reject(err instanceof Error ? err : new Error(String(err)))
       }
-      const files = Array.from(input.files)
-      const out: PickedFile[] = []
-      for (const f of files) {
-        const content = await f.text()
-        out.push({ name: f.name, path: "", content })
-      }
-      resolve(out)
     }
     input.oncancel = () => resolve([])
     input.click()
@@ -245,15 +251,18 @@ export async function pickAndReadBinaryFiles(
     const out: PickedBinaryFile[] = []
     for (const path of paths) {
       try {
+        await registerDialogPathInRust(path)
         const bytes = await fs.readFile(path)
         out.push({ name: basename(path), path, bytes })
       } catch (err) {
         console.error("read binary file failed", path, err)
+        const detail = err instanceof Error ? err.message : String(err)
+        throw new Error(`Failed to read ${basename(path)}: ${detail}`)
       }
     }
     return out
   }
-  return new Promise<PickedBinaryFile[]>((resolve) => {
+  return new Promise<PickedBinaryFile[]>((resolve, reject) => {
     const input = document.createElement("input")
     input.type = "file"
     input.multiple = !!opts.multiple
@@ -261,17 +270,21 @@ export async function pickAndReadBinaryFiles(
       input.accept = opts.filters.flatMap((f) => f.extensions.map((e) => "." + e)).join(",")
     }
     input.onchange = async () => {
-      if (!input.files || input.files.length === 0) {
-        resolve([])
-        return
+      try {
+        if (!input.files || input.files.length === 0) {
+          resolve([])
+          return
+        }
+        const files = Array.from(input.files)
+        const out: PickedBinaryFile[] = []
+        for (const f of files) {
+          const buf = await f.arrayBuffer()
+          out.push({ name: f.name, path: "", bytes: new Uint8Array(buf) })
+        }
+        resolve(out)
+      } catch (err) {
+        reject(err instanceof Error ? err : new Error(String(err)))
       }
-      const files = Array.from(input.files)
-      const out: PickedBinaryFile[] = []
-      for (const f of files) {
-        const buf = await f.arrayBuffer()
-        out.push({ name: f.name, path: "", bytes: new Uint8Array(buf) })
-      }
-      resolve(out)
     }
     input.oncancel = () => resolve([])
     input.click()

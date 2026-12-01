@@ -4208,14 +4208,19 @@
       "inputSchema": {
         "type": "object",
         "required": [
-          "root",
           "fromRelPath",
           "toRelPath",
           "adminLease"
         ],
         "properties": {
           "root": {
-            "type": "string"
+            "type": "string",
+            "description": "An absolute root the Host registered (a desktop project root, or under the headless workspaces root). Name exactly one of `root` and `workspaceId`; a restricted paired device may only name `workspaceId` (ADR-0245)."
+          },
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "A Host workspace: a desktop project's registered id, or a directory name under the headless workspaces root. The Host resolves its root. Name exactly one of `root` and `workspaceId` (ADR-0245)."
           },
           "fromRelPath": {
             "type": "string"
@@ -4239,13 +4244,18 @@
       "inputSchema": {
         "type": "object",
         "required": [
-          "root",
           "relPath",
           "adminLease"
         ],
         "properties": {
           "root": {
-            "type": "string"
+            "type": "string",
+            "description": "An absolute root the Host registered (a desktop project root, or under the headless workspaces root). Name exactly one of `root` and `workspaceId`; a restricted paired device may only name `workspaceId` (ADR-0245)."
+          },
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "A Host workspace: a desktop project's registered id, or a directory name under the headless workspaces root. The Host resolves its root. Name exactly one of `root` and `workspaceId` (ADR-0245)."
           },
           "relPath": {
             "type": "string"
@@ -4263,13 +4273,18 @@
       "inputSchema": {
         "type": "object",
         "required": [
-          "root",
           "relPath",
           "adminLease"
         ],
         "properties": {
           "root": {
-            "type": "string"
+            "type": "string",
+            "description": "An absolute root the Host registered (a desktop project root, or under the headless workspaces root). Name exactly one of `root` and `workspaceId`; a restricted paired device may only name `workspaceId` (ADR-0245)."
+          },
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "A Host workspace: a desktop project's registered id, or a directory name under the headless workspaces root. The Host resolves its root. Name exactly one of `root` and `workspaceId` (ADR-0245)."
           },
           "relPath": {
             "type": "string"
@@ -4290,14 +4305,19 @@
       "inputSchema": {
         "type": "object",
         "required": [
-          "root",
           "fromRelPath",
           "toRelPath",
           "adminLease"
         ],
         "properties": {
           "root": {
-            "type": "string"
+            "type": "string",
+            "description": "An absolute root the Host registered (a desktop project root, or under the headless workspaces root). Name exactly one of `root` and `workspaceId`; a restricted paired device may only name `workspaceId` (ADR-0245)."
+          },
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "A Host workspace: a desktop project's registered id, or a directory name under the headless workspaces root. The Host resolves its root. Name exactly one of `root` and `workspaceId` (ADR-0245)."
           },
           "fromRelPath": {
             "type": "string"
@@ -4318,13 +4338,18 @@
       "inputSchema": {
         "type": "object",
         "required": [
-          "root",
           "trashId",
           "adminLease"
         ],
         "properties": {
           "root": {
-            "type": "string"
+            "type": "string",
+            "description": "An absolute root the Host registered (a desktop project root, or under the headless workspaces root). Name exactly one of `root` and `workspaceId`; a restricted paired device may only name `workspaceId` (ADR-0245)."
+          },
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "A Host workspace: a desktop project's registered id, or a directory name under the headless workspaces root. The Host resolves its root. Name exactly one of `root` and `workspaceId` (ADR-0245)."
           },
           "trashId": {
             "type": "string",
@@ -4344,13 +4369,18 @@
       "inputSchema": {
         "type": "object",
         "required": [
-          "root",
           "relPath",
           "adminLease"
         ],
         "properties": {
           "root": {
-            "type": "string"
+            "type": "string",
+            "description": "An absolute root the Host registered (a desktop project root, or under the headless workspaces root). Name exactly one of `root` and `workspaceId`; a restricted paired device may only name `workspaceId` (ADR-0245)."
+          },
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "A Host workspace: a desktop project's registered id, or a directory name under the headless workspaces root. The Host resolves its root. Name exactly one of `root` and `workspaceId` (ADR-0245)."
           },
           "relPath": {
             "type": "string"
@@ -4478,25 +4508,29 @@
       }
     },
     "fs_write_workspace_file": {
-      "inputSchemaSource": "zod-contract",
+      "inputSchemaSource": "contract",
       "inputSchema": {
         "type": "object",
+        "required": [
+          "relPath",
+          "content",
+          "adminLease"
+        ],
         "properties": {
           "root": {
-            "type": "string"
+            "type": "string",
+            "description": "An absolute root the Host registered (a desktop project root, or under the headless workspaces root). Name exactly one of `root` and `workspaceId`; a restricted paired device may only name `workspaceId` (ADR-0245)."
+          },
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "A Host workspace: a desktop project's registered id, or a directory name under the headless workspaces root. The Host resolves its root. Name exactly one of `root` and `workspaceId` (ADR-0245)."
           },
           "relPath": {
             "type": "string"
           },
           "content": {
             "type": "string"
-          },
-          "encoding": {
-            "type": "string",
-            "enum": [
-              "utf-8",
-              "base64"
-            ]
           },
           "expectedSha256": {
             "type": "string",
@@ -4505,17 +4539,18 @@
           "expectAbsent": {
             "type": "boolean"
           },
+          "encoding": {
+            "type": "string",
+            "enum": [
+              "utf-8",
+              "base64"
+            ]
+          },
           "adminLease": {
             "type": "string",
             "minLength": 1
           }
         },
-        "required": [
-          "root",
-          "relPath",
-          "content",
-          "adminLease"
-        ],
         "additionalProperties": false
       }
     },
@@ -9005,6 +9040,9 @@
             "minimum": 0,
             "example": 0
           },
+          "resume": {
+            "type": "boolean"
+          },
           "adminLease": {
             "type": "string",
             "minLength": 1
@@ -9304,6 +9342,49 @@
             ]
           }
         ]
+      }
+    },
+    "ssh_host_profiles_delete": {
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "id",
+          "adminLease"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "example": ""
+          },
+          "adminLease": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "ssh_host_profiles_upsert": {
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "profile",
+          "adminLease"
+        ],
+        "properties": {
+          "profile": {
+            "type": "object",
+            "additionalProperties": {},
+            "example": {}
+          },
+          "adminLease": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
       }
     },
     "task_resource_upload_abort": {

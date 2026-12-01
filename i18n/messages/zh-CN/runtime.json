@@ -10,6 +10,7 @@
     },
     "connectionSettings": "连接设置",
     "diagnose": "打开诊断",
+    "openGrantedWorkspaces": "打开已授权工作区",
     "pairHost": "配对或切换主机",
     "reasons": {
       "companion-not-paired": "此设备尚未与主机配对，或配对已失效。",
@@ -19,6 +20,7 @@
       "host-protocol": "主机协议与此浏览器不兼容。",
       "legacy-readonly": "此旧版数据空间仅保留搜索和导出能力。",
       "missing-grant": "此浏览器尚未获得所需的设备权限。",
+      "no-host-grants": "此设备在主机上没有任何权限，只能打开所有者授权给它的工作区。",
       "offline-cache": "主机离线期间仍可读取缓存数据。",
       "offline-queue": "此低风险幂等操作会保留在当前目标的可见队列中。",
       "operation-unavailable": "当前主机尚未提供此功能。",

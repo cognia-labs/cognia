@@ -181,7 +181,11 @@
     "connect": "Open a shell",
     "connecting": "Connecting…",
     "edit": "Edit in Settings",
-    "shellOnly": "A shell and nothing else. No agent, workspace or sandbox runs over SSH.",
+    "lightweightWorkspace": {
+      "badge": "No Sandbox · Shell-Equivalent · Stops on Disconnect",
+      "title": "Lightweight SSH workspace"
+    },
+    "shellOnly": "Zero-deployment mode supports terminal, SFTP files, port forwards, and Workspace-Trust-gated built-in agent commands. Install Cognia Host for offline runs, sandboxes, bots/schedules, and external CLIs.",
     "credentialRequiredTitle": "Password not saved",
     "credentialRequiredBody": "{name} uses password authentication and no password is stored. Add one in Settings → Terminal before connecting.",
     "unknownHostTitle": "Saved profile not found",
@@ -229,7 +233,9 @@
         "profile": "a saved field is invalid",
         "jumpChain": "its jump host is missing, loops back, or is incomplete",
         "localForward": "a local forward is invalid",
-        "remoteForward": "a remote forward is invalid"
+        "remoteForward": "a remote forward is invalid",
+        "dynamicForward": "a dynamic SOCKS5 forward is invalid",
+        "proxyCommand": "its ProxyCommand is invalid"
       }
     },
     "viaHostTitle": "Connected by the paired host",
@@ -316,6 +322,105 @@
       "no-host": "This browser is not connected to a Host, so a pause, resume or revoke has nowhere to go.",
       "needs-desktop-shell": "Pausing, resuming and revoking need the desktop app on the Host.",
       "not-owner": "Only the Host's owner device may pause, resume or revoke a paired device."
+    },
+    "workspaceGrants": {
+      "title": "Workspace grants",
+      "description": "Let a restricted paired device read or write files only inside the Host workspaces you pick (ADR-0245).",
+      "hostLevelWarningTitle": "Host-level shell and agent grants bypass file-tool limits",
+      "hostLevelWarning": "Workspace grants confine the workspace file commands. Terminal, shell, and agent execution grants remain Host-level unless the workspace runs inside a container sandbox.",
+      "workspaceLabel": "Workspace",
+      "workspacePlaceholder": "Choose a workspace",
+      "capabilityLabel": "Capability",
+      "add": "Grant",
+      "adding": "Granting…",
+      "refresh": "Refresh",
+      "revoke": "Revoke",
+      "revokeAria": "Revoke {capability} on {workspaceId}",
+      "empty": "No per-workspace grants assigned to this device.",
+      "noWorkspaces": "This Host has no workspaces to grant yet. Add a project folder on the Host first.",
+      "loadError": "Could not load workspace grants: {error}",
+      "saveError": "Could not update workspace grant: {error}",
+      "grantedToast": "Granted {capability} on {workspaceId}.",
+      "revokedToast": "Revoked {capability} on {workspaceId}.",
+      "dormant": "not in effect yet",
+      "dormantOption": "{capability} (not in effect yet)",
+      "capabilities": {
+        "filesRead": "Read files",
+        "filesWrite": "Write files",
+        "sessionsRead": "Read sessions"
+      }
+    }
+  },
+  "grantedWorkspaces": {
+    "title": "Granted workspaces",
+    "description": "The folders on the Host this device may open. The Host's owner chooses them under Devices → Access.",
+    "back": "Devices",
+    "refresh": "Refresh",
+    "loading": "Asking the Host…",
+    "loadError": "Could not ask the Host which workspaces this device may open: {error}",
+    "retry": "Try again",
+    "notRestrictedTitle": "This device is not limited to granted workspaces",
+    "notRestrictedBody": "It reaches the Host's files through its projects. This page lists workspaces only for a device paired with a restricted invitation, and only while it is connected to that Host.",
+    "emptyTitle": "No workspace granted yet",
+    "emptyBody": "Ask the Host's owner to grant this device a workspace under Devices → Access → Workspace grants, then refresh.",
+    "listLabel": "Workspaces",
+    "choose": "Choose a workspace to browse.",
+    "unsavedSwitch": "Save or discard the open file's changes first.",
+    "capabilities": {
+      "read": "Read",
+      "write": "Write"
+    },
+    "notice": {
+      "title": "Granted workspaces",
+      "body": "{count, plural, =0 {This device holds no workspace grant yet.} one {This device may open # workspace on the Host.} other {This device may open # workspaces on the Host.}}",
+      "open": "Open"
+    },
+    "browser": {
+      "writeOnly": "This grant lets the device write here but not read, so the workspace cannot be listed. Ask the Host's owner for Read files as well.",
+      "up": "Up one folder",
+      "refresh": "Refresh folder",
+      "newFile": "New file",
+      "newFolder": "New folder",
+      "newFileTitle": "New file",
+      "newFolderTitle": "New folder",
+      "renameTitle": "Rename {name}",
+      "createSubmit": "Create",
+      "renameSubmit": "Rename",
+      "listError": "Could not list this folder: {error}",
+      "emptyFolder": "This folder is empty.",
+      "entryActions": "Actions for {name}",
+      "rename": "Rename",
+      "trash": "Move to Trash",
+      "trashed": "Moved {name} to Trash.",
+      "undo": "Undo",
+      "restored": "Restored {name}.",
+      "trashError": "Could not move {name} to Trash: {error}",
+      "restoreError": "Could not restore {name}: {error}",
+      "changeError": "Could not save {name}: {error}"
+    },
+    "nameDialog": {
+      "description": "The name is created in the folder you are viewing.",
+      "nameLabel": "Name",
+      "invalidName": "Use a name without slashes, other than . or ..",
+      "cancel": "Cancel"
+    },
+    "file": {
+      "close": "Back to folder",
+      "readOnly": "Read only",
+      "unsaved": "Unsaved changes",
+      "save": "Save",
+      "saving": "Saving…",
+      "saved": "Saved {name}.",
+      "saveError": "Could not save {name}: {error}",
+      "conflict": "{name} changed on the Host since you opened it, so your save was not written. Reload to see the Host's version; your edits are replaced when you do.",
+      "reload": "Reload",
+      "loading": "Opening…",
+      "tooLarge": "{name} is {size}, too large to open here.",
+      "openError": "Could not open {name}: {error}",
+      "discardTitle": "Discard changes to {name}?",
+      "discardBody": "Your edits have not been saved to the Host.",
+      "keepEditing": "Keep editing",
+      "discard": "Discard"
     }
   },
   "runtime": {
@@ -1083,6 +1188,14 @@
       "failed": "The step ran and failed on the machine.",
       "relayUnavailable": "The Host cannot reach the relay, so it cannot issue an invitation.",
       "ipc": "The installer is not available in this window."
+    },
+    "fallback": {
+      "title": "Pair without the Signaling Relay",
+      "description": "Use a temporary SSH tunnel over this installer connection or specify a direct LAN / DevTunnel HTTPS URL to complete pairing.",
+      "sshTunnel": "Pair via temporary SSH tunnel",
+      "directUrlLabel": "Direct Host HTTPS URL",
+      "directUrlPlaceholder": "https://192.168.1.50:27890",
+      "directUrlAction": "Pair directly"
     },
     "profileMissing": {
       "title": "The SSH profile is gone",

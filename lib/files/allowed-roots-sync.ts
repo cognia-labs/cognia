@@ -14,8 +14,35 @@ import { allRootPaths } from "@/lib/workspace/roots"
 import { useProjectStore } from "@/stores/project/project-store"
 import { useAccountStore } from "@/stores/account/account-store"
 import { createLogger } from "@cognia/logging"
+import type { Project } from "@/types"
 
 const log = createLogger("files.allowed-roots-sync")
+
+/**
+ * One workspace a paired client names by id instead of by path (ADR-0245 §2):
+ * a project root. The Host resolves the id to `path`, for Source Control and
+ * for the workspace file commands a workspace grant covers.
+ */
+export interface HostWorkspaceRegistration {
+  workspaceId: string
+  displayName: string
+  path: string
+}
+
+/** This Host's workspaces: one per distinct project root path, named by the root's id. */
+export function hostWorkspaceRegistrations(
+  projects: readonly Pick<Project, "name" | "roots">[]
+): HostWorkspaceRegistration[] {
+  const seenPaths = new Set<string>()
+  return projects.flatMap((project) =>
+    (project.roots ?? []).flatMap((root) => {
+      const path = root.path.trim()
+      if (!path || seenPaths.has(path)) return []
+      seenPaths.add(path)
+      return [{ workspaceId: root.id, displayName: root.label?.trim() || project.name, path }]
+    })
+  )
+}
 
 /** Push every known workspace root into the Rust FS allowed-roots registry. */
 export async function syncAllowedRootsToRust(): Promise<void> {
@@ -24,23 +51,7 @@ export async function syncAllowedRootsToRust(): Promise<void> {
     const projects = useProjectStore.getState().projects
     const paths = Array.from(new Set(projects.flatMap((p) => allRootPaths(p))))
     const accountId = useAccountStore.getState().unlockedAccountId
-    const seenPaths = new Set<string>()
-    const gitWorkspaces = accountId
-      ? projects.flatMap((project) =>
-          (project.roots ?? []).flatMap((root) => {
-            const path = root.path.trim()
-            if (!path || seenPaths.has(path)) return []
-            seenPaths.add(path)
-            return [
-              {
-                workspaceId: root.id,
-                displayName: root.label?.trim() || project.name,
-                path,
-              },
-            ]
-          })
-        )
-      : []
+    const gitWorkspaces = accountId ? hostWorkspaceRegistrations(projects) : []
     await invoke("fs_set_allowed_roots", { paths, accountId, gitWorkspaces })
   } catch (e) {
     // A failed sync leaves the previous roots in place (registration is

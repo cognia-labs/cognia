@@ -181,7 +181,11 @@
     "connect": "打开 shell",
     "connecting": "连接中…",
     "edit": "在设置中编辑",
-    "shellOnly": "只有 shell。Agent、工作区与沙箱都不会经由 SSH 运行。",
+    "lightweightWorkspace": {
+      "badge": "无沙箱 · 等价于远程 Shell · 断线即停",
+      "title": "轻量 SSH 工作区"
+    },
+    "shellOnly": "零部署模式支持终端、SFTP 文件浏览、端口转发与受工作区信任约束的内置 Agent 命令。如需离线续跑、沙箱隔离、定时/机器人或外部 CLI，请一键安装 Cognia Host。",
     "credentialRequiredTitle": "未保存密码",
     "credentialRequiredBody": "{name} 使用密码认证但没有保存密码。请先在 设置 → 终端 中添加。",
     "unknownHostTitle": "未找到已保存的配置",
@@ -229,7 +233,9 @@
         "profile": "某个已保存字段无效",
         "jumpChain": "跳板机缺失、形成循环或配置不完整",
         "localForward": "某条本地转发规则无效",
-        "remoteForward": "某条远程转发规则无效"
+        "remoteForward": "某条远程转发规则无效",
+        "dynamicForward": "某条动态 SOCKS5 转发规则无效",
+        "proxyCommand": "ProxyCommand 无效"
       }
     },
     "viaHostTitle": "由配对宿主发起连接",
@@ -316,6 +322,105 @@
       "no-host": "此浏览器未连接任何主机，暂停、恢复或吊销无处发送。",
       "needs-desktop-shell": "暂停、恢复和吊销需要主机上的桌面应用。",
       "not-owner": "只有主机的所有者设备才能暂停、恢复或吊销配对设备。"
+    },
+    "workspaceGrants": {
+      "title": "工作区级授权",
+      "description": "让受限配对设备只能在你选定的主机工作区内读写文件（ADR-0245）。",
+      "hostLevelWarningTitle": "主机级 Shell 与 Agent 授权会绕过文件工具限制",
+      "hostLevelWarning": "工作区级授权只约束工作区文件命令。终端、Shell 与 Agent 执行授权仍是主机级权限，除非该工作区运行在容器沙箱内。",
+      "workspaceLabel": "工作区",
+      "workspacePlaceholder": "选择工作区",
+      "capabilityLabel": "能力",
+      "add": "授予",
+      "adding": "正在授予…",
+      "refresh": "刷新",
+      "revoke": "撤销",
+      "revokeAria": "撤销 {workspaceId} 上的 {capability}",
+      "empty": "该设备尚未分配任何工作区级授权。",
+      "noWorkspaces": "该主机还没有可授权的工作区，请先在主机上添加项目文件夹。",
+      "loadError": "无法加载工作区授权：{error}",
+      "saveError": "无法更新工作区授权：{error}",
+      "grantedToast": "已授予 {workspaceId} 的 {capability}。",
+      "revokedToast": "已撤销 {workspaceId} 的 {capability}。",
+      "dormant": "暂未生效",
+      "dormantOption": "{capability}（暂未生效）",
+      "capabilities": {
+        "filesRead": "读取文件",
+        "filesWrite": "写入文件",
+        "sessionsRead": "读取会话"
+      }
+    }
+  },
+  "grantedWorkspaces": {
+    "title": "已授权工作区",
+    "description": "这台设备可以打开的主机文件夹，由主机所有者在“设备 → 访问”里指定。",
+    "back": "设备",
+    "refresh": "刷新",
+    "loading": "正在询问主机…",
+    "loadError": "无法向主机查询这台设备可打开的工作区：{error}",
+    "retry": "重试",
+    "notRestrictedTitle": "这台设备不限于已授权工作区",
+    "notRestrictedBody": "它通过自己的项目访问主机文件。只有用受限邀请配对、且正连接着该主机的设备，才会在这里列出工作区。",
+    "emptyTitle": "还没有授权的工作区",
+    "emptyBody": "请主机所有者在“设备 → 访问 → 工作区级授权”里为这台设备授权一个工作区，然后刷新。",
+    "listLabel": "工作区",
+    "choose": "选择一个工作区开始浏览。",
+    "unsavedSwitch": "请先保存或放弃当前文件的修改。",
+    "capabilities": {
+      "read": "读取",
+      "write": "写入"
+    },
+    "notice": {
+      "title": "已授权工作区",
+      "body": "{count, plural, =0 {这台设备还没有任何工作区授权。} other {这台设备可以打开主机上的 # 个工作区。}}",
+      "open": "打开"
+    },
+    "browser": {
+      "writeOnly": "这项授权只允许写入、不允许读取，所以无法列出这个工作区。请主机所有者同时授予“读取文件”。",
+      "up": "上一级文件夹",
+      "refresh": "刷新文件夹",
+      "newFile": "新建文件",
+      "newFolder": "新建文件夹",
+      "newFileTitle": "新建文件",
+      "newFolderTitle": "新建文件夹",
+      "renameTitle": "重命名 {name}",
+      "createSubmit": "创建",
+      "renameSubmit": "重命名",
+      "listError": "无法列出这个文件夹：{error}",
+      "emptyFolder": "这个文件夹是空的。",
+      "entryActions": "{name} 的操作",
+      "rename": "重命名",
+      "trash": "移到废纸篓",
+      "trashed": "已将 {name} 移到废纸篓。",
+      "undo": "撤销",
+      "restored": "已恢复 {name}。",
+      "trashError": "无法将 {name} 移到废纸篓：{error}",
+      "restoreError": "无法恢复 {name}：{error}",
+      "changeError": "无法保存 {name}：{error}"
+    },
+    "nameDialog": {
+      "description": "会在当前查看的文件夹里创建这个名称。",
+      "nameLabel": "名称",
+      "invalidName": "名称不能包含斜杠，也不能是 . 或 ..",
+      "cancel": "取消"
+    },
+    "file": {
+      "close": "返回文件夹",
+      "readOnly": "只读",
+      "unsaved": "有未保存的修改",
+      "save": "保存",
+      "saving": "正在保存…",
+      "saved": "已保存 {name}。",
+      "saveError": "无法保存 {name}：{error}",
+      "conflict": "{name} 在你打开之后已在主机上被修改，所以这次保存没有写入。重新加载可查看主机上的版本，你的修改会被替换。",
+      "reload": "重新加载",
+      "loading": "正在打开…",
+      "tooLarge": "{name} 有 {size}，太大了，无法在这里打开。",
+      "openError": "无法打开 {name}：{error}",
+      "discardTitle": "放弃对 {name} 的修改？",
+      "discardBody": "你的修改还没有保存到主机。",
+      "keepEditing": "继续编辑",
+      "discard": "放弃"
     }
   },
   "runtime": {
@@ -1083,6 +1188,14 @@
       "failed": "这个步骤已在机器上执行但失败了。",
       "relayUnavailable": "Host 无法连接中继，因此无法生成邀请。",
       "ipc": "此窗口中无法使用安装器。"
+    },
+    "fallback": {
+      "title": "无中继直接配对",
+      "description": "可以通过当前 SSH 安装连接建立临时加密隧道完成配对，或填写直连局域网 / DevTunnel HTTPS 地址。",
+      "sshTunnel": "通过临时 SSH 隧道配对",
+      "directUrlLabel": "直连 Host HTTPS 地址",
+      "directUrlPlaceholder": "https://192.168.1.50:27890",
+      "directUrlAction": "直连配对"
     },
     "profileMissing": {
       "title": "SSH 配置已不存在",

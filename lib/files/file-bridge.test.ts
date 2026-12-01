@@ -134,13 +134,13 @@ describe("pickAndReadFiles — Tauri branch", () => {
     ])
   })
 
-  it("reads multiple picked files and skips errored reads", async () => {
+  it("propagates Tauri read errors instead of treating them as user cancel (F27)", async () => {
     mockOpen.mockResolvedValue(["/a/b.txt", "/x/y.txt"])
     mockedRead.mockResolvedValueOnce("aaa").mockRejectedValueOnce(new Error("nope"))
     const consoleSpy = jest.spyOn(console, "error").mockImplementation(() => {})
-    const out = await pickAndReadFiles({ multiple: true })
-    expect(out.length).toBe(1)
-    expect(out[0]).toEqual({ name: "b.txt", path: "/a/b.txt", content: "aaa" })
+    await expect(pickAndReadFiles({ multiple: true })).rejects.toThrow(
+      /Failed to read y\.txt: nope/
+    )
     consoleSpy.mockRestore()
   })
 
@@ -261,6 +261,37 @@ describe("pickAndReadFiles — browser branch", () => {
     expect(out).toEqual([{ name: "a.txt", path: "", content: "AAA" }])
     spy.mockRestore()
   })
+
+  it("rejects instead of hanging when browser File.text() fails (F27)", async () => {
+    const fakeFile = {
+      name: "broken.json",
+      text: jest.fn(async () => {
+        throw new Error("unreadable file")
+      }),
+    }
+    const fakeInput = {
+      type: "",
+      multiple: false,
+      accept: "",
+      files: null as FileList | null,
+      onchange: null as null | (() => Promise<void>),
+      oncancel: null as null | (() => void),
+      click() {
+        const list = [fakeFile] as unknown as FileList
+        Object.assign(list, { length: 1 })
+        this.files = list
+        void this.onchange?.()
+      },
+    }
+    const spy = jest
+      .spyOn(document, "createElement")
+      .mockReturnValueOnce(fakeInput as unknown as HTMLElement)
+    try {
+      await expect(pickAndReadFiles()).rejects.toThrow("unreadable file")
+    } finally {
+      spy.mockRestore()
+    }
+  })
 })
 
 describe("pickAndReadBinaryFiles — Tauri branch", () => {
@@ -289,15 +320,15 @@ describe("pickAndReadBinaryFiles — Tauri branch", () => {
     })
   })
 
-  it("reads multiple picked files and silently skips errored reads", async () => {
+  it("propagates Tauri binary read errors instead of swallowing them (F27)", async () => {
     mockOpen.mockResolvedValue(["/a.zip", "/b.zip"])
     mockReadBinary
       .mockResolvedValueOnce(new Uint8Array([1]))
       .mockRejectedValueOnce(new Error("nope"))
     const consoleSpy = jest.spyOn(console, "error").mockImplementation(() => {})
-    const out = await pickAndReadBinaryFiles({ multiple: true })
-    expect(out).toHaveLength(1)
-    expect(Array.from(out[0].bytes)).toEqual([1])
+    await expect(pickAndReadBinaryFiles({ multiple: true })).rejects.toThrow(
+      /Failed to read b\.zip: nope/
+    )
     consoleSpy.mockRestore()
   })
 })

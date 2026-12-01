@@ -14,6 +14,10 @@ import {
 } from "@/lib/runtime/runtime-snapshot-store"
 import { registerRuntimeTargetSubscriptionStopper } from "@/lib/runtime/runtime-target-lifecycle"
 import {
+  grantScopedConnectionState,
+  hostSnapshotGrantsNothing,
+} from "@/lib/runtime/operation-availability"
+import {
   installEventDrivenSync,
   installForegroundSync,
   installNetworkSync,
@@ -181,9 +185,16 @@ export function WebCompanionBootProvider({ children }: { children: React.ReactNo
         },
       })
 
+      // ADR-0245: set once the manifest says this device holds no Host
+      // capability (a restricted device). Its connection then follows the RPC
+      // plane alone; the event socket's state is not its concern.
+      let grantScoped = false
+      let manifestGrantsNothing = false
+
       const statefulTransport = asConnectionStateTransport(transport)
       if (statefulTransport) {
         const applyConnectionState = (state: CompanionConnectionState) => {
+          if (grantScoped) return
           updateRuntimeSnapshot({
             connectionState:
               state === "offline" || state === "unauthenticated" ? "offline" : "connecting",
@@ -235,9 +246,15 @@ export function WebCompanionBootProvider({ children }: { children: React.ReactNo
           )
           return false
         }
-        updateRuntimeSnapshot({
-          host: runtimeHostSnapshotFromManifest(manifest, { hostStateWriteEnabled: false }),
-        })
+        const host = runtimeHostSnapshotFromManifest(manifest, { hostStateWriteEnabled: false })
+        updateRuntimeSnapshot({ host })
+        manifestGrantsNothing = hostSnapshotGrantsNothing(host)
+        if (manifestGrantsNothing) {
+          // A device that holds no Host capability can read no host-state:
+          // every host-state command needs a grant it does not hold, so
+          // installing the mirror would only collect refusals.
+          return true
+        }
         if (manifest.features["session.state-sync"]?.version === 1 && hostStateSync) {
           // A restarted Host can have a new generation without broadcasting
           // another action. Re-cut the existing mirrors before enabling writes
@@ -310,6 +327,28 @@ export function WebCompanionBootProvider({ children }: { children: React.ReactNo
 
       if (!(await waitForManifest()) || cancelled) return
       recoveryAttempt = 0
+
+      if (manifestGrantsNothing) {
+        // ADR-0245: a restricted device holds no Host capability. The event
+        // socket's ticket needs `host.observe` and every table sync-down reads
+        // needs a grant, so none of the steps below can succeed for it; it
+        // would sit on "connecting" waiting for an event stream the Host will
+        // never open. What it can reach — its granted workspaces, through the
+        // workspace file commands — is plain RPC, so it is online whenever the
+        // RPC plane is.
+        grantScoped = true
+        cleanup.push(
+          planeTransport.onPlaneHealthChange((health) => {
+            updateRuntimeSnapshot({ connectionState: grantScopedConnectionState(health.rpc) })
+          })
+        )
+        updateRuntimeSnapshot({
+          connectionState: grantScopedConnectionState(planeTransport.getPlaneHealth().rpc),
+        })
+        notifyWebHostBindingsReady()
+        log.info("web companion: device holds no Host capability; booted on its workspace grants")
+        return
+      }
 
       cleanup.push(
         remoteEventResyncCoordinator.register("*", async () => {

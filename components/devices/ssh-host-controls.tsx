@@ -42,6 +42,7 @@ import { useSshConnect } from "@/hooks/terminal/use-ssh-connect"
 import type { DeviceRow } from "@/lib/devices/types"
 import { connectSshFromDock, resolveSshHostLaunch } from "@/lib/terminal/ssh-connect"
 import {
+  formatDynamicForward,
   formatLocalForward,
   formatRemoteForward,
   resolveJumpChain,
@@ -144,6 +145,11 @@ export function SshHostControls({
       ...(profile.remoteForwards ?? []).map((forward) => ({
         id: `remote:${forward.id}`,
         text: formatRemoteForward(forward),
+        enabled: forward.enabled,
+      })),
+      ...(profile.dynamicForwards ?? []).map((forward) => ({
+        id: `dynamic:${forward.id}`,
+        text: formatDynamicForward(forward),
         enabled: forward.enabled,
       })),
     ]
@@ -343,10 +349,26 @@ export function SshHostControls({
         </p>
       ) : null}
 
-      <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-        <TerminalIcon className="size-3" aria-hidden />
-        {t("shellOnly")}
-      </p>
+      <div
+        className="space-y-1.5 rounded-md border border-amber-500/30 bg-amber-500/5 px-2.5 py-2"
+        data-testid="ssh-lightweight-workspace-badge"
+      >
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Badge
+            variant="outline"
+            className="border-amber-500/50 text-[10px] text-amber-700 dark:text-amber-400"
+          >
+            {t("lightweightWorkspace.badge")}
+          </Badge>
+          <span className="text-[11px] font-medium text-foreground">
+            {t("lightweightWorkspace.title")}
+          </span>
+        </div>
+        <p className="flex items-start gap-1.5 text-[11px] text-muted-foreground">
+          <TerminalIcon className="mt-0.5 size-3 shrink-0" aria-hidden />
+          <span>{t("shellOnly")}</span>
+        </p>
+      </div>
     </div>
   )
 }

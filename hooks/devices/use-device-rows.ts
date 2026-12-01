@@ -29,6 +29,7 @@ import { useRuntimeSnapshot } from "@/hooks/use-runtime-snapshot"
 import { companionCredentialBook } from "@/lib/companion/credential-book"
 import { isCapabilityId } from "@/lib/platform/capabilities"
 import { parseHostFeatureManifest } from "@/lib/platform/host-feature-manifest"
+import { hostGrantGate } from "@/lib/runtime/operation-availability"
 import { isMemberOnPartition } from "@/lib/runtime/runtime-snapshot-store"
 
 import { APP_VERSION } from "@/lib/app-version"
@@ -192,7 +193,7 @@ function readPresence(deviceIds: readonly string[]): Map<string, DevicePresenceS
 export async function readCompanionHost(
   targetId: string,
   connectionState: "online" | "connecting" | "offline",
-  options: { personPartition?: boolean } = {}
+  options: { personPartition?: boolean; lacksHostObserve?: boolean } = {}
 ): Promise<RemoteHostInput | null> {
   const record = await companionCredentialBook().get({
     accountNamespace: getActiveAccountId(),
@@ -215,8 +216,10 @@ export async function readCompanionHost(
   // A member on an organization Host's person partition holds no
   // `host.observe` grant on its execution surface: `host_capabilities` would
   // describe the operator's machine and is refused. Only the manifest, which
-  // is the member's own, is read (ADR-0253 G13).
-  const askCapabilities = options.personPartition !== true
+  // is the member's own, is read (ADR-0253 G13). The same holds for any
+  // device whose manifest says it lacks `host.observe`, a restricted device
+  // (ADR-0245) among them.
+  const askCapabilities = options.personPartition !== true && options.lacksHostObserve !== true
   const [capabilities, manifest] = await Promise.allSettled([
     askCapabilities
       ? transport.call<{ capabilities?: unknown }>("host_capabilities", {})
@@ -258,6 +261,7 @@ export function useDeviceRows(): UseDeviceRowsResult {
   /** When the paired Host's snapshot was last read, and for which target and state. */
   const companionRead = useRef<{ key: string; at: number } | null>(null)
   const personPartition = isMemberOnPartition(snapshot)
+  const lacksHostObserve = hostGrantGate(snapshot, "host.observe") === "lacks"
 
   // ADR-0224 A3/A4: this desktop's own role in the console.
   const hostMode = useHostingState().hostMode.enabled
@@ -331,7 +335,7 @@ export function useDeviceRows(): UseDeviceRowsResult {
   const refresh = useCallback(
     async (force = false) => {
       const generation = ++refreshGeneration.current
-      const companionKey = `${companionTargetId}|${snapshot.connectionState}|${personPartition}`
+      const companionKey = `${companionTargetId}|${snapshot.connectionState}|${personPartition}|${lacksHostObserve}`
       const companionDue =
         force ||
         companionRead.current?.key !== companionKey ||
@@ -344,6 +348,7 @@ export function useDeviceRows(): UseDeviceRowsResult {
         readsCompanion
           ? readCompanionHost(companionTargetId!, snapshot.connectionState, {
               personPartition,
+              lacksHostObserve,
             }).catch(() => null)
           : Promise.resolve(undefined),
       ])
@@ -370,7 +375,14 @@ export function useDeviceRows(): UseDeviceRowsResult {
       setLoading(false)
       setNow(Date.now())
     },
-    [activeHostId, companionTargetId, personPartition, snapshot.connectionState, workersReachable]
+    [
+      activeHostId,
+      companionTargetId,
+      lacksHostObserve,
+      personPartition,
+      snapshot.connectionState,
+      workersReachable,
+    ]
   )
 
   const forceRefresh = useCallback(() => refresh(true), [refresh])

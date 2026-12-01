@@ -6,6 +6,7 @@ import { SIDEBAR_NAV_META } from "@/types/shell/sidebar"
 import type { RuntimeSnapshot } from "./operation-availability"
 import { resolveRuntimeRecovery } from "./recovery-resolver"
 import {
+  GRANTED_WORKSPACES_ROUTE,
   SURFACE_CONTRACTS,
   getSurfaceContract,
   getSurfaceContractForRoute,
@@ -429,5 +430,71 @@ describe("offline: local surfaces on a companion whose host is away", () => {
         vaultState: "unavailable",
       }).state
     ).toBe("requires-pairing")
+  })
+})
+
+describe("a paired device that holds no Host capability (ADR-0245 restricted device)", () => {
+  const restricted = snapshot({
+    target: { id: "host", kind: "companion", hostKind: "desktop", platform: "web" },
+    host: { compatible: true, operations: ["session_list", "files_library_list"], grants: [] },
+  })
+
+  it("labels every surface that needs the Host instead of letting it fail", () => {
+    for (const id of ["chat", "files", "workflows"]) {
+      const contract = getSurfaceContract(id)!
+      expect(resolveSurfaceAvailability(contract, restricted)).toEqual({
+        state: "requires-grant",
+        reason: "no-host-grants",
+      })
+      expect(shouldShowSurface(contract, restricted)).toBe(false)
+    }
+  })
+
+  it("keeps what runs in this client and the device console, which holds its granted workspaces", () => {
+    for (const id of ["me", "pair", "devices"]) {
+      const contract = getSurfaceContract(id)!
+      expect(resolveSurfaceAvailability(contract, restricted).state).toBe("available")
+      expect(shouldShowSurface(contract, restricted)).toBe(true)
+    }
+    expect(getSurfaceContractForRoute(GRANTED_WORKSPACES_ROUTE)?.id).toBe("devices")
+  })
+
+  it("leaves the remedies that come first to their own states", () => {
+    const chat = getSurfaceContract("chat")!
+    expect(resolveSurfaceAvailability(chat, { ...restricted, vaultState: "locked" }).state).toBe(
+      "requires-unlock"
+    )
+    expect(
+      resolveSurfaceAvailability(chat, {
+        ...restricted,
+        host: { ...restricted.host!, compatible: false },
+      }).state
+    ).toBe("incompatible")
+  })
+
+  it("does not offer a cache or a reconnect it has no use for while the Host is away", () => {
+    for (const id of ["chat", "files"]) {
+      expect(
+        resolveSurfaceAvailability(getSurfaceContract(id)!, {
+          ...restricted,
+          connectionState: "offline",
+        })
+      ).toEqual({ state: "requires-grant", reason: "no-host-grants" })
+    }
+    expect(
+      resolveSurfaceAvailability(getSurfaceContract("me")!, {
+        ...restricted,
+        connectionState: "offline",
+      }).state
+    ).toBe("available")
+  })
+
+  it("changes nothing for a device whose grants are listed or unknown", () => {
+    const chat = getSurfaceContract("chat")!
+    const owner = { ...restricted, host: { ...restricted.host!, grants: ["sessions.read"] } }
+    const unknown = { ...restricted, host: { compatible: true, operations: ["session_list"] } }
+    expect(resolveSurfaceAvailability(chat, owner).reason).not.toBe("no-host-grants")
+    expect(resolveSurfaceAvailability(chat, unknown).reason).not.toBe("no-host-grants")
+    expect(shouldShowSurface(chat, owner)).toBe(true)
   })
 })

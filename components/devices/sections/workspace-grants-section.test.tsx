@@ -1,0 +1,170 @@
+import { render, screen, waitFor } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+
+import type { GrantableWorkspace, WorkspaceGrantRecord } from "@/lib/devices/workspace-grants"
+import { getNativeSelect, selectOption } from "@/lib/testing/select-option"
+
+import { WorkspaceGrantsSection } from "./workspace-grants-section"
+
+// eslint-disable-next-line no-var -- jest.mock factories hoist above this body.
+var mockHostProfile: string
+jest.mock("@/hooks/use-host-profile", () => ({
+  ...jest.requireActual("@/hooks/use-host-profile"),
+  useHostProfile: () => mockHostProfile,
+}))
+
+jest.mock("sonner", () => ({
+  toast: { success: jest.fn(), error: jest.fn() },
+}))
+
+beforeEach(() => {
+  mockHostProfile = "desktop"
+})
+
+const HOST_WORKSPACES: GrantableWorkspace[] = [
+  { workspaceId: "ws-alpha", displayName: "Alpha app" },
+  { workspaceId: "ws-beta", displayName: "Beta service" },
+]
+const listWorkspaces = jest.fn(async () => HOST_WORKSPACES)
+
+describe("WorkspaceGrantsSection (ADR-0245)", () => {
+  it("renders the Host-level bypass warning and lists existing grants", async () => {
+    const initial: WorkspaceGrantRecord[] = [
+      {
+        id: "g1",
+        deviceId: "d1",
+        workspaceId: "ws-alpha",
+        capability: "files.read",
+        createdAt: 1000,
+      },
+    ]
+    const listGrants = jest.fn(async () => initial)
+    render(
+      <WorkspaceGrantsSection
+        deviceId="d1"
+        listGrants={listGrants}
+        listWorkspaces={listWorkspaces}
+      />
+    )
+
+    expect(screen.getByTestId("workspace-grants-host-level-warning")).toBeInTheDocument()
+    const row = await screen.findByTestId("workspace-grant-row-ws-alpha")
+    // A grant names the Host's own workspace, shown by its name.
+    expect(row).toHaveTextContent("Alpha app")
+    expect(listGrants).toHaveBeenCalledWith("d1")
+  })
+
+  // ADR-0245: a session read names no workspace the Host could check, so
+  // `sessions.read` authorizes nothing. A stored grant reads as not yet in
+  // effect and no new one is offered.
+  it("marks sessions.read as not in effect and offers no new grant of it", async () => {
+    const listGrants = jest.fn(async () => [
+      {
+        id: "g1",
+        deviceId: "d1",
+        workspaceId: "ws-alpha",
+        capability: "sessions.read" as const,
+        createdAt: 1000,
+      },
+    ])
+    render(
+      <WorkspaceGrantsSection
+        deviceId="d1"
+        listGrants={listGrants}
+        listWorkspaces={listWorkspaces}
+      />
+    )
+
+    expect(
+      await screen.findByTestId("workspace-grant-dormant-ws-alpha-sessions.read")
+    ).toHaveTextContent("not in effect yet")
+    const capabilities = getNativeSelect(screen.getByTestId("workspace-grant-capability-select"))
+    const sessionsRead = Array.from(capabilities.options).find(
+      (option) => option.value === "sessions.read"
+    )
+    expect(sessionsRead?.disabled).toBe(true)
+    expect(sessionsRead?.label).toContain("not in effect yet")
+    await expect(
+      selectOption(screen.getByTestId("workspace-grant-capability-select"), "sessions.read")
+    ).rejects.toThrow("is disabled")
+  })
+
+  it("says so when the Host has no workspace to grant", async () => {
+    render(
+      <WorkspaceGrantsSection
+        deviceId="d1"
+        listGrants={jest.fn(async () => [] as WorkspaceGrantRecord[])}
+        listWorkspaces={jest.fn(async () => [] as GrantableWorkspace[])}
+      />
+    )
+
+    expect(await screen.findByTestId("workspace-grants-no-workspaces")).toBeInTheDocument()
+    expect(getNativeSelect(screen.getByTestId("workspace-grant-workspace-select"))).toBeDisabled()
+    expect(screen.getByTestId("workspace-grant-add-button")).toBeDisabled()
+  })
+
+  it("grants and revokes per-workspace capabilities", async () => {
+    const listGrants = jest.fn(async () => [] as WorkspaceGrantRecord[])
+    const grantCapability = jest.fn(async (input) => ({
+      id: "g-new",
+      ...input,
+      createdAt: 2000,
+    }))
+    const revokeCapability = jest.fn(async () => true)
+
+    render(
+      <WorkspaceGrantsSection
+        deviceId="d1"
+        listGrants={listGrants}
+        listWorkspaces={listWorkspaces}
+        grantCapability={grantCapability}
+        revokeCapability={revokeCapability}
+      />
+    )
+
+    await waitFor(() => {
+      expect(screen.getByTestId("workspace-grants-empty")).toBeInTheDocument()
+    })
+
+    // The workspace is picked from the Host's list, never typed in.
+    await waitFor(() => expect(listWorkspaces).toHaveBeenCalled())
+    expect(screen.getByTestId("workspace-grant-add-button")).toBeDisabled()
+    await selectOption(screen.getByTestId("workspace-grant-workspace-select"), "ws-beta")
+    await selectOption(screen.getByTestId("workspace-grant-capability-select"), "files.write")
+    await userEvent.click(screen.getByTestId("workspace-grant-add-button"))
+
+    expect(grantCapability).toHaveBeenCalledWith({
+      deviceId: "d1",
+      workspaceId: "ws-beta",
+      capability: "files.write",
+    })
+    expect(await screen.findByTestId("workspace-grant-row-ws-beta")).toHaveTextContent(
+      "Beta service"
+    )
+
+    await userEvent.click(screen.getByTestId("workspace-grant-revoke-ws-beta-files.write"))
+    expect(revokeCapability).toHaveBeenCalledWith({
+      deviceId: "d1",
+      workspaceId: "ws-beta",
+      capability: "files.write",
+    })
+    await waitFor(() => {
+      expect(screen.queryByTestId("workspace-grant-row-ws-beta")).not.toBeInTheDocument()
+    })
+  })
+
+  it("disables mutations for revoked devices", async () => {
+    const listGrants = jest.fn(async () => [] as WorkspaceGrantRecord[])
+    render(
+      <WorkspaceGrantsSection
+        deviceId="d1"
+        revoked
+        listGrants={listGrants}
+        listWorkspaces={listWorkspaces}
+      />
+    )
+    await waitFor(() => expect(listGrants).toHaveBeenCalled())
+    expect(getNativeSelect(screen.getByTestId("workspace-grant-workspace-select"))).toBeDisabled()
+    expect(screen.getByTestId("workspace-grant-add-button")).toBeDisabled()
+  })
+})

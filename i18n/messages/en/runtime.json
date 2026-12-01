@@ -10,6 +10,7 @@
     },
     "connectionSettings": "Connection settings",
     "diagnose": "Open diagnostics",
+    "openGrantedWorkspaces": "Open granted workspaces",
     "pairHost": "Pair or switch host",
     "reasons": {
       "companion-not-paired": "This device isn't paired with a host yet, or its pairing no longer works.",
@@ -19,6 +20,7 @@
       "host-protocol": "The host protocol is not compatible with this browser.",
       "legacy-readonly": "This legacy data space is preserved for search and export only.",
       "missing-grant": "This browser has not been granted the required device permission.",
+      "no-host-grants": "This device holds no permissions on its host. It can open only the workspaces its owner has granted it.",
       "offline-cache": "Cached data remains available while the host is offline.",
       "offline-queue": "This low-risk idempotent action will remain in the visible target queue.",
       "operation-unavailable": "The current host doesn't offer this feature yet.",

@@ -513,3 +513,62 @@ it("lets the hub of settings render while its Host reconnects", () => {
   expect(screen.getByText("me hub")).toBeInTheDocument()
   expect(screen.queryByTestId("surface-unavailable")).not.toBeInTheDocument()
 })
+
+describe("a paired device that holds no Host capability (ADR-0245 restricted device)", () => {
+  beforeEach(() => {
+    pathname = "/"
+    snapshot = {
+      target: { id: "companion-studio", kind: "companion", hostKind: "desktop", platform: "web" },
+      vaultState: "unlocked",
+      connectionState: "online",
+      host: { compatible: true, operations: ["session_list"], grants: [] },
+    }
+  })
+
+  it("explains the page instead of rendering it and sends the reader to its granted workspaces", () => {
+    render(
+      <SurfaceAvailabilityBoundary>
+        <div>chat implementation</div>
+      </SurfaceAvailabilityBoundary>
+    )
+    expect(screen.queryByText("chat implementation")).not.toBeInTheDocument()
+    expect(screen.getByText("reasons.no-host-grants")).toBeInTheDocument()
+    expect(screen.getByRole("link", { name: "openGrantedWorkspaces" })).toHaveAttribute(
+      "href",
+      "/devices/granted-workspaces"
+    )
+  })
+
+  it("does not offer a way back to chat, which it cannot use either", () => {
+    pathname = "/workflows"
+    render(
+      <SurfaceAvailabilityBoundary>
+        <div>workflows implementation</div>
+      </SurfaceAvailabilityBoundary>
+    )
+    expect(screen.getByText("reasons.no-host-grants")).toBeInTheDocument()
+    expect(screen.queryByRole("link", { name: "backToChat" })).not.toBeInTheDocument()
+    expect(screen.queryByRole("link", { name: "diagnose" })).not.toBeInTheDocument()
+  })
+
+  it("keeps an exit to a hub it can use", () => {
+    compact = true
+    pathname = "/source-control"
+    render(
+      <SurfaceAvailabilityBoundary>
+        <div>scm implementation</div>
+      </SurfaceAvailabilityBoundary>
+    )
+    expect(screen.getByRole("link", { name: "back" })).toHaveAttribute("href", "/me")
+  })
+
+  it("renders the granted workspaces page itself", () => {
+    pathname = "/devices/granted-workspaces"
+    render(
+      <SurfaceAvailabilityBoundary>
+        <div>granted workspaces</div>
+      </SurfaceAvailabilityBoundary>
+    )
+    expect(screen.getByText("granted workspaces")).toBeInTheDocument()
+  })
+})

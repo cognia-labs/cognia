@@ -529,6 +529,116 @@ describe("WebCompanionBootProvider", () => {
     await waitFor(() => expect(getRuntimeSnapshot().connectionState).toBe("online"))
   })
 
+  describe("a device that holds no Host capability (ADR-0245 restricted device)", () => {
+    const restrictedManifest = () => ({
+      ...buildLocalHostFeatureManifest({ platform: "headless", hostId: "host-cloud" }),
+      deviceGrants: [],
+    })
+    const pairRestricted = () =>
+      hydrateMock.mockResolvedValue({
+        baseUrl: "https://cloud.example.com:7890",
+        devicePrivateKeyJwk: { kty: "EC", crv: "P-256", d: "private" },
+        deviceKeyThumbprint: "thumbprint",
+        deviceId: "dev-restricted",
+        serverVersion: "1.0.0",
+        accountId: "acct-web",
+        targetId: "companion-cloud",
+      })
+
+    it("boots online on the manifest alone, with no event stream, host-state or sync-down", async () => {
+      pairRestricted()
+      transportCallMock.mockResolvedValue(restrictedManifest())
+      // The Host refuses this device the event socket, so the stream never
+      // becomes ready and the transport reports the refusal as offline.
+      planeHealthValue = { rpc: "ready", events: "idle" }
+      connectionStateValue = "offline"
+
+      render(
+        <WebCompanionBootProvider>
+          <div />
+        </WebCompanionBootProvider>
+      )
+
+      await waitFor(() =>
+        expect(getRuntimeSnapshot()).toMatchObject({
+          connectionState: "online",
+          host: { compatible: true, grants: [] },
+        })
+      )
+      expect(transportCallMock).toHaveBeenCalledTimes(1)
+      expect(installHostStateSyncMock).not.toHaveBeenCalled()
+      expect(installEventDrivenSyncMock).not.toHaveBeenCalled()
+      expect(installWorkflowRunStatusSyncMock).not.toHaveBeenCalled()
+      expect(installNetworkSyncMock).not.toHaveBeenCalled()
+      expect(runSyncDownMock).not.toHaveBeenCalled()
+
+      // The event socket's refusal is not this device's connection state.
+      act(() => {
+        for (const listener of connectionStateListeners) listener("offline")
+      })
+      expect(getRuntimeSnapshot().connectionState).toBe("online")
+    })
+
+    it("follows the RPC plane and never retries on a loop", async () => {
+      jest.useFakeTimers()
+      try {
+        pairRestricted()
+        transportCallMock.mockResolvedValue(restrictedManifest())
+        planeHealthValue = { rpc: "ready", events: "idle" }
+        render(
+          <WebCompanionBootProvider>
+            <div />
+          </WebCompanionBootProvider>
+        )
+        await waitFor(() => expect(getRuntimeSnapshot().connectionState).toBe("online"))
+
+        act(() => {
+          for (const listener of planeHealthListeners)
+            listener({ rpc: "unavailable", events: "idle" })
+        })
+        expect(getRuntimeSnapshot().connectionState).toBe("connecting")
+        await act(async () => {
+          await jest.advanceTimersByTimeAsync(120_000)
+        })
+        expect(transportCallMock).toHaveBeenCalledTimes(1)
+        expect(runSyncDownMock).not.toHaveBeenCalled()
+
+        act(() => {
+          for (const listener of planeHealthListeners) listener({ rpc: "ready", events: "idle" })
+        })
+        expect(getRuntimeSnapshot().connectionState).toBe("online")
+        act(() => {
+          for (const listener of planeHealthListeners) {
+            listener({ rpc: "unauthenticated", events: "idle" })
+          }
+        })
+        expect(getRuntimeSnapshot().connectionState).toBe("offline")
+      } finally {
+        jest.useRealTimers()
+      }
+    })
+
+    it("completes a Host switch once the manifest is in", async () => {
+      pairRestricted()
+      transportCallMock.mockResolvedValue(restrictedManifest())
+      planeHealthValue = { rpc: "ready", events: "idle" }
+      render(
+        <WebCompanionBootProvider>
+          <div />
+        </WebCompanionBootProvider>
+      )
+      await waitFor(() => expect(getRuntimeSnapshot().connectionState).toBe("online"))
+
+      let restarting!: Promise<void>
+      act(() => {
+        restarting = restartWebHostBindings()
+      })
+      await expect(restarting).resolves.toBeUndefined()
+      expect(transportCallMock).toHaveBeenCalledTimes(2)
+      expect(installEventDrivenSyncMock).not.toHaveBeenCalled()
+    })
+  })
+
   it("fails incompatible when the host cannot prove replay completion", async () => {
     hydrateMock.mockResolvedValue({
       baseUrl: "https://cloud.example.com:7890",

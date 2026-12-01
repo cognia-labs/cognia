@@ -11,6 +11,11 @@ import { usePlatform } from "@/hooks/use-platform"
 import { useSettingsStore } from "@/stores/settings"
 import { useAccountStore } from "@/stores/account/account-store"
 import { getShellColors } from "@/lib/appearance/shell-sync"
+import {
+  listPluginThemes,
+  subscribeThemeRegistry,
+  type PluginTheme,
+} from "@/lib/theme/theme-registry"
 import { minimizeApp, subscribeBackButton } from "@/lib/capacitor/app"
 import { getLaunchRoute, subscribe as subscribeDeeplink } from "@/lib/capacitor/deeplink"
 import { dispatchRoute, makeRouterNavigators } from "@/lib/capacitor/deeplink-router"
@@ -65,6 +70,10 @@ import {
 } from "@/lib/runtime/runtime-snapshot-store"
 import { setActiveRuntimeTargetContext } from "@/lib/runtime/runtime-target-context"
 import { registerRuntimeTargetSubscriptionStopper } from "@/lib/runtime/runtime-target-lifecycle"
+import {
+  grantScopedConnectionState,
+  hostSnapshotGrantsNothing,
+} from "@/lib/runtime/operation-availability"
 import { remoteEventResyncCoordinator } from "@/lib/tauri/resync-coordinator"
 import { transport } from "@/lib/tauri/transport-instance"
 import {
@@ -73,7 +82,11 @@ import {
 } from "@/lib/companion/capability-reporter"
 import { installRemoteStepServer } from "@/lib/companion/remote-step-server"
 import { loadCompanionConfig } from "@/lib/tauri/transport-companion"
-import type { ConnectionState, TransportTier } from "@/lib/tauri/transport-companion"
+import type {
+  CompanionPlaneHealth,
+  ConnectionState,
+  TransportTier,
+} from "@/lib/tauri/transport-companion"
 import { createWakeableSleep, waitForHostManifest } from "@/lib/companion/host-manifest-retry"
 import { getSettings } from "@/lib/db/settings"
 import { parseHostFeatureManifest } from "@/lib/platform/host-feature-manifest"
@@ -94,6 +107,8 @@ import { ONBOARDING_ROUTE } from "@/lib/onboarding/route"
 import { runApprovalTapHref } from "@/lib/execution/run-approval-tap"
 
 const ONBOARDING_PREFIXES = ["/onboarding", "/pair", "/oauth"]
+const EMPTY_PLUGIN_THEMES: PluginTheme[] = []
+const getServerPluginThemes = () => EMPTY_PLUGIN_THEMES
 
 const log = loggers.shell
 
@@ -156,10 +171,20 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
 
   const appearanceColorTheme = useSettingsStore((s) => s.colorTheme)
   const appearanceActiveCustomThemeId = useSettingsStore((s) => s.activeCustomThemeId)
+  const appearanceActivePluginThemeId = useSettingsStore((s) => s.activePluginThemeId)
+  const appearanceAccentColor = useSettingsStore((s) => s.accentColor)
   const appearanceCustomThemes = useSettingsStore((s) => s.customThemes)
   // High contrast replaces the whole palette; without it the status / nav bars
   // stayed on the normal palette while the app itself repainted.
   const appearanceA11y = useSettingsStore((s) => s.settings?.a11y)
+  const pluginThemes = useSyncExternalStore(
+    subscribeThemeRegistry,
+    listPluginThemes,
+    getServerPluginThemes
+  )
+  const activePluginTheme = appearanceActivePluginThemeId
+    ? (pluginThemes.find((t) => t.id === appearanceActivePluginThemeId) ?? null)
+    : null
 
   // Status bar + Android nav bar track the resolved theme on every change.
   // Decoupled from the boot effect because theme can flip after boot
@@ -168,8 +193,7 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
   //
   // `getShellColors` derives a token-driven hex pair from the active
   // appearance palette so the chrome paints in lockstep with custom themes,
-  // not just light/dark. Falls back to safe defaults when the palette
-  // can't be resolved.
+  // plugin themes, accent, and a11y overrides, not just light/dark.
   useEffect(() => {
     if (platform !== "mobile" || !pluginsReady || splashOverlayVisible) return
     const shellColors = getShellColors(
@@ -177,7 +201,9 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
         colorTheme: appearanceColorTheme,
         activeCustomThemeId: appearanceActiveCustomThemeId,
         customThemes: appearanceCustomThemes,
+        accentColor: appearanceAccentColor,
         a11y: appearanceA11y,
+        pluginTheme: activePluginTheme,
       },
       resolvedTheme
     )
@@ -190,8 +216,10 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
     resolvedTheme,
     appearanceColorTheme,
     appearanceActiveCustomThemeId,
+    appearanceAccentColor,
     appearanceCustomThemes,
     appearanceA11y,
+    activePluginTheme,
   ])
 
   useEffect(() => {
@@ -413,6 +441,8 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
         markMobileBootSettled()
       }
 
+      // ADR-0245: the manifest said this device holds no Host capability.
+      let manifestGrantsNothing = false
       const loadManifest = async (): Promise<boolean> => {
         const manifestValue = await transport.call("host_feature_manifest", {})
         if (isStale()) return false
@@ -421,6 +451,7 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
           hostStateWriteEnabled: false,
         })
         updateRuntimeSnapshot({ host })
+        manifestGrantsNothing = hostSnapshotGrantsNothing(host)
         if (!host.compatible) {
           // Also replaces an earlier `offline` outcome: a Host that answered
           // and needs an update is the more useful thing to show.
@@ -431,6 +462,9 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
           updateRuntimeSnapshot({ connectionState: "offline" })
           return false
         }
+        // A device that holds no Host capability can read no host-state:
+        // every host-state command needs a grant it does not hold.
+        if (manifestGrantsNothing) return true
         if (manifest?.features["session.state-sync"]?.version === 1) {
           // See the web provider: the Host owns the host-state namespace and
           // `registeredTarget.id` is only our name for the pairing.
@@ -533,6 +567,11 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
         }
         if (outcome.kind !== "loaded" || !outcome.value) return
 
+        if (manifestGrantsNothing) {
+          bootGrantScoped()
+          return
+        }
+
         addHostCleanup(
           remoteEventResyncCoordinator.register("*", async () => {
             await runSyncDown({ signal: syncAbort.signal })
@@ -610,6 +649,39 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
         }
         await registerAndReportPush()
       }
+      // ADR-0245: a restricted device holds no Host capability. The event
+      // socket's ticket needs `host.observe`, every table sync-down reads
+      // needs a grant, and the capability report, the remote step server and
+      // push registration are Host calls it may not make, so the sync stage
+      // and every installer after it are skipped instead of collecting
+      // refusals. What it can reach — its granted workspaces, through the
+      // workspace file commands — is plain RPC, so it is online whenever the
+      // RPC plane is; a phone transport without plane health stays online
+      // and each call reports its own failure.
+      function bootGrantScoped() {
+        hostStageSettled = true
+        endMobileBootStage("host", { detail: "linked" })
+        skipMobileBootStagesAfter("host")
+        markMobileBootSettled()
+        const planeTransport = transport as Partial<PlaneHealthTransport>
+        if (
+          typeof planeTransport.getPlaneHealth === "function" &&
+          typeof planeTransport.onPlaneHealthChange === "function"
+        ) {
+          updateRuntimeSnapshot({
+            connectionState: grantScopedConnectionState(planeTransport.getPlaneHealth().rpc),
+          })
+          addHostCleanup(
+            planeTransport.onPlaneHealthChange((health) => {
+              updateRuntimeSnapshot({ connectionState: grantScopedConnectionState(health.rpc) })
+            })
+          )
+        } else {
+          updateRuntimeSnapshot({ connectionState: "online" })
+        }
+        log.info("companion: device holds no Host capability; booted on its workspace grants")
+      }
+
       const linking = linkHost()
       const first = await Promise.race([linking.then(() => "linked" as const), firstFailure])
       if (first === "retrying") {
@@ -786,6 +858,11 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
 }
 
 /** The link observers of `CompanionTransport`; absent on other transports. */
+interface PlaneHealthTransport {
+  getPlaneHealth(): CompanionPlaneHealth
+  onPlaneHealthChange(handler: (health: CompanionPlaneHealth) => void): () => void
+}
+
 interface LinkObservableTransport {
   onTierChange(handler: (tier: TransportTier) => void): () => void
   getConnectionState(): ConnectionState

@@ -34,6 +34,16 @@ jest.mock("@/hooks/devices/use-device-rows", () => ({
   }),
 }))
 jest.mock("@/hooks/devices/use-device-grant-actions", () => ({ useDeviceGrantActions: () => ({}) }))
+// eslint-disable-next-line no-var -- read by the hoisted mock factory below.
+var mockGrantedWorkspaces: { workspaceId: string }[] | null | undefined
+jest.mock("@/hooks/devices/use-granted-workspaces", () => ({
+  useGrantedWorkspaces: () => ({
+    status: "ready",
+    workspaces: mockGrantedWorkspaces ?? null,
+    error: null,
+    refresh: () => {},
+  }),
+}))
 jest.mock("next/navigation", () => ({
   useRouter: () => ({
     push: (...a: unknown[]) => push(...a),
@@ -112,6 +122,18 @@ it("renders the fleet list directly rather than behind a trigger", () => {
   render(<DevicesMobileBody />)
   expect(screen.getByTestId("device-list-pane")).toBeInTheDocument()
   expect(screen.queryByTestId("mobile-detail")).toBeNull()
+})
+
+// ADR-0245: the phone is the usual restricted device, and the fleet list is
+// its first screen, so the pointer to its granted workspaces sits there.
+it("points a restricted device at its granted workspaces, and no other device", () => {
+  const { unmount } = render(<DevicesMobileBody />)
+  expect(screen.queryByTestId("granted-workspaces-notice")).toBeNull()
+  unmount()
+  mockGrantedWorkspaces = []
+  render(<DevicesMobileBody />)
+  expect(screen.getByTestId("granted-workspaces-notice")).toBeInTheDocument()
+  mockGrantedWorkspaces = null
 })
 
 it("gives the screen a way back to the hub that opened it", () => {

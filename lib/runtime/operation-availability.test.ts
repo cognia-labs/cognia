@@ -1,7 +1,10 @@
 import type { RuntimeSnapshot } from "./operation-availability"
 import {
+  grantScopedConnectionState,
   hostAdvertisesOperation,
   hostGrantGate,
+  hostGrantsNothing,
+  hostSnapshotGrantsNothing,
   resolveOperationAvailability,
 } from "./operation-availability"
 import type { RuntimeTarget } from "./runtime-target"
@@ -208,5 +211,57 @@ describe("hostAdvertisesOperation", () => {
         "pet_get"
       )
     ).toBe(false)
+  })
+})
+
+describe("hostGrantsNothing (ADR-0245 restricted device)", () => {
+  it("is true only when a compatible paired Host lists no grant for this device", () => {
+    expect(
+      hostGrantsNothing(snapshot({ host: { compatible: true, operations: [], grants: [] } }))
+    ).toBe(true)
+    expect(hostGrantsNothing(snapshot())).toBe(false)
+  })
+
+  it("never reads unknown grants, an incompatible Host or another target as holding nothing", () => {
+    expect(hostGrantsNothing(snapshot({ host: { compatible: true, operations: [] } }))).toBe(false)
+    expect(
+      hostGrantsNothing(snapshot({ host: { compatible: false, operations: [], grants: [] } }))
+    ).toBe(false)
+    expect(hostGrantsNothing(snapshot({ host: undefined }))).toBe(false)
+    expect(
+      hostGrantsNothing(
+        snapshot({ target: standalone, host: { compatible: true, operations: [], grants: [] } })
+      )
+    ).toBe(false)
+    expect(
+      hostGrantsNothing(
+        snapshot({ target: null, host: { compatible: true, operations: [], grants: [] } })
+      )
+    ).toBe(false)
+  })
+})
+
+describe("hostSnapshotGrantsNothing", () => {
+  it("reads the host half the way hostGrantsNothing does", () => {
+    expect(hostSnapshotGrantsNothing({ compatible: true, operations: [], grants: [] })).toBe(true)
+    expect(hostSnapshotGrantsNothing({ compatible: true, operations: [], grants: ["x"] })).toBe(
+      false
+    )
+    expect(hostSnapshotGrantsNothing({ compatible: true, operations: [] })).toBe(false)
+    expect(hostSnapshotGrantsNothing({ compatible: false, operations: [], grants: [] })).toBe(false)
+    expect(hostSnapshotGrantsNothing(undefined)).toBe(false)
+  })
+})
+
+describe("grantScopedConnectionState", () => {
+  it("is online once the RPC plane answered, with no event stream to wait for", () => {
+    expect(grantScopedConnectionState("ready")).toBe("online")
+    expect(grantScopedConnectionState("unknown")).toBe("online")
+  })
+
+  it("reconnects on an unreachable Host and stops on a final refusal", () => {
+    expect(grantScopedConnectionState("unavailable")).toBe("connecting")
+    expect(grantScopedConnectionState("unauthenticated")).toBe("offline")
+    expect(grantScopedConnectionState("incompatible")).toBe("offline")
   })
 })

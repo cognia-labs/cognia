@@ -1731,3 +1731,107 @@ describe("<CompanionBootProvider /> — manifest retry after a boot without netw
     expect(manifestCalls()).toBe(2)
   })
 })
+
+describe("<CompanionBootProvider /> — a device that holds no Host capability (ADR-0245)", () => {
+  const updateSnapshotMock = jest.mocked(updateRuntimeSnapshot)
+  const stages = () => {
+    const snap = getMobileBootSnapshot()
+    return {
+      settled: snap.settled,
+      host: `${snap.stages.host.status}:${snap.stages.host.detail}`,
+      sync: `${snap.stages.sync.status}:${snap.stages.sync.detail}`,
+    }
+  }
+  const lastConnectionState = () =>
+    updateSnapshotMock.mock.calls
+      .map(([patch]) => patch.connectionState)
+      .filter((state) => state !== undefined)
+      .at(-1)
+  let planeListener: ((health: { rpc: string; events: string }) => void) | null = null
+
+  function mount() {
+    return render(
+      <CompanionBootProvider>
+        <div>child</div>
+      </CompanionBootProvider>
+    )
+  }
+
+  beforeEach(() => {
+    updateSnapshotMock.mockClear()
+    planeListener = null
+    hostSnapshotMock.mockReturnValue({
+      compatible: true,
+      operations: ["fs_workspace_roots"],
+      grants: [],
+    })
+  })
+
+  afterEach(() => {
+    delete mockTransport.getPlaneHealth
+    delete mockTransport.onPlaneHealthChange
+  })
+
+  it("links, skips the sync stage and every Host installer, and goes online", async () => {
+    setMobile()
+    hydrateMock.mockResolvedValue(pairedConfig)
+    // Even a transport that could report connection state gets no reporter.
+    mockTransport.getConnectionState = () => "connected"
+    mockTransport.onConnectionStateChange = () => () => {}
+    mount()
+
+    await waitFor(() => expect(stages().settled).toBe(true))
+    expect(stages()).toMatchObject({ host: "done:linked", sync: "skipped:notNeeded" })
+    await waitFor(() => expect(lastConnectionState()).toBe("online"))
+    expect(transportCallMock).toHaveBeenCalledTimes(1)
+    expect(installHostStateSyncMock).not.toHaveBeenCalled()
+    expect(runSyncDownMock).not.toHaveBeenCalled()
+    expect(installForegroundSyncMock).not.toHaveBeenCalled()
+    expect(installEventDrivenSyncMock).not.toHaveBeenCalled()
+    expect(installWorkflowRunStatusSyncMock).not.toHaveBeenCalled()
+    expect(installNetworkSyncMock).not.toHaveBeenCalled()
+    expect(installResumeSyncMock).not.toHaveBeenCalled()
+    expect(installCapabilityReporterMock).not.toHaveBeenCalled()
+    expect(remoteStepServerOptionsMock).not.toHaveBeenCalled()
+    expect(registerPushMock).not.toHaveBeenCalled()
+    expect(reportPushTokenMock).not.toHaveBeenCalled()
+  })
+
+  it("follows the RPC plane when the transport reports it", async () => {
+    setMobile()
+    hydrateMock.mockResolvedValue(pairedConfig)
+    mockTransport.getPlaneHealth = () => ({ rpc: "ready", events: "idle" })
+    mockTransport.onPlaneHealthChange = (
+      listener: (health: { rpc: string; events: string }) => void
+    ) => {
+      planeListener = listener
+      return () => {
+        planeListener = null
+      }
+    }
+    const view = mount()
+
+    await waitFor(() => expect(lastConnectionState()).toBe("online"))
+    act(() => planeListener?.({ rpc: "unavailable", events: "idle" }))
+    expect(lastConnectionState()).toBe("connecting")
+    act(() => planeListener?.({ rpc: "unauthenticated", events: "idle" }))
+    expect(lastConnectionState()).toBe("offline")
+    expect(transportCallMock).toHaveBeenCalledTimes(1)
+
+    view.unmount()
+    expect(planeListener).toBeNull()
+  })
+
+  it("keeps the full boot for a device whose grants are listed", async () => {
+    setMobile()
+    hydrateMock.mockResolvedValue(pairedConfig)
+    hostSnapshotMock.mockReturnValue({
+      compatible: true,
+      operations: ["agent_send"],
+      grants: ["claude.chat"],
+    })
+    mount()
+    await waitFor(() => expect(stages().sync).toBe("done:synced"))
+    expect(installEventDrivenSyncMock).toHaveBeenCalled()
+  })
+})

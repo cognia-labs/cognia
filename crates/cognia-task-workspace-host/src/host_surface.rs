@@ -615,10 +615,10 @@ pub async fn task_workspace_bundle_turn_abort(
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn task_workspace_bundle_turn_get(
+pub async fn task_workspace_bundle_turn_get(
     bundle_turn_id: String,
 ) -> Result<Option<WorkspaceBundleTurnLease>, String> {
-    service()?.get_workspace_bundle_turn(&bundle_turn_id)
+    blocking(move |service| service.get_workspace_bundle_turn(&bundle_turn_id)).await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
@@ -638,23 +638,25 @@ pub async fn task_workspace_settle(
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn task_workspace_get(task_id: String) -> Result<Option<TaskWorkspace>, String> {
-    service()?.get_task(&task_id)
+pub async fn task_workspace_get(task_id: String) -> Result<Option<TaskWorkspace>, String> {
+    blocking(move |service| service.get_task(&task_id)).await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn task_workspace_list(session_id: Option<String>) -> Result<Vec<TaskWorkspace>, String> {
-    service()?.list_tasks(session_id.as_deref())
+pub async fn task_workspace_list(session_id: Option<String>) -> Result<Vec<TaskWorkspace>, String> {
+    blocking(move |service| service.list_tasks(session_id.as_deref())).await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn task_workspace_managed_get(workspace_id: String) -> Result<Option<WorkspaceRecord>, String> {
-    service()?.get_managed_workspace(&workspace_id)
+pub async fn task_workspace_managed_get(
+    workspace_id: String,
+) -> Result<Option<WorkspaceRecord>, String> {
+    blocking(move |service| service.get_managed_workspace(&workspace_id)).await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn task_workspace_managed_list() -> Result<Vec<WorkspaceRecord>, String> {
-    service()?.list_managed_workspaces()
+pub async fn task_workspace_managed_list() -> Result<Vec<WorkspaceRecord>, String> {
+    blocking(TaskWorkspaceService::list_managed_workspaces).await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
@@ -666,13 +668,15 @@ pub async fn task_workspace_environment_list(
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn task_workspace_bundle_get(bundle_id: String) -> Result<Option<WorkspaceBundle>, String> {
-    service()?.get_workspace_bundle(&bundle_id)
+pub async fn task_workspace_bundle_get(
+    bundle_id: String,
+) -> Result<Option<WorkspaceBundle>, String> {
+    blocking(move |service| service.get_workspace_bundle(&bundle_id)).await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn task_workspace_bundle_list() -> Result<Vec<WorkspaceBundle>, String> {
-    service()?.list_workspace_bundles()
+pub async fn task_workspace_bundle_list() -> Result<Vec<WorkspaceBundle>, String> {
+    blocking(TaskWorkspaceService::list_workspace_bundles).await
 }
 
 /// Supply a managed source checkout from a remote (ADR-0176).
@@ -942,10 +946,10 @@ pub async fn task_workspace_bundle_handoff_retry(
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn task_workspace_bundle_handoff_get(
+pub async fn task_workspace_bundle_handoff_get(
     bundle_turn_id: String,
 ) -> Result<Option<BundleHandoffOutcome>, String> {
-    service()?.get_bundle_handoff_outcome(&bundle_turn_id)
+    blocking(move |service| service.get_bundle_handoff_outcome(&bundle_turn_id)).await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
@@ -958,10 +962,10 @@ pub async fn task_workspace_bundle_handoff_undo(
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn task_workspace_bundle_handoff_undo_get(
+pub async fn task_workspace_bundle_handoff_undo_get(
     bundle_turn_id: String,
 ) -> Result<Option<BundleHandoffUndoOutcome>, String> {
-    service()?.get_bundle_handoff_undo_outcome(&bundle_turn_id)
+    blocking(move |service| service.get_bundle_handoff_undo_outcome(&bundle_turn_id)).await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
@@ -970,15 +974,15 @@ pub async fn task_workspace_reconcile() -> Result<ReconcileOutcome, String> {
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn task_workspace_policy_get() -> Result<WorkspaceLifecyclePolicy, String> {
-    Ok(service()?.workspace_lifecycle_policy())
+pub async fn task_workspace_policy_get() -> Result<WorkspaceLifecyclePolicy, String> {
+    blocking(|service| Ok(service.workspace_lifecycle_policy())).await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn task_workspace_policy_set(
+pub async fn task_workspace_policy_set(
     policy: WorkspaceLifecyclePolicy,
 ) -> Result<WorkspaceLifecyclePolicy, String> {
-    service()?.set_workspace_lifecycle_policy(policy)
+    blocking(move |service| service.set_workspace_lifecycle_policy(policy)).await
 }
 
 fn port_namespace(namespace: &Option<String>) -> &str {
@@ -988,59 +992,72 @@ fn port_namespace(namespace: &Option<String>) -> &str {
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn task_workspace_port_lease_get(
+pub async fn task_workspace_port_lease_get(
     workspace_id: String,
     namespace: Option<String>,
 ) -> Result<Option<WorkspacePortLease>, String> {
-    service()?
-        .read_workspace_port_lease(&workspace_id, port_namespace(&namespace))
-        .map_err(|error| error.to_string())
+    blocking(move |service| {
+        service
+            .read_workspace_port_lease(&workspace_id, port_namespace(&namespace))
+            .map_err(|error| error.to_string())
+    })
+    .await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn task_workspace_port_lease_ensure(
+pub async fn task_workspace_port_lease_ensure(
     workspace_id: String,
     namespace: Option<String>,
 ) -> Result<WorkspacePortLease, String> {
-    service()?
-        .ensure_workspace_port_lease(&workspace_id, port_namespace(&namespace))
-        .map_err(|error| error.to_string())
+    blocking(move |service| {
+        service
+            .ensure_workspace_port_lease(&workspace_id, port_namespace(&namespace))
+            .map_err(|error| error.to_string())
+    })
+    .await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn task_workspace_port_lease_resolve(
+pub async fn task_workspace_port_lease_resolve(
     cwd: String,
     workspace_id: Option<String>,
     namespace: Option<String>,
 ) -> Result<Option<WorkspacePortLease>, String> {
-    service()?
-        .resolve_workspace_port_lease(
-            port_namespace(&namespace),
-            workspace_id.as_deref(),
-            Path::new(&cwd),
-            false,
-        )
-        .map_err(|error| error.to_string())
+    blocking(move |service| {
+        service
+            .resolve_workspace_port_lease(
+                port_namespace(&namespace),
+                workspace_id.as_deref(),
+                Path::new(&cwd),
+                false,
+            )
+            .map_err(|error| error.to_string())
+    })
+    .await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn task_workspace_port_lease_resolve_ensure(
+pub async fn task_workspace_port_lease_resolve_ensure(
     cwd: String,
     workspace_id: Option<String>,
     namespace: Option<String>,
 ) -> Result<Option<WorkspacePortLease>, String> {
-    service()?
-        .resolve_workspace_port_lease(
-            port_namespace(&namespace),
-            workspace_id.as_deref(),
-            Path::new(&cwd),
-            true,
-        )
-        .map_err(|error| error.to_string())
+    blocking(move |service| {
+        service
+            .resolve_workspace_port_lease(
+                port_namespace(&namespace),
+                workspace_id.as_deref(),
+                Path::new(&cwd),
+                true,
+            )
+            .map_err(|error| error.to_string())
+    })
+    .await
 }
 
-#[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn task_workspace_port_lease_subject_ensure(
+/// Synchronous helper for non-async callers and test fixtures that register a
+/// subject port lease without entering the Tauri async command pool.
+pub fn ensure_subject_port_lease_sync(
     kind: ExternalPortSubjectKind,
     key: String,
     root: String,
@@ -1057,48 +1074,80 @@ pub fn task_workspace_port_lease_subject_ensure(
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn task_workspace_port_lease_subject_get(
+pub async fn task_workspace_port_lease_subject_ensure(
+    kind: ExternalPortSubjectKind,
+    key: String,
+    root: String,
+    namespace: Option<String>,
+) -> Result<WorkspacePortLease, String> {
+    blocking(move |service| {
+        service
+            .ensure_subject_port_lease(
+                port_namespace(&namespace),
+                kind.into(),
+                &key,
+                Path::new(&root),
+            )
+            .map_err(|error| error.to_string())
+    })
+    .await
+}
+
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub async fn task_workspace_port_lease_subject_get(
     kind: ExternalPortSubjectKind,
     key: String,
     namespace: Option<String>,
 ) -> Result<Vec<WorkspacePortLease>, String> {
-    service()?
-        .read_subject_port_leases(port_namespace(&namespace), kind.into(), &key)
-        .map_err(|error| error.to_string())
+    blocking(move |service| {
+        service
+            .read_subject_port_leases(port_namespace(&namespace), kind.into(), &key)
+            .map_err(|error| error.to_string())
+    })
+    .await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn task_workspace_port_lease_subject_release(
+pub async fn task_workspace_port_lease_subject_release(
     kind: ExternalPortSubjectKind,
     key: String,
     namespace: Option<String>,
     lease_id: Option<String>,
 ) -> Result<(), String> {
-    service()?
-        .release_subject_port_lease_reference(
-            port_namespace(&namespace),
-            kind.into(),
-            &key,
-            lease_id.as_deref(),
-        )
-        .map_err(|error| error.to_string())
+    blocking(move |service| {
+        service
+            .release_subject_port_lease_reference(
+                port_namespace(&namespace),
+                kind.into(),
+                &key,
+                lease_id.as_deref(),
+            )
+            .map_err(|error| error.to_string())
+    })
+    .await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn task_workspace_port_lease_release(
+pub async fn task_workspace_port_lease_release(
     workspace_id: String,
     namespace: Option<String>,
 ) -> Result<(), String> {
-    service()?
-        .release_archived_workspace_port_lease(&workspace_id, port_namespace(&namespace))
-        .map_err(|error| error.to_string())
+    blocking(move |service| {
+        service
+            .release_archived_workspace_port_lease(&workspace_id, port_namespace(&namespace))
+            .map_err(|error| error.to_string())
+    })
+    .await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn task_workspace_port_lease_list() -> Result<WorkspacePortLeaseList, String> {
-    service()?
-        .list_workspace_port_leases()
-        .map_err(|error| error.to_string())
+pub async fn task_workspace_port_lease_list() -> Result<WorkspacePortLeaseList, String> {
+    blocking(|service| {
+        service
+            .list_workspace_port_leases()
+            .map_err(|error| error.to_string())
+    })
+    .await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
@@ -1153,13 +1202,13 @@ pub fn resource_events_page(
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn task_workspace_maintenance_events(
+pub async fn task_workspace_maintenance_events(
     page_size: Option<u32>,
     page_token: Option<String>,
 ) -> Result<cognia_problem::paging::Page<WorkspaceMaintenanceEvent>, String> {
     let page = cognia_problem::paging::PageRequest::from_parts(page_size, page_token.as_deref())
         .map_err(|error| error.to_string())?;
-    maintenance_events_page(&*service()?, &page)
+    blocking(move |service| maintenance_events_page(service, &page)).await
 }
 
 /// Stop an acquisition in flight: a `task_workspace_begin` by its run id, a
@@ -1195,16 +1244,18 @@ pub fn acquisitions_page(
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn task_workspace_managed_pin(
+pub async fn task_workspace_managed_pin(
     workspace_id: String,
     pinned: bool,
 ) -> Result<WorkspaceRecord, String> {
-    service()?.set_managed_workspace_pinned(&workspace_id, pinned)
+    blocking(move |service| service.set_managed_workspace_pinned(&workspace_id, pinned)).await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn task_workspace_managed_permanent(workspace_id: String) -> Result<WorkspaceRecord, String> {
-    service()?.make_workspace_permanent(&workspace_id)
+pub async fn task_workspace_managed_permanent(
+    workspace_id: String,
+) -> Result<WorkspaceRecord, String> {
+    blocking(move |service| service.make_workspace_permanent(&workspace_id)).await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
@@ -1935,24 +1986,24 @@ pub async fn git_worktree_remove(
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn task_workspace_list_runs(task_id: String) -> Result<Vec<TaskRun>, String> {
-    service()?.list_runs(&task_id)
+pub async fn task_workspace_list_runs(task_id: String) -> Result<Vec<TaskRun>, String> {
+    blocking(move |service| service.list_runs(&task_id)).await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn task_workspace_list_resources(task_id: String) -> Result<Vec<ResourceChange>, String> {
-    service()?.list_resources(&task_id)
+pub async fn task_workspace_list_resources(task_id: String) -> Result<Vec<ResourceChange>, String> {
+    blocking(move |service| service.list_resources(&task_id)).await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn task_workspace_list_resource_events(
+pub async fn task_workspace_list_resource_events(
     run_id: String,
     page_size: Option<u32>,
     page_token: Option<String>,
 ) -> Result<cognia_problem::paging::Page<ResourceEvent>, String> {
     let page = cognia_problem::paging::PageRequest::from_parts(page_size, page_token.as_deref())
         .map_err(|error| error.to_string())?;
-    resource_events_page(&*service()?, &run_id, &page)
+    blocking(move |service| resource_events_page(service, &run_id, &page)).await
 }
 
 /// The files agents left in each conversation's workspace, newest change
@@ -2009,50 +2060,58 @@ pub async fn task_workspace_read_resource_capture(
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn task_workspace_get_resource_summary(run_id: String) -> Result<TaskResourceSummary, String> {
-    service()?.get_resource_summary(&run_id)
+pub async fn task_workspace_get_resource_summary(
+    run_id: String,
+) -> Result<TaskResourceSummary, String> {
+    blocking(move |service| service.get_resource_summary(&run_id)).await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn task_workspace_record_tool_event(
+pub async fn task_workspace_record_tool_event(
     run_id: String,
     path: String,
     old_path: Option<String>,
     kind: ResourceEventKind,
     tool_call_id: Option<String>,
 ) -> Result<ResourceEvent, String> {
-    service()?.record_tool_event(
-        &run_id,
-        &path,
-        old_path.as_deref(),
-        kind,
-        tool_call_id.as_deref(),
-    )
+    blocking(move |service| {
+        service.record_tool_event(
+            &run_id,
+            &path,
+            old_path.as_deref(),
+            kind,
+            tool_call_id.as_deref(),
+        )
+    })
+    .await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn task_workspace_export_resource_manifest(
+pub async fn task_workspace_export_resource_manifest(
     task_id: String,
     run_id: Option<String>,
 ) -> Result<TaskResourceManifest, String> {
-    service()?.export_resource_manifest(&task_id, run_id.as_deref())
+    blocking(move |service| service.export_resource_manifest(&task_id, run_id.as_deref())).await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn task_workspace_get_resource(
+pub async fn task_workspace_get_resource(
     task_id: String,
     path: String,
 ) -> Result<Option<ResourceChange>, String> {
-    Ok(service()?
-        .list_resources(&task_id)?
-        .into_iter()
-        .filter(|resource| resource.path == path)
-        .max_by_key(|resource| resource.revision))
+    blocking(move |service| {
+        Ok(service
+            .list_resources(&task_id)?
+            .into_iter()
+            .filter(|resource| resource.path == path)
+            .max_by_key(|resource| resource.revision))
+    })
+    .await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn task_workspace_get_patch_set(run_id: String) -> Result<Option<PatchSet>, String> {
-    service()?.get_patch_set(&run_id)
+pub async fn task_workspace_get_patch_set(run_id: String) -> Result<Option<PatchSet>, String> {
+    blocking(move |service| service.get_patch_set(&run_id)).await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
@@ -2061,12 +2120,12 @@ pub async fn task_workspace_restore_snapshot(run_id: String) -> Result<TaskRun, 
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn task_resource_read_diff(
+pub async fn task_resource_read_diff(
     run_id: String,
     path: String,
     allow_sensitive: bool,
 ) -> Result<String, String> {
-    service()?.read_patch_diff(&run_id, &path, allow_sensitive)
+    blocking(move |service| service.read_patch_diff(&run_id, &path, allow_sensitive)).await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
@@ -2084,63 +2143,70 @@ pub async fn task_resource_read_text(
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn task_resource_download_open(
+pub async fn task_resource_download_open(
     run_id: String,
     rel_path: String,
     allow_sensitive: bool,
 ) -> Result<DownloadHandle, String> {
-    service()?.open_resource_download(&run_id, &rel_path, allow_sensitive)
+    blocking(move |service| service.open_resource_download(&run_id, &rel_path, allow_sensitive))
+        .await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn task_resource_download_read_chunk(
+pub async fn task_resource_download_read_chunk(
     handle_id: String,
     offset: u64,
     length: Option<usize>,
 ) -> Result<TransferChunk, String> {
-    service()?.read_download_chunk(&handle_id, offset, length)
+    blocking(move |service| service.read_download_chunk(&handle_id, offset, length)).await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn task_resource_download_close(handle_id: String) -> Result<(), String> {
-    service()?.close_resource_download(&handle_id)
+pub async fn task_resource_download_close(handle_id: String) -> Result<(), String> {
+    blocking(move |service| service.close_resource_download(&handle_id)).await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn task_resource_upload_open(
+pub async fn task_resource_upload_open(
     run_id: String,
     rel_path: String,
     expected_size: u64,
     expected_hash: String,
     allow_sensitive: bool,
 ) -> Result<UploadHandle, String> {
-    service()?.open_resource_upload(
-        &run_id,
-        &rel_path,
-        expected_size,
-        &expected_hash,
-        allow_sensitive,
-    )
+    blocking(move |service| {
+        service.open_resource_upload(
+            &run_id,
+            &rel_path,
+            expected_size,
+            &expected_hash,
+            allow_sensitive,
+        )
+    })
+    .await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn task_resource_upload_write_chunk(
+pub async fn task_resource_upload_write_chunk(
     handle_id: String,
     offset: u64,
     data_base64: String,
     chunk_hash: String,
 ) -> Result<u64, String> {
-    service()?.write_upload_chunk(&handle_id, offset, &data_base64, &chunk_hash)
+    blocking(move |service| {
+        service.write_upload_chunk(&handle_id, offset, &data_base64, &chunk_hash)
+    })
+    .await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn task_resource_upload_commit(handle_id: String) -> Result<String, String> {
-    service()?.commit_resource_upload(&handle_id)
+pub async fn task_resource_upload_commit(handle_id: String) -> Result<String, String> {
+    blocking(move |service| service.commit_resource_upload(&handle_id)).await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn task_resource_upload_abort(handle_id: String) -> Result<(), String> {
-    service()?.abort_resource_upload(&handle_id)
+pub async fn task_resource_upload_abort(handle_id: String) -> Result<(), String> {
+    blocking(move |service| service.abort_resource_upload(&handle_id)).await
 }
 
 /// Open a verified, chunked upload into `root` (ADR-0262 S6): the bytes land
@@ -2149,7 +2215,7 @@ pub fn task_resource_upload_abort(handle_id: String) -> Result<(), String> {
 /// `allow_sensitive` lets a person's explicit choice land at a name such as
 /// `.env`; `replace` publishes over an existing regular file.
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn fs_workspace_file_upload_open(
+pub async fn fs_workspace_file_upload_open(
     root: String,
     rel_path: String,
     expected_size: u64,
@@ -2157,34 +2223,40 @@ pub fn fs_workspace_file_upload_open(
     allow_sensitive: Option<bool>,
     replace: Option<bool>,
 ) -> Result<UploadHandle, String> {
-    service()?.open_workspace_upload(
-        &root,
-        &rel_path,
-        expected_size,
-        &expected_hash,
-        allow_sensitive.unwrap_or(false),
-        replace.unwrap_or(false),
-    )
+    blocking(move |service| {
+        service.open_workspace_upload(
+            &root,
+            &rel_path,
+            expected_size,
+            &expected_hash,
+            allow_sensitive.unwrap_or(false),
+            replace.unwrap_or(false),
+        )
+    })
+    .await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn fs_workspace_file_upload_write_chunk(
+pub async fn fs_workspace_file_upload_write_chunk(
     handle_id: String,
     offset: u64,
     data_base64: String,
     chunk_hash: String,
 ) -> Result<u64, String> {
-    service()?.write_upload_chunk(&handle_id, offset, &data_base64, &chunk_hash)
+    blocking(move |service| {
+        service.write_upload_chunk(&handle_id, offset, &data_base64, &chunk_hash)
+    })
+    .await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn fs_workspace_file_upload_commit(handle_id: String) -> Result<String, String> {
-    service()?.commit_workspace_upload(&handle_id)
+pub async fn fs_workspace_file_upload_commit(handle_id: String) -> Result<String, String> {
+    blocking(move |service| service.commit_workspace_upload(&handle_id)).await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn fs_workspace_file_upload_abort(handle_id: String) -> Result<(), String> {
-    service()?.abort_resource_upload(&handle_id)
+pub async fn fs_workspace_file_upload_abort(handle_id: String) -> Result<(), String> {
+    blocking(move |service| service.abort_resource_upload(&handle_id)).await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
@@ -2227,8 +2299,8 @@ pub async fn task_workspace_resolve_conflict(
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn task_workspace_pin(task_id: String, pinned: bool) -> Result<TaskWorkspace, String> {
-    service()?.set_task_pinned(&task_id, pinned)
+pub async fn task_workspace_pin(task_id: String, pinned: bool) -> Result<TaskWorkspace, String> {
+    blocking(move |service| service.set_task_pinned(&task_id, pinned)).await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
@@ -2577,8 +2649,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn port_list_command_reports_and_explicitly_releases_deleted_root() {
+    #[tokio::test]
+    async fn port_list_command_reports_and_explicitly_releases_deleted_root() {
         let _guard = test_guard();
         let data = tempfile::TempDir::new().unwrap();
         let root = tempfile::TempDir::new().unwrap();
@@ -2594,9 +2666,10 @@ mod tests {
             root.path().to_string_lossy().into_owned(),
             namespace.clone(),
         )
+        .await
         .unwrap();
         std::fs::remove_dir_all(root.path()).unwrap();
-        let snapshot = super::task_workspace_port_lease_list().unwrap();
+        let snapshot = super::task_workspace_port_lease_list().await.unwrap();
         assert_eq!(snapshot.leases.len(), 1);
         assert!(snapshot.diagnostics.iter().any(|diagnostic| diagnostic.kind
             == cognia_task_workspace::PortLeaseDiagnosticKind::MissingRoot
@@ -2607,8 +2680,10 @@ mod tests {
             namespace,
             None,
         )
+        .await
         .unwrap();
         assert!(super::task_workspace_port_lease_list()
+            .await
             .unwrap()
             .leases
             .is_empty());
@@ -3439,7 +3514,7 @@ mod tests {
 
         assert!(error.contains("is owned by workspace"));
         assert!(external.exists());
-        let records = task_workspace_managed_list().unwrap();
+        let records = task_workspace_managed_list().await.unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(
             records[0].environment_kind,
@@ -3733,8 +3808,8 @@ mod tests {
         assert!(page(Some("nonsense")).is_err());
     }
 
-    #[test]
-    fn resource_commands_forward_events_summaries_and_manifests() {
+    #[tokio::test]
+    async fn resource_commands_forward_events_summaries_and_manifests() {
         let _guard = test_guard();
         let data = TempDir::new().unwrap();
         let workspace = TempDir::new().unwrap();
@@ -3750,14 +3825,19 @@ mod tests {
             ResourceEventKind::Created,
             Some("tool-call-1".into()),
         )
+        .await
         .unwrap();
-        let events =
-            task_workspace_list_resource_events("run-resource".into(), Some(10), None).unwrap();
-        let summary = task_workspace_get_resource_summary("run-resource".into()).unwrap();
+        let events = task_workspace_list_resource_events("run-resource".into(), Some(10), None)
+            .await
+            .unwrap();
+        let summary = task_workspace_get_resource_summary("run-resource".into())
+            .await
+            .unwrap();
         let manifest = task_workspace_export_resource_manifest(
             "task-test".into(),
             Some("run-resource".into()),
         )
+        .await
         .unwrap();
 
         assert_eq!(event.path.as_deref(), Some("output/result.txt"));

@@ -6,6 +6,7 @@
 // Intentionally not a hook — keeps the search call site decoupled from React's
 // lifecycle so non-component code (e.g. unit tests) can call it directly.
 
+import { workspaceRootArgs } from "@/lib/files/granted-workspace"
 import { transport } from "@/lib/tauri"
 import { getCompanionConfigGeneration, loadCompanionConfig } from "@/lib/tauri/transport-companion"
 import { onTransportChange } from "@/lib/tauri/transport-instance"
@@ -147,7 +148,7 @@ export async function searchWorkspace(
     return hit.results
   }
   const raw = await transport.call<RawWorkspaceEntry[]>("fs_search_workspace", {
-    root,
+    ...workspaceRootArgs(root),
     query,
     limit,
   })

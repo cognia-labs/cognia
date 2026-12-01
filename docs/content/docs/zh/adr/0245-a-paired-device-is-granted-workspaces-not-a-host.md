@@ -5,7 +5,7 @@ description: "除了用于本人设备的 Owner 邀请，Host 还可以发出从
 
 # ADR 0245 — 配对设备获得的是工作区授权，而不是整台 Host
 
-**状态：** 提议中
+**状态：** 已接受（2026-11-29 已实现）
 **日期：** 2026-10-31
 **相关：** [ADR-0143](./0143-device-console)（设备控制台，未知不等于离线）、[ADR-0149](./0149-a-person-is-not-a-device)（人、设备与成员关系）、[ADR-0172](./0172-remote-access-is-verified-not-assumed)（经过验证的可达性）、[ADR-0182](./0182-a-project-names-the-image-it-runs-in) 与 [ADR-0183](./0183-the-agent-is-brought-to-the-image)（沙箱执行）、[ADR-0222](./0222-a-conversations-files-are-a-view-and-sharing-them-is-a-grant)（文件共享授权）、[ADR-0244](./0244-a-remote-run-has-stopped-only-when-its-worker-says-so)（撤销不等于停止）
 
@@ -53,3 +53,12 @@ description: "除了用于本人设备的 Owner 邀请，Host 还可以发出从
 
 - **所有配对都从零权限起步。** 符合"配对不授予任何权限"的字面要求，但会给最常见的场景——本人自己的设备——多加一步。受限邀请覆盖另一种场景。
 - **对 Agent 做"软"工作区限制并加警告。** 否决：它宣称了一种 shell 能突破的约束。
+
+## 实现记录（2026-11-29）
+
+- **存储与登记**：`SecurityStore` 迁移 `workspace-grants-adr0245-v1` 新增 `workspace_grants` 表、`owner_invitations.invitation_kind`（`owner` | `restricted`）与 `devices.restricted` 字段。兑换受限邀请仅注册 `role = 'member'`、`restricted = 1` 且零 `capability_grants` 的设备。
+- **鉴权执行**：`crates/cognia-companion/src/remote_execution.rs` 对受限设备强制校验 `has_workspace_capability`（`files.read`、`files.write`、`sessions.read`），并拒绝缺失 `workspaceId` 的原始路径请求（返回 `403 missing_workspace_grant`）。
+- **RPC 与界面**：新增 `host.admin` 命令 `companion_create_restricted_invitation`、`companion_workspace_grants_list`、`companion_workspace_grant_set` 与 `companion_workspace_grant_revoke`，已接入配对界面的受限零权限开关（`PairInvitationBlock`）和设备控制台的工作区授权面板（`WorkspaceGrantsSection`，显式提示主机级 Shell/Agent 授权除非在容器沙箱中运行否则会绕过文件工具限制）。
+- **受限设备自身的访问**：受限设备无需授权即可调用两个命令（`RESTRICTED_DEVICE_OPEN_COMMANDS`）：用于发现的 `fs_workspace_roots`，以及报告该设备自身授权（空列表）的 `host_feature_manifest`。对受限设备，Host 的发现结果不含任何根目录，只返回 `grantedWorkspaces`（id、名称、生效的授权），从不返回路径。设备目录只收录这两个命令以及设备在某个工作区上持有授权的工作区文件命令，因此目录仍与分发实际执行的范围一致。事件流仍不对它开放：其 socket ticket 需要 `host.observe`。`files.write` 授权即所有者对这些写入的长期批准：设备无法签发交互式管理员租约（`host_admin_lease_issue` 需要 `host.admin`），因此 `authorize_approval` 接受授权覆盖的写入，并每次重新读取授权。客户端以 `cognia-workspace:<id>` 作为已授权工作区的根（`lib/files/granted-workspace.ts`），`workspace-fs` 将其作为 `workspaceId` 发送。`/devices/granted-workspaces` 列出授权并逐个浏览工作区：带版本校验的读取与编辑，以及按授权允许的新建文件或文件夹、重命名、移到废纸篓（可撤销）。`/devices` 提供入口。
+- **启动**：受限设备仅凭清单启动。清单中该设备的 Host 授权为空列表时，客户端即认定它不持有任何 Host 能力（`lib/runtime/operation-availability.ts` 中的 `hostGrantsNothing`）。此时 Web 与手机端启动会跳过 host-state、事件流、下行同步及其后的所有安装步骤（能力上报、远程步骤服务、推送），连接状态只取自 RPC 平面（`grantScopedConnectionState`），设备无需重试循环即可上线。所有依赖 Host 的界面都报告 `requires-grant`（原因 `no-host-grants`）并从导航中隐藏；在客户端本地运行的界面和 `/devices` 保留，不可用页面链接到 `/devices/granted-workspaces`。
+- **尚未实现**：会话读取（`sessions.read`）仍等待上文的归属校验，该授权保持休眠。

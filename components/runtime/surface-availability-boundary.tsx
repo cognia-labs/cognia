@@ -24,6 +24,7 @@ import type { OperationAvailability, RuntimeSnapshot } from "@/lib/runtime/opera
 import { resolveRuntimeRecovery } from "@/lib/runtime/recovery-resolver"
 import {
   getSurfaceContractForRoute,
+  GRANTED_WORKSPACES_ROUTE,
   isInternalRouteExempt,
   resolveSurfaceAvailability,
   type SurfaceContract,
@@ -181,7 +182,11 @@ function SurfaceUnavailable({
   useEffect(() => (offline ? claimConnectionNotice() : undefined), [offline])
   const connecting = offline && snapshot.connectionState === "connecting"
   const recovery = recoveryFor(availability, platform)
-  const exit = exitFor(pathname, compact)
+  const exitRoute = exitFor(pathname, compact)
+  // A device that holds no Host capability cannot use chat either, so a
+  // "Back to chat" exit would lead to this same page; its way out is the
+  // recovery. An exit to a hub it can use (`/me`) stays.
+  const exit = availability.reason === "no-host-grants" && exitRoute.href === "/" ? null : exitRoute
   const Icon = connecting
     ? LoaderIcon
     : offline
@@ -248,9 +253,11 @@ function SurfaceUnavailable({
               a blocked /me sub-page lost its back arrow and the only way out
               was a button that dropped the reader into chat. Under /me the
               exit goes back to /me. */}
-          <Button asChild variant={recovery ? "ghost" : "outline"} className="w-full sm:w-auto">
-            <Link href={exit.href}>{exit.label === "back" ? t("back") : t("backToChat")}</Link>
-          </Button>
+          {exit ? (
+            <Button asChild variant={recovery ? "ghost" : "outline"} className="w-full sm:w-auto">
+              <Link href={exit.href}>{exit.label === "back" ? t("back") : t("backToChat")}</Link>
+            </Button>
+          ) : null}
         </EmptyContent>
       </Empty>
     </main>
@@ -285,7 +292,7 @@ type SurfaceRecovery =
   | {
       kind: "route"
       href: string
-      label: "pairHost" | "diagnose" | "connectionSettings"
+      label: "pairHost" | "diagnose" | "connectionSettings" | "openGrantedWorkspaces"
     }
   | { kind: "unlock-account"; label: "unlockVault" }
 
@@ -304,6 +311,8 @@ type SurfaceRecovery =
  * mounted the account reads unlocked while its Vault is shut, so the remedy
  * is the account's own `lock()`: it settles the inconsistency into a clean
  * locked state, and `AccountGate` puts the unlock screen up in its place.
+ *
+ * A device that holds no Host capability goes to its granted workspaces.
  */
 function recoveryFor(
   availability: OperationAvailability,
@@ -315,6 +324,11 @@ function recoveryFor(
   }
   if (state === "requires-unlock") {
     return { kind: "unlock-account", label: "unlockVault" }
+  }
+  // A restricted device (ADR-0245) holds no Host capability to diagnose; what
+  // it can open is the workspaces its owner granted it.
+  if (availability.reason === "no-host-grants") {
+    return { kind: "route", href: GRANTED_WORKSPACES_ROUTE, label: "openGrantedWorkspaces" }
   }
   if (state === "requires-grant" || state === "incompatible") {
     return { kind: "route", href: "/me/diagnostics", label: "diagnose" }

@@ -67,6 +67,49 @@ export function hostAdvertisesOperation(snapshot: RuntimeSnapshot, operation: st
   )
 }
 
+/**
+ * Whether the paired Host has said this device holds no Host capability at
+ * all: its manifest lists the device's grants and the list is empty.
+ *
+ * That is what a restricted device is (ADR-0245): it holds zero Host-level
+ * capabilities and reaches only the workspaces its owner granted it, through
+ * the workspace file commands. It cannot open the Host's event stream (the
+ * socket ticket needs `host.observe`) or read any host-state, so boot skips
+ * both, and every surface that needs the Host is unusable on it. A Host that
+ * did not list the grants (absent: unknown) never reads as this.
+ */
+export function hostGrantsNothing(snapshot: RuntimeSnapshot): boolean {
+  return snapshot.target?.kind === "companion" && hostSnapshotGrantsNothing(snapshot.host)
+}
+
+/**
+ * {@link hostGrantsNothing} for the host half alone, which is what a boot
+ * holds right after the manifest: a compatible Host that listed the device's
+ * grants, and listed none.
+ */
+export function hostSnapshotGrantsNothing(host: HostRuntimeSnapshot | undefined): boolean {
+  return host?.compatible === true && Array.isArray(host.grants) && host.grants.length === 0
+}
+
+/** The RPC plane's health, as the companion transport reports it. */
+export type HostRpcHealth = "unknown" | "ready" | "unavailable" | "unauthenticated" | "incompatible"
+
+/**
+ * The connection state of a paired device that holds no Host capability
+ * ({@link hostGrantsNothing}), read off the RPC plane alone.
+ *
+ * Such a device never holds the event stream, so it cannot wait for one the
+ * way a granted device goes online. It boots once the manifest answered, which
+ * is an RPC call: `unknown` there only means no other call has been seen yet.
+ * A refused credential or a Host on another contract is final, and an
+ * unreachable Host is retried by the device's next call, never by a loop.
+ */
+export function grantScopedConnectionState(rpc: HostRpcHealth): RuntimeConnectionState {
+  if (rpc === "unauthenticated" || rpc === "incompatible") return "offline"
+  if (rpc === "unavailable") return "connecting"
+  return "online"
+}
+
 export type OperationAvailabilityState =
   | "available"
   | "read-only"
@@ -89,6 +132,7 @@ export type OperationAvailabilityReason =
   | "host-manifest-missing"
   | "operation-unavailable"
   | "missing-grant"
+  | "no-host-grants"
   | "offline-cache"
   | "offline-queue"
   | "connection-offline"

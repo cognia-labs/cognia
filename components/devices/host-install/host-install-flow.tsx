@@ -635,12 +635,54 @@ function Failed({
   const t = useTranslations("devices.hostInstall")
   const native = phase.failure.source === "installer" ? phase.failure.failure : null
   const hostKeyChange = native?.kind === "host_key_changed" ? native.change : null
+  const relayUnavailable = native?.kind === "relay_unavailable"
   const [reviewingKey, setReviewingKey] = useState(false)
+  const [directUrl, setDirectUrl] = useState("")
 
   return (
     <div className="space-y-3" data-testid="host-install-failed" data-next={phase.next}>
       <StageList progress={phase.progress} />
       <FailureBody failure={phase.failure} />
+      {relayUnavailable ? (
+        <div
+          className="space-y-2 rounded-md border bg-muted/30 p-3"
+          data-testid="host-install-non-relay-fallback"
+        >
+          <p className="text-xs font-medium">{t("fallback.title")}</p>
+          <p className="text-xs text-muted-foreground">{t("fallback.description")}</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => void install.pairWithFallback({ mode: "ephemeral_ssh_tunnel" })}
+              data-testid="host-install-pair-ssh-tunnel"
+            >
+              {t("fallback.sshTunnel")}
+            </Button>
+          </div>
+          <div className="flex items-center gap-2 pt-1">
+            <Input
+              value={directUrl}
+              onChange={(event) => setDirectUrl(event.target.value)}
+              placeholder={t("fallback.directUrlPlaceholder")}
+              aria-label={t("fallback.directUrlLabel")}
+              className="h-8 font-mono text-xs"
+              data-testid="host-install-pair-direct-input"
+            />
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!directUrl.trim().startsWith("https://")}
+              onClick={() =>
+                void install.pairWithFallback({ mode: "direct_url", url: directUrl.trim() })
+              }
+              data-testid="host-install-pair-direct-submit"
+            >
+              {t("fallback.directUrlAction")}
+            </Button>
+          </div>
+        </div>
+      ) : null}
       {hostKeyChange ? (
         <>
           <Button

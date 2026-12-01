@@ -29,6 +29,7 @@ import { cn } from "@/lib/utils"
 
 import { DeviceSection } from "../device-section"
 import { GrantStateBadge } from "../device-visuals"
+import { WorkspaceGrantsSection } from "./workspace-grants-section"
 
 /** The `data-testid` the card used, kept so its coverage ports across. */
 const TEST_IDS: Record<DeviceGrantRow["id"], string> = {
@@ -300,6 +301,8 @@ export function AccessSection({ row, actions }: { row: DeviceRow; actions: Devic
             <GrantSection key={grant.id} row={row} grant={grant} actions={actions} />
           ))}
         </div>
+
+        {row.deviceId ? <WorkspaceGrantsSection deviceId={row.deviceId} revoked={revoked} /> : null}
       </div>
     </DeviceSection>
   )

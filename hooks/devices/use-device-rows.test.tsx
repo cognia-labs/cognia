@@ -587,6 +587,27 @@ describe("browser Companion Host inventory", () => {
     )
   })
 
+  it("adr0245 does not ask for Host capabilities a restricted device lacks", async () => {
+    runtimeSnapshot = {
+      ...runtimeSnapshot,
+      host: { compatible: true, operations: [], grants: [] },
+    } as typeof runtimeSnapshot
+    const asked: string[] = []
+    const answer = transportCallImpl
+    transportCallImpl = async (name) => {
+      asked.push(name)
+      return answer(name)
+    }
+    const { result } = renderHook(() => useDeviceRows())
+    await waitFor(() =>
+      expect(result.current.rows.find((row) => row.kind === "remote-host")?.connectionState).toBe(
+        "ready"
+      )
+    )
+    expect(asked).toContain("host_feature_manifest")
+    expect(asked).not.toContain("host_capabilities")
+  })
+
   it("adr0253 re-reads the paired Host on its own cadence, not every presence poll", async () => {
     jest.useFakeTimers()
     try {

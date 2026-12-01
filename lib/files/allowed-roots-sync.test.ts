@@ -14,7 +14,11 @@ jest.mock("@/stores/account/account-store", () => ({
   useAccountStore: { getState: () => mAccount },
 }))
 
-import { syncAllowedRootsToRust, registerDialogPathInRust } from "./allowed-roots-sync"
+import {
+  hostWorkspaceRegistrations,
+  registerDialogPathInRust,
+  syncAllowedRootsToRust,
+} from "./allowed-roots-sync"
 
 beforeEach(() => {
   jest.clearAllMocks()
@@ -92,6 +96,26 @@ describe("syncAllowedRootsToRust", () => {
     mProjects.projects = [{ roots: [{ path: "/a" }] }]
     mInvoke.mockRejectedValue(new Error("boom"))
     await expect(syncAllowedRootsToRust()).resolves.toBeUndefined()
+  })
+})
+
+describe("hostWorkspaceRegistrations", () => {
+  // The workspace grants picker lists exactly what the Host resolves, so a
+  // grant can only name a workspace id the Host knows.
+  it("names each distinct root once, by its id, skipping blank paths", () => {
+    expect(
+      hostWorkspaceRegistrations([
+        {
+          name: "Alpha",
+          roots: [
+            { id: "root-a", path: " /a ", label: "  " },
+            { id: "root-blank", path: "   " },
+          ],
+        },
+        { name: "Beta", roots: [{ id: "root-a-again", path: "/a" }] },
+        { name: "Gamma", roots: undefined },
+      ] as Parameters<typeof hostWorkspaceRegistrations>[0])
+    ).toEqual([{ workspaceId: "root-a", displayName: "Alpha", path: "/a" }])
   })
 })
 

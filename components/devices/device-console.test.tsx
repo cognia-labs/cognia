@@ -18,6 +18,16 @@ let hostUnreachable = false
 const refresh = jest.fn(async () => {})
 
 jest.mock("@/lib/account-sync/feature-flag", () => ({ accountSyncEnabled: jest.fn(() => false) }))
+// eslint-disable-next-line no-var -- read by the hoisted mock factory below.
+var mockGrantedWorkspaces: { workspaceId: string }[] | null | undefined
+jest.mock("@/hooks/devices/use-granted-workspaces", () => ({
+  useGrantedWorkspaces: () => ({
+    status: "ready",
+    workspaces: mockGrantedWorkspaces ?? null,
+    error: null,
+    refresh: () => {},
+  }),
+}))
 jest.mock("@/hooks/devices/use-device-rows", () => ({
   useDeviceRows: () => ({
     rows,
@@ -467,4 +477,19 @@ it("shows the sync approval notice only when the build has account sync and a de
   expect(screen.getByTestId("sync-approval-fleet-notice")).toBeInTheDocument()
   useAccountSyncStore.getState().reset()
   jest.mocked(accountSyncEnabled).mockReturnValue(false)
+})
+
+// ADR-0245: a restricted paired device reaches its granted workspaces from
+// the console it can open; an owner's device never sees the pointer.
+it("points a restricted device at its granted workspaces, and no other device", () => {
+  const { unmount } = renderConsole()
+  expect(screen.queryByTestId("granted-workspaces-notice")).not.toBeInTheDocument()
+  unmount()
+  mockGrantedWorkspaces = [{ workspaceId: "ws-a" }]
+  renderConsole()
+  expect(screen.getByTestId("granted-workspaces-notice-open")).toHaveAttribute(
+    "href",
+    "/devices/granted-workspaces"
+  )
+  mockGrantedWorkspaces = null
 })

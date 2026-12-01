@@ -55,6 +55,7 @@ import { AddHostSheet } from "@/components/devices/add-host-sheet"
 import { DeviceDetail } from "@/components/devices/device-detail"
 import { DeviceListPane } from "@/components/devices/device-list-pane"
 import { ExecutionHostChip } from "@/components/devices/execution-host-switcher"
+import { GrantedWorkspacesNotice } from "@/components/devices/granted-workspaces/granted-workspaces-notice"
 import {
   HostUnreachableNotice,
   MissingDeviceLinkNotice,
@@ -71,6 +72,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { MobileBackButton } from "@/components/mobile/shell/mobile-back-button"
 import { useDeviceGrantActions } from "@/hooks/devices/use-device-grant-actions"
+import { useGrantedWorkspaces } from "@/hooks/devices/use-granted-workspaces"
 import { useDeviceRows } from "@/hooks/devices/use-device-rows"
 import { useAddHostSheetState } from "@/hooks/devices/use-add-host-sheet-state"
 import { useDeviceSelection } from "@/hooks/devices/use-device-selection"
@@ -125,6 +127,8 @@ export function DevicesMobileBody() {
   // ADR-0215 phase 2: a new device waits for a sync approval (only in builds with account sync).
   const syncApprovalWaiting =
     useAccountSyncStore((state) => state.incoming.length > 0) && accountSyncEnabled()
+  // ADR-0245: a restricted paired device's way in to its granted workspaces.
+  const grantedWorkspaces = useGrantedWorkspaces().workspaces
 
   const onSelect = useCallback(
     (ref: string) => {
@@ -263,8 +267,11 @@ export function DevicesMobileBody() {
             onClearFilters={clearFilters}
             onSelect={onSelect}
             notices={
-              hostUnreachable || missingDeepLink || syncApprovalWaiting ? (
+              hostUnreachable || missingDeepLink || syncApprovalWaiting || grantedWorkspaces ? (
                 <>
+                  {grantedWorkspaces ? (
+                    <GrantedWorkspacesNotice count={grantedWorkspaces.length} />
+                  ) : null}
                   {missingDeepLink ? (
                     <MissingDeviceLinkNotice
                       deviceRef={missingDeepLink}

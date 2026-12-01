@@ -4,7 +4,9 @@
 // wrapper works on the desktop (Tauri invoke) and from a paired/remote client
 // (the companion V2 API gateway) without the call site knowing which. All paths
 // are `root` + `relPath` and are path-traversal checked inside Rust — a
-// `relPath` that escapes `root` is rejected on-disk.
+// `relPath` that escapes `root` is rejected on-disk. A `root` may also name a
+// workspace granted to a restricted paired device (`granted-workspace.ts`);
+// it goes out as `workspaceId` and the Host resolves the path itself.
 //
 // Reads (list/stat/read) are ungated. Writes (create/delete/rename/copy/write)
 // require the remote-control capability when issued from a paired device.
@@ -28,6 +30,12 @@ import {
   type WorkspaceStat,
   type WorkspaceContentMatch,
 } from "@/lib/files/types"
+import {
+  assertHostPathRoot,
+  parseGrantedWorkspaces,
+  workspaceRootArgs,
+  type GrantedWorkspace,
+} from "@/lib/files/granted-workspace"
 import type {
   WorkspaceWalkOptions,
   WorkspaceWalkResult,
@@ -72,6 +80,20 @@ export async function listWorkspaceRoots(): Promise<WorkspaceRoot[]> {
   return roots.filter(isWorkspaceRoot)
 }
 
+/**
+ * The workspaces this device may browse by grant (ADR-0245), or `null` when
+ * it browses by root like any other caller.
+ *
+ * Asks the same `fs_workspace_roots` as {@link listWorkspaceRoots}: for a
+ * restricted paired device the Host answers with no roots and names each
+ * granted workspace by id, never by path. Unlike that function this one
+ * throws when the call fails, because a restricted device has nothing to
+ * fall back to and must be able to say the Host could not be asked.
+ */
+export async function listGrantedWorkspaces(): Promise<GrantedWorkspace[] | null> {
+  return parseGrantedWorkspaces(await transport.call<unknown>("fs_workspace_roots"))
+}
+
 function isWorkspaceRoot(value: unknown): value is WorkspaceRoot {
   if (!value || typeof value !== "object") return false
   const candidate = value as { path?: unknown; source?: unknown }
@@ -94,7 +116,7 @@ export async function listWorkspaceDir(
   includeIgnored?: boolean
 ): Promise<WorkspaceEntry[]> {
   const raw = await transport.call<RawWorkspaceEntry[]>("fs_list_workspace_dir", {
-    root,
+    ...workspaceRootArgs(root),
     relPath,
     includeIgnored,
   })
@@ -130,7 +152,7 @@ export async function listWorkspaceDirPage(
     truncated: boolean
     nextPageToken?: string
   }>("fs_list_workspace_dir_page", {
-    root,
+    ...workspaceRootArgs(root),
     relPath: options.relPath,
     includeIgnored: options.includeIgnored,
     pageSize: options.pageSize,
@@ -161,6 +183,7 @@ export async function walkWorkspace(
   root: string,
   options: WorkspaceWalkOptions = {}
 ): Promise<WorkspaceWalkResult> {
+  assertHostPathRoot(root, "fs_walk_workspace")
   const raw = await transport.call<{
     entries: RawWorkspaceEntry[]
     truncated: boolean
@@ -190,7 +213,7 @@ export async function statWorkspaceFile(
   callTransport?: Pick<Transport, "call">
 ): Promise<WorkspaceStat> {
   const raw = await (callTransport ?? transport).call<RawWorkspaceStat>("fs_stat_workspace_file", {
-    root,
+    ...workspaceRootArgs(root),
     relPath,
   })
   return fromRawWorkspaceStat(raw)
@@ -207,7 +230,7 @@ export async function searchWorkspaceContent(
   options: WorkspaceContentSearchOptions = {}
 ): Promise<WorkspaceContentMatch[]> {
   const raw = await transport.call<RawWorkspaceContentMatch[]>("fs_search_content_workspace", {
-    root,
+    ...workspaceRootArgs(root),
     query,
     isRegex: options.isRegex,
     caseSensitive: options.caseSensitive,
@@ -224,7 +247,7 @@ export async function readWorkspaceFile(
   callTransport?: Pick<Transport, "call">
 ): Promise<string> {
   return (callTransport ?? transport).call<string>("fs_read_workspace_file", {
-    root,
+    ...workspaceRootArgs(root),
     relPath,
     maxBytes,
   })
@@ -247,7 +270,7 @@ export async function readWorkspaceFileVersioned(
   maxBytes?: number
 ): Promise<WorkspaceFileVersioned> {
   return transport.call<WorkspaceFileVersioned>("fs_read_workspace_file_versioned", {
-    root,
+    ...workspaceRootArgs(root),
     relPath,
     maxBytes,
   })
@@ -267,7 +290,7 @@ export async function readWorkspaceFileBase64(
   allowSensitive?: false
 ): Promise<string> {
   return transport.call<string>("fs_read_workspace_file_base64", {
-    root,
+    ...workspaceRootArgs(root),
     relPath,
     maxBytes,
     ...(allowSensitive === false ? { allowSensitive } : {}),
@@ -307,7 +330,7 @@ export async function readWorkspaceFileChunk(
   length: number
 ): Promise<WorkspaceFileChunk> {
   return transport.call<WorkspaceFileChunk>("fs_read_workspace_file_chunk", {
-    root,
+    ...workspaceRootArgs(root),
     relPath,
     offset,
     length,
@@ -346,6 +369,7 @@ export async function openWorkspaceFileUpload(
   relPath: string,
   options: WorkspaceFileUploadOptions
 ): Promise<WorkspaceFileUploadHandle> {
+  assertHostPathRoot(root, "fs_workspace_file_upload_open")
   return transport.call<WorkspaceFileUploadHandle>("fs_workspace_file_upload_open", {
     root,
     relPath,
@@ -390,7 +414,7 @@ export async function writeWorkspaceFile(
   content: string
 ): Promise<void> {
   await transport.call<WorkspaceFileWriteResult>("fs_write_workspace_file", {
-    root,
+    ...workspaceRootArgs(root),
     relPath,
     content,
   })
@@ -453,7 +477,7 @@ export async function writeWorkspaceFileChecked(
 ): Promise<WorkspaceFileWriteResult> {
   try {
     return await transport.call<WorkspaceFileWriteResult>("fs_write_workspace_file", {
-      root,
+      ...workspaceRootArgs(root),
       relPath,
       content,
       ...precondition,
@@ -465,7 +489,7 @@ export async function writeWorkspaceFileChecked(
 
 /** Create a directory (and missing parents) relative to `root`. */
 export async function createWorkspaceDir(root: string, relPath: string): Promise<void> {
-  await transport.call<null>("fs_create_workspace_dir", { root, relPath })
+  await transport.call<null>("fs_create_workspace_dir", { ...workspaceRootArgs(root), relPath })
 }
 
 /**
@@ -477,7 +501,11 @@ export async function deleteWorkspaceEntry(
   relPath: string,
   recursive?: boolean
 ): Promise<void> {
-  await transport.call<null>("fs_delete_workspace_entry", { root, relPath, recursive })
+  await transport.call<null>("fs_delete_workspace_entry", {
+    ...workspaceRootArgs(root),
+    relPath,
+    recursive,
+  })
 }
 
 export interface WorkspaceTrashReceipt {
@@ -503,7 +531,10 @@ export async function trashWorkspaceEntry(
   root: string,
   relPath: string
 ): Promise<WorkspaceTrashReceipt> {
-  return transport.call<WorkspaceTrashReceipt>("fs_trash_workspace_entry", { root, relPath })
+  return transport.call<WorkspaceTrashReceipt>("fs_trash_workspace_entry", {
+    ...workspaceRootArgs(root),
+    relPath,
+  })
 }
 
 /** Restore a previously trashed workspace entry back to its original path. */
@@ -512,7 +543,7 @@ export async function restoreWorkspaceTrash(
   trashId: string
 ): Promise<WorkspaceTrashRestoreResult> {
   return transport.call<WorkspaceTrashRestoreResult>("fs_restore_workspace_trash", {
-    root,
+    ...workspaceRootArgs(root),
     trashId,
   })
 }
@@ -523,7 +554,11 @@ export async function renameWorkspaceEntry(
   fromRelPath: string,
   toRelPath: string
 ): Promise<void> {
-  await transport.call<null>("fs_rename_workspace_entry", { root, fromRelPath, toRelPath })
+  await transport.call<null>("fs_rename_workspace_entry", {
+    ...workspaceRootArgs(root),
+    fromRelPath,
+    toRelPath,
+  })
 }
 
 export interface WorkspaceCopyResult {
@@ -543,7 +578,7 @@ export async function copyWorkspaceEntry(
   recursive?: boolean
 ): Promise<WorkspaceCopyResult> {
   const result = await transport.call<WorkspaceCopyResult | null>("fs_copy_workspace_entry", {
-    root,
+    ...workspaceRootArgs(root),
     fromRelPath,
     toRelPath,
     recursive,

@@ -321,6 +321,28 @@ pub struct WorkspaceRoot {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceRootsReport {
     pub roots: Vec<WorkspaceRoot>,
+    /// Present only for a caller that browses by grant rather than by root:
+    /// a restricted paired device (ADR-0245). It names each workspace by the
+    /// id the Host resolves, never by path, and `roots` is then empty. An
+    /// empty list means the device holds no grant yet; absence means the
+    /// caller is not grant-scoped.
+    #[serde(
+        rename = "grantedWorkspaces",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub granted_workspaces: Option<Vec<GrantedWorkspace>>,
+}
+
+/// One workspace a restricted paired device may browse (ADR-0245 §2–§3), and
+/// what it may do there. `capabilities` lists the grants in effect
+/// (`files.read`, `files.write`); a dormant grant is never reported.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GrantedWorkspace {
+    pub workspace_id: String,
+    pub display_name: String,
+    pub capabilities: Vec<String>,
 }
 
 /// The roots a **remote** client may browse: the same registry
@@ -352,6 +374,7 @@ pub fn remote_workspace_roots() -> Vec<String> {
 #[cfg_attr(feature = "tauri-host", tauri::command)]
 pub fn fs_workspace_roots() -> WorkspaceRootsReport {
     WorkspaceRootsReport {
+        granted_workspaces: None,
         roots: remote_workspace_roots()
             .into_iter()
             .map(|path| WorkspaceRoot {
@@ -4587,8 +4610,51 @@ mod tests {
             .iter()
             .all(|root| root.source == WORKSPACE_ROOT_SOURCE_DESKTOP));
         assert!(report.roots.iter().any(|root| root.path == present_key));
+        // The local renderer browses by root, never by grant.
+        assert_eq!(report.granted_workspaces, None);
 
         let _ = std::fs::remove_dir_all(&present);
+    }
+
+    #[test]
+    fn a_grant_scoped_report_names_workspaces_by_id_and_a_root_report_omits_them() {
+        let by_root = WorkspaceRootsReport {
+            roots: vec![WorkspaceRoot {
+                path: "/w".into(),
+                source: WORKSPACE_ROOT_SOURCE_DESKTOP.into(),
+            }],
+            granted_workspaces: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&by_root).unwrap(),
+            serde_json::json!({ "roots": [{ "path": "/w", "source": "desktop-project" }] })
+        );
+        let by_grant = WorkspaceRootsReport {
+            roots: Vec::new(),
+            granted_workspaces: Some(vec![GrantedWorkspace {
+                workspace_id: "ws-a".into(),
+                display_name: "Alpha".into(),
+                capabilities: vec!["files.read".into()],
+            }]),
+        };
+        assert_eq!(
+            serde_json::to_value(&by_grant).unwrap(),
+            serde_json::json!({
+                "roots": [],
+                "grantedWorkspaces": [
+                    { "workspaceId": "ws-a", "displayName": "Alpha", "capabilities": ["files.read"] }
+                ]
+            })
+        );
+        // A device with no grant yet still says it browses by grant.
+        let none_yet = WorkspaceRootsReport {
+            roots: Vec::new(),
+            granted_workspaces: Some(Vec::new()),
+        };
+        assert_eq!(
+            serde_json::to_value(&none_yet).unwrap()["grantedWorkspaces"],
+            serde_json::json!([])
+        );
     }
 
     #[test]

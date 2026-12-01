@@ -11,6 +11,7 @@ jest.mock("@/lib/platform/web-companion", () => ({
 }))
 
 import { transport } from "@/lib/tauri"
+import { grantedWorkspaceRoot } from "./granted-workspace"
 import {
   __resetRoutingForTests,
   setActiveRemoteEndpoint,
@@ -132,6 +133,18 @@ describe("searchWorkspace", () => {
     const remoteBRes = await searchWorkspace("/workspace", "ts", 10)
     expect(remoteBRes.map((e) => e.relPath)).toEqual(["remote-b.ts"])
     expect(callSpy).toHaveBeenCalledTimes(3)
+  })
+})
+
+describe("searchWorkspace on a granted workspace (ADR-0245)", () => {
+  it("names the workspace by id, never by root", async () => {
+    const callSpy = jest.spyOn(transport, "call").mockResolvedValueOnce([])
+    await searchWorkspace(grantedWorkspaceRoot("ws-a"), "page", 10)
+    expect(callSpy).toHaveBeenCalledWith("fs_search_workspace", {
+      workspaceId: "ws-a",
+      query: "page",
+      limit: 10,
+    })
   })
 })
 

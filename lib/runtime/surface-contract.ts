@@ -1,5 +1,9 @@
 import type { RuntimeSnapshot } from "./operation-availability"
-import { resolveOperationAvailability, type OperationAvailability } from "./operation-availability"
+import {
+  hostGrantsNothing,
+  resolveOperationAvailability,
+  type OperationAvailability,
+} from "./operation-availability"
 
 export type SurfaceFallback = "full" | "remote" | "read-only" | "explain" | "hidden"
 export type SurfaceOfflinePolicy = "local" | "cached-read" | "safe-queue" | "blocked"
@@ -601,8 +605,42 @@ export function isInternalRouteExempt(route: string): boolean {
   return (INTERNAL_ROUTE_EXEMPTIONS as readonly string[]).includes(normalizeRoute(route))
 }
 
+/**
+ * Where a device that holds no Host capability (a restricted device,
+ * ADR-0245) opens the workspaces its owner granted it. It sits under
+ * `/devices`, the one Host-facing surface such a device keeps.
+ */
+export const GRANTED_WORKSPACES_ROUTE = "/devices/granted-workspaces"
+
+/**
+ * Whether `contract` is still usable on a device that holds no Host
+ * capability: one that runs in this client (`offline: "local"`), or the
+ * device console, which describes the device itself and holds its granted
+ * workspaces ({@link GRANTED_WORKSPACES_ROUTE}).
+ */
+function usableWithoutHostGrants(contract: SurfaceContract): boolean {
+  return contract.offline === "local" || contract.id === "devices"
+}
+
+/**
+ * States a surface that needs the Host would otherwise report on a device
+ * that holds no Host capability. A dead connection is among them: such a
+ * device has no cache to read and reconnecting would not make the surface
+ * usable, so "offline" would send the reader after the wrong remedy. A locked
+ * Vault and a missing or incompatible pairing keep their own answer: each has
+ * its own remedy, and fixing it comes first.
+ */
+const OVERRIDDEN_WITHOUT_HOST_GRANTS: ReadonlySet<OperationAvailability["state"]> = new Set([
+  "available",
+  "read-only",
+  "queued",
+  "offline",
+  "requires-grant",
+])
+
 export function shouldShowSurface(contract: SurfaceContract, snapshot: RuntimeSnapshot): boolean {
   if (!snapshot.target) return true
+  if (hostGrantsNothing(snapshot) && !usableWithoutHostGrants(contract)) return false
   if (snapshot.target.kind === "legacy-readonly") {
     return contract.offline === "cached-read" || contract.standalone === "read-only"
   }
@@ -620,6 +658,21 @@ export function shouldShowSurface(contract: SurfaceContract, snapshot: RuntimeSn
 }
 
 export function resolveSurfaceAvailability(
+  contract: SurfaceContract,
+  snapshot: RuntimeSnapshot
+): OperationAvailability {
+  const availability = resolveSurfaceAvailabilityFromContract(contract, snapshot)
+  if (
+    hostGrantsNothing(snapshot) &&
+    !usableWithoutHostGrants(contract) &&
+    OVERRIDDEN_WITHOUT_HOST_GRANTS.has(availability.state)
+  ) {
+    return { state: "requires-grant", reason: "no-host-grants" }
+  }
+  return availability
+}
+
+function resolveSurfaceAvailabilityFromContract(
   contract: SurfaceContract,
   snapshot: RuntimeSnapshot
 ): OperationAvailability {

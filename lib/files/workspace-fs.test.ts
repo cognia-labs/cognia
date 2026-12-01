@@ -9,6 +9,7 @@ import {
   deleteWorkspaceEntry,
   listWorkspaceDir,
   listWorkspaceDirPage,
+  listGrantedWorkspaces,
   listWorkspaceRoots,
   isWorkspaceFileConflict,
   openWorkspaceFileUpload,
@@ -23,9 +24,11 @@ import {
   trashWorkspaceEntry,
   writeWorkspaceFile,
   writeWorkspaceFileChecked,
+  walkWorkspace,
   writeWorkspaceFileUploadChunk,
   WorkspaceFileConflictError,
 } from "./workspace-fs"
+import { grantedWorkspaceRoot, GrantedWorkspaceUnsupportedError } from "./granted-workspace"
 import { CompanionError } from "@/lib/tauri/transport-companion"
 
 afterEach(() => {
@@ -457,6 +460,92 @@ describe("listWorkspaceRoots", () => {
   it("tolerates a response that is not the report shape", async () => {
     jest.spyOn(transport, "call").mockResolvedValueOnce(null)
     await expect(listWorkspaceRoots()).resolves.toEqual([])
+  })
+})
+
+// ADR-0245: a restricted paired device names a granted workspace by id; the
+// Host refuses any request from it that names a `root`.
+describe("granted workspace roots", () => {
+  const granted = grantedWorkspaceRoot("ws-a")
+
+  it("sends every workspace file command the id instead of a root", async () => {
+    const callSpy = jest.spyOn(transport, "call").mockResolvedValue({
+      items: [],
+      total: 0,
+      truncated: false,
+      exists: false,
+      is_dir: false,
+      size: 0,
+      skippedSymlinks: 0,
+      skippedPaths: [],
+    })
+    callSpy.mockResolvedValueOnce([])
+    await listWorkspaceDir(granted, "src")
+    await listWorkspaceDirPage(granted, { relPath: "src" })
+    await statWorkspaceFile(granted, "a.ts")
+    callSpy.mockResolvedValueOnce([])
+    await searchWorkspaceContent(granted, "needle")
+    await readWorkspaceFile(granted, "a.ts")
+    await readWorkspaceFileVersioned(granted, "a.ts")
+    await readWorkspaceFileBase64(granted, "a.png")
+    await readWorkspaceFileChunk(granted, "a.bin", 0, 10)
+    await writeWorkspaceFile(granted, "a.ts", "x")
+    await writeWorkspaceFileChecked(granted, "a.ts", "x", { expectAbsent: true })
+    await createWorkspaceDir(granted, "dir")
+    await deleteWorkspaceEntry(granted, "dir", true)
+    await trashWorkspaceEntry(granted, "a.ts")
+    await restoreWorkspaceTrash(granted, "wstrash_1")
+    await renameWorkspaceEntry(granted, "a.ts", "b.ts")
+    await copyWorkspaceEntry(granted, "b.ts", "c.ts")
+
+    expect(callSpy).toHaveBeenCalledTimes(16)
+    for (const [command, args] of callSpy.mock.calls) {
+      expect([command, args]).toEqual([command, expect.objectContaining({ workspaceId: "ws-a" })])
+      expect(args).not.toHaveProperty("root")
+    }
+  })
+
+  it("refuses the walk and uploads before anything is sent", async () => {
+    const callSpy = jest.spyOn(transport, "call")
+    await expect(walkWorkspace(granted)).rejects.toBeInstanceOf(GrantedWorkspaceUnsupportedError)
+    await expect(
+      openWorkspaceFileUpload(granted, "a.bin", { expectedSize: 1, expectedSha256: "a" })
+    ).rejects.toBeInstanceOf(GrantedWorkspaceUnsupportedError)
+    expect(callSpy).not.toHaveBeenCalled()
+  })
+})
+
+describe("listGrantedWorkspaces", () => {
+  const validate = new Ajv({ strict: false }).compile({
+    ...responseSchemas.commands.fs_workspace_roots,
+    $defs: responseSchemas.$defs,
+  })
+
+  it("reads a restricted device's grants from the roots report", async () => {
+    const report = {
+      roots: [],
+      grantedWorkspaces: [
+        { workspaceId: "ws-a", displayName: "Alpha", capabilities: ["files.read", "files.write"] },
+      ],
+    }
+    // The published contract accepts it off desktop.
+    expect(validate(report)).toBe(true)
+    expect(validate({ roots: [], grantedWorkspaces: [{ workspaceId: "ws-a" }] })).toBe(false)
+    const callSpy = jest.spyOn(transport, "call").mockResolvedValueOnce(report)
+    await expect(listGrantedWorkspaces()).resolves.toEqual(report.grantedWorkspaces)
+    expect(callSpy).toHaveBeenCalledWith("fs_workspace_roots")
+  })
+
+  it("is null for a device that browses by root", async () => {
+    const report = { roots: [{ path: "/srv/w", source: "headless-workspaces-dir" }] }
+    expect(validate(report)).toBe(true)
+    jest.spyOn(transport, "call").mockResolvedValueOnce(report)
+    await expect(listGrantedWorkspaces()).resolves.toBeNull()
+  })
+
+  it("throws when the Host cannot be asked: a restricted device has no fallback", async () => {
+    jest.spyOn(transport, "call").mockRejectedValueOnce(new Error("offline"))
+    await expect(listGrantedWorkspaces()).rejects.toThrow("offline")
   })
 })
 

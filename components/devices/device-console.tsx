@@ -28,6 +28,7 @@ import { accountSyncEnabled } from "@/lib/account-sync/feature-flag"
 import { useAccountSyncStore } from "@/stores/account-sync/account-sync-store"
 import { useDeviceConsoleStore } from "@/stores/devices/device-console-store"
 import { useDeviceGrantActions } from "@/hooks/devices/use-device-grant-actions"
+import { useGrantedWorkspaces } from "@/hooks/devices/use-granted-workspaces"
 import { useDeviceRows } from "@/hooks/devices/use-device-rows"
 import { useAddHostSheetState } from "@/hooks/devices/use-add-host-sheet-state"
 import { useDeviceSectionLink } from "@/hooks/devices/use-device-section-link"
@@ -43,6 +44,7 @@ import { AddHostSheet } from "./add-host-sheet"
 import { DeviceDetail } from "./device-detail"
 import { ExecutionHostChip } from "./execution-host-switcher"
 import { DeviceListPane } from "./device-list-pane"
+import { GrantedWorkspacesNotice } from "./granted-workspaces/granted-workspaces-notice"
 import {
   HostUnreachableNotice,
   MissingDeviceLinkNotice,
@@ -98,9 +100,13 @@ export function DeviceConsole() {
   // ADR-0215 phase 2: a new device waits for a sync approval (only in builds with account sync).
   const syncApprovalWaiting =
     useAccountSyncStore((state) => state.incoming.length > 0) && accountSyncEnabled()
+  // ADR-0245: a restricted paired device can only browse the workspaces it
+  // was granted; this is its way in.
+  const grantedWorkspaces = useGrantedWorkspaces().workspaces
   const notices =
-    hostUnreachable || missingDeepLink || syncApprovalWaiting ? (
+    hostUnreachable || missingDeepLink || syncApprovalWaiting || grantedWorkspaces ? (
       <>
+        {grantedWorkspaces ? <GrantedWorkspacesNotice count={grantedWorkspaces.length} /> : null}
         {missingDeepLink ? (
           <MissingDeviceLinkNotice deviceRef={missingDeepLink} onDismiss={dismissMissingDeepLink} />
         ) : null}
