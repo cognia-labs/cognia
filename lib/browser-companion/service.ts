@@ -194,6 +194,13 @@ export interface BrowserCompanionDeps {
    */
   sessionStatus: (sessionId: string) => Promise<BrowserSubmissionStatus | null>
   /**
+   * Optional batched counterpart to `sessionStatus` so listing a page of
+   * submissions executes one query instead of N per-row queries.
+   */
+  sessionStatuses?: (
+    sessionIds: readonly string[]
+  ) => Promise<Record<string, BrowserSubmissionStatus | null>>
+  /**
    * A digest of what {@link browserCompanionCapability} would answer right now.
    *
    * Carried on the list because that is the call the panel already makes on a
@@ -855,19 +862,43 @@ export async function listBrowserContextSubmissions(
     : rows
   const pageRows = matching.slice(offset, offset + limit)
   const capabilityRevision = await deps.capabilityRevision(deviceId)
+  // Batch live session-status lookups in one query when the host provides it,
+  // eliminating N+1 per-row Dexie queries when listing up to 50 submissions.
+  let batchedSessionStatuses: Record<string, BrowserSubmissionStatus | null> | null = null
+  if (deps.sessionStatuses) {
+    const sessionIds = [
+      ...new Set(
+        pageRows
+          .filter((row) => (!row.workKind || row.workKind === "session") && Boolean(row.sessionId))
+          .map((row) => row.sessionId!)
+      ),
+    ]
+    if (sessionIds.length > 0) {
+      batchedSessionStatuses = await deps.sessionStatuses(sessionIds).catch(() => null)
+    }
+  }
   const items = await Promise.all(
-    pageRows.map(async (row) => ({
-      submissionId: row.submissionId,
-      title: row.title,
-      sourceHost: row.sourceHost,
-      captureMode: row.captureMode,
-      ...(row.pageCount && row.pageCount > 1 ? { pageCount: row.pageCount } : {}),
-      ...(row.attachmentCount ? { attachmentCount: row.attachmentCount } : {}),
-      status: await currentStatus(deps, row),
-      submittedAt: row.submittedAt,
-      updatedAt: row.updatedAt,
-      ...workReference(row),
-    }))
+    pageRows.map(async (row) => {
+      const status =
+        batchedSessionStatuses &&
+        (!row.workKind || row.workKind === "session") &&
+        row.sessionId &&
+        Object.hasOwn(batchedSessionStatuses, row.sessionId)
+          ? (batchedSessionStatuses[row.sessionId] ?? row.status)
+          : await currentStatus(deps, row)
+      return {
+        submissionId: row.submissionId,
+        title: row.title,
+        sourceHost: row.sourceHost,
+        captureMode: row.captureMode,
+        ...(row.pageCount && row.pageCount > 1 ? { pageCount: row.pageCount } : {}),
+        ...(row.attachmentCount ? { attachmentCount: row.attachmentCount } : {}),
+        status,
+        submittedAt: row.submittedAt,
+        updatedAt: row.updatedAt,
+        ...workReference(row),
+      }
+    })
   )
   return { items, capabilityRevision }
 }

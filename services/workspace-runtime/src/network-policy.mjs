@@ -31,6 +31,34 @@ function inIpv4Cidr(address, base, bits) {
   return (ipv4Number(address) & mask) === (ipv4Number(base) & mask)
 }
 
+function parseIpv6Hextets(ip) {
+  const lower = ip.toLowerCase().split("%")[0]
+  const lastColon = lower.lastIndexOf(":")
+  let normalized = lower
+  if (lastColon !== -1 && lower.slice(lastColon + 1).includes(".")) {
+    const ipv4 = lower.slice(lastColon + 1)
+    if (!net.isIPv4(ipv4)) return null
+    const octets = ipv4.split(".").map(Number)
+    const high = ((octets[0] << 8) | octets[1]).toString(16)
+    const low = ((octets[2] << 8) | octets[3]).toString(16)
+    normalized = `${lower.slice(0, lastColon)}:${high}:${low}`
+  }
+  const halves = normalized.split("::")
+  if (halves.length > 2) return null
+  const left = halves[0] ? halves[0].split(":") : []
+  const right = halves.length === 2 && halves[1] ? halves[1].split(":") : []
+  const missing = 8 - (left.length + right.length)
+  if (halves.length === 1 ? missing !== 0 : missing < 0) return null
+  const parts = [...left, ...Array(Math.max(0, missing)).fill("0"), ...right]
+  if (parts.length !== 8) return null
+  const hextets = parts.map((part) => (/^[0-9a-f]{1,4}$/.test(part) ? parseInt(part, 16) : NaN))
+  return hextets.some(Number.isNaN) ? null : hextets
+}
+
+function ipv4FromHextets(high, low) {
+  return `${(high >> 8) & 0xff}.${high & 0xff}.${(low >> 8) & 0xff}.${low & 0xff}`
+}
+
 export function isBlockedAddress(address) {
   const ip = normalizedHostname(address)
   if (net.isIPv4(ip)) {
@@ -49,22 +77,46 @@ export function isBlockedAddress(address) {
     ].some(([base, bits]) => inIpv4Cidr(ip, base, bits))
   }
   if (net.isIPv6(ip)) {
-    const lower = ip.toLowerCase()
-    return (
-      lower === "::" ||
-      lower === "::1" ||
-      lower.startsWith("fc") ||
-      lower.startsWith("fd") ||
-      /^fe[89ab]/.test(lower) ||
-      lower.startsWith("ff")
-    )
+    const hextets = parseIpv6Hextets(ip)
+    if (!hextets) return true
+    const allZeroPrefix = hextets.slice(0, 5).every((value) => value === 0)
+    // Unspecified (::) and loopback (::1) in any canonical or expanded form.
+    if (
+      allZeroPrefix &&
+      hextets[5] === 0 &&
+      hextets[6] === 0 &&
+      (hextets[7] === 0 || hextets[7] === 1)
+    ) {
+      return true
+    }
+    // IPv4-mapped (::ffff:0:0/96) and IPv4-compatible (::/96) addresses.
+    if (allZeroPrefix && (hextets[5] === 0xffff || hextets[5] === 0)) {
+      return isBlockedAddress(ipv4FromHextets(hextets[6], hextets[7]))
+    }
+    // NAT64 well-known prefix (64:ff9b::/96) carrying an embedded IPv4 address.
+    if (
+      hextets[0] === 0x0064 &&
+      hextets[1] === 0xff9b &&
+      hextets[2] === 0 &&
+      hextets[3] === 0 &&
+      hextets[4] === 0 &&
+      hextets[5] === 0
+    ) {
+      return isBlockedAddress(ipv4FromHextets(hextets[6], hextets[7]))
+    }
+    const first = hextets[0]
+    // Unique local (fc00::/7), link-local (fe80::/10), multicast (ff00::/8).
+    return (first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80 || (first & 0xff00) === 0xff00
   }
   return true
 }
 
 function granted(hostname, grants) {
   const host = normalizedHostname(hostname)
-  return grants.some((rawGrant) => host === normalizedHostname(rawGrant))
+  return grants.some((rawGrant) => {
+    const grant = normalizedHostname(rawGrant)
+    return host === grant || host.endsWith(`.${grant}`)
+  })
 }
 
 async function defaultResolve(hostname) {
@@ -72,10 +124,31 @@ async function defaultResolve(hostname) {
   return records.map(({ address }) => address)
 }
 
+const DEFAULT_DNS_CACHE_TTL_MS = 30_000
+
 export class NetworkPolicy {
-  constructor({ resolve = defaultResolve } = {}) {
+  constructor({
+    resolve = defaultResolve,
+    cacheTtlMs = DEFAULT_DNS_CACHE_TTL_MS,
+    now = () => Date.now(),
+  } = {}) {
     this.resolve = resolve
+    this.cacheTtlMs = cacheTtlMs
+    this.now = now
     this.pins = new Map()
+    this.dnsCache = new Map()
+  }
+
+  async resolveCached(hostname) {
+    if (this.cacheTtlMs > 0) {
+      const cached = this.dnsCache.get(hostname)
+      if (cached && this.now() - cached.at < this.cacheTtlMs) return cached.addresses
+    }
+    const addresses = await this.resolve(hostname)
+    if (this.cacheTtlMs > 0 && addresses.length > 0 && !addresses.some(isBlockedAddress)) {
+      this.dnsCache.set(hostname, { addresses, at: this.now() })
+    }
+    return addresses
   }
 
   async authorize(rawUrl, grants) {
@@ -98,8 +171,9 @@ export class NetworkPolicy {
     if (!granted(hostname, grants)) {
       throw new DomainBlockedError("domain_blocked", hostname)
     }
-    const addresses = await this.resolve(hostname)
+    const addresses = await this.resolveCached(hostname)
     if (addresses.length === 0 || addresses.some(isBlockedAddress)) {
+      this.dnsCache.delete(hostname)
       throw new DomainBlockedError("network_address_blocked", hostname)
     }
     const previous = this.pins.get(hostname)
@@ -183,5 +257,110 @@ export class LocalNetworkPolicy {
 
   async resolverRules() {
     return ""
+  }
+}
+
+const ALLOWED_PROXY_PROTOCOLS = new Set(["http:", "https:", "socks5:", "socks5h:"])
+const BLOCKED_PROXY_HOSTS = new Set([
+  "metadata.google.internal",
+  "metadata.goog",
+  "metadata",
+  "instance-data",
+])
+
+function isBlockedProxyHost(hostname) {
+  const host = normalizedHostname(hostname)
+  if (!host || BLOCKED_PROXY_HOSTS.has(host)) return true
+  if (net.isIPv4(host)) {
+    return (
+      inIpv4Cidr(host, "0.0.0.0", 8) ||
+      inIpv4Cidr(host, "169.254.0.0", 16) ||
+      host === "100.100.100.200"
+    )
+  }
+  if (net.isIPv6(host)) {
+    const hextets = parseIpv6Hextets(host)
+    if (!hextets) return true
+    const allZero = hextets.every((h) => h === 0)
+    if (allZero) return true
+    const allZeroPrefix = hextets.slice(0, 5).every((v) => v === 0)
+    if (allZeroPrefix && (hextets[5] === 0xffff || hextets[5] === 0)) {
+      return isBlockedProxyHost(ipv4FromHextets(hextets[6], hextets[7]))
+    }
+    // Block link-local fe80::/10 (cloud IMDSv2 IPv6 endpoints live here too).
+    return (hextets[0] & 0xffc0) === 0xfe80
+  }
+  return false
+}
+
+/**
+ * Validate and normalize an optional per-session egress proxy configuration
+ * (URL string or `{ server, bypass?, username?, password? }`) for Playwright.
+ * Rejects malformed URLs, unsupported schemes, and cloud metadata / link-local
+ * SSRF endpoints with `browser_proxy_invalid`.
+ */
+export function normalizeProxyConfig(raw) {
+  if (raw === undefined || raw === null || raw === "") return null
+  const input = typeof raw === "string" ? { server: raw } : raw
+  if (typeof input !== "object" || Array.isArray(input) || typeof input.server !== "string") {
+    throw new DomainBlockedError("browser_proxy_invalid", "proxy server must be a URL string")
+  }
+  const serverRaw = input.server.trim()
+  if (!serverRaw || /[\r\n\0]/.test(serverRaw)) {
+    throw new DomainBlockedError("browser_proxy_invalid", "proxy server URL is invalid")
+  }
+  let parsed
+  try {
+    parsed = new URL(serverRaw)
+  } catch {
+    throw new DomainBlockedError("browser_proxy_invalid", "proxy server URL could not be parsed")
+  }
+  if (!ALLOWED_PROXY_PROTOCOLS.has(parsed.protocol)) {
+    throw new DomainBlockedError(
+      "browser_proxy_invalid",
+      `unsupported proxy protocol ${parsed.protocol}`
+    )
+  }
+  if (!parsed.hostname || isBlockedProxyHost(parsed.hostname)) {
+    throw new DomainBlockedError("browser_proxy_invalid", "proxy host is not permitted")
+  }
+  const server = `${parsed.protocol}//${parsed.host}`
+  const username =
+    typeof input.username === "string" && input.username.length > 0
+      ? input.username
+      : parsed.username
+        ? decodeURIComponent(parsed.username)
+        : undefined
+  const password =
+    typeof input.password === "string" && input.password.length > 0
+      ? input.password
+      : parsed.password
+        ? decodeURIComponent(parsed.password)
+        : undefined
+  let bypass
+  if (input.bypass !== undefined && input.bypass !== null && input.bypass !== "") {
+    if (
+      typeof input.bypass !== "string" ||
+      input.bypass.length > 1024 ||
+      /[\r\n\0]/.test(input.bypass)
+    ) {
+      throw new DomainBlockedError("browser_proxy_invalid", "proxy bypass list is invalid")
+    }
+    bypass = input.bypass.trim()
+  }
+  return {
+    server,
+    ...(bypass ? { bypass } : {}),
+    ...(username !== undefined ? { username } : {}),
+    ...(password !== undefined ? { password } : {}),
+  }
+}
+
+/** Return credential-free proxy metadata safe for summaries and diagnostics. */
+export function redactProxyConfig(proxy) {
+  if (!proxy) return null
+  return {
+    server: proxy.server,
+    ...(proxy.bypass ? { bypass: proxy.bypass } : {}),
   }
 }

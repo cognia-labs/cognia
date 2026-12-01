@@ -88,6 +88,7 @@ type GatedMethod =
   | "emulate"
   | "openExtension"
   | "act"
+  | "actAt"
   | "pressKey"
   | "drag"
   | "setFiles"
@@ -107,6 +108,7 @@ const GATED_METHODS: ReadonlySet<string> = new Set<GatedMethod>([
   "emulate",
   "openExtension",
   "act",
+  "actAt",
   "pressKey",
   "drag",
   // A file input's change handler may post the file at once.
@@ -174,6 +176,10 @@ export function possibleSubmissionOperation(method: string, args: unknown[]): st
     const action = String(args[1] ?? "")
     return POSSIBLE_SUBMISSION_ACTIONS.has(action) ? action : null
   }
+  if (method === "actAt") {
+    const action = String(args[2] ?? "click")
+    return POSSIBLE_SUBMISSION_ACTIONS.has(action) ? action : null
+  }
   if (method === "drag") return "drag"
   // Choosing a file may upload it at once, like a select that submits.
   if (method === "setFiles") return "set_files"
@@ -196,7 +202,7 @@ function refusedError(sites: readonly string[]): Error {
 }
 
 function refusedResult(method: GatedMethod, result: unknown, sites: readonly string[]): unknown {
-  if (method === "act" || method === "pressKey" || method === "drag") {
+  if (method === "act" || method === "actAt" || method === "pressKey" || method === "drag") {
     const base = (
       result && typeof result === "object" ? result : {}
     ) as Partial<BrowserActionResult>
@@ -481,10 +487,11 @@ function gatedEngine(engine: BrowserEngine, core: GateCore): BrowserEngine {
     }
     await core.assertOpaqueAction(method, personalTarget)
     const call = async () => {
-      const { assertPersonalEgress } = await import("@/lib/execution/personal-egress")
-      await assertPersonalEgress(core.personalContext())
-      const { runPersonalEgressOperation } = await import("@/lib/execution/personal-egress")
-      return runPersonalEgressOperation(core.personalContext(), () =>
+      const { assertPersonalEgress, runPersonalEgressOperation } =
+        await import("@/lib/execution/personal-egress")
+      const personalCtx = core.personalContext()
+      await assertPersonalEgress(personalCtx)
+      return runPersonalEgressOperation(personalCtx, () =>
         (engine[method] as (...a: unknown[]) => Promise<unknown>).apply(engine, args)
       )
     }

@@ -49,6 +49,7 @@ export const BROWSER_EXTENSION_ERROR_CODES = [
   "webstore_unavailable",
   "extension_not_found",
   "extension_install_expired",
+  "extension_permissions_expanded",
 ] as const
 
 export type BrowserExtensionErrorCode = (typeof BROWSER_EXTENSION_ERROR_CODES)[number]
@@ -64,6 +65,35 @@ export function browserExtensionErrorCode(error: unknown): BrowserExtensionError
           ? String((error as { message: unknown }).message)
           : ""
   return BROWSER_EXTENSION_ERROR_CODES.find((code) => text.includes(code)) ?? null
+}
+
+/**
+ * When `browser_extension_update` detects that an update requests new
+ * permissions, Rust stages the CRX and rejects with
+ * `extension_permissions_expanded:<PendingExtensionInstall JSON>` so the UI
+ * can prompt the user before calling `confirmExtensionInstall(pendingId)`.
+ */
+export function parsePermissionExpansionPending(error: unknown): PendingExtensionInstall | null {
+  const text =
+    typeof error === "string"
+      ? error
+      : error instanceof Error
+        ? error.message
+        : error && typeof error === "object" && "message" in error
+          ? String((error as { message: unknown }).message)
+          : ""
+  const prefix = "extension_permissions_expanded:"
+  const idx = text.indexOf(prefix)
+  if (idx < 0) return null
+  try {
+    const parsed = JSON.parse(text.slice(idx + prefix.length)) as Partial<PendingExtensionInstall>
+    if (typeof parsed.pendingId === "string" && typeof parsed.name === "string") {
+      return parsed as PendingExtensionInstall
+    }
+  } catch {
+    // Ignore malformed payloads and fall through to standard error handling.
+  }
+  return null
 }
 
 export function listExtensions(): Promise<BrowserExtension[]> {

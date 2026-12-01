@@ -2882,3 +2882,76 @@ test("late disconnect cleanup cannot remove a replacement session", async (t) =>
   assert.equal(service.sessions.get("disconnect-reuse"), replacement)
   assert.notEqual(replacement, oldSession)
 })
+
+test("same-scale drag resizes debounce screencast restarts instead of stopping on every tick", async (t) => {
+  const { service } = await fixture(t, { screencastResizeDebounceMs: 40 })
+  await service.createSession({ id: "debounce-resize", deviceScaleFactor: 2 })
+  const session = service.sessions.get("debounce-resize")
+  await service.startScreencast(session.id, () => {}, { streamId: "viewer" })
+  const state = session.screencast
+  await service.emulate(session.id, { viewport: { width: 900, height: 650, deviceScaleFactor: 2 } })
+  await service.emulate(session.id, { viewport: { width: 950, height: 680, deviceScaleFactor: 2 } })
+  await service.emulate(session.id, {
+    viewport: { width: 1000, height: 700, deviceScaleFactor: 2 },
+  })
+  assert.equal(state.cdp.commands.filter(([m]) => m === "Page.stopScreencast").length, 0)
+  await new Promise((resolve) => setTimeout(resolve, 75))
+  assert.equal(state.cdp.commands.filter(([m]) => m === "Page.stopScreencast").length, 1)
+  assert.equal(state.options.maxWidth, 2000)
+  assert.equal(state.options.maxHeight, 1400)
+})
+
+test("human typing and credential fills redact only the affected tab and honor credentialFillApproved", async (t) => {
+  const { service, chromium } = await fixture(t)
+  await service.createSession({ id: "tab-redact" })
+  const session = service.sessions.get("tab-redact")
+  const tab1Id = session.activePageId
+  const tab1 = session.pages.get(tab1Id).page
+  await tab1.goto("http://localhost:3000/login")
+  const tab2Summary = await service.createPage("tab-redact", "http://localhost:3000/docs", {
+    activate: false,
+  })
+  const tab2Id = tab2Summary.id
+  const tab2 = session.pages.get(tab2Id).page
+  tab1.evaluate = async () => 42
+  tab2.evaluate = async () => 99
+
+  // Simulate credential fill on tab 1.
+  session.pages.get(tab1Id).credentialFilled = true
+  session.humanKeyboardInputPages.add(tab1Id)
+
+  await assert.rejects(
+    () => service.withPageTarget("tab-redact", tab1Id, () => service.evaluate("tab-redact", "1+1")),
+    { code: "browser_human_input_required" }
+  )
+  // Approved credential-fill evaluation succeeds on tab 1.
+  assert.deepEqual(
+    await service.withPageTarget("tab-redact", tab1Id, () =>
+      service.evaluate("tab-redact", "1+1", { credentialFillApproved: true })
+    ),
+    { ok: true, value: 42 }
+  )
+  // Sibling tab 2 is NOT poisoned by tab 1's credential fill.
+  assert.deepEqual(
+    await service.withPageTarget("tab-redact", tab2Id, () => service.evaluate("tab-redact", "1+1")),
+    { ok: true, value: 99 }
+  )
+
+  // Raw human typing on tab 1 cannot be bypassed even with credentialFillApproved.
+  await service.withPageTarget("tab-redact", tab1Id, () =>
+    service.dispatchInput("tab-redact", { kind: "key", payload: { type: "keyDown", key: "a" } })
+  )
+  await assert.rejects(
+    () =>
+      service.withPageTarget("tab-redact", tab1Id, () =>
+        service.evaluate("tab-redact", "1+1", { credentialFillApproved: true })
+      ),
+    { code: "browser_human_input_required" }
+  )
+  // Sibling tab 2 remains unaffected.
+  assert.deepEqual(
+    await service.withPageTarget("tab-redact", tab2Id, () => service.evaluate("tab-redact", "1+1")),
+    { ok: true, value: 99 }
+  )
+  assert.equal(chromium.launches.length, 1)
+})

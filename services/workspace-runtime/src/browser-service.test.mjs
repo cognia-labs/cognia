@@ -176,7 +176,10 @@ class FakePage extends EventEmitter {
     ])
     this.pressedKeys = []
     this.wheelEvents = []
+    this.mouseActions = []
     this.keyboard = {
+      down: async (key) => this.pressedKeys.push(`down:${key}`),
+      up: async (key) => this.pressedKeys.push(`up:${key}`),
       press: async (key) => {
         this.pressedKeys.push(key)
         if (this.nextKeyDialog) {
@@ -189,6 +192,9 @@ class FakePage extends EventEmitter {
     }
     this.mouse = {
       wheel: async (deltaX, deltaY) => this.wheelEvents.push([deltaX, deltaY]),
+      move: async (x, y) => this.mouseActions.push(["move", x, y]),
+      click: async (x, y, opts) => this.mouseActions.push(["click", x, y, opts]),
+      dblclick: async (x, y, opts) => this.mouseActions.push(["dblclick", x, y, opts]),
     }
   }
   url() {
@@ -1644,5 +1650,178 @@ test("a Playwright timeout caused by a held submission does not fail the action"
         throw timeout()
       }),
     { name: "TimeoutError" }
+  )
+})
+
+test("snapshot emits short generation-scoped refs, forwards viewportOnly, and aggregates clipped counts", async (t) => {
+  const { service, chromium } = await fixture(t)
+  await service.createSession({ id: "short-refs", grants: [] })
+  const page = chromium.launches[0].context.pages[0]
+  const seenOpts = []
+  page.mainFrame.evaluate = async (_fn, optsJson) => {
+    seenOpts.push(JSON.parse(optsJson))
+    return JSON.stringify({
+      ok: true,
+      error: null,
+      snapshot: {
+        url: page.url(),
+        title: "Demo",
+        nodes: [
+          { ref: "e1", role: "button", name: "Continue", tag: "button", value: null, depth: 1 },
+        ],
+        clipped: { above: 1, below: 4, total: 5 },
+      },
+    })
+  }
+  const first = await service.snapshot("short-refs", { viewportOnly: true })
+  assert.deepEqual(seenOpts, [{ includeText: false, viewportOnly: true }])
+  assert.match(first.nodes[0].ref, /^s\d+g1e1$/)
+  assert.deepEqual(first.clipped, { above: 1, below: 4, total: 5 })
+
+  const second = await service.snapshot("short-refs")
+  assert.match(second.nodes[0].ref, /^s\d+g2e1$/)
+  await assert.rejects(
+    () => service.act("short-refs", first.nodes[0].ref, "click", {}),
+    (error) => error.code === "browser_stale_ref"
+  )
+})
+
+test("screenshot with annotate=true overlays Set-of-Mark labels and removes them in finally", async (t) => {
+  const { service, chromium } = await fixture(t)
+  await service.createSession({ id: "som-session", grants: [] })
+  const page = chromium.launches[0].context.pages[0]
+  const somCalls = []
+  const origEvaluate = page.evaluate.bind(page)
+  page.evaluate = async (fn, arg) => {
+    const src = String(fn)
+    if (src.includes("__cogniaSetOfMark")) {
+      somCalls.push(arg ?? false)
+      return arg ? { ok: true, count: Object.keys(arg).length } : { ok: true, count: 0 }
+    }
+    return origEvaluate(fn, arg)
+  }
+  const snap = await service.snapshot("som-session")
+  const shot = await service.screenshot("som-session", { annotate: true })
+  assert.equal(shot.annotated, true)
+  assert.equal(shot.markCount, 1)
+  assert.equal(shot.generation, snap.generation)
+  assert.deepEqual(somCalls, [{ e1: snap.nodes[0].ref }, false])
+})
+
+test("actAt dispatches mouse actions with modifiers and blocks secret fields", async (t) => {
+  const { service, chromium } = await fixture(t)
+  await service.createSession({ id: "coords", grants: [] })
+  const page = chromium.launches[0].context.pages[0]
+  let secretHit = false
+  page.evaluate = async () => secretHit
+
+  await service.actAt("coords", {
+    x: 42,
+    y: 84,
+    action: "click",
+    button: "left",
+    modifiers: ["shift"],
+  })
+  await service.actAt("coords", { x: 10, y: 20, action: "hover" })
+  assert.deepEqual(page.mouseActions, [
+    ["click", 42, 84, { button: "left" }],
+    ["move", 10, 20],
+  ])
+  assert.deepEqual(page.pressedKeys, ["down:Shift", "up:Shift"])
+
+  secretHit = true
+  await assert.rejects(
+    () => service.actAt("coords", { x: 5, y: 5, action: "click" }),
+    (error) => error.code === "browser_human_input_required"
+  )
+})
+
+test("createSession forwards validated egress proxy, redacts credentials in summary, and blocks metadata proxies", async (t) => {
+  const { service, chromium } = await fixture(t)
+  await assert.rejects(
+    () => service.createSession({ id: "bad-proxy", proxy: "http://169.254.169.254:80" }),
+    (error) => error.code === "browser_proxy_invalid"
+  )
+
+  const summary = await service.createSession({
+    id: "proxied",
+    grants: [],
+    proxy: {
+      server: "http://proxy.corp.example:8443",
+      bypass: "localhost",
+      username: "corp-user",
+      password: "top-secret-password",
+    },
+  })
+  assert.deepEqual(chromium.launches[0].options.proxy, {
+    server: "http://proxy.corp.example:8443",
+    bypass: "localhost",
+    username: "corp-user",
+    password: "top-secret-password",
+  })
+  assert.deepEqual(summary.proxy, {
+    server: "http://proxy.corp.example:8443",
+    bypass: "localhost",
+  })
+  assert(!JSON.stringify(summary).includes("top-secret-password"))
+})
+
+test("WarmBrowserPool accelerates ephemeral cloud sessions with matching launch keys and isolates distinct proxies", async (t) => {
+  const { service, chromium } = await fixture(t, { warmPoolSize: 1 })
+
+  assert.equal(await service.prewarmDefault(), true)
+  assert.equal(chromium.launches.length, 1)
+  assert.equal(service.warmPoolStats().ready, 1)
+
+  // First ephemeral session with default empty grants hits the pre-warmed browser!
+  await service.createSession({ id: "fast-1", grants: [] })
+  assert.equal(service.warmPoolStats().hits, 1)
+
+  // Session with a distinct egress proxy misses and launches its own isolated Chromium.
+  await service.createSession({
+    id: "proxied-2",
+    grants: [],
+    proxy: "http://proxy.corp.example:8080",
+  })
+  assert.equal(service.warmPoolStats().misses, 1)
+})
+
+test("adaptive cloud screencast steps quality down during heavy bursts and restores crisp quality on settle", async (t) => {
+  const { service } = await fixture(t, {
+    screencastAdaptiveQuality: true,
+    screencastBurstBytes: 100,
+    screencastBurstWindowMs: 500,
+    screencastQualitySettleMs: 30,
+  })
+  await service.createSession({ id: "adaptive", grants: [] })
+  const received = []
+  await service.startScreencast("adaptive", (frame) => received.push(frame), { quality: 70 })
+  const cdp = service.sessions.get("adaptive").screencast.cdp
+  const startedQualities = () =>
+    cdp.commands
+      .filter(([method]) => method === "Page.startScreencast")
+      .map(([, params]) => params.quality)
+  assert.deepEqual(startedQualities(), [70])
+
+  const heavyPayload = Buffer.alloc(150, 0xaa).toString("base64")
+  for (let i = 1; i <= 4; i += 1) {
+    cdp.emit("Page.screencastFrame", { sessionId: i, data: heavyPayload, metadata: {} })
+    await new Promise((resolve) => setTimeout(resolve, 2))
+    const seq = received.at(-1).readUInt32BE(4)
+    await service.ackScreencastFrame("adaptive", seq)
+  }
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.equal(
+    startedQualities().includes(50),
+    true,
+    `expected quality step-down in ${JSON.stringify(startedQualities())}`
+  )
+
+  // Wait past settle window for crisp quality restoration.
+  await new Promise((resolve) => setTimeout(resolve, 60))
+  assert.equal(
+    startedQualities().at(-1),
+    70,
+    `expected crisp restore to 70 in ${JSON.stringify(startedQualities())}`
   )
 })

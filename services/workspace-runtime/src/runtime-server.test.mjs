@@ -5,7 +5,12 @@ import path from "node:path"
 import test from "node:test"
 
 import { RemoteChromiumService } from "./browser-service.mjs"
-import { createDispatcher, createRuntimeServer, MediaLatestStore } from "./runtime-server.mjs"
+import {
+  createDispatcher,
+  createRuntimeServer,
+  MediaLatestStore,
+  RuntimeEventJournal,
+} from "./runtime-server.mjs"
 
 test("document viewer policy runs before page targeting and ordinary handlers stay unchanged", async () => {
   const browser = serviceStub()
@@ -1019,4 +1024,19 @@ test("submission ops reach the service; a drain addresses its tab and is not aud
     { operation: "browser.submission.configure", submissionMode: "hold" },
     { operation: "browser.submission.resolve", submissionDecision: "refuse" },
   ])
+})
+
+test("RuntimeEventJournal.waitAfter wakes immediately on new events and resolves cleanly on close", async () => {
+  const journal = new RuntimeEventJournal()
+  const waiting = journal.waitAfter(0, 500)
+  queueMicrotask(() => {
+    journal.publish({ kind: "browser.event", type: "pages.changed", sessionId: "s1" })
+  })
+  const first = await waiting
+  assert.equal(first.length, 1)
+  assert.equal(first[0].type, "pages.changed")
+
+  const closingWait = journal.waitAfter(first[0].sequence, 500)
+  journal.close()
+  assert.deepEqual(await closingWait, [])
 })

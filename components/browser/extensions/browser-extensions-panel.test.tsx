@@ -342,3 +342,40 @@ it("turns inert when the host reports extensions_unsupported_backend", async () 
     vault.errors.extensions_unsupported_backend
   )
 })
+
+it("batches toggle changes behind an Apply & restart banner when a live session is open", async () => {
+  const user = userEvent.setup()
+  ;(setExtensionEnabled as jest.Mock).mockResolvedValue(extension({ enabled: false }))
+  renderPanel("local-chromium", "session-live-1")
+  await screen.findByText("uBlock Origin Lite")
+  await user.click(screen.getByRole("switch"))
+  // Must NOT restart immediately while a live session is active.
+  expect(setExtensionEnabled).not.toHaveBeenCalled()
+  const banner = await screen.findByTestId("browser-extensions-pending-restart")
+  await user.click(within(banner).getByRole("button", { name: vault.applyAndRestart }))
+  await waitFor(() => expect(setExtensionEnabled).toHaveBeenCalledWith(extension().id, false))
+})
+
+it("prompts for confirmation when an update expands extension permissions", async () => {
+  const user = userEvent.setup()
+  ;(listExtensions as jest.Mock).mockResolvedValue([extension({ updateAvailable: "2.0.0" })])
+  const expandedPending = pending({
+    pendingId: "upd-1",
+    name: "uBlock Origin Lite",
+    version: "2.0.0",
+    permissions: ["storage", "declarativeNetRequest", "cookies"],
+  })
+  ;(updateExtension as jest.Mock).mockRejectedValue(
+    new Error(`extension_permissions_expanded:${JSON.stringify(expandedPending)}`)
+  )
+  ;(confirmExtensionInstall as jest.Mock).mockResolvedValue(
+    extension({ version: "2.0.0", permissions: expandedPending.permissions })
+  )
+  renderPanel()
+  await screen.findByText("uBlock Origin Lite")
+  await user.click(screen.getByRole("button", { name: "Update to 2.0.0" }))
+  const dialog = await screen.findByRole("alertdialog")
+  expect(dialog).toHaveTextContent("cookies")
+  await user.click(within(dialog).getByRole("button", { name: vault.installConfirm.confirm }))
+  await waitFor(() => expect(confirmExtensionInstall).toHaveBeenCalledWith("upd-1"))
+})

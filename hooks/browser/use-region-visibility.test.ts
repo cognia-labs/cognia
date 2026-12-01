@@ -414,6 +414,24 @@ it("falls back to occlusion/visibility signals when IntersectionObserver is abse
   expect(result.current).toBe(false)
 })
 
+it("does not rescan document.body on unrelated attribute or leaf node mutations", async () => {
+  const { result } = mountRegion()
+  expect(result.current).toBe(true)
+  const queryAllSpy = jest.spyOn(document.body, "querySelectorAll")
+  const unrelated = document.createElement("div")
+  const leaf = document.createElement("span")
+  unrelated.appendChild(leaf)
+  await act(async () => {
+    document.body.appendChild(unrelated)
+    leaf.className = "streaming-token"
+    leaf.style.opacity = "0.5"
+    leaf.setAttribute("aria-hidden", "true")
+  })
+  expect(result.current).toBe(true)
+  expect(queryAllSpy).not.toHaveBeenCalled()
+  queryAllSpy.mockRestore()
+})
+
 it("ignores an empty IntersectionObserver batch", () => {
   const { result } = mountRegion()
   act(() => ioCallback?.([]))

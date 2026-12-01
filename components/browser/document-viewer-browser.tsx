@@ -133,7 +133,10 @@ export function DocumentViewerBrowser({
 }: DocumentViewerBrowserProps) {
   useDocsProvidersRevision()
   const t = useTranslations("cloudDocPreview")
-  const runtime = useStore(documentViewerStore)
+  const runtimeSessionId = useStore(documentViewerStore, (state) => state.sessionId)
+  const runtimeError = useStore(documentViewerStore, (state) => state.error)
+  const activePageId = useStore(documentViewerStore, (state) => state.activePageId)
+  const page = useStore(documentViewerStore, (state) => state.byTab[docTabId])
   const [failure, setFailure] = useState<string | null>(null)
   const [signOutOpen, setSignOutOpen] = useState(false)
   const [signingOut, setSigningOut] = useState(false)
@@ -142,13 +145,13 @@ export function DocumentViewerBrowser({
   const viewportRef = useRef<HTMLDivElement>(null)
   const fail = useCallback((error: unknown) => setFailure(documentViewerErrorReason(error)), [])
   const desktop = isTauri()
-  const page = runtime.byTab[docTabId]
-  const runtimeSessionId = runtime.sessionId
   const pageId = page?.id.startsWith("pending:") ? undefined : page?.id
-  const dialog = pageId ? (runtime.dialogs[pageId] ?? null) : null
+  const dialog = useStore(documentViewerStore, (state) =>
+    pageId ? (state.dialogs[pageId] ?? null) : null
+  )
   const reason = !desktop
     ? "web"
-    : (failure ?? runtime.error ?? (page?.loadError ? "browser-error" : null))
+    : (failure ?? runtimeError ?? (page?.loadError ? "browser-error" : null))
   const state: DocumentLiveState = reason
     ? BLOCKED_REASONS.has(reason)
       ? "blocked"
@@ -187,7 +190,7 @@ export function DocumentViewerBrowser({
       !desktop ||
       !runtimeSessionId ||
       !pageId ||
-      runtime.activePageId !== pageId ||
+      activePageId !== pageId ||
       dialog ||
       signingOut ||
       !element
@@ -244,7 +247,7 @@ export function DocumentViewerBrowser({
     desktop,
     runtimeSessionId,
     pageId,
-    runtime.activePageId,
+    activePageId,
     dialog,
     signingOut,
     requestViewport,

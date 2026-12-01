@@ -1,6 +1,7 @@
 import {
   RemoteBrowserStream,
   decodeRemoteBrowserFrame,
+  decodeRemoteBrowserFrameBytes,
   remoteBrowserWebSocketUrl,
   canvasPointToFrame,
 } from "./remote-stream"
@@ -122,6 +123,83 @@ it("does not send input before human takeover", async () => {
   await stream.connect()
   expect(stream.sendInput({ kind: "key", payload: { type: "keyDown", key: "x" } })).toBe(false)
   expect(socket.sent).toEqual([])
+})
+
+it("decodes sub-views zero-copy, hydrates initial lease on connected, and skips closed sockets", async () => {
+  const raw = new Uint8Array(frameBytes())
+  const padded = new Uint8Array(raw.length + 8)
+  padded.set(raw, 4)
+  const view = padded.subarray(4, 4 + raw.length)
+  const decoded = decodeRemoteBrowserFrameBytes(view)
+  expect(decoded.sequence).toBe(42)
+  expect(decoded.jpeg.buffer).toBe(padded.buffer)
+  expect(decoded.jpeg.byteOffset).toBe(28)
+
+  const socket = Object.assign(new FakeSocket(), { readyState: 0 })
+  const onLease = jest.fn()
+  const stream = new RemoteBrowserStream({
+    sessionId: "browser-1",
+    serverBaseUrl: "https://cloud.example.com",
+    issueTicket: async () => ({ ticket: "once", expiresAt: Date.now() + 60_000 }),
+    createSocket: () => socket as unknown as WebSocket,
+    onLease,
+  })
+  await stream.connect()
+  // Socket is still CONNECTING (readyState=0): takeover must not throw or send.
+  stream.takeover()
+  expect(socket.sent).toEqual([])
+  socket.readyState = 1
+  socket.onmessage?.({
+    data: JSON.stringify({
+      version: 1,
+      type: "connected",
+      payload: {
+        sessionId: "browser-1",
+        lease: { epoch: 5, controller: { kind: "human", id: "device-1" } },
+      },
+    }),
+  })
+  expect(onLease).toHaveBeenCalledWith(expect.objectContaining({ epoch: 5 }))
+})
+
+it("decodes webp and h264 codec tags and reports multi-device viewerCount updates", async () => {
+  const webpBuf = frameBytes(new Uint8Array([1, 2, 3, 4]))
+  new DataView(webpBuf).setUint8(1, 2)
+  expect(decodeRemoteBrowserFrame(webpBuf)).toMatchObject({ codec: "webp", sequence: 42 })
+
+  const h264Buf = frameBytes(new Uint8Array([0, 0, 0, 1]))
+  new DataView(h264Buf).setUint8(1, 3)
+  expect(decodeRemoteBrowserFrame(h264Buf)).toMatchObject({ codec: "h264", sequence: 42 })
+
+  const badCodec = frameBytes()
+  new DataView(badCodec).setUint8(1, 99)
+  expect(() => decodeRemoteBrowserFrame(badCodec)).toThrow(/codec/)
+
+  const socket = new FakeSocket()
+  const onViewers = jest.fn()
+  const stream = new RemoteBrowserStream({
+    sessionId: "browser-1",
+    serverBaseUrl: "https://cloud.example.com",
+    issueTicket: async () => ({ ticket: "once", expiresAt: Date.now() + 60_000 }),
+    createSocket: () => socket as unknown as WebSocket,
+    onViewers,
+  })
+  await stream.connect()
+  socket.onmessage?.({
+    data: JSON.stringify({
+      version: 1,
+      type: "connected",
+      payload: { sessionId: "browser-1", lease: null, viewerCount: 2, isOwnerDevice: false },
+    }),
+  })
+  socket.onmessage?.({
+    data: JSON.stringify({
+      version: 1,
+      type: "event",
+      payload: { kind: "viewers.changed", viewerCount: 3 },
+    }),
+  })
+  expect(onViewers.mock.calls).toEqual([[2], [3]])
 })
 
 describe("canvasPointToFrame", () => {

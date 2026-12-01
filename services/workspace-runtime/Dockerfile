@@ -15,7 +15,7 @@ ENV NODE_ENV=production \
 # base's Corepack, whose bundled signing keys have lagged the registry before.
 ARG PNPM_VERSION=11.18.0
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends gosu \
+    && apt-get install -y --no-install-recommends gosu tini \
     && rm -rf /var/lib/apt/lists/* \
     && npm install --global "pnpm@${PNPM_VERSION}"
 
@@ -28,6 +28,7 @@ RUN cd /opt/cognia-runtime-root \
     && ln -s /opt/cognia-runtime-root/services/workspace-runtime/node_modules /opt/cognia-runtime/node_modules
 
 COPY services/workspace-runtime/src ./src
+COPY lib/browser/automation-core.injected.js ./src/automation-core.injected.js
 COPY lib/browser/overlay.injected.js ./src/overlay.injected.js
 COPY services/workspace-runtime/entrypoint.sh /usr/local/bin/cognia-workspace-runtime
 # The runtime runs as uid/gid 10001 (`cognia`), the uid cognia-server creates
@@ -45,4 +46,4 @@ RUN chmod 0755 /usr/local/bin/cognia-workspace-runtime \
 ENV HOME=/home/cognia
 
 EXPOSE 27910
-ENTRYPOINT ["/usr/local/bin/cognia-workspace-runtime"]
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/cognia-workspace-runtime"]

@@ -437,6 +437,22 @@ it("closes a partially initialized session before reporting a page-list failure"
   expect(documentViewerStore.getState().sessionId).toBeNull()
 })
 
+it("forwards the resolved HiDPI render scale when creating the document viewer session", async () => {
+  const originalDpr = window.devicePixelRatio
+  Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: 2 })
+  try {
+    await ensureDocumentViewerPage("d-hidpi", url)
+    expect(localBrowser.createSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        purpose: "document-viewer",
+        deviceScaleFactor: 2,
+      })
+    )
+  } finally {
+    Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: originalDpr })
+  }
+})
+
 it("retries a failed page at its canonical URL without creating another page", async () => {
   const page = await ensureDocumentViewerPage("d1", url)
   const sessionId = documentViewerStore.getState().sessionId!

@@ -111,6 +111,7 @@ import { useSelectionToChat } from "@/hooks/browser/use-selection-to-chat"
 import { localBrowser } from "@/lib/browser/local-client"
 import { openExternal } from "@/lib/tauri/opener"
 
+import { TooltipProvider } from "@/components/ui/tooltip"
 import { LocalChromiumPreview } from "./local-chromium-preview"
 
 const userChromeMock = useLocalBrowserSession as jest.Mock
@@ -181,7 +182,10 @@ function renderPreview(
 ) {
   userChromeMock.mockReturnValue(session)
   sharedMock.mockReturnValue(session)
-  return render(<LocalChromiumPreview backend="local-chromium" chatSessionId="chat-1" {...props} />)
+  return render(
+    <LocalChromiumPreview backend="local-chromium" chatSessionId="chat-1" {...props} />,
+    { wrapper: TooltipProvider }
+  )
 }
 
 describe("adaptive viewport", () => {
@@ -1096,6 +1100,22 @@ describe("element pick, annotations and Adjust (ADR-0214)", () => {
     expect(engine.adjust).toHaveBeenCalledWith("revert", { previewId: "x" })
     act(() => props.onClearSelection())
     expect(engine.clearSelection).toHaveBeenCalled()
+  })
+
+  it("clears the click pointer ping indicator shortly after pointerDown", () => {
+    jest.useFakeTimers()
+    try {
+      const { container } = renderPreview(makeSession())
+      const canvas = screen.getByRole("application", { name: "Local browser page" })
+      fireEvent.pointerDown(canvas, { clientX: 20, clientY: 20 })
+      expect(container.querySelector(".animate-ping")).not.toBeNull()
+      act(() => {
+        jest.advanceTimersByTime(500)
+      })
+      expect(container.querySelector(".animate-ping")).toBeNull()
+    } finally {
+      jest.useRealTimers()
+    }
   })
 
   it("keeps the picker off until the session is ready", () => {

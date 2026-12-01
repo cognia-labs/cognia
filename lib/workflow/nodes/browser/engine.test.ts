@@ -36,12 +36,26 @@ jest.mock("@/lib/db/browser-profiles", () => ({
   listBrowserDomainGrants: (w: string) => listBrowserDomainGrants(w),
 }))
 
+const ownedPageEngineMock = jest.fn((owner: string) => ({
+  backend: "local-chromium",
+  owner,
+}))
+const releaseOwnerMock = jest.fn(async () => undefined)
+jest.mock("@/lib/browser/shared-local-browser", () => ({
+  ownedPageEngine: (owner: string) => ownedPageEngineMock(owner),
+  releaseOwner: () => releaseOwnerMock(),
+}))
+
 import {
   __resetBrowserEnginePrimingForTesting,
   assertBrowserUrlAllowed,
   resolveRunBrowserEngine,
 } from "./engine"
-import { __resetRunBrowserSessionsForTesting, getRunBrowserSession } from "./session-registry"
+import {
+  __resetRunBrowserSessionsForTesting,
+  closeRunBrowserSessions,
+  getRunBrowserSession,
+} from "./session-registry"
 import { gateBrowserEngine } from "@/lib/browser/submission-gate"
 import type { StepExecutionContext } from "@/types/workflow/visual"
 
@@ -150,5 +164,24 @@ describe("resolveRunBrowserEngine", () => {
     await expect(resolveRunBrowserEngine(ctx(), "https://example.com/", "k")).rejects.toThrow(
       /not an authorized browsing domain/
     )
+  })
+
+  it("uses an isolated workflow owner in local-chromium and clears priming on close", async () => {
+    routeEngine.mockReturnValue({
+      engine: {},
+      backend: "local-chromium",
+      tier: "public",
+    })
+    const first = await resolveRunBrowserEngine(ctx("run-local"), "https://example.com/", "k")
+    expect(first.backend).toBe("local-chromium")
+    expect(ownedPageEngineMock).toHaveBeenCalledWith("workflow:run-local")
+    expect(call).not.toHaveBeenCalled()
+    const second = await resolveRunBrowserEngine(ctx("run-local"), "https://example.com/", "k")
+    expect(second.backend).toBe("local-chromium")
+    expect(ownedPageEngineMock).toHaveBeenCalledTimes(1)
+    await closeRunBrowserSessions("run-local")
+    expect(releaseOwnerMock).toHaveBeenCalledTimes(1)
+    await resolveRunBrowserEngine(ctx("run-local"), "https://example.com/", "k")
+    expect(primeBrowserDomainGrants).toHaveBeenCalledTimes(2)
   })
 })

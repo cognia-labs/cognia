@@ -139,6 +139,19 @@ describe("RemoteChromiumEngine", () => {
     ])
   })
 
+  it("routes selectionForRef through dedicated browser_selection_for_ref RPC", async () => {
+    call.mockResolvedValueOnce({ ok: true, selection: { selector: "#buy" } })
+    const engine = new RemoteChromiumEngine("session-1")
+    await expect(engine.selectionForRef("e1")).resolves.toEqual({
+      ok: true,
+      selection: { selector: "#buy" },
+    })
+    expect(call).toHaveBeenCalledWith("browser_selection_for_ref", {
+      browserSessionId: "session-1",
+      ref: "e1",
+    })
+  })
+
   it("delegates new page, drag, dialog, and scoped screenshot operations", async () => {
     call
       .mockResolvedValueOnce({ id: "page-2", url: "https://example.com", title: "", active: true })
@@ -150,6 +163,7 @@ describe("RemoteChromiumEngine", () => {
     await engine.drag("source", "target")
     await engine.handleDialog({ accept: false })
     await engine.screenshot({ scope: "element", ref: "target" })
+    await engine.actAt(100, 200, "click", { modifiers: ["shift"], button: "left" })
     expect(call.mock.calls).toEqual([
       ["browser_new_page", { browserSessionId: "session-1", url: "https://example.com" }],
       ["browser_drag", { browserSessionId: "session-1", sourceRef: "source", targetRef: "target" }],
@@ -157,6 +171,21 @@ describe("RemoteChromiumEngine", () => {
       [
         "browser_screenshot",
         { browserSessionId: "session-1", options: { scope: "element", ref: "target" } },
+      ],
+      [
+        "browser_act",
+        {
+          browserSessionId: "session-1",
+          ref: "",
+          action: "act_at",
+          args: {
+            x: 100,
+            y: 200,
+            action: "click",
+            modifiers: ["shift"],
+            button: "left",
+          },
+        },
       ],
     ])
   })

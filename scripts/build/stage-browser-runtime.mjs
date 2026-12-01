@@ -97,6 +97,7 @@ export function planCopies({ root = DEFAULT_ROOT, fsImpl = fs } = {}) {
   if (!fsImpl.existsSync(overlay)) {
     throw new Error(`stage-browser-runtime: ${path.relative(root, overlay)} is missing.`)
   }
+  const automationCore = path.join(root, "lib", "browser", "automation-core.injected.js")
   const playwrightLink = path.join(runtimeDir, "node_modules", "playwright-core")
   if (!fsImpl.existsSync(path.join(playwrightLink, "package.json"))) {
     throw new Error(
@@ -111,6 +112,9 @@ export function planCopies({ root = DEFAULT_ROOT, fsImpl = fs } = {}) {
       from,
       to: toPosix(path.join("src", path.relative(path.join(runtimeDir, "src"), from))),
     })),
+    ...(fsImpl.existsSync(automationCore)
+      ? [{ from: automationCore, to: "src/automation-core.injected.js" }]
+      : []),
     { from: overlay, to: "src/overlay.injected.js" },
     ...walkFiles(playwrightDir, fsImpl).map((from) => ({
       from,

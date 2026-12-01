@@ -2,13 +2,18 @@
 
 import {
   CameraIcon,
+  ClipboardPasteIcon,
   CloudOffIcon,
+  DownloadIcon,
   ExternalLinkIcon,
+  FolderDownIcon,
   Loader2Icon,
   MonitorUpIcon,
   MousePointerSquareDashedIcon,
   SearchIcon,
   SendIcon,
+  Trash2Icon,
+  UsersIcon,
   XIcon,
 } from "lucide-react"
 import { useTranslations } from "next-intl"
@@ -56,8 +61,8 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Textarea } from "@/components/ui/textarea"
-import { TooltipProvider } from "@/components/ui/tooltip"
 import { useBrowserHistory } from "@/hooks/browser/use-browser-history"
 import { useRecentPages } from "@/hooks/browser/use-recent-pages"
 import { useFlowRecorder } from "@/hooks/browser/use-flow-recorder"
@@ -85,8 +90,9 @@ import {
   type RemoteBrowserStreamOptions,
 } from "@/lib/browser/remote-stream"
 import { createFramePainter } from "@/lib/browser/frame-painter"
+import { createLocalInputQueue, type LocalInputQueue } from "@/lib/browser/local-input-queue"
 import { REMOTE_BROWSER_SETTINGS_HREF } from "@/lib/browser/preview-data"
-import type { BrowserPageSummary } from "@/lib/browser/session-types"
+import type { BrowserDownloadSummary, BrowserPageSummary } from "@/lib/browser/session-types"
 import {
   normalizePreviewUrl,
   type BrowserSelection,
@@ -197,6 +203,37 @@ function mouseButton(button: number): "left" | "middle" | "right" {
   return "left"
 }
 
+function formatDownloadSize(bytes: number | undefined): string {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes < 0) return ""
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function safeWorkspaceDownloadPath(filename: string): string {
+  const base = filename
+    .split(/[\\/]/)
+    .pop()
+    ?.replace(/[\0\r\n]/g, "")
+    .trim()
+  if (!base || base === "." || base === "..") return `download-${Date.now()}`
+  return base
+}
+
+function inputModifiers(event: {
+  altKey?: boolean
+  ctrlKey?: boolean
+  metaKey?: boolean
+  shiftKey?: boolean
+}): number {
+  return (
+    (event.altKey ? 1 : 0) |
+    (event.ctrlKey ? 2 : 0) |
+    (event.metaKey ? 4 : 0) |
+    (event.shiftKey ? 8 : 0)
+  )
+}
+
 /**
  * The flow recorder for a runtime-backed engine (cloud or local Chromium): the
  * page is driven through the engine, so recording goes through it too rather
@@ -266,6 +303,9 @@ export function RemoteBrowserPreview({
   const [pages, setPages] = useState<BrowserPageSummary[]>([])
   const [activePageId, setActivePageId] = useState<string | null>(null)
   const [lease, setLease] = useState<RemoteBrowserLease | null>(null)
+  const [viewerCount, setViewerCount] = useState(1)
+  const [downloads, setDownloads] = useState<BrowserDownloadSummary[]>([])
+  const [busyDownloadId, setBusyDownloadId] = useState<string | null>(null)
   const [errorCode, setErrorCode] = useState<string | null>(null)
   const [navigationFailure, setNavigationFailure] = useState<string | null>(null)
   const navigationAttemptRef = useRef(0)
@@ -373,6 +413,32 @@ export function RemoteBrowserPreview({
   const [clickPointer, setClickPointer] = useState<{ x: number; y: number; key: number } | null>(
     null
   )
+  useEffect(() => {
+    if (!clickPointer) return
+    const timer = setTimeout(() => setClickPointer(null), 450)
+    return () => clearTimeout(timer)
+  }, [clickPointer])
+  const inputQueueRef = useRef<LocalInputQueue | null>(null)
+  const composingRef = useRef(false)
+  const touchRef = useRef<{
+    pointerId: number
+    startX: number
+    startY: number
+    lastX: number
+    lastY: number
+    scrolled: boolean
+  } | null>(null)
+  useEffect(() => {
+    const queue = createLocalInputQueue((next) => {
+      streamRef.current?.sendInput(next)
+      return Promise.resolve()
+    })
+    inputQueueRef.current = queue
+    return () => {
+      queue.dispose()
+      if (inputQueueRef.current === queue) inputQueueRef.current = null
+    }
+  }, [])
   const toolbarRef = useRef<HTMLDivElement>(null)
   const [zoom, setZoom] = useState(1)
   const [findOpen, setFindOpen] = useState(false)
@@ -531,7 +597,14 @@ export function RemoteBrowserPreview({
         const currentPage = currentPages.find((page) => page.active)
         setActivePageId(currentPage?.id ?? summary.activePageId)
         if (currentPage && !navigationFailed) setUrlInput(currentPage.url)
-        await refreshBlockedDomains()
+        if (typeof engine.downloads === "function") {
+          void engine
+            .downloads()
+            .then((list) => {
+              if (!disposed && Array.isArray(list)) setDownloads(list)
+            })
+            .catch(() => undefined)
+        }
         if (disposed) return
 
         const endpoint = await resolveStreamEndpoint()
@@ -550,6 +623,9 @@ export function RemoteBrowserPreview({
           onLease: (next) => {
             if (!disposed) setLease(next)
           },
+          onViewers: (count) => {
+            if (!disposed) setViewerCount(count)
+          },
           onEvent: (event) => {
             if (disposed) return
             if (event.kind === "pages.changed" && Array.isArray(event.pages)) {
@@ -567,6 +643,24 @@ export function RemoteBrowserPreview({
               }
             } else if (event.kind === "control.changed") {
               setLease((event.lease as RemoteBrowserLease | undefined) ?? null)
+            } else if (
+              event.kind === "download.updated" &&
+              event.download &&
+              typeof event.download === "object"
+            ) {
+              const nextDownload = event.download as BrowserDownloadSummary
+              if (typeof nextDownload.id === "string") {
+                setDownloads((prev) => {
+                  const idx = prev.findIndex((item) => item.id === nextDownload.id)
+                  if (idx === -1) return [nextDownload, ...prev]
+                  const copy = [...prev]
+                  copy[idx] = nextDownload
+                  return copy
+                })
+              }
+            } else if (event.kind === "session.failed") {
+              setErrorCode("browser_session_failed")
+              setConnection("failed")
             }
           },
           onError: (code) => {
@@ -588,6 +682,7 @@ export function RemoteBrowserPreview({
         })
         streamRef.current = stream
         await stream.connect()
+        if (navigationFailed) void refreshBlockedDomains()
       } catch (error) {
         if (disposed) return
         setErrorCode(error instanceof Error ? error.message : "browser_remote_unavailable")
@@ -645,8 +740,8 @@ export function RemoteBrowserPreview({
         if (attempt !== navigationAttemptRef.current) return
         setNavigationFailure(url)
         setErrorCode(error instanceof Error ? error.message : "browser_navigation_failed")
+        void refreshBlockedDomains()
       }
-      await refreshBlockedDomains()
     },
     [refreshPages, pushHistory, refreshBlockedDomains]
   )
@@ -734,6 +829,65 @@ export function RemoteBrowserPreview({
     void navigatePage(url)
   }
 
+  const pasteClipboard = async () => {
+    if (connection !== "connected" || lease?.controller.kind !== "human") return
+    try {
+      if (typeof navigator === "undefined" || typeof navigator.clipboard?.readText !== "function") {
+        toast.error(t("clipboard.failed"))
+        return
+      }
+      const text = await navigator.clipboard.readText()
+      if (!text) {
+        toast.error(t("clipboard.empty"))
+        return
+      }
+      inputQueueRef.current?.send({
+        kind: "key",
+        payload: { type: "char", text },
+      })
+      toast.success(t("clipboard.pasted"))
+    } catch {
+      toast.error(t("clipboard.failed"))
+    }
+  }
+
+  const saveRemoteDownload = async (download: BrowserDownloadSummary) => {
+    if (!remoteSession || busyDownloadId) return
+    setBusyDownloadId(download.id)
+    try {
+      const saved = await browserCaller.call<BrowserDownloadSummary>("browser_download_save", {
+        browserSessionId: remoteSession.id,
+        downloadId: download.id,
+        targetPath: safeWorkspaceDownloadPath(download.filename),
+      })
+      if (saved && typeof saved === "object" && typeof saved.id === "string") {
+        setDownloads((prev) => prev.map((item) => (item.id === saved.id ? saved : item)))
+      }
+      toast.success(t("downloads.saved", { name: download.filename }))
+    } catch {
+      toast.error(t("downloads.saveFailed"))
+    } finally {
+      setBusyDownloadId(null)
+    }
+  }
+
+  const deleteRemoteDownload = async (download: BrowserDownloadSummary) => {
+    if (!remoteSession || busyDownloadId) return
+    setBusyDownloadId(download.id)
+    try {
+      await browserCaller.call("browser_download_delete", {
+        browserSessionId: remoteSession.id,
+        downloadId: download.id,
+      })
+      setDownloads((prev) => prev.filter((item) => item.id !== download.id))
+      toast.success(t("downloads.deleted", { name: download.filename }))
+    } catch {
+      toast.error(t("downloads.deleteFailed"))
+    } finally {
+      setBusyDownloadId(null)
+    }
+  }
+
   const captureToChat = async () => {
     if (!engineRef.current) return
     setCapturing(true)
@@ -766,21 +920,31 @@ export function RemoteBrowserPreview({
         (left, right) => left.rect.width * left.rect.height - right.rect.width * right.rect.height
       )[0]
       if (!target) return
-      const evaluated = await engineRef.current?.evaluate(
-        `window.__cogniaSelectionForRef(${JSON.stringify(target.ref)})`
-      )
-      if (!evaluated?.ok) throw new Error(evaluated?.error ?? "browser_selection_failed")
-      const envelope =
-        typeof evaluated.value === "string" ? JSON.parse(evaluated.value) : evaluated.value
-      if (
-        !envelope ||
-        typeof envelope !== "object" ||
-        !("selection" in envelope) ||
-        !envelope.selection
-      ) {
-        throw new Error("browser_selection_failed")
+      let nextSelection: BrowserSelection | null = null
+      if (typeof engineRef.current?.selectionForRef === "function") {
+        const result = await engineRef.current.selectionForRef(target.ref)
+        if (!result.ok || !result.selection) {
+          throw new Error(result.error ?? "browser_selection_failed")
+        }
+        nextSelection = result.selection
+      } else {
+        const evaluated = await engineRef.current?.evaluate(
+          `window.__cogniaSelectionForRef(${JSON.stringify(target.ref)})`
+        )
+        if (!evaluated?.ok) throw new Error(evaluated?.error ?? "browser_selection_failed")
+        const envelope =
+          typeof evaluated.value === "string" ? JSON.parse(evaluated.value) : evaluated.value
+        if (
+          !envelope ||
+          typeof envelope !== "object" ||
+          !("selection" in envelope) ||
+          !envelope.selection
+        ) {
+          throw new Error("browser_selection_failed")
+        }
+        nextSelection = envelope.selection as BrowserSelection
       }
-      setSelection(envelope.selection as BrowserSelection)
+      setSelection(nextSelection)
       setSelectMode(false)
     } catch (error) {
       setErrorCode(error instanceof Error ? error.message : "browser_selection_failed")
@@ -824,15 +988,49 @@ export function RemoteBrowserPreview({
     }
   }
 
-  const pointerPayload = (event: PointerEvent<HTMLCanvasElement>) => ({
-    ...canvasPointToFrame(
+  const pointerPayload = (
+    event: {
+      clientX: number
+      clientY: number
+      button: number
+      buttons?: number
+      detail?: number
+      altKey?: boolean
+      ctrlKey?: boolean
+      metaKey?: boolean
+      shiftKey?: boolean
+      currentTarget: HTMLCanvasElement
+    },
+    kind: "move" | "press" | "release" | "wheel" = "press"
+  ) => {
+    const point = canvasPointToFrame(
       { x: event.clientX, y: event.clientY },
       event.currentTarget.getBoundingClientRect(),
       frameSizeRef.current
-    ),
-    button: mouseButton(event.button),
-    clickCount: 1,
-  })
+    )
+    const modifiers = inputModifiers(event)
+    if (kind === "move") {
+      return {
+        ...point,
+        button: "none",
+        buttons: event.buttons ?? 0,
+        modifiers,
+      }
+    }
+    if (kind === "wheel") {
+      return {
+        ...point,
+        modifiers,
+      }
+    }
+    return {
+      ...point,
+      button: mouseButton(event.button),
+      buttons: event.buttons ?? 0,
+      clickCount: Math.max(1, event.detail || 1),
+      modifiers,
+    }
+  }
 
   const showClickPointer = (event: PointerEvent<HTMLCanvasElement>) => {
     const rect = event.currentTarget.getBoundingClientRect()
@@ -843,461 +1041,643 @@ export function RemoteBrowserPreview({
 
   const sendKey = (event: KeyboardEvent<HTMLCanvasElement>, type: "keyDown" | "keyUp") => {
     if (!lease || lease.controller.kind !== "human") return
+    if (
+      composingRef.current ||
+      event.nativeEvent.isComposing ||
+      event.key === "Process" ||
+      event.keyCode === 229
+    ) {
+      return
+    }
     event.preventDefault()
-    streamRef.current?.sendInput({
+    const hasShortcutModifier = event.ctrlKey || event.metaKey || event.altKey
+    inputQueueRef.current?.send({
       kind: "key",
       payload: {
         type,
         key: event.key,
         code: event.code,
-        modifiers:
-          (event.altKey ? 1 : 0) |
-          (event.ctrlKey ? 2 : 0) |
-          (event.metaKey ? 4 : 0) |
-          (event.shiftKey ? 8 : 0),
-        ...(type === "keyDown" && event.key.length === 1 ? { text: event.key } : {}),
+        modifiers: inputModifiers(event),
+        ...(type === "keyDown" && event.key.length === 1 && !hasShortcutModifier
+          ? { text: event.key }
+          : {}),
       },
     })
   }
 
   return (
-    <TooltipProvider>
-      <div className="flex h-full min-h-0 flex-col" data-testid="remote-browser-preview">
-        <BrowserToolbar
-          toolbarRef={toolbarRef}
-          loading={connection === "connecting" || connection === "reconnecting"}
-          url={urlInput}
-          urlInputRef={urlInputRef}
-          onUrlChange={setUrlInput}
-          onSubmit={(event) => void navigate(event)}
-          addressDisplay={
-            urlInput === (activePage?.url ?? "") ? addressDisplayParts(urlInput) : null
-          }
-          collapsedActive={selectMode || findOpen || zoom !== 1}
-          overflowExtras={
-            backendSwitcher ? (
-              backendSwitcher
-            ) : onBackendChange ? (
-              <div className="flex flex-col gap-1">
-                <span className="text-xs text-muted-foreground">{browserT("backend.label")}</span>
-                <NativeSelect
-                  value="remote"
-                  onChange={(event) => onBackendChange(event.target.value as BrowserBackend)}
-                  aria-label={browserT("backend.label")}
-                  size="sm"
-                  wrapperClassName="w-full"
-                  className="h-7 text-xs"
-                >
-                  <NativeSelectOption value="embedded">
-                    {browserT("backend.embedded")}
-                  </NativeSelectOption>
-                  <NativeSelectOption value="remote">
-                    {browserT("backend.remote")}
-                  </NativeSelectOption>
-                </NativeSelect>
-              </div>
-            ) : undefined
-          }
-          navigation={
-            <BrowserNavigationControls
-              disabled={connection !== "connected"}
-              backDisabled={!canGoBack}
-              forwardDisabled={!canGoForward}
-              onBack={() => {
-                const url = historyGoBack()
-                const current = engineRef.current
-                if (url && current) void runNavigation(url, () => current.back())
-              }}
-              onForward={() => {
-                const url = historyGoForward()
-                const current = engineRef.current
-                if (url && current) void runNavigation(url, () => current.forward())
-              }}
-              onReload={() => {
-                const current = engineRef.current
-                if (navigationFailure) void navigatePage(navigationFailure)
-                else if (current)
-                  void runNavigation(activePage?.url ?? urlInput, () => current.reload())
-              }}
+    <div className="flex h-full min-h-0 flex-col" data-testid="remote-browser-preview">
+      <BrowserToolbar
+        toolbarRef={toolbarRef}
+        loading={connection === "connecting" || connection === "reconnecting"}
+        url={urlInput}
+        urlInputRef={urlInputRef}
+        onUrlChange={setUrlInput}
+        onSubmit={(event) => void navigate(event)}
+        addressDisplay={urlInput === (activePage?.url ?? "") ? addressDisplayParts(urlInput) : null}
+        collapsedActive={selectMode || findOpen || zoom !== 1}
+        overflowExtras={
+          backendSwitcher ? (
+            backendSwitcher
+          ) : onBackendChange ? (
+            <div className="flex flex-col gap-1">
+              <span className="text-xs text-muted-foreground">{browserT("backend.label")}</span>
+              <NativeSelect
+                value="remote"
+                onChange={(event) => onBackendChange(event.target.value as BrowserBackend)}
+                aria-label={browserT("backend.label")}
+                size="sm"
+                wrapperClassName="w-full"
+                className="h-7 text-xs"
+              >
+                <NativeSelectOption value="embedded">
+                  {browserT("backend.embedded")}
+                </NativeSelectOption>
+                <NativeSelectOption value="remote">{browserT("backend.remote")}</NativeSelectOption>
+              </NativeSelect>
+            </div>
+          ) : undefined
+        }
+        navigation={
+          <BrowserNavigationControls
+            disabled={connection !== "connected"}
+            backDisabled={!canGoBack}
+            forwardDisabled={!canGoForward}
+            onBack={() => {
+              const url = historyGoBack()
+              const current = engineRef.current
+              if (url && current) void runNavigation(url, () => current.back())
+            }}
+            onForward={() => {
+              const url = historyGoForward()
+              const current = engineRef.current
+              if (url && current) void runNavigation(url, () => current.forward())
+            }}
+            onReload={() => {
+              const current = engineRef.current
+              if (navigationFailure) void navigatePage(navigationFailure)
+              else if (current)
+                void runNavigation(activePage?.url ?? urlInput, () => current.reload())
+            }}
+          />
+        }
+        inspectActions={
+          <>
+            <BrowserHistoryMenu
+              recent={recentHistory}
+              onNavigate={navigateHistory}
+              onClear={clearHistory}
+              disabled={recentHistory.length === 0}
             />
-          }
-          inspectActions={
-            <>
-              <BrowserHistoryMenu
-                recent={recentHistory}
-                onNavigate={navigateHistory}
-                onClear={clearHistory}
-                disabled={recentHistory.length === 0}
-              />
-              <TooltipIconButton
-                tooltip={actionsT("screenshot")}
-                aria-label={actionsT("screenshot")}
-                disabled={connection !== "connected" || capturing}
-                onClick={() => void captureToChat()}
+            <TooltipIconButton
+              tooltip={actionsT("screenshot")}
+              aria-label={actionsT("screenshot")}
+              disabled={connection !== "connected" || capturing}
+              onClick={() => void captureToChat()}
+            >
+              {capturing ? <Loader2Icon className="animate-spin" /> : <CameraIcon />}
+            </TooltipIconButton>
+            <TooltipIconButton
+              tooltip={selectMode ? actionsT("cancelSelect") : actionsT("selectElement")}
+              aria-label={selectMode ? actionsT("cancelSelect") : actionsT("selectElement")}
+              disabled={connection !== "connected"}
+              className={cn(selectMode && "bg-primary/15 text-primary")}
+              onClick={() => setSelectMode((enabled) => !enabled)}
+            >
+              <MousePointerSquareDashedIcon />
+            </TooltipIconButton>
+            <TooltipIconButton
+              tooltip={t("find")}
+              aria-label={t("find")}
+              disabled={connection !== "connected"}
+              className={cn(findOpen && "bg-primary/15 text-primary")}
+              onClick={() => (findOpen ? closeFind() : setFindOpen(true))}
+            >
+              <SearchIcon />
+            </TooltipIconButton>
+          </>
+        }
+        pageActions={
+          <>
+            <BrowserZoomControl
+              zoom={zoom}
+              onZoomChange={handleZoom}
+              disabled={connection !== "connected"}
+            />
+            <TooltipIconButton
+              tooltip={t("clipboard.paste")}
+              aria-label={t("clipboard.paste")}
+              disabled={connection !== "connected" || lease?.controller.kind !== "human"}
+              onClick={() => void pasteClipboard()}
+            >
+              <ClipboardPasteIcon />
+            </TooltipIconButton>
+            <Popover>
+              <PopoverTrigger asChild>
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost"
+                  className="relative"
+                  aria-label={t("downloads.label")}
+                  title={t("downloads.label")}
+                  disabled={connection !== "connected"}
+                >
+                  <DownloadIcon className="size-3.5" />
+                  {downloads.length > 0 && (
+                    <span
+                      data-testid="remote-browser-downloads-count"
+                      className="absolute -right-0.5 -top-0.5 flex size-3.5 items-center justify-center rounded-full bg-primary text-[9px] font-medium text-primary-foreground"
+                    >
+                      {downloads.length}
+                    </span>
+                  )}
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent
+                align="end"
+                className="w-72 p-2"
+                data-testid="remote-browser-downloads-popover"
               >
-                {capturing ? <Loader2Icon className="animate-spin" /> : <CameraIcon />}
-              </TooltipIconButton>
-              <TooltipIconButton
-                tooltip={selectMode ? actionsT("cancelSelect") : actionsT("selectElement")}
-                aria-label={selectMode ? actionsT("cancelSelect") : actionsT("selectElement")}
-                disabled={connection !== "connected"}
-                className={cn(selectMode && "bg-primary/15 text-primary")}
-                onClick={() => setSelectMode((enabled) => !enabled)}
-              >
-                <MousePointerSquareDashedIcon />
-              </TooltipIconButton>
-              <TooltipIconButton
-                tooltip={t("find")}
-                aria-label={t("find")}
-                disabled={connection !== "connected"}
-                className={cn(findOpen && "bg-primary/15 text-primary")}
-                onClick={() => (findOpen ? closeFind() : setFindOpen(true))}
-              >
-                <SearchIcon />
-              </TooltipIconButton>
-            </>
-          }
-          pageActions={
-            <>
-              <BrowserZoomControl
-                zoom={zoom}
-                onZoomChange={handleZoom}
-                disabled={connection !== "connected"}
-              />
-              {/* Embedded-only by construction: it reads this machine's
+                <div className="mb-1.5 text-xs font-medium">{t("downloads.label")}</div>
+                {downloads.length === 0 ? (
+                  <p className="py-2 text-xs text-muted-foreground">{t("downloads.empty")}</p>
+                ) : (
+                  <ul className="flex max-h-60 flex-col gap-1.5 overflow-y-auto">
+                    {downloads.map((dl) => {
+                      const canSave = dl.state === "quarantined" || dl.state === "completed"
+                      const sizeText = formatDownloadSize(dl.size)
+                      return (
+                        <li
+                          key={dl.id}
+                          className="flex items-center justify-between gap-2 rounded-md border px-2 py-1.5 text-xs"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate font-medium">{dl.filename}</p>
+                            <p className="truncate text-[11px] text-muted-foreground">
+                              {sizeText ? `${sizeText} · ${dl.state}` : dl.state}
+                            </p>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1">
+                            {canSave && (
+                              <Button
+                                type="button"
+                                size="icon-xs"
+                                variant="ghost"
+                                aria-label={t("downloads.save")}
+                                title={t("downloads.save")}
+                                disabled={busyDownloadId === dl.id}
+                                onClick={() => void saveRemoteDownload(dl)}
+                              >
+                                <FolderDownIcon className="size-3.5" />
+                              </Button>
+                            )}
+                            <Button
+                              type="button"
+                              size="icon-xs"
+                              variant="ghost"
+                              aria-label={t("downloads.delete")}
+                              title={t("downloads.delete")}
+                              disabled={busyDownloadId === dl.id}
+                              onClick={() => void deleteRemoteDownload(dl)}
+                            >
+                              <Trash2Icon className="size-3.5" />
+                            </Button>
+                          </div>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                )}
+              </PopoverContent>
+            </Popover>
+            {/* Embedded-only by construction: it reads this machine's
                   Chromium keychain into this machine's WKWebView store. Shown
                   disabled with that reason rather than omitted, so its absence
                   cannot read as a bug. */}
-              <BrowserCookieImportAction
-                backend="remote"
-                currentUrl={null}
-                onReload={() => Promise.resolve()}
-              />
-              <TooltipIconButton
-                tooltip={actionsT("openExternal")}
-                aria-label={actionsT("openExternal")}
-                disabled={!recoveryUrl}
-                onClick={() => {
-                  if (recoveryUrl) void openExternal(recoveryUrl)
-                }}
-              >
-                <ExternalLinkIcon />
-              </TooltipIconButton>
-            </>
-          }
-          trailing={
-            <>
-              <Badge variant="outline" className="shrink-0 gap-1" aria-live="polite">
-                {connection === "connecting" || connection === "reconnecting" ? (
-                  <Loader2Icon className="size-3 animate-spin" />
-                ) : connection === "failed" || connection === "offline" ? (
-                  <CloudOffIcon className="size-3" />
-                ) : (
-                  <MonitorUpIcon className="size-3" />
-                )}
-                {t(`connection.${connection}`)}
-              </Badge>
-              <Button
-                size="sm"
-                className="shrink-0"
-                variant={lease?.controller.kind === "human" ? "secondary" : "default"}
-                onClick={() => streamRef.current?.takeover()}
-                aria-label={t("takeover")}
-              >
-                {lease?.controller.kind === "human" ? t("humanControl") : t("takeover")}
-              </Button>
-            </>
-          }
-        />
-
-        {approvalRequired && connection === "connected" && (
-          <div
-            role="status"
-            className="flex shrink-0 flex-wrap items-center gap-2 border-b bg-muted/40 px-3 py-2 text-xs"
-          >
-            <p className="min-w-0 flex-1 break-words">{approvalMessage}</p>
-            <Button size="sm" disabled={approving} onClick={() => void authorizeBrowser()}>
-              {t("approval.authorize")}
-            </Button>
-          </div>
-        )}
-        {(grantsChanged || blockedDomains.length > 0) && (
-          <div
-            role="status"
-            className="flex shrink-0 flex-wrap items-center gap-2 border-b bg-muted/40 px-3 py-2 text-xs"
-          >
-            <p className="min-w-0 flex-1 break-words">
-              {grantsChanged
-                ? t("grants.changed")
-                : t("grants.blocked", { domains: blockedDomains.join(", ") })}
-            </p>
-            <Button asChild size="sm" variant="outline">
-              <Link href={REMOTE_BROWSER_SETTINGS_HREF}>{t("grants.manage")}</Link>
-            </Button>
-            {grantsChanged && (
-              <Button
-                size="sm"
-                disabled={connection !== "connected"}
-                onClick={() => setConfirmReconnect(true)}
-              >
-                {t("grants.reconnect")}
-              </Button>
-            )}
-          </div>
-        )}
-        <AlertDialog open={confirmReconnect} onOpenChange={setConfirmReconnect}>
-          <AlertDialogContent>
-            <AlertDialogHeader>
-              <AlertDialogTitle>{t("grants.reconnect")}</AlertDialogTitle>
-              <AlertDialogDescription>
-                {t(remoteSession?.profileId ? "grants.persistentHint" : "grants.ephemeralHint")}
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel>{t("grants.cancel")}</AlertDialogCancel>
-              <AlertDialogAction
-                onClick={() => {
-                  const session = remoteSession
-                  if (!session || pendingReconnectRef.current) return
-                  reconnectProfileRef.current = { profileId: session.profileId }
-                  retryUrlRef.current = normalizePreviewUrl(
-                    navigationFailure ?? activePage?.url ?? requestedUrl ?? initialUrl ?? ""
-                  )
-                  pendingReconnectRef.current = browserCaller.call("browser_session_close", {
-                    browserSessionId: session.id,
-                  })
-                  setConnectAttempt((attempt) => attempt + 1)
-                }}
-              >
-                {t("grants.confirm")}
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
-
-        {findOpen && <BrowserFindBarSection onSearch={runFind} onClose={closeFind} />}
-
-        {pages.length > 0 && (
-          <div className="flex gap-1 overflow-x-auto border-b bg-muted/30 px-2 py-1">
-            {pages.map((page) => (
-              <div
-                key={page.id}
-                className={cn(
-                  "flex min-w-28 max-w-52 items-center rounded-md border",
-                  page.id === activePageId ? "bg-background" : "bg-muted/40"
-                )}
-              >
-                <button
-                  type="button"
-                  className="min-w-0 flex-1 truncate px-2 py-1 text-left text-xs"
-                  aria-label={page.title || page.url || t("untitledPage")}
-                  onClick={() => void switchPage(page.id)}
-                >
-                  {page.title || page.url || t("untitledPage")}
-                </button>
-                {pages.length > 1 && (
-                  <button
-                    type="button"
-                    className="p-1 text-muted-foreground hover:text-foreground"
-                    aria-label={t("closePage")}
-                    onClick={() => void closePage(page.id)}
-                  >
-                    <XIcon className="size-3" />
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-
-        <div className="relative min-h-0 flex-1 overflow-hidden bg-black">
-          <canvas
-            ref={canvasRef}
-            tabIndex={0}
-            role="application"
-            aria-label={t("canvas")}
-            className={cn(
-              "h-full w-full object-contain outline-none",
-              selectMode
-                ? "cursor-crosshair"
-                : lease?.controller.kind === "human"
-                  ? "cursor-default"
-                  : "cursor-not-allowed"
-            )}
-            onPointerMove={(event) =>
-              streamRef.current?.sendInput({
-                kind: "mouse",
-                payload: { type: "mouseMoved", ...pointerPayload(event) },
-              })
-            }
-            onPointerDown={(event) => {
-              event.currentTarget.focus()
-              if (selectMode) {
-                void pickRemoteElement(event)
-                return
-              }
-              showClickPointer(event)
-              streamRef.current?.sendInput({
-                kind: "mouse",
-                payload: { type: "mousePressed", ...pointerPayload(event) },
-              })
-            }}
-            onPointerUp={(event) => {
-              if (selectMode) return
-              streamRef.current?.sendInput({
-                kind: "mouse",
-                payload: { type: "mouseReleased", ...pointerPayload(event) },
-              })
-            }}
-            onWheel={(event) => {
-              event.preventDefault()
-              streamRef.current?.sendInput({
-                kind: "mouse",
-                payload: {
-                  type: "mouseWheel",
-                  deltaX: event.deltaX,
-                  deltaY: event.deltaY,
-                },
-              })
-            }}
-            onKeyDown={(event) => {
-              if (isFindShortcut(event)) {
-                event.preventDefault()
-                setFindOpen(true)
-                return
-              }
-              sendKey(event, "keyDown")
-            }}
-            onKeyUp={(event) => sendKey(event, "keyUp")}
-          />
-          {clickPointer && (
-            <span
-              key={clickPointer.key}
-              data-testid="remote-browser-click-pointer"
-              className="pointer-events-none absolute size-5 -translate-x-1/2 -translate-y-1/2 animate-ping rounded-full border-2 border-red-500 bg-red-500/20"
-              style={{ left: `${clickPointer.x}%`, top: `${clickPointer.y}%` }}
-              aria-hidden
+            <BrowserCookieImportAction
+              backend="remote"
+              currentUrl={null}
+              onReload={() => Promise.resolve()}
             />
-          )}
-          {connection === "failed" || connection === "offline" ? (
-            <div className="absolute inset-0">
-              <BrowserLoadError
-                url={recoveryUrl}
-                message={
-                  approvalRequired
-                    ? approvalMessage
-                    : runtimeReason
-                      ? t("runtimeUnavailable", { reason: runtimeReason })
-                      : errorCode
-                        ? t("error", { code: errorCode })
-                        : t("connection.failed")
-                }
-                onRetry={() => {
-                  if (approvalRequired) {
-                    void authorizeBrowser()
-                    return
-                  }
-                  retryUrlRef.current = recoveryUrl || null
-                  setConnectAttempt((attempt) => attempt + 1)
-                }}
-                retryLabel={approvalRequired ? t("approval.authorize") : undefined}
-                retryDisabled={approving}
-                onEditAddress={() => urlInputRef.current?.focus()}
-                onOpenExternal={recoveryUrl ? () => void openExternal(recoveryUrl) : undefined}
-                onContinue={onBackendChange ? () => onBackendChange("embedded") : undefined}
-                continueLabel={browserT("backend.embedded")}
-              />
-            </div>
-          ) : (
-            connection !== "connected" && (
-              <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-background/80 p-6 text-center">
-                <p className="text-sm text-muted-foreground">
-                  {errorCode
-                    ? t("error", { code: errorCode })
-                    : runtimeReason
-                      ? t("runtimeUnavailable", { reason: runtimeReason })
-                      : t("waiting")}
-                </p>
-              </div>
-            )
-          )}
-          {connection === "connected" && navigationFailure && (
-            <div className="absolute inset-0">
-              <BrowserLoadError
-                url={navigationFailure}
-                onRetry={() => void navigatePage(navigationFailure)}
-                onEditAddress={() => urlInputRef.current?.focus()}
-                onOpenExternal={() => void openExternal(navigationFailure)}
-              />
-            </div>
-          )}
-          {selection && (
-            <div className="absolute inset-x-3 bottom-3 rounded-lg border bg-background p-3 shadow-lg">
-              <div className="mb-2 flex items-center justify-between gap-2">
-                <p className="truncate font-mono text-xs text-muted-foreground">
-                  {selection.selector}
-                </p>
-                <TooltipIconButton
-                  tooltip={browserT("comment.cancel")}
-                  aria-label={browserT("comment.cancel")}
-                  size="icon-xs"
-                  onClick={dismissSelection}
-                >
-                  <XIcon />
-                </TooltipIconButton>
-              </div>
-              <Textarea
-                autoFocus
-                value={comment}
-                onChange={(event) => setComment(event.target.value)}
-                onKeyDown={onCommentKeyDown}
-                placeholder={browserT("comment.placeholder")}
-                aria-label={browserT("comment.title")}
-                rows={2}
-                className="resize-none text-sm"
-              />
-              <p className="mt-1 text-[11px] text-muted-foreground">{browserT("comment.hint")}</p>
-              <div className="mt-2 flex justify-end">
-                <Button
-                  size="sm"
-                  disabled={sendingComment || !comment.trim()}
-                  onClick={() => void sendSelectionComment()}
-                >
-                  <SendIcon />
-                  {browserT("comment.send")}
-                </Button>
-              </div>
-            </div>
+            <TooltipIconButton
+              tooltip={actionsT("openExternal")}
+              aria-label={actionsT("openExternal")}
+              disabled={!recoveryUrl}
+              onClick={() => {
+                if (recoveryUrl) void openExternal(recoveryUrl)
+              }}
+            >
+              <ExternalLinkIcon />
+            </TooltipIconButton>
+          </>
+        }
+        trailing={
+          <>
+            {connection === "connected" && viewerCount > 1 && (
+              <Badge
+                variant="secondary"
+                className="shrink-0 gap-1"
+                data-testid="remote-browser-viewers"
+              >
+                <UsersIcon className="size-3" />
+                {t("viewers", { count: viewerCount })}
+              </Badge>
+            )}
+            <Badge variant="outline" className="shrink-0 gap-1" aria-live="polite">
+              {connection === "connecting" || connection === "reconnecting" ? (
+                <Loader2Icon className="size-3 animate-spin" />
+              ) : connection === "failed" || connection === "offline" ? (
+                <CloudOffIcon className="size-3" />
+              ) : (
+                <MonitorUpIcon className="size-3" />
+              )}
+              {t(`connection.${connection}`)}
+            </Badge>
+            <Button
+              size="sm"
+              className="shrink-0"
+              variant={lease?.controller.kind === "human" ? "secondary" : "default"}
+              onClick={() => streamRef.current?.takeover()}
+              aria-label={t("takeover")}
+            >
+              {lease?.controller.kind === "human" ? t("humanControl") : t("takeover")}
+            </Button>
+          </>
+        }
+      />
+
+      {approvalRequired && connection === "connected" && (
+        <div
+          role="status"
+          className="flex shrink-0 flex-wrap items-center gap-2 border-b bg-muted/40 px-3 py-2 text-xs"
+        >
+          <p className="min-w-0 flex-1 break-words">{approvalMessage}</p>
+          <Button size="sm" disabled={approving} onClick={() => void authorizeBrowser()}>
+            {t("approval.authorize")}
+          </Button>
+        </div>
+      )}
+      {(grantsChanged || blockedDomains.length > 0) && (
+        <div
+          role="status"
+          className="flex shrink-0 flex-wrap items-center gap-2 border-b bg-muted/40 px-3 py-2 text-xs"
+        >
+          <p className="min-w-0 flex-1 break-words">
+            {grantsChanged
+              ? t("grants.changed")
+              : t("grants.blocked", { domains: blockedDomains.join(", ") })}
+          </p>
+          <Button asChild size="sm" variant="outline">
+            <Link href={REMOTE_BROWSER_SETTINGS_HREF}>{t("grants.manage")}</Link>
+          </Button>
+          {grantsChanged && (
+            <Button
+              size="sm"
+              disabled={connection !== "connected"}
+              onClick={() => setConfirmReconnect(true)}
+            >
+              {t("grants.reconnect")}
+            </Button>
           )}
         </div>
-        {/* The same single strip the embedded pane uses. Console and network
-            arrive by polling here: a remote session has no push channel into
-            this renderer, but the engine implements the same drains. */}
-        {engine && (
-          <BrowserToolsDock
-            recordingSteps={recordingSteps}
-            onExpandedChange={setToolsExpanded}
-            consoleCount={devtools.console.length}
-            networkCount={devtools.network.length}
-            problemCount={devtools.problemCount}
-            failedRequests={devtools.failedRequests}
-            recorder={
-              <EngineRecorder
-                engine={engine}
-                pageUrl={activePage?.url ?? null}
-                onSendToChat={(markdown) => void sendText(markdown, { sessionId: chatSessionId })}
-                onRecordingChange={setRecordingSteps}
-              />
+      )}
+      <AlertDialog open={confirmReconnect} onOpenChange={setConfirmReconnect}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("grants.reconnect")}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {t(remoteSession?.profileId ? "grants.persistentHint" : "grants.ephemeralHint")}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("grants.cancel")}</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                const session = remoteSession
+                if (!session || pendingReconnectRef.current) return
+                reconnectProfileRef.current = { profileId: session.profileId }
+                retryUrlRef.current = normalizePreviewUrl(
+                  navigationFailure ?? activePage?.url ?? requestedUrl ?? initialUrl ?? ""
+                )
+                pendingReconnectRef.current = browserCaller.call("browser_session_close", {
+                  browserSessionId: session.id,
+                })
+                setConnectAttempt((attempt) => attempt + 1)
+              }}
+            >
+              {t("grants.confirm")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {findOpen && <BrowserFindBarSection onSearch={runFind} onClose={closeFind} />}
+
+      {pages.length > 0 && (
+        <div className="flex gap-1 overflow-x-auto border-b bg-muted/30 px-2 py-1">
+          {pages.map((page) => (
+            <div
+              key={page.id}
+              className={cn(
+                "flex min-w-28 max-w-52 items-center rounded-md border",
+                page.id === activePageId ? "bg-background" : "bg-muted/40"
+              )}
+            >
+              <button
+                type="button"
+                className="min-w-0 flex-1 truncate px-2 py-1 text-left text-xs"
+                aria-label={page.title || page.url || t("untitledPage")}
+                onClick={() => void switchPage(page.id)}
+              >
+                {page.title || page.url || t("untitledPage")}
+              </button>
+              {pages.length > 1 && (
+                <button
+                  type="button"
+                  className="p-1 text-muted-foreground hover:text-foreground"
+                  aria-label={t("closePage")}
+                  onClick={() => void closePage(page.id)}
+                >
+                  <XIcon className="size-3" />
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="relative min-h-0 flex-1 overflow-hidden bg-black">
+        <canvas
+          ref={canvasRef}
+          tabIndex={0}
+          role="application"
+          aria-label={t("canvas")}
+          contentEditable
+          suppressContentEditableWarning
+          className={cn(
+            "h-full w-full touch-none object-contain outline-none",
+            selectMode
+              ? "cursor-crosshair"
+              : lease?.controller.kind === "human"
+                ? "cursor-default"
+                : "cursor-not-allowed"
+          )}
+          onContextMenu={(event) => event.preventDefault()}
+          onPointerMove={(event) => {
+            if (event.pointerType === "touch") {
+              const touch = touchRef.current
+              if (!touch || touch.pointerId !== event.pointerId) return
+              const dx = touch.lastX - event.clientX
+              const dy = touch.lastY - event.clientY
+              if (
+                !touch.scrolled &&
+                Math.hypot(event.clientX - touch.startX, event.clientY - touch.startY) >= 8
+              ) {
+                touch.scrolled = true
+              }
+              if (touch.scrolled && (dx !== 0 || dy !== 0)) {
+                touch.lastX = event.clientX
+                touch.lastY = event.clientY
+                inputQueueRef.current?.send({
+                  kind: "mouse",
+                  payload: {
+                    type: "mouseWheel",
+                    ...pointerPayload(event, "wheel"),
+                    deltaX: dx,
+                    deltaY: dy,
+                  },
+                })
+              }
+              return
             }
-            console={
-              <BrowserConsolePanel entries={devtools.console} onClear={devtools.clearConsole} />
+            inputQueueRef.current?.send({
+              kind: "mouse",
+              payload: { type: "mouseMoved", ...pointerPayload(event, "move") },
+            })
+          }}
+          onPointerDown={(event) => {
+            event.currentTarget.focus()
+            if (selectMode) {
+              void pickRemoteElement(event)
+              return
             }
-            network={
-              <BrowserNetworkPanel entries={devtools.network} onClear={devtools.clearNetwork} />
+            if (event.pointerType === "touch") {
+              touchRef.current = {
+                pointerId: event.pointerId,
+                startX: event.clientX,
+                startY: event.clientY,
+                lastX: event.clientX,
+                lastY: event.clientY,
+                scrolled: false,
+              }
+              return
             }
+            showClickPointer(event)
+            inputQueueRef.current?.send({
+              kind: "mouse",
+              payload: { type: "mousePressed", ...pointerPayload(event, "press") },
+            })
+          }}
+          onPointerUp={(event) => {
+            if (selectMode) return
+            if (event.pointerType === "touch") {
+              const touch = touchRef.current
+              touchRef.current = null
+              if (!touch || touch.pointerId !== event.pointerId || touch.scrolled) return
+              showClickPointer(event)
+              const press = pointerPayload(event, "press")
+              inputQueueRef.current?.send({
+                kind: "mouse",
+                payload: { type: "mousePressed", ...press, button: "left", clickCount: 1 },
+              })
+              inputQueueRef.current?.send({
+                kind: "mouse",
+                payload: { type: "mouseReleased", ...press, button: "left", clickCount: 1 },
+              })
+              return
+            }
+            inputQueueRef.current?.send({
+              kind: "mouse",
+              payload: { type: "mouseReleased", ...pointerPayload(event, "release") },
+            })
+          }}
+          onPointerCancel={() => {
+            touchRef.current = null
+          }}
+          onPaste={(event) => {
+            if (lease?.controller.kind !== "human") return
+            const text = event.clipboardData?.getData("text/plain")
+            if (!text) return
+            event.preventDefault()
+            inputQueueRef.current?.send({
+              kind: "key",
+              payload: { type: "char", text },
+            })
+          }}
+          onWheel={(event) => {
+            event.preventDefault()
+            inputQueueRef.current?.send({
+              kind: "mouse",
+              payload: {
+                type: "mouseWheel",
+                ...pointerPayload(event, "wheel"),
+                deltaX: event.deltaX,
+                deltaY: event.deltaY,
+              },
+            })
+          }}
+          onKeyDown={(event) => {
+            if (isFindShortcut(event)) {
+              event.preventDefault()
+              setFindOpen(true)
+              return
+            }
+            sendKey(event, "keyDown")
+          }}
+          onKeyUp={(event) => sendKey(event, "keyUp")}
+          onCompositionStart={() => {
+            composingRef.current = true
+          }}
+          onCompositionEnd={(event) => {
+            composingRef.current = false
+            if (event.data && lease?.controller.kind === "human") {
+              inputQueueRef.current?.send({
+                kind: "key",
+                payload: { type: "char", text: event.data },
+              })
+            }
+            event.currentTarget.textContent = ""
+          }}
+          onBeforeInput={(event) => event.preventDefault()}
+        />
+        {clickPointer && (
+          <span
+            key={clickPointer.key}
+            data-testid="remote-browser-click-pointer"
+            className="pointer-events-none absolute size-5 -translate-x-1/2 -translate-y-1/2 animate-ping rounded-full border-2 border-red-500 bg-red-500/20"
+            style={{ left: `${clickPointer.x}%`, top: `${clickPointer.y}%` }}
+            aria-hidden
           />
         )}
+        {connection === "failed" || connection === "offline" ? (
+          <div className="absolute inset-0">
+            <BrowserLoadError
+              url={recoveryUrl}
+              message={
+                approvalRequired
+                  ? approvalMessage
+                  : runtimeReason
+                    ? t("runtimeUnavailable", { reason: runtimeReason })
+                    : errorCode
+                      ? t("error", { code: errorCode })
+                      : t("connection.failed")
+              }
+              onRetry={() => {
+                if (approvalRequired) {
+                  void authorizeBrowser()
+                  return
+                }
+                retryUrlRef.current = recoveryUrl || null
+                setConnectAttempt((attempt) => attempt + 1)
+              }}
+              retryLabel={approvalRequired ? t("approval.authorize") : undefined}
+              retryDisabled={approving}
+              onEditAddress={() => urlInputRef.current?.focus()}
+              onOpenExternal={recoveryUrl ? () => void openExternal(recoveryUrl) : undefined}
+              onContinue={onBackendChange ? () => onBackendChange("embedded") : undefined}
+              continueLabel={browserT("backend.embedded")}
+            />
+          </div>
+        ) : (
+          connection !== "connected" && (
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-background/80 p-6 text-center">
+              <p className="text-sm text-muted-foreground">
+                {errorCode
+                  ? t("error", { code: errorCode })
+                  : runtimeReason
+                    ? t("runtimeUnavailable", { reason: runtimeReason })
+                    : t("waiting")}
+              </p>
+            </div>
+          )
+        )}
+        {connection === "connected" && navigationFailure && (
+          <div className="absolute inset-0">
+            <BrowserLoadError
+              url={navigationFailure}
+              onRetry={() => void navigatePage(navigationFailure)}
+              onEditAddress={() => urlInputRef.current?.focus()}
+              onOpenExternal={() => void openExternal(navigationFailure)}
+            />
+          </div>
+        )}
+        {selection && (
+          <div className="absolute inset-x-3 bottom-3 rounded-lg border bg-background p-3 shadow-lg">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <p className="truncate font-mono text-xs text-muted-foreground">
+                {selection.selector}
+              </p>
+              <TooltipIconButton
+                tooltip={browserT("comment.cancel")}
+                aria-label={browserT("comment.cancel")}
+                size="icon-xs"
+                onClick={dismissSelection}
+              >
+                <XIcon />
+              </TooltipIconButton>
+            </div>
+            <Textarea
+              autoFocus
+              value={comment}
+              onChange={(event) => setComment(event.target.value)}
+              onKeyDown={onCommentKeyDown}
+              placeholder={browserT("comment.placeholder")}
+              aria-label={browserT("comment.title")}
+              rows={2}
+              className="resize-none text-sm"
+            />
+            <p className="mt-1 text-[11px] text-muted-foreground">{browserT("comment.hint")}</p>
+            <div className="mt-2 flex justify-end">
+              <Button
+                size="sm"
+                disabled={sendingComment || !comment.trim()}
+                onClick={() => void sendSelectionComment()}
+              >
+                <SendIcon />
+                {browserT("comment.send")}
+              </Button>
+            </div>
+          </div>
+        )}
       </div>
-    </TooltipProvider>
+      {/* The same single strip the embedded pane uses. Console and network
+            arrive by polling here: a remote session has no push channel into
+            this renderer, but the engine implements the same drains. */}
+      {engine && (
+        <BrowserToolsDock
+          recordingSteps={recordingSteps}
+          onExpandedChange={setToolsExpanded}
+          consoleCount={devtools.console.length}
+          networkCount={devtools.network.length}
+          problemCount={devtools.problemCount}
+          failedRequests={devtools.failedRequests}
+          recorder={
+            <EngineRecorder
+              engine={engine}
+              pageUrl={activePage?.url ?? null}
+              onSendToChat={(markdown) => void sendText(markdown, { sessionId: chatSessionId })}
+              onRecordingChange={setRecordingSteps}
+            />
+          }
+          console={
+            <BrowserConsolePanel entries={devtools.console} onClear={devtools.clearConsole} />
+          }
+          network={
+            <BrowserNetworkPanel entries={devtools.network} onClear={devtools.clearNetwork} />
+          }
+        />
+      )}
+    </div>
   )
 }

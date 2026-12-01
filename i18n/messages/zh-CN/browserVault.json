@@ -150,8 +150,12 @@
       "manifest_invalid": "扩展的 manifest 缺失或无效。",
       "webstore_unavailable": "无法访问 Chrome 应用商店，或商店未提供该扩展。",
       "zip_path_traversal": "扩展包包含不安全的文件路径，已被拒绝。",
-      "extension_install_expired": "安装未及时确认，请重新开始。"
+      "extension_install_expired": "安装未及时确认，请重新开始。",
+      "extension_permissions_expanded": "此更新请求了新权限，请在更新前确认。"
     },
+    "applyAndRestart": "应用并重启会话",
+    "discard": "放弃更改",
+    "pendingChanges": "{count, plural, other {有 # 项扩展更改等待重启会话后生效}}",
     "failed": "扩展操作失败。",
     "hostPermissions": "{count, plural, other {# 个网站}}",
     "install": {

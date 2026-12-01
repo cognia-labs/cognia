@@ -341,6 +341,19 @@ pub fn extract_title(html: &str) -> Option<String> {
     Some(text.chars().take(MAX_TITLE_CHARS).collect())
 }
 
+/// Extract the numeric HTTP status code from a raw HTTP response status line.
+pub fn http_status_code(raw: &[u8]) -> Option<u16> {
+    if !raw.starts_with(b"HTTP/") {
+        return None;
+    }
+    let line_end = raw
+        .iter()
+        .position(|&byte| byte == b'\r' || byte == b'\n')
+        .unwrap_or(raw.len());
+    let status_line = std::str::from_utf8(&raw[..line_end]).ok()?;
+    status_line.split_whitespace().nth(1)?.parse::<u16>().ok()
+}
+
 /// Whether a raw response is HTTP, and its body (after the header block).
 pub fn split_http_response(raw: &[u8]) -> Option<&[u8]> {
     if !raw.starts_with(b"HTTP/") {
@@ -480,6 +493,11 @@ pub async fn probe(listener: Listener) -> Option<DevServer> {
         .await;
     }
     let raw = raw?;
+    // Reject HTTP 401 endpoints so authenticated local sidecars/runtimes (e.g.
+    // Cognia's workspace-runtime) are not misclassified as user dev servers.
+    if http_status_code(&raw) == Some(401) {
+        return None;
+    }
     let body = split_http_response(&raw)?;
     let title = extract_title(&String::from_utf8_lossy(body));
     Some(DevServer {
@@ -674,6 +692,34 @@ LISTEN 0      128                *:22               *:*\n";
         assert_eq!(split_http_response(b"HTTP/1.0 301 Moved"), Some(&b""[..]));
         assert_eq!(split_http_response(b"SSH-2.0-OpenSSH"), None);
         assert_eq!(split_http_response(b""), None);
+        assert_eq!(http_status_code(b"HTTP/1.1 401 Unauthorized\r\n\r\n"), Some(401));
+        assert_eq!(http_status_code(b"HTTP/1.1 200 OK\r\n"), Some(200));
+        assert_eq!(http_status_code(b"SSH-2.0-OpenSSH"), None);
+    }
+
+    #[tokio::test]
+    async fn probe_rejects_authenticated_401_sidecars() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            if let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = socket.read(&mut buf).await;
+                let _ = socket
+                    .write_all(
+                        b"HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\n\r\n{\"code\":\"unauthorized\"}",
+                    )
+                    .await;
+            }
+        });
+        assert!(probe(Listener {
+            host: "127.0.0.1".into(),
+            port,
+            pid: Some(99),
+            process: Some("node".into()),
+        })
+        .await
+        .is_none());
     }
 
     #[tokio::test]

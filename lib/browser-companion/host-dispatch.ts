@@ -178,6 +178,46 @@ export function createBrowserCompanionDeps(
       const latest = runs[0]
       return latest ? browserStatusForRun(latest.status) : null
     },
+    sessionStatuses: async (sessionIds) => {
+      const unique = [...new Set(sessionIds.filter(Boolean))]
+      const result: Record<string, BrowserSubmissionStatus | null> = Object.fromEntries(
+        unique.map((id) => [id, null])
+      )
+      if (unique.length === 0) return result
+      try {
+        const { getDb } = await import("@/lib/db/schema")
+        const rows = await getDb().executionRuns.where("sessionId").anyOf(unique).toArray()
+        const latestBySession = new Map<
+          string,
+          { startedAt: number; status: BrowserSubmissionStatus }
+        >()
+        for (const run of rows) {
+          if (!run.sessionId) continue
+          const startedAt = run.startedAt ?? 0
+          const prev = latestBySession.get(run.sessionId)
+          if (!prev || startedAt >= prev.startedAt) {
+            latestBySession.set(run.sessionId, {
+              startedAt,
+              status: browserStatusForRun(run.status),
+            })
+          }
+        }
+        for (const [id, entry] of latestBySession) {
+          result[id] = entry.status
+        }
+        return result
+      } catch {
+        // Fallback for tests or hosts without indexed `executionRuns` table.
+        await Promise.all(
+          unique.map(async (sessionId) => {
+            const runs = await listExecutionRuns({ sessionId, limit: 1 })
+            const latest = runs[0]
+            result[sessionId] = latest ? browserStatusForRun(latest.status) : null
+          })
+        )
+        return result
+      }
+    },
   }
 }
 

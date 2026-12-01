@@ -3,7 +3,20 @@ use serde_json::Value;
 use std::collections::HashMap;
 use tauri::{AppHandle, Manager, State, Webview};
 
-use super::embedded::{eval_embed_with_result, EmbeddedBrowserLease, EMBED_LABEL};
+use super::embedded::{
+    eval_embed_with_result, parse_eval_json, EmbeddedBrowserLease, EMBED_LABEL,
+};
+
+const MAX_CDP_EVAL_BYTES: usize = 512 * 1024;
+
+fn decode_cdp_eval_result(raw: &str) -> Result<Value, String> {
+    if raw.len() > MAX_CDP_EVAL_BYTES {
+        return Err(format!(
+            "CDP evaluation result exceeds {MAX_CDP_EVAL_BYTES} byte limit"
+        ));
+    }
+    Ok(parse_eval_json(raw).unwrap_or_else(|_| Value::String(raw.to_string())))
+}
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -180,7 +193,7 @@ pub async fn browser_cdp_execute(
         expression
     );
     let raw = eval_embed_with_result(&app, &wrapped).await?;
-    let value = serde_json::from_str(&raw).unwrap_or(Value::String(raw));
+    let value = decode_cdp_eval_result(&raw)?;
     Ok(NativeCdpResult { method, value })
 }
 
@@ -249,5 +262,17 @@ mod tests {
             expires_at: now_ms() + 1000,
         };
         assert!(validate_grant(&grant).is_err());
+    }
+
+    #[test]
+    fn decode_cdp_eval_unwraps_double_encoded_json_and_caps_size() {
+        // wry returns JS strings wrapped in an extra JSON string layer.
+        let double_encoded = r#""{\"ok\":true,\"value\":{\"nodeId\":1}}""#;
+        assert_eq!(
+            decode_cdp_eval_result(double_encoded).unwrap(),
+            serde_json::json!({ "ok": true, "value": { "nodeId": 1 } })
+        );
+        let oversized = "x".repeat(MAX_CDP_EVAL_BYTES + 1);
+        assert!(decode_cdp_eval_result(&oversized).is_err());
     }
 }

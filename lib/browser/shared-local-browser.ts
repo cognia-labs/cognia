@@ -113,6 +113,8 @@ let idleTimer: ReturnType<typeof setTimeout> | null = null
 const frameListeners = new Set<(bytes: Uint8Array) => void>()
 let frameSubscription: { sessionId: string; unsubscribe: () => void } | null = null
 let frameSync: Promise<void> = Promise.resolve()
+/** Cached `ownedPageEngine` proxies per owner so WeakMaps in `submission-gate` hit. */
+const ownerEngines = new Map<string, BrowserEngine>()
 
 function errorCode(error: unknown): string {
   if (typeof error === "string") return error
@@ -185,6 +187,7 @@ function reset(): void {
     clearTimeout(idleTimer)
     idleTimer = null
   }
+  ownerEngines.clear()
   sharedLocalBrowserStore.setState({ ...INITIAL })
   void syncFrames()
 }
@@ -435,6 +438,7 @@ export async function closeSharedPage(pageId: string): Promise<void> {
  * and closing it would only make the next page slower.
  */
 export async function releaseOwner(owner: string): Promise<void> {
+  ownerEngines.delete(owner)
   const pageIds = ownerPages(owner).map((page) => page.id)
   sharedLocalBrowserStore.setState((state) => {
     if (!(owner in state.focus)) return state
@@ -496,6 +500,8 @@ export async function ensureOwnerFocusPage(owner: string): Promise<string> {
  * task's, and switching moves its focus rather than the page the user sees.
  */
 export function ownedPageEngine(owner: string): BrowserEngine {
+  const cached = ownerEngines.get(owner)
+  if (cached) return cached
   const ownPage = (pageId: string) => {
     if (sharedLocalBrowserStore.getState().owned[pageId]?.owner !== owner) {
       throw new BrowserSessionError("browser_page_not_found", "Page not found")
@@ -526,7 +532,7 @@ export function ownedPageEngine(owner: string): BrowserEngine {
       return { ...page, url: url ?? page.url, active: true }
     },
   }
-  return new Proxy({} as BrowserEngine, {
+  const engine = new Proxy({} as BrowserEngine, {
     get(_target, property) {
       if (property === "backend") return "local-chromium"
       if (property === "then") return undefined
@@ -548,6 +554,8 @@ export function ownedPageEngine(owner: string): BrowserEngine {
       }
     },
   })
+  ownerEngines.set(owner, engine)
+  return engine
 }
 
 /**

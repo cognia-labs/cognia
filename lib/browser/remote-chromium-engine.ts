@@ -1,6 +1,7 @@
 import type { Screenshot } from "@/lib/automation/types"
 import type {
   BrowserActionResult,
+  BrowserSelection,
   BrowserSnapshot,
   BrowserSubmissionDecision,
   BrowserSubmissionDrain,
@@ -21,6 +22,8 @@ import { transport } from "@/lib/tauri/transport-instance"
 import type { Transport } from "@/lib/tauri/transport-types"
 
 import type {
+  BrowserActAtAction,
+  BrowserActAtArgs,
   BrowserCookieMeta,
   BrowserCredentialFillArgs,
   BrowserCredentialFillResult,
@@ -136,10 +139,26 @@ export class RemoteChromiumEngine implements BrowserEngine, SubmissionGuardedEng
     return this.call("browser_recording_ref", { selector })
   }
   snapshot(options?: SnapshotOptions): Promise<BrowserSnapshot> {
-    return this.call("browser_snapshot", { options })
+    if (!options) return this.call("browser_snapshot", { options })
+    const { fresh: _fresh, format: _format, diff: _diff, ...rest } = options
+    return this.call("browser_snapshot", { options: rest })
   }
   act(ref: string, action: string, args: Record<string, unknown>): Promise<BrowserActionResult> {
     return this.call("browser_act", { ref, action, args })
+  }
+  actAt(
+    x: number,
+    y: number,
+    action: BrowserActAtAction,
+    args?: BrowserActAtArgs
+  ): Promise<BrowserActionResult> {
+    // Route over the existing interactive `browser_act` wire command so the
+    // companion gateway's lease, approval, and audit contracts apply unchanged.
+    return this.call("browser_act", {
+      ref: "",
+      action: "act_at",
+      args: { x, y, action, ...(args ?? {}) },
+    })
   }
   pressKey(key: string, ref?: string): Promise<BrowserActionResult> {
     return this.call("browser_press_key", { key, ref })
@@ -221,6 +240,11 @@ export class RemoteChromiumEngine implements BrowserEngine, SubmissionGuardedEng
   }
   findClear(): Promise<void> {
     return this.call("browser_find_clear")
+  }
+  selectionForRef(
+    ref: string
+  ): Promise<{ ok: boolean; error?: string | null; selection: BrowserSelection | null }> {
+    return this.call("browser_selection_for_ref", { ref })
   }
   async pdf(_options?: BrowserPdfOptions): Promise<BrowserPdfResult> {
     throw remoteUnsupported("pdf")

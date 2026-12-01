@@ -300,7 +300,7 @@ describe("LocalChromiumEngine", () => {
     mockRpc.mockResolvedValueOnce({ ok: true, value: 1 })
     await expect(other.evaluate("1")).resolves.toEqual({ ok: true, value: 1 })
 
-    // A person's per-call approval lets exactly that call through.
+    // A person's per-call approval lets exactly that call through and forwards approval to runtime.
     mockRpc.mockResolvedValueOnce({ ok: true, value: "x" })
     await expect(
       rebound.evaluate("document.title", { credentialFillApproved: true })
@@ -308,6 +308,7 @@ describe("LocalChromiumEngine", () => {
     expect(mockRpc).toHaveBeenLastCalledWith("browser.evaluate", {
       sessionId: "s1",
       expression: "document.title",
+      credentialFillApproved: true,
     })
 
     clearLocalSessionCredentialFilled("s1")

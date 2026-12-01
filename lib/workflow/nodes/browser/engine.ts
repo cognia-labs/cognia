@@ -28,20 +28,23 @@ import { gateBrowserEngine } from "@/lib/browser/submission-gate"
 import { transport } from "@/lib/tauri"
 import type { StepExecutionContext } from "@/types/workflow/visual"
 import { nonRetryable } from "../shared/executor-support"
-import { getRunBrowserSession, registerRunBrowserSession } from "./session-registry"
+import {
+  clearPrimedBrowserRuns,
+  getRunBrowserSession,
+  isRunBrowserGrantsPrimed,
+  markRunBrowserGrantsPrimed,
+  registerRunBrowserSession,
+} from "./session-registry"
 
 export interface ResolvedBrowserEngine {
   engine: BrowserEngine
-  backend: "embedded" | "remote-chromium"
+  backend: "embedded" | "local-chromium" | "remote-chromium"
   tier: TrustTier
 }
 
-/** Grants are in Dexie and `routeEngine` is synchronous, so prime once per run. */
-const primedRuns = new Set<string>()
-
 async function primeGrantsOnce(runId: string): Promise<void> {
-  if (primedRuns.has(runId)) return
-  primedRuns.add(runId)
+  if (isRunBrowserGrantsPrimed(runId)) return
+  markRunBrowserGrantsPrimed(runId)
   try {
     await primeBrowserDomainGrants()
   } catch {
@@ -106,7 +109,9 @@ async function resolveRunBrowserEngineUngated(
   const tier = assertBrowserUrlAllowed(url, kind)
 
   const existing = getRunBrowserSession(ctx.runId)
-  if (existing) return { engine: existing.engine, backend: "remote-chromium", tier }
+  if (existing) {
+    return { engine: existing.engine, backend: existing.backend ?? "remote-chromium", tier }
+  }
 
   let route: EngineRoute | undefined
   try {
@@ -121,6 +126,21 @@ async function resolveRunBrowserEngineUngated(
   // sharing the page they have open is the right answer for a manual run.
   if (route?.backend === "embedded" && browserClient.hasEmbedOwner()) {
     return { engine: route.engine, backend: "embedded", tier }
+  }
+
+  // When Cognia's local Chromium is installed on desktop, give this workflow
+  // run its own isolated owner inside the shared session so it never collides
+  // with any chat tab and closes its pages on `closeRunBrowserSessions`.
+  if (route?.backend === "local-chromium") {
+    const { ownedPageEngine } = await import("@/lib/browser/shared-local-browser")
+    const owner = `workflow:${ctx.runId}`
+    const engine = ownedPageEngine(owner)
+    registerRunBrowserSession(ctx.runId, {
+      backend: "local-chromium",
+      localOwner: owner,
+      engine,
+    })
+    return { engine, backend: "local-chromium", tier }
   }
 
   // A pane-bound remote engine is deliberately NOT reused. ADR-0085 binds one
@@ -199,5 +219,5 @@ async function listGrantDomains(workspaceId: string | undefined): Promise<string
 
 /** Test-only. */
 export function __resetBrowserEnginePrimingForTesting(): void {
-  primedRuns.clear()
+  clearPrimedBrowserRuns()
 }

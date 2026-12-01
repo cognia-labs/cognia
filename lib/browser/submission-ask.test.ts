@@ -96,6 +96,7 @@ describe("the question", () => {
     for (const name of [
       "browser_click",
       "browser_double_click",
+      "browser_act_at",
       "browser_type",
       "browser_fill_form",
       "browser_select",

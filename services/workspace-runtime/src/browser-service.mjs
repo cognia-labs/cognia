@@ -8,7 +8,13 @@ import { RemoteBrowserError } from "./browser-errors.mjs"
 import { LocalDownloadTracker } from "./download-tracker.mjs"
 import { reserveUniquePath, resolveLocalUploads, safeFilename } from "./local-files.mjs"
 import { encodeBody, redactHeaders } from "./network-details.mjs"
-import { LocalNetworkPolicy, NetworkPolicy } from "./network-policy.mjs"
+import {
+  LocalNetworkPolicy,
+  NetworkPolicy,
+  normalizeProxyConfig,
+  redactProxyConfig,
+} from "./network-policy.mjs"
+import { WarmBrowserPool } from "./warm-pool.mjs"
 import {
   CREDENTIAL_BINDING,
   OVERLAY_TRANSPORT_SCRIPT,
@@ -41,6 +47,21 @@ import {
 
 const SECRET_FIELD =
   /password|passcode|one[\s-]?time|otp|token|secret|verification[\s-]?code|密码|口令|验证码/i
+
+const ACT_AT_ACTIONS = new Set(["click", "double_click", "hover"])
+const ACT_AT_BUTTONS = new Set(["left", "middle", "right"])
+
+function normalizeModifiers(raw) {
+  if (!Array.isArray(raw)) return []
+  return raw.map((modifier) => {
+    const value = String(modifier).toLowerCase()
+    if (value === "ctrl" || value === "control") return "Control"
+    if (value === "cmd" || value === "meta") return "Meta"
+    if (value === "alt" || value === "option") return "Alt"
+    if (value === "shift") return "Shift"
+    return String(modifier)
+  })
+}
 
 /** `session.create` fields only local mode (ADR-0201) accepts. */
 export const LOCAL_SESSION_FIELDS = Object.freeze([
@@ -530,6 +551,7 @@ export class RemoteChromiumService {
   constructor({
     chromium,
     overlayScript,
+    automationCoreScript = "",
     workspaceRoot,
     profilesRoot,
     fileBridge,
@@ -541,6 +563,11 @@ export class RemoteChromiumService {
     localPolicyFactory = (options) => new LocalNetworkPolicy(options),
     userChromeConnectTimeoutMs = 120_000,
     screencastTeardownTimeoutMs = 500,
+    screencastResizeDebounceMs = 200,
+    screencastAdaptiveQuality = mode === "cloud",
+    screencastBurstBytes = 140 * 1024,
+    screencastBurstWindowMs = 100,
+    screencastQualitySettleMs = 250,
     eventDebounceMs = 50,
     createId = () => crypto.randomUUID(),
     networkPolicyFactory = () => new NetworkPolicy(),
@@ -549,6 +576,8 @@ export class RemoteChromiumService {
     idleTimeoutMs = 30 * 60 * 1000,
     maxLifetimeMs = 8 * 60 * 60 * 1000,
     reaperIntervalMs = 60 * 1000,
+    warmPoolSize = 0,
+    warmPoolTtlMs = 5 * 60 * 1000,
     now = () => Date.now(),
     viewport = { width: 1280, height: 720 },
   }) {
@@ -556,7 +585,10 @@ export class RemoteChromiumService {
     this.mode = mode
     this.chromium = chromium
     this.overlayScript = overlayScript
-    this.overlayInitScript = `${OVERLAY_TRANSPORT_SCRIPT}\n${overlayScript}`
+    this.automationCoreScript = automationCoreScript
+    this.overlayInitScript = [OVERLAY_TRANSPORT_SCRIPT, automationCoreScript, overlayScript]
+      .filter(Boolean)
+      .join("\n")
     this.workspaceRoot = workspaceRoot ? path.resolve(workspaceRoot) : null
     this.profilesRoot = path.resolve(profilesRoot)
     this.stagingRoot = path.resolve(
@@ -575,6 +607,11 @@ export class RemoteChromiumService {
     this.localPolicyFactory = localPolicyFactory
     this.userChromeConnectTimeoutMs = userChromeConnectTimeoutMs
     this.screencastTeardownTimeoutMs = screencastTeardownTimeoutMs
+    this.screencastResizeDebounceMs = screencastResizeDebounceMs
+    this.screencastAdaptiveQuality = Boolean(screencastAdaptiveQuality)
+    this.screencastBurstBytes = screencastBurstBytes
+    this.screencastBurstWindowMs = screencastBurstWindowMs
+    this.screencastQualitySettleMs = screencastQualitySettleMs
     this.eventDebounceMs = eventDebounceMs
     this.createId = createId
     this.networkPolicyFactory = networkPolicyFactory
@@ -591,9 +628,15 @@ export class RemoteChromiumService {
     this.pendingCreations = new Map()
     this.profileOwners = new Map()
     this.references = new Map()
+    this.refNamespaceSeq = 0
     this.loginRefs = new Map()
     this.shuttingDown = false
     this.pendingLaunches = new Set()
+    this.warmPool = new WarmBrowserPool({
+      maxSize: mode === "cloud" ? warmPoolSize : 0,
+      ttlMs: warmPoolTtlMs,
+      now: this.now,
+    })
     this.reaper = setInterval(() => void this.reapExpired(), reaperIntervalMs)
     this.reaper.unref?.()
   }
@@ -618,7 +661,10 @@ export class RemoteChromiumService {
     const createdAt = this.now()
     return {
       kind: "cloud",
+      refNamespace: ++this.refNamespaceSeq,
       profileId: null,
+      proxy: null,
+      proxyConfig: null,
       grants: [],
       browser: null,
       ownsBrowser: false,
@@ -632,7 +678,22 @@ export class RemoteChromiumService {
       lastBlockedError: null,
       screencast: null,
       screencastRequest: null,
-      humanKeyboardInputOccurred: false,
+      screencastResizeTimer: null,
+      _humanKeyboardInputAll: false,
+      humanKeyboardInputPages: new Set(),
+      get humanKeyboardInputOccurred() {
+        return this._humanKeyboardInputAll || this.humanKeyboardInputPages.size > 0
+      },
+      set humanKeyboardInputOccurred(value) {
+        this._humanKeyboardInputAll = Boolean(value)
+        if (!value) {
+          this.humanKeyboardInputPages.clear()
+          for (const rec of this.pages.values()) {
+            rec.humanTyped = false
+            rec.credentialFilled = false
+          }
+        }
+      },
       // Set once imported cookies were injected (browser.cookies.set), or at
       // launch when the profile carries the imported-cookies marker: every
       // response may be authenticated with the user's real credentials.
@@ -792,10 +853,59 @@ export class RemoteChromiumService {
     }
   }
 
+  cloudLaunchKey(resolverRules, proxy) {
+    return crypto
+      .createHash("sha256")
+      .update(
+        JSON.stringify({
+          resolverRules: String(resolverRules ?? ""),
+          proxy: proxy
+            ? {
+                server: proxy.server,
+                bypass: proxy.bypass ?? "",
+                username: proxy.username ?? "",
+                password: proxy.password ?? "",
+              }
+            : null,
+        })
+      )
+      .digest("hex")
+      .slice(0, 16)
+  }
+
+  cloudLaunchOptions(resolverRules, proxy) {
+    return {
+      headless: true,
+      args: [
+        `--host-resolver-rules=${resolverRules}`,
+        "--disable-dev-shm-usage",
+        "--no-first-run",
+        "--no-default-browser-check",
+      ],
+      ...(proxy ? { proxy } : {}),
+    }
+  }
+
+  /** Pre-warm one standby Chromium for default empty-grant cloud sessions. */
+  async prewarmDefault(proxyInput = null) {
+    if (this.mode !== "cloud" || this.shuttingDown || this.warmPool.maxSize <= 0) return false
+    const proxy = normalizeProxyConfig(proxyInput)
+    const policy = this.networkPolicyFactory()
+    const resolverRules = await policy.resolverRules([])
+    const launchOptions = this.cloudLaunchOptions(resolverRules, proxy)
+    const key = this.cloudLaunchKey(resolverRules, proxy)
+    return this.warmPool.prewarm(key, () => this.chromium.launch(launchOptions))
+  }
+
+  warmPoolStats() {
+    return this.warmPool.stats()
+  }
+
   async createSession(options = {}) {
-    const { id, profileId = null, grants = [] } = options
+    const { id, profileId = null, grants = [], proxy: rawProxy = null } = options
     if (typeof id !== "string" || !id) throw invalidOption("Session id is required")
     this.assertNotShuttingDown()
+    const proxy = normalizeProxyConfig(rawProxy)
     const local = this.parseLocalOptions(options)
     if (isDocumentViewerProfile(profileId) && options.purpose !== "document-viewer") {
       throw new RemoteBrowserError(
@@ -803,7 +913,7 @@ export class RemoteChromiumService {
         "The document viewer profile is reserved"
       )
     }
-    if (local) return this.createLocalSession({ id, profileId, grants, ...local })
+    if (local) return this.createLocalSession({ id, profileId, grants, proxy, ...local })
 
     await this.fileBridge.ready
     const pending = this.pendingCreations.get(id)
@@ -817,7 +927,7 @@ export class RemoteChromiumService {
       }
       throw new RemoteBrowserError("browser_session_exists", "Session exists")
     }
-    const creation = this.createCloudSession({ id, profileId, grants })
+    const creation = this.createCloudSession({ id, profileId, grants, proxy })
     this.pendingCreations.set(id, creation)
     try {
       return await creation
@@ -826,7 +936,7 @@ export class RemoteChromiumService {
     }
   }
 
-  async createCloudSession({ id, profileId, grants }) {
+  async createCloudSession({ id, profileId, grants, proxy = null }) {
     if (this.sessions.size >= this.maxSessions) {
       throw new RemoteBrowserError("browser_session_quota_exceeded", "Session quota exceeded")
     }
@@ -839,15 +949,7 @@ export class RemoteChromiumService {
 
     const policy = this.networkPolicyFactory()
     const resolverRules = await policy.resolverRules(grants)
-    const browserLaunchOptions = {
-      headless: true,
-      args: [
-        `--host-resolver-rules=${resolverRules}`,
-        "--disable-dev-shm-usage",
-        "--no-first-run",
-        "--no-default-browser-check",
-      ],
-    }
+    const browserLaunchOptions = this.cloudLaunchOptions(resolverRules, proxy)
     const contextOptions = { viewport: this.viewport, acceptDownloads: true }
     let browser = null
     let context
@@ -861,7 +963,10 @@ export class RemoteChromiumService {
         })
         this.profileOwners.set(profileId, id)
       } else {
-        browser = await this.chromium.launch(browserLaunchOptions)
+        const launchKey = this.cloudLaunchKey(resolverRules, proxy)
+        browser = await this.warmPool.acquire(launchKey, () =>
+          this.chromium.launch(browserLaunchOptions)
+        )
         context = await browser.newContext(contextOptions)
       }
     } catch (error) {
@@ -875,6 +980,7 @@ export class RemoteChromiumService {
     const session = this.newSessionRecord({
       id,
       profileId,
+      proxy: redactProxyConfig(proxy),
       grants: [...grants],
       policy,
       browser,
@@ -936,6 +1042,8 @@ export class RemoteChromiumService {
     const session = this.newSessionRecord({
       id,
       profileId: effectiveProfile,
+      proxy: redactProxyConfig(local.proxy ?? null),
+      proxyConfig: local.proxy ?? null,
       grants: Array.isArray(grants) ? [...grants] : [],
       kind: local.kind,
       purpose: local.purpose,
@@ -1033,6 +1141,7 @@ export class RemoteChromiumService {
       acceptDownloads: true,
       downloadsPath: this.stagingRoot,
       viewport: session.viewport,
+      ...(session.proxyConfig ? { proxy: session.proxyConfig } : {}),
     })
     session.context = context
     session.browser = typeof context.browser === "function" ? context.browser() : null
@@ -1578,6 +1687,8 @@ export class RemoteChromiumService {
       cdp: null,
       emulationCdp: null,
       openerPageId: null,
+      humanTyped: false,
+      credentialFilled: false,
       console: [],
       network: [],
       ...newActionLane(),
@@ -1623,6 +1734,7 @@ export class RemoteChromiumService {
       }
       void this.dismissPendingDialog(session, pageId).catch(() => undefined)
       if (session.pendingFileChooser?.pageId === pageId) session.pendingFileChooser = null
+      session.humanKeyboardInputPages.delete(pageId)
       session.pages.delete(pageId)
       this.invalidatePage(session.id, pageId)
       if (session.activePageId === pageId) {
@@ -1750,7 +1862,7 @@ export class RemoteChromiumService {
       const text = message.text()
       appendDiagnostic(record, "console", {
         level: ["log", "info", "warn", "error", "debug"].includes(type) ? type : "log",
-        text: session.humanKeyboardInputOccurred || SECRET_FIELD.test(text) ? "[REDACTED]" : text,
+        text: this.isPageRedacted(session, pageId) || SECRET_FIELD.test(text) ? "[REDACTED]" : text,
         ts: Date.now(),
       })
     })
@@ -1764,13 +1876,19 @@ export class RemoteChromiumService {
     page.on("response", (response) => {
       const request = response.request()
       const requestUrl = new URL(request.url())
-      if (session.humanKeyboardInputOccurred) {
+      const pageRedacted = this.isPageRedacted(session, pageId)
+      if (pageRedacted) {
         requestUrl.search = ""
         requestUrl.hash = ""
       }
       session.requestSeq += 1
       const requestId = `r${session.requestSeq}`
-      session.requests.set(requestId, { request, response })
+      session.requests.set(requestId, {
+        request,
+        response,
+        pageId,
+        redactedAtCapture: pageRedacted,
+      })
       if (session.requests.size > MAX_TRACKED_REQUESTS) {
         session.requests.delete(session.requests.keys().next().value)
       }
@@ -1791,12 +1909,18 @@ export class RemoteChromiumService {
       try {
         const downloadPath = await download.path()
         if (!downloadPath) return
-        const bytes = await fs.readFile(downloadPath)
-        const summary = await this.fileBridge.quarantineDownload(
-          session.id,
-          download.suggestedFilename(),
-          bytes
-        )
+        const summary =
+          typeof this.fileBridge.quarantineDownloadFromPath === "function"
+            ? await this.fileBridge.quarantineDownloadFromPath(
+                session.id,
+                download.suggestedFilename(),
+                downloadPath
+              )
+            : await this.fileBridge.quarantineDownload(
+                session.id,
+                download.suggestedFilename(),
+                await fs.readFile(downloadPath)
+              )
         this.emit({
           type: "download.updated",
           sessionId: session.id,
@@ -1819,6 +1943,7 @@ export class RemoteChromiumService {
       pages: await this.listPages(sessionId),
       activePageId: session.activePageId,
       blockedDomains: [...session.blockedDomains],
+      ...(session.proxy ? { proxy: session.proxy } : {}),
     }
   }
 
@@ -1924,13 +2049,31 @@ export class RemoteChromiumService {
     let url = record.page.url()
     let title = await record.page.title()
     const mainFrame = pageMainFrame(record.page)
+    const snapOptsJson = JSON.stringify({
+      includeText: !!options.includeText,
+      ...(options.viewportOnly ? { viewportOnly: true } : {}),
+    })
+    let mainSeq = 0
+    let childFrameIndex = 0
+    let clippedAbove = 0
+    let clippedBelow = 0
+    let clippedTotal = 0
     for (const frame of record.page.frames()) {
+      const isMain = frame === mainFrame
+      if (!isMain && typeof frame.isDetached === "function" && frame.isDetached()) continue
+      const frameIndex = isMain ? 0 : ++childFrameIndex
+      let frameSeq = 0
       let frameSnapshot
       try {
         const envelope = parseEnvelope(
           await frame.evaluate(
-            (optsJson) => window.__cogniaSnapshot(optsJson),
-            JSON.stringify({ includeText: !!options.includeText })
+            isMain
+              ? (optsJson) => window.__cogniaSnapshot(optsJson)
+              : (optsJson) =>
+                  typeof window.__cogniaSnapshot === "function"
+                    ? window.__cogniaSnapshot(optsJson)
+                    : JSON.stringify({ ok: true, error: null, snapshot: { nodes: [] } }),
+            snapOptsJson
           )
         )
         if (envelope?.ok !== true || !Array.isArray(envelope.snapshot?.nodes)) {
@@ -1947,10 +2090,20 @@ export class RemoteChromiumService {
         url = frameSnapshot.url || url
         title = frameSnapshot.title || title
       }
+      if (frameSnapshot.clipped && typeof frameSnapshot.clipped === "object") {
+        clippedAbove += Number(frameSnapshot.clipped.above) || 0
+        clippedBelow += Number(frameSnapshot.clipped.below) || 0
+        clippedTotal += Number(frameSnapshot.clipped.total) || 0
+      }
       for (const node of frameSnapshot.nodes ?? []) {
         if (node.secret || SECRET_FIELD.test(`${node.name} ${node.tag} ${node.type ?? ""}`))
           continue
-        const opaqueRef = this.createId()
+        // Short session+generation-scoped opaque ref (e.g. s1g1e1, s1g1f1e2):
+        // ~80% fewer tokens than a 36-char UUID while staying globally unique
+        // across concurrent sessions and never aliasing raw `e1` or stale generations.
+        const opaqueRef = isMain
+          ? `s${session.refNamespace}g${record.generation}e${++mainSeq}`
+          : `s${session.refNamespace}g${record.generation}f${frameIndex}e${++frameSeq}`
         references.set(opaqueRef, {
           sessionId,
           pageId,
@@ -1974,10 +2127,22 @@ export class RemoteChromiumService {
       title,
       nodes,
       blockedDomains: [...session.blockedDomains],
+      ...(clippedTotal > 0
+        ? { clipped: { above: clippedAbove, below: clippedBelow, total: clippedTotal } }
+        : {}),
     }
   }
 
   async act(sessionId, reference, action, args) {
+    if (action === "act_at") {
+      return this.actAt(sessionId, {
+        x: args?.x,
+        y: args?.y,
+        action: args?.action ?? "click",
+        button: args?.button,
+        modifiers: args?.modifiers,
+      })
+    }
     const session = this.requireSession(sessionId)
     const { pageId, record: acting } = this.activeRecord(session)
     return this.inSubmissionWindow(
@@ -1989,16 +2154,7 @@ export class RemoteChromiumService {
   }
 
   async actInWindow(session, generation, reference, action, args) {
-    const modifiers = Array.isArray(args?.modifiers)
-      ? args.modifiers.map((modifier) => {
-          const value = String(modifier).toLowerCase()
-          if (value === "ctrl" || value === "control") return "Control"
-          if (value === "cmd" || value === "meta") return "Meta"
-          if (value === "alt" || value === "option") return "Alt"
-          if (value === "shift") return "Shift"
-          return String(modifier)
-        })
-      : []
+    const modifiers = normalizeModifiers(args?.modifiers)
     const clickOptions = modifiers.length ? { modifiers } : undefined
     return this.runActionWithDialog(session, generation, async () => {
       const { element, dispose } = await this.resolveTarget(session, reference)
@@ -2036,6 +2192,93 @@ export class RemoteChromiumService {
         return { ok: true, error: null, generation }
       } finally {
         await dispose()
+      }
+    })
+  }
+
+  async actAt(sessionId, options = {}) {
+    const session = this.requireSession(sessionId)
+    const x = Number(options.x)
+    const y = Number(options.y)
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      throw new RemoteBrowserError(
+        "browser_option_invalid",
+        "x and y must be finite viewport coordinates"
+      )
+    }
+    const action = options.action === undefined ? "click" : String(options.action)
+    if (!ACT_AT_ACTIONS.has(action)) {
+      throw new RemoteBrowserError("browser_action_invalid", "Unsupported coordinate action")
+    }
+    const button = options.button === undefined ? "left" : String(options.button)
+    if (!ACT_AT_BUTTONS.has(button)) {
+      throw new RemoteBrowserError("browser_option_invalid", "Unsupported mouse button")
+    }
+    const modifiers = normalizeModifiers(options.modifiers)
+    const { pageId, record: acting } = this.activeRecord(session)
+    return this.inSubmissionWindow(
+      session,
+      pageId,
+      () => this.actAtInWindow(session, acting, x, y, action, button, modifiers),
+      { generation: acting.generation }
+    )
+  }
+
+  async actAtInWindow(session, record, x, y, action, button, modifiers) {
+    const { page, generation } = record
+    return this.runActionWithDialog(session, generation, async () => {
+      const isSecret = await page
+        .evaluate(
+          ({ px, py }) => {
+            if (
+              typeof document === "undefined" ||
+              typeof document.elementFromPoint !== "function"
+            ) {
+              return false
+            }
+            const node = document.elementFromPoint(px, py)
+            if (!node) return false
+            const descriptor = [
+              node.getAttribute?.("type"),
+              node.getAttribute?.("name"),
+              node.id,
+              node.getAttribute?.("autocomplete"),
+              node.getAttribute?.("placeholder"),
+              node.getAttribute?.("aria-label"),
+            ].join(" ")
+            return /password|passcode|one[\s-]?time|otp|token|secret|verification[\s-]?code|密码|口令|验证码/i.test(
+              descriptor
+            )
+          },
+          { px: x, py: y }
+        )
+        .catch(() => false)
+      if (isSecret) {
+        throw new RemoteBrowserError(
+          "browser_human_input_required",
+          "Credential fields require human takeover"
+        )
+      }
+      const pressed = []
+      try {
+        for (const mod of modifiers) {
+          if (typeof page.keyboard?.down === "function") {
+            await page.keyboard.down(mod)
+            pressed.push(mod)
+          }
+        }
+        if (action === "hover") {
+          await page.mouse.move(x, y)
+        } else if (action === "double_click") {
+          await page.mouse.dblclick(x, y, { button })
+        } else {
+          await page.mouse.click(x, y, { button })
+        }
+        return { ok: true, error: null, generation }
+      } finally {
+        for (let i = pressed.length - 1; i >= 0; i -= 1) {
+          await page.keyboard?.up?.(pressed[i]).catch(() => undefined)
+        }
       }
     })
   }
@@ -2193,17 +2436,34 @@ export class RemoteChromiumService {
     })
   }
 
-  async evaluate(sessionId, expression) {
+  isPageRedacted(session, pageId) {
+    return Boolean(
+      session._humanKeyboardInputAll ||
+      (pageId != null && session.humanKeyboardInputPages.has(pageId))
+    )
+  }
+
+  async evaluate(sessionId, expression, options = {}) {
     const session = this.requireSession(sessionId)
     // After a human typed into the page (or a vault credential was filled),
     // arbitrary script could read the entered secrets back out of the DOM.
-    if (session.humanKeyboardInputOccurred) {
+    if (session._humanKeyboardInputAll) {
       throw new RemoteBrowserError(
         "browser_human_input_required",
         "browser_evaluate is disabled after human input or a credential fill in this session"
       )
     }
     const { pageId, page, record } = this.activeRecord(session)
+    const approvedCredentialFill =
+      options?.credentialFillApproved === true &&
+      !record.humanTyped &&
+      record.credentialFilled === true
+    if (this.isPageRedacted(session, pageId) && !approvedCredentialFill) {
+      throw new RemoteBrowserError(
+        "browser_human_input_required",
+        "browser_evaluate is disabled after human input or a credential fill in this session"
+      )
+    }
     const hostname = new URL(page.url()).hostname
     if (!["localhost", "127.0.0.1", "::1"].includes(hostname)) {
       return { ok: false, error: "browser_evaluate is disabled on public origins" }
@@ -2372,7 +2632,7 @@ export class RemoteChromiumService {
     if (typeof nativeRef !== "string" || !/^e\d+$/.test(nativeRef)) {
       throw new RemoteBrowserError("browser_recording_invalid", "Invalid recorded target ref")
     }
-    const ref = this.createId()
+    const ref = `s${session.refNamespace}g${record.generation}r1`
     this.references.set(ref, { sessionId, pageId, generation: record.generation, frame, nativeRef })
     return ref
   }
@@ -2742,9 +3002,25 @@ export class RemoteChromiumService {
     }
   }
 
+  collectMainFrameLabelMap(sessionId, pageId, record) {
+    const mainFrame = pageMainFrame(record.page)
+    const labels = {}
+    for (const [opaqueRef, target] of this.references) {
+      if (
+        target.sessionId === sessionId &&
+        target.pageId === pageId &&
+        target.generation === record.generation &&
+        target.frame === mainFrame
+      ) {
+        labels[target.nativeRef] = opaqueRef
+      }
+    }
+    return labels
+  }
+
   async screenshot(sessionId, options = {}) {
     const session = this.requireSession(sessionId)
-    const { page } = this.activeRecord(session)
+    const { pageId, page, record } = this.activeRecord(session)
     const scope = options.scope ?? (options.ref ? "element" : "viewport")
     if (scope === "element") {
       if (!options.ref) {
@@ -2772,10 +3048,42 @@ export class RemoteChromiumService {
         await target.dispose()
       }
     }
-    const bytes = await page.screenshot({
-      type: "png",
-      ...(scope === "fullPage" ? { fullPage: true } : {}),
-    })
+    const annotate = options.annotate === true
+    let markCount = 0
+    let annotatedGeneration = record.generation
+    if (annotate) {
+      let labelMap = this.collectMainFrameLabelMap(sessionId, pageId, record)
+      if (Object.keys(labelMap).length === 0) {
+        await this.snapshot(sessionId, { viewportOnly: scope !== "fullPage" })
+        labelMap = this.collectMainFrameLabelMap(sessionId, pageId, record)
+      }
+      annotatedGeneration = record.generation
+      const placed = await page
+        .evaluate(
+          (labels) =>
+            typeof window.__cogniaSetOfMark === "function"
+              ? window.__cogniaSetOfMark(true, labels)
+              : { count: 0 },
+          labelMap
+        )
+        .catch(() => ({ count: 0 }))
+      markCount = Number(placed?.count) || 0
+    }
+    let bytes
+    try {
+      bytes = await page.screenshot({
+        type: "png",
+        ...(scope === "fullPage" ? { fullPage: true } : {}),
+      })
+    } finally {
+      if (annotate) {
+        await page
+          .evaluate(() => {
+            if (typeof window.__cogniaSetOfMark === "function") window.__cogniaSetOfMark(false)
+          })
+          .catch(() => undefined)
+      }
+    }
     const viewport =
       scope === "fullPage"
         ? await page.evaluate(() => ({
@@ -2797,6 +3105,7 @@ export class RemoteChromiumService {
       height: viewport.height,
       capturedAt: Date.now(),
       format: "png",
+      ...(annotate ? { annotated: true, markCount, generation: annotatedGeneration } : {}),
     }
   }
 
@@ -2912,17 +3221,40 @@ export class RemoteChromiumService {
     return session.screencastTask
   }
 
-  screencastOptions(session, record, quality) {
+  screencastOptions(session, record, quality, { adaptiveFloor = false } = {}) {
     const viewport = record.page.viewportSize() ?? session.viewport ?? this.viewport
     const local = this.mode === "local"
     const scale = record.presentationScale ?? session.renderScale ?? 1
+    const minQuality = local ? 80 : adaptiveFloor ? 45 : 60
+    const maxQuality = local ? 100 : 80
     return {
       format: "jpeg",
-      quality: local ? Math.max(80, Math.min(100, quality)) : Math.max(60, Math.min(80, quality)),
+      quality: Math.max(minQuality, Math.min(maxQuality, quality)),
       maxWidth: local ? Math.ceil(viewport.width * scale) : 1600,
       maxHeight: local ? Math.ceil(viewport.height * scale) : 1200,
       everyNthFrame: 1,
     }
+  }
+
+  cancelScreencastResizeTimer(session) {
+    if (session.screencastResizeTimer) {
+      clearTimeout(session.screencastResizeTimer)
+      session.screencastResizeTimer = null
+    }
+  }
+
+  scheduleScreencastViewportUpdate(session, record) {
+    if (this.mode !== "local" || !session.screencast) return
+    if (this.screencastResizeDebounceMs <= 0) {
+      return this.updateScreencastViewport(session, record)
+    }
+    this.cancelScreencastResizeTimer(session)
+    session.screencastResizeTimer = setTimeout(() => {
+      session.screencastResizeTimer = null
+      if (session.closing || session.restarting || this.sessions.get(session.id) !== session) return
+      void this.updateScreencastViewport(session, record).catch(() => undefined)
+    }, this.screencastResizeDebounceMs)
+    session.screencastResizeTimer.unref?.()
   }
 
   async updateScreencastViewport(session, record) {
@@ -2991,6 +3323,7 @@ export class RemoteChromiumService {
       await this.screencastTeardown(() => cdp.detach()).catch(() => undefined)
       return
     }
+    const baseOptions = this.screencastOptions(session, record, quality)
     const state = {
       cdp,
       pageId,
@@ -2998,7 +3331,12 @@ export class RemoteChromiumService {
       pending: null,
       queuedEvent: null,
       receive: null,
-      options: this.screencastOptions(session, record, quality),
+      options: baseOptions,
+      baseQuality: baseOptions.quality,
+      burstCount: 0,
+      lastFrameAt: 0,
+      settleTimer: null,
+      qualityUpdateInFlight: false,
     }
     session.screencast = state
     const local = this.mode === "local"
@@ -3035,13 +3373,17 @@ export class RemoteChromiumService {
         // with the next frame's dimensions.
         const viewport =
           (local && cssViewportOf(event.metadata)) || page.viewportSize() || this.viewport
+        const jpeg = Buffer.from(event.data, "base64")
+        if (this.screencastAdaptiveQuality) {
+          this.observeScreencastBandwidth(session, record, state, generation, jpeg.length)
+        }
         await onFrame(
           encodeMediaFrame({
             sequence: state.sequence,
             width: viewport.width,
             height: viewport.height,
             timestamp: Date.now(),
-            jpeg: Buffer.from(event.data, "base64"),
+            jpeg,
           })
         )
         published = true
@@ -3075,7 +3417,7 @@ export class RemoteChromiumService {
   }
 
   async ackScreencastFrame(sessionId, sequence) {
-    const state = this.requireSession(sessionId).screencast
+    const state = this.requireSession(sessionId, { touch: false }).screencast
     if (!state?.pending || state.pending.sequence !== sequence) return false
     const pending = state.pending
     if (pending.cdpSessionId !== null) {
@@ -3089,10 +3431,78 @@ export class RemoteChromiumService {
     return true
   }
 
+  scheduleScreencastQualityRestore(session, record, state, generation) {
+    if (state.settleTimer) clearTimeout(state.settleTimer)
+    state.settleTimer = setTimeout(() => {
+      state.settleTimer = null
+      if (
+        session.screencast !== state ||
+        session.screencastGeneration !== generation ||
+        session.closing
+      )
+        return
+      void this.applyScreencastQuality(session, record, state, generation, state.baseQuality).catch(
+        () => undefined
+      )
+    }, this.screencastQualitySettleMs)
+    state.settleTimer.unref?.()
+  }
+
+  observeScreencastBandwidth(session, record, state, generation, frameBytes) {
+    const now = this.now()
+    const dt = state.lastFrameAt > 0 ? now - state.lastFrameAt : Number.POSITIVE_INFINITY
+    state.lastFrameAt = now
+    const burstQuality = Math.max(45, state.baseQuality - 20)
+    if (frameBytes >= this.screencastBurstBytes && dt <= this.screencastBurstWindowMs) {
+      state.burstCount += 1
+      if (state.burstCount >= 3 && state.options.quality > burstQuality) {
+        void this.applyScreencastQuality(session, record, state, generation, burstQuality).catch(
+          () => undefined
+        )
+      }
+    } else {
+      state.burstCount = 0
+    }
+    if (state.options.quality < state.baseQuality) {
+      this.scheduleScreencastQualityRestore(session, record, state, generation)
+    }
+  }
+
+  async applyScreencastQuality(session, record, state, generation, targetQuality) {
+    if (state.qualityUpdateInFlight || state.paused) return
+    const nextOptions = this.screencastOptions(session, record, targetQuality, {
+      adaptiveFloor: true,
+    })
+    if (state.options.quality === nextOptions.quality) return
+    state.qualityUpdateInFlight = true
+    try {
+      await this.screencastTeardown(() => state.cdp.send("Page.stopScreencast"))
+      if (
+        session.screencast !== state ||
+        session.screencastGeneration !== generation ||
+        session.closing
+      )
+        return
+      await state.cdp.send("Page.startScreencast", nextOptions)
+      if (session.screencast === state) {
+        state.options = nextOptions
+        if (nextOptions.quality < state.baseQuality) {
+          this.scheduleScreencastQualityRestore(session, record, state, generation)
+        }
+      }
+    } finally {
+      state.qualityUpdateInFlight = false
+    }
+  }
+
   retireScreencast(session) {
     const state = session.screencast
     session.screencast = null
     if (!state) return null
+    if (state.settleTimer) {
+      clearTimeout(state.settleTimer)
+      state.settleTimer = null
+    }
     state.cdp.off("Page.screencastFrame", state.receive)
     state.pending = null
     state.queuedEvent = null
@@ -3158,6 +3568,7 @@ export class RemoteChromiumService {
 
   stopScreencast(sessionId) {
     const session = this.requireSession(sessionId)
+    this.cancelScreencastResizeTimer(session)
     session.screencastGeneration = (session.screencastGeneration ?? 0) + 1
     // Retire before waiting for any preceding attach/stop operation.
     const state = this.retireScreencast(session)
@@ -3170,7 +3581,7 @@ export class RemoteChromiumService {
   async dispatchInput(sessionId, input) {
     const session = this.requireSession(sessionId)
     this.assertNoPendingDialog(session)
-    const { record } = this.activeRecord(session)
+    const { pageId, record } = this.activeRecord(session)
     if (input.kind !== "mouse" && input.kind !== "key") {
       throw new RemoteBrowserError("browser_input_invalid", "Unsupported input kind")
     }
@@ -3181,7 +3592,8 @@ export class RemoteChromiumService {
     if (input.kind === "mouse") {
       await cdp.send("Input.dispatchMouseEvent", input.payload)
     } else {
-      session.humanKeyboardInputOccurred = true
+      record.humanTyped = true
+      session.humanKeyboardInputPages.add(pageId)
       await cdp.send("Input.dispatchKeyEvent", input.payload)
     }
   }
@@ -3277,6 +3689,7 @@ export class RemoteChromiumService {
     this.shuttingDown = true
     clearInterval(this.reaper)
     await Promise.allSettled([
+      this.warmPool.closeAll(),
       ...[...this.sessions.keys()].map((sessionId) => this.closeSession(sessionId, "shutdown")),
       // In-flight launches observe `shuttingDown` and close their own browser.
       ...this.pendingLaunches,
@@ -3293,6 +3706,7 @@ export class RemoteChromiumService {
   }
 
   async reapExpired(at = this.now()) {
+    await this.warmPool.pruneExpired()
     const expired = [...this.sessions.values()]
       .filter(
         (session) =>
@@ -3719,9 +4133,10 @@ export class RemoteChromiumService {
     } finally {
       await passwordElement.dispose()
     }
-    // Diagnostics captured after a credential fill are redacted exactly like
-    // after human keyboard input.
-    session.humanKeyboardInputOccurred = true
+    // Diagnostics captured after a credential fill are redacted on this page
+    // like after human keyboard input, without poisoning sibling tabs.
+    target.record.credentialFilled = true
+    session.humanKeyboardInputPages.add(target.pageId)
     return { filled: true, username: user }
   }
 
@@ -3829,6 +4244,7 @@ export class RemoteChromiumService {
       }
     }
     if (options.reset === true) {
+      this.cancelScreencastResizeTimer(session)
       if (record.emulationCdpReady) {
         const cdp = await record.emulationCdpReady.catch(() => null)
         await cdp?.detach().catch(() => undefined)
@@ -3916,6 +4332,7 @@ export class RemoteChromiumService {
       throw new RemoteBrowserError("browser_option_invalid", "offline must be a boolean")
     }
 
+    const previousScale = record.presentationScale ?? session.renderScale ?? 1
     if (viewport) {
       await page.setViewportSize(viewport)
       applied.push("viewport")
@@ -3938,8 +4355,21 @@ export class RemoteChromiumService {
       })
       record.presentationScale = deviceScaleFactor ?? (Number(device?.deviceScaleFactor) || 1)
     }
-    if (viewport) record.viewportRevision = (record.viewportRevision ?? 0) + 1
-    if (fitToWidth) await this.applyFitToWidth(session, record)
+    const nextScale = record.presentationScale ?? session.renderScale ?? 1
+    const scaleChanged = previousScale !== nextScale
+    const now = this.now()
+    const rapidResize =
+      Boolean(viewport) &&
+      typeof record.lastResizeAt === "number" &&
+      now - record.lastResizeAt < FIT_CHECK_INTERVAL_MS
+    if (viewport) {
+      record.viewportRevision = (record.viewportRevision ?? 0) + 1
+      record.lastResizeAt = now
+    }
+    if (fitToWidth) {
+      if (rapidResize && !scaleChanged) this.scheduleFitCheck(session, record)
+      else await this.applyFitToWidth(session, record)
+    }
     if (device && viewport) {
       await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: device.hasTouch === true })
       applied.push("device")
@@ -3999,7 +4429,14 @@ export class RemoteChromiumService {
       }
       return { ok: true, applied, frameSequence }
     }
-    if (viewport) await this.updateScreencastViewport(session, record)
+    if (viewport) {
+      if (scaleChanged || device) {
+        this.cancelScreencastResizeTimer(session)
+        await this.updateScreencastViewport(session, record)
+      } else {
+        await this.scheduleScreencastViewportUpdate(session, record)
+      }
+    }
     return { ok: true, applied }
   }
 
@@ -4084,8 +4521,17 @@ export class RemoteChromiumService {
     const session = this.requireSession(sessionId)
     const entry = typeof requestId === "string" ? session.requests.get(requestId) : undefined
     if (!entry) throw new RemoteBrowserError("browser_request_not_found", "Request not found")
+    const target = pageTarget.getStore()
+    if (
+      target &&
+      target.sessionId === session.id &&
+      entry.pageId &&
+      target.pageId !== entry.pageId
+    ) {
+      throw new RemoteBrowserError("browser_request_not_found", "Request not found")
+    }
     const { request, response } = entry
-    const redacted = session.humanKeyboardInputOccurred
+    const redacted = Boolean(entry.redactedAtCapture) || this.isPageRedacted(session, entry.pageId)
     const withholdBody = redacted || session.cookiesImported
     const url = new URL(request.url())
     if (redacted) {
@@ -4199,7 +4645,7 @@ export class RemoteChromiumService {
 
   async resolveTarget(session, reference) {
     const { pageId, record } = this.activeRecord(session)
-    const target = this.references.get(reference)
+    const target = this.references.get(String(reference ?? ""))
     if (
       !target ||
       target.sessionId !== session.id ||
@@ -4298,10 +4744,10 @@ export class RemoteChromiumService {
     )
   }
 
-  requireSession(sessionId) {
+  requireSession(sessionId, { touch = true } = {}) {
     const session = this.sessions.get(sessionId)
     if (!session) throw new RemoteBrowserError("browser_session_not_found", "Session not found")
-    session.lastActivityAt = this.now()
+    if (touch) session.lastActivityAt = this.now()
     return session
   }
 

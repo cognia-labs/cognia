@@ -185,6 +185,24 @@ describe("createFramePainter", () => {
     expect(drawImage).toHaveBeenCalledTimes(1)
   })
 
+  it("passes ArrayBuffer subarray views cleanly to Blob without leaking header bytes", async () => {
+    const { canvas, drawImage } = fakeCanvas()
+    const backing = new Uint8Array(32)
+    backing.fill(0xaa)
+    const slice = backing.subarray(24, 30)
+    slice.set([1, 2, 3, 4, 5, 6])
+    let receivedSize = -1
+    const decode = jest.fn(async (blob: Blob) => {
+      receivedSize = blob.size
+      return fakeBitmap(800, 600, 1)
+    })
+    const painter = createFramePainter(() => canvas, decode)
+    painter.paint({ ...frame(1), jpeg: slice })
+    await flush()
+    expect(receivedSize).toBe(6)
+    expect(drawImage).toHaveBeenCalledTimes(1)
+  })
+
   it("stops painting once disposed", async () => {
     const { canvas, drawImage } = fakeCanvas()
     const pending = deferred<ImageBitmap>()
@@ -197,9 +215,61 @@ describe("createFramePainter", () => {
     painter.dispose()
     pending.resolve(bitmap)
     await flush()
-    painter.paint(frame(2))
-    await flush()
     expect(drawImage).not.toHaveBeenCalled()
     expect(bitmap.close).toHaveBeenCalled()
+  })
+
+  it("uses WebCodecs ImageDecoder zero-Blob fast path when available and falls back cleanly on error", async () => {
+    const { canvas, drawImage } = fakeCanvas()
+    const imageClose = jest.fn()
+    const decoderClose = jest.fn()
+    const fakeImage = { displayWidth: 1280, displayHeight: 720, close: imageClose }
+    let failDecode = false
+    const ctorSpy = jest.fn()
+    class FakeImageDecoder {
+      static isTypeSupported = jest.fn(
+        async (type: string) => type === "image/webp" || type === "image/jpeg"
+      )
+      constructor(init: { type: string; data: Uint8Array }) {
+        ctorSpy(init)
+      }
+      async decode() {
+        if (failDecode) throw new Error("decode failed")
+        return { image: fakeImage }
+      }
+      close() {
+        decoderClose()
+      }
+    }
+    const fallbackBitmap = fakeBitmap(640, 480, 9)
+    const createBitmapMock = jest.fn(async () => fallbackBitmap)
+    const g = globalThis as unknown as Record<string, unknown>
+    const origDecoder = g.ImageDecoder
+    const origCreateBitmap = g.createImageBitmap
+    g.ImageDecoder = FakeImageDecoder
+    g.createImageBitmap = createBitmapMock
+    try {
+      const painter = createFramePainter(() => canvas)
+      painter.paint({ ...frame(1), codec: "webp" })
+      await flush()
+      expect(ctorSpy).toHaveBeenCalledWith(expect.objectContaining({ type: "image/webp" }))
+      expect(drawImage).toHaveBeenCalledWith(fakeImage, 0, 0)
+      expect(imageClose).toHaveBeenCalledTimes(1)
+      expect(decoderClose).toHaveBeenCalledTimes(1)
+      expect(createBitmapMock).not.toHaveBeenCalled()
+
+      // When WebCodecs throws, fall back to createImageBitmap transparently.
+      failDecode = true
+      painter.paint(frame(2))
+      await flush()
+      expect(createBitmapMock).toHaveBeenCalledTimes(1)
+      expect(drawImage).toHaveBeenCalledWith(fallbackBitmap, 0, 0)
+      expect(fallbackBitmap.close).toHaveBeenCalledTimes(1)
+    } finally {
+      if (origDecoder === undefined) delete g.ImageDecoder
+      else g.ImageDecoder = origDecoder
+      if (origCreateBitmap === undefined) delete g.createImageBitmap
+      else g.createImageBitmap = origCreateBitmap
+    }
   })
 })

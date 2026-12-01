@@ -6,6 +6,7 @@ import {
   localBrowser,
   type LocalBrowserEvent,
 } from "./local-client"
+import { resolveLocalRenderScale } from "./local-render-scale"
 import type { BrowserPageSummary } from "./session-types"
 
 export const DOCUMENT_VIEWER_PAGE_CAP = 8
@@ -227,13 +228,14 @@ async function ensureSession(): Promise<string> {
     const id = `document-viewer-${crypto.randomUUID()}`
     // Set before create: session.closed during initialization must invalidate it.
     documentViewerStore.setState({ sessionId: id })
+    const deviceScaleFactor = await resolveLocalRenderScale()
     await localBrowser.createSession({
       id,
       kind: "local",
       purpose: "document-viewer",
       profileId: DOCUMENT_VIEWER_PROFILE,
       viewport: DOCUMENT_VIEWER_VIEWPORT,
-      deviceScaleFactor: 1,
+      deviceScaleFactor,
     })
     if (generation !== epoch) {
       await localBrowser.closeSession(id).catch(() => undefined)

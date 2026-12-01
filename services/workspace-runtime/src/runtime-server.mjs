@@ -56,6 +56,8 @@ export class RuntimeEventJournal {
     this.sequence = 0
     this.events = []
     this.sensitive = new Map()
+    this.waiters = new Set()
+    this.closed = false
   }
 
   publish(event) {
@@ -69,6 +71,12 @@ export class RuntimeEventJournal {
         this.scrub(dropped)
       }
     }
+    for (const wake of [...this.waiters]) wake()
+  }
+
+  close() {
+    this.closed = true
+    for (const wake of [...this.waiters]) wake()
   }
 
   scrub(entry) {
@@ -85,6 +93,25 @@ export class RuntimeEventJournal {
       }
     }
     return this.events.filter((event) => event.sequence > sequence)
+  }
+
+  async waitAfter(sequence, waitMs, signal) {
+    const ready = this.after(sequence)
+    if (ready.length > 0 || waitMs <= 0 || signal?.aborted || this.closed) return ready
+    await new Promise((resolve) => {
+      let timer = null
+      const done = () => {
+        clearTimeout(timer)
+        signal?.removeEventListener("abort", done)
+        this.waiters.delete(done)
+        resolve()
+      }
+      this.waiters.add(done)
+      timer = setTimeout(done, waitMs)
+      signal?.addEventListener("abort", done, { once: true })
+    })
+    if (signal?.aborted) return []
+    return this.after(sequence)
   }
 }
 
@@ -113,7 +140,13 @@ function browserAuditMetadata(type, payload = {}) {
     } catch {
       metadata.navigationDomain = "invalid"
     }
-  } else if (type === "browser.act" && typeof payload.action === "string") {
+  } else if (type === "browser.session.create") {
+    // Record presence of proxy only; never log proxy URL or credentials.
+    metadata.hasProxy = Boolean(payload.proxy)
+  } else if (
+    (type === "browser.act" || type === "browser.act-at") &&
+    typeof payload.action === "string"
+  ) {
     metadata.action = payload.action
   } else if (type === "browser.files.set" || type === "browser.filechooser.set") {
     metadata.fileCount = Array.isArray(payload.paths) ? payload.paths.length : 0
@@ -175,6 +208,7 @@ const PAGE_ADDRESSABLE_OPS = new Set([
   "browser.navigate",
   "browser.snapshot",
   "browser.act",
+  "browser.act-at",
   "browser.press-key",
   "browser.scroll",
   "browser.evaluate",
@@ -182,6 +216,7 @@ const PAGE_ADDRESSABLE_OPS = new Set([
   "browser.recording.ref",
   "browser.console",
   "browser.network",
+  "browser.network.request",
   "browser.back",
   "browser.forward",
   "browser.reload",
@@ -228,9 +263,16 @@ export function createDispatcher(browser, supervisor, media, eventJournal) {
     "browser.snapshot": ({ sessionId, options }) => browser.snapshot(sessionId, options),
     "browser.act": ({ sessionId, ref, action, args }) =>
       browser.act(sessionId, ref, action, args ?? {}),
+    "browser.act-at": ({ sessionId, x, y, action, button, modifiers }) =>
+      browser.actAt(sessionId, { x, y, action, button, modifiers }),
     "browser.press-key": ({ sessionId, key, ref }) => browser.pressKey(sessionId, key, ref),
     "browser.scroll": ({ sessionId, ...args }) => browser.scroll(sessionId, args),
-    "browser.evaluate": ({ sessionId, expression }) => browser.evaluate(sessionId, expression),
+    "browser.evaluate": ({ sessionId, expression, credentialFillApproved }) =>
+      browser.evaluate(
+        sessionId,
+        expression,
+        credentialFillApproved === true ? { credentialFillApproved: true } : undefined
+      ),
     "browser.recording.control": ({ sessionId, action }) =>
       browser.recordingControl(sessionId, action),
     "browser.recording.ref": ({ sessionId, selector }) =>
@@ -430,7 +472,14 @@ export class MediaLatestStore {
     if (state.publish) return state.publish
     state.publish = (bytes) => {
       if (state.released || this.closed || this.sessions.get(sessionId) !== state) return
-      state.frame = { sequence: ++this.sequence, bytes: Buffer.from(bytes) }
+      // `encodeMediaFrame` produces a freshly allocated immutable Buffer per frame;
+      // avoid a redundant full-frame copy on the hot 60 FPS publish path.
+      const frameBytes = Buffer.isBuffer(bytes)
+        ? bytes
+        : ArrayBuffer.isView(bytes)
+          ? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+          : Buffer.from(bytes)
+      state.frame = { sequence: ++this.sequence, bytes: frameBytes }
       for (const wake of [...state.waiters]) wake()
     }
     return state.publish
@@ -507,17 +556,34 @@ export function createRuntimeServer({
     const url = new URL(request.url, "http://runtime.invalid")
     try {
       if (request.method === "GET" && url.pathname === "/v1/health") {
+        const warmPool =
+          typeof browserService.warmPoolStats === "function"
+            ? browserService.warmPoolStats()
+            : undefined
         json(response, 200, {
           version: PRIVATE_PROTOCOL_VERSION,
           status: "ready",
           browser: "ready",
           supervisor: supervisor ? "ready" : "absent",
           ...(browserService.mode === "local" ? { mode: "local" } : {}),
+          ...(warmPool && warmPool.maxSize > 0 ? { warmPool } : {}),
         })
         return
       }
       if (request.method === "GET" && url.pathname === "/v1/events") {
         const after = Number(url.searchParams.get("after") ?? 0)
+        const requestedWait = Number(url.searchParams.get("waitMs") ?? 0)
+        const waitMs = Number.isFinite(requestedWait)
+          ? Math.max(0, Math.min(MAX_MEDIA_WAIT_MS, requestedWait))
+          : 0
+        if (waitMs > 0 && typeof eventJournal.waitAfter === "function") {
+          const abandoned = new AbortController()
+          response.on("close", () => abandoned.abort())
+          const events = await eventJournal.waitAfter(after, waitMs, abandoned.signal)
+          if (response.destroyed) return
+          json(response, 200, protocolEnvelope("events", events))
+          return
+        }
         json(response, 200, protocolEnvelope("events", eventJournal.after(after)))
         return
       }
@@ -580,6 +646,7 @@ export function createRuntimeServer({
       if (!closing) {
         closing = (async () => {
           media.clear()
+          eventJournal.close?.()
           try {
             await browserService.closeAll()
             await supervisor?.killAll()

@@ -24,9 +24,10 @@
 
 import type { BrowserSnapshot, SnapshotOptions } from "@/lib/browser/protocol"
 
-/** Cache-relevant part of {@link SnapshotOptions}: `includeText` changes the tree. */
+/** Cache-relevant part of {@link SnapshotOptions}: `includeText` and `viewportOnly` change the tree. */
 export function snapshotCacheKey(opts?: SnapshotOptions): string {
-  return opts?.includeText ? "text" : "plain"
+  const base = opts?.includeText ? "text" : "plain"
+  return opts?.viewportOnly ? `${base}:vp` : base
 }
 
 export interface SnapshotCacheStats {

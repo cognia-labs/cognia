@@ -30,10 +30,16 @@ export type {
   ConsoleEntry,
   EvaluateResult,
   NetworkEntry,
+  SnapshotClipped,
   SnapshotNode,
   SnapshotOptions,
   TrustTier,
 } from "@cognia/plugin-contract/lib/browser/protocol"
+export {
+  diffSnapshotYaml,
+  formatSnapshotYaml,
+  type SnapshotDiffResult,
+} from "@cognia/plugin-sdk/api/browser"
 
 export const BROWSER_EVENTS = {
   /** Emitted when the user clicks an element in select mode. */

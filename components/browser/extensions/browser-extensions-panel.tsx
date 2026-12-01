@@ -10,7 +10,7 @@ import {
   Trash2Icon,
 } from "lucide-react"
 import { useTranslations } from "next-intl"
-import { useCallback, useEffect, useState, type FormEvent } from "react"
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { toast } from "sonner"
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -42,6 +42,7 @@ import {
   setExtensionEnabled,
   updateExtension,
   browserExtensionErrorCode,
+  parsePermissionExpansionPending,
   type BrowserExtension,
   type PendingExtensionInstall,
 } from "@/lib/browser/extensions-client"
@@ -104,10 +105,18 @@ export function BrowserExtensionsPanel({
     kind: "webstore" | "crx" | "unpacked"
     install: PendingExtensionInstall
   } | null>(null)
+  const [pendingToggles, setPendingToggles] = useState<Record<string, boolean>>({})
+  const [applyingBatch, setApplyingBatch] = useState(false)
   const [unsupportedByHost, setUnsupportedByHost] = useState(false)
+  const refreshCancelRef = useRef<(() => void) | null>(null)
 
   const refresh = useCallback(() => {
+    refreshCancelRef.current?.()
     let current = true
+    const cancel = () => {
+      current = false
+    }
+    refreshCancelRef.current = cancel
     listExtensions()
       .then((next) => {
         if (!current) return
@@ -117,12 +126,16 @@ export function BrowserExtensionsPanel({
       .catch(() => {
         if (current) setLoadFailed(true)
       })
-    return () => {
-      current = false
-    }
+    return cancel
   }, [])
 
-  useEffect(() => refresh(), [refresh])
+  useEffect(() => {
+    const cancel = refresh()
+    return () => {
+      cancel()
+      if (refreshCancelRef.current === cancel) refreshCancelRef.current = null
+    }
+  }, [refresh])
 
   useEffect(() => {
     let disposed = false
@@ -226,23 +239,65 @@ export function BrowserExtensionsPanel({
     }
   }
 
-  const toggle = (extension: BrowserExtension, enabled: boolean) =>
+  const toggle = (extension: BrowserExtension, enabled: boolean) => {
+    // When a live local Chromium session is active, batch toggle changes behind
+    // an explicit "Apply & restart" banner so flipping multiple switches does
+    // not restart Chromium on every single click.
+    if (sessionId) {
+      setPendingToggles((current) => {
+        if (extension.enabled === enabled) {
+          const rest = { ...current }
+          delete rest[extension.id]
+          return rest
+        }
+        return { ...current, [extension.id]: enabled }
+      })
+      return
+    }
     void withExtension(extension, () => setExtensionEnabled(extension.id, enabled))
+  }
+
+  const applyPendingToggles = async () => {
+    const entries = Object.entries(pendingToggles)
+    if (entries.length === 0 || applyingBatch || busy) return
+    setApplyingBatch(true)
+    try {
+      for (const [id, enabled] of entries) {
+        const next = await setExtensionEnabled(id, enabled)
+        upsert(next)
+      }
+      setPendingToggles({})
+    } catch (error) {
+      reportError(error)
+    } finally {
+      setApplyingBatch(false)
+    }
+  }
 
   const update = (extension: BrowserExtension, version: string) =>
-    void withExtension(
-      extension,
-      async () => {
+    void (async () => {
+      if (busy) return
+      setBusy({ id: extension.id })
+      try {
         const next = await updateExtension(extension.id)
+        upsert(next)
         setUpdates((current) => {
           const rest = { ...current }
           delete rest[extension.id]
           return rest
         })
-        return next
-      },
-      t("updated", { name: extension.name, version })
-    )
+        toast.success(t("updated", { name: extension.name, version }))
+      } catch (error) {
+        const expanded = parsePermissionExpansionPending(error)
+        if (expanded) {
+          setPendingInstall({ kind: "webstore", install: expanded })
+        } else {
+          reportError(error)
+        }
+      } finally {
+        setBusy(null)
+      }
+    })()
 
   const confirmRemove = () => {
     const target = pendingRemove
@@ -368,6 +423,31 @@ export function BrowserExtensionsPanel({
         </div>
       )}
 
+      {!effectiveInert && Object.keys(pendingToggles).length > 0 && (
+        <Alert
+          data-testid="browser-extensions-pending-restart"
+          className="flex flex-wrap items-center justify-between gap-2"
+        >
+          <AlertDescription className="text-sm">
+            {t("pendingChanges", { count: Object.keys(pendingToggles).length })}
+          </AlertDescription>
+          <div className="flex items-center gap-2">
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={applyingBatch}
+              onClick={() => setPendingToggles({})}
+            >
+              {t("discard")}
+            </Button>
+            <Button size="sm" disabled={applyingBatch} onClick={() => void applyPendingToggles()}>
+              {applyingBatch ? <Spinner /> : null}
+              {t("applyAndRestart")}
+            </Button>
+          </div>
+        </Alert>
+      )}
+
       {loadFailed ? (
         <div role="alert" className="flex items-center justify-between gap-2 text-sm">
           <span className="text-destructive">{t("loadFailed")}</span>
@@ -422,10 +502,18 @@ export function BrowserExtensionsPanel({
                     </div>
                   </div>
                   <Switch
-                    checked={extension.enabled}
-                    disabled={effectiveInert || rowBusy}
+                    checked={
+                      extension.id in pendingToggles
+                        ? pendingToggles[extension.id]
+                        : extension.enabled
+                    }
+                    disabled={effectiveInert || rowBusy || applyingBatch}
                     aria-label={
-                      extension.enabled
+                      (
+                        extension.id in pendingToggles
+                          ? pendingToggles[extension.id]
+                          : extension.enabled
+                      )
                         ? t("disable", { name: extension.name })
                         : t("enable", { name: extension.name })
                     }

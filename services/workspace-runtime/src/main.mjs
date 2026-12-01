@@ -28,14 +28,27 @@ function positiveInteger(name, fallback) {
   return value
 }
 
+function nonNegativeInteger(name, fallback) {
+  const raw = process.env[name]
+  if (raw == null || raw === "") return fallback
+  const value = Number(raw)
+  if (!Number.isSafeInteger(value) || value < 0)
+    throw new Error(`${name} must be a non-negative integer`)
+  return value
+}
+
 if (secret.length < 32) throw new Error("COGNIA_WORKSPACE_RUNTIME_SECRET must be at least 32 chars")
 
 const overlayScript = await fs.readFile(overlayPath, "utf8")
+const automationCorePath = path.join(path.dirname(overlayPath), "automation-core.injected.js")
+const automationCoreScript = await fs.readFile(automationCorePath, "utf8").catch(() => "")
 const fileBridge = new WorkspaceFileBridge({ workspaceRoot })
 const eventJournal = new RuntimeEventJournal()
+const warmPoolSize = nonNegativeInteger("COGNIA_BROWSER_WARM_POOL_SIZE", 0)
 const browserService = new RemoteChromiumService({
   chromium,
   overlayScript,
+  automationCoreScript,
   workspaceRoot,
   profilesRoot,
   fileBridge,
@@ -45,6 +58,8 @@ const browserService = new RemoteChromiumService({
   maxPages: positiveInteger("COGNIA_BROWSER_MAX_PAGES", 8),
   idleTimeoutMs: positiveInteger("COGNIA_BROWSER_IDLE_TIMEOUT_MS", 30 * 60 * 1000),
   maxLifetimeMs: positiveInteger("COGNIA_BROWSER_MAX_LIFETIME_MS", 8 * 60 * 60 * 1000),
+  warmPoolSize,
+  warmPoolTtlMs: positiveInteger("COGNIA_BROWSER_WARM_POOL_TTL_MS", 5 * 60 * 1000),
 })
 const supervisor = new AgentSupervisor({
   workspaceRoot,
@@ -52,6 +67,9 @@ const supervisor = new AgentSupervisor({
 })
 const runtime = createRuntimeServer({ secret, browserService, supervisor, eventJournal })
 const address = await runtime.listen(port, host)
+if (warmPoolSize > 0) {
+  void browserService.prewarmDefault().catch(() => undefined)
+}
 process.stdout.write(`${JSON.stringify({ type: "ready", address })}\n`)
 
 let closing = false

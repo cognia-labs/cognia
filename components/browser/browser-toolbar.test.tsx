@@ -18,6 +18,7 @@ import {
   COMPACT_TOOLBAR_PX,
   WIDE_TOOLBAR_PX,
   addressDisplayParts,
+  quantizeToolbarWidth,
   toolbarTier,
 } from "./browser-toolbar"
 
@@ -56,6 +57,18 @@ describe("toolbarTier", () => {
     expect(toolbarTier(WIDE_TOOLBAR_PX - 1)).toBe("medium")
     expect(toolbarTier(COMPACT_TOOLBAR_PX)).toBe("medium")
     expect(toolbarTier(COMPACT_TOOLBAR_PX - 1)).toBe("compact")
+  })
+
+  it("quantizes widths to tier boundaries without changing tier mapping", () => {
+    expect(quantizeToolbarWidth(0)).toBe(0)
+    expect(quantizeToolbarWidth(900)).toBe(WIDE_TOOLBAR_PX)
+    expect(quantizeToolbarWidth(WIDE_TOOLBAR_PX)).toBe(WIDE_TOOLBAR_PX)
+    expect(quantizeToolbarWidth(600)).toBe(COMPACT_TOOLBAR_PX)
+    expect(quantizeToolbarWidth(COMPACT_TOOLBAR_PX)).toBe(COMPACT_TOOLBAR_PX)
+    expect(quantizeToolbarWidth(320)).toBe(COMPACT_TOOLBAR_PX - 1)
+    for (const width of [0, 300, 459, 460, 550, 679, 680, 900]) {
+      expect(toolbarTier(quantizeToolbarWidth(width))).toBe(toolbarTier(width))
+    }
   })
 })
 

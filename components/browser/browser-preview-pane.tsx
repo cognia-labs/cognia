@@ -39,6 +39,7 @@ import { BrowserAutofillPrompt } from "@/components/browser/vault/browser-autofi
 import {
   BrowserToolbar,
   addressDisplayParts,
+  quantizeToolbarWidth,
   toolbarTier,
 } from "@/components/browser/browser-toolbar"
 import { BrowserToolsDock } from "@/components/browser/browser-tools-dock"
@@ -506,7 +507,7 @@ export function BrowserPreviewPane({
     useElementSelection({ enabled: owned })
   const { sendScreenshot, sendText } = useSelectionToChat()
   const { driver, lastAction } = useBrowserAgentActivity()
-  const toolbarWidth = useElementWidth(toolbarRef)
+  const toolbarWidth = useElementWidth(toolbarRef, undefined, quantizeToolbarWidth)
 
   useEffect(() => {
     committedUrlRef.current = committedUrl

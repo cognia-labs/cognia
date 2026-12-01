@@ -30,6 +30,11 @@ export async function startLocalRuntime({
   serviceOptions = {},
 }) {
   const overlayScript = await fs.readFile(config.overlayPath, "utf8")
+  const automationCorePath = path.join(
+    path.dirname(config.overlayPath),
+    "automation-core.injected.js"
+  )
+  const automationCoreScript = await fs.readFile(automationCorePath, "utf8").catch(() => "")
   await fs.mkdir(config.profilesRoot, { recursive: true, mode: 0o700 })
   await resetStagingRoot(config.stagingRoot)
   const eventJournal = new RuntimeEventJournal()
@@ -37,6 +42,7 @@ export async function startLocalRuntime({
     chromium,
     devices,
     overlayScript,
+    automationCoreScript,
     profilesRoot: config.profilesRoot,
     stagingRoot: config.stagingRoot,
     mode: "local",

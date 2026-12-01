@@ -21,7 +21,7 @@
 //! the password vault (`passwords::stash_pending`) and only a pending id
 //! reaches the renderer.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -90,6 +90,7 @@ pub struct LocalBrowserState {
     frame_cleanup: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     events: Mutex<Option<StopHandle>>,
     sessions: Mutex<HashMap<String, LocalSession>>,
+    destroy_hooked_windows: Mutex<HashSet<String>>,
 }
 
 #[derive(Clone, Debug)]
@@ -169,6 +170,29 @@ impl LocalBrowserState {
 
     fn take_sessions(&self) -> Vec<(String, LocalSession)> {
         self.sessions.lock().drain().collect()
+    }
+
+    fn record_destroy_hook(&self, window_label: &str) -> bool {
+        self.destroy_hooked_windows
+            .lock()
+            .insert(window_label.to_owned())
+    }
+
+    fn take_document_viewer_sessions_for_window(&self, window_label: &str) -> Vec<String> {
+        self.destroy_hooked_windows.lock().remove(window_label);
+        let mut sessions = self.sessions.lock();
+        let ids: Vec<String> = sessions
+            .iter()
+            .filter(|(_, session)| {
+                session.purpose == Some(SessionPurpose::DocumentViewer)
+                    && session.creator_window == window_label
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &ids {
+            sessions.remove(id);
+        }
+        ids
     }
 
     fn authorize_session(
@@ -538,6 +562,29 @@ fn managed_info_from(
     }
 }
 
+/// Extract the TCP port from a runtime base URL (e.g. `http://127.0.0.1:43210`).
+fn endpoint_port(base_url: &str) -> Option<u16> {
+    url::Url::parse(base_url).ok()?.port()
+}
+
+/// PID and listening port of Cognia's local browser runtime, if currently running.
+/// Used by local dev-server discovery so Cognia's own runtime is never surfaced
+/// as a user dev server.
+pub(crate) fn runtime_pid_and_port(app: &AppHandle) -> (Option<u32>, Option<u16>) {
+    let Some(state) = app.try_state::<LocalBrowserState>() else {
+        return (None, None);
+    };
+    let Some(core) = state.core.lock().clone() else {
+        return (None, None);
+    };
+    let pid = core.supervisor.pid();
+    let port = match core.supervisor.phase() {
+        supervisor::Phase::Running(endpoint) => endpoint_port(&endpoint.base_url),
+        _ => None,
+    };
+    (pid, port)
+}
+
 /// Snapshot for the managed-process registry: `None` when the runtime was
 /// never built or is stopped. Never holds a lock across an `.await`.
 pub(crate) async fn managed_snapshot(app: &AppHandle) -> Option<LocalBrowserManagedInfo> {
@@ -871,9 +918,16 @@ fn not_allowed(op: &str) -> String {
 #[tauri::command]
 pub async fn browser_local_status(
     app: AppHandle,
-    state: State<'_, LocalBrowserState>,
+    _state: State<'_, LocalBrowserState>,
 ) -> Result<LocalBrowserStatus, String> {
-    Ok(status(&app, state.inner()))
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app
+            .try_state::<LocalBrowserState>()
+            .ok_or_else(|| "local_browser_unavailable: state is not managed".to_string())?;
+        Ok(status(&app, state.inner()))
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -968,7 +1022,42 @@ pub async fn browser_local_rpc(
     if !bridge::is_renderer_op(&op) {
         return Err(not_allowed(&op));
     }
-    call(&app, state.inner(), &op, payload, window.label()).await
+    let is_doc_viewer_create = op == "browser.session.create"
+        && matches!(
+            document_viewer::session_purpose(&payload),
+            Ok(Some(SessionPurpose::DocumentViewer))
+        );
+    let result = call(&app, state.inner(), &op, payload, window.label()).await;
+    if result.is_ok() && is_doc_viewer_create && state.record_destroy_hook(window.label()) {
+        let hook_app = app.clone();
+        let hook_label = window.label().to_owned();
+        window.on_window_event(move |event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                let Some(state) = hook_app.try_state::<LocalBrowserState>() else {
+                    return;
+                };
+                let ids = state.take_document_viewer_sessions_for_window(&hook_label);
+                if ids.is_empty() {
+                    return;
+                }
+                for id in &ids {
+                    state.stop_frames(id);
+                }
+                let Some(core) = state.core.lock().clone() else {
+                    return;
+                };
+                tauri::async_runtime::spawn(async move {
+                    for id in ids {
+                        let _ = core
+                            .transport
+                            .control("browser.session.close", json!({ "sessionId": id }))
+                            .await;
+                    }
+                });
+            }
+        });
+    }
+    result
 }
 
 async fn begin_frame_subscription<T: RuntimeTransport + Clone + Send + Sync + 'static>(
@@ -1645,5 +1734,29 @@ mod tests {
         sessions.sort();
         assert_eq!(sessions, vec!["s1", "s2"]);
         assert!(state.take_sessions().is_empty());
+    }
+
+    #[test]
+    fn endpoint_port_and_window_destroy_hooks_clean_up_document_viewers() {
+        assert_eq!(endpoint_port("http://127.0.0.1:43210"), Some(43210));
+        assert_eq!(endpoint_port("http://[::1]:5555"), Some(5555));
+        assert_eq!(endpoint_port("not-a-url"), None);
+
+        let state = LocalBrowserState::default();
+        assert!(state.record_destroy_hook("document-dock"));
+        assert!(!state.record_destroy_hook("document-dock"));
+        state.sessions.lock().insert(
+            "doc-1".into(),
+            test_session(Some(SessionPurpose::DocumentViewer)),
+        );
+        state
+            .sessions
+            .lock()
+            .insert("ordinary".into(), test_session(None));
+        let taken = state.take_document_viewer_sessions_for_window("document-dock");
+        assert_eq!(taken, vec!["doc-1"]);
+        // Ordinary sessions remain untouched; hook registration cleared for reuse.
+        assert!(state.sessions.lock().contains_key("ordinary"));
+        assert!(state.record_destroy_hook("document-dock"));
     }
 }

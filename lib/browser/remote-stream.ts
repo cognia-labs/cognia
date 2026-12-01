@@ -1,6 +1,8 @@
+export type RemoteBrowserCodec = "jpeg" | "webp" | "h264"
+
 export interface RemoteBrowserFrame {
   version: 1
-  codec: "jpeg"
+  codec: RemoteBrowserCodec
   sequence: number
   width: number
   height: number
@@ -18,26 +20,36 @@ export type RemoteBrowserConnectionState =
   "connecting" | "connected" | "reconnecting" | "offline" | "failed"
 
 const FRAME_HEADER_BYTES = 24
+const CODEC_BY_ID: Record<number, RemoteBrowserCodec> = {
+  1: "jpeg",
+  2: "webp",
+  3: "h264",
+}
 
-export function decodeRemoteBrowserFrame(buffer: ArrayBuffer): RemoteBrowserFrame {
-  if (buffer.byteLength < FRAME_HEADER_BYTES) throw new Error("remote browser frame is truncated")
-  const view = new DataView(buffer)
+export function decodeRemoteBrowserFrameBytes(bytes: Uint8Array): RemoteBrowserFrame {
+  if (bytes.byteLength < FRAME_HEADER_BYTES) throw new Error("remote browser frame is truncated")
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   if (view.getUint8(0) !== 1) throw new Error("unsupported remote browser frame version")
-  if (view.getUint8(1) !== 1) throw new Error("unsupported remote browser frame codec")
+  const codec = CODEC_BY_ID[view.getUint8(1)]
+  if (!codec) throw new Error("unsupported remote browser frame codec")
   const headerBytes = view.getUint16(2)
   const payloadBytes = view.getUint32(20)
-  if (headerBytes !== FRAME_HEADER_BYTES || buffer.byteLength !== headerBytes + payloadBytes) {
+  if (headerBytes !== FRAME_HEADER_BYTES || bytes.byteLength !== headerBytes + payloadBytes) {
     throw new Error("invalid remote browser frame length")
   }
   return {
     version: 1,
-    codec: "jpeg",
+    codec,
     sequence: view.getUint32(4),
     width: view.getUint16(8),
     height: view.getUint16(10),
     timestamp: Number(view.getBigUint64(12)),
-    jpeg: new Uint8Array(buffer, headerBytes, payloadBytes),
+    jpeg: bytes.subarray(headerBytes, headerBytes + payloadBytes),
   }
+}
+
+export function decodeRemoteBrowserFrame(buffer: ArrayBuffer): RemoteBrowserFrame {
+  return decodeRemoteBrowserFrameBytes(new Uint8Array(buffer))
 }
 
 /**
@@ -93,6 +105,7 @@ export interface RemoteBrowserStreamOptions {
   createSocket?: (url: string) => WebSocket
   onFrame?: (frame: RemoteBrowserFrame) => void
   onLease?: (lease: RemoteBrowserLease | null) => void
+  onViewers?: (viewerCount: number) => void
   onEvent?: (event: Record<string, unknown>) => void
   onState?: (state: RemoteBrowserConnectionState) => void
   onError?: (code: string) => void
@@ -160,14 +173,34 @@ export class RemoteBrowserStream {
       const envelope = JSON.parse(data) as {
         version?: number
         type?: string
-        payload?: { code?: string; lease?: RemoteBrowserLease }
+        payload?: {
+          code?: string
+          lease?: RemoteBrowserLease
+          viewerCount?: number
+          kind?: string
+        }
       }
       if (envelope.version !== 1) return
-      if (envelope.type === "result" && envelope.payload?.lease) {
+      if (envelope.type === "connected") {
+        if (envelope.payload?.lease !== undefined) {
+          this.lease = envelope.payload.lease ?? null
+          this.options.onLease?.(this.lease)
+        }
+        if (typeof envelope.payload?.viewerCount === "number") {
+          this.options.onViewers?.(envelope.payload.viewerCount)
+        }
+      } else if (envelope.type === "result" && envelope.payload?.lease) {
         this.lease = envelope.payload.lease
         this.options.onLease?.(this.lease)
       } else if (envelope.type === "event") {
-        this.options.onEvent?.(envelope.payload as Record<string, unknown>)
+        const eventPayload = envelope.payload as Record<string, unknown>
+        if (
+          eventPayload?.kind === "viewers.changed" &&
+          typeof eventPayload.viewerCount === "number"
+        ) {
+          this.options.onViewers?.(eventPayload.viewerCount)
+        }
+        this.options.onEvent?.(eventPayload)
       } else if (envelope.type === "error") {
         if (envelope.payload?.code === "browser_stale_lease") {
           this.lease = null
@@ -181,6 +214,9 @@ export class RemoteBrowserStream {
   }
 
   private sendEnvelope(type: string, payload: Record<string, unknown>): void {
-    this.socket?.send(JSON.stringify({ version: 1, type, payload }))
+    const socket = this.socket
+    if (!socket) return
+    if (typeof socket.readyState === "number" && socket.readyState !== 1) return
+    socket.send(JSON.stringify({ version: 1, type, payload }))
   }
 }

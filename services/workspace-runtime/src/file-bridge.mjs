@@ -79,6 +79,36 @@ export class WorkspaceFileBridge {
     return this.publicDownload(record)
   }
 
+  /**
+   * Quarantine a completed browser download directly from Playwright's temp path
+   * without buffering up to 250 MiB in Node.js heap memory.
+   */
+  async quarantineDownloadFromPath(sessionId, suggestedName, sourcePath) {
+    await this.ready
+    const stat = await fs.stat(sourcePath)
+    if (!stat.isFile()) throw new Error("download path is not a file")
+    if (stat.size > this.maxDownloadFileBytes) throw new Error("download file is too large")
+    const currentBytes = this.listDownloads(sessionId).reduce((sum, item) => sum + item.size, 0)
+    if (currentBytes + stat.size > this.maxSessionDownloadBytes) {
+      throw new Error("session download quota exceeded")
+    }
+    const id = crypto.randomUUID()
+    const filename = safeFilename(suggestedName)
+    const quarantinePath = path.join(this.quarantineRoot, `${id}-${filename}`)
+    await fs.copyFile(sourcePath, quarantinePath, fs.constants.COPYFILE_EXCL)
+    await fs.chmod(quarantinePath, 0o600)
+    const record = {
+      id,
+      sessionId,
+      filename,
+      size: stat.size,
+      state: "quarantined",
+      quarantinePath,
+    }
+    this.downloads.set(id, record)
+    return this.publicDownload(record)
+  }
+
   listDownloads(sessionId) {
     return [...this.downloads.values()]
       .filter((item) => item.sessionId === sessionId)

@@ -210,7 +210,15 @@ registerNodeExecutor({
       })
     } else {
       if (!ref) throw nonRetryable(`action.browser.act: '${action}' requires 'ref'`)
-      result = await engine.act(ref, action, value === undefined ? {} : { value })
+      // Both the overlay (`overlay.injected.js`) and the Chromium runtime read
+      // `args.text` for `fill`/`type` and `args.value` for `select`.
+      const actArgs =
+        value === undefined
+          ? {}
+          : action === "fill" || action === "type"
+            ? { text: value }
+            : { value }
+      result = await engine.act(ref, action, actArgs)
     }
 
     return { output: { url, action, ref, ...actionResultOutput(result) } }
@@ -247,7 +255,7 @@ registerNodeExecutor({
         value = secret
       }
 
-      const result = await engine.act(ref, "fill", { value })
+      const result = await engine.act(ref, "fill", { text: value })
       // Ordered and non-transactional, like the agent tool it mirrors: report
       // where it stopped rather than pretending the form is in a known state.
       if (result && result.ok === false) {

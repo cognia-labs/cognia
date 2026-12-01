@@ -34,6 +34,8 @@ const STREAM_TIMEOUT: Duration = Duration::from_secs(2);
 /// the pane without waiting for the poller's next tick; a runtime that predates
 /// the parameter ignores it and answers at once.
 const MEDIA_WAIT_MS: u64 = 500;
+/// How long an event journal poll waits for a new event before answering `[]`.
+const EVENTS_WAIT_MS: u64 = 500;
 
 /// Where the running service listens and the bearer secret it accepts.
 ///
@@ -172,6 +174,10 @@ fn media_path(session_id: &str, after: u64) -> String {
     )
 }
 
+fn events_path(after: u64) -> String {
+    format!("/v1/events?after={after}&waitMs={EVENTS_WAIT_MS}")
+}
+
 /// Percent-encode one path segment (RFC 3986 unreserved characters pass).
 fn percent_encode_segment(segment: &str) -> String {
     let mut out = String::with_capacity(segment.len());
@@ -296,7 +302,7 @@ impl RuntimeClient {
     ) -> Result<Vec<Value>, ClientError> {
         let response = self
             .http
-            .get(Self::url(endpoint, &format!("/v1/events?after={after}")))
+            .get(Self::url(endpoint, &events_path(after)))
             .bearer_auth(&endpoint.secret)
             .timeout(POLL_TIMEOUT)
             .send()
@@ -408,6 +414,7 @@ mod tests {
             media_path("a/b c", 0),
             "/v1/media/a%2Fb%20c?after=0&waitMs=500"
         );
+        assert_eq!(events_path(9), "/v1/events?after=9&waitMs=500");
     }
 
     #[test]
@@ -539,6 +546,7 @@ mod tests {
         Mock::given(method("GET"))
             .and(path("/v1/events"))
             .and(query_param("after", "2"))
+            .and(query_param("waitMs", "500"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "version": 1,
                 "type": "events",

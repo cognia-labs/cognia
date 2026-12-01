@@ -46,6 +46,18 @@ export function toolbarTier(width: number): BrowserToolbarTier {
 }
 
 /**
+ * Quantize raw ResizeObserver pixel widths to the toolbar's tier boundaries so
+ * dragging a splitter inside one tier does not re-render the toolbar on every
+ * animation frame.
+ */
+export function quantizeToolbarWidth(width: number): number {
+  if (width === 0) return 0
+  if (width >= WIDE_TOOLBAR_PX) return WIDE_TOOLBAR_PX
+  if (width >= COMPACT_TOOLBAR_PX) return COMPACT_TOOLBAR_PX
+  return COMPACT_TOOLBAR_PX - 1
+}
+
+/**
  * The address bar's read-mode form: scheme (carried by the lock / globe icon),
  * a leading `www.` and a bare trailing slash are dropped, so what survives
  * end-truncation in a narrow rail is the host — not `https://www.exam…`. The
@@ -126,7 +138,7 @@ export function BrowserToolbar({
   collapsedActive = false,
 }: BrowserToolbarProps) {
   const t = useTranslations("browser")
-  const tier = toolbarTier(useElementWidth(toolbarRef))
+  const tier = toolbarTier(useElementWidth(toolbarRef, undefined, quantizeToolbarWidth))
   // Editing always wins over the read-mode paint, whatever the caller passes:
   // `onFocus` selects the whole address, and a live selection under a
   // `text-transparent` input is exactly the case where the browser paints the

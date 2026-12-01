@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 
-import { DomainBlockedError, NetworkPolicy } from "./network-policy.mjs"
+import { DomainBlockedError, NetworkPolicy, isBlockedAddress } from "./network-policy.mjs"
 
 const publicDns = async () => ["93.184.216.34"]
 
@@ -98,4 +98,96 @@ test("local policy opens file:// and extension pages only when allowed", async (
     () => policy.authorizeRedirect("https://a.example", "data:text/html,hi"),
     (error) => error.code === "url_scheme_blocked"
   )
+})
+
+test("blocks IPv4-mapped IPv6, NAT64, compatible, and expanded loopback addresses", async () => {
+  for (const address of [
+    "::ffff:127.0.0.1",
+    "::ffff:169.254.169.254",
+    "::ffff:10.0.0.1",
+    "::ffff:7f00:1",
+    "::127.0.0.1",
+    "0:0:0:0:0:0:0:1",
+    "64:ff9b::127.0.0.1",
+    "64:ff9b::169.254.169.254",
+  ]) {
+    assert.equal(isBlockedAddress(address), true, `expected ${address} to be blocked`)
+    const policy = new NetworkPolicy({ resolve: async () => [address] })
+    await assert.rejects(
+      () => policy.authorize("https://example.com", ["example.com"]),
+      (error) => error.code === "network_address_blocked"
+    )
+  }
+  assert.equal(isBlockedAddress("::ffff:93.184.216.34"), false)
+})
+
+test("grants match subdomains and cache DNS resolutions within TTL", async () => {
+  let lookups = 0
+  let nowMs = 1_000
+  const policy = new NetworkPolicy({
+    resolve: async () => {
+      lookups += 1
+      return ["93.184.216.34"]
+    },
+    now: () => nowMs,
+    cacheTtlMs: 30_000,
+  })
+  await assert.doesNotReject(() => policy.authorize("https://api.example.com/v1", ["example.com"]))
+  await assert.doesNotReject(() => policy.authorize("https://api.example.com/v2", ["example.com"]))
+  assert.equal(lookups, 1)
+  nowMs += 31_000
+  await assert.doesNotReject(() => policy.authorize("https://api.example.com/v3", ["example.com"]))
+  assert.equal(lookups, 2)
+  await assert.rejects(
+    () => policy.authorize("https://evil-example.com", ["example.com"]),
+    (error) => error.code === "domain_blocked"
+  )
+})
+
+test("normalizeProxyConfig validates schemes, extracts inline auth, redacts secrets, and blocks metadata endpoints", async () => {
+  const { normalizeProxyConfig, redactProxyConfig } = await import("./network-policy.mjs")
+  assert.equal(normalizeProxyConfig(null), null)
+  assert.equal(normalizeProxyConfig(""), null)
+
+  const fromUrl = normalizeProxyConfig("http://alice:s3cr3t@proxy.corp.example:8080")
+  assert.deepEqual(fromUrl, {
+    server: "http://proxy.corp.example:8080",
+    username: "alice",
+    password: "s3cr3t",
+  })
+  assert.deepEqual(redactProxyConfig(fromUrl), { server: "http://proxy.corp.example:8080" })
+
+  const fromObj = normalizeProxyConfig({
+    server: "socks5h://10.0.0.5:1080",
+    bypass: "localhost,.internal",
+    username: "u",
+    password: "p",
+  })
+  assert.deepEqual(fromObj, {
+    server: "socks5h://10.0.0.5:1080",
+    bypass: "localhost,.internal",
+    username: "u",
+    password: "p",
+  })
+  assert.deepEqual(redactProxyConfig(fromObj), {
+    server: "socks5h://10.0.0.5:1080",
+    bypass: "localhost,.internal",
+  })
+
+  for (const bad of [
+    "ftp://proxy.example:21",
+    "http://169.254.169.254:80",
+    "http://100.100.100.200:80",
+    "http://metadata.google.internal:80",
+    "http://[fe80::1]:8080",
+    "http://0.0.0.0:8080",
+    { server: "not-a-url" },
+    { server: "http://proxy.example:8080", bypass: "bad\nline" },
+  ]) {
+    assert.throws(
+      () => normalizeProxyConfig(bad),
+      (error) => error.code === "browser_proxy_invalid",
+      `expected ${JSON.stringify(bad)} to be rejected`
+    )
+  }
 })

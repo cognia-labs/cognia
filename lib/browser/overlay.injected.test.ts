@@ -1491,6 +1491,58 @@ describe("push channels (ADR-0127)", () => {
       observer.mockRestore()
     }
   })
+
+  it("skips timer patching, window.open hijacking, and same-origin iframe duplication under runtimeDiagnostics", () => {
+    delete (window as unknown as Record<string, unknown>).__cogniaNavPlumbingInstalled
+    const origOpen = window.open
+    const origSetTimeout = window.setTimeout
+    const origRaf = window.requestAnimationFrame
+    ;(window as unknown as Record<string, unknown>).__cogniaRuntimeDiagnostics = true
+    try {
+      const api = install() as unknown as {
+        snapshot: (opts?: Record<string, unknown>) => {
+          nodes: Array<{ name: string; frame?: boolean }>
+        }
+      }
+      expect(window.open).toBe(origOpen)
+      expect(window.setTimeout).toBe(origSetTimeout)
+      expect(window.requestAnimationFrame).toBe(origRaf)
+
+      document.body.innerHTML = `<button>Outer</button><iframe id="child"></iframe>`
+      const iframe = document.getElementById("child") as HTMLIFrameElement
+      const childDoc = document.implementation.createHTMLDocument("child")
+      childDoc.body.innerHTML = `<button>Inner</button>`
+      Object.defineProperty(iframe, "contentDocument", { value: childDoc, configurable: true })
+
+      // Under runtimeDiagnostics, Chromium walks page.frames() itself so buildSnapshot skips same-origin iframes.
+      const snap = api.snapshot()
+      expect(snap.nodes.map((n) => n.name)).toEqual(["Outer"])
+      expect(document.querySelector("button")?.getAttribute("data-cognia-ref")).toMatch(/^e\d+$/)
+    } finally {
+      delete (window as unknown as Record<string, unknown>).__cogniaRuntimeDiagnostics
+    }
+  })
+
+  it("ignores data-cognia-ref attribute mutations and skips click pointer chrome when idle", () => {
+    const api = install() as PushApi & {
+      onDomMutations: (
+        records: Array<{ type?: string; attributeName?: string; target: Node }>
+      ) => void
+      flushSnapshotDirty: () => void
+    }
+    const pushed: string[] = []
+    ;(window as unknown as Record<string, unknown>).__cogniaSignalPush = (url: string) =>
+      pushed.push(url)
+    document.body.innerHTML = `<button id="btn">Click</button>`
+    const btn = document.getElementById("btn")!
+    api.onDomMutations([{ type: "attributes", attributeName: "data-cognia-ref", target: btn }])
+    api.flushSnapshotDirty()
+    expect(pushed).toEqual([])
+
+    btn.click()
+    expect(document.getElementById("__cognia-click-pointer")).toBeNull()
+    delete (window as unknown as Record<string, unknown>).__cogniaSignalPush
+  })
 })
 
 describe("__cogniaAdjust", () => {
@@ -1580,5 +1632,110 @@ describe("install before the document has a root element", () => {
     document.appendChild(root)
     document.dispatchEvent(new Event("DOMContentLoaded"))
     expect(document.getElementById("__cognia-credential-mask")).not.toBeNull()
+  })
+})
+
+describe("overlay.injected Phase 2 perception (depth, viewportOnly, SoM, actAt)", () => {
+  it("reports landmark nesting depth and clips off-viewport nodes when viewportOnly is true", () => {
+    document.body.innerHTML = `
+      <main>
+        <nav><button id="above">Above</button></nav>
+        <section><button id="visible">Visible</button></section>
+        <footer><button id="below">Below</button></footer>
+      </main>
+    `
+    const above = document.getElementById("above")!
+    const visible = document.getElementById("visible")!
+    const below = document.getElementById("below")!
+    Object.defineProperty(above, "getBoundingClientRect", {
+      value: () => ({ left: 10, top: -120, right: 110, bottom: -80, width: 100, height: 40 }),
+    })
+    Object.defineProperty(visible, "getBoundingClientRect", {
+      value: () => ({ left: 10, top: 80, right: 110, bottom: 120, width: 100, height: 40 }),
+    })
+    Object.defineProperty(below, "getBoundingClientRect", {
+      value: () => ({
+        left: 10,
+        top: window.innerHeight + 200,
+        right: 110,
+        bottom: window.innerHeight + 240,
+        width: 100,
+        height: 40,
+      }),
+    })
+
+    const api = install()
+    const full = api.snapshot({}) as unknown as {
+      nodes: Array<{ name: string; depth?: number }>
+      clipped?: unknown
+    }
+    expect(full.nodes.map((n) => n.name)).toEqual(["Above", "Visible", "Below"])
+    expect(full.nodes[0].depth).toBe(2)
+    expect(full.nodes[1].depth).toBe(2)
+
+    const clipped = api.snapshot({ viewportOnly: true }) as unknown as {
+      nodes: Array<{ name: string }>
+      clipped?: { above: number; below: number; total: number }
+    }
+    expect(clipped.nodes.map((n) => n.name)).toEqual(["Visible"])
+    expect(clipped.clipped).toEqual({ above: 1, below: 1, total: 2 })
+  })
+
+  it("renders Set-of-Mark ref badges with custom opaque labels and cleans them up", () => {
+    document.body.innerHTML = `<button id="go">Go</button><input type="password" id="pw" />`
+    const go = document.getElementById("go")!
+    Object.defineProperty(go, "getBoundingClientRect", {
+      value: () => ({ left: 20, top: 30, right: 100, bottom: 60, width: 80, height: 30 }),
+    })
+    install()
+    const win = window as unknown as {
+      __cogniaSnapshot: (opts: string) => string
+      __cogniaSetOfMark: (
+        on: boolean,
+        labels?: Record<string, string>
+      ) => { ok: boolean; count: number; generation?: number }
+    }
+    const snap = JSON.parse(win.__cogniaSnapshot("{}"))
+    const ref = snap.snapshot.nodes[0].ref
+    const shown = win.__cogniaSetOfMark(true, { [ref]: "s1g1e1" })
+    expect(shown).toMatchObject({ ok: true, count: 1 })
+    const root = document.getElementById("__cognia_som_root")
+    expect(root).not.toBeNull()
+    expect(root?.getAttribute("data-cognia-chrome")).toBe("1")
+    expect(root?.textContent).toContain("s1g1e1")
+
+    const cleared = win.__cogniaSetOfMark(false)
+    expect(cleared).toMatchObject({ ok: true, count: 0 })
+    expect(document.getElementById("__cognia_som_root")).toBeNull()
+  })
+
+  it("dispatches coordinate actions via actAt and refuses secret fields", () => {
+    document.body.innerHTML = `<button id="btn">Hit</button><input id="pw" type="password" />`
+    const btn = document.getElementById("btn")!
+    const pw = document.getElementById("pw")!
+    let clicks = 0
+    btn.addEventListener("click", () => {
+      clicks += 1
+    })
+    const originalElementFromPoint = document.elementFromPoint
+    document.elementFromPoint = (x: number, y: number) => {
+      if (x === 50 && y === 50) return btn
+      if (x === 90 && y === 90) return pw
+      return null
+    }
+    try {
+      install()
+      const win = window as unknown as {
+        __cogniaActAt: (x: number, y: number, action: string, argsJson: string) => string
+      }
+      const clicked = JSON.parse(win.__cogniaActAt(50, 50, "click", "{}"))
+      expect(clicked.ok).toBe(true)
+      expect(clicks).toBe(1)
+
+      const refused = JSON.parse(win.__cogniaActAt(90, 90, "click", "{}"))
+      expect(refused).toMatchObject({ ok: false, code: "browser_human_input_required" })
+    } finally {
+      document.elementFromPoint = originalElementFromPoint
+    }
   })
 })

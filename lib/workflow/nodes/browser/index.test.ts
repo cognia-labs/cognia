@@ -48,6 +48,11 @@ const getRecording = jest.fn(async (_id: string): Promise<unknown> => undefined)
 jest.mock("@/lib/db/browser-recordings", () => ({ getRecording: (id: string) => getRecording(id) }))
 
 jest.mock("@/lib/db/browser-profiles", () => ({ listBrowserDomainGrants: async () => [] }))
+jest.mock("@/lib/execution/personal-sink", () => ({
+  ...jest.requireActual("@/lib/execution/personal-sink"),
+  readRunPersonalTaint: jest.fn(async () => ({ verified: true, marks: [] })),
+  assertPersonalSink: jest.fn(async () => undefined),
+}))
 
 /** Where the doubles report they landed. Set per test when it matters. */
 let defaultLandedUrl = "https://example.com/"
@@ -326,6 +331,21 @@ describe("action.browser.act", () => {
     )
   })
 
+  it("maps fill/type values to args.text and select values to args.value", async () => {
+    const engine = makeEngine()
+    hasEmbedOwner.mockReturnValue(true)
+    routeEngine.mockReturnValue({ engine, backend: "embedded", tier: "trusted" })
+
+    await run("action.browser.act", { action: "fill", ref: "r1", value: "hello" })
+    expect(engine.act).toHaveBeenLastCalledWith("r1", "fill", { text: "hello" })
+
+    await run("action.browser.act", { action: "type", ref: "r2", value: "world" })
+    expect(engine.act).toHaveBeenLastCalledWith("r2", "type", { text: "world" })
+
+    await run("action.browser.act", { action: "select", ref: "r3", value: "opt-2" })
+    expect(engine.act).toHaveBeenLastCalledWith("r3", "select", { value: "opt-2" })
+  })
+
   it("requires a ref for an element action, and rejects an unknown action", async () => {
     const engine = makeEngine()
     hasEmbedOwner.mockReturnValue(true)
@@ -362,7 +382,7 @@ describe("action.browser.fillForm", () => {
       { fields: [{ ref: "r1", value: "placeholder", credentialRef: "pw" }] },
       { resolveSecret: async () => "s3cret" }
     )
-    expect(engine.act).toHaveBeenCalledWith("r1", "fill", { value: "s3cret" })
+    expect(engine.act).toHaveBeenCalledWith("r1", "fill", { text: "s3cret" })
   })
 
   it("reports where it stopped rather than claiming a known form state", async () => {

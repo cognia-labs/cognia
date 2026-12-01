@@ -15,9 +15,33 @@ import type { LocalViewport, LocalViewportResult } from "@/lib/browser/local-vie
 import { createLocalInputQueue, type LocalInputQueue } from "@/lib/browser/local-input-queue"
 import {
   canvasPointToFrame,
-  decodeRemoteBrowserFrame,
+  decodeRemoteBrowserFrameBytes,
   type RemoteBrowserFrame,
 } from "@/lib/browser/remote-stream"
+
+/** Allow ±2px rounding tolerance for fractional DPR viewports. */
+function viewportMatches(
+  frame: { width: number; height: number },
+  viewport: { width: number; height: number }
+): boolean {
+  return (
+    Math.abs(frame.width - viewport.width) <= 2 && Math.abs(frame.height - viewport.height) <= 2
+  )
+}
+
+function eventModifiers(event: {
+  altKey?: boolean
+  ctrlKey?: boolean
+  metaKey?: boolean
+  shiftKey?: boolean
+}): number {
+  return (
+    (event.altKey ? 1 : 0) |
+    (event.ctrlKey ? 2 : 0) |
+    (event.metaKey ? 4 : 0) |
+    (event.shiftKey ? 8 : 0)
+  )
+}
 
 export interface FrameCanvas {
   canvasRef: RefObject<HTMLCanvasElement | null>
@@ -69,10 +93,7 @@ export function useFrameCanvas(): FrameCanvas {
       canPaint: (next) => {
         const viewport = viewportRef.current
         return (
-          !!viewport?.ready &&
-          next.width === viewport.width &&
-          next.height === viewport.height &&
-          next.sequence > viewport.after
+          !!viewport?.ready && viewportMatches(next, viewport) && next.sequence > viewport.after
         )
       },
       onPaint: (next) => {
@@ -104,16 +125,15 @@ export function useFrameCanvas(): FrameCanvas {
   )
   const drawFrame = useCallback(
     (bytes: Uint8Array) => {
+      if (!activeRef.current) return
       let frame
       try {
-        const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
-        frame = decodeRemoteBrowserFrame(buffer as ArrayBuffer)
+        frame = decodeRemoteBrowserFrameBytes(bytes)
       } catch {
         return
       }
-      if (!activeRef.current) return
       const viewport = viewportRef.current
-      if (!viewport || frame.width !== viewport.width || frame.height !== viewport.height) return
+      if (!viewport || !viewportMatches(frame, viewport)) return
       // The only fresh damage frame can beat the viewport RPC response.
       if (!viewport.ready) candidateRef.current = frame
       else paint(frame)
@@ -151,6 +171,14 @@ export function LocalBrowserCanvas({
   )
   const queue = useRef<{ target: string; queue: LocalInputQueue } | null>(null)
   const composing = useRef(false)
+  const touchRef = useRef<{
+    pointerId: number
+    startX: number
+    startY: number
+    lastX: number
+    lastY: number
+    scrolled: boolean
+  } | null>(null)
   useEffect(
     () => () => {
       queue.current?.queue.dispose()
@@ -177,19 +205,17 @@ export function LocalBrowserCanvas({
     }
     queue.current.queue.send(input)
   }
-  const point = (event: {
-    clientX: number
-    clientY: number
-    button: number
-    currentTarget: HTMLCanvasElement
-  }) => ({
-    ...canvasPointToFrame(
+  const coords = (event: { clientX: number; clientY: number; currentTarget: HTMLCanvasElement }) =>
+    canvasPointToFrame(
       { x: event.clientX, y: event.clientY },
       event.currentTarget.getBoundingClientRect(),
       canvas.frameSizeRef.current
-    ),
+    )
+  const mousePoint = (event: PointerEvent<HTMLCanvasElement>) => ({
+    ...coords(event),
     button: event.button === 1 ? "middle" : event.button === 2 ? "right" : "left",
-    clickCount: 1,
+    clickCount: Math.max(1, event.detail || 1),
+    modifiers: eventModifiers(event),
   })
   const key = (event: KeyboardEvent<HTMLCanvasElement>, type: "keyDown" | "keyUp") => {
     if (
@@ -201,18 +227,17 @@ export function LocalBrowserCanvas({
     )
       return
     event.preventDefault()
+    const hasShortcutModifier = event.ctrlKey || event.metaKey || event.altKey
     send({
       kind: "key",
       payload: {
         type,
         key: event.key,
         code: event.code,
-        modifiers:
-          (event.altKey ? 1 : 0) |
-          (event.ctrlKey ? 2 : 0) |
-          (event.metaKey ? 4 : 0) |
-          (event.shiftKey ? 8 : 0),
-        ...(type === "keyDown" && event.key.length === 1 ? { text: event.key } : {}),
+        modifiers: eventModifiers(event),
+        ...(type === "keyDown" && event.key.length === 1 && !hasShortcutModifier
+          ? { text: event.key }
+          : {}),
       },
     })
   }
@@ -225,27 +250,88 @@ export function LocalBrowserCanvas({
       aria-label={label}
       contentEditable
       suppressContentEditableWarning
-      className="absolute inset-0 h-full w-full object-contain outline-none"
-      onPointerMove={(event) =>
-        send({ kind: "mouse", payload: { type: "mouseMoved", ...point(event) } })
-      }
+      className="absolute inset-0 h-full w-full touch-none object-contain outline-none"
+      onContextMenu={(event) => event.preventDefault()}
+      onPointerMove={(event) => {
+        if (event.pointerType === "touch") {
+          const touch = touchRef.current
+          if (!touch || touch.pointerId !== event.pointerId) return
+          const dx = touch.lastX - event.clientX
+          const dy = touch.lastY - event.clientY
+          if (
+            !touch.scrolled &&
+            Math.hypot(event.clientX - touch.startX, event.clientY - touch.startY) >= 8
+          ) {
+            touch.scrolled = true
+          }
+          if (touch.scrolled && (dx !== 0 || dy !== 0)) {
+            touch.lastX = event.clientX
+            touch.lastY = event.clientY
+            send({
+              kind: "mouse",
+              payload: {
+                type: "mouseWheel",
+                ...coords(event),
+                deltaX: dx,
+                deltaY: dy,
+                modifiers: 0,
+              },
+            })
+          }
+          return
+        }
+        send({
+          kind: "mouse",
+          payload: {
+            type: "mouseMoved",
+            ...coords(event),
+            button: "none",
+            buttons: event.buttons,
+            modifiers: eventModifiers(event),
+          },
+        })
+      }}
       onPointerDown={(event) => {
         event.currentTarget.focus()
         if (!ready) return
         onPointerPress?.(event)
-        send({ kind: "mouse", payload: { type: "mousePressed", ...point(event) } })
+        if (event.pointerType === "touch") {
+          touchRef.current = {
+            pointerId: event.pointerId,
+            startX: event.clientX,
+            startY: event.clientY,
+            lastX: event.clientX,
+            lastY: event.clientY,
+            scrolled: false,
+          }
+          return
+        }
+        send({ kind: "mouse", payload: { type: "mousePressed", ...mousePoint(event) } })
       }}
-      onPointerUp={(event) =>
-        send({ kind: "mouse", payload: { type: "mouseReleased", ...point(event) } })
-      }
+      onPointerUp={(event) => {
+        if (event.pointerType === "touch") {
+          const touch = touchRef.current
+          touchRef.current = null
+          if (!touch || touch.pointerId !== event.pointerId || touch.scrolled) return
+          const point = { ...coords(event), button: "left", clickCount: 1, modifiers: 0 }
+          send({ kind: "mouse", payload: { type: "mousePressed", ...point } })
+          send({ kind: "mouse", payload: { type: "mouseReleased", ...point } })
+          return
+        }
+        send({ kind: "mouse", payload: { type: "mouseReleased", ...mousePoint(event) } })
+      }}
+      onPointerCancel={() => {
+        touchRef.current = null
+      }}
       onWheel={(event) =>
         send({
           kind: "mouse",
           payload: {
             type: "mouseWheel",
-            ...point(event as unknown as PointerEvent<HTMLCanvasElement>),
+            ...coords(event),
             deltaX: event.deltaX,
             deltaY: event.deltaY,
+            modifiers: eventModifiers(event),
           },
         })
       }

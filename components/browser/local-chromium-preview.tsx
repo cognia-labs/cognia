@@ -77,7 +77,6 @@ import { BrowserSavePasswordPrompt } from "@/components/browser/vault/browser-sa
 import { TooltipIconButton } from "@/components/chat/ui/tooltip-icon-button"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
-import { TooltipProvider } from "@/components/ui/tooltip"
 import { useBrowserDevtools } from "@/hooks/browser/use-browser-devtools"
 import { useBrowserHistory } from "@/hooks/browser/use-browser-history"
 import { useElementSelection } from "@/hooks/browser/use-element-selection"
@@ -279,6 +278,11 @@ function LocalPreviewBody({
   const [clickPointer, setClickPointer] = useState<{ x: number; y: number; key: number } | null>(
     null
   )
+  useEffect(() => {
+    if (!clickPointer) return
+    const timer = window.setTimeout(() => setClickPointer(null), 450)
+    return () => window.clearTimeout(timer)
+  }, [clickPointer])
   const {
     push: pushHistory,
     goBack: historyGoBack,
@@ -516,346 +520,339 @@ function LocalPreviewBody({
   const showEmpty = ready && (!activePage?.url || activePage.url === "about:blank") && !initialUrl
 
   return (
-    <TooltipProvider>
-      <div className="flex h-full min-h-0 flex-col" data-testid="local-chromium-preview">
-        <BrowserToolbar
-          toolbarRef={toolbarRef}
-          loading={state === "starting"}
-          url={urlInput}
-          urlInputRef={urlInputRef}
-          onUrlChange={setUrlInput}
-          onSubmit={submit}
-          onUrlFocus={() => setEditingUrl(true)}
-          onUrlBlur={() => setEditingUrl(false)}
-          addressDisplay={urlInput === (pageUrl ?? "") ? addressDisplayParts(urlInput) : null}
-          collapsedActive={findOpen || (activePage?.zoom ?? zoom) !== 1}
-          overflowExtras={backendSwitcher}
-          navigation={
-            <BrowserNavigationControls
-              disabled={!ready}
-              backDisabled={!canGoBack}
-              forwardDisabled={!canGoForward}
-              onBack={() => {
-                const url = historyGoBack()
-                if (url) run(() => engine?.back(), url)
+    <div className="flex h-full min-h-0 flex-col" data-testid="local-chromium-preview">
+      <BrowserToolbar
+        toolbarRef={toolbarRef}
+        loading={state === "starting"}
+        url={urlInput}
+        urlInputRef={urlInputRef}
+        onUrlChange={setUrlInput}
+        onSubmit={submit}
+        onUrlFocus={() => setEditingUrl(true)}
+        onUrlBlur={() => setEditingUrl(false)}
+        addressDisplay={urlInput === (pageUrl ?? "") ? addressDisplayParts(urlInput) : null}
+        collapsedActive={findOpen || (activePage?.zoom ?? zoom) !== 1}
+        overflowExtras={backendSwitcher}
+        navigation={
+          <BrowserNavigationControls
+            disabled={!ready}
+            backDisabled={!canGoBack}
+            forwardDisabled={!canGoForward}
+            onBack={() => {
+              const url = historyGoBack()
+              if (url) run(() => engine?.back(), url)
+            }}
+            onForward={() => {
+              const url = historyGoForward()
+              if (url) run(() => engine?.forward(), url)
+            }}
+            onReload={() =>
+              pageFailure ? void go(pageFailure.url) : run(() => engine?.reload(), activePage?.url)
+            }
+          />
+        }
+        inspectActions={
+          <>
+            <BrowserHistoryMenu
+              recent={recentHistory}
+              onNavigate={(url) => void go(url)}
+              onClear={() => {
+                void clearRecentPages().then((cleared) => {
+                  if (!cleared) toast.error(browserT("history.clearFailed"))
+                })
               }}
-              onForward={() => {
-                const url = historyGoForward()
-                if (url) run(() => engine?.forward(), url)
-              }}
-              onReload={() =>
-                pageFailure
-                  ? void go(pageFailure.url)
-                  : run(() => engine?.reload(), activePage?.url)
-              }
+              disabled={recentHistory.length === 0}
             />
-          }
-          inspectActions={
-            <>
-              <BrowserHistoryMenu
-                recent={recentHistory}
-                onNavigate={(url) => void go(url)}
-                onClear={() => {
-                  void clearRecentPages().then((cleared) => {
-                    if (!cleared) toast.error(browserT("history.clearFailed"))
-                  })
-                }}
-                disabled={recentHistory.length === 0}
-              />
-              <TooltipIconButton
-                tooltip={selectMode ? actionsT("cancelSelect") : actionsT("selectElement")}
-                aria-label={selectMode ? actionsT("cancelSelect") : actionsT("selectElement")}
-                disabled={!ready || !selectionSource}
-                className={cn(selectMode && "bg-primary/15 text-primary")}
-                onClick={() => void setSelectMode(!selectMode).catch(fail)}
-              >
-                <MousePointerSquareDashedIcon />
-              </TooltipIconButton>
-              <TooltipIconButton
-                tooltip={actionsT("screenshot")}
-                aria-label={actionsT("screenshot")}
-                disabled={!ready || capturing}
-                onClick={() => void captureToChat()}
-              >
-                {capturing ? <Loader2Icon className="animate-spin" /> : <CameraIcon />}
-              </TooltipIconButton>
-              <TooltipIconButton
-                tooltip={actionsT("find")}
-                aria-label={actionsT("find")}
-                disabled={!ready}
-                className={cn(findOpen && "bg-primary/15 text-primary")}
-                onClick={() => {
-                  if (findOpen) {
-                    setFindOpen(false)
-                    void engine?.findClear().catch(() => undefined)
-                  } else {
-                    setFindOpen(true)
-                  }
-                }}
-              >
-                <SearchIcon />
-              </TooltipIconButton>
-            </>
-          }
-          pageActions={
-            <>
-              {toolbarExtras}
-              <BrowserZoomControl
-                zoom={activePage?.zoom ?? zoom}
-                onZoomChange={(next) => {
-                  setZoom(next)
-                  void engine?.setZoom(next).then(refreshPages).catch(fail)
-                }}
-                disabled={!ready}
-              />
-              <BrowserCookieImportAction
-                backend={backend}
-                sessionId={sessionId ?? undefined}
-                currentUrl={ready ? (activePage?.url ?? null) : null}
-                onReload={async () => {
-                  await engine?.reload()
-                }}
-              />
-              {backend === "local-chromium" && (
-                <Popover>
-                  <PopoverTrigger asChild>
-                    <TooltipIconButton
-                      tooltip={tExt("button")}
-                      aria-label={tExt("button")}
-                      disabled={!ready}
-                    >
-                      <PuzzleIcon />
-                    </TooltipIconButton>
-                  </PopoverTrigger>
-                  <PopoverContent align="end" className="w-96 p-0">
-                    <BrowserExtensionsPanel backend={backend} sessionId={sessionId ?? undefined} />
-                  </PopoverContent>
-                </Popover>
-              )}
-              <TooltipIconButton
-                tooltip={actionsT("openExternal")}
-                aria-label={actionsT("openExternal")}
-                disabled={!pageUrl || pageUrl.startsWith("chrome-error:")}
-                onClick={() => {
-                  if (pageUrl) void openExternal(pageUrl)
-                }}
-              >
-                <ExternalLinkIcon />
-              </TooltipIconButton>
-            </>
-          }
-          trailing={
-            <BrowserDownloadsButton chatSessionId={chatSessionId} onRetry={(url) => void go(url)} />
-          }
-        />
+            <TooltipIconButton
+              tooltip={selectMode ? actionsT("cancelSelect") : actionsT("selectElement")}
+              aria-label={selectMode ? actionsT("cancelSelect") : actionsT("selectElement")}
+              disabled={!ready || !selectionSource}
+              className={cn(selectMode && "bg-primary/15 text-primary")}
+              onClick={() => void setSelectMode(!selectMode).catch(fail)}
+            >
+              <MousePointerSquareDashedIcon />
+            </TooltipIconButton>
+            <TooltipIconButton
+              tooltip={actionsT("screenshot")}
+              aria-label={actionsT("screenshot")}
+              disabled={!ready || capturing}
+              onClick={() => void captureToChat()}
+            >
+              {capturing ? <Loader2Icon className="animate-spin" /> : <CameraIcon />}
+            </TooltipIconButton>
+            <TooltipIconButton
+              tooltip={actionsT("find")}
+              aria-label={actionsT("find")}
+              disabled={!ready}
+              className={cn(findOpen && "bg-primary/15 text-primary")}
+              onClick={() => {
+                if (findOpen) {
+                  setFindOpen(false)
+                  void engine?.findClear().catch(() => undefined)
+                } else {
+                  setFindOpen(true)
+                }
+              }}
+            >
+              <SearchIcon />
+            </TooltipIconButton>
+          </>
+        }
+        pageActions={
+          <>
+            {toolbarExtras}
+            <BrowserZoomControl
+              zoom={activePage?.zoom ?? zoom}
+              onZoomChange={(next) => {
+                setZoom(next)
+                void engine?.setZoom(next).then(refreshPages).catch(fail)
+              }}
+              disabled={!ready}
+            />
+            <BrowserCookieImportAction
+              backend={backend}
+              sessionId={sessionId ?? undefined}
+              currentUrl={ready ? (activePage?.url ?? null) : null}
+              onReload={async () => {
+                await engine?.reload()
+              }}
+            />
+            {backend === "local-chromium" && (
+              <Popover>
+                <PopoverTrigger asChild>
+                  <TooltipIconButton
+                    tooltip={tExt("button")}
+                    aria-label={tExt("button")}
+                    disabled={!ready}
+                  >
+                    <PuzzleIcon />
+                  </TooltipIconButton>
+                </PopoverTrigger>
+                <PopoverContent align="end" className="w-96 p-0">
+                  <BrowserExtensionsPanel backend={backend} sessionId={sessionId ?? undefined} />
+                </PopoverContent>
+              </Popover>
+            )}
+            <TooltipIconButton
+              tooltip={actionsT("openExternal")}
+              aria-label={actionsT("openExternal")}
+              disabled={!pageUrl || pageUrl.startsWith("chrome-error:")}
+              onClick={() => {
+                if (pageUrl) void openExternal(pageUrl)
+              }}
+            >
+              <ExternalLinkIcon />
+            </TooltipIconButton>
+          </>
+        }
+        trailing={
+          <BrowserDownloadsButton chatSessionId={chatSessionId} onRetry={(url) => void go(url)} />
+        }
+      />
 
-        {findOpen && engine && (
-          <BrowserFindBarSection
-            onSearch={(query, options) => engine.find(query, options)}
-            onClose={() => {
-              setFindOpen(false)
-              void engine.findClear().catch(() => undefined)
+      {findOpen && engine && (
+        <BrowserFindBarSection
+          onSearch={(query, options) => engine.find(query, options)}
+          onClose={() => {
+            setFindOpen(false)
+            void engine.findClear().catch(() => undefined)
+          }}
+        />
+      )}
+
+      {hideTabRow ? null : (
+        <div
+          className="flex items-center gap-1 overflow-x-auto border-b bg-muted/30 px-2 py-1"
+          role="tablist"
+          aria-label={t("tabs")}
+        >
+          {pages.map((page) => (
+            <div
+              key={page.id}
+              className={cn(
+                "flex min-w-28 max-w-52 items-center rounded-md border",
+                page.id === activePageId ? "bg-background" : "bg-muted/40"
+              )}
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={page.id === activePageId}
+                className="min-w-0 flex-1 truncate px-2 py-1 text-left text-xs"
+                title={page.url}
+                onClick={() => run(async () => session.selectPage(page.id))}
+              >
+                {page.title || page.url || t("untitled")}
+              </button>
+              <button
+                type="button"
+                className="p-1 text-muted-foreground hover:text-foreground"
+                aria-label={t("closeTab")}
+                onClick={() => run(() => session.closePage(page.id))}
+              >
+                <XIcon className="size-3" />
+              </button>
+            </div>
+          ))}
+          <TooltipIconButton
+            tooltip={t("newTab")}
+            aria-label={t("newTab")}
+            size="icon-xs"
+            disabled={!ready}
+            onClick={() => run(() => session.createPage())}
+          >
+            <PlusIcon />
+          </TooltipIconButton>
+        </div>
+      )}
+
+      {ready && activePage?.url && /^https?:/i.test(activePage.url) && (
+        <BrowserAutofillPrompt
+          backend={backend}
+          sessionId={sessionId ?? undefined}
+          pageId={activePage.id}
+          url={activePage.url}
+        />
+      )}
+      {sessionId && <BrowserSavePasswordPrompt sessionId={sessionId} />}
+
+      <div className={cn("flex min-h-0 flex-1", railPlacement === "bottom" && "flex-col")}>
+        <div ref={viewportRef} className="relative min-h-0 min-w-0 flex-1 overflow-hidden bg-black">
+          <LocalBrowserCanvas
+            canvas={canvas}
+            sessionId={sessionId}
+            ready={ready}
+            label={t("canvas")}
+            onPointerPress={(event) => {
+              const rect = event.currentTarget.getBoundingClientRect()
+              const x = rect.width ? ((event.clientX - rect.left) / rect.width) * 100 : 0
+              const y = rect.height ? ((event.clientY - rect.top) / rect.height) * 100 : 0
+              setClickPointer((previous) => ({
+                x: Math.max(0, Math.min(100, x)),
+                y: Math.max(0, Math.min(100, y)),
+                key: (previous?.key ?? 0) + 1,
+              }))
+            }}
+            onKeyDown={(event) => {
+              if (!isFindShortcut(event)) return false
+              event.preventDefault()
+              setFindOpen(true)
+              return true
             }}
           />
-        )}
-
-        {hideTabRow ? null : (
-          <div
-            className="flex items-center gap-1 overflow-x-auto border-b bg-muted/30 px-2 py-1"
-            role="tablist"
-            aria-label={t("tabs")}
-          >
-            {pages.map((page) => (
-              <div
-                key={page.id}
-                className={cn(
-                  "flex min-w-28 max-w-52 items-center rounded-md border",
-                  page.id === activePageId ? "bg-background" : "bg-muted/40"
-                )}
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={page.id === activePageId}
-                  className="min-w-0 flex-1 truncate px-2 py-1 text-left text-xs"
-                  title={page.url}
-                  onClick={() => run(async () => session.selectPage(page.id))}
-                >
-                  {page.title || page.url || t("untitled")}
-                </button>
-                <button
-                  type="button"
-                  className="p-1 text-muted-foreground hover:text-foreground"
-                  aria-label={t("closeTab")}
-                  onClick={() => run(() => session.closePage(page.id))}
-                >
-                  <XIcon className="size-3" />
-                </button>
-              </div>
-            ))}
-            <TooltipIconButton
-              tooltip={t("newTab")}
-              aria-label={t("newTab")}
-              size="icon-xs"
-              disabled={!ready}
-              onClick={() => run(() => session.createPage())}
-            >
-              <PlusIcon />
-            </TooltipIconButton>
-          </div>
-        )}
-
-        {ready && activePage?.url && /^https?:/i.test(activePage.url) && (
-          <BrowserAutofillPrompt
-            backend={backend}
-            sessionId={sessionId ?? undefined}
-            pageId={activePage.id}
-            url={activePage.url}
-          />
-        )}
-        {sessionId && <BrowserSavePasswordPrompt sessionId={sessionId} />}
-
-        <div className={cn("flex min-h-0 flex-1", railPlacement === "bottom" && "flex-col")}>
-          <div
-            ref={viewportRef}
-            className="relative min-h-0 min-w-0 flex-1 overflow-hidden bg-black"
-          >
-            <LocalBrowserCanvas
-              canvas={canvas}
-              sessionId={sessionId}
-              ready={ready}
-              label={t("canvas")}
-              onPointerPress={(event) => {
-                const rect = event.currentTarget.getBoundingClientRect()
-                const x = rect.width ? ((event.clientX - rect.left) / rect.width) * 100 : 0
-                const y = rect.height ? ((event.clientY - rect.top) / rect.height) * 100 : 0
-                setClickPointer((previous) => ({
-                  x: Math.max(0, Math.min(100, x)),
-                  y: Math.max(0, Math.min(100, y)),
-                  key: (previous?.key ?? 0) + 1,
-                }))
-              }}
-              onKeyDown={(event) => {
-                if (!isFindShortcut(event)) return false
-                event.preventDefault()
-                setFindOpen(true)
-                return true
-              }}
+          {clickPointer && (
+            <span
+              key={clickPointer.key}
+              className="pointer-events-none absolute size-5 -translate-x-1/2 -translate-y-1/2 animate-ping rounded-full border-2 border-primary bg-primary/20"
+              style={{ left: `${clickPointer.x}%`, top: `${clickPointer.y}%` }}
+              aria-hidden
             />
-            {clickPointer && (
-              <span
-                key={clickPointer.key}
-                className="pointer-events-none absolute size-5 -translate-x-1/2 -translate-y-1/2 animate-ping rounded-full border-2 border-primary bg-primary/20"
-                style={{ left: `${clickPointer.x}%`, top: `${clickPointer.y}%` }}
-                aria-hidden
+          )}
+          {showEmpty && (
+            <div className="absolute inset-0 bg-background">
+              <BrowserEmptyState onOpen={(url) => void go(url)} recent={recentHistory} />
+            </div>
+          )}
+          {(ready || state === "failed") && pageFailure && (
+            <div className="absolute inset-0">
+              <BrowserLoadError
+                url={pageFailure.url}
+                onRetry={() => void go(pageFailure.url)}
+                onEditAddress={() => urlInputRef.current?.focus()}
+                onOpenExternal={
+                  /^https?:/i.test(pageFailure.url)
+                    ? () => void openExternal(pageFailure.url)
+                    : undefined
+                }
               />
-            )}
-            {showEmpty && (
-              <div className="absolute inset-0 bg-background">
-                <BrowserEmptyState onOpen={(url) => void go(url)} recent={recentHistory} />
-              </div>
-            )}
-            {(ready || state === "failed") && pageFailure && (
-              <div className="absolute inset-0">
-                <BrowserLoadError
-                  url={pageFailure.url}
-                  onRetry={() => void go(pageFailure.url)}
-                  onEditAddress={() => urlInputRef.current?.focus()}
-                  onOpenExternal={
-                    /^https?:/i.test(pageFailure.url)
-                      ? () => void openExternal(pageFailure.url)
-                      : undefined
-                  }
-                />
-              </div>
-            )}
-            {state === "starting" && (
+            </div>
+          )}
+          {state === "starting" && (
+            <div
+              className="absolute inset-0 flex items-center justify-center gap-2 bg-background/80 p-6 text-center"
+              role="status"
+              aria-live="polite"
+            >
+              <Loader2Icon className="size-4 animate-spin text-muted-foreground" />
+              <p className="text-sm text-muted-foreground">
+                {session.restoring ? t("restoring") : t("starting")}
+              </p>
+            </div>
+          )}
+          {!pageFailure && state === "failed" && engine && initialUrl ? (
+            <div className="absolute inset-0">
+              <BrowserLoadError
+                url={initialUrl}
+                onRetry={session.restart}
+                onEditAddress={() => urlInputRef.current?.focus()}
+                onOpenExternal={
+                  /^https?:/i.test(initialUrl) ? () => void openExternal(initialUrl) : undefined
+                }
+              />
+            </div>
+          ) : (
+            ((state === "failed" && !pageFailure) || state === "closed") && (
               <div
-                className="absolute inset-0 flex items-center justify-center gap-2 bg-background/80 p-6 text-center"
-                role="status"
-                aria-live="polite"
+                className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-background p-6 text-center"
+                role="alert"
               >
-                <Loader2Icon className="size-4 animate-spin text-muted-foreground" />
-                <p className="text-sm text-muted-foreground">
-                  {session.restoring ? t("restoring") : t("starting")}
+                <MonitorXIcon className="size-6 text-muted-foreground" />
+                <p className="max-w-sm text-sm text-muted-foreground">
+                  {state === "failed"
+                    ? t("failed", { code: session.error ?? "browser_local_unavailable" })
+                    : t("closed")}
                 </p>
+                <Button size="sm" variant="outline" onClick={session.restart}>
+                  {t("restart")}
+                </Button>
+                {backendSwitcher && <div className="w-64 text-left">{backendSwitcher}</div>}
               </div>
-            )}
-            {!pageFailure && state === "failed" && engine && initialUrl ? (
-              <div className="absolute inset-0">
-                <BrowserLoadError
-                  url={initialUrl}
-                  onRetry={session.restart}
-                  onEditAddress={() => urlInputRef.current?.focus()}
-                  onOpenExternal={
-                    /^https?:/i.test(initialUrl) ? () => void openExternal(initialUrl) : undefined
-                  }
-                />
-              </div>
-            ) : (
-              ((state === "failed" && !pageFailure) || state === "closed") && (
-                <div
-                  className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-background p-6 text-center"
-                  role="alert"
-                >
-                  <MonitorXIcon className="size-6 text-muted-foreground" />
-                  <p className="max-w-sm text-sm text-muted-foreground">
-                    {state === "failed"
-                      ? t("failed", { code: session.error ?? "browser_local_unavailable" })
-                      : t("closed")}
-                  </p>
-                  <Button size="sm" variant="outline" onClick={session.restart}>
-                    {t("restart")}
-                  </Button>
-                  {backendSwitcher && <div className="w-64 text-left">{backendSwitcher}</div>}
-                </div>
-              )
-            )}
-          </div>
-          <BrowserInspectionRail
-            selection={selection}
-            selections={selections}
-            onClearSelection={clearPicks}
-            pageUrl={activePage?.url ?? null}
-            sessionId={chatSessionId}
-            browserSessionId={sessionId ? `local:${sessionId}` : `browser:${chatSessionId ?? ""}`}
-            capture={railCapture}
-            detailLevel={detailLevel}
-            {...(adjustDriver ? { adjustDriver } : {})}
-            placement={railPlacement}
-          />
+            )
+          )}
         </div>
-
-        {engine && (
-          <BrowserToolsDock
-            recordingSteps={recordingSteps}
-            onExpandedChange={setToolsExpanded}
-            consoleCount={devtools.console.length}
-            networkCount={devtools.network.length}
-            problemCount={devtools.problemCount}
-            failedRequests={devtools.failedRequests}
-            recorder={
-              <EngineRecorder
-                engine={engine}
-                pageUrl={activePage?.url ?? null}
-                onSendToChat={(markdown) => void sendText(markdown, { sessionId: chatSessionId })}
-                onRecordingChange={setRecordingSteps}
-              />
-            }
-            console={
-              <BrowserConsolePanel entries={devtools.console} onClear={devtools.clearConsole} />
-            }
-            network={
-              <BrowserNetworkPanel entries={devtools.network} onClear={devtools.clearNetwork} />
-            }
-          />
-        )}
-
-        <LocalBrowserDialog
-          dialog={session.dialog}
-          onAnswer={(answer) => void answerDialog(answer)}
+        <BrowserInspectionRail
+          selection={selection}
+          selections={selections}
+          onClearSelection={clearPicks}
+          pageUrl={activePage?.url ?? null}
+          sessionId={chatSessionId}
+          browserSessionId={sessionId ? `local:${sessionId}` : `browser:${chatSessionId ?? ""}`}
+          capture={railCapture}
+          detailLevel={detailLevel}
+          {...(adjustDriver ? { adjustDriver } : {})}
+          placement={railPlacement}
         />
       </div>
-    </TooltipProvider>
+
+      {engine && (
+        <BrowserToolsDock
+          recordingSteps={recordingSteps}
+          onExpandedChange={setToolsExpanded}
+          consoleCount={devtools.console.length}
+          networkCount={devtools.network.length}
+          problemCount={devtools.problemCount}
+          failedRequests={devtools.failedRequests}
+          recorder={
+            <EngineRecorder
+              engine={engine}
+              pageUrl={activePage?.url ?? null}
+              onSendToChat={(markdown) => void sendText(markdown, { sessionId: chatSessionId })}
+              onRecordingChange={setRecordingSteps}
+            />
+          }
+          console={
+            <BrowserConsolePanel entries={devtools.console} onClear={devtools.clearConsole} />
+          }
+          network={
+            <BrowserNetworkPanel entries={devtools.network} onClear={devtools.clearNetwork} />
+          }
+        />
+      )}
+
+      <LocalBrowserDialog
+        dialog={session.dialog}
+        onAnswer={(answer) => void answerDialog(answer)}
+      />
+    </div>
   )
 }

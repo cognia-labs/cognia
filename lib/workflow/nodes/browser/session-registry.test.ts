@@ -3,11 +3,17 @@
  */
 const call = jest.fn(async (_c: string, _a?: unknown): Promise<unknown> => null)
 jest.mock("@/lib/tauri", () => ({ transport: { call: (c: string, a?: unknown) => call(c, a) } }))
+const releaseOwner = jest.fn(async (_owner: string) => undefined)
+jest.mock("@/lib/browser/shared-local-browser", () => ({
+  releaseOwner: (owner: string) => releaseOwner(owner),
+}))
 
 import {
   __resetRunBrowserSessionsForTesting,
   closeRunBrowserSessions,
   getRunBrowserSession,
+  isRunBrowserGrantsPrimed,
+  markRunBrowserGrantsPrimed,
   registerRunBrowserSession,
 } from "./session-registry"
 import type { BrowserEngine } from "@/lib/browser/agent-engine"
@@ -46,5 +52,20 @@ describe("run browser session registry", () => {
     registerRunBrowserSession("run1", { browserSessionId: "bs1", engine })
     await expect(closeRunBrowserSessions("run1")).resolves.toBeUndefined()
     expect(getRunBrowserSession("run1")).toBeUndefined()
+  })
+
+  it("releases a local-chromium workflow owner and clears grant priming on run close", async () => {
+    markRunBrowserGrantsPrimed("run-local")
+    expect(isRunBrowserGrantsPrimed("run-local")).toBe(true)
+    registerRunBrowserSession("run-local", {
+      backend: "local-chromium",
+      localOwner: "workflow:run-local",
+      engine,
+    })
+    await closeRunBrowserSessions("run-local")
+    expect(releaseOwner).toHaveBeenCalledWith("workflow:run-local")
+    expect(call).not.toHaveBeenCalled()
+    expect(isRunBrowserGrantsPrimed("run-local")).toBe(false)
+    expect(getRunBrowserSession("run-local")).toBeUndefined()
   })
 })

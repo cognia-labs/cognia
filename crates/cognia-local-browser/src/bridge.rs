@@ -47,6 +47,7 @@ pub const RENDERER_OPS: &[&str] = &[
     "browser.navigate",
     "browser.snapshot",
     "browser.act",
+    "browser.act-at",
     "browser.press-key",
     "browser.scroll",
     "browser.evaluate",
@@ -806,10 +807,12 @@ pub async fn run_event_tailer<T, F>(
             }
             continue;
         }
+        let started = tokio::time::Instant::now();
         let polled = tokio::select! {
             polled = transport.events(cursor) => polled,
             _ = stop.0.changed() => return,
         };
+        let mut sleep_needed = true;
         match polled {
             Ok(events) => {
                 if transport.generation() != generation {
@@ -818,13 +821,20 @@ pub async fn run_event_tailer<T, F>(
                 if let Some(sequence) = max_sequence(&events) {
                     cursor = cursor.max(sequence);
                 }
+                let had_events = !events.is_empty();
                 for event in events.iter().filter_map(map_event) {
                     on_event(event);
+                }
+                // Long-poll already paced the loop (or delivered fresh events
+                // immediately); only fall back to `config.interval` when an
+                // empty reply returned immediately (legacy runtime or test mock).
+                if had_events || started.elapsed() >= Duration::from_millis(100) {
+                    sleep_needed = false;
                 }
             }
             Err(error) => tracing::debug!(%error, "local browser event poll failed"),
         }
-        if stop.sleep_or_stop(config.interval).await {
+        if sleep_needed && stop.sleep_or_stop(config.interval).await {
             return;
         }
     }

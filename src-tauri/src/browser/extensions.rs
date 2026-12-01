@@ -40,9 +40,24 @@ use tauri::{AppHandle, Webview};
 
 use crate::browser::cookie_import::require_main_window;
 
+static STORES: LazyLock<Mutex<HashMap<PathBuf, ExtensionStore>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Shared `ExtensionStore` for a given root path so concurrent mutations across
+/// commands serialize on the exact same `Arc<parking_lot::Mutex<()>>`.
+pub(crate) fn shared_extension_store(root: PathBuf) -> ExtensionStore {
+    let mut stores = STORES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    stores
+        .entry(root.clone())
+        .or_insert_with(|| ExtensionStore::new(root))
+        .clone()
+}
+
 /// The store under `<app_data>/browser/extensions`.
 pub(crate) fn extension_store(app: &AppHandle) -> Result<ExtensionStore, String> {
-    Ok(ExtensionStore::new(
+    Ok(shared_extension_store(
         crate::browser::local::browser_root(app)?.join("extensions"),
     ))
 }
@@ -130,13 +145,47 @@ pub struct PendingExtensionInstall {
 
 /// The verified package a preview holds until it is confirmed.
 enum PendingPackage {
-    /// CRX bytes (Web Store or file), installed exactly as previewed.
+    /// CRX staged on disk rather than pinned in heap RAM (prevents up to
+    /// `PENDING_LIMIT × 256 MiB` heap retention while waiting for confirmation).
     Crx {
-        bytes: Vec<u8>,
+        staged_path: PathBuf,
         expected_id: Option<String>,
     },
     /// An unpacked directory, copied at confirm time.
     Unpacked { dir: PathBuf },
+}
+
+impl Drop for PendingPackage {
+    fn drop(&mut self) {
+        if let PendingPackage::Crx { staged_path, .. } = self {
+            let _ = std::fs::remove_file(staged_path);
+        }
+    }
+}
+
+fn stage_crx_to_temp(bytes: &[u8]) -> Result<PathBuf, ExtensionError> {
+    let path = std::env::temp_dir().join(format!("cognia-ext-pending-{}.crx", new_pending_id()));
+    std::fs::write(&path, bytes).map_err(|error| {
+        ExtensionError::new(
+            ExtensionErrorCode::Io,
+            format!("{}: {error}", path.display()),
+        )
+    })?;
+    Ok(path)
+}
+
+/// Whether `updated` requests any permission or host permission not already
+/// granted to `current`.
+pub(crate) fn permissions_expanded(
+    current: &BrowserExtension,
+    updated: &ParsedManifest,
+) -> bool {
+    let has_new = |next: &[String], prev: &[String]| {
+        let prev_set: std::collections::HashSet<&str> = prev.iter().map(String::as_str).collect();
+        next.iter().any(|perm| !prev_set.contains(perm.as_str()))
+    };
+    has_new(&updated.permissions, &current.permissions)
+        || has_new(&updated.host_permissions, &current.host_permissions)
 }
 
 struct PendingInstall {
@@ -290,12 +339,13 @@ pub async fn browser_extension_install_webstore(
         .map_err(to_string)?;
     blocking(move || {
         let (crx_id, manifest) = preview_crx(&bytes, Some(&id), &std::env::temp_dir())?;
+        let staged_path = stage_crx_to_temp(&bytes)?;
         Ok(stash_pending(
             manifest,
             Some(crx_id),
             ExtensionSource::Webstore,
             PendingPackage::Crx {
-                bytes,
+                staged_path,
                 expected_id: Some(id),
             },
         ))
@@ -339,12 +389,13 @@ pub async fn browser_extension_install_crx(
             )
         })?;
         let (crx_id, manifest) = preview_crx(&bytes, None, &std::env::temp_dir())?;
+        let staged_path = stage_crx_to_temp(&bytes)?;
         Ok(Some(stash_pending(
             manifest,
             Some(crx_id),
             ExtensionSource::Crx,
             PendingPackage::Crx {
-                bytes,
+                staged_path,
                 expected_id: None,
             },
         )))
@@ -397,11 +448,23 @@ pub async fn browser_extension_install_confirm(
             preview, package, ..
         } = pending;
         match package {
-            PendingPackage::Crx { bytes, expected_id } => worker
-                .install_crx_bytes(&bytes, preview.source, expected_id.as_deref())
-                .map_err(to_string),
-            PendingPackage::Unpacked { dir } => {
-                let installed = worker.install_unpacked(&dir).map_err(to_string)?;
+            PendingPackage::Crx {
+                ref staged_path,
+                ref expected_id,
+            } => {
+                let bytes = std::fs::read(staged_path).map_err(|error| {
+                    ExtensionError::new(
+                        ExtensionErrorCode::Io,
+                        format!("{}: {error}", staged_path.display()),
+                    )
+                    .to_string()
+                })?;
+                worker
+                    .install_crx_bytes(&bytes, preview.source, expected_id.as_deref())
+                    .map_err(to_string)
+            }
+            PendingPackage::Unpacked { ref dir } => {
+                let installed = worker.install_unpacked(dir).map_err(to_string)?;
                 if !same_permissions(&installed, &preview) {
                     let _ = worker.remove(&installed.id);
                     return Err(ExtensionError::new(
@@ -471,9 +534,65 @@ pub async fn browser_extension_update(
 ) -> Result<BrowserExtension, String> {
     let prodversion = prodversion(&app)?;
     let store = extension_store(&app)?;
-    let updated = store.update(&id, &prodversion).await.map_err(to_string)?;
-    after_mutation(&app, &store).await;
-    Ok(updated)
+    let lookup_store = store.clone();
+    let lookup_id = id.clone();
+    let current = blocking(move || {
+        lookup_store
+            .list()?
+            .into_iter()
+            .find(|ext| ext.id == lookup_id)
+            .ok_or_else(|| {
+                ExtensionError::new(
+                    ExtensionErrorCode::ExtensionNotFound,
+                    format!("extension {lookup_id} is not installed"),
+                )
+            })
+    })
+    .await?;
+    if current.source != ExtensionSource::Webstore {
+        return Err(ExtensionError::new(
+            ExtensionErrorCode::WebstoreUnavailable,
+            format!("{id} was not installed from the Chrome Web Store"),
+        )
+        .to_string());
+    }
+    let bytes = download_webstore_crx(&id, &prodversion)
+        .await
+        .map_err(to_string)?;
+    let worker = store.clone();
+    enum UpdateOutcome {
+        Installed(BrowserExtension),
+        NeedsConfirmation(PendingExtensionInstall),
+    }
+    let outcome = blocking(move || {
+        let (crx_id, manifest) = preview_crx(&bytes, Some(&id), &std::env::temp_dir())?;
+        if permissions_expanded(&current, &manifest) {
+            let staged_path = stage_crx_to_temp(&bytes)?;
+            let preview = stash_pending(
+                manifest,
+                Some(crx_id),
+                ExtensionSource::Webstore,
+                PendingPackage::Crx {
+                    staged_path,
+                    expected_id: Some(id),
+                },
+            );
+            return Ok(UpdateOutcome::NeedsConfirmation(preview));
+        }
+        let installed = worker.install_crx_bytes(&bytes, ExtensionSource::Webstore, Some(&id))?;
+        Ok(UpdateOutcome::Installed(installed))
+    })
+    .await?;
+    match outcome {
+        UpdateOutcome::Installed(updated) => {
+            after_mutation(&app, &store).await;
+            Ok(updated)
+        }
+        UpdateOutcome::NeedsConfirmation(preview) => {
+            let payload = serde_json::to_string(&preview).unwrap_or_default();
+            Err(format!("extension_permissions_expanded:{payload}"))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -653,5 +772,53 @@ mod tests {
         .unwrap_err();
         assert_eq!(error, "crx_invalid: bad");
         assert_eq!(blocking(|| Ok(7)).await.unwrap(), 7);
+    }
+
+    #[test]
+    fn permissions_expanded_detects_new_permissions_and_hosts() {
+        let installed = BrowserExtension {
+            id: "x".into(),
+            name: "N".into(),
+            version: "1.0".into(),
+            enabled: true,
+            source: ExtensionSource::Webstore,
+            installed_at: 0,
+            permissions: vec!["storage".into()],
+            host_permissions: vec!["https://example.com/*".into()],
+            icon_path: None,
+            popup_path: None,
+            options_path: None,
+            description: None,
+            update_available: None,
+        };
+        assert!(!permissions_expanded(
+            &installed,
+            &manifest("N", &["storage"], &["https://example.com/*"])
+        ));
+        assert!(!permissions_expanded(
+            &installed,
+            &manifest("N", &[], &[])
+        ));
+        assert!(permissions_expanded(
+            &installed,
+            &manifest("N", &["storage", "tabs"], &["https://example.com/*"])
+        ));
+        assert!(permissions_expanded(
+            &installed,
+            &manifest("N", &["storage"], &["<all_urls>"])
+        ));
+    }
+
+    #[test]
+    fn staged_crx_temp_file_is_removed_when_pending_package_drops() {
+        let staged = stage_crx_to_temp(b"dummy-crx").unwrap();
+        assert!(staged.exists());
+        {
+            let _pkg = PendingPackage::Crx {
+                staged_path: staged.clone(),
+                expected_id: None,
+            };
+        }
+        assert!(!staged.exists());
     }
 }

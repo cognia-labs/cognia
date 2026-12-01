@@ -20,13 +20,16 @@ describe("SnapshotCache (ADR-0127)", () => {
     expect(cache.getStats()).toEqual({ hits: 2, misses: 2, invalidations: 1 })
   })
 
-  it("keys on includeText and honours the fresh escape hatch", () => {
+  it("keys on includeText and viewportOnly and honours the fresh escape hatch", () => {
     const cache = new SnapshotCache()
     cache.set(snap(1), { includeText: true })
     expect(cache.get({ includeText: true })).toEqual(snap(1))
     expect(cache.get()).toBeNull()
+    expect(cache.get({ includeText: true, viewportOnly: true })).toBeNull()
     expect(cache.get({ includeText: true, fresh: true })).toBeNull()
     expect(snapshotCacheKey({ includeText: true })).toBe("text")
+    expect(snapshotCacheKey({ includeText: true, viewportOnly: true })).toBe("text:vp")
+    expect(snapshotCacheKey({ viewportOnly: true })).toBe("plain:vp")
     expect(snapshotCacheKey()).toBe("plain")
   })
 

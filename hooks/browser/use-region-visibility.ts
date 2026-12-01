@@ -49,18 +49,11 @@ function rectsOverlap(a: DOMRect, b: DOMRect): boolean {
   return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
 }
 
-function containsObservedOverlay(node: Node): boolean {
-  return (
-    node instanceof Element &&
-    (node.matches(OBSERVED_OVERLAY_SELECTOR) ||
-      node.querySelector(OBSERVED_OVERLAY_SELECTOR) !== null)
-  )
-}
-
 function containsNextPortal(node: Node): boolean {
   return (
     node instanceof Element &&
-    (node.matches(NEXT_PORTAL_SELECTOR) || node.querySelector(NEXT_PORTAL_SELECTOR) !== null)
+    (node.matches(NEXT_PORTAL_SELECTOR) ||
+      (node.childElementCount > 0 && node.querySelector(NEXT_PORTAL_SELECTOR) !== null))
   )
 }
 
@@ -115,17 +108,63 @@ export function useRegionVisibility(ref: RefObject<HTMLElement | null>): boolean
 
     let onScreen = true
     const shadowObservers = new Map<ShadowRoot, MutationObserver>()
-    const overlays = (selector: string) =>
-      [document.body, ...shadowObservers.keys()].flatMap((root) =>
-        Array.from(root.querySelectorAll<HTMLElement>(selector))
-      )
+    // Track live overlay elements in `document.body` so high-frequency DOM
+    // mutations (e.g. streaming chat output or CSS transitions) do not rescan
+    // the entire document when no overlay is affected.
+    const mountedOverlays = new Set<Element>(
+      document.body.querySelectorAll(OBSERVED_OVERLAY_SELECTOR)
+    )
+    const trackSubtree = (node: Node, add: boolean): boolean => {
+      if (!(node instanceof Element)) return false
+      let matched = false
+      if (node.matches(OBSERVED_OVERLAY_SELECTOR)) {
+        if (add) mountedOverlays.add(node)
+        else mountedOverlays.delete(node)
+        matched = true
+      }
+      if (node.childElementCount > 0) {
+        for (const found of node.querySelectorAll(OBSERVED_OVERLAY_SELECTOR)) {
+          if (add) mountedOverlays.add(found)
+          else mountedOverlays.delete(found)
+          matched = true
+        }
+      }
+      return matched
+    }
+    const containsAnyMountedOverlay = (target: Node): boolean => {
+      if (mountedOverlays.size === 0) return false
+      for (const overlay of mountedOverlays) {
+        if (!overlay.isConnected) {
+          mountedOverlays.delete(overlay)
+          continue
+        }
+        if (target.contains(overlay)) return true
+      }
+      return false
+    }
+    const overlays = (selector: string): Element[] => {
+      const result: Element[] = []
+      for (const overlay of mountedOverlays) {
+        if (!overlay.isConnected) {
+          mountedOverlays.delete(overlay)
+          continue
+        }
+        if (overlay.matches(selector)) result.push(overlay)
+      }
+      for (const root of shadowObservers.keys()) {
+        for (const overlay of root.querySelectorAll(selector)) result.push(overlay)
+      }
+      return result
+    }
     const coveredByModalOverlay = () =>
       overlays(MODAL_OVERLAY_SELECTOR).some(
         (overlay) => !overlay.contains(el) && isOverlayVisible(overlay)
       )
     const coveredByFloatingOverlay = () => {
+      const matching = overlays(FLOATING_OVERLAY_SELECTOR)
+      if (matching.length === 0) return false
       const regionRect = el.getBoundingClientRect()
-      return overlays(FLOATING_OVERLAY_SELECTOR).some(
+      return matching.some(
         (overlay) =>
           !overlay.contains(el) &&
           isOverlayVisible(overlay) &&
@@ -178,28 +217,46 @@ export function useRegionVisibility(ref: RefObject<HTMLElement | null>): boolean
     const mo =
       typeof MutationObserver !== "undefined"
         ? new MutationObserver((records) => {
-            const portalsChanged = records.some(
-              (record) =>
-                record.type === "childList" &&
-                [...record.addedNodes, ...record.removedNodes].some(containsNextPortal)
-            )
-            if (portalsChanged) syncShadowObservers()
-            const affectsOcclusion = records.some((record) => {
+            let portalsChanged = false
+            let affectsOcclusion = false
+            for (const record of records) {
               if (record.type === "childList") {
-                return [...record.addedNodes, ...record.removedNodes].some(containsObservedOverlay)
+                for (const node of record.addedNodes) {
+                  if (!portalsChanged && containsNextPortal(node)) portalsChanged = true
+                  if (trackSubtree(node, true)) affectsOcclusion = true
+                }
+                for (const node of record.removedNodes) {
+                  if (!portalsChanged && containsNextPortal(node)) portalsChanged = true
+                  if (trackSubtree(node, false)) affectsOcclusion = true
+                }
+                continue
+              }
+              const target = record.target
+              if (record.attributeName === "role") {
+                if (target instanceof Element) {
+                  const isOverlay = target.matches(OBSERVED_OVERLAY_SELECTOR)
+                  const wasOverlay = mountedOverlays.has(target)
+                  if (isOverlay) mountedOverlays.add(target)
+                  else mountedOverlays.delete(target)
+                  if (isOverlay || wasOverlay) affectsOcclusion = true
+                }
+                continue
               }
               if (record.attributeName === "aria-hidden" || record.attributeName === "inert") {
-                return true
+                if (target.contains(el) || containsAnyMountedOverlay(target)) {
+                  affectsOcclusion = true
+                }
+                continue
               }
-              if (
-                record.attributeName === "open" ||
-                record.attributeName === "role" ||
-                record.attributeName === "aria-modal"
-              ) {
-                return true
+              if (record.attributeName === "open" || record.attributeName === "aria-modal") {
+                if (target instanceof Element && mountedOverlays.has(target)) {
+                  affectsOcclusion = true
+                }
+                continue
               }
-              return containsObservedOverlay(record.target)
-            })
+              if (containsAnyMountedOverlay(target)) affectsOcclusion = true
+            }
+            if (portalsChanged) syncShadowObservers()
             if (portalsChanged || affectsOcclusion) evaluate()
           })
         : null

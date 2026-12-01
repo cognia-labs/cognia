@@ -150,8 +150,12 @@
       "manifest_invalid": "The extension's manifest is missing or invalid.",
       "webstore_unavailable": "The Chrome Web Store could not be reached, or it does not offer that extension.",
       "zip_path_traversal": "The extension package contains unsafe file paths and was rejected.",
-      "extension_install_expired": "That install was not confirmed in time. Start it again."
+      "extension_install_expired": "That install was not confirmed in time. Start it again.",
+      "extension_permissions_expanded": "This update asks for new permissions. Review and confirm before updating."
     },
+    "applyAndRestart": "Apply & restart",
+    "discard": "Discard",
+    "pendingChanges": "{count, plural, one {# extension change pending restart} other {# extension changes pending restart}}",
     "failed": "The extension action failed.",
     "hostPermissions": "{count, plural, one {# site} other {# sites}}",
     "install": {

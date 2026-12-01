@@ -13,6 +13,7 @@
 //! positioning is verified via `pnpm tauri dev` smoke; the API surface is
 //! compiler-verified by the `unstable` build.
 
+use std::collections::HashSet;
 use tauri::{AppHandle, Emitter, Manager, State, Webview};
 
 use super::commands::{handle_navigation, js_string, validate_external_url};
@@ -39,6 +40,10 @@ pub struct EmbeddedBrowserLease {
     /// for the current child webview; `browser_embed_get_title` then falls
     /// back to evaluating `document.title`.
     document_title: parking_lot::Mutex<Option<String>>,
+    /// Window labels that already have a `WindowEvent::Destroyed` lease-cleanup
+    /// listener installed, so repeated create/destroy cycles do not accumulate
+    /// redundant closures on the host window.
+    destroy_hooked_windows: parking_lot::Mutex<HashSet<String>>,
 }
 
 impl EmbeddedBrowserLease {
@@ -128,7 +133,14 @@ impl EmbeddedBrowserLease {
         self.document_title.lock().clone()
     }
 
+    fn register_destroy_hook(&self, window_label: &str) -> bool {
+        self.destroy_hooked_windows
+            .lock()
+            .insert(window_label.to_string())
+    }
+
     pub(crate) fn release_window(&self, window_label: &str) {
+        self.destroy_hooked_windows.lock().remove(window_label);
         let released = {
             let mut owner = self.owner.lock();
             if owner
@@ -492,7 +504,7 @@ pub async fn browser_embed_create(
     .await;
     if result.is_err() {
         lease.rollback_claim(&owner_token, &window_label, newly_claimed);
-    } else if newly_claimed {
+    } else if newly_claimed && lease.register_destroy_hook(&window_label) {
         let lease_app = app.clone();
         let lease_window_label = window_label.clone();
         invoking_webview.window().on_window_event(move |event| {
@@ -536,9 +548,26 @@ pub async fn browser_embed_set_bounds(
     }
 }
 
-/// Show at the given bounds, or hide by parking the webview off-screen with
-/// zero size (the native layer cannot be clipped, so this is how it yields to
-/// overlapping app UI).
+#[cfg(desktop)]
+fn embed_visibility_rect(
+    visible: bool,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) -> tauri::Rect {
+    if visible {
+        logical_rect(x, y, width, height)
+    } else {
+        // Park off-screen while keeping a non-zero logical size so transient
+        // tooltips or toasts do not trigger 0x0 responsive reflows in the page.
+        logical_rect(-32000.0, -32000.0, width.max(1.0), height.max(1.0))
+    }
+}
+
+/// Show at the given bounds, or hide by parking the webview off-screen while
+/// preserving its logical size (the native layer cannot be clipped, so this is
+/// how it yields to overlapping app UI without forcing a 0x0 reflow).
 #[tauri::command]
 // Visibility and bounds are individual Tauri IPC fields in the public command contract.
 #[allow(clippy::too_many_arguments)]
@@ -560,11 +589,7 @@ pub async fn browser_embed_set_visible(
         let wv = app
             .get_webview(EMBED_LABEL)
             .ok_or_else(|| "embedded preview is not open".to_string())?;
-        let rect = if visible {
-            logical_rect(x, y, width, height)
-        } else {
-            logical_rect(-32000.0, -32000.0, 0.0, 0.0)
-        };
+        let rect = embed_visibility_rect(visible, x, y, width, height);
         wv.set_bounds(rect).map_err(|e| e.to_string())
     }
     #[cfg(not(desktop))]
@@ -2114,5 +2139,34 @@ mod tests {
         assert_eq!(clamp_zoom(f64::NAN), 1.0);
         assert_eq!(clamp_zoom(f64::INFINITY), 1.0);
         assert_eq!(clamp_zoom(f64::NEG_INFINITY), 1.0);
+    }
+
+    #[test]
+    fn destroy_hook_registration_deduplicates_per_window_until_released() {
+        let lease = EmbeddedBrowserLease::default();
+        assert!(lease.register_destroy_hook("main"));
+        assert!(!lease.register_destroy_hook("main"));
+        assert!(lease.register_destroy_hook("secondary"));
+        lease.release_window("main");
+        assert!(lease.register_destroy_hook("main"));
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn hidden_embed_parks_offscreen_without_collapsing_to_zero_size() {
+        let hidden = embed_visibility_rect(false, 20.0, 40.0, 800.0, 600.0);
+        assert!(matches!(
+            hidden.position,
+            tauri::Position::Logical(pos) if pos.x == -32000.0 && pos.y == -32000.0
+        ));
+        assert!(matches!(
+            hidden.size,
+            tauri::Size::Logical(size) if size.width == 800.0 && size.height == 600.0
+        ));
+        let floor = embed_visibility_rect(false, 0.0, 0.0, 0.0, 0.0);
+        assert!(matches!(
+            floor.size,
+            tauri::Size::Logical(size) if size.width == 1.0 && size.height == 1.0
+        ));
     }
 }

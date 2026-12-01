@@ -23,10 +23,13 @@ import {
   type PluginToolRegistration,
 } from "@cognia/plugin-sdk"
 import type {
+  BrowserActAtAction,
+  BrowserActAtArgs,
   BrowserActionResult,
   BrowserDialogState,
   BrowserNetworkRule,
   BrowserSelection,
+  BrowserSnapshot,
 } from "@cognia/plugin-sdk/api/browser"
 import type {
   BrowserAnnotationIntent,
@@ -40,6 +43,8 @@ import {
   BROWSER_OPEN_BACKENDS,
   BROWSER_TOOL_DEFINITIONS,
   WAIT_FOR_MAX_TIMEOUT_MS,
+  diffSnapshotYaml,
+  formatSnapshotYaml,
   type BrowserToolName,
 } from "@cognia/plugin-sdk/api/browser"
 
@@ -103,6 +108,8 @@ function framedPage<T extends { title?: unknown }>(page: T): T {
  * `public` / untrusted, which is the safe direction.
  */
 const lastUrls = new Map<string, string>()
+/** Previous raw snapshot per conversation, used for `browser_snapshot({ diff: true })`. */
+const lastSnapshots = new Map<string, BrowserSnapshot>()
 let browser: PluginContext["browser"] | undefined
 let ui: PluginContext["ui"] | undefined
 let i18n: PluginContext["i18n"] | undefined
@@ -248,14 +255,19 @@ function parseSelectionForRef(value: unknown): SelectionForRefResult {
 async function withSnapshot(
   engine: Engine,
   result: Record<string, unknown>,
-  initialDelayMs?: number
+  initialDelayMs?: number,
+  skipWait = false
 ) {
   // A mutating action may have triggered a navigation (link click, form
   // submit): settle until the document is loaded so the snapshot reflects the
   // page the action produced, not the one it left. No-op on a settled page.
   // `initialDelayMs` gives same-URL loads (reload/back/forward) time to start
-  // before the readyState check can pass on the OLD document.
-  await engine.waitForLoad({ timeoutMs: 3000, initialDelayMs })
+  // before the readyState check can pass on the OLD document. Callers that
+  // already awaited `waitForLoad` (e.g. `navigate`) or ran non-navigating
+  // actions (`hover`/`focus`) pass `skipWait = true` to avoid a redundant RPC.
+  if (!skipWait) {
+    await engine.waitForLoad({ timeoutMs: 3000, initialDelayMs })
+  }
   const snapshot = framedSnapshot(await engine.snapshot())
   return { ...result, snapshot }
 }
@@ -273,19 +285,24 @@ function pendingDialogResponse(result: BrowserDialogState) {
   return { result, dialogPending: true, dialog: result.dialog }
 }
 
-function withActionSnapshot(engine: Engine, result: BrowserActionResult) {
+function withActionSnapshot(engine: Engine, result: BrowserActionResult, skipWait = false) {
   if (result.dialogPending) return pendingDialogResponse(result)
   // A refusal with a stable code (e.g. `browser_human_input_required` for a
   // secret field) is surfaced at the top level so the model reads it as one.
   if (!result.ok && result.code) {
-    return withSnapshot(engine, {
-      ok: false,
-      code: result.code,
-      error: result.error ?? result.code,
-      result,
-    })
+    return withSnapshot(
+      engine,
+      {
+        ok: false,
+        code: result.code,
+        error: result.error ?? result.code,
+        result,
+      },
+      undefined,
+      skipWait
+    )
   }
-  return withSnapshot(engine, { result })
+  return withSnapshot(engine, { result }, undefined, skipWait)
 }
 
 function args(value: unknown): Record<string, unknown> {
@@ -388,7 +405,12 @@ const definition = definePlugin({
       // Trust follows where the page actually landed (redirects included).
       const landed = await currentRoute(callCtx)
       const base = {
-        ...(await withSnapshot(landed.engine, { navigated: url })),
+        ...(await withSnapshot(
+          landed.engine,
+          { navigated: url },
+          undefined,
+          landed.engine === engine
+        )),
         untrusted: landed.untrusted,
         ...(landed.backend ? { backend: landed.backend } : {}),
       }
@@ -441,9 +463,39 @@ const definition = definePlugin({
 
     reg("browser_navigate", async (input, callCtx) => navigate(String(input.url ?? ""), callCtx))
 
-    reg("browser_snapshot", async (input, callCtx) =>
-      framedSnapshot(await engineFor(callCtx).engine.snapshot({ includeText: !!input.includeText }))
-    )
+    reg("browser_snapshot", async (input, callCtx) => {
+      const viewportOnly = input.viewportOnly === true
+      const format = input.format === "yaml" ? "yaml" : "json"
+      const diff = input.diff === true
+      const snapOpts = {
+        includeText: !!input.includeText,
+        ...(viewportOnly ? { viewportOnly: true } : {}),
+      }
+      const snapshot = await engineFor(callCtx).engine.snapshot(snapOpts)
+      const sessionKey = callSessionId(callCtx) ?? ""
+      const previous = lastSnapshots.get(sessionKey)
+      lastSnapshots.set(sessionKey, snapshot)
+      if (format === "yaml" || diff) {
+        const diffed = diff && previous ? diffSnapshotYaml(previous, snapshot) : null
+        const yaml = diffed ? diffed.yaml : formatSnapshotYaml(snapshot)
+        return framedSnapshot({
+          generation: snapshot.generation,
+          url: snapshot.url,
+          title: snapshot.title,
+          format: "yaml" as const,
+          ...(diffed
+            ? {
+                diff: !diffed.full,
+                changed: diffed.changed,
+              }
+            : {}),
+          ...(snapshot.clipped ? { clipped: snapshot.clipped } : {}),
+          ...(snapshot.blockedDomains?.length ? { blockedDomains: snapshot.blockedDomains } : {}),
+          yaml,
+        })
+      }
+      return framedSnapshot(snapshot)
+    })
 
     reg("browser_annotate", async (input, callCtx) => {
       const ref = typeof input.ref === "string" ? input.ref.trim() : ""
@@ -593,6 +645,7 @@ const definition = definePlugin({
       return engine.evaluate(expr)
     })
 
+    const NON_NAVIGATING_ACTIONS: ReadonlySet<string> = new Set(["hover", "focus"])
     const actTool = (name: BrowserToolName, action: string) =>
       reg(name, async (input, callCtx) => {
         const callArgs: Record<string, unknown> = {}
@@ -601,7 +654,7 @@ const definition = definePlugin({
         if ("modifiers" in input) callArgs.modifiers = input.modifiers
         const { engine } = engineFor(callCtx)
         const result = await engine.act(String(input.ref ?? ""), action, callArgs)
-        return withActionSnapshot(engine, result)
+        return withActionSnapshot(engine, result, NON_NAVIGATING_ACTIONS.has(action))
       })
 
     actTool("browser_click", "click")
@@ -610,6 +663,42 @@ const definition = definePlugin({
     actTool("browser_select", "select")
     actTool("browser_hover", "hover")
     actTool("browser_focus", "focus")
+
+    reg("browser_act_at", async (input, callCtx) => {
+      const x = typeof input.x === "number" ? input.x : Number.NaN
+      const y = typeof input.y === "number" ? input.y : Number.NaN
+      if (!Number.isFinite(x) || !Number.isFinite(y)) {
+        return { ok: false, error: "x and y must be finite numbers" }
+      }
+      const action = (
+        typeof input.action === "string" ? input.action : "click"
+      ) as BrowserActAtAction
+      if (!["click", "double_click", "hover"].includes(action)) {
+        return { ok: false, error: `Unsupported coordinate action: ${String(input.action)}` }
+      }
+      const { engine } = engineFor(callCtx)
+      if (typeof engine.actAt !== "function") {
+        return {
+          ok: false,
+          code: "browser_feature_unsupported",
+          error: "Coordinate actions (browser_act_at) are not supported on this browser backend.",
+        }
+      }
+      const callArgs: BrowserActAtArgs = {}
+      if (Array.isArray(input.modifiers)) {
+        callArgs.modifiers = input.modifiers.map((m) => String(m))
+      }
+      if (input.button === "left" || input.button === "middle" || input.button === "right") {
+        callArgs.button = input.button
+      }
+      const result = await engine.actAt(
+        x,
+        y,
+        action,
+        Object.keys(callArgs).length > 0 ? callArgs : undefined
+      )
+      return withActionSnapshot(engine, result, action === "hover")
+    })
 
     reg("browser_fill_form", async (input, callCtx) => {
       const { engine } = engineFor(callCtx)
@@ -704,14 +793,35 @@ const definition = definePlugin({
       const scope =
         (input.scope as "viewport" | "fullPage" | "element" | undefined) ??
         (ref ? "element" : "viewport")
-      const shot = await engineFor(callCtx).engine.screenshot({ scope, ref })
+      const annotate = input.annotate === true
+      const shot = (await engineFor(callCtx).engine.screenshot({
+        scope,
+        ref,
+        ...(annotate ? { annotate: true } : {}),
+      })) as Awaited<ReturnType<Engine["screenshot"]>> & {
+        annotated?: boolean
+        markCount?: number
+        generation?: number
+      }
       // A real MCP image block: returned as `{ base64 }` the sidecar
       // JSON-stringified it into a text wall a vision model cannot decode.
       return {
         content: [
           {
             type: "text",
-            text: JSON.stringify({ ok: true, scope, width: shot.width, height: shot.height }),
+            text: JSON.stringify({
+              ok: true,
+              scope,
+              width: shot.width,
+              height: shot.height,
+              ...(annotate || shot.annotated
+                ? {
+                    annotated: true,
+                    ...(typeof shot.markCount === "number" ? { markCount: shot.markCount } : {}),
+                    ...(typeof shot.generation === "number" ? { generation: shot.generation } : {}),
+                  }
+                : {}),
+            }),
           },
           {
             type: "image",
@@ -1094,6 +1204,7 @@ const definition = definePlugin({
     i18n = undefined
     backendChoices.clear()
     lastUrls.clear()
+    lastSnapshots.clear()
   },
 })
 

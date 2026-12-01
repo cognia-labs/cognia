@@ -47,6 +47,8 @@ import {
   type TrustTier,
 } from "@/lib/browser/protocol"
 import type {
+  BrowserActAtAction,
+  BrowserActAtArgs,
   BrowserCookieMeta,
   BrowserCredentialFillArgs,
   BrowserCredentialFillResult,
@@ -73,6 +75,8 @@ import type {
   WaitForResult,
 } from "@cognia/plugin-contract/lib/browser/agent-engine"
 export type {
+  BrowserActAtAction,
+  BrowserActAtArgs,
   BrowserCookieMeta,
   BrowserCredentialFillArgs,
   BrowserCredentialFillResult,
@@ -297,7 +301,7 @@ export class EmbeddedEngine implements BrowserEngine {
     // cache dirty, so a hit is exactly the tree a fresh walk would produce.
     const cached = embeddedSnapshotCache.get(opts)
     if (cached) return cached
-    const { fresh: _fresh, ...walkOpts } = opts ?? {}
+    const { fresh: _fresh, format: _format, diff: _diff, ...walkOpts } = opts ?? {}
     const snapshot = await browserClient.embedSnapshot(walkOpts)
     embeddedSnapshotCache.set(snapshot, opts)
     return snapshot
@@ -306,6 +310,37 @@ export class EmbeddedEngine implements BrowserEngine {
     emitAgentActivity(`${action} ${reference}`)
     embeddedSnapshotCache.markDirty()
     return browserClient.embedAct(reference, action, args)
+  }
+  async actAt(
+    x: number,
+    y: number,
+    action: BrowserActAtAction,
+    args?: BrowserActAtArgs
+  ): Promise<BrowserActionResult> {
+    emitAgentActivity(`${action} @(${Math.round(x)},${Math.round(y)})`)
+    embeddedSnapshotCache.markDirty()
+    const evaluated = await browserClient.embedEvaluate(
+      `window.__cogniaActAt(${JSON.stringify(x)},${JSON.stringify(y)},${JSON.stringify(action)},${JSON.stringify(JSON.stringify(args ?? {}))})`
+    )
+    if (!evaluated.ok) {
+      return {
+        ok: false,
+        error: evaluated.error ?? "Coordinate action failed",
+        generation: evaluated.generation ?? 0,
+        ...(evaluated.code ? { code: evaluated.code } : {}),
+      }
+    }
+    const raw =
+      typeof evaluated.value === "string"
+        ? (JSON.parse(evaluated.value) as Partial<BrowserActionResult>)
+        : (evaluated.value as Partial<BrowserActionResult> | null)
+    return {
+      ok: raw?.ok === true,
+      error:
+        typeof raw?.error === "string" ? raw.error : raw?.ok ? null : "Coordinate action failed",
+      generation: typeof raw?.generation === "number" ? raw.generation : 0,
+      ...(typeof raw?.code === "string" ? { code: raw.code } : {}),
+    }
   }
   pressKey(key: string, reference = "") {
     emitAgentActivity(`key ${key}`)
@@ -468,19 +503,33 @@ export class EmbeddedEngine implements BrowserEngine {
       await new Promise((resolve) => setTimeout(resolve, intervalMs))
     }
   }
-  screenshot(options: ScreenshotOptions = {}): Promise<Screenshot> {
+  async screenshot(options: ScreenshotOptions = {}): Promise<Screenshot> {
     if ((options.scope ?? "viewport") !== "viewport" || options.ref) {
-      return Promise.reject(
-        new BrowserSessionError(
-          "browser_feature_unsupported",
-          embeddedUnsupportedMessage("scopedScreenshot")
-        )
+      throw new BrowserSessionError(
+        "browser_feature_unsupported",
+        embeddedUnsupportedMessage("scopedScreenshot")
       )
     }
     const rect = getActivePaneRect()
-    if (!rect) return Promise.reject(new Error("preview is not open"))
+    if (!rect) throw new Error("preview is not open")
     emitAgentActivity("screenshot")
-    return browserClient.embedCapture(rect)
+    if (options.annotate !== true) {
+      return browserClient.embedCapture(rect)
+    }
+    await browserClient
+      .embedEvaluate(
+        "typeof window.__cogniaSetOfMark === 'function' ? window.__cogniaSetOfMark(true) : { count: 0 }"
+      )
+      .catch(() => undefined)
+    try {
+      return await browserClient.embedCapture(rect)
+    } finally {
+      await browserClient
+        .embedEvaluate(
+          "typeof window.__cogniaSetOfMark === 'function' ? window.__cogniaSetOfMark(false) : null"
+        )
+        .catch(() => undefined)
+    }
   }
   async setZoom(zoom: number): Promise<{ ok: boolean; zoom: number }> {
     const normalizedZoom = Number.isFinite(zoom) ? Math.min(5, Math.max(0.25, zoom)) : 1

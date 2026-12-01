@@ -208,7 +208,24 @@
     "runtimeUnavailable": "The cloud browser is not available ({reason})",
     "takeover": "Take control",
     "untitledPage": "Untitled page",
+    "viewers": "{count} viewing",
     "waiting": "Waiting for the remote browser…",
+    "clipboard": {
+      "empty": "Clipboard is empty",
+      "failed": "Could not read clipboard",
+      "paste": "Paste clipboard to remote browser",
+      "pasted": "Pasted clipboard text"
+    },
+    "downloads": {
+      "delete": "Delete download",
+      "deleted": "Deleted {name}",
+      "deleteFailed": "Could not delete download",
+      "empty": "No downloads in this session.",
+      "label": "Cloud downloads",
+      "save": "Save to workspace",
+      "saved": "Saved {name} to workspace",
+      "saveFailed": "Could not save download"
+    },
     "approval": {
       "authorize": "Authorize browser access",
       "required": "Browser access needs approval from this host. Authorization lasts up to 10 minutes.",

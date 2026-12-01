@@ -14,6 +14,7 @@ jest.mock("@cognia/plugin-sdk/api/browser", () => {
       nodes: [],
     })),
     act: jest.fn(async () => ({ ok: true, error: null, generation: 3 })),
+    actAt: jest.fn(async () => ({ ok: true, error: null, generation: 3 })),
     pressKey: jest.fn(async () => ({ ok: true, error: null, generation: 3 })),
     scroll: jest.fn(async () => ({ ok: true, error: null, generation: 3 })),
     evaluate: jest.fn(async () => ({ ok: true, value: "Home" })),
@@ -872,10 +873,22 @@ describe("browser-tools plugin", () => {
     const tools = await collectTools()
     await tools.browser_type({ ref: "e1", text: "hi" })
     await tools.browser_select({ ref: "e2", value: "v" })
+    engine.waitForLoad.mockClear()
     await tools.browser_hover({ ref: "e3" })
+    await tools.browser_focus({ ref: "e4" })
     expect(engine.act).toHaveBeenNthCalledWith(1, "e1", "type", { text: "hi" })
     expect(engine.act).toHaveBeenNthCalledWith(2, "e2", "select", { value: "v" })
     expect(engine.act).toHaveBeenNthCalledWith(3, "e3", "hover", {})
+    expect(engine.act).toHaveBeenNthCalledWith(4, "e4", "focus", {})
+    // Non-navigating actions skip the redundant 3s waitForLoad RPC while still returning snapshots.
+    expect(engine.waitForLoad).not.toHaveBeenCalled()
+  })
+
+  it("browser_navigate avoids a redundant second waitForLoad when staying on the same engine", async () => {
+    const tools = await collectTools()
+    engine.waitForLoad.mockClear()
+    await tools.browser_navigate({ url: "http://localhost:3000/" })
+    expect(engine.waitForLoad).toHaveBeenCalledTimes(1)
   })
 
   it("nav tools (back/forward/reload/stop) run and return a fresh snapshot", async () => {
@@ -1628,5 +1641,89 @@ describe("browser-tools ADR-0201 surface", () => {
     await expect(
       tools.browser_fill_form({ fields: [{ ref: "pw", action: "fill", value: "x" }] })
     ).resolves.toMatchObject({ ok: false, failedIndex: 0, code: "browser_human_input_required" })
+  })
+
+  it("supports compact YAML snapshots, viewportOnly clipping, incremental diffs, SoM screenshots, and browser_act_at", async () => {
+    const tools = await collectTools()
+    engine.snapshot.mockResolvedValueOnce({
+      generation: 1,
+      url: "http://localhost/",
+      title: "Home",
+      nodes: [
+        {
+          ref: "g1e1",
+          role: "button",
+          name: "Open",
+          tag: "button",
+          rect: { x: 10, y: 10, width: 80, height: 30 },
+          value: null,
+          state: { disabled: false, checked: null, expanded: null },
+          depth: 1,
+        },
+      ],
+      clipped: { above: 0, below: 3, total: 3 },
+    })
+    const yamlRes = (await tools.browser_snapshot({
+      viewportOnly: true,
+      format: "yaml",
+    })) as Record<string, unknown>
+    expect(engine.snapshot).toHaveBeenLastCalledWith({ includeText: false, viewportOnly: true })
+    expect(yamlRes.format).toBe("yaml")
+    expect(yamlRes.nodes).toBeUndefined()
+    expect(String(yamlRes.yaml)).toContain('- button "Open" [ref=g1e1]')
+    expect(String(yamlRes.yaml)).toContain("# clipped: 3 below (3 total off-viewport)")
+
+    engine.snapshot.mockResolvedValueOnce({
+      generation: 2,
+      url: "http://localhost/",
+      title: "Home",
+      nodes: [
+        {
+          ref: "g2e1",
+          role: "button",
+          name: "Open",
+          tag: "button",
+          rect: { x: 10, y: 10, width: 80, height: 30 },
+          value: null,
+          state: { disabled: false, checked: null, expanded: true },
+          depth: 1,
+        },
+      ],
+    })
+    const diffRes = (await tools.browser_snapshot({
+      format: "yaml",
+      diff: true,
+    })) as Record<string, unknown>
+    expect(diffRes.diff).toBe(true)
+    expect(diffRes.changed).toBe(true)
+    expect(String(diffRes.yaml)).toContain('~ - button "Open" [ref=g2e1] expanded')
+
+    engine.screenshot.mockResolvedValueOnce({
+      bytes: "AAAA",
+      width: 1280,
+      height: 800,
+      capturedAt: 1,
+      format: "png",
+      annotated: true,
+      markCount: 4,
+      generation: 2,
+    })
+    const shotRes = (await tools.browser_screenshot({ annotate: true })) as {
+      content: Array<{ type: string; text?: string }>
+    }
+    expect(engine.screenshot).toHaveBeenLastCalledWith({
+      scope: "viewport",
+      ref: undefined,
+      annotate: true,
+    })
+    expect(JSON.parse(shotRes.content[0].text ?? "{}")).toMatchObject({
+      ok: true,
+      annotated: true,
+      markCount: 4,
+      generation: 2,
+    })
+
+    await tools.browser_act_at({ x: 120, y: 240, action: "click", modifiers: ["shift"] })
+    expect(engine.actAt).toHaveBeenCalledWith(120, 240, "click", { modifiers: ["shift"] })
   })
 })

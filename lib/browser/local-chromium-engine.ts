@@ -39,6 +39,8 @@ import {
 } from "@/lib/browser/session-types"
 
 import type {
+  BrowserActAtAction,
+  BrowserActAtArgs,
   BrowserCookieMeta,
   BrowserCredentialFillArgs,
   BrowserCredentialFillResult,
@@ -217,12 +219,21 @@ export class LocalChromiumEngine implements BrowserEngine, SubmissionGuardedEngi
     return this.op("browser.recording.ref", { selector })
   }
   snapshot(options?: SnapshotOptions): Promise<BrowserSnapshot> {
-    const { fresh: _fresh, ...rest } = options ?? {}
+    const { fresh: _fresh, format: _format, diff: _diff, ...rest } = options ?? {}
     return this.op("browser.snapshot", { options: rest })
   }
   act(ref: string, action: string, args: Record<string, unknown>): Promise<BrowserActionResult> {
     emitAgentActivity(`${action} ${ref}`)
     return this.op("browser.act", { ref, action, args })
+  }
+  actAt(
+    x: number,
+    y: number,
+    action: BrowserActAtAction,
+    args?: BrowserActAtArgs
+  ): Promise<BrowserActionResult> {
+    emitAgentActivity(`${action} @(${Math.round(x)},${Math.round(y)})`)
+    return this.op("browser.act-at", { x, y, action, ...(args ?? {}) })
   }
   pressKey(key: string, ref?: string): Promise<BrowserActionResult> {
     emitAgentActivity(`key ${key}`)
@@ -243,7 +254,10 @@ export class LocalChromiumEngine implements BrowserEngine, SubmissionGuardedEngi
       return credentialFilledEvaluateRefusal()
     }
     emitAgentActivity("evaluate")
-    return this.op("browser.evaluate", { expression })
+    return this.op("browser.evaluate", {
+      expression,
+      ...(options.credentialFillApproved === true ? { credentialFillApproved: true } : {}),
+    })
   }
   readConsole(): Promise<ConsoleEntry[]> {
     return this.op("browser.console")

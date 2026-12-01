@@ -125,8 +125,10 @@ const DEFAULT_TIMEOUT_MS = 30_000
 const WAIT_SLACK_MS = 5_000
 const MAX_TIMEOUT_MS = 120_000
 
-/** Per-file and per-call ceilings for `setFiles`, matching the attachment ceiling. */
+/** Per-file and per-call ceilings for `setFiles`, matching the attachment and 16 MiB WS frame ceilings. */
 const MAX_UPLOAD_FILE_BYTES = 10 * 1024 * 1024
+/** Total raw bytes across all files so base64 expansion (~4/3×) + JSON envelope stays within the 16 MiB WS frame limit. */
+const MAX_UPLOAD_TOTAL_RAW_BYTES = 11 * 1024 * 1024
 const MAX_UPLOAD_FILES = 6
 
 /**
@@ -328,6 +330,7 @@ export class ExtensionBrowserEngine implements BrowserEngine {
       )
     }
     const files: { name: string; mediaType: string; dataBase64: string }[] = []
+    let totalRawBytes = 0
     for (const path of paths) {
       let bytes: Uint8Array
       try {
@@ -342,6 +345,13 @@ export class ExtensionBrowserEngine implements BrowserEngine {
         throw new ExtensionBrowserOpError(
           "browser_upload_too_large",
           `${fileNameOf(path)} is larger than ${MAX_UPLOAD_FILE_BYTES} bytes`
+        )
+      }
+      totalRawBytes += bytes.byteLength
+      if (totalRawBytes > MAX_UPLOAD_TOTAL_RAW_BYTES) {
+        throw new ExtensionBrowserOpError(
+          "browser_upload_too_large",
+          `Combined upload size exceeds the ${MAX_UPLOAD_TOTAL_RAW_BYTES} byte transport limit`
         )
       }
       files.push({

@@ -377,6 +377,27 @@ it("uses one tested login host list with strict suffix boundaries", () => {
   ).toBe(false)
 })
 
+it("does not re-render when an unrelated document tab changes in the store", async () => {
+  const { onState } = mount()
+  await waitFor(() => expect(onState).toHaveBeenCalledWith("loading", undefined))
+  const before = jest.mocked(isTauri).mock.calls.length
+  act(() =>
+    documentViewerStore.setState((state) => ({
+      byTab: {
+        ...state.byTab,
+        otherTab: {
+          id: "p-other",
+          url: "https://docs.google.com/document/d/other/edit",
+          title: "Other",
+          active: false,
+          loading: false,
+        },
+      },
+    }))
+  )
+  expect(jest.mocked(isTauri).mock.calls.length).toBe(before)
+})
+
 it("recognizes a plugin's exact declared origin only for the registration lifetime", () => {
   const dispose = registerDocsProvider({
     id: "plugin:viewer/docs",

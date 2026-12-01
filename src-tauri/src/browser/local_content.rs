@@ -16,7 +16,7 @@ use std::path::PathBuf;
 
 use cognia_local_browser::dev_servers::{self, DetectOptions, DevServer};
 use cognia_local_browser::local_files::{LocalFiles, ServedPath};
-use tauri::State;
+use tauri::{AppHandle, State};
 
 /// Managed state: the lazily started loopback file server.
 #[derive(Default)]
@@ -76,11 +76,21 @@ pub async fn browser_local_file_stop(
 
 #[tauri::command]
 pub async fn browser_dev_servers_detect(
+    app: AppHandle,
     state: State<'_, LocalContentState>,
 ) -> Result<Vec<DevServer>, String> {
+    let mut exclude_pids = vec![std::process::id()];
+    let mut exclude_ports = state.files.ports().await;
+    let (runtime_pid, runtime_port) = crate::browser::local::runtime_pid_and_port(&app);
+    if let Some(pid) = runtime_pid {
+        exclude_pids.push(pid);
+    }
+    if let Some(port) = runtime_port {
+        exclude_ports.push(port);
+    }
     let options = DetectOptions {
-        exclude_pids: vec![std::process::id()],
-        exclude_ports: state.files.ports().await,
+        exclude_pids,
+        exclude_ports,
         max_probes: 0,
     };
     dev_servers::detect(options)

@@ -1,7 +1,17 @@
 /** @jest-environment jsdom */
 import { selectOption } from "@/lib/testing/select-option"
 import userEvent from "@testing-library/user-event"
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import {
+  act,
+  fireEvent,
+  render as renderReact,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react"
+import { TooltipProvider } from "@/components/ui/tooltip"
+
+const render = (ui: React.ReactElement) => renderReact(ui, { wrapper: TooltipProvider })
 
 // The remote toolbar used to be a flat row of ten controls with no responsive
 // behaviour at all, so it overflowed in the chat rail. It now shares the pane's
@@ -126,6 +136,7 @@ const evaluate = jest.fn().mockResolvedValue({
 const listPages = jest
   .fn()
   .mockResolvedValue([{ id: "page-1", url: "https://example.com", title: "Example", active: true }])
+const downloadsList = jest.fn().mockResolvedValue([])
 jest.mock("@/lib/browser/remote-chromium-engine", () => ({
   REMOTE_BROWSER_APPROVAL_OPERATIONS: [
     "browser_session_ensure",
@@ -140,6 +151,7 @@ jest.mock("@/lib/browser/remote-chromium-engine", () => ({
     activatePage,
     closePage,
     listPages,
+    downloads: downloadsList,
     setZoom,
     find,
     findClear,
@@ -181,7 +193,7 @@ jest.mock("@/hooks/browser/use-browser-devtools", () => ({
 }))
 
 import { toast } from "sonner"
-import type { RemoteBrowserStreamOptions } from "@/lib/browser/remote-stream"
+import type { RemoteBrowserStream, RemoteBrowserStreamOptions } from "@/lib/browser/remote-stream"
 import { RemoteBrowserPreview } from "./remote-browser-preview"
 import { RemoteChromiumEngine } from "@/lib/browser/remote-chromium-engine"
 import { HostConsentRequiredError, issueHostAdminLease } from "@/lib/tauri/admin-lease"
@@ -197,7 +209,7 @@ jest.mock("@/lib/browser/remote-stream", () => ({
 
 let streamOptions: RemoteBrowserStreamOptions | null = null
 const takeover = jest.fn()
-const sendInput = jest.fn(() => true)
+const sendInput = jest.fn((_input: Parameters<RemoteBrowserStream["sendInput"]>[0]) => true)
 const connect = jest.fn().mockResolvedValue(undefined)
 const close = jest.fn()
 const createStream = (options: RemoteBrowserStreamOptions) => {
@@ -607,7 +619,14 @@ it("forwards wheel input while the human owns the remote lease", async () => {
 
   expect(sendInput).toHaveBeenCalledWith({
     kind: "mouse",
-    payload: { type: "mouseWheel", deltaX: 4, deltaY: 120 },
+    payload: expect.objectContaining({
+      type: "mouseWheel",
+      deltaX: 4,
+      deltaY: 120,
+      x: expect.any(Number),
+      y: expect.any(Number),
+      modifiers: 0,
+    }),
   })
 })
 
@@ -1228,4 +1247,182 @@ it("polls the readouts at full rate only while the dock is open", async () => {
   fireEvent.click(screen.getByTestId("browser-tools-toggle"))
   expect(mockDevtoolsPoll?.intervalMs).toBe(1_500)
   expect(mockDevtoolsPoll?.source).toBe(source)
+})
+
+it("preserves double-click count, strips text on shortcut chords, handles IME and session.failed", async () => {
+  render(
+    <RemoteBrowserPreview
+      chatSessionId="chat-1"
+      workspaceId="workspace-1"
+      createStream={createStream}
+    />
+  )
+  await waitFor(() => expect(streamOptions).not.toBeNull())
+  act(() => {
+    streamOptions?.onState?.("connected")
+    streamOptions?.onLease?.({ epoch: 4, controller: { kind: "human", id: "device-1" } })
+  })
+  const canvas = screen.getByRole("application", { name: "browser.remote.canvas" })
+  Object.defineProperty(canvas, "getBoundingClientRect", {
+    value: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+  })
+  fireEvent(
+    canvas,
+    new MouseEvent("pointerdown", {
+      bubbles: true,
+      clientX: 400,
+      clientY: 300,
+      button: 0,
+      detail: 2,
+      shiftKey: true,
+    })
+  )
+  expect(sendInput).toHaveBeenCalledWith({
+    kind: "mouse",
+    payload: expect.objectContaining({ type: "mousePressed", clickCount: 2, modifiers: 8 }),
+  })
+
+  sendInput.mockClear()
+  fireEvent.keyDown(canvas, { key: "c", code: "KeyC", ctrlKey: true })
+  await waitFor(() =>
+    expect(sendInput).toHaveBeenCalledWith({
+      kind: "key",
+      payload: { type: "keyDown", key: "c", code: "KeyC", modifiers: 2 },
+    })
+  )
+
+  sendInput.mockClear()
+  fireEvent.compositionStart(canvas)
+  fireEvent.compositionEnd(canvas, { data: "你好" })
+  await waitFor(() =>
+    expect(sendInput).toHaveBeenCalledWith({
+      kind: "key",
+      payload: { type: "char", text: "你好" },
+    })
+  )
+
+  act(() => {
+    streamOptions?.onEvent?.({ kind: "session.failed", sessionId: "browser-1" })
+  })
+  expect(screen.getByRole("alert")).toBeInTheDocument()
+})
+
+it("supports touch tap/drag scrolling, multi-device viewer badge, clipboard paste, and cloud downloads UI", async () => {
+  mockToolbarWidth = 1000
+  const readText = jest.fn().mockResolvedValue("copied from host")
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { readText },
+  })
+  transportCall.mockImplementation(async (name: string) => {
+    if (name === "browser_runtime_status") return mockRuntimeStatus
+    if (name === "browser_capability") return { capabilities: ["browser"] }
+    if (name === "browser_session_ensure") {
+      return {
+        id: "browser-1",
+        state: "ready",
+        pages: [{ id: "page-1", url: "https://example.com", title: "Example", active: true }],
+        activePageId: "page-1",
+      }
+    }
+    if (name === "browser_download_save") {
+      return {
+        id: "dl-1",
+        sessionId: "browser-1",
+        filename: "report.pdf",
+        size: 2048,
+        state: "saved",
+      }
+    }
+    if (name === "browser_download_delete") return { deleted: true, id: "dl-1" }
+    return undefined
+  })
+
+  render(
+    <RemoteBrowserPreview
+      chatSessionId="chat-1"
+      workspaceId="workspace-1"
+      createStream={createStream}
+    />
+  )
+  await waitFor(() => expect(streamOptions).not.toBeNull())
+  act(() => {
+    streamOptions?.onState?.("connected")
+    streamOptions?.onLease?.({ epoch: 4, controller: { kind: "human", id: "device-1" } })
+    streamOptions?.onViewers?.(2)
+  })
+
+  // Multi-device viewer badge
+  expect(screen.getByTestId("remote-browser-viewers")).toBeInTheDocument()
+
+  // Touch drag -> mouseWheel & touch tap -> mousePressed + mouseReleased
+  const canvas = screen.getByRole("application", { name: "browser.remote.canvas" })
+  expect(canvas.className).toContain("touch-none")
+  Object.defineProperty(canvas, "getBoundingClientRect", {
+    value: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+  })
+  sendInput.mockClear()
+  fireEvent.pointerDown(canvas, { pointerId: 7, pointerType: "touch", clientX: 200, clientY: 300 })
+  fireEvent.pointerMove(canvas, { pointerId: 7, pointerType: "touch", clientX: 200, clientY: 250 })
+  fireEvent.pointerUp(canvas, { pointerId: 7, pointerType: "touch", clientX: 200, clientY: 250 })
+  await waitFor(() =>
+    expect(sendInput).toHaveBeenCalledWith({
+      kind: "mouse",
+      payload: expect.objectContaining({ type: "mouseWheel", deltaX: 0, deltaY: 50 }),
+    })
+  )
+
+  sendInput.mockClear()
+  fireEvent.pointerDown(canvas, { pointerId: 8, pointerType: "touch", clientX: 120, clientY: 140 })
+  fireEvent.pointerUp(canvas, { pointerId: 8, pointerType: "touch", clientX: 120, clientY: 140 })
+  await waitFor(() =>
+    expect(sendInput.mock.calls.map(([arg]) => arg.payload.type)).toEqual([
+      "mousePressed",
+      "mouseReleased",
+    ])
+  )
+
+  // Clipboard paste button
+  sendInput.mockClear()
+  fireEvent.click(screen.getByRole("button", { name: "browser.remote.clipboard.paste" }))
+  await waitFor(() =>
+    expect(sendInput).toHaveBeenCalledWith({
+      kind: "key",
+      payload: { type: "char", text: "copied from host" },
+    })
+  )
+
+  // Cloud downloads live update, save to workspace, and delete
+  act(() => {
+    streamOptions?.onEvent?.({
+      kind: "download.updated",
+      download: {
+        id: "dl-1",
+        sessionId: "browser-1",
+        filename: "report.pdf",
+        size: 2048,
+        state: "quarantined",
+      },
+    })
+  })
+  expect(screen.getByTestId("remote-browser-downloads-count")).toHaveTextContent("1")
+  expect(screen.getByText("report.pdf")).toBeInTheDocument()
+
+  fireEvent.click(screen.getByRole("button", { name: "browser.remote.downloads.save" }))
+  await waitFor(() =>
+    expect(transportCall).toHaveBeenCalledWith("browser_download_save", {
+      browserSessionId: "browser-1",
+      downloadId: "dl-1",
+      targetPath: "report.pdf",
+    })
+  )
+
+  fireEvent.click(screen.getByRole("button", { name: "browser.remote.downloads.delete" }))
+  await waitFor(() =>
+    expect(transportCall).toHaveBeenCalledWith("browser_download_delete", {
+      browserSessionId: "browser-1",
+      downloadId: "dl-1",
+    })
+  )
+  await waitFor(() => expect(screen.queryByText("report.pdf")).not.toBeInTheDocument())
 })

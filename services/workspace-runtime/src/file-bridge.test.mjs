@@ -55,3 +55,26 @@ test("quarantines downloads until the user explicitly saves or deletes them", as
   await bridge.deleteDownload(disposable.id)
   assert.equal(bridge.listDownloads("session-1").length, 1)
 })
+
+test("quarantineDownloadFromPath streams from disk without reading into heap and enforces quota", async (t) => {
+  const { root } = await fixture(t)
+  const sourceDir = await fs.mkdtemp(path.join(os.tmpdir(), "cognia-dl-src-"))
+  t.after(() => fs.rm(sourceDir, { recursive: true, force: true }))
+  const smallPath = path.join(sourceDir, "small.bin")
+  const largePath = path.join(sourceDir, "large.bin")
+  await fs.writeFile(smallPath, "streamed-ok")
+  await fs.writeFile(largePath, "too-big-payload")
+
+  const bridge = new WorkspaceFileBridge({ workspaceRoot: root, maxDownloadFileBytes: 12 })
+  const pending = await bridge.quarantineDownloadFromPath("session-1", "out.bin", smallPath)
+  assert.equal(pending.state, "quarantined")
+  assert.equal(pending.size, 11)
+  const saved = await bridge.saveDownload(pending.id, "out.bin")
+  assert.equal(saved.state, "saved")
+  assert.equal(await fs.readFile(path.join(root, "out.bin"), "utf8"), "streamed-ok")
+
+  await assert.rejects(
+    () => bridge.quarantineDownloadFromPath("session-1", "large.bin", largePath),
+    /too large/
+  )
+})

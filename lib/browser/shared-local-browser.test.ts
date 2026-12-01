@@ -291,6 +291,16 @@ describe("ownedPageEngine", () => {
     sharedLocalBrowserStore.setState({ focus: {} })
     expect(await ensureOwnerFocusPage("chat:a")).toBe(page.id)
   })
+
+  it("caches ownedPageEngine identity per owner and evicts it on releaseOwner", async () => {
+    const first = ownedPageEngine("chat:cache")
+    const second = ownedPageEngine("chat:cache")
+    const other = ownedPageEngine("chat:other")
+    expect(second).toBe(first)
+    expect(other).not.toBe(first)
+    await releaseOwner("chat:cache")
+    expect(ownedPageEngine("chat:cache")).not.toBe(first)
+  })
 })
 
 describe("ensureTaggedPage", () => {

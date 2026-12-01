@@ -208,7 +208,24 @@
     "runtimeUnavailable": "云端浏览器不可用（{reason}）",
     "takeover": "接管控制",
     "untitledPage": "未命名页面",
+    "viewers": "{count} 台设备查看",
     "waiting": "正在等待远程浏览器…",
+    "clipboard": {
+      "empty": "剪贴板为空",
+      "failed": "无法读取剪贴板",
+      "paste": "粘贴剪贴板到云端浏览器",
+      "pasted": "已粘贴剪贴板文本"
+    },
+    "downloads": {
+      "delete": "删除下载文件",
+      "deleted": "已删除 {name}",
+      "deleteFailed": "删除下载文件失败",
+      "empty": "当前会话暂无下载文件。",
+      "label": "云端下载",
+      "save": "保存到工作区",
+      "saved": "已将 {name} 保存到工作区",
+      "saveFailed": "保存下载文件失败"
+    },
     "approval": {
       "authorize": "授权浏览器访问",
       "required": "访问此主机上的浏览器需要审批，授权有效期最长为 10 分钟。",
