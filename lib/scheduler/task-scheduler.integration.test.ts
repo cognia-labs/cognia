@@ -2151,3 +2151,183 @@ describe("notification delivery tracking and standalone resend", () => {
     )
   })
 })
+
+describe("personal scheduling and condition monitoring (Batch D)", () => {
+  it("skipNextOccurrence advances a recurring task by one slot and records an occurrence-skipped row", async () => {
+    const firstSlot = new Date("2030-06-01T09:00:00.000Z")
+    const task = liveDraft({
+      id: "skip-next-cron",
+      trigger: { type: "cron", cronExpression: "0 9 * * *", timezone: "UTC" },
+      nextRunAt: firstSlot,
+    })
+    await schedulerDb.createTask(task)
+
+    const updated = await scheduler.skipNextOccurrence(task.id)
+    expect(updated?.nextRunAt?.toISOString()).toBe("2030-06-02T09:00:00.000Z")
+    expect(updated?.trigger.cronExpression).toBe("0 9 * * *")
+    expect(updated?.lastTerminalReason).toBe("occurrence-skipped")
+
+    const runs = await schedulerDb.getTaskExecutions(task.id)
+    expect(runs).toHaveLength(1)
+    expect(runs[0]).toMatchObject({
+      status: "skipped",
+      terminalReason: "occurrence-skipped",
+      scheduledFor: firstSlot,
+    })
+  })
+
+  it("rescheduleNextOccurrence moves only the next run and resumes regular cadence once that run fires", async () => {
+    const originalSlot = new Date("2030-06-02T09:00:00.000Z")
+    const movedSlot = new Date("2030-06-01T18:00:00.000Z")
+    const task = liveDraft({
+      id: "reschedule-next-cron",
+      trigger: { type: "cron", cronExpression: "0 9 * * *", timezone: "UTC" },
+      nextRunAt: originalSlot,
+    })
+    await schedulerDb.createTask(task)
+
+    const rescheduled = await scheduler.rescheduleNextOccurrence(task.id, movedSlot)
+    expect(rescheduled?.nextRunAt).toEqual(movedSlot)
+    expect(rescheduled?.trigger.cronExpression).toBe("0 9 * * *")
+    expect(rescheduled?.trigger.nextRunOverride).toEqual({
+      runAt: movedSlot,
+      replacesSlot: originalSlot,
+    })
+
+    // Fire the overridden slot: it should run, clear nextRunOverride, and
+    // advance straight to 2030-06-03T09:00:00Z (not re-run replaced 06-02T09:00).
+    const executor = jest.fn(async () => ({ success: true }))
+    registerTaskExecutor("test", executor)
+    const runtime = scheduler as unknown as {
+      lifecycleVersion: number
+      handleTaskDue(id: string, slotMs: number, version: number): Promise<void>
+      executeTask(...args: unknown[]): Promise<unknown>
+    }
+    const executeSpy = jest.spyOn(runtime, "executeTask")
+    try {
+      await runtime.handleTaskDue(task.id, movedSlot.getTime(), runtime.lifecycleVersion)
+      await Promise.all(executeSpy.mock.results.map((r) => r.value))
+    } finally {
+      executeSpy.mockRestore()
+    }
+
+    const after = await schedulerDb.getTask(task.id)
+    expect(after?.trigger.nextRunOverride).toBeUndefined()
+    expect(after?.nextRunAt?.toISOString()).toBe("2030-06-03T09:00:00.000Z")
+    expect(executor).toHaveBeenCalledTimes(1)
+  })
+
+  it("skips holiday dates listed in trigger.excludedDates when creating and advancing schedules", async () => {
+    const firstSlot = new Date("2030-10-01T09:00:00.000Z")
+    const task = liveDraft({
+      id: "holiday-skip-cron",
+      trigger: {
+        type: "cron",
+        cronExpression: "0 9 * * *",
+        timezone: "UTC",
+        excludedDates: ["2030-10-02", "2030-10-03"],
+      },
+      nextRunAt: firstSlot,
+    })
+    await schedulerDb.createTask(task)
+
+    const updated = await scheduler.skipNextOccurrence(task.id)
+    expect(updated?.nextRunAt?.toISOString()).toBe("2030-10-04T09:00:00.000Z")
+  })
+
+  it("suppresses completion notifications when notifyOnlyOnChange sees unchanged output", async () => {
+    const task = liveDraft({
+      id: "notify-only-on-change",
+      notification: {
+        onStart: false,
+        onComplete: true,
+        onError: true,
+        notifyOnlyOnChange: true,
+        channels: ["toast"],
+      },
+    })
+    await schedulerDb.createTask(task)
+    let call = 0
+    registerTaskExecutor("test", async () => {
+      call += 1
+      if (call <= 2) {
+        return { success: true, output: { summary: "Price $100", timestamp: call * 1000 } }
+      }
+      return { success: true, output: { summary: "Price $85", timestamp: call * 1000 } }
+    })
+
+    const { notifyTaskEvent } = jest.requireMock("./notification-integration") as {
+      notifyTaskEvent: jest.Mock
+    }
+    notifyTaskEvent.mockClear()
+
+    // 1st run establishes baseline and notifies.
+    const r1 = await scheduler.runTaskNow(task.id)
+    expect(r1?.status).toBe("completed")
+    expect(notifyTaskEvent).toHaveBeenCalledTimes(1)
+
+    // 2nd run has identical output modulo volatile timestamp -> suppressed.
+    const r2 = await scheduler.runTaskNow(task.id)
+    expect(r2?.status).toBe("completed")
+    expect(notifyTaskEvent).toHaveBeenCalledTimes(1)
+    const storedR2 = await schedulerDb.getExecution(r2!.id)
+    expect(storedR2?.delivery).toMatchObject({
+      status: "skipped",
+      eventType: "complete",
+      channels: [expect.objectContaining({ status: "skipped", reason: "unchanged" })],
+    })
+
+    // 3rd run changes output -> notifies again and updates monitorState preview.
+    const r3 = await scheduler.runTaskNow(task.id)
+    expect(r3?.status).toBe("completed")
+    expect(notifyTaskEvent).toHaveBeenCalledTimes(2)
+    const after = await schedulerDb.getTask(task.id)
+    expect(after?.monitorState?.lastOutputPreview).toBe("Price $85")
+    expect(after?.monitorState?.lastChanged).toBe(true)
+  })
+
+  it("auto-pauses with condition-met when stopCondition matches and still notifies", async () => {
+    const task = liveDraft({
+      id: "stop-condition-monitor",
+      config: {
+        timeout: 5_000,
+        maxRetries: 0,
+        retryDelay: 100,
+        runMissedOnStartup: false,
+        stopCondition: { mode: "output-matches", pattern: "/in stock/i" },
+      },
+      notification: {
+        onStart: false,
+        onComplete: true,
+        onError: true,
+        notifyOnlyOnChange: true,
+        channels: ["toast"],
+      },
+    })
+    await schedulerDb.createTask(task)
+    let call = 0
+    registerTaskExecutor("test", async () => {
+      call += 1
+      return {
+        success: true,
+        output: { summary: call === 1 ? "Out of stock" : "Back IN STOCK!" },
+      }
+    })
+
+    const { notifyTaskEvent } = jest.requireMock("./notification-integration") as {
+      notifyTaskEvent: jest.Mock
+    }
+    notifyTaskEvent.mockClear()
+
+    await scheduler.runTaskNow(task.id)
+    expect((await schedulerDb.getTask(task.id))?.status).toBe("active")
+
+    await scheduler.runTaskNow(task.id)
+    const stopped = await schedulerDb.getTask(task.id)
+    expect(stopped?.status).toBe("paused")
+    expect(stopped?.nextRunAt).toBeUndefined()
+    expect(stopped?.lastTerminalReason).toBe("condition-met")
+    expect(stopped?.monitorState?.stopConditionMatches).toBe(1)
+    expect(notifyTaskEvent).toHaveBeenCalledTimes(2)
+  })
+})

@@ -6,14 +6,22 @@
 import type { ScheduledTask, TaskExecutionConfig } from "@/types/scheduler"
 
 import {
+  advancePastExcludedDates,
   applyJitter,
+  computeOutputDigest,
+  evaluateMonitorOutcome,
+  formatDateKeyInTimezone,
   isAtMaxRuns,
+  isExcludedDate,
   isPastEndAt,
   isSlotOutsideCatchupWindow,
+  matchesStopConditionPattern,
+  normalizeExcludedDates,
   normalizeMissedRunConfig,
   planMissedRunSlots,
   resolveMissedRunPolicy,
   resolveOverlapPolicy,
+  validateExcludedDates,
 } from "./runtime-policy"
 
 const baseConfig: TaskExecutionConfig = {
@@ -256,5 +264,153 @@ describe("planMissedRunSlots", () => {
     expect(plan.dueSlots).toEqual([])
     expect(plan.skippedSlots.map((d) => d.getTime())).toEqual([first.getTime()])
     expect(plan.nextFutureSlot?.getTime()).toBe(baseMs + intervalMs)
+  })
+})
+
+describe("excludedDates helpers", () => {
+  it("validates, deduplicates, and sorts YYYY-MM-DD dates and rejects invalid calendar dates", () => {
+    expect(validateExcludedDates(["2026-10-03", "2026-10-01", "2026-10-01"])).toEqual({
+      valid: true,
+      normalized: ["2026-10-01", "2026-10-03"],
+    })
+    expect(validateExcludedDates(["2026-02-30"])).toEqual({
+      valid: false,
+      invalidDate: "2026-02-30",
+    })
+    expect(validateExcludedDates(["10/01/2026"])).toEqual({
+      valid: false,
+      invalidDate: "10/01/2026",
+    })
+    expect(normalizeExcludedDates(["2026-12-25", "bad", "2026-01-01"])).toEqual([
+      "2026-01-01",
+      "2026-12-25",
+    ])
+  })
+
+  it("evaluates date exclusion in the trigger timezone", () => {
+    // 2026-09-30T17:00:00Z is 2026-10-01 01:00 in Asia/Shanghai, still 2026-09-30 in UTC.
+    const instant = new Date("2026-09-30T17:00:00Z")
+    expect(formatDateKeyInTimezone(instant, "UTC")).toBe("2026-09-30")
+    expect(formatDateKeyInTimezone(instant, "Asia/Shanghai")).toBe("2026-10-01")
+    expect(isExcludedDate(instant, ["2026-10-01"], "UTC")).toBe(false)
+    expect(isExcludedDate(instant, ["2026-10-01"], "Asia/Shanghai")).toBe(true)
+  })
+
+  it("advances past consecutive excluded dates", () => {
+    const dayMs = 24 * 60 * 60_000
+    const start = new Date("2026-10-01T09:00:00Z")
+    const landed = advancePastExcludedDates(
+      start,
+      (d) => new Date(d.getTime() + dayMs),
+      ["2026-10-01", "2026-10-02", "2026-10-03"],
+      "UTC"
+    )
+    expect(landed?.toISOString()).toBe("2026-10-04T09:00:00.000Z")
+  })
+})
+
+describe("condition monitoring helpers", () => {
+  it("strips volatile timing/ID keys when computing output digest", () => {
+    const first = computeOutputDigest({
+      status: "ok",
+      price: 42,
+      timestamp: 1000,
+      durationMs: 120,
+      nested: { runId: "r1", count: 3 },
+    })
+    const second = computeOutputDigest({
+      price: 42,
+      status: "ok",
+      timestamp: 9999,
+      durationMs: 540,
+      nested: { count: 3, runId: "r2" },
+    })
+    const changed = computeOutputDigest({ status: "ok", price: 43 })
+    expect(first.digest).toBe(second.digest)
+    expect(changed.digest).not.toBe(first.digest)
+  })
+
+  it("matches substring and /regex/flags stop condition patterns safely", () => {
+    expect(matchesStopConditionPattern("Release v2.0 is READY", "ready")).toBe(true)
+    expect(matchesStopConditionPattern("Price: $19.99", "/\\$1[0-9]\\./")).toBe(true)
+    expect(matchesStopConditionPattern("Price: $29.99", "/\\$1[0-9]\\./")).toBe(false)
+    // Malformed regex falls back gracefully instead of throwing
+    expect(matchesStopConditionPattern("contains /[unclosed/", "/[unclosed/")).toBe(true)
+  })
+
+  it("suppresses unchanged completion alerts under notifyOnlyOnChange", () => {
+    const task = makeTask({
+      notification: {
+        onStart: false,
+        onComplete: true,
+        onError: true,
+        notifyOnlyOnChange: true,
+      },
+    })
+    const first = evaluateMonitorOutcome({
+      task,
+      output: { summary: "In stock: 0", timestamp: 1 },
+      now: new Date(1000),
+    })
+    expect(first.changed).toBe(true)
+    expect(first.shouldNotify).toBe(true)
+
+    const second = evaluateMonitorOutcome({
+      task: { ...task, monitorState: first.nextMonitorState },
+      output: { summary: "In stock: 0", timestamp: 2 },
+      now: new Date(2000),
+    })
+    expect(second.changed).toBe(false)
+    expect(second.shouldNotify).toBe(false)
+    expect(second.nextMonitorState.lastChangedAt).toBe(1000)
+
+    const third = evaluateMonitorOutcome({
+      task: { ...task, monitorState: second.nextMonitorState },
+      output: { summary: "In stock: 5", timestamp: 3 },
+      now: new Date(3000),
+    })
+    expect(third.changed).toBe(true)
+    expect(third.shouldNotify).toBe(true)
+    expect(third.nextMonitorState.lastChangedAt).toBe(3000)
+  })
+
+  it("evaluates output-matches, output-changed, and on-success stop conditions with matchCount", () => {
+    const matchTask = makeTask({
+      notification: { onStart: false, onComplete: true, onError: true, notifyOnlyOnChange: true },
+      config: {
+        ...baseConfig,
+        stopCondition: { mode: "output-matches", pattern: "/available/i", matchCount: 2 },
+      },
+    })
+    const m1 = evaluateMonitorOutcome({ task: matchTask, output: { summary: "Available now" } })
+    expect(m1.stopTriggered).toBe(false)
+    expect(m1.nextMonitorState.stopConditionMatches).toBe(1)
+
+    // Same output on 2nd run: unchanged, yet stopTriggered forces notification!
+    const m2 = evaluateMonitorOutcome({
+      task: { ...matchTask, monitorState: m1.nextMonitorState },
+      output: { summary: "Available now" },
+    })
+    expect(m2.changed).toBe(false)
+    expect(m2.stopTriggered).toBe(true)
+    expect(m2.shouldNotify).toBe(true)
+
+    // output-changed waits for a baseline first, then stops on the first real change
+    const changeTask = makeTask({
+      config: { ...baseConfig, stopCondition: { mode: "output-changed" } },
+    })
+    const c1 = evaluateMonitorOutcome({ task: changeTask, output: { value: "A" } })
+    expect(c1.stopTriggered).toBe(false)
+    const c2 = evaluateMonitorOutcome({
+      task: { ...changeTask, monitorState: c1.nextMonitorState },
+      output: { value: "B" },
+    })
+    expect(c2.stopTriggered).toBe(true)
+
+    // on-success counts successful runs
+    const successTask = makeTask({
+      config: { ...baseConfig, stopCondition: { mode: "on-success", matchCount: 1 } },
+    })
+    expect(evaluateMonitorOutcome({ task: successTask, output: {} }).stopTriggered).toBe(true)
   })
 })

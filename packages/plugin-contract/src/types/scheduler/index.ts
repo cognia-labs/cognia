@@ -178,6 +178,8 @@ export type TaskExecutionTerminalReason =
   | "max-runs-reached"
   | "ended"
   | "auto-paused"
+  | "occurrence-skipped"
+  | "condition-met"
   // The app restarted while this execution was still `running`/`pending`. Its
   // in-memory controller did not survive, so a boot reconcile cancels the
   // orphaned row instead of leaving it "running" forever (see
@@ -630,6 +632,14 @@ export interface CronPreset {
   description: string
 }
 
+/** One-shot override for the next scheduled occurrence only (never mutates the recurring cadence). */
+export interface TaskNextRunOverride {
+  /** The overridden instant to run instead of the regular next slot. */
+  runAt: Date
+  /** The original recurring slot this override replaced, so regular cadence resumes after it. */
+  replacesSlot?: Date
+}
+
 /**
  * Task trigger configuration
  */
@@ -655,6 +665,13 @@ export interface TaskTrigger {
    * `scheduledFor`, missed-run math) is never jittered.
    */
   jitterMs?: number
+  /**
+   * Calendar dates (`YYYY-MM-DD`, evaluated in `timezone` or host local zone)
+   * on which recurring cron/interval occurrences are skipped (holidays / blackouts).
+   */
+  excludedDates?: string[]
+  /** One-shot rescheduled next occurrence; cleared automatically once that occurrence runs or is skipped. */
+  nextRunOverride?: TaskNextRunOverride
 }
 
 /**
@@ -697,6 +714,12 @@ export interface TaskNotificationConfig {
    */
   imTarget?: { conversationKey: string }
   /**
+   * When `true`, successful runs whose normalized output matches the previous
+   * successful run's digest suppress their completion notification (recording
+   * delivery status `"skipped"` with reason `"unchanged"`). Errors still notify.
+   */
+  notifyOnlyOnChange?: boolean
+  /**
    * The pet's "task is due" reminder (Notification Center + functional toast +
    * OS, plus the one-shot flourish). `false` mutes it for this task — the run
    * still happens and the `onStart`/`onComplete`/`onError` notifications are
@@ -705,6 +728,33 @@ export interface TaskNotificationConfig {
    * tasks never become due.
    */
   dueReminder?: boolean
+}
+
+/**
+ * Declarative stop condition for condition-monitoring schedules: automatically
+ * pauses the task with terminal reason `"condition-met"` once satisfied.
+ */
+export interface TaskStopCondition {
+  /**
+   * - `output-matches`: pause once serialized output matches `pattern` (substring or `/regex/flags`)
+   * - `output-changed`: pause once output differs from the previous successful baseline
+   * - `on-success`: pause after `matchCount` successful runs
+   */
+  mode: "output-matches" | "output-changed" | "on-success"
+  /** Substring or `/regex/flags` tested against execution output (for `output-matches`). */
+  pattern?: string
+  /** Number of matching checks required before stopping (defaults to 1). */
+  matchCount?: number
+}
+
+/** Last-known condition-monitoring state persisted on the task row. */
+export interface TaskMonitorState {
+  lastOutputDigest?: string
+  lastOutputPreview?: string
+  lastChanged?: boolean
+  lastChangedAt?: number
+  lastCheckedAt?: number
+  stopConditionMatches?: number
 }
 
 /**
@@ -755,6 +805,8 @@ export interface TaskExecutionConfig {
    * with reason "catchup-window-expired" instead of being re-run.
    */
   catchupWindowMs?: number
+  /** Auto-pause the task with `condition-met` once this monitoring condition holds. */
+  stopCondition?: TaskStopCondition
 }
 
 /**
@@ -843,6 +895,8 @@ export interface ScheduledTask {
   onFailureTaskIds?: string[]
   /** Consecutive terminal failures since the last success (drives auto-pause). */
   consecutiveFailures?: number
+  /** Last-known output digest and match count for change-notification / stop conditions. */
+  monitorState?: TaskMonitorState
   /**
    * How many times a person has edited this task (`updateTask` with
    * `source: "user"`). Agent, plugin and system writes leave it alone. It is

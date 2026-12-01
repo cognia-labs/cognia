@@ -137,6 +137,10 @@ interface SchedulerActions {
   ) => Promise<TaskExecution | null>
   /** Re-run past schedule slots in [start, end]; resolves with per-status outcome counts. */
   backfillTask: (taskId: string, range: { start: Date; end: Date }) => Promise<BackfillSummary>
+  /** Skip only the next scheduled occurrence of an active recurring task. */
+  skipNextOccurrence: (taskId: string) => Promise<ScheduledTask | null>
+  /** Reschedule only the next occurrence of an active task without changing its cadence. */
+  rescheduleNextOccurrence: (taskId: string, runAt: Date) => Promise<ScheduledTask | null>
 
   // Data Loading
   loadTasks: () => Promise<void>
@@ -496,6 +500,44 @@ export const useSchedulerStore = create<SchedulerStore>()(
           set({ error: errorMessage })
           log.error("SchedulerStore: Backfill failed", error as Error)
           throw error
+        } finally {
+          set({ isLoading: false })
+        }
+      },
+
+      skipNextOccurrence: async (taskId) => {
+        set({ isLoading: true, error: null })
+        try {
+          const updated = await getSchedulerDataSource().skipNextOccurrence(taskId)
+          if (updated) {
+            await get().refreshAll()
+          }
+          return updated
+        } catch (error) {
+          const errorMessage =
+            error instanceof Error ? error.message : "Failed to skip next occurrence"
+          set({ error: errorMessage })
+          log.error("SchedulerStore: Skip next occurrence failed", error as Error)
+          return null
+        } finally {
+          set({ isLoading: false })
+        }
+      },
+
+      rescheduleNextOccurrence: async (taskId, runAt) => {
+        set({ isLoading: true, error: null })
+        try {
+          const updated = await getSchedulerDataSource().rescheduleNextOccurrence(taskId, runAt)
+          if (updated) {
+            await get().refreshAll()
+          }
+          return updated
+        } catch (error) {
+          const errorMessage =
+            error instanceof Error ? error.message : "Failed to reschedule next occurrence"
+          set({ error: errorMessage })
+          log.error("SchedulerStore: Reschedule next occurrence failed", error as Error)
+          return null
         } finally {
           set({ isLoading: false })
         }

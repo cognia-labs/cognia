@@ -237,6 +237,31 @@ describe("computeUnifiedOccurrences", () => {
     )
     expect(occ.map((o) => o.taskId)).toEqual(["app:early", "app:late"])
   })
+
+  it("skips excludedDates and reflects a one-off nextRunOverride in unified projections", () => {
+    const occ = computeUnifiedOccurrences(
+      [
+        unified({
+          sourceId: "holidays",
+          nextRunAt: Date.UTC(2026, 8, 25, 14, 0),
+          triggerSummary: {
+            type: "cron",
+            cron: "0 9 * * *",
+            timezone: "UTC",
+            excludedDates: ["2026-09-26"],
+            nextRunOverrideMs: Date.UTC(2026, 8, 25, 14, 0),
+            replacesSlotMs: Date.UTC(2026, 8, 25, 9, 0),
+          },
+        }),
+      ],
+      { from: new Date("2026-09-25T00:00:00Z"), days: 4 }
+    )
+    expect(occ.map((o) => o.date.toISOString())).toEqual([
+      "2026-09-25T14:00:00.000Z",
+      "2026-09-27T09:00:00.000Z",
+      "2026-09-28T09:00:00.000Z",
+    ])
+  })
 })
 
 describe("projectTriggerFireTimes", () => {

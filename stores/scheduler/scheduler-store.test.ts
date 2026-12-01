@@ -18,6 +18,8 @@ jest.mock("@/lib/scheduler/task-scheduler", () => {
     resumeTask: jest.fn(),
     runTaskNow: jest.fn(),
     backfillTask: jest.fn(),
+    skipNextOccurrence: jest.fn(),
+    rescheduleNextOccurrence: jest.fn(),
     getTask: jest.fn(),
     getAllTasks: jest.fn(),
     start: jest.fn(),
@@ -44,6 +46,8 @@ const taskSchedulerMock = jest.requireMock("@/lib/scheduler/task-scheduler") as 
     resumeTask: jest.Mock
     runTaskNow: jest.Mock
     backfillTask: jest.Mock
+    skipNextOccurrence: jest.Mock
+    rescheduleNextOccurrence: jest.Mock
     getTask: jest.Mock
     getAllTasks: jest.Mock
     start: jest.Mock
@@ -109,6 +113,8 @@ jest.mock("@/lib/scheduler/scheduler-data-source", () => ({
           options?.triggerSource ? { triggerSource: options.triggerSource } : undefined
         ),
       backfillTask: scheduler.backfillTask,
+      skipNextOccurrence: scheduler.skipNextOccurrence,
+      rescheduleNextOccurrence: scheduler.rescheduleNextOccurrence,
       listTasks: (filter?: Record<string, unknown>) =>
         filter && Object.keys(filter).length > 0 ? db.getFilteredTasks(filter) : db.getAllTasks(),
       getTaskExecutions: (taskId: string, limit?: number, beforeStartedAt?: string) =>
@@ -1742,5 +1748,25 @@ describe("setAutoRefreshInterval", () => {
     expect(result.current.autoRefreshInterval).toBe(3600)
     act(() => result.current.setAutoRefreshInterval(Number.NaN))
     expect(result.current.autoRefreshInterval).toBe(0)
+  })
+})
+
+describe("personal occurrence overrides in SchedulerStore", () => {
+  it("delegates skipNextOccurrence and rescheduleNextOccurrence and refreshes state", async () => {
+    const moved = sampleTask({ id: "t-personal", nextRunAt: new Date("2030-06-05T14:00:00Z") })
+    mockScheduler.skipNextOccurrence.mockResolvedValueOnce(moved)
+    mockScheduler.rescheduleNextOccurrence.mockResolvedValueOnce(moved)
+
+    const { result } = renderHook(() => useSchedulerStore())
+    const skipped = await act(async () => result.current.skipNextOccurrence("t-personal"))
+    expect(skipped).toEqual(moved)
+    expect(mockScheduler.skipNextOccurrence).toHaveBeenCalledWith("t-personal")
+
+    const target = new Date("2030-06-05T14:00:00Z")
+    const rescheduled = await act(async () =>
+      result.current.rescheduleNextOccurrence("t-personal", target)
+    )
+    expect(rescheduled).toEqual(moved)
+    expect(mockScheduler.rescheduleNextOccurrence).toHaveBeenCalledWith("t-personal", target)
   })
 })

@@ -83,4 +83,46 @@ describe("ScheduleSection", () => {
     )
     expect(screen.getByText("1d")).toBeInTheDocument()
   })
+
+  it("shows one-off override, excluded dates, notify-only-on-change, stop condition, and last monitored result", () => {
+    render(
+      <ScheduleSection
+        item={item()}
+        task={task({
+          trigger: {
+            type: "cron",
+            cronExpression: "0 9 * * *",
+            excludedDates: ["2026-10-01", "2026-10-02"],
+            nextRunOverride: {
+              runAt: new Date("2026-09-15T14:00:00Z"),
+              replacesSlot: new Date("2026-09-15T09:00:00Z"),
+            },
+          },
+          notification: {
+            channels: ["toast"],
+            onStart: false,
+            onComplete: true,
+            onError: true,
+            notifyOnlyOnChange: true,
+          },
+          config: {
+            timeout: 60_000,
+            maxRetries: 0,
+            retryDelay: 0,
+            runMissedOnStartup: false,
+            stopCondition: { mode: "output-matches", pattern: "READY", matchCount: 2 },
+          },
+          monitorState: {
+            lastOutputPreview: "Build pending",
+            stopConditionMatches: 1,
+          },
+        })}
+      />
+    )
+    expect(screen.getByText("Next-run override")).toBeInTheDocument()
+    expect(screen.getByText("2026-10-01, 2026-10-02")).toBeInTheDocument()
+    expect(screen.getByText("Notify only when result changes")).toBeInTheDocument()
+    expect(screen.getByText(/When output matches pattern \(READY\) · 1\/2/)).toBeInTheDocument()
+    expect(screen.getByText("Build pending")).toBeInTheDocument()
+  })
 })

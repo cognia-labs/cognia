@@ -714,3 +714,63 @@ describe("TaskForm — next runs preview", () => {
     expect(screen.getAllByTestId("trigger-preview-date")).toHaveLength(2)
   })
 })
+
+describe("TaskForm — excluded dates and condition monitoring", () => {
+  it("submits excluded dates, notifyOnlyOnChange, and stopCondition", async () => {
+    const onSubmit = jest.fn(
+      async (_input: import("@/types/scheduler").CreateScheduledTaskInput) => undefined
+    )
+    render(
+      <TaskForm
+        onSubmit={onSubmit}
+        onCancel={jest.fn()}
+        initialValues={{
+          name: "Price watch",
+          type: "custom",
+          trigger: { type: "cron", cronExpression: "0 9 * * *", timezone: "UTC" },
+          config: {
+            timeout: 60_000,
+            maxRetries: 0,
+            retryDelay: 1_000,
+            runMissedOnStartup: false,
+            stopCondition: { mode: "output-matches", pattern: "IN STOCK", matchCount: 2 },
+          },
+          notification: {
+            onStart: false,
+            onComplete: true,
+            onError: true,
+            notifyOnlyOnChange: true,
+            channels: ["toast"],
+          },
+        }}
+      />
+    )
+
+    fireEvent.change(screen.getByTestId("scheduler-excluded-date-input"), {
+      target: { value: "2026-10-01" },
+    })
+    fireEvent.click(screen.getByTestId("scheduler-excluded-date-add"))
+    expect(screen.getAllByTestId("scheduler-excluded-date-chip")).toHaveLength(1)
+
+    fireEvent.click(screen.getByTestId("scheduler-task-submit"))
+    await screen.findByTestId("scheduler-task-form")
+
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        trigger: expect.objectContaining({
+          excludedDates: ["2026-10-01"],
+        }),
+        notification: expect.objectContaining({
+          notifyOnlyOnChange: true,
+        }),
+        config: expect.objectContaining({
+          stopCondition: {
+            mode: "output-matches",
+            pattern: "IN STOCK",
+            matchCount: 2,
+          },
+        }),
+      })
+    )
+  })
+})

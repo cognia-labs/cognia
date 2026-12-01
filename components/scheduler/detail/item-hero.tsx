@@ -17,6 +17,7 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react"
 import {
   ArrowLeftIcon,
   ArrowUpRightIcon,
+  CalendarClockIcon,
   CopyIcon,
   GitBranchIcon,
   HistoryIcon,
@@ -25,6 +26,7 @@ import {
   PauseIcon,
   PencilIcon,
   PlayIcon,
+  SkipForwardIcon,
   Trash2Icon,
 } from "lucide-react"
 import Link from "next/link"
@@ -54,6 +56,8 @@ export interface ItemActions {
   onDelete: (item: UnifiedScheduledItem) => void
   /** App-only extras. Absent means the item is not an app task. */
   onDuplicate?: () => void
+  onSkipNextOccurrence?: () => void
+  onRescheduleNextOccurrence?: () => void
   onBackfill?: () => void
   onOpenDependencyGraph?: () => void
   onPromote?: () => void
@@ -127,6 +131,8 @@ export function ItemHero({
 
   const hasExtras = Boolean(
     actions.onDuplicate ||
+    actions.onSkipNextOccurrence ||
+    actions.onRescheduleNextOccurrence ||
     actions.onBackfill ||
     actions.onOpenDependencyGraph ||
     actions.onPromote ||
@@ -309,6 +315,24 @@ export function ItemHero({
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-56">
+              {actions.onSkipNextOccurrence ? (
+                <DropdownMenuItem
+                  onClick={actions.onSkipNextOccurrence}
+                  data-testid="item-action-skip-next"
+                >
+                  <SkipForwardIcon className="mr-2 size-3.5" />
+                  {t("personalSchedule.skipNext")}
+                </DropdownMenuItem>
+              ) : null}
+              {actions.onRescheduleNextOccurrence ? (
+                <DropdownMenuItem
+                  onClick={actions.onRescheduleNextOccurrence}
+                  data-testid="item-action-reschedule-next"
+                >
+                  <CalendarClockIcon className="mr-2 size-3.5" />
+                  {t("personalSchedule.rescheduleNext")}
+                </DropdownMenuItem>
+              ) : null}
               {actions.onBackfill ? (
                 <DropdownMenuItem onClick={actions.onBackfill} data-testid="item-action-backfill">
                   <HistoryIcon className="mr-2 size-3.5" />

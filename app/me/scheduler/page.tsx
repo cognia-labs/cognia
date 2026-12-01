@@ -53,6 +53,7 @@ import { RunApprovalsCard } from "@/components/mobile/run-approvals/run-approval
 import { FloatingActionButton } from "@/components/ui/floating-action-button"
 import { BackfillDialog, TaskForm, SchedulerSkeleton } from "@/components/scheduler"
 import { DeleteItemDialog } from "@/components/scheduler/delete-item-dialog"
+import { RescheduleNextDialog } from "@/components/scheduler/dialogs/reschedule-next-dialog"
 import { ItemDetail } from "@/components/scheduler/detail/item-detail"
 import type { ItemActions } from "@/components/scheduler/detail/item-hero"
 import { OutcomeStrip } from "@/components/scheduler/outcome-strip"
@@ -161,6 +162,8 @@ function MobileSchedulerBody() {
     resendExecutionNotification,
     cloneTask,
     backfillTask,
+    skipNextOccurrence,
+    rescheduleNextOccurrence,
     hasMoreExecutions,
     loadMoreExecutions,
   } = useScheduler()
@@ -289,6 +292,7 @@ function MobileSchedulerBody() {
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [pendingDelete, setPendingDelete] = useState<UnifiedScheduledItem | null>(null)
   const [showBackfillDialog, setShowBackfillDialog] = useState(false)
+  const [showRescheduleDialog, setShowRescheduleDialog] = useState(false)
   const [showDependencyDialog, setShowDependencyDialog] = useState(false)
   const [view, setView] = useState<MobileSchedulerView>("tasks")
   const [refreshing, setRefreshing] = useState(false)
@@ -449,11 +453,51 @@ function MobileSchedulerBody() {
     toast.success(t("cloneSuccess", { name: clone.name }))
   }, [selectedAppTask, cloneTask, selection, t])
 
+  const handleSkipNextOccurrence = useCallback(async () => {
+    if (!selectedAppTask) return
+    const updated = await skipNextOccurrence(selectedAppTask.id)
+    if (!updated) {
+      toast.error(useSchedulerStore.getState().error ?? t("personalSchedule.skipFailed"))
+      return
+    }
+    toast.success(
+      t("personalSchedule.skipSuccess", {
+        name: updated.name,
+        when: updated.nextRunAt ? updated.nextRunAt.toLocaleString() : t("noSchedule"),
+      })
+    )
+  }, [selectedAppTask, skipNextOccurrence, t])
+
+  const handleRescheduleNextOccurrence = useCallback(
+    async (runAt: Date) => {
+      if (!selectedAppTask) return null
+      const updated = await rescheduleNextOccurrence(selectedAppTask.id, runAt)
+      if (!updated) {
+        toast.error(useSchedulerStore.getState().error ?? t("personalSchedule.rescheduleFailed"))
+        return null
+      }
+      toast.success(
+        t("personalSchedule.rescheduleSuccess", {
+          name: updated.name,
+          when: runAt.toLocaleString(),
+        })
+      )
+      return updated
+    },
+    [selectedAppTask, rescheduleNextOccurrence, t]
+  )
+
   const { runNow: runItemNow, pause: pauseItem, resume: resumeItem } = itemActionsState
   const selectedKind = selectedItem?.kind
   const backfillable =
     selectedKind === "app" &&
     (selectedAppTask?.trigger.type === "cron" || selectedAppTask?.trigger.type === "interval")
+  const skippable =
+    backfillable && selectedAppTask?.status === "active" && Boolean(selectedAppTask?.nextRunAt)
+  const reschedulable =
+    selectedKind === "app" &&
+    selectedAppTask?.status === "active" &&
+    selectedAppTask.trigger.type !== "event"
   const itemActions = useMemo<ItemActions>(() => {
     return {
       onRunNow: runItemNow,
@@ -465,11 +509,23 @@ function MobileSchedulerBody() {
       // that fit a phone. Promotion is absent: it registers the task with the
       // desktop's OS scheduler, which a phone does not have.
       onDuplicate: selectedKind === "app" ? handleCloneTask : undefined,
+      onSkipNextOccurrence: skippable ? () => void handleSkipNextOccurrence() : undefined,
+      onRescheduleNextOccurrence: reschedulable ? () => setShowRescheduleDialog(true) : undefined,
       onBackfill: backfillable ? () => setShowBackfillDialog(true) : undefined,
       onOpenDependencyGraph:
         selectedKind === "app" ? () => setShowDependencyDialog(true) : undefined,
     }
-  }, [runItemNow, pauseItem, resumeItem, selectedKind, handleCloneTask, backfillable])
+  }, [
+    runItemNow,
+    pauseItem,
+    resumeItem,
+    selectedKind,
+    handleCloneTask,
+    handleSkipNextOccurrence,
+    skippable,
+    reschedulable,
+    backfillable,
+  ])
 
   if (!mounted || !compact) return null
   if (!isInitialized) return <SchedulerSkeleton variant="sidebar" />
@@ -844,6 +900,13 @@ function MobileSchedulerBody() {
                 )
             : undefined
         }
+      />
+
+      <RescheduleNextDialog
+        open={showRescheduleDialog}
+        onOpenChange={setShowRescheduleDialog}
+        task={selectedAppTask ?? null}
+        onReschedule={handleRescheduleNextOccurrence}
       />
 
       <TaskDependencyDialog

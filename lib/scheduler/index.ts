@@ -52,10 +52,21 @@ export {
 // Runtime policy helpers
 export {
   resolveOverlapPolicy,
+  resolveMissedRunPolicy,
+  normalizeMissedRunConfig,
+  planMissedRunSlots,
   applyJitter,
   isPastEndAt,
   isAtMaxRuns,
   isSlotOutsideCatchupWindow,
+  validateExcludedDates,
+  normalizeExcludedDates,
+  formatDateKeyInTimezone,
+  isExcludedDate,
+  advancePastExcludedDates,
+  computeOutputDigest,
+  matchesStopConditionPattern,
+  evaluateMonitorOutcome,
 } from "./runtime-policy"
 
 // Trigger normalization and validation

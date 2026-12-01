@@ -384,6 +384,15 @@ export function toUnified(task: ScheduledTask): UnifiedScheduledItem {
       runAtMs: task.trigger.runAt ? task.trigger.runAt.getTime() : undefined,
       eventType: task.trigger.eventType,
       timezone: task.trigger.timezone,
+      ...(task.trigger.excludedDates?.length ? { excludedDates: task.trigger.excludedDates } : {}),
+      ...(task.trigger.nextRunOverride
+        ? {
+            nextRunOverrideMs: task.trigger.nextRunOverride.runAt.getTime(),
+            ...(task.trigger.nextRunOverride.replacesSlot
+              ? { replacesSlotMs: task.trigger.nextRunOverride.replacesSlot.getTime() }
+              : {}),
+          }
+        : {}),
     },
     nextRunAt: task.nextRunAt ? task.nextRunAt.getTime() : undefined,
     lastRunAt: task.lastRunAt ? task.lastRunAt.getTime() : undefined,

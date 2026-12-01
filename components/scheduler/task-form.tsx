@@ -29,13 +29,14 @@ import {
   type ScheduledTaskType,
   type TaskMissedRunPolicy,
   type TaskOverlapPolicy,
+  type TaskStopCondition,
   type TaskTrigger,
   type TaskTriggerType,
   type NotificationChannel,
   CRON_PRESETS,
   DEFAULT_EXECUTION_CONFIG,
 } from "@/types/scheduler"
-import { resolveMissedRunPolicy } from "@/lib/scheduler/runtime-policy"
+import { normalizeExcludedDates, resolveMissedRunPolicy } from "@/lib/scheduler/runtime-policy"
 import { RunEstimateHint } from "@/components/usage/run-estimate-hint"
 import {
   scheduledTaskEstimateQuery,
@@ -189,6 +190,22 @@ const OVERLAP_POLICY_KEYS: Record<TaskOverlapPolicy, string> = {
   "cancel-previous": "cancelPrevious",
 }
 
+type StopConditionModeOption = "none" | TaskStopCondition["mode"]
+
+const STOP_CONDITION_MODES: StopConditionModeOption[] = [
+  "none",
+  "output-matches",
+  "output-changed",
+  "on-success",
+]
+
+const STOP_CONDITION_MODE_KEYS: Record<StopConditionModeOption, string> = {
+  none: "none",
+  "output-matches": "outputMatches",
+  "output-changed": "outputChanged",
+  "on-success": "onSuccess",
+}
+
 function toLocalDateInput(date: Date): string {
   const y = date.getFullYear()
   const m = String(date.getMonth() + 1).padStart(2, "0")
@@ -326,6 +343,7 @@ interface TaskFormState {
   payloadFieldErrors: Record<string, string>
   notifyOnStart: boolean
   notifyOnComplete: boolean
+  notifyOnlyOnChange: boolean
   notifyOnError: boolean
   notifyOnProgress: boolean
   /**
@@ -359,6 +377,14 @@ interface TaskFormState {
   catchupWindowMinutes: number
   /** 0 = no scheduling jitter (seconds in the UI, ms in the model). */
   jitterSeconds: number
+  /** `YYYY-MM-DD` holiday / blackout dates excluded from recurring triggers. */
+  excludedDates: string[]
+  excludedDateInput: string
+  /** Optional monitor stop condition. */
+  stopConditionMode: StopConditionModeOption
+  stopConditionPattern: string
+  stopConditionMatchCount: number
+  stopConditionError: string | null
   /**
    * Always submitted, empty included: an edit that removes the last tag must
    * clear them, and `undefined` would leave the stored ones in place.
@@ -517,6 +543,7 @@ function createInitialState(
     payloadFieldErrors: {},
     notifyOnStart: initialValues?.notification?.onStart ?? false,
     notifyOnComplete: initialValues?.notification?.onComplete ?? true,
+    notifyOnlyOnChange: initialValues?.notification?.notifyOnlyOnChange ?? false,
     notifyOnError: initialValues?.notification?.onError ?? true,
     notifyOnProgress: initialValues?.notification?.onProgress ?? false,
     notifyDueReminder: initialValues?.notification?.dueReminder ?? true,
@@ -550,6 +577,12 @@ function createInitialState(
     jitterSeconds: initialValues?.trigger?.jitterMs
       ? Math.round(initialValues.trigger.jitterMs / 1_000)
       : 0,
+    excludedDates: normalizeExcludedDates(initialValues?.trigger?.excludedDates) ?? [],
+    excludedDateInput: "",
+    stopConditionMode: initialValues?.config?.stopCondition?.mode ?? "none",
+    stopConditionPattern: initialValues?.config?.stopCondition?.pattern ?? "",
+    stopConditionMatchCount: initialValues?.config?.stopCondition?.matchCount ?? 1,
+    stopConditionError: null,
     tags: initialValues?.tags ? [...initialValues.tags] : [],
     endAtDate: initialValues?.endAt ? toLocalDateInput(initialValues.endAt) : "",
     endAtTime: initialValues?.endAt ? toLocalTimeInput(initialValues.endAt) : "",
@@ -604,14 +637,25 @@ export function TaskForm({
   // Same shapes the submit handler builds; `null` while a field is unusable so
   // the preview stays quiet instead of repeating the field's own error.
   const previewTrigger = useMemo<TaskTrigger | null>(() => {
+    const excludedDates = f.excludedDates.length > 0 ? f.excludedDates : undefined
     switch (f.triggerType) {
       case "cron":
         return f.cronError
           ? null
-          : { type: "cron", cronExpression: f.cronExpression, timezone: f.timezone }
+          : {
+              type: "cron",
+              cronExpression: f.cronExpression,
+              timezone: f.timezone,
+              ...(excludedDates ? { excludedDates } : {}),
+            }
       case "interval":
         return f.intervalMinutes > 0
-          ? { type: "interval", intervalMs: f.intervalMinutes * 60 * 1000 }
+          ? {
+              type: "interval",
+              intervalMs: f.intervalMinutes * 60 * 1000,
+              timezone: f.timezone,
+              ...(excludedDates ? { excludedDates } : {}),
+            }
           : null
       case "once": {
         if (!f.runAtDate || !f.runAtTime) return null
@@ -629,6 +673,7 @@ export function TaskForm({
     f.cronExpression,
     f.timezone,
     f.intervalMinutes,
+    f.excludedDates,
     f.runAtDate,
     f.runAtTime,
     f.eventType,
@@ -835,6 +880,7 @@ export function TaskForm({
       payloadFieldErrors: {},
       notifyOnStart: input.notification?.onStart ?? false,
       notifyOnComplete: input.notification?.onComplete ?? true,
+      notifyOnlyOnChange: input.notification?.notifyOnlyOnChange ?? false,
       notifyOnError: input.notification?.onError ?? true,
       notifyOnProgress: input.notification?.onProgress ?? false,
       notifyDueReminder: input.notification?.dueReminder ?? true,
@@ -854,6 +900,12 @@ export function TaskForm({
       maxMissedRuns: input.config?.maxMissedRuns ?? DEFAULT_EXECUTION_CONFIG.maxMissedRuns ?? 1,
       overlapPolicy:
         input.config?.overlapPolicy ?? (input.config?.allowConcurrent ? "allow" : "skip"),
+      excludedDates: normalizeExcludedDates(input.trigger.excludedDates) ?? [],
+      excludedDateInput: "",
+      stopConditionMode: input.config?.stopCondition?.mode ?? "none",
+      stopConditionPattern: input.config?.stopCondition?.pattern ?? "",
+      stopConditionMatchCount: input.config?.stopCondition?.matchCount ?? 1,
+      stopConditionError: null,
       nameError: null,
       cronError: null,
       payloadError: null,
@@ -885,7 +937,7 @@ export function TaskForm({
   // Validate and submit
   const handleSubmit = async () => {
     let hasErrors = false
-    const errors: Partial<TaskFormState> = { triggerError: null }
+    const errors: Partial<TaskFormState> = { triggerError: null, stopConditionError: null }
 
     // Validate name
     const trimmedName = f.name.trim()
@@ -953,6 +1005,15 @@ export function TaskForm({
         (f.triggerType === "cron" || f.triggerType === "interval") && f.jitterSeconds > 0
           ? f.jitterSeconds * 1_000
           : undefined,
+      excludedDates:
+        (f.triggerType === "cron" || f.triggerType === "interval") && f.excludedDates.length > 0
+          ? f.excludedDates
+          : undefined,
+    }
+
+    if (f.stopConditionMode === "output-matches" && !f.stopConditionPattern.trim()) {
+      errors.stopConditionError = t("monitoring.patternRequired")
+      hasErrors = true
     }
 
     // Lifecycle end bound (recurring triggers only)
@@ -1031,10 +1092,23 @@ export function TaskForm({
         pauseAfterConsecutiveFailures:
           f.pauseAfterConsecutiveFailures > 0 ? f.pauseAfterConsecutiveFailures : undefined,
         catchupWindowMs: f.catchupWindowMinutes > 0 ? f.catchupWindowMinutes * 60_000 : undefined,
+        stopCondition:
+          f.stopConditionMode !== "none"
+            ? {
+                mode: f.stopConditionMode,
+                ...(f.stopConditionMode === "output-matches"
+                  ? { pattern: f.stopConditionPattern.trim() }
+                  : {}),
+                ...(f.stopConditionMatchCount > 1
+                  ? { matchCount: Math.max(1, f.stopConditionMatchCount) }
+                  : {}),
+              }
+            : undefined,
       },
       notification: {
         onStart: f.notifyOnStart,
         onComplete: f.notifyOnComplete,
+        notifyOnlyOnChange: f.notifyOnlyOnChange,
         onError: f.notifyOnError,
         // Producers are executors that report mid-run — plugin handlers today
         // (`PluginTaskContext.reportProgress`). Types with no reporter simply
@@ -1435,6 +1509,72 @@ export function TaskForm({
             </div>
           )}
 
+          {/* Excluded dates / holidays (recurring triggers only) */}
+          {(f.triggerType === "cron" || f.triggerType === "interval") && (
+            <div className="space-y-2 rounded-lg border border-dashed bg-muted/30 p-3">
+              <Label htmlFor="scheduler-excluded-date-input" className="text-sm">
+                {t("personalSchedule.excludedDates")}
+              </Label>
+              <div className="flex items-center gap-2">
+                <Input
+                  id="scheduler-excluded-date-input"
+                  type="date"
+                  value={f.excludedDateInput}
+                  onChange={(e) => updateForm({ excludedDateInput: e.target.value })}
+                  disabled={isSubmitting}
+                  className="h-9 flex-1 text-sm"
+                  data-testid="scheduler-excluded-date-input"
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={isSubmitting || !f.excludedDateInput}
+                  onClick={() => {
+                    const next = normalizeExcludedDates([...f.excludedDates, f.excludedDateInput])
+                    if (next) {
+                      updateForm({ excludedDates: next, excludedDateInput: "" })
+                    }
+                  }}
+                  data-testid="scheduler-excluded-date-add"
+                >
+                  {t("personalSchedule.addExcludedDate")}
+                </Button>
+              </div>
+              <p className="text-[11px] text-muted-foreground">
+                {t("personalSchedule.excludedDatesHelp")}
+              </p>
+              {f.excludedDates.length > 0 && (
+                <div className="flex flex-wrap gap-1.5" data-testid="scheduler-excluded-dates-list">
+                  {f.excludedDates.map((dateKey) => (
+                    <Badge
+                      key={dateKey}
+                      variant="secondary"
+                      className="gap-1 rounded-full py-1 font-mono text-[11px]"
+                      data-testid="scheduler-excluded-date-chip"
+                    >
+                      {dateKey}
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label={t("personalSchedule.removeExcludedDate", { date: dateKey })}
+                        onClick={() =>
+                          updateForm({
+                            excludedDates: f.excludedDates.filter((d) => d !== dateKey),
+                          })
+                        }
+                        className="ml-0.5 text-muted-foreground hover:text-destructive"
+                      >
+                        ×
+                      </Button>
+                    </Badge>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Scheduling jitter (recurring triggers only) */}
           {(f.triggerType === "cron" || f.triggerType === "interval") && (
             <div className="space-y-2 rounded-lg border border-dashed bg-muted/30 p-3">
@@ -1707,6 +1847,14 @@ export function TaskForm({
                 field: "notifyOnComplete" as const,
               },
               {
+                key: "onlyOnChange",
+                label: t("monitoring.notifyOnlyOnChange"),
+                checked: f.notifyOnlyOnChange,
+                field: "notifyOnlyOnChange" as const,
+                inert: !f.notifyOnComplete,
+                hintId: "notify-only-on-change-hint",
+              },
+              {
                 key: "error",
                 label: t("notifyOnError") || "Notify on error",
                 checked: f.notifyOnError,
@@ -1754,7 +1902,9 @@ export function TaskForm({
                       ? "notify-on-progress-switch"
                       : item.key === "dueReminder"
                         ? "notify-due-reminder-switch"
-                        : undefined
+                        : item.key === "onlyOnChange"
+                          ? "scheduler-notify-only-on-change"
+                          : undefined
                   }
                   onCheckedChange={(v) => updateForm({ [item.field]: v })}
                 />
@@ -1762,28 +1912,33 @@ export function TaskForm({
             ))}
           </div>
 
-          {(f.notifyOnProgress || f.taskType !== "plugin" || f.triggerType === "event") && (
-            <div className="space-y-0.5">
-              {(f.notifyOnProgress || f.taskType !== "plugin") && (
-                <p
-                  id="notify-on-progress-hint"
-                  className="text-[10px] text-muted-foreground"
-                  data-testid="notify-on-progress-hint"
-                >
-                  {t("notifyOnProgressHint")}
-                </p>
-              )}
-              {f.triggerType === "event" && (
-                <p
-                  id="notify-due-reminder-hint"
-                  className="text-[10px] text-muted-foreground"
-                  data-testid="notify-due-reminder-hint"
-                >
-                  {t("notifyDueReminderEventHint")}
-                </p>
-              )}
-            </div>
-          )}
+          <div className="space-y-0.5">
+            <p
+              id="notify-only-on-change-hint"
+              className="text-[10px] text-muted-foreground"
+              data-testid="notify-only-on-change-hint"
+            >
+              {t("monitoring.notifyOnlyOnChangeHint")}
+            </p>
+            {(f.notifyOnProgress || f.taskType !== "plugin") && (
+              <p
+                id="notify-on-progress-hint"
+                className="text-[10px] text-muted-foreground"
+                data-testid="notify-on-progress-hint"
+              >
+                {t("notifyOnProgressHint")}
+              </p>
+            )}
+            {f.triggerType === "event" && (
+              <p
+                id="notify-due-reminder-hint"
+                className="text-[10px] text-muted-foreground"
+                data-testid="notify-due-reminder-hint"
+              >
+                {t("notifyDueReminderEventHint")}
+              </p>
+            )}
+          </div>
 
           <div className="space-y-2">
             <Label className="text-sm font-medium">{t("notificationChannels") || "Channels"}</Label>
@@ -2086,6 +2241,72 @@ export function TaskForm({
                   "Missed runs older than this are skipped instead of re-run. 0 = no limit."}
               </p>
             </div>
+            <div className="space-y-2 sm:col-span-2">
+              <Label className="text-xs font-medium text-muted-foreground">
+                {t("monitoring.stopCondition")}
+              </Label>
+              <Select
+                value={f.stopConditionMode}
+                onValueChange={(v) =>
+                  updateForm({
+                    stopConditionMode: v as StopConditionModeOption,
+                    stopConditionError: null,
+                  })
+                }
+              >
+                <SelectTrigger className="h-9 text-sm" data-testid="scheduler-stop-condition-mode">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {STOP_CONDITION_MODES.map((mode) => (
+                    <SelectItem key={mode} value={mode}>
+                      {t(`monitoring.stopModes.${STOP_CONDITION_MODE_KEYS[mode]}`)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <p className="text-[11px] text-muted-foreground">
+                {t("monitoring.stopConditionHelp")}
+              </p>
+            </div>
+            {f.stopConditionMode === "output-matches" && (
+              <div className="space-y-2">
+                <Label className="text-xs font-medium text-muted-foreground">
+                  {t("monitoring.patternLabel")}
+                </Label>
+                <Input
+                  value={f.stopConditionPattern}
+                  onChange={(e) =>
+                    updateForm({ stopConditionPattern: e.target.value, stopConditionError: null })
+                  }
+                  placeholder={t("monitoring.patternPlaceholder")}
+                  className="h-9 text-sm font-mono"
+                  data-testid="scheduler-stop-condition-pattern"
+                />
+                {f.stopConditionError && (
+                  <p className="text-xs text-destructive">{f.stopConditionError}</p>
+                )}
+              </div>
+            )}
+            {f.stopConditionMode !== "none" && (
+              <div className="space-y-2">
+                <Label className="text-xs font-medium text-muted-foreground">
+                  {t("monitoring.matchCountLabel")}
+                </Label>
+                <Input
+                  type="number"
+                  min={1}
+                  value={f.stopConditionMatchCount}
+                  onChange={(e) =>
+                    updateForm({
+                      stopConditionMatchCount: Math.max(1, parseInt(e.target.value) || 1),
+                    })
+                  }
+                  className="h-9 text-sm"
+                  data-testid="scheduler-stop-condition-match-count"
+                />
+              </div>
+            )}
           </div>
 
           {/* Task Dependencies */}

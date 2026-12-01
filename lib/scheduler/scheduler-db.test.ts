@@ -266,6 +266,42 @@ describe("SchedulerDatabase", () => {
       expect(retrieved!.type).toBe("workflow")
     })
 
+    it("round-trips excludedDates, nextRunOverride, and monitorState, and clears override when claimed", async () => {
+      const overrideRunAt = new Date("2026-10-05T14:00:00.000Z")
+      const replacesSlot = new Date("2026-10-05T09:00:00.000Z")
+      const task = createMockTask({
+        id: "override-and-monitor",
+        trigger: {
+          type: "cron",
+          cronExpression: "0 9 * * *",
+          timezone: "UTC",
+          excludedDates: ["2026-10-01"],
+          nextRunOverride: { runAt: overrideRunAt, replacesSlot },
+        },
+        nextRunAt: overrideRunAt,
+        monitorState: {
+          lastOutputDigest: "0123456789abcdef",
+          lastOutputPreview: "Healthy",
+          lastChanged: true,
+          lastChangedAt: 1000,
+          lastCheckedAt: 2000,
+          stopConditionMatches: 1,
+        },
+      })
+      await schedulerDb.createTask(task)
+
+      const stored = await schedulerDb.getTask(task.id)
+      expect(stored?.trigger.excludedDates).toEqual(["2026-10-01"])
+      expect(stored?.trigger.nextRunOverride?.runAt).toEqual(overrideRunAt)
+      expect(stored?.trigger.nextRunOverride?.replacesSlot).toEqual(replacesSlot)
+      expect(stored?.monitorState).toEqual(task.monitorState)
+
+      const following = new Date("2026-10-06T09:00:00.000Z")
+      const claimed = await schedulerDb.claimTaskSlot(task.id, overrideRunAt, following)
+      expect(claimed?.nextRunAt).toEqual(following)
+      expect(claimed?.trigger.nextRunOverride).toBeUndefined()
+    })
+
     it("does not upsert a deleted task from an in-flight update", async () => {
       const task = createMockTask({ id: "deleted-update" })
       await schedulerDb.createTask(task)

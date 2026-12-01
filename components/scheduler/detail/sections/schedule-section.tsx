@@ -34,6 +34,12 @@ const MISSED_RUN_POLICY_KEYS: Record<TaskMissedRunPolicy, string> = {
   "bounded-all": "boundedAll",
 }
 
+const STOP_CONDITION_KEYS = {
+  "output-matches": "outputMatches",
+  "output-changed": "outputChanged",
+  "on-success": "onSuccess",
+} as const
+
 export interface ScheduleSectionProps {
   item: UnifiedScheduledItem
   task?: ScheduledTask
@@ -105,6 +111,42 @@ export function ScheduleSection({ item, task }: ScheduleSectionProps) {
               {/* The label already says "(minutes)" in the form; here the
                   value carries its own unit, so a day reads "1d", not "1440 min". */}
               {formatInterval(task.config.catchupWindowMs)}
+            </FactRow>
+          ) : null}
+          {task.trigger.nextRunOverride ? (
+            <FactRow label={t("personalSchedule.oneOffOverride")}>
+              {task.trigger.nextRunOverride.replacesSlot
+                ? t("personalSchedule.oneOffOverrideReplaces", {
+                    from: task.trigger.nextRunOverride.replacesSlot.toLocaleString(),
+                    to: task.trigger.nextRunOverride.runAt.toLocaleString(),
+                  })
+                : task.trigger.nextRunOverride.runAt.toLocaleString()}
+            </FactRow>
+          ) : null}
+          {task.trigger.excludedDates && task.trigger.excludedDates.length > 0 ? (
+            <FactRow label={t("personalSchedule.excludedDates")}>
+              {task.trigger.excludedDates.join(", ")}
+            </FactRow>
+          ) : null}
+          {task.notification.notifyOnlyOnChange ? (
+            <FactRow label={t("monitoring.notifyOnlyOnChange")}>{t("yes")}</FactRow>
+          ) : null}
+          {task.config.stopCondition ? (
+            <FactRow label={t("monitoring.stopCondition")}>
+              {(() => {
+                const sc = task.config.stopCondition
+                const base = t(`monitoring.stopModes.${STOP_CONDITION_KEYS[sc.mode]}`)
+                const withPattern =
+                  sc.mode === "output-matches" && sc.pattern ? `${base} (${sc.pattern})` : base
+                const required = Math.max(1, sc.matchCount ?? 1)
+                const matched = task.monitorState?.stopConditionMatches ?? 0
+                return required > 1 ? `${withPattern} · ${matched}/${required}` : withPattern
+              })()}
+            </FactRow>
+          ) : null}
+          {task.monitorState?.lastOutputPreview ? (
+            <FactRow label={t("monitoring.lastResult")}>
+              {task.monitorState.lastOutputPreview}
             </FactRow>
           ) : null}
           {task.trigger.jitterMs && task.trigger.jitterMs > 0 ? (

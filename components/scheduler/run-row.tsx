@@ -88,6 +88,8 @@ const TERMINAL_REASON_KEYS = {
   "execution-timeout": "executionTimeout",
   "needs-approval": "needsApproval",
   "auto-paused": "autoPaused",
+  "condition-met": "conditionMet",
+  "occurrence-skipped": "occurrenceSkipped",
   "owned-elsewhere": "ownedElsewhere",
   "plugin-vetoed": "pluginVetoed",
   "once-expired": "onceExpired",

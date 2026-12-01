@@ -36,6 +36,8 @@ export interface SchedulerDataSource {
     options?: { triggerSource?: TaskExecutionTriggerSource; taskType?: string }
   ): Promise<TaskExecution | null>
   backfillTask(taskId: string, range: { start: Date; end: Date }): Promise<TaskExecution[]>
+  skipNextOccurrence(taskId: string): Promise<ScheduledTask | null>
+  rescheduleNextOccurrence(taskId: string, runAt: Date): Promise<ScheduledTask | null>
   listTasks(filter?: TaskFilter): Promise<ScheduledTask[]>
   getTaskExecutions(
     taskId: string,
@@ -123,6 +125,14 @@ class LocalSchedulerDataSource implements SchedulerDataSource {
     return getTaskScheduler().backfillTask(taskId, range)
   }
 
+  skipNextOccurrence(taskId: string) {
+    return getTaskScheduler().skipNextOccurrence(taskId)
+  }
+
+  rescheduleNextOccurrence(taskId: string, runAt: Date) {
+    return getTaskScheduler().rescheduleNextOccurrence(taskId, runAt)
+  }
+
   listTasks(filter?: TaskFilter) {
     return filter && Object.keys(filter).length > 0
       ? schedulerDb.getFilteredTasks(filter)
@@ -197,12 +207,28 @@ function date(value: string | Date | undefined): Date | undefined {
 }
 
 function hydrateTask(task: TaskWire): ScheduledTask {
-  const trigger = task.trigger as ScheduledTask["trigger"] & { runAt?: string | Date }
+  const trigger = task.trigger as ScheduledTask["trigger"] & {
+    runAt?: string | Date
+    nextRunOverride?: { runAt: string | Date; replacesSlot?: string | Date }
+  }
+  const hydratedOverrideRunAt = trigger.nextRunOverride
+    ? date(trigger.nextRunOverride.runAt)
+    : undefined
   return {
     ...task,
     trigger: {
       ...trigger,
       runAt: date(trigger.runAt),
+      ...(hydratedOverrideRunAt
+        ? {
+            nextRunOverride: {
+              runAt: hydratedOverrideRunAt,
+              ...(trigger.nextRunOverride?.replacesSlot
+                ? { replacesSlot: date(trigger.nextRunOverride.replacesSlot) }
+                : {}),
+            },
+          }
+        : { nextRunOverride: undefined }),
     } as ScheduledTask["trigger"],
     createdAt: date(task.createdAt)!,
     updatedAt: date(task.updatedAt)!,
@@ -301,6 +327,33 @@ class RemoteSchedulerDataSource implements SchedulerDataSource {
       end: range.end.toISOString(),
     })
     return rows.map(hydrateExecution)
+  }
+
+  async skipNextOccurrence(taskId: string): Promise<ScheduledTask | null> {
+    try {
+      const task = await transport.call<TaskWire | null>("scheduled_task_skip_next", { taskId })
+      return task ? hydrateTask(task) : null
+    } catch (error) {
+      if (isUnknownCommandError(error)) {
+        throw new Error("The paired host does not support skipping a single occurrence yet")
+      }
+      throw error
+    }
+  }
+
+  async rescheduleNextOccurrence(taskId: string, runAt: Date): Promise<ScheduledTask | null> {
+    try {
+      const task = await transport.call<TaskWire | null>("scheduled_task_reschedule_next", {
+        taskId,
+        runAt: runAt.toISOString(),
+      })
+      return task ? hydrateTask(task) : null
+    } catch (error) {
+      if (isUnknownCommandError(error)) {
+        throw new Error("The paired host does not support rescheduling a single occurrence yet")
+      }
+      throw error
+    }
   }
 
   async listTasks(filter?: TaskFilter): Promise<ScheduledTask[]> {

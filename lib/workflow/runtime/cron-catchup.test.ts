@@ -44,7 +44,7 @@ function makeCronWorkflow(
       errorPolicy: "stop",
       timeoutMs: 60_000,
       concurrency: 1,
-      retryDefaults: { attempts: 1, backoffMs: 1_000 },
+      retryDefaults: { attempts: 1, backoff: "fixed", baseMs: 1_000 },
     },
     ...extra,
   }

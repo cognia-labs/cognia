@@ -75,6 +75,11 @@ export interface UnifiedTriggerSummary {
   runAtMs?: number
   eventType?: string
   timezone?: string
+  excludedDates?: string[]
+  /** One-shot overridden next run instant (epoch ms), when active on a recurring item. */
+  nextRunOverrideMs?: number
+  /** Original recurring slot (epoch ms) replaced by `nextRunOverrideMs`. */
+  replacesSlotMs?: number
 }
 
 /**

@@ -346,8 +346,10 @@ class SchedulerDatabase {
       const runCount = dbTask.runCount + 1
       const exhaustedBudget = typeof maxRuns === "number" && maxRuns > 0 && runCount >= maxRuns
       const now = new Date()
+      const triggerJson = clearConsumedNextRunOverride(dbTask.trigger, expectedRunAt.toISOString())
       const claimed: DBScheduledTask = {
         ...dbTask,
+        trigger: triggerJson,
         runCount,
         // Do not expose another slot once this reservation consumes the final
         // budget. The in-flight run finalizes the task as expired.
@@ -387,6 +389,7 @@ class SchedulerDatabase {
       const now = new Date().toISOString()
       const updated: DBScheduledTask = {
         ...row,
+        trigger: clearConsumedNextRunOverride(row.trigger, expectedRunAt.toISOString()),
         status,
         nextRunAt: nextRunAt?.toISOString(),
         updatedAt: now,
@@ -887,6 +890,66 @@ const TASK_FIELD_COLUMNS: Partial<Record<keyof ScheduledTask, readonly string[]>
   createdBy: ["createdBy", "createdBySource"],
 }
 
+function clearConsumedNextRunOverride(triggerJson: string, expectedRunAtIso: string): string {
+  try {
+    const parsed = JSON.parse(triggerJson) as Record<string, unknown>
+    const override = parsed.nextRunOverride as { runAt?: unknown } | undefined
+    if (!override || override.runAt !== expectedRunAtIso) return triggerJson
+    delete parsed.nextRunOverride
+    return JSON.stringify(parsed)
+  } catch {
+    return triggerJson
+  }
+}
+
+function serializeNextRunOverride(
+  override: ScheduledTask["trigger"]["nextRunOverride"]
+): { runAt: string; replacesSlot?: string } | undefined {
+  if (!override) return undefined
+  return {
+    runAt: override.runAt.toISOString(),
+    ...(override.replacesSlot ? { replacesSlot: override.replacesSlot.toISOString() } : {}),
+  }
+}
+
+function deserializeNextRunOverride(
+  raw: unknown
+): ScheduledTask["trigger"]["nextRunOverride"] | undefined {
+  if (!raw || typeof raw !== "object") return undefined
+  const obj = raw as { runAt?: unknown; replacesSlot?: unknown }
+  if (typeof obj.runAt !== "string") return undefined
+  const runAt = new Date(obj.runAt)
+  if (Number.isNaN(runAt.getTime())) return undefined
+  const replacesSlot = typeof obj.replacesSlot === "string" ? new Date(obj.replacesSlot) : undefined
+  return {
+    runAt,
+    ...(replacesSlot && !Number.isNaN(replacesSlot.getTime()) ? { replacesSlot } : {}),
+  }
+}
+
+function deserializeMonitorState(serialized: string): ScheduledTask["monitorState"] | undefined {
+  try {
+    const raw = JSON.parse(serialized) as Record<string, unknown>
+    if (!raw || typeof raw !== "object") return undefined
+    return {
+      ...(typeof raw.lastOutputDigest === "string"
+        ? { lastOutputDigest: raw.lastOutputDigest }
+        : {}),
+      ...(typeof raw.lastOutputPreview === "string"
+        ? { lastOutputPreview: raw.lastOutputPreview }
+        : {}),
+      ...(typeof raw.lastChanged === "boolean" ? { lastChanged: raw.lastChanged } : {}),
+      ...(typeof raw.lastChangedAt === "number" ? { lastChangedAt: raw.lastChangedAt } : {}),
+      ...(typeof raw.lastCheckedAt === "number" ? { lastCheckedAt: raw.lastCheckedAt } : {}),
+      ...(typeof raw.stopConditionMatches === "number"
+        ? { stopConditionMatches: raw.stopConditionMatches }
+        : {}),
+    }
+  } catch {
+    return undefined
+  }
+}
+
 function serializeTask(task: ScheduledTask): DBScheduledTask {
   return {
     id: task.id,
@@ -896,6 +959,7 @@ function serializeTask(task: ScheduledTask): DBScheduledTask {
     trigger: JSON.stringify({
       ...task.trigger,
       runAt: task.trigger.runAt?.toISOString(),
+      nextRunOverride: serializeNextRunOverride(task.trigger.nextRunOverride),
     }),
     eventType: task.trigger.type === "event" ? (task.trigger.eventType ?? "") : "",
     payload:
@@ -904,6 +968,7 @@ function serializeTask(task: ScheduledTask): DBScheduledTask {
         : undefined,
     config: JSON.stringify(task.config),
     notification: JSON.stringify(task.notification),
+    monitorState: task.monitorState ? JSON.stringify(task.monitorState) : undefined,
     createdBy: JSON.stringify(task.createdBy ?? { kind: "user" }),
     // Denormalized so `[createdBySource+status]` can answer a per-source quota
     // without decrypting `createdBy` on every row. Defaults to "user" for the
@@ -997,10 +1062,12 @@ function deserializeTask(dbTask: DBScheduledTask): ScheduledTask {
     trigger: {
       ...trigger,
       runAt: trigger.runAt ? new Date(trigger.runAt) : undefined,
+      nextRunOverride: deserializeNextRunOverride(trigger.nextRunOverride),
     },
     payload: dbTask.payload !== undefined ? JSON.parse(dbTask.payload) : undefined,
     config,
     notification: JSON.parse(dbTask.notification),
+    monitorState: dbTask.monitorState ? deserializeMonitorState(dbTask.monitorState) : undefined,
     createdBy: dbTask.createdBy ? JSON.parse(dbTask.createdBy) : { kind: "user" },
     projectId: dbTask.projectId,
     status: dbTask.status as ScheduledTask["status"],

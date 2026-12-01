@@ -1119,6 +1119,7 @@
     "autoPaused": "Auto-paused after repeated failures",
     "catchupWindowExpired": "Skipped: missed slot outside catch-up window",
     "concurrencyBlocked": "Skipped: host concurrency limit reached",
+    "conditionMet": "Paused: monitor stop condition satisfied",
     "deprecatedType": "Skipped: deprecated task type",
     "ended": "Stopped: schedule end time reached",
     "executionError": "Execution error",
@@ -1130,6 +1131,7 @@
     "missedRunCoalesced": "Skipped: coalesced into latest missed slot",
     "missedRunSkipped": "Skipped: missed run policy",
     "needsApproval": "Stopped: waiting for approval",
+    "occurrenceSkipped": "Skipped: next occurrence skipped by user",
     "onceExpired": "Skipped: one-time schedule expired",
     "overlapCancelled": "Cancelled by a newer run",
     "overlapSkipped": "Skipped by overlap policy",
@@ -1522,5 +1524,42 @@
     "raw": "Stored payload (JSON)",
     "copy": "Copy {label}",
     "copied": "Copied"
+  },
+  "personalSchedule": {
+    "addExcludedDate": "Add date",
+    "currentNextRun": "Current next run: {when}",
+    "excludedDates": "Excluded dates (holidays)",
+    "excludedDatesHelp": "Recurring runs falling on these dates are automatically skipped.",
+    "oneOffOverride": "Next-run override",
+    "oneOffOverrideReplaces": "Moved from {from} to {to} (regular schedule resumes after)",
+    "removeExcludedDate": "Remove excluded date {date}",
+    "rescheduleConfirm": "Reschedule",
+    "rescheduleFailed": "Could not reschedule the next run",
+    "rescheduleMustBeFuture": "Please choose a future date and time.",
+    "rescheduleNext": "Reschedule next run…",
+    "rescheduleOnceDescription": "Choose a new date and time for this one-time task.",
+    "rescheduleRecurringDescription": "Move only the next run. The regular recurring schedule resumes afterward.",
+    "rescheduleSuccess": "Next run of “{name}” moved to {when}",
+    "rescheduleTitle": "Reschedule next run",
+    "skipFailed": "Could not skip the next run",
+    "skipNext": "Skip next run",
+    "skipSuccess": "Skipped next run of “{name}”; following run is {when}"
+  },
+  "monitoring": {
+    "lastResult": "Last monitored result",
+    "matchCountLabel": "Matching runs before stopping",
+    "notifyOnlyOnChange": "Notify only when result changes",
+    "notifyOnlyOnChangeHint": "Suppresses repeat completion alerts when output matches the previous successful run. Errors still notify.",
+    "patternLabel": "Match pattern",
+    "patternPlaceholder": "Substring or /regex/i",
+    "patternRequired": "Enter a pattern for the output-matches stop condition",
+    "stopCondition": "Stop condition",
+    "stopConditionHelp": "Automatically pauses the schedule once the condition is met.",
+    "stopModes": {
+      "none": "None (keep running)",
+      "onSuccess": "After successful run(s)",
+      "outputChanged": "When output changes",
+      "outputMatches": "When output matches pattern"
+    }
   }
 }

@@ -74,6 +74,7 @@ import { DeleteItemDialog } from "@/components/scheduler/delete-item-dialog"
 import { ItemDetail } from "@/components/scheduler/detail/item-detail"
 import type { ItemActions } from "@/components/scheduler/detail/item-hero"
 import { QuickWorkflowTriggerDialog } from "@/components/scheduler/dialogs/quick-workflow-trigger-dialog"
+import { RescheduleNextDialog } from "@/components/scheduler/dialogs/reschedule-next-dialog"
 import { SchedulerOverview } from "@/components/scheduler/overview/scheduler-overview"
 import { RunDetailSheet } from "@/components/scheduler/run-detail-sheet"
 import { CleanupRunsDialog } from "@/components/scheduler/cleanup-runs-dialog"
@@ -180,6 +181,8 @@ function SchedulerPageBody() {
     unpromoteTask,
     runTaskNow,
     backfillTask,
+    skipNextOccurrence,
+    rescheduleNextOccurrence,
     selectTask,
     refresh,
     cleanupOldExecutions,
@@ -369,6 +372,7 @@ function SchedulerPageBody() {
   const [showBackupDialog, setShowBackupDialog] = useState(false)
   const [showDependencyDialog, setShowDependencyDialog] = useState(false)
   const [showBackfillDialog, setShowBackfillDialog] = useState(false)
+  const [showRescheduleDialog, setShowRescheduleDialog] = useState(false)
   const [pendingPromotion, setPendingPromotion] = useState<{
     taskId: string
     token: string
@@ -647,6 +651,40 @@ function SchedulerPageBody() {
     toast.success(t("cloneSuccess", { name: clone.name }))
   }, [selectedAppTask, cloneTask, selection, t])
 
+  const handleSkipNextOccurrence = useCallback(async () => {
+    if (!selectedAppTask) return
+    const updated = await skipNextOccurrence(selectedAppTask.id)
+    if (!updated) {
+      toast.error(useSchedulerStore.getState().error ?? t("personalSchedule.skipFailed"))
+      return
+    }
+    toast.success(
+      t("personalSchedule.skipSuccess", {
+        name: updated.name,
+        when: updated.nextRunAt ? updated.nextRunAt.toLocaleString() : t("noSchedule"),
+      })
+    )
+  }, [selectedAppTask, skipNextOccurrence, t])
+
+  const handleRescheduleNextOccurrence = useCallback(
+    async (runAt: Date) => {
+      if (!selectedAppTask) return null
+      const updated = await rescheduleNextOccurrence(selectedAppTask.id, runAt)
+      if (!updated) {
+        toast.error(useSchedulerStore.getState().error ?? t("personalSchedule.rescheduleFailed"))
+        return null
+      }
+      toast.success(
+        t("personalSchedule.rescheduleSuccess", {
+          name: updated.name,
+          when: runAt.toLocaleString(),
+        })
+      )
+      return updated
+    },
+    [selectedAppTask, rescheduleNextOccurrence, t]
+  )
+
   const handlePromote = useCallback(async () => {
     if (!selectedAppTask) return
     const result = await promoteTask(selectedAppTask.id)
@@ -757,6 +795,21 @@ function SchedulerPageBody() {
             ? () => setShowSystemEditSheet(true)
             : undefined,
       onDuplicate: selectedItem?.kind === "app" ? handleCloneTask : undefined,
+      onSkipNextOccurrence:
+        selectedAppTask &&
+        selectedItem?.kind === "app" &&
+        selectedAppTask.status === "active" &&
+        Boolean(selectedAppTask.nextRunAt) &&
+        (selectedAppTask.trigger.type === "cron" || selectedAppTask.trigger.type === "interval")
+          ? () => void handleSkipNextOccurrence()
+          : undefined,
+      onRescheduleNextOccurrence:
+        selectedAppTask &&
+        selectedItem?.kind === "app" &&
+        selectedAppTask.status === "active" &&
+        selectedAppTask.trigger.type !== "event"
+          ? () => setShowRescheduleDialog(true)
+          : undefined,
       onBackfill:
         selectedAppTask &&
         selectedItem?.kind === "app" &&
@@ -778,6 +831,7 @@ function SchedulerPageBody() {
     selectedItem?.kind,
     selectedAppTask,
     handleCloneTask,
+    handleSkipNextOccurrence,
     handlePromote,
     handleUnpromote,
     promotionAvailable,
@@ -1076,6 +1130,13 @@ function SchedulerPageBody() {
                 )
             : undefined
         }
+      />
+
+      <RescheduleNextDialog
+        open={showRescheduleDialog}
+        onOpenChange={setShowRescheduleDialog}
+        task={selectedAppTask ?? null}
+        onReschedule={handleRescheduleNextOccurrence}
       />
 
       <PlaceNewItemDialog placement={placement} onChanged={refresh} />

@@ -75,6 +75,37 @@ describe("trigger-normalizer", () => {
       ).toThrow(SchedulerError)
     })
 
+    it("normalizes excludedDates and preserves nextRunOverride on cron and interval triggers", () => {
+      const overrideRunAt = new Date("2026-10-05T14:00:00Z")
+      const replacesSlot = new Date("2026-10-05T09:00:00Z")
+      const cron = normalizeTaskTrigger({
+        type: "cron",
+        cronExpression: "0 9 * * *",
+        timezone: "UTC",
+        excludedDates: ["2026-10-02", "2026-10-01", "2026-10-01"],
+        nextRunOverride: { runAt: overrideRunAt, replacesSlot },
+      })
+      expect(cron.excludedDates).toEqual(["2026-10-01", "2026-10-02"])
+      expect(cron.nextRunOverride).toEqual({ runAt: overrideRunAt, replacesSlot })
+
+      const interval = normalizeTaskTrigger({
+        type: "interval",
+        intervalMs: 60_000,
+        excludedDates: ["2026-12-25"],
+      })
+      expect(interval.excludedDates).toEqual(["2026-12-25"])
+    })
+
+    it("throws for malformed excludedDates", () => {
+      expect(() =>
+        normalizeTaskTrigger({
+          type: "cron",
+          cronExpression: "0 9 * * *",
+          excludedDates: ["2026-02-30"],
+        })
+      ).toThrow(SchedulerError)
+    })
+
     it("normalizes interval trigger and floors interval", () => {
       const trigger = normalizeTaskTrigger({
         type: "interval",

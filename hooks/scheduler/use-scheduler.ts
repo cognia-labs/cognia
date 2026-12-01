@@ -146,6 +146,8 @@ export function useScheduler() {
     unpromoteTask: store.unpromoteTask,
     runTaskNow: store.runTaskNow,
     backfillTask: store.backfillTask,
+    skipNextOccurrence: store.skipNextOccurrence,
+    rescheduleNextOccurrence: store.rescheduleNextOccurrence,
     selectTask: store.selectTask,
     setFilter: store.setFilter,
     clearFilter: store.clearFilter,

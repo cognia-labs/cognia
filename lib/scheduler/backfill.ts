@@ -11,6 +11,7 @@
 
 import type { ScheduledTask, TaskExecution } from "@/types/scheduler"
 import { getNextCronTime } from "./cron-parser"
+import { isExcludedDate } from "./runtime-policy"
 
 /** Hard cap on enumerated slots to prevent runaway ranges. */
 export const BACKFILL_MAX_SLOTS = 1000
@@ -97,10 +98,15 @@ export function enumerateBackfillSlots(
     // getNextCronTime returns the next occurrence strictly after the cursor,
     // so starting 1ms early makes `start` itself eligible.
     let cursor = new Date(start.getTime() - 1)
-    while (slots.length < maxSlots) {
+    let scanned = 0
+    const maxScan = maxSlots + 4000
+    while (slots.length < maxSlots && scanned < maxScan) {
       const next = getNextCronTime(trigger.cronExpression, cursor, trigger.timezone)
       if (!next || next.getTime() > end.getTime()) break
-      slots.push(next)
+      scanned += 1
+      if (!isExcludedDate(next, trigger.excludedDates, trigger.timezone)) {
+        slots.push(next)
+      }
       cursor = next
     }
     return slots
@@ -112,12 +118,20 @@ export function enumerateBackfillSlots(
     // First slot is base + 1 interval; find the first k whose slot is >= start.
     const k0 = Math.max(1, Math.ceil((start.getTime() - baseMs) / intervalMs))
     const slots: Date[] = []
+    let scanned = 0
+    const maxScan = maxSlots + 4000
     for (
       let t = baseMs + k0 * intervalMs;
-      t <= end.getTime() && slots.length < maxSlots;
+      t <= end.getTime() && slots.length < maxSlots && scanned < maxScan;
       t += intervalMs
     ) {
-      if (t >= start.getTime()) slots.push(new Date(t))
+      scanned += 1
+      if (t >= start.getTime()) {
+        const slot = new Date(t)
+        if (!isExcludedDate(slot, trigger.excludedDates, trigger.timezone)) {
+          slots.push(slot)
+        }
+      }
     }
     return slots
   }

@@ -16,7 +16,8 @@
 
 import type { ScheduledTask, ScheduledTaskStatus, ScheduledTaskType } from "@/types/scheduler"
 import type { ScheduledItemKind, UnifiedScheduledItem } from "@/types/scheduler/unified"
-import { getNextCronTimes } from "./cron-parser"
+import { getNextCronTime, getNextCronTimes } from "./cron-parser"
+import { isExcludedDate } from "./runtime-policy"
 
 /** A single projected future run of a task. */
 export interface Occurrence {
@@ -63,8 +64,35 @@ interface ScheduleSpec {
   intervalMs?: number
   runAtMs?: number
   timezone?: string
+  excludedDates?: string[]
+  nextRunOverrideMs?: number
+  replacesSlotMs?: number
   /** Epoch ms of the next scheduled fire, when the source knows it. */
   nextRunAtMs?: number
+}
+
+function applyNextRunOverrideToProjection(
+  dates: Date[],
+  spec: ScheduleSpec,
+  from: Date,
+  windowEnd: Date,
+  maxPerTask: number
+): Date[] {
+  const overrideMs = spec.nextRunOverrideMs
+  if (overrideMs === undefined) return dates
+  const filtered =
+    spec.replacesSlotMs !== undefined
+      ? dates.filter((d) => d.getTime() !== spec.replacesSlotMs)
+      : dates
+  if (
+    overrideMs >= from.getTime() &&
+    overrideMs < windowEnd.getTime() &&
+    !filtered.some((d) => d.getTime() === overrideMs)
+  ) {
+    filtered.push(new Date(overrideMs))
+    filtered.sort((a, b) => a.getTime() - b.getTime())
+  }
+  return filtered.slice(0, maxPerTask)
 }
 
 function expandSchedule(
@@ -74,31 +102,76 @@ function expandSchedule(
   maxPerTask: number
 ): Date[] {
   if (spec.type === "cron" && spec.cron) {
-    // Enumerate up to maxPerTask future fires inside the window. The end
-    // bound matters: without it a sparse expression walks maxPerTask fires
-    // however far ahead they lie before the filter discards them.
-    return getNextCronTimes(spec.cron, maxPerTask, from, spec.timezone, windowEnd).filter(
-      (d) => d >= from && d < windowEnd
-    )
+    let out: Date[]
+    if (spec.excludedDates && spec.excludedDates.length > 0) {
+      if (typeof getNextCronTime === "function") {
+        out = []
+        let cursor = from
+        let scanned = 0
+        const maxScan = maxPerTask + 4000
+        while (out.length < maxPerTask && scanned < maxScan) {
+          const next = getNextCronTime(spec.cron, cursor, spec.timezone)
+          if (!next || next >= windowEnd) break
+          scanned += 1
+          if (next >= from && !isExcludedDate(next, spec.excludedDates, spec.timezone)) {
+            out.push(next)
+          }
+          cursor = next
+        }
+      } else {
+        out = getNextCronTimes(
+          spec.cron,
+          maxPerTask + spec.excludedDates.length,
+          from,
+          spec.timezone,
+          windowEnd
+        )
+          .filter(
+            (d) =>
+              d >= from && d < windowEnd && !isExcludedDate(d, spec.excludedDates, spec.timezone)
+          )
+          .slice(0, maxPerTask)
+      }
+    } else {
+      // Enumerate up to maxPerTask future fires inside the window. The end
+      // bound matters: without it a sparse expression walks maxPerTask fires
+      // however far ahead they lie before the filter discards them.
+      out = getNextCronTimes(spec.cron, maxPerTask, from, spec.timezone, windowEnd).filter(
+        (d) => d >= from && d < windowEnd
+      )
+    }
+    return applyNextRunOverrideToProjection(out, spec, from, windowEnd, maxPerTask)
   }
 
   if (spec.type === "interval" && spec.intervalMs && spec.intervalMs > 0) {
     const out: Date[] = []
-    // Anchor on the task's known next run when it is still in the future;
-    // otherwise step forward from the window start. This keeps the projected
-    // phase aligned with what the scheduler will actually do.
+    // Anchor on the task's known next run (or the slot replaced by a one-off
+    // override) when it is still in the future; otherwise step forward from
+    // the window start.
+    const regularAnchorMs =
+      spec.nextRunOverrideMs !== undefined && spec.replacesSlotMs !== undefined
+        ? spec.replacesSlotMs
+        : spec.nextRunAtMs
     const anchorMs =
-      spec.nextRunAtMs !== undefined && spec.nextRunAtMs > from.getTime()
-        ? spec.nextRunAtMs
+      regularAnchorMs !== undefined && regularAnchorMs > from.getTime()
+        ? regularAnchorMs
         : from.getTime() + spec.intervalMs
+    let scanned = 0
+    const maxScan = maxPerTask + 4000
     for (
       let t = anchorMs;
-      t < windowEnd.getTime() && out.length < maxPerTask;
+      t < windowEnd.getTime() && out.length < maxPerTask && scanned < maxScan;
       t += spec.intervalMs
     ) {
-      if (t >= from.getTime()) out.push(new Date(t))
+      scanned += 1
+      if (t >= from.getTime()) {
+        const slot = new Date(t)
+        if (!isExcludedDate(slot, spec.excludedDates, spec.timezone)) {
+          out.push(slot)
+        }
+      }
     }
-    return out
+    return applyNextRunOverrideToProjection(out, spec, from, windowEnd, maxPerTask)
   }
 
   if (spec.type === "once" && spec.runAtMs !== undefined) {
@@ -144,6 +217,9 @@ export function computeUnifiedOccurrences(
         intervalMs: summary.intervalMs,
         runAtMs: summary.runAtMs,
         timezone: summary.timezone,
+        excludedDates: summary.excludedDates,
+        nextRunOverrideMs: summary.nextRunOverrideMs,
+        replacesSlotMs: summary.replacesSlotMs,
         nextRunAtMs: item.nextRunAt,
       },
       from,
@@ -218,6 +294,9 @@ export function projectTriggerFireTimes(
       intervalMs: trigger.type === "interval" ? trigger.intervalMs : undefined,
       runAtMs: runAt && !Number.isNaN(runAt.getTime()) ? runAt.getTime() : undefined,
       timezone: trigger.timezone,
+      excludedDates: trigger.excludedDates,
+      nextRunOverrideMs: trigger.nextRunOverride?.runAt.getTime(),
+      replacesSlotMs: trigger.nextRunOverride?.replacesSlot?.getTime(),
       nextRunAtMs: options.nextRunAt?.getTime(),
     },
     from,

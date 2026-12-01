@@ -11,6 +11,7 @@ import type {
   ScheduledTask,
   TaskExecutionConfig,
   TaskMissedRunPolicy,
+  TaskMonitorState,
   TaskOverlapPolicy,
 } from "@/types/scheduler"
 
@@ -300,5 +301,297 @@ export function planMissedRunSlots(input: PlanMissedRunSlotsInput): MissedRunSlo
     skippedSlots,
     overflowSlots,
     nextFutureSlot: cursor,
+  }
+}
+
+// ========== Excluded Dates (Holidays / Blackout Days) ==========
+
+const ISO_DATE_KEY_RE = /^(\d{4})-(\d{2})-(\d{2})$/
+const dateFormatterCache = new Map<string, Intl.DateTimeFormat>()
+
+function isValidIsoDateKey(value: string): boolean {
+  const match = ISO_DATE_KEY_RE.exec(value)
+  if (!match) return false
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false
+  const check = new Date(Date.UTC(year, month - 1, day))
+  return (
+    check.getUTCFullYear() === year &&
+    check.getUTCMonth() === month - 1 &&
+    check.getUTCDate() === day
+  )
+}
+
+/** Validate, deduplicate, and sort `YYYY-MM-DD` holiday/blackout date strings. */
+export function validateExcludedDates(dates?: readonly string[]): {
+  valid: boolean
+  normalized?: string[]
+  invalidDate?: string
+} {
+  if (!dates || dates.length === 0) {
+    return { valid: true, normalized: undefined }
+  }
+  const unique = new Set<string>()
+  for (const raw of dates) {
+    const trimmed = String(raw).trim()
+    if (!trimmed) continue
+    if (!isValidIsoDateKey(trimmed)) {
+      return { valid: false, invalidDate: trimmed }
+    }
+    unique.add(trimmed)
+  }
+  if (unique.size === 0) {
+    return { valid: true, normalized: undefined }
+  }
+  return { valid: true, normalized: Array.from(unique).sort() }
+}
+
+/** Normalize valid `YYYY-MM-DD` dates, dropping any malformed entries. */
+export function normalizeExcludedDates(dates?: readonly string[]): string[] | undefined {
+  if (!dates || dates.length === 0) return undefined
+  const unique = new Set<string>()
+  for (const raw of dates) {
+    const trimmed = String(raw).trim()
+    if (isValidIsoDateKey(trimmed)) {
+      unique.add(trimmed)
+    }
+  }
+  return unique.size > 0 ? Array.from(unique).sort() : undefined
+}
+
+/** Format an instant as `YYYY-MM-DD` in the given IANA timezone (or host local timezone). */
+export function formatDateKeyInTimezone(date: Date, timezone?: string): string {
+  const cacheKey = timezone ? `tz:${timezone}` : "tz:__local__"
+  let formatter = dateFormatterCache.get(cacheKey)
+  if (!formatter) {
+    try {
+      formatter = new Intl.DateTimeFormat("en-CA", {
+        ...(timezone ? { timeZone: timezone } : {}),
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      })
+      dateFormatterCache.set(cacheKey, formatter)
+    } catch {
+      const y = date.getFullYear()
+      const m = String(date.getMonth() + 1).padStart(2, "0")
+      const d = String(date.getDate()).padStart(2, "0")
+      return `${y}-${m}-${d}`
+    }
+  }
+  let year = ""
+  let month = ""
+  let day = ""
+  for (const part of formatter.formatToParts(date)) {
+    if (part.type === "year") year = part.value
+    else if (part.type === "month") month = part.value
+    else if (part.type === "day") day = part.value
+  }
+  return `${year}-${month}-${day}`
+}
+
+/** Whether `date` falls on one of `excludedDates` in `timezone`. */
+export function isExcludedDate(
+  date: Date,
+  excludedDates?: readonly string[],
+  timezone?: string
+): boolean {
+  if (!excludedDates || excludedDates.length === 0) return false
+  const key = formatDateKeyInTimezone(date, timezone)
+  return excludedDates.includes(key)
+}
+
+/**
+ * Advance `candidate` forward via `nextAfter` until it lands outside
+ * `excludedDates`. Bounded by `maxSkips` so misconfigured schedules never loop.
+ */
+export function advancePastExcludedDates(
+  candidate: Date | undefined,
+  nextAfter: (cursor: Date) => Date | undefined,
+  excludedDates?: readonly string[],
+  timezone?: string,
+  maxSkips: number = 400
+): Date | undefined {
+  if (!candidate || !excludedDates || excludedDates.length === 0) return candidate
+  let current: Date | undefined = candidate
+  let skips = 0
+  while (current && isExcludedDate(current, excludedDates, timezone)) {
+    if (skips >= maxSkips) return undefined
+    const next = nextAfter(current)
+    if (!next || next.getTime() <= current.getTime()) return undefined
+    current = next
+    skips += 1
+  }
+  return current
+}
+
+// ========== Condition Monitoring (Notify-Only-On-Change & Stop Conditions) ==========
+
+const VOLATILE_OUTPUT_KEYS = new Set([
+  "timestamp",
+  "checkedAt",
+  "startedAt",
+  "completedAt",
+  "updatedAt",
+  "duration",
+  "durationMs",
+  "executionId",
+  "runId",
+  "traceId",
+  "requestId",
+])
+
+const MAX_OUTPUT_PREVIEW_CHARS = 240
+
+function canonicalizeValue(value: unknown, seen: WeakSet<object>): unknown {
+  if (value === null || value === undefined) return null
+  if (value instanceof Date) return value.toISOString()
+  if (typeof value !== "object") return value
+  if (seen.has(value)) return "[Circular]"
+  seen.add(value)
+  if (Array.isArray(value)) {
+    return value.map((item) => canonicalizeValue(item, seen))
+  }
+  const out: Record<string, unknown> = {}
+  const keys = Object.keys(value as Record<string, unknown>).sort()
+  for (const key of keys) {
+    if (VOLATILE_OUTPUT_KEYS.has(key)) continue
+    const v = (value as Record<string, unknown>)[key]
+    if (v === undefined || typeof v === "function") continue
+    out[key] = canonicalizeValue(v, seen)
+  }
+  return out
+}
+
+function fnv1a32(input: string, seed: number): string {
+  let hash = seed >>> 0
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i)
+    hash = Math.imul(hash, 0x01000193) >>> 0
+  }
+  return hash.toString(16).padStart(8, "0")
+}
+
+function extractReadablePreview(
+  output: Record<string, unknown> | undefined,
+  canonical: string
+): string {
+  if (output) {
+    for (const key of ["summary", "response", "message", "text", "result", "content"]) {
+      const candidate = output[key]
+      if (typeof candidate === "string" && candidate.trim().length > 0) {
+        const trimmed = candidate.trim()
+        return trimmed.length > MAX_OUTPUT_PREVIEW_CHARS
+          ? `${trimmed.slice(0, MAX_OUTPUT_PREVIEW_CHARS - 1)}…`
+          : trimmed
+      }
+    }
+  }
+  return canonical.length > MAX_OUTPUT_PREVIEW_CHARS
+    ? `${canonical.slice(0, MAX_OUTPUT_PREVIEW_CHARS - 1)}…`
+    : canonical
+}
+
+/**
+ * Compute a deterministic digest and concise preview of a run's output after
+ * stripping volatile timing/ID keys (`timestamp`, `durationMs`, `runId`, …).
+ */
+export function computeOutputDigest(output?: Record<string, unknown>): {
+  digest: string
+  preview: string
+  canonical: string
+} {
+  const canonical = JSON.stringify(canonicalizeValue(output ?? {}, new WeakSet()))
+  const digest = `${fnv1a32(canonical, 0x811c9dc5)}${fnv1a32(canonical, 0x9e3779b9)}`
+  const preview = extractReadablePreview(output, canonical)
+  return { digest, preview, canonical }
+}
+
+const REGEX_LITERAL_RE = /^\/(.+)\/([a-z]*)$/i
+
+/** Match `pattern` (either `/regex/flags` or case-insensitive substring) against `text`. */
+export function matchesStopConditionPattern(text: string, pattern?: string): boolean {
+  const trimmed = pattern?.trim()
+  if (!trimmed) return false
+  const regexMatch = REGEX_LITERAL_RE.exec(trimmed)
+  if (regexMatch) {
+    try {
+      const flags = regexMatch[2].replace(/[gy]/g, "")
+      return new RegExp(regexMatch[1], flags).test(text)
+    } catch {
+      // Malformed regex falls back to literal substring matching.
+    }
+  }
+  return text.toLowerCase().includes(trimmed.toLowerCase())
+}
+
+export interface MonitorEvaluationResult {
+  changed: boolean
+  shouldNotify: boolean
+  stopTriggered: boolean
+  nextMonitorState: TaskMonitorState
+}
+
+/**
+ * Evaluate condition-monitoring behavior (`notifyOnlyOnChange` and
+ * `config.stopCondition`) against a successful run's output.
+ */
+export function evaluateMonitorOutcome(input: {
+  task: Pick<ScheduledTask, "notification" | "config" | "monitorState">
+  output?: Record<string, unknown>
+  now?: Date
+}): MonitorEvaluationResult {
+  const { task, output } = input
+  const nowMs = (input.now ?? new Date()).getTime()
+  const prev = task.monitorState
+  const { digest, preview, canonical } = computeOutputDigest(output)
+  const hasBaseline = typeof prev?.lastOutputDigest === "string" && prev.lastOutputDigest.length > 0
+  const changed = !hasBaseline || prev.lastOutputDigest !== digest
+
+  const stopCondition = task.config.stopCondition
+  let stopMatches = prev?.stopConditionMatches ?? 0
+  let stopTriggered = false
+  if (stopCondition) {
+    let matched = false
+    switch (stopCondition.mode) {
+      case "on-success":
+        matched = true
+        break
+      case "output-changed":
+        matched = hasBaseline && changed
+        break
+      case "output-matches":
+        matched =
+          matchesStopConditionPattern(preview, stopCondition.pattern) ||
+          matchesStopConditionPattern(canonical, stopCondition.pattern)
+        break
+    }
+    if (matched) {
+      stopMatches += 1
+      const required = Math.max(1, Math.floor(stopCondition.matchCount ?? 1))
+      stopTriggered = stopMatches >= required
+    }
+  }
+
+  // Always notify when the stop condition triggers so the user sees why the
+  // monitor auto-paused, even if notifyOnlyOnChange would otherwise stay silent.
+  const shouldNotify = !task.notification.notifyOnlyOnChange || changed || stopTriggered
+
+  const nextMonitorState: TaskMonitorState = {
+    lastOutputDigest: digest,
+    lastOutputPreview: preview,
+    lastChanged: changed,
+    lastChangedAt: changed ? nowMs : prev?.lastChangedAt,
+    lastCheckedAt: nowMs,
+    ...(stopCondition ? { stopConditionMatches: stopMatches } : {}),
+  }
+
+  return {
+    changed,
+    shouldNotify,
+    stopTriggered,
+    nextMonitorState,
   }
 }

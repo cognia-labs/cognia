@@ -4,9 +4,10 @@
  * so validation behavior is consistent across UI and programmatic flows.
  */
 
-import type { TaskTrigger } from "@/types/scheduler"
+import type { TaskNextRunOverride, TaskTrigger } from "@/types/scheduler"
 import { validateCronExpression } from "./cron-parser"
 import { OCCURRENCE_RESOLUTION_MS } from "./occurrence"
+import { validateExcludedDates } from "./runtime-policy"
 import { SchedulerError } from "./errors"
 
 interface NormalizeTaskTriggerOptions {
@@ -29,6 +30,47 @@ function normalizeDependsOn(dependsOn?: string[]): string[] | undefined {
     new Set(dependsOn.map((taskId) => String(taskId).trim()).filter((taskId) => taskId.length > 0))
   )
   return unique.length > 0 ? unique : undefined
+}
+
+function normalizeTriggerExcludedDates(
+  triggerType: "cron" | "interval",
+  excludedDates?: string[]
+): string[] | undefined {
+  if (!excludedDates) return undefined
+  if (!Array.isArray(excludedDates)) {
+    throw SchedulerError.invalidTrigger("excludedDates must be an array of YYYY-MM-DD strings", {
+      triggerType,
+      field: "excludedDates",
+    })
+  }
+  const result = validateExcludedDates(excludedDates)
+  if (!result.valid) {
+    throw SchedulerError.invalidTrigger(
+      `Invalid excluded date "${result.invalidDate}": expected YYYY-MM-DD`,
+      {
+        triggerType,
+        field: "excludedDates",
+        value: result.invalidDate,
+      }
+    )
+  }
+  return result.normalized
+}
+
+function normalizeNextRunOverride(override?: TaskNextRunOverride): TaskNextRunOverride | undefined {
+  if (!override) return undefined
+  const runAt = override.runAt instanceof Date ? override.runAt : new Date(override.runAt)
+  if (Number.isNaN(runAt.getTime())) return undefined
+  const replacesSlot =
+    override.replacesSlot === undefined
+      ? undefined
+      : override.replacesSlot instanceof Date
+        ? override.replacesSlot
+        : new Date(override.replacesSlot)
+  return {
+    runAt,
+    ...(replacesSlot && !Number.isNaN(replacesSlot.getTime()) ? { replacesSlot } : {}),
+  }
 }
 
 export function isValidTimezone(timezone: string): boolean {
@@ -72,12 +114,17 @@ export function normalizeTaskTrigger(
         throw SchedulerError.invalidTimezone(timezone)
       }
 
+      const excludedDates = normalizeTriggerExcludedDates("cron", trigger.excludedDates)
+      const nextRunOverride = normalizeNextRunOverride(trigger.nextRunOverride)
+
       return {
         type: "cron",
         cronExpression,
         timezone,
         dependsOn,
         jitterMs: normalizeJitterMs(trigger.jitterMs),
+        ...(excludedDates ? { excludedDates } : {}),
+        ...(nextRunOverride ? { nextRunOverride } : {}),
       }
     }
 
@@ -100,11 +147,21 @@ export function normalizeTaskTrigger(
         )
       }
 
+      const timezone = trigger.timezone ? String(trigger.timezone).trim() : undefined
+      if (timezone && !isValidTimezone(timezone)) {
+        throw SchedulerError.invalidTimezone(timezone)
+      }
+      const excludedDates = normalizeTriggerExcludedDates("interval", trigger.excludedDates)
+      const nextRunOverride = normalizeNextRunOverride(trigger.nextRunOverride)
+
       return {
         type: "interval",
         intervalMs: Math.floor(intervalMs),
+        ...(timezone ? { timezone } : {}),
         dependsOn,
         jitterMs: normalizeJitterMs(trigger.jitterMs),
+        ...(excludedDates ? { excludedDates } : {}),
+        ...(nextRunOverride ? { nextRunOverride } : {}),
       }
     }
 

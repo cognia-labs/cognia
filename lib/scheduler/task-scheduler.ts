@@ -49,7 +49,9 @@ import {
   whenBootReplayAllowed,
 } from "@/lib/runtime/boot-replay"
 import {
+  advancePastExcludedDates,
   applyJitter,
+  evaluateMonitorOutcome,
   isAtMaxRuns,
   isPastEndAt,
   normalizeMissedRunConfig,
@@ -57,6 +59,7 @@ import {
   resolveMissedRunPolicy,
   resolveOverlapPolicy,
   type MissedRunSlotPlan,
+  type MonitorEvaluationResult,
 } from "./runtime-policy"
 import { reconcileMaintenanceNotifications } from "./managed-tasks"
 import {
@@ -1561,7 +1564,7 @@ class TaskSchedulerImpl {
       return
     }
     const scheduledFor = new Date(canonicalMs)
-    const nextRunAt = this.getNextRunAfter(task.trigger, scheduledFor)
+    const nextRunAt = this.computeNextAfterSlot(task, scheduledFor)
     // Backlog head: the slot *after* this one has already elapsed too, so the
     // process was away (app closed, machine asleep, tab throttled) for more
     // than one period. Claiming this slot would persist an already-past
@@ -1762,6 +1765,7 @@ class TaskSchedulerImpl {
       }
     }
     const trigger = task.trigger
+    const hasExcludedDates = (trigger.excludedDates?.length ?? 0) > 0
     const intervalMs =
       trigger.type === "interval" && trigger.intervalMs && trigger.intervalMs > 0
         ? trigger.intervalMs
@@ -1772,29 +1776,52 @@ class TaskSchedulerImpl {
       policy: resolveMissedRunPolicy(task.config),
       catchupWindowMs: task.config.catchupWindowMs,
       maxMissedRuns: task.config.maxMissedRuns,
-      nextSlotAfter: (slot) => this.getNextRunAfter(trigger, slot),
-      latestSlotAtOrBefore: (from, at) => {
-        if (intervalMs) {
-          const steps = Math.floor((at.getTime() - from.getTime()) / intervalMs)
-          return steps >= 0 ? new Date(from.getTime() + steps * intervalMs) : undefined
-        }
-        if (trigger.type === "cron" && trigger.cronExpression) {
-          return getPreviousCronTime(trigger.cronExpression, at, trigger.timezone) ?? undefined
-        }
-        return undefined
-      },
-      jumpToCutoff: intervalMs
-        ? (from, cutoffMs) => {
-            const steps = Math.ceil((cutoffMs - from.getTime()) / intervalMs)
-            return new Date(from.getTime() + steps * intervalMs)
-          }
-        : undefined,
-      jumpPastNow: intervalMs
-        ? (from, at) => {
-            const steps = Math.floor((at.getTime() - from.getTime()) / intervalMs) + 1
-            return new Date(from.getTime() + steps * intervalMs)
-          }
-        : undefined,
+      nextSlotAfter: (slot) => this.computeNextAfterSlot(task, slot),
+      latestSlotAtOrBefore:
+        hasExcludedDates || trigger.nextRunOverride
+          ? undefined
+          : (from, at) => {
+              if (intervalMs) {
+                const steps = Math.floor((at.getTime() - from.getTime()) / intervalMs)
+                return steps >= 0 ? new Date(from.getTime() + steps * intervalMs) : undefined
+              }
+              if (trigger.type === "cron" && trigger.cronExpression) {
+                return (
+                  getPreviousCronTime(trigger.cronExpression, at, trigger.timezone) ?? undefined
+                )
+              }
+              return undefined
+            },
+      jumpToCutoff:
+        intervalMs && !trigger.nextRunOverride
+          ? (from, cutoffMs) => {
+              const steps = Math.ceil((cutoffMs - from.getTime()) / intervalMs)
+              const candidate = new Date(from.getTime() + steps * intervalMs)
+              return hasExcludedDates
+                ? advancePastExcludedDates(
+                    candidate,
+                    (c) => this.getRawNextRunAfter(trigger, c),
+                    trigger.excludedDates,
+                    trigger.timezone
+                  )
+                : candidate
+            }
+          : undefined,
+      jumpPastNow:
+        intervalMs && !trigger.nextRunOverride
+          ? (from, at) => {
+              const steps = Math.floor((at.getTime() - from.getTime()) / intervalMs) + 1
+              const candidate = new Date(from.getTime() + steps * intervalMs)
+              return hasExcludedDates
+                ? advancePastExcludedDates(
+                    candidate,
+                    (c) => this.getRawNextRunAfter(trigger, c),
+                    trigger.excludedDates,
+                    trigger.timezone
+                  )
+                : candidate
+            }
+          : undefined,
     })
   }
 
@@ -2293,6 +2320,9 @@ class TaskSchedulerImpl {
     const mergedTrigger: TaskTrigger = {
       ...task.trigger,
       ...(input.trigger ?? {}),
+      ...(input.trigger && input.trigger.nextRunOverride === undefined
+        ? { nextRunOverride: undefined }
+        : {}),
     }
     const normalizedTrigger = input.trigger
       ? normalizeTaskTrigger(mergedTrigger, { now })
@@ -2749,14 +2779,25 @@ class TaskSchedulerImpl {
       throw SchedulerError.deprecatedTaskType(task.type)
     }
 
-    const updatedTask = await schedulerDb.mutateTask(taskId, (current) =>
-      current.status === "paused"
-        ? {
-            status: "active",
-            nextRunAt: this.calculateNextRunTime(current, { fromDate: new Date() }),
-          }
-        : null
-    )
+    const now = new Date()
+    const updatedTask = await schedulerDb.mutateTask(taskId, (current) => {
+      if (current.status !== "paused") return null
+      const activeOverride =
+        current.trigger.nextRunOverride && current.trigger.nextRunOverride.runAt > now
+          ? current.trigger.nextRunOverride
+          : undefined
+      const cleanedTrigger =
+        current.trigger.nextRunOverride && !activeOverride
+          ? { ...current.trigger, nextRunOverride: undefined }
+          : current.trigger
+      return {
+        status: "active",
+        ...(cleanedTrigger !== current.trigger ? { trigger: cleanedTrigger } : {}),
+        nextRunAt: activeOverride
+          ? activeOverride.runAt
+          : this.calculateNextRunTime({ ...current, trigger: cleanedTrigger }, { fromDate: now }),
+      }
+    })
     if (!updatedTask) return false
     await this.scheduleTask(updatedTask)
     void getPluginEventHooks().dispatchScheduledTaskResume(taskId)
@@ -3218,6 +3259,154 @@ class TaskSchedulerImpl {
       }
     }
     return executions
+  }
+
+  /**
+   * Skip only the next scheduled occurrence of an active recurring task without
+   * mutating its underlying cron or interval cadence. Records a `"skipped"`
+   * execution row with `terminalReason: "occurrence-skipped"` and re-arms the
+   * following slot (respecting `excludedDates`).
+   */
+  async skipNextOccurrence(taskId: string): Promise<ScheduledTask | null> {
+    const home = schedulerDb.pinned()
+    const version = this.lifecycleVersion
+    if (!home.isActive()) return null
+    const task = await home.getTask(taskId)
+    if (!home.isActive() || version !== this.lifecycleVersion) return null
+    if (!task) return null
+    assertRunsHere("scheduled-task", task.owner)
+    if (isRetiredMaintenanceTask(task)) {
+      throw new SchedulerError("RETIRED_MAINTENANCE_TASK", "Retired maintenance tasks cannot run", {
+        taskId: task.id,
+      })
+    }
+    if (task.status !== "active") {
+      throw SchedulerError.invalidTrigger("Only active recurring tasks can skip the next run", {
+        taskId: task.id,
+        status: task.status,
+      })
+    }
+    if ((task.trigger.type !== "cron" && task.trigger.type !== "interval") || !task.nextRunAt) {
+      throw SchedulerError.invalidTrigger(
+        "Skipping the next occurrence is supported for recurring cron and interval schedules only",
+        { taskId: task.id, triggerType: task.trigger.type }
+      )
+    }
+
+    const skippedSlot = task.nextRunAt
+    const followingSlot = this.computeNextAfterSlot(task, skippedSlot)
+    const now = new Date()
+
+    this.invalidateTaskLifecycle(taskId)
+    this.unscheduleTask(taskId)
+
+    const updated = await home.mutateTask(taskId, (current) => {
+      if (current.status !== "active" || current.nextRunAt?.getTime() !== skippedSlot.getTime()) {
+        return null
+      }
+      const nextTrigger = current.trigger.nextRunOverride
+        ? { ...current.trigger, nextRunOverride: undefined }
+        : current.trigger
+      return {
+        ...(nextTrigger !== current.trigger ? { trigger: nextTrigger } : {}),
+        nextRunAt: followingSlot,
+        lastTerminalReason: "occurrence-skipped",
+        lastTerminalAt: now,
+        updatedAt: now,
+      }
+    })
+    if (!updated || !home.isActive() || version !== this.lifecycleVersion) return null
+
+    await this.createSkippedExecution(
+      updated,
+      {
+        triggerSource: "schedule",
+        scheduledFor: skippedSlot,
+        terminalReason: "occurrence-skipped",
+        message: `Skipped next scheduled occurrence (${skippedSlot.toISOString()})`,
+      },
+      home
+    )
+
+    if (updated.nextRunAt && home.isActive() && version === this.lifecycleVersion) {
+      await this.scheduleTask(updated, version)
+    }
+    log.info(`Skipped next occurrence of ${updated.name}: ${skippedSlot.toISOString()}`)
+    return updated
+  }
+
+  /**
+   * Reschedule ONLY the next occurrence of an active task to `runAt` without
+   * altering its recurring cron expression or interval. Once the overridden
+   * slot runs (or is skipped), regular cadence resumes automatically.
+   */
+  async rescheduleNextOccurrence(taskId: string, runAt: Date): Promise<ScheduledTask | null> {
+    const targetDate = runAt instanceof Date ? runAt : new Date(runAt)
+    if (Number.isNaN(targetDate.getTime()) || targetDate.getTime() <= Date.now()) {
+      throw SchedulerError.invalidTrigger("Rescheduled run time must be in the future", {
+        taskId,
+        field: "runAt",
+      })
+    }
+
+    const home = schedulerDb.pinned()
+    const version = this.lifecycleVersion
+    if (!home.isActive()) return null
+    const task = await home.getTask(taskId)
+    if (!home.isActive() || version !== this.lifecycleVersion) return null
+    if (!task) return null
+    assertRunsHere("scheduled-task", task.owner)
+    if (isRetiredMaintenanceTask(task)) {
+      throw new SchedulerError("RETIRED_MAINTENANCE_TASK", "Retired maintenance tasks cannot run", {
+        taskId: task.id,
+      })
+    }
+    if (task.status !== "active") {
+      throw SchedulerError.invalidTrigger("Only active tasks can reschedule the next run", {
+        taskId: task.id,
+        status: task.status,
+      })
+    }
+    if (task.trigger.type === "event") {
+      throw SchedulerError.invalidTrigger("Event-triggered tasks do not have a scheduled slot", {
+        taskId: task.id,
+        triggerType: task.trigger.type,
+      })
+    }
+
+    const now = new Date()
+    this.invalidateTaskLifecycle(taskId)
+    this.unscheduleTask(taskId)
+
+    const updated = await home.mutateTask(taskId, (current) => {
+      if (current.status !== "active") return null
+      if (current.trigger.type === "once") {
+        return {
+          trigger: { ...current.trigger, runAt: targetDate },
+          nextRunAt: targetDate,
+          updatedAt: now,
+        }
+      }
+      const replacesSlot = current.trigger.nextRunOverride?.replacesSlot ?? current.nextRunAt
+      return {
+        trigger: {
+          ...current.trigger,
+          nextRunOverride: {
+            runAt: targetDate,
+            ...(replacesSlot ? { replacesSlot } : {}),
+          },
+        },
+        nextRunAt: targetDate,
+        updatedAt: now,
+      }
+    })
+    if (!updated || !home.isActive() || version !== this.lifecycleVersion) return null
+
+    if (home.isActive() && version === this.lifecycleVersion) {
+      await this.scheduleTask(updated, version)
+    }
+    log.info(`Rescheduled next occurrence of ${updated.name} to ${targetDate.toISOString()}`)
+    return updated
   }
 
   /**
@@ -4048,14 +4237,87 @@ class TaskSchedulerImpl {
       )
       if (!atHome()) return execution
 
-      // Notify completion and persist delivery ledger separately from execution outcome.
-      if (result.success && task.notification.onComplete) {
-        await this.settleQuietly(execution, "send the completion notification", async () => {
-          await notifyTaskEvent(task, execution, "complete")
-          if (execution.delivery && atHome()) {
-            await db.updateExecution(execution)
+      // Condition monitoring (notify-only-on-change digest & declarative stop
+      // condition) runs after stats are recorded so the latest monitorState is
+      // persisted before notifying or auto-pausing.
+      let monitorOutcome: MonitorEvaluationResult | null = null
+      let conditionStopped = false
+      if (result.success && (task.notification.notifyOnlyOnChange || task.config.stopCondition)) {
+        await this.settleQuietly(execution, "evaluate task monitor conditions", async () => {
+          const currentRow = (await db.getTask(task.id)) ?? task
+          monitorOutcome = evaluateMonitorOutcome({
+            task: currentRow,
+            output: result.output,
+            now: execution.completedAt ?? new Date(),
+          })
+          const evaluated = monitorOutcome
+          const pausedAt = execution.completedAt ?? new Date()
+          await db.mutateTask(task.id, (current) => {
+            const updates: Partial<ScheduledTask> = {
+              monitorState: evaluated.nextMonitorState,
+              updatedAt: pausedAt,
+            }
+            if (evaluated.stopTriggered && current.status === "active") {
+              conditionStopped = true
+              updates.status = "paused"
+              updates.nextRunAt = undefined
+              updates.lastTerminalReason = "condition-met"
+              updates.lastTerminalAt = pausedAt
+            }
+            return updates
+          })
+          if (conditionStopped) {
+            this.invalidateTaskLifecycle(task.id)
+            this.unscheduleTask(task.id)
+            this.dropQueuedStarts(task.id, {
+              reason: "condition-met",
+              message:
+                "Not started: the task's stop condition was met before this buffered start ran",
+            })
+            execution.logs.push(
+              this.createLog("info", "Stop condition satisfied; task paused automatically")
+            )
+            if (currentRow.promotion) {
+              await this.syncPromotedOsTaskEnabled(currentRow, false)
+            }
           }
         })
+      }
+      if (!atHome()) return execution
+
+      // Notify completion and persist delivery ledger separately from execution outcome.
+      if (result.success && task.notification.onComplete) {
+        if (monitorOutcome && !(monitorOutcome as MonitorEvaluationResult).shouldNotify) {
+          const nowMs = Date.now()
+          execution.delivery = {
+            status: "skipped",
+            eventType: "complete",
+            updatedAt: nowMs,
+            channels: [
+              {
+                channel: "none",
+                status: "skipped",
+                eventType: "complete",
+                attempts: 0,
+                attemptedAt: nowMs,
+                reason: "unchanged",
+              },
+            ],
+          }
+          execution.logs.push(
+            this.createLog("info", "Completion notification suppressed: output unchanged")
+          )
+          await this.settleQuietly(execution, "record suppressed delivery state", async () => {
+            if (atHome()) await db.updateExecution(execution)
+          })
+        } else {
+          await this.settleQuietly(execution, "send the completion notification", async () => {
+            await notifyTaskEvent(task, execution, "complete")
+            if (execution.delivery && atHome()) {
+              await db.updateExecution(execution)
+            }
+          })
+        }
       } else if (!result.success && task.notification.onError) {
         await this.settleQuietly(execution, "send the failure notification", async () => {
           await notifyTaskEvent(task, execution, needsApproval ? "needs-approval" : "error")
@@ -5170,6 +5432,28 @@ class TaskSchedulerImpl {
   }
 
   /**
+   * Compute the regular slot following `scheduledFor`, restoring the recurring
+   * cadence cleanly when `scheduledFor` was a one-shot `nextRunOverride`.
+   */
+  private computeNextAfterSlot(task: ScheduledTask, scheduledFor: Date): Date | undefined {
+    const override = task.trigger.nextRunOverride
+    if (override && override.runAt.getTime() === scheduledFor.getTime()) {
+      const regularBase =
+        override.replacesSlot && override.replacesSlot.getTime() > scheduledFor.getTime()
+          ? override.replacesSlot
+          : scheduledFor
+      return this.calculateNextRunTime(
+        { ...task, trigger: { ...task.trigger, nextRunOverride: undefined } },
+        {
+          fromDate: regularBase,
+          ...(override.replacesSlot ? { intervalBase: override.replacesSlot } : {}),
+        }
+      )
+    }
+    return this.getNextRunAfter(task.trigger, scheduledFor)
+  }
+
+  /**
    * Calculate the next run time for a task
    */
   private calculateNextRunTime(
@@ -5182,24 +5466,36 @@ class TaskSchedulerImpl {
     switch (trigger.type) {
       case "cron":
         if (trigger.cronExpression) {
-          return getNextCronTime(trigger.cronExpression, now, trigger.timezone) || undefined
+          const candidate =
+            getNextCronTime(trigger.cronExpression, now, trigger.timezone) || undefined
+          return advancePastExcludedDates(
+            candidate,
+            (cursor) => this.getRawNextRunAfter(trigger, cursor),
+            trigger.excludedDates,
+            trigger.timezone
+          )
         }
         break
 
       case "interval":
         if (trigger.intervalMs && trigger.intervalMs > 0) {
           const baseTime = options.intervalBase || task.lastRunAt || task.createdAt
+          let candidate: Date
           if (!baseTime) {
-            return new Date(now.getTime() + trigger.intervalMs)
+            candidate = new Date(now.getTime() + trigger.intervalMs)
+          } else if (baseTime.getTime() >= now.getTime()) {
+            candidate = new Date(baseTime.getTime() + trigger.intervalMs)
+          } else {
+            const elapsed = now.getTime() - baseTime.getTime()
+            const intervalsElapsed = Math.floor(elapsed / trigger.intervalMs) + 1
+            candidate = new Date(baseTime.getTime() + intervalsElapsed * trigger.intervalMs)
           }
-
-          if (baseTime.getTime() >= now.getTime()) {
-            return new Date(baseTime.getTime() + trigger.intervalMs)
-          }
-
-          const elapsed = now.getTime() - baseTime.getTime()
-          const intervalsElapsed = Math.floor(elapsed / trigger.intervalMs) + 1
-          return new Date(baseTime.getTime() + intervalsElapsed * trigger.intervalMs)
+          return advancePastExcludedDates(
+            candidate,
+            (cursor) => this.getRawNextRunAfter(trigger, cursor),
+            trigger.excludedDates,
+            trigger.timezone
+          )
         }
         break
 
@@ -5217,7 +5513,7 @@ class TaskSchedulerImpl {
     return undefined
   }
 
-  private getNextRunAfter(trigger: TaskTrigger, reference: Date): Date | undefined {
+  private getRawNextRunAfter(trigger: TaskTrigger, reference: Date): Date | undefined {
     switch (trigger.type) {
       case "cron":
         return trigger.cronExpression
@@ -5234,6 +5530,19 @@ class TaskSchedulerImpl {
       default:
         return undefined
     }
+  }
+
+  private getNextRunAfter(trigger: TaskTrigger, reference: Date): Date | undefined {
+    const candidate = this.getRawNextRunAfter(trigger, reference)
+    if (trigger.type === "cron" || trigger.type === "interval") {
+      return advancePastExcludedDates(
+        candidate,
+        (cursor) => this.getRawNextRunAfter(trigger, cursor),
+        trigger.excludedDates,
+        trigger.timezone
+      )
+    }
+    return candidate
   }
 
   /**

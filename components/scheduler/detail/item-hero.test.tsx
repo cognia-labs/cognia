@@ -135,6 +135,8 @@ describe("ItemHero", () => {
     const user = userEvent.setup()
     const a = actions({
       onDuplicate: jest.fn(),
+      onSkipNextOccurrence: jest.fn(),
+      onRescheduleNextOccurrence: jest.fn(),
       onBackfill: jest.fn(),
       onOpenDependencyGraph: jest.fn(),
       onPromote: jest.fn(),
@@ -142,6 +144,12 @@ describe("ItemHero", () => {
       promotionUnavailableReason: "not here",
     })
     render(<ItemHero item={item()} actions={a} />)
+    await user.click(screen.getByTestId("item-action-more"))
+    await user.click(await screen.findByTestId("item-action-skip-next"))
+    expect(a.onSkipNextOccurrence).toHaveBeenCalled()
+    await user.click(screen.getByTestId("item-action-more"))
+    await user.click(await screen.findByTestId("item-action-reschedule-next"))
+    expect(a.onRescheduleNextOccurrence).toHaveBeenCalled()
     await user.click(screen.getByTestId("item-action-more"))
     await user.click(await screen.findByTestId("item-action-duplicate"))
     expect(a.onDuplicate).toHaveBeenCalled()
