@@ -156,6 +156,7 @@ function harness(
   const requestCompact = jest.fn(async () => undefined)
   // Inject a fake checkpoint capture so tests never touch the real on-disk store.
   const restore = jest.fn()
+  const restoreVerified = jest.fn(() => ({ restored: [] as string[], conflicts: [], skipped: [] }))
   const checkpoints = [
     { seq: 1, label: "first prompt", ts: 1, cellCount: 1, files: [{ absPath: "/a" }] },
   ]
@@ -164,7 +165,7 @@ function harness(
     onToolCall: jest.fn(),
     onPreMutationFrame: jest.fn(),
     list: jest.fn(() => checkpoints),
-    store: { restore },
+    store: { restore, restoreVerified },
   }
   const createCheckpoints = opts.createCheckpoints ?? jest.fn(() => capture as never)
   // Inject an off-disk MCP-log file sink so the `mcp_log`/`log` capture branch
@@ -198,6 +199,7 @@ function harness(
     requestCompact,
     capture,
     restore,
+    restoreVerified,
     appendMcpLog,
     fireSidecar: (p: unknown) => {
       for (const h of [...sidecarHandlers]) h(p)
@@ -1687,16 +1689,45 @@ describe("useAgentSession", () => {
     ])
   })
 
-  it("rewind files restores the file shadows without touching the conversation", async () => {
+  it("rewind files restores the file shadows via version-checked restoreVerified without touching the conversation", async () => {
     const h = harness()
     await act(async () => {
       await h.api().rewind(1, "files", [])
     })
-    expect(h.restore).toHaveBeenCalledWith(expect.objectContaining({ seq: 1 }), {
+    expect(h.restoreVerified).toHaveBeenCalledWith(expect.objectContaining({ seq: 1 }), {
       files: true,
       conversation: false,
     })
     expect(h.actions.some((a) => a.type === "LOAD_CELLS")).toBe(false)
+  })
+
+  it("rewind files protects subsequent user edits and reports version conflicts", async () => {
+    const h = harness()
+    h.restoreVerified.mockReturnValue({
+      restored: [],
+      conflicts: [
+        {
+          absPath: "/w/user-edited.ts",
+          expectedAfterSha256: "aaa",
+          actualSha256: "bbb",
+          reason:
+            "file changed on disk after this checkpoint; refusing to overwrite subsequent edits",
+        },
+      ],
+      skipped: [],
+    })
+    await act(async () => {
+      await h.api().rewind(1, "files", [])
+    })
+    expect(h.restoreVerified).toHaveBeenCalledWith(expect.objectContaining({ seq: 1 }), {
+      files: true,
+      conversation: false,
+    })
+    expect(h.actions).toContainEqual({
+      type: "NOTICE",
+      message:
+        "Not restored: /w/user-edited.ts (file changed on disk after this checkpoint; refusing to overwrite subsequent edits).",
+    })
   })
 
   it("rewind conversation truncates cells and reloads them on a live session", async () => {
@@ -1768,6 +1799,7 @@ describe("useAgentSession", () => {
       await h.api().rewind(1, "files", [])
     })
     expect(h.restore).not.toHaveBeenCalled()
+    expect(h.restoreVerified).not.toHaveBeenCalled()
     expect(h.actions).toContainEqual({
       type: "NOTICE",
       message:
@@ -1803,6 +1835,7 @@ describe("useAgentSession", () => {
     })
     expect(handleRewindFiles).toHaveBeenCalledWith("user-message-1", { dryRun: false })
     expect(h.restore).not.toHaveBeenCalled()
+    expect(h.restoreVerified).not.toHaveBeenCalled()
     expect(h.actions).toContainEqual(
       expect.objectContaining({
         type: "NOTICE",

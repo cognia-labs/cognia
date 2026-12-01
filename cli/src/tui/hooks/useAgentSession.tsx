@@ -1456,9 +1456,10 @@ export function useAgentSession({
         })
         return
       }
-      if (scope === "files" || scope === "both") {
-        checkpoint.store.restore(cp, { files: true, conversation: false })
-      }
+      const restoreReport =
+        scope === "files" || scope === "both"
+          ? checkpoint.store.restoreVerified(cp, { files: true, conversation: false })
+          : undefined
       if (scope === "conversation" || scope === "both") {
         await forkConversationAt(cp.cellCount, cells)
       }
@@ -1466,21 +1467,29 @@ export function useAgentSession({
         type: "NOTICE",
         message: `Rewound to checkpoint #${seq} (${scope}) — ${cp.label}.`,
       })
-      // Say which touched files could not come back, rather than implying a
-      // complete restore.
-      if ((scope === "files" || scope === "both") && cp.unrestorable?.length) {
+      // Say which touched files could not come back (unrestorable at capture,
+      // conflicted with subsequent user edits, or missing shadows), rather than
+      // implying a complete restore.
+      if (scope === "files" || scope === "both") {
         const t = createCliTranslator(configRef.current.locale, "cliUiCommon")
         const why = {
           "too-large": t("rewindReasonTooLarge"),
           unreadable: t("rewindReasonUnreadable"),
           "outside-workspace": t("rewindReasonOutsideWorkspace"),
         } as const
-        dispatch({
-          type: "NOTICE",
-          message: t("rewindNotRestored", {
-            paths: cp.unrestorable.map((ref) => `${ref.absPath} (${why[ref.reason]})`).join(", "),
-          }),
-        })
+        const notRestored = [
+          ...(cp.unrestorable ?? []).map((ref) => `${ref.absPath} (${why[ref.reason]})`),
+          ...(restoreReport?.conflicts ?? []).map((c) => `${c.absPath} (${c.reason})`),
+          ...(restoreReport?.skipped ?? []).map((p) => `${p} (shadow missing)`),
+        ]
+        if (notRestored.length > 0) {
+          dispatch({
+            type: "NOTICE",
+            message: t("rewindNotRestored", {
+              paths: notRestored.join(", "),
+            }),
+          })
+        }
       }
     },
     [checkpoint, dispatch, forkConversationAt]
