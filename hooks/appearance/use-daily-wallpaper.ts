@@ -3,24 +3,20 @@
 /**
  * The daily-wallpaper scheduler.
  *
- * Called from `BackgroundApplier`, alongside `useWallpaperRotation`, for the
- * same reason: one mount point for the whole background subsystem, so there is
- * one place to look and one thing to forget to wire rather than three.
- *
- * What this owns is the decision to RUN a fetch, never the fetch itself. The
- * fetch, its gates and its failure codes live in `fetch-daily-wallpaper.ts` and
- * are pure enough to test without a network.
- *
- * The one rule worth stating out loud: a failure is recorded, not swallowed.
- * `lastError` is persisted so the settings card can say what happened, because
- * a daily wallpaper that silently stopped updating looks exactly like one that
- * was never switched on.
+ * Called from `BackgroundApplier`, alongside `useWallpaperRotation`.
+ * Every in-flight fetch is tagged with a monotonic generation (`fetchEpoch`),
+ * the initiating account id, and provider id. If the user disables daily
+ * wallpapers, switches providers, disables auto-apply, turns off backgrounds,
+ * or locks/switches accounts while a request is in flight, stale responses are
+ * discarded (and any newly persisted blob cleaned up) rather than overwriting
+ * newer user choices.
  */
 
 import { useCallback, useEffect, useRef } from "react"
 import { useLocale } from "next-intl"
 
 import { useSettingsStore } from "@/stores/settings"
+import { useAccountStore } from "@/stores/account/account-store"
 import { deleteImage } from "@/lib/appearance/wallpaper-storage"
 import {
   fetchDailyWallpaper,
@@ -38,15 +34,20 @@ import {
 /** See the note on the rotation hook: setTimeout overflows past ~24.8 days. */
 const MAX_TIMEOUT_MS = 60 * 60 * 1000
 
-/**
- * Grace period after a failure before trying again.
- *
- * Without it, a provider that is down turns the refresh cadence into a retry
- * loop at whatever rate the effect happens to re-run. Fifteen minutes is long
- * enough to be polite to the endpoint and short enough that a transient outage
- * resolves itself without the user touching anything.
- */
+/** Grace period after a failure before trying again. */
 export const FAILURE_BACKOFF_MS = 15 * 60 * 1000
+
+/**
+ * Shared monotonic epoch across both the background scheduler and the manual
+ * "Fetch now" button. Bumping it invalidates any older in-flight response so
+ * slow responses can never overwrite newer user operations.
+ */
+let fetchEpoch = 0
+
+/** Invalidate any in-flight daily wallpaper fetch (e.g. on disable or source switch). */
+export function invalidateDailyWallpaperFetches(): void {
+  fetchEpoch += 1
+}
 
 export function useDailyWallpaper(): void {
   const locale = useLocale()
@@ -62,10 +63,12 @@ export function useDailyWallpaper(): void {
   const { enabled, providerId, refreshHours, wifiOnly, lastFetchedAt } = daily
 
   const timerRef = useRef<number | null>(null)
-  // Guards against a second run starting while the first is still downloading.
-  // The effect re-runs on every settings change, and a slow fetch would
-  // otherwise overlap with the one the write it makes triggers.
   const inFlightRef = useRef(false)
+
+  // Changing `enabled` or `providerId` supersedes any in-flight fetch immediately.
+  useEffect(() => {
+    invalidateDailyWallpaperFetches()
+  }, [enabled, providerId])
 
   const runFetch = useCallback(async () => {
     if (inFlightRef.current) return
@@ -105,9 +108,6 @@ export function useDailyWallpaper(): void {
         return
       }
 
-      // Offline, or on a connection the user asked us to respect. Re-arm on a
-      // short timer rather than dropping the schedule, so coming back onto
-      // wifi does not require a restart.
       if (!isOnline() || (live.wifiOnly && isLikelyMeteredConnection())) {
         timerRef.current = window.setTimeout(evaluate, FAILURE_BACKOFF_MS)
         return
@@ -128,20 +128,12 @@ export function useDailyWallpaper(): void {
   }, [enabled, providerId, refreshHours, wifiOnly, lastFetchedAt, daily.lastError?.at, runFetch])
 }
 
-/**
- * Milliseconds until the next fetch is owed.
- *
- * Exported for tests. A never-fetched source is due immediately, which is what
- * makes switching the feature on produce a wallpaper rather than a wait.
- * A recent FAILURE holds the schedule for {@link FAILURE_BACKOFF_MS} instead of
- * the full period, so a transient outage recovers without waiting a day.
- */
+/** Milliseconds until the next fetch is owed. Exported for tests. */
 export function msUntilNextFetch(settings: DailyWallpaperSettings, now: number): number {
   const periodMs = clampRefreshHours(settings.refreshHours) * 60 * 60 * 1000
 
   if (settings.lastError) {
     const since = now - settings.lastError.at
-    // A future timestamp means the clock moved. Retry rather than wedge.
     if (since >= 0 && since < FAILURE_BACKOFF_MS) return FAILURE_BACKOFF_MS - since
   }
 
@@ -168,35 +160,59 @@ export interface RunDailyFetchDeps {
  * One fetch, plus everything that has to happen around it: persist the result,
  * apply it if asked, record a failure if there was one, and reap whatever
  * retention says is expired.
- *
- * Extracted from the hook so the settings card's "Fetch now" button runs the
- * SAME code the timer does. A separate manual path is how the two drift, and
- * "it works when I click it but not on its own" is the bug that follows.
  */
 export async function runDailyWallpaperFetch(deps: RunDailyFetchDeps): Promise<void> {
   const { locale, setBackground, addWallpaper, deleteWallpaper } = deps
-  const state = useSettingsStore.getState()
-  const live: DailyWallpaperSettings = {
+  const initialState = useSettingsStore.getState()
+  const initialDaily: DailyWallpaperSettings = {
     ...DEFAULT_DAILY_WALLPAPER,
-    ...(state.background.daily ?? {}),
+    ...(initialState.background.daily ?? {}),
   }
-  if (!live.enabled) return
+  if (!initialDaily.enabled) return
 
-  const result = await (deps.fetch ?? fetchDailyWallpaper)({ settings: live, locale })
+  const epoch = ++fetchEpoch
+  const startedAccountId = useAccountStore.getState().unlockedAccountId
+  const startedProviderId = initialDaily.providerId
+  const startedBackgroundEnabled = initialState.background.enabled
+
+  const result = await (deps.fetch ?? fetchDailyWallpaper)({ settings: initialDaily, locale })
+
+  // Re-read live state after the async download; never overwrite newer user
+  // choices with the pre-fetch snapshot.
+  const currentAccountId = useAccountStore.getState().unlockedAccountId
+  const currentState = useSettingsStore.getState()
+  const currentDaily: DailyWallpaperSettings = {
+    ...DEFAULT_DAILY_WALLPAPER,
+    ...(currentState.background.daily ?? {}),
+  }
+
+  const stale =
+    epoch !== fetchEpoch ||
+    currentAccountId !== startedAccountId ||
+    !currentDaily.enabled ||
+    currentDaily.providerId !== startedProviderId
+
+  if (stale) {
+    if (result.ok && !("skipped" in result)) {
+      await deleteImage(result.wallpaper.source).catch(() => {})
+    }
+    return
+  }
 
   if (!result.ok) {
     await setBackground({
-      daily: { ...live, lastError: { code: result.code, at: Date.now(), status: result.status } },
+      daily: {
+        ...currentDaily,
+        lastError: { code: result.code, at: Date.now(), status: result.status },
+      },
     })
     return
   }
 
   if ("skipped" in result) {
-    // Nothing new. Still stamp the clock, so the next check is a period away
-    // rather than immediate.
     await setBackground({
       daily: {
-        ...live,
+        ...currentDaily,
         lastFetchedAt: Date.now(),
         lastEntryKey: result.entryKey,
         lastError: undefined,
@@ -207,29 +223,46 @@ export async function runDailyWallpaperFetch(deps: RunDailyFetchDeps): Promise<v
 
   await addWallpaper(result.wallpaper)
 
+  // Re-check once more after persisting the wallpaper row in case the user
+  // turned off daily/background/autoApply while `addWallpaper` awaited.
+  const preCommitState = useSettingsStore.getState()
+  const preCommitDaily: DailyWallpaperSettings = {
+    ...DEFAULT_DAILY_WALLPAPER,
+    ...(preCommitState.background.daily ?? {}),
+  }
+  if (
+    epoch !== fetchEpoch ||
+    useAccountStore.getState().unlockedAccountId !== startedAccountId ||
+    !preCommitDaily.enabled ||
+    preCommitDaily.providerId !== startedProviderId
+  ) {
+    return
+  }
+
   const nextDaily: DailyWallpaperSettings = {
-    ...live,
+    ...preCommitDaily,
     lastFetchedAt: Date.now(),
     lastEntryKey: result.candidate.entryKey,
     lastError: undefined,
   }
+  // If the user explicitly turned off the background layer while this fetch
+  // was in flight, keep the wallpaper in the gallery without resurrecting the
+  // disabled background.
+  const userTurnedBackgroundOff = startedBackgroundEnabled && !preCommitState.background.enabled
+  const shouldAutoApply = preCommitDaily.autoApply && !userTurnedBackgroundOff
   await setBackground(
-    live.autoApply
+    shouldAutoApply
       ? { activeId: result.wallpaper.id, enabled: true, daily: nextDaily }
       : { daily: nextDaily }
   )
 
-  // Retention runs last and reads the store fresh, so it sees the wallpaper
-  // just added and the activeId just written.
   const after = useSettingsStore.getState()
   const expired = selectExpiredDailyWallpapers(
     after.wallpapers,
-    clampKeepCount(live.keepCount),
+    clampKeepCount(preCommitDaily.keepCount),
     after.background.activeId
   )
   for (const wallpaper of expired) {
-    // Bytes first, then the row. The reverse order would leave a row pointing
-    // at nothing whenever the byte deletion failed.
     await deleteImage(wallpaper.source).catch(() => {})
     await deleteWallpaper(wallpaper.id)
   }

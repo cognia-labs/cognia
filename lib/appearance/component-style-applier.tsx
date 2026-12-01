@@ -45,16 +45,30 @@ function slotSel(slot: string): string {
 }
 
 /**
- * Build the wallpaper-gated tonality selector for one slot. The compound
- * specificity is chosen to *equal* the auto wallpaper-aware rule in globals.css
- * for that placement, so this rule — injected later in `<head>` — wins on
- * source order. `inline` adds the `[data-bg-target]` descendant step; both
- * carry the bare `[data-bg-scope]` attribute so they match every scope.
+ * Build the wallpaper-gated tonality selector(s) for one slot. Matches only
+ * the scopes where a wallpaper actually paints behind the surface (mirroring
+ * `app/globals.css`):
+ * - `inline`: scoped targets (`chat` / `canvas` / `sidebar`), `all`, and
+ *   `global` (excluding the sidebar).
+ * - `portaled`: document-wide scopes (`all` / `global`) only — never blurs
+ *   global popovers/dialogs when the wallpaper is confined to `chat`, `canvas`,
+ *   or `sidebar`.
  */
 function tonalitySelector(slot: string, placement: ComponentPlacement, within?: string): string {
-  const root = `body[data-bg-enabled="true"][data-bg-scope]`
   const tail = within ? `${within} ${slotSel(slot)}` : slotSel(slot)
-  return placement === "inline" ? `${root} [data-bg-target] ${tail}` : `${root} ${tail}`
+  if (placement === "portaled") {
+    return [
+      `body[data-bg-enabled="true"][data-bg-scope="all"] ${tail}`,
+      `body[data-bg-enabled="true"][data-bg-scope="global"] ${tail}`,
+    ].join(",")
+  }
+  return [
+    `body[data-bg-enabled="true"][data-bg-scope="chat"] [data-bg-target="chat"] ${tail}`,
+    `body[data-bg-enabled="true"][data-bg-scope="canvas"] [data-bg-target="canvas"] ${tail}`,
+    `body[data-bg-enabled="true"][data-bg-scope="sidebar"] [data-bg-target="sidebar"] ${tail}`,
+    `body[data-bg-enabled="true"][data-bg-scope="all"] [data-bg-target] ${tail}`,
+    `body[data-bg-enabled="true"][data-bg-scope="global"] [data-bg-target]:not([data-bg-target="sidebar"]) ${tail}:not([data-bg-target="sidebar"] *)`,
+  ].join(",")
 }
 
 function tonalityDeclaration(

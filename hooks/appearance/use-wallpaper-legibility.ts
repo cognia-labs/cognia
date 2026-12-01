@@ -126,10 +126,12 @@ export function useWallpaperLegibility({
     } else if (source.kind !== "image" || imageCss) {
       analyzeWallpaperSource(source, imageCss ? { paintedCss: imageCss } : {})
         .then((next) => {
+          if (cancelled) return
           writeCachedAnalysis(key, next)
           analysis = next
         })
         .catch(() => {
+          if (cancelled) return
           analysis = null
         })
         .finally(solve)

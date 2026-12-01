@@ -2,25 +2,41 @@
 
 // The Personalization panel: who the app thinks you are, and what it shows
 // while it is not letting you in.
-//
-// The lock screen lives here rather than under Wallpaper because it is not a
-// wallpaper setting. It has its own backdrop, its own blur and its own dim,
-// and it can deliberately differ from what the app shows once unlocked.
 
-import { useMemo } from "react"
+import { useEffect, useMemo, useSyncExternalStore } from "react"
 
+import { ensureBootCapability } from "@/lib/boot/capabilities"
 import { useSettingsStore } from "@/stores/settings"
-import { withBuiltinPresets } from "@/lib/appearance"
+import { withAllWallpapers } from "@/lib/appearance/presets"
+import {
+  listPluginWallpapers,
+  subscribePluginWallpapers,
+} from "@cognia/plugin-contract/lib/plugin/bridge/wallpaper-bridge"
+import type { Wallpaper } from "@/types/appearance"
 import { DEFAULT_LOCK_SCREEN, type LockScreenSettings } from "@/types/appearance/lock-screen"
 import { PersonalizationCard } from "../../personalization-card"
 import { LockScreenCard } from "../components/lock-screen-card"
+
+const EMPTY_PLUGIN_WALLPAPERS: Wallpaper[] = []
+const getServerPluginWallpapers = () => EMPTY_PLUGIN_WALLPAPERS
 
 export function PersonalizationPanel() {
   const wallpapers = useSettingsStore((state) => state.wallpapers)
   const lockScreen = useSettingsStore((state) => state.lockScreen)
   const setLockScreen = useSettingsStore((state) => state.setLockScreen)
+  const pluginWallpapers = useSyncExternalStore(
+    subscribePluginWallpapers,
+    listPluginWallpapers,
+    getServerPluginWallpapers
+  )
+  useEffect(() => {
+    void ensureBootCapability("plugin-runtime").catch(() => undefined)
+  }, [])
 
-  const gallery = useMemo(() => withBuiltinPresets(wallpapers), [wallpapers])
+  const gallery = useMemo(
+    () => withAllWallpapers(wallpapers, pluginWallpapers),
+    [wallpapers, pluginWallpapers]
+  )
   const settings: LockScreenSettings = { ...DEFAULT_LOCK_SCREEN, ...(lockScreen ?? {}) }
 
   return (

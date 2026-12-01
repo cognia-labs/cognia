@@ -67,7 +67,21 @@ jest.mock("@/lib/appearance/daily-wallpaper/network-cost", () => ({
   isOnline: () => online,
 }))
 
-import { FAILURE_BACKOFF_MS, msUntilNextFetch, useDailyWallpaper } from "./use-daily-wallpaper"
+const accountState: { unlockedAccountId: string | null } = { unlockedAccountId: "acct_alpha" }
+jest.mock("@/stores/account/account-store", () => ({
+  useAccountStore: Object.assign(
+    (selector: (s: typeof accountState) => unknown) => selector(accountState),
+    { getState: () => accountState }
+  ),
+}))
+
+import {
+  FAILURE_BACKOFF_MS,
+  invalidateDailyWallpaperFetches,
+  msUntilNextFetch,
+  runDailyWallpaperFetch,
+  useDailyWallpaper,
+} from "./use-daily-wallpaper"
 
 function daily(patch: Partial<DailyWallpaperSettings> = {}): DailyWallpaperSettings {
   return { ...DEFAULT_DAILY_WALLPAPER, enabled: true, ...patch }
@@ -104,6 +118,8 @@ beforeEach(() => {
   selectExpiredDailyWallpapers.mockReturnValue([])
   metered = false
   online = true
+  accountState.unlockedAccountId = "acct_alpha"
+  invalidateDailyWallpaperFetches()
   setState({})
 })
 
@@ -351,5 +367,135 @@ describe("useDailyWallpaper", () => {
 
     setSpy.mockRestore()
     clearSpy.mockRestore()
+  })
+
+  it("discards an in-flight fetch and cleans up its blob if the user disables daily wallpaper (A10)", async () => {
+    let release!: (value: unknown) => void
+    fetchDailyWallpaper.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = resolve
+        })
+    )
+    const run = runDailyWallpaperFetch({
+      locale: "en",
+      setBackground,
+      addWallpaper,
+      deleteWallpaper,
+    })
+
+    // User turns daily wallpaper off while the network fetch is still in flight.
+    state.background = {
+      ...state.background,
+      daily: { ...daily(), enabled: false },
+    }
+    release({
+      ok: true,
+      wallpaper: stored,
+      candidate: { entryKey: "20260903", imageUrl: "x", title: "Test" },
+    })
+    await run
+
+    expect(deleteImage).toHaveBeenCalledWith(stored.source)
+    expect(addWallpaper).not.toHaveBeenCalled()
+    expect(setBackground).not.toHaveBeenCalled()
+  })
+
+  it("discards an in-flight fetch if the user switches provider during download (A10)", async () => {
+    let release!: (value: unknown) => void
+    fetchDailyWallpaper.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = resolve
+        })
+    )
+    const run = runDailyWallpaperFetch({
+      locale: "en",
+      setBackground,
+      addWallpaper,
+      deleteWallpaper,
+    })
+
+    state.background = {
+      ...state.background,
+      daily: { ...daily(), providerId: "nasaApod" },
+    }
+    release({
+      ok: true,
+      wallpaper: stored,
+      candidate: { entryKey: "20260903", imageUrl: "x", title: "Test" },
+    })
+    await run
+
+    expect(deleteImage).toHaveBeenCalledWith(stored.source)
+    expect(addWallpaper).not.toHaveBeenCalled()
+    expect(setBackground).not.toHaveBeenCalled()
+  })
+
+  it("does not re-enable the background or apply when user turned off autoApply or background mid-flight (A10)", async () => {
+    state.background = {
+      ...DEFAULT_BACKGROUND_SETTINGS,
+      enabled: true,
+      daily: daily({ autoApply: true }),
+    }
+    let release!: (value: unknown) => void
+    fetchDailyWallpaper.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = resolve
+        })
+    )
+    const run = runDailyWallpaperFetch({
+      locale: "en",
+      setBackground,
+      addWallpaper,
+      deleteWallpaper,
+    })
+
+    // User disables background and unchecks autoApply while fetch is pending.
+    state.background = {
+      ...state.background,
+      enabled: false,
+      daily: { ...daily(), autoApply: false },
+    }
+    release({
+      ok: true,
+      wallpaper: stored,
+      candidate: { entryKey: "20260903", imageUrl: "x", title: "Test" },
+    })
+    await run
+
+    expect(addWallpaper).toHaveBeenCalledWith(stored)
+    const patch = setBackground.mock.calls.at(-1)?.[0] as { activeId?: string; enabled?: boolean }
+    expect(patch).not.toHaveProperty("activeId")
+    expect(patch).not.toHaveProperty("enabled")
+  })
+
+  it("discards an in-flight fetch if the account switches or locks before it resolves (A10)", async () => {
+    let release!: (value: unknown) => void
+    fetchDailyWallpaper.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = resolve
+        })
+    )
+    const run = runDailyWallpaperFetch({
+      locale: "en",
+      setBackground,
+      addWallpaper,
+      deleteWallpaper,
+    })
+
+    accountState.unlockedAccountId = "acct_beta"
+    release({
+      ok: true,
+      wallpaper: stored,
+      candidate: { entryKey: "20260903", imageUrl: "x", title: "Test" },
+    })
+    await run
+
+    expect(deleteImage).toHaveBeenCalledWith(stored.source)
+    expect(addWallpaper).not.toHaveBeenCalled()
+    expect(setBackground).not.toHaveBeenCalled()
   })
 })

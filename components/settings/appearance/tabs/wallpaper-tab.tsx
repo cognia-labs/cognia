@@ -37,6 +37,7 @@ import {
 import { Slider } from "@/components/ui/slider"
 import { Switch } from "@/components/ui/switch"
 import { useSettingsStore } from "@/stores/settings"
+import { ensureBootCapability } from "@/lib/boot/capabilities"
 import { withBuiltinPresets, saveImage, deleteImage, makeWallpaper } from "@/lib/appearance"
 import { intakeWallpaperFile } from "@/lib/appearance/wallpaper-intake"
 import {
@@ -246,6 +247,9 @@ export function WallpaperTab() {
     listPluginWallpapers,
     () => EMPTY_PLUGIN_WALLPAPERS
   )
+  useEffect(() => {
+    void ensureBootCapability("plugin-runtime").catch(() => undefined)
+  }, [])
   const gallery = useMemo(
     () => [...withBuiltinPresets(userWallpapers), ...pluginWallpapers],
     [userWallpapers, pluginWallpapers]

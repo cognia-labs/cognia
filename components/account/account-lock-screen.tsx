@@ -59,6 +59,8 @@ import {
 import { Spinner } from "@/components/ui/spinner"
 import { Surface } from "@/components/surface/surface"
 import { codeOf, type AccountUnlockErrorCode } from "@/lib/accounts/account-unlock-error"
+import { readLockScreenPreferences } from "@/lib/appearance/lock-screen-preferences"
+import type { Wallpaper } from "@/types/appearance"
 import { PASSWORD_MIN_LENGTH } from "@/lib/accounts/password-policy"
 import {
   subscribeUnlockProgress,
@@ -183,6 +185,8 @@ export interface AccountLockScreenProps {
    * Comes from the boot-safe mirror, not from the locked settings row.
    */
   activeWallpaperId?: string | null
+  /** Optional mirrored wallpaper descriptors override (defaults to account mirror). */
+  wallpapers?: Wallpaper[]
   slowAfterMs?: number
   stuckAfterMs?: number
 }
@@ -200,7 +204,8 @@ export function AccountLockScreen({
   autoUnlockFailure = null,
   onQuickUnlock,
   appearance,
-  activeWallpaperId = null,
+  activeWallpaperId,
+  wallpapers,
   slowAfterMs = DEFAULT_SLOW_AFTER_MS,
   onResetLocalStorage,
   stuckAfterMs = DEFAULT_STUCK_AFTER_MS,
@@ -231,7 +236,6 @@ export function AccountLockScreen({
       onQuickUnlock !== undefined &&
       (entry.method === "biometric" ? mobile : entry.method !== "passkey" || !mobile)
   )
-  const lockAppearance: LockScreenSettings = { ...DEFAULT_LOCK_SCREEN, ...(appearance ?? {}) }
   const [mode, setMode] = useState<Mode>(() =>
     quickEnrollments.some(isEnrollmentUsable) ? "quick" : "password"
   )
@@ -265,6 +269,19 @@ export function AccountLockScreen({
   )
   const localAccountId = account?.id ?? null
   useLockedAccountTheme(localAccountId)
+  // Read fresh account-isolated lock-screen preferences whenever the lock
+  // screen mounts (re-lock in same session) or the selected account changes.
+  const mirroredPreferences = useMemo(
+    () => readLockScreenPreferences(localAccountId),
+    [localAccountId]
+  )
+  const lockAppearance: LockScreenSettings = {
+    ...DEFAULT_LOCK_SCREEN,
+    ...(appearance ?? mirroredPreferences.settings),
+  }
+  const resolvedActiveWallpaperId =
+    activeWallpaperId !== undefined ? activeWallpaperId : mirroredPreferences.activeWallpaperId
+  const resolvedWallpapers = wallpapers ?? mirroredPreferences.wallpapers ?? []
   const displayName = account?.displayName ?? t("unknownAccount")
   // The device-managed workspace has no password anyone typed: the secret
   // store opens it, so the form asks for nothing and just opens it.
@@ -442,7 +459,11 @@ export function AccountLockScreen({
       data-testid="account-lock-screen"
       className="flex w-full max-w-sm flex-col gap-6"
     >
-      <LockScreenBackdrop settings={lockAppearance} activeWallpaperId={activeWallpaperId} />
+      <LockScreenBackdrop
+        settings={lockAppearance}
+        activeWallpaperId={resolvedActiveWallpaperId}
+        wallpapers={resolvedWallpapers}
+      />
 
       <header className="flex flex-col items-center gap-4 text-center">
         {lockAppearance.showAvatar && (

@@ -23,6 +23,7 @@ const resolveSourceToCss = jest.fn(
 )
 jest.mock("@/lib/appearance/wallpaper-storage", () => ({
   resolveSourceToCss: (...a: Parameters<typeof resolveSourceToCss>) => resolveSourceToCss(...a),
+  disposeUrl: jest.fn(),
 }))
 
 jest.mock("@/lib/appearance/presets", () => ({

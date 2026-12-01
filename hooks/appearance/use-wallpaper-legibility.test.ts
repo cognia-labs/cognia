@@ -257,5 +257,8 @@ describe("useWallpaperLegibility", () => {
     expect(maxWeight()).toBe("1")
     await act(async () => resolveFirst(BUSY))
     expect(maxWeight()).toBe("1")
+    // Cancelled analysis must not be persisted to the cache after switching away (A14).
+    const rawCache = localStorage.getItem(CACHE.STORAGE_KEY) ?? ""
+    expect(rawCache).not.toContain(analysisCacheKey(image("w1")))
   })
 })

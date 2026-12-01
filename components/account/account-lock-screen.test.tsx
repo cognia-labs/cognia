@@ -41,6 +41,8 @@ jest.mock("@/hooks/ui/use-copy", () => ({
 }))
 
 import { AccountLockScreen } from "./account-lock-screen"
+import { writeLockScreenPreferences } from "@/lib/appearance/lock-screen-preferences"
+import { DEFAULT_LOCK_SCREEN } from "@/types/appearance/lock-screen"
 
 const verifier: PasswordVerifierRecord = {
   algorithm: "argon2id-v1",
@@ -927,5 +929,54 @@ describe("unlock automatically on this device", () => {
         "new-desktop-pw"
       )
     )
+  })
+
+  it("isolates lock-screen preferences per account and renders custom gallery wallpapers (A08, A09)", async () => {
+    writeLockScreenPreferences("acct_alpha", {
+      settings: {
+        ...DEFAULT_LOCK_SCREEN,
+        backdrop: "pinned",
+        pinnedWallpaperId: "custom-alpha-grad",
+        greeting: "custom",
+        customGreeting: "Welcome back Alpha",
+      },
+      activeWallpaperId: null,
+      wallpapers: [
+        {
+          id: "custom-alpha-grad",
+          name: "Alpha Grad",
+          kind: "gradient",
+          source: { kind: "gradient", css: "linear-gradient(90deg, #111111, #222222)" },
+          builtin: false,
+          createdAt: 1,
+        },
+      ],
+    })
+    writeLockScreenPreferences("acct_beta", {
+      settings: {
+        ...DEFAULT_LOCK_SCREEN,
+        backdrop: "theme",
+        greeting: "custom",
+        customGreeting: "Hello Beta",
+      },
+      activeWallpaperId: null,
+      wallpapers: [],
+    })
+
+    renderScreen({ accounts: [ALPHA, BETA], activeAccountId: "acct_alpha" })
+
+    expect(screen.getByTestId("lock-screen-greeting")).toHaveTextContent("Welcome back Alpha")
+    await waitFor(() => {
+      expect(screen.getByTestId("lock-screen-backdrop-image")).toHaveStyle({
+        backgroundImage: "linear-gradient(90deg, #111111, #222222)",
+      })
+    })
+
+    // Switching selected account reads Beta's isolated preferences and drops Alpha's custom wallpaper.
+    pickAccount("Beta")
+    expect(screen.getByTestId("lock-screen-greeting")).toHaveTextContent("Hello Beta")
+    await waitFor(() => {
+      expect(screen.queryByTestId("lock-screen-backdrop-image")).not.toBeInTheDocument()
+    })
   })
 })

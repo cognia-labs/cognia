@@ -15,6 +15,18 @@ jest.mock("@/lib/appearance/wallpaper-storage", () => ({
   disposeUrl: jest.fn(),
 }))
 
+const mockAnalyzeWallpaperSource = jest.fn()
+jest.mock("@/lib/appearance/wallpaper-theme-generator", () => {
+  const actual = jest.requireActual("@/lib/appearance/wallpaper-theme-generator")
+  return {
+    ...actual,
+    analyzeWallpaperSource: (...args: unknown[]) =>
+      mockAnalyzeWallpaperSource.getMockImplementation()
+        ? mockAnalyzeWallpaperSource(...args)
+        : actual.analyzeWallpaperSource(...args),
+  }
+})
+
 // The transparent pet windows must never paint a wallpaper. Default "main" so
 // the ordinary applier tests are unaffected; the pet tests flip it.
 let mockPetRole: "main" | "web" | "overlay" | "popup" = "main"
@@ -42,6 +54,8 @@ jest.mock("@/stores/settings", () => {
     wallpapers: Wallpaper[]
     customCss: string
     customCssEnabled: boolean
+    customCssScope?: "all" | "global" | "chat"
+    lockScreen?: Record<string, unknown>
     setBackground: jest.Mock
     addWallpaper: jest.Mock
     deleteWallpaper: jest.Mock
@@ -50,6 +64,8 @@ jest.mock("@/stores/settings", () => {
     wallpapers: [],
     customCss: "",
     customCssEnabled: false,
+    customCssScope: "all",
+    lockScreen: undefined,
     setBackground: jest.fn(async () => {}),
     addWallpaper: jest.fn(async () => {}),
     deleteWallpaper: jest.fn(async () => {}),
@@ -64,6 +80,20 @@ jest.mock("@/stores/settings", () => {
   }
 })
 
+let mockUnlockedAccountId: string | null = "acct_alpha"
+jest.mock("@/stores/account/account-store", () => ({
+  useAccountStore: Object.assign(
+    (selector: (s: { unlockedAccountId: string | null }) => unknown) =>
+      selector({ unlockedAccountId: mockUnlockedAccountId }),
+    { getState: () => ({ unlockedAccountId: mockUnlockedAccountId }) }
+  ),
+}))
+
+const mockEnsureBootCapability = jest.fn(async (..._args: unknown[]) => undefined)
+jest.mock("@/lib/boot/capabilities", () => ({
+  ensureBootCapability: (...args: unknown[]) => mockEnsureBootCapability(...args),
+}))
+
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const wallpaperStorage = require("@/lib/appearance/wallpaper-storage") as {
   resolveSourceToCss: jest.Mock
@@ -76,6 +106,12 @@ const settingsModule = require("@/stores/settings") as {
 }
 
 import { BackgroundApplier, __INTERNALS__ } from "./background-applier"
+import {
+  __resetPluginWallpapersForTesting,
+  applyPluginWallpapers,
+} from "@cognia/plugin-contract/lib/plugin/bridge/wallpaper-bridge"
+import { readLockScreenPreferences } from "@/lib/appearance/lock-screen-preferences"
+import { __INTERNALS__ as LEGIBILITY_CACHE } from "@/lib/appearance/wallpaper-analysis-cache"
 
 const wallpaper = (id: string, source: Wallpaper["source"], builtin = false): Wallpaper => ({
   id,
@@ -98,12 +134,18 @@ beforeEach(() => {
   // Clear any scope target nodes a prior test may have appended.
   document.querySelectorAll("[data-bg-target]").forEach((el) => el.remove())
   jest.clearAllMocks()
+  mockAnalyzeWallpaperSource.mockReset()
   mockPetRole = "main"
+  mockUnlockedAccountId = "acct_alpha"
+  localStorage.clear()
+  LEGIBILITY_CACHE.resetMemory()
+  __resetPluginWallpapersForTesting()
   settingsModule.__setStoreState({
     background: { ...DEFAULT_BACKGROUND_SETTINGS },
     wallpapers: [],
     customCss: "",
     customCssEnabled: false,
+    lockScreen: undefined,
   })
 })
 
@@ -444,7 +486,7 @@ describe("BackgroundApplier", () => {
     expect(document.body.getAttribute(__INTERNALS__.ATTR_SCRIM)).toBeNull()
   })
 
-  it("sets data-bg-scrim on every [data-bg-target] for scope=global", async () => {
+  it("sets data-bg-scrim on main-content targets and excludes sidebar for scope=global (A12)", async () => {
     const wp = imageWp("wp-global")
     wallpaperStorage.resolveSourceToCss.mockResolvedValue("url(...)")
     const a = document.createElement("div")
@@ -453,6 +495,9 @@ describe("BackgroundApplier", () => {
     const b = document.createElement("div")
     b.setAttribute("data-bg-target", "canvas")
     document.body.appendChild(b)
+    const sidebar = document.createElement("div")
+    sidebar.setAttribute("data-bg-target", "sidebar")
+    document.body.appendChild(sidebar)
 
     settingsModule.__setStoreState({
       background: {
@@ -469,6 +514,7 @@ describe("BackgroundApplier", () => {
     })
     expect(a.getAttribute(__INTERNALS__.ATTR_SCRIM)).toBe("true")
     expect(b.getAttribute(__INTERNALS__.ATTR_SCRIM)).toBe("true")
+    expect(sidebar.getAttribute(__INTERNALS__.ATTR_SCRIM)).toBeNull()
     expect(document.body.getAttribute(__INTERNALS__.ATTR_SCRIM)).toBeNull()
   })
 
@@ -774,5 +820,139 @@ describe("BackgroundApplier legibility guard", () => {
       await Promise.resolve()
     })
     expect(document.body.style.getPropertyValue("--wp-max-weight")).toBe("")
+  })
+
+  it("never feeds the outgoing wallpaper's paintedCss into analysis of the incoming wallpaper (A14)", async () => {
+    setLightTheme()
+    mockAnalyzeWallpaperSource.mockResolvedValue({
+      accent: "#3b82f6",
+      secondary: "#f63b82",
+      dominant: "#ffffff",
+      averageLuminance: 0.95,
+      luminanceSpread: 0.02,
+      darkExtreme: "#fafafa",
+      brightExtreme: "#ffffff",
+      baseVariant: "light",
+    })
+    const wp1 = imageWp("wp-white")
+    const wp2 = imageWp("wp-black")
+
+    wallpaperStorage.resolveSourceToCss.mockResolvedValueOnce("url('blob:white')")
+    settingsModule.__setStoreState({
+      background: { ...DEFAULT_BACKGROUND_SETTINGS, enabled: true, activeId: "wp-white" },
+      wallpapers: [wp1, wp2],
+    })
+    let view!: ReturnType<typeof render>
+    await act(async () => {
+      view = render(<BackgroundApplier />)
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    // Start resolving wp-black slowly; during the transition render, activeWallpaper
+    // is wp-black while painted was previously wp-white.
+    let resolveBlack!: (css: string) => void
+    wallpaperStorage.resolveSourceToCss.mockImplementationOnce(
+      () =>
+        new Promise<string>((resolve) => {
+          resolveBlack = resolve
+        })
+    )
+    settingsModule.__setStoreState({
+      background: { ...DEFAULT_BACKGROUND_SETTINGS, enabled: true, activeId: "wp-black" },
+      wallpapers: [wp1, wp2],
+    })
+    await act(async () => {
+      view.rerender(<BackgroundApplier />)
+    })
+
+    // Must NEVER analyze wp-black with wp-white's blob URL.
+    const callsForBlack = mockAnalyzeWallpaperSource.mock.calls.filter(
+      ([src]) => src === wp2.source
+    )
+    expect(callsForBlack).toHaveLength(0)
+
+    await act(async () => {
+      resolveBlack("url('blob:black')")
+      await Promise.resolve()
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(mockAnalyzeWallpaperSource).toHaveBeenCalledWith(wp2.source, {
+      paintedCss: "url('blob:black')",
+    })
+  })
+})
+
+describe("BackgroundApplier plugin wallpapers & lock-screen mirror (A08, A09, A13)", () => {
+  it("resolves and paints plugin wallpapers and requests plugin-runtime on cold start (A13)", async () => {
+    settingsModule.__setStoreState({
+      background: {
+        ...DEFAULT_BACKGROUND_SETTINGS,
+        enabled: true,
+        activeId: "plugin-aurora-sky",
+      },
+      wallpapers: [],
+    })
+    await act(async () => {
+      render(<BackgroundApplier />)
+    })
+    expect(mockEnsureBootCapability).toHaveBeenCalledWith("plugin-runtime")
+    expect(document.body.getAttribute(__INTERNALS__.ATTR_ENABLED)).toBe("false")
+
+    wallpaperStorage.resolveSourceToCss.mockResolvedValue("linear-gradient(120deg, #111, #333)")
+    await act(async () => {
+      applyPluginWallpapers({
+        pluginId: "aurora",
+        pluginRoot: "/plugins/aurora",
+        resolveAsset: (_root, rel) => `file://${rel}`,
+        wallpapers: [
+          {
+            id: "sky",
+            name: "Aurora Sky",
+            source: { kind: "gradient", css: "linear-gradient(120deg, #111, #333)" },
+          },
+        ],
+      })
+    })
+    expect(document.body.getAttribute(__INTERNALS__.ATTR_ENABLED)).toBe("true")
+    expect(document.body.style.getPropertyValue(__INTERNALS__.VAR_IMAGE)).toBe(
+      "linear-gradient(120deg, #111, #333)"
+    )
+  })
+
+  it("mirrors lock-screen preferences and custom wallpaper descriptors per account (A08, A09)", async () => {
+    const customGrad = wallpaper("custom-grad-1", {
+      kind: "gradient",
+      css: "linear-gradient(45deg, #123456, #abcdef)",
+    })
+    wallpaperStorage.resolveSourceToCss.mockResolvedValue(
+      "linear-gradient(45deg, #123456, #abcdef)"
+    )
+    settingsModule.__setStoreState({
+      background: { ...DEFAULT_BACKGROUND_SETTINGS, enabled: true, activeId: "custom-grad-1" },
+      wallpapers: [customGrad],
+      lockScreen: {
+        backdrop: "pinned",
+        pinnedWallpaperId: "custom-grad-1",
+        greeting: "custom",
+        customGreeting: "Hello Alpha",
+      },
+    })
+    await act(async () => {
+      render(<BackgroundApplier />)
+    })
+
+    const mirroredAlpha = readLockScreenPreferences("acct_alpha")
+    expect(mirroredAlpha.settings.customGreeting).toBe("Hello Alpha")
+    expect(mirroredAlpha.settings.pinnedWallpaperId).toBe("custom-grad-1")
+    expect(mirroredAlpha.wallpapers).toEqual([customGrad])
+
+    // Other accounts remain isolated and do not see Alpha's greeting or wallpaper.
+    const mirroredBeta = readLockScreenPreferences("acct_beta")
+    expect(mirroredBeta.settings.customGreeting).toBe("")
+    expect(mirroredBeta.wallpapers).toEqual([])
   })
 })

@@ -169,6 +169,68 @@ export async function deleteImage(source: WallpaperSource): Promise<void> {
   })
 }
 
+/**
+ * Read the raw bytes of a persisted image wallpaper for portable backup export.
+ * Returns null for non-image or inline `data-url` wallpapers (already embedded
+ * in settings) or when the underlying bytes cannot be read on this host.
+ */
+export async function readWallpaperImageBytes(
+  source: WallpaperSource
+): Promise<{ bytes: ArrayBuffer; mime: string } | null> {
+  if (source.kind !== "image") return null
+  if (source.storage === "data-url") return null
+  if (source.storage === "indexeddb") {
+    const blob = await idbGet(source.blobKey)
+    if (!blob) return null
+    const bytes = await blobToArrayBuffer(blob)
+    return { bytes, mime: source.mime || blob.type || "application/octet-stream" }
+  }
+  if (source.storage === "disk") {
+    if (!isTauri()) return null
+    const result = await invoke<{ data_url: string }>("wallpaper_read_data_url", {
+      fileName: source.relPath,
+    })
+    const decoded = decodeDataUrlBytes(result.data_url)
+    if (!decoded) return null
+    return { bytes: decoded.bytes, mime: source.mime || decoded.mime }
+  }
+  return null
+}
+
+async function blobToArrayBuffer(blob: Blob): Promise<ArrayBuffer> {
+  if (typeof blob.arrayBuffer === "function") {
+    return blob.arrayBuffer()
+  }
+  return new Promise<ArrayBuffer>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(reader.result as ArrayBuffer)
+    reader.onerror = () => reject(reader.error ?? new Error("failed to read blob"))
+    reader.readAsArrayBuffer(blob)
+  })
+}
+
+function decodeDataUrlBytes(dataUrl: string): { bytes: ArrayBuffer; mime: string } | null {
+  const match = /^data:([^;,]+)?;base64,(.+)$/.exec(dataUrl)
+  if (!match) return null
+  return {
+    mime: match[1] || "application/octet-stream",
+    bytes: base64ToArrayBuffer(match[2]),
+  }
+}
+
+export function base64ToArrayBuffer(base64: string): ArrayBuffer {
+  if (typeof atob === "function") {
+    const bin = atob(base64)
+    const out = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i += 1) {
+      out[i] = bin.charCodeAt(i)
+    }
+    return out.buffer
+  }
+  const buf = Buffer.from(base64, "base64")
+  return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength)
+}
+
 /** Build a fresh `Wallpaper` row (id-only); the source must be filled in. */
 export function makeWallpaper(args: {
   id: string

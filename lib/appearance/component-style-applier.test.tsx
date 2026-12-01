@@ -48,23 +48,34 @@ describe("resolveComponentStyleCss", () => {
     expect(resolveComponentStyleCss({ card: {} })).toBe("")
   })
 
-  it("emits a wallpaper-gated tonality rule for an inline surface (Card → --card)", () => {
+  it("emits scope-matched wallpaper-gated tonality rules for an inline surface (Card → --card) (A21)", () => {
     const css = resolveComponentStyleCss({ card: { tonality: "glass" } })
     expect(css).toContain(
-      'body[data-bg-enabled="true"][data-bg-scope] [data-bg-target] [data-slot="card"]'
+      'body[data-bg-enabled="true"][data-bg-scope="chat"] [data-bg-target="chat"] [data-slot="card"]'
     )
+    expect(css).toContain(
+      'body[data-bg-enabled="true"][data-bg-scope="all"] [data-bg-target] [data-slot="card"]'
+    )
+    expect(css).toContain(
+      'body[data-bg-enabled="true"][data-bg-scope="global"] [data-bg-target]:not([data-bg-target="sidebar"]) [data-slot="card"]:not([data-bg-target="sidebar"] *)'
+    )
+    // Must never use an unconstrained `[data-bg-scope]` that leaks across scopes.
+    expect(css).not.toContain('body[data-bg-enabled="true"][data-bg-scope] ')
     expect(css).toContain(
       "color-mix(in oklch,var(--card) var(--surface-tonality-glass),transparent)"
     )
     expect(css).toContain("backdrop-filter:blur(var(--surface-blur-regular))")
   })
 
-  it("emits a body-level tonality rule for a portaled overlay (Popover → --popover)", () => {
+  it("restricts portaled overlay tonality rules to document-wide scopes (all/global) only (A21)", () => {
     const css = resolveComponentStyleCss({ popover: { tonality: "translucent" } })
-    // No [data-bg-target] step for portaled surfaces.
     expect(css).toContain(
-      'body[data-bg-enabled="true"][data-bg-scope] [data-slot="popover-content"]'
+      'body[data-bg-enabled="true"][data-bg-scope="all"] [data-slot="popover-content"]'
     )
+    expect(css).toContain(
+      'body[data-bg-enabled="true"][data-bg-scope="global"] [data-slot="popover-content"]'
+    )
+    expect(css).not.toContain('data-bg-scope="chat"')
     expect(css).not.toContain("[data-bg-target]")
     expect(css).toContain("var(--surface-tonality-translucent)")
     expect(css).toContain("blur(var(--surface-blur-subtle))")
@@ -122,9 +133,14 @@ describe("resolveComponentStyleCss", () => {
     )
   })
 
-  it("treats the context footer as portaled — no [data-bg-target] step", () => {
+  it("treats the context footer as portaled — scoped to all/global with no [data-bg-target] step", () => {
     const css = resolveComponentStyleCss({ aiContext: { tonality: "translucent" } })
-    expect(css).toContain('body[data-bg-enabled="true"][data-bg-scope] [data-slot="ai-context"]')
+    expect(css).toContain(
+      'body[data-bg-enabled="true"][data-bg-scope="all"] [data-slot="ai-context"]'
+    )
+    expect(css).toContain(
+      'body[data-bg-enabled="true"][data-bg-scope="global"] [data-slot="ai-context"]'
+    )
     expect(css).not.toContain("[data-bg-target]")
   })
 })

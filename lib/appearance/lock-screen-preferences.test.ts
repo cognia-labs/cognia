@@ -9,6 +9,11 @@ import {
   writeAccountTheme,
 } from "./lock-screen-preferences"
 import { DEFAULT_LOCK_SCREEN } from "@/types/appearance/lock-screen"
+import type { Wallpaper } from "@/types/appearance"
+
+const ACCOUNT_A = "acct-alpha"
+const ACCOUNT_B = "acct-beta"
+const KEY_A = `cognia-account-${ACCOUNT_A}:lock-screen-appearance`
 
 beforeEach(() => {
   localStorage.clear()
@@ -49,61 +54,78 @@ describe("account theme mirror", () => {
   })
 })
 
-describe("lock screen preference mirror", () => {
-  it("returns the defaults when nothing has been written", () => {
-    expect(readLockScreenPreferences()).toEqual(DEFAULT_MIRRORED_PREFERENCES)
+describe("lock screen preference mirror (A08, A09)", () => {
+  it("returns the defaults when nothing has been written or account id is null", () => {
+    expect(readLockScreenPreferences(ACCOUNT_A)).toEqual(DEFAULT_MIRRORED_PREFERENCES)
+    expect(readLockScreenPreferences(null)).toEqual(DEFAULT_MIRRORED_PREFERENCES)
   })
 
-  it("round-trips what was written", () => {
-    writeLockScreenPreferences({
-      settings: { ...DEFAULT_LOCK_SCREEN, backdrop: "wallpaper", dim: 0.7, clock: "timeAndDate" },
-      activeWallpaperId: "wp-1",
+  it("round-trips settings and mirrored custom wallpapers isolated per account", () => {
+    const customGrad: Wallpaper = {
+      id: "wp_custom_grad",
+      name: "My Gradient",
+      kind: "gradient",
+      source: { kind: "gradient", css: "linear-gradient(135deg, #111, #333)" },
+      builtin: false,
+      createdAt: 1,
+    }
+    writeLockScreenPreferences(ACCOUNT_A, {
+      settings: {
+        ...DEFAULT_LOCK_SCREEN,
+        backdrop: "pinned",
+        pinnedWallpaperId: "wp_custom_grad",
+        greeting: "custom",
+        customGreeting: "Hello Alpha",
+        dim: 0.7,
+        clock: "timeAndDate",
+      },
+      activeWallpaperId: "wp_custom_grad",
+      wallpapers: [customGrad],
     })
-    const read = readLockScreenPreferences()
-    expect(read.settings.backdrop).toBe("wallpaper")
-    expect(read.settings.dim).toBe(0.7)
-    expect(read.activeWallpaperId).toBe("wp-1")
+    const readA = readLockScreenPreferences(ACCOUNT_A)
+    expect(readA.settings.backdrop).toBe("pinned")
+    expect(readA.settings.customGreeting).toBe("Hello Alpha")
+    expect(readA.settings.dim).toBe(0.7)
+    expect(readA.activeWallpaperId).toBe("wp_custom_grad")
+    expect(readA.wallpapers).toEqual([customGrad])
+
+    // Account B stays completely isolated and never reads Account A's greeting or wallpaper.
+    const readB = readLockScreenPreferences(ACCOUNT_B)
+    expect(readB).toEqual(DEFAULT_MIRRORED_PREFERENCES)
   })
 
-  it("fills in fields a older build never wrote", () => {
-    localStorage.setItem(
-      "cognia.lock-screen.appearance.v1",
-      JSON.stringify({ settings: { backdrop: "solid" } })
-    )
-    const read = readLockScreenPreferences()
+  it("fills in fields an older build never wrote", () => {
+    localStorage.setItem(KEY_A, JSON.stringify({ settings: { backdrop: "solid" } }))
+    const read = readLockScreenPreferences(ACCOUNT_A)
     expect(read.settings.backdrop).toBe("solid")
     expect(read.settings.dim).toBe(DEFAULT_LOCK_SCREEN.dim)
     expect(read.settings.showAvatar).toBe(DEFAULT_LOCK_SCREEN.showAvatar)
   })
 
   it("refuses an unrecognised backdrop rather than rendering nothing", () => {
-    // `backdrop` picks which branch renders. An unknown value would fall
-    // through every case and leave the lock screen with no backdrop at all.
-    localStorage.setItem(
-      "cognia.lock-screen.appearance.v1",
-      JSON.stringify({ settings: { backdrop: "hologram" } })
+    localStorage.setItem(KEY_A, JSON.stringify({ settings: { backdrop: "hologram" } }))
+    expect(readLockScreenPreferences(ACCOUNT_A).settings.backdrop).toBe(
+      DEFAULT_LOCK_SCREEN.backdrop
     )
-    expect(readLockScreenPreferences().settings.backdrop).toBe(DEFAULT_LOCK_SCREEN.backdrop)
   })
 
   it("degrades to the defaults on malformed JSON", () => {
-    // A lock screen that cannot render is far worse than a plain one.
-    localStorage.setItem("cognia.lock-screen.appearance.v1", "{not json")
-    expect(readLockScreenPreferences()).toEqual(DEFAULT_MIRRORED_PREFERENCES)
+    localStorage.setItem(KEY_A, "{not json")
+    expect(readLockScreenPreferences(ACCOUNT_A)).toEqual(DEFAULT_MIRRORED_PREFERENCES)
   })
 
   it("ignores a non-string wallpaper id", () => {
-    localStorage.setItem(
-      "cognia.lock-screen.appearance.v1",
-      JSON.stringify({ settings: {}, activeWallpaperId: 42 })
-    )
-    expect(readLockScreenPreferences().activeWallpaperId).toBeNull()
+    localStorage.setItem(KEY_A, JSON.stringify({ settings: {}, activeWallpaperId: 42 }))
+    expect(readLockScreenPreferences(ACCOUNT_A).activeWallpaperId).toBeNull()
   })
 
-  it("clears the mirror", () => {
-    writeLockScreenPreferences({ settings: DEFAULT_LOCK_SCREEN, activeWallpaperId: "wp-1" })
-    clearLockScreenPreferences()
-    expect(readLockScreenPreferences()).toEqual(DEFAULT_MIRRORED_PREFERENCES)
+  it("clears the mirror for an account", () => {
+    writeLockScreenPreferences(ACCOUNT_A, {
+      settings: DEFAULT_LOCK_SCREEN,
+      activeWallpaperId: "wp-1",
+    })
+    clearLockScreenPreferences(ACCOUNT_A)
+    expect(readLockScreenPreferences(ACCOUNT_A)).toEqual(DEFAULT_MIRRORED_PREFERENCES)
   })
 
   it("survives storage that throws on read", () => {
@@ -112,21 +134,23 @@ describe("lock screen preference mirror", () => {
       throw new Error("blocked")
     }
     try {
-      expect(readLockScreenPreferences()).toEqual(DEFAULT_MIRRORED_PREFERENCES)
+      expect(readLockScreenPreferences(ACCOUNT_A)).toEqual(DEFAULT_MIRRORED_PREFERENCES)
     } finally {
       Storage.prototype.getItem = original
     }
   })
 
   it("survives storage that throws on write", () => {
-    // A full quota costs the customisation, never the lock screen.
     const original = Storage.prototype.setItem
     Storage.prototype.setItem = () => {
       throw new Error("quota")
     }
     try {
       expect(() =>
-        writeLockScreenPreferences({ settings: DEFAULT_LOCK_SCREEN, activeWallpaperId: null })
+        writeLockScreenPreferences(ACCOUNT_A, {
+          settings: DEFAULT_LOCK_SCREEN,
+          activeWallpaperId: null,
+        })
       ).not.toThrow()
     } finally {
       Storage.prototype.setItem = original
@@ -139,7 +163,7 @@ describe("lock screen preference mirror", () => {
       throw new Error("blocked")
     }
     try {
-      expect(() => clearLockScreenPreferences()).not.toThrow()
+      expect(() => clearLockScreenPreferences(ACCOUNT_A)).not.toThrow()
     } finally {
       Storage.prototype.removeItem = original
     }

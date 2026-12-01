@@ -15,7 +15,8 @@ import { useEffect, useMemo, useState } from "react"
 import { useFormatter, useTranslations } from "next-intl"
 
 import { cn } from "@/lib/utils"
-import { resolveSourceToCss } from "@/lib/appearance/wallpaper-storage"
+import { disposeUrl, resolveSourceToCss } from "@/lib/appearance/wallpaper-storage"
+import { toBackgroundImage } from "@/lib/appearance/background-fit"
 import { withBuiltinPresets } from "@/lib/appearance/presets"
 import { prefersReducedMotion } from "@/lib/appearance/reduced-motion"
 import {
@@ -73,11 +74,18 @@ export function LockScreenBackdrop({
       ? resolveSourceToCss(wallpaper.source).catch(() => null)
       : Promise.resolve(null)
 
+    let resolvedUrl: string | null = null
     void pending.then((css) => {
-      if (!cancelled) setImage(css)
+      if (cancelled) {
+        if (css) disposeUrl(css)
+        return
+      }
+      resolvedUrl = css
+      setImage(css ? toBackgroundImage(css) : null)
     })
     return () => {
       cancelled = true
+      if (resolvedUrl) disposeUrl(resolvedUrl)
     }
   }, [wallpaperId, gallery])
 

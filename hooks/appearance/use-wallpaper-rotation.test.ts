@@ -30,6 +30,7 @@ jest.mock("@/stores/settings", () => {
 // declared, making pool assertions depend on how many presets ship.
 jest.mock("@/lib/appearance/presets", () => ({
   withBuiltinPresets: (list: Wallpaper[]) => list,
+  withAllWallpapers: (list: Wallpaper[]) => list,
 }))
 
 import { useWallpaperRotation } from "./use-wallpaper-rotation"

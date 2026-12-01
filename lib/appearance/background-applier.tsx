@@ -1,7 +1,9 @@
 "use client"
 
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import { useSettingsStore } from "@/stores/settings"
+import { useAccountStore } from "@/stores/account/account-store"
+import { ensureBootCapability } from "@/lib/boot/capabilities"
 import { applyUserCss } from "@/lib/appearance/custom-css/apply"
 import {
   disposeUrl,
@@ -19,7 +21,7 @@ import {
 import { planTransition } from "@/lib/appearance/wallpaper-transition"
 import { prefersReducedMotion } from "@/lib/appearance/reduced-motion"
 import { DEFAULT_WALLPAPER_ROTATION } from "@/types/appearance/wallpaper-rotation"
-import { findActiveWallpaper, withBuiltinPresets } from "@/lib/appearance/presets"
+import { findActiveWallpaper, isBuiltinPresetId, withAllWallpapers } from "@/lib/appearance/presets"
 import { getWindowRole, isSecondaryOverlayRole } from "@/lib/platform/window-role"
 import { useWallpaperRotation } from "@/hooks/appearance/use-wallpaper-rotation"
 import { writeLockScreenPreferences } from "@/lib/appearance/lock-screen-preferences"
@@ -27,6 +29,10 @@ import { DEFAULT_LOCK_SCREEN } from "@/types/appearance/lock-screen"
 import { useDailyWallpaper } from "@/hooks/appearance/use-daily-wallpaper"
 import { useWallpaperLegibility } from "@/hooks/appearance/use-wallpaper-legibility"
 import { isLegibilityGuardOn } from "@/lib/appearance/wallpaper-legibility"
+import {
+  listPluginWallpapers,
+  subscribePluginWallpapers,
+} from "@cognia/plugin-contract/lib/plugin/bridge/wallpaper-bridge"
 import type { BackgroundSettings, Wallpaper } from "@/types/appearance"
 
 /** Body data attributes the appearance module owns. globals.css selectors key off these. */
@@ -42,71 +48,68 @@ const VAR_POSITION = BG_VARS.position
 const VAR_SIZE = BG_VARS.size
 const VAR_REPEAT = BG_VARS.repeat
 
+const EMPTY_PLUGIN_WALLPAPERS: Wallpaper[] = []
+const getServerPluginWallpapers = () => EMPTY_PLUGIN_WALLPAPERS
+
 /**
  * Mounts at the root layout and keeps the document in sync with the user's
  * background + custom-CSS preferences. Renders nothing visible — its only
  * effect is on `<html>` / `<body>` attributes and CSS variables.
- *
- * Two effects:
- *   - background applier — watches `background` + `wallpapers` and updates
- *     `body[data-bg-enabled]`, `[data-bg-scope]` and the background CSS vars.
- *   - custom-CSS applier — pipes `customCss` + `customCssEnabled` to
- *     `applyUserCss`.
- *
- * Both are written so an outage in the background pipeline (e.g. a missing
- * IndexedDB blob) never blocks the custom-CSS one. Errors are logged but
- * do not throw — degrading to "no background" is the intended fallback.
  */
 export function BackgroundApplier(): null {
-  // Read flat-derived fields directly so a single store update only
-  // re-renders this component when the appearance slice changes.
   const background = useSettingsStore((s) => s.background)
   const wallpapers = useSettingsStore((s) => s.wallpapers)
   const customCss = useSettingsStore((s) => s.customCss)
   const customCssEnabled = useSettingsStore((s) => s.customCssEnabled)
   const customCssScope = useSettingsStore((s) => s.customCssScope)
   const lockScreen = useSettingsStore((s) => s.lockScreen)
+  const localAccountId = useAccountStore((s) => s.unlockedAccountId)
 
-  // The carousel timer and the daily-wallpaper scheduler. Both live here
-  // rather than in initializers of their own so the whole background subsystem
-  // shares the single mount point it already had.
+  const pluginWallpapers = useSyncExternalStore(
+    subscribePluginWallpapers,
+    listPluginWallpapers,
+    getServerPluginWallpapers
+  )
+
+  // The carousel timer and the daily-wallpaper scheduler.
   useWallpaperRotation()
   useDailyWallpaper()
 
-  // The CSS value on the wallpaper layer right now. State rather than only the
-  // ref below because the legibility guard analyses these exact bytes, and has
-  // to re-run when they change.
-  const [paintedCss, setPaintedCss] = useState<string | null>(null)
-  // Only the two fields that pick the wallpaper: depending on `background` as a
-  // whole would re-resolve it on every blur or opacity drag.
+  // Pair the currently painted CSS string with the wallpaper id that produced
+  // it. On a wallpaper switch, `activeWallpaper` updates synchronously while
+  // `resolveSourceToCss` runs asynchronously; passing the old image's CSS
+  // alongside the new wallpaper id used to decode the old image and cache its
+  // analysis under the new wallpaper's key (A14).
+  const [painted, setPainted] = useState<{ id: string; css: string } | null>(null)
   const { enabled: bgEnabled, activeId } = background
   const activeWallpaper = useMemo(
-    () => findActiveWallpaper({ enabled: bgEnabled, activeId }, wallpapers),
-    [bgEnabled, activeId, wallpapers]
+    () => findActiveWallpaper({ enabled: bgEnabled, activeId }, wallpapers, pluginWallpapers),
+    [bgEnabled, activeId, wallpapers, pluginWallpapers]
   )
+
+  // When a persisted plugin wallpaper is selected under an on-demand boot
+  // profile, request `plugin-runtime` so its contribution registers and paints.
+  useEffect(() => {
+    if (bgEnabled && activeId?.startsWith("plugin-") && !activeWallpaper) {
+      void ensureBootCapability("plugin-runtime").catch(() => undefined)
+    }
+  }, [bgEnabled, activeId, activeWallpaper])
+
+  const matchedPaintedCss =
+    painted && activeWallpaper && painted.id === activeWallpaper.id ? painted.css : null
+
   // Automatic readability protection: caps the layer's opacity at the highest
   // image weight that keeps theme text legible over this wallpaper.
   useWallpaperLegibility({
     wallpaper: activeWallpaper,
     blurPx: background.blurPx,
     guard: isLegibilityGuardOn(background),
-    paintedCss,
+    paintedCss: matchedPaintedCss,
   })
 
   const lastUrlRef = useRef<string | null>(null)
-  // Which wallpaper is currently painted. A change in this value between two
-  // runs of the effect is what distinguishes "the user swapped wallpaper" from
-  // "the user dragged the blur slider", and only the former animates.
   const paintedIdRef = useRef<string | null>(null)
-  // The source that produced the painted image. Re-resolving an unchanged
-  // source mints a brand-new Object URL for identical bytes — the fresh URL
-  // is an undecoded image, so writing it onto the layer blanks the wallpaper
-  // for a frame. Settings writes that never touched the wallpaper used to
-  // trigger exactly that.
   const paintedSourceRef = useRef<Wallpaper["source"] | null>(null)
-  // Cancels the timers a fade or dissolve leaves behind. Advancing again while
-  // one is pending must not let the old timer restore state belonging to a
-  // wallpaper two swaps ago.
   const pendingRef = useRef<Array<() => void>>([])
 
   useEffect(() => {
@@ -117,6 +120,7 @@ export function BackgroundApplier(): null {
     void applyBackground({
       background,
       wallpapers,
+      pluginWallpapers,
       previousId: paintedIdRef.current,
       paintedSource: paintedSourceRef.current,
       paintedCssValue: lastUrlRef.current,
@@ -126,29 +130,24 @@ export function BackgroundApplier(): null {
       },
       registerPending: (cancel) => pendingRef.current.push(cancel),
       onApplied: (cssValue, paintedId, source) => {
-        // Revoke any prior Object URL we minted — but only when the painted
-        // value actually changed. A re-apply that reuses the same CSS must
-        // not revoke the image it is still showing.
         if (lastUrlRef.current && lastUrlRef.current !== cssValue) {
           disposeUrl(lastUrlRef.current)
         }
         lastUrlRef.current = cssValue
         paintedIdRef.current = paintedId
         paintedSourceRef.current = source
-        setPaintedCss(cssValue)
+        setPainted(cssValue && paintedId ? { id: paintedId, css: cssValue } : null)
       },
       isCancelled: () => cancelled,
     }).catch((err) => {
       console.warn("BackgroundApplier failed", err)
-      // On error fall back to "no background" rather than dangling on stale
-      // CSS vars; the user can re-pick a wallpaper to retry.
       body.setAttribute(ATTR_ENABLED, "false")
     })
 
     return () => {
       cancelled = true
     }
-  }, [background, wallpapers])
+  }, [background, wallpapers, pluginWallpapers])
 
   useEffect(() => {
     const pending = pendingRef
@@ -162,16 +161,40 @@ export function BackgroundApplier(): null {
     applyUserCss(customCss, customCssEnabled, customCssScope)
   }, [customCss, customCssEnabled, customCssScope])
 
-  // Mirror the lock-screen appearance somewhere the LOCK SCREEN can read it.
-  // It renders before the account database is open, so the settings row that
-  // holds this is unreadable at exactly the moment it is needed. Written from
-  // here because this component only ever mounts inside the unlocked app.
+  // Mirror the lock-screen appearance (plus the minimal descriptor(s) of any
+  // non-builtin wallpaper referenced by activeId or pinnedWallpaperId) under
+  // an account-isolated key so the locked screen can resolve custom gradients,
+  // uploaded images, and plugin wallpapers without leaking across accounts.
   useEffect(() => {
-    writeLockScreenPreferences({
-      settings: { ...DEFAULT_LOCK_SCREEN, ...(lockScreen ?? {}) },
-      activeWallpaperId: background.enabled ? background.activeId : null,
+    if (!localAccountId) return
+    const resolvedSettings = { ...DEFAULT_LOCK_SCREEN, ...(lockScreen ?? {}) }
+    const activeWallpaperId = background.enabled ? background.activeId : null
+    const neededIds = new Set<string>()
+    if (activeWallpaperId && !isBuiltinPresetId(activeWallpaperId)) {
+      neededIds.add(activeWallpaperId)
+    }
+    if (
+      resolvedSettings.pinnedWallpaperId &&
+      !isBuiltinPresetId(resolvedSettings.pinnedWallpaperId)
+    ) {
+      neededIds.add(resolvedSettings.pinnedWallpaperId)
+    }
+    const gallery = neededIds.size > 0 ? withAllWallpapers(wallpapers, pluginWallpapers) : []
+    const mirroredWallpapers = gallery.filter((w) => neededIds.has(w.id))
+
+    writeLockScreenPreferences(localAccountId, {
+      settings: resolvedSettings,
+      activeWallpaperId,
+      wallpapers: mirroredWallpapers,
     })
-  }, [lockScreen, background.enabled, background.activeId])
+  }, [
+    localAccountId,
+    lockScreen,
+    background.enabled,
+    background.activeId,
+    wallpapers,
+    pluginWallpapers,
+  ])
 
   return null
 }
@@ -179,15 +202,11 @@ export function BackgroundApplier(): null {
 interface ApplyArgs {
   background: BackgroundSettings
   wallpapers: Wallpaper[]
-  /** The wallpaper id currently painted, or null on first run. */
+  pluginWallpapers: Wallpaper[]
   previousId: string | null
-  /** The source that produced the painted image, or null when nothing is up. */
   paintedSource: Wallpaper["source"] | null
-  /** The CSS value currently painted, reused when `paintedSource` matches. */
   paintedCssValue: string | null
-  /** Drop any timers a previous fade or dissolve left pending. */
   cancelPending: () => void
-  /** Hand a canceller back to the component so unmount can drop it. */
   registerPending: (cancel: () => void) => void
   onApplied: (
     cssValue: string | null,
@@ -201,6 +220,7 @@ async function applyBackground(args: ApplyArgs): Promise<void> {
   const {
     background,
     wallpapers,
+    pluginWallpapers,
     previousId,
     paintedSource,
     paintedCssValue,
@@ -211,12 +231,6 @@ async function applyBackground(args: ApplyArgs): Promise<void> {
   } = args
   const body = document.body
 
-  // The transparent desktop-pet windows (sprite overlay + click popup) load
-  // this same root layout, so the wallpaper machinery would otherwise paint a
-  // dimmed copy of the user's wallpaper into what must be a paint-through
-  // window — via `body[data-bg-enabled]::before` AND the `#app[data-bg-target]`
-  // layer for global/all scopes. Force wallpaper OFF in those windows: they own
-  // no surface that should carry the app background.
   const role = getWindowRole()
   if (isSecondaryOverlayRole(role)) {
     disableBackground(body)
@@ -230,22 +244,14 @@ async function applyBackground(args: ApplyArgs): Promise<void> {
     return
   }
 
-  const list = withBuiltinPresets(wallpapers)
+  const list = withAllWallpapers(wallpapers, pluginWallpapers)
   const wallpaper = list.find((w) => w.id === background.activeId)
   if (!wallpaper) {
-    // A deleted wallpaper that `activeId` still points at. Turning the layer
-    // off is the honest outcome, and it is also what stops a rotation from
-    // advancing onto a dead id and leaving a blank screen with no explanation.
     disableBackground(body)
     onApplied(null, null, null)
     return
   }
 
-  // Reuse the painted value when the source did not move. Re-resolving mints
-  // a fresh Object URL for the same bytes — the new URL is an undecoded
-  // image, so stamping it onto the layer blanks the wallpaper for a frame.
-  // That was the visible flicker when an unrelated settings write re-ran
-  // this effect (and on every committed slider drag).
   let cssValue = paintedCssValue
   if (
     paintedSource === null ||
@@ -254,8 +260,6 @@ async function applyBackground(args: ApplyArgs): Promise<void> {
   ) {
     cssValue = await resolveSourceToCss(wallpaper.source)
     if (isCancelled()) {
-      // The user changed wallpapers while we were resolving — drop our work
-      // and revoke the URL we minted, since nothing will ever paint it.
       disposeUrl(cssValue)
       return
     }
@@ -265,9 +269,6 @@ async function applyBackground(args: ApplyArgs): Promise<void> {
   const isImageSource = wallpaper.source.kind === "image"
   const needsScrim = isImageSource && background.opacity < 0.5
 
-  // The scrim and the second wallpaper layer both want `::after`. Resolve that
-  // BEFORE choosing a transition, so `planTransition` is told the truth and
-  // downgrades a crossfade to a fade rather than the two silently fighting.
   const rotation = { ...DEFAULT_WALLPAPER_ROTATION, ...(background.rotation ?? {}) }
   const plan = planTransition({
     rotation,
@@ -275,40 +276,22 @@ async function applyBackground(args: ApplyArgs): Promise<void> {
     reducedMotion: prefersReducedMotion(),
   })
 
-  // Animate only a genuine wallpaper CHANGE. A blur-slider drag or a scope
-  // switch re-runs this effect with the same image, and fading the wallpaper
-  // out and back on every pointer move would be both ugly and expensive.
   const isSwap = previousId !== null && previousId !== background.activeId
   const animate = isSwap && rotation.enabled && plan.effective !== "none"
 
   body.style.setProperty(VAR_BLUR, `${background.blurPx}px`)
   body.style.setProperty(VAR_OPACITY, `${background.opacity}`)
-  // A fade cancelled mid-dip (the user picked again) would otherwise leave the
-  // layer hidden; a new fade below sets it back to 0 in this same frame.
   body.style.setProperty(BG_VARS.fade, "1")
-  // What the layer paints. `cssValue` stays the resolved value (it is what
-  // `disposeUrl` revokes and what the guard analyses); a solid colour needs
-  // wrapping to be a valid `background-image` layer.
   const paint = toBackgroundImage(cssValue)
-  // Image kinds need explicit sizing/positioning; gradients and colors
-  // take the same vars but ignore them — we still write the resolved fit
-  // for predictability. `background-fit.ts` owns the mapping so the gallery
-  // preview tile renders exactly what the live layer will.
   const fit = resolveBackgroundFit(background.position, background.focalX, background.focalY)
   body.style.setProperty(VAR_POSITION, fit.position)
   body.style.setProperty(VAR_SIZE, fit.size)
   body.style.setProperty(VAR_REPEAT, fit.repeat)
   body.setAttribute(ATTR_ENABLED, "true")
   body.setAttribute(ATTR_SCOPE, background.scope)
-  // Tag whether the active source produces a real raster image so CSS can
-  // omit `background-size: cover` for color/gradient sources (where it's
-  // a no-op but causes confusion in devtools).
   body.setAttribute("data-bg-kind", isImageSource ? "image" : wallpaper.source.kind)
 
   if (!animate) {
-    // Direct application. Fold any live two-layer stack back onto layer A
-    // first, otherwise writing the image to layer A while phase says "b"
-    // leaves the new wallpaper staged on a layer nobody is looking at.
     normalizeToSingleLayer(body)
     body.style.setProperty(VAR_IMAGE, paint)
   } else if (plan.twoLayer) {
@@ -322,19 +305,11 @@ async function applyBackground(args: ApplyArgs): Promise<void> {
 
   if (!animate) writeTransitionTiming({ body, plan: { ...plan, durationMs: 0 } })
 
-  // Text-protection scrim — only image wallpapers below 0.5 opacity need
-  // the bottom-up gradient. Gradients and colors have honest opacity and
-  // don't merit the extra layer.
   applyScrim(body, { needsScrim, scope: background.scope })
 
   onApplied(cssValue, background.activeId, wallpaper.source)
 }
 
-/**
- * Turn the wallpaper layer off and leave the stack in a state the next enable
- * can build on. Folding back to a single layer matters: re-enabling while the
- * phase still said "b" would paint into a `::after` that no longer exists.
- */
 function disableBackground(body: HTMLElement): void {
   body.setAttribute(ATTR_ENABLED, "false")
   body.removeAttribute(ATTR_SCOPE)
@@ -342,7 +317,6 @@ function disableBackground(body: HTMLElement): void {
   normalizeToSingleLayer(body)
 }
 
-/** Removes the scrim attribute from <body> and every scope target. */
 function clearScrim(body: HTMLElement): void {
   body.removeAttribute(ATTR_SCRIM)
   document.querySelectorAll("[data-bg-target]").forEach((el) => {
@@ -350,11 +324,6 @@ function clearScrim(body: HTMLElement): void {
   })
 }
 
-/**
- * Applies (or clears) the `data-bg-scrim` attribute on the appropriate
- * element(s) for the active scope. Always resets first so toggling
- * scope/opacity/kind cleanly migrates the attribute.
- */
 function applyScrim(
   body: HTMLElement,
   args: { needsScrim: boolean; scope: BackgroundSettings["scope"] }
@@ -365,9 +334,11 @@ function applyScrim(
     body.setAttribute(ATTR_SCRIM, "true")
     return
   }
-  // scope=global matches any [data-bg-target] (mirrors the CSS rule);
-  // chat / canvas / sidebar narrow to that exact target.
-  const selector = args.scope === "global" ? "[data-bg-target]" : `[data-bg-target="${args.scope}"]`
+  // `global` ("Main content") excludes the sidebar target, matching globals.css.
+  const selector =
+    args.scope === "global"
+      ? '[data-bg-target]:not([data-bg-target="sidebar"])'
+      : `[data-bg-target="${args.scope}"]`
   document.querySelectorAll(selector).forEach((el) => {
     el.setAttribute(ATTR_SCRIM, "true")
   })

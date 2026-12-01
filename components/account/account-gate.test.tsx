@@ -92,6 +92,8 @@ jest.mock("@/stores/account/account-store", () => ({
 }))
 
 import { AccountGate } from "./account-gate"
+import { writeLockScreenPreferences } from "@/lib/appearance/lock-screen-preferences"
+import { DEFAULT_LOCK_SCREEN } from "@/types/appearance/lock-screen"
 
 const verifier: PasswordVerifierRecord = {
   algorithm: "argon2id-v1",
@@ -1104,5 +1106,55 @@ describe("share viewer route", () => {
     renderShareRoute()
     expect(screen.getByRole("button", { name: "unlockAccount" })).toBeInTheDocument()
     expect(screen.queryByTestId("account-gate-read-share-as-guest")).not.toBeInTheDocument()
+  })
+
+  it("reads updated lock-screen preferences when locking later in the same session (A09)", () => {
+    window.localStorage.clear()
+    writeLockScreenPreferences("acct_alpha", {
+      settings: {
+        ...DEFAULT_LOCK_SCREEN,
+        greeting: "custom",
+        customGreeting: "Old Greeting",
+      },
+      activeWallpaperId: null,
+      wallpapers: [],
+    })
+    setGateState({
+      accounts: [alpha],
+      activeAccountId: alpha.id,
+      unlockedAccountId: alpha.id,
+      locked: false,
+    })
+
+    const { rerender } = render(
+      <AccountGate>
+        <div>child</div>
+      </AccountGate>
+    )
+    expect(screen.getByText("child")).toBeInTheDocument()
+
+    // User edits lock-screen settings during the unlocked session, then locks.
+    writeLockScreenPreferences("acct_alpha", {
+      settings: {
+        ...DEFAULT_LOCK_SCREEN,
+        greeting: "custom",
+        customGreeting: "Fresh Session Greeting",
+      },
+      activeWallpaperId: null,
+      wallpapers: [],
+    })
+    setGateState({
+      accounts: [alpha],
+      activeAccountId: alpha.id,
+      unlockedAccountId: null,
+      locked: true,
+    })
+    rerender(
+      <AccountGate>
+        <div>child</div>
+      </AccountGate>
+    )
+
+    expect(screen.getByTestId("lock-screen-greeting")).toHaveTextContent("Fresh Session Greeting")
   })
 })

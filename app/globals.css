@@ -532,11 +532,12 @@
   --density-line-height: 1.65;
 }
 
-/* Per-surface overrides. The density applier sets these attrs only when the
-   user has a non-default surface override; otherwise the global value above
-   already covers the surface via plain cascade. Each `[data-surface]`
-   container reads `--density-*` via the cascade so child shadcn components
-   automatically pick up the surface-local values. */
+/* Per-surface overrides. Driven either by `:root[data-density-<surface>]`
+   (written by DensityApplier against effective global density including style
+   packs) or by explicit `[data-surface][data-density-surface]` props. */
+:root[data-density-chat="compact"] [data-surface="chat"],
+:root[data-density-table="compact"] [data-surface="table"],
+:root[data-density-sidebar="compact"] [data-surface="sidebar"],
 [data-surface][data-density-surface="compact"] {
   --density-spacing: 0.75;
   --density-input-height: 1.875rem;
@@ -544,6 +545,9 @@
   --density-gap: 0.5rem;
   --density-line-height: 1.35;
 }
+:root[data-density-chat="comfortable"] [data-surface="chat"],
+:root[data-density-table="comfortable"] [data-surface="table"],
+:root[data-density-sidebar="comfortable"] [data-surface="sidebar"],
 [data-surface][data-density-surface="comfortable"] {
   --density-spacing: 1;
   --density-input-height: 2.25rem;
@@ -551,6 +555,9 @@
   --density-gap: 0.75rem;
   --density-line-height: 1.5;
 }
+:root[data-density-chat="spacious"] [data-surface="chat"],
+:root[data-density-table="spacious"] [data-surface="table"],
+:root[data-density-sidebar="spacious"] [data-surface="sidebar"],
 [data-surface][data-density-surface="spacious"] {
   --density-spacing: 1.25;
   --density-input-height: 2.625rem;
@@ -1169,7 +1176,8 @@ body[data-bg-enabled="true"][data-bg-scope="chat"] [data-bg-target="chat"]::befo
 body[data-bg-enabled="true"][data-bg-scope="canvas"] [data-bg-target="canvas"]::before,
 body[data-bg-enabled="true"][data-bg-scope="sidebar"] [data-bg-target="sidebar"]::before,
 body[data-bg-enabled="true"][data-bg-scope="all"] [data-bg-target]::before,
-body[data-bg-enabled="true"][data-bg-scope="global"] [data-bg-target]::before {
+body[data-bg-enabled="true"][data-bg-scope="global"]
+  [data-bg-target]:not([data-bg-target="sidebar"])::before {
   display: block;
   background-color: var(--background);
   background-image: linear-gradient(var(--app-bg-veil), var(--app-bg-veil)), var(--app-bg-image);
@@ -1209,7 +1217,7 @@ body[data-bg-enabled="true"][data-bg-two-layer="true"][data-bg-scope="sidebar"]
   [data-bg-target="sidebar"]::after,
 body[data-bg-enabled="true"][data-bg-two-layer="true"][data-bg-scope="all"] [data-bg-target]::after,
 body[data-bg-enabled="true"][data-bg-two-layer="true"][data-bg-scope="global"]
-  [data-bg-target]::after {
+  [data-bg-target]:not([data-bg-target="sidebar"])::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -1247,8 +1255,7 @@ body[data-bg-enabled="true"][data-bg-scope="canvas"]
 body[data-bg-enabled="true"][data-bg-scope="sidebar"]
   [data-bg-target="sidebar"]
   [data-slot="sidebar-inner"],
-body[data-bg-enabled="true"][data-bg-scope="all"] [data-bg-target] [data-slot="sidebar-inner"],
-body[data-bg-enabled="true"][data-bg-scope="global"] [data-bg-target] [data-slot="sidebar-inner"] {
+body[data-bg-enabled="true"][data-bg-scope="all"] [data-bg-target] [data-slot="sidebar-inner"] {
   /* Tokens, not literals: the old `55%` / `blur(8px)` skipped the dark-mode
      bump, the no-backdrop-filter fallback and prefers-reduced-transparency,
      so the sidebar stayed see-through for users who asked for solid UI. */
@@ -1588,7 +1595,8 @@ body[data-bg-enabled="true"][data-bg-scope="chat"] [data-bg-target="chat"],
 body[data-bg-enabled="true"][data-bg-scope="canvas"] [data-bg-target="canvas"],
 body[data-bg-enabled="true"][data-bg-scope="sidebar"] [data-bg-target="sidebar"],
 body[data-bg-enabled="true"][data-bg-scope="all"] [data-bg-target],
-body[data-bg-enabled="true"][data-bg-scope="global"] [data-bg-target] {
+body[data-bg-enabled="true"][data-bg-scope="global"]
+  [data-bg-target]:not([data-bg-target="sidebar"]) {
   --surface-bg-base: color-mix(
     in oklch,
     var(--background) var(--surface-tonality-translucent),
@@ -1619,6 +1627,19 @@ body[data-bg-enabled="true"][data-bg-scope="global"] [data-bg-target] {
      wallpaper, the plain solid tint outside one. */
   --sidebar-pane-bg: color-mix(in oklch, var(--sidebar) var(--surface-tonality-glass), transparent);
   --sidebar-pane-filter: blur(var(--surface-blur-regular));
+}
+
+/* Under scope="global" ("Main content — Excludes sidebar"), `#app` carries
+   `data-bg-target="global"` as a box-less wrapper around the whole shell, so
+   custom properties set above would inherit into the sidebar unless reset. */
+body[data-bg-enabled="true"][data-bg-scope="global"] [data-bg-target="sidebar"] {
+  --surface-bg-base: var(--background);
+  --surface-bg-raised: var(--card);
+  --surface-bg-overlay: var(--popover);
+  --surface-blur: 0px;
+  --control-bg: var(--background);
+  --sidebar-pane-bg: var(--sidebar);
+  --sidebar-pane-filter: none;
 }
 
 /* Selection ink. The ui primitives fill a highlighted item with `bg-accent`

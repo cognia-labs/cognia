@@ -17,7 +17,7 @@
 import { useCallback, useEffect, useRef } from "react"
 
 import { useSettingsStore } from "@/stores/settings"
-import { withBuiltinPresets } from "@/lib/appearance/presets"
+import { withAllWallpapers } from "@/lib/appearance/presets"
 import {
   isAdvanceDue,
   msUntilNextAdvance,
@@ -60,7 +60,7 @@ export function useWallpaperRotation(): void {
     const live = { ...DEFAULT_WALLPAPER_ROTATION, ...(current.rotation ?? {}) }
     if (!live.enabled || !current.enabled) return
 
-    const gallery = withBuiltinPresets(state.wallpapers)
+    const gallery = withAllWallpapers(state.wallpapers)
     const pool = resolveRotationPool(live.playlist, gallery)
     const next = pickNextWallpaperId({ pool, currentId: current.activeId, order: live.order })
 
