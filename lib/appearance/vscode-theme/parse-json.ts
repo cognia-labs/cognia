@@ -58,10 +58,10 @@ export interface ParsedTheme {
   matchedCount: number
 }
 
-/** Parse a VSCode color theme JSON file. Returns null if the input isn't valid JSONC. */
+/** Parse a VSCode color theme JSON file. Returns null if the input isn't valid JSONC object. */
 export function parseVscodeJson(text: string): VscodeThemeJson | null {
   const obj = tryParseJsonc<VscodeThemeJson>(text)
-  if (typeof obj !== "object" || obj === null) return null
+  if (typeof obj !== "object" || obj === null || Array.isArray(obj)) return null
   return obj
 }
 
@@ -185,5 +185,9 @@ export function vscodeThemeToCustomTheme(
 export function importVscodeThemeJson(text: string, options: ParseJsonOptions = {}): ParsedTheme {
   const parsed = parseVscodeJson(text)
   if (!parsed) throw new Error("Invalid VSCode theme JSON")
-  return vscodeThemeToCustomTheme(parsed, options)
+  const result = vscodeThemeToCustomTheme(parsed, options)
+  if (result.emptyColors || result.matchedCount === 0) {
+    throw new Error("VSCode theme JSON contains no mappable color tokens")
+  }
+  return result
 }

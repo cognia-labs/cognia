@@ -285,11 +285,15 @@
     "activateButton": "Apply",
     "audit": {
       "allPass": "Contrast: all pairs pass",
+      "autoFix": "Auto-fix",
+      "autoFixAndSave": "Auto-fix & save",
+      "autoFixedToast": "Adjusted {count} foreground token(s) to meet WCAG {target}",
       "cancel": "Cancel",
-      "failuresBothVariants": "{count, plural, one {# pair fails} other {# pairs fail}} WCAG AA across both variants ({total} checked)",
+      "disabled": "Contrast check off",
+      "failuresBothVariants": "{count, plural, one {# pair fails} other {# pairs fail}} WCAG {target} across both variants ({total} checked)",
       "lowContrast": "Low contrast",
       "saveAnyway": "Save anyway",
-      "saveWarningBody": "{count, plural, one {# pair fails} other {# pairs fail}} the WCAG AA contrast check across the light and dark variants. Save anyway?",
+      "saveWarningBody": "{count, plural, one {# pair fails} other {# pairs fail}} the WCAG {target} contrast check across the light and dark variants. Save anyway?",
       "saveWarningTitle": "Low-contrast theme"
     },
     "deactivateButton": "Use color preset",
@@ -424,15 +428,36 @@
     "confirm": {
       "body": "This replaces your current theme, fonts, colors, and custom CSS with the imported ones ({count, plural, one {# setting} other {# settings}}). Your uploaded wallpapers are kept.",
       "cancel": "Cancel",
+      "changesSummary": "{changed, plural, one {# setting will change} other {# settings will change}}",
       "confirm": "Apply",
-      "title": "Apply imported appearance?"
+      "customCssWarning": "Includes active Custom CSS that will run immediately after import.",
+      "noChanges": "All imported values match your current settings.",
+      "title": "Apply imported appearance?",
+      "unchangedCount": "{count, plural, one {# unchanged} other {# unchanged}}"
     },
     "export": "Export",
+    "exportDialogDescription": "Choose which appearance categories to include in the exported file.",
+    "exportDialogTitle": "Export appearance",
+    "exportDownload": "Download JSON",
     "exportFailed": "Couldn't export the appearance: {message}",
+    "exportIncludeLocation": "Include sunrise/sunset coordinates",
+    "exportIncludeLocationHint": "Off by default so shared files do not reveal your location.",
+    "exportNoScopes": "Select at least one category to export.",
     "exportSuccess": "Appearance exported.",
     "import": "Import",
     "importInvalid": "Couldn't read that file: {message}",
-    "importSuccess": "Applied {count, plural, one {# appearance setting} other {# appearance settings}}."
+    "importSuccess": "Applied {count, plural, one {# appearance setting} other {# appearance settings}}.",
+    "scopes": {
+      "a11y": "Accessibility & motion",
+      "autoMode": "Auto light/dark rules",
+      "customCss": "Custom CSS",
+      "editor": "Editor theme linking",
+      "language": "Language preference",
+      "layout": "Style, layout & typography",
+      "theme": "Theme, accent & custom themes"
+    },
+    "undo": "Undo",
+    "undoSuccess": "Reverted imported appearance changes."
   },
   "languageLabel": "Language",
   "languageSystem": "Follow system",
@@ -853,12 +878,22 @@
   },
   "themeLabel": "Theme",
   "themePack": {
+    "active": "Active",
     "apply": "Apply",
+    "applyPartial": "Applied “{name}” ({applied} applied; skipped: {skipped}).",
+    "applySkippedAll": "Could not apply “{name}” (skipped: {skipped}).",
+    "applySuccess": "Applied theme pack “{name}”.",
     "description": "One-click bundles contributed by plugins — theme, fonts, wallpaper, density, radius, and motion applied together.",
     "empty": "No theme packs available. Enable a plugin that contributes themePacks to see them here.",
     "title": "Theme packs"
   },
   "title": "Appearance",
+  "unsaved": {
+    "body": "You have unsaved changes in this panel. Switching away will discard them.",
+    "cancel": "Keep editing",
+    "discard": "Discard & switch",
+    "title": "Discard unsaved changes?"
+  },
   "typographyPanel": {
     "fontsTitle": "Typography",
     "layoutTitle": "Layout & density"
@@ -913,6 +948,14 @@
     },
     "browse": "Browse files",
     "cancelButton": "Cancel",
+    "conflict": {
+      "bodyDifferent": "A theme imported from the same filename or path (“{name}”) already exists with different colors. Overwrite it or keep both as a new copy?",
+      "bodyEdited": "“{name}” has local edits since it was last imported. Overwrite your changes or import as a separate copy?",
+      "copySuffix": "{name} (Imported)",
+      "importCopy": "Import as copy",
+      "overwrite": "Overwrite existing",
+      "title": "Existing imported theme found"
+    },
     "deactivateButton": "Use preset",
     "description": "Drop in a VSCode color theme JSON or a .vsix package. Only color tokens are read — extension code is ignored.",
     "disablePlugin": {
@@ -922,6 +965,7 @@
       "title": "Disable plugin?"
     },
     "drop": "Drop a .json or .vsix file here",
+    "errorNoColors": "This file contains no recognisable VSCode theme colors.",
     "errorParse": "Could not parse theme file.",
     "errorTitle": "Import failed",
     "errorVsix": "Could not read .vsix package.",
@@ -938,6 +982,7 @@
     "manifestTitle": "Imported from VSCode",
     "menu": {
       "aria": "Theme actions for {name}",
+      "deactivate": "Deactivate",
       "delete": "Delete imported",
       "disablePlugin": "Disable source plugin",
       "editCopy": "Edit copy",

@@ -23,16 +23,54 @@ import {
 import { deriveOppositeVariant } from "@/lib/appearance/derive-variant"
 import { useSettingsStore } from "@/stores/settings"
 import { importedThemeSourceKey, type ImportedThemeRecord } from "@/types/appearance"
-import type { ThemeColors } from "@/types/plugin/plugin"
+import type { CustomTheme, ThemeColors } from "@/types/plugin/plugin"
 import { cn } from "@/lib/utils"
+
+interface PendingImportItem {
+  parsed: ParsedTheme
+  origin: ImportedThemeRecord["origin"]
+  seed: Omit<CustomTheme, "id">
+  sourceKey: string
+  fingerprint: string
+}
+
+interface ConflictState {
+  item: PendingImportItem
+  existingTheme: CustomTheme
+  reason: "edited" | "different"
+  remaining: PendingImportItem[]
+  importedSoFar: number
+  lastId: string | null
+}
 
 type Stage =
   | { kind: "idle" }
   | { kind: "loading" }
   | { kind: "vsix-pick"; manifest: VsixManifest; selected: Set<number>; vsixName: string }
+  | { kind: "conflict"; conflict: ConflictState }
   | { kind: "done"; importedCount: number }
 
 const PARSE_TIMEOUT_MS = 30_000
+
+/** Deterministic fingerprint of a theme's name, baseVariant, and token maps. */
+export function fingerprintThemeContent(theme: {
+  name: string
+  baseVariant?: "light" | "dark"
+  tokens?: { light: Partial<ThemeColors>; dark: Partial<ThemeColors> }
+}): string {
+  const sortTokens = (side: Partial<ThemeColors> | undefined) => {
+    if (!side || typeof side !== "object") return []
+    return Object.entries(side)
+      .filter(([, v]) => typeof v === "string")
+      .sort(([a], [b]) => a.localeCompare(b))
+  }
+  return JSON.stringify({
+    name: theme.name,
+    baseVariant: theme.baseVariant ?? null,
+    light: sortTokens(theme.tokens?.light),
+    dark: sortTokens(theme.tokens?.dark),
+  })
+}
 
 export interface VscodeImportFormProps {
   /**
@@ -63,43 +101,129 @@ export function VscodeImportForm({ onComplete, showDescription = true }: VscodeI
   const setActive = useSettingsStore((s) => s.setActiveCustomTheme)
   const addImportedTheme = useSettingsStore((s) => s.addImportedTheme)
   const importedRecords = useSettingsStore((s) => s.settings?.importedVscodeThemes)
+  const customThemes = useSettingsStore((s) => s.settings?.customThemes)
 
-  const commitTheme = async (
+  const buildPendingItem = (
     parsed: ParsedTheme,
     origin: ImportedThemeRecord["origin"]
-  ): Promise<string> => {
+  ): PendingImportItem => {
+    if (parsed.emptyColors || parsed.matchedCount === 0) {
+      throw new Error(t("errorNoColors"))
+    }
     const baseVariant: "light" | "dark" = parsed.theme.isDark ? "dark" : "light"
     const opposite: "light" | "dark" = baseVariant === "dark" ? "light" : "dark"
     const tokens = {
       [baseVariant]: parsed.theme.colors,
       [opposite]: deriveOppositeVariant(parsed.theme.colors, baseVariant),
     } as { light: ThemeColors; dark: ThemeColors }
-    const seed = {
+    const seed: Omit<CustomTheme, "id"> = {
       name: parsed.theme.name,
       baseVariant,
       derivedVariant: opposite,
       tokens,
     }
-
-    // Re-importing the same source key (same .vsix entry, same .json file)
-    // updates the existing CustomTheme + ImportedThemeRecord in place
-    // instead of piling up duplicates in History.
     const sourceKey = importedThemeSourceKey(origin, parsed.theme.name)
-    const existingRecord = (importedRecords ?? []).find((r) => r.sourceKey === sourceKey)
-    const existingId = existingRecord?.customThemeId
-    if (existingId) {
-      updateCustomTheme(existingId, seed)
+    const fingerprint = fingerprintThemeContent(seed)
+    return { parsed, origin, seed, sourceKey, fingerprint }
+  }
+
+  const writeTheme = async (
+    item: PendingImportItem,
+    mode: "create" | "overwrite" | "copy",
+    existingId?: string
+  ): Promise<string> => {
+    let finalId: string
+    let recordSourceKey = item.sourceKey
+    let recordName = item.parsed.theme.name
+    if (mode === "overwrite" && existingId) {
+      updateCustomTheme(existingId, item.seed)
+      finalId = existingId
+    } else if (mode === "copy") {
+      recordName = t("conflict.copySuffix", { name: item.parsed.theme.name })
+      finalId = createCustomTheme({ ...item.seed, name: recordName })
+      recordSourceKey = `${item.sourceKey}#${finalId}`
+    } else {
+      finalId = createCustomTheme(item.seed)
     }
-    const finalId = existingId ?? createCustomTheme(seed)
+
     await addImportedTheme({
       customThemeId: finalId,
-      sourceKey,
-      sourceName: parsed.theme.name,
-      sourceVariant: parsed.theme.isDark ? "dark" : "light",
+      sourceKey: recordSourceKey,
+      sourceName: recordName,
+      sourceVariant: item.parsed.theme.isDark ? "dark" : "light",
       importedAt: Date.now(),
-      origin,
+      importedFingerprint: item.fingerprint,
+      origin: item.origin,
     })
     return finalId
+  }
+
+  const processQueue = async (
+    items: PendingImportItem[],
+    importedSoFar: number,
+    lastId: string | null
+  ) => {
+    let imported = importedSoFar
+    let latestId = lastId
+    const records = Array.isArray(importedRecords) ? importedRecords : []
+    const themes = Array.isArray(customThemes) ? customThemes : []
+
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i]
+      const existingRecord = records.find((r) => r.sourceKey === item.sourceKey)
+      // Verify the referenced CustomTheme still exists; a deleted theme leaves
+      // no target for `updateCustomTheme` and must be freshly created instead.
+      const existingTheme = existingRecord
+        ? themes.find((th) => th.id === existingRecord.customThemeId)
+        : undefined
+
+      if (existingRecord && existingTheme) {
+        const currentFp = fingerprintThemeContent(existingTheme)
+        const recordedFp = existingRecord.importedFingerprint
+        const exactUneditedMatch =
+          recordedFp !== undefined && currentFp === recordedFp && item.fingerprint === recordedFp
+        if (exactUneditedMatch) {
+          latestId = await writeTheme(item, "overwrite", existingTheme.id)
+          imported += 1
+          continue
+        }
+        const reason: "edited" | "different" =
+          recordedFp !== undefined && currentFp !== recordedFp ? "edited" : "different"
+        setStage({
+          kind: "conflict",
+          conflict: {
+            item,
+            existingTheme,
+            reason,
+            remaining: items.slice(i + 1),
+            importedSoFar: imported,
+            lastId: latestId,
+          },
+        })
+        return
+      }
+
+      latestId = await writeTheme(item, "create")
+      imported += 1
+    }
+
+    if (latestId) await setActive(latestId)
+    setStage({ kind: "done", importedCount: imported })
+    onComplete?.(imported)
+  }
+
+  const resolveConflict = async (choice: "overwrite" | "copy") => {
+    if (stage.kind !== "conflict") return
+    const { conflict } = stage
+    setStage({ kind: "loading" })
+    setError(null)
+    try {
+      const id = await writeTheme(conflict.item, choice, conflict.existingTheme.id)
+      await processQueue(conflict.remaining, conflict.importedSoFar + 1, id)
+    } catch (err) {
+      setError((err as Error).message)
+      setStage({ kind: "idle" })
+    }
   }
 
   const handleFile = async (file: File) => {
@@ -124,13 +248,11 @@ export function VscodeImportForm({ onComplete, showDescription = true }: VscodeI
       }
       const text = await file.text()
       const parsed = importVscodeThemeJson(text)
-      const id = await commitTheme(parsed, {
+      const item = buildPendingItem(parsed, {
         kind: "json",
         fileName: file.name,
       })
-      await setActive(id)
-      setStage({ kind: "done", importedCount: 1 })
-      onComplete?.(1)
+      await processQueue([item], 0, null)
     } catch (err) {
       setError((err as Error).message)
       setStage({ kind: "idle" })
@@ -148,22 +270,20 @@ export function VscodeImportForm({ onComplete, showDescription = true }: VscodeI
     setStage({ kind: "loading" })
     setError(null)
     try {
-      let imported = 0
-      let lastId: string | null = null
+      const items: PendingImportItem[] = []
       for (let idx = 0; idx < manifest.themes.length; idx += 1) {
         if (!selected.has(idx)) continue
         const entry = manifest.themes[idx]
-        const id = await commitTheme(entry.parsed, {
-          kind: "vsix",
-          vsixName,
-          themePath: entry.path,
-        })
-        lastId = id
-        imported += 1
+        items.push(
+          buildPendingItem(entry.parsed, {
+            kind: "vsix",
+            vsixName,
+            themePath: entry.path,
+            ...(manifest.name ? { extensionId: manifest.name } : {}),
+          })
+        )
       }
-      if (lastId) await setActive(lastId)
-      setStage({ kind: "done", importedCount: imported })
-      onComplete?.(imported)
+      await processQueue(items, 0, null)
     } catch (err) {
       setError((err as Error).message)
       setStage({ kind: "idle" })
@@ -221,6 +341,43 @@ export function VscodeImportForm({ onComplete, showDescription = true }: VscodeI
         <p className="text-xs text-muted-foreground">
           {t("imported", { count: stage.importedCount })}
         </p>
+      )}
+
+      {stage.kind === "conflict" && (
+        <div
+          className="space-y-3 rounded-md border border-warning/40 bg-warning/5 p-3"
+          data-testid="vscode-import-conflict"
+        >
+          <div className="space-y-1">
+            <p className="text-xs font-medium">{t("conflict.title")}</p>
+            <p className="text-xs text-muted-foreground">
+              {stage.conflict.reason === "edited"
+                ? t("conflict.bodyEdited", { name: stage.conflict.existingTheme.name })
+                : t("conflict.bodyDifferent", { name: stage.conflict.existingTheme.name })}
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              variant="default"
+              onClick={() => void resolveConflict("copy")}
+              data-testid="vscode-conflict-copy"
+            >
+              {t("conflict.importCopy")}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => void resolveConflict("overwrite")}
+              data-testid="vscode-conflict-overwrite"
+            >
+              {t("conflict.overwrite")}
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setStage({ kind: "idle" })}>
+              {t("cancelButton")}
+            </Button>
+          </div>
+        </div>
       )}
 
       {stage.kind === "vsix-pick" && (

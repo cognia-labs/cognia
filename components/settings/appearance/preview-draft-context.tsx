@@ -20,7 +20,7 @@
 // The store is instance-scoped (created by the section, passed through
 // context), not a module singleton, so tests can't leak state into each other.
 
-import { createContext, useContext, useSyncExternalStore, type ReactNode } from "react"
+import { createContext, useContext, useEffect, useSyncExternalStore, type ReactNode } from "react"
 import type { ResolvedThemeColors } from "@/types/plugin/plugin"
 
 export interface AppearanceDraftSnapshot {
@@ -39,6 +39,10 @@ export interface PreviewDraftStore {
   subscribe: (onChange: () => void) => () => void
   getSnapshot: () => AppearanceDraftSnapshot | null
   getServerSnapshot: () => null
+  /** Track unsaved edits per panel so switching appearance panels prompts before discarding. */
+  setDirty: (panelId: string, dirty: boolean) => void
+  hasDirtyDraft: () => boolean
+  clearDirty: () => void
 }
 
 export function createPreviewDraftStore(): PreviewDraftStore {
@@ -46,6 +50,7 @@ export function createPreviewDraftStore(): PreviewDraftStore {
   // "snapshot should be cached" check passes.
   let snapshot: AppearanceDraftSnapshot | null = null
   const listeners = new Set<() => void>()
+  const dirtyPanels = new Set<string>()
   return {
     publish(next) {
       if (next === snapshot) return
@@ -60,6 +65,14 @@ export function createPreviewDraftStore(): PreviewDraftStore {
     },
     getSnapshot: () => snapshot,
     getServerSnapshot: () => null,
+    setDirty(panelId, dirty) {
+      if (dirty) dirtyPanels.add(panelId)
+      else dirtyPanels.delete(panelId)
+    },
+    hasDirtyDraft: () => dirtyPanels.size > 0,
+    clearDirty() {
+      dirtyPanels.clear()
+    },
   }
 }
 
@@ -70,6 +83,9 @@ const INERT_STORE: PreviewDraftStore = {
   subscribe: () => () => {},
   getSnapshot: () => null,
   getServerSnapshot: () => null,
+  setDirty: () => {},
+  hasDirtyDraft: () => false,
+  clearDirty: () => {},
 }
 
 const PreviewDraftContext = createContext<PreviewDraftStore>(INERT_STORE)
@@ -93,4 +109,18 @@ export function usePreviewDraftPublisher(): PreviewDraftStore["publish"] {
 export function usePreviewDraft(): AppearanceDraftSnapshot | null {
   const store = useContext(PreviewDraftContext)
   return useSyncExternalStore(store.subscribe, store.getSnapshot, store.getServerSnapshot)
+}
+
+/**
+ * Registers whether an appearance sub-panel currently holds unsaved draft
+ * edits so switching panels prompts the user before unmounting the panel.
+ */
+export function useAppearanceDirtyGuard(panelId: string, dirty: boolean): void {
+  const store = useContext(PreviewDraftContext)
+  useEffect(() => {
+    store.setDirty(panelId, dirty)
+    return () => {
+      store.setDirty(panelId, false)
+    }
+  }, [store, panelId, dirty])
 }

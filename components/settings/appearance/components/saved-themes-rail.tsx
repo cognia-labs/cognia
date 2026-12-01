@@ -196,6 +196,9 @@ export function SavedThemesRail({
   onNew,
   className,
 }: SavedThemesRailProps) {
+  const safeThemes = Array.isArray(themes)
+    ? themes.filter((theme): theme is CustomTheme => Boolean(theme && typeof theme.id === "string"))
+    : []
   return (
     <aside
       className={cn(
@@ -221,7 +224,7 @@ export function SavedThemesRail({
           <PlusIcon className="size-3.5" />
         </Button>
       </div>
-      {themes.length === 0 ? (
+      {safeThemes.length === 0 ? (
         <div className="flex flex-col items-start gap-2 px-1 py-3">
           <p className="text-xs text-muted-foreground">{labels.empty}</p>
           <Button size="sm" variant="outline" onClick={onNew}>
@@ -240,7 +243,7 @@ export function SavedThemesRail({
           )}
           data-testid="saved-themes-rail-list"
         >
-          {themes.map((theme) => (
+          {safeThemes.map((theme) => (
             <ThemeItem
               key={theme.id}
               theme={theme}

@@ -76,18 +76,26 @@ export function importThemeFromJson(text: string): Omit<CustomTheme, "id"> {
   } catch (err) {
     throw new Error(`Theme JSON is invalid: ${(err as Error).message}`)
   }
-  if (typeof obj !== "object" || obj === null) {
+  if (typeof obj !== "object" || obj === null || Array.isArray(obj)) {
     throw new Error("Theme JSON must be an object")
   }
   const o = obj as Partial<ThemeJsonV1>
-  if (!o.tokens || typeof o.tokens !== "object") {
+  if (o.formatVersion !== FORMAT_VERSION) {
+    throw new Error(`Unsupported theme formatVersion: ${String(o.formatVersion)}`)
+  }
+  if (!isPlainObject(o.tokens)) {
     throw new Error("Theme JSON missing tokens")
   }
-  if (!o.tokens.light || !o.tokens.dark) {
+  if (!isPlainObject(o.tokens.light) || !isPlainObject(o.tokens.dark)) {
     throw new Error("Theme JSON missing tokens.light or tokens.dark")
   }
   if (o.baseVariant !== "light" && o.baseVariant !== "dark") {
     throw new Error("Theme JSON missing or invalid baseVariant")
+  }
+  const light = pickKnownTokens(o.tokens.light)
+  const dark = pickKnownTokens(o.tokens.dark)
+  if (Object.keys(light).length === 0 || Object.keys(dark).length === 0) {
+    throw new Error("Theme JSON contains no recognised color tokens in tokens.light or tokens.dark")
   }
   const baseVariant = o.baseVariant
   return {
@@ -97,13 +105,17 @@ export function importThemeFromJson(text: string): Omit<CustomTheme, "id"> {
       ? { derivedVariant: o.derivedVariant }
       : {}),
     tokens: {
-      light: pickKnownTokens(o.tokens.light as Record<string, unknown>),
-      dark: pickKnownTokens(o.tokens.dark as Record<string, unknown>),
+      light,
+      dark,
     } as never,
     ...(isCssVarMap(o.cssVars) ? { cssVars: o.cssVars } : {}),
     ...(typeof o.sourcePluginId === "string" ? { sourcePluginId: o.sourcePluginId } : {}),
     ...(typeof o.sourceBuiltinName === "string" ? { sourceBuiltinName: o.sourceBuiltinName } : {}),
   }
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
 /**

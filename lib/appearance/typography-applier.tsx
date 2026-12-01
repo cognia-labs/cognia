@@ -47,7 +47,7 @@ export function resolveTypographyVars(
 }
 
 function withFallback(family: string | undefined, fallback: string): string {
-  if (!family) return fallback
+  if (typeof family !== "string" || !family) return fallback
   const trimmed = family.trim()
   if (!trimmed) return fallback
   // Quote families containing spaces / hyphens that aren't already quoted —

@@ -67,17 +67,35 @@ function jsonFile(content: string): File {
 }
 
 describe("AppearanceConfigToolbar", () => {
-  it("exports the current appearance as a downloadable file", async () => {
+  it("opens export scopes popover and downloads selected scopes excluding location by default", async () => {
+    storeState.settings = {
+      theme: "dark",
+      colorTheme: "ocean",
+      accentColor: "#e54185",
+      autoMode: {
+        enabled: true,
+        trigger: "sunset",
+        location: { latitude: 31.2, longitude: 121.4, source: "manual" },
+        lastManualAt: 123456,
+      },
+    }
     render(<AppearanceConfigToolbar />)
-    fireEvent.click(screen.getByRole("button", { name: "export" }))
-    expect(URL.createObjectURL).toHaveBeenCalled()
+    fireEvent.click(screen.getByTestId("appearance-export-trigger"))
+    const downloadBtn = await screen.findByTestId("appearance-export-download")
+    fireEvent.click(downloadBtn)
+    await waitFor(() => expect(downloadFileMock).toHaveBeenCalled())
+    const exportedJson = JSON.parse(downloadFileMock.mock.calls[0][1] as string)
+    expect(exportedJson.settings.accentColor).toBe("#e54185")
+    expect(exportedJson.settings.autoMode.location).toBeUndefined()
+    expect(exportedJson.settings.autoMode.lastManualAt).toBeUndefined()
     await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith("exportSuccess"))
   })
 
   it("reports a failed export instead of claiming success", async () => {
     downloadFileMock.mockResolvedValueOnce({ kind: "error", message: "no share sheet" })
     render(<AppearanceConfigToolbar />)
-    fireEvent.click(screen.getByRole("button", { name: "export" }))
+    fireEvent.click(screen.getByTestId("appearance-export-trigger"))
+    fireEvent.click(await screen.findByTestId("appearance-export-download"))
     await waitFor(() => expect(toastError).toHaveBeenCalledWith("exportFailed"))
     expect(toastSuccess).not.toHaveBeenCalled()
   })
@@ -85,7 +103,8 @@ describe("AppearanceConfigToolbar", () => {
   it("stays quiet when the share sheet is dismissed", async () => {
     downloadFileMock.mockResolvedValueOnce({ kind: "cancelled" })
     render(<AppearanceConfigToolbar />)
-    fireEvent.click(screen.getByRole("button", { name: "export" }))
+    fireEvent.click(screen.getByTestId("appearance-export-trigger"))
+    fireEvent.click(await screen.findByTestId("appearance-export-download"))
     await waitFor(() => expect(downloadFileMock).toHaveBeenCalled())
     await Promise.resolve()
     expect(toastSuccess).not.toHaveBeenCalled()
@@ -106,19 +125,66 @@ describe("AppearanceConfigToolbar", () => {
     expect(screen.getByTestId("appearance-import-input")).not.toHaveAttribute("accept")
   })
 
-  it("opens a confirm dialog for a valid import, then applies it", async () => {
+  it("opens a confirm dialog with diff preview, applies, and supports Undo (A01)", async () => {
     render(<AppearanceConfigToolbar />)
     const file = jsonFile(
-      JSON.stringify({ formatVersion: "v1", settings: { theme: "light", radius: { base: 1 } } })
+      JSON.stringify({
+        formatVersion: "v1",
+        settings: {
+          theme: "light",
+          radius: { base: 1 },
+          customCss: "body {}",
+          customCssEnabled: true,
+        },
+      })
     )
     fireEvent.change(screen.getByTestId("appearance-import-input"), { target: { files: [file] } })
+    expect(await screen.findByTestId("appearance-import-diff")).toBeInTheDocument()
+    expect(screen.getByTestId("appearance-import-css-warning")).toBeInTheDocument()
     const confirmBtn = await screen.findByRole("button", { name: "confirm.confirm" })
     fireEvent.click(confirmBtn)
-    await waitFor(() => expect(save).toHaveBeenCalledWith({ theme: "light", radius: { base: 1 } }))
-    expect(toastSuccess).toHaveBeenCalled()
+    await waitFor(() =>
+      expect(save).toHaveBeenCalledWith({
+        theme: "light",
+        radius: { base: 1 },
+        customCss: "body {}",
+        customCssEnabled: true,
+      })
+    )
+    expect(toastSuccess).toHaveBeenCalledWith(
+      "importSuccess",
+      expect.objectContaining({
+        action: expect.objectContaining({ label: "undo", onClick: expect.any(Function) }),
+      })
+    )
+    // Triggering Undo restores previous snapshot of affected keys.
+    const toastOptions = toastSuccess.mock.calls[0][1] as { action: { onClick: () => void } }
+    toastOptions.action.onClick()
+    await waitFor(() =>
+      expect(save).toHaveBeenLastCalledWith({
+        theme: "dark",
+        radius: undefined,
+        customCss: undefined,
+        customCssEnabled: undefined,
+      })
+    )
   })
 
-  it("shows an error toast for an invalid import and opens no dialog", async () => {
+  it("shows an error toast for malformed types and opens no dialog (A01)", async () => {
+    render(<AppearanceConfigToolbar />)
+    fireEvent.change(screen.getByTestId("appearance-import-input"), {
+      target: {
+        files: [
+          jsonFile(JSON.stringify({ formatVersion: "v1", settings: { density: "compact" } })),
+        ],
+      },
+    })
+    await waitFor(() => expect(toastError).toHaveBeenCalled())
+    expect(screen.queryByText("confirm.title")).not.toBeInTheDocument()
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  it("shows an error toast for an invalid JSON import and opens no dialog", async () => {
     render(<AppearanceConfigToolbar />)
     fireEvent.change(screen.getByTestId("appearance-import-input"), {
       target: { files: [jsonFile("{ not json")] },

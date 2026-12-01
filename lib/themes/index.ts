@@ -195,10 +195,14 @@ export function resolveActiveThemeColors(args: ResolveActiveThemeArgs): Resolved
   const presetPair = PRESETS[colorTheme] ?? PRESETS.default
   const presetColors = presetPair[resolvedTheme]
 
-  if (activeCustomThemeId) {
-    const custom = customThemes.find((t) => t.id === activeCustomThemeId)
+  if (activeCustomThemeId && Array.isArray(customThemes)) {
+    const custom = customThemes.find((t): t is CustomTheme =>
+      Boolean(t && typeof t === "object" && t.id === activeCustomThemeId)
+    )
     if (custom) {
-      const customColors = custom.tokens?.[resolvedTheme]
+      const rawSide = custom.tokens?.[resolvedTheme]
+      const customColors =
+        rawSide && typeof rawSide === "object" && !Array.isArray(rawSide) ? rawSide : undefined
       const variantHint = custom.baseVariant
       const baseline =
         variantHint === "dark"

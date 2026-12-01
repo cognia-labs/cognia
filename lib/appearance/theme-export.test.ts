@@ -155,6 +155,37 @@ describe("importThemeFromJson", () => {
     const restored = importThemeFromJson(json)
     expect(restored.name).toBe("Imported Theme")
   })
+
+  it("rejects unknown or missing formatVersion (A07)", () => {
+    const unknown = JSON.stringify({
+      formatVersion: "v99",
+      baseVariant: "dark",
+      tokens: { light: buildTokens(), dark: buildTokens() },
+    })
+    expect(() => importThemeFromJson(unknown)).toThrow(/formatVersion/i)
+
+    const missing = JSON.stringify({
+      baseVariant: "dark",
+      tokens: { light: buildTokens(), dark: buildTokens() },
+    })
+    expect(() => importThemeFromJson(missing)).toThrow(/formatVersion/i)
+  })
+
+  it("rejects non-object or empty token palettes (A07)", () => {
+    const arrayTokens = JSON.stringify({
+      formatVersion: "v1",
+      baseVariant: "dark",
+      tokens: { light: ["#fff"], dark: ["#000"] },
+    })
+    expect(() => importThemeFromJson(arrayTokens)).toThrow(/tokens\.light or tokens\.dark/i)
+
+    const emptyRecognized = JSON.stringify({
+      formatVersion: "v1",
+      baseVariant: "dark",
+      tokens: { light: { unknownKey: "#fff" }, dark: { unknownKey: "#000" } },
+    })
+    expect(() => importThemeFromJson(emptyRecognized)).toThrow(/no recognised color tokens/i)
+  })
 })
 
 /**

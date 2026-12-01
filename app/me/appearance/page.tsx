@@ -28,6 +28,7 @@
 import { useTranslations } from "next-intl"
 
 import { AppearanceSection } from "@/components/settings/appearance"
+import { SectionResetButton } from "@/components/settings/common/section-reset-button"
 import { SubPageShell } from "@/components/mobile/me/sub-page-shell"
 
 export default function MobileAppearancePage() {
@@ -40,6 +41,7 @@ export default function MobileAppearancePage() {
       backAria={t("appearanceBackAria")}
       width="wide"
       testid="mobile-appearance-page"
+      headerAccessory={<SectionResetButton sectionId="appearance" />}
     >
       <AppearanceSection />
     </SubPageShell>

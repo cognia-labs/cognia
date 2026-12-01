@@ -12,10 +12,8 @@ describe("parseVscodeJson", () => {
     expect(parseVscodeJson("[1,2,")).toBeNull()
   })
 
-  it("returns null when the top-level is not an object", () => {
-    expect(parseVscodeJson("[1, 2]")).not.toBeNull()
-    // Arrays still pass since they're objects at runtime — defensive
-    // call sites should check for `colors` field afterwards.
+  it("returns null when the top-level is not a plain object", () => {
+    expect(parseVscodeJson("[1, 2]")).toBeNull()
   })
 
   it("parses a JSONC file with comments and trailing commas", () => {
@@ -215,9 +213,19 @@ describe("importVscodeThemeJson", () => {
   })
 
   it("respects nameHint when provided", () => {
-    const text = `{ "name": "Original", "type": "light" }`
+    const text = `{ "name": "Original", "type": "light", "colors": { "editor.background": "#ffffff" } }`
     const out = importVscodeThemeJson(text, { nameHint: "Override" })
     expect(out.theme.name).toBe("Override")
+  })
+
+  it("rejects JSON files with no mappable theme colors such as VSCode settings.json (A07)", () => {
+    const settingsJson = JSON.stringify({
+      "editor.fontSize": 14,
+      "workbench.colorTheme": "Dracula",
+    })
+    expect(() => importVscodeThemeJson(settingsJson)).toThrow(/no mappable color tokens/i)
+    const unmappable = JSON.stringify({ name: "Empty", colors: { "unknown.key": "#123456" } })
+    expect(() => importVscodeThemeJson(unmappable)).toThrow(/no mappable color tokens/i)
   })
 })
 

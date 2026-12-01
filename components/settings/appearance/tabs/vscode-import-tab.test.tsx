@@ -298,12 +298,113 @@ describe("VscodeImportTab", () => {
     )
   })
 
-  it("re-importing the same JSON updates the existing CustomTheme instead of creating a new one", async () => {
+  it("re-importing the exact same unedited JSON updates the existing CustomTheme in place", async () => {
+    const { fingerprintThemeContent } = await import("../vscode-import-form")
+    const { deriveOppositeVariant } = await import("@/lib/appearance/derive-variant")
+    const darkColors = { background: "#222" } as never
+    const seed = {
+      name: "Sample",
+      baseVariant: "dark" as const,
+      tokens: {
+        dark: darkColors,
+        light: deriveOppositeVariant(darkColors, "dark"),
+      },
+    }
+    const fp = fingerprintThemeContent(seed)
     storeState.settings = {
-      customThemes: [{ id: "ct-1", name: "Sample" }],
+      customThemes: [{ id: "ct-1", ...seed }],
       importedVscodeThemes: [
         {
           customThemeId: "ct-1",
+          sourceKey: "json:sample.json:Sample",
+          sourceName: "Sample",
+          sourceVariant: "dark",
+          importedAt: 0,
+          importedFingerprint: fp,
+          origin: { kind: "json", fileName: "sample.json" },
+        },
+      ],
+    }
+    appearance.importVscodeThemeJson.mockReturnValue({
+      theme: { name: "Sample", colors: { background: "#222" }, isDark: true },
+      emptyColors: false,
+      matchedCount: 5,
+    })
+    render(<VscodeImportTab />)
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement
+    const file = new File([JSON.stringify({ name: "Sample" })], "sample.json", {
+      type: "application/json",
+    })
+    await act(async () => {
+      fireEvent.change(input, { target: { files: [file] } })
+    })
+    await waitFor(() => expect(updateCustomTheme).toHaveBeenCalledWith("ct-1", expect.any(Object)))
+    expect(createCustomTheme).not.toHaveBeenCalled()
+    expect(addImportedTheme).toHaveBeenCalledWith(
+      expect.objectContaining({
+        customThemeId: "ct-1",
+        sourceKey: "json:sample.json:Sample",
+      })
+    )
+  })
+
+  it("prompts before overwriting a locally edited theme on re-import and allows importing as copy (A06)", async () => {
+    const { fingerprintThemeContent } = await import("../vscode-import-form")
+    const originalFp = fingerprintThemeContent({
+      name: "Sample",
+      baseVariant: "dark",
+      tokens: { dark: { background: "#222" }, light: { background: "#222" } },
+    })
+    storeState.settings = {
+      customThemes: [
+        {
+          id: "ct-1",
+          name: "Sample",
+          baseVariant: "dark",
+          tokens: {
+            dark: { background: "#ff00ff" } as never,
+            light: { background: "#222" } as never,
+          },
+        },
+      ],
+      importedVscodeThemes: [
+        {
+          customThemeId: "ct-1",
+          sourceKey: "json:sample.json:Sample",
+          sourceName: "Sample",
+          sourceVariant: "dark",
+          importedAt: 0,
+          importedFingerprint: originalFp,
+          origin: { kind: "json", fileName: "sample.json" },
+        },
+      ],
+    }
+    appearance.importVscodeThemeJson.mockReturnValue({
+      theme: { name: "Sample", colors: { background: "#222" }, isDark: true },
+      emptyColors: false,
+      matchedCount: 5,
+    })
+    render(<VscodeImportTab />)
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement
+    const file = new File([JSON.stringify({ name: "Sample" })], "sample.json", {
+      type: "application/json",
+    })
+    await act(async () => {
+      fireEvent.change(input, { target: { files: [file] } })
+    })
+    expect(await screen.findByTestId("vscode-import-conflict")).toBeInTheDocument()
+    expect(updateCustomTheme).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByTestId("vscode-conflict-copy"))
+    await waitFor(() => expect(createCustomTheme).toHaveBeenCalledTimes(1))
+    expect(updateCustomTheme).not.toHaveBeenCalled()
+  })
+
+  it("creates a fresh theme instead of fake-succeeding when a deleted theme left an orphan history record (A05)", async () => {
+    storeState.settings = {
+      customThemes: [],
+      importedVscodeThemes: [
+        {
+          customThemeId: "ct-deleted",
           sourceKey: "json:sample.json:Sample",
           sourceName: "Sample",
           sourceVariant: "dark",
@@ -325,19 +426,11 @@ describe("VscodeImportTab", () => {
     await act(async () => {
       fireEvent.change(input, { target: { files: [file] } })
     })
-    await waitFor(() => expect(updateCustomTheme).toHaveBeenCalledWith("ct-1", expect.any(Object)))
-    expect(createCustomTheme).not.toHaveBeenCalled()
-    // The history record we hand to addImportedTheme reuses the original
-    // customThemeId so the store's filter doesn't keep both rows.
-    expect(addImportedTheme).toHaveBeenCalledWith(
-      expect.objectContaining({
-        customThemeId: "ct-1",
-        sourceKey: "json:sample.json:Sample",
-      })
-    )
+    await waitFor(() => expect(createCustomTheme).toHaveBeenCalledTimes(1))
+    expect(updateCustomTheme).not.toHaveBeenCalled()
   })
 
-  it("re-importing the same VSIX entry updates the existing CustomTheme instead of creating a new one", async () => {
+  it("prompts on colliding VSIX re-import and lets the user overwrite explicitly (A06)", async () => {
     storeState.settings = {
       customThemes: [{ id: "ct-vsix", name: "B" }],
       importedVscodeThemes: [
@@ -378,6 +471,8 @@ describe("VscodeImportTab", () => {
     })
     await waitFor(() => expect(screen.getByText("selectThemes")).toBeInTheDocument())
     fireEvent.click(screen.getByRole("button", { name: /importButton/ }))
+    expect(await screen.findByTestId("vscode-import-conflict")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("vscode-conflict-overwrite"))
     await waitFor(() =>
       expect(updateCustomTheme).toHaveBeenCalledWith("ct-vsix", expect.any(Object))
     )

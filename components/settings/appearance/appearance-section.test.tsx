@@ -22,9 +22,18 @@ jest.mock("./tabs/auto-mode-tab", () => ({ AutoModeTab: () => <div data-testid="
 jest.mock("./tabs/wallpaper-tab", () => ({
   WallpaperTab: () => <div data-testid="tab-wallpaper" />,
 }))
-jest.mock("./tabs/custom-theme-tab", () => ({
-  CustomThemeTab: () => <div data-testid="tab-custom" />,
-}))
+let mockCustomDirty = false
+jest.mock("./tabs/custom-theme-tab", () => {
+  const { useAppearanceDirtyGuard } = jest.requireActual("./preview-draft-context") as {
+    useAppearanceDirtyGuard: (panelId: string, dirty: boolean) => void
+  }
+  return {
+    CustomThemeTab: () => {
+      useAppearanceDirtyGuard("custom", mockCustomDirty)
+      return <div data-testid="tab-custom" />
+    },
+  }
+})
 jest.mock("./tabs/components-tab", () => ({
   ComponentsTab: () => <div data-testid="tab-components" />,
 }))
@@ -67,6 +76,7 @@ beforeEach(() => {
   detailWidth = 0
   searchString = ""
   hasPluginExtensions = false
+  mockCustomDirty = false
 })
 
 describe("AppearanceSection", () => {
@@ -148,6 +158,24 @@ describe("AppearanceSection", () => {
     it("offers a sheet trigger for narrow viewports", () => {
       render(<AppearanceSection />)
       expect(screen.getByTestId("appearance-mobile-nav-trigger")).toBeInTheDocument()
+    })
+
+    it("prompts before leaving a panel with unsaved draft edits (首轮 6)", async () => {
+      const user = userEvent.setup()
+      searchString = "?appearanceTab=custom"
+      mockCustomDirty = true
+      render(<AppearanceSection />)
+
+      await user.click(screen.getAllByTestId("appearance-nav-item-theme")[0])
+      expect(replace).not.toHaveBeenCalled()
+      expect(await screen.findByText("unsaved.title")).toBeInTheDocument()
+
+      await user.click(screen.getByRole("button", { name: "unsaved.cancel" }))
+      expect(replace).not.toHaveBeenCalled()
+
+      await user.click(screen.getAllByTestId("appearance-nav-item-theme")[0])
+      await user.click(await screen.findByRole("button", { name: "unsaved.discard" }))
+      expect(replace).toHaveBeenCalledWith("?appearanceTab=theme", { scroll: false })
     })
   })
 

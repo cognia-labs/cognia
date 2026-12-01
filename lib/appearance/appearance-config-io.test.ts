@@ -1,8 +1,11 @@
 import {
   APPEARANCE_CONFIG_KEYS,
+  AppearanceConfigValidationError,
   countConfigKeys,
+  diffAppearancePatch,
   exportAppearanceConfig,
   importAppearanceConfig,
+  sanitizeAppearanceSettingsRow,
 } from "./appearance-config-io"
 
 describe("appearance-config-io", () => {
@@ -96,5 +99,97 @@ describe("appearance-config-io", () => {
     const patch = importAppearanceConfig(doc)
     expect(patch.messageDisplay).toEqual({ preset: "inspector", overrides: { layout: "cards" } })
     expect(patch.agentFlowMode).toEqual({ mode: "detailed" })
+  })
+
+  it("round-trips accentColor, stylePack, settingsIconStyle, and languageMode", () => {
+    const original = {
+      accentColor: "#e54185",
+      stylePack: { packId: "sharp" as const },
+      settingsIconStyle: "ordinary" as const,
+      language: "zh-CN" as const,
+      languageMode: "system" as const,
+    }
+    const patch = importAppearanceConfig(exportAppearanceConfig(original))
+    expect(patch).toEqual(original)
+  })
+
+  it("strips autoMode.lastManualAt always and excludes location unless opted in", () => {
+    const settings = {
+      autoMode: {
+        enabled: true,
+        trigger: "sunset" as const,
+        location: { latitude: 31.23, longitude: 121.47, source: "manual" as const },
+        lastManualAt: 1700000000000,
+      },
+    }
+    const defaultExport = JSON.parse(exportAppearanceConfig(settings))
+    expect(defaultExport.settings.autoMode.lastManualAt).toBeUndefined()
+    expect(defaultExport.settings.autoMode.location).toBeUndefined()
+
+    const withLocation = JSON.parse(exportAppearanceConfig(settings, { includeLocation: true }))
+    expect(withLocation.settings.autoMode.lastManualAt).toBeUndefined()
+    expect(withLocation.settings.autoMode.location).toEqual(settings.autoMode.location)
+  })
+
+  it("filters exported keys by selected scopes", () => {
+    const doc = JSON.parse(
+      exportAppearanceConfig(
+        {
+          theme: "dark",
+          accentColor: "#112233",
+          customCss: "body { color: red; }",
+          customCssEnabled: true,
+          language: "en",
+          languageMode: "system",
+        },
+        { scopes: ["theme"] }
+      )
+    )
+    expect(doc.settings).toEqual({ theme: "dark", accentColor: "#112233" })
+  })
+
+  it("rejects malformed field types with exact path diagnostics (A01)", () => {
+    const badDensity = JSON.stringify({ formatVersion: "v1", settings: { density: "compact" } })
+    expect(() => importAppearanceConfig(badDensity)).toThrow(AppearanceConfigValidationError)
+    try {
+      importAppearanceConfig(badDensity)
+    } catch (err) {
+      expect(err).toBeInstanceOf(AppearanceConfigValidationError)
+      expect((err as AppearanceConfigValidationError).issues[0].path).toBe("settings.density")
+    }
+
+    const badThemes = JSON.stringify({ formatVersion: "v1", settings: { customThemes: {} } })
+    expect(() => importAppearanceConfig(badThemes)).toThrow(/settings\.customThemes/)
+
+    const badFont = JSON.stringify({
+      formatVersion: "v1",
+      settings: { typographyExt: { fontFamily: 123 } },
+    })
+    expect(() => importAppearanceConfig(badFont)).toThrow(/settings\.typographyExt\.fontFamily/)
+  })
+
+  it("sanitizes corrupted persisted appearance rows without crashing (A01)", () => {
+    const { settings, repairedKeys } = sanitizeAppearanceSettingsRow({
+      theme: "dark",
+      customThemes: {} as never,
+      activeCustomThemeId: "ct-1",
+      density: "compact" as never,
+    })
+    expect(settings.customThemes).toEqual([])
+    expect(settings.activeCustomThemeId).toBeNull()
+    expect(settings.density).toBeUndefined()
+    expect(repairedKeys).toEqual(
+      expect.arrayContaining(["customThemes", "activeCustomThemeId", "density"])
+    )
+  })
+
+  it("computes field-level diffs for import confirmation previews", () => {
+    const diffs = diffAppearancePatch(
+      { theme: "dark", colorTheme: "default" },
+      { theme: "dark", colorTheme: "ocean", accentColor: "#e54185" }
+    )
+    expect(diffs.find((d) => d.key === "theme")?.changed).toBe(false)
+    expect(diffs.find((d) => d.key === "colorTheme")?.changed).toBe(true)
+    expect(diffs.find((d) => d.key === "accentColor")?.changed).toBe(true)
   })
 })

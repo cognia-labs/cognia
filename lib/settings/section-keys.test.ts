@@ -100,9 +100,19 @@ describe("section-keys", () => {
   })
 
   describe("newly wired appearance behaviors", () => {
-    it("owns autoMode / monacoLink / customCssScope", () => {
+    it("owns autoMode / monacoLink / customCssScope / accentColor / activePluginThemeId", () => {
       expect(SECTION_OWNED_KEYS.appearance).toEqual(
-        expect.arrayContaining(["autoMode", "monacoLink", "customCssScope", "settingsIconStyle"])
+        expect.arrayContaining([
+          "autoMode",
+          "monacoLink",
+          "customCssScope",
+          "settingsIconStyle",
+          "accentColor",
+          "activePluginThemeId",
+        ])
+      )
+      expect(resetKeysForSection("appearance")).toEqual(
+        expect.arrayContaining(["accentColor", "activePluginThemeId"])
       )
     })
   })

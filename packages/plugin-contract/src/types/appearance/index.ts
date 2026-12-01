@@ -165,7 +165,15 @@ export interface ImportedThemeRecord {
   /** Whether the imported theme targets light or dark UI. */
   sourceVariant: "light" | "dark"
   importedAt: number
-  origin: { kind: "json"; fileName: string } | { kind: "vsix"; vsixName: string; themePath: string }
+  /**
+   * Deterministic fingerprint of the originally-imported name + variant +
+   * tokens, used on re-import to detect local user edits and colliding files
+   * before overwriting an existing CustomTheme.
+   */
+  importedFingerprint?: string
+  origin:
+    | { kind: "json"; fileName: string }
+    | { kind: "vsix"; vsixName: string; themePath: string; extensionId?: string }
 }
 
 /**
@@ -308,6 +316,8 @@ export interface DensitySettings {
   chat?: DensityLevel
   table?: DensityLevel
   sidebar?: DensityLevel
+  /** Optional plugin-contributed named density preset persisted across reloads. */
+  preset?: string
 }
 
 export const DEFAULT_DENSITY: DensitySettings = { global: "comfortable" }

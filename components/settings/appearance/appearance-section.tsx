@@ -29,6 +29,16 @@ import { useTranslations } from "next-intl"
 import { useRouter, useSearchParams } from "next/navigation"
 import { ChevronDownIcon, PaletteIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Label } from "@/components/ui/label"
 import { useElementWidth } from "@/hooks/use-element-width"
@@ -193,6 +203,7 @@ export function AppearanceSection() {
   // Lazy init: one store per mounted section, so tests can't leak into
   // each other the way a module singleton would.
   const [previewStore] = useState(createPreviewDraftStore)
+  const [pendingPanel, setPendingPanel] = useState<AppearancePanelId | null>(null)
 
   const pluginsAvailable = usePluginSlotHasExtensions("settings.appearance")
   const activePanel = resolveAppearancePanel(
@@ -209,10 +220,27 @@ export function AppearanceSection() {
     if (bodyRef.current) bodyRef.current.scrollTop = 0
   }, [activePanel])
 
-  const onSelect = (id: AppearancePanelId) => {
+  const navigateToPanel = (id: AppearancePanelId) => {
     const next = new URLSearchParams(searchParams.toString())
     next.set(APPEARANCE_TAB_PARAM, id)
     router.replace(`?${next.toString()}`, { scroll: false })
+  }
+
+  const onSelect = (id: AppearancePanelId) => {
+    if (id === activePanel) return
+    if (previewStore.hasDirtyDraft()) {
+      setPendingPanel(id)
+      return
+    }
+    navigateToPanel(id)
+  }
+
+  const confirmDiscardAndSwitch = () => {
+    const target = pendingPanel
+    setPendingPanel(null)
+    if (!target) return
+    previewStore.clearDirty()
+    navigateToPanel(target)
   }
 
   const navNode = (
@@ -268,6 +296,26 @@ export function AppearanceSection() {
           </div>
         </SettingsMasterDetail>
       </div>
+
+      <AlertDialog
+        open={pendingPanel !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingPanel(null)
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("unsaved.title")}</AlertDialogTitle>
+            <AlertDialogDescription>{t("unsaved.body")}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("unsaved.cancel")}</AlertDialogCancel>
+            <AlertDialogAction onClick={confirmDiscardAndSwitch}>
+              {t("unsaved.discard")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </AppearancePreviewDraftProvider>
   )
 }

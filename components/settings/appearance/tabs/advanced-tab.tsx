@@ -23,6 +23,7 @@ import { useSettingsStore } from "@/stores/settings"
 import { sanitizeUserCss } from "@/lib/appearance"
 import type { CustomCssScope } from "@/types/appearance"
 import { MonacoLinkCard } from "../components/monaco-link-card"
+import { useAppearanceDirtyGuard } from "../preview-draft-context"
 
 export function AdvancedTab() {
   const t = useTranslations("settings.appearance.advanced")
@@ -48,6 +49,8 @@ export function AdvancedTab() {
     setPersistedSeed(persistedCss)
     setDraft(persistedCss)
   }
+
+  useAppearanceDirtyGuard("advanced", draft !== persistedCss)
 
   const handleSave = async () => {
     const sanitized = sanitizeUserCss(draft)

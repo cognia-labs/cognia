@@ -285,11 +285,15 @@
     "activateButton": "应用",
     "audit": {
       "allPass": "对比度：全部通过",
+      "autoFix": "自动修复",
+      "autoFixAndSave": "自动修复并保存",
+      "autoFixedToast": "已调整 {count} 个前景色以符合 WCAG {target}",
       "cancel": "取消",
-      "failuresBothVariants": "两个变体共 {count} 处未通过 WCAG AA（共检查 {total} 组）",
+      "disabled": "对比度检查已关闭",
+      "failuresBothVariants": "两个变体共 {count} 处未通过 WCAG {target}（共检查 {total} 组）",
       "lowContrast": "对比度不足",
       "saveAnyway": "仍然保存",
-      "saveWarningBody": "浅色与深色变体共有 {count} 组配色未通过 WCAG AA 对比度检查。仍要保存吗？",
+      "saveWarningBody": "浅色与深色变体共有 {count} 组配色未通过 WCAG {target} 对比度检查。仍要保存吗？",
       "saveWarningTitle": "对比度不足的主题"
     },
     "deactivateButton": "改用配色预设",
@@ -424,15 +428,36 @@
     "confirm": {
       "body": "将用导入的主题、字体、颜色和自定义 CSS 替换当前设置（共 {count, plural, other {# 项}}）。已上传的壁纸会保留。",
       "cancel": "取消",
+      "changesSummary": "将变更 {changed, plural, other {# 项设置}}",
       "confirm": "应用",
-      "title": "应用导入的外观？"
+      "customCssWarning": "包含已启用的自定义 CSS，导入后将立即生效。",
+      "noChanges": "导入的所有配置项与当前设置相同。",
+      "title": "应用导入的外观？",
+      "unchangedCount": "{count, plural, other {# 项无变化}}"
     },
     "export": "导出",
+    "exportDialogDescription": "选择要包含在导出文件中的外观配置范围。",
+    "exportDialogTitle": "导出外观配置",
+    "exportDownload": "下载 JSON",
     "exportFailed": "外观导出失败：{message}",
+    "exportIncludeLocation": "包含日出日落经纬度坐标",
+    "exportIncludeLocationHint": "默认关闭，避免分享配置文件时泄露地理位置。",
+    "exportNoScopes": "请至少选择一个导出分类。",
     "exportSuccess": "外观已导出。",
     "import": "导入",
     "importInvalid": "无法读取该文件：{message}",
-    "importSuccess": "已应用 {count, plural, other {# 项外观设置}}。"
+    "importSuccess": "已应用 {count, plural, other {# 项外观设置}}。",
+    "scopes": {
+      "a11y": "辅助功能与动效",
+      "autoMode": "自动浅深切换规则",
+      "customCss": "自定义 CSS",
+      "editor": "编辑器主题联动",
+      "language": "语言偏好",
+      "layout": "风格、布局与排版",
+      "theme": "主题、强调色与自定义主题"
+    },
+    "undo": "撤销",
+    "undoSuccess": "已撤销本次导入的外观改动。"
   },
   "languageLabel": "语言",
   "languageSystem": "跟随系统",
@@ -853,12 +878,22 @@
   },
   "themeLabel": "主题",
   "themePack": {
+    "active": "使用中",
     "apply": "应用",
+    "applyPartial": "已部分应用主题包「{name}」（已应用 {applied} 项；已跳过：{skipped}）。",
+    "applySkippedAll": "未能应用主题包「{name}」（已跳过：{skipped}）。",
+    "applySuccess": "已应用主题包「{name}」。",
     "description": "插件贡献的一键套装——主题、字体、壁纸、密度、圆角与动效一起应用。",
     "empty": "暂无可用主题包。启用一个贡献 themePacks 的插件后会显示在这里。",
     "title": "主题包"
   },
   "title": "外观",
+  "unsaved": {
+    "body": "当前面板还有未保存的草稿，切换面板将丢弃这些修改。",
+    "cancel": "继续编辑",
+    "discard": "放弃并切换",
+    "title": "放弃未保存的改动？"
+  },
   "typographyPanel": {
     "fontsTitle": "字体排版",
     "layoutTitle": "布局与密度"
@@ -913,6 +948,14 @@
     },
     "browse": "浏览文件",
     "cancelButton": "取消",
+    "conflict": {
+      "bodyDifferent": "已存在来自相同文件名或路径的主题「{name}」，且配色不同。要覆盖现有主题，还是导入为新副本？",
+      "bodyEdited": "主题「{name}」在导入后已被本地修改。要覆盖你的修改，还是另存为新副本？",
+      "copySuffix": "{name}（导入副本）",
+      "importCopy": "导入为副本",
+      "overwrite": "覆盖现有主题",
+      "title": "检测到已有导入主题"
+    },
     "deactivateButton": "使用预设",
     "description": "拖入 VSCode 配色 JSON 或 .vsix 包。仅读取颜色 token，扩展代码会被忽略。",
     "disablePlugin": {
@@ -922,6 +965,7 @@
       "title": "禁用插件？"
     },
     "drop": "拖入 .json 或 .vsix 文件",
+    "errorNoColors": "该文件不包含可映射的 VSCode 主题颜色。",
     "errorParse": "无法解析主题文件。",
     "errorTitle": "导入失败",
     "errorVsix": "无法读取 .vsix 包。",
@@ -938,6 +982,7 @@
     "manifestTitle": "已从 VSCode 导入",
     "menu": {
       "aria": "{name} 操作菜单",
+      "deactivate": "取消应用",
       "delete": "删除导入",
       "disablePlugin": "禁用来源插件",
       "editCopy": "编辑副本",
