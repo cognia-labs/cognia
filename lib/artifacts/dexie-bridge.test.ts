@@ -37,6 +37,7 @@ const fakeTable = () => {
           }
           return 0
         }),
+        toArray: jest.fn(async () => records.filter((r) => r[field] === value)),
       })),
     })),
   }
@@ -117,6 +118,18 @@ jest.mock("@cognia/logging", () => ({
       error: jest.fn(),
       debug: jest.fn(),
     },
+    store: {
+      warn: (...a: unknown[]) => warn(...a),
+      info: jest.fn(),
+      error: jest.fn(),
+      debug: jest.fn(),
+    },
+    app: {
+      warn: jest.fn(),
+      info: jest.fn(),
+      error: jest.fn(),
+      debug: jest.fn(),
+    },
   },
 }))
 
@@ -125,6 +138,7 @@ import {
   ARTIFACT_SYNC_DEBOUNCE_MS,
   __resetArtifactDexieBridgeForTesting,
   diffArtifactMirror,
+  loadArtifactVersions,
   startArtifactDexieBridge,
 } from "./dexie-bridge"
 import { flushPendingAccountWrites } from "@/lib/accounts/pending-write-flush"
@@ -229,6 +243,8 @@ describe("account write flush", () => {
       await settle()
       expect(Object.keys(artifactStore.getState().artifacts).sort()).toEqual(["a", "c"])
       expect(artifactStore.getState().artifacts.a.content).toBe("latest edit")
+      expect(artifactVersionsTable.toArray).not.toHaveBeenCalled()
+      await loadArtifactVersions("a")
       expect(artifactStore.getState().artifactVersions.a.map((entry) => entry.id)).toEqual(["v-a"])
       expect(artifactVersionsTable.records.map((entry) => entry.id)).toEqual(["v-a"])
     }
@@ -843,9 +859,53 @@ describe("startArtifactDexieBridge", () => {
     await settle()
 
     expect(artifactStore.getState().artifacts.a.content).toBe("from-dexie")
-    expect(artifactStore.getState().artifactVersions.a).toHaveLength(1)
+    // Versions stay unloaded on boot until explicitly requested per artifact.
+    expect(artifactVersionsTable.toArray).not.toHaveBeenCalled()
+    expect(artifactStore.getState().artifactVersions.a).toBeUndefined()
     // Priming: the rows it just read must not be written straight back.
     expect(artifactsTable.bulkPut).not.toHaveBeenCalled()
+
+    await loadArtifactVersions("a")
+    expect(artifactStore.getState().artifactVersions.a).toHaveLength(1)
+    jest.advanceTimersByTime(ARTIFACT_SYNC_DEBOUNCE_MS)
+    await settle()
+    expect(artifactVersionsTable.bulkPut).not.toHaveBeenCalled()
+  })
+
+  it("preserves unloaded artifact versions across edits and merges new versions lazily", async () => {
+    artifactsTable.records.push({
+      id: "a",
+      sessionId: "s_1",
+      messageId: "m_1",
+      type: "code",
+      title: "a",
+      content: "v1",
+      version: 1,
+      createdAt: 1,
+      updatedAt: 2,
+    })
+    artifactVersionsTable.records.push(
+      { id: "v1", artifactId: "a", content: "v1", version: 1, createdAt: 1 },
+      { id: "v-other", artifactId: "b", content: "other", version: 1, createdAt: 1 }
+    )
+
+    startArtifactDexieBridge()
+    await settle()
+
+    // Edit artifact a and add v2 while v1 is still unloaded on disk.
+    artifactStore.setState({
+      artifacts: { a: artifact("a", { content: "v2", version: 2 }) },
+      artifactVersions: { a: [version("v2", "a", 2)] },
+    })
+    jest.advanceTimersByTime(ARTIFACT_SYNC_DEBOUNCE_MS)
+    await settle()
+    expect(artifactVersionsTable.bulkDelete).not.toHaveBeenCalled()
+    expect(artifactVersionsTable.records.map((r) => r.id).sort()).toEqual(["v-other", "v1", "v2"])
+
+    // Lazy load merges disk v1 + memory v2 for artifact a only.
+    const loaded = await loadArtifactVersions("a")
+    expect(loaded.map((v) => v.id)).toEqual(["v1", "v2"])
+    expect(artifactStore.getState().artifactVersions.b).toBeUndefined()
   })
 
   it("lets memory win over a stale row", async () => {

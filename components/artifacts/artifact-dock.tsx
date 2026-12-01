@@ -48,7 +48,6 @@ import { useContextWorkbenchInstanceId } from "@/hooks/context-workbench/use-con
 import { resolveContextCapabilities } from "@/lib/context-workbench/capabilities"
 import { useContextCommentBadge } from "@/hooks/context-workbench/use-context-comment-badge"
 import { useProjectStore } from "@/stores/project/project-store"
-import type { UIMessage } from "ai"
 import { useLiveQuery } from "dexie-react-hooks"
 import { useClientLiveQuery } from "@/hooks/data/use-client-live-query"
 import {
@@ -58,7 +57,7 @@ import {
 import { getSession } from "@/lib/db/sessions"
 import { countPendingSessionRunLearningProposals } from "@/lib/db/run-retrospectives"
 import { useSessionResourceChanges } from "@/hooks/chat/use-session-resource-changes"
-import { collectSessionSources } from "@/lib/chat/session-sources"
+import { countSessionSources } from "@/lib/chat/session-sources"
 
 /**
  * The activity that carries the dock's unread dot, per surface.
@@ -254,23 +253,6 @@ const EMPTY_PANEL_IDS: string[] = []
  * panel in its place and the desktop finds it again.
  */
 const SHEET_RETAINED_PANEL_IDS: readonly string[] = [NEW_TAB_PANEL_ID]
-const SOURCE_COUNT_LABELS = { document: "", file: "" }
-
-/**
- * Source counts per message list. A store selector re-runs on every chat-store
- * write — other sessions streaming included — so the walk is cached on the
- * list's identity and only redone when this conversation's messages change.
- */
-const sourceCountByMessages = new WeakMap<readonly UIMessage[], number>()
-
-function countSessionSources(messages: readonly UIMessage[] | undefined): number {
-  if (!messages || messages.length === 0) return 0
-  const cached = sourceCountByMessages.get(messages)
-  if (cached !== undefined) return cached
-  const count = collectSessionSources(messages as UIMessage[], SOURCE_COUNT_LABELS).length
-  sourceCountByMessages.set(messages, count)
-  return count
-}
 
 /**
  * Set by the Sheet host (`<ArtifactPanel />`). `panelMode` is the host's own
@@ -600,21 +582,23 @@ export function SessionContextWorkbench({
   const hasArtifactTabs = useOpenArtifactTabs(showSingleArtifactTab).length > 0
   const pendingRunLearningCount = useLiveQuery(
     () =>
-      activeSessionId
+      !inBackground && activeSessionId
         ? countPendingSessionRunLearningProposals(activeSessionId)
         : Promise.resolve(0),
-    [activeSessionId],
+    [activeSessionId, inBackground],
     0
   )
   // The rail badges read the same walks as the session summary card, so the
   // numbers on the card and on the rail never disagree. Selected as the count,
-  // not as the message list: this component renders the whole workbench, and
-  // subscribing it to the transcript re-rendered every panel body on each
-  // streamed token for a number that changes a few times per conversation.
+  // not as the message list, and paused while concealed behind an artifact tab
+  // (its badges are hidden while `ArtifactContextWorkbench` owns the screen).
   const sourceCount = useChatStore((state) =>
-    activeSessionId ? countSessionSources(state.sessions[activeSessionId]?.messages) : 0
+    !inBackground && activeSessionId
+      ? countSessionSources(state.sessions[activeSessionId]?.messages)
+      : 0
   )
-  const uncommittedChangeCount = useSessionResourceChanges(activeSessionId).totals.files
+  const uncommittedChangeCount = useSessionResourceChanges(inBackground ? null : activeSessionId)
+    .totals.files
 
   const panels = useSessionSurfacePanels({
     activeSessionId,

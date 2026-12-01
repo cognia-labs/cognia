@@ -12,7 +12,7 @@
  * can show a placeholder in the spot the artifact is about to land.
  */
 
-import { useMemo } from "react"
+import { useCallback, useMemo } from "react"
 import type { UIMessage } from "ai"
 import { useChatStore } from "@/stores/chat"
 import { useSettingsStore } from "@/stores/settings"
@@ -33,17 +33,23 @@ import {
  */
 function assistantText(message: UIMessage | undefined): string {
   if (!message || message.role !== "assistant") return ""
-  return message.parts
-    .map((part) => {
-      const candidate = part as { type?: string; text?: string }
-      return candidate.type === "text" && typeof candidate.text === "string" ? candidate.text : ""
-    })
-    .filter(Boolean)
-    .join("\n")
+  let text = ""
+  for (const part of message.parts) {
+    const candidate = part as { type?: string; text?: string }
+    if (candidate.type === "text" && typeof candidate.text === "string" && candidate.text) {
+      text = text ? `${text}\n${candidate.text}` : candidate.text
+    }
+  }
+  return text
 }
 
-/** Stable empty reference — a fresh array per render would re-trigger the memo. */
-const NO_MESSAGES: UIMessage[] = []
+/** O(1) trailing scan — avoids copying and reversing the entire message list every frame. */
+function findLastAssistantMessage(messages: readonly UIMessage[]): UIMessage | undefined {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.role === "assistant") return messages[i]
+  }
+  return undefined
+}
 
 /**
  * @param sessionId Which conversation to detect for. Omitted means the focused
@@ -57,42 +63,51 @@ const NO_MESSAGES: UIMessage[] = []
  * nowhere. Reads the named session's own slice instead — with the projection
  * preferred for the focused one, whose slice is materialised lazily and can
  * still be missing while `messages` is live.
+ *
+ * Selects a primitive identity key (`type\0language\0title`) from the chat store
+ * so subsequent streamed tokens inside the same open fence do not re-render
+ * subscribers (e.g. `ArtifactList`) at 60fps.
  */
 export function useStreamingArtifact(sessionId?: string): StreamingArtifact | null {
-  const status = useChatStore((state) =>
-    !sessionId || sessionId === state.activeSessionId
-      ? state.status
-      : (state.sessions[sessionId]?.status ?? "idle")
-  )
-  const messages = useChatStore((state) =>
-    !sessionId || sessionId === state.activeSessionId
-      ? state.messages
-      : (state.sessions[sessionId]?.messages ?? NO_MESSAGES)
-  )
   const artifacts = useSettingsStore((state) => state.settings?.artifacts)
+  const autoCreate = artifacts?.autoCreate
+  const agentAuthoring = artifacts?.agentAuthoring
+  const minLines = artifacts?.minLines
+  const enabledTypes = artifacts?.enabledTypes
 
-  return useMemo(() => {
-    if (status !== "streaming") return null
-    // Honour the same opt-out auto-creation honours, so the placeholder never
-    // promises an artifact the turn-complete handler will decline to create.
-    if (artifacts?.autoCreate === false || artifacts?.agentAuthoring === false) return null
-
-    const lastAssistant = [...messages].reverse().find((message) => message.role === "assistant")
-    const text = assistantText(lastAssistant)
-    if (!text) return null
-
-    return detectStreamingArtifact(text, {
+  const detectionConfig = useMemo(
+    () => ({
       ...DEFAULT_DETECTION_CONFIG,
       autoCreate: true,
-      minLines: artifacts?.minLines ?? DEFAULT_DETECTION_CONFIG.minLines,
-      enabledTypes: artifacts?.enabledTypes ?? DEFAULT_DETECTION_CONFIG.enabledTypes,
-    })
-  }, [
-    artifacts?.agentAuthoring,
-    artifacts?.autoCreate,
-    artifacts?.enabledTypes,
-    artifacts?.minLines,
-    messages,
-    status,
-  ])
+      minLines: minLines ?? DEFAULT_DETECTION_CONFIG.minLines,
+      enabledTypes: enabledTypes ?? DEFAULT_DETECTION_CONFIG.enabledTypes,
+    }),
+    [enabledTypes, minLines]
+  )
+
+  const detectFromState = useCallback(
+    (state: ReturnType<typeof useChatStore.getState>): StreamingArtifact | null => {
+      if (autoCreate === false || agentAuthoring === false) return null
+      const isFocused = !sessionId || sessionId === state.activeSessionId
+      const status = isFocused ? state.status : (state.sessions[sessionId]?.status ?? "idle")
+      if (status !== "streaming") return null
+      const messages = isFocused ? state.messages : state.sessions[sessionId]?.messages
+      if (!messages || messages.length === 0) return null
+      const lastAssistant = findLastAssistantMessage(messages)
+      const text = assistantText(lastAssistant)
+      if (!text || !text.includes("```")) return null
+      return detectStreamingArtifact(text, detectionConfig)
+    },
+    [agentAuthoring, autoCreate, detectionConfig, sessionId]
+  )
+
+  const identityKey = useChatStore((state) => {
+    const detected = detectFromState(state)
+    return detected ? `${detected.type}\0${detected.language ?? ""}\0${detected.title}` : null
+  })
+
+  return useMemo(() => {
+    if (!identityKey) return null
+    return detectFromState(useChatStore.getState())
+  }, [detectFromState, identityKey])
 }

@@ -284,3 +284,23 @@ it("opens classified source rows in their owning session and other URLs in the e
   expect(take).toHaveBeenCalled()
   window.removeEventListener("cognia:browser:open-url", take)
 })
+
+it("virtualizes large source lists at and above the 40-row threshold", () => {
+  const manyMessages: UIMessage[] = [
+    {
+      id: "bulk-sources",
+      role: "assistant",
+      parts: Array.from({ length: 45 }, (_, index) => ({
+        type: "source-url" as const,
+        sourceId: `src-${index}`,
+        url: `https://example.com/doc-${index}`,
+        title: `Source ${index}`,
+      })),
+    },
+  ]
+  render(<SessionSourcesPanel messages={manyMessages} sessionId="s1" />)
+  expect(screen.getByTestId("session-sources-virtualized")).toBeInTheDocument()
+  const rows = screen.getAllByTestId("session-source-row")
+  expect(rows.length).toBeGreaterThan(0)
+  expect(rows.length).toBeLessThan(45)
+})

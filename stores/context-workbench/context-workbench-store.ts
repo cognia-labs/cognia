@@ -1,7 +1,7 @@
 import { createStore } from "zustand/vanilla"
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
-import { persistLocalStorage } from "@/stores/persist-storage"
+import { persistCoalescedLocalStorage } from "@/stores/persist-storage"
 import type { ContextPanelMode, ContextWorkbenchMode } from "@/types/context-workbench"
 
 export interface ContextWorkbenchLayout {
@@ -436,12 +436,11 @@ function stateCreator(
     navigatePanel: (scopeKey, panelId, preferredMode = "narrow") =>
       reveal(scopeKey, panelId, preferredMode, false, true),
     reconcilePanels: (scopeKey, availablePanelIds, fallbackPanelId) =>
-      set((state) => ({
-        availablePanelIds: sameIds(state.availablePanelIds[scopeKey], availablePanelIds)
-          ? state.availablePanelIds
-          : { ...state.availablePanelIds, [scopeKey]: [...availablePanelIds] },
-        layouts: updateLayout(state.layouts, scopeKey, (layout) => {
-          const available = new Set(availablePanelIds)
+      set((state) => {
+        const availableUnchanged = sameIds(state.availablePanelIds[scopeKey], availablePanelIds)
+        const existingLayout = state.layouts[scopeKey]
+        const available = new Set(availablePanelIds)
+        const computeNext = (layout: ContextWorkbenchLayout) => {
           const activePanelId =
             layout.activePanelId && available.has(layout.activePanelId)
               ? layout.activePanelId
@@ -449,41 +448,60 @@ function stateCreator(
                 ? fallbackPanelId
                 : (availablePanelIds[0] ?? null)
           const activeChanged = activePanelId !== layout.activePanelId
+          const pendingPanelIds = layout.pendingPanelIds.filter(
+            (panelId) => available.has(panelId) && panelId !== activePanelId
+          )
+          const splitPanelId =
+            layout.splitPanelId &&
+            available.has(layout.splitPanelId) &&
+            layout.splitPanelId !== activePanelId
+              ? layout.splitPanelId
+              : null
+          const width =
+            activeChanged && activePanelId
+              ? (layout.panelWidths[activePanelId] ?? layout.width)
+              : layout.width
+          const userPinned = activeChanged ? false : layout.userPinned
           return {
-            ...layout,
             activePanelId,
-            // The other route by which a different panel ends up in front: the
-            // one that was showing is gone (plugin disabled, capability lost)
-            // and the fallback takes over. Gated on `activeChanged` so the
-            // reconcile that runs on every mount stays a no-op for the width.
-            width:
-              activeChanged && activePanelId
-                ? (layout.panelWidths[activePanelId] ?? layout.width)
-                : layout.width,
-            userPinned: activeChanged ? false : layout.userPinned,
-            // Deliberately does NOT touch `activatedPanelIds`. That list also
-            // decides whether a panel's next activation is a `first` or a
-            // `restore`, so seeding it here would rob a fresh scope's default
-            // panel of its `onFirstActivate`. Mounting the active panel is the
-            // renderer's job instead — see the mount gate in ContextWorkbench.
-            pendingPanelIds: layout.pendingPanelIds.filter(
-              (panelId) => available.has(panelId) && panelId !== activePanelId
-            ),
-            // Computed against the *new* `activePanelId`, not the old one, so
-            // the fallback promotion above cannot leave the same panel in both
-            // panes. Covers the three ways a split goes stale: its panel stopped
-            // resolving (plugin disabled, capability or permission lost), it was
-            // never available to begin with, and the promotion just collided
-            // with it.
-            splitPanelId:
-              layout.splitPanelId &&
-              available.has(layout.splitPanelId) &&
-              layout.splitPanelId !== activePanelId
-                ? layout.splitPanelId
-                : null,
+            pendingPanelIds,
+            splitPanelId,
+            width,
+            userPinned,
           }
-        }),
-      })),
+        }
+
+        // Bail out completely when nothing changed so mount/reconcile passes do
+        // not mutate `lastUsedAt`, re-prune 200 scopes, or flush localStorage.
+        if (existingLayout) {
+          const next = computeNext(existingLayout)
+          const layoutUnchanged =
+            next.activePanelId === existingLayout.activePanelId &&
+            next.width === existingLayout.width &&
+            next.userPinned === existingLayout.userPinned &&
+            next.splitPanelId === existingLayout.splitPanelId &&
+            sameIds(existingLayout.pendingPanelIds, next.pendingPanelIds)
+          if (layoutUnchanged && availableUnchanged) return state
+          if (layoutUnchanged) {
+            return {
+              availablePanelIds: {
+                ...state.availablePanelIds,
+                [scopeKey]: [...availablePanelIds],
+              },
+            }
+          }
+        }
+
+        return {
+          availablePanelIds: availableUnchanged
+            ? state.availablePanelIds
+            : { ...state.availablePanelIds, [scopeKey]: [...availablePanelIds] },
+          layouts: updateLayout(state.layouts, scopeKey, (layout) => ({
+            ...layout,
+            ...computeNext(layout),
+          })),
+        }
+      }),
     markPanelActivated: (scopeKey, panelId) =>
       set((state) =>
         state.layouts[scopeKey]?.activatedPanelIds.includes(panelId)
@@ -513,10 +531,18 @@ function stateCreator(
         })),
       })),
     setWidth: (scopeKey, width, panelId) =>
-      set((state) => ({
-        layouts: updateLayout(state.layouts, scopeKey, (layout) => {
-          const clamped = clampWidth(width)
-          return {
+      set((state) => {
+        const clamped = clampWidth(width)
+        const existing = state.layouts[scopeKey]
+        if (
+          existing &&
+          existing.width === clamped &&
+          (!panelId || existing.panelWidths[panelId] === clamped)
+        ) {
+          return state
+        }
+        return {
+          layouts: updateLayout(state.layouts, scopeKey, (layout) => ({
             ...layout,
             width: clamped,
             // The clamped value, not the raw one: what gets restored later has
@@ -525,9 +551,9 @@ function stateCreator(
             panelWidths: panelId
               ? { ...layout.panelWidths, [panelId]: clamped }
               : layout.panelWidths,
-          }
-        }),
-      })),
+          })),
+        }
+      }),
     setUserPinned: (scopeKey, userPinned) =>
       set((state) => ({
         layouts: updateLayout(state.layouts, scopeKey, (layout) => ({ ...layout, userPinned })),
@@ -606,10 +632,12 @@ export function createContextWorkbenchStoreForTesting() {
 export const useContextWorkbenchStore = create<ContextWorkbenchState>()(
   persist(stateCreator, {
     name: "cognia-context-workbench-v1",
-    storage: persistLocalStorage(),
+    storage: persistCoalescedLocalStorage(),
     version: 3,
     partialize: (state) => ({
-      layouts: withoutTakeoverModes(pruneContextWorkbenchLayouts(state.layouts)),
+      // `updateLayout` and `merge` already prune and normalize `state.layouts`;
+      // avoid sorting 200 scopes a second time on every write.
+      layouts: withoutTakeoverModes(state.layouts),
       sessionOverrides: state.sessionOverrides,
       navigationStyle: state.navigationStyle,
     }),

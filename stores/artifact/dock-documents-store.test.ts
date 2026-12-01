@@ -6,6 +6,7 @@ import {
   type DockDocumentTab,
 } from "./dock-documents-store"
 import { registerDocsProvider } from "@/lib/docs-providers/registry"
+import { flushPendingPersistWrites } from "@/stores/persist-storage"
 
 const tab = (id = "d1"): DockDocumentTab => ({
   id,
@@ -102,6 +103,7 @@ it("restores a namespaced saved snapshot even while its plugin is unavailable, w
 
 it("drops ephemeral tabs and all authority/body fields from durable descriptors", () => {
   useDockDocumentsStore.getState().put("s", tab())
+  flushPendingPersistWrites()
   expect(JSON.parse(localStorage.getItem("cognia-dock-documents-v1")!).state.bySession).toEqual({})
   useDockDocumentsStore.getState().put("s", {
     ...tab("sent"),
@@ -110,6 +112,7 @@ it("drops ephemeral tabs and all authority/body fields from durable descriptors"
     authorizationEpoch: "epoch",
     text: "private body",
   } as DockDocumentTab)
+  flushPendingPersistWrites()
   const saved = localStorage.getItem("cognia-dock-documents-v1")!
   expect(saved).toContain('"assetId":"a"')
   for (const secret of ["secret-account", "epoch", "private body"])
@@ -175,6 +178,7 @@ it("prunes at 30 days and 200 sessions", () => {
   expect(result.old).toBeUndefined()
 })
 it("keeps runtime actions callable after hydrating whitelisted descriptors", async () => {
+  flushPendingPersistWrites()
   localStorage.setItem(
     "cognia-dock-documents-v1",
     JSON.stringify({

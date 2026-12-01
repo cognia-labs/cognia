@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 
-import { renderHook } from "@testing-library/react"
+import { act, renderHook } from "@testing-library/react"
 import type { UIMessage } from "ai"
 import { useStreamingArtifact } from "./use-streaming-artifact"
 import { useChatStore } from "@/stores/chat"
@@ -148,5 +148,27 @@ describe("useStreamingArtifact", () => {
     useChatStore.setState({ messages: [assistant(OPEN_BLOCK + "\n```\ndone")] })
     const { result } = renderHook(() => useStreamingArtifact("s1"))
     expect(result.current).toBeNull()
+  })
+
+  it("does not re-render across streaming chunks inside the same open fence", () => {
+    let renders = 0
+    const { result } = renderHook(() => {
+      renders += 1
+      return useStreamingArtifact("s1")
+    })
+    const initialResult = result.current
+    expect(initialResult).not.toBeNull()
+    expect(renders).toBe(1)
+
+    for (let chunk = 0; chunk < 20; chunk += 1) {
+      act(() => {
+        useChatStore.setState({
+          messages: [assistant(`${OPEN_BLOCK}\nprint("chunk-${chunk}")`)],
+        })
+      })
+    }
+
+    expect(renders).toBe(1)
+    expect(result.current).toBe(initialResult)
   })
 })

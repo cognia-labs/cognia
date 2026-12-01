@@ -34,7 +34,7 @@
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
 
-import { persistLocalStorage } from "@/stores/persist-storage"
+import { persistCoalescedLocalStorage } from "@/stores/persist-storage"
 import { pruneByLastUsed } from "@/stores/context-workbench/context-workbench-store"
 import { isBrowserErrorUrl } from "@/lib/browser/protocol"
 import { isSandboxPreviewBootstrapUrl } from "@/lib/security/redact-credentials"
@@ -417,11 +417,13 @@ export const useDockTabsStore = create<DockTabsState>()(
     }),
     {
       name: "cognia-dock-tabs-v1",
-      storage: persistLocalStorage(),
+      storage: persistCoalescedLocalStorage(),
       version: 2,
       partialize: (state) => ({
+        // `touch` and `merge` already enforce `pruneByLastUsed`; avoid re-sorting
+        // the entire 200-session map a second time on every write.
         bySession: Object.fromEntries(
-          Object.entries(pruneByLastUsed(state.bySession)).map(([id, entry]) => [
+          Object.entries(state.bySession).map(([id, entry]) => [
             id,
             {
               ...entry,

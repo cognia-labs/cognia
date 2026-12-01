@@ -111,10 +111,81 @@ function serializedChars(value: unknown): number {
   }
 }
 
+interface MessageCharTotals {
+  role: UIMessage["role"]
+  parts: UIMessage["parts"]
+  userMessages: number
+  assistantMessages: number
+  mentionedFiles: number
+  toolOutputs: number
+  thinking: number
+  taskCoordination: number
+}
+
+const messageCharTotalsCache = new WeakMap<UIMessage, MessageCharTotals>()
+
+function totalsForMessage(message: UIMessage): MessageCharTotals {
+  const cached = messageCharTotalsCache.get(message)
+  if (cached && cached.parts === message.parts && cached.role === message.role) {
+    return cached
+  }
+
+  let userMessages = 0
+  let assistantMessages = 0
+  let mentionedFiles = 0
+  let toolOutputs = 0
+  let thinking = 0
+  let taskCoordination = 0
+
+  for (const part of partsOf(message)) {
+    if (part.type === "text" && typeof part.text === "string") {
+      if (message.role === "user") {
+        userMessages += part.text.length
+        // @-mentioned paths inflate context with file contents the SDK injects;
+        // approximate their weight from the mention tokens in the message.
+        for (const m of part.text.match(/@\S+/g) ?? []) mentionedFiles += m.length
+      } else if (message.role === "assistant") {
+        // The model's own replies are resent every turn like any other history.
+        assistantMessages += part.text.length
+      }
+      continue
+    }
+    if (part.type === "reasoning" && typeof part.text === "string") {
+      thinking += part.text.length
+      continue
+    }
+    const tool = toolNameOf(part)
+    if (!tool) continue
+    const inputChars = serializedChars(part.input)
+    const outputChars = serializedChars(part.output) + serializedChars(part.errorText)
+    if (COORDINATION_TOOLS.has(tool)) {
+      taskCoordination += inputChars + outputChars
+    } else {
+      toolOutputs += inputChars + outputChars
+    }
+  }
+
+  const entry: MessageCharTotals = {
+    role: message.role,
+    parts: message.parts,
+    userMessages,
+    assistantMessages,
+    mentionedFiles,
+    toolOutputs,
+    thinking,
+    taskCoordination,
+  }
+  messageCharTotalsCache.set(message, entry)
+  return entry
+}
+
 /**
  * Break the transcript into per-source token estimates. `claude-md` /
  * system-prompt is intentionally absent — it isn't visible from the message
  * log (the SDK breakdown covers it on the authoritative path).
+ *
+ * Per-message character totals are cached in a `WeakMap<UIMessage, ...>` so
+ * streaming frames avoid re-serializing historical tool inputs and outputs.
  */
 export function buildContextSourceBreakdown(messages: UIMessage[]): ContextSourceBreakdown {
   let userMessages = 0
@@ -125,33 +196,13 @@ export function buildContextSourceBreakdown(messages: UIMessage[]): ContextSourc
   let taskCoordination = 0
 
   for (const message of messages) {
-    for (const part of partsOf(message)) {
-      if (part.type === "text" && typeof part.text === "string") {
-        if (message.role === "user") {
-          userMessages += part.text.length
-          // @-mentioned paths inflate context with file contents the SDK injects;
-          // approximate their weight from the mention tokens in the message.
-          for (const m of part.text.match(/@\S+/g) ?? []) mentionedFiles += m.length
-        } else if (message.role === "assistant") {
-          // The model's own replies are resent every turn like any other history.
-          assistantMessages += part.text.length
-        }
-        continue
-      }
-      if (part.type === "reasoning" && typeof part.text === "string") {
-        thinking += part.text.length
-        continue
-      }
-      const tool = toolNameOf(part)
-      if (!tool) continue
-      const inputChars = serializedChars(part.input)
-      const outputChars = serializedChars(part.output) + serializedChars(part.errorText)
-      if (COORDINATION_TOOLS.has(tool)) {
-        taskCoordination += inputChars + outputChars
-      } else {
-        toolOutputs += inputChars + outputChars
-      }
-    }
+    const totals = totalsForMessage(message)
+    userMessages += totals.userMessages
+    assistantMessages += totals.assistantMessages
+    mentionedFiles += totals.mentionedFiles
+    toolOutputs += totals.toolOutputs
+    thinking += totals.thinking
+    taskCoordination += totals.taskCoordination
   }
 
   const raw: Record<ContextSourceId, number> = {

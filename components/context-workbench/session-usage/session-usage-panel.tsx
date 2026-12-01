@@ -83,7 +83,8 @@ export interface SessionUsagePanelProps {
 
 export function SessionUsagePanel({ session, messages }: SessionUsagePanelProps) {
   const tJump = useTranslations("chat.jump")
-  const { report, loading } = useSessionReport(session.id, { title: session.title })
+  const reportMeta = useMemo(() => ({ title: session.title }), [session.title])
+  const { report, loading } = useSessionReport(session.id, reportMeta)
   const context = useSessionContextWindow({
     sessionId: session.id,
     messages,

@@ -8,7 +8,7 @@
 
 "use client"
 
-import { useState, useCallback, useEffect } from "react"
+import { useState, useCallback, useEffect, useMemo } from "react"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
 import { useActiveArtifactId } from "@/hooks/artifacts/use-session-artifacts"
 import { useChatStore } from "@/stores/chat"
@@ -50,14 +50,25 @@ export function useArtifactList({
   }, [artifactWorkspace.scope, currentSessionId, setArtifactWorkspaceScope, lockSessionScope])
 
   // `artifacts` and `artifactWorkspace` are subscribed store slices, so this
-  // recomputes whenever the backing collection or any workspace filter changes.
-  const sessionArtifacts = lockSessionScope
-    ? currentSessionId
-      ? getSessionArtifacts(currentSessionId)
-      : []
-    : !currentSessionId && artifactWorkspace.scope === "session"
-      ? []
-      : getArtifactsForWorkspace({ sessionId: currentSessionId })
+  // recomputes only when the backing collection or any workspace filter changes.
+  const sessionArtifacts = useMemo(() => {
+    if (lockSessionScope) {
+      return currentSessionId ? getSessionArtifacts(currentSessionId) : []
+    }
+    if (!currentSessionId && artifactWorkspace.scope === "session") {
+      return []
+    }
+    return getArtifactsForWorkspace({ sessionId: currentSessionId })
+    // `artifacts` and `artifactWorkspace` are read inside the store getters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    artifacts,
+    artifactWorkspace,
+    currentSessionId,
+    getArtifactsForWorkspace,
+    getSessionArtifacts,
+    lockSessionScope,
+  ])
 
   const setSearchQuery = useCallback(
     (searchQuery: string) => {

@@ -16,7 +16,7 @@
 
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
-import { persistLocalStorage } from "@/stores/persist-storage"
+import { persistCoalescedLocalStorage } from "@/stores/persist-storage"
 import {
   CONTEXT_WORKBENCH_DRAWER_DEFAULT_SNAP,
   CONTEXT_WORKBENCH_DRAWER_SNAP_POINTS,
@@ -295,6 +295,8 @@ export interface ArtifactDockLayoutState {
    * address by the time it first renders.
    */
   openBrowser: (url?: string) => void
+  /** Expand the dock and reveal a named session workbench panel (e.g. cloud-document). */
+  openSessionPanel: (panelId: string, mode?: ContextPanelMode) => void
   /** Reveal the active session's sidechat without carrying workspace state. */
   revealSidechat: () => void
   revealWorkspaceFile: (request: {
@@ -383,12 +385,6 @@ function nextRevealId(): string {
   return `workspace-reveal-${revealSequence}`
 }
 
-// Module-level debounce token shared across calls. Each `setDockSize` applies
-// the clamped value immediately (so the UI tracks the drag) and schedules a
-// single delayed `setState` that nudges the persist middleware to flush once
-// after the drag settles.
-let pendingFlush: ReturnType<typeof setTimeout> | null = null
-
 /**
  * Absolute floor for a *stored* width, well below the dock's real minimum.
  *
@@ -428,14 +424,9 @@ export const useArtifactDockLayoutStore = create<ArtifactDockLayoutState>()(
         })),
 
       setDockSize: (pct) => {
-        set({ dockSize: clampDockSize(pct) })
-        if (pendingFlush) clearTimeout(pendingFlush)
-        pendingFlush = setTimeout(() => {
-          pendingFlush = null
-          // Touch state again so the persist middleware writes the settled
-          // value exactly once after the drag stops.
-          set({ dockSize: get().dockSize })
-        }, ARTIFACT_DOCK_PERSIST_DEBOUNCE_MS)
+        const clamped = clampDockSize(pct)
+        if (clamped === get().dockSize) return
+        set({ dockSize: clamped })
       },
 
       // `dockCollapsed` and `mobileSheetOpen` are two renderings of one idea —
@@ -538,6 +529,16 @@ export const useArtifactDockLayoutStore = create<ArtifactDockLayoutState>()(
           workspaceRevealRequest: null,
           workspaceContext: null,
         })),
+      openSessionPanel: (panelId, mode = "wide") =>
+        set({
+          revealIntent: { panelId, mode },
+          dockCollapsed: false,
+          userDismissed: false,
+          unreadArtifact: false,
+          mobileSheetOpen: true,
+          workspaceRevealRequest: null,
+          workspaceContext: null,
+        }),
       revealSidechat: () =>
         set({
           revealIntent: { panelId: SIDECHAT_PANEL_ID, mode: "narrow" },
@@ -649,7 +650,10 @@ export const useArtifactDockLayoutStore = create<ArtifactDockLayoutState>()(
     }),
     {
       name: "cognia-artifact-dock-layout",
-      storage: persistLocalStorage(),
+      storage: persistCoalescedLocalStorage({
+        waitMs: ARTIFACT_DOCK_PERSIST_DEBOUNCE_MS,
+        maxWaitMs: 500,
+      }),
       version: 4,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any -- subset persistence
       partialize: (state): any => ({

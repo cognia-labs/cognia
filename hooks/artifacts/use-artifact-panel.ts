@@ -23,7 +23,10 @@ import { usePathname, useRouter } from "next/navigation"
 import { toast } from "sonner"
 import { useShallow } from "zustand/react/shallow"
 import { useFormatter, useTranslations } from "next-intl"
-import { useMediaQuery } from "@/hooks/ui"
+import { useBreakpoint } from "@/hooks/ui/use-breakpoint"
+import { useCompactLayout } from "@/hooks/ui/use-compact-layout"
+import { useContextWorkbenchStore } from "@/stores/context-workbench/context-workbench-store"
+import { useOptionalContextWorkbench } from "@/components/context-workbench/context-workbench"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
 import {
   isDraftConflicted,
@@ -99,14 +102,13 @@ export function useArtifactPanelState() {
   const router = useRouter()
   const pathname = usePathname()
 
-  // Store state - using useShallow for optimized subscriptions
-  const { artifacts, artifactWorkspace } = useArtifactStore(
-    useShallow((state) => ({
-      artifacts: state.artifacts,
-      artifactWorkspace: state.artifactWorkspace,
-    }))
-  )
   const activeArtifactId = useActiveArtifactId()
+  // Subscribe only to the active artifact rather than the entire `artifacts`,
+  // `artifactWorkspace`, and `canvasDocuments` maps (which are read on demand
+  // inside action callbacks).
+  const activeArtifact = useArtifactStore((state) =>
+    activeArtifactId ? (state.artifacts[activeArtifactId] ?? null) : null
+  )
   // Subscribe to only the active artifact's pending review — selecting the
   // whole `pendingReviews` map would re-render the panel whenever a proposal
   // lands/resolves on any *other* artifact.
@@ -131,15 +133,15 @@ export function useArtifactPanelState() {
     }))
   )
 
-  const canvasDocuments = useArtifactStore((state) => state.canvasDocuments)
-  const activeArtifact = activeArtifactId ? artifacts[activeArtifactId] : null
   const theme = useSettingsStore((state) => state.settings?.theme)
   const defaultPanelMode = useSettingsStore((state) => state.settings?.artifacts?.defaultPanelMode)
   const isPreviewable = activeArtifact ? canPreview(activeArtifact.type) : false
   const initialViewMode = defaultPanelMode === "preview" && isPreviewable ? "preview" : "code"
   const isDesktop = isTauri()
-  const isMobileViewport = useMediaQuery("(max-width: 639px)")
-  const isTabletViewport = useMediaQuery("(min-width: 640px) and (max-width: 1023px)")
+  const breakpoint = useBreakpoint()
+  const compact = useCompactLayout()
+  const isMobileViewport = compact || breakpoint === "mobile"
+  const isTabletViewport = !isMobileViewport && breakpoint === "tablet"
   // The unsaved edit buffer lives in its own store, keyed by artifact, so it
   // survives this panel leaving edit mode, the dock switching tabs, and the
   // panel being remounted (see `artifact-draft-store.ts`).
@@ -174,9 +176,19 @@ export function useArtifactPanelState() {
   const hasChanges = isDraftDirty(draft)
   /** The committed content moved on since this draft was started. */
   const draftConflict = isDraftConflicted(draft, activeArtifact?.content)
-  const [isFullscreen, setIsFullscreen] = useState(false)
+  const workbench = useOptionalContextWorkbench()
+  const [localFullscreen, setLocalFullscreen] = useState(false)
+  const preFocusModeRef = useRef<"narrow" | "wide">("narrow")
+  const isFullscreen = workbench ? workbench.layout.mode === "focus" : localFullscreen
   const [showVersionHistory, setShowVersionHistory] = useState(false)
   const [lastDownloadPath, setLastDownloadPath] = useState<string | null>(null)
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+    }
+  }, [])
 
   // A capture (the agent's `artifact_capture`, or an export that needs pixels)
   // can ask this panel to show its Preview. Leaving Edit for it is safe: the
@@ -215,6 +227,7 @@ export function useArtifactPanelState() {
         return null
       }
 
+      const artifactWorkspace = useArtifactStore.getState().artifactWorkspace
       return {
         scope: artifactWorkspace.scope,
         sessionId: artifactWorkspace.sessionId,
@@ -226,7 +239,7 @@ export function useArtifactPanelState() {
         workingRevisionUpdatedAt: activeArtifact.updatedAt,
       }
     },
-    [activeArtifact, artifactWorkspace]
+    [activeArtifact]
   )
 
   /** Mint a Canvas copy of the active artifact and open it. */
@@ -266,7 +279,7 @@ export function useArtifactPanelState() {
     const existingId = findCanvasDocumentForArtifact(
       activeArtifact.id,
       activeArtifact.metadata?.derivedFromCanvasDocumentId,
-      canvasDocuments
+      useArtifactStore.getState().canvasDocuments
     )
     if (existingId) {
       if (revealCanvasDocument(existingId)) {
@@ -297,7 +310,6 @@ export function useArtifactPanelState() {
   }, [
     activeArtifact,
     buildReturnContext,
-    canvasDocuments,
     createCanvasFromArtifact,
     pathname,
     router,
@@ -388,11 +400,22 @@ export function useArtifactPanelState() {
   )
 
   const toggleFullscreen = useCallback(() => {
-    setIsFullscreen((prev) => !prev)
-  }, [])
+    if (workbench) {
+      const currentMode = workbench.layout.mode
+      if (currentMode === "focus") {
+        useContextWorkbenchStore.getState().setMode(workbench.scopeKey, preFocusModeRef.current)
+      } else {
+        preFocusModeRef.current = currentMode === "wide" ? "wide" : "narrow"
+        useContextWorkbenchStore.getState().setMode(workbench.scopeKey, "focus")
+      }
+      return
+    }
+    setLocalFullscreen((prev) => !prev)
+  }, [workbench])
 
   const handleCopy = async () => {
-    if (activeArtifact) {
+    if (!activeArtifact) return
+    try {
       // Native clipboard first (mobile WebView often leaves navigator.clipboard
       // unavailable); fall back to the web API on Tauri/web where the native
       // plugin reports "unsupported".
@@ -401,7 +424,16 @@ export function useArtifactPanelState() {
         await navigator.clipboard.writeText(activeArtifact.content)
       }
       setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = setTimeout(() => {
+        copyTimerRef.current = null
+        setCopied(false)
+      }, 2000)
+    } catch (error) {
+      loggers.ui.warn("artifacts.copy.failed", {
+        artifactId: activeArtifact.id,
+        error: error instanceof Error ? error.message : String(error),
+      })
     }
   }
 

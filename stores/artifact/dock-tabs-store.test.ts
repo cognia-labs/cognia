@@ -17,6 +17,7 @@ import {
   CONTEXT_WORKBENCH_LAYOUT_LIMIT,
   CONTEXT_WORKBENCH_LAYOUT_MAX_AGE_MS,
 } from "@/stores/context-workbench/context-workbench-store"
+import { flushPendingPersistWrites } from "@/stores/persist-storage"
 
 it("parses document keys explicitly and preserves only present documents in stored order", () => {
   const doc = documentTabKey("d1")
@@ -85,6 +86,7 @@ describe("conversation routing memory", () => {
   })
 
   it.each([2])("discards review state persisted at version %s", async (version) => {
+    flushPendingPersistWrites()
     localStorage.setItem(
       "cognia-dock-tabs-v1",
       JSON.stringify({
@@ -110,8 +112,10 @@ describe("conversation routing memory", () => {
 })
 
 beforeEach(() => {
+  flushPendingPersistWrites()
   window.localStorage.clear()
   useDockTabsStore.setState({ bySession: {} })
+  flushPendingPersistWrites()
 })
 
 describe("tab keys", () => {
@@ -283,6 +287,7 @@ describe("persistence", () => {
     const url = "http://p-grant.localhost:42000/__cognia_bootstrap#capability-secret"
     useDockTabsStore.getState().addPageTab("s1", page("a", url))
     expect(selectActivePageTab(useDockTabsStore.getState(), "s1")?.url).toBe(url)
+    flushPendingPersistWrites()
     const saved = window.localStorage.getItem("cognia-dock-tabs-v1") ?? ""
     expect(saved).not.toContain("capability-secret")
     expect(saved).not.toContain("__cognia_bootstrap")
@@ -319,8 +324,10 @@ describe("persistence", () => {
   })
   it("remembers page tabs across a reload", async () => {
     useDockTabsStore.getState().addPageTab("s1", page("a", "http://localhost:3000/"))
+    flushPendingPersistWrites()
     const saved = window.localStorage.getItem("cognia-dock-tabs-v1")
     useDockTabsStore.setState({ bySession: {} })
+    flushPendingPersistWrites()
     window.localStorage.setItem("cognia-dock-tabs-v1", saved ?? "")
     await useDockTabsStore.persist.rehydrate()
     expect(selectActivePageTab(useDockTabsStore.getState(), "s1")).toEqual(
@@ -355,6 +362,7 @@ describe("persistence", () => {
       },
     })
     useDockTabsStore.getState().rememberDock("fresh", { open: false, dismissed: true })
+    flushPendingPersistWrites()
     const raw = JSON.parse(window.localStorage.getItem("cognia-dock-tabs-v1") ?? "{}") as {
       state: { bySession: Record<string, unknown> }
     }

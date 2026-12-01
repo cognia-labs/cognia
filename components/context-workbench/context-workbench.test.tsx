@@ -3411,4 +3411,88 @@ describe("ContextWorkbench — panels a host keeps without drawing (C06)", () =>
     expect(screen.getByTestId("review-body")).toBeInTheDocument()
     expect(useContextWorkbenchStore.getState().layouts[SCOPE]?.activePanelId).toBe("review")
   })
+
+  it("unmounts an ephemeral exclusiveSurface panel when the workbench is concealed", () => {
+    const mounted = jest.fn()
+    const unmounted = jest.fn()
+    const EphemeralSurface = () => {
+      useEffect(() => {
+        mounted()
+        return unmounted
+      }, [])
+      return <div data-testid="ephemeral-surface" />
+    }
+    const ephemeralPanels: ContextPanelDefinition[] = [
+      {
+        id: "sandbox-desktop",
+        activity: "sandbox",
+        labelKey: "contextWorkbench.panels.review",
+        appliesTo: () => true,
+        retention: "ephemeral",
+        exclusiveSurface: true,
+        renderer: EphemeralSurface,
+      },
+    ]
+    const scope = "test:ephemeral-concealed"
+    useContextWorkbenchStore.setState({
+      navigationStyle: "tabs",
+      layouts: {
+        [scope]: {
+          mode: "narrow",
+          width: 360,
+          panelWidths: {},
+          activePanelId: "sandbox-desktop",
+          userPinned: false,
+          activatedPanelIds: ["sandbox-desktop"],
+          pendingPanelIds: [],
+          lastUsedAt: Date.now(),
+          splitPanelId: null,
+          splitRatio: 50,
+        },
+      },
+    })
+
+    const { rerender } = render(
+      <NextIntlClientProvider locale="en" messages={messages}>
+        <ContextWorkbench
+          workbenchInstanceId="window-a"
+          resource={resource}
+          panels={ephemeralPanels}
+          layoutScopeKey={scope}
+          concealed={false}
+        />
+      </NextIntlClientProvider>
+    )
+    expect(screen.getByTestId("ephemeral-surface")).toBeInTheDocument()
+    expect(mounted).toHaveBeenCalledTimes(1)
+    expect(unmounted).toHaveBeenCalledTimes(0)
+
+    rerender(
+      <NextIntlClientProvider locale="en" messages={messages}>
+        <ContextWorkbench
+          workbenchInstanceId="window-a"
+          resource={resource}
+          panels={ephemeralPanels}
+          layoutScopeKey={scope}
+          concealed
+        />
+      </NextIntlClientProvider>
+    )
+    expect(screen.queryByTestId("ephemeral-surface")).not.toBeInTheDocument()
+    expect(unmounted).toHaveBeenCalledTimes(1)
+
+    rerender(
+      <NextIntlClientProvider locale="en" messages={messages}>
+        <ContextWorkbench
+          workbenchInstanceId="window-a"
+          resource={resource}
+          panels={ephemeralPanels}
+          layoutScopeKey={scope}
+          concealed={false}
+        />
+      </NextIntlClientProvider>
+    )
+    expect(screen.getByTestId("ephemeral-surface")).toBeInTheDocument()
+    expect(mounted).toHaveBeenCalledTimes(2)
+  })
 })

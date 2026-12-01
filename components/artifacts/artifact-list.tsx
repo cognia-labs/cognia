@@ -6,7 +6,9 @@
  * has no shared `EmptyState` primitive yet).
  */
 
+import { useRef } from "react"
 import { useTranslations } from "next-intl"
+import { useVirtualizer } from "@tanstack/react-virtual"
 import { formatDistanceToNow } from "date-fns"
 import { Trash2, Code, Search, Filter, CheckSquare, Eye, Loader2, Clock } from "lucide-react"
 import { Input } from "@/components/ui/input"
@@ -26,7 +28,6 @@ import {
   ContextMenuItem,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu"
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -50,6 +51,74 @@ import {
   useInstalledAppsAffected,
   useUninstallAppsBeforeDeletion,
 } from "./installed-apps-deletion"
+
+/** Threshold above which artifact rows switch from flat ScrollArea to TanStack virtualization. */
+const ARTIFACT_LIST_VIRTUALIZE_THRESHOLD = 40
+const ARTIFACT_ROW_ESTIMATE_PX = 58
+
+function VirtualizedArtifactRows({
+  artifacts,
+  pending,
+  renderRow,
+}: {
+  artifacts: Artifact[]
+  pending: StreamingArtifact | null
+  renderRow: (artifact: Artifact) => React.ReactNode
+}) {
+  const scrollRef = useRef<HTMLDivElement | null>(null)
+  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Virtual standard pattern
+  const virtualizer = useVirtualizer({
+    count: artifacts.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => ARTIFACT_ROW_ESTIMATE_PX,
+    overscan: 6,
+  })
+  const virtualItems = virtualizer.getVirtualItems()
+  const renderedItems =
+    virtualItems.length > 0
+      ? virtualItems
+      : artifacts.slice(0, 12).map((_, index) => ({
+          index,
+          key: index,
+          start: index * ARTIFACT_ROW_ESTIMATE_PX,
+        }))
+
+  return (
+    <div
+      ref={scrollRef}
+      className="min-h-0 flex-1 overflow-y-auto p-2"
+      data-testid="artifact-list-virtualized"
+    >
+      {pending ? (
+        <div className="mb-1">
+          <GeneratingArtifactRow pending={pending} />
+        </div>
+      ) : null}
+      <div
+        className="relative w-full"
+        style={{
+          height: virtualizer.getTotalSize() || artifacts.length * ARTIFACT_ROW_ESTIMATE_PX,
+        }}
+      >
+        {renderedItems.map((item) => {
+          const artifact = artifacts[item.index]
+          if (!artifact) return null
+          return (
+            <div
+              key={artifact.id}
+              data-index={item.index}
+              ref={virtualizer.measureElement}
+              className="absolute top-0 left-0 w-full pb-1"
+              style={{ transform: `translateY(${item.start}px)` }}
+            >
+              {renderRow(artifact)}
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
 
 /**
  * The artifact the assistant is still writing, rendered in the slot the real
@@ -324,89 +393,96 @@ export function ArtifactList({
           height that ignored its 1px border and knew nothing about the batch
           bar, so the last row was clipped — worse once batch mode was on. The
           flex column derives the remainder instead. */}
-      <ScrollArea className="min-h-0 flex-1">
-        <div className="space-y-1 p-2">
-          {pending ? <GeneratingArtifactRow pending={pending} /> : null}
-          {sessionArtifacts.length === 0 && (
-            <p className="px-3 py-6 text-center text-xs text-muted-foreground">{t("noMatches")}</p>
-          )}
-          {sessionArtifacts.map((artifact) => {
-            const createdAt =
-              artifact.createdAt instanceof Date ? artifact.createdAt : new Date(artifact.createdAt)
+      {(() => {
+        const renderArtifactRow = (artifact: Artifact) => {
+          const createdAt =
+            artifact.createdAt instanceof Date ? artifact.createdAt : new Date(artifact.createdAt)
 
-            return (
-              <ContextMenu
-                key={artifact.id}
-                onOpenChange={(open) => {
-                  if (open) {
-                    // Plugin host: announce the artifact-list context-menu open
-                    // so plugins can observe / react (Phase 1 dispatch only).
-                    void getPluginEventHooks().dispatchContextMenuShow({
-                      type: "artifact-list",
-                      target: { artifactId: artifact.id, artifactType: artifact.type },
-                    })
-                  }
-                }}
-              >
-                <ContextMenuTrigger>
-                  <Button
-                    data-testid={`artifact-list-item-${artifact.id}`}
-                    variant={activeArtifactId === artifact.id ? "secondary" : "ghost"}
-                    className={cn(
-                      "w-full justify-start gap-2 h-auto py-2 px-3",
-                      activeArtifactId === artifact.id && "bg-secondary"
-                    )}
-                    onClick={() => handleArtifactClick(artifact)}
-                  >
-                    <div className="flex items-center gap-2 flex-1 min-w-0">
-                      <span className="text-muted-foreground shrink-0">
-                        {getArtifactTypeIcon(artifact.type)}
-                      </span>
-                      <div className="flex-1 min-w-0 text-left">
-                        <p className="text-sm font-medium truncate">{artifact.title}</p>
-                        <p className="text-xs text-muted-foreground">
-                          {formatDistanceToNow(createdAt, { addSuffix: true })}
-                        </p>
-                      </div>
-                      <Badge variant="outline" className="shrink-0 text-xs">
-                        {t(`types.${TYPE_LABEL_KEYS[artifact.type]}`)}
-                      </Badge>
-                      {PREVIEWABLE_TYPES.includes(artifact.type) && (
-                        <Badge variant="secondary" className="shrink-0 px-1">
-                          <Eye className="h-3 w-3" />
-                        </Badge>
-                      )}
+          return (
+            <ContextMenu
+              key={artifact.id}
+              onOpenChange={(open) => {
+                if (open) {
+                  // Plugin host: announce the artifact-list context-menu open
+                  // so plugins can observe / react (Phase 1 dispatch only).
+                  void getPluginEventHooks().dispatchContextMenuShow({
+                    type: "artifact-list",
+                    target: { artifactId: artifact.id, artifactType: artifact.type },
+                  })
+                }
+              }}
+            >
+              <ContextMenuTrigger>
+                <Button
+                  data-testid={`artifact-list-item-${artifact.id}`}
+                  variant={activeArtifactId === artifact.id ? "secondary" : "ghost"}
+                  className={cn(
+                    "w-full justify-start gap-2 h-auto py-2 px-3",
+                    activeArtifactId === artifact.id && "bg-secondary"
+                  )}
+                  onClick={() => handleArtifactClick(artifact)}
+                >
+                  <div className="flex items-center gap-2 flex-1 min-w-0">
+                    <span className="text-muted-foreground shrink-0">
+                      {getArtifactTypeIcon(artifact.type)}
+                    </span>
+                    <div className="flex-1 min-w-0 text-left">
+                      <p className="text-sm font-medium truncate">{artifact.title}</p>
+                      <p className="text-xs text-muted-foreground">
+                        {formatDistanceToNow(createdAt, { addSuffix: true })}
+                      </p>
                     </div>
-                  </Button>
-                </ContextMenuTrigger>
-                <ContextMenuContent>
-                  <ContextMenuItem onClick={() => handleArtifactClick(artifact)}>
-                    {t("open")}
-                  </ContextMenuItem>
-                  <TooltipProvider>
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <ContextMenuItem
-                          className="text-destructive"
-                          onClick={(e) =>
-                            handleDelete(artifact.id, e as unknown as React.MouseEvent)
-                          }
-                        >
-                          <Trash2 className="h-4 w-4 mr-2" />
-                          {t("delete")}
-                        </ContextMenuItem>
-                      </TooltipTrigger>
-                      <TooltipContent side="right">
-                        <p>{t("delete")}</p>
-                      </TooltipContent>
-                    </Tooltip>
-                  </TooltipProvider>
-                </ContextMenuContent>
-              </ContextMenu>
-            )
-          })}
-        </div>
-      </ScrollArea>
+                    <Badge variant="outline" className="shrink-0 text-xs">
+                      {t(`types.${TYPE_LABEL_KEYS[artifact.type]}`)}
+                    </Badge>
+                    {PREVIEWABLE_TYPES.includes(artifact.type) && (
+                      <Badge variant="secondary" className="shrink-0 px-1">
+                        <Eye className="h-3 w-3" />
+                      </Badge>
+                    )}
+                  </div>
+                </Button>
+              </ContextMenuTrigger>
+              <ContextMenuContent>
+                <ContextMenuItem onClick={() => handleArtifactClick(artifact)}>
+                  {t("open")}
+                </ContextMenuItem>
+                <ContextMenuItem
+                  className="text-destructive"
+                  onClick={(e) => handleDelete(artifact.id, e as unknown as React.MouseEvent)}
+                >
+                  <Trash2 className="h-4 w-4 mr-2" />
+                  {t("delete")}
+                </ContextMenuItem>
+              </ContextMenuContent>
+            </ContextMenu>
+          )
+        }
+
+        if (sessionArtifacts.length >= ARTIFACT_LIST_VIRTUALIZE_THRESHOLD) {
+          return (
+            <VirtualizedArtifactRows
+              artifacts={sessionArtifacts}
+              pending={pending}
+              renderRow={renderArtifactRow}
+            />
+          )
+        }
+
+        return (
+          <ScrollArea className="min-h-0 flex-1">
+            <div className="space-y-1 p-2">
+              {pending ? <GeneratingArtifactRow pending={pending} /> : null}
+              {sessionArtifacts.length === 0 && (
+                <p className="px-3 py-6 text-center text-xs text-muted-foreground">
+                  {t("noMatches")}
+                </p>
+              )}
+              {sessionArtifacts.map(renderArtifactRow)}
+            </div>
+          </ScrollArea>
+        )
+      })()}
 
       {/* Delete Confirmation Dialog */}
       <AlertDialog

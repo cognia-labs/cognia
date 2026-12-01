@@ -329,8 +329,9 @@ describe("installArtifactShellRuntime", () => {
   it("ignores a queued older blob's picker after a newer revision starts", () => {
     const h = harness()
     h.dispatch({ type: "render-component", code: "function App(){}", revision: 1 })
-    h.dispatch({ type: "render-component", code: "function App(){}", revision: 2 })
     const script = document.head.querySelector("script")!
+    h.dispatch({ type: "render-component", code: "function App(){}", revision: 2 })
+    expect(script.isConnected).toBe(false)
     jest.spyOn(document, "currentScript", "get").mockReturnValueOnce(script)
     h.pick(() => null, null, null, null)
     expect(h.rendered).toHaveLength(0)
@@ -843,5 +844,97 @@ describe("artifact-storage-init", () => {
     expect(scope.cognia).toBeUndefined()
     dispose()
     channel.port1.close()
+  })
+})
+
+describe("artifact shell cleanup & runtime error reporting", () => {
+  it("revokes superseded Blob URLs, removes old script tags, and tears down on pagehide", () => {
+    document.body.innerHTML = '<div id="root"></div>'
+    document.head.querySelectorAll("script").forEach((tag) => tag.remove())
+    const posted: unknown[] = []
+    const revoked: string[] = []
+    let urlCounter = 0
+    const events = new EventTarget()
+    const scope = {
+      document,
+      parent: { postMessage: (message: unknown) => void posted.push(message) },
+      addEventListener: events.addEventListener.bind(events),
+      removeEventListener: events.removeEventListener.bind(events),
+      URL: {
+        createObjectURL: () => `blob:rev-${++urlCounter}`,
+        revokeObjectURL: (url: string) => void revoked.push(url),
+      },
+      Blob,
+      React,
+      ReactDOM: { createRoot: () => ({ render: () => undefined }) },
+    } as unknown as ArtifactShellScope
+
+    installArtifactShellRuntime(scope)
+    for (let revision = 1; revision <= 10; revision += 1) {
+      events.dispatchEvent(
+        new MessageEvent("message", {
+          data: {
+            type: "render-component",
+            code: `function App(){ return ${revision} }`,
+            revision,
+          },
+        })
+      )
+    }
+
+    expect(document.head.querySelectorAll("script")).toHaveLength(1)
+    expect(revoked).toHaveLength(9)
+    expect(revoked).not.toContain("blob:rev-10")
+
+    events.dispatchEvent(new Event("pagehide"))
+    expect(document.head.querySelectorAll("script")).toHaveLength(0)
+    expect(revoked).toContain("blob:rev-10")
+  })
+
+  it("reports post-ready runtime errors via artifact-preview-runtime-error", async () => {
+    document.body.innerHTML = '<div id="root"></div>'
+    document.head.querySelectorAll("script").forEach((tag) => tag.remove())
+    const posted: unknown[] = []
+    const events = new EventTarget()
+    let reactRoot: Root | undefined
+    const scope = {
+      document,
+      parent: { postMessage: (message: unknown) => void posted.push(message) },
+      addEventListener: events.addEventListener.bind(events),
+      removeEventListener: events.removeEventListener.bind(events),
+      URL: { createObjectURL: () => "blob:ok", revokeObjectURL: () => undefined },
+      Blob,
+      React,
+      ReactDOM: {
+        createRoot: (host: Element) => (reactRoot = createRoot(host)),
+      },
+    } as unknown as ArtifactShellScope
+
+    const dispose = installArtifactShellRuntime(scope)
+    try {
+      await act(async () => {
+        events.dispatchEvent(
+          new MessageEvent("message", {
+            data: { type: "render-component", code: "function App(){}", revision: 1 },
+          })
+        )
+        ;(scope.__cogniaArtifactPick as (...args: unknown[]) => void)(() => null, null, null, null)
+      })
+      expect(posted).toContainEqual({ type: "artifact-preview-ready", revision: 1 })
+
+      const errEvent = new Event("error") as ErrorEvent
+      Object.defineProperty(errEvent, "filename", { value: "blob:ok" })
+      Object.defineProperty(errEvent, "error", { value: new Error("late runtime boom") })
+      events.dispatchEvent(errEvent)
+
+      expect(posted).toContainEqual({
+        type: "artifact-preview-runtime-error",
+        revision: 1,
+        message: "late runtime boom",
+      })
+    } finally {
+      if (reactRoot) act(() => reactRoot?.unmount())
+      dispose()
+    }
   })
 })

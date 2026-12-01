@@ -468,3 +468,21 @@ it("hides shared search and scope controls in a locked session overview", () => 
   expect(screen.queryByText("Other output")).not.toBeInTheDocument()
   expect(screen.queryByRole("search")).not.toBeInTheDocument()
 })
+
+it("virtualizes long artifact lists at and above the 40-row threshold", () => {
+  const store = useArtifactStore.getState()
+  for (let i = 0; i < 45; i += 1) {
+    store.createArtifact({
+      sessionId: "s1",
+      messageId: `m-${i}`,
+      type: "code",
+      title: `Artifact ${i}`,
+      content: `const x = ${i}`,
+    })
+  }
+  render(<ArtifactList sessionId="s1" />)
+  expect(screen.getByTestId("artifact-list-virtualized")).toBeInTheDocument()
+  const renderedRows = document.querySelectorAll("[data-testid^='artifact-list-item-']")
+  expect(renderedRows.length).toBeGreaterThan(0)
+  expect(renderedRows.length).toBeLessThan(45)
+})

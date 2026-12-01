@@ -2,7 +2,7 @@
 
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
-import { persistLocalStorage } from "@/stores/persist-storage"
+import { persistCoalescedLocalStorage } from "@/stores/persist-storage"
 import { pruneByLastUsed } from "@/stores/context-workbench/context-workbench-store"
 import {
   classifyCloudDocumentUrl,
@@ -203,7 +203,7 @@ export const useDockDocumentsStore = create<DockDocumentsState>()(
     {
       name: "cognia-dock-documents-v1",
       version: 1,
-      storage: persistLocalStorage(),
+      storage: persistCoalescedLocalStorage(),
       partialize: (state) => persistedDockDocuments(state),
       merge: (value, current) => ({ ...current, ...persistedDockDocuments(value) }),
     }

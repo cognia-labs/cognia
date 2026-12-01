@@ -2,9 +2,10 @@
 
 import { isDocumentPrimaryClick, openCloudDocumentLink } from "@/lib/artifacts/open-chat-document"
 import { useChatStore } from "@/stores/chat"
-import { useMemo, useState, type ReactNode } from "react"
+import { useMemo, useRef, useState, type ReactNode } from "react"
 import type { UIMessage } from "ai"
 import { useTranslations } from "next-intl"
+import { useVirtualizer } from "@tanstack/react-virtual"
 import { FileTextIcon, Globe2Icon, SearchIcon, WrenchIcon } from "lucide-react"
 import { ExternalLink } from "@/components/shared/external-link"
 import { Badge } from "@/components/ui/badge"
@@ -17,6 +18,65 @@ import {
   type SessionSourceKind,
 } from "@/lib/chat/session-sources"
 import { cn } from "@/lib/utils"
+
+/** Threshold above which session source rows switch to TanStack virtualization. */
+const SESSION_SOURCES_VIRTUALIZE_THRESHOLD = 40
+const SOURCE_ROW_ESTIMATE_PX = 76
+
+function VirtualizedSourceRows({
+  sources,
+  renderRow,
+}: {
+  sources: SessionSource[]
+  renderRow: (source: SessionSource) => ReactNode
+}) {
+  const scrollRef = useRef<HTMLDivElement | null>(null)
+  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Virtual standard pattern
+  const virtualizer = useVirtualizer({
+    count: sources.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => SOURCE_ROW_ESTIMATE_PX,
+    overscan: 6,
+  })
+  const virtualItems = virtualizer.getVirtualItems()
+  const renderedItems =
+    virtualItems.length > 0
+      ? virtualItems
+      : sources.slice(0, 12).map((_, index) => ({
+          index,
+          key: index,
+          start: index * SOURCE_ROW_ESTIMATE_PX,
+        }))
+
+  return (
+    <div
+      ref={scrollRef}
+      className="min-h-0 flex-1 overflow-y-auto p-2"
+      data-testid="session-sources-virtualized"
+    >
+      <div
+        className="relative w-full"
+        style={{ height: virtualizer.getTotalSize() || sources.length * SOURCE_ROW_ESTIMATE_PX }}
+      >
+        {renderedItems.map((item) => {
+          const source = sources[item.index]
+          if (!source) return null
+          return (
+            <div
+              key={source.id}
+              data-index={item.index}
+              ref={virtualizer.measureElement}
+              className="absolute top-0 left-0 w-full pb-1"
+              style={{ transform: `translateY(${item.start}px)` }}
+            >
+              {renderRow(source)}
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
 
 function SourceIcon({ kind }: { kind: SessionSourceKind }) {
   if (kind === "web") return <Globe2Icon className="size-4" aria-hidden />
@@ -167,46 +227,54 @@ export function SessionSourcesPanel({
           <p className="mt-1 text-xs text-muted-foreground">{t("noResultsDescription")}</p>
         </div>
       ) : (
-        <ScrollArea className="min-h-0 flex-1">
-          <div className="space-y-1 p-2">
-            {visibleSources.map((source) => (
-              <SourceRow key={source.id} source={source}>
-                {(content) =>
-                  source.url ? (
-                    <ExternalLink
-                      href={source.url}
-                      preferEmbedded
-                      onClick={(event) => {
-                        if (
-                          isDocumentPrimaryClick(event) &&
-                          openCloudDocumentLink(source.url!, owner, "source")
-                        )
-                          event.preventDefault()
-                      }}
-                      className={cn(
-                        "flex items-start gap-2 rounded-lg border border-transparent p-2",
-                        "transition-colors hover:border-border hover:bg-muted/60",
-                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
-                      )}
-                      data-testid="session-source-row"
-                      data-kind={source.kind}
-                    >
-                      {content}
-                    </ExternalLink>
-                  ) : (
-                    <div
-                      className="flex items-start gap-2 rounded-lg p-2"
-                      data-testid="session-source-row"
-                      data-kind={source.kind}
-                    >
-                      {content}
-                    </div>
-                  )
-                }
-              </SourceRow>
-            ))}
-          </div>
-        </ScrollArea>
+        (() => {
+          const renderSourceItem = (source: SessionSource) => (
+            <SourceRow key={source.id} source={source}>
+              {(content) =>
+                source.url ? (
+                  <ExternalLink
+                    href={source.url}
+                    preferEmbedded
+                    onClick={(event) => {
+                      if (
+                        isDocumentPrimaryClick(event) &&
+                        openCloudDocumentLink(source.url!, owner, "source")
+                      )
+                        event.preventDefault()
+                    }}
+                    className={cn(
+                      "flex items-start gap-2 rounded-lg border border-transparent p-2",
+                      "transition-colors hover:border-border hover:bg-muted/60",
+                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+                    )}
+                    data-testid="session-source-row"
+                    data-kind={source.kind}
+                  >
+                    {content}
+                  </ExternalLink>
+                ) : (
+                  <div
+                    className="flex items-start gap-2 rounded-lg p-2"
+                    data-testid="session-source-row"
+                    data-kind={source.kind}
+                  >
+                    {content}
+                  </div>
+                )
+              }
+            </SourceRow>
+          )
+
+          if (visibleSources.length >= SESSION_SOURCES_VIRTUALIZE_THRESHOLD) {
+            return <VirtualizedSourceRows sources={visibleSources} renderRow={renderSourceItem} />
+          }
+
+          return (
+            <ScrollArea className="min-h-0 flex-1">
+              <div className="space-y-1 p-2">{visibleSources.map(renderSourceItem)}</div>
+            </ScrollArea>
+          )
+        })()
       )}
     </section>
   )

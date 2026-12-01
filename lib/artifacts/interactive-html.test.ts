@@ -99,6 +99,14 @@ describe("compileInteractiveHtml", () => {
       compileInteractiveHtml("<html><body>x</body></html>").html.startsWith("<!DOCTYPE html>")
     ).toBe(true)
   })
+
+  it("caches identical HTML compilations in the LRU cache", () => {
+    const source = '<html><body><button onclick="go()">cached</button></body></html>'
+    const first = compileInteractiveHtml(source)
+    const second = compileInteractiveHtml(source)
+    expect(second).toBe(first)
+    expect(compileInteractiveHtml("<html><body><p>different</p></body></html>")).not.toBe(first)
+  })
 })
 
 describe("buildHandlerWiringSource", () => {

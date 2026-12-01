@@ -2,6 +2,8 @@
  * @jest-environment jsdom
  */
 
+import { flushPendingPersistWrites } from "@/stores/persist-storage"
+
 // Capture plugin-event dispatch calls so we can verify the canvas hook
 // wiring (Tier 2 of ADR 0016). The mock keeps the dispatch surface intact
 // for every other dispatcher the store calls but lets us spy on canvas
@@ -115,9 +117,12 @@ const activeTab = (sessionId: string | null = "s1") =>
   selectActiveArtifactId(useArtifactStore.getState(), sessionId)
 
 beforeEach(() => {
+  flushPendingPersistWrites()
   localStorage.clear()
   useDockTabsStore.setState({ bySession: {} })
   useArtifactStore.setState(initial)
+  flushPendingPersistWrites()
+  localStorage.clear()
   jest.clearAllMocks()
   resetPluginRateLimiter()
   mockActiveProjectId = null
@@ -2346,6 +2351,7 @@ describe("persist partialize — artifacts live in Dexie", () => {
 
     // Any write flushes the persist middleware.
     useArtifactStore.getState().setArtifactWorkspaceFilters({ searchQuery: "" })
+    flushPendingPersistWrites()
     await new Promise((resolve) => setTimeout(resolve, 0))
 
     const persisted = localStorage.getItem("cognia-artifacts")
@@ -2371,6 +2377,7 @@ describe("persist partialize — artifacts live in Dexie", () => {
       .getState()
       .createArtifact({ sessionId: "s", messageId: "m", type: "code", title: "keep", content: "c" })
     // `createArtifact` opens the tab and parks the session on it.
+    flushPendingPersistWrites()
     await new Promise((resolve) => setTimeout(resolve, 0))
 
     const parsed = JSON.parse(localStorage.getItem("cognia-artifacts")!) as {
@@ -2393,6 +2400,7 @@ describe("persist partialize — artifacts live in Dexie", () => {
       .getState()
       .createArtifact({ sessionId: "s", messageId: "m", type: "code", title: "gone", content: "c" })
     useArtifactStore.getState().deleteArtifact(artifact.id)
+    flushPendingPersistWrites()
     await new Promise((resolve) => setTimeout(resolve, 0))
 
     const parsed = JSON.parse(localStorage.getItem("cognia-artifacts")!) as {
@@ -2893,6 +2901,11 @@ describe("workspace (project) isolation", () => {
 })
 
 describe("account storage isolation", () => {
+  afterEach(() => {
+    clearArtifactAccountStorage()
+    flushPendingPersistWrites()
+  })
+
   it.each(["clear", "switch"] as const)(
     "clears every conversation's runtime review state on account %s",
     (transition) => {
@@ -3435,5 +3448,87 @@ describe("canvas AI-revision review", () => {
     useArtifactStore.getState().proposeCanvasReview(id2, "A\nb\nc")
     useArtifactStore.getState().purgeProject("proj_c")
     expect(useArtifactStore.getState().pendingReviews[id2]).toBeUndefined()
+  })
+})
+
+describe("artifact store write-amplification and version-leak guards", () => {
+  it("throttles lastAccessedAt mutations on rapid tab switches and bails on same-tab clicks", () => {
+    jest.useFakeTimers()
+    jest.setSystemTime(new Date("2026-11-28T10:00:00.000Z"))
+    try {
+      const store = useArtifactStore.getState()
+      const a = store.createArtifact({
+        sessionId: "s1",
+        messageId: "m1",
+        type: "code",
+        title: "A",
+        content: "const a = 1",
+      })
+      const b = store.createArtifact({
+        sessionId: "s1",
+        messageId: "m2",
+        type: "code",
+        title: "B",
+        content: "const b = 2",
+      })
+
+      // First activation writes lastAccessedAt on `a`.
+      store.setActiveArtifact(a.id, "s1")
+      const aAfterFirst = useArtifactStore.getState().artifacts[a.id]
+      const stateAfterFirst = useArtifactStore.getState()
+
+      // Clicking the already-active tab is a complete state no-op.
+      store.setActiveArtifact(a.id, "s1")
+      expect(useArtifactStore.getState()).toBe(stateAfterFirst)
+
+      // Switching away and back within 60s does not clone `a` or bump lastAccessedAt.
+      jest.advanceTimersByTime(10_000)
+      store.setActiveArtifact(b.id, "s1")
+      store.setActiveArtifact(a.id, "s1")
+      expect(useArtifactStore.getState().artifacts[a.id]).toBe(aAfterFirst)
+
+      // Once 60s elapse, switching back updates lastAccessedAt.
+      jest.advanceTimersByTime(65_000)
+      store.setActiveArtifact(b.id, "s1")
+      store.setActiveArtifact(a.id, "s1")
+      expect(useArtifactStore.getState().artifacts[a.id]).not.toBe(aAfterFirst)
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it("caps artifact version history at 50 entries and purges versions on deleteArtifact and purgeProject", () => {
+    mockActiveProjectId = "proj-versions"
+    const store = useArtifactStore.getState()
+    const a = store.createArtifact({
+      sessionId: "s1",
+      messageId: "m1",
+      type: "code",
+      title: "Versioned",
+      content: "v0",
+    })
+    for (let i = 1; i <= 60; i += 1) {
+      store.updateArtifact(a.id, { content: `v${i}` })
+      store.saveArtifactVersion(a.id, `snap-${i}`)
+    }
+    const versions = useArtifactStore.getState().artifactVersions[a.id] ?? []
+    expect(versions).toHaveLength(50)
+    expect(versions.at(-1)?.content).toBe("v60")
+
+    store.deleteArtifact(a.id)
+    expect(useArtifactStore.getState().artifactVersions[a.id]).toBeUndefined()
+
+    const b = store.createArtifact({
+      sessionId: "s1",
+      messageId: "m2",
+      type: "code",
+      title: "ProjectVersioned",
+      content: "p0",
+    })
+    store.saveArtifactVersion(b.id, "snap-p")
+    expect(useArtifactStore.getState().artifactVersions[b.id]).toHaveLength(1)
+
+    store.purgeProject("proj-versions")
+    expect(useArtifactStore.getState().artifactVersions[b.id]).toBeUndefined()
   })
 })

@@ -16,21 +16,25 @@ import {
   CONTEXT_WORKBENCH_DRAWER_DEFAULT_SNAP,
   CONTEXT_WORKBENCH_DRAWER_SNAP_POINTS,
 } from "@/types/context-workbench"
+import { flushPendingPersistWrites } from "@/stores/persist-storage"
 
 const PERSIST_NAME = "cognia-artifact-dock-layout"
 
 function readPersisted() {
+  flushPendingPersistWrites()
   const raw = window.localStorage.getItem(PERSIST_NAME)
   return raw ? (JSON.parse(raw) as { state: Record<string, unknown> }) : null
 }
 
 describe("useArtifactDockLayoutStore", () => {
   beforeEach(() => {
+    flushPendingPersistWrites()
     window.localStorage.clear()
     const { result } = renderHook(() => useArtifactDockLayoutStore())
     act(() => {
       result.current.resetLayout()
     })
+    flushPendingPersistWrites()
   })
 
   describe("width presets", () => {
@@ -302,6 +306,7 @@ describe("useArtifactDockLayoutStore", () => {
       const { result } = renderHook(() => useArtifactDockLayoutStore())
       act(() => result.current.setDockCollapsed(true))
       act(() => result.current.notifyNewArtifact())
+      flushPendingPersistWrites()
       const persisted = JSON.parse(localStorage.getItem(PERSIST_NAME) ?? "{}")
       expect(persisted.state).not.toHaveProperty("userDismissed")
       expect(persisted.state).not.toHaveProperty("unreadArtifact")
@@ -566,6 +571,7 @@ describe("useArtifactDockLayoutStore", () => {
       // back where the user left it while the phone starts with the Sheet shut.
       // (Raised first: any write persists, and would overwrite the fixture.)
       act(() => useArtifactDockLayoutStore.getState().setMobileSheetOpen(true))
+      flushPendingPersistWrites()
       window.localStorage.setItem(
         PERSIST_NAME,
         JSON.stringify({
@@ -711,6 +717,46 @@ describe("useArtifactDockLayoutStore", () => {
       expect(result.current.workspaceRevealRequest).toBeNull()
       expect(result.current.workspaceContext).toBeNull()
       expect(result.current.layoutVersion).toBe(before + 1)
+    })
+  })
+
+  describe("coalesced persistence & openSessionPanel", () => {
+    it("coalesces a 60-tick drag into a single localStorage write and bails on same-value size", () => {
+      jest.useFakeTimers()
+      try {
+        flushPendingPersistWrites()
+        const setItemSpy = jest.spyOn(Storage.prototype, "setItem")
+        setItemSpy.mockClear()
+
+        for (let i = 0; i < 60; i += 1) {
+          act(() => useArtifactDockLayoutStore.getState().setDockSize(30 + (i % 25)))
+        }
+        expect(setItemSpy).not.toHaveBeenCalled()
+
+        act(() => {
+          jest.advanceTimersByTime(ARTIFACT_DOCK_PERSIST_DEBOUNCE_MS + 50)
+        })
+        expect(setItemSpy).toHaveBeenCalledTimes(1)
+
+        // Setting the exact same clamped value is a no-op.
+        const current = useArtifactDockLayoutStore.getState()
+        act(() => current.setDockSize(current.dockSize))
+        expect(useArtifactDockLayoutStore.getState()).toBe(current)
+        setItemSpy.mockRestore()
+      } finally {
+        jest.useRealTimers()
+      }
+    })
+
+    it("openSessionPanel targets the requested panel id instead of browser", () => {
+      const { result } = renderHook(() => useArtifactDockLayoutStore())
+      act(() => result.current.setDockCollapsed(true))
+      act(() => result.current.openSessionPanel("cloud-document", "wide"))
+
+      expect(result.current.dockCollapsed).toBe(false)
+      expect(result.current.mobileSheetOpen).toBe(true)
+      expect(result.current.userDismissed).toBe(false)
+      expect(result.current.revealIntent).toEqual({ panelId: "cloud-document", mode: "wide" })
     })
   })
 })

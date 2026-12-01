@@ -6,6 +6,11 @@ import { act, render, screen, fireEvent, waitFor } from "@testing-library/react"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,
+  useFormatter: () => ({
+    dateTime: () => "2026-01-01",
+    number: (v: number) => String(v),
+    relativeTime: () => "just now",
+  }),
 }))
 
 jest.mock("@/lib/tauri", () => ({ isTauri: () => false }))
@@ -39,16 +44,14 @@ jest.mock("./panel-version-history", () => ({
   PanelVersionHistory: () => <div data-testid="history" />,
 }))
 
-// Viewport control: drive panelMode (desktop/mobile) through useMediaQuery.
+// Viewport control: drive panelMode (desktop/mobile) through breakpoint/compact hooks.
 const mobileViewportRef = { current: false }
-jest.mock("@/hooks/ui", () => {
-  const actual = jest.requireActual("@/hooks/ui")
-  return {
-    ...actual,
-    useMediaQuery: (query: string) =>
-      query.includes("max-width: 639px") ? mobileViewportRef.current : false,
-  }
-})
+jest.mock("@/hooks/ui/use-breakpoint", () => ({
+  useBreakpoint: () => (mobileViewportRef.current ? "mobile" : "desktop"),
+}))
+jest.mock("@/hooks/ui/use-compact-layout", () => ({
+  useCompactLayout: () => mobileViewportRef.current,
+}))
 
 // CM6 needs DOM-measure shims in jsdom — stub the light editor with the same
 // value/onChange contract.

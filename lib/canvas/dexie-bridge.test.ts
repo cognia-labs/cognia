@@ -29,10 +29,15 @@ const fakeTable = () => {
       const idx = records.findIndex((r) => r.id === id)
       if (idx >= 0) records.splice(idx, 1)
     }),
-    where: jest.fn(() => ({
-      equals: jest.fn(() => ({
-        delete: jest.fn(async () => 0),
-        toArray: jest.fn(async () => [...records]),
+    where: jest.fn((field: string) => ({
+      equals: jest.fn((value: unknown) => ({
+        delete: jest.fn(async () => {
+          for (let i = records.length - 1; i >= 0; i -= 1) {
+            if (records[i][field] === value) records.splice(i, 1)
+          }
+          return 0
+        }),
+        toArray: jest.fn(async () => records.filter((r) => r[field] === value)),
       })),
     })),
   }
@@ -91,7 +96,8 @@ function makeFakeStore<T>(initial: T) {
 const artifactStore = makeFakeStore<{
   canvasDocuments: Record<string, Record<string, unknown>>
   pendingReviews?: Record<string, Record<string, unknown>>
-}>({ canvasDocuments: {}, pendingReviews: {} })
+  activeCanvasId?: string | null
+}>({ canvasDocuments: {}, pendingReviews: {}, activeCanvasId: null })
 
 const commentStore = makeFakeStore<{ comments: Record<string, unknown[]> }>({
   comments: {},
@@ -847,6 +853,188 @@ describe("the open proposal rides with its document", () => {
     const row = canvasDocumentsTable.records.find((r) => r.id === "doc-n")
     expect(row).toBeDefined()
     expect("pendingReview" in (row ?? {})).toBe(false)
+    dispose()
+  })
+})
+
+describe("canvas bridge hardening", () => {
+  it("refuses to write comments into a database the mirror was not built against", async () => {
+    commentStore._resetTo({
+      comments: {
+        "doc-1": [
+          {
+            id: "c-keep",
+            documentId: "doc-1",
+            content: "original",
+            createdAt: new Date(1),
+          },
+        ],
+      },
+    })
+    const { startCanvasDexieBridge } = await import("./dexie-bridge")
+    const dispose = startCanvasDexieBridge()
+    await new Promise((r) => setTimeout(r, 30))
+    expect(contextCommentsTable.records).toHaveLength(1)
+
+    // Simulate account switch changing active DB before comment store resets.
+    fakeDb.name = "cognia-account-other"
+    commentStore.setState({ comments: {} })
+    await new Promise((r) => setTimeout(r, 30))
+    expect(contextCommentsTable.records).toHaveLength(1)
+    dispose()
+  })
+
+  it("diffs comments by identity and skips rewriting untouched comments", async () => {
+    const c1 = {
+      id: "c-1",
+      documentId: "doc-1",
+      content: "first",
+      createdAt: new Date(1),
+    }
+    const c2 = {
+      id: "c-2",
+      documentId: "doc-1",
+      content: "second",
+      createdAt: new Date(2),
+    }
+    commentStore._resetTo({ comments: { "doc-1": [c1] } })
+    const { startCanvasDexieBridge } = await import("./dexie-bridge")
+    const dispose = startCanvasDexieBridge()
+    await new Promise((r) => setTimeout(r, 30))
+    contextCommentsTable.bulkPut.mockClear()
+
+    // Add c2 while keeping c1's object identity intact.
+    commentStore.setState({ comments: { "doc-1": [c1, c2] } })
+    await new Promise((r) => setTimeout(r, 30))
+    expect(contextCommentsTable.bulkPut).toHaveBeenCalledTimes(1)
+    expect(contextCommentsTable.bulkPut.mock.calls[0][0]).toHaveLength(1)
+    expect(contextCommentsTable.bulkPut.mock.calls[0][0][0]).toMatchObject({ id: "c-2" })
+    dispose()
+  })
+
+  it("flushes debounced document writes via flushPendingAccountWrites before account lock", async () => {
+    const { startCanvasDexieBridge } = await import("./dexie-bridge")
+    const { flushPendingAccountWrites } = await import("@/lib/accounts/pending-write-flush")
+    const dispose = startCanvasDexieBridge()
+    await new Promise((r) => setTimeout(r, 30))
+
+    artifactStore.setState({
+      canvasDocuments: {
+        "doc-flush": {
+          id: "doc-flush",
+          sessionId: "s",
+          title: "Flush me",
+          content: "body",
+          language: "md",
+          type: "doc",
+          createdAt: new Date(1),
+          updatedAt: new Date(2),
+        },
+      },
+    })
+    // Still inside the 500ms debounce window — nothing written yet.
+    expect(canvasDocumentsTable.records).toHaveLength(0)
+
+    await flushPendingAccountWrites()
+    expect(canvasDocumentsTable.records.map((r) => r.id)).toEqual(["doc-flush"])
+    dispose()
+  })
+
+  it("retries failed document writes after backoff without requiring another edit", async () => {
+    const { startCanvasDexieBridge } = await import("./dexie-bridge")
+    const dispose = startCanvasDexieBridge()
+    await new Promise((r) => setTimeout(r, 30))
+
+    canvasDocumentsTable.bulkPut.mockRejectedValueOnce(new Error("transient quota"))
+    artifactStore.setState({
+      canvasDocuments: {
+        "doc-retry": {
+          id: "doc-retry",
+          sessionId: "s",
+          title: "Retry",
+          content: "body",
+          language: "md",
+          type: "doc",
+          createdAt: new Date(1),
+          updatedAt: new Date(2),
+        },
+      },
+    })
+
+    // First attempt fails at 500ms, retry succeeds at 1000ms.
+    await new Promise((r) => setTimeout(r, 1250))
+    expect(canvasDocumentsTable.records.map((r) => r.id)).toEqual(["doc-retry"])
+    dispose()
+  })
+
+  it("does not bulk-load canvasVersions on boot and loads them lazily per document without deleting unloaded versions", async () => {
+    canvasDocumentsTable.records.push(
+      {
+        id: "doc-a",
+        sessionId: "s",
+        title: "A",
+        content: "a",
+        language: "md",
+        type: "doc",
+        createdAt: 1,
+        updatedAt: 2,
+      },
+      {
+        id: "doc-b",
+        sessionId: "s",
+        title: "B",
+        content: "b",
+        language: "md",
+        type: "doc",
+        createdAt: 1,
+        updatedAt: 2,
+      }
+    )
+    canvasVersionsTable.records.push(
+      { id: "va-1", documentId: "doc-a", title: "A", content: "v1", createdAt: 10 },
+      { id: "vb-1", documentId: "doc-b", title: "B", content: "v1", createdAt: 20 }
+    )
+
+    const { startCanvasDexieBridge, loadCanvasDocumentVersions } = await import("./dexie-bridge")
+    const dispose = startCanvasDexieBridge()
+    await new Promise((r) => setTimeout(r, 30))
+
+    // Boot must NOT full-scan canvasVersions.
+    expect(canvasVersionsTable.toArray).not.toHaveBeenCalled()
+    expect(artifactStore.getState().canvasDocuments["doc-a"]?.versions).toEqual([])
+
+    // Editing doc-a before loading versions must NEVER delete va-1 from Dexie.
+    const prev = artifactStore.getState().canvasDocuments
+    artifactStore.setState({
+      canvasDocuments: { ...prev, "doc-a": { ...prev["doc-a"], content: "edited" } },
+    })
+    await new Promise((r) => setTimeout(r, DOCUMENT_SYNC_WAIT_MS))
+    expect(canvasVersionsTable.bulkDelete).not.toHaveBeenCalled()
+    expect(canvasVersionsTable.records.map((r) => r.id)).toEqual(["va-1", "vb-1"])
+
+    // Lazy load fetches only doc-a's versions via the documentId index and does not write back.
+    canvasDocumentsTable.bulkPut.mockClear()
+    canvasVersionsTable.bulkPut.mockClear()
+    const loaded = await loadCanvasDocumentVersions("doc-a")
+    expect(loaded.map((v) => v.id)).toEqual(["va-1"])
+    expect(
+      (artifactStore.getState().canvasDocuments["doc-a"]?.versions as Array<{ id: string }>).map(
+        (v) => v.id
+      )
+    ).toEqual(["va-1"])
+    expect(artifactStore.getState().canvasDocuments["doc-b"]?.versions).toEqual([])
+    await new Promise((r) => setTimeout(r, DOCUMENT_SYNC_WAIT_MS))
+    expect(canvasDocumentsTable.bulkPut).not.toHaveBeenCalled()
+    expect(canvasVersionsTable.bulkPut).not.toHaveBeenCalled()
+
+    // Deleting a loaded version removes only that version from Dexie.
+    const afterLoad = artifactStore.getState().canvasDocuments
+    artifactStore.setState({
+      canvasDocuments: { ...afterLoad, "doc-a": { ...afterLoad["doc-a"], versions: [] } },
+    })
+    await new Promise((r) => setTimeout(r, DOCUMENT_SYNC_WAIT_MS))
+    expect(canvasVersionsTable.bulkDelete).toHaveBeenCalledWith(["va-1"])
+    expect(canvasVersionsTable.records.map((r) => r.id)).toEqual(["vb-1"])
     dispose()
   })
 })

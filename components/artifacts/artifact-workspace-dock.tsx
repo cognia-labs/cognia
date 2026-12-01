@@ -27,7 +27,9 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react"
+import dynamic from "next/dynamic"
 import { useTranslations } from "next-intl"
+import { PerfBoundary } from "@/lib/perf"
 import type { PanelImperativeHandle } from "react-resizable-panels"
 import { FocusScope } from "radix-ui/internal"
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable"
@@ -52,6 +54,7 @@ import {
   useTitleBarProjectionScope,
 } from "@/components/shell/title-bar-outlets"
 import { useBreakpoint } from "@/hooks/ui"
+import { useCompactLayout } from "@/hooks/ui/use-compact-layout"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
 import { useDockTabsStore } from "@/stores/artifact/dock-tabs-store"
 import { useActiveArtifactId, useArtifactSessionId } from "@/hooks/artifacts/use-session-artifacts"
@@ -75,9 +78,16 @@ import { useChatStore } from "@/stores/chat"
 import { openDockNewTab, openDockPage } from "@/lib/artifacts/dock-pages"
 import { agentPageOwner } from "@/lib/browser/agent-engine"
 import { chatSessionOfOwner } from "@/lib/browser/shared-local-browser"
-import { ArtifactPanel } from "./artifact-panel"
-import { ArtifactDock } from "./artifact-dock"
 import { WorkspaceRevealOpener } from "./workspace-mode/workspace-reveal-opener"
+
+// Lazy-load the dock body and mobile sheet so an initially collapsed chat route
+// does not synchronously pull ~300 dock panel modules into the initial chunk.
+const ArtifactPanel = dynamic(() => import("./artifact-panel").then((mod) => mod.ArtifactPanel), {
+  ssr: false,
+})
+const ArtifactDock = dynamic(() => import("./artifact-dock").then((mod) => mod.ArtifactDock), {
+  ssr: false,
+})
 
 /**
  * Duration and curve both come from `lib/ui/shell-dock-motion.ts`, the one
@@ -501,65 +511,47 @@ export function ArtifactWorkspaceDock({ children }: { children: ReactNode }) {
     []
   )
   const breakpoint = useBreakpoint()
+  const compact = useCompactLayout()
+  // Capacitor devices are pinned to the compact mobile shell even on landscape
+  // tablets (>= 1024px); never mount a desktop split-pane inside AppShellMobile.
+  const isDesktopDock = !compact && breakpoint === "desktop"
   useArtifactDockShortcuts()
-  useDockAttentionSignal({ raiseOnConversationChange: breakpoint === "desktop" })
+  useDockAttentionSignal({ raiseOnConversationChange: isDesktopDock })
   useTaskAttentionSignal()
-  useSideBrowserReveal({ pageTabs: breakpoint === "desktop" })
+  useSideBrowserReveal({ pageTabs: isDesktopDock })
 
-  // Tablet takes the Sheet, not a side-by-side dock, and that is deliberate
-  // rather than an oversight in the breakpoint table.
-  //
-  // A dock is only worth its column if both columns stay usable. At the 24%
-  // narrow preset an 820px-wide tablet gives the dock ~197px — too narrow for
-  // the preview, let alone the activity rail beside it — and the workspace
-  // profile's floor is an absolute 480px, which would claim 59% of the screen
-  // and leave the conversation in the remaining 41%.
-  //
-  // Nothing is lost by the Sheet: it hosts the *same* `ContextWorkbench`, over
-  // the same resource, with the same panel set (see `ArtifactPanel` →
-  // `ArtifactContextWorkbench`), so this is a different shape rather than a
-  // reduced one. Pinned by "renders the narrow host at the tablet breakpoint"
-  // in the test beside this file.
-  if (breakpoint !== "desktop") {
-    return <ArtifactWorkspaceDockNarrow>{children}</ArtifactWorkspaceDockNarrow>
-  }
-
-  return <ArtifactWorkspaceDockDesktop>{children}</ArtifactWorkspaceDockDesktop>
-}
-
-function ArtifactWorkspaceDockNarrow({ children }: { children: ReactNode }) {
-  // No effects here on purpose. A reveal from outside (terminal link,
-  // Edit/Write review, the browser button) raises `mobileSheetOpen`, and
-  // `<ArtifactPanel />` reads exactly that — so the Sheet follows without a
-  // relay. The two effects this replaced mirrored `mobileSheetOpen` and
-  // `panelOpen` into each other behind *identical* guards, so every reveal fired
-  // both in the same commit: one opened the panel while the other recorded a
-  // dismissal and cleared the pending workspace reveal, losing the very file the
-  // reveal was pointing at.
+  // Render ONE unified shell across the 1024px breakpoint so `{children}`
+  // (the live chat workspace) keeps the exact same parent chain and never
+  // unmounts when a desktop/Tauri window is resized across 1024px.
   return (
-    <div data-testid="artifact-workspace-dock-mobile" className="flex min-h-0 flex-1 flex-col">
-      <WorkspaceRevealOpener />
+    <ArtifactWorkspaceDockShell isDesktopDock={isDesktopDock}>
       {children}
-      <ArtifactPanel />
-    </div>
+    </ArtifactWorkspaceDockShell>
   )
 }
 
-function ArtifactWorkspaceDockDesktop({ children }: { children: ReactNode }) {
+function ArtifactWorkspaceDockShell({
+  children,
+  isDesktopDock,
+}: {
+  children: ReactNode
+  isDesktopDock: boolean
+}) {
   const workbenchInstanceId = useContextWorkbenchInstanceId(ARTIFACT_DOCK_WORKBENCH_HOST_KEY)
   const activeSessionId = useChatStore((s) => s.activeSessionId)
   // ⌘T (ADR-0214, D7) — here rather than on the strip, which only exists while
   // the dock is open; a shut dock opens on the New Tab page.
   useAppShortcut(
     "dock.newTab",
-    () =>
+    () => {
+      if (!isDesktopDock) return
       openDockNewTab(
         activeSessionId,
         sessionWorkbenchScopeKey(workbenchInstanceId, activeSessionId)
-      ),
-    { allowInEditable: true, preventDefault: true }
+      )
+    },
+    { allowInEditable: true, preventDefault: true, enabled: isDesktopDock }
   )
-  const dockSize = useArtifactDockLayoutStore((s) => s.dockSize)
   const dockCollapsed = useArtifactDockLayoutStore((s) => s.dockCollapsed)
   const layoutVersion = useArtifactDockLayoutStore((s) => s.layoutVersion)
   const dockSizeRequest = useArtifactDockLayoutStore((s) => s.dockSizeRequest)
@@ -582,14 +574,20 @@ function ArtifactWorkspaceDockDesktop({ children }: { children: ReactNode }) {
     setRow(element?.parentElement ?? null)
   }, [])
   const budget = useChatRowBudget({
-    row,
-    dockOpen: !dockCollapsed,
+    row: isDesktopDock ? row : null,
+    dockOpen: isDesktopDock && !dockCollapsed,
     dockFloor: DOCK_ROW_FLOOR,
     chatMinPx: CHAT_MIN_PX,
   })
   /** The dock floats over the chat; only ever true while it is open. */
-  const overlayOpen = budget?.overlay ?? false
-  const overlayWidthPx = budget ? dockOverlayWidthPx(budget.groupPx, dockSize, DOCK_ROW_FLOOR) : 0
+  const overlayOpen = isDesktopDock && (budget?.overlay ?? false)
+  // Only subscribe to `dockSize` in render when the floating overlay needs its
+  // pixel width. During normal split-pane dragging, `onLayoutChanged` writes
+  // `setDockSize` without forcing this wrapper (and the chat subtree) to
+  // re-render on every pointer tick.
+  const overlayDockSize = useArtifactDockLayoutStore((s) => (overlayOpen ? s.dockSize : 0))
+  const overlayWidthPx =
+    overlayOpen && budget ? dockOverlayWidthPx(budget.groupPx, overlayDockSize, DOCK_ROW_FLOOR) : 0
   /**
    * Read by the effects and the layout callback below, which must not treat
    * the column the overlay shut as the user's collapse. A layout effect so it
@@ -612,27 +610,19 @@ function ArtifactWorkspaceDockDesktop({ children }: { children: ReactNode }) {
   const previousDockCollapsedRef = useRef(dockCollapsed)
   const previousDockSizeRequestRef = useRef(dockSizeRequest)
   /**
-   * The width the animation effects below should resize *to*, held in a ref so
-   * it is not a dependency of theirs.
-   *
-   * `onLayoutChanged` writes the settled percentage straight back through
-   * `setDockSize`, and the value it reports is a pixel measurement converted to
-   * a percent — so it practically never matches the requested number exactly.
-   * With `dockSize` in the dependency arrays that echo landed *mid-animation*
-   * and re-ran both effects: React fired their cleanup, skipped the active view
-   * transition and removed its temporary capture names. The re-run then bailed
-   * on the unchanged request token, so nothing restarted the motion. The dock
-   * snapped to its new width while responsive content changed geometry in the
-   * live page — a reflow flash that showed up as a scrollbar blinking in and out
-   * of the panel body on every panel switch.
-   *
-   * A layout effect, so the ref is current before the passive effects below run
-   * in the same commit.
+   * Live mirror of the store's `dockSize` held in a ref (updated via store
+   * subscription, not a render selector) so animation effects and `heldByCap`
+   * checks always see the latest value without re-rendering this host per drag
+   * tick.
    */
-  const dockSizeRef = useRef(dockSize)
-  useLayoutEffect(() => {
-    dockSizeRef.current = dockSize
-  }, [dockSize])
+  const dockSizeRef = useRef(useArtifactDockLayoutStore.getState().dockSize)
+  useEffect(
+    () =>
+      useArtifactDockLayoutStore.subscribe((state) => {
+        dockSizeRef.current = state.dockSize
+      }),
+    []
+  )
   /**
    * Where the panel *body* is in its retreat or return (see `useDockBodyPhase`).
    * It leaves the screen one animation after a collapse, so the old snapshot
@@ -644,12 +634,12 @@ function ArtifactWorkspaceDockDesktop({ children }: { children: ReactNode }) {
    * from the raw `dockCollapsed` would flip it before the transition captured
    * the outgoing panel and make the body blink away.
    */
-  const dockBodyPhase = useDockBodyPhase(dockCollapsed, dockPanelElementRef)
+  const dockBodyPhase = useDockBodyPhase(isDesktopDock ? dockCollapsed : true, dockPanelElementRef)
   /** The body is what the dock shows (a persistent rail never pre-renders). */
   const dockBodyOnScreen =
     dockBodyPhase === "shown" || (railPersistent && dockBodyPhase === "warming")
   /** Rendered at all — on screen, warming, rail-only, or concealed. */
-  const dockContentMounted = railPersistent || dockBodyPhase !== "gone"
+  const dockContentMounted = isDesktopDock && (railPersistent || dockBodyPhase !== "gone")
   /** Pre-rendering behind a hidden `<Activity>` while the dock slides open. */
   const dockBodyWarming = !railPersistent && dockBodyPhase === "warming"
   /** Collapsed but kept live for a cheap reveal. */
@@ -671,7 +661,7 @@ function ArtifactWorkspaceDockDesktop({ children }: { children: ReactNode }) {
    * per tick, and re-rendering the whole workspace on every tick to hold a
    * number nobody displays would be pure cost.
    */
-  const latestDockPercentRef = useRef(dockSize)
+  const latestDockPercentRef = useRef(useArtifactDockLayoutStore.getState().dockSize)
   const dragStartCollapsedRef = useRef(dockCollapsed)
   /**
    * The dock cap that keeps the conversation above `CHAT_MIN_PX`, refreshed
@@ -693,13 +683,14 @@ function ArtifactWorkspaceDockDesktop({ children }: { children: ReactNode }) {
     const element = dockPanelElementRef.current
     const groupWidthPx = element?.parentElement?.offsetWidth ?? 0
     const wasCollapsed = dragStartCollapsedRef.current
+    const rememberedDockSize = useArtifactDockLayoutStore.getState().dockSize
     const snapped = snapPanelSize(latestDockPercentRef.current, {
       presets: [DOCK_MODE_WIDTH_PERCENT.narrow, DOCK_MODE_WIDTH_PERCENT.wide],
       floor: dockFloorPercent(element),
       // Opening out of the rail returns to the width the dock was left at,
       // which is exactly what `dockSize` still holds — a collapse never
       // overwrites it.
-      expandTo: dockSize,
+      expandTo: rememberedDockSize,
       wasCollapsed,
       magnet: magnetAsPercent(groupWidthPx),
     })
@@ -712,7 +703,7 @@ function ArtifactWorkspaceDockDesktop({ children }: { children: ReactNode }) {
       // dismissal and the unread flag, and its effect animates back to
       // `dockSize`. Only ask for a different width if the snap picked one.
       setDockCollapsed(false)
-      if (snapped.size !== dockSize) requestDockSize(snapped.size)
+      if (snapped.size !== rememberedDockSize) requestDockSize(snapped.size)
       return
     }
     // A drop that no magnet moved is already where the pointer left it — the
@@ -838,14 +829,20 @@ function ArtifactWorkspaceDockDesktop({ children }: { children: ReactNode }) {
   const chatMinSize = `${Math.min(CHAT_MIN_PERCENT, 100 - effectiveDockMax)}%`
   const dockMaxSize = `${effectiveDockMax}%`
 
+  const initialDockSize = useArtifactDockLayoutStore.getState().dockSize
+
   return (
     <div
-      ref={bindRoot}
+      ref={isDesktopDock ? bindRoot : undefined}
       // `relative`: the overlaid dock and its scrim position against this box,
       // which the panel group and panels (none of them positioned) do not clip.
-      className="relative flex w-full flex-1 min-h-0 overflow-hidden"
-      data-testid="artifact-workspace-dock"
-      data-dock-overlay={overlayOpen || undefined}
+      className={
+        isDesktopDock
+          ? "relative flex w-full flex-1 min-h-0 overflow-hidden"
+          : "flex min-h-0 flex-1 flex-col"
+      }
+      data-testid={isDesktopDock ? "artifact-workspace-dock" : "artifact-workspace-dock-mobile"}
+      data-dock-overlay={(isDesktopDock && overlayOpen) || undefined}
     >
       <WorkspaceRevealOpener />
       <ResizablePanelGroup
@@ -854,6 +851,7 @@ function ArtifactWorkspaceDockDesktop({ children }: { children: ReactNode }) {
         resizeTargetMinimumSize={{ coarse: 28, fine: 20 }}
         className="flex-1 min-h-0"
         onLayoutChanged={(layout) => {
+          if (!isDesktopDock) return
           // Ahead of every early-out below: the cap has to track the window even
           // while the dock is collapsed, or re-opening applies a stale one.
           const nextCap = dockCapForChatFloor(
@@ -905,123 +903,133 @@ function ArtifactWorkspaceDockDesktop({ children }: { children: ReactNode }) {
           }
         }}
       >
-        <ResizablePanel id="artifact-chat" minSize={chatMinSize}>
+        <ResizablePanel id="artifact-chat" minSize={isDesktopDock ? chatMinSize : "100%"}>
           <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden">{children}</div>
         </ResizablePanel>
 
-        {/* Fades and narrows in lockstep with the panel. A hard `hidden` made
-            the divider pop in over a zero-width dock on expand, and vanish
-            before the dock had finished retracting on collapse.
+        {isDesktopDock ? (
+          <>
+            {/* Fades and narrows in lockstep with the panel. A hard `hidden` made
+                the divider pop in over a zero-width dock on expand, and vanish
+                before the dock had finished retracting on collapse.
 
-            It stays live over a *persistent* rail, though: dragging this edge is
-            how the minibar is opened, so the old unconditional `disabled` would
-            have made "拖动开" impossible. Only a dock collapsed all the way to
-            zero has nothing left to grab. */}
-        <ResizableHandle
-          withHandle
-          aria-hidden={(dockCollapsed && !railPersistent) || overlayOpen || undefined}
-          className={cn(
-            // Literal twin of DOCK_RESIZE_DURATION_MS / DOCK_RESIZE_EASE — see
-            // their declaration for why this cannot read them directly.
-            // Keep a real 20px hit target above the workbench border. The
-            // library's default proximity target is only about 10px total, so
-            // grabbing the visible edge a few pixels inside the panel missed.
-            "z-20 after:w-5 transition-[width,opacity] duration-[calc(280ms*var(--motion-duration-scale,1))] ease-[cubic-bezier(0.32,0.72,0,1)]",
-            ((dockCollapsed && !railPersistent) || overlayOpen) && "w-0 opacity-0 [&>div]:opacity-0"
-          )}
-          disabled={(dockCollapsed && !railPersistent) || overlayOpen}
-          onPointerDown={() => {
-            dragStartCollapsedRef.current = dockCollapsed
-          }}
-          onPointerUp={handleResizeRelease}
-          // Editor-splitter convention: double-click restores the default
-          // width. Routed through the request token so the change animates
-          // like the narrow/wide buttons instead of snapping.
-          onDoubleClick={() => {
-            if (dockCollapsed) return
-            requestDockSize(DOCK_MODE_WIDTH_PERCENT.narrow)
-          }}
-        />
-
-        <ResizablePanel
-          id="artifact-dock"
-          panelRef={dockPanelRef}
-          elementRef={dockPanelElementRef}
-          defaultSize={dockCollapsed || overlayOpen ? panelCollapsedSize : `${dockSize}%`}
-          minSize={DOCK_MIN_SIZE}
-          maxSize={dockMaxSize}
-          collapsible
-          collapsedSize={panelCollapsedSize}
-        >
-          {/* One element in both shapes, so the dock's content (a live browser
-              page, open editors) never remounts when the window crosses into
-              the overlay. Overlaid, it leaves the shut column by absolute
-              positioning against the host, and is a modal dialog: focus is
-              trapped inside, Escape or the scrim closes it. Its header draws
-              inline there — the title bar's end zone is sized to the column,
-              which the overlay shut. */}
-          <FocusScope.FocusScope
-            asChild
-            trapped={overlayOpen}
-            loop
-            onMountAutoFocus={(event) => event.preventDefault()}
-            onUnmountAutoFocus={(event) => event.preventDefault()}
-          >
-            <div
-              ref={overlayElementRef}
-              data-testid="artifact-dock-wrapper"
-              data-concealed={dockBodyConcealed || undefined}
-              // A concealed body is out of reach: nothing in it takes focus or
-              // reads to assistive tech, and the native panes inside park
-              // themselves on the inert ancestor (`useRegionVisibility`). Not
-              // with a persistent rail, which stays on screen and interactive;
-              // the workbench hides the body behind it on its own.
-              inert={(dockBodyConcealed && !railPersistent) || undefined}
-              aria-hidden={(dockBodyConcealed && !railPersistent) || undefined}
-              role={overlayOpen ? "dialog" : undefined}
-              aria-modal={overlayOpen || undefined}
-              aria-label={overlayOpen ? t("overlayLabel") : undefined}
-              onKeyDown={overlayOpen ? handleOverlayKeyDown : undefined}
+                It stays live over a *persistent* rail, though: dragging this edge is
+                how the minibar is opened, so the old unconditional `disabled` would
+                have made "拖动开" impossible. Only a dock collapsed all the way to
+                zero has nothing left to grab. */}
+            <ResizableHandle
+              withHandle
+              aria-hidden={(dockCollapsed && !railPersistent) || overlayOpen || undefined}
               className={cn(
-                "h-full min-w-0 overflow-hidden outline-none",
-                overlayOpen &&
-                  "absolute inset-y-0 right-0 z-40 border-l bg-background shadow-(--elevation-3) animate-in fade-in-0 slide-in-from-right-4"
+                // Literal twin of DOCK_RESIZE_DURATION_MS / DOCK_RESIZE_EASE — see
+                // their declaration for why this cannot read them directly.
+                // Keep a real 20px hit target above the workbench border. The
+                // library's default proximity target is only about 10px total, so
+                // grabbing the visible edge a few pixels inside the panel missed.
+                "z-20 after:w-5 transition-[width,opacity] duration-[calc(280ms*var(--motion-duration-scale,1))] ease-[cubic-bezier(0.32,0.72,0,1)]",
+                ((dockCollapsed && !railPersistent) || overlayOpen) &&
+                  "w-0 opacity-0 [&>div]:opacity-0"
               )}
-              style={overlayOpen ? { width: overlayWidthPx } : undefined}
+              disabled={(dockCollapsed && !railPersistent) || overlayOpen}
+              onPointerDown={() => {
+                dragStartCollapsedRef.current = dockCollapsed
+              }}
+              onPointerUp={handleResizeRelease}
+              // Editor-splitter convention: double-click restores the default
+              // width. Routed through the request token so the change animates
+              // like the narrow/wide buttons instead of snapping.
+              onDoubleClick={() => {
+                if (dockCollapsed) return
+                requestDockSize(DOCK_MODE_WIDTH_PERCENT.narrow)
+              }}
+            />
+
+            <ResizablePanel
+              id="artifact-dock"
+              panelRef={dockPanelRef}
+              elementRef={dockPanelElementRef}
+              defaultSize={
+                dockCollapsed || overlayOpen ? panelCollapsedSize : `${initialDockSize}%`
+              }
+              minSize={DOCK_MIN_SIZE}
+              maxSize={dockMaxSize}
+              collapsible
+              collapsedSize={panelCollapsedSize}
             >
-              {/* A concealed header must not stay projected into the title bar
-                  over a dock nobody can see. */}
-              <TitleBarProjectionScope
-                enabled={projectionScope && !overlayOpen && !dockBodyConcealed}
+              {/* One element in both shapes, so the dock's content (a live browser
+                  page, open editors) never remounts when the window crosses into
+                  the overlay. Overlaid, it leaves the shut column by absolute
+                  positioning against the host, and is a modal dialog: focus is
+                  trapped inside, Escape or the scrim closes it. Its header draws
+                  inline there — the title bar's end zone is sized to the column,
+                  which the overlay shut. */}
+              <FocusScope.FocusScope
+                asChild
+                trapped={overlayOpen}
+                loop
+                onMountAutoFocus={(event) => event.preventDefault()}
+                onUnmountAutoFocus={(event) => event.preventDefault()}
               >
-                {dockContentMounted ? (
-                  // One `<Activity>` in every shape, so warming and revealing
-                  // flip its mode rather than changing the tree — a changed
-                  // parent would remount the very body it pre-rendered.
-                  <Activity mode={dockBodyWarming ? "hidden" : "visible"}>
-                    <ArtifactDock
-                      railOnly={railPersistent && !dockBodyOnScreen}
-                      concealed={dockBodyConcealed}
-                    />
-                  </Activity>
-                ) : null}
-                {dockBodyWarming ? (
-                  // The workbench's own surface, drawn while its body
-                  // pre-renders, so the dock slides open as the panel it is
-                  // about to be rather than as a hole onto the page behind.
-                  <div
-                    aria-hidden
-                    data-testid="artifact-dock-warming"
-                    data-bg-target="sidebar"
-                    className="h-full border-l bg-card/40"
-                  />
-                ) : null}
-              </TitleBarProjectionScope>
-            </div>
-          </FocusScope.FocusScope>
-        </ResizablePanel>
+                <div
+                  ref={overlayElementRef}
+                  data-testid="artifact-dock-wrapper"
+                  data-concealed={dockBodyConcealed || undefined}
+                  // A concealed body is out of reach: nothing in it takes focus or
+                  // reads to assistive tech, and the native panes inside park
+                  // themselves on the inert ancestor (`useRegionVisibility`). Not
+                  // with a persistent rail, which stays on screen and interactive;
+                  // the workbench hides the body behind it on its own.
+                  inert={(dockBodyConcealed && !railPersistent) || undefined}
+                  aria-hidden={(dockBodyConcealed && !railPersistent) || undefined}
+                  role={overlayOpen ? "dialog" : undefined}
+                  aria-modal={overlayOpen || undefined}
+                  aria-label={overlayOpen ? t("overlayLabel") : undefined}
+                  onKeyDown={overlayOpen ? handleOverlayKeyDown : undefined}
+                  className={cn(
+                    "h-full min-w-0 overflow-hidden outline-none",
+                    overlayOpen &&
+                      "absolute inset-y-0 right-0 z-40 border-l bg-background shadow-(--elevation-3) animate-in fade-in-0 slide-in-from-right-4"
+                  )}
+                  style={overlayOpen ? { width: overlayWidthPx } : undefined}
+                >
+                  {/* A concealed header must not stay projected into the title bar
+                      over a dock nobody can see. */}
+                  <TitleBarProjectionScope
+                    enabled={projectionScope && !overlayOpen && !dockBodyConcealed}
+                  >
+                    {dockContentMounted ? (
+                      // One `<Activity>` in every shape, so warming and revealing
+                      // flip its mode rather than changing the tree — a changed
+                      // parent would remount the very body it pre-rendered.
+                      <Activity mode={dockBodyWarming ? "hidden" : "visible"}>
+                        <PerfBoundary id="dock:artifact-dock">
+                          <ArtifactDock
+                            railOnly={railPersistent && !dockBodyOnScreen}
+                            concealed={dockBodyConcealed}
+                          />
+                        </PerfBoundary>
+                      </Activity>
+                    ) : null}
+                    {dockBodyWarming ? (
+                      // The workbench's own surface, drawn while its body
+                      // pre-renders, so the dock slides open as the panel it is
+                      // about to be rather than as a hole onto the page behind.
+                      <div
+                        aria-hidden
+                        data-testid="artifact-dock-warming"
+                        data-bg-target="sidebar"
+                        className="h-full border-l bg-card/40"
+                      />
+                    ) : null}
+                  </TitleBarProjectionScope>
+                </div>
+              </FocusScope.FocusScope>
+            </ResizablePanel>
+          </>
+        ) : null}
       </ResizablePanelGroup>
-      {overlayOpen ? (
+      {!isDesktopDock ? <ArtifactPanel /> : null}
+      {isDesktopDock && overlayOpen ? (
         // Pointer-only: the keyboard closes the overlay with Escape, so the
         // scrim stays out of the tab order and the accessibility tree.
         <div

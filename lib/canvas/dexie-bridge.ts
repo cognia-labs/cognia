@@ -50,6 +50,7 @@ import type { CanvasComment } from "@/types/canvas/collaboration"
 import { rehydrateCanvasDocument, useArtifactStore } from "@/stores/artifact/artifact-store"
 import { useCommentStore } from "@/stores/canvas/comment-store"
 import { getDb } from "@/lib/db/schema"
+import { registerPendingAccountWriteFlusher } from "@/lib/accounts/pending-write-flush"
 import type { CanvasCommentRow, CanvasDocumentRow, CanvasVersionRow } from "@/lib/db/canvas-types"
 import type { ContextCommentRow } from "@/types/context-comment"
 import { canvasCommentRowFromContext, contextCommentRowFromCanvas } from "@/lib/db/context-comments"
@@ -61,30 +62,62 @@ import { loggers } from "@cognia/logging"
  * cursor moves, selection changes, autosave ticks.
  */
 const DOCUMENT_SYNC_DEBOUNCE_MS = 500
+const MAX_RETRY_DELAY_MS = 30_000
 
-let started = false
-let flushDocumentSync: (() => void) | null = null
-let mirroredDocs: Record<string, CanvasDocument> = {}
+let activeBridge: {
+  dispose: () => void
+  cancel: () => void
+  loadVersions: (documentId: string) => Promise<CanvasDocumentVersion[]>
+} | null = null
+
+interface CanvasMirrorState {
+  mirroredDocs: Record<string, CanvasDocument>
+  /**
+   * The proposal last written per document. A review lives in a different store
+   * map from the document, so its change does not alter the document's object
+   * identity and the identity bail below would skip the write.
+   */
+  mirroredReviews: Record<string, CanvasPendingReview | undefined>
+  /**
+   * Version IDs currently known to this mirror, keyed by document ID.
+   *
+   * Versions are loaded lazily per document rather than hydrated in bulk on
+   * boot, so this map ONLY holds version IDs that were loaded via
+   * {@link loadCanvasDocumentVersions} or created in memory during this
+   * session — unloaded versions on disk are never mistaken for deletions.
+   */
+  mirroredVersionIdsByDoc: Map<string, Set<string>>
+  loadedVersionDocIds: Set<string>
+  mirroredComments: Map<string, CanvasComment>
+  /** Which database this mirror describes — see rule 1 in the header. */
+  mirroredDbName: string | null
+}
+
+function createEmptyMirrorState(): CanvasMirrorState {
+  return {
+    mirroredDocs: {},
+    mirroredReviews: {},
+    mirroredVersionIdsByDoc: new Map(),
+    loadedVersionDocIds: new Set(),
+    mirroredComments: new Map(),
+    mirroredDbName: null,
+  }
+}
+
 /**
- * The proposal last written per document. A review lives in a different store
- * map from the document, so its change does not alter the document's object
- * identity and the identity bail below would skip the write.
+ * Lazily load persisted versions for one canvas document via the `documentId`
+ * index and merge them into `useArtifactStore`. Safe no-op when the bridge is
+ * not active (SSR or isolated component tests).
  */
-let mirroredReviews: Record<string, CanvasPendingReview | undefined> = {}
-let mirroredVersionIds = new Set<string>()
-let mirroredCommentIds = new Set<string>()
-/** Which database {@link mirroredDocs} describes — see rule 1 in the header. */
-let mirroredDbName: string | null = null
+export function loadCanvasDocumentVersions(documentId: string): Promise<CanvasDocumentVersion[]> {
+  if (!documentId || !activeBridge) return Promise.resolve([])
+  return activeBridge.loadVersions(documentId)
+}
 
-/** Test-only: drop the module-level mirror so suites don't leak into each other. */
+/** Test-only: cancel active timers/subscriptions and drop the active bridge. */
 export function __resetCanvasDexieBridgeForTesting(): void {
-  started = false
-  flushDocumentSync = null
-  mirroredDocs = {}
-  mirroredVersionIds = new Set()
-  mirroredCommentIds = new Set()
-  mirroredReviews = {}
-  mirroredDbName = null
+  activeBridge?.cancel()
+  activeBridge = null
 }
 
 function dateMs(d: Date | string | undefined): number {
@@ -148,6 +181,7 @@ function commentToRow(c: CanvasComment): CanvasCommentRow {
  * Dexie transaction so a partial failure rolls back.
  */
 async function syncDocumentsAndVersions(
+  mirror: CanvasMirrorState,
   next: Record<string, CanvasDocument>,
   reviews: Record<string, CanvasPendingReview> = {}
 ): Promise<void> {
@@ -155,8 +189,8 @@ async function syncDocumentsAndVersions(
   // Rule 1 — see the module header. The mirror describes one database; a
   // different one means the account changed under us and the provider is about
   // to restart the bridge.
-  if (mirroredDbName !== null && db.name !== mirroredDbName) return
-  const prevIds = new Set(Object.keys(mirroredDocs))
+  if (mirror.mirroredDbName !== null && db.name !== mirror.mirroredDbName) return
+  const prevIds = new Set(Object.keys(mirror.mirroredDocs))
   const nextIds = new Set(Object.keys(next))
   const removedDocs: string[] = []
   for (const id of prevIds) if (!nextIds.has(id)) removedDocs.push(id)
@@ -173,27 +207,31 @@ async function syncDocumentsAndVersions(
     // Two identities to compare, not one: the document and its open proposal.
     // Accepting a hunk changes only the review, and a review that never
     // reached the row would be lost on reload with the document intact.
-    if (mirroredDocs[id] === next[id] && mirroredReviews[id] === reviews[id]) continue
+    if (mirror.mirroredDocs[id] === next[id] && mirror.mirroredReviews[id] === reviews[id]) continue
     docUpserts.push(docToRow(next[id], reviews[id]))
   }
 
-  // Reconcile versions: collect every (documentId, version) pair from
-  // memory; everything we used to mirror but isn't in this list gets
-  // removed; everything NEW gets bulk-put. A version is immutable once
-  // written, so an id we have already mirrored needs no rewrite.
-  const seenVersionIds = new Set<string>()
+  // Reconcile versions per document: only versions already tracked in
+  // `mirroredVersionIdsByDoc` (loaded lazily or created in memory) can be
+  // compared for deletion, so unloaded disk versions are never wiped.
+  const nextVersionIdsByDoc = new Map<string, Set<string>>()
   const versionUpserts: CanvasVersionRow[] = []
+  const removedVersionIds: string[] = []
   for (const id of nextIds) {
     const doc = next[id]
+    const knownForDoc = mirror.mirroredVersionIdsByDoc.get(id)
+    const seenForDoc = new Set<string>()
     for (const v of doc.versions ?? []) {
-      seenVersionIds.add(v.id)
-      if (mirroredVersionIds.has(v.id)) continue
+      seenForDoc.add(v.id)
+      if (knownForDoc?.has(v.id)) continue
       versionUpserts.push(versionToRow(id, v))
     }
-  }
-  const removedVersionIds: string[] = []
-  for (const vid of mirroredVersionIds) {
-    if (!seenVersionIds.has(vid)) removedVersionIds.push(vid)
+    if (knownForDoc) {
+      for (const vid of knownForDoc) {
+        if (!seenForDoc.has(vid)) removedVersionIds.push(vid)
+      }
+    }
+    if (seenForDoc.size > 0) nextVersionIdsByDoc.set(id, seenForDoc)
   }
 
   if (
@@ -202,6 +240,8 @@ async function syncDocumentsAndVersions(
     versionUpserts.length === 0 &&
     removedVersionIds.length === 0
   ) {
+    mirror.mirroredDocs = { ...next }
+    mirror.mirroredReviews = { ...reviews }
     return
   }
 
@@ -227,36 +267,46 @@ async function syncDocumentsAndVersions(
     }
   )
 
-  mirroredVersionIds = seenVersionIds
-  mirroredReviews = { ...reviews }
+  for (const id of removedDocs) {
+    mirror.loadedVersionDocIds.delete(id)
+  }
+  mirror.mirroredDocs = { ...next }
+  mirror.mirroredVersionIdsByDoc = nextVersionIdsByDoc
+  mirror.mirroredReviews = { ...reviews }
 }
 
 /**
- * Sync the comment-store map to the canvasComments table. Reactions
- * are nested inside each comment row, so we always re-upsert every
- * row we have in memory (cheaper than a per-field diff) and delete
- * anything we used to mirror but no longer see.
+ * Sync the comment-store map to the generalized `contextComments` table.
+ * Guards against writing into a database this mirror was not built against,
+ * and diffs by comment object identity so untouched comments are not
+ * rewritten on every store change.
  */
-async function syncComments(byDoc: Record<string, CanvasComment[]>): Promise<void> {
+async function syncComments(
+  mirror: CanvasMirrorState,
+  byDoc: Record<string, CanvasComment[]>
+): Promise<void> {
   const db = getDb()
-  const seenIds = new Set<string>()
+  // Rule 1 — same DB ownership guard as documents.
+  if (mirror.mirroredDbName !== null && db.name !== mirror.mirroredDbName) return
+  const seenComments = new Map<string, CanvasComment>()
   const upserts: ContextCommentRow[] = []
   for (const list of Object.values(byDoc)) {
     for (const c of list) {
-      seenIds.add(c.id)
+      seenComments.set(c.id, c)
+      if (mirror.mirroredComments.get(c.id) === c) continue
       upserts.push(contextCommentRowFromCanvas(commentToRow(c)))
     }
   }
   const removedIds: string[] = []
-  for (const id of mirroredCommentIds) {
-    if (!seenIds.has(id)) removedIds.push(id)
+  for (const id of mirror.mirroredComments.keys()) {
+    if (!seenComments.has(id)) removedIds.push(id)
   }
   if (upserts.length === 0 && removedIds.length === 0) return
   await db.transaction("rw", db.contextComments, async () => {
     if (removedIds.length > 0) await db.contextComments.bulkDelete(removedIds)
     if (upserts.length > 0) await db.contextComments.bulkPut(upserts)
   })
-  mirroredCommentIds = seenIds
+  mirror.mirroredComments = seenComments
 }
 
 /**
@@ -268,32 +318,22 @@ async function syncComments(byDoc: Record<string, CanvasComment[]>): Promise<voi
  * Rows already in memory win: they are what the user is editing right
  * now. Versions and comments are bucketed back onto their parent documents.
  */
-async function hydrateFromDexie(): Promise<void> {
+async function hydrateFromDexie(mirror: CanvasMirrorState): Promise<void> {
   const db = getDb()
-  const [docRows, versionRows, commentRows] = await Promise.all([
+  // Versions are NOT bulk-loaded on boot: a workspace with dozens of documents
+  // and auto-save snapshots would otherwise hydrate megabytes of untouched
+  // history at startup. Instead, versions load lazily per document via
+  // `loadCanvasDocumentVersions(documentId)` when opened or inspected.
+  const [docRows, commentRows] = await Promise.all([
     db.canvasDocuments.toArray(),
-    db.canvasVersions.toArray(),
     db.contextComments.where("resourceKind").equals("canvas-document").toArray(),
   ])
   // Stamped before the early return: rule 1 needs to know which database this
   // mirror belongs to even when that database turned out to be empty.
-  mirroredDbName = db.name
+  mirror.mirroredDbName = db.name
   if (docRows.length === 0 && commentRows.length === 0) return
 
   const memoryDocs = useArtifactStore.getState().canvasDocuments
-  const versionsByDoc = new Map<string, CanvasDocumentVersion[]>()
-  for (const row of versionRows) {
-    const list = versionsByDoc.get(row.documentId) ?? []
-    list.push({
-      id: row.id,
-      content: row.content,
-      title: row.title,
-      createdAt: new Date(row.createdAt),
-      description: row.description,
-      isAutoSave: row.isAutoSave,
-    })
-    versionsByDoc.set(row.documentId, list)
-  }
 
   const docPatch: Record<string, CanvasDocument> = {}
   const reviewPatch: Record<string, CanvasPendingReview> = {}
@@ -317,9 +357,7 @@ async function hydrateFromDexie(): Promise<void> {
       authoringOrigin: row.authoringOrigin,
       ...(row.createdBy ? { createdBy: row.createdBy } : {}),
       aiWorkbench: row.aiWorkbench,
-      versions: (versionsByDoc.get(row.id) ?? []).sort(
-        (a, b) => a.createdAt.getTime() - b.createdAt.getTime()
-      ),
+      versions: [],
     } as CanvasDocument)
     if (row.pendingReview) {
       // The proposal goes back into `pendingReviews`, which is where the review
@@ -344,23 +382,26 @@ async function hydrateFromDexie(): Promise<void> {
   // write back the rows it just read. Documents already in memory are
   // deliberately NOT primed: memory won the conflict, so the row on disk is
   // stale and the first sync has to overwrite it.
-  mirroredDocs = { ...docPatch }
-  mirroredVersionIds = new Set(
-    Object.values(docPatch).flatMap((doc) => (doc.versions ?? []).map((v) => v.id))
-  )
+  mirror.mirroredDocs = { ...docPatch }
+  mirror.mirroredReviews = { ...reviewPatch }
+  mirror.mirroredVersionIdsByDoc = new Map()
+  mirror.loadedVersionDocIds = new Set()
 
   const commentMemory = useCommentStore.getState().comments
   const commentPatch: Record<string, CanvasComment[]> = {}
+  const primedComments = new Map<string, CanvasComment>()
   for (const contextRow of commentRows) {
     const row = canvasCommentRowFromContext(contextRow)
     const docList = commentPatch[row.documentId] ?? [...(commentMemory[row.documentId] ?? [])]
     if (docList.find((c) => c.id === row.id)) continue
-    docList.push({
+    const hydratedComment: CanvasComment = {
       ...row,
       createdAt: new Date(row.createdAt),
       updatedAt: row.updatedAt !== undefined ? new Date(row.updatedAt) : undefined,
       resolvedAt: row.resolvedAt !== undefined ? new Date(row.resolvedAt) : undefined,
-    })
+    }
+    docList.push(hydratedComment)
+    primedComments.set(hydratedComment.id, hydratedComment)
     commentPatch[row.documentId] = docList
   }
   if (Object.keys(commentPatch).length > 0) {
@@ -368,6 +409,7 @@ async function hydrateFromDexie(): Promise<void> {
       comments: { ...state.comments, ...commentPatch },
     }))
   }
+  mirror.mirroredComments = primedComments
 }
 
 /**
@@ -381,90 +423,280 @@ async function hydrateFromDexie(): Promise<void> {
  * potentially clobber Dexie rows we hadn't yet observed.
  */
 export function startCanvasDexieBridge(): () => void {
-  if (started || typeof window === "undefined") return () => {}
-  started = true
+  if (activeBridge || typeof window === "undefined") return () => {}
 
+  const mirror = createEmptyMirrorState()
   let unsubDocs: () => void = () => {}
   let unsubComments: () => void = () => {}
-
+  let unregisterFlusher: () => void = () => {}
   let disposed = false
+  let hydrated = false
+  let hydrationFailed = false
+  let hydrationFailure: unknown
 
-  void hydrateFromDexie()
+  let docTimer: ReturnType<typeof setTimeout> | null = null
+  let docInFlight: Promise<void> | null = null
+  let queuedDocs: {
+    docs: Record<string, CanvasDocument>
+    reviews: Record<string, CanvasPendingReview>
+  } | null = null
+  let docRetryDelay = DOCUMENT_SYNC_DEBOUNCE_MS
+  let docWriteFailure: unknown
+
+  let commentTimer: ReturnType<typeof setTimeout> | null = null
+  let commentInFlight: Promise<void> | null = null
+  let queuedComments: Record<string, CanvasComment[]> | null = null
+  let commentRetryDelay = DOCUMENT_SYNC_DEBOUNCE_MS
+  let commentWriteFailure: unknown
+
+  const clearDocTimer = () => {
+    if (docTimer !== null) clearTimeout(docTimer)
+    docTimer = null
+  }
+  const clearCommentTimer = () => {
+    if (commentTimer !== null) clearTimeout(commentTimer)
+    commentTimer = null
+  }
+
+  const ownsMirroredDb = () => {
+    if (mirror.mirroredDbName === null) return true
+    try {
+      return getDb().name === mirror.mirroredDbName
+    } catch {
+      return false
+    }
+  }
+
+  const drainDocuments = (): Promise<void> => {
+    if (docInFlight) return docInFlight
+    if (!queuedDocs) return Promise.resolve()
+    const run = async () => {
+      while (queuedDocs) {
+        clearDocTimer()
+        const snapshot = queuedDocs
+        queuedDocs = null
+        try {
+          await syncDocumentsAndVersions(mirror, snapshot.docs, snapshot.reviews)
+          docWriteFailure = undefined
+          docRetryDelay = DOCUMENT_SYNC_DEBOUNCE_MS
+        } catch (err) {
+          queuedDocs ??= snapshot
+          docWriteFailure = err
+          loggers.canvas.warn("dexie-bridge document sync failed", { err: String(err) })
+          if (!disposed && ownsMirroredDb()) {
+            const delay = docRetryDelay
+            docRetryDelay = Math.min(docRetryDelay * 2, MAX_RETRY_DELAY_MS)
+            docTimer = setTimeout(() => {
+              docTimer = null
+              void drainDocuments()
+            }, delay)
+          }
+          return
+        }
+      }
+    }
+    const write = run().finally(() => {
+      docInFlight = null
+    })
+    docInFlight = write
+    return write
+  }
+
+  const drainComments = (): Promise<void> => {
+    if (commentInFlight) return commentInFlight
+    if (!queuedComments) return Promise.resolve()
+    const run = async () => {
+      while (queuedComments) {
+        clearCommentTimer()
+        const snapshot = queuedComments
+        queuedComments = null
+        try {
+          await syncComments(mirror, snapshot)
+          commentWriteFailure = undefined
+          commentRetryDelay = DOCUMENT_SYNC_DEBOUNCE_MS
+        } catch (err) {
+          queuedComments ??= snapshot
+          commentWriteFailure = err
+          loggers.canvas.warn("dexie-bridge comment sync failed", { err: String(err) })
+          if (!disposed && ownsMirroredDb()) {
+            const delay = commentRetryDelay
+            commentRetryDelay = Math.min(commentRetryDelay * 2, MAX_RETRY_DELAY_MS)
+            commentTimer = setTimeout(() => {
+              commentTimer = null
+              void drainComments()
+            }, delay)
+          }
+          return
+        }
+      }
+    }
+    const write = run().finally(() => {
+      commentInFlight = null
+    })
+    commentInFlight = write
+    return write
+  }
+
+  const flushPending = () => {
+    clearDocTimer()
+    clearCommentTimer()
+    if (queuedDocs) void drainDocuments()
+    if (queuedComments) void drainComments()
+  }
+
+  const dispose = (shouldFlush: boolean) => {
+    if (disposed) return
+    disposed = true
+    unregisterFlusher()
+    clearDocTimer()
+    clearCommentTimer()
+    window.removeEventListener("pagehide", flushPending)
+    unsubDocs()
+    unsubComments()
+    if (shouldFlush && hydrated) {
+      flushPending()
+    } else {
+      queuedDocs = null
+      queuedComments = null
+    }
+    if (activeBridge === bridge) activeBridge = null
+  }
+
+  const pendingVersionLoads = new Map<string, Promise<CanvasDocumentVersion[]>>()
+  let lastSeenDocsRef: Record<string, CanvasDocument> | null = null
+
+  const loadVersions = (documentId: string): Promise<CanvasDocumentVersion[]> => {
+    if (!documentId || disposed) return Promise.resolve([])
+    const existing = pendingVersionLoads.get(documentId)
+    if (existing) return existing
+    const run = (async (): Promise<CanvasDocumentVersion[]> => {
+      await hydrationPromise
+      if (disposed || hydrationFailed || !ownsMirroredDb()) return []
+      const existingDoc = useArtifactStore.getState().canvasDocuments[documentId]
+      if (mirror.loadedVersionDocIds.has(documentId)) {
+        return existingDoc?.versions ?? []
+      }
+      const rows = await getDb().canvasVersions.where("documentId").equals(documentId).toArray()
+      if (disposed || !ownsMirroredDb()) return []
+      const diskVersions: CanvasDocumentVersion[] = rows
+        .map((row) => ({
+          id: row.id,
+          content: row.content,
+          title: row.title,
+          createdAt: new Date(row.createdAt),
+          description: row.description,
+          isAutoSave: row.isAutoSave,
+        }))
+        .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+      mirror.loadedVersionDocIds.add(documentId)
+      const known = new Set(mirror.mirroredVersionIdsByDoc.get(documentId) ?? [])
+      for (const v of diskVersions) known.add(v.id)
+      if (known.size > 0) mirror.mirroredVersionIdsByDoc.set(documentId, known)
+
+      let merged: CanvasDocumentVersion[] = diskVersions
+      const currentDocs = useArtifactStore.getState().canvasDocuments
+      const currentDoc = currentDocs[documentId]
+      if (currentDoc && diskVersions.length > 0) {
+        const byId = new Map<string, CanvasDocumentVersion>()
+        for (const v of diskVersions) byId.set(v.id, v)
+        for (const v of currentDoc.versions ?? []) byId.set(v.id, v)
+        merged = [...byId.values()].sort((a, b) => dateMs(a.createdAt) - dateMs(b.createdAt))
+        const updatedDoc = { ...currentDoc, versions: merged }
+        const wasPrimed = mirror.mirroredDocs[documentId] === currentDoc
+        useArtifactStore.setState((state) => {
+          const doc = state.canvasDocuments[documentId]
+          if (!doc) return state
+          const nextDoc = doc === currentDoc ? updatedDoc : { ...doc, versions: merged }
+          const nextDocs = { ...state.canvasDocuments, [documentId]: nextDoc }
+          if (wasPrimed && doc === currentDoc) {
+            mirror.mirroredDocs[documentId] = nextDoc
+          }
+          if (lastSeenDocsRef === state.canvasDocuments && wasPrimed && doc === currentDoc) {
+            lastSeenDocsRef = nextDocs
+          }
+          return { ...state, canvasDocuments: nextDocs }
+        })
+      }
+      return merged
+    })().finally(() => {
+      pendingVersionLoads.delete(documentId)
+    })
+    pendingVersionLoads.set(documentId, run)
+    return run
+  }
+
+  const bridge = {
+    dispose: () => dispose(true),
+    cancel: () => dispose(false),
+    loadVersions,
+  }
+  activeBridge = bridge
+
+  const hydrationPromise = hydrateFromDexie(mirror)
     .then(() => {
       if (disposed) return
-      const initialDocs = useArtifactStore.getState().canvasDocuments
+      hydrated = true
+      const initialState = useArtifactStore.getState()
+      const initialDocs = initialState.canvasDocuments
+      const initialReviews = initialState.pendingReviews ?? {}
+      const initialComments = useCommentStore.getState().comments
+
       // Documents hydration did NOT seed — the ones that exist only in memory,
       // which on the first boot after persist v7 means the ones still coming
       // out of the old localStorage blob — reach Dexie here.
-      void syncDocumentsAndVersions(initialDocs, useArtifactStore.getState().pendingReviews ?? {})
-        .then(() => {
-          mirroredDocs = { ...initialDocs }
-        })
-        .catch((err) =>
-          loggers.canvas.warn("dexie-bridge initial document sync failed", {
-            err: String(err),
-          })
-        )
-      void syncComments(useCommentStore.getState().comments).catch((err) =>
-        loggers.canvas.warn("dexie-bridge initial comment sync failed", {
-          err: String(err),
-        })
-      )
+      queuedDocs = { docs: initialDocs, reviews: initialReviews }
+      void drainDocuments()
+
+      queuedComments = initialComments
+      void drainComments()
 
       // The subscription is unselected — it fires on EVERY artifact-store write,
       // including the ones that only touch artifacts. Bail on identity before
       // doing any work, and coalesce a typing burst into one transaction.
-      let lastSeenDocs = initialDocs
-      let lastSeenReviews = useArtifactStore.getState().pendingReviews ?? {}
-      let pendingSync: ReturnType<typeof setTimeout> | null = null
-      let queuedDocs: Record<string, CanvasDocument> | null = null
-      let queuedReviews: Record<string, CanvasPendingReview> = lastSeenReviews
-
-      const runSync = () => {
-        pendingSync = null
-        const docs = queuedDocs
-        const reviews = queuedReviews
-        queuedDocs = null
-        if (!docs) return
-        void syncDocumentsAndVersions(docs, reviews)
-          .then(() => {
-            mirroredDocs = { ...docs }
-          })
-          .catch((err) =>
-            loggers.canvas.warn("dexie-bridge document sync failed", { err: String(err) })
-          )
-      }
-
-      flushDocumentSync = () => {
-        if (pendingSync !== null) {
-          clearTimeout(pendingSync)
-          runSync()
-        }
+      lastSeenDocsRef = initialDocs
+      let lastSeenReviews = initialReviews
+      let lastSeenComments = initialComments
+      let lastActiveCanvasId = initialState.activeCanvasId ?? null
+      if (lastActiveCanvasId && initialDocs[lastActiveCanvasId]) {
+        void loadVersions(lastActiveCanvasId)
       }
 
       unsubDocs = useArtifactStore.subscribe((state) => {
+        if (disposed) return
+        const nextActiveId = state.activeCanvasId ?? null
+        if (nextActiveId && nextActiveId !== lastActiveCanvasId) {
+          lastActiveCanvasId = nextActiveId
+          if (state.canvasDocuments[nextActiveId]) void loadVersions(nextActiveId)
+        } else if (!nextActiveId) {
+          lastActiveCanvasId = null
+        }
         const docs = state.canvasDocuments
         const reviews = state.pendingReviews ?? {}
-        if (docs === lastSeenDocs && reviews === lastSeenReviews) return
-        lastSeenDocs = docs
+        if (docs === lastSeenDocsRef && reviews === lastSeenReviews) return
+        lastSeenDocsRef = docs
         lastSeenReviews = reviews
-        queuedDocs = docs
-        queuedReviews = reviews
-        if (pendingSync !== null) clearTimeout(pendingSync)
-        pendingSync = setTimeout(runSync, DOCUMENT_SYNC_DEBOUNCE_MS)
+        queuedDocs = { docs, reviews }
+        clearDocTimer()
+        docTimer = setTimeout(() => {
+          docTimer = null
+          void drainDocuments()
+        }, DOCUMENT_SYNC_DEBOUNCE_MS)
       })
 
-      if (typeof window !== "undefined") {
-        window.addEventListener("pagehide", flushDocumentSync)
-      }
+      window.addEventListener("pagehide", flushPending)
 
       unsubComments = useCommentStore.subscribe((state) => {
-        void syncComments(state.comments).catch((err) =>
-          loggers.canvas.warn("dexie-bridge comment sync failed", { err: String(err) })
-        )
+        if (disposed) return
+        if (state.comments === lastSeenComments) return
+        lastSeenComments = state.comments
+        queuedComments = state.comments
+        clearCommentTimer()
+        void drainComments()
       })
     })
     .catch((err) => {
+      hydrationFailed = true
+      hydrationFailure = err
       // Rule 2 — see the module header. No mirror, no deletes. The `.catch`
       // used to sit BEFORE the `.then`, which swallowed the failure and started
       // the subscriptions anyway: a partial read then looked like "the user
@@ -474,20 +706,20 @@ export function startCanvasDexieBridge(): () => void {
       })
     })
 
-  return () => {
-    disposed = true
-    // A pending mirror must not be lost when the bridge is torn down.
-    flushDocumentSync?.()
-    if (typeof window !== "undefined" && flushDocumentSync) {
-      window.removeEventListener("pagehide", flushDocumentSync)
+  unregisterFlusher = registerPendingAccountWriteFlusher(async (signal) => {
+    await hydrationPromise
+    if (signal.aborted || disposed) return
+    if (hydrationFailed) {
+      throw hydrationFailure ?? new Error("Canvas bridge hydration failed.")
     }
-    flushDocumentSync = null
-    unsubDocs()
-    unsubComments()
-    mirroredDocs = {}
-    mirroredVersionIds = new Set()
-    mirroredCommentIds = new Set()
-    mirroredDbName = null
-    started = false
-  }
+    if (!ownsMirroredDb()) return
+    clearDocTimer()
+    clearCommentTimer()
+    await Promise.all([drainDocuments(), drainComments()])
+    if (queuedDocs || queuedComments) {
+      throw docWriteFailure ?? commentWriteFailure ?? new Error("Canvas writes remain pending.")
+    }
+  })
+
+  return bridge.dispose
 }

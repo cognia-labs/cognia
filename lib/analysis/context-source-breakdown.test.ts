@@ -104,4 +104,22 @@ describe("buildContextSourceBreakdown", () => {
     expect(rows[0].id).toBe("userMessages")
     expect(rows[0].tokens).toBeGreaterThanOrEqual(rows[1].tokens)
   })
+
+  it("reuses cached prefix breakdowns while updating accurately on streaming tail changes", () => {
+    const prefix = assistant([
+      { type: "tool-Read", input: { file_path: "/a.ts" }, output: { body: "x".repeat(4000) } },
+    ])
+    const tailV1 = assistant([{ type: "text", text: "a".repeat(400) }])
+    const first = buildContextSourceBreakdown([prefix, tailV1])
+
+    const tailV2 = assistant([{ type: "text", text: "a".repeat(4000) }])
+    const second = buildContextSourceBreakdown([prefix, tailV2])
+
+    expect(second.rows.find((r) => r.id === "toolOutputs")?.tokens).toBe(
+      first.rows.find((r) => r.id === "toolOutputs")?.tokens
+    )
+    expect(second.rows.find((r) => r.id === "assistantMessages")?.tokens).toBeGreaterThan(
+      first.rows.find((r) => r.id === "assistantMessages")?.tokens ?? 0
+    )
+  })
 })

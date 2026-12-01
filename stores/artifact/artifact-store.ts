@@ -13,7 +13,7 @@
 
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
-import { persistLocalStorage } from "@/stores/persist-storage"
+import { persistCoalescedLocalStorage } from "@/stores/persist-storage"
 import { nanoid } from "nanoid"
 import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
 import { getPluginRateLimiter, RateLimitError } from "@/lib/plugin/security/rate-limiter"
@@ -1088,6 +1088,14 @@ const initialState: ArtifactState = {
   activeCanvasId: null,
 }
 
+/** Minimum interval between `lastAccessedAt` writes on tab selection to avoid full Dexie rewrites on rapid tab flips. */
+export const ARTIFACT_LAST_ACCESSED_THROTTLE_MS = 60_000
+
+/** Retention cap for per-artifact version snapshots in memory and Dexie. */
+export const MAX_ARTIFACT_VERSIONS = 50
+
+const artifactPersistStorage = persistCoalescedLocalStorage<Partial<ArtifactState>>()
+
 export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
   persist(
     (set, get) => ({
@@ -1153,6 +1161,9 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
               ([id, a]) => a.projectId !== projectId || isArtifactProtected(id)
             )
           )
+          const artifactVersions = Object.fromEntries(
+            Object.entries(state.artifactVersions).filter(([id]) => Boolean(artifacts[id]))
+          )
           const purgedCanvasIds = Object.entries(state.canvasDocuments)
             .filter(([, d]) => d.projectId === projectId)
             .map(([id]) => id)
@@ -1170,12 +1181,25 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
               ([reviewId]) => artifacts[reviewId] || canvasDocuments[reviewId]
             )
           )
+          const recentArtifactIds = state.artifactWorkspace.recentArtifactIds.filter((id) =>
+            Boolean(artifacts[id])
+          )
           const removedActiveCanvas =
             state.activeCanvasId != null && !canvasDocuments[state.activeCanvasId]
           return {
             artifacts,
+            artifactVersions,
             canvasDocuments,
             pendingReviews,
+            artifactWorkspace: {
+              ...state.artifactWorkspace,
+              recentArtifactIds,
+              returnContext:
+                state.artifactWorkspace.returnContext?.activeArtifactId &&
+                !artifacts[state.artifactWorkspace.returnContext.activeArtifactId]
+                  ? null
+                  : state.artifactWorkspace.returnContext,
+            },
             openArtifactIdsBySession: pruneSessionTabs(state.openArtifactIdsBySession, (id) =>
               Boolean(artifacts[id])
             ),
@@ -1261,6 +1285,7 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
         }
         set((state) => {
           const { [id]: _removed, ...rest } = state.artifacts
+          const { [id]: _removedVersions, ...artifactVersions } = state.artifactVersions
           const { [id]: _removedReview, ...pendingReviews } = state.pendingReviews
           const recentArtifactIds = state.artifactWorkspace.recentArtifactIds.filter(
             (artifactId) => artifactId !== id
@@ -1280,6 +1305,7 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
           })
           return {
             artifacts: rest,
+            artifactVersions,
             pendingReviews,
             artifactWorkspace: nextWorkspace,
             activeArtifactIdBySession: pruneSessionActive(
@@ -1384,8 +1410,11 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
         const targetSessionId = sessionId ?? focusedSessionId()
         const clearKey = artifactSessionKey(targetSessionId)
         const previousId = id ? null : (get().activeArtifactIdBySession[clearKey] ?? null)
+        let didChange = false
         set((state) => {
           if (!id) {
+            if ((state.activeArtifactIdBySession[clearKey] ?? null) === null) return state
+            didChange = true
             return {
               activeArtifactIdBySession: {
                 ...state.activeArtifactIdBySession,
@@ -1397,6 +1426,8 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
           const artifact = state.artifacts[id]
           const sessionKey = artifactSessionKey(targetSessionId ?? artifact?.sessionId)
           if (!artifact) {
+            if (state.activeArtifactIdBySession[sessionKey] === id) return state
+            didChange = true
             return {
               activeArtifactIdBySession: {
                 ...state.activeArtifactIdBySession,
@@ -1405,42 +1436,82 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
             }
           }
 
+          const nextWorkspaceSessionId = targetSessionId ?? artifact.sessionId
+          const currentOpen = state.openArtifactIdsBySession[sessionKey] ?? []
+          const alreadyActive = state.activeArtifactIdBySession[sessionKey] === id
+          const alreadyOpen = currentOpen.includes(id)
+          const alreadyTopRecent = state.artifactWorkspace.recentArtifactIds[0] === id
+          const workspaceSessionMatches =
+            state.artifactWorkspace.sessionId === nextWorkspaceSessionId
+
+          const now = Date.now()
+          const lastAccessedMs = artifact.metadata?.lastAccessedAt
+            ? ensureDate(artifact.metadata.lastAccessedAt).getTime()
+            : 0
+          const shouldTouchLastAccessed =
+            !artifact.metadata?.lastAccessedAt ||
+            now - lastAccessedMs >= ARTIFACT_LAST_ACCESSED_THROTTLE_MS
+
+          // Clicking the already-active tab within the throttle window is a true
+          // no-op: avoid cloning `state.artifacts`, broadcasting to subscribers,
+          // or rewriting the full artifact row to Dexie.
+          if (
+            alreadyActive &&
+            alreadyOpen &&
+            alreadyTopRecent &&
+            workspaceSessionMatches &&
+            !shouldTouchLastAccessed
+          ) {
+            return state
+          }
+
+          didChange = !alreadyActive
+
           return {
-            activeArtifactIdBySession: {
-              ...state.activeArtifactIdBySession,
-              [sessionKey]: id,
-            },
-            openArtifactIdsBySession: withSessionTabs(
-              state.openArtifactIdsBySession,
-              sessionKey,
-              withOpenArtifact(state.openArtifactIdsBySession[sessionKey] ?? [], id)
-            ),
-            artifacts: {
-              ...state.artifacts,
-              [id]: {
-                ...artifact,
-                metadata: {
-                  ...artifact.metadata,
-                  lastAccessedAt: new Date(),
+            activeArtifactIdBySession: alreadyActive
+              ? state.activeArtifactIdBySession
+              : {
+                  ...state.activeArtifactIdBySession,
+                  [sessionKey]: id,
                 },
-              },
-            },
-            artifactWorkspace: {
-              ...state.artifactWorkspace,
-              // The bucket this activation landed in, not the artifact's origin
-              // session — otherwise the list's "session" scope would filter the
-              // focused conversation's dock by another conversation's id.
-              sessionId: targetSessionId ?? artifact.sessionId,
-              recentArtifactIds: updateRecentArtifactIds(
-                state.artifactWorkspace.recentArtifactIds,
-                id
-              ),
-            },
+            openArtifactIdsBySession: alreadyOpen
+              ? state.openArtifactIdsBySession
+              : withSessionTabs(
+                  state.openArtifactIdsBySession,
+                  sessionKey,
+                  withOpenArtifact(currentOpen, id)
+                ),
+            artifacts: shouldTouchLastAccessed
+              ? {
+                  ...state.artifacts,
+                  [id]: {
+                    ...artifact,
+                    metadata: {
+                      ...artifact.metadata,
+                      lastAccessedAt: new Date(now),
+                    },
+                  },
+                }
+              : state.artifacts,
+            artifactWorkspace:
+              alreadyTopRecent && workspaceSessionMatches
+                ? state.artifactWorkspace
+                : {
+                    ...state.artifactWorkspace,
+                    // The bucket this activation landed in, not the artifact's origin
+                    // session — otherwise the list's "session" scope would filter the
+                    // focused conversation's dock by another conversation's id.
+                    sessionId: nextWorkspaceSessionId,
+                    recentArtifactIds: updateRecentArtifactIds(
+                      state.artifactWorkspace.recentArtifactIds,
+                      id
+                    ),
+                  },
           }
         })
-        if (id) {
+        if (id && didChange) {
           getPluginEventHooks().dispatchArtifactOpen(id)
-        } else if (previousId) {
+        } else if (!id && previousId) {
           getPluginEventHooks().dispatchArtifactClose()
         }
       },
@@ -1941,7 +2012,7 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
         set((s) => ({
           artifactVersions: {
             ...s.artifactVersions,
-            [id]: [...(s.artifactVersions[id] || []), version],
+            [id]: [...(s.artifactVersions[id] || []), version].slice(-MAX_ARTIFACT_VERSIONS),
           },
         }))
 
@@ -1996,7 +2067,9 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
             },
             artifactVersions: {
               ...s.artifactVersions,
-              [id]: [...(s.artifactVersions[id] || []), currentVersion],
+              [id]: [...(s.artifactVersions[id] || []), currentVersion].slice(
+                -MAX_ARTIFACT_VERSIONS
+              ),
             },
             pendingReviews,
           }
@@ -2772,7 +2845,7 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
     }),
     {
       name: ARTIFACT_STORAGE_KEY,
-      storage: persistLocalStorage(),
+      storage: artifactPersistStorage,
       // v6 — artifacts + their versions left this blob for Dexie.
       // v7 — canvas documents followed them.
       version: 7,
@@ -2830,9 +2903,14 @@ registerProjectBucketPurger("artifacts", (projectId) => {
 })
 
 export function activateArtifactAccountStorage(accountId: string): void {
+  const currentKey = useArtifactStore.persist.getOptions().name
+  const storageKey = artifactAccountStorageKey(accountId)
+  if (currentKey && currentKey !== storageKey) {
+    artifactPersistStorage.flush(currentKey)
+  }
+  artifactPersistStorage.cancel(storageKey)
   artifactStorageGeneration += 1
   useDockTabsStore.getState().clearReviewState()
-  const storageKey = artifactAccountStorageKey(accountId)
   useArtifactStore.persist.setOptions({ name: storageKey })
   useArtifactStore.setState({
     ...initialState,
@@ -2841,6 +2919,11 @@ export function activateArtifactAccountStorage(accountId: string): void {
 }
 
 export function clearArtifactAccountStorage(): void {
+  const currentKey = useArtifactStore.persist.getOptions().name
+  if (currentKey && currentKey !== ARTIFACT_STORAGE_KEY) {
+    artifactPersistStorage.flush(currentKey)
+  }
+  artifactPersistStorage.cancel(ARTIFACT_STORAGE_KEY)
   artifactStorageGeneration += 1
   useDockTabsStore.getState().clearReviewState()
   useArtifactStore.persist.setOptions({ name: ARTIFACT_STORAGE_KEY })
@@ -2849,7 +2932,9 @@ export function clearArtifactAccountStorage(): void {
 
 export function purgeArtifactAccountStorage(accountId: string): void {
   if (typeof window === "undefined") return
-  window.localStorage.removeItem(artifactAccountStorageKey(accountId))
+  const key = artifactAccountStorageKey(accountId)
+  artifactPersistStorage.cancel(key)
+  window.localStorage.removeItem(key)
 }
 
 function readArtifactPersistedState(storageKey: string): Partial<ArtifactState> {

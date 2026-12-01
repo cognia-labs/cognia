@@ -258,9 +258,33 @@ export function installArtifactShellRuntime(scope: ArtifactShellScope): () => vo
   /** The installed storage's teardown; storage is installed once per document. */
   let disposeStorage: (() => void) | null = null
   const objectUrls: string[] = []
+  const scriptElements: HTMLScriptElement[] = []
   const scriptRuns = new Map<string, Run>()
   const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+  const cleanupRunScripts = () => {
+    for (const url of objectUrls.splice(0)) {
+      try {
+        scope.URL.revokeObjectURL(url)
+      } catch {
+        // Already revoked, or a scope that never had one.
+      }
+    }
+    for (const el of scriptElements.splice(0)) {
+      try {
+        el.remove()
+      } catch {
+        // Already detached.
+      }
+    }
+    scriptRuns.clear()
+  }
+
   const beginRun = (revision?: number) => {
+    // Reclaim superseded Blob URLs and `<script>` tags on every in-place
+    // re-render so live editing does not leak memory or DOM nodes inside the
+    // long-lived opaque-origin frame.
+    cleanupRunScripts()
     activeRun = { revision, failed: false, ready: false }
     return activeRun
   }
@@ -319,12 +343,30 @@ export function installArtifactShellRuntime(scope: ArtifactShellScope): () => vo
     )
   }
   const onExecutionError = (event: ErrorEvent) => {
-    if (!activeRun.ready && ownsError(event.filename, event.error)) {
-      fail(event.message || errorText(event.error))
+    if (!ownsError(event.filename, event.error)) return
+    const msg = event.message || errorText(event.error)
+    if (!activeRun.ready) {
+      fail(msg)
+    } else {
+      post({
+        type: "artifact-preview-runtime-error",
+        message: msg,
+        ...(activeRun.revision === undefined ? {} : { revision: activeRun.revision }),
+      })
     }
   }
   const onUnhandledRejection = (event: PromiseRejectionEvent) => {
-    if (!activeRun.ready && ownsError("", event.reason)) fail(errorText(event.reason))
+    if (!ownsError("", event.reason)) return
+    const msg = errorText(event.reason)
+    if (!activeRun.ready) {
+      fail(msg)
+    } else {
+      post({
+        type: "artifact-preview-runtime-error",
+        message: msg,
+        ...(activeRun.revision === undefined ? {} : { revision: activeRun.revision }),
+      })
+    }
   }
 
   /**
@@ -355,6 +397,7 @@ export function installArtifactShellRuntime(scope: ArtifactShellScope): () => vo
       script.addEventListener("load", () => {
         if (run === activeRun && !run.failed) onDone()
       })
+    scriptElements.push(script)
     doc.head.appendChild(script)
   }
 
@@ -415,8 +458,8 @@ export function installArtifactShellRuntime(scope: ArtifactShellScope): () => vo
     main: unknown,
     moduleExports: unknown
   ) => {
-    const scriptRun = scriptRuns.get((doc.currentScript as HTMLScriptElement | null)?.src ?? "")
-    if (scriptRun && scriptRun !== activeRun) return
+    const currentSrc = (doc.currentScript as HTMLScriptElement | null)?.src ?? ""
+    if (currentSrc && scriptRuns.get(currentSrc) !== activeRun) return
     try {
       renderComponent(pickArtifactComponent(app, component, main, moduleExports))
     } catch (error) {
@@ -533,29 +576,26 @@ export function installArtifactShellRuntime(scope: ArtifactShellScope): () => vo
     }
   }
 
-  scope.addEventListener("message", onMessage)
-  scope.addEventListener("error", onExecutionError)
-  scope.addEventListener("unhandledrejection", onUnhandledRejection)
-  post({ type: "artifact-shell-ready" })
-
-  return () => {
+  const dispose = () => {
     activeRun = { failed: true, ready: false }
     scope.removeEventListener("message", onMessage)
     scope.removeEventListener("error", onExecutionError)
     scope.removeEventListener("unhandledrejection", onUnhandledRejection)
+    scope.removeEventListener("pagehide", dispose)
     disposePicker?.()
     disposePicker = null
     disposeStorage?.()
     disposeStorage = null
-    for (const url of objectUrls.splice(0)) {
-      try {
-        scope.URL.revokeObjectURL(url)
-      } catch {
-        // Already revoked, or a scope that never had one.
-      }
-    }
+    cleanupRunScripts()
     delete scope.__cogniaArtifactPick
     delete scope.__cogniaArtifactRequire
-    scriptRuns.clear()
   }
+
+  scope.addEventListener("message", onMessage)
+  scope.addEventListener("error", onExecutionError)
+  scope.addEventListener("unhandledrejection", onUnhandledRejection)
+  scope.addEventListener("pagehide", dispose)
+  post({ type: "artifact-shell-ready" })
+
+  return dispose
 }

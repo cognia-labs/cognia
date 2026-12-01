@@ -24,6 +24,13 @@
  */
 
 import { loggers } from "@cognia/logging"
+import { LruCache } from "@cognia/primitives"
+import { measureRange } from "@/lib/perf"
+
+/** Maximum compiled JSX results retained across tab switches. */
+export const JSX_TRANSFORM_CACHE_SIZE = 32
+/** Idle timeout before terminating the ~2.4 MB Babel JSX Worker. */
+export const JSX_WORKER_IDLE_MS = 60_000
 
 /** Public path of the committed runtime directory. Mirrors `/monaco/vs`. */
 export const ARTIFACT_RUNTIME_BASE = "/artifact-runtime"
@@ -203,13 +210,48 @@ function loadInlineTransformer(): Promise<JsxTransformer> {
   })
 }
 
+let workerIdleTimer: ReturnType<typeof setTimeout> | null = null
+const transformCache = new LruCache<ArtifactJsxTransformResult>(JSX_TRANSFORM_CACHE_SIZE)
+
+function clearWorkerIdleTimer(): void {
+  if (workerIdleTimer !== null) {
+    clearTimeout(workerIdleTimer)
+    workerIdleTimer = null
+  }
+}
+
+function scheduleWorkerIdleShutdown(): void {
+  clearWorkerIdleTimer()
+  if (pending.size > 0 || !workerPromise) return
+  workerIdleTimer = setTimeout(() => {
+    workerIdleTimer = null
+    if (pending.size > 0 || !workerPromise) return
+    const active = workerPromise
+    workerPromise = null
+    void active.then((worker) => worker.terminate()).catch(() => undefined)
+  }, JSX_WORKER_IDLE_MS)
+  // Avoid keeping Node/Jest processes open on an idle worker timer.
+  if (typeof workerIdleTimer === "object" && "unref" in workerIdleTimer) {
+    workerIdleTimer.unref()
+  }
+}
+
 /**
  * Compile artifact JSX to a classic-script-safe bundle. ESM input is
  * downleveled to CommonJS — model-authored React artifacts routinely open with
  * `import React from "react"`, which is a syntax error under script semantics.
+ *
+ * Results are cached in a bounded LRU so switching back and forth between
+ * React artifact tabs skips Babel recompilation, and the Worker terminates
+ * after an idle period to reclaim its heap.
  */
 export async function transformArtifactJsx(code: string): Promise<ArtifactJsxTransformResult> {
+  const cached = transformCache.get(code)
+  if (cached) return cached
+
+  const startMs = typeof performance !== "undefined" ? performance.now() : 0
   if (typeof Worker === "function") {
+    clearWorkerIdleTimer()
     let outcome: TransformOutcome | null = null
     try {
       workerPromise ??= startWorker()
@@ -224,10 +266,18 @@ export async function transformArtifactJsx(code: string): Promise<ArtifactJsxTra
         message: error instanceof Error ? error.message : String(error),
       })
       workerPromise = null
+    } finally {
+      scheduleWorkerIdleShutdown()
     }
     // Outside the catch on purpose — the artifact's own syntax error must not
     // look like a broken worker and send us down the fallback path.
-    if (outcome?.ok === true) return outcome.result
+    if (outcome?.ok === true) {
+      transformCache.set(code, outcome.result)
+      if (typeof performance !== "undefined") {
+        measureRange("artifact:jsx-transform", startMs, performance.now())
+      }
+      return outcome.result
+    }
     if (outcome?.ok === false) throw new Error(outcome.message)
   }
   inlinePromise ??= loadInlineTransformer()
@@ -235,13 +285,20 @@ export async function transformArtifactJsx(code: string): Promise<ArtifactJsxTra
     inlinePromise = null
     throw error
   })
-  return transformer.transform(code)
+  const result = transformer.transform(code)
+  transformCache.set(code, result)
+  if (typeof performance !== "undefined") {
+    measureRange("artifact:jsx-transform", startMs, performance.now())
+  }
+  return result
 }
 
-/** Test seam — drops the memoized runtime, worker and transformer. */
+/** Test seam — drops the memoized runtime, worker, cache and transformer. */
 export function resetArtifactReactRuntimeForTests(): void {
   runtimePromise = null
   inlinePromise = null
+  clearWorkerIdleTimer()
+  transformCache.clear()
   pending.clear()
   nextRequestId = 0
   if (workerPromise) {

@@ -58,6 +58,7 @@ import {
 import { useSettingsStore } from "@/stores/settings"
 import { useThemeCssVars } from "@/lib/appearance/use-theme-css-vars"
 import { loggers } from "@cognia/logging"
+import { PerfBoundary, measureRange } from "@/lib/perf"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
 import {
   ArtifactPreviewOutdatedError,
@@ -566,6 +567,8 @@ export function ArtifactPreview({
   // render — which, for the async runtime effect below, is an endless
   // load → setState → load loop that never lets the frame settle.
   const tRef = useRef(t)
+  const shellCommitAtRef = useRef(0)
+  const shellReadyAtRef = useRef(0)
   useEffect(() => {
     tRef.current = t
   })
@@ -583,9 +586,11 @@ export function ArtifactPreview({
   // just the diagram-design profile — an SVG or plain HTML preview was
   // otherwise stuck on a light backdrop in a dark app.
   useEffect(() => {
-    // Only the same-origin frames can be written into. The scripted ones are
-    // opaque-origin, so their palette rides `artifact-preview-parent-context`.
+    // Only the same-origin frames can be written into, and only after the
+    // initial document has committed (avoid stamping an empty about:blank frame
+    // before `commit()` writes the HTML).
     if (frameMode !== "html" && frameMode !== "svg") return
+    if (!lastRenderedRef.current) return
     const doc = iframeRef.current?.contentDocument
     if (doc) applyArtifactThemeVariables(doc, diagramThemeVariables)
   }, [frameMode, diagramThemeVariables])
@@ -817,7 +822,7 @@ export function ArtifactPreview({
           artifactId: artifact.id,
           artifactType: artifact.type,
         })
-        setError(err instanceof Error ? err.message : t("previewError"))
+        setError(err instanceof Error ? err.message : tRef.current("previewError"))
       }
     }
 
@@ -842,6 +847,7 @@ export function ArtifactPreview({
         return
       }
       if (shellReadyRef.current) return
+      shellCommitAtRef.current = typeof performance !== "undefined" ? performance.now() : 0
       if (shellDeadlineRef.current) clearTimeout(shellDeadlineRef.current)
       shellDeadlineRef.current = setTimeout(() => {
         if (shellReadyRef.current) return
@@ -854,17 +860,18 @@ export function ArtifactPreview({
       }, SHELL_READY_TIMEOUT_MS)
     }
 
-    // The 100ms delay exists to let a freshly-keyed iframe attach its document.
-    // An already-live frame needs no such wait.
+    // An already-live frame commits immediately. A freshly-keyed iframe only
+    // needs one animation frame to attach its document (avoiding the prior
+    // hardcoded 100ms stall on every artifact open and tab switch).
     if (!isFreshFrame) {
       commit()
       return
     }
-    const timer = setTimeout(commit, 100)
+    const freshFrameRafId = requestAnimationFrame(commit)
 
     return () => {
       if (rafId !== null) cancelAnimationFrame(rafId)
-      clearTimeout(timer)
+      cancelAnimationFrame(freshFrameRafId)
     }
   }, [
     setError,
@@ -879,7 +886,6 @@ export function ArtifactPreview({
     needsIframe,
     needsRuntime,
     pushScriptedContent,
-    t,
   ])
 
   useEffect(() => {
@@ -892,6 +898,15 @@ export function ArtifactPreview({
         event.data.revision !== scriptedRevisionRef.current
       )
         return
+      if (event.data?.type === "artifact-preview-runtime-error") {
+        loggers.ui.warn("artifacts.preview.runtime-error", {
+          artifactId: artifact.id,
+          artifactType: artifact.type,
+          revision: event.data.revision,
+          message: event.data.message,
+        })
+        return
+      }
       if (event.data?.type === "artifact-preview-error") {
         failedScriptedRevisionRef.current = scriptedRevisionRef.current
         loggers.ui.warn("artifacts.preview.iframe-error", {
@@ -899,7 +914,7 @@ export function ArtifactPreview({
           artifactType: artifact.type,
           message: event.data.message,
         })
-        setError(event.data.message || t("previewError"))
+        setError(event.data.message || tRef.current("previewError"))
         setIsLoading(false)
         return
       }
@@ -907,6 +922,11 @@ export function ArtifactPreview({
         // The bootstrap is listening; hand it the strings, the palette and the
         // code. Nothing before this point can reach an opaque-origin frame.
         shellReadyRef.current = true
+        const now = typeof performance !== "undefined" ? performance.now() : 0
+        if (shellCommitAtRef.current > 0 && now >= shellCommitAtRef.current) {
+          measureRange("artifact:shell-boot", shellCommitAtRef.current, now)
+        }
+        shellReadyAtRef.current = now
         if (shellDeadlineRef.current) {
           clearTimeout(shellDeadlineRef.current)
           shellDeadlineRef.current = null
@@ -915,8 +935,8 @@ export function ArtifactPreview({
           {
             type: "artifact-shell-config",
             messages: {
-              noComponentFound: t("noComponentFound"),
-              runtimeInitFailed: t("runtimeInitFailed"),
+              noComponentFound: tRef.current("noComponentFound"),
+              runtimeInitFailed: tRef.current("runtimeInitFailed"),
             },
           },
           { targetOrigin: "*" }
@@ -966,6 +986,10 @@ export function ArtifactPreview({
       if (event.data?.type === "artifact-preview-ready") {
         if (needsRuntime && event.data.revision !== scriptedRevisionRef.current) return
         if (needsRuntime && event.data.revision <= failedScriptedRevisionRef.current) return
+        if (shellReadyAtRef.current > 0 && typeof performance !== "undefined") {
+          measureRange("artifact:preview-ready", shellReadyAtRef.current, performance.now())
+          shellReadyAtRef.current = 0
+        }
         setError(null)
         captureReadyRef.current = true
         for (const entry of pendingCaptures.current.values()) entry.send()
@@ -999,9 +1023,19 @@ export function ArtifactPreview({
     needsRuntime,
     pushScriptedContent,
     syncParentContext,
-    t,
     widgetMetadata?.sizing,
   ])
+
+  const handleBoundaryError = useCallback(
+    (boundaryError: Error) => {
+      loggers.ui.error("artifacts.preview.boundary-crashed", boundaryError, {
+        artifactId: artifact.id,
+        artifactType: artifact.type,
+        owner: renderPlan.owner,
+      })
+    },
+    [artifact.id, artifact.type, renderPlan.owner]
+  )
 
   const handleRefresh = () => {
     setKey((k) => k + 1)
@@ -1020,7 +1054,7 @@ export function ArtifactPreview({
 
   if (renderPlan.owner === "plugin" && renderPlan.pluginRenderer) {
     return (
-      <PreviewErrorBoundary errorMessage={t("previewFailed")}>
+      <PreviewErrorBoundary errorMessage={t("previewFailed")} onError={handleBoundaryError}>
         <div
           ref={registerRendererNode}
           className={cn("relative h-full w-full overflow-auto bg-background", className)}
@@ -1044,7 +1078,7 @@ export function ArtifactPreview({
 
   if (renderPlan.owner === "builtin" && adapter.rendererType !== "chart") {
     return (
-      <PreviewErrorBoundary errorMessage={t("previewFailed")}>
+      <PreviewErrorBoundary errorMessage={t("previewFailed")} onError={handleBoundaryError}>
         <div
           ref={registerRendererNode}
           className={cn("relative h-full w-full overflow-auto bg-background", className)}
@@ -1064,7 +1098,7 @@ export function ArtifactPreview({
 
   if (renderPlan.owner === "builtin" && adapter.rendererType === "chart") {
     return (
-      <PreviewErrorBoundary errorMessage={t("previewFailed")}>
+      <PreviewErrorBoundary errorMessage={t("previewFailed")} onError={handleBoundaryError}>
         <div
           ref={registerRendererNode}
           className={cn("relative h-full w-full overflow-auto bg-background p-4", className)}
@@ -1084,7 +1118,7 @@ export function ArtifactPreview({
 
   if (renderPlan.owner === "jupyter") {
     return (
-      <PreviewErrorBoundary errorMessage={t("previewFailed")}>
+      <PreviewErrorBoundary errorMessage={t("previewFailed")} onError={handleBoundaryError}>
         <div
           // Registered like every other renderer-transport branch. Without this
           // the notebook has no pick root, so the toolbar's toggle — enabled,
@@ -1102,97 +1136,99 @@ export function ArtifactPreview({
 
   // Default: iframe-based rendering for HTML, SVG, React
   return (
-    <div
-      data-testid="artifact-preview"
-      // A column only when a notice bar is present, so the frame gives up the
-      // rows above it instead of overflowing the panel.
-      className={cn("relative h-full w-full", offersInteractive && "flex flex-col", className)}
-      role="region"
-      aria-label={t("previewTitle", { title: artifact.title })}
-    >
-      <RuntimeHealthBadge state={runtimeHealth} />
-      {offersInteractive && (
-        <div
-          data-testid="artifact-interactive-bar"
-          className="flex items-center justify-between gap-3 border-b bg-muted/40 px-3 py-2 text-xs"
-        >
-          <span className="min-w-0 truncate text-muted-foreground">
-            {interactiveActive ? t("interactiveRunningHint") : t("interactiveOfferHint")}
-          </span>
-          {!interactiveActive && (
-            <Button
-              size="sm"
-              variant="outline"
-              className="shrink-0"
-              data-testid="artifact-interactive-run"
-              onClick={() => {
-                releaseInteractiveGrant.current?.()
-                releaseInteractiveGrant.current = grantInteractiveHtml(artifact)
-              }}
-            >
-              <PlayIcon className="mr-1 size-3" />
-              {t("interactiveRunAction")}
-            </Button>
-          )}
-        </div>
-      )}
-      {interactiveActive && (interactiveProgram?.droppedExternalScripts.length ?? 0) > 0 && (
-        <div
-          data-testid="artifact-interactive-dropped"
-          className="border-b bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
-          role="status"
-        >
-          {t("interactiveDroppedScripts", {
-            count: interactiveProgram?.droppedExternalScripts.length ?? 0,
-          })}
-        </div>
-      )}
-      {isLoading && (
-        <div className="absolute inset-0 z-20 bg-background/80 backdrop-blur-sm">
-          <PreviewLoading message={t("loadingPreview")} />
-        </div>
-      )}
-      {error && (
-        <div
-          className="absolute top-2 left-2 right-2 z-10 flex items-center gap-2 rounded-md bg-destructive/10 p-3 text-destructive text-sm"
-          role="alert"
-          aria-live="assertive"
-        >
-          <AlertCircle className="h-4 w-4 shrink-0" />
-          <span className="flex-1">{error}</span>
-          <Button size="sm" variant="ghost" onClick={handleRefresh}>
-            <RefreshCw className="h-4 w-4" />
-          </Button>
-        </div>
-      )}
-      <iframe
-        ref={iframeRef}
-        key={key}
-        // `bg-white` here made the frame itself a light rectangle in a dark
-        // app, before its document even painted.
-        className={cn(
-          "w-full border-0 bg-background",
-          !effectiveIframeHeight && (offersInteractive ? "min-h-0 flex-1" : "h-full")
+    <PerfBoundary id="dock:artifact-preview">
+      <div
+        data-testid="artifact-preview"
+        // A column only when a notice bar is present, so the frame gives up the
+        // rows above it instead of overflowing the panel.
+        className={cn("relative h-full w-full", offersInteractive && "flex flex-col", className)}
+        role="region"
+        aria-label={t("previewTitle", { title: artifact.title })}
+      >
+        <RuntimeHealthBadge state={runtimeHealth} />
+        {offersInteractive && (
+          <div
+            data-testid="artifact-interactive-bar"
+            className="flex items-center justify-between gap-3 border-b bg-muted/40 px-3 py-2 text-xs"
+          >
+            <span className="min-w-0 truncate text-muted-foreground">
+              {interactiveActive ? t("interactiveRunningHint") : t("interactiveOfferHint")}
+            </span>
+            {!interactiveActive && (
+              <Button
+                size="sm"
+                variant="outline"
+                className="shrink-0"
+                data-testid="artifact-interactive-run"
+                onClick={() => {
+                  releaseInteractiveGrant.current?.()
+                  releaseInteractiveGrant.current = grantInteractiveHtml(artifact)
+                }}
+              >
+                <PlayIcon className="mr-1 size-3" />
+                {t("interactiveRunAction")}
+              </Button>
+            )}
+          </div>
         )}
-        // An interactive HTML frame drops `allow-same-origin` — an opaque
-        // origin is what keeps a scripted artifact away from the host, its
-        // cookies and its storage. The static render keeps same-origin because
-        // it is written in through `contentDocument`.
-        sandbox={needsRuntime ? "allow-scripts" : adapter.sandbox}
-        title={t("previewTitle", { title: artifact.title })}
-        style={effectiveIframeHeight ? { height: effectiveIframeHeight } : undefined}
-        onLoad={() => {
-          // A scripted frame is NOT ready on `load` — its bootstrap says so
-          // itself, and pushing code before that races the script tags.
-          if (needsRuntime) return
-          syncParentContext()
-          setIsLoading(false)
-        }}
-        onError={() => {
-          setIsLoading(false)
-          setError(t("iframeLoadError"))
-        }}
-      />
-    </div>
+        {interactiveActive && (interactiveProgram?.droppedExternalScripts.length ?? 0) > 0 && (
+          <div
+            data-testid="artifact-interactive-dropped"
+            className="border-b bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
+            role="status"
+          >
+            {t("interactiveDroppedScripts", {
+              count: interactiveProgram?.droppedExternalScripts.length ?? 0,
+            })}
+          </div>
+        )}
+        {isLoading && (
+          <div className="absolute inset-0 z-20 bg-background/80 backdrop-blur-sm">
+            <PreviewLoading message={t("loadingPreview")} />
+          </div>
+        )}
+        {error && (
+          <div
+            className="absolute top-2 left-2 right-2 z-10 flex items-center gap-2 rounded-md bg-destructive/10 p-3 text-destructive text-sm"
+            role="alert"
+            aria-live="assertive"
+          >
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span className="flex-1">{error}</span>
+            <Button size="sm" variant="ghost" onClick={handleRefresh}>
+              <RefreshCw className="h-4 w-4" />
+            </Button>
+          </div>
+        )}
+        <iframe
+          ref={iframeRef}
+          key={key}
+          // `bg-white` here made the frame itself a light rectangle in a dark
+          // app, before its document even painted.
+          className={cn(
+            "w-full border-0 bg-background",
+            !effectiveIframeHeight && (offersInteractive ? "min-h-0 flex-1" : "h-full")
+          )}
+          // An interactive HTML frame drops `allow-same-origin` — an opaque
+          // origin is what keeps a scripted artifact away from the host, its
+          // cookies and its storage. The static render keeps same-origin because
+          // it is written in through `contentDocument`.
+          sandbox={needsRuntime ? "allow-scripts" : adapter.sandbox}
+          title={t("previewTitle", { title: artifact.title })}
+          style={effectiveIframeHeight ? { height: effectiveIframeHeight } : undefined}
+          onLoad={() => {
+            // A scripted frame is NOT ready on `load` — its bootstrap says so
+            // itself, and pushing code before that races the script tags.
+            if (needsRuntime) return
+            syncParentContext()
+            setIsLoading(false)
+          }}
+          onError={() => {
+            setIsLoading(false)
+            setError(t("iframeLoadError"))
+          }}
+        />
+      </div>
+    </PerfBoundary>
   )
 }

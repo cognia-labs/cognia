@@ -77,6 +77,7 @@ import {
 import { useBackDismiss } from "@/hooks/ui/use-back-dismiss"
 import { useKeyboardInsets } from "@/hooks/ui/use-keyboard-insets"
 import { cn } from "@/lib/utils"
+import { loggers } from "@cognia/logging"
 import { MotionSelectionIndicator } from "@/components/chat/motion/motion-reveal"
 import { ChatScopeProvider } from "@/components/chat/chat-scope-provider"
 import { useResourceWorkbenchSession } from "@/hooks/chat/use-resource-workbench-session"
@@ -94,6 +95,7 @@ import { PluginExtensionSlot } from "@/components/plugins/plugin-extension-slot"
 import { PluginSurface } from "@/components/plugins/plugin-surface"
 import {
   CONTEXT_WORKBENCH_DEFAULT_WIDTH,
+  CONTEXT_WORKBENCH_MAX_WIDTH,
   CONTEXT_WORKBENCH_MIN_WIDTH,
   CONTEXT_WORKBENCH_SPLIT_DEFAULT_RATIO,
   CONTEXT_WORKBENCH_SPLIT_MAX_RATIO,
@@ -201,6 +203,11 @@ export function useContextWorkbench(): ContextWorkbenchValue {
   return value
 }
 
+/** Optional variant for components that also render outside a ContextWorkbench (e.g. standalone tests). */
+export function useOptionalContextWorkbench(): ContextWorkbenchValue | null {
+  return useContext(ContextWorkbenchContext)
+}
+
 interface PanelErrorBoundaryProps {
   children: ReactNode
   fallback: (retry: () => void) => ReactNode
@@ -214,7 +221,10 @@ class PanelErrorBoundary extends Component<PanelErrorBoundaryProps, { failed: bo
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
-    console.error("Context Workbench panel crashed", error, info)
+    loggers.ui.error("context-workbench.panel.crashed", {
+      error: error.message,
+      componentStack: info.componentStack,
+    })
   }
 
   private retry = () => this.setState({ failed: false })
@@ -1487,13 +1497,15 @@ function ContextWorkbenchView({
     // pointer-down because the moves below overwrite `layout.width` as they go.
     const expandTo = layout.panelWidths[draggedPanelId ?? ""] ?? layout.width
     let lastWidth = startWidth
+    const section = sectionRef.current
+    const clampDragWidth = (width: number) =>
+      Math.max(CONTEXT_WORKBENCH_MIN_WIDTH, Math.min(CONTEXT_WORKBENCH_MAX_WIDTH, width))
     const handleMove = (moveEvent: PointerEvent) => {
       lastWidth = startWidth + startX - moveEvent.clientX
-      // Only track the pointer once the drag has actually opened the panel;
-      // while it is still inside the rail there is no body to size, and writing
-      // sub-rail widths would clamp them straight back to the minimum.
-      if (!wasCollapsed || lastWidth >= CONTEXT_WORKBENCH_MIN_WIDTH) {
-        setWidth(scopeKey, lastWidth, draggedPanelId)
+      // Mutate DOM width directly mid-drag and commit once on pointerup (the
+      // same zero-rerender pattern used by `handleSplitResizeStart`).
+      if (section && (!wasCollapsed || lastWidth >= CONTEXT_WORKBENCH_MIN_WIDTH)) {
+        section.style.width = `${clampDragWidth(lastWidth)}px`
       }
     }
     const handleUp = () => {
@@ -1509,9 +1521,11 @@ function ContextWorkbenchView({
         magnet: PANEL_SNAP_MAGNET_PX,
       })
       if (snapped.kind === "collapsed") {
+        if (section) section.style.width = `${WORKBENCH_RAIL_WIDTH_PX}px`
         if (!wasCollapsed) handleCollapse()
         return
       }
+      if (section) section.style.width = `${clampDragWidth(snapped.size)}px`
       setWidth(scopeKey, snapped.size, draggedPanelId)
       if (wasCollapsed) handleExpand()
     }
@@ -2600,7 +2614,7 @@ function ContextWorkbenchView({
                         // keeps them out of layout anyway.
                         { top: 0, bottom: 0 }
                 return panel.retention === "ephemeral" ? (
-                  active ? (
+                  active && !concealed ? (
                     <div key={panel.id} className="absolute inset-x-0" style={lane}>
                       {content}
                     </div>

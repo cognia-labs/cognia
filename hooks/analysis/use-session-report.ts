@@ -35,6 +35,7 @@ export function useSessionReport(
   )
 
   const loading = messages === undefined || usageRows === undefined
+  const title = meta?.title
 
   const report = useMemo<SessionReport | null>(() => {
     if (!sessionId || loading) return null
@@ -46,8 +47,11 @@ export function useSessionReport(
       usageRows && usageRows.length > 0
         ? usageRows
         : deriveImportedUsageRows(msgs as unknown as ImportedMessageLike[])
-    return analyzeSession({ messages: msgs, usageRows: rows, sessionMeta: meta }, {})
-  }, [sessionId, loading, messages, usageRows, meta])
+    return analyzeSession(
+      { messages: msgs, usageRows: rows, sessionMeta: title !== undefined ? { title } : undefined },
+      {}
+    )
+  }, [sessionId, loading, messages, usageRows, title])
 
   return { report, loading }
 }

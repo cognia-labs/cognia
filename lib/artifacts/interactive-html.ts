@@ -26,6 +26,10 @@
  */
 
 import DOMPurify from "dompurify"
+import { LruCache } from "@cognia/primitives"
+
+const INTERACTIVE_HTML_CACHE_SIZE = 40
+const interactiveHtmlCache = new LruCache<InteractiveHtmlProgram>(INTERACTIVE_HTML_CACHE_SIZE)
 
 /** Marks an element that carried inline handlers, so the bootstrap can find it. */
 export const INTERACTIVE_HANDLER_ATTRIBUTE = "data-cognia-handler"
@@ -90,6 +94,9 @@ export function buildHandlerWiringSource(handlers: InteractiveHandler[]): string
  * (`ALLOW_DATA_ATTR`), which is what lets the wiring find its element again.
  */
 export function compileInteractiveHtml(content: string): InteractiveHtmlProgram {
+  const cached = interactiveHtmlCache.get(content)
+  if (cached) return cached
+
   const parsed = new DOMParser().parseFromString(content, "text/html")
   const scripts: Array<{ code: string; module?: boolean }> = []
   const handlers: InteractiveHandler[] = []
@@ -147,7 +154,13 @@ export function compileInteractiveHtml(content: string): InteractiveHtmlProgram 
     FORBID_TAGS: ["script", "iframe", "object", "embed", "base", "link"],
   })
 
-  return { html: `<!DOCTYPE html>\n${sanitized}`, scripts, droppedExternalScripts }
+  const program: InteractiveHtmlProgram = {
+    html: `<!DOCTYPE html>\n${sanitized}`,
+    scripts,
+    droppedExternalScripts,
+  }
+  interactiveHtmlCache.set(content, program)
+  return program
 }
 
 /** True when an HTML artifact has anything the interactive mode would run. */

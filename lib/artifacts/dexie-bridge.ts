@@ -42,6 +42,9 @@ import {
   type ArtifactVersionRow,
 } from "@/lib/db/artifact-types"
 import { loggers } from "@cognia/logging"
+import { createDiagnostic } from "@cognia/diagnostics"
+import { dispatchDiagnostic } from "@/lib/diagnostics/bus"
+import { measureRange } from "@/lib/perf"
 
 /**
  * How long a burst of edits may accumulate before it reaches Dexie. An
@@ -50,7 +53,11 @@ import { loggers } from "@cognia/logging"
  */
 export const ARTIFACT_SYNC_DEBOUNCE_MS = 500
 
-let activeBridge: { dispose: () => void; cancel: () => void } | null = null
+let activeBridge: {
+  dispose: () => void
+  cancel: () => void
+  loadVersions: (artifactId: string) => Promise<ArtifactVersion[]>
+} | null = null
 // A restarted bridge waits for its own database's final write. An unrelated
 // account must not block behind a stalled transaction in another database.
 const previousWrites = new Map<string, Promise<void>>()
@@ -69,6 +76,29 @@ interface RetainedArtifactWrite {
 // these account/database scoped and in memory: writing modern artifact content
 // into plaintext localStorage would bypass the account database's encryption.
 const retainedWrites = new Map<string, RetainedArtifactWrite>()
+
+function reportStorageDiagnostic(err: unknown): void {
+  try {
+    dispatchDiagnostic(
+      createDiagnostic("dbUnavailable", {
+        source: "storage",
+        message: err instanceof Error ? err.message : String(err),
+      })
+    )
+  } catch {
+    // Diagnostic reporting must never disrupt Dexie retry backoff or cleanup.
+  }
+}
+
+/**
+ * Lazily load persisted versions for one artifact via the `artifactId` index
+ * and merge them into `useArtifactStore`. Safe no-op when no bridge is active
+ * (SSR or isolated component tests).
+ */
+export function loadArtifactVersions(artifactId: string): Promise<ArtifactVersion[]> {
+  if (!artifactId || !activeBridge) return Promise.resolve([])
+  return activeBridge.loadVersions(artifactId)
+}
 
 /** Test-only: cancel subscriptions and timers as well as the active instance. */
 export function __resetArtifactDexieBridgeForTesting(): void {
@@ -164,10 +194,9 @@ async function hydrateFromDexie(
   changedIds: Set<string>,
   retained?: RetainedArtifactWrite
 ): Promise<{ artifacts: Record<string, Artifact>; versionIds: Set<string> } | null> {
-  const [artifactRows, versionRows] = await Promise.all([
-    db.artifacts.toArray(),
-    db.artifactVersions.toArray(),
-  ])
+  // Versions are loaded lazily per artifact via `loadArtifactVersions` instead
+  // of bulk-hydrating the entire `artifactVersions` table on boot.
+  const artifactRows = await db.artifacts.toArray()
   if (!canApply()) return null
 
   // A final write a previous bridge could not commit. Restoring it BEFORE the
@@ -196,44 +225,25 @@ async function hydrateFromDexie(
 
   const memory = useArtifactStore.getState()
   const memoryArtifacts = memory.artifacts
-  const memoryVersions = memory.artifactVersions
-
-  const versionsByArtifact = new Map<string, ArtifactVersion[]>()
-  for (const row of versionRows) {
-    const list = versionsByArtifact.get(row.artifactId) ?? []
-    list.push(artifactVersionFromRow(row))
-    versionsByArtifact.set(row.artifactId, list)
-  }
-  for (const list of versionsByArtifact.values()) {
-    list.sort((a, b) => a.version - b.version)
-  }
 
   const artifactPatch: Record<string, Artifact> = {}
   const deletedArtifacts: Record<string, Artifact> = {}
-  const versionPatch: Record<string, ArtifactVersion[]> = {}
   const primedVersionIds = new Set<string>()
   for (const row of artifactRows) {
     if (deletedIds.has(row.id)) {
       // A deletion during the read wins over the database row, but the row
       // remains in the committed baseline so the first write removes it.
       deletedArtifacts[row.id] = artifactFromRow(row)
-      for (const version of versionsByArtifact.get(row.id) ?? []) primedVersionIds.add(version.id)
       continue
     }
     if (memoryArtifacts[row.id]) continue // memory wins
     const artifact = artifactFromRow(row)
     artifactPatch[row.id] = artifact
-    const versions = versionsByArtifact.get(row.id)
-    if (versions && !memoryVersions[row.id]) {
-      versionPatch[row.id] = versions
-      for (const version of versions) primedVersionIds.add(version.id)
-    }
   }
 
-  if (Object.keys(artifactPatch).length > 0 || Object.keys(versionPatch).length > 0) {
+  if (Object.keys(artifactPatch).length > 0) {
     useArtifactStore.setState((state) => ({
       artifacts: { ...artifactPatch, ...state.artifacts },
-      artifactVersions: { ...versionPatch, ...state.artifactVersions },
     }))
   }
 
@@ -269,9 +279,12 @@ export function startArtifactDexieBridge(): () => void {
   let hydrationFailure: unknown
   let hydrationFailed = false
   let ready: Promise<void> | null = null
+  const loadedVersionArtifactIds = new Set<string>()
+  const pendingVersionLoads = new Map<string, Promise<ArtifactVersion[]>>()
   const initial = useArtifactStore.getState()
   let lastSeenArtifacts = initial.artifacts
   let lastSeenVersions = initial.artifactVersions
+  let lastSeenActiveBySession = initial.activeArtifactIdBySession
 
   const retain = (snapshot: ArtifactSnapshot) => {
     retained = {
@@ -325,6 +338,7 @@ export function startArtifactDexieBridge(): () => void {
             snapshot.artifacts,
             snapshot.versions
           )
+          const flushStartMs = typeof performance !== "undefined" ? performance.now() : 0
           try {
             if (
               diff.removedArtifactIds.length ||
@@ -351,6 +365,9 @@ export function startArtifactDexieBridge(): () => void {
                     await db.artifactVersions.bulkPut(diff.versionUpserts)
                 }
               )
+              if (typeof performance !== "undefined") {
+                measureRange("artifact:dexie-flush", flushStartMs, performance.now())
+              }
             }
           } catch (err) {
             // Keep the newest snapshot and the last COMMITTED baseline. Retrying
@@ -358,7 +375,8 @@ export function startArtifactDexieBridge(): () => void {
             queued ??= snapshot
             writeFailure = err
             retain(queued)
-            loggers.canvas.warn("artifact dexie-bridge sync failed", { err: String(err) })
+            loggers.store.warn("artifact dexie-bridge sync failed", { err: String(err) })
+            reportStorageDiagnostic(err)
             if (canApply()) {
               schedule(retryDelay)
               retryDelay = Math.min(retryDelay * 2, 30_000)
@@ -400,13 +418,70 @@ export function startArtifactDexieBridge(): () => void {
     else queued = null
     if (activeBridge === bridge) activeBridge = null
   }
-  const bridge = { dispose: () => dispose(true), cancel: () => dispose(false) }
+  const loadVersions = (artifactId: string): Promise<ArtifactVersion[]> => {
+    if (!artifactId || !canApply()) return Promise.resolve([])
+    const inflight = pendingVersionLoads.get(artifactId)
+    if (inflight) return inflight
+    const run = (async (): Promise<ArtifactVersion[]> => {
+      await hydrate()
+      if (!canApply() || !hydrated) return []
+      if (loadedVersionArtifactIds.has(artifactId)) {
+        return useArtifactStore.getState().artifactVersions[artifactId] ?? []
+      }
+      const rows = await db.artifactVersions.where("artifactId").equals(artifactId).toArray()
+      if (!canApply()) return []
+      const diskVersions = rows.map(artifactVersionFromRow).sort((a, b) => a.version - b.version)
+      loadedVersionArtifactIds.add(artifactId)
+      for (const v of diskVersions) mirroredVersionIds.add(v.id)
+      let merged: ArtifactVersion[] = diskVersions
+      const stateNow = useArtifactStore.getState()
+      if (stateNow.artifacts[artifactId] && diskVersions.length > 0) {
+        const byId = new Map<string, ArtifactVersion>()
+        for (const v of diskVersions) byId.set(v.id, v)
+        for (const v of stateNow.artifactVersions[artifactId] ?? []) byId.set(v.id, v)
+        merged = [...byId.values()].sort((a, b) => a.version - b.version)
+        useArtifactStore.setState((state) => {
+          if (!state.artifacts[artifactId]) return state
+          const nextVersions = { ...state.artifactVersions, [artifactId]: merged }
+          if (state.artifactVersions === lastSeenVersions) {
+            lastSeenVersions = nextVersions
+          }
+          return { ...state, artifactVersions: nextVersions }
+        })
+      }
+      return merged
+    })().finally(() => {
+      pendingVersionLoads.delete(artifactId)
+    })
+    pendingVersionLoads.set(artifactId, run)
+    return run
+  }
+
+  const loadActiveArtifactVersions = (activeMap?: Record<string, string | null>) => {
+    if (!activeMap) return
+    const artifacts = useArtifactStore.getState().artifacts
+    for (const id of Object.values(activeMap)) {
+      if (id && artifacts[id] && !loadedVersionArtifactIds.has(id)) {
+        void loadVersions(id)
+      }
+    }
+  }
+
+  const bridge = {
+    dispose: () => dispose(true),
+    cancel: () => dispose(false),
+    loadVersions,
+  }
   activeBridge = bridge
 
   // Subscribe before the database read so a user's delete cannot be mistaken
   // for an artifact that simply has not loaded yet.
   unsubscribe = useArtifactStore.subscribe((state) => {
     if (!canApply()) return
+    if (state.activeArtifactIdBySession !== lastSeenActiveBySession) {
+      lastSeenActiveBySession = state.activeArtifactIdBySession
+      if (hydrated) loadActiveArtifactVersions(state.activeArtifactIdBySession)
+    }
     if (state.artifacts === lastSeenArtifacts && state.artifactVersions === lastSeenVersions) return
     if (!hydrated) {
       const ids = new Set([...Object.keys(lastSeenArtifacts), ...Object.keys(state.artifacts)])
@@ -420,6 +495,9 @@ export function startArtifactDexieBridge(): () => void {
         if (state.artifacts[id]) deletedIds.delete(id)
         else deletedIds.add(id)
       }
+    }
+    for (const id of Object.keys(lastSeenArtifacts)) {
+      if (!state.artifacts[id]) loadedVersionArtifactIds.delete(id)
     }
     lastSeenArtifacts = state.artifacts
     lastSeenVersions = state.artifactVersions
@@ -437,9 +515,13 @@ export function startArtifactDexieBridge(): () => void {
     ready = predecessor
       .then(async () => {
         if (!canApply()) return
+        const hydrateStartMs = typeof performance !== "undefined" ? performance.now() : 0
         retained = retainedWrites.get(queueKey)
         const mirror = await hydrateFromDexie(db, canApply, deletedIds, changedIds, retained)
         if (!mirror || !canApply()) return
+        if (typeof performance !== "undefined") {
+          measureRange("artifact:dexie-hydrate", hydrateStartMs, performance.now())
+        }
         mirroredArtifacts = mirror.artifacts
         mirroredVersionIds = mirror.versionIds
         hydrated = true
@@ -447,15 +529,17 @@ export function startArtifactDexieBridge(): () => void {
         window.addEventListener("pagehide", flush)
         queued = { artifacts: initial.artifacts, versions: initial.artifactVersions }
         flush()
+        loadActiveArtifactVersions(initial.activeArtifactIdBySession)
       })
       .catch((err) => {
         hydrationFailure = err
         hydrationFailed = true
         unsubscribe()
         // An incomplete hydration must never turn an unknown subset into deletes.
-        loggers.canvas.warn("artifact dexie-bridge hydration failed; mirror disabled", {
+        loggers.store.warn("artifact dexie-bridge hydration failed; mirror disabled", {
           err: String(err),
         })
+        reportStorageDiagnostic(err)
       })
       .finally(() => {
         // A scope mismatch can be temporary when a failed switch rolls back.

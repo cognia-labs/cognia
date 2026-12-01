@@ -12,7 +12,7 @@
  * leave unlabelled buckets.
  */
 
-import { useState, useMemo } from "react"
+import { useEffect, useState, useMemo } from "react"
 import { useTranslations } from "next-intl"
 import {
   History,
@@ -43,6 +43,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { formatRelativeDate, getDateKey, countLines } from "@/lib/canvas/utils"
+import { loadCanvasDocumentVersions } from "@/lib/canvas/dexie-bridge"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -82,6 +83,12 @@ export function VersionHistoryPanel({ documentId, trigger }: VersionHistoryPanel
 
   const canvasDoc = canvasDocuments[documentId]
   const versions = getCanvasVersions(documentId)
+
+  useEffect(() => {
+    if (open && documentId) {
+      void loadCanvasDocumentVersions(documentId)
+    }
+  }, [open, documentId])
 
   const handleSaveVersion = () => {
     saveCanvasVersion(documentId, saveDescription || undefined, false)

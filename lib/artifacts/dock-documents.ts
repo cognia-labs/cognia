@@ -284,7 +284,7 @@ export function activateDockDocument(sessionId: string, docTabId: string, reveal
   if (!reveal || useChatStore.getState().activeSessionId !== sessionId) return
   const artifacts = useArtifactStore.getState()
   if (selectActiveArtifactId(artifacts, sessionId)) artifacts.setActiveArtifact(null, sessionId)
-  useArtifactDockLayoutStore.getState().openBrowser()
+  useArtifactDockLayoutStore.getState().openSessionPanel(DOCK_DOCUMENT_PANEL_ID, "wide")
 }
 
 export function openDockDocument(req: DockDocumentOpenRequest): string | null {

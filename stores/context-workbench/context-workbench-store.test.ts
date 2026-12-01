@@ -721,3 +721,26 @@ describe("pruneByLastUsed", () => {
     expect(Object.keys(pruneByLastUsed(entries, now, 500, 10))).toEqual(["a", "b", "old"])
   })
 })
+
+describe("no-op bailouts", () => {
+  it("preserves layouts reference when reconcilePanels has nothing to change", () => {
+    const store = createContextWorkbenchStoreForTesting()
+    const key = "window-a::session:s1"
+    store.getState().navigatePanel(key, "comments", "wide")
+    const beforeLayouts = store.getState().layouts
+
+    store.getState().reconcilePanels(key, ["comments", "review"], "comments")
+    expect(store.getState().layouts).toBe(beforeLayouts)
+  })
+
+  it("bails out when setWidth receives the already-stored clamped width", () => {
+    const store = createContextWorkbenchStoreForTesting()
+    const key = "window-a::session:s1"
+    store.getState().navigatePanel(key, "comments", "narrow")
+    store.getState().setWidth(key, 440, "comments")
+    const beforeLayouts = store.getState().layouts
+
+    store.getState().setWidth(key, 440, "comments")
+    expect(store.getState().layouts).toBe(beforeLayouts)
+  })
+})

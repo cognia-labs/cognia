@@ -564,3 +564,11 @@ it("drops account-scoped comments and remote revision on identity teardown and s
   expect(documentMemory(id).remoteRevision).toBeUndefined()
   expect(documentMemory(id).highlightedAnchor).toBeUndefined()
 })
+
+it("reveals the cloud-document panel rather than browser when opening a dock document", () => {
+  openDockDocument({ sessionId: "s1", target, entry: "link" })
+  expect(useArtifactDockLayoutStore.getState().revealIntent).toEqual({
+    panelId: "cloud-document",
+    mode: "wide",
+  })
+})

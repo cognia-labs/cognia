@@ -176,4 +176,55 @@ describe("transformArtifactJsx", () => {
     )
     expect(appended[0].src).toContain(ARTIFACT_JSX_TRANSFORM_PATH)
   })
+
+  it("caches transformed JSX by source and shuts down an idle Worker", async () => {
+    jest.useFakeTimers()
+    const posted: unknown[] = []
+    let terminated = 0
+    let created = 0
+    class CountingWorker {
+      listeners: Record<string, Array<(event: MessageEvent) => void>> = {}
+      constructor() {
+        created += 1
+      }
+      addEventListener(type: string, handler: (event: MessageEvent) => void) {
+        ;(this.listeners[type] ??= []).push(handler)
+      }
+      postMessage(message: { id: number; code: string }) {
+        posted.push(message)
+        for (const handler of this.listeners.message ?? []) {
+          handler({
+            data: {
+              type: "cognia-artifact-jsx-result",
+              id: message.id,
+              code: `cached:${message.code}`,
+              isModule: true,
+            },
+          } as MessageEvent)
+        }
+      }
+      terminate() {
+        terminated += 1
+      }
+    }
+    globalThis.Worker = CountingWorker as unknown as typeof Worker
+    try {
+      const first = await transformArtifactJsx("const App = () => <div/>")
+      const second = await transformArtifactJsx("const App = () => <div/>")
+      expect(second).toEqual(first)
+      expect(posted).toHaveLength(1)
+      expect(created).toBe(1)
+
+      jest.advanceTimersByTime(60_000)
+      await Promise.resolve()
+      expect(terminated).toBe(1)
+
+      // A fresh cache-miss transform spins up a new Worker cleanly.
+      await transformArtifactJsx("const App = () => <span/>")
+      expect(created).toBe(2)
+      expect(posted).toHaveLength(2)
+    } finally {
+      jest.useRealTimers()
+    }
+  })
 })

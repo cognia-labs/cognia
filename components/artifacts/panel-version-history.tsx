@@ -10,13 +10,14 @@
  * always older → newer whichever side was picked first.
  */
 
-import { useCallback, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 import { History, Save, RotateCcw, GitCompareArrows } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { sortArtifactVersions, useArtifactStore } from "@/stores/artifact/artifact-store"
 import { computeDiff, computeDiffStats } from "@/lib/artifacts"
+import { loadArtifactVersions } from "@/lib/artifacts/dexie-bridge"
 import { LineDiffView } from "@/components/diff/line-diff-view"
 import type { Artifact, ArtifactVersion } from "@/types"
 
@@ -104,6 +105,10 @@ export function PanelVersionHistory({ artifact, onVersionRestored }: PanelVersio
   const storedVersions = useArtifactStore((state) => state.artifactVersions[artifact.id])
   const saveArtifactVersion = useArtifactStore((state) => state.saveArtifactVersion)
   const restoreArtifactVersion = useArtifactStore((state) => state.restoreArtifactVersion)
+
+  useEffect(() => {
+    void loadArtifactVersions(artifact.id)
+  }, [artifact.id])
 
   const versions: ArtifactVersion[] = useMemo(
     () => sortArtifactVersions(storedVersions ?? []),

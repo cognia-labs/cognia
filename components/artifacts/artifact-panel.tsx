@@ -9,14 +9,21 @@
  * `artifact-dock.tsx` / `artifact-workspace-dock.tsx`.
  */
 
-import { useArtifactPanelState } from "@/hooks/artifacts/use-artifact-panel"
+import { useArtifactStore } from "@/stores/artifact/artifact-store"
+import { useBreakpoint } from "@/hooks/ui/use-breakpoint"
+import { useCompactLayout } from "@/hooks/ui/use-compact-layout"
 import { ArtifactContextWorkbench, SessionContextWorkbench } from "./artifact-dock"
 import { useActiveArtifactId } from "@/hooks/artifacts/use-session-artifacts"
 import { useArtifactDockLayoutStore } from "@/stores/artifact/artifact-dock-layout-store"
 import { returnFocusFromDock } from "@/lib/artifacts/dock-tab-focus"
+import type { ArtifactPanelMode } from "./artifact-panel-content"
 
 export function ArtifactPanel() {
-  const { panelMode, closePanel } = useArtifactPanelState()
+  const closePanel = useArtifactStore((state) => state.closePanel)
+  const breakpoint = useBreakpoint()
+  const compact = useCompactLayout()
+  const panelMode: ArtifactPanelMode =
+    compact || breakpoint === "mobile" ? "mobile" : breakpoint === "tablet" ? "tablet" : "desktop"
   const activeArtifactId = useActiveArtifactId()
   // Visibility belongs to `mobileSheetOpen` alone — it is the one field every
   // reveal writes and the only one that can see `userDismissed`. Reading

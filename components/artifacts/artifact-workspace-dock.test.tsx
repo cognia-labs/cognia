@@ -13,6 +13,9 @@ import { render, screen, act, waitFor, fireEvent } from "@testing-library/react"
 jest.mock("@/hooks/ui", () => ({
   useBreakpoint: jest.fn(() => "desktop"),
 }))
+jest.mock("@/hooks/ui/use-compact-layout", () => ({
+  useCompactLayout: jest.fn(() => false),
+}))
 
 jest.mock("@/hooks/shortcuts/use-app-shortcut", () => ({ useAppShortcut: jest.fn() }))
 jest.mock("@/hooks/artifacts/use-artifact-dock-shortcuts", () => ({
@@ -245,6 +248,7 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { MOBILE_DURATION, MOBILE_EASE } from "@/lib/ui/motion"
 import { useBreakpoint } from "@/hooks/ui"
+import { useCompactLayout } from "@/hooks/ui/use-compact-layout"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
 import {
   ARTIFACT_DOCK_BOUNDS,
@@ -272,6 +276,7 @@ import {
 } from "@/lib/codeserver/pane-manager"
 
 const useBreakpointMock = useBreakpoint as jest.MockedFunction<typeof useBreakpoint>
+const useCompactLayoutMock = useCompactLayout as jest.MockedFunction<typeof useCompactLayout>
 
 const RECT = { x: 0, y: 0, width: 400, height: 600 }
 
@@ -281,6 +286,7 @@ beforeEach(() => {
   mockRowBudget = null
   mockDockMounts.mockClear()
   useBreakpointMock.mockReturnValue("desktop")
+  useCompactLayoutMock.mockReturnValue(false)
   __resetCodeServerPaneManagerForTesting()
   // The persistent rail is a settings field defaulting to OFF (see
   // `useWorkbenchRailPersistent`). Most of this suite exercises the minibar —
@@ -1988,5 +1994,64 @@ describe("ArtifactWorkspaceDock — ⌘T (ADR-0214, D7)", () => {
       key.endsWith(`::session:${SESSION}`)
     )
     expect(scope && useWorkbenchLayouts.getState().layouts[scope].activePanelId).toBe("new-tab")
+  })
+})
+
+describe("ArtifactWorkspaceDock — responsive boundary & compact layout stability", () => {
+  it("preserves chat children mount identity across the 1024px desktop/tablet transition", () => {
+    const { useEffect } = jest.requireActual<typeof import("react")>("react")
+    let mounts = 0
+    let unmounts = 0
+    function ChatProbe() {
+      useEffect(() => {
+        mounts += 1
+        return () => {
+          unmounts += 1
+        }
+      }, [])
+      return <div data-testid="chat-probe" />
+    }
+
+    useBreakpointMock.mockReturnValue("desktop")
+    const { rerender } = render(
+      <ArtifactWorkspaceDock>
+        <ChatProbe />
+      </ArtifactWorkspaceDock>
+    )
+    expect(mounts).toBe(1)
+    expect(unmounts).toBe(0)
+
+    useBreakpointMock.mockReturnValue("tablet")
+    rerender(
+      <ArtifactWorkspaceDock>
+        <ChatProbe />
+      </ArtifactWorkspaceDock>
+    )
+    expect(mounts).toBe(1)
+    expect(unmounts).toBe(0)
+
+    useBreakpointMock.mockReturnValue("desktop")
+    rerender(
+      <ArtifactWorkspaceDock>
+        <ChatProbe />
+      </ArtifactWorkspaceDock>
+    )
+    expect(mounts).toBe(1)
+    expect(unmounts).toBe(0)
+  })
+
+  it("stays in narrow Sheet mode when compact layout is active at desktop width", () => {
+    useBreakpointMock.mockReturnValue("desktop")
+    useCompactLayoutMock.mockReturnValue(true)
+    act(() => useArtifactDockLayoutStore.getState().setDockCollapsed(false))
+
+    render(
+      <ArtifactWorkspaceDock>
+        <div data-testid="chat" />
+      </ArtifactWorkspaceDock>
+    )
+
+    expect(screen.getByTestId("sheet-panel")).toBeInTheDocument()
+    expect(screen.queryByTestId("dock")).not.toBeInTheDocument()
   })
 })
