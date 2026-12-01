@@ -26,15 +26,17 @@ import {
 import {
   CLEANUP_OWNERSHIP_TABLES,
   cleanupSourceIsAllowed,
+  extractCandidateSessionScope,
   readCleanupRowOwnership,
+  tableNeedsRowOwnership,
   type CleanupRowOwnership,
 } from "./cleanup-ownership"
 import type { CleanupOwnership } from "./cleanup-target"
 export { getCleanupTargetKey } from "./cleanup-target"
 import { companionSyncTablesForSources } from "@/lib/data-governance/table-catalog"
-import { estimateRowSize as rowSize } from "./storage-manager"
+import { estimateRowSize as rowSize, invalidateStorageStatsCache } from "./storage-manager"
 import { policyForTable, type DataCleanupPolicy } from "@/lib/data-governance/table-catalog"
-import { tablesForCategory } from "./category-info"
+import { CATEGORY_INFO, tablesForCategory } from "./category-info"
 import type {
   CleanupOptions,
   CleanupResult,
@@ -54,6 +56,7 @@ const RETENTION_TIMESTAMP_FIELDS = [
   "createdAt",
   "timestamp",
   "ts",
+  "at",
   "startTime",
   "queuedAt",
   "occurredAt",
@@ -66,6 +69,10 @@ function retentionTimestamp(row: unknown): number | undefined {
   for (const field of RETENTION_TIMESTAMP_FIELDS) {
     const value = record[field]
     if (typeof value === "number" && Number.isFinite(value)) return value
+    if (typeof value === "string" && value.trim().length > 0) {
+      const parsed = Date.parse(value)
+      if (Number.isFinite(parsed)) return parsed
+    }
   }
   return undefined
 }
@@ -115,7 +122,6 @@ const SESSION_CASCADE_TABLES = [
   "chatInputHistory",
   "chatTurnSummaries",
   "chatTranscriptIndexState",
-  "sessionUsage",
   "sessionPeerMessages",
   "chatGoals",
   "chatGoalEvents",
@@ -257,7 +263,7 @@ async function processCategory(
   olderThan?: number,
   allowedPolicies?: ReadonlySet<DataCleanupPolicy>,
   seen?: Set<string>,
-  refreshRowOwnership?: () => Promise<void>
+  refreshRowOwnership?: (scopeSessionIds?: ReadonlySet<string>) => Promise<void>
 ): Promise<CleanupResult> {
   const result = emptyResult()
   const tables = cleanupTableNames(
@@ -301,18 +307,22 @@ async function processCategory(
             scope
           )
         } else {
+          const needsOwnership =
+            Boolean(refreshRowOwnership) && tableNeedsRowOwnership(tableName, candidates)
           const transactionTables = [
             ...new Set([
               table,
               scope.db.syncTombstones,
-              ...(refreshRowOwnership
+              ...(needsOwnership
                 ? CLEANUP_OWNERSHIP_TABLES.map((name) => scope.db.table(name))
                 : []),
             ]),
           ]
           await scope.db.transaction("rw", transactionTables, async () => {
             scope.assertActive()
-            await refreshRowOwnership?.()
+            if (needsOwnership) {
+              await refreshRowOwnership?.(extractCandidateSessionScope(tableName, candidates))
+            }
             const current = await table.bulkGet(candidates.map(keyOf))
             accountedRows = current.filter(
               (row) =>
@@ -365,13 +375,17 @@ function cleanupTableNames(
   allowedPolicies?: ReadonlySet<DataCleanupPolicy>,
   ownershipKind = getCleanupOwnership().kind
 ): string[] {
-  if (!selectableCategories().includes(category)) return []
+  // Policy-gated sweeps (`quickCleanup` / `deepCleanup`) may span every
+  // semantic category because `allowedPolicies` already filters strictly to
+  // governed `quick` / `deep` tables (never `protected` tables). Unfiltered
+  // custom category wipes remain restricted to `selectableCategories()`.
+  if (!allowedPolicies && !selectableCategories().includes(category)) return []
   // A paired DB is a Host mirror. Never invoke canonical deletion or evict
   // any protocol source, including from preview, Quick, Deep or direct APIs.
   const tableNames = tablesForCategory(category, runtimeTableNames).filter((name) =>
     cleanupSourceIsAllowed(name, ownershipKind)
   )
-  if (!allowedPolicies && category !== "other") return tableNames
+  if (!allowedPolicies && category !== "other" && category !== "system") return tableNames
   const policies = allowedPolicies ?? new Set<DataCleanupPolicy>(["quick", "deep"])
   return tableNames.filter((name) => {
     const policy = policyForTable(name)
@@ -411,8 +425,8 @@ async function runCleanup(
     let rows: CleanupRowOwnership | undefined
     const refreshRowOwnership =
       ownership.kind === "session-rows"
-        ? async () => {
-            rows = await readCleanupRowOwnership(scope.db)
+        ? async (scopeSessionIds?: ReadonlySet<string>) => {
+            rows = await readCleanupRowOwnership(scope.db, { scopeSessionIds })
             scope.assertActive()
           }
         : undefined
@@ -420,7 +434,7 @@ async function runCleanup(
       await refreshRowOwnership()
       scope.allowsCleanupRow = (table, row) => rows!.allows(table, row)
       scope.assertSessionsDeletable = async (ids) => {
-        await refreshRowOwnership()
+        await refreshRowOwnership(new Set(ids))
         if (ids.some((id) => !rows!.allows("sessions", { id })))
           throw new Error("Storage cleanup session ownership changed")
       }
@@ -441,6 +455,9 @@ async function runCleanup(
       result.errors.push(...detail.errors)
       result.deletedItems += detail.deletedItems
       result.freedSpace += detail.freedSpace
+    }
+    if (!preview && result.deletedItems > 0) {
+      invalidateStorageStatsCache()
     }
   } catch (error) {
     result.errors.push(error instanceof Error ? error.message : String(error))
@@ -470,9 +487,10 @@ export async function clearCategory(category: StorageCategory): Promise<number> 
 }
 
 export async function quickCleanup(): Promise<CleanupResult> {
-  // Wipe transient buckets only — never user-authored data.
+  // Wipe governed `quick` cache/projection tables across every semantic bucket
+  // — never authoritative user data (`cleanupPolicy: "protected"`).
   return cleanupCategoriesWithPolicies(
-    { categories: ["ttsKey", "system", "other"] },
+    { categories: Object.keys(CATEGORY_INFO) as StorageCategory[] },
     new Set<DataCleanupPolicy>(["quick"])
   )
 }
@@ -482,7 +500,7 @@ export async function deepCleanup(): Promise<CleanupResult> {
   const cutoff = Date.now() - DEEP_CLEANUP_AGE_MS
   return cleanupCategoriesWithPolicies(
     {
-      categories: ["chat", "backupHistory", "system", "other"],
+      categories: Object.keys(CATEGORY_INFO) as StorageCategory[],
       olderThan: cutoff,
     },
     new Set<DataCleanupPolicy>(["quick", "deep"])

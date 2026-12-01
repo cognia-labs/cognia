@@ -20,6 +20,7 @@ name = "cognia_jobs"
 path = "src/lib.rs"
 
 [dependencies]
+cognia-core = { path = "../cognia-core", features = ["sqlite"] }
 # Shared outbound proxy policy — a job spawned with `env_clear()` would
 # otherwise dial past whatever proxy the user configured.
 cognia-net = { path = "../cognia-net" }

@@ -64,7 +64,17 @@ export function useActivityStats(rangeDays: number): UseActivityStats {
   // shift the window under the user.
   const [now] = useState(() => Date.now())
 
-  const live = useLiveQuery(() => getDb().sessionUsage.toArray(), [])
+  const sinceMs = useMemo(() => {
+    const start = new Date(now)
+    start.setHours(0, 0, 0, 0)
+    start.setDate(start.getDate() - Math.max(0, Math.floor(rangeDays) - 1))
+    return start.getTime()
+  }, [now, rangeDays])
+
+  const live = useLiveQuery(
+    () => getDb().sessionUsage.where("at").aboveOrEqual(sinceMs).toArray(),
+    [sinceMs]
+  )
   // The usage tab's default scope: imported transcripts and scanned coding
   // tools are estimates of spend paid outside this install.
   const rows: SessionUsageRow[] | undefined = useMemo(

@@ -37,7 +37,7 @@ it("retains the frozen versions followed by one current declaration", () => {
     (db as unknown as { _versions: Array<{ _cfg: { version: number } }> })._versions.map(
       (version) => version._cfg.version
     )
-  ).toEqual([240, 241, 242, 247, 248, 249, CURRENT_SCHEMA_VERSION])
+  ).toEqual([240, 241, 242, CURRENT_SCHEMA_VERSION])
   expect(db.verno).toBe(CURRENT_SCHEMA_VERSION)
   db.close()
 })
@@ -65,13 +65,24 @@ it("keeps dropped tables as null keys and out of the database", () => {
   // whose primary key changed, so encrypting the pet's talk history (which
   // needs a key that exists before the write) had to drop the `++id` store and
   // create `petConversationV2` beside it.
-  // `workflowTriggers` joined them in v260: triggers are read from the
-  // published version, and nothing writes the table any more.
+  // `workflowTriggers` joined them in v260, the Code Wiki + retrieval
+  // migration tables in v263, and `trustedWorkspaces` in v265.
   expect(dropped).toEqual([
+    "trustedWorkspaces",
     "pluginScheduledJobs",
+    "wikiArticles",
+    "wikiSections",
+    "wikiManifest",
     "workflowTriggers",
     "syncCursors",
     "petConversation",
+    "wikiLintResults",
+    "wikiCorpora",
+    "wikiCorpusManifest",
+    "wikiBuildJobs",
+    "wikiArticlesStaging",
+    "wikiSectionsStaging",
+    "retrievalMigrationJournal",
   ])
 
   const db = new CogniaDB("schema-shape-dropped")
@@ -109,6 +120,36 @@ it("preserves the compound indexes hot paths depend on", () => {
   expect(indexesOf("capabilityGrants")).toEqual(
     expect.arrayContaining(["consumerPluginId", "[connectionId+consumerPluginId]"])
   )
+  expect(indexesOf("syncTombstones")).toEqual(expect.arrayContaining(["[table+deletedAt]"]))
+  expect(indexesOf("hostStateActions")).toEqual(
+    expect.arrayContaining(["summaryState", "asideContextRetirement.clearedAt"])
+  )
+  expect(indexesOf("accountSyncOutbox")).toEqual(expect.arrayContaining(["table", "state"]))
+  expect(indexesOf("botEventDeliveries")).toEqual(
+    expect.arrayContaining([
+      "[status+receivedAt]",
+      "[installationId+receivedAt]",
+      "[installationId+status+receivedAt]",
+    ])
+  )
+  expect(indexesOf("notifications")).toEqual(expect.arrayContaining(["correlationId"]))
+  expect(indexesOf("gatewayRequestLog")).toEqual(
+    expect.arrayContaining(["sessionId", "[keyId+at]", "[sessionId+at]"])
+  )
+  expect(indexesOf("scheduledTasks")).toEqual(expect.arrayContaining(["failureCount"]))
+  for (const table of [
+    "sessions",
+    "characters",
+    "skills",
+    "memories",
+    "projects",
+    "sessionFolders",
+    "promptPresets",
+    "promptOverrides",
+    "chatTemplates",
+  ]) {
+    expect(indexesOf(table)).toEqual(expect.arrayContaining(["[syncRevision+id]"]))
+  }
   db.close()
 })
 

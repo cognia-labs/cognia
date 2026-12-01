@@ -430,15 +430,31 @@ impl FileShareService {
         let now = now_ms();
         let mut prepared = Vec::with_capacity(sessions.len());
         for input in &sessions {
-            prepared.push((input.session_id.clone(), mounts::prepare(input, &self.root_validator, now)?));
+            prepared.push((
+                input.session_id.clone(),
+                input.state,
+                mounts::prepare(input, &self.root_validator, now)?,
+            ));
         }
-        for (input, (session_id, (records, assets))) in sessions.iter().zip(&prepared) {
-            active.store.replace_session_mounts(session_id, input.state, records, assets, now)?;
-        }
+        let synced = prepared.len();
+        let store = active.store.clone();
+        tokio::task::spawn_blocking(move || -> FileShareResult<()> {
+            for (session_id, state, (records, assets)) in &prepared {
+                store.replace_session_mounts(session_id, *state, records, assets, now)?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|error| FileShareError::store(format!("sync worker failed: {error}")))??;
         self.maintain_now().await;
+        let store = active.store.clone();
+        let sessions_with_grants =
+            tokio::task::spawn_blocking(move || store.sessions_with_open_grants())
+                .await
+                .map_err(|error| FileShareError::store(format!("sync worker failed: {error}")))??;
         Ok(SyncReport {
-            synced: prepared.len(),
-            sessions_with_grants: active.store.sessions_with_open_grants()?,
+            synced,
+            sessions_with_grants,
         })
     }
 
@@ -463,7 +479,14 @@ impl FileShareService {
         }
         let now = now_ms();
         let (records, assets) = mounts::prepare(&input, &self.root_validator, now)?;
-        active.store.replace_session_mounts(session_id, input.state, &records, &assets, now)?;
+        let store = active.store.clone();
+        let session_id = session_id.to_owned();
+        let state = input.state;
+        tokio::task::spawn_blocking(move || {
+            store.replace_session_mounts(&session_id, state, &records, &assets, now)
+        })
+        .await
+        .map_err(|error| FileShareError::store(format!("pull_session worker failed: {error}")))??;
         Ok(true)
     }
 
@@ -472,7 +495,10 @@ impl FileShareService {
         let Ok(active) = self.active() else {
             return;
         };
-        let Ok(sessions) = active.store.sessions_with_open_grants() else {
+        let store = active.store.clone();
+        let Ok(Ok(sessions)) =
+            tokio::task::spawn_blocking(move || store.sessions_with_open_grants()).await
+        else {
             return;
         };
         for session_id in sessions {
@@ -488,18 +514,27 @@ impl FileShareService {
         let current = active.policy.read().clone();
         let next = match current.apply(push, now_ms()) {
             Some(next) => {
-                active.store.set_setting(policy::SETTINGS_KEY, &next, next.updated_at)?;
+                let store = active.store.clone();
+                let next_for_db = next.clone();
+                tokio::task::spawn_blocking(move || -> FileShareResult<()> {
+                    store.set_setting(policy::SETTINGS_KEY, &next_for_db, next_for_db.updated_at)?;
+                    audit::record(
+                        &store,
+                        next_for_db.updated_at,
+                        Event {
+                            principal: audit::OWNER,
+                            action: "policy.update",
+                            reason: Some(&format!("revision {}", next_for_db.revision)),
+                            ..Event::default()
+                        },
+                    );
+                    Ok(())
+                })
+                .await
+                .map_err(|error| {
+                    FileShareError::store(format!("set_policy worker failed: {error}"))
+                })??;
                 *active.policy.write() = next.clone();
-                audit::record(
-                    &active.store,
-                    next.updated_at,
-                    Event {
-                        principal: audit::OWNER,
-                        action: "policy.update",
-                        reason: Some(&format!("revision {}", next.revision)),
-                        ..Event::default()
-                    },
-                );
                 next
             }
             None => current,
@@ -869,9 +904,11 @@ impl FileShareService {
         };
         let policy = active.policy.read().clone();
         let now = now_ms();
-        match grants::maintain(&active.store, &policy, now) {
-            Ok(effects) => self.apply_effects(&active, effects).await,
-            Err(error) => log::warn!("file-share maintenance failed: {error}"),
+        let store = active.store.clone();
+        match tokio::task::spawn_blocking(move || grants::maintain(&store, &policy, now)).await {
+            Ok(Ok(effects)) => self.apply_effects(&active, effects).await,
+            Ok(Err(error)) => log::warn!("file-share maintenance failed: {error}"),
+            Err(error) => log::warn!("file-share maintenance worker failed: {error}"),
         }
         self.retry_provider_ops(&active).await;
         crate::collab::spawn_sync(self);
@@ -885,13 +922,19 @@ impl FileShareService {
             }
         };
         if prune_due {
-            let _ = active.store.prune_audit(now - audit::RETENTION_MS);
-            let _ = active.store.prune_failures(now - backoff::RESET_AFTER_MS);
+            let store = active.store.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = store.prune_audit(now - audit::RETENTION_MS);
+                let _ = store.prune_failures(now - backoff::RESET_AFTER_MS);
+            })
+            .await;
         }
     }
 
     async fn retry_provider_ops(&self, active: &Active) {
-        let Ok(due) = active.store.due_provider_ops(now_ms()) else {
+        let store = active.store.clone();
+        let Ok(Ok(due)) = tokio::task::spawn_blocking(move || store.due_provider_ops(now_ms())).await
+        else {
             return;
         };
         if due.is_empty() {
@@ -904,13 +947,21 @@ impl FileShareService {
                 Some((_, client)) => run_provider_op(client, &op.op, &payload).await,
                 None => Err(FileShareError::new("sftpgo_unconfigured", "SFTPGo is not configured")),
             };
+            let store = active.store.clone();
             match result {
                 Ok(()) => {
-                    let _ = active.store.complete_provider_op(op.id);
+                    let op_id = op.id;
+                    let _ = tokio::task::spawn_blocking(move || store.complete_provider_op(op_id))
+                        .await;
                 }
                 Err(error) => {
                     let delay = 30_000_i64.saturating_mul(1 << op.attempts.min(7)).min(3_600_000);
-                    let _ = active.store.reschedule_provider_op(op.id, now_ms() + delay, &error.to_string());
+                    let op_id = op.id;
+                    let message = error.to_string();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        store.reschedule_provider_op(op_id, now_ms() + delay, &message)
+                    })
+                    .await;
                 }
             }
         }
@@ -1221,7 +1272,17 @@ impl FileShareService {
                 pending_provider_ops: 0,
             };
         };
-        let grants = active.store.list_grants(None).unwrap_or_default();
+        let store = active.store.clone();
+        let (grants, sessions_with_grants, pending_provider_ops) =
+            tokio::task::spawn_blocking(move || {
+                (
+                    store.list_grants(None).unwrap_or_default(),
+                    store.sessions_with_open_grants().unwrap_or_default(),
+                    store.pending_provider_ops().unwrap_or(0),
+                )
+            })
+            .await
+            .unwrap_or_default();
         let policy = active.policy.read().clone();
         FileShareStatus {
             active: true,
@@ -1229,10 +1290,10 @@ impl FileShareService {
             policy,
             listener,
             sftpgo: self.sftpgo_status(&active, false).await,
-            sessions_with_grants: active.store.sessions_with_open_grants().unwrap_or_default(),
+            sessions_with_grants,
             active_grants: grants.iter().filter(|grant| grant.status == GrantStatus::Active).count(),
             live_connections: self.live.connection_count(),
-            pending_provider_ops: active.store.pending_provider_ops().unwrap_or(0),
+            pending_provider_ops,
         }
     }
 }

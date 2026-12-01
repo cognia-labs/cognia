@@ -24,6 +24,7 @@ default = []
 tauri-host = ["dep:tauri"]
 
 [dependencies]
+cognia-core = { path = "../cognia-core", features = ["sqlite"] }
 cognia-instrument = { path = "../cognia-instrument" }
 cognia-net = { path = "../cognia-net" }
 tauri = { workspace = true, optional = true }

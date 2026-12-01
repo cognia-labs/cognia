@@ -752,28 +752,39 @@ impl JobSupervisor {
                     }
                 }
             }
-            let delivery = store.job_delivery(&waiter_id).ok().flatten();
-            let output_tail = {
-                let mut out = waiter_output.lock();
-                out.flush();
-                let _ = store.update_output_counters(
-                    &waiter_id,
-                    out.total_bytes(),
-                    out.dropped_bytes(),
-                );
-                delivery.as_ref().map(|_| {
-                    let total = out.total_bytes();
-                    out.read(
-                        total.saturating_sub(JOB_OUTPUT_TAIL_BYTES as u64),
-                        JOB_OUTPUT_TAIL_BYTES,
-                    )
-                    .data
+            let (delivery, output_tail, settled) = {
+                let store = store.clone();
+                let waiter_output = waiter_output.clone();
+                let waiter_id = waiter_id.clone();
+                let waiter_notify = waiter_notify.clone();
+                tokio::task::spawn_blocking(move || {
+                    let delivery = store.job_delivery(&waiter_id).ok().flatten();
+                    let output_tail = {
+                        let mut out = waiter_output.lock();
+                        out.flush();
+                        let _ = store.update_output_counters(
+                            &waiter_id,
+                            out.total_bytes(),
+                            out.dropped_bytes(),
+                        );
+                        delivery.as_ref().map(|_| {
+                            let total = out.total_bytes();
+                            out.read(
+                                total.saturating_sub(JOB_OUTPUT_TAIL_BYTES as u64),
+                                JOB_OUTPUT_TAIL_BYTES,
+                            )
+                            .data
+                        })
+                    };
+                    let _ = store.settle(&waiter_id, final_status, exit_code, ended_at_ms);
+                    waiter_notify.notify_waiters();
+                    // A kill settles the row before this waiter runs: its verdict wins.
+                    let settled = store.get(&waiter_id).ok().flatten();
+                    (delivery, output_tail, settled)
                 })
+                .await
+                .unwrap_or((None, None, None))
             };
-            let _ = store.settle(&waiter_id, final_status, exit_code, ended_at_ms);
-            waiter_notify.notify_waiters();
-            // A kill settles the row before this waiter runs: its verdict wins.
-            let settled = store.get(&waiter_id).ok().flatten();
 
             let exit = JobExit {
                 job_id: waiter_id,
@@ -801,13 +812,19 @@ impl JobSupervisor {
                 let _ = handle.await;
             }
             {
-                let mut out = waiter_output.lock();
-                out.flush();
-                let _ = store.update_output_counters(
-                    &exit.job_id,
-                    out.total_bytes(),
-                    out.dropped_bytes(),
-                );
+                let store = store.clone();
+                let waiter_output = waiter_output.clone();
+                let job_id = exit.job_id.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    let mut out = waiter_output.lock();
+                    out.flush();
+                    let _ = store.update_output_counters(
+                        &job_id,
+                        out.total_bytes(),
+                        out.dropped_bytes(),
+                    );
+                })
+                .await;
             }
             // Remove BEFORE the final wake: a woken poller then either still
             // holds a clone of the (fully flushed) output or falls through to

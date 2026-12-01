@@ -33,7 +33,7 @@ tauri-host = ["dep:tauri"]
 
 [dependencies]
 # The `{ code, message, retryable }` envelope the command shells reject with.
-cognia-core = { path = "../cognia-core" }
+cognia-core = { path = "../cognia-core", features = ["sqlite"] }
 # The shared `pageSize` / `pageToken` envelope of the two list commands.
 cognia-problem = { path = "../cognia-problem" }
 cognia-files = { path = "../cognia-files" }

@@ -11,6 +11,7 @@
  * chatty client can't grow it unbounded.
  */
 
+import Dexie from "dexie"
 import { getDb } from "./schema"
 import type { GatewayRequestLogRow } from "@/types/gateway"
 
@@ -45,14 +46,23 @@ export async function listGatewayRequestLog(
   filter: GatewayRequestLogFilter = {}
 ): Promise<GatewayRequestLogRow[]> {
   const limit = filter.limit ?? 200
-  // Filter before limiting: a quiet session can be older than hundreds of
-  // unrelated requests. The capped table bounds the scan without truncating
-  // a filtered page to an arbitrary newest-first window.
-  const collection = getDb().gatewayRequestLog.orderBy("at").reverse()
-  const filtered = Boolean(
-    filter.outcome || filter.keyId || filter.sessionId?.trim() || filter.model?.trim()
-  )
-  return (filtered ? collection.filter(requestLogPredicate(filter)) : collection)
+  const sessionId = filter.sessionId?.trim()
+  const table = getDb().gatewayRequestLog
+  // Prefer compound `[sessionId+at]` / `[keyId+at]` indexes so filtered pages
+  // read and decrypt only the matching slice instead of scanning all 5k rows.
+  const collection = sessionId
+    ? table
+        .where("[sessionId+at]")
+        .between([sessionId, Dexie.minKey], [sessionId, Dexie.maxKey], true, true)
+        .reverse()
+    : filter.keyId
+      ? table
+          .where("[keyId+at]")
+          .between([filter.keyId, Dexie.minKey], [filter.keyId, Dexie.maxKey], true, true)
+          .reverse()
+      : table.orderBy("at").reverse()
+  const needsFilter = Boolean(filter.outcome || filter.model?.trim() || (sessionId && filter.keyId))
+  return (needsFilter ? collection.filter(requestLogPredicate(filter)) : collection)
     .limit(limit)
     .toArray()
 }

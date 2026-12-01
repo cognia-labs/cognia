@@ -554,13 +554,25 @@ impl SqliteProfileStore {
         if let Some(parent) = path.as_ref().parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let conn = Connection::open(path)?;
+        let conn = cognia_core::sqlite::open_configured(
+            path,
+            cognia_core::sqlite::SqliteOpenProfile::DurableFull,
+        )?;
         Self::from_connection(conn)
     }
 
     /// In-memory store — tests and `stub_for_tests`.
     pub fn in_memory() -> Result<Arc<Self>, ProfileStoreError> {
-        Self::from_connection(Connection::open_in_memory()?)
+        Self::from_connection(cognia_core::sqlite::open_in_memory_configured(
+            cognia_core::sqlite::SqliteOpenProfile::DurableFull,
+        )?)
+    }
+
+    /// Checkpoint and truncate the WAL file on shutdown or periodic maintenance.
+    pub fn checkpoint_truncate(&self) -> Result<(), ProfileStoreError> {
+        let conn = self.conn.lock();
+        cognia_core::sqlite::checkpoint_truncate(&conn)?;
+        Ok(())
     }
 
     fn from_connection(conn: Connection) -> Result<Arc<Self>, ProfileStoreError> {
@@ -1557,5 +1569,40 @@ mod tests {
         );
         // Credential unresolvable -> apiKey null, provider still projected.
         assert!(snapshot2["providers"][0]["apiKey"].is_null());
+    }
+
+    #[test]
+    fn file_store_uses_durable_wal_pragmas() {
+        let dir = std::env::temp_dir().join(format!(
+            "cognia-profiles-pragmas-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let store =
+            SqliteProfileStore::open(dir.join("provider-profiles.sqlite")).expect("open");
+        let conn = store.conn.lock();
+        let journal_mode: String = conn
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        let synchronous: i64 = conn
+            .query_row("PRAGMA synchronous", [], |r| r.get(0))
+            .unwrap();
+        let busy_timeout: i64 = conn
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .unwrap();
+        let foreign_keys: i64 = conn
+            .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+        assert_eq!(synchronous, 2);
+        assert!(busy_timeout >= 5_000);
+        assert_eq!(foreign_keys, 1);
+        drop(conn);
+        store.checkpoint_truncate().unwrap();
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

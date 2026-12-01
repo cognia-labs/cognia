@@ -1,12 +1,17 @@
-// Aggregates per-table row counts + size estimates into a `StorageStats`
-// payload, surfaces health rules ("you're over 90% — clean up"), and provides
-// a cross-table wipe used by the Maintenance tab's "Delete all data" button.
+// Aggregates per-table row counts + bounded-sample size estimates into a
+// `StorageStats` payload, surfaces health rules ("you're over 90% — clean up"),
+// and provides a cross-table wipe used by the Maintenance tab's "Delete all
+// data" button.
 //
-// Adapted (and trimmed) from D:\Project\Cognia\lib\storage\storage-manager.ts.
-// Cognia caches snapshots and tracks trend/quota history; cognia-next does
-// neither — `getStats` is an on-demand walk of the Dexie schema.
+// `buildBreakdown()` counts every table first and skips empty stores without
+// opening a cursor or touching WebCrypto. Non-empty tables sample at most
+// `STATS_SAMPLE_LIMIT` rows via bounded `table.limit(N).toArray()` (parallel
+// decryption instead of serial `.each()` cursor spin) and extrapolate to the
+// full row count. Breakdown results are cached in memory for 60s per active
+// database and invalidated on cleanup, wipe, restore, or database switch.
 
-import { getDb } from "@/lib/db/schema"
+import { activeDatabaseName, getDb, onActiveDatabaseChange } from "@/lib/db/schema"
+import { invalidateBuiltInSeedState } from "@/lib/db/seed"
 import { getNativeVectorStoreSize } from "@cognia/vector"
 import {
   categoryForTable,
@@ -26,6 +31,31 @@ import type {
 
 const HEALTH_WARNING_PERCENT = 75
 const HEALTH_CRITICAL_PERCENT = 90
+const STATS_SAMPLE_LIMIT = 32
+const STATS_CACHE_TTL_MS = 60_000
+
+interface CachedBreakdownSnapshot {
+  databaseName: string
+  expiresAt: number
+  byCategory: StorageCategoryInfo[]
+  indexedDBBytes: number
+  vectorBytes: number
+}
+
+let cachedBreakdown: CachedBreakdownSnapshot | null = null
+
+/** Clear the cached Dexie breakdown snapshot (called after cleanup, wipe, or restore). */
+export function invalidateStorageStatsCache(): void {
+  cachedBreakdown = null
+}
+
+onActiveDatabaseChange(() => {
+  invalidateStorageStatsCache()
+})
+
+function cloneCategories(categories: readonly StorageCategoryInfo[]): StorageCategoryInfo[] {
+  return categories.map((cat) => ({ ...cat, sources: [...cat.sources] }))
+}
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B"
@@ -78,6 +108,15 @@ export function estimateRowSize(row: unknown): number {
       return declared
     }
   }
+  if (row && typeof row === "object" && "byteSize" in row) {
+    const declared = (row as { byteSize?: unknown }).byteSize
+    if (typeof declared === "number" && Number.isFinite(declared) && declared >= 0) {
+      const original = (row as { originalByteSize?: unknown }).originalByteSize
+      const extra =
+        typeof original === "number" && Number.isFinite(original) && original >= 0 ? original : 0
+      return declared + extra
+    }
+  }
   try {
     let binaryBytes = 0
     const json = JSON.stringify(row, (_key, value: unknown) => {
@@ -97,9 +136,26 @@ export function estimateRowSize(row: unknown): number {
   }
 }
 
+async function estimateTableFootprint(
+  table: ReturnType<typeof getDb>["tables"][number]
+): Promise<{ count: number; bytes: number }> {
+  const count = await table.count()
+  if (count <= 0) return { count: 0, bytes: 0 }
+  const sample = await table.limit(STATS_SAMPLE_LIMIT).toArray()
+  if (sample.length === 0) return { count, bytes: 0 }
+  let sampleBytes = 0
+  for (const row of sample) {
+    sampleBytes += estimateRowSize(row)
+  }
+  const bytes =
+    count <= sample.length ? sampleBytes : Math.round((sampleBytes / sample.length) * count)
+  return { count, bytes }
+}
+
 async function buildBreakdown(): Promise<StorageCategoryInfo[]> {
   const db = getDb()
   const buckets = new Map<StorageCategory, StorageCategoryInfo>()
+  const runtimeTableNames = db.tables.map((table) => table.name)
 
   // Seed every known category so the breakdown lists zero-row buckets too.
   for (const [key, descriptor] of Object.entries(CATEGORY_INFO)) {
@@ -109,10 +165,7 @@ async function buildBreakdown(): Promise<StorageCategoryInfo[]> {
       displayName: descriptor.defaultName,
       itemCount: 0,
       totalSize: 0,
-      sources: tablesForCategory(
-        category,
-        db.tables.map((table) => table.name)
-      ),
+      sources: tablesForCategory(category, runtimeTableNames),
     })
   }
 
@@ -124,10 +177,9 @@ async function buildBreakdown(): Promise<StorageCategoryInfo[]> {
     let count = 0
     let bytes = 0
     try {
-      await table.each((row) => {
-        count += 1
-        bytes += estimateRowSize(row)
-      })
+      const footprint = await estimateTableFootprint(table)
+      count = footprint.count
+      bytes = footprint.bytes
     } catch {
       // Skip tables we can't read — they'll just show 0 rather than crashing the panel.
       count = 0
@@ -182,37 +234,76 @@ function computeHealth(stats: StorageStats): StorageHealth {
   return { status, usagePercent, issues, recommendations }
 }
 
+export interface StorageStatsOptions {
+  /** Bypass the 60s in-memory Dexie breakdown cache. */
+  force?: boolean
+}
+
 export class StorageManagerImpl {
   formatBytes = formatBytes
 
-  async getStats(): Promise<StorageStats> {
-    const [total, byCategory, vectorBytes] = await Promise.all([
-      readQuota(),
-      buildBreakdown(),
-      getNativeVectorStoreSize(),
-    ])
-    const localStorageBytes = readLocalStorageBytes()
-    // IDB usage excludes the native vector store — it lives in a separate
-    // sqlite file in the Tauri data dir, not inside IndexedDB.
-    const indexedDBBytes = byCategory.reduce<number>((sum, cat) => sum + cat.totalSize, 0)
+  invalidateCache(): void {
+    invalidateStorageStatsCache()
+  }
 
-    if (vectorBytes > 0) {
-      const vectorBucket = byCategory.find((c) => c.category === "vector")
-      if (vectorBucket) {
-        vectorBucket.totalSize = vectorBytes
-        vectorBucket.itemCount = 1
-        vectorBucket.sources = ["vectors.sqlite"]
-      } else {
-        byCategory.push({
-          category: "vector",
-          displayName: defaultDisplayName("vector"),
-          itemCount: 1,
-          totalSize: vectorBytes,
-          sources: ["vectors.sqlite"],
-        })
+  async getStats(options: StorageStatsOptions = {}): Promise<StorageStats> {
+    const now = Date.now()
+    const dbName = activeDatabaseName()
+    const useCache =
+      !options.force &&
+      cachedBreakdown !== null &&
+      cachedBreakdown.databaseName === dbName &&
+      now < cachedBreakdown.expiresAt
+
+    let byCategory: StorageCategoryInfo[]
+    let indexedDBBytes: number
+    let total: StorageQuotaSnapshot
+
+    if (useCache && cachedBreakdown) {
+      total = await readQuota()
+      byCategory = cloneCategories(cachedBreakdown.byCategory)
+      indexedDBBytes = cachedBreakdown.indexedDBBytes
+    } else {
+      let vectorBytes: number
+      ;[total, byCategory, vectorBytes] = await Promise.all([
+        readQuota(),
+        buildBreakdown(),
+        getNativeVectorStoreSize(),
+      ])
+      // IDB usage excludes the native vector store — it lives in a separate
+      // sqlite file in the Tauri data dir, not inside IndexedDB.
+      indexedDBBytes = byCategory.reduce<number>((sum, cat) => sum + cat.totalSize, 0)
+
+      if (vectorBytes > 0) {
+        const vectorBucket = byCategory.find((c) => c.category === "vector")
+        if (vectorBucket) {
+          vectorBucket.totalSize = vectorBytes
+          vectorBucket.itemCount = 1
+          vectorBucket.sources = ["vectors.sqlite"]
+        } else {
+          byCategory.push({
+            category: "vector",
+            displayName: defaultDisplayName("vector"),
+            itemCount: 1,
+            totalSize: vectorBytes,
+            sources: ["vectors.sqlite"],
+          })
+        }
+        byCategory.sort((a, b) => b.totalSize - a.totalSize)
       }
-      byCategory.sort((a, b) => b.totalSize - a.totalSize)
+
+      if (activeDatabaseName() === dbName) {
+        cachedBreakdown = {
+          databaseName: dbName,
+          expiresAt: Date.now() + STATS_CACHE_TTL_MS,
+          byCategory: cloneCategories(byCategory),
+          indexedDBBytes,
+          vectorBytes,
+        }
+      }
     }
+
+    const localStorageBytes = readLocalStorageBytes()
 
     return {
       total,
@@ -238,6 +329,8 @@ export class StorageManagerImpl {
         }
       }
     })
+    invalidateStorageStatsCache()
+    await invalidateBuiltInSeedState(db)
   }
 }
 
@@ -246,8 +339,11 @@ export const StorageManager = new StorageManagerImpl()
 export const __TESTING__ = {
   HEALTH_WARNING_PERCENT,
   HEALTH_CRITICAL_PERCENT,
+  STATS_SAMPLE_LIMIT,
+  STATS_CACHE_TTL_MS,
   formatBytes,
   readLocalStorageBytes,
   computeHealth,
   estimateRowSize,
+  invalidateStorageStatsCache,
 }

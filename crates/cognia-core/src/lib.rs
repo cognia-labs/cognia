@@ -22,5 +22,7 @@ pub mod process_probe;
 pub mod rt;
 #[cfg(feature = "signal")]
 pub mod shutdown_signal;
+#[cfg(feature = "sqlite")]
+pub mod sqlite;
 pub mod supervision_backoff;
 pub mod workspace_env;

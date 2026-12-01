@@ -156,4 +156,25 @@ describe("useActivityStats", () => {
     rerender()
     expect(result.current.now).toBe(first)
   })
+
+  it("queries sessionUsage through the indexed `at` lower bound instead of scanning the full table", async () => {
+    const toArray = jest.fn(async () => [])
+    const aboveOrEqual = jest.fn(() => ({ toArray }))
+    const where = jest.fn(() => ({ aboveOrEqual }))
+    const { getDb } = jest.requireMock("@/lib/db/schema") as { getDb: jest.Mock }
+    getDb.mockReturnValueOnce({ sessionUsage: { where } })
+
+    mockLiveQuery.mockImplementation((querier: () => Promise<SessionUsageRow[]>) => {
+      void querier()
+      return []
+    })
+
+    renderHook(() => useActivityStats(7))
+    const expectedStart = new Date(NOW)
+    expectedStart.setHours(0, 0, 0, 0)
+    expectedStart.setDate(expectedStart.getDate() - 6)
+    expect(where).toHaveBeenCalledWith("at")
+    expect(aboveOrEqual).toHaveBeenCalledWith(expectedStart.getTime())
+    expect(toArray).toHaveBeenCalledTimes(1)
+  })
 })

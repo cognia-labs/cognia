@@ -35,11 +35,81 @@ export function cleanupSourceIsAllowed(name: string, kind: CleanupOwnership["kin
   return kind === "session-rows" && SESSION_OWNED_SYNC_SOURCES.has(name)
 }
 
+const OWNERSHIP_LINK_KEYS = [
+  "sessionId",
+  "senderSessionId",
+  "receiverSessionId",
+  "goalId",
+  "planId",
+  "loopId",
+  "runId",
+] as const
+
+const DIRECT_SESSION_LINK_KEYS = ["sessionId", "senderSessionId", "receiverSessionId"] as const
+const INDIRECT_OWNER_LINK_KEYS = ["goalId", "planId", "loopId", "runId"] as const
+const MESSAGE_OWNERSHIP_PAGE_SIZE = 500
+
+export function tableNeedsRowOwnership(tableName: string, rows: readonly unknown[]): boolean {
+  if (
+    tableName === "sessions" ||
+    tableName === "messages" ||
+    SESSION_OWNED_SYNC_SOURCES.has(tableName)
+  ) {
+    return true
+  }
+  for (const value of rows) {
+    if (!value || typeof value !== "object") continue
+    const record = value as Record<string, unknown>
+    for (const key of OWNERSHIP_LINK_KEYS) {
+      const link = record[key]
+      if (typeof link === "string" && link.length > 0) return true
+    }
+  }
+  return false
+}
+
+export function extractCandidateSessionScope(
+  tableName: string,
+  rows: readonly unknown[]
+): ReadonlySet<string> | undefined {
+  if (rows.length === 0) return new Set()
+  const ids = new Set<string>()
+  for (const value of rows) {
+    if (!value || typeof value !== "object") return undefined
+    const record = value as Record<string, unknown>
+    if (tableName === "sessions") {
+      if (typeof record.id === "string" && record.id.length > 0) ids.add(record.id)
+      continue
+    }
+    for (const key of INDIRECT_OWNER_LINK_KEYS) {
+      if (typeof record[key] === "string" && record[key].length > 0) return undefined
+    }
+    for (const key of DIRECT_SESSION_LINK_KEYS) {
+      const link = record[key]
+      if (typeof link === "string" && link.length > 0) ids.add(link)
+    }
+  }
+  return ids
+}
+
 export interface CleanupRowOwnership {
   allows(table: string, row: unknown): boolean
 }
 
-export async function readCleanupRowOwnership(db: CogniaDB): Promise<CleanupRowOwnership> {
+export interface ReadCleanupRowOwnershipOptions {
+  /**
+   * When revalidating a specific set of candidate sessions inside a cleanup
+   * write transaction, only scan messages belonging to unprotected sessions in
+   * their connected lineage component instead of scanning every message in the
+   * database.
+   */
+  scopeSessionIds?: ReadonlySet<string>
+}
+
+export async function readCleanupRowOwnership(
+  db: CogniaDB,
+  options: ReadCleanupRowOwnershipOptions = {}
+): Promise<CleanupRowOwnership> {
   const sessions = await db.sessions.toArray()
   const channels = await db.hostStateChannels.toArray()
   const protectedSessions = new Set(
@@ -47,11 +117,6 @@ export async function readCleanupRowOwnership(db: CogniaDB): Promise<CleanupRowO
       .filter((row) => row.programmaticCreator === "host-state" || row.deliverySourceHosts?.length)
       .map((row) => row.id)
   )
-  // materializeOptimisticMessages also persists metadata.hostState. Retain
-  // that provenance if its channel or session creator is no longer present.
-  await db.messages.each((row) => {
-    if (row.metadata?.hostState) protectedSessions.add(row.sessionId)
-  })
   // persistConfirmedState marks newly created sessions, but retains an existing
   // row's creator. Its persisted channel binding covers those updates as well.
   for (const { state } of channels) {
@@ -64,37 +129,107 @@ export async function readCleanupRowOwnership(db: CogniaDB): Promise<CleanupRowO
       id,
     ])
   )
-  // Protect attached descendants and bound side chats, and any ancestor whose
-  // deletion would delete or reparent a protected row. Ordinary local branches
-  // under a mirror are independent and remain cleanable.
-  let expanded: boolean
-  do {
-    expanded = false
-    const protect = (id: string | undefined) => {
-      if (id && !protectedSessions.has(id)) {
-        protectedSessions.add(id)
-        expanded = true
+  const propagateProtected = () => {
+    // Protect attached descendants and bound side chats, and any ancestor whose
+    // deletion would delete or reparent a protected row. Ordinary local branches
+    // under a mirror are independent and remain cleanable.
+    let expanded: boolean
+    do {
+      expanded = false
+      const protect = (id: string | undefined) => {
+        if (id && !protectedSessions.has(id)) {
+          protectedSessions.add(id)
+          expanded = true
+        }
+      }
+      for (const row of sessions) {
+        const sideChatOwner = bindingOwners.get(row.surfaceBindingKey ?? "")
+        const attachedOwner =
+          row.parentSessionId &&
+          row.attachedChild?.parentSessionId === row.parentSessionId &&
+          row.attachedChild.lifecycleOwnerSessionId === row.parentSessionId
+            ? row.parentSessionId
+            : undefined
+        if (
+          (attachedOwner && protectedSessions.has(attachedOwner)) ||
+          (sideChatOwner && protectedSessions.has(sideChatOwner))
+        )
+          protect(row.id)
+        if (protectedSessions.has(row.id)) {
+          protect(row.parentSessionId)
+          protect(sideChatOwner)
+        }
+      }
+    } while (expanded)
+  }
+
+  propagateProtected()
+
+  // materializeOptimisticMessages also persists metadata.hostState. Retain
+  // that provenance if its channel or session creator is no longer present.
+  // Use batched `toArray()` queries instead of `messages.each()` so encrypted
+  // databases decrypt pages in parallel rather than spinning a serial cursor.
+  if (options.scopeSessionIds !== undefined) {
+    const component = new Set(options.scopeSessionIds)
+    let grew: boolean
+    do {
+      grew = false
+      const include = (id: string | undefined) => {
+        if (id && !component.has(id)) {
+          component.add(id)
+          grew = true
+        }
+      }
+      for (const row of sessions) {
+        const sideChatOwner = bindingOwners.get(row.surfaceBindingKey ?? "")
+        const attachedOwner =
+          row.parentSessionId &&
+          row.attachedChild?.parentSessionId === row.parentSessionId &&
+          row.attachedChild.lifecycleOwnerSessionId === row.parentSessionId
+            ? row.parentSessionId
+            : undefined
+        if (component.has(row.id)) {
+          include(row.parentSessionId)
+          include(sideChatOwner)
+          include(attachedOwner)
+        }
+        if (
+          (row.parentSessionId && component.has(row.parentSessionId)) ||
+          (sideChatOwner && component.has(sideChatOwner)) ||
+          (attachedOwner && component.has(attachedOwner))
+        ) {
+          include(row.id)
+        }
+      }
+    } while (grew)
+    for (const sessionId of component) {
+      if (protectedSessions.has(sessionId)) continue
+      const rows = await db.messages.where("sessionId").equals(sessionId).toArray()
+      if (rows.some((row) => Boolean(row.metadata?.hostState))) {
+        protectedSessions.add(sessionId)
       }
     }
-    for (const row of sessions) {
-      const sideChatOwner = bindingOwners.get(row.surfaceBindingKey ?? "")
-      const attachedOwner =
-        row.parentSessionId &&
-        row.attachedChild?.parentSessionId === row.parentSessionId &&
-        row.attachedChild.lifecycleOwnerSessionId === row.parentSessionId
-          ? row.parentSessionId
-          : undefined
-      if (
-        (attachedOwner && protectedSessions.has(attachedOwner)) ||
-        (sideChatOwner && protectedSessions.has(sideChatOwner))
+  } else {
+    let after: string | undefined
+    for (;;) {
+      const page = await (
+        after === undefined ? db.messages.orderBy("id") : db.messages.where("id").above(after)
       )
-        protect(row.id)
-      if (protectedSessions.has(row.id)) {
-        protect(row.parentSessionId)
-        protect(sideChatOwner)
+        .limit(MESSAGE_OWNERSHIP_PAGE_SIZE)
+        .toArray()
+      if (page.length === 0) break
+      for (const row of page) {
+        if (row.metadata?.hostState) protectedSessions.add(row.sessionId)
       }
+      after = page[page.length - 1].id
+      if (page.length < MESSAGE_OWNERSHIP_PAGE_SIZE) break
     }
-  } while (expanded)
+  }
+
+  for (const id of protectedSessions) {
+    bindingOwners.set(surfaceBindingKey({ kind: "session", sessionId: id }), id)
+  }
+  propagateProtected()
   const localSessions = new Set(
     sessions.filter((row) => !protectedSessions.has(row.id)).map((row) => row.id)
   )

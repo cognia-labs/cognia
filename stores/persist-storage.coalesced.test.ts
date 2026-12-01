@@ -9,6 +9,7 @@ import {
   PERSIST_COALESCE_MAX_WAIT_MS,
   PERSIST_COALESCE_WAIT_MS,
   flushPendingPersistWrites,
+  invalidatePendingPersistWrites,
   persistCoalescedLocalStorage,
 } from "./persist-storage"
 
@@ -155,10 +156,40 @@ describe("persistCoalescedLocalStorage", () => {
       "Coalesced persist write failed",
       expect.objectContaining({ name: "full", error: "QuotaExceededError" })
     )
+    // Failed snapshot stays readable and retries on flush instead of silently dropping.
+    expect(storage.getItem("full")).toEqual(value(1))
+    storage.flush("full")
+    expect(stored("full")).toEqual(value(1))
 
     storage.setItem("full", value(2))
     jest.advanceTimersByTime(PERSIST_COALESCE_WAIT_MS)
     expect(stored("full")).toEqual(value(2))
     warn.mockRestore()
+  })
+
+  it("skips scheduling duplicate shallow-equal writes when skipShallowEqual is enabled and resets on invalidate", () => {
+    const storage = persistCoalescedLocalStorage<Snapshot>({ skipShallowEqual: true })
+    storage.setItem("dedup", value(1))
+    storage.flush("dedup")
+    expect(setItem).toHaveBeenCalledTimes(1)
+
+    // Identical shallow-equal state should not schedule another write.
+    storage.setItem("dedup", value(1))
+    expect(storage.hasPending("dedup")).toBe(false)
+    jest.advanceTimersByTime(PERSIST_COALESCE_WAIT_MS)
+    expect(setItem).toHaveBeenCalledTimes(1)
+
+    // External overwrite / invalidation clears pending timers and lastWritten cache.
+    storage.setItem("dedup", value(2))
+    expect(storage.hasPending("dedup")).toBe(true)
+    invalidatePendingPersistWrites("dedup")
+    expect(storage.hasPending("dedup")).toBe(false)
+    jest.advanceTimersByTime(PERSIST_COALESCE_WAIT_MS)
+    expect(stored("dedup")).toEqual(value(1))
+
+    // Because lastWritten was invalidated, writing value(1) again persists.
+    storage.setItem("dedup", value(1))
+    storage.flush("dedup")
+    expect(setItem).toHaveBeenCalledTimes(2)
   })
 })

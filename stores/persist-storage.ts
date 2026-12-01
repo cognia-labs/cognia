@@ -42,12 +42,106 @@ export function resolvePersistStorage(): StateStorage {
   }
 }
 
+export interface PersistLocalStorageOptions {
+  /**
+   * Skip serialization and `localStorage.setItem` when `value.version` and
+   * every top-level property of `value.state` are `Object.is`-equal to the
+   * last value persisted by this adapter. Ideal for stores that combine
+   * high-frequency transient fields (e.g. token streaming) with a static
+   * `partialize` slice.
+   */
+  skipShallowEqual?: boolean
+}
+
+function shallowEqualStorageValue<S>(a: StorageValue<S> | undefined, b: StorageValue<S>): boolean {
+  if (!a) return false
+  if (a.version !== b.version) return false
+  if (Object.is(a.state, b.state)) return true
+  if (
+    typeof a.state !== "object" ||
+    a.state === null ||
+    typeof b.state !== "object" ||
+    b.state === null ||
+    Array.isArray(a.state) ||
+    Array.isArray(b.state)
+  ) {
+    return false
+  }
+  const aRec = a.state as Record<string, unknown>
+  const bRec = b.state as Record<string, unknown>
+  const aKeys = Object.keys(aRec)
+  const bKeys = Object.keys(bRec)
+  if (aKeys.length !== bKeys.length) return false
+  for (const key of aKeys) {
+    if (!Object.prototype.hasOwnProperty.call(bRec, key)) return false
+    if (!Object.is(aRec[key], bRec[key])) return false
+  }
+  return true
+}
+
+const livePersistCaches = new Set<{ invalidate: (name?: string) => void }>()
+
+/**
+ * Drop pending coalesced timers and `skipShallowEqual` caches (for one key or
+ * all keys). Call before writing or clearing `window.localStorage` externally
+ * (e.g. backup restore / rollback) so a queued timer cannot clobber the new
+ * snapshot and future writes are not falsely deduplicated.
+ */
+export function invalidatePendingPersistWrites(name?: string): void {
+  for (const cache of livePersistCaches) cache.invalidate(name)
+}
+
 /**
  * Drop-in replacement for `createJSONStorage(() => localStorage)` in a
- * `persist(...)` config. Behaves identically in the browser.
+ * `persist(...)` config. Behaves identically in the browser while catching
+ * storage quota/security write failures so `set()` never throws synchronously.
  */
-export function persistLocalStorage() {
-  return createJSONStorage(resolvePersistStorage)
+export function persistLocalStorage<S = unknown>(
+  options: PersistLocalStorageOptions = {}
+): PersistStorage<S> | undefined {
+  const inner = createJSONStorage<S>(resolvePersistStorage)
+  if (!inner) return undefined
+  const lastWritten = options.skipShallowEqual ? new Map<string, StorageValue<S>>() : null
+  if (lastWritten) {
+    livePersistCaches.add({
+      invalidate: (name?: string) => {
+        if (name === undefined) lastWritten.clear()
+        else lastWritten.delete(name)
+      },
+    })
+  }
+  return {
+    getItem: (name) => {
+      const value = inner.getItem(name)
+      if (lastWritten && value == null) lastWritten.delete(name)
+      return value
+    },
+    setItem: (name, value) => {
+      if (lastWritten && shallowEqualStorageValue(lastWritten.get(name), value)) {
+        return
+      }
+      try {
+        inner.setItem(name, value)
+        lastWritten?.set(name, value)
+      } catch (error) {
+        loggers.store.warn("Persist write failed", {
+          name,
+          error: error instanceof Error ? error.message : String(error),
+        })
+      }
+    },
+    removeItem: (name) => {
+      lastWritten?.delete(name)
+      try {
+        inner.removeItem(name)
+      } catch (error) {
+        loggers.store.warn("Persist remove failed", {
+          name,
+          error: error instanceof Error ? error.message : String(error),
+        })
+      }
+    },
+  }
 }
 
 // =============================================================================
@@ -59,7 +153,7 @@ export const PERSIST_COALESCE_WAIT_MS = 250
 /** Default ceiling: a write never waits longer than this behind a busy store. */
 export const PERSIST_COALESCE_MAX_WAIT_MS = 1000
 
-export interface CoalescedPersistOptions {
+export interface CoalescedPersistOptions extends PersistLocalStorageOptions {
   /** Quiet period after the last change before the write lands. */
   waitMs?: number
   /** Longest a pending write may be held while changes keep arriving. */
@@ -146,11 +240,18 @@ export function persistCoalescedLocalStorage<S>(
     removeItem: () => undefined,
   }
   const pending = new Map<string, PendingWrite<S>>()
+  const failedRetry = new Map<string, StorageValue<S>>()
+  const lastWritten = options.skipShallowEqual ? new Map<string, StorageValue<S>>() : null
 
   const writeNow = (name: string, value: StorageValue<S>) => {
     try {
       inner.setItem(name, value)
+      failedRetry.delete(name)
+      lastWritten?.set(name, value)
     } catch (error) {
+      // Keep the latest failed snapshot in memory so rehydrate sees it and the
+      // next flush/lifecycle event retries rather than silently dropping state.
+      failedRetry.set(name, value)
       // A timer has no caller to throw to; a full or denied storage must not
       // become an uncaught error. The next change retries the write.
       loggers.store.warn("Coalesced persist write failed", {
@@ -161,28 +262,61 @@ export function persistCoalescedLocalStorage<S>(
   }
 
   const flush = (name?: string) => {
-    const names = name === undefined ? [...pending.keys()] : [name]
+    const names =
+      name === undefined ? [...new Set([...pending.keys(), ...failedRetry.keys()])] : [name]
     for (const key of names) {
       const entry = pending.get(key)
-      if (!entry) continue
-      clearTimeout(entry.timer)
-      pending.delete(key)
-      writeNow(key, entry.value)
+      if (entry) {
+        clearTimeout(entry.timer)
+        pending.delete(key)
+        writeNow(key, entry.value)
+        continue
+      }
+      const failed = failedRetry.get(key)
+      if (failed) writeNow(key, failed)
     }
   }
 
   const cancel = (name: string) => {
     const entry = pending.get(name)
-    if (!entry) return
-    clearTimeout(entry.timer)
-    pending.delete(name)
+    if (entry) {
+      clearTimeout(entry.timer)
+      pending.delete(name)
+    }
+    failedRetry.delete(name)
+    lastWritten?.delete(name)
+  }
+
+  const invalidate = (name?: string) => {
+    if (name !== undefined) {
+      cancel(name)
+      return
+    }
+    for (const entry of pending.values()) clearTimeout(entry.timer)
+    pending.clear()
+    failedRetry.clear()
+    lastWritten?.clear()
   }
 
   const storage: CoalescedPersistStorage<S> = {
-    getItem: (name) => pending.get(name)?.value ?? inner.getItem(name),
+    getItem: (name) => {
+      const buffered = pending.get(name)?.value ?? failedRetry.get(name)
+      if (buffered !== undefined) return buffered
+      const value = inner.getItem(name)
+      if (lastWritten && value == null) lastWritten.delete(name)
+      return value
+    },
     setItem: (name, value) => {
+      if (
+        lastWritten &&
+        !pending.has(name) &&
+        !failedRetry.has(name) &&
+        shallowEqualStorageValue(lastWritten.get(name), value)
+      ) {
+        return
+      }
       if (typeof window === "undefined") {
-        inner.setItem(name, value)
+        writeNow(name, value)
         return
       }
       installLifecycleFlush()
@@ -195,12 +329,20 @@ export function persistCoalescedLocalStorage<S>(
     },
     removeItem: (name) => {
       cancel(name)
-      inner.removeItem(name)
+      try {
+        inner.removeItem(name)
+      } catch (error) {
+        loggers.store.warn("Coalesced persist remove failed", {
+          name,
+          error: error instanceof Error ? error.message : String(error),
+        })
+      }
     },
     flush,
     cancel,
     hasPending: (name) => (name === undefined ? pending.size > 0 : pending.has(name)),
   }
   liveCoalescedStorages.add({ flush: () => flush() })
+  livePersistCaches.add({ invalidate })
   return storage
 }

@@ -1,5 +1,6 @@
 /** Tier-retained audit log for Platform Connector activity. */
 
+import Dexie from "dexie"
 import type { AuditEntry } from "@/types/connectors/audit"
 import { getDb } from "./schema"
 
@@ -55,8 +56,12 @@ export async function append(entry: ConnectorAuditDraft): Promise<AuditEntry> {
 
 export async function listRecent(adapterId?: string, limit = 100): Promise<AuditEntry[]> {
   const db = getDb()
-  let collection = db.connectorAudit.orderBy("at").reverse()
-  if (adapterId) collection = collection.filter((row) => row.adapterId === adapterId)
+  let collection = adapterId
+    ? db.connectorAudit
+        .where("[adapterId+at]")
+        .between([adapterId, Dexie.minKey], [adapterId, Dexie.maxKey], true, true)
+        .reverse()
+    : db.connectorAudit.orderBy("at").reverse()
   if (limit > 0) collection = collection.limit(limit)
   return collection.toArray()
 }

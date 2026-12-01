@@ -17,6 +17,7 @@ path = "src/bin/cognia-task-workspace-worker.rs"
 
 [dependencies]
 base64.workspace = true
+cognia-core = { path = "../cognia-core", features = ["sqlite"] }
 # ADR-0067 Phase 1 span registry. Provisioning is the hot path this crate is
 # judged on, and it had no timing at all: `cognia_instrument::guard` writes
 # into the same process-global registry the `/performance` panel reads, so a

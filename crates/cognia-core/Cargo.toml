@@ -27,6 +27,10 @@ signal = ["dep:tokio", "dep:log", "tokio/signal", "tokio/macros"]
 # `deployment` — the single-user / multi-tenant mode and its fail-closed
 # parser (ADR-0253 §1).
 deployment = ["dep:log"]
+# `sqlite` — shared rusqlite connection profiles, PRAGMA standardization, and
+# WAL checkpoint helpers. Off by default so non-SQLite crates (e.g. sandboxd)
+# never link SQLite.
+sqlite = ["dep:rusqlite"]
 
 [dependencies]
 # ADR-0175. `CommandError` converts into the plane-level `Problem`.
@@ -38,6 +42,7 @@ dirs.workspace = true
 wait-timeout.workspace = true
 tokio = { workspace = true, optional = true, features = ["rt", "rt-multi-thread"] }
 log = { workspace = true, optional = true }
+rusqlite = { workspace = true, features = ["bundled"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

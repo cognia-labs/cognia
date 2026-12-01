@@ -1,6 +1,11 @@
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
-import { cleanupSourceIsAllowed, readCleanupRowOwnership } from "./cleanup-ownership"
+import {
+  cleanupSourceIsAllowed,
+  extractCandidateSessionScope,
+  readCleanupRowOwnership,
+  tableNeedsRowOwnership,
+} from "./cleanup-ownership"
 
 const fixture = createDbTestFixture()
 beforeAll(fixture.initialize)
@@ -102,4 +107,33 @@ it("protects persisted mirror cascades and any parent that could delete or repar
   expect(ownership.allows("executionRunBindings", { runId: "host-run" })).toBe(false)
   expect(ownership.allows("executionRunBindings", { runId: "local-run" })).toBe(true)
   expect(ownership.allows("executionRunBindings", { runId: "missing" })).toBe(false)
+})
+
+it("skips row-ownership locking for non-session tables and scopes message scans without messages.each", async () => {
+  expect(tableNeedsRowOwnership("backupHistory", [{ id: "bh_1", completedAt: 1 }])).toBe(false)
+  expect(tableNeedsRowOwnership("connectorAudit", [{ id: "ca_1", at: 1 }])).toBe(false)
+  expect(tableNeedsRowOwnership("messages", [{ id: "m1", sessionId: "s1" }])).toBe(true)
+  expect(tableNeedsRowOwnership("agentTraces", [{ id: "t1", sessionId: "s1" }])).toBe(true)
+  expect(extractCandidateSessionScope("sessions", [{ id: "s1" }])).toEqual(new Set(["s1"]))
+  expect(extractCandidateSessionScope("chatGoalEvents", [{ goalId: "g1" }])).toBeUndefined()
+
+  const db = getDb()
+  await db.sessions.bulkPut([{ id: "local" }, { id: "other" }] as never)
+  await db.messages.bulkPut([
+    { id: "m-local", sessionId: "local", parts: [] },
+    { id: "m-other", sessionId: "other", parts: [], metadata: { hostState: { optimistic: true } } },
+  ] as never)
+  const eachSpy = jest.spyOn(db.messages, "each")
+  try {
+    const scoped = await readCleanupRowOwnership(db, { scopeSessionIds: new Set(["local"]) })
+    expect(eachSpy).not.toHaveBeenCalled()
+    expect(scoped.allows("sessions", { id: "local" })).toBe(true)
+
+    const full = await readCleanupRowOwnership(db)
+    expect(eachSpy).not.toHaveBeenCalled()
+    expect(full.allows("sessions", { id: "other" })).toBe(false)
+    expect(full.allows("sessions", { id: "local" })).toBe(true)
+  } finally {
+    eachSpy.mockRestore()
+  }
 })

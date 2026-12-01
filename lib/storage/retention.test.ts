@@ -4,7 +4,10 @@ jest.mock("@/lib/automation/managed-desktop-result-deletion", () => ({
 }))
 import {
   getStorageRetentionSnapshot,
+  pruneOrphanedMessageMedia,
   pruneRetainedTables,
+  pruneRuntimeEventTables,
+  pruneSettledHostStateActions,
   startStorageRetentionSweeper,
   RETENTION_TARGETS,
   RETENTION_SWEEP_INTERVAL_MS,
@@ -148,28 +151,199 @@ describe("pruneRetainedTables", () => {
       span("fresh", now - 1 * MS_PER_DAY),
     ])
     const out = await pruneRetainedTables(30)
-    expect(out).toEqual([
-      { id: "actionReviewReceipts", removed: 0, status: "completed-no-work" },
-      { id: "agentTraces", removed: 1, status: "completed" },
-      { id: "evalArtifacts", removed: 0, status: "completed-no-work" },
-      { id: "evalOnline", removed: 0, status: "completed-no-work" },
-      { id: "workSubmissions", removed: 0, status: "completed-no-work" },
-      { id: "managedDesktopDeletion", removed: 0, status: "completed-no-work" },
-      expect.objectContaining({
-        id: "mediaGenerationJobs",
-        removed: 0,
-        status: "completed-no-work",
-      }),
-      { id: "memoryGovernance", removed: 0, status: "completed-no-work" },
-      { id: "notificationDelivery", removed: 0, status: "completed-no-work" },
-      { id: "ocrResults", removed: 0, status: "completed-no-work" },
-      { id: "usageHistory", removed: 0, status: "completed-no-work" },
-      { id: "retrievalControl", removed: 0, status: "completed-no-work" },
-      { id: "workflowAppData", removed: 0, status: "completed-no-work" },
-      { id: "siteArtifacts", removed: 0, status: "completed-no-work" },
-      { id: "syncTombstones", removed: 0, status: "completed-no-work" },
-    ])
+    expect(out).toEqual(
+      expect.arrayContaining([
+        { id: "actionReviewReceipts", removed: 0, status: "completed-no-work" },
+        { id: "agentTraces", removed: 1, status: "completed" },
+        { id: "evalArtifacts", removed: 0, status: "completed-no-work" },
+        { id: "evalOnline", removed: 0, status: "completed-no-work" },
+        { id: "hostStateActions", removed: 0, status: "completed-no-work" },
+        { id: "runtimeEvents", removed: 0, status: "completed-no-work" },
+        { id: "workSubmissions", removed: 0, status: "completed-no-work" },
+        { id: "managedDesktopDeletion", removed: 0, status: "completed-no-work" },
+        expect.objectContaining({
+          id: "mediaGenerationJobs",
+          removed: 0,
+          status: "completed-no-work",
+        }),
+        { id: "memoryGovernance", removed: 0, status: "completed-no-work" },
+        { id: "notificationDelivery", removed: 0, status: "completed-no-work" },
+        { id: "ocrResults", removed: 0, status: "completed-no-work" },
+        { id: "usageHistory", removed: 0, status: "completed-no-work" },
+        { id: "retrievalControl", removed: 0, status: "completed-no-work" },
+        { id: "workflowAppData", removed: 0, status: "completed-no-work" },
+        { id: "siteArtifacts", removed: 0, status: "completed-no-work" },
+        { id: "syncTombstones", removed: 0, status: "completed-no-work" },
+      ])
+    )
+    expect(out).toHaveLength(RETENTION_TARGETS.length)
     expect((await getDb().agentTraces.toArray()).map((r) => r.id)).toEqual(["fresh"])
+  })
+
+  it("prunes expired runtime events while sparing active, pending, and fresh rows", async () => {
+    const db = getDb()
+    const now = 200 * MS_PER_DAY
+    await db.executionRunEvents.bulkPut([
+      { id: "er-old", runId: "r1", seq: 1, type: "step", ts: now - 70 * MS_PER_DAY } as never,
+      { id: "er-new", runId: "r1", seq: 2, type: "step", ts: now - 10 * MS_PER_DAY } as never,
+    ])
+    await db.workflowRuns.bulkPut([
+      {
+        id: "wf-old",
+        workflowId: "w1",
+        status: "completed",
+        completedAt: now - 70 * MS_PER_DAY,
+      } as never,
+      {
+        id: "wf-new",
+        workflowId: "w1",
+        status: "completed",
+        completedAt: now - 10 * MS_PER_DAY,
+      } as never,
+    ])
+    await db.workflowRunEvents.bulkPut([
+      { id: "wre-old", runId: "wf-old", ts: now - 70 * MS_PER_DAY } as never,
+      { id: "wre-new", runId: "wf-new", ts: now - 10 * MS_PER_DAY } as never,
+    ])
+    await db.agentTeamTrajectory.bulkPut([
+      { id: "tr-old", runId: "r1", sequence: 1, createdAt: now - 70 * MS_PER_DAY } as never,
+      { id: "tr-new", runId: "r1", sequence: 2, createdAt: now - 10 * MS_PER_DAY } as never,
+    ])
+    await db.a2uiEventHistory.bulkPut([
+      { id: "a2-old", surfaceId: "s1", timestamp: now - 40 * MS_PER_DAY } as never,
+      { id: "a2-new", surfaceId: "s1", timestamp: now - 5 * MS_PER_DAY } as never,
+    ])
+    await db.integrationEvents.bulkPut([
+      {
+        id: "ie-old",
+        accountId: "a",
+        deliveryId: "d1",
+        receivedAt: now - 40 * MS_PER_DAY,
+        projectionState: "done",
+      } as never,
+      {
+        id: "ie-pending",
+        accountId: "a",
+        deliveryId: "d2",
+        receivedAt: now - 40 * MS_PER_DAY,
+        projectionState: "pending",
+      } as never,
+      {
+        id: "ie-new",
+        accountId: "a",
+        deliveryId: "d3",
+        receivedAt: now - 5 * MS_PER_DAY,
+        projectionState: "done",
+      } as never,
+    ])
+    await db.scheduledTaskRuns.bulkPut([
+      {
+        id: "str-old",
+        taskId: "t1",
+        status: "completed",
+        startedAt: new Date(now - 70 * MS_PER_DAY).toISOString(),
+      } as never,
+      {
+        id: "str-run",
+        taskId: "t1",
+        status: "running",
+        startedAt: new Date(now - 70 * MS_PER_DAY).toISOString(),
+      } as never,
+      {
+        id: "str-new",
+        taskId: "t1",
+        status: "completed",
+        startedAt: new Date(now - 5 * MS_PER_DAY).toISOString(),
+      } as never,
+    ])
+
+    const removed = await pruneRuntimeEventTables(now)
+    expect(removed).toBe(6)
+    expect((await db.executionRunEvents.toArray()).map((r) => r.id)).toEqual(["er-new"])
+    expect((await db.workflowRunEvents.toArray()).map((r) => r.id)).toEqual(["wre-new"])
+    expect((await db.agentTeamTrajectory.toArray()).map((r) => r.id)).toEqual(["tr-new"])
+    expect((await db.a2uiEventHistory.toArray()).map((r) => r.id)).toEqual(["a2-new"])
+    expect((await db.integrationEvents.toArray()).map((r) => r.id).sort()).toEqual([
+      "ie-new",
+      "ie-pending",
+    ])
+    expect((await db.scheduledTaskRuns.toArray()).map((r) => r.id).sort()).toEqual([
+      "str-new",
+      "str-run",
+    ])
+  })
+
+  it("prunes only settled hostStateActions past 30 days and keeps pending work", async () => {
+    const db = getDb()
+    const now = 200 * MS_PER_DAY
+    await db.hostStateActions.bulkPut([
+      {
+        hostGeneration: 1,
+        actionId: "settled-old",
+        dispatchState: "completed",
+        broadcastState: "completed",
+        summaryState: "completed",
+        updatedAt: now - 40 * MS_PER_DAY,
+      } as never,
+      {
+        hostGeneration: 1,
+        actionId: "pending-old",
+        dispatchState: "pending",
+        broadcastState: "completed",
+        summaryState: "completed",
+        updatedAt: now - 40 * MS_PER_DAY,
+      } as never,
+      {
+        hostGeneration: 1,
+        actionId: "settled-fresh",
+        dispatchState: "completed",
+        broadcastState: "completed",
+        summaryState: "completed",
+        updatedAt: now - 5 * MS_PER_DAY,
+      } as never,
+    ])
+
+    expect(await pruneSettledHostStateActions(now)).toBe(1)
+    expect((await db.hostStateActions.toArray()).map((r) => r.actionId).sort()).toEqual([
+      "pending-old",
+      "settled-fresh",
+    ])
+  })
+
+  it("prunes orphaned messageMedia past the grace window without touching referenced or recent blobs", async () => {
+    const db = getDb()
+    const now = 10 * MS_PER_DAY
+    await db.messageMedia.bulkPut([
+      {
+        hash: "h-orphan-old",
+        createdAt: now - 120_000,
+        lastUsedAt: now - 120_000,
+        byteSize: 10,
+      } as never,
+      {
+        hash: "h-orphan-grace",
+        createdAt: now - 10_000,
+        lastUsedAt: now - 10_000,
+        byteSize: 10,
+      } as never,
+      {
+        hash: "h-referenced",
+        createdAt: now - 120_000,
+        lastUsedAt: now - 120_000,
+        byteSize: 10,
+      } as never,
+    ])
+    await db.messageMediaRefs.put({
+      messageId: "m1",
+      sessionId: "s1",
+      hash: "h-referenced",
+    } as never)
+
+    expect(await pruneOrphanedMessageMedia(now, 60_000)).toBe(1)
+    expect((await db.messageMedia.toArray()).map((r) => r.hash).sort()).toEqual([
+      "h-orphan-grace",
+      "h-referenced",
+    ])
   })
 
   // Audit A15: retention deletes whole traces. A turn root past the cutoff

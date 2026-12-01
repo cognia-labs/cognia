@@ -36,8 +36,10 @@ import { pruneSettledVideoJobs } from "@/lib/db/media-generation-jobs"
 import { purgeOrphanedSessionSideChats } from "@/lib/db/session-aside-orphans"
 import { pruneNotificationDelivery } from "@/lib/db/notification-delivery-retention"
 import { getDb } from "@/lib/db/schema"
+import { uniqueIndexKeys } from "@/lib/db/unique-keys"
 import { pruneSessionUsageOlderThan } from "@/lib/db/session-usage"
 import { pruneProviderCostOlderThan } from "@/lib/db/provider-cost-daily"
+import { hostStateActionHasPendingWork } from "@/lib/sync/host-state-store"
 import { resolvePreferences } from "@/lib/notifications/preferences"
 import {
   SITE_ARTIFACT_GC_DEFAULTS,
@@ -323,6 +325,128 @@ const RETENTION_EXECUTORS: Record<string, Omit<RetentionTarget, "id">> = {
       })
     },
   },
+  // High-growth runtime event logs & settled execution histories. Windows come
+  // from the governance catalog; active/pending/queued rows are spared.
+  runtimeEvents: {
+    policy: "row-expiry",
+    prune: () => pruneRuntimeEventTables(Date.now()),
+  },
+  // Settled HostState action receipts older than the retention window. Rows
+  // with pending dispatch, broadcast, summary, or aside-retirement obligations
+  // are never pruned.
+  hostStateActions: {
+    policy: "row-expiry",
+    prune: () => pruneSettledHostStateActions(Date.now()),
+  },
+}
+
+const RUNTIME_EVENTS_CHUNK = 200
+
+/**
+ * Prune expired rows across the 6 high-growth runtime event tables using
+ * indexed range queries and catalog-declared TTLs. Exported for unit tests.
+ */
+export async function pruneRuntimeEventTables(now: number = Date.now()): Promise<number> {
+  const db = getDb()
+  const cutoffFor = (table: string, fallbackDays: number) =>
+    now - (policyForTable(table)?.retentionPolicy.days ?? fallbackDays) * MS_PER_DAY
+
+  let removed = 0
+  // 1. executionRunEvents (indexed `ts`)
+  removed += await db.executionRunEvents
+    .where("ts")
+    .below(cutoffFor("executionRunEvents", 60))
+    .delete()
+
+  // 2. workflowRunEvents (pruned via completed parent workflowRuns `completedAt` index)
+  const completedWorkflowRunIds = (await db.workflowRuns
+    .where("completedAt")
+    .below(cutoffFor("workflowRunEvents", 60))
+    .primaryKeys()) as string[]
+  for (let i = 0; i < completedWorkflowRunIds.length; i += RUNTIME_EVENTS_CHUNK) {
+    const chunk = completedWorkflowRunIds.slice(i, i + RUNTIME_EVENTS_CHUNK)
+    removed += await db.workflowRunEvents.where("runId").anyOf(chunk).delete()
+  }
+
+  // 3. agentTeamTrajectory (indexed `createdAt`)
+  removed += await db.agentTeamTrajectory
+    .where("createdAt")
+    .below(cutoffFor("agentTeamTrajectory", 60))
+    .delete()
+
+  // 4. a2uiEventHistory (indexed `timestamp`)
+  removed += await db.a2uiEventHistory
+    .where("timestamp")
+    .below(cutoffFor("a2uiEventHistory", 30))
+    .delete()
+
+  // 5. integrationEvents (indexed `receivedAt`; spare rows awaiting projection)
+  removed += await db.integrationEvents
+    .where("receivedAt")
+    .below(cutoffFor("integrationEvents", 30))
+    .filter((row) => row.projectionState !== "pending")
+    .delete()
+
+  // 6. scheduledTaskRuns (indexed ISO string `startedAt`; spare active/queued)
+  const taskRunCutoffIso = new Date(cutoffFor("scheduledTaskRuns", 60)).toISOString()
+  removed += await db.scheduledTaskRuns
+    .where("startedAt")
+    .below(taskRunCutoffIso)
+    .filter((row) => row.status !== "running" && row.dispatch !== "queued")
+    .delete()
+
+  return removed
+}
+
+/**
+ * Prune settled `hostStateActions` receipts older than the catalog retention
+ * window (default 30 days). Rows with pending dispatch, broadcast, summary, or
+ * aside-context retirement work are retained.
+ */
+export async function pruneSettledHostStateActions(now: number = Date.now()): Promise<number> {
+  const db = getDb()
+  const days = policyForTable("hostStateActions")?.retentionPolicy.days ?? 30
+  const cutoff = now - days * MS_PER_DAY
+  return db.hostStateActions
+    .where("updatedAt")
+    .below(cutoff)
+    .filter((row) => !hostStateActionHasPendingWork(row))
+    .delete()
+}
+
+/**
+ * Periodic key-only orphan GC for `messageMedia`. Uses index keys only so no
+ * image Blobs are read into memory, and re-verifies `messageMediaRefs` inside
+ * a short read-write transaction per chunk to avoid racing concurrent uploads.
+ */
+export async function pruneOrphanedMessageMedia(
+  now: number = Date.now(),
+  graceMs: number = 60_000
+): Promise<number> {
+  const db = getDb()
+  const cutoff = now - Math.max(0, graceMs)
+  const [referencedHashes, candidateHashes] = await Promise.all([
+    uniqueIndexKeys(db.messageMediaRefs.orderBy("hash")),
+    db.messageMedia.where("createdAt").below(cutoff).primaryKeys(),
+  ])
+  const referenced = new Set(referencedHashes as string[])
+  const orphans = (candidateHashes as string[]).filter((hash) => !referenced.has(hash))
+  if (orphans.length === 0) return 0
+
+  let removed = 0
+  for (let i = 0; i < orphans.length; i += RUNTIME_EVENTS_CHUNK) {
+    const chunk = orphans.slice(i, i + RUNTIME_EVENTS_CHUNK)
+    removed += await db.transaction("rw", db.messageMedia, db.messageMediaRefs, async () => {
+      const live = new Set(
+        (await uniqueIndexKeys(db.messageMediaRefs.where("hash").anyOf(chunk))) as string[]
+      )
+      const doomed = chunk.filter((hash) => !live.has(hash))
+      if (doomed.length === 0) return 0
+      await db.messageMedia.bulkDelete(doomed)
+      return doomed.length
+    })
+  }
+  return removed
 }
 
 /** The inbox's retention window, which the delivery ledger shares. */
@@ -440,6 +564,18 @@ async function sweepOnce(): Promise<void> {
     results.push({ id: "sessionSideChats", ...completed(removed) })
   } catch {
     results.push({ id: "sessionSideChats", removed: 0, status: "failed", reason: "prune-failed" })
+  }
+  if (getDb() !== db) return
+  try {
+    const removed = await pruneOrphanedMessageMedia()
+    results.push({ id: "messageMediaOrphans", ...completed(removed) })
+  } catch {
+    results.push({
+      id: "messageMediaOrphans",
+      removed: 0,
+      status: "failed",
+      reason: "prune-failed",
+    })
   }
   if (getDb() === db) snapshots.set(db, { completedAt: Date.now(), results })
 }

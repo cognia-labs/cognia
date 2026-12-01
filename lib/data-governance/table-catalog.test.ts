@@ -207,8 +207,15 @@ describe("DataTableCatalog", () => {
     expect(COMPANION_SYNC_TABLES.has("outboundQueue")).toBe(true)
     expect(policyForTable("outboundQueue")?.syncPolicy.mode).not.toBe("none")
     expect(policyForTable("connectorDrafts")?.syncPolicy.mode).not.toBe("none")
-    expect(tableNamesForCategory("other")).toContain("agentTraces")
-    expect(tableNamesForCategory("other")).toContain("workflowRunEvents")
+    expect(tableNamesForCategory("telemetry")).toContain("agentTraces")
+    expect(tableNamesForCategory("workflow")).toContain("workflowRunEvents")
+    expect(tableNamesForCategory("chat")).toContain("messageMedia")
+    expect(tableNamesForCategory("memory")).toContain("memories")
+    expect(tableNamesForCategory("knowledge")).toContain("knowledgeBases")
+    expect(tableNamesForCategory("issue")).toContain("issues")
+    // Every static core table now resolves to an explicit semantic category;
+    // `"other"` is reserved for unknown dynamic plugin tables.
+    expect(tableNamesForCategory("other")).toEqual([])
   })
 
   it("binds every portable table to a versioned backup field", () => {
@@ -242,12 +249,14 @@ describe("DataTableCatalog", () => {
     // `executionContextBundles` share one executor, and the earlier of the two
     // fixes where it lands in the sequence.
     expect(centralRetentionExecutorIds()).toEqual([
+      "runtimeEvents",
       "actionReviewReceipts",
       "agentTraces",
       "evalArtifacts",
       "evalOnline",
       "workSubmissions",
       "managedDesktopDeletion",
+      "hostStateActions",
       "mediaGenerationJobs",
       "memoryGovernance",
       "notificationDelivery",
@@ -300,7 +309,6 @@ describe("DataTableCatalog", () => {
     for (const name of [
       "agentTasks",
       "browserRecordings",
-      "chatInputHistory",
       "conversationOverrides",
       "evalTasks",
       "skillRecordings",
@@ -308,6 +316,11 @@ describe("DataTableCatalog", () => {
       expect(policyForTable(name)?.role).toBe("authoritative")
       expect(policyForTable(name)?.retentionPolicy.mode).toBe("permanent")
     }
+    expect(policyForTable("chatInputHistory")?.role).toBe("authoritative")
+    expect(policyForTable("chatInputHistory")?.retentionPolicy).toMatchObject({
+      mode: "cap",
+      maxRows: 100,
+    })
     expect(policyForTable("agentTraces")?.cleanupPolicy).toBe("deep")
     expect(policyForTable("chatSearchState")?.cleanupPolicy).toBe("quick")
   })

@@ -25,7 +25,7 @@ tauri-host = ["dep:tauri"]
 
 [dependencies]
 # `rt::spawn` starts the alarm/cron/file-watch loops on the app runtime.
-cognia-core = { path = "../cognia-core", features = ["rt"] }
+cognia-core = { path = "../cognia-core", features = ["rt", "sqlite"] }
 cognia-secrets = { path = "../cognia-secrets" }
 # The page envelope desktop list commands answer (ADR-0175 B3).
 cognia-problem = { path = "../cognia-problem" }

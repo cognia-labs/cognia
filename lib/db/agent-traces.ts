@@ -222,10 +222,14 @@ export async function aggregateStatsBySession(
   opts?: { since?: number }
 ): Promise<AgentTraceStatsSummary> {
   if (!sessionId) return aggregateStats([])
-  const rows = await getDb().agentTraces.where("sessionId").equals(sessionId).toArray()
-  const filtered =
-    typeof opts?.since === "number" ? rows.filter((r) => r.startTime >= opts!.since!) : rows
-  return aggregateStats(filtered)
+  const rows =
+    typeof opts?.since === "number"
+      ? await getDb()
+          .agentTraces.where("[sessionId+startTime]")
+          .between([sessionId, opts.since], [sessionId, Dexie.maxKey], true, true)
+          .toArray()
+      : await getDb().agentTraces.where("sessionId").equals(sessionId).toArray()
+  return aggregateStats(rows)
 }
 
 /**
@@ -302,20 +306,26 @@ const PRUNE_TRACE_CHUNK = 500
 export async function pruneOlderThan(olderThanMs: number): Promise<number> {
   if (!Number.isFinite(olderThanMs) || olderThanMs <= 0) return 0
   const table = getDb().agentTraces
-  const candidates = new Set<string>()
-  await table
-    .where("startTime")
-    .below(olderThanMs)
-    .each((span) => {
-      candidates.add(span.traceId)
-    })
+  // Use `toArray()` (indexed `query()` with parallel WebCrypto decrypt) instead
+  // of `.each()`, which forces serial cursor decryption + keepalive spin.
+  const oldSpans = await table.where("startTime").below(olderThanMs).toArray()
+  if (oldSpans.length === 0) return 0
+  const candidates = [...new Set(oldSpans.map((span) => span.traceId))]
   const expired: string[] = []
-  for (const traceId of candidates) {
-    const live = await table
-      .where("[traceId+startTime]")
-      .between([traceId, olderThanMs], [traceId, Dexie.maxKey])
-      .count()
-    if (live === 0) expired.push(traceId)
+  const LIVENESS_BATCH = 32
+  for (let index = 0; index < candidates.length; index += LIVENESS_BATCH) {
+    const slice = candidates.slice(index, index + LIVENESS_BATCH)
+    const counts = await Promise.all(
+      slice.map((traceId) =>
+        table
+          .where("[traceId+startTime]")
+          .between([traceId, olderThanMs], [traceId, Dexie.maxKey])
+          .count()
+      )
+    )
+    for (let i = 0; i < slice.length; i++) {
+      if (counts[i] === 0) expired.push(slice[i])
+    }
   }
   let removed = 0
   for (let index = 0; index < expired.length; index += PRUNE_TRACE_CHUNK) {

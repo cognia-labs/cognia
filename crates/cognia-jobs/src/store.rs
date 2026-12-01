@@ -12,6 +12,7 @@
 use std::fs;
 use std::path::PathBuf;
 
+use cognia_core::sqlite::{self, SqliteOpenProfile};
 use parking_lot::Mutex;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
@@ -25,9 +26,6 @@ fn map_sql_err(err: rusqlite::Error) -> JobError {
 }
 
 const SCHEMA: &str = r#"
-PRAGMA journal_mode = WAL;
-PRAGMA synchronous = NORMAL;
-
 CREATE TABLE IF NOT EXISTS jobs (
     id TEXT PRIMARY KEY,
     command TEXT NOT NULL,
@@ -77,6 +75,7 @@ CREATE TABLE IF NOT EXISTS monitors (
 
 CREATE INDEX IF NOT EXISTS idx_monitors_status ON monitors(status);
 CREATE INDEX IF NOT EXISTS idx_monitors_owner ON monitors(owner_kind, owner_id);
+CREATE INDEX IF NOT EXISTS idx_monitors_settled_at ON monitors(settled_at_ms);
 
 -- The agent-facing contract of work an agent started (ADR-0249): the session
 -- and run its end reports into, whether it reports, and who stopped a job.
@@ -121,7 +120,8 @@ impl JobStore {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let conn = Connection::open(path).map_err(map_sql_err)?;
+        let conn =
+            sqlite::open_configured(&path, SqliteOpenProfile::BalancedNormal).map_err(map_sql_err)?;
         conn.execute_batch(SCHEMA).map_err(map_sql_err)?;
         Ok(Self {
             conn: Mutex::new(conn),
@@ -132,13 +132,64 @@ impl JobStore {
 
     /// Test seam — an isolated database with no file backing.
     pub fn new_in_memory() -> Result<Self> {
-        let conn = Connection::open_in_memory().map_err(map_sql_err)?;
+        let conn = sqlite::open_in_memory_configured(SqliteOpenProfile::BalancedNormal)
+            .map_err(map_sql_err)?;
         conn.execute_batch(SCHEMA).map_err(map_sql_err)?;
         Ok(Self {
             conn: Mutex::new(conn),
             #[cfg(test)]
             fail_next_insert: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// Checkpoint and truncate the WAL file on shutdown or periodic maintenance.
+    pub fn checkpoint_truncate(&self) -> Result<()> {
+        let conn = self.conn.lock();
+        sqlite::checkpoint_truncate(&conn).map_err(map_sql_err)?;
+        Ok(())
+    }
+
+    /// Remove settled `monitors` (and matching `monitor_deliveries`) settled
+    /// strictly before `cutoff_ms`, always preserving active (`waiting`) rows
+    /// and the `keep_recent` newest settled monitors.
+    pub fn prune_settled_monitors(&self, cutoff_ms: i64, keep_recent: usize) -> Result<usize> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction().map_err(map_sql_err)?;
+        let doomed: Vec<String> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT id FROM monitors \
+                     WHERE status != 'waiting' \
+                       AND COALESCE(settled_at_ms, created_at_ms) < ?1 \
+                       AND id NOT IN ( \
+                         SELECT id FROM monitors \
+                         WHERE status != 'waiting' \
+                         ORDER BY COALESCE(settled_at_ms, created_at_ms) DESC, id DESC \
+                         LIMIT ?2 \
+                       )",
+                )
+                .map_err(map_sql_err)?;
+            let ids = stmt
+                .query_map(params![cutoff_ms, keep_recent as i64], |r| r.get(0))
+                .map_err(map_sql_err)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(map_sql_err)?;
+            ids
+        };
+        if doomed.is_empty() {
+            return Ok(0);
+        }
+        for id in &doomed {
+            tx.execute(
+                "DELETE FROM monitor_deliveries WHERE monitor_id = ?1",
+                [id],
+            )
+            .map_err(map_sql_err)?;
+            tx.execute("DELETE FROM monitors WHERE id = ?1", [id])
+                .map_err(map_sql_err)?;
+        }
+        tx.commit().map_err(map_sql_err)?;
+        Ok(doomed.len())
     }
 
     pub(crate) fn origin_session(&self, job_id: &str) -> Result<Option<String>> {
@@ -1132,5 +1183,79 @@ mod tests {
             .unwrap();
         assert_eq!(store.list_by_owner(&JobOwner::App).unwrap().len(), 1);
         assert_eq!(store.count_running(Some(&JobOwner::App)).unwrap(), 1);
+    }
+
+    #[test]
+    fn file_store_uses_balanced_wal_pragmas_and_prunes_settled_monitors() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JobStore::new(dir.path().join("jobs.sqlite")).unwrap();
+        {
+            let conn = store.conn.lock();
+            let journal_mode: String = conn
+                .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+                .unwrap();
+            let synchronous: i64 = conn
+                .query_row("PRAGMA synchronous", [], |r| r.get(0))
+                .unwrap();
+            let busy_timeout: i64 = conn
+                .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+                .unwrap();
+            let foreign_keys: i64 = conn
+                .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+            assert_eq!(synchronous, 1);
+            assert!(busy_timeout >= 5_000);
+            assert_eq!(foreign_keys, 1);
+
+            let plan: Vec<String> = conn
+                .prepare("EXPLAIN QUERY PLAN SELECT id FROM monitors WHERE status != 'waiting' AND settled_at_ms < 500")
+                .unwrap()
+                .query_map([], |r| r.get(3))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            assert!(
+                plan.iter()
+                    .any(|step| step.contains("idx_monitors_settled_at")),
+                "expected idx_monitors_settled_at index, got {plan:?}"
+            );
+        }
+
+        let mk_monitor = |id: &str, status: MonitorStatus, settled: Option<i64>| MonitorRecord {
+            id: id.into(),
+            condition: crate::types::MonitorCondition::Upstream {
+                source: "source".into(),
+                id: id.into(),
+            },
+            owner: session("s1"),
+            status,
+            created_at_ms: 10,
+            settled_at_ms: settled,
+            expires_at_ms: None,
+            detail: None,
+            label: None,
+            delivery: None,
+        };
+        store
+            .insert_monitor(&mk_monitor("waiting-1", MonitorStatus::Waiting, None))
+            .unwrap();
+        store
+            .insert_monitor(&mk_monitor("old-1", MonitorStatus::Fired, Some(100)))
+            .unwrap();
+        store
+            .insert_monitor(&mk_monitor("old-2", MonitorStatus::Fired, Some(200)))
+            .unwrap();
+        store
+            .insert_monitor(&mk_monitor("recent-1", MonitorStatus::Fired, Some(800)))
+            .unwrap();
+
+        // Keep newest 1 settled monitor overall (recent-1) and prune settled < 500.
+        assert_eq!(store.prune_settled_monitors(500, 1).unwrap(), 2);
+        assert!(store.get_monitor("waiting-1").unwrap().is_some());
+        assert!(store.get_monitor("recent-1").unwrap().is_some());
+        assert!(store.get_monitor("old-1").unwrap().is_none());
+        assert!(store.get_monitor("old-2").unwrap().is_none());
+        store.checkpoint_truncate().unwrap();
     }
 }

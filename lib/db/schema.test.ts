@@ -2363,7 +2363,9 @@ describe("getDb", () => {
 
     expect(db.verno).toBeGreaterThanOrEqual(236)
     expect(db.accountSyncOutbox.schema.primKey.keyPath).toEqual(["table", "rowId"])
-    expect(db.accountSyncOutbox.schema.indexes.map((index) => index.name)).toEqual(["table"])
+    expect(db.accountSyncOutbox.schema.indexes.map((index) => index.name)).toEqual(
+      expect.arrayContaining(["table", "state"])
+    )
     expect(db.syncFieldClocks.schema.primKey.keyPath).toEqual(["table", "rowId"])
     expect(db.accountSyncState.schema.primKey.name).toBe("id")
     expect(db.accountSyncInbox.schema.primKey.name).toBe("serverSeq")
@@ -5959,6 +5961,78 @@ it("v252 preserves v251 accounts that already share a connection ref", async () 
         .equals(["consumer", "calendar", "shared-ref"])
         .count()
     ).toBe(2)
+  } finally {
+    current.close()
+    await Dexie.delete(name)
+  }
+})
+
+it("v267 adds hot-path, host-state, outbox, and syncRevision indexes without losing v266 rows", async () => {
+  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(267)
+  const name = "cognia-v267-additive-indexes-upgrade"
+  await Dexie.delete(name)
+  const previous = new Dexie(name)
+  previous.version(266).stores({
+    ...CURRENT_SCHEMA,
+    syncTombstones: "[table+id], table, deletedAt",
+    hostStateActions:
+      "&[hostGeneration+actionId], channel, hostSeq, outcome, dispatchState, broadcastState, createdAt, updatedAt",
+    accountSyncOutbox: "&[table+rowId], table",
+    notifications:
+      "&id, createdAt, updatedAt, source, level, readState, dedupeKey, groupKey, snoozedUntil, expiresAt, logicalKey, scopeKey, [readState+createdAt], [source+createdAt]",
+    gatewayRequestLog: "&id, at, status, model, keyId",
+  })
+  await previous.open()
+  await previous.table("syncTombstones").put({ table: "sessions", id: "s1", deletedAt: 100 })
+  await previous.table("notifications").put({
+    id: "n1",
+    createdAt: 10,
+    updatedAt: 10,
+    source: "workflow",
+    level: "info",
+    readState: "unseen",
+    correlationId: "op_1",
+  })
+  await previous.table("gatewayRequestLog").put({
+    id: "g1",
+    at: 50,
+    status: 200,
+    model: "claude",
+    keyId: "k1",
+    sessionId: "gw_s1",
+  })
+  previous.close()
+
+  const current = new CogniaDB(name)
+  try {
+    await current.open()
+    expect(current.verno).toBe(CURRENT_SCHEMA_VERSION)
+    expect(
+      await current.syncTombstones
+        .where("[table+deletedAt]")
+        .between(["sessions", 50], ["sessions", 200], true, true)
+        .count()
+    ).toBe(1)
+    expect((await current.notifications.where("correlationId").equals("op_1").first())?.id).toBe(
+      "n1"
+    )
+    expect(
+      (
+        await current.gatewayRequestLog
+          .where("[sessionId+at]")
+          .between(["gw_s1", 0], ["gw_s1", 100], true, true)
+          .first()
+      )?.id
+    ).toBe("g1")
+    expect(current.hostStateActions.schema.indexes.map((index) => index.name)).toEqual(
+      expect.arrayContaining(["summaryState", "asideContextRetirement.clearedAt"])
+    )
+    expect(current.accountSyncOutbox.schema.indexes.map((index) => index.name)).toEqual(
+      expect.arrayContaining(["table", "state"])
+    )
+    expect(current.sessions.schema.indexes.map((index) => index.name)).toContain(
+      "[syncRevision+id]"
+    )
   } finally {
     current.close()
     await Dexie.delete(name)

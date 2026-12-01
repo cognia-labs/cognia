@@ -350,8 +350,8 @@ describe("readQuota fallbacks (storage-manager.ts:36-44)", () => {
   })
 })
 
-describe("buildBreakdown table-read errors (storage-manager.ts:99-101)", () => {
-  it("skips a table whose cursor scan rejects without crashing the breakdown", async () => {
+describe("buildBreakdown table-read errors", () => {
+  it("skips a table whose count/sample read rejects without crashing the breakdown", async () => {
     await appendBackupHistory({
       completedAt: 1,
       type: "manual",
@@ -361,9 +361,11 @@ describe("buildBreakdown table-read errors (storage-manager.ts:99-101)", () => {
     const db = getDb()
     const table = db.tables.find((t) => t.name === "backupHistory")
     if (!table) throw new Error("backupHistory table missing")
-    const spy = jest.spyOn(table, "each").mockRejectedValueOnce(new Error("simulated read failure"))
+    const spy = jest
+      .spyOn(table, "count")
+      .mockRejectedValueOnce(new Error("simulated read failure"))
 
-    const stats = await StorageManager.getStats()
+    const stats = await StorageManager.getStats({ force: true })
     const bucket = stats.byCategory.find((c) => c.category === "backupHistory")
     // We mocked the read failure, so the bucket falls back to itemCount=0.
     expect(bucket?.itemCount).toBe(0)
@@ -376,17 +378,63 @@ describe("buildBreakdown table-read errors (storage-manager.ts:99-101)", () => {
     if (!table) throw new Error("backupHistory table missing")
     const cyclic: Record<string, unknown> = { id: "c1", completedAt: 1 }
     cyclic.self = cyclic
-    // Visit the cyclic row so estimateRowSize hits its catch.
-    const spy = jest.spyOn(table, "each").mockImplementationOnce((visit) => {
-      visit(cyclic, {} as never)
-      return Dexie.Promise.resolve()
-    })
-    const stats = await StorageManager.getStats()
+    const countSpy = jest.spyOn(table, "count").mockResolvedValueOnce(1)
+    const limitSpy = jest.spyOn(table, "limit").mockReturnValueOnce({
+      toArray: () => Dexie.Promise.resolve([cyclic]),
+    } as never)
+    const stats = await StorageManager.getStats({ force: true })
     const bucket = stats.byCategory.find((c) => c.category === "backupHistory")
     // 1 row counted, but bytes==0 because JSON.stringify threw on the cycle.
     expect(bucket?.itemCount).toBe(1)
     expect(bucket?.totalSize).toBe(0)
-    spy.mockRestore()
+    countSpy.mockRestore()
+    limitSpy.mockRestore()
+  })
+})
+
+describe("sampling and TTL cache", () => {
+  it("samples at most STATS_SAMPLE_LIMIT rows and scales bytes to total count", async () => {
+    const db = getDb()
+    const rows = Array.from({ length: 60 }, (_, i) => ({
+      id: `m-${i}`,
+      sessionId: "s1",
+      role: "user",
+      parts: [{ type: "text", text: "hello world ".repeat(20) }],
+      createdAt: i + 1,
+    }))
+    await db.messages.bulkPut(rows as never)
+    const table = db.tables.find((t) => t.name === "messages")!
+    const limitSpy = jest.spyOn(table, "limit")
+    const toArraySpy = jest.spyOn(table, "toArray")
+
+    const stats = await StorageManager.getStats({ force: true })
+    const chatBucket = stats.byCategory.find((c) => c.category === "chat")
+    expect(chatBucket?.itemCount).toBeGreaterThanOrEqual(60)
+    expect(chatBucket?.totalSize).toBeGreaterThanOrEqual(60 * 200)
+    expect(limitSpy).toHaveBeenCalledWith(__TESTING__.STATS_SAMPLE_LIMIT)
+    expect(toArraySpy).not.toHaveBeenCalled()
+    limitSpy.mockRestore()
+    toArraySpy.mockRestore()
+  })
+
+  it("caches breakdown across repeated calls within TTL and invalidates on demand", async () => {
+    const db = getDb()
+    const table = db.tables.find((t) => t.name === "backupHistory")!
+    const countSpy = jest.spyOn(table, "count")
+
+    await StorageManager.getStats()
+    expect(countSpy).toHaveBeenCalledTimes(1)
+
+    await StorageManager.getStats()
+    expect(countSpy).toHaveBeenCalledTimes(1)
+
+    StorageManager.invalidateCache()
+    await StorageManager.getStats()
+    expect(countSpy).toHaveBeenCalledTimes(2)
+
+    await StorageManager.getStats({ force: true })
+    expect(countSpy).toHaveBeenCalledTimes(3)
+    countSpy.mockRestore()
   })
 })
 

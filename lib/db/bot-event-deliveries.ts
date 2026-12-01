@@ -11,6 +11,7 @@
  * them quietly stops matching the timeouts it was tuned against.
  */
 
+import Dexie from "dexie"
 import { getDb } from "@/lib/db/schema"
 import { heldAsLeftOver } from "@/lib/runtime/boot-replay"
 import { isBotTriggerArmed } from "./bot-installations"
@@ -364,7 +365,20 @@ export async function listDueBotDeliveries(
   capacityFor?: (installationId: string) => Promise<number | undefined>
 ): Promise<BotEventDeliveryRow[]> {
   const db = getDb()
-  const rows = await db.botEventDeliveries.toArray()
+  const [duePending, parkedRows, midAttemptRows] = await Promise.all([
+    db.botEventDeliveries
+      .where("[status+nextAttemptAt]")
+      .between(["pending", Dexie.minKey], ["pending", now], true, true)
+      .toArray(),
+    runnableOnly
+      ? db.botEventDeliveries.where("status").equals("parked").toArray()
+      : db.botEventDeliveries
+          .where("[status+nextAttemptAt]")
+          .between(["parked", Dexie.minKey], ["parked", now], true, true)
+          .toArray(),
+    db.botEventDeliveries.where("status").anyOf(["leased", "running"]).toArray(),
+  ])
+  const rows = [...duePending, ...parkedRows, ...midAttemptRows]
   const paused = new Set(
     runnableOnly
       ? (await db.botInstallations.toArray()).filter((row) => row.paused).map((row) => row.id)
@@ -839,12 +853,11 @@ export async function recoverAbandonedBotDelivery(
  * it and not settled. What the bot page reports as paused.
  */
 export async function countLeftOverBotDeliveries(): Promise<number> {
-  return getDb()
-    .botEventDeliveries.filter(
-      (row) =>
-        isLocallyOwned(row) && !isTerminalBotDelivery(row.status) && heldAsLeftOver(row.receivedAt)
-    )
-    .count()
+  const rows = await getDb()
+    .botEventDeliveries.where("status")
+    .anyOf(["pending", "leased", "running", "parked", "failed"])
+    .toArray()
+  return rows.filter((row) => isLocallyOwned(row) && heldAsLeftOver(row.receivedAt)).length
 }
 
 /**
@@ -867,13 +880,8 @@ export async function recoverStaleBotDeliveries(input: {
   const db = getDb()
   const now = input.now ?? Date.now()
   return db.transaction("rw", recoveryStores(db), async () => {
-    const rows = await db.botEventDeliveries.toArray()
-    const mine = rows.filter(
-      (row) =>
-        isLocallyOwned(row) &&
-        row.leaseOwner === input.owner &&
-        (row.status === "leased" || row.status === "running")
-    )
+    const rows = await db.botEventDeliveries.where("status").anyOf(["leased", "running"]).toArray()
+    const mine = rows.filter((row) => isLocallyOwned(row) && row.leaseOwner === input.owner)
     for (const row of mine) {
       await db.botEventDeliveries.put(
         await settledRecovery(chargeAbandonedAttempt(row, now, input.random), now, input.settle)
@@ -936,15 +944,44 @@ export async function listBotDeliveries(query: {
   status?: BotDeliveryStatus
   limit?: number
 }): Promise<BotEventDeliveryRow[]> {
-  const rows = await getDb().botEventDeliveries.toArray()
-  return rows
-    .filter((row) => {
-      if (query.installationId && row.installationId !== query.installationId) return false
-      if (query.status && row.status !== query.status) return false
-      return true
-    })
-    .sort((a, b) => b.receivedAt - a.receivedAt)
-    .slice(0, query.limit ?? 100)
+  const limit = query.limit ?? 100
+  if (limit <= 0) return []
+  const table = getDb().botEventDeliveries
+  if (query.installationId && query.status) {
+    return table
+      .where("[installationId+status+receivedAt]")
+      .between(
+        [query.installationId, query.status, Dexie.minKey],
+        [query.installationId, query.status, Dexie.maxKey],
+        true,
+        true
+      )
+      .reverse()
+      .limit(limit)
+      .toArray()
+  }
+  if (query.installationId) {
+    return table
+      .where("[installationId+receivedAt]")
+      .between(
+        [query.installationId, Dexie.minKey],
+        [query.installationId, Dexie.maxKey],
+        true,
+        true
+      )
+      .reverse()
+      .limit(limit)
+      .toArray()
+  }
+  if (query.status) {
+    return table
+      .where("[status+receivedAt]")
+      .between([query.status, Dexie.minKey], [query.status, Dexie.maxKey], true, true)
+      .reverse()
+      .limit(limit)
+      .toArray()
+  }
+  return table.orderBy("receivedAt").reverse().limit(limit).toArray()
 }
 
 /**
@@ -1105,8 +1142,11 @@ export async function handBotReplyToWaitingRun(
     const reply = await db.botEventDeliveries.get(replyId)
     if (!reply?.correlation) return undefined
     const rows = await db.botEventDeliveries
-      .where("installationId")
-      .equals(reply.installationId)
+      .where("[installationId+status]")
+      .anyOf([
+        [reply.installationId, "parked"],
+        [reply.installationId, "running"],
+      ])
       .toArray()
     for (const row of rows) {
       const wait = row.eventWait
@@ -1136,29 +1176,36 @@ export async function handBotReplyToWaitingRun(
 export async function pruneSettledBotDeliveries(now = Date.now()): Promise<number> {
   const db = getDb()
   const cutoff = now - BOT_DELIVERY_RETENTION_MS
-  const rows = await db.botEventDeliveries.toArray()
+  const [unsettled, pruned] = await Promise.all([
+    db.botEventDeliveries
+      .where("status")
+      .anyOf(["pending", "leased", "running", "parked", "failed"])
+      .toArray(),
+    db.botEventDeliveries.where("settledAt").belowOrEqual(cutoff).toArray(),
+  ])
 
-  const paused = new Set(
-    (await db.botInstallations.toArray()).filter((row) => row.paused).map((row) => row.id)
+  const staleCandidates = unsettled.filter(
+    (row) => isLocallyOwned(row) && Math.max(row.receivedAt, row.retentionExtendedAt ?? 0) <= cutoff
   )
-  const pausedConversations = new Set(
-    (await db.conversationOverrides.toArray())
-      .filter((row) => row.automationPaused)
-      .map((row) => row.conversationKey)
-  )
-  const expired = rows.filter(
-    (row) =>
-      isLocallyOwned(row) &&
-      !isTerminalBotDelivery(row.status) &&
-      Math.max(row.receivedAt, row.retentionExtendedAt ?? 0) <= cutoff &&
-      !paused.has(row.installationId) &&
-      !pausedConversations.has(row.envelope.binding?.conversationKey ?? "")
-  )
-  for (const row of expired) {
-    await dismissBotDelivery(row.id, "unsettled past the retention window", now)
+  if (staleCandidates.length > 0) {
+    const paused = new Set(
+      (await db.botInstallations.toArray()).filter((row) => row.paused).map((row) => row.id)
+    )
+    const pausedConversations = new Set(
+      (await db.conversationOverrides.toArray())
+        .filter((row) => row.automationPaused)
+        .map((row) => row.conversationKey)
+    )
+    const expired = staleCandidates.filter(
+      (row) =>
+        !paused.has(row.installationId) &&
+        !pausedConversations.has(row.envelope.binding?.conversationKey ?? "")
+    )
+    for (const row of expired) {
+      await dismissBotDelivery(row.id, "unsettled past the retention window", now)
+    }
   }
 
-  const pruned = rows.filter((row) => row.settledAt !== undefined && row.settledAt <= cutoff)
   if (pruned.length === 0) return 0
   const ids = pruned.map((row) => row.id)
   await db.transaction("rw", db.botEventDeliveries, db.botRunSteps, db.syncTombstones, async () => {

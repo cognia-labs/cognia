@@ -75,7 +75,10 @@ impl IntegrationSpool {
     }
 
     pub fn open_in_memory() -> Self {
-        let conn = Connection::open_in_memory().expect("integration spool memory db");
+        let conn = cognia_core::sqlite::open_in_memory_configured(
+            cognia_core::sqlite::SqliteOpenProfile::DurableFull,
+        )
+        .expect("integration spool memory db");
         init_schema(&conn).expect("integration spool schema");
         let cell = OnceCell::new();
         let _ = cell.set(Mutex::new(conn));
@@ -90,111 +93,170 @@ impl IntegrationSpool {
             let path = self.path.clone().ok_or_else(|| {
                 SpoolError::Secret("integration spool path is unavailable".into())
             })?;
-            let conn = Connection::open(path)?;
+            let conn = cognia_core::sqlite::open_configured(
+                &path,
+                cognia_core::sqlite::SqliteOpenProfile::DurableFull,
+            )?;
             init_schema(&conn)?;
             Ok(Mutex::new(conn))
         })
     }
 
+    /// Checkpoint and truncate the WAL file if the connection has been opened.
+    pub fn checkpoint_truncate(&self) -> Result<(), SpoolError> {
+        if let Some(mutex) = self.conn.get() {
+            let conn = mutex.lock();
+            cognia_core::sqlite::checkpoint_truncate(&conn)?;
+        }
+        Ok(())
+    }
+
     pub fn enqueue(&self, delivery: &SpoolDelivery) -> Result<EnqueueOutcome, SpoolError> {
-        let mut connection = self.conn()?.lock();
-        // Serialize the retired-route check and insert with purge in other
-        // spool instances/processes sharing this database, as well as this one.
-        let conn =
-            connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let retired: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM integration_ingress_retired_routes WHERE route_id = ?1)",
-            params![delivery.route_id],
-            |row| row.get(0),
-        )?;
-        if retired {
-            return Err(SpoolError::RouteRetired);
-        }
-        let duplicate: Option<i64> = conn
-            .query_row(
-                "SELECT 1 FROM integration_ingress_spool WHERE route_id = ?1 AND delivery_id = ?2",
-                params![delivery.route_id, delivery.delivery_id],
+        let headers_json = serde_json::to_string(&delivery.headers)?;
+        let secret_key = secret_key(&delivery.route_id, &delivery.delivery_id);
+
+        // Phase 1: fast pre-check before touching the OS keyring so we avoid
+        // keyring I/O on retired routes, duplicates, or a full queue.
+        {
+            let conn = self.conn()?.lock();
+            let retired: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM integration_ingress_retired_routes WHERE route_id = ?1)",
+                params![delivery.route_id],
                 |row| row.get(0),
-            )
-            .optional()?;
-        if duplicate.is_some() {
-            return Ok(EnqueueOutcome::Duplicate);
-        }
-        let count: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM integration_ingress_spool WHERE status != 'deadlettered'",
-            [],
-            |row| row.get(0),
-        )?;
-        if count >= MAX_QUEUED_DELIVERIES {
-            return Err(SpoolError::Full);
+            )?;
+            if retired {
+                return Err(SpoolError::RouteRetired);
+            }
+            let duplicate: Option<i64> = conn
+                .query_row(
+                    "SELECT 1 FROM integration_ingress_spool WHERE route_id = ?1 AND delivery_id = ?2",
+                    params![delivery.route_id, delivery.delivery_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if duplicate.is_some() {
+                return Ok(EnqueueOutcome::Duplicate);
+            }
+            let count: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM integration_ingress_spool WHERE status != 'deadlettered'",
+                [],
+                |row| row.get(0),
+            )?;
+            if count >= MAX_QUEUED_DELIVERIES {
+                return Err(SpoolError::Full);
+            }
         }
 
-        let secret_key = secret_key(&delivery.route_id, &delivery.delivery_id);
+        // Phase 2: persist the encrypted body in the OS keyring OUTSIDE the
+        // SQLite mutex/transaction so keyring latency never blocks SQLite.
         keyring_secrets::set(SECRET_NAMESPACE, &secret_key, &delivery.body)
             .map_err(SpoolError::Secret)?;
-        let headers_json = serde_json::to_string(&delivery.headers)?;
-        if let Err(error) = conn.execute(
-            r#"
-            INSERT INTO integration_ingress_spool
-                (route_id, delivery_id, event_type, headers_json, secret_key,
-                 received_at, status, attempts, next_attempt_at)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'queued', 0, NULL)
-            "#,
-            params![
-                delivery.route_id,
-                delivery.delivery_id,
-                delivery.event_type,
-                headers_json,
-                secret_key,
-                delivery.received_at,
-            ],
-        ) {
-            let _ = keyring_secrets::clear(SECRET_NAMESPACE, &secret_key);
-            return Err(error.into());
+
+        // Phase 3: serialize the authoritative check + insert with purge_route
+        // across connections/processes under an IMMEDIATE transaction.
+        let outcome = (|| -> Result<EnqueueOutcome, (SpoolError, bool)> {
+            let mut connection = self.conn().map_err(|e| (e, true))?.lock();
+            let tx = connection
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(|e| (SpoolError::from(e), true))?;
+            let retired: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM integration_ingress_retired_routes WHERE route_id = ?1)",
+                    params![delivery.route_id],
+                    |row| row.get(0),
+                )
+                .map_err(|e| (SpoolError::from(e), true))?;
+            if retired {
+                return Err((SpoolError::RouteRetired, true));
+            }
+            let duplicate: Option<i64> = tx
+                .query_row(
+                    "SELECT 1 FROM integration_ingress_spool WHERE route_id = ?1 AND delivery_id = ?2",
+                    params![delivery.route_id, delivery.delivery_id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|e| (SpoolError::from(e), true))?;
+            if duplicate.is_some() {
+                return Ok(EnqueueOutcome::Duplicate);
+            }
+            let count: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM integration_ingress_spool WHERE status != 'deadlettered'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|e| (SpoolError::from(e), true))?;
+            if count >= MAX_QUEUED_DELIVERIES {
+                return Err((SpoolError::Full, true));
+            }
+            tx.execute(
+                r#"
+                INSERT INTO integration_ingress_spool
+                    (route_id, delivery_id, event_type, headers_json, secret_key,
+                     received_at, status, attempts, next_attempt_at)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'queued', 0, NULL)
+                "#,
+                params![
+                    delivery.route_id,
+                    delivery.delivery_id,
+                    delivery.event_type,
+                    headers_json,
+                    secret_key,
+                    delivery.received_at,
+                ],
+            )
+            .map_err(|e| (SpoolError::from(e), true))?;
+            tx.commit().map_err(|e| (SpoolError::from(e), true))?;
+            Ok(EnqueueOutcome::Inserted)
+        })();
+
+        match outcome {
+            Ok(result) => Ok(result),
+            Err((error, should_clear_secret)) => {
+                if should_clear_secret {
+                    let _ = keyring_secrets::clear(SECRET_NAMESPACE, &secret_key);
+                }
+                Err(error)
+            }
         }
-        if let Err(error) = conn.commit() {
-            let _ = keyring_secrets::clear(SECRET_NAMESPACE, &secret_key);
-            return Err(error.into());
-        }
-        Ok(EnqueueOutcome::Inserted)
     }
 
     pub fn pending(&self, limit: usize) -> Result<Vec<SpoolDelivery>, SpoolError> {
-        let conn = self.conn()?.lock();
-        let mut statement = conn.prepare(
-            r#"
-            SELECT route_id, delivery_id, event_type, headers_json, secret_key,
-                   received_at, attempts
-            FROM integration_ingress_spool
-            WHERE status IN ('queued', 'retry_wait')
-              AND (next_attempt_at IS NULL OR next_attempt_at <= ?1)
-            ORDER BY received_at ASC
-            LIMIT ?2
-            "#,
-        )?;
-        let now = chrono::Utc::now().timestamp_millis();
-        let rows = statement.query_map(params![now, limit as i64], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, Option<String>>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, String>(5)?,
-                row.get::<_, u8>(6)?,
-            ))
-        })?;
+        // Read candidate metadata under the SQLite lock, then drop the lock
+        // before calling the OS keyring per delivery.
+        let candidates = {
+            let conn = self.conn()?.lock();
+            let mut statement = conn.prepare(
+                r#"
+                SELECT route_id, delivery_id, event_type, headers_json, secret_key,
+                       received_at, attempts
+                FROM integration_ingress_spool
+                WHERE status IN ('queued', 'retry_wait')
+                  AND (next_attempt_at IS NULL OR next_attempt_at <= ?1)
+                ORDER BY received_at ASC
+                LIMIT ?2
+                "#,
+            )?;
+            let now = chrono::Utc::now().timestamp_millis();
+            let rows = statement.query_map(params![now, limit as i64], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, u8>(6)?,
+                ))
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+
         let mut deliveries = Vec::new();
-        for row in rows {
-            let (
-                route_id,
-                delivery_id,
-                event_type,
-                headers_json,
-                secret_key,
-                received_at,
-                attempts,
-            ) = row?;
+        for (route_id, delivery_id, event_type, headers_json, secret_key, received_at, attempts) in
+            candidates
+        {
             let Some(body) =
                 keyring_secrets::get(SECRET_NAMESPACE, &secret_key).map_err(SpoolError::Secret)?
             else {
@@ -214,18 +276,23 @@ impl IntegrationSpool {
     }
 
     pub fn ack(&self, route_id: &str, delivery_id: &str) -> Result<(), SpoolError> {
-        let conn = self.conn()?.lock();
-        let secret_key: Option<String> = conn
-            .query_row(
-                "SELECT secret_key FROM integration_ingress_spool WHERE route_id = ?1 AND delivery_id = ?2",
+        let secret_key: Option<String> = {
+            let mut conn = self.conn()?.lock();
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let key = tx
+                .query_row(
+                    "SELECT secret_key FROM integration_ingress_spool WHERE route_id = ?1 AND delivery_id = ?2",
+                    params![route_id, delivery_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            tx.execute(
+                "DELETE FROM integration_ingress_spool WHERE route_id = ?1 AND delivery_id = ?2",
                 params![route_id, delivery_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        conn.execute(
-            "DELETE FROM integration_ingress_spool WHERE route_id = ?1 AND delivery_id = ?2",
-            params![route_id, delivery_id],
-        )?;
+            )?;
+            tx.commit()?;
+            key
+        };
         if let Some(secret_key) = secret_key {
             keyring_secrets::clear(SECRET_NAMESPACE, &secret_key).map_err(SpoolError::Secret)?;
         }
@@ -236,37 +303,58 @@ impl IntegrationSpool {
     /// Clear each encrypted body before its row so failed secret deletion keeps
     /// a durable retry handle. Independent rows are still attempted on failure.
     pub fn purge_route(&self, route_id: &str) -> Result<usize, SpoolError> {
-        let conn = self.conn()?.lock();
-        // A webhook handler may already hold a cloned route when unregister
-        // runs. Its late enqueue must fail, including after a Host restart.
-        conn.execute(
-            "INSERT OR IGNORE INTO integration_ingress_retired_routes(route_id) VALUES (?1)",
-            params![route_id],
-        )?;
+        // Phase 1: retire the route and snapshot its delivery rows atomically,
+        // then drop the SQLite lock before calling the OS keyring.
         let rows = {
-            let mut statement = conn.prepare(
-                "SELECT delivery_id, secret_key FROM integration_ingress_spool WHERE route_id = ?1",
+            let mut conn = self.conn()?.lock();
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            // A webhook handler may already hold a cloned route when unregister
+            // runs. Its late enqueue must fail, including after a Host restart.
+            tx.execute(
+                "INSERT OR IGNORE INTO integration_ingress_retired_routes(route_id) VALUES (?1)",
+                params![route_id],
             )?;
-            let rows = statement.query_map(params![route_id], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })?;
-            rows.collect::<Result<Vec<_>, _>>()?
+            let rows = {
+                let mut statement = tx.prepare(
+                    "SELECT delivery_id, secret_key FROM integration_ingress_spool WHERE route_id = ?1",
+                )?;
+                let mapped = statement.query_map(params![route_id], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?;
+                mapped.collect::<Result<Vec<_>, _>>()?
+            };
+            tx.commit()?;
+            rows
         };
-        let mut purged = 0;
+
+        // Phase 2: clear secrets outside SQLite.
+        let mut cleared_ids = Vec::with_capacity(rows.len());
         let mut failed = false;
         for (delivery_id, secret_key) in rows {
             if keyring_secrets::clear(SECRET_NAMESPACE, &secret_key).is_err() {
                 failed = true;
                 continue;
             }
-            match conn.execute(
-                "DELETE FROM integration_ingress_spool WHERE route_id = ?1 AND delivery_id = ?2",
-                params![route_id, delivery_id],
-            ) {
-                Ok(count) => purged += count,
-                Err(_) => failed = true,
-            }
+            cleared_ids.push(delivery_id);
         }
+
+        // Phase 3: batch-delete cleared rows in a single SQLite transaction.
+        let mut purged = 0;
+        if !cleared_ids.is_empty() {
+            let mut conn = self.conn()?.lock();
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            for delivery_id in &cleared_ids {
+                match tx.execute(
+                    "DELETE FROM integration_ingress_spool WHERE route_id = ?1 AND delivery_id = ?2",
+                    params![route_id, delivery_id],
+                ) {
+                    Ok(count) => purged += count,
+                    Err(_) => failed = true,
+                }
+            }
+            tx.commit()?;
+        }
+
         if failed {
             // Never include vendor payloads or secret-store error text.
             return Err(SpoolError::Secret("route purge incomplete".into()));
@@ -601,5 +689,30 @@ mod tests {
             Err(SpoolError::Corrupt)
         ));
         assert_eq!(spool.deadletters(10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn file_store_uses_durable_wal_pragmas() {
+        let dir = tempfile::tempdir().unwrap();
+        let spool = IntegrationSpool::open(dir.path().join("integration-spool.sqlite"));
+        let conn = spool.conn().unwrap().lock();
+        let journal_mode: String = conn
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        let synchronous: i64 = conn
+            .query_row("PRAGMA synchronous", [], |r| r.get(0))
+            .unwrap();
+        let busy_timeout: i64 = conn
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .unwrap();
+        let foreign_keys: i64 = conn
+            .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+        assert_eq!(synchronous, 2);
+        assert!(busy_timeout >= 5_000);
+        assert_eq!(foreign_keys, 1);
+        drop(conn);
+        spool.checkpoint_truncate().unwrap();
     }
 }

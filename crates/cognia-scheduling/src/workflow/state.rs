@@ -14,7 +14,7 @@ use crate::workflow::triggers::file_watch::FileWatchDaemon;
 use crate::workflow::triggers::webhook_router::WebhookRouter;
 
 pub struct WorkflowState {
-    pub mirror: RunMirror,
+    pub mirror: Arc<RunMirror>,
     pub cron: CronDaemon,
     pub webhook: WebhookRouter,
     pub file_watch: FileWatchDaemon,
@@ -36,7 +36,7 @@ impl WorkflowState {
         emitter: Arc<dyn TriggerEmitter>,
     ) -> Result<Self, run_mirror::MirrorError> {
         let integration_spool = std::sync::Arc::new(IntegrationSpool::open(mirror_path.clone()));
-        let mirror = RunMirror::open(mirror_path)?;
+        let mirror = Arc::new(RunMirror::open(mirror_path)?);
         let cron = CronDaemon::new(emitter.clone());
         let webhook = WebhookRouter::with_integration_spool(integration_spool.clone());
         Ok(Self {
@@ -58,7 +58,7 @@ impl WorkflowState {
         crate::workflow::triggers::cron_daemon::RecordingEmitter,
     ) {
         let recorder = crate::workflow::triggers::cron_daemon::RecordingEmitter::default();
-        let mirror = RunMirror::open_in_memory().expect("in-memory mirror");
+        let mirror = Arc::new(RunMirror::open_in_memory().expect("in-memory mirror"));
         let emitter: Arc<dyn TriggerEmitter> = Arc::new(recorder.clone());
         let cron = CronDaemon::new(emitter.clone());
         let integration_spool = std::sync::Arc::new(IntegrationSpool::open_in_memory());
@@ -85,6 +85,8 @@ impl Drop for WorkflowState {
     /// a no-op.
     fn drop(&mut self) {
         self.webhook.stop();
+        let _ = self.mirror.checkpoint_truncate();
+        let _ = self.integration_spool.checkpoint_truncate();
     }
 }
 

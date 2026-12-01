@@ -8,7 +8,7 @@ export {
   categoryForTable,
   defaultDisplayName,
 } from "./category-info"
-export { StorageManager, StorageManagerImpl } from "./storage-manager"
+export { StorageManager, StorageManagerImpl, invalidateStorageStatsCache } from "./storage-manager"
 export {
   cleanupCategories,
   clearCategory,

@@ -613,8 +613,21 @@ describe("quickCleanup", () => {
     expect(await getDb().backupHistory.count()).toBe(3)
   })
 
-  it("cleans governed cache tables in other without deleting authoritative other data", async () => {
+  it("cleans governed cache tables in other, chat, and mcp without deleting authoritative data", async () => {
     await getDb().chatSearchState.put({ id: "cache", sessionId: "s1" } as never)
+    await getDb().chatTranscriptIndexState.put({
+      sessionId: "s1",
+      revision: 1,
+      updatedAt: 1,
+    } as never)
+    await getDb().mcpCapabilityCache.put({
+      id: "cap-1",
+      serverId: "srv-1",
+      tools: [],
+      resources: [],
+      prompts: [],
+      fetchedAt: 1,
+    } as never)
     await getDb().chatGoals.put({
       id: "goal",
       sessionId: "s1",
@@ -626,17 +639,20 @@ describe("quickCleanup", () => {
 
     const result = await quickCleanup()
 
-    expect(result.deletedItems).toBeGreaterThanOrEqual(1)
+    expect(result.deletedItems).toBeGreaterThanOrEqual(3)
     expect(await getDb().chatSearchState.get("singleton")).toBeUndefined()
+    expect(await getDb().chatTranscriptIndexState.get("s1")).toBeUndefined()
+    expect(await getDb().mcpCapabilityCache.get("cap-1")).toBeUndefined()
     expect(await getDb().chatGoals.get("goal")).toBeDefined()
   })
 })
 
 describe("deepCleanup", () => {
-  it("drops backup history older than the 7-day window", async () => {
+  it("drops backup history and at-timestamped audit rows older than the 7-day window", async () => {
     const now = Date.now()
+    const oldMs = now - __TESTING__.DEEP_CLEANUP_AGE_MS - 1000
     await appendBackupHistory({
-      completedAt: now - __TESTING__.DEEP_CLEANUP_AGE_MS - 1000,
+      completedAt: oldMs,
       type: "manual",
       success: true,
       encryption: "none",
@@ -647,9 +663,31 @@ describe("deepCleanup", () => {
       success: true,
       encryption: "none",
     })
+    await getDb().connectorAudit.bulkPut([
+      { id: "ca-old", adapterId: "a1", at: oldMs, kind: "inbound" } as never,
+      { id: "ca-new", adapterId: "a1", at: now - 1000, kind: "inbound" } as never,
+    ])
+    await getDb().gatewayRequestLog.bulkPut([
+      { id: "gw-old", at: new Date(oldMs).toISOString(), status: 200 } as never,
+      { id: "gw-new", at: new Date(now - 1000).toISOString(), status: 200 } as never,
+    ])
+    await getDb().inboxTelemetryEvents.bulkPut([
+      { id: "it-old", at: oldMs, kind: "view" } as never,
+      { id: "it-new", at: now - 1000, kind: "view" } as never,
+    ])
+    await getDb().remoteControlAudit.bulkPut([
+      { id: "rc-old", at: oldMs, action: "ping" } as never,
+      { id: "rc-new", at: now - 1000, action: "ping" } as never,
+    ])
+
     const result = await deepCleanup()
-    expect(result.deletedItems).toBeGreaterThanOrEqual(1)
+    expect(result.errors).toEqual([])
+    expect(result.deletedItems).toBeGreaterThanOrEqual(5)
     expect(await getDb().backupHistory.count()).toBe(1)
+    expect((await getDb().connectorAudit.toArray()).map((r) => r.id)).toEqual(["ca-new"])
+    expect((await getDb().gatewayRequestLog.toArray()).map((r) => r.id)).toEqual(["gw-new"])
+    expect((await getDb().inboxTelemetryEvents.toArray()).map((r) => r.id)).toEqual(["it-new"])
+    expect((await getDb().remoteControlAudit.toArray()).map((r) => r.id)).toEqual(["rc-new"])
   })
 })
 
@@ -664,10 +702,22 @@ describe("selectableCategories", () => {
 
 describe("governed other table plan", () => {
   it("includes safe governed tables and excludes protected tables", () => {
-    const names = __TESTING__.cleanupTableNames("other", ["agentTraces", "agentTasks", "chatGoals"])
-    expect(names).toContain("agentTraces")
-    expect(names).not.toContain("agentTasks")
-    expect(names).not.toContain("chatGoals")
+    const telemetry = __TESTING__.cleanupTableNames(
+      "telemetry",
+      ["agentTraces", "traceAnnotations"],
+      new Set(["quick", "deep"])
+    )
+    expect(telemetry).toContain("agentTraces")
+    expect(telemetry).not.toContain("traceAnnotations")
+
+    const system = __TESTING__.cleanupTableNames("system", [
+      "modelsDevCatalog",
+      "storageLayout",
+      "agentTasks",
+    ])
+    expect(system).toContain("modelsDevCatalog")
+    expect(system).not.toContain("storageLayout")
+    expect(system).not.toContain("agentTasks")
   })
 
   it("fails closed for an unknown runtime table", () => {
@@ -955,15 +1005,16 @@ describe("cleanup ownership and target fences", () => {
     expect(await db.sessions.get("owned-session")).toBeUndefined()
     expect(await db.messages.get("owned-message")).toBeUndefined()
     expect(await db.chatGoals.get("owned-goal")).toBeUndefined()
-    expect(await db.sessionUsage.where("sessionId").equals("owned-session").count()).toBe(0)
+    // Usage rows intentionally outlive conversation deletion (F13 / commit 65c9bd7929).
+    expect(await db.sessionUsage.where("sessionId").equals("owned-session").count()).toBe(1)
     for (const key of [
       ["sessions", "owned-session"],
       ["messages", "owned-message"],
       ["goals", "owned-goal"],
-      ["sessionUsage", "owned-message"],
     ]) {
       expect(await db.syncTombstones.get(key)).toBeDefined()
     }
+    expect(await db.syncTombstones.get(["sessionUsage", "owned-message"])).toBeUndefined()
   })
 
   it("keeps Files owners and session-less jobs while tombstoning removed messages", async () => {

@@ -502,8 +502,9 @@ export async function listKeptSourceIdsForSession(
  * bytes are still held, drop a pin no kept row wants. A Files-owned upload's
  * owner row is kept while its item row exists.
  */
-export async function reconcileLibraryPins(): Promise<{ added: number; removed: number }> {
-  const db = getDb()
+export async function reconcileLibraryPins(
+  db = getDb()
+): Promise<{ added: number; removed: number }> {
   const outcome = await db.transaction(
     "rw",
     db.libraryItems,

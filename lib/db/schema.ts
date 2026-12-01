@@ -429,7 +429,7 @@ export const LEGACY_COGNIA_DB_NAME = "cognia-claude"
 /** Bump when CURRENT_SCHEMA changes. IndexedDB only runs an upgrade when this
  * number INCREASES, so editing CURRENT_SCHEMA without bumping leaves every
  * existing database on its old store set with no error of any kind. */
-export const CURRENT_SCHEMA_VERSION = 266
+export const CURRENT_SCHEMA_VERSION = 267
 
 /**
  * The immutable cumulative v240 schema baseline.
@@ -1154,6 +1154,31 @@ export const CURRENT_SCHEMA: Record<string, string | null> = {
   artifactAppInstalls: "&installId, &artifactId, state",
   artifactAppData: "&[artifactId+key], artifactId",
   artifactAppDataSnapshots: "&[artifactId+publicationId], artifactId",
+  // v267 — hot-path compound indexes, HostState action queue/retention indexes,
+  // Account Sync outbox quarantine state index, and monotonic `[syncRevision+id]`
+  // indexes on core tables overlapping Account Sync and Companion Sync.
+  syncTombstones: "[table+id], table, deletedAt, [table+deletedAt]",
+  hostStateActions:
+    "&[hostGeneration+actionId], channel, hostSeq, outcome, dispatchState, broadcastState, summaryState, asideContextRetirement.clearedAt, createdAt, updatedAt",
+  accountSyncOutbox: "&[table+rowId], table, state",
+  botEventDeliveries:
+    "&id, &dedupKey, eventId, installationId, triggerId, status, [status+nextAttemptAt], [status+receivedAt], [installationId+status], [installationId+receivedAt], [installationId+status+receivedAt], concurrencyKey, correlation, runId, leaseExpiresAt, receivedAt, settledAt",
+  notifications:
+    "&id, createdAt, updatedAt, source, level, readState, dedupeKey, groupKey, correlationId, snoozedUntil, expiresAt, logicalKey, scopeKey, [readState+createdAt], [source+createdAt]",
+  gatewayRequestLog: "&id, at, status, model, keyId, sessionId, [keyId+at], [sessionId+at]",
+  scheduledTasks:
+    "id, name, type, status, nextRunAt, createdAt, projectId, createdBySource, failureCount, [status+nextRunAt], [status+type], [status+eventType], [projectId+status], [createdBySource+status]",
+  sessions: `${SESSION_LIST_SOURCE_SCHEMA.sessions}, [syncRevision+id]`,
+  characters: "id, name, updatedAt, isBuiltIn, [syncRevision+id]",
+  skills:
+    "id, name, updatedAt, isBuiltIn, category, source, status, lastUsedAt, canonicalId, [syncRevision+id]",
+  memories: `${SCHEMA_V240.memories}, [syncRevision+id]`,
+  projects: "&id, lastAccessedAt, updatedAt, [syncRevision+id]",
+  sessionFolders: "id, projectId, [projectId+order], name, createdAt, updatedAt, [syncRevision+id]",
+  promptPresets:
+    "id, updatedAt, isBuiltIn, isDefault, isFavorite, sortOrder, category, lastUsedAt, [syncRevision+id]",
+  promptOverrides: "&id, promptId, &[promptId+scope+targetId], updatedAt, [syncRevision+id]",
+  chatTemplates: "&id, name, updatedAt, lastUsedAt, [syncRevision+id]",
 }
 
 let databaseConnectionSequence = 0
@@ -1750,9 +1775,6 @@ export class CogniaDB extends Dexie {
     this.version(240).stores(SCHEMA_V240).upgrade(backfillMessageSyncRevision)
     this.version(241).stores(SESSION_LIST_SCHEMA).upgrade(backfillSessionList)
     this.version(242).stores({}).upgrade(backfillSessionList)
-    this.version(247).stores(SCHEMA_V247)
-    this.version(248).stores(MEDIA_PACK_SCHEMA)
-    this.version(249).stores(ACTION_REVIEW_AUTH_SCHEMA)
     this.version(CURRENT_SCHEMA_VERSION).stores(CURRENT_SCHEMA)
   }
 

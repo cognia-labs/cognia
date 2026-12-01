@@ -158,8 +158,7 @@ export async function listTwinSourceOriginalMediaKeys(): Promise<string[]> {
  * dropped. Run inside a transaction over `twinSources`, `messageMedia` and
  * `messageMediaRefs`; returns the media keys released, for collection after.
  */
-export async function reconcileTwinSourceOriginals(): Promise<string[]> {
-  const db = getDb()
+export async function reconcileTwinSourceOriginals(db = getDb()): Promise<string[]> {
   const refs = await db.messageMediaRefs
     .where("messageId")
     .startsWith(TWIN_SOURCE_OWNER_PREFIX)

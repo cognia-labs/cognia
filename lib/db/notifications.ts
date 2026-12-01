@@ -56,9 +56,7 @@ export async function findByDedupeKey(
 export async function findByOperationKey(
   operationKey: string
 ): Promise<NotificationRecord | undefined> {
-  return getDb()
-    .notifications.filter((r) => r.correlationId === operationKey)
-    .first()
+  return getDb().notifications.where("correlationId").equals(operationKey).first()
 }
 
 /** Patch selected fields of an existing record. No-op if it's gone. */
@@ -82,7 +80,12 @@ export async function listNotifications(
         .where("[readState+createdAt]")
         .between([readState, Dexie.minKey], [readState, Dexie.maxKey], true, true)
         .reverse()
-    : table.orderBy("createdAt").reverse()
+    : filter.source
+      ? table
+          .where("[source+createdAt]")
+          .between([filter.source, Dexie.minKey], [filter.source, Dexie.maxKey], true, true)
+          .reverse()
+      : table.orderBy("createdAt").reverse()
 
   coll = coll.filter((r) => {
     if (filter.source && r.source !== filter.source) return false

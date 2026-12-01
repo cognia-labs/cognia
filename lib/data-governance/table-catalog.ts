@@ -515,6 +515,7 @@ export const PORTABLE_BACKUP_BINDINGS = {
   a2uiApps: "a2uiApps",
   a2uiTemplates: "a2uiTemplates",
   a2uiEventHistory: "a2uiEventHistory",
+  twins: "twins",
   twinSources: "twinSources",
   twinChunks: "twinChunks",
   twinProfile: "twinProfile",
@@ -545,6 +546,28 @@ export const PORTABLE_BACKUP_BINDINGS = {
   // user did by hand; the pinned bytes travel with them in the media section.
   libraryItems: "libraryItems",
   libraryFolders: "libraryFolders",
+  libraryCollections: "libraryCollections",
+  // Bots control plane (schema v221): user-authored bot definitions and
+  // installations (restored paused without device-local runtime state).
+  botDefinitions: "botDefinitions",
+  botInstallations: "botInstallations",
+  // Sites authoring metadata (projects, immutable version records, declared
+  // resources). Build logs and live deployment journals stay machine-local.
+  siteProjects: "siteProjects",
+  siteVersions: "siteVersions",
+  siteResources: "siteResources",
+  // Evaluation datasets, cases, version snapshots, and hand-authored trace
+  // error annotations (explicitly permanent user analysis).
+  evalDatasets: "evalDatasets",
+  evalCases: "evalCases",
+  evalDatasetVersions: "evalDatasetVersions",
+  traceAnnotations: "traceAnnotations",
+  // User-authored goals, recurring prompt loops (restored paused), execution
+  // plans, and workflow app definitions.
+  chatGoals: "chatGoals",
+  loops: "loops",
+  agentPlans: "agentPlans",
+  workflowApps: "workflowApps",
   // Document templates the person saved (ADR-0223): authored prose under a
   // name, portable for the same reason as `chatTemplates`.
   documentTemplates: "documentTemplates",
@@ -600,6 +623,11 @@ export const ACCOUNT_SYNC_TABLES: ReadonlyMap<CoreTableName, DataAccountSyncClas
   ["characters", "content"],
   ["skills", "content"],
   ["memories", "content"],
+  ["projects", "content"],
+  ["sessionFolders", "content"],
+  ["promptPresets", "content"],
+  ["promptOverrides", "content"],
+  ["chatTemplates", "content"],
   ["settings", "settings"],
 ])
 
@@ -1481,6 +1509,7 @@ const STORAGE_CATEGORY_OVERRIDES: Partial<Record<CoreTableName, StorageCategory>
   petMediaPacks: "pet",
   sessions: "session",
   messages: "chat",
+  messageMedia: "chat",
   messageMediaRefs: "chat",
   libraryItems: "artifact",
   libraryFolders: "artifact",
@@ -1498,6 +1527,7 @@ const STORAGE_CATEGORY_OVERRIDES: Partial<Record<CoreTableName, StorageCategory>
   skillResources: "skill",
   teams: "team",
   mcpServers: "mcp",
+  mcpAuditLog: "mcp",
   mcpCapabilityCache: "mcp",
   mcpServerSummaries: "mcp",
   mcpSyncJobs: "mcp",
@@ -1521,6 +1551,107 @@ const STORAGE_CATEGORY_OVERRIDES: Partial<Record<CoreTableName, StorageCategory>
   workspaceApprovals: "workspaceApproval",
   tts_provider_keys: "ttsKey",
   backupHistory: "backupHistory",
+}
+
+/**
+ * Semantic storage bucket for every core table so the Storage Breakdown UI
+ * surfaces workflows, memories, knowledge bases, issues, connectors, traces,
+ * sites, plugins, and system state in their own buckets instead of lumping
+ * 87% of tables into "Other". Unknown dynamic plugin tables still fall through
+ * to `"other"` via `policyForTable`.
+ *
+ * Note: selectable Custom-cleanup categories (`session`, `chat`, `skill`,
+ * `team`, `preset`, `canvas`) retain their strict ownership table sets in
+ * `STORAGE_CATEGORY_OVERRIDES` above so Custom cleanup never wipes protected
+ * or out-of-scope tables (`sessionUsage`, `sessionList`, `goalTemplates`, etc.).
+ */
+function storageCategoryFor(name: CoreTableName): StorageCategory {
+  const explicit = STORAGE_CATEGORY_OVERRIDES[name]
+  if (explicit) return explicit
+  if (name.startsWith("workflow") || name === "workflows") return "workflow"
+  if (name === "memories" || name.startsWith("memory") || name.startsWith("retrieval")) {
+    return "memory"
+  }
+  if (
+    name.startsWith("knowledge") ||
+    name === "projectChunks" ||
+    name === "ocrResults" ||
+    name === "twins" ||
+    name.startsWith("twin")
+  ) {
+    return "knowledge"
+  }
+  if (
+    name === "issues" ||
+    name.startsWith("issue") ||
+    name === "labels" ||
+    name === "projects" ||
+    name.startsWith("project") ||
+    name === "collabIssues" ||
+    name === "collabPlans" ||
+    name === "collabRuns" ||
+    name === "collabWorkspaces" ||
+    name === "githubIssueMirror" ||
+    name === "agentPlans" ||
+    name === "agentPlanEvents" ||
+    name === "chatGoals" ||
+    name === "chatGoalEvents" ||
+    name === "goalTemplates" ||
+    name === "loops" ||
+    name === "loopEvents"
+  ) {
+    return "issue"
+  }
+  if (name.startsWith("a2ui")) return "artifact"
+  if (name.startsWith("site")) return "site"
+  if (
+    name === "plugins" ||
+    name.startsWith("plugin") ||
+    name === "cogpackInstalls" ||
+    name === "openVsxCache" ||
+    name === "vscodeExtensionRuntime" ||
+    name === "wasmGrantLedger"
+  ) {
+    return "plugin"
+  }
+  if (
+    name.startsWith("connector") ||
+    name === "adapterInstances" ||
+    name === "platformIdentities" ||
+    name.startsWith("inbound") ||
+    name === "outboundQueue" ||
+    name.startsWith("conversation") ||
+    name === "cannedResponses" ||
+    name.startsWith("feishu") ||
+    name.startsWith("lark") ||
+    name === "matrixPendingEncryptedEvents" ||
+    name.startsWith("bot") ||
+    name.startsWith("integration") ||
+    name === "notifications" ||
+    name.startsWith("notification")
+  ) {
+    return "connector"
+  }
+  if (
+    name === "agentTraces" ||
+    name === "traceAnnotations" ||
+    name === "sessionUsage" ||
+    name.startsWith("eval") ||
+    name.startsWith("calibration") ||
+    name === "radarReports" ||
+    name.startsWith("performanceCapture") ||
+    name === "gatewayRequestLog" ||
+    name === "automationAuditLog" ||
+    name.startsWith("remoteControl") ||
+    name === "unattendedExecAudit" ||
+    name === "cdpAuditEvents" ||
+    name === "behaviorEvents" ||
+    name === "inboxTelemetryEvents" ||
+    name.startsWith("providerDiagnostic")
+  ) {
+    return "telemetry"
+  }
+  return "system"
 }
 
 /**
@@ -2094,6 +2225,127 @@ const RETENTION_OVERRIDES: Partial<Record<CoreTableName, DataRetentionPolicy>> =
     enforcement: "domain",
     reason: "The notification writer applies user-configured age and item limits after delivery.",
   },
+  // Domain-enforced caps/TTLs that previously drifted as `permanent`.
+  mcpAuditLog: {
+    mode: "cap",
+    maxRows: 10_000,
+    days: 30,
+    enforcement: "domain",
+    reason:
+      "`lib/db/mcp-audit-log.ts` prunes entries older than 30 days and trims to the newest 10,000 rows on append.",
+  },
+  gatewayRequestLog: {
+    mode: "cap",
+    maxRows: 5_000,
+    enforcement: "domain",
+    reason:
+      "`lib/db/gateway-request-log.ts` trims oldest entries past GATEWAY_REQUEST_LOG_CAP (5,000) on append.",
+  },
+  backupHistory: {
+    mode: "cap",
+    maxRows: 50,
+    enforcement: "domain",
+    reason:
+      "`lib/db/backup-history.ts` trims oldest entries past HISTORY_CAP (50) transactionally on every write.",
+  },
+  inboxTelemetryEvents: {
+    mode: "cap",
+    maxRows: 3_000,
+    enforcement: "domain",
+    reason:
+      "`lib/db/inbox-telemetry.ts` trims oldest breadcrumb entries past TELEMETRY_CAP (3,000) on append.",
+  },
+  automationAuditLog: {
+    mode: "ttl",
+    days: 30,
+    maxRows: 5_000,
+    enforcement: "domain",
+    reason:
+      "`lib/automation/audit.ts` enforces a 5,000-row LRU cap and `lib/automation/audit-retention.ts` prunes rows past the configured retention window (default 30 days).",
+  },
+  chatInputHistory: {
+    mode: "cap",
+    maxRows: 100,
+    enforcement: "domain",
+    reason:
+      "`lib/db/chat-input-history.ts` trims each session's input history to MAX_HISTORY_PER_SESSION (100) on append.",
+  },
+  inboundLedger: {
+    mode: "cap",
+    maxRows: 50_000,
+    enforcement: "domain",
+    reason:
+      "`lib/db/inbound-ledger.ts` trims windowed dedup rows to 10,000 and outbound delivery markers to 50,000.",
+  },
+  connectorAttachments: {
+    mode: "ttl",
+    days: 30,
+    enforcement: "domain",
+    reason:
+      "`lib/connectors/attachment-fetcher.ts` evicts expired and LRU attachment metadata alongside Rust disk cache cleanup.",
+  },
+  providerDiagnosticSamples: {
+    mode: "cap",
+    enforcement: "domain",
+    reason: "Diagnostic probe samples are bounded per provider target by the diagnostics runner.",
+  },
+  // High-growth runtime event & ledger tables managed by central retention sweepers.
+  executionRunEvents: {
+    mode: "ttl",
+    days: 60,
+    enforcement: "central",
+    executorId: "runtimeEvents",
+    reason:
+      "The central runtime-events sweep removes execution event logs older than 60 days through the `ts` index.",
+  },
+  workflowRunEvents: {
+    mode: "ttl",
+    days: 60,
+    enforcement: "central",
+    executorId: "runtimeEvents",
+    reason:
+      "The central runtime-events sweep removes event logs belonging to completed workflow runs older than 60 days.",
+  },
+  agentTeamTrajectory: {
+    mode: "ttl",
+    days: 60,
+    enforcement: "central",
+    executorId: "runtimeEvents",
+    reason:
+      "The central runtime-events sweep removes team trajectory steps older than 60 days through the `createdAt` index.",
+  },
+  a2uiEventHistory: {
+    mode: "ttl",
+    days: 30,
+    enforcement: "central",
+    executorId: "runtimeEvents",
+    reason:
+      "The central runtime-events sweep removes A2UI interaction history older than 30 days through the `timestamp` index.",
+  },
+  integrationEvents: {
+    mode: "ttl",
+    days: 30,
+    enforcement: "central",
+    executorId: "runtimeEvents",
+    reason:
+      "The central runtime-events sweep removes settled integration webhook events older than 30 days while keeping pending projections.",
+  },
+  scheduledTaskRuns: {
+    mode: "ttl",
+    days: 60,
+    enforcement: "central",
+    executorId: "runtimeEvents",
+    reason:
+      "The central runtime-events sweep removes settled scheduled task execution records older than 60 days while keeping active/queued runs.",
+  },
+  hostStateActions: {
+    mode: "ttl",
+    days: 30,
+    enforcement: "central",
+    executorId: "hostStateActions",
+    reason:
+      "The central host-state sweep removes settled action receipts older than 30 days while preserving any row with pending dispatch, broadcast, summary, or aside-retirement work.",
+  },
 }
 
 function retentionFor(name: CoreTableName, role: DataTableRole): DataRetentionPolicy {
@@ -2286,7 +2538,7 @@ function createEntry(name: CoreTableName): DataTableCatalogEntry {
             ? "Deleted with the owning RuntimeTarget or account database."
             : "Deleted with the owning account database.",
     },
-    storageCategory: STORAGE_CATEGORY_OVERRIDES[name] ?? "other",
+    storageCategory: storageCategoryFor(name),
     cleanupPolicy: QUICK_CLEANUP_TABLES.has(name)
       ? "quick"
       : DEEP_CLEANUP_TABLES.has(name)

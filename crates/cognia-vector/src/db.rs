@@ -142,11 +142,9 @@ impl VectorStore {
             fs::create_dir_all(parent)?;
         }
 
-        let conn = Connection::open(&path).map_err(map_sql_err)?;
-        conn.execute_batch(
-            "PRAGMA journal_mode = WAL;\n\
-             PRAGMA synchronous = NORMAL;\n\
-             PRAGMA foreign_keys = ON;",
+        let conn = cognia_core::sqlite::open_configured(
+            &path,
+            cognia_core::sqlite::SqliteOpenProfile::BalancedNormal,
         )
         .map_err(map_sql_err)?;
 
@@ -156,6 +154,13 @@ impl VectorStore {
             conn: Mutex::new(conn),
             path,
         })
+    }
+
+    /// Checkpoint and truncate the WAL file on shutdown or periodic maintenance.
+    pub fn checkpoint_truncate(&self) -> Result<()> {
+        let conn = self.conn.lock();
+        cognia_core::sqlite::checkpoint_truncate(&conn).map_err(map_sql_err)?;
+        Ok(())
     }
 
     fn run_migrations(conn: &Connection) -> Result<()> {
@@ -236,11 +241,12 @@ impl VectorStore {
             return Err(VectorError::InvalidArgument("dimension must be > 0".into()));
         }
 
-        let conn = self.conn.lock();
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction().map_err(map_sql_err)?;
 
         // Reject duplicate names with a structured error rather than a
         // raw UNIQUE-constraint message.
-        let existing: Option<i64> = conn
+        let existing: Option<i64> = tx
             .query_row(
                 "SELECT id FROM collections WHERE name = ?1",
                 params![name],
@@ -258,7 +264,7 @@ impl VectorStore {
             .map_err(|e| VectorError::Serialization(e.to_string()))?;
         let now = now_iso();
 
-        conn.execute(
+        tx.execute(
             "INSERT INTO collections \
              (name, dim, description, embedding_model, embedding_provider, \
               metadata_json, point_count, created_at, updated_at) \
@@ -275,7 +281,7 @@ impl VectorStore {
         )
         .map_err(map_sql_err)?;
 
-        let id = conn.last_insert_rowid();
+        let id = tx.last_insert_rowid();
         let table = vec_table_name(id);
         // sqlite-vec accepts `vec0(embedding float[<dim>])` syntax. The
         // identifier is interpolated (built from a numeric id), the
@@ -284,20 +290,23 @@ impl VectorStore {
             "CREATE VIRTUAL TABLE {} USING vec0(embedding float[{}])",
             table, dimension
         );
-        conn.execute_batch(&create_vec).map_err(map_sql_err)?;
+        tx.execute_batch(&create_vec).map_err(map_sql_err)?;
+        tx.commit().map_err(map_sql_err)?;
 
         Ok(())
     }
 
     pub fn delete_collection(&self, name: &str) -> Result<()> {
-        let conn = self.conn.lock();
-        let id = Self::lookup_collection_id(&conn, name)?;
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction().map_err(map_sql_err)?;
+        let id = Self::lookup_collection_id(&tx, name)?;
         // Foreign-key cascade clears `points` rows; we still drop the
         // virtual table explicitly because vec0 isn't FK-aware.
-        conn.execute("DELETE FROM collections WHERE id = ?1", params![id])
+        tx.execute("DELETE FROM collections WHERE id = ?1", params![id])
             .map_err(map_sql_err)?;
         let drop_vec = format!("DROP TABLE IF EXISTS {}", vec_table_name(id));
-        conn.execute_batch(&drop_vec).map_err(map_sql_err)?;
+        tx.execute_batch(&drop_vec).map_err(map_sql_err)?;
+        tx.commit().map_err(map_sql_err)?;
         Ok(())
     }
 
@@ -1854,5 +1863,29 @@ mod tests {
         store
             .create_collection("c2", 3, None, None, None, None)
             .expect("recreate");
+    }
+
+    #[test]
+    fn file_store_uses_balanced_wal_pragmas() {
+        let (_dir, store) = open_store("pragmas.sqlite");
+        let conn = store.conn.lock();
+        let journal_mode: String = conn
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        let synchronous: i64 = conn
+            .query_row("PRAGMA synchronous", [], |r| r.get(0))
+            .unwrap();
+        let busy_timeout: i64 = conn
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .unwrap();
+        let foreign_keys: i64 = conn
+            .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+        assert_eq!(synchronous, 1);
+        assert!(busy_timeout >= 5_000);
+        assert_eq!(foreign_keys, 1);
+        drop(conn);
+        store.checkpoint_truncate().unwrap();
     }
 }

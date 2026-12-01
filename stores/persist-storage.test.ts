@@ -84,6 +84,29 @@ describe("resolvePersistStorage", () => {
     expect(() => storage?.setItem("k", { state: {}, version: 0 })).not.toThrow()
     expect(storage?.getItem("k")).toBeNull()
   })
+
+  it("catches QuotaExceededError without throwing and supports skipShallowEqual", () => {
+    const setItem = jest.fn()
+    const real = {
+      getItem: () => null,
+      setItem,
+      removeItem: jest.fn(),
+    }
+    withWindow(real, () => {
+      const sharedTemplates = { a: 1 }
+      const storage = persistLocalStorage({ skipShallowEqual: true })
+      storage?.setItem("subagent", { state: { templates: sharedTemplates }, version: 0 })
+      storage?.setItem("subagent", { state: { templates: sharedTemplates }, version: 0 })
+      expect(setItem).toHaveBeenCalledTimes(1)
+
+      setItem.mockImplementationOnce(() => {
+        throw new Error("QuotaExceededError")
+      })
+      expect(() =>
+        storage?.setItem("subagent", { state: { templates: { a: 2 } }, version: 0 })
+      ).not.toThrow()
+    })
+  })
 })
 
 describe("persistCoalescedLocalStorage without a browser", () => {

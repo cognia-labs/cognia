@@ -77,6 +77,46 @@ export const CATEGORY_INFO: Record<StorageCategory, CategoryDescriptor> = {
     defaultName: "Canvas documents",
     tables: tableNamesForCategory("canvas"),
   },
+  workflow: {
+    i18nKey: "workflow",
+    defaultName: "Workflows",
+    tables: tableNamesForCategory("workflow"),
+  },
+  memory: {
+    i18nKey: "memory",
+    defaultName: "Memories",
+    tables: tableNamesForCategory("memory"),
+  },
+  knowledge: {
+    i18nKey: "knowledge",
+    defaultName: "Knowledge & twins",
+    tables: tableNamesForCategory("knowledge"),
+  },
+  issue: {
+    i18nKey: "issue",
+    defaultName: "Projects & issues",
+    tables: tableNamesForCategory("issue"),
+  },
+  connector: {
+    i18nKey: "connector",
+    defaultName: "Connectors & bots",
+    tables: tableNamesForCategory("connector"),
+  },
+  telemetry: {
+    i18nKey: "telemetry",
+    defaultName: "Traces & diagnostics",
+    tables: tableNamesForCategory("telemetry"),
+  },
+  site: {
+    i18nKey: "site",
+    defaultName: "Sites",
+    tables: tableNamesForCategory("site"),
+  },
+  plugin: {
+    i18nKey: "plugin",
+    defaultName: "Plugins & extensions",
+    tables: tableNamesForCategory("plugin"),
+  },
   workspaceApproval: {
     i18nKey: "workspaceApproval",
     defaultName: "Trusted workspaces",
@@ -102,7 +142,7 @@ export const CATEGORY_INFO: Record<StorageCategory, CategoryDescriptor> = {
   system: {
     i18nKey: "system",
     defaultName: "System",
-    tables: [],
+    tables: tableNamesForCategory("system"),
   },
   other: {
     i18nKey: "other",

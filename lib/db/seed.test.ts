@@ -1,11 +1,17 @@
 /** @jest-environment jsdom */
-// Coverage for the first-run seeder — verifies that all four seed surfaces
-// (characters, skills, presets, teams) are populated after one call, and
-// that re-invoking is idempotent.
+// Coverage for the first-run seeder — verifies that all built-in surfaces are
+// populated, re-invoking is idempotent, steady-state restarts skip the full
+// seed + publication-reconciliation scan via `storageLayout`, and invalidation
+// or `force: true` re-runs seeding.
 
 import "fake-indexeddb/auto"
-import { seedBuiltIns } from "./seed"
-import { __resetDbForTesting, getDb, whenSeeded } from "./schema"
+import {
+  SEED_STATE_MARKER_ID,
+  computeBuiltInSeedFingerprint,
+  invalidateBuiltInSeedState,
+  seedBuiltIns,
+} from "./seed"
+import { CURRENT_SCHEMA_VERSION, __resetDbForTesting, getDb, whenSeeded } from "./schema"
 
 beforeEach(async () => {
   await getDb().delete()
@@ -15,7 +21,7 @@ beforeEach(async () => {
 })
 
 describe("seedBuiltIns", () => {
-  it("populates every built-in surface", async () => {
+  it("populates every built-in surface and records the skip marker", async () => {
     const db = getDb()
     const characters = (await db.characters.toArray()).filter((c) => c.isBuiltIn)
     const skills = (await db.skills.toArray()).filter((s) => s.isBuiltIn)
@@ -25,11 +31,46 @@ describe("seedBuiltIns", () => {
     expect(skills.length).toBeGreaterThanOrEqual(5)
     expect(presets.length).toBeGreaterThanOrEqual(12)
     expect(teams.length).toBeGreaterThanOrEqual(1)
+
+    const marker = await db.table("storageLayout").get(SEED_STATE_MARKER_ID)
+    expect(marker).toMatchObject({
+      id: SEED_STATE_MARKER_ID,
+      fingerprint: computeBuiltInSeedFingerprint(),
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+    })
   })
 
-  it("re-running is idempotent (no duplicates)", async () => {
-    await seedBuiltIns()
+  it("skips table scans on steady-state restarts when the fingerprint matches", async () => {
     const db = getDb()
+    const wfSpy = jest.spyOn(db.workflows, "toArray")
+    const skillSpy = jest.spyOn(db.skills, "toArray")
+    const verSpy = jest.spyOn(db.workflowVersions, "toArray")
+    const depSpy = jest.spyOn(db.workflowDeployments, "toArray")
+
+    await seedBuiltIns()
+
+    expect(wfSpy).not.toHaveBeenCalled()
+    expect(skillSpy).not.toHaveBeenCalled()
+    expect(verSpy).not.toHaveBeenCalled()
+    expect(depSpy).not.toHaveBeenCalled()
+    wfSpy.mockRestore()
+    skillSpy.mockRestore()
+    verSpy.mockRestore()
+    depSpy.mockRestore()
+  })
+
+  it("re-runs idempotently when forced or after marker invalidation (no duplicates)", async () => {
+    const db = getDb()
+    const wfSpy = jest.spyOn(db.workflows, "toArray")
+    await seedBuiltIns({ force: true })
+    expect(wfSpy).toHaveBeenCalled()
+    wfSpy.mockClear()
+
+    await invalidateBuiltInSeedState(db)
+    await seedBuiltIns()
+    expect(wfSpy).toHaveBeenCalled()
+    wfSpy.mockRestore()
+
     const presets = (await db.promptPresets.toArray()).filter((p) => p.isBuiltIn)
     const characters = (await db.characters.toArray()).filter((c) => c.isBuiltIn)
     const teams = (await db.teams.toArray()).filter((t) => t.isBuiltIn)

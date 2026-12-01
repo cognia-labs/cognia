@@ -60,21 +60,22 @@ impl WorkspaceStore {
         let blob_dir = data_dir.join("blobs");
         fs::create_dir_all(&blob_dir)
             .map_err(|error| format!("create blob dir {}: {error}", blob_dir.display()))?;
-        let connection = Connection::open(data_dir.join("task-workspaces.sqlite"))
-            .map_err(|error| format!("open task workspace database: {error}"))?;
-        connection
-            .busy_timeout(std::time::Duration::from_secs(30))
-            .map_err(|error| format!("configure workspace database busy timeout: {error}"))?;
+        let connection = cognia_core::sqlite::open_configured_with_timeout(
+            data_dir.join("task-workspaces.sqlite"),
+            cognia_core::sqlite::SqliteOpenProfile::DurableFull,
+            std::time::Duration::from_secs(10),
+        )
+        .map_err(|error| format!("open task workspace database: {error}"))?;
         connection
             .execute_batch(
-                "PRAGMA journal_mode=WAL;
-                 PRAGMA foreign_keys=ON;
-                 CREATE TABLE IF NOT EXISTS task_workspaces (
+                "CREATE TABLE IF NOT EXISTS task_workspaces (
                    task_id TEXT PRIMARY KEY,
                    session_id TEXT NOT NULL,
                    workspace_root TEXT NOT NULL,
                    payload TEXT NOT NULL
                  );
+                 CREATE INDEX IF NOT EXISTS idx_task_workspaces_session
+                   ON task_workspaces(session_id);
                  CREATE TABLE IF NOT EXISTS task_runs (
                    run_id TEXT PRIMARY KEY,
                    task_id TEXT NOT NULL,
@@ -97,6 +98,7 @@ impl WorkspaceStore {
                    FOREIGN KEY(task_id) REFERENCES task_workspaces(task_id) ON DELETE CASCADE
                  );
                  CREATE INDEX IF NOT EXISTS idx_task_resources_task ON task_resources(task_id, revision);
+                 CREATE INDEX IF NOT EXISTS idx_task_resources_run_path ON task_resources(run_id, path);
                  CREATE TABLE IF NOT EXISTS task_resource_events (
                    event_id TEXT PRIMARY KEY,
                    task_id TEXT NOT NULL,
@@ -126,7 +128,9 @@ impl WorkspaceStore {
                    rel_path TEXT NOT NULL,
                    created_at INTEGER NOT NULL,
                    last_accessed INTEGER NOT NULL
-                 );",
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_task_blobs_last_accessed
+                   ON task_blobs(last_accessed);",
             )
             .map_err(|error| format!("initialize task workspace database: {error}"))?;
         let store = Self {
@@ -144,6 +148,54 @@ impl WorkspaceStore {
         crate::sandbox_preview::migrate(&store.connection)?;
         crate::acquisition::migrate(&store.connection)?;
         Ok(store)
+    }
+
+    /// Checkpoint and truncate the WAL file on shutdown or periodic maintenance.
+    pub fn checkpoint_truncate(&self) -> Result<(), String> {
+        cognia_core::sqlite::checkpoint_truncate(&self.connection)
+            .map_err(|error| format!("checkpoint task workspace database: {error}"))?;
+        Ok(())
+    }
+
+    /// Trim aged `workspace_maintenance_events` and `workspace_sensitive_audit`
+    /// rows older than `cutoff_ms`, always preserving the `keep_recent` newest
+    /// entries in each table.
+    pub fn prune_maintenance_and_audit_events(
+        &mut self,
+        cutoff_ms: i64,
+        keep_recent: usize,
+    ) -> Result<(usize, usize), String> {
+        let tx = self
+            .connection
+            .transaction()
+            .map_err(|error| format!("begin workspace audit prune transaction: {error}"))?;
+        let removed_maintenance = tx
+            .execute(
+                "DELETE FROM workspace_maintenance_events \
+                 WHERE occurred_at < ?1 \
+                   AND event_id NOT IN ( \
+                     SELECT event_id FROM workspace_maintenance_events \
+                     ORDER BY occurred_at DESC, event_id DESC \
+                     LIMIT ?2 \
+                   )",
+                params![cutoff_ms, keep_recent as i64],
+            )
+            .map_err(|error| format!("prune workspace_maintenance_events: {error}"))?;
+        let removed_audit = tx
+            .execute(
+                "DELETE FROM workspace_sensitive_audit \
+                 WHERE decided_at < ?1 \
+                   AND audit_id NOT IN ( \
+                     SELECT audit_id FROM workspace_sensitive_audit \
+                     ORDER BY decided_at DESC, audit_id DESC \
+                     LIMIT ?2 \
+                   )",
+                params![cutoff_ms, keep_recent as i64],
+            )
+            .map_err(|error| format!("prune workspace_sensitive_audit: {error}"))?;
+        tx.commit()
+            .map_err(|error| format!("commit workspace audit prune transaction: {error}"))?;
+        Ok((removed_maintenance, removed_audit))
     }
 
     fn apply_port_migration(&self) -> Result<(), String> {
@@ -4280,5 +4332,101 @@ mod tests {
             store.save_integration(&original, Some(&previous), &[], None),
             Err(crate::IntegrationError::Conflict { .. })
         ));
+    }
+
+    #[test]
+    fn file_store_uses_durable_wal_pragmas_indexes_and_prunes_audit_tables() {
+        let dir = TempDir::new().unwrap();
+        let mut store = WorkspaceStore::open(dir.path(), 1024 * 1024).unwrap();
+
+        let journal_mode: String = store
+            .connection
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        let synchronous: i64 = store
+            .connection
+            .query_row("PRAGMA synchronous", [], |r| r.get(0))
+            .unwrap();
+        let busy_timeout: i64 = store
+            .connection
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .unwrap();
+        let foreign_keys: i64 = store
+            .connection
+            .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+        assert_eq!(synchronous, 2);
+        assert!(busy_timeout >= 5_000 && busy_timeout <= 10_000);
+        assert_eq!(foreign_keys, 1);
+
+        let explain = |sql: &str| -> Vec<String> {
+            store
+                .connection
+                .prepare(sql)
+                .unwrap()
+                .query_map([], |r| r.get::<_, String>(3))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        assert!(
+            explain("EXPLAIN QUERY PLAN SELECT task_id FROM task_workspaces WHERE session_id = 's1'")
+                .iter()
+                .any(|s| s.contains("idx_task_workspaces_session")),
+            "expected idx_task_workspaces_session index"
+        );
+        assert!(
+            explain("EXPLAIN QUERY PLAN SELECT path FROM task_resources WHERE run_id = 'r1' AND path = 'a.rs'")
+                .iter()
+                .any(|s| s.contains("idx_task_resources_run_path")),
+            "expected idx_task_resources_run_path index"
+        );
+        assert!(
+            explain("EXPLAIN QUERY PLAN SELECT hash FROM task_blobs ORDER BY last_accessed ASC")
+                .iter()
+                .any(|s| s.contains("idx_task_blobs_last_accessed")),
+            "expected idx_task_blobs_last_accessed index"
+        );
+
+        // Seed maintenance and sensitive audit rows across old and recent timestamps.
+        let ws = sample_record("ws-prune");
+        store.put_workspace(&ws).unwrap();
+        for (idx, ts) in [(1, 100), (2, 200), (3, 900)] {
+            store
+                .connection
+                .execute(
+                    "INSERT INTO workspace_maintenance_events (event_id, occurred_at, payload)
+                     VALUES (?1, ?2, '{}')",
+                    params![format!("m-{idx}"), ts],
+                )
+                .unwrap();
+            store
+                .append_sensitive_audit(&crate::SensitiveAuditEntry {
+                    audit_id: format!("a-{idx}"),
+                    workspace_id: "ws-prune".into(),
+                    relative_path: "secret.txt".into(),
+                    decision: crate::SensitiveDecision::Granted,
+                    requester_owner_type: crate::WorkspaceOwnerType::Session,
+                    requester_owner_ref: Some("s1".into()),
+                    decided_at: ts,
+                    reason: None,
+                })
+                .unwrap();
+        }
+        let (removed_m, removed_a) = store.prune_maintenance_and_audit_events(500, 1).unwrap();
+        assert_eq!(removed_m, 2);
+        assert_eq!(removed_a, 2);
+        let remaining_m: i64 = store
+            .connection
+            .query_row("SELECT COUNT(*) FROM workspace_maintenance_events", [], |r| r.get(0))
+            .unwrap();
+        let remaining_a: i64 = store
+            .connection
+            .query_row("SELECT COUNT(*) FROM workspace_sensitive_audit", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(remaining_m, 1);
+        assert_eq!(remaining_a, 1);
+        store.checkpoint_truncate().unwrap();
     }
 }

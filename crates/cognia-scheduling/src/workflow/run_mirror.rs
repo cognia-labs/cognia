@@ -74,7 +74,9 @@ impl RunMirror {
     /// filled eagerly here.
     #[cfg(test)]
     pub fn open_in_memory() -> Result<Self> {
-        let conn = Connection::open_in_memory()?;
+        let conn = cognia_core::sqlite::open_in_memory_configured(
+            cognia_core::sqlite::SqliteOpenProfile::BalancedNormal,
+        )?;
         conn.execute_batch(
             r#"
             CREATE TABLE workflow_run_mirror (
@@ -126,12 +128,12 @@ impl RunMirror {
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent)?;
             }
-            let conn = Connection::open(path)?;
+            let conn = cognia_core::sqlite::open_configured(
+                &path,
+                cognia_core::sqlite::SqliteOpenProfile::BalancedNormal,
+            )?;
             conn.execute_batch(
                 r#"
-                PRAGMA journal_mode = WAL;
-                PRAGMA synchronous = NORMAL;
-
                 CREATE TABLE IF NOT EXISTS workflow_run_mirror (
                     run_id          TEXT PRIMARY KEY,
                     workflow_id     TEXT NOT NULL,
@@ -240,6 +242,15 @@ impl RunMirror {
         Ok(())
     }
 
+    /// Checkpoint and truncate the WAL file if the connection has been opened.
+    pub fn checkpoint_truncate(&self) -> Result<()> {
+        if let Some(mutex) = self.conn.get() {
+            let conn = mutex.lock();
+            cognia_core::sqlite::checkpoint_truncate(&conn)?;
+        }
+        Ok(())
+    }
+
     /// Upsert (insert-or-update) a mirror row from a persist call. The first
     /// persist for a run id MUST include a snapshot; subsequent persists may
     /// omit it (the existing snapshot is preserved).
@@ -247,34 +258,30 @@ impl RunMirror {
         let status = RunStatus::parse(&input.status)
             .ok_or_else(|| MirrorError::InvalidStatus(input.status.clone()))?;
         let now = current_millis();
-        let conn = self.conn()?.lock();
+        let serialized_snapshot = input
+            .snapshot
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
+        let mut conn = self.conn()?.lock();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
 
-        let existing_snapshot: Option<String> = conn
+        let existing: Option<(String, i64)> = tx
             .query_row(
-                "SELECT snapshot_json FROM workflow_run_mirror WHERE run_id = ?1",
+                "SELECT snapshot_json, started_at FROM workflow_run_mirror WHERE run_id = ?1",
                 params![input.run_id],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
 
-        let snapshot_json = if let Some(value) = input.snapshot.as_ref() {
-            serde_json::to_string(value)?
-        } else if let Some(prior) = existing_snapshot {
-            prior
-        } else {
-            return Err(MirrorError::MissingSnapshot(input.run_id.clone()));
+        let (snapshot_json, started_at) = match (serialized_snapshot, existing) {
+            (Some(snapshot), Some((_, started_at))) => (snapshot, started_at),
+            (Some(snapshot), None) => (snapshot, now),
+            (None, Some((prior, started_at))) => (prior, started_at),
+            (None, None) => return Err(MirrorError::MissingSnapshot(input.run_id.clone())),
         };
 
-        let started_at: i64 = conn
-            .query_row(
-                "SELECT started_at FROM workflow_run_mirror WHERE run_id = ?1",
-                params![input.run_id],
-                |row| row.get(0),
-            )
-            .optional()?
-            .unwrap_or(now);
-
-        conn.execute(
+        tx.execute(
             r#"
             INSERT INTO workflow_run_mirror
                 (run_id, workflow_id, status, last_step_id, snapshot_json, started_at, updated_at)
@@ -295,6 +302,7 @@ impl RunMirror {
                 now,
             ],
         )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -903,5 +911,31 @@ mod tests {
         assert_eq!(mirror.prune_wait_events(199).unwrap(), 0);
         assert_eq!(mirror.prune_wait_events(200).unwrap(), 1);
         assert_eq!(mirror.count_wait_events().unwrap(), 0);
+    }
+
+    #[test]
+    fn file_store_uses_balanced_wal_pragmas() {
+        let dir = tempfile::tempdir().unwrap();
+        let mirror = RunMirror::open(dir.path().join("workflow-runs.sqlite")).unwrap();
+        assert!(mirror.list_in_flight().unwrap().is_empty());
+        let conn = mirror.conn().unwrap().lock();
+        let journal_mode: String = conn
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        let synchronous: i64 = conn
+            .query_row("PRAGMA synchronous", [], |r| r.get(0))
+            .unwrap();
+        let busy_timeout: i64 = conn
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .unwrap();
+        let foreign_keys: i64 = conn
+            .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+        assert_eq!(synchronous, 1);
+        assert!(busy_timeout >= 5_000);
+        assert_eq!(foreign_keys, 1);
+        drop(conn);
+        mirror.checkpoint_truncate().unwrap();
     }
 }

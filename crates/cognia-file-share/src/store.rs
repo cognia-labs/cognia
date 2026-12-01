@@ -10,6 +10,7 @@
 
 use std::path::Path;
 
+use cognia_core::sqlite::{self, SqliteOpenProfile};
 use parking_lot::Mutex;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
@@ -157,6 +158,13 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE file_grants ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE file_grants ADD COLUMN mirrored_revision INTEGER;
     "#,
+    // 4 — Hot query indexes for audit retention/listing, retry queue polling,
+    // and active grant listings.
+    r#"
+    CREATE INDEX IF NOT EXISTS file_audit_at ON file_audit(at);
+    CREATE INDEX IF NOT EXISTS file_provider_ops_next ON file_provider_ops(next_at, id);
+    CREATE INDEX IF NOT EXISTS file_grants_status_created ON file_grants(status, created_at);
+    "#,
 ];
 
 /// A grant for credential holders (P2).
@@ -235,8 +243,6 @@ impl Store {
             std::fs::create_dir_all(parent).map_err(FileShareError::store)?;
         }
         let conn = Connection::open(path)?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         Self::from_connection(conn)
     }
 
@@ -246,7 +252,7 @@ impl Store {
     }
 
     fn from_connection(conn: Connection) -> FileShareResult<Self> {
-        conn.pragma_update(None, "foreign_keys", "ON")?;
+        sqlite::configure_connection(&conn, SqliteOpenProfile::DurableFull)?;
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
         let known = MIGRATIONS.len() as i64;
         if version > known {
@@ -263,6 +269,13 @@ impl Store {
         Ok(Self {
             conn: Mutex::new(conn),
         })
+    }
+
+    /// Checkpoint and truncate the WAL file on shutdown or periodic maintenance.
+    pub fn checkpoint_truncate(&self) -> FileShareResult<()> {
+        let conn = self.conn.lock();
+        sqlite::checkpoint_truncate(&conn)?;
+        Ok(())
     }
 
     // ── Mounts ─────────────────────────────────────────────────────────────
@@ -1619,5 +1632,58 @@ pub(crate) mod tests {
         assert_eq!(store.pending_provider_ops().unwrap(), 1);
         store.complete_provider_op(due[0].id).unwrap();
         assert_eq!(store.pending_provider_ops().unwrap(), 0);
+    }
+
+    #[test]
+    fn file_store_uses_durable_wal_pragmas_and_query_indexes() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("file-share.sqlite")).unwrap();
+        let conn = store.conn.lock();
+
+        let journal_mode: String = conn
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        let synchronous: i64 = conn
+            .query_row("PRAGMA synchronous", [], |r| r.get(0))
+            .unwrap();
+        let busy_timeout: i64 = conn
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .unwrap();
+        let foreign_keys: i64 = conn
+            .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+        assert_eq!(synchronous, 2);
+        assert!(busy_timeout >= 5_000);
+        assert_eq!(foreign_keys, 1);
+
+        let explain = |sql: &str| -> Vec<String> {
+            conn.prepare(sql)
+                .unwrap()
+                .query_map([], |r| r.get::<_, String>(3))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        assert!(
+            explain("EXPLAIN QUERY PLAN DELETE FROM file_audit WHERE at < 100")
+                .iter()
+                .any(|s| s.contains("file_audit_at")),
+            "expected file_audit_at index"
+        );
+        assert!(
+            explain("EXPLAIN QUERY PLAN SELECT id FROM file_provider_ops WHERE next_at <= 100 ORDER BY next_at ASC, id ASC")
+                .iter()
+                .any(|s| s.contains("file_provider_ops_next")),
+            "expected file_provider_ops_next index"
+        );
+        assert!(
+            explain("EXPLAIN QUERY PLAN SELECT id FROM file_grants WHERE status = 'active' ORDER BY created_at DESC")
+                .iter()
+                .any(|s| s.contains("file_grants_status_created")),
+            "expected file_grants_status_created index"
+        );
+        drop(conn);
+        store.checkpoint_truncate().unwrap();
     }
 }

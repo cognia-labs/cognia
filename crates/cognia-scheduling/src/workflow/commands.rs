@@ -461,7 +461,10 @@ pub async fn workflow_persist_run_state(
     state: State<'_, WorkflowState>,
     input: PersistRunStateInput,
 ) -> Result<(), String> {
-    workflow_persist_run_state_for_state(state.inner(), input)
+    let mirror = state.inner().mirror.clone();
+    tokio::task::spawn_blocking(move || mirror.persist(&input).map_err(map_mirror_err))
+        .await
+        .map_err(|error| format!("workflow persist worker failed: {error}"))?
 }
 
 pub fn workflow_persist_run_state_for_state(
@@ -479,7 +482,10 @@ pub fn workflow_persist_run_state_for_state(
 pub async fn workflow_reload_in_flight_runs(
     state: State<'_, WorkflowState>,
 ) -> Result<Vec<InFlightRunRow>, String> {
-    workflow_reload_in_flight_runs_for_state(state.inner())
+    let mirror = state.inner().mirror.clone();
+    tokio::task::spawn_blocking(move || mirror.list_in_flight().map_err(map_mirror_err))
+        .await
+        .map_err(|error| format!("workflow reload worker failed: {error}"))?
 }
 
 pub fn workflow_reload_in_flight_runs_for_state(
@@ -495,7 +501,10 @@ pub async fn workflow_ack_completed(
     state: State<'_, WorkflowState>,
     run_id: String,
 ) -> Result<(), String> {
-    workflow_ack_completed_for_state(state.inner(), run_id)
+    let mirror = state.inner().mirror.clone();
+    tokio::task::spawn_blocking(move || mirror.ack_completed(&run_id).map_err(map_mirror_err))
+        .await
+        .map_err(|error| format!("workflow ack worker failed: {error}"))?
 }
 
 pub fn workflow_ack_completed_for_state(
@@ -511,7 +520,10 @@ pub async fn workflow_waitpoint_create(
     state: State<'_, WorkflowState>,
     waitpoint: WorkflowWaitpointRow,
 ) -> Result<WorkflowWaitpointRow, String> {
-    workflow_waitpoint_create_for_state(state.inner(), waitpoint)
+    let mirror = state.inner().mirror.clone();
+    tokio::task::spawn_blocking(move || mirror.create_waitpoint(&waitpoint).map_err(map_mirror_err))
+        .await
+        .map_err(|error| format!("workflow waitpoint create worker failed: {error}"))?
 }
 
 pub fn workflow_waitpoint_create_for_state(
@@ -530,7 +542,10 @@ pub async fn workflow_waitpoint_get(
     state: State<'_, WorkflowState>,
     waitpoint_id: String,
 ) -> Result<Option<WorkflowWaitpointRow>, String> {
-    workflow_waitpoint_get_for_state(state.inner(), waitpoint_id)
+    let mirror = state.inner().mirror.clone();
+    tokio::task::spawn_blocking(move || mirror.get_waitpoint(&waitpoint_id).map_err(map_mirror_err))
+        .await
+        .map_err(|error| format!("workflow waitpoint get worker failed: {error}"))?
 }
 
 pub fn workflow_waitpoint_get_for_state(
@@ -548,7 +563,10 @@ pub fn workflow_waitpoint_get_for_state(
 pub async fn workflow_waitpoint_list_pending(
     state: State<'_, WorkflowState>,
 ) -> Result<Vec<WorkflowWaitpointRow>, String> {
-    workflow_waitpoint_list_pending_for_state(state.inner())
+    let mirror = state.inner().mirror.clone();
+    tokio::task::spawn_blocking(move || mirror.list_pending_waitpoints().map_err(map_mirror_err))
+        .await
+        .map_err(|error| format!("workflow waitpoint list worker failed: {error}"))?
 }
 
 pub fn workflow_waitpoint_list_pending_for_state(
@@ -566,7 +584,10 @@ pub async fn workflow_waitpoint_decide(
     state: State<'_, WorkflowState>,
     input: WorkflowWaitpointDecisionInput,
 ) -> Result<bool, String> {
-    workflow_waitpoint_decide_for_state(state.inner(), input)
+    let mirror = state.inner().mirror.clone();
+    tokio::task::spawn_blocking(move || mirror.decide_waitpoint(&input).map_err(map_mirror_err))
+        .await
+        .map_err(|error| format!("workflow waitpoint decide worker failed: {error}"))?
 }
 
 pub fn workflow_waitpoint_decide_for_state(
@@ -585,7 +606,10 @@ pub async fn workflow_wait_event_persist(
     state: State<'_, WorkflowState>,
     event: WorkflowWaitEventRow,
 ) -> Result<(), String> {
-    workflow_wait_event_persist_for_state(state.inner(), event)
+    let mirror = state.inner().mirror.clone();
+    tokio::task::spawn_blocking(move || mirror.persist_wait_event(&event).map_err(map_mirror_err))
+        .await
+        .map_err(|error| format!("workflow wait event persist worker failed: {error}"))?
 }
 
 pub fn workflow_wait_event_persist_for_state(
@@ -604,7 +628,10 @@ pub async fn workflow_wait_event_prune(
     state: State<'_, WorkflowState>,
     now: i64,
 ) -> Result<usize, String> {
-    workflow_wait_event_prune_for_state(state.inner(), now)
+    let mirror = state.inner().mirror.clone();
+    tokio::task::spawn_blocking(move || mirror.prune_wait_events(now).map_err(map_mirror_err))
+        .await
+        .map_err(|error| format!("workflow wait event prune worker failed: {error}"))?
 }
 
 pub fn workflow_wait_event_prune_for_state(

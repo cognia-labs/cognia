@@ -38,6 +38,8 @@ use crate::service::{FileShareService, LiveGuard};
 
 /// Largest single read answered (clients ask for 32–256 KiB).
 const MAX_READ: u32 = 256 * 1024;
+/// Upper bound on concurrently open SFTP file/directory handles per session (G4).
+const MAX_OPEN_HANDLES: usize = 256;
 
 /// Load the persistent host key, creating it on first use.
 pub fn host_key() -> FileShareResult<PrivateKey> {
@@ -230,6 +232,10 @@ impl russh::server::Handler for SshConnection {
         if self.caller.is_some() && self.channels.len() < 8 {
             self.channels.insert(channel.id(), channel);
             reply.accept().await;
+        } else {
+            reply
+                .reject(russh::ChannelOpenFailure::AdministrativelyProhibited)
+                .await;
         }
         Ok(())
     }
@@ -299,8 +305,8 @@ impl russh::server::Handler for SshConnection {
 // ── SFTP ───────────────────────────────────────────────────────────────────
 
 enum OpenHandle {
-    Dir { entries: Vec<File>, sent: bool },
-    Disk { file: tokio::fs::File, epoch: u64, meter: TransferMeter },
+    Dir { entries: Vec<File>, sent: bool, epoch: u64 },
+    Disk { file: tokio::fs::File, epoch: u64, writable: bool, meter: TransferMeter },
     Asset { session_id: String, mount_id: String, entry: AssetEntry, epoch: u64, meter: TransferMeter },
 }
 
@@ -428,11 +434,14 @@ impl SftpSession {
         }
     }
 
-    fn mint(&mut self, handle: OpenHandle) -> String {
+    fn mint(&mut self, handle: OpenHandle) -> Result<String, StatusCode> {
+        if self.handles.len() >= MAX_OPEN_HANDLES {
+            return Err(StatusCode::Failure);
+        }
         self.next += 1;
         let id = format!("h{}", self.next);
         self.handles.insert(id.clone(), handle);
-        id
+        Ok(id)
     }
 
     fn epoch(&self) -> u64 {
@@ -506,13 +515,18 @@ impl russh_sftp::server::Handler for SftpSession {
             Target::Asset { .. } => return Err(StatusCode::NoSuchFile),
         }
         gateway::record_transfer(&store, now_ms(), &self.caller, Op::List, &target, None, crate::audit::Outcome::Allowed, None);
-        let handle = self.mint(OpenHandle::Dir { entries, sent: false });
+        let epoch = self.epoch();
+        let handle = self.mint(OpenHandle::Dir { entries, sent: false, epoch })?;
         Ok(Handle { id, handle })
     }
 
     async fn readdir(&mut self, id: u32, handle: String) -> Result<Name, Self::Error> {
+        let current = self.epoch();
         match self.handles.get_mut(&handle) {
-            Some(OpenHandle::Dir { entries, sent }) if !*sent => {
+            Some(OpenHandle::Dir { epoch, .. }) if *epoch != current => {
+                Err(StatusCode::PermissionDenied)
+            }
+            Some(OpenHandle::Dir { entries, sent, .. }) if !*sent => {
                 *sent = true;
                 Ok(Name {
                     id,
@@ -551,6 +565,7 @@ impl russh_sftp::server::Handler for SftpSession {
                 OpenHandle::Disk {
                     file,
                     epoch,
+                    writable: writing,
                     meter: TransferMeter::new(store, self.caller.clone(), op, target.clone()),
                 }
             }
@@ -563,7 +578,7 @@ impl russh_sftp::server::Handler for SftpSession {
             },
             Target::Virtual { .. } | Target::AssetDir { .. } => return Err(StatusCode::Failure),
         };
-        let handle = self.mint(handle);
+        let handle = self.mint(handle)?;
         Ok(Handle { id, handle })
     }
 
@@ -571,7 +586,7 @@ impl russh_sftp::server::Handler for SftpSession {
         let current = self.epoch();
         let reader = self.service.asset_reader();
         match self.handles.get_mut(&handle) {
-            Some(OpenHandle::Disk { file, epoch, meter }) => {
+            Some(OpenHandle::Disk { file, epoch, meter, .. }) => {
                 if *epoch != current {
                     meter.fail("revoked");
                     return Err(StatusCode::PermissionDenied);
@@ -617,8 +632,8 @@ impl russh_sftp::server::Handler for SftpSession {
     async fn write(&mut self, id: u32, handle: String, offset: u64, data: Vec<u8>) -> Result<Status, Self::Error> {
         let current = self.epoch();
         match self.handles.get_mut(&handle) {
-            Some(OpenHandle::Disk { file, epoch, meter }) => {
-                if *epoch != current {
+            Some(OpenHandle::Disk { file, epoch, writable, meter }) => {
+                if *epoch != current || !*writable {
                     meter.fail("revoked");
                     return Err(StatusCode::PermissionDenied);
                 }
@@ -655,13 +670,27 @@ impl russh_sftp::server::Handler for SftpSession {
     }
 
     async fn fstat(&mut self, id: u32, handle: String) -> Result<Attrs, Self::Error> {
+        let current = self.epoch();
         let attrs = match self.handles.get(&handle) {
-            Some(OpenHandle::Disk { file, .. }) => {
+            Some(OpenHandle::Disk { file, epoch, .. }) => {
+                if *epoch != current {
+                    return Err(StatusCode::PermissionDenied);
+                }
                 let meta = file.metadata().await.map_err(|error| io_status(&error))?;
                 self.disk_attrs(&meta)
             }
-            Some(OpenHandle::Asset { entry, .. }) => self.file_attrs(entry.size, entry.modified_at, false),
-            Some(OpenHandle::Dir { .. }) => self.dir_attrs(),
+            Some(OpenHandle::Asset { entry, epoch, .. }) => {
+                if *epoch != current {
+                    return Err(StatusCode::PermissionDenied);
+                }
+                self.file_attrs(entry.size, entry.modified_at, false)
+            }
+            Some(OpenHandle::Dir { epoch, .. }) => {
+                if *epoch != current {
+                    return Err(StatusCode::PermissionDenied);
+                }
+                self.dir_attrs()
+            }
             None => return Err(StatusCode::Failure),
         };
         Ok(Attrs { id, attrs })
@@ -684,9 +713,13 @@ impl russh_sftp::server::Handler for SftpSession {
     }
 
     async fn fsetstat(&mut self, id: u32, handle: String, attrs: FileAttributes) -> Result<Status, Self::Error> {
-        let Some(OpenHandle::Disk { file, .. }) = self.handles.get(&handle) else {
+        let current = self.epoch();
+        let Some(OpenHandle::Disk { file, epoch, writable, .. }) = self.handles.get(&handle) else {
             return Err(StatusCode::PermissionDenied);
         };
+        if *epoch != current || !*writable || !self.writable() {
+            return Err(StatusCode::PermissionDenied);
+        }
         let clone = file.try_clone().await.map_err(|error| io_status(&error))?;
         apply_attrs(clone, &attrs).await?;
         Ok(ok(id))
@@ -1004,6 +1037,73 @@ mod tests {
         assert!(sftp.read("/workspace/src/a.txt").await.is_err());
         assert!(handle.is_closed());
         assert!(connect(addr, &user, &pass).await.is_err());
+        cancel.cancel();
+    }
+
+    #[tokio::test]
+    async fn readonly_handle_cannot_fsetstat_and_handle_count_is_bounded() {
+        use russh_sftp::server::Handler as _;
+        let (service, dir, _addr, cancel, user, pass, grant_id) =
+            served(vec![Permission::Read, Permission::Download]).await;
+        let caller = service
+            .authenticate_password(Protocol::Sftp, &user, &pass, Some("127.0.0.1"))
+            .await
+            .unwrap();
+        let mut session = SftpSession {
+            service: service.clone(),
+            caller,
+            handles: HashMap::new(),
+            next: 0,
+        };
+        let opened = session
+            .open(1, "/workspace/src/a.txt".into(), OpenFlags::READ, FileAttributes::default())
+            .await
+            .unwrap();
+        // Read-only grant must not mutate mtime or truncate through fsetstat.
+        let before_mtime = std::fs::metadata(dir.path().join("repo/src/a.txt"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        let attrs = FileAttributes {
+            mtime: Some(1_000_000),
+            ..Default::default()
+        };
+        assert!(matches!(
+            session.fsetstat(2, opened.handle.clone(), attrs).await,
+            Err(StatusCode::PermissionDenied)
+        ));
+        let after_mtime = std::fs::metadata(dir.path().join("repo/src/a.txt"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert_eq!(before_mtime, after_mtime);
+
+        // Once the grant is revoked, fstat on an already-open handle must fail closed.
+        service.revoke_grant(&grant_id, "owner").await.unwrap();
+        assert!(matches!(
+            session.fstat(3, opened.handle.clone()).await,
+            Err(StatusCode::PermissionDenied)
+        ));
+
+        // Handle table enforces MAX_OPEN_HANDLES ceiling.
+        session.handles.clear();
+        for _ in 0..MAX_OPEN_HANDLES {
+            session
+                .mint(OpenHandle::Dir {
+                    entries: Vec::new(),
+                    sent: false,
+                    epoch: 0,
+                })
+                .unwrap();
+        }
+        assert_eq!(
+            session.mint(OpenHandle::Dir {
+                entries: Vec::new(),
+                sent: false,
+                epoch: 0,
+            }),
+            Err(StatusCode::Failure)
+        );
         cancel.cancel();
     }
 }

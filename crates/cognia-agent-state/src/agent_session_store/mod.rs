@@ -43,7 +43,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use parking_lot::Mutex;
 use rusqlite::{
-    params, types::Type, Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior,
+    params, types::Type, Connection, OptionalExtension, Row, TransactionBehavior,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -189,10 +189,6 @@ fn decode_acp_session_row(row: &Row<'_>) -> rusqlite::Result<AcpSessionRow> {
 }
 
 const SCHEMA_SQL: &str = "
-    PRAGMA journal_mode = WAL;
-    PRAGMA synchronous = FULL;
-    PRAGMA foreign_keys = ON;
-
     CREATE TABLE IF NOT EXISTS entries (
         tenant      TEXT    NOT NULL,
         workspace   TEXT    NOT NULL,
@@ -228,6 +224,9 @@ const SCHEMA_SQL: &str = "
         version     INTEGER NOT NULL,
         PRIMARY KEY (tenant, workspace, project_key, session_id)
     );
+
+    CREATE INDEX IF NOT EXISTS summaries_mtime
+        ON summaries (mtime);
 
     CREATE TABLE IF NOT EXISTS acp_sessions (
         tenant                 TEXT NOT NULL,
@@ -275,20 +274,19 @@ impl SessionStore {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("sessionStore: mkdir: {e}"))?;
         }
-        let conn = Connection::open(&path).map_err(|e| format!("sessionStore: open: {e}"))?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))
-            .map_err(|e| format!("sessionStore: busy timeout: {e}"))?;
+        let conn = cognia_core::sqlite::open_configured(
+            &path,
+            cognia_core::sqlite::SqliteOpenProfile::DurableFull,
+        )
+        .map_err(|e| format!("sessionStore: open: {e}"))?;
         conn.execute_batch(SCHEMA_SQL)
             .map_err(|e| format!("sessionStore: schema: {e}"))?;
         restrict_permissions(&path);
-        let reader = Connection::open_with_flags(
+        let reader = cognia_core::sqlite::open_read_only_configured(
             &path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            cognia_core::sqlite::DEFAULT_BUSY_TIMEOUT,
         )
         .map_err(|e| format!("sessionStore: open reader: {e}"))?;
-        reader
-            .busy_timeout(std::time::Duration::from_secs(5))
-            .map_err(|e| format!("sessionStore: reader busy timeout: {e}"))?;
         Ok(Arc::new(Self {
             conn: Arc::new(Mutex::new(conn)),
             read_conn: Arc::new(Mutex::new(reader)),
@@ -298,10 +296,21 @@ impl SessionStore {
         }))
     }
 
+    /// Checkpoint and truncate the WAL file on shutdown or periodic maintenance.
+    pub fn checkpoint_truncate(&self) -> Result<(), String> {
+        let conn = self.conn.lock();
+        cognia_core::sqlite::checkpoint_truncate(&conn)
+            .map_err(|e| format!("sessionStore: checkpoint: {e}"))?;
+        Ok(())
+    }
+
     /// In-memory store for tests. Same schema, no retention timer.
     #[cfg(test)]
     pub fn in_memory() -> Result<Arc<Self>, String> {
-        let conn = Connection::open_in_memory().map_err(|e| format!("sessionStore: open: {e}"))?;
+        let conn = cognia_core::sqlite::open_in_memory_configured(
+            cognia_core::sqlite::SqliteOpenProfile::DurableFull,
+        )
+        .map_err(|e| format!("sessionStore: open: {e}"))?;
         conn.execute_batch(SCHEMA_SQL)
             .map_err(|e| format!("sessionStore: schema: {e}"))?;
         let conn = Arc::new(Mutex::new(conn));
@@ -2606,5 +2615,48 @@ mod tests {
             .get_acp_session(&owner, "acp-1")
             .expect("deleted")
             .is_none());
+    }
+
+    #[test]
+    fn file_store_uses_durable_wal_pragmas_and_summaries_mtime_index() {
+        let dir = std::env::temp_dir().join(format!(
+            "cognia-session-pragmas-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        let store = SessionStore::open(dir.join("agent-sessions.sqlite")).expect("open");
+        let conn = store.conn.lock();
+        let journal_mode: String = conn
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        let synchronous: i64 = conn
+            .query_row("PRAGMA synchronous", [], |r| r.get(0))
+            .unwrap();
+        let busy_timeout: i64 = conn
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .unwrap();
+        let foreign_keys: i64 = conn
+            .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+        assert_eq!(synchronous, 2);
+        assert!(busy_timeout >= 5_000);
+        assert_eq!(foreign_keys, 1);
+
+        let plan: Vec<String> = conn
+            .prepare("EXPLAIN QUERY PLAN SELECT session_id FROM summaries WHERE mtime < 100")
+            .unwrap()
+            .query_map([], |r| r.get(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(
+            plan.iter().any(|step| step.contains("summaries_mtime")),
+            "expected summaries_mtime index, got {plan:?}"
+        );
+        drop(conn);
+        store.checkpoint_truncate().unwrap();
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

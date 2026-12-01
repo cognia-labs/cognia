@@ -35,12 +35,13 @@ impl SchedulerMetadataStore {
             fs::create_dir_all(parent)?;
         }
 
-        let conn = Connection::open(path).map_err(map_sql_err)?;
+        let conn = cognia_core::sqlite::open_configured(
+            &path,
+            cognia_core::sqlite::SqliteOpenProfile::BalancedNormal,
+        )
+        .map_err(map_sql_err)?;
         conn.execute_batch(
             r#"
-            PRAGMA journal_mode = WAL;
-            PRAGMA synchronous = NORMAL;
-
             CREATE TABLE IF NOT EXISTS scheduler_task_metadata (
                 task_id TEXT PRIMARY KEY,
                 normalized_id TEXT NOT NULL,
@@ -66,6 +67,13 @@ impl SchedulerMetadataStore {
         Ok(Self {
             conn: Mutex::new(conn),
         })
+    }
+
+    /// Checkpoint and truncate the WAL file on shutdown or periodic maintenance.
+    pub fn checkpoint_truncate(&self) -> Result<()> {
+        let conn = self.conn.lock();
+        cognia_core::sqlite::checkpoint_truncate(&conn).map_err(map_sql_err)?;
+        Ok(())
     }
 
     pub fn upsert_task(&self, task: &SystemTask) -> Result<()> {
@@ -300,5 +308,31 @@ mod tests {
             .expect("lookup by name")
             .expect("exists by name");
         assert_eq!(by_name.name, "Cognia Task");
+    }
+
+    #[test]
+    fn file_store_uses_balanced_wal_pragmas() {
+        let dir = tempdir().expect("tempdir");
+        let store =
+            SchedulerMetadataStore::new(dir.path().join("scheduler_metadata.sqlite")).expect("open");
+        let conn = store.conn.lock();
+        let journal_mode: String = conn
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        let synchronous: i64 = conn
+            .query_row("PRAGMA synchronous", [], |r| r.get(0))
+            .unwrap();
+        let busy_timeout: i64 = conn
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .unwrap();
+        let foreign_keys: i64 = conn
+            .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+        assert_eq!(synchronous, 1);
+        assert!(busy_timeout >= 5_000);
+        assert_eq!(foreign_keys, 1);
+        drop(conn);
+        store.checkpoint_truncate().unwrap();
     }
 }

@@ -717,10 +717,44 @@ export async function settleTaskWorkspaceRunWithProjection(
   return resources
 }
 
+let sharedResourceListenerRefCount = 0
+let sharedResourceListenerPromise: Promise<() => void> | null = null
+
 export function installTaskWorkspaceEventListener(): Promise<() => void> {
-  return onTauriEvent<TaskWorkspaceResourceEvent>(TASK_WORKSPACE_RESOURCE_EVENT, (event) => {
-    useTaskWorkspaceStore.getState().ingestEvent(event)
-  })
+  sharedResourceListenerRefCount += 1
+  if (!sharedResourceListenerPromise) {
+    sharedResourceListenerPromise = onTauriEvent<TaskWorkspaceResourceEvent>(
+      TASK_WORKSPACE_RESOURCE_EVENT,
+      (event) => {
+        useTaskWorkspaceStore.getState().ingestEvent(event)
+      }
+    ).catch((error) => {
+      sharedResourceListenerPromise = null
+      throw error
+    })
+  }
+  const activePromise = sharedResourceListenerPromise
+  let released = false
+  return activePromise.then(
+    (unlisten) => () => {
+      if (released) return
+      released = true
+      sharedResourceListenerRefCount = Math.max(0, sharedResourceListenerRefCount - 1)
+      if (sharedResourceListenerRefCount === 0) {
+        if (sharedResourceListenerPromise === activePromise) {
+          sharedResourceListenerPromise = null
+        }
+        unlisten()
+      }
+    },
+    (error) => {
+      if (!released) {
+        released = true
+        sharedResourceListenerRefCount = Math.max(0, sharedResourceListenerRefCount - 1)
+      }
+      throw error
+    }
+  )
 }
 
 export function getTaskWorkspace(taskId: string): Promise<TaskWorkspace | null> {
