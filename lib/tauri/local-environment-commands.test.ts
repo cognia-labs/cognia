@@ -8,15 +8,30 @@ import {
 } from "./local-environment-commands"
 
 describe("local environment commands", () => {
-  it("are exactly the Host arm's COMMANDS", () => {
-    const source = readFileSync(
+  it("are exactly the Host arm's COMMANDS plus Desktop local task shell commands", () => {
+    const envSource = readFileSync(
       join(process.cwd(), "crates/cognia-companion-rpc/src/rpc/environment.rs"),
       "utf8"
     )
-    const block = source.match(/pub const COMMANDS: &\[&str\] = &\[([\s\S]*?)\];/)
-    expect(block).not.toBeNull()
-    const rust = [...(block?.[1] ?? "").matchAll(/"([a-z_]+)"/g)].map((match) => match[1])
-    expect(new Set(rust)).toEqual(new Set(LOCAL_ENVIRONMENT_COMMANDS))
+    const envBlock = envSource.match(/pub const COMMANDS: &\[&str\] = &\[([\s\S]*?)\];/)
+    expect(envBlock).not.toBeNull()
+    const envRust = [...(envBlock?.[1] ?? "").matchAll(/"([a-z_]+)"/g)]
+      .map((match) => match[1])
+      .filter((name) => name.startsWith("environment_"))
+
+    const serviceSource = readFileSync(
+      join(process.cwd(), "crates/cognia-companion-rpc/src/rpc/service_plane.rs"),
+      "utf8"
+    )
+    const taskShellBlock = serviceSource.match(
+      /pub\(super\) const TASK_SHELL_COMMANDS: &\[&str\] = &\[([\s\S]*?)\];/
+    )
+    expect(taskShellBlock).not.toBeNull()
+    const taskShellRust = [...(taskShellBlock?.[1] ?? "").matchAll(/"([a-z_]+)"/g)].map(
+      (match) => match[1]
+    )
+
+    expect(new Set([...envRust, ...taskShellRust])).toEqual(new Set(LOCAL_ENVIRONMENT_COMMANDS))
   })
 
   it("routes an environment command through the local dispatcher", () => {

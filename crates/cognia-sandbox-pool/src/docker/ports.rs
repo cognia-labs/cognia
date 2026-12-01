@@ -243,6 +243,10 @@ impl SandboxRuntimeControl for DockerSandboxBackend {
         DockerSandboxBackend::release_task_shell(self, container_ids).await
     }
 
+    async fn cancel_task_shell(&self, operation_id: &str) -> Result<bool, SandboxSpawnError> {
+        Ok(DockerSandboxBackend::cancel_task_shell(self, operation_id))
+    }
+
     fn agent_origin_allowed(&self, agent_id: &str, device_id: &str) -> Option<bool> {
         self.runners.origin_allowed(agent_id, device_id)
     }

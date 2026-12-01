@@ -531,14 +531,17 @@ export function useProjectRuntimeEnvironment(
     buildOwner.current = owner
     setState((prev) => ({ ...prev, busy: true, error: undefined, build: undefined }))
     try {
-      let progress = await environmentBuildStart({
-        projectId: current.projectId,
-        cwd: current.executionRoot,
-        declarationPath: declaration.declaration.path,
-        declarationDigest: declaration.digest,
-        declarationBytesSha256: file.bytesSha256,
-        commitSha: current.repository.commitSha,
-      })
+      let progress = await environmentBuildStart(
+        {
+          projectId: current.projectId,
+          cwd: current.executionRoot,
+          declarationPath: declaration.declaration.path,
+          declarationDigest: declaration.digest,
+          declarationBytesSha256: file.bytesSha256,
+          commitSha: current.repository.commitSha,
+        },
+        route.transport
+      )
       owner.starting = false
       owner.jobId = progress.jobId
       if (buildOwner.current !== owner || !route.isCurrent()) {
@@ -550,10 +553,13 @@ export function useProjectRuntimeEnvironment(
         if (progress.status !== "queued" && progress.status !== "building") break
         await new Promise((resolve) => setTimeout(resolve, 1000))
         if (buildOwner.current !== owner || !route.isCurrent()) return
-        progress = await environmentBuildGet({
-          projectId: current.projectId,
-          jobId: progress.jobId,
-        })
+        progress = await environmentBuildGet(
+          {
+            projectId: current.projectId,
+            jobId: progress.jobId,
+          },
+          route.transport
+        )
         if (buildOwner.current !== owner || !route.isCurrent()) return
       }
       owner.jobId = undefined

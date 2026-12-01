@@ -677,6 +677,17 @@ impl SandboxRuntimeControl for ProviderSet {
             .await
     }
 
+    async fn cancel_task_shell(&self, operation_id: &str) -> Result<bool, SandboxSpawnError> {
+        for member in self.members.values() {
+            if let Some(runtime) = &member.runtime {
+                if runtime.cancel_task_shell(operation_id).await? {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     fn agent_origin_allowed(&self, agent_id: &str, device_id: &str) -> Option<bool> {
         let member = self.owner_of(agent_id)?;
         member
@@ -1131,6 +1142,7 @@ mod tests {
             stdin: None,
             network: cognia_exec_sandbox::types::NetworkPolicy::On,
             timeout_ms: 1000,
+            operation_id: None,
         };
 
         let result = set.exec_task_shell(request(None)).await.unwrap();

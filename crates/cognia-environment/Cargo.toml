@@ -26,11 +26,12 @@ path = "src/lib.rs"
 
 [features]
 default = ["store", "registry"]
-store = ["dep:rusqlite"]
+store = ["dep:rusqlite", "dep:cognia-core"]
 registry = ["dep:reqwest", "dep:rustls", "dep:tokio"]
 
 [dependencies]
 cognia-canonical-json = { path = "../cognia-canonical-json" }
+cognia-core = { path = "../cognia-core", features = ["sqlite"], optional = true }
 cognia-net = { path = "../cognia-net" }
 cognia-problem = { path = "../cognia-problem" }
 base64.workspace = true

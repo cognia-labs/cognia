@@ -127,6 +127,18 @@ export interface RunEnvironmentSources {
   }) => Promise<RemoteWorkspaceResult>
 }
 
+/**
+ * Whether the Host's driver status reports a reachable local Docker container
+ * driver (Wave 3 / D3.1).
+ */
+export function driverSupportsLocalContainers(status: DriverStatus | undefined | null): boolean {
+  if (!status) return false
+  if (status.providers && status.providers.length > 0) {
+    return status.providers.some((p) => !p.remote && p.id === "local" && p.reachable)
+  }
+  return status.reachable && status.driver === "docker"
+}
+
 /** A catalog that admits nothing, for a Host that could not be read. */
 function unreadableCatalog(): EnvironmentCatalogView {
   return {
@@ -220,10 +232,23 @@ export async function prepareRunEnvironment(
   // Q39: nothing selected, nothing read, nothing sent.
   if (project.runtime === undefined) return { kind: "off" }
 
+  let effectiveProject = project
+  if (
+    project.runtime.localContainer === true &&
+    project.hostRunsLocalContainers === undefined &&
+    sources.driverStatus
+  ) {
+    const status = await sources.driverStatus().catch(() => undefined)
+    effectiveProject = {
+      ...project,
+      hostRunsLocalContainers: driverSupportsLocalContainers(status),
+    }
+  }
+
   // Host eligibility is independent of catalog reachability. An explicit
   // local-container request must not turn into an unsandboxed fallback when
   // the catalog happens to be offline.
-  const eligibility = sandboxPlacementFrom({ kind: "off" }, project)
+  const eligibility = sandboxPlacementFrom({ kind: "off" }, effectiveProject)
   if (eligibility.kind === "refused") return eligibility
 
   let catalog: EnvironmentCatalogView
@@ -279,7 +304,12 @@ export async function prepareRunEnvironment(
       : {}),
   })
 
-  return placeOnTarget(sandboxPlacementFrom(resolution, project), project, request, sources)
+  return placeOnTarget(
+    sandboxPlacementFrom(resolution, effectiveProject),
+    effectiveProject,
+    request,
+    sources
+  )
 }
 
 /**

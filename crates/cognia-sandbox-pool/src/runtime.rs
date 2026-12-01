@@ -144,6 +144,9 @@ pub struct TaskShellRequest {
     /// How long the command may run once started; preparing its runtime is
     /// not charged to it.
     pub timeout_ms: u64,
+    /// Optional caller-assigned id so `cancel_task_shell` can stop this exact
+    /// exec session before its timeout expires (X8).
+    pub operation_id: Option<String>,
 }
 
 /// What one task shell command did. Output beyond
@@ -175,6 +178,14 @@ pub struct TaskShellResult {
 pub struct TaskShellRelease {
     /// The runtimes removed; one a session still uses is kept and not listed.
     pub removed: Vec<String>,
+}
+
+/// Outcome of an explicit per-exec task shell cancellation (X8).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskShellCancel {
+    /// True when a live task shell exec matched `operationId` and was signalled.
+    pub cancelled: bool,
 }
 
 /// Bytes kept per output stream of one task shell command.
@@ -357,6 +368,10 @@ pub trait SandboxRuntimeControl: Send + Sync {
         _container_ids: &[String],
     ) -> Result<Vec<String>, SandboxSpawnError> {
         Err(task_shell_unsupported())
+    }
+    /// Cancel a single in-flight task shell exec identified by `operation_id` (X8).
+    async fn cancel_task_shell(&self, _operation_id: &str) -> Result<bool, SandboxSpawnError> {
+        Ok(false)
     }
     fn agent_origin_allowed(&self, _agent_id: &str, _device_id: &str) -> Option<bool> {
         None

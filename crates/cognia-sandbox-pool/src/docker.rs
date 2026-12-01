@@ -268,6 +268,8 @@ pub struct DockerSandboxBackend {
     retained_tasks: Mutex<retained_tasks::RetainedTasks>,
     snapshot_forks: Mutex<snapshots::ForkIndex>,
     pending_tool_hosts: Mutex<HashMap<String, services::PendingToolHost>>,
+    /// Per-exec cancellation triggers keyed by `operation_id` for task shells (X8).
+    task_shell_cancels: Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>,
     own: Weak<Self>,
     /// Volumes this process has already filled. The install itself is
     /// idempotent (it records the manifest digest in a marker), so this only
@@ -312,6 +314,7 @@ impl DockerSandboxBackend {
             retained_tasks: Mutex::new(retained_tasks::RetainedTasks::default()),
             snapshot_forks: Mutex::new(snapshots::ForkIndex::default()),
             pending_tool_hosts: Mutex::new(HashMap::new()),
+            task_shell_cancels: Mutex::new(HashMap::new()),
             remote,
         })
     }
@@ -2366,7 +2369,7 @@ pub(crate) mod tests {
             .prefix("cognia-real-pool-port-fixture-")
             .tempdir()
             .unwrap();
-        cognia_task_workspace_host::host_surface::task_workspace_port_lease_subject_ensure(
+        cognia_task_workspace_host::host_surface::ensure_subject_port_lease_sync(
             serde_json::from_value(serde_json::json!(kind)).unwrap(),
             root.path().to_string_lossy().into_owned(),
             root.path().to_string_lossy().into_owned(),

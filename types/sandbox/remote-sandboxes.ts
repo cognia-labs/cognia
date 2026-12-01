@@ -103,6 +103,8 @@ export interface DesktopRemoteSandboxes {
   providers: SandboxProvidersFile
   /** Registries (and repository prefixes) project images may come from. */
   registryAllowlist: RegistryRule[]
+  /** Enable the desktop's local Docker container driver (Wave 3 / D3.1). */
+  localDockerEnabled?: boolean
 }
 
 /**

@@ -249,12 +249,22 @@ describe("createContainerExecAdapter", () => {
     })
   })
 
-  it("surfaces a failed release and dispose releases every binding", async () => {
+  it("surfaces a failed release, retains unreleased runtimes for retry (X15), and dispose releases every binding", async () => {
     const { adapter, call } = setup()
     await adapter.preflight!("ref-1", "/w", "s1")
     await adapter.execute("ref-1", payload())
     call.mockRejectedValueOnce(new Error("host gone"))
     await expect(adapter.release!("ref-1")).rejects.toThrow("host gone")
+
+    // New executes are refused while the retiring binding waits for cleanup,
+    // and retrying release() retries the container that failed earlier.
+    await expect(adapter.execute("ref-1", payload())).rejects.toMatchObject({
+      code: "runtime-released",
+    })
+    await adapter.release!("ref-1")
+    expect(
+      call.mock.calls.filter(([name]) => name === "environment_task_shell_release")
+    ).toHaveLength(2)
 
     await adapter.preflight!("ref-2", "/w", "s2")
     await adapter.execute("ref-2", payload())
@@ -263,6 +273,53 @@ describe("createContainerExecAdapter", () => {
       provider: "local",
       containerIds: ["runtime-1"],
     })
+  })
+
+  it("enforces per-call memory ceiling, writable paths, cpu timeout clamp (X7), and cancel RPC (X8)", async () => {
+    const { adapter, call, resolvePlacement } = setup()
+    resolvePlacement.mockResolvedValueOnce({
+      kind: "container",
+      spec: { specDigest: "sha256:abc", egress: { tier: "off" }, resources: { memoryMib: 1024 } },
+      isolationMandatory: true,
+    } as never)
+    await adapter.preflight!("ref-1", "/workspaces/p", "s1")
+
+    // Memory cap tighter than container's 1024 MiB is refused.
+    const base = payload()
+    await expect(
+      adapter.execute("ref-1", { ...base, request: { ...base.request, maxMemoryMb: 512 } })
+    ).rejects.toMatchObject({ code: "policy-not-attested" })
+
+    // Writable path outside workspace is refused.
+    await expect(
+      adapter.execute("ref-1", { ...base, request: { ...base.request, writable: ["/etc"] } })
+    ).rejects.toMatchObject({ code: "policy-not-attested" })
+
+    // maxCpuSeconds clamps command timeout and AbortSignal fires environment_task_shell_cancel.
+    const controller = new AbortController()
+    let finish!: (value: TaskShellResultWire) => void
+    call.mockImplementationOnce(
+      () => new Promise((resolve) => (finish = resolve as never)) as never
+    )
+    const pending = adapter.execute("ref-1", {
+      ...base,
+      command: { ...base.command, timeout: 120 },
+      request: { ...base.request, maxMemoryMb: 2048, maxCpuSeconds: 10 },
+      signal: controller.signal,
+    } as never)
+    const execCall = call.mock.calls.find(([cmd]) => cmd === "environment_task_shell_exec")
+    expect(execCall?.[1]).toEqual(
+      expect.objectContaining({
+        timeoutMs: 10_000,
+        operationId: expect.any(String),
+      })
+    )
+    controller.abort()
+    expect(call).toHaveBeenCalledWith("environment_task_shell_cancel", {
+      operationId: execCall?.[1].operationId,
+    })
+    finish(wire())
+    await pending
   })
 })
 
@@ -282,6 +339,22 @@ describe("getContainerExec", () => {
       expect(getContainerExec()).toBe(adapter)
     } finally {
       delete globals.__COGNIA_HEADLESS__
+    }
+  })
+
+  it("is an adapter on a Desktop Tauri shell (D3.2)", () => {
+    __setContainerExecForTesting(undefined)
+    const globals = globalThis as Record<string, unknown>
+    const prevWindow = globals.window
+    globals.window = { __TAURI_INTERNALS__: {} }
+    try {
+      const adapter = getContainerExec()
+      expect(adapter).not.toBeNull()
+      expect(getContainerExec()).toBe(adapter)
+    } finally {
+      if (prevWindow === undefined) delete globals.window
+      else globals.window = prevWindow
+      __setContainerExecForTesting(undefined)
     }
   })
 })

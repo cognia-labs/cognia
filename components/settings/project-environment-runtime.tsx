@@ -58,6 +58,7 @@ import {
 import { Switch } from "@/components/ui/switch"
 import { ProjectEnvironmentRuntimeDeclaration } from "@/components/settings/project-environment-runtime-declaration"
 import { ProjectEnvironmentRuntimeTrace } from "@/components/settings/project-environment-runtime-trace"
+import { driverSupportsLocalContainers } from "@/lib/sandbox/run-environment"
 import { SandboxManagementPanels } from "@/components/settings/sandbox-management-panels"
 import {
   defaultRuntimeSelection,
@@ -557,28 +558,59 @@ export function ProjectEnvironmentRuntime({
                   </label>
                 ))
               : null}
-            <p className="text-[11px] text-amber-700 dark:text-amber-400" data-dormant="egress">
-              {t("egressNotEnforced")}
-            </p>
+            {driver?.reachable ? (
+              <p
+                className="text-[11px] text-muted-foreground"
+                data-testid="runtime-egress-enforced"
+              >
+                {t("egressEnforced")}
+              </p>
+            ) : (
+              <p className="text-[11px] text-amber-700 dark:text-amber-400" data-dormant="egress">
+                {t("egressNotEnforced")}
+              </p>
+            )}
           </div>
 
-          <Toggle
-            id={`${environment.id}-runtime-sidecar`}
-            label={t("sidecar")}
-            hint={t("sidecarDormant")}
-            dormant="sidecar"
-            checked={draft.browserSidecar === true}
-            onChange={(checked) => update({ browserSidecar: checked || undefined })}
-          />
+          {/* Dormant toggle cleanup (Wave 3 / D3.1): hide browserSidecar unless already enabled on a legacy project so users can turn it off without seeing a dead switch by default. */}
+          {draft.browserSidecar === true ? (
+            <Toggle
+              id={`${environment.id}-runtime-sidecar`}
+              label={t("sidecar")}
+              hint={t("sidecarDormant")}
+              dormant="sidecar"
+              checked
+              onChange={(checked) => update({ browserSidecar: checked || undefined })}
+            />
+          ) : null}
 
-          <Toggle
-            id={`${environment.id}-runtime-local`}
-            label={t("localContainer")}
-            hint={t("localContainerDormant")}
-            dormant="local-container"
-            checked={draft.localContainer === true}
-            onChange={(checked) => update({ localContainer: checked || undefined })}
-          />
+          {driverSupportsLocalContainers(driver) ? (
+            <div
+              className="flex items-start justify-between gap-3 @xl/environment-card:col-span-2"
+              data-testid="runtime-local-container-live"
+            >
+              <div className="min-w-0">
+                <Label htmlFor={`${environment.id}-runtime-local`} className="text-xs">
+                  {t("localContainer")}
+                </Label>
+                <p className="text-[11px] text-muted-foreground">{t("localContainerLive")}</p>
+              </div>
+              <Switch
+                id={`${environment.id}-runtime-local`}
+                checked={draft.localContainer === true}
+                onCheckedChange={(checked) => update({ localContainer: checked || undefined })}
+              />
+            </div>
+          ) : (
+            <Toggle
+              id={`${environment.id}-runtime-local`}
+              label={t("localContainer")}
+              hint={t("localContainerDormant")}
+              dormant="local-container"
+              checked={draft.localContainer === true}
+              onChange={(checked) => update({ localContainer: checked || undefined })}
+            />
+          )}
 
           {/* Live, unlike the dormant toggles above: an always-on Host reads it
               for every dispatched turn (ADR-0224 A8). */}

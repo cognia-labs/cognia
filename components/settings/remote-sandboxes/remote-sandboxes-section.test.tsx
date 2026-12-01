@@ -319,5 +319,34 @@ describe("RemoteSandboxesSection", () => {
       expect(screen.queryByTestId("remote-sandbox-live-e2b")).not.toBeInTheDocument()
       expect(screen.getByTestId("remote-sandboxes-running-unreadable")).toHaveTextContent("timeout")
     })
+
+    it("renders the desktop local Docker toggle and live local driver status (D3.1)", () => {
+      hookState = {
+        status: "ready",
+        view: {
+          ...withProviders([e2b("e2b")]),
+          settings: { ...withProviders([e2b("e2b")]).settings, localDockerEnabled: true },
+        },
+        running: {
+          kind: "providers",
+          providers: [
+            {
+              id: "local",
+              driver: "docker",
+              remote: false,
+              isDefault: false,
+              reachable: true,
+              availableTiers: ["container"],
+            },
+          ],
+        },
+        busy: false,
+      }
+      render(<RemoteSandboxesSection />)
+      expect(screen.getByTestId("desktop-local-docker-toggle")).toBeChecked()
+      expect(screen.getByTestId("desktop-local-docker-status")).toHaveTextContent(
+        en.localDocker.reachable
+      )
+    })
   })
 })

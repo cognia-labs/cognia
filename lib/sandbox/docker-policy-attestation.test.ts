@@ -65,13 +65,19 @@ describe("attestDockerPolicy", () => {
     expect(result.failures).toEqual(expect.arrayContaining(["cpu-not-capped", "memory-not-capped"]))
   })
 
-  it("attests ceilings the container was built with", () => {
+  it("attests ceilings at or below the requested memory limit and refuses broader containers (X14)", () => {
     expect(
       attestDockerPolicy(
-        config({ cpus: "1.5", memoryMb: 2048 }),
+        config({ cpus: "1.5", memoryMb: 512 }),
         request({ maxCpuSeconds: 30, maxMemoryMb: 512 })
       ).attested
     ).toBe(true)
+    const tooLarge = attestDockerPolicy(
+      config({ cpus: "1.5", memoryMb: 2048 }),
+      request({ maxCpuSeconds: 30, maxMemoryMb: 512 })
+    )
+    expect(tooLarge.attested).toBe(false)
+    expect(tooLarge.failures).toEqual(["memory-exceeds-limit"])
   })
 
   it("treats a zero ceiling as no ceiling", () => {
@@ -161,9 +167,15 @@ describe("attestManagedPolicy", () => {
     expect(attestManagedPolicy({}, request({ network: "on" })).attested).toBe(true)
   })
 
-  it("attests requested caps only when the corresponding fixed VM ceiling is known", () => {
-    const caps = request({ maxCpuSeconds: 1, maxMemoryMb: 1 })
+  it("attests requested caps only when the corresponding fixed VM ceiling is known and within limit (X14)", () => {
+    const caps = request({ maxCpuSeconds: 1, maxMemoryMb: 2048 })
     expect(attestManagedPolicy({ cpuCount: 2, memoryMb: 2048 }, caps).attested).toBe(true)
+    expect(
+      attestManagedPolicy(
+        { cpuCount: 2, memoryMb: 4096 },
+        request({ maxCpuSeconds: 1, maxMemoryMb: 2048 })
+      ).failures
+    ).toEqual(["memory-exceeds-limit"])
     expect(attestManagedPolicy({ cpuCount: 2 }, caps).failures).toEqual(["memory-not-capped"])
     expect(attestManagedPolicy({ memoryMb: 2048 }, caps).failures).toEqual(["cpu-not-capped"])
     for (const value of [undefined, 0, -1, NaN, Infinity]) {

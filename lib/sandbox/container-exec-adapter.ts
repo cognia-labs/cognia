@@ -27,8 +27,9 @@ import {
   type MicrovmResult,
   type SandboxRuntimeRef,
 } from "@cognia/plugin-sdk/api/sandbox"
-import { isHeadlessHost } from "@/lib/platform/detect"
+import { isHeadlessHost, isTauri } from "@/lib/platform/detect"
 import type { SandboxPlacement } from "@/types/sandbox/environment-spec"
+import { isPathUnderRoot } from "./policy-bridge"
 
 /** The default command timeout when a tool call names none, in seconds. */
 export const CONTAINER_DEFAULT_TIMEOUT_SECONDS = 120
@@ -58,6 +59,8 @@ interface Binding {
   placement: SandboxPlacement
   workspaceRoot: string
   owner: string
+  /** Set once `release()` begins so new commands cannot use a retiring binding while failed provider releases stay retryable (X15). */
+  released: boolean
   /** Runtimes this generation ran in, by provider, for its release. */
   runtimes: Map<string, Set<string>>
 }
@@ -70,24 +73,51 @@ function egressTier(placement: SandboxPlacement): unknown {
   return egress?.tier
 }
 
+function admittedMemoryMib(placement: SandboxPlacement): number | null {
+  const spec = placement.spec as
+    | {
+        resources?: { memoryMib?: unknown }
+        sizeClass?: { memoryMib?: unknown }
+      }
+    | undefined
+  const raw = spec?.resources?.memoryMib ?? spec?.sizeClass?.memoryMib
+  return typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? raw : null
+}
+
+function createOperationId(): string {
+  if (typeof globalThis.crypto?.randomUUID === "function") {
+    return globalThis.crypto.randomUUID()
+  }
+  return `task-shell-${Date.now()}-${Math.random().toString(16).slice(2)}`
+}
+
 export function createContainerExecAdapter(deps: ContainerExecDeps): MicrovmExecAdapter {
   const bindings = new Map<SandboxRuntimeRef, Binding>()
 
   const release = async (ref: SandboxRuntimeRef): Promise<void> => {
     const binding = bindings.get(ref)
-    bindings.delete(ref)
     if (!binding) return
+    binding.released = true
     const failures: unknown[] = []
-    for (const [provider, ids] of binding.runtimes) {
-      if (ids.size === 0) continue
+    for (const [provider, ids] of [...binding.runtimes.entries()]) {
+      if (ids.size === 0) {
+        binding.runtimes.delete(provider)
+        continue
+      }
       try {
         await deps.call("environment_task_shell_release", {
           provider,
           containerIds: [...ids],
         })
+        // Only remove after the Host confirms release so retrying `release(ref)`
+        // after a transient transport error retries the remaining containers (X15).
+        binding.runtimes.delete(provider)
       } catch (error) {
         failures.push(error)
       }
+    }
+    if (binding.runtimes.size === 0) {
+      bindings.delete(ref)
     }
     if (failures.length === 1) throw failures[0]
     if (failures.length > 1) {
@@ -98,7 +128,7 @@ export function createContainerExecAdapter(deps: ContainerExecDeps): MicrovmExec
   return {
     enforcesNetworkOff(ref) {
       const binding = bindings.get(ref)
-      return !!binding && egressTier(binding.placement) === "off"
+      return !!binding && !binding.released && egressTier(binding.placement) === "off"
     },
     async preflight(ref, workspaceRoot, ownerGroup) {
       if (!workspaceRoot) {
@@ -118,13 +148,17 @@ export function createContainerExecAdapter(deps: ContainerExecDeps): MicrovmExec
         placement,
         workspaceRoot,
         owner: `session:${ownerGroup}`,
+        released: false,
         runtimes: new Map(),
       })
     },
 
-    async execute(ref, payload: MicrovmExecPayload): Promise<MicrovmResult> {
+    async execute(
+      ref,
+      payload: MicrovmExecPayload & { signal?: AbortSignal }
+    ): Promise<MicrovmResult> {
       const binding = bindings.get(ref)
-      if (!binding) {
+      if (!binding || binding.released) {
         throw new SandboxRuntimeError(
           "runtime-released",
           "The container placement for this session is gone; the command was not run."
@@ -132,7 +166,8 @@ export function createContainerExecAdapter(deps: ContainerExecDeps): MicrovmExec
       }
       const { command } = payload
       const tier = egressTier(binding.placement)
-      const { network, networkHosts } = payload.request
+      const { network, networkHosts, maxMemoryMb, maxCpuSeconds, writable, targetFiles } =
+        payload.request
       const requiresOffline = network === "off" || (network === "allowlist" && !networkHosts.length)
       if (
         (requiresOffline && tier !== "off") ||
@@ -143,32 +178,73 @@ export function createContainerExecAdapter(deps: ContainerExecDeps): MicrovmExec
           "The project container's egress policy is broader than this command allows."
         )
       }
-      const seconds = command.timeout > 0 ? command.timeout : CONTAINER_DEFAULT_TIMEOUT_SECONDS
-      const result = await deps.call<TaskShellResultWire>("environment_task_shell_exec", {
-        placement: binding.placement,
-        owner: binding.owner,
-        workspaceRoot: binding.workspaceRoot,
-        cwd: command.cwd || binding.workspaceRoot,
-        argv: command.argv,
-        env: command.env ?? {},
-        ...(command.stdin != null ? { stdin: command.stdin } : {}),
-        timeoutMs: Math.max(1, Math.round(seconds * 1000)),
-        network: requiresOffline
-          ? { kind: "off" }
-          : network === "allowlist"
-            ? { kind: network, hosts: networkHosts }
-            : { kind: network },
-      })
+      // X7: Enforce per-call memory ceiling and workspace root confinement rather
+      // than silently dropping them when dispatching into a container.
+      if ((maxMemoryMb ?? 0) > 0) {
+        const containerMemory = admittedMemoryMib(binding.placement)
+        if (containerMemory === null || containerMemory > maxMemoryMb) {
+          throw new MicrovmAdapterError(
+            "policy-not-attested",
+            `The project container cannot attest a ${maxMemoryMb} MiB memory ceiling.`
+          )
+        }
+      }
+      const checkedPaths = [...(writable ?? []), ...(targetFiles ?? [])]
+      if (checkedPaths.some((path) => !isPathUnderRoot(path, binding.workspaceRoot, "linux"))) {
+        throw new MicrovmAdapterError(
+          "policy-not-attested",
+          "The command requested writable or target paths outside the container workspace."
+        )
+      }
+      if (payload.signal?.aborted) {
+        throw new SandboxRuntimeError("runtime-released", "The container command was cancelled.")
+      }
+      const baseSeconds = command.timeout > 0 ? command.timeout : CONTAINER_DEFAULT_TIMEOUT_SECONDS
+      const seconds = (maxCpuSeconds ?? 0) > 0 ? Math.min(baseSeconds, maxCpuSeconds) : baseSeconds
+      const operationId = payload.signal ? createOperationId() : undefined
+      let cancelSent = false
+      const sendCancel = () => {
+        if (!operationId || cancelSent) return
+        cancelSent = true
+        void deps.call("environment_task_shell_cancel", { operationId }).catch(() => undefined)
+      }
+      payload.signal?.addEventListener("abort", sendCancel, { once: true })
+      let result: TaskShellResultWire
+      try {
+        result = await deps.call<TaskShellResultWire>("environment_task_shell_exec", {
+          placement: binding.placement,
+          owner: binding.owner,
+          workspaceRoot: binding.workspaceRoot,
+          cwd: command.cwd || binding.workspaceRoot,
+          argv: command.argv,
+          env: command.env ?? {},
+          ...(command.stdin != null ? { stdin: command.stdin } : {}),
+          ...(operationId ? { operationId } : {}),
+          timeoutMs: Math.max(1, Math.round(seconds * 1000)),
+          network: requiresOffline
+            ? { kind: "off" }
+            : network === "allowlist"
+              ? { kind: network, hosts: networkHosts }
+              : { kind: network },
+        })
+      } finally {
+        payload.signal?.removeEventListener("abort", sendCancel)
+      }
       // Recorded even for a generation released meanwhile: the release below
       // ran before this answer, so a runtime first seen now is released now.
       const runtimes = binding.runtimes.get(result.provider) ?? new Set<string>()
       runtimes.add(result.containerId)
       binding.runtimes.set(result.provider, runtimes)
-      if (!bindings.has(ref)) {
+      if (binding.released || !bindings.has(ref)) {
         void deps
           .call("environment_task_shell_release", {
             provider: result.provider,
             containerIds: [result.containerId],
+          })
+          .then(() => {
+            runtimes.delete(result.containerId)
+            if (runtimes.size === 0) binding.runtimes.delete(result.provider)
+            if (binding.runtimes.size === 0) bindings.delete(ref)
           })
           .catch(() => undefined)
       }
@@ -184,6 +260,9 @@ export function createContainerExecAdapter(deps: ContainerExecDeps): MicrovmExec
           networkEnforced: tier === "off",
           backend: `container:${result.tier}`,
           platform: "linux",
+          ...(admittedMemoryMib(binding.placement) != null
+            ? { maxMemoryMb: admittedMemoryMib(binding.placement) }
+            : {}),
         },
       }
     },
@@ -200,24 +279,26 @@ export function createContainerExecAdapter(deps: ContainerExecDeps): MicrovmExec
 let containerExec: MicrovmExecAdapter | null | undefined
 
 /**
- * The container adapter on a headless Host, else null. Created on first use;
- * the transport and the placement resolver load only when a command runs.
+ * The container adapter on a headless Host or Desktop Tauri shell (D3.2), else
+ * null. Created on first use; the transport and the placement resolver load
+ * only when a command runs.
  */
 export function getContainerExec(): MicrovmExecAdapter | null {
   if (containerExec !== undefined) return containerExec
-  containerExec = isHeadlessHost()
-    ? createContainerExecAdapter({
-        call: async (command, args) => {
-          const { transport } = await import("@/lib/tauri")
-          return transport.call(command, args)
-        },
-        resolvePlacement: async (input) => {
-          const { defaultTaskShellPlacementSources, resolveTaskShellPlacement } =
-            await import("./task-shell-placement")
-          return resolveTaskShellPlacement(input, defaultTaskShellPlacementSources())
-        },
-      })
-    : null
+  containerExec =
+    isHeadlessHost() || isTauri()
+      ? createContainerExecAdapter({
+          call: async (command, args) => {
+            const { transport } = await import("@/lib/tauri")
+            return transport.call(command, args)
+          },
+          resolvePlacement: async (input) => {
+            const { defaultTaskShellPlacementSources, resolveTaskShellPlacement } =
+              await import("./task-shell-placement")
+            return resolveTaskShellPlacement(input, defaultTaskShellPlacementSources())
+          },
+        })
+      : null
   return containerExec
 }
 

@@ -14,6 +14,12 @@
 
 export const LOCAL_ENVIRONMENT_COMMAND = "environment_local_call"
 
+export const LOCAL_TASK_SHELL_COMMANDS: ReadonlySet<string> = new Set([
+  "environment_task_shell_exec",
+  "environment_task_shell_release",
+  "environment_task_shell_cancel",
+])
+
 export const LOCAL_ENVIRONMENT_COMMANDS: ReadonlySet<string> = new Set([
   "environment_delivery_list",
   "environment_catalog_list",
@@ -36,6 +42,7 @@ export const LOCAL_ENVIRONMENT_COMMANDS: ReadonlySet<string> = new Set([
   "environment_probe_get",
   "environment_driver_status",
   "environment_image_inspect",
+  ...LOCAL_TASK_SHELL_COMMANDS,
 ])
 
 /** The local invoke a desktop sends for `name`: itself, or the environment dispatcher. */

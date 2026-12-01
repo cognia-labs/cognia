@@ -499,7 +499,8 @@ describe("build-backed declarations", () => {
         declarationBytesSha256: "b".repeat(64),
         declarationDigest: record.declarationDigest,
         commitSha: "c".repeat(40),
-      })
+      }),
+      expect.objectContaining({ call: expect.any(Function) })
     )
     await act(() => result.current.approve())
     expect(client.environmentApprovalApprove).toHaveBeenCalledWith(

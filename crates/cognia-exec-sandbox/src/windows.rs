@@ -33,6 +33,214 @@ pub struct WindowsSandboxBackend {
     // cwd, PATH, environment or user-writable marker override.
     #[cfg(test)]
     install_dir: Option<PathBuf>,
+    #[cfg(test)]
+    wsl_bwrap_override: Option<bool>,
+}
+
+/// Translate an absolute Windows path (e.g. `C:\Users\alice\repo`) or already
+/// POSIX WSL path (`/mnt/c/...`) into a safe WSL2 mount path.
+///
+/// Strictly fails closed on UNC paths (`\\server\share`), relative paths,
+/// control characters, NUL bytes, or `..` parent traversal segments.
+pub fn windows_path_to_wsl(path: &Path) -> Result<String, SandboxError> {
+    let raw = path.to_str().ok_or_else(|| SandboxError::InvalidPolicy {
+        reason: "non-UTF-8 path cannot be mapped into WSL2 bwrap".into(),
+    })?;
+    if raw.is_empty()
+        || raw
+            .bytes()
+            .any(|b| b == 0 || b == b'\n' || b == b'\r' || b < 0x20)
+    {
+        return Err(SandboxError::InvalidPolicy {
+            reason: "control characters are forbidden in WSL2 bwrap paths".into(),
+        });
+    }
+    if raw.starts_with(r"\\") || raw.starts_with("//") {
+        return Err(SandboxError::InvalidPolicy {
+            reason: format!("UNC path '{raw}' is not allowed in WSL2 bwrap"),
+        });
+    }
+    let normalized = raw.replace('\\', "/");
+    let parts: Vec<&str> = normalized.split('/').collect();
+    if parts.iter().any(|segment| *segment == "..") {
+        return Err(SandboxError::InvalidPolicy {
+            reason: format!("parent traversal '..' is forbidden in WSL2 bwrap path '{raw}'"),
+        });
+    }
+    let bytes = normalized.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        if bytes.len() > 2 && bytes[2] != b'/' {
+            return Err(SandboxError::InvalidPolicy {
+                reason: format!("drive-relative Windows path '{raw}' is forbidden in WSL2 bwrap"),
+            });
+        }
+        let drive = (bytes[0] as char).to_ascii_lowercase();
+        let rest = normalized[2..].trim_start_matches('/');
+        if rest.is_empty() {
+            return Ok(format!("/mnt/{drive}"));
+        }
+        let cleaned: Vec<&str> = rest
+            .split('/')
+            .filter(|s| !s.is_empty() && *s != ".")
+            .collect();
+        return Ok(if cleaned.is_empty() {
+            format!("/mnt/{drive}")
+        } else {
+            format!("/mnt/{drive}/{}", cleaned.join("/"))
+        });
+    }
+    if normalized.starts_with('/') {
+        let cleaned: Vec<&str> = normalized
+            .split('/')
+            .filter(|s| !s.is_empty() && *s != ".")
+            .collect();
+        return Ok(format!("/{}", cleaned.join("/")));
+    }
+    Err(SandboxError::InvalidPolicy {
+        reason: format!("relative path '{raw}' cannot be mapped into WSL2 bwrap"),
+    })
+}
+
+/// Build the `wsl.exe` argument list that runs `command` inside WSL2 `bwrap`
+/// with strict mount isolation and optional `--unshare-net` (Wave 3 / D3.3).
+///
+/// Fails closed on `NetworkPolicy::Allowlist` (WSL2 `bwrap` has no Windows
+/// host egress proxy bridge yet; use local Docker for allowlists).
+pub fn build_wsl_bwrap_args(
+    command: &SandboxCommand,
+    policy: &SandboxPolicy,
+    filesystem: &FilesystemPlan,
+) -> Result<Vec<String>, SandboxError> {
+    let network = network_request(policy);
+    if network == "allowlist" {
+        return Err(unavailable(
+            "windows_wsl2_bwrap_allowlist_unenforced: WSL2 bwrap enforces network Off or On only; use local Docker for egress allowlists",
+        ));
+    }
+    if command.argv.is_empty() {
+        return Err(SandboxError::InvalidPolicy {
+            reason: "empty argv".into(),
+        });
+    }
+    let mut args = vec![
+        "--exec".to_string(),
+        "bwrap".to_string(),
+        "--unshare-pid".to_string(),
+        "--die-with-parent".to_string(),
+        "--new-session".to_string(),
+        "--proc".to_string(),
+        "/proc".to_string(),
+        "--dev".to_string(),
+        "/dev".to_string(),
+        "--tmpfs".to_string(),
+        "/tmp".to_string(),
+        "--ro-bind".to_string(),
+        "/usr".to_string(),
+        "/usr".to_string(),
+        "--ro-bind".to_string(),
+        "/bin".to_string(),
+        "/bin".to_string(),
+        "--ro-bind-try".to_string(),
+        "/lib".to_string(),
+        "/lib".to_string(),
+        "--ro-bind-try".to_string(),
+        "/lib64".to_string(),
+        "/lib64".to_string(),
+        "--ro-bind".to_string(),
+        "/etc".to_string(),
+        "/etc".to_string(),
+    ];
+    if network == "off" {
+        args.push("--unshare-net".to_string());
+    }
+    for root in &filesystem.readable_trees {
+        let wsl = windows_path_to_wsl(Path::new(root))?;
+        args.push("--ro-bind".to_string());
+        args.push(wsl.clone());
+        args.push(wsl);
+    }
+    for root in &filesystem.writable_trees {
+        let wsl = windows_path_to_wsl(Path::new(root))?;
+        args.push("--bind".to_string());
+        args.push(wsl.clone());
+        args.push(wsl);
+    }
+    for file in &filesystem.writable_files {
+        let wsl = windows_path_to_wsl(Path::new(file))?;
+        args.push("--bind".to_string());
+        args.push(wsl.clone());
+        args.push(wsl);
+    }
+    if !filesystem.private_scratch.is_empty() {
+        let wsl_scratch = windows_path_to_wsl(Path::new(&filesystem.private_scratch))?;
+        args.push("--bind".to_string());
+        args.push(wsl_scratch.clone());
+        args.push(wsl_scratch);
+    }
+    // Re-deny protected credential/VCS paths inside bound trees.
+    for denied in &filesystem.deny_read {
+        if let Ok(wsl) = windows_path_to_wsl(Path::new(denied)) {
+            args.push("--tmpfs".to_string());
+            args.push(wsl);
+        }
+    }
+    let wsl_cwd = windows_path_to_wsl(&command.cwd)?;
+    args.push("--chdir".to_string());
+    args.push(wsl_cwd);
+    args.push("--clearenv".to_string());
+    args.push("--setenv".to_string());
+    args.push("PATH".to_string());
+    args.push("/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".to_string());
+    for (key, value) in &command.env {
+        if key.is_empty() || key.contains('=') || key.contains('\0') || value.contains('\0') {
+            continue;
+        }
+        args.push("--setenv".to_string());
+        args.push(key.clone());
+        args.push(value.clone());
+    }
+    args.push("--".to_string());
+    args.extend(command.argv.iter().cloned());
+    Ok(args)
+}
+
+#[cfg(windows)]
+fn probe_wsl_bwrap_live() -> Result<String, String> {
+    let output = std::process::Command::new("wsl.exe")
+        .args(["--exec", "bwrap", "--version"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| format!("wsl.exe unavailable: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "wsl.exe bwrap unavailable: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+#[cfg(not(windows))]
+fn probe_wsl_bwrap_live() -> Result<String, String> {
+    Err("wsl2 bwrap is only probed on Windows hosts".into())
+}
+
+#[cfg(windows)]
+pub fn probe_windows_docker_available() -> bool {
+    std::process::Command::new("docker")
+        .args(["info", "--format", "{{.ServerVersion}}"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+#[cfg(not(windows))]
+pub fn probe_windows_docker_available() -> bool {
+    false
 }
 
 impl WindowsSandboxBackend {
@@ -55,6 +263,92 @@ impl WindowsSandboxBackend {
     fn capabilities(&self) -> Result<WindowsCapabilities, SandboxError> {
         let runner = self.runner_path()?;
         cached_capabilities(&runner, probe_capabilities).map_err(unavailable)
+    }
+
+    fn wsl_bwrap_available(&self) -> bool {
+        #[cfg(test)]
+        if let Some(flag) = self.wsl_bwrap_override {
+            return flag;
+        }
+        probe_wsl_bwrap_live().is_ok()
+    }
+
+    async fn run_via_wsl_bwrap(
+        &self,
+        command: &SandboxCommand,
+        policy: &SandboxPolicy,
+        filesystem: &FilesystemPlan,
+    ) -> Result<SandboxResult, SandboxError> {
+        let args = build_wsl_bwrap_args(command, policy, filesystem)?;
+        let started = Instant::now();
+        let host_timeout = if command.timeout.is_zero() {
+            300
+        } else {
+            command.timeout.as_secs()
+        };
+        let mut child = Command::new("wsl.exe")
+            .args(&args)
+            .kill_on_drop(true)
+            .stdin(if command.stdin.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| SandboxError::BackendFailed {
+                reason: format!("spawn wsl.exe bwrap: {e}"),
+            })?;
+        let stdin_payload = command.stdin.clone();
+        let operation = async {
+            if let Some(payload) = stdin_payload {
+                if let Some(mut stdin) = child.stdin.take() {
+                    stdin.write_all(&payload).await?;
+                    stdin.shutdown().await?;
+                }
+            }
+            child.wait_with_output().await
+        };
+        let output = timeout(Duration::from_secs(host_timeout), operation)
+            .await
+            .map_err(|_| SandboxError::Timeout {
+                seconds: host_timeout,
+            })?
+            .map_err(|e| SandboxError::BackendFailed {
+                reason: format!("wsl2 bwrap wait failed: {e}"),
+            })?;
+        let (stdout, stdout_truncated) = crate::output::truncate_utf8(
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            crate::output::MAX_OUTPUT_BYTES,
+            false,
+        );
+        let (stderr, stderr_truncated) = crate::output::truncate_utf8(
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+            crate::output::MAX_OUTPUT_BYTES,
+            false,
+        );
+        let network = match policy {
+            SandboxPolicy::Bash {
+                network: NetworkPolicy::Off,
+                ..
+            } => NetworkReport {
+                requested: Some(NetworkPolicy::Off),
+                effective: Some(NetworkPolicy::Off),
+                mechanism: Some("wsl2-bwrap-unshare-net".into()),
+            },
+            _ => network_report(policy),
+        };
+        Ok(SandboxResult {
+            network,
+            exit_code: output.status.code().unwrap_or(-1),
+            stdout,
+            stderr,
+            duration: started.elapsed(),
+            timed_out: false,
+            stdout_truncated,
+            stderr_truncated,
+        })
     }
 }
 
@@ -358,8 +652,6 @@ impl SandboxedExec for WindowsSandboxBackend {
         mut command: SandboxCommand,
         policy: SandboxPolicy,
     ) -> Result<SandboxResult, SandboxError> {
-        let runner = self.runner_path()?;
-        let capabilities = self.capabilities()?;
         crate::env::filter_env(&mut command.env);
         // Reserve a private per-run scratch path; it is never interpreted as
         // permission to ignore the policy's explicit filesystem roots.
@@ -377,6 +669,24 @@ impl SandboxedExec for WindowsSandboxBackend {
         }
         let filesystem =
             FilesystemPlan::from_policy(&policy, &home, &runtime_reads, scratch.path())?;
+        // Prefer WSL2 bwrap when available and filesystem roots or network-off
+        // isolation are requested (D3.3). Otherwise fail closed if neither
+        // WSL2 bwrap nor a capable Windows runner can enforce the policy.
+        let needs_wsl_confinement =
+            filesystem.has_roots() || matches!(network_request(&policy), "off" | "allowlist");
+        if needs_wsl_confinement && self.wsl_bwrap_available() {
+            return self.run_via_wsl_bwrap(&command, &policy, &filesystem).await;
+        }
+        let runner = match self.runner_path() {
+            Ok(path) => path,
+            Err(err) => {
+                if self.wsl_bwrap_available() {
+                    return self.run_via_wsl_bwrap(&command, &policy, &filesystem).await;
+                }
+                return Err(err);
+            }
+        };
+        let capabilities = self.capabilities()?;
         admit(&capabilities, &filesystem, network_request(&policy))?;
         if command.stdin.is_some() {
             return Err(unavailable(
@@ -469,15 +779,32 @@ impl SandboxedExec for WindowsSandboxBackend {
     }
 
     fn is_available(&self) -> bool {
-        self.runner_path().is_ok()
+        self.wsl_bwrap_available() || self.runner_path().is_ok()
     }
 
     async fn first_time_setup(&self) -> Result<(), SandboxError> {
+        if self.wsl_bwrap_available() {
+            return Ok(());
+        }
         self.capabilities().map(|_| ())
     }
 
     fn health(&self) -> SandboxHealth {
+        if self.wsl_bwrap_available() {
+            return SandboxHealth {
+                available: true,
+                backend: "windows-wsl2-bwrap".into(),
+                version: env!("CARGO_PKG_VERSION").into(),
+                last_error: String::new(),
+                windows_capabilities: self.capabilities().ok(),
+            };
+        }
         let capabilities = self.capabilities();
+        let docker_hint = if probe_windows_docker_available() {
+            " (local Docker detected: enable local Docker container sandboxes for isolated execution, or install WSL2 + bwrap)"
+        } else {
+            " (fail-closed: install Docker Desktop or WSL2 + bwrap for Windows sandbox confinement)"
+        };
         SandboxHealth {
             available: capabilities.is_ok(),
             backend: "windows-cognia-sandbox".into(),
@@ -485,22 +812,33 @@ impl SandboxedExec for WindowsSandboxBackend {
             last_error: capabilities
                 .as_ref()
                 .err()
-                .map(ToString::to_string)
+                .map(|e| format!("{e}{docker_hint}"))
                 .unwrap_or_default(),
             windows_capabilities: capabilities.ok(),
         }
     }
 
     async fn probe_confinement(&self) -> crate::types::ProbeReport {
+        if self.wsl_bwrap_available() {
+            return crate::types::ProbeReport {
+                backend: "windows-wsl2-bwrap".into(),
+                confined: true,
+                detail: "confined via WSL2 bubblewrap (mount + PID + --unshare-net; egress allowlists require local Docker)".into(),
+                network_allowlist: NetworkAllowlistProbe {
+                    state: NetworkAllowlistState::Unavailable,
+                    detail: "windows_wsl2_bwrap_allowlist_unenforced: use local Docker for egress allowlists".into(),
+                },
+            };
+        }
         // No target is needed to demonstrate a known capability refusal.
         // Keep this distinct from a crashed runner in the active health UI.
         let detail = match self.capabilities() {
             Ok(capabilities) if !capabilities.filesystem_enforcement => {
-                "not confined: windows_filesystem_roots_unenforced; filesystem enforcement is inert"
+                "not confined: windows_filesystem_roots_unenforced; filesystem enforcement is inert (enable local Docker or install WSL2 + bwrap)"
                     .into()
             }
-            Ok(_) => "not confined: windows_network_unenforced; network Off is unavailable".into(),
-            Err(error) => format!("not confined: {error}"),
+            Ok(_) => "not confined: windows_network_unenforced; network Off is unavailable (enable local Docker or install WSL2 + bwrap)".into(),
+            Err(error) => format!("not confined: {error} (fail-closed: enable local Docker or install WSL2 + bwrap)"),
         };
         crate::types::ProbeReport {
             backend: "windows-cognia-sandbox".into(),
@@ -737,6 +1075,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let backend = WindowsSandboxBackend {
             install_dir: Some(dir.path().to_path_buf()),
+            wsl_bwrap_override: Some(false),
         };
         assert!(!backend.is_available());
         assert!(!backend.health().available);
@@ -768,6 +1107,7 @@ printf '%s' '{{"exit_code":0,"stdout":"ok","stderr":"","duration_ms":1,"timed_ou
         std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o700)).unwrap();
         let backend = WindowsSandboxBackend {
             install_dir: Some(install.path().to_path_buf()),
+            wsl_bwrap_override: Some(false),
         };
         let command = SandboxCommand {
             argv: vec!["ignored-by-fixture".into()],
@@ -790,10 +1130,11 @@ printf '%s' '{{"exit_code":0,"stdout":"ok","stderr":"","duration_ms":1,"timed_ou
                 hosts: vec!["example.com".into()],
             }),
         ] {
-            assert!(matches!(
-                backend.run(command.clone(), refused).await,
-                Err(SandboxError::Unavailable { .. })
-            ));
+            let outcome = backend.run(command.clone(), refused).await;
+            assert!(
+                matches!(outcome, Err(SandboxError::Unavailable { .. })),
+                "expected Unavailable, got {outcome:?}"
+            );
             assert!(!install.path().join("request.json").exists());
         }
         let probe = backend.probe_confinement().await;
@@ -813,5 +1154,92 @@ printf '%s' '{{"exit_code":0,"stdout":"ok","stderr":"","duration_ms":1,"timed_ou
                 .unwrap();
         assert_eq!(request["protocol"], 2);
         assert_eq!(request["request"]["env"]["SECRET_FOR_TEST"], "stdin-only");
+    }
+
+    #[test]
+    fn windows_path_to_wsl_translates_drives_and_refuses_unsafe_paths() {
+        assert_eq!(
+            windows_path_to_wsl(Path::new(r"C:\Users\alice\repo")).unwrap(),
+            "/mnt/c/Users/alice/repo"
+        );
+        assert_eq!(
+            windows_path_to_wsl(Path::new("D:/Work/app/")).unwrap(),
+            "/mnt/d/Work/app"
+        );
+        assert_eq!(windows_path_to_wsl(Path::new(r"E:\")).unwrap(), "/mnt/e");
+        assert_eq!(
+            windows_path_to_wsl(Path::new("/mnt/c/already-wsl")).unwrap(),
+            "/mnt/c/already-wsl"
+        );
+        for bad in [
+            r"\\server\share\file",
+            "relative/path",
+            r"C:relative\drive",
+            r"C:\Users\..\Windows",
+            "C:\\bad\nline",
+        ] {
+            assert!(
+                matches!(
+                    windows_path_to_wsl(Path::new(bad)),
+                    Err(SandboxError::InvalidPolicy { .. })
+                ),
+                "expected refusal for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn wsl_bwrap_args_enforce_mounts_unshare_net_and_refuse_allowlist() {
+        let mut fs = plan();
+        fs.readable_trees.push(r"C:\deps".into());
+        fs.writable_trees.push(r"C:\work".into());
+        fs.deny_read.push(r"C:\Users\alice\.ssh".into());
+        let command = SandboxCommand {
+            argv: vec!["sh".into(), "-c".into(), "echo hi".into()],
+            cwd: PathBuf::from(r"C:\work"),
+            env: BTreeMap::from([("FOO".into(), "bar".into())]),
+            stdin: None,
+            timeout: Duration::from_secs(10),
+        };
+        let off_args = build_wsl_bwrap_args(&command, &policy(NetworkPolicy::Off), &fs).unwrap();
+        assert_eq!(off_args[0], "--exec");
+        assert_eq!(off_args[1], "bwrap");
+        assert!(off_args.contains(&"--unshare-net".to_string()));
+        assert!(off_args.windows(3).any(|w| w == ["--ro-bind", "/mnt/c/deps", "/mnt/c/deps"]));
+        assert!(off_args.windows(3).any(|w| w == ["--bind", "/mnt/c/work", "/mnt/c/work"]));
+        assert!(off_args.windows(2).any(|w| w == ["--tmpfs", "/mnt/c/Users/alice/.ssh"]));
+        assert!(off_args.windows(2).any(|w| w == ["--chdir", "/mnt/c/work"]));
+
+        let on_args = build_wsl_bwrap_args(&command, &policy(NetworkPolicy::On), &fs).unwrap();
+        assert!(!on_args.contains(&"--unshare-net".to_string()));
+
+        let allowlist = policy(NetworkPolicy::Allowlist {
+            hosts: vec!["example.com".into()],
+        });
+        assert!(matches!(
+            build_wsl_bwrap_args(&command, &allowlist, &fs),
+            Err(SandboxError::Unavailable { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn windows_wsl2_bwrap_probe_reports_confined_and_missing_stays_fail_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let wsl_backend = WindowsSandboxBackend {
+            install_dir: Some(dir.path().to_path_buf()),
+            wsl_bwrap_override: Some(true),
+        };
+        assert!(wsl_backend.is_available());
+        assert_eq!(wsl_backend.health().backend, "windows-wsl2-bwrap");
+        let probe = wsl_backend.probe_confinement().await;
+        assert!(probe.confined);
+        assert_eq!(probe.backend, "windows-wsl2-bwrap");
+
+        let no_wsl = WindowsSandboxBackend {
+            install_dir: Some(dir.path().to_path_buf()),
+            wsl_bwrap_override: Some(false),
+        };
+        assert!(!no_wsl.is_available());
+        assert!(!no_wsl.probe_confinement().await.confined);
     }
 }

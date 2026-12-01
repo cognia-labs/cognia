@@ -40,6 +40,7 @@ import {
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { Switch } from "@/components/ui/switch"
 import {
   useRemoteSandboxes,
   type RemoteSandboxesActions,
@@ -143,6 +144,51 @@ export function RemoteSandboxesView({
           {status === "ready" && loadProblem ? (
             <RemoteSandboxesProblemText problem={loadProblem} />
           ) : null}
+
+          <section
+            className="flex items-start justify-between gap-4 rounded-lg border bg-background/40 p-3.5"
+            data-testid="desktop-local-docker-section"
+          >
+            <div className="min-w-0 space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-medium">{t("localDocker.title")}</h3>
+                {running?.kind === "providers"
+                  ? (() => {
+                      const localDriver = running.providers.find(
+                        (p) => !p.remote && p.id === "local"
+                      )
+                      if (!localDriver) return null
+                      return (
+                        <Badge
+                          variant={localDriver.reachable ? "secondary" : "outline"}
+                          className="text-[10px]"
+                          data-testid="desktop-local-docker-status"
+                        >
+                          {localDriver.reachable
+                            ? t("localDocker.reachable")
+                            : t("localDocker.unreachable", {
+                                code: localDriver.unavailableCode ?? "offline",
+                              })}
+                        </Badge>
+                      )
+                    })()
+                  : null}
+              </div>
+              <p className="text-xs text-muted-foreground">{t("localDocker.description")}</p>
+            </div>
+            <Switch
+              checked={view.settings.localDockerEnabled === true}
+              disabled={busy || !sandboxes.setLocalDockerEnabled}
+              aria-label={t("localDocker.toggleAria")}
+              data-testid="desktop-local-docker-toggle"
+              onCheckedChange={(checked) => {
+                void sandboxes.setLocalDockerEnabled?.(checked).then((result) => {
+                  if (result.ok) toast.success(t("saved"))
+                  else setActionProblem(result.problem)
+                })
+              }}
+            />
+          </section>
 
           <section className="space-y-3" data-testid="remote-sandbox-providers">
             <div className="flex flex-wrap items-center justify-between gap-2">

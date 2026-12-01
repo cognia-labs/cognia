@@ -42,8 +42,9 @@ function pairKey(provider: SandboxConnectionProvider, driver: SandboxConnectionD
 
 /**
  * The adapters that exist. Provider documentation is not an implementation:
- * `cua-cloud` and `lume` stay absent until something in this repository can
- * actually drive them.
+ * `cua-cloud` stays absent until something in this repository can actually
+ * drive it (`docker:computer-server`, `e2b:computer-server`, and
+ * `lume:cua-driver` are backed by production adapters).
  */
 const ADAPTERS: Partial<Record<PairKey, SandboxAdapterFactory>> = {
   "docker:computer-server": buildDockerSandboxAdapter,

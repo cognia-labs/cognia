@@ -16,6 +16,7 @@ import {
   __resetRunEnvironmentForTests,
   applicableApproval,
   defaultRunEnvironmentSources,
+  driverSupportsLocalContainers,
   agentNeedsRespawn,
   assertRunEnvironmentPlaced,
   forgetRunEnvironmentOutcome,
@@ -1067,5 +1068,86 @@ describe("agentNeedsRespawn", () => {
         notices: [],
       })
     ).toBe(false)
+  })
+})
+
+describe("local Docker container driver eligibility (Wave 3 / D3.1)", () => {
+  const baseDriver = {
+    driver: "docker",
+    deploymentId: "dep-1",
+    instanceId: "inst-1",
+    multiTenant: false,
+    isolationFloor: "container" as const,
+    availableTiers: ["container" as const],
+    reachable: true,
+    bundles: [],
+  }
+
+  it("detects reachable local Docker from single-driver and multi-provider status", () => {
+    expect(driverSupportsLocalContainers(baseDriver)).toBe(true)
+    expect(driverSupportsLocalContainers({ ...baseDriver, reachable: false })).toBe(false)
+    expect(
+      driverSupportsLocalContainers({
+        ...baseDriver,
+        providers: [
+          {
+            id: "cloud",
+            driver: "e2b",
+            remote: true,
+            isDefault: true,
+            reachable: true,
+            availableTiers: ["vm"],
+          },
+        ],
+      })
+    ).toBe(false)
+    expect(
+      driverSupportsLocalContainers({
+        ...baseDriver,
+        providers: [
+          {
+            id: "local",
+            driver: "docker",
+            remote: false,
+            isDefault: false,
+            reachable: true,
+            availableTiers: ["container"],
+          },
+        ],
+      })
+    ).toBe(true)
+  })
+
+  it("admits localContainer when local Docker driver is reachable and fails closed when unreachable", async () => {
+    const placedOutcome = await prepareRunEnvironment(
+      request(),
+      sources({
+        selection: async () => ({
+          runtime: { source: { kind: "auto" }, localContainer: true, updatedAt: 0 },
+          policy: undefined,
+        }),
+        driverStatus: async () => baseDriver,
+      })
+    )
+    expect(placedOutcome.kind).toBe("placed")
+
+    const catalogSpy = jest.fn(async () => catalog())
+    const refusedOutcome = await prepareRunEnvironment(
+      request(),
+      sources({
+        selection: async () => ({
+          runtime: { source: { kind: "auto" }, localContainer: true, updatedAt: 0 },
+          policy: undefined,
+        }),
+        driverStatus: async () => ({ ...baseDriver, reachable: false }),
+        catalog: catalogSpy,
+      })
+    )
+    expect(refusedOutcome).toEqual({
+      kind: "refused",
+      code: "local_container_unavailable",
+      notices: [],
+    })
+    expect(catalogSpy).not.toHaveBeenCalled()
   })
 })

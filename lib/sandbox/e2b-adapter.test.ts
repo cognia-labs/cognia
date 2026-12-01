@@ -243,7 +243,7 @@ test("managed exec attests nested cwd and fixed VM shape before dispatch", async
     writable: ["/home/cua/project"],
     targetFiles: [],
     maxCpuSeconds: 1,
-    maxMemoryMb: 1,
+    maxMemoryMb: 2048,
     network: "off" as const,
     networkHosts: [],
   }

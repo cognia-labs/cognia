@@ -18,7 +18,7 @@
 
 import type { ChatSession } from "@cognia/agent-config-types"
 import { SandboxRuntimeError } from "@cognia/plugin-sdk/api/sandbox"
-import { isHeadlessHost } from "@/lib/platform/detect"
+import { isHeadlessHost, isTauri } from "@/lib/platform/detect"
 import { isSessionScratchWorkspace } from "@/lib/task-workspace/managed-workspace"
 import type { Project } from "@/types"
 import type { SandboxPlacement } from "@/types/sandbox/environment-spec"
@@ -98,7 +98,7 @@ export async function resolveTaskShellPlacement(
       ...(environmentId ? { environmentId } : {}),
       project: project ?? null,
       executionRoot: input.workspaceRoot,
-      surface: "unattended",
+      surface: isTauri() && !isHeadlessHost() ? "interactive" : "unattended",
     },
     runEnvironment
   )

@@ -45,6 +45,11 @@ pub struct DesktopRemoteSandboxes {
     /// Registries (and repository prefixes) project images may come from.
     #[serde(default)]
     pub registry_allowlist: Vec<RegistryRule>,
+    /// Enable the local Docker container driver on Desktop (Wave 3 / D3.1).
+    /// When `true` and the Docker daemon is reachable, projects with
+    /// `localContainer: true` or the `container` shell tier run locally in Docker.
+    #[serde(default)]
+    pub local_docker_enabled: bool,
 }
 
 /// Whether remote sandboxes can run on this desktop, and why not.
@@ -65,7 +70,14 @@ impl DesktopRemoteSandboxes {
             version: 1,
             providers: SandboxProvidersFile::empty(),
             registry_allowlist: Vec::new(),
+            local_docker_enabled: false,
         }
+    }
+
+    /// True when either the desktop local Docker driver or at least one remote
+    /// sandbox provider is enabled.
+    pub fn has_any_driver(&self) -> bool {
+        self.local_docker_enabled || !self.providers.providers.is_empty()
     }
 
     pub fn validate(&self) -> Result<(), ProvidersError> {
@@ -128,7 +140,7 @@ impl DesktopRemoteSandboxes {
     pub fn availability(&self, bundle: Option<&OfferedBundle>) -> DesktopAvailability {
         if bundle.is_none() {
             DesktopAvailability::BundleUnpinned
-        } else if self.providers.providers.is_empty() {
+        } else if !self.has_any_driver() {
             DesktopAvailability::NoProviders
         } else {
             DesktopAvailability::Active
@@ -232,7 +244,7 @@ pub fn synthesize_baseline(
     settings: &DesktopRemoteSandboxes,
     bundle: Option<OfferedBundle>,
 ) -> EnvironmentBaseline {
-    let enabled = bundle.is_some() && !settings.providers.providers.is_empty();
+    let enabled = bundle.is_some() && settings.has_any_driver();
     EnvironmentBaseline {
         version: 1,
         revision: 0,
@@ -310,7 +322,23 @@ mod tests {
                 repository_prefix: "acme/".into(),
                 insecure: false,
             }],
+            local_docker_enabled: false,
         }
+    }
+
+    #[test]
+    fn local_docker_enabled_activates_desktop_pool_without_remote_providers() {
+        let mut settings = DesktopRemoteSandboxes::empty();
+        assert_eq!(settings.availability(Some(&bundle())), DesktopAvailability::NoProviders);
+        settings.local_docker_enabled = true;
+        assert_eq!(settings.availability(Some(&bundle())), DesktopAvailability::Active);
+        assert_eq!(settings.availability(None), DesktopAvailability::BundleUnpinned);
+        let baseline = synthesize_baseline(&settings, Some(bundle()));
+        assert!(baseline.sandbox_pool.enabled);
+        // Backwards compatibility: legacy JSON without `localDockerEnabled` parses as false.
+        let legacy = br#"{"version":1,"providers":{"version":1,"providers":[]}}"#;
+        let parsed = DesktopRemoteSandboxes::parse(legacy).unwrap();
+        assert!(!parsed.local_docker_enabled);
     }
 
     #[test]

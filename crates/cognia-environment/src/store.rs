@@ -15,6 +15,7 @@
 
 use std::path::Path;
 
+use cognia_core::sqlite::{self, SqliteOpenProfile};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
@@ -52,9 +53,9 @@ pub struct EnvironmentBuildRecord {
 }
 
 /// Bump when a migration is appended to [`MIGRATIONS`].
-const SCHEMA_VERSION: i32 = 3;
+const SCHEMA_VERSION: i32 = 4;
 
-const MIGRATIONS: [&str; 3] = [
+const MIGRATIONS: [&str; 4] = [
     r#"
 CREATE TABLE tenant_catalog_entries (
     id TEXT PRIMARY KEY NOT NULL,
@@ -117,6 +118,10 @@ CREATE TABLE environment_builds (
 );
 CREATE INDEX environment_builds_by_project ON environment_builds (project_id, created_at);
 "#,
+    r#"
+CREATE INDEX IF NOT EXISTS probe_cache_by_recorded_at ON probe_cache (recorded_at);
+CREATE INDEX IF NOT EXISTS environment_builds_by_created_at ON environment_builds (created_at);
+"#,
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -152,9 +157,7 @@ impl EnvironmentStore {
     }
 
     fn init(mut conn: Connection) -> Result<Self, StoreError> {
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.pragma_update(None, "synchronous", "FULL")?;
-        conn.pragma_update(None, "foreign_keys", "ON")?;
+        sqlite::configure_connection(&conn, SqliteOpenProfile::DurableFull)?;
         let found: i32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if found > SCHEMA_VERSION {
             return Err(StoreError::SchemaTooNew {
@@ -169,6 +172,27 @@ impl EnvironmentStore {
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
         Ok(Self { conn })
+    }
+
+    /// Checkpoint and truncate the WAL file on shutdown or periodic maintenance.
+    pub fn checkpoint_truncate(&self) -> Result<(), StoreError> {
+        sqlite::checkpoint_truncate(&self.conn)?;
+        Ok(())
+    }
+
+    /// Remove expired `probe_cache` rows recorded strictly before `cutoff_ms`.
+    pub fn prune_expired_probe_cache(&self, cutoff_ms: i64) -> Result<usize, StoreError> {
+        Ok(self
+            .conn
+            .execute("DELETE FROM probe_cache WHERE recorded_at < ?1", [cutoff_ms])?)
+    }
+
+    /// Remove historical `environment_builds` rows created strictly before `cutoff_ms`.
+    pub fn prune_old_builds(&self, cutoff_ms: i64) -> Result<usize, StoreError> {
+        Ok(self.conn.execute(
+            "DELETE FROM environment_builds WHERE created_at < ?1",
+            [cutoff_ms],
+        )?)
     }
 
     pub fn record_build(&self, record: &EnvironmentBuildRecord) -> Result<(), StoreError> {
@@ -915,5 +939,83 @@ mod tests {
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn file_store_uses_durable_wal_pragmas_indexes_and_retention() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("environment.sqlite");
+        let store = EnvironmentStore::open(&path).unwrap();
+
+        let journal_mode: String = store
+            .conn
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        let synchronous: i64 = store
+            .conn
+            .query_row("PRAGMA synchronous", [], |r| r.get(0))
+            .unwrap();
+        let busy_timeout: i64 = store
+            .conn
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .unwrap();
+        let foreign_keys: i64 = store
+            .conn
+            .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+        assert_eq!(synchronous, 2);
+        assert!(busy_timeout >= 5_000);
+        assert_eq!(foreign_keys, 1);
+
+        let plan: Vec<String> = store
+            .conn
+            .prepare("EXPLAIN QUERY PLAN DELETE FROM probe_cache WHERE recorded_at < ?1")
+            .unwrap()
+            .query_map([50_i64], |r| r.get(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(
+            plan.iter()
+                .any(|step| step.contains("probe_cache_by_recorded_at")),
+            "expected probe_cache_by_recorded_at index, got {plan:?}"
+        );
+
+        let report = serde_json::json!({ "ok": true });
+        store
+            .put_probe(IMAGE_DIGEST, BUNDLE_DIGEST, &report, 10)
+            .unwrap();
+        let other_img = format!("sha256:{}", "e".repeat(64));
+        store
+            .put_probe(&other_img, BUNDLE_DIGEST, &report, 100)
+            .unwrap();
+        assert_eq!(store.prune_expired_probe_cache(50).unwrap(), 1);
+        assert!(store.get_probe(IMAGE_DIGEST, BUNDLE_DIGEST).unwrap().is_none());
+        assert!(store.get_probe(&other_img, BUNDLE_DIGEST).unwrap().is_some());
+
+        let old_build = EnvironmentBuildRecord {
+            build_key: "a".repeat(64),
+            image_id: format!("sha256:{}", "b".repeat(64)),
+            project_id: "project".into(),
+            commit_sha: "c".repeat(40),
+            declaration_path: ".devcontainer/devcontainer.json".into(),
+            declaration_digest: "d".repeat(64),
+            declaration_bytes_sha256: "e".repeat(64),
+            source_hash: "f".repeat(64),
+            runtime_configuration: serde_json::json!({}),
+            cli_version: "0.89.0".into(),
+            platform: "linux/arm64".into(),
+            created_at: 10,
+        };
+        let mut new_build = old_build.clone();
+        new_build.build_key = "9".repeat(64);
+        new_build.created_at = 200;
+        store.record_build(&old_build).unwrap();
+        store.record_build(&new_build).unwrap();
+        assert_eq!(store.prune_old_builds(100).unwrap(), 1);
+        assert!(store.get_build(&old_build.build_key).unwrap().is_none());
+        assert!(store.get_build(&new_build.build_key).unwrap().is_some());
+        store.checkpoint_truncate().unwrap();
     }
 }

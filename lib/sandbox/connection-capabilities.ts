@@ -106,8 +106,9 @@ const PROVIDER_CAPABILITIES: Record<SandboxConnectionProvider, SandboxCapabiliti
  * `docker exec <id> hostname` returns the container id and its `/etc/os-release`
  * reports the image's distribution, not the host's.
  *
- * The claim is still provider-scoped. `PROVIDER_CAPABILITIES` is what withholds
- * it from cua-cloud and lume, neither of which has an adapter at all.
+ * The claim is still provider-scoped. `cua-cloud` has no adapter yet;
+ * `lume:cua-driver` is implemented on macOS Apple Silicon and grants its
+ * capabilities explicitly in {@link defaultSandboxCapabilities}.
  */
 const DRIVER_RESTRICTIONS: Partial<
   Record<SandboxConnectionDriver, Partial<Record<SandboxLifecycleOperation, boolean>>>

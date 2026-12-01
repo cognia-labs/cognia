@@ -1736,6 +1736,7 @@ name = "cognia-agent-state"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "cognia-core",
  "cognia-gateway",
  "dirs 7.0.0",
  "log",
@@ -2133,6 +2134,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "cognia-core",
  "cognia-net",
  "cognia-secrets",
  "jsonwebtoken",
@@ -2158,6 +2160,7 @@ dependencies = [
  "async-trait",
  "base64 0.23.1",
  "bytes",
+ "cognia-core",
  "cognia-net",
  "cognia-secrets",
  "cognia-signaling-core",
@@ -2345,6 +2348,7 @@ dependencies = [
  "dirs 7.0.0",
  "libc",
  "log",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
@@ -2464,6 +2468,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "cognia-canonical-json",
+ "cognia-core",
  "cognia-net",
  "cognia-problem",
  "hex",
@@ -2789,6 +2794,7 @@ name = "cognia-jobs"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "cognia-core",
  "cognia-net",
  "libc",
  "log",
@@ -3522,6 +3528,7 @@ name = "cognia-task-workspace"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "cognia-core",
  "cognia-git-mirror",
  "cognia-instrument",
  "cognia-problem",
@@ -3671,6 +3678,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "cognia-core",
  "cognia-instrument",
  "cognia-net",
  "log",

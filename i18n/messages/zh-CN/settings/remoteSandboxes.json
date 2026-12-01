@@ -1,6 +1,14 @@
 {
-  "title": "远程沙箱",
-  "description": "本机可以把项目智能体放进去运行的云端沙箱，在运行需要时按需创建：E2B，或你接入的 Kubernetes 集群。",
+  "title": "计算沙箱",
+  "description": "用于运行项目智能体与代码工具的本机 Docker 与云端计算沙箱（E2B、Kubernetes）。如需 GUI 桌面沙箱（CUA），请前往「设置 → 自动化 → Computer-Use 沙箱」。",
+  "localDocker": {
+    "title": "本机 Docker 容器",
+    "description": "使用本机 Docker 守护进程运行项目容器及内置 Agent 容器工具。若 Docker 不可用则严格拒绝执行（Fail-Closed）。",
+    "toggleAria": "启用本机 Docker 容器",
+    "reachable": "Docker 守护进程可达",
+    "unreachable": "Docker 守护进程不可达（{code}）",
+    "restartHint": "将在下次启动应用时生效。"
+  },
   "reload": "重新加载",
   "loading": "正在读取远程沙箱设置…",
   "failed": "无法读取远程沙箱设置。",

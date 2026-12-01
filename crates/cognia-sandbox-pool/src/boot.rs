@@ -602,6 +602,7 @@ mod tests {
             version: 1,
             providers: providers.clone(),
             registry_allowlist: Vec::new(),
+            local_docker_enabled: false,
         };
         let bundle = crate::desktop::pinned_bundle(Some(&format!(
             "ghcr.io/cognia/agent-bundle:v2.0.0@sha256:{}",

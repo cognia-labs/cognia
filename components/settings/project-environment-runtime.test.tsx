@@ -64,6 +64,7 @@ const readRepoMock = jest.fn<Promise<{ remote: string; commitSha: string } | und
   })
 )
 jest.mock("@/lib/sandbox/run-environment", () => ({
+  ...jest.requireActual("@/lib/sandbox/run-environment"),
   readRepositoryCoordinates: (root: string) => readRepoMock(root),
 }))
 jest.mock("@/stores/project/project-store", () => ({
@@ -399,7 +400,20 @@ describe("ProjectEnvironmentRuntime", () => {
   })
 
   describe("labels what is not real yet (Rule 7)", () => {
-    it("labels egress as recorded but not enforced", () => {
+    it("shows egress as enforced when the sandbox driver is reachable and warns when unavailable", () => {
+      renderPanel()
+      expect(screen.getByTestId("runtime-egress-enforced")).toHaveTextContent(
+        en.runtime.egressEnforced
+      )
+      const baseDriver = hookState.driver!
+      hookState = state({
+        driver: {
+          ...baseDriver,
+          reachable: false,
+          availableTiers: [],
+          unreachableReason: "daemon down",
+        },
+      })
       renderPanel()
       expect(screen.getByText(en.runtime.egressNotEnforced)).toHaveAttribute(
         "data-dormant",
@@ -415,15 +429,35 @@ describe("ProjectEnvironmentRuntime", () => {
       )
     })
 
-    it("labels the local-container toggle as refused on this device", () => {
+    it("labels the local-container toggle as live when local Docker is reachable, and dormant when unreachable", () => {
+      renderPanel()
+      expect(screen.getByTestId("runtime-local-container-live")).toHaveTextContent(
+        en.runtime.localContainerLive
+      )
+
+      const baseDriver = hookState.driver!
+      hookState = state({
+        driver: { ...baseDriver, reachable: false },
+      })
       const { container } = renderPanel()
       const toggle = container.querySelector('[data-dormant="local-container"]')
       expect(toggle).toHaveTextContent(en.runtime.localContainerDormant)
     })
 
-    it("labels the browser sidecar as not started by this host", () => {
-      const { container } = renderPanel()
-      expect(container.querySelector('[data-dormant="sidecar"]')).toHaveTextContent(
+    it("hides the dormant browser sidecar toggle by default and shows it only if already enabled (D3.1)", () => {
+      const { container, unmount } = renderPanel()
+      expect(container.querySelector('[data-dormant="sidecar"]')).toBeNull()
+      unmount()
+
+      hookState = state({
+        draft: {
+          source: { kind: "auto" },
+          browserSidecar: true,
+          updatedAt: 1,
+        },
+      })
+      const enabled = renderPanel()
+      expect(enabled.container.querySelector('[data-dormant="sidecar"]')).toHaveTextContent(
         en.runtime.sidecarDormant
       )
     })

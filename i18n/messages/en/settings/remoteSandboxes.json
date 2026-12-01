@@ -1,6 +1,14 @@
 {
-  "title": "Remote sandboxes",
-  "description": "Cloud sandboxes this desktop can run project agents in, created when a run needs one: E2B, or a Kubernetes cluster you connect.",
+  "title": "Compute sandboxes",
+  "description": "Local Docker and cloud compute sandboxes (E2B, Kubernetes) for running project agents and code tools. For GUI desktop sandboxes (CUA), use Settings → Automation → Computer-Use Sandboxes.",
+  "localDocker": {
+    "title": "Local Docker containers",
+    "description": "Run project containers and Built-in Agent container tools on this machine's local Docker daemon. Fails closed if Docker is unavailable.",
+    "toggleAria": "Enable local Docker containers",
+    "reachable": "Docker daemon reachable",
+    "unreachable": "Docker daemon unreachable ({code})",
+    "restartHint": "Takes effect on next app launch."
+  },
   "reload": "Reload",
   "loading": "Reading the remote sandbox settings…",
   "failed": "The remote sandbox settings could not be read.",

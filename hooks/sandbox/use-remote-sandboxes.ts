@@ -83,6 +83,8 @@ export interface RemoteSandboxesActions {
   /** The provider `auto` placement uses; `undefined` clears the choice. */
   setDefaultProvider(id: string | undefined): Promise<RemoteSandboxesWriteResult>
   saveRegistryAllowlist(rules: RegistryRule[]): Promise<RemoteSandboxesWriteResult>
+  /** Enable or disable the desktop's local Docker container driver (Wave 3 / D3.1). */
+  setLocalDockerEnabled?(enabled: boolean): Promise<RemoteSandboxesWriteResult>
 }
 
 function problemOf(cause: unknown): RemoteSandboxesProblem {
@@ -271,6 +273,14 @@ export function useRemoteSandboxes(): RemoteSandboxesState & RemoteSandboxesActi
     [write]
   )
 
+  const setLocalDockerEnabled = useCallback(
+    (enabled: boolean) =>
+      write((view) => ({
+        settings: { ...view.settings, localDockerEnabled: enabled },
+      })),
+    [write]
+  )
+
   return useMemo(
     () => ({
       ...state,
@@ -279,7 +289,16 @@ export function useRemoteSandboxes(): RemoteSandboxesState & RemoteSandboxesActi
       removeProvider,
       setDefaultProvider,
       saveRegistryAllowlist,
+      setLocalDockerEnabled,
     }),
-    [state, reload, saveProvider, removeProvider, setDefaultProvider, saveRegistryAllowlist]
+    [
+      state,
+      reload,
+      saveProvider,
+      removeProvider,
+      setDefaultProvider,
+      saveRegistryAllowlist,
+      setLocalDockerEnabled,
+    ]
   )
 }

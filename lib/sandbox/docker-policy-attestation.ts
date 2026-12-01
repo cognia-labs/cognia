@@ -24,6 +24,7 @@ export type SandboxAttestationFailure =
   | "network-not-confined"
   | "cpu-not-capped"
   | "memory-not-capped"
+  | "memory-exceeds-limit"
   | "no-workspace-mount"
   | "path-outside-workspace"
 
@@ -50,6 +51,7 @@ function explanations(subject: string, root: string): Record<SandboxAttestationF
     "network-not-confined": `the request needs network off or allowlist confinement the ${subject} cannot attest`,
     "cpu-not-capped": `the request needs a cpu ceiling the ${subject} was not created with`,
     "memory-not-capped": `the request needs a memory ceiling the ${subject} was not created with`,
+    "memory-exceeds-limit": `the ${subject} memory limit is higher than the request allows`,
     "no-workspace-mount": `the request names writable paths, but no host directory is mounted into the ${subject}`,
     "path-outside-workspace": `the request names a path outside ${root}`,
   }
@@ -63,6 +65,8 @@ function attestFixedPolicy(
     network: boolean
     cpu: boolean
     memory: boolean
+    /** Actual fixed memory cap in MiB, used to refuse a container/VM larger than requested (X14). */
+    memoryMb?: number
     root?: string
     paths: string[]
     platform?: string
@@ -71,7 +75,13 @@ function attestFixedPolicy(
   const failures: SandboxAttestationFailure[] = []
   if (request.network !== "on" && !confinement.network) failures.push("network-not-confined")
   if ((request.maxCpuSeconds ?? 0) > 0 && !confinement.cpu) failures.push("cpu-not-capped")
-  if ((request.maxMemoryMb ?? 0) > 0 && !confinement.memory) failures.push("memory-not-capped")
+  if ((request.maxMemoryMb ?? 0) > 0) {
+    if (!confinement.memory) {
+      failures.push("memory-not-capped")
+    } else if (confinement.memoryMb !== undefined && confinement.memoryMb > request.maxMemoryMb!) {
+      failures.push("memory-exceeds-limit")
+    }
+  }
   if (confinement.paths.length) {
     if (!confinement.root) failures.push("no-workspace-mount")
     else if (
@@ -117,6 +127,7 @@ export function attestManagedPolicy(
     network: request.network !== "allowlist",
     cpu: Number.isFinite(config.cpuCount) && (config.cpuCount ?? 0) > 0,
     memory: Number.isFinite(config.memoryMb) && (config.memoryMb ?? 0) > 0,
+    memoryMb: config.memoryMb,
     root: "/home/cua",
     platform: "linux",
     paths: [
@@ -133,9 +144,9 @@ export function attestManagedPolicy(
  *
  * `cpus` is the string Docker was given (`"1.5"`). It is compared against the
  * request's `maxCpuSeconds`, which is a ceiling on cpu-seconds rather than on
- * parallelism, so the check is deliberately conservative: any cpu cap at all
- * counts as satisfying a request that asks for one, and a request that asks
- * for none is satisfied by anything.
+ * parallelism, so any positive CPU cap attests `maxCpuSeconds`. Memory is
+ * directly comparable in MiB and refuses a container whose fixed ceiling
+ * exceeds `request.maxMemoryMb` (X14).
  */
 export function attestDockerPolicy(
   config: DockerSandboxConfig,
@@ -150,6 +161,7 @@ export function attestDockerPolicy(
     network: networkIsConfined(config.networkMode),
     cpu: hasCpuCeiling(config),
     memory: hasMemoryCeiling(config),
+    memoryMb: config.memoryMb,
     root: config.workspaceMount?.hostPath,
     paths: [...request.writable, ...request.targetFiles],
   })

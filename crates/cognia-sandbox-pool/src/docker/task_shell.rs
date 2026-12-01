@@ -131,7 +131,54 @@ fn idle(health: &Value) -> bool {
     health["activeConnections"].as_u64() == Some(0)
 }
 
+/// Cleans up an operation's cancel entry and kills the remote supervisor
+/// session if the `exec_task_shell_inner` future is dropped mid-flight (X8).
+struct TaskShellCancelGuard {
+    backend: Arc<DockerSandboxBackend>,
+    operation_id: Option<String>,
+    active_session: Option<(Arc<SessionApi>, String)>,
+}
+
+impl TaskShellCancelGuard {
+    fn arm_session(&mut self, api: Arc<SessionApi>, container_id: String) {
+        self.active_session = Some((api, container_id));
+    }
+
+    fn disarm_session(&mut self) {
+        self.active_session = None;
+    }
+}
+
+impl Drop for TaskShellCancelGuard {
+    fn drop(&mut self) {
+        if let Some(op_id) = self.operation_id.take() {
+            self.backend.task_shell_cancels.lock().remove(&op_id);
+        }
+        if let Some((api, container_id)) = self.active_session.take() {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    let _ = api.kill(&container_id).await;
+                });
+            }
+        }
+    }
+}
+
 impl DockerSandboxBackend {
+    pub(super) fn cancel_task_shell(&self, operation_id: &str) -> bool {
+        let trimmed = operation_id.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let guard = self.task_shell_cancels.lock();
+        if let Some(tx) = guard.get(trimmed) {
+            let _ = tx.send(true);
+            true
+        } else {
+            false
+        }
+    }
+
     pub(super) async fn exec_task_shell(
         &self,
         request: TaskShellRequest,
@@ -172,7 +219,27 @@ impl DockerSandboxBackend {
             stdin,
             network,
             timeout_ms,
+            operation_id,
         } = request;
+
+        let normalized_op_id = operation_id
+            .map(|id| id.trim().to_string())
+            .filter(|id| !id.is_empty());
+        let (cancel_tx, mut cancel_rx) = tokio::sync::watch::channel(false);
+        let backend_self = self
+            .own
+            .upgrade()
+            .expect("backend retained during task shell");
+        if let Some(ref op_id) = normalized_op_id {
+            self.task_shell_cancels
+                .lock()
+                .insert(op_id.clone(), cancel_tx);
+        }
+        let mut cancel_guard = TaskShellCancelGuard {
+            backend: Arc::clone(&backend_self),
+            operation_id: normalized_op_id,
+            active_session: None,
+        };
 
         let slot = self
             .prepare_slots
@@ -255,12 +322,19 @@ impl DockerSandboxBackend {
         runtime.lifecycle_phases.clear();
         exec.env = encode_runtime_config_env(&runtime)
             .map_err(|error| refused("sandbox_runtime_config_invalid", error.to_string()))?;
-        let session_api = SessionApi::new(self.api.clone(), container_id.clone(), session);
+        let session_api = Arc::new(SessionApi::new(
+            self.api.clone(),
+            container_id.clone(),
+            session,
+        ));
         if acquired.egress.is_some() && !self.egress_live(&container_id) {
             return Err(refused(
                 "sandbox_egress_unenforceable",
                 "runtime egress lease ended before task start",
             ));
+        }
+        if *cancel_rx.borrow() {
+            return Err(refused("sandbox_task_shell_cancelled", "task shell was cancelled"));
         }
         let running = match persistent::runtime_operation(
             acquired.egress.is_some(),
@@ -280,6 +354,7 @@ impl DockerSandboxBackend {
                 });
             }
         };
+        cancel_guard.arm_session(session_api.clone(), container_id.clone());
         // Released only once the session exists, so a release that takes the
         // lock next sees it in `health`.
         drop(acquired);
@@ -306,6 +381,7 @@ impl DockerSandboxBackend {
         let mut stderr = Capture::default();
         let deadline = started + Duration::from_millis(timeout_ms);
         let mut grace_until: Option<tokio::time::Instant> = None;
+        let mut cancelled = false;
         let mut exit_code = None;
         loop {
             tokio::select! {
@@ -318,6 +394,15 @@ impl DockerSandboxBackend {
                     }
                     None => break,
                 },
+                changed = cancel_rx.changed(), if grace_until.is_none() => {
+                    if changed.is_ok() && *cancel_rx.borrow() {
+                        cancelled = true;
+                        if let Err(error) = session_api.kill(&container_id).await {
+                            log::warn!("task shell cancel signal failed: {error}");
+                        }
+                        grace_until = Some(tokio::time::Instant::now() + KILL_GRACE);
+                    }
+                }
                 _ = tokio::time::sleep_until(deadline), if grace_until.is_none() => {
                     if let Err(error) = session_api.kill(&container_id).await {
                         log::warn!("task shell timeout signal failed: {error}");
@@ -328,11 +413,12 @@ impl DockerSandboxBackend {
             }
         }
         feeder.abort();
-        let timed_out = grace_until.is_some();
-        if timed_out && exit_code.is_none() {
+        let timed_out = grace_until.is_some() && !cancelled;
+        if (timed_out || cancelled) && exit_code.is_none() {
             // Nothing reported a status: make sure the session is gone.
             let _ = session_api.kill(&container_id).await;
         }
+        cancel_guard.disarm_session();
         drop(session_api);
         let (stdout, stdout_truncated) = stdout.text();
         let (stderr, stderr_truncated) = stderr.text();
@@ -448,6 +534,7 @@ mod tests {
             stdin: Some("hello".into()),
             network: NetworkPolicy::On,
             timeout_ms: 30_000,
+            operation_id: None,
         }
     }
 
