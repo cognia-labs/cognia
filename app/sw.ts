@@ -13,6 +13,9 @@
  *     is the canonical source; the SW only serves cached responses if the
  *     network times out (4s) so users see SOMETHING instead of a blank
  *     screen when the desktop server is unreachable.
+ *   - **CacheFirst** for content-addressed built-in plugin files (the URL
+ *     carries the SHA-256), **NetworkFirst** for the rest of
+ *     `/_cognia/builtin-plugins/`, whose URLs survive a release.
  *   - **StaleWhileRevalidate** for images so avatars / OCR previews load
  *     instantly on repeat visits.
  *   - **defaultCache** handles static assets (JS/CSS/HTML/fonts) via
@@ -27,7 +30,7 @@
 
 import { defaultCache } from "@serwist/next/worker"
 import type { PrecacheEntry, SerwistGlobalConfig } from "serwist"
-import { ExpirationPlugin, NetworkFirst, Serwist, StaleWhileRevalidate } from "serwist"
+import { CacheFirst, ExpirationPlugin, NetworkFirst, Serwist, StaleWhileRevalidate } from "serwist"
 
 declare global {
   interface WorkerGlobalScope extends SerwistGlobalConfig {
@@ -38,6 +41,17 @@ declare global {
 declare const self: ServiceWorkerGlobalScope & {
   __SW_MANIFEST: (PrecacheEntry | string)[] | undefined
 }
+
+/**
+ * A built-in plugin file whose URL names its content's SHA-256: an entry
+ * (`<id>/<sha256>.cjs`) or a shared asset (`_shared/<name>.<sha256>.<ext>`).
+ * Only these are served cache-first. Everything else under the prefix keeps
+ * its URL across releases (`<id>/resources/**`, lazy chunks named by their
+ * source path), and the loader rejects a cached copy whose digest the new
+ * release no longer publishes, so those go to the network first.
+ */
+const CONTENT_ADDRESSED_BUILTIN_PLUGIN_ASSET =
+  /^\/_cognia\/builtin-plugins\/[^/]+\/(?:[^/]+\.)?[0-9a-f]{64}\.[a-z]+$/
 
 const serwist = new Serwist({
   // `__SW_MANIFEST` is injected at build time and already covers `public/`
@@ -68,6 +82,29 @@ const serwist = new Serwist({
         cacheName: "sync-pull",
         networkTimeoutSeconds: 4,
         plugins: [new ExpirationPlugin({ maxEntries: 60, maxAgeSeconds: 60 * 60 })],
+      }),
+    },
+    {
+      matcher: ({ url }) => CONTENT_ADDRESSED_BUILTIN_PLUGIN_ASSET.test(url.pathname),
+      handler: new CacheFirst({
+        cacheName: "builtin-plugin-assets",
+        plugins: [new ExpirationPlugin({ maxEntries: 300, maxAgeSeconds: 30 * 24 * 60 * 60 })],
+      }),
+    },
+    {
+      matcher: ({ url }) => url.pathname.startsWith("/_cognia/builtin-plugins/"),
+      handler: new NetworkFirst({
+        cacheName: "builtin-plugin-resources",
+        networkTimeoutSeconds: 4,
+        plugins: [new ExpirationPlugin({ maxEntries: 300, maxAgeSeconds: 30 * 24 * 60 * 60 })],
+      }),
+    },
+    {
+      matcher: ({ url }) =>
+        url.pathname.startsWith("/_cognia/plugin-icons/") || url.pathname.startsWith("/plugins/"),
+      handler: new StaleWhileRevalidate({
+        cacheName: "plugin-media",
+        plugins: [new ExpirationPlugin({ maxEntries: 250, maxAgeSeconds: 30 * 24 * 60 * 60 })],
       }),
     },
     {

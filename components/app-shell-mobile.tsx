@@ -1144,7 +1144,11 @@ export function AppShellMobile() {
                   isTeamSession ? teamChat.interruptAndSteer : directChat.interruptAndSteer
                 }
                 onSteerFlush={isTeamSession ? teamChat.flushSteer : directChat.flushSteer}
-                onRegenerate={isTeamSession ? teamChat.regenerate : directChat.regenerate}
+                onRegenerate={
+                  isTeamSession
+                    ? () => teamChat.regenerate()
+                    : (options) => directChat.regenerate(undefined, undefined, options)
+                }
                 onResumeInterrupted={
                   isTeamSession
                     ? undefined

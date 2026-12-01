@@ -15,14 +15,40 @@ import {
 import { resolveFormattingTimeZone } from "@/lib/profile/timezone"
 import { FullMessagesGate, LocaleReadyContext } from "./full-messages-gate"
 
-function usePluginMessages() {
+let cachedInflatedVersion = -1
+let cachedMergedRef: Record<string, Record<string, string>> | null = null
+let cachedInflatedByLocale: Partial<Record<Locale, AbstractIntlMessages>> = {}
+
+function getCachedInflatedPluginMessagesForLocale(
+  version: number,
+  locale: Locale
+): AbstractIntlMessages {
+  const merged = getMergedPluginMessages()
+  if (cachedInflatedVersion !== version || cachedMergedRef !== merged) {
+    cachedInflatedVersion = version
+    cachedMergedRef = merged
+    cachedInflatedByLocale = {}
+  }
+  let inflated = cachedInflatedByLocale[locale]
+  if (!inflated) {
+    const flat = merged[locale]
+    inflated = (flat ? inflateFlatKeys(flat) : {}) as AbstractIntlMessages
+    cachedInflatedByLocale[locale] = inflated
+  }
+  return inflated
+}
+
+function usePluginMessagesForLocale(locale: Locale): AbstractIntlMessages {
+  const version = useSyncExternalStore(subscribeToPluginI18n, getPluginI18nSnapshot, () => 0)
+  return useMemo(() => getCachedInflatedPluginMessagesForLocale(version, locale), [version, locale])
+}
+
+function usePluginMessages(): Record<Locale, AbstractIntlMessages> {
   const version = useSyncExternalStore(subscribeToPluginI18n, getPluginI18nSnapshot, () => 0)
   return useMemo(() => {
-    void version
-    const merged = getMergedPluginMessages()
     return {
-      en: inflateFlatKeys(merged.en ?? {}),
-      "zh-CN": inflateFlatKeys(merged["zh-CN"] ?? {}),
+      en: getCachedInflatedPluginMessagesForLocale(version, "en"),
+      "zh-CN": getCachedInflatedPluginMessagesForLocale(version, "zh-CN"),
     } as Record<Locale, AbstractIntlMessages>
   }, [version])
 }
@@ -36,10 +62,10 @@ export function LocaleGate({ children }: { children: React.ReactNode }) {
     () => (loaded ? resolveFormattingTimeZone({ timezone: profileTimeZone }) : "UTC"),
     [loaded, profileTimeZone]
   )
-  const pluginMessages = usePluginMessages()
+  const pluginMessagesForLocale = usePluginMessagesForLocale(locale)
   const messages = useMemo(
-    () => ({ ...startupMessages[locale], ...pluginMessages[locale] }),
-    [locale, pluginMessages]
+    () => ({ ...startupMessages[locale], ...pluginMessagesForLocale }),
+    [locale, pluginMessagesForLocale]
   )
   return (
     <NextIntlClientProvider locale={locale} messages={messages} timeZone={timeZone}>

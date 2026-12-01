@@ -15,7 +15,7 @@ export async function prepareMobile(
 ) {
   for (const [script, ...args] of [
     ["build-workflow-app-embed.mjs"],
-    ["stage-plugin-artifacts.mjs", "--web-only"],
+    ["stage-plugin-artifacts.mjs", "--web-only", "--mobile"],
     ["download-cubism-core.mjs"],
     ["copy-monaco-assets.mjs"],
     ["build-artifact-runtime.mjs"],
