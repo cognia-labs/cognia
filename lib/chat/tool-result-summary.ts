@@ -141,6 +141,82 @@ export function resultErrorPreview(result: unknown, max = 80): string {
   return line.length > max ? `${line.slice(0, max - 1)}…` : line
 }
 
+/** Structured verification batch conclusion extracted for UI/audit/telemetry. */
+export interface VerificationConclusionSummary {
+  toolStatus: "ok"
+  conclusion: "passed" | "failed" | "incomplete"
+  status: "batch_passed" | "batch_failed" | "incomplete"
+  reason: string
+  pending: string[]
+  summary: {
+    total: number
+    passed: number
+    failed: number
+    timed_out: number
+    cancelled: number
+    denied: number
+    invalid: number
+    not_executed: number
+  } | null
+}
+
+/**
+ * Extract the structured verification conclusion from a `verification_batch`
+ * tool output so UI, audit, and telemetry can read `conclusion` directly
+ * without conflating `batch_failed` with a tool execution error.
+ */
+export function extractVerificationConclusion(
+  output: unknown
+): VerificationConclusionSummary | null {
+  const text = coerceResultText(output)
+  if (!text || !text.startsWith("{")) return null
+  try {
+    const parsed = JSON.parse(text) as Record<string, unknown>
+    if (!parsed || typeof parsed !== "object") return null
+    const status = parsed.status
+    if (status !== "batch_passed" && status !== "batch_failed" && status !== "incomplete") {
+      return null
+    }
+    const conclusion =
+      parsed.conclusion === "passed" ||
+      parsed.conclusion === "failed" ||
+      parsed.conclusion === "incomplete"
+        ? parsed.conclusion
+        : status === "batch_passed"
+          ? "passed"
+          : status === "batch_failed"
+            ? "failed"
+            : "incomplete"
+    const pending = Array.isArray(parsed.pending)
+      ? parsed.pending.filter((item): item is string => typeof item === "string")
+      : []
+    const rawSummary = parsed.summary
+    const summary =
+      rawSummary && typeof rawSummary === "object" && !Array.isArray(rawSummary)
+        ? {
+            total: Number((rawSummary as Record<string, unknown>).total ?? 0),
+            passed: Number((rawSummary as Record<string, unknown>).passed ?? 0),
+            failed: Number((rawSummary as Record<string, unknown>).failed ?? 0),
+            timed_out: Number((rawSummary as Record<string, unknown>).timed_out ?? 0),
+            cancelled: Number((rawSummary as Record<string, unknown>).cancelled ?? 0),
+            denied: Number((rawSummary as Record<string, unknown>).denied ?? 0),
+            invalid: Number((rawSummary as Record<string, unknown>).invalid ?? 0),
+            not_executed: Number((rawSummary as Record<string, unknown>).not_executed ?? 0),
+          }
+        : null
+    return {
+      toolStatus: "ok",
+      conclusion,
+      status,
+      reason: typeof parsed.reason === "string" ? parsed.reason : "",
+      pending,
+      summary,
+    }
+  } catch {
+    return null
+  }
+}
+
 /**
  * Produce a compact descriptor of a tool call's result, or `null` when there's
  * nothing useful to show yet (still streaming, no natural summary, empty

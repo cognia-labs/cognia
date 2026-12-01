@@ -15,6 +15,7 @@
 // the SDK's own tools and are not shaped here — the SDK bounds those itself.
 
 import { headTruncate } from "../../shared/text/truncate.ts"
+import { capStructuredToolText, keepRecoverableRefs } from "../../shared/text/recoverable-ref.ts"
 import type { ToolDefinition, ToolHandlerExtra, WrappedToolDefinition } from "../kernel/define.ts"
 
 interface ContentBlock {
@@ -38,10 +39,15 @@ export function capToolCallResult(result: unknown, maxChars: number): unknown {
   let changed = false
   const content = (blocks as (ContentBlock | null | undefined)[]).map((block) => {
     if (!block || block.type !== "text" || typeof block.text !== "string") return block
+    const structured = capStructuredToolText(block.text, maxChars)
+    if (structured) {
+      changed = true
+      return { ...block, text: structured.text }
+    }
     const { text, truncated } = headTruncate(block.text, maxChars, { marker: MARKER })
     if (!truncated) return block
     changed = true
-    return { ...block, text }
+    return { ...block, text: keepRecoverableRefs(block.text, text) }
   })
   return changed ? { ...result, content } : result
 }

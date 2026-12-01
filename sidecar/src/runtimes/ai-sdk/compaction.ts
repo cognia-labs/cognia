@@ -26,7 +26,7 @@ import {
   summaryVersion,
   AUTO_COMPACT_FRACTION,
 } from "../../context/compaction.ts"
-import { keepRecoverableRefs } from "../../shared/text/recoverable-ref.ts"
+import { capStructuredToolText, keepRecoverableRefs } from "../../shared/text/recoverable-ref.ts"
 import { planStrategy } from "../../context/strategies.ts"
 import { queryPreCompactDecision } from "../../hooks/pre-compact.ts"
 import type { AiSdkSettingsHooks } from "../../hooks/ai-sdk-lifecycle.ts"
@@ -157,6 +157,8 @@ export function manualCompactOutcomeEvent(
  */
 function clipPayload(text: string, max: number): string {
   if (text.length <= max) return text
+  const structured = capStructuredToolText(text, max)
+  if (structured) return structured.text
   const half = Math.floor(max / 2)
   return keepRecoverableRefs(
     text,

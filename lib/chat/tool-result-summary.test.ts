@@ -2,6 +2,7 @@ import {
   coerceResultText,
   describeToolResult,
   diffCounts,
+  extractVerificationConclusion,
   resultErrorPreview,
 } from "./tool-result-summary"
 import type { ToolPartLike } from "./tool-summary"
@@ -246,5 +247,50 @@ describe("large-result summary semantics", () => {
     expect(describeToolResult(tool("tool-Read", { output: { stdout: "a\nb" } }))).toMatchObject({
       count: 1,
     })
+  })
+})
+
+describe("extractVerificationConclusion", () => {
+  it("extracts structured verification_batch conclusion separate from tool status", () => {
+    const payload = JSON.stringify({
+      kind: "verification_batch",
+      toolStatus: "ok",
+      conclusion: "failed",
+      status: "batch_failed",
+      reason: "batch_complete",
+      pending: [],
+      summary: {
+        total: 2,
+        passed: 1,
+        failed: 1,
+        timed_out: 0,
+        cancelled: 0,
+        denied: 0,
+        invalid: 0,
+        not_executed: 0,
+      },
+    })
+    expect(extractVerificationConclusion(payload)).toEqual({
+      toolStatus: "ok",
+      conclusion: "failed",
+      status: "batch_failed",
+      reason: "batch_complete",
+      pending: [],
+      summary: {
+        total: 2,
+        passed: 1,
+        failed: 1,
+        timed_out: 0,
+        cancelled: 0,
+        denied: 0,
+        invalid: 0,
+        not_executed: 0,
+      },
+    })
+  })
+
+  it("returns null for non-verification payloads", () => {
+    expect(extractVerificationConclusion("plain text")).toBeNull()
+    expect(extractVerificationConclusion(JSON.stringify({ status: "other" }))).toBeNull()
   })
 })

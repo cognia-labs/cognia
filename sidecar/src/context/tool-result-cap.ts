@@ -15,7 +15,7 @@
 // states on its first line (a bash spill path), the way back to the rest.
 
 import { headTruncate } from "../shared/text/truncate.ts"
-import { keepRecoverableRefs } from "../shared/text/recoverable-ref.ts"
+import { capStructuredToolText, keepRecoverableRefs } from "../shared/text/recoverable-ref.ts"
 import type { ConversationMessage } from "./compaction.ts"
 
 type Part = Record<string, unknown>
@@ -29,6 +29,13 @@ function capText(
   maxChars: number,
   header: string
 ): { text: string; truncated: boolean } {
+  const structured = capStructuredToolText(text, maxChars)
+  if (structured) {
+    return {
+      text: header ? `${header}\n${structured.text}` : structured.text,
+      truncated: structured.truncated,
+    }
+  }
   const { text: capped, truncated } = headTruncate(text, maxChars, { marker: MARKER })
   if (!truncated) return { text, truncated: false }
   const kept = keepRecoverableRefs(text, capped)

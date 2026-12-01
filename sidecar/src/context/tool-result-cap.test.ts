@@ -114,3 +114,70 @@ test("a reference-shaped line inside the output is cut like the rest of it", () 
   })
   assert.ok(!String(outputOf(out[0]).value).includes(planted))
 })
+
+test("capping a structured verification_batch result trims previews while keeping conclusion, pending, and every logRef", () => {
+  const batchPayload = JSON.stringify({
+    kind: "verification_batch",
+    toolStatus: "ok",
+    conclusion: "incomplete",
+    status: "incomplete",
+    reason: "command_denied",
+    summary: {
+      total: 3,
+      passed: 1,
+      failed: 1,
+      timed_out: 0,
+      cancelled: 0,
+      denied: 0,
+      invalid: 0,
+      not_executed: 1,
+    },
+    pending: ["lint"],
+    results: [
+      {
+        label: "unit",
+        status: "passed",
+        elapsedMs: 10,
+        preview: "P".repeat(2000),
+        logRef: {
+          path: "/tmp/s/unit.log",
+          totalChars: 5000,
+          retainedChars: 5000,
+          truncated: false,
+        },
+      },
+      {
+        label: "typecheck",
+        status: "failed",
+        elapsedMs: 20,
+        preview: "F".repeat(3000),
+        logRef: {
+          path: "/tmp/s/typecheck.log",
+          totalChars: 8000,
+          retainedChars: 8000,
+          truncated: false,
+        },
+      },
+      {
+        label: "lint",
+        status: "not_executed",
+        elapsedMs: 0,
+        reason: "stopped_after_denied_command",
+      },
+    ],
+    allDeclaredCommandsExecuted: false,
+    fullTaskValidationCertified: false,
+  })
+  const out = capToolResults(
+    [toolMessage({ type: "text", value: batchPayload }, "verification_batch")],
+    { maxToolResultTokens: 180, preserveToolCallMetadata: false }
+  )
+  const cappedText = String(outputOf(out[0]).value)
+  const parsed = JSON.parse(cappedText)
+  assert.equal(parsed.conclusion, "incomplete")
+  assert.deepEqual(parsed.pending, ["lint"])
+  assert.equal(parsed.results[0].logRef.path, "/tmp/s/unit.log")
+  assert.equal(parsed.results[1].logRef.path, "/tmp/s/typecheck.log")
+  assert.equal(parsed.results[2].status, "not_executed")
+  assert.ok(cappedText.length < batchPayload.length)
+})

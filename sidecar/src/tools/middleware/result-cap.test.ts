@@ -1,6 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import type { ToolDefinition } from "../kernel/define.ts"
+import { formatRecoverableRef } from "../../shared/text/recoverable-ref.ts"
 import { capToolCallResult, wrapHandlerWithResultCap, wrapDefsWithResultCap } from "./result-cap.ts"
 
 /** The CallToolResult shape these tests build and read back. */
@@ -95,4 +96,51 @@ test("wrapDefsWithResultCap converts a token budget to a char budget (≈4/token
   const out = asResult(await wrapped[0]!.handler({}, {}))
   assert.ok(out.content[0]!.text.startsWith("c".repeat(40)))
   assert.ok(!out.content[0]!.text.startsWith("c".repeat(41)))
+})
+
+test("capToolCallResult preserves bash recoverable refs and structured verification_batch logRefs and pending", () => {
+  const ref = formatRecoverableRef("/tmp/cognia-bash-logs/s/run.log", 90_000)
+  const bashResult = { content: [{ type: "text", text: `${ref}\n${"x".repeat(500)}` }] }
+  const cappedBash = asResult(capToolCallResult(bashResult, 50))
+  assert.ok(cappedBash.content[0]!.text.includes(ref))
+
+  const batchJson = JSON.stringify({
+    kind: "verification_batch",
+    toolStatus: "ok",
+    conclusion: "incomplete",
+    status: "incomplete",
+    reason: "batch_deadline_elapsed",
+    summary: {
+      total: 2,
+      passed: 1,
+      failed: 0,
+      timed_out: 0,
+      cancelled: 0,
+      denied: 0,
+      invalid: 0,
+      not_executed: 1,
+    },
+    pending: ["e2e"],
+    results: [
+      {
+        label: "unit",
+        status: "passed",
+        elapsedMs: 12,
+        preview: "A".repeat(1000),
+        logRef: {
+          path: "/tmp/s/unit.log",
+          totalChars: 2000,
+          retainedChars: 2000,
+          truncated: false,
+        },
+      },
+      { label: "e2e", status: "not_executed", elapsedMs: 0, reason: "batch_deadline_elapsed" },
+    ],
+  })
+  const cappedBatch = asResult(
+    capToolCallResult({ content: [{ type: "text", text: batchJson }] }, 450)
+  )
+  const parsed = JSON.parse(cappedBatch.content[0]!.text)
+  assert.deepEqual(parsed.pending, ["e2e"])
+  assert.equal(parsed.results[0].logRef.path, "/tmp/s/unit.log")
 })
