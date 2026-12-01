@@ -1,6 +1,7 @@
 /** @jest-environment jsdom */
 import { act, renderHook } from "@testing-library/react"
 import { useAutoMode, wallpaperPhase } from "./use-auto-mode"
+import { clearLocalAutoModeManualOverride, recordLocalAutoModeManualOverride } from "./auto-mode"
 import {
   __INTERNALS__ as CACHE,
   analysisCacheKey,
@@ -12,18 +13,34 @@ import { useSettingsStore } from "@/stores/settings"
 import { DEFAULT_AUTOMODE } from "@/types/appearance"
 import type { AutoModeSettings } from "@/types/appearance"
 
-const mockSetTheme = jest.fn()
-jest.mock("next-themes", () => ({ useTheme: () => ({ setTheme: mockSetTheme }) }))
+const mockSetThemeCalls = jest.fn()
+let liveThemeState = "system"
+// Mirror real `next-themes` behaviour: every render returns a fresh `setTheme`
+// function identity whenever theme state changes (the exact trigger for A02).
+jest.mock("next-themes", () => ({
+  useTheme: () => {
+    const current = liveThemeState
+    return {
+      theme: current,
+      setTheme: (next: string) => {
+        liveThemeState = next
+        mockSetThemeCalls(next)
+      },
+    }
+  },
+}))
 
 let prefersDark = false
+let mediaListeners = new Set<() => void>()
 
 function installMatchMedia() {
+  mediaListeners = new Set()
   window.matchMedia = jest.fn().mockImplementation((query: string) => ({
     matches: query.includes("dark") ? prefersDark : false,
     media: query,
     onchange: null,
-    addEventListener: jest.fn(),
-    removeEventListener: jest.fn(),
+    addEventListener: (_evt: string, fn: () => void) => mediaListeners.add(fn),
+    removeEventListener: (_evt: string, fn: () => void) => mediaListeners.delete(fn),
     addListener: jest.fn(),
     removeListener: jest.fn(),
     dispatchEvent: jest.fn(),
@@ -34,6 +51,7 @@ function setupStore(autoMode: AutoModeSettings, theme = "system") {
   const save = jest.fn().mockImplementation(async (patch: Record<string, unknown>) => {
     useSettingsStore.setState(patch)
   })
+  liveThemeState = theme
   useSettingsStore.setState({ autoMode, theme: theme as never, save: save as never })
   return save
 }
@@ -47,11 +65,15 @@ beforeEach(() => {
   jest.useFakeTimers()
   jest.setSystemTime(new Date(2024, 0, 1, 12, 0, 0))
   prefersDark = false
-  mockSetTheme.mockClear()
+  liveThemeState = "system"
+  mockSetThemeCalls.mockClear()
+  localStorage.clear()
+  clearLocalAutoModeManualOverride()
   installMatchMedia()
 })
 
 afterEach(() => {
+  clearLocalAutoModeManualOverride()
   jest.useRealTimers()
 })
 
@@ -60,23 +82,40 @@ describe("useAutoMode", () => {
     const save = setupStore(automode({ enabled: false }))
     renderHook(() => useAutoMode())
     jest.advanceTimersByTime(120_000)
-    expect(mockSetTheme).not.toHaveBeenCalled()
+    expect(mockSetThemeCalls).not.toHaveBeenCalled()
     expect(save).not.toHaveBeenCalled()
   })
 
-  it("applies the system phase on mount (dark)", () => {
+  it("applies the system phase locally without writing synced settings.theme (首轮 7)", () => {
     prefersDark = true
     const save = setupStore(automode({ enabled: true, trigger: "system" }))
     renderHook(() => useAutoMode())
-    expect(mockSetTheme).toHaveBeenCalledWith("dark")
-    expect(save).toHaveBeenCalledWith({ theme: "dark" })
+    expect(mockSetThemeCalls).toHaveBeenCalledWith("dark")
+    // Computed device phase must NOT be persisted into synced `settings.theme`.
+    expect(save).not.toHaveBeenCalled()
   })
 
   it("applies the system phase on mount (light)", () => {
     prefersDark = false
     setupStore(automode({ enabled: true, trigger: "system" }))
     renderHook(() => useAutoMode())
-    expect(mockSetTheme).toHaveBeenCalledWith("light")
+    expect(mockSetThemeCalls).toHaveBeenCalledWith("light")
+  })
+
+  it("does not self-trigger 30-minute snooze when next-themes recreates setTheme (A02)", () => {
+    prefersDark = false
+    const save = setupStore(automode({ enabled: true, trigger: "system" }), "system")
+    const { rerender } = renderHook(() => useAutoMode())
+    expect(mockSetThemeCalls).toHaveBeenLastCalledWith("light")
+    // Re-render with a new setTheme identity (simulating next-themes state update).
+    rerender()
+    // Flip OS preference to dark and fire media change listener.
+    prefersDark = true
+    act(() => {
+      for (const listener of mediaListeners) listener()
+    })
+    expect(mockSetThemeCalls).toHaveBeenLastCalledWith("dark")
+    expect(save).not.toHaveBeenCalled()
   })
 
   it("applies the schedule phase for the current time", () => {
@@ -89,18 +128,34 @@ describe("useAutoMode", () => {
       })
     )
     renderHook(() => useAutoMode())
-    expect(mockSetTheme).toHaveBeenCalledWith("light")
+    expect(mockSetThemeCalls).toHaveBeenCalledWith("light")
   })
 
-  it("does not re-apply when the theme already matches", () => {
+  it("does not re-apply when live theme already matches", () => {
     prefersDark = true
     const save = setupStore(automode({ enabled: true, trigger: "system" }), "dark")
     renderHook(() => useAutoMode())
-    expect(mockSetTheme).not.toHaveBeenCalled()
+    expect(mockSetThemeCalls).not.toHaveBeenCalled()
     expect(save).not.toHaveBeenCalled()
   })
 
-  it("suppresses switching during a manual snooze", () => {
+  it("suppresses switching during a device-local manual snooze without writing synced settings", () => {
+    const save = setupStore(
+      automode({
+        enabled: true,
+        trigger: "system",
+        snoozeMs: 60 * 60 * 1000,
+      }),
+      "light"
+    )
+    recordLocalAutoModeManualOverride(Date.now())
+    prefersDark = true
+    renderHook(() => useAutoMode())
+    expect(mockSetThemeCalls).not.toHaveBeenCalled()
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  it("suppresses switching during explicit autoMode.lastManualAt snooze", () => {
     const save = setupStore(
       automode({
         enabled: true,
@@ -111,22 +166,8 @@ describe("useAutoMode", () => {
     )
     prefersDark = true
     renderHook(() => useAutoMode())
-    expect(mockSetTheme).not.toHaveBeenCalled()
+    expect(mockSetThemeCalls).not.toHaveBeenCalled()
     expect(save).not.toHaveBeenCalled()
-  })
-
-  it("records a manual override when the live theme diverges", () => {
-    prefersDark = true
-    const save = setupStore(automode({ enabled: true, trigger: "system" }))
-    renderHook(() => useAutoMode())
-    expect(mockSetTheme).toHaveBeenCalledWith("dark") // runner applied dark
-    save.mockClear()
-    // User flips it back to light by hand.
-    useSettingsStore.setState({ theme: "light" as never })
-    jest.advanceTimersByTime(60_000)
-    expect(save).toHaveBeenCalledTimes(1)
-    const patch = save.mock.calls[0][0] as { autoMode: AutoModeSettings }
-    expect(typeof patch.autoMode.lastManualAt).toBe("number")
   })
 
   it("cleans up the interval and media listener on unmount", () => {
@@ -181,7 +222,7 @@ describe("useAutoMode — wallpaper trigger", () => {
     setupStore(automode({ enabled: true, trigger: "wallpaper" }), "light")
     showWallpaper("wp_night")
     renderHook(() => useAutoMode())
-    expect(mockSetTheme).toHaveBeenCalledWith("dark")
+    expect(mockSetThemeCalls).toHaveBeenCalledWith("dark")
   })
 
   it("follows the system until the wallpaper is measured, then switches", () => {
@@ -189,9 +230,9 @@ describe("useAutoMode — wallpaper trigger", () => {
     setupStore(automode({ enabled: true, trigger: "wallpaper" }), "system")
     showWallpaper("wp_night")
     renderHook(() => useAutoMode())
-    expect(mockSetTheme).toHaveBeenLastCalledWith("light")
+    expect(mockSetThemeCalls).toHaveBeenLastCalledWith("light")
     act(() => writeCachedAnalysis(analysisCacheKey(night), analysisOf("#0b1020")))
-    expect(mockSetTheme).toHaveBeenLastCalledWith("dark")
+    expect(mockSetThemeCalls).toHaveBeenLastCalledWith("dark")
   })
 
   it("re-evaluates straight away when the wallpaper changes", () => {
@@ -200,9 +241,9 @@ describe("useAutoMode — wallpaper trigger", () => {
     setupStore(automode({ enabled: true, trigger: "wallpaper" }), "system")
     showWallpaper("wp_night")
     renderHook(() => useAutoMode())
-    expect(mockSetTheme).toHaveBeenLastCalledWith("dark")
+    expect(mockSetThemeCalls).toHaveBeenLastCalledWith("dark")
     act(() => showWallpaper("wp_paper"))
-    expect(mockSetTheme).toHaveBeenLastCalledWith("light")
+    expect(mockSetThemeCalls).toHaveBeenLastCalledWith("light")
   })
 
   it("follows the system with no wallpaper up", () => {
@@ -210,7 +251,7 @@ describe("useAutoMode — wallpaper trigger", () => {
     setupStore(automode({ enabled: true, trigger: "wallpaper" }), "light")
     showWallpaper(null)
     renderHook(() => useAutoMode())
-    expect(mockSetTheme).toHaveBeenCalledWith("dark")
+    expect(mockSetThemeCalls).toHaveBeenCalledWith("dark")
   })
 
   it("ignores wallpaper analyses under the other triggers", () => {
@@ -219,7 +260,7 @@ describe("useAutoMode — wallpaper trigger", () => {
     setupStore(automode({ enabled: true, trigger: "system" }), "system")
     showWallpaper("wp_night")
     renderHook(() => useAutoMode())
-    expect(mockSetTheme).toHaveBeenLastCalledWith("light")
+    expect(mockSetThemeCalls).toHaveBeenLastCalledWith("light")
   })
 })
 

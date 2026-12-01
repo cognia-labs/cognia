@@ -28,6 +28,7 @@ import { Input } from "@/components/ui/input"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { useSettingDraft } from "@/hooks/settings/use-setting-draft"
+import { ensureBootCapability } from "@/lib/boot/capabilities"
 import { useSettingsStore } from "@/stores/settings"
 import type { AppTheme } from "@cognia/agent-config-types"
 import type { ColorThemePreset, CustomTheme, ThemeColors } from "@/types/plugin/plugin"
@@ -158,6 +159,9 @@ export function ThemeTab() {
     listPluginThemes,
     getServerPluginThemes
   )
+  useEffect(() => {
+    void ensureBootCapability("plugin-runtime").catch(() => undefined)
+  }, [])
 
   // ── VSCode presets: unified list ───────────────────────────────────────
   // Build one array spanning all three sources. Map-based dedupe so plugin
@@ -175,6 +179,7 @@ export function ThemeTab() {
         name: preset.name,
         colors,
         tokens: preset.tokens,
+        derivedVariant: preset.derivedVariant,
         isDark: variant === "dark",
         source: "builtin",
       })
@@ -353,7 +358,7 @@ export function ThemeTab() {
     const seed: Omit<CustomTheme, "id"> = {
       name: item.name,
       baseVariant,
-      derivedVariant: item.tokens ? undefined : opposite,
+      derivedVariant: item.tokens ? item.derivedVariant : opposite,
       tokens,
       sourceBuiltinName: item.source === "builtin" ? item.name : undefined,
     }
@@ -397,7 +402,7 @@ export function ThemeTab() {
     const id = createCustomTheme({
       name: t("customTheme.rail.copySuffix", { name: item.name }),
       baseVariant,
-      derivedVariant: item.tokens ? undefined : opposite,
+      derivedVariant: item.tokens ? item.derivedVariant : opposite,
       tokens,
       sourcePluginId: item.source === "plugin" ? item.pluginId : undefined,
       cssVars: extraCssVars && Object.keys(extraCssVars).length > 0 ? extraCssVars : undefined,

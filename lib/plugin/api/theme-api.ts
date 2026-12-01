@@ -9,6 +9,7 @@
  */
 
 import { useSettingsStore } from "@/stores/settings/settings-store"
+import { themeKeyToCssVar } from "@/lib/appearance/css-var"
 import { resolveActiveThemeColors } from "@/lib/themes"
 import { getPluginTheme } from "@/lib/theme/theme-registry"
 import { createPluginSystemLogger } from "../core/logger"
@@ -239,7 +240,7 @@ export function createThemeAPI(pluginId: string): PluginThemeAPI {
 
       Object.entries(colors).forEach(([key, value]) => {
         if (value) {
-          const cssVarName = `--${key.replace(/([A-Z])/g, "-$1").toLowerCase()}`
+          const cssVarName = themeKeyToCssVar(key)
           originalStyles[cssVarName] = element.style.getPropertyValue(cssVarName)
           element.style.setProperty(cssVarName, value)
         }

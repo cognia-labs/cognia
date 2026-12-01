@@ -270,6 +270,35 @@ describe("PluginThemesBridge.registerPluginThemes", () => {
     expect(stored?.cssVars?.["not-a-var"]).toBeUndefined()
     expect(stored?.cssVars?.["--evil"]).toBeUndefined()
   })
+
+  it("maps chart and workflow tokens to canonical --chart-N and --wf-* CSS variables (A19)", async () => {
+    const bridge = new PluginThemesBridge()
+    await bridge.registerPluginThemes(
+      "p",
+      "Plugin P",
+      manifest([
+        {
+          id: "tokens",
+          name: "Tokens",
+          colors: {
+            ...INLINE_COLORS,
+            chart1: "#112233",
+            chart5: "#445566",
+            workflowTrigger: "#778899",
+            workflowStatusRunning: "#aabbcc",
+          },
+        },
+      ]),
+      "/plugin/p"
+    )
+    const stored = getPluginTheme("p.tokens")
+    expect(stored?.variables["--chart-1"]).toBe("#112233")
+    expect(stored?.variables["--chart-5"]).toBe("#445566")
+    expect(stored?.variables["--wf-trigger"]).toBe("#778899")
+    expect(stored?.variables["--wf-status-running"]).toBe("#aabbcc")
+    expect(stored?.variables["--chart1"]).toBeUndefined()
+    expect(stored?.variables["--workflow-trigger"]).toBeUndefined()
+  })
 })
 
 describe("PluginThemesBridge.unregisterPluginThemes", () => {

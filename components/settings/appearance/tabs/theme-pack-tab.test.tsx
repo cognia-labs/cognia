@@ -13,15 +13,27 @@ jest.mock("next-intl", () => ({
   useTranslations: () => (k: string) => k,
 }))
 
+const toastSuccess = jest.fn()
+const toastInfo = jest.fn()
+const toastWarning = jest.fn()
+jest.mock("sonner", () => ({
+  toast: {
+    success: (...a: unknown[]) => toastSuccess(...a),
+    info: (...a: unknown[]) => toastInfo(...a),
+    warning: (...a: unknown[]) => toastWarning(...a),
+  },
+}))
+
 const save = jest.fn()
 const setActiveWallpaper = jest.fn()
 const setActiveCustomTheme = jest.fn()
 const createCustomTheme = jest.fn(() => "ct1")
+let mockSettings: Record<string, unknown> = {}
 
 jest.mock("@/stores/settings", () => ({
   useSettingsStore: (selector: (s: unknown) => unknown) =>
     selector({
-      settings: {},
+      settings: mockSettings,
       save,
       setActiveWallpaper,
       setActiveCustomTheme,
@@ -39,6 +51,7 @@ beforeEach(() => {
   jest.clearAllMocks()
   __resetThemePackRegistryForTesting()
   resolvedTheme = "dark"
+  mockSettings = {}
 })
 
 describe("ThemePackTab", () => {
@@ -66,6 +79,25 @@ describe("ThemePackTab", () => {
     expect(save).toHaveBeenCalledWith(
       expect.objectContaining({ radius: expect.objectContaining({ base: 0.5 }) })
     )
+    expect(save).toHaveBeenCalledWith({ activeThemePackId: "sunset" })
+    expect(toastSuccess).toHaveBeenCalledWith("applySuccess")
+  })
+
+  it("shows active badge and surfaces partial-apply feedback when fields are skipped (首轮 8)", () => {
+    mockSettings = { activeThemePackId: "partial" }
+    registerThemePack({
+      pluginId: "demo",
+      pluginName: "Demo",
+      pack: {
+        id: "partial",
+        name: "Partial Pack",
+        applies: { themeId: "ocean", monacoTheme: "vs-dark" },
+      },
+    })
+    render(<ThemePackTab />)
+    expect(screen.getByText("active")).toBeInTheDocument()
+    fireEvent.click(screen.getByText("apply"))
+    expect(toastInfo).toHaveBeenCalledWith("applyPartial")
   })
 
   it("renders the preview matching the resolved app theme", () => {

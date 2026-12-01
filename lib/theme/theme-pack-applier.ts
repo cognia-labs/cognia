@@ -150,14 +150,28 @@ export function applyThemePack(
 
   if (a.density) {
     if (DENSITY_LEVELS.has(a.density)) {
-      void deps.save({
-        density: { ...DEFAULT_DENSITY, ...(deps.settings.density ?? {}), global: a.density },
-      })
+      const nextDensity: DensitySettings = {
+        ...DEFAULT_DENSITY,
+        ...(deps.settings.density ?? {}),
+        global: a.density as DensitySettings["global"],
+      }
+      delete nextDensity.preset
+      void deps.save({ density: nextDensity })
       applied.push("density:level")
     } else {
       const applyPreset = deps.applyDensityPreset ?? applyDensityPresetVars
-      if (applyPreset(a.density)) applied.push("density:preset")
-      else skipped.push({ field: "density", reason: "unknown-preset" })
+      if (applyPreset(a.density)) {
+        void deps.save({
+          density: {
+            ...DEFAULT_DENSITY,
+            ...(deps.settings.density ?? {}),
+            preset: a.density,
+          },
+        })
+        applied.push("density:preset")
+      } else {
+        skipped.push({ field: "density", reason: "unknown-preset" })
+      }
     }
   }
 
@@ -183,6 +197,10 @@ export function applyThemePack(
     // Appearance-scoped applier: the Monaco editor theme is owned by the
     // canvas subsystem and consumed when the editor opens.
     skipped.push({ field: "monacoTheme", reason: "canvas-subsystem-owned" })
+  }
+
+  if (applied.length > 0) {
+    void deps.save({ activeThemePackId: pack.id })
   }
 
   return { applied, skipped }

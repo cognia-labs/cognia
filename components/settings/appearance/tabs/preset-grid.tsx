@@ -39,12 +39,13 @@ export interface PresetItem {
   /** Palette used for the swatch and (later) for activation. */
   colors: ThemeColors
   /**
-   * Both authored variants, when the source ships them (built-in VSCode +
-   * designed themes). Preferred over deriving on clone so a theme's
-   * hand-authored opposite variant is preserved instead of being replaced by
-   * an algorithmic inversion.
+   * Both variants when the source ships them (built-in VSCode + designed
+   * themes). `derivedVariant` records which side was algorithmically derived
+   * (e.g. Dracula's light palette) so active status badges don't mislabel a
+   * derived palette as author-supplied.
    */
   tokens?: { light: ThemeColors; dark: ThemeColors }
+  derivedVariant?: "light" | "dark"
   /** Drives the variant pill + light/dark filter. */
   isDark: boolean
   /** Origin badge. */
@@ -183,7 +184,7 @@ export function PresetGrid({
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
                   <DropdownMenuItem onClick={() => onSelect(item)}>
-                    {t("menu.setActive")}
+                    {active ? t("menu.deactivate") : t("menu.setActive")}
                   </DropdownMenuItem>
                   {onEditCopy && (
                     <DropdownMenuItem onClick={() => onEditCopy(item)}>

@@ -67,8 +67,9 @@ function colorsToVariables(colors: ThemeColors): Record<string, string> {
   const out: Record<string, string> = {}
   for (const [key, value] of Object.entries(colors)) {
     if (typeof value !== "string" || value.length === 0) continue
-    // Camel → kebab.
-    const cssName = `--${key.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`)}`
+    // Use the canonical catalog mapping so chart (`--chart-1`..`--chart-5`)
+    // and workflow (`--wf-*`) tokens match what components actually read.
+    const cssName = themeKeyToCssVar(key)
     out[cssName] = value
   }
   return out

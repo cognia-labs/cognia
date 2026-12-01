@@ -42,7 +42,13 @@ import {
   DEFAULT_BACKGROUND_SETTINGS,
   DEFAULT_LOCK_SCREEN,
   DEFAULT_MONACO_LINK,
+  DEFAULT_MOTION,
 } from "@/types/appearance"
+import { sanitizeAppearanceSettingsRow } from "@/lib/appearance/appearance-config-io"
+import {
+  clearLocalAutoModeManualOverride,
+  recordLocalAutoModeManualOverride,
+} from "@/lib/appearance/auto-mode"
 import type {
   CustomModelMetadata,
   CustomProviderSettings,
@@ -654,9 +660,10 @@ function markAnthropicEnvApplied(apiKey: string | null, baseURL: string | null) 
  * the caller can short-circuit the persist.
  */
 export function repairImportedVscodeThemes(s: AppSettings): AppSettings {
-  const records = s.importedVscodeThemes ?? []
+  const records = Array.isArray(s.importedVscodeThemes) ? s.importedVscodeThemes : []
   if (records.length === 0) return s
-  const themeIds = new Set((s.customThemes ?? []).map((c) => c.id))
+  const themes = Array.isArray(s.customThemes) ? s.customThemes : []
+  const themeIds = new Set(themes.filter((c) => c && typeof c.id === "string").map((c) => c.id))
 
   // First pass: drop orphans. A record without a matching CustomTheme
   // has nothing to render in the preset grid and confuses both the
@@ -737,7 +744,7 @@ function deriveFlatPluginFields(s: AppSettings | null): FlatPluginFields {
     theme: s?.theme ?? "system",
     colorTheme: s?.colorTheme ?? "default",
     language: s?.language ?? "en",
-    customThemes: s?.customThemes ?? [],
+    customThemes: Array.isArray(s?.customThemes) ? s.customThemes : [],
     activeCustomThemeId: s?.activeCustomThemeId ?? null,
     activePluginThemeId: s?.activePluginThemeId ?? null,
     accentColor: s?.accentColor ?? null,
@@ -752,13 +759,13 @@ function deriveFlatPluginFields(s: AppSettings | null): FlatPluginFields {
     providerOnboardingDismissed: s?.providerOnboardingDismissed ?? false,
     background: { ...DEFAULT_BACKGROUND_SETTINGS, ...(s?.background ?? {}) },
     lockScreen: { ...DEFAULT_LOCK_SCREEN, ...(s?.lockScreen ?? {}) },
-    wallpapers: s?.wallpapers ?? [],
-    customCss: s?.customCss ?? "",
-    customCssEnabled: s?.customCssEnabled ?? false,
-    customCssScope: s?.customCssScope ?? "app",
+    wallpapers: Array.isArray(s?.wallpapers) ? s.wallpapers : [],
+    customCss: typeof s?.customCss === "string" ? s.customCss : "",
+    customCssEnabled: Boolean(s?.customCssEnabled),
+    customCssScope: s?.customCssScope === "global" ? "global" : "app",
     monacoLink: { ...DEFAULT_MONACO_LINK, ...(s?.monacoLink ?? {}) },
     autoMode: { ...DEFAULT_AUTOMODE, ...(s?.autoMode ?? {}) },
-    importedVscodeThemes: s?.importedVscodeThemes ?? [],
+    importedVscodeThemes: Array.isArray(s?.importedVscodeThemes) ? s.importedVscodeThemes : [],
   }
 }
 
@@ -931,7 +938,8 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
       if (get().loaded) return
       try {
         const raw = await getSettings()
-        const repaired = repairImportedVscodeThemes(raw)
+        const { settings: sanitized, repairedKeys } = sanitizeAppearanceSettingsRow(raw)
+        const repaired = repairImportedVscodeThemes(sanitized)
         // Seed default tier aliases (fast/balanced/powerful/reasoning) once for
         // fresh users so the alias-routing engine activates without manual
         // setup. Idempotent: returns the same object when mappings already
@@ -939,10 +947,13 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
         const seeded = seedDefaultMappingsIfNeeded(repaired)
         // Persist whatever the repair + seed changed so subsequent loads observe
         // it. The repair is purely subtractive (drops orphans / collapses
-        // duplicate sourceKey rows) and the seed only fills an empty
-        // modelMappings, so neither loses the user's intent.
+        // duplicate sourceKey rows / sanitizes corrupted appearance fields) and
+        // the seed only fills an empty modelMappings, so neither loses the user's intent.
         const patch: Partial<Omit<AppSettings, "id">> = {}
-        if (repaired.importedVscodeThemes !== raw.importedVscodeThemes) {
+        for (const key of repairedKeys) {
+          patch[key] = sanitized[key] as never
+        }
+        if (repaired.importedVscodeThemes !== sanitized.importedVscodeThemes) {
           patch.importedVscodeThemes = repaired.importedVscodeThemes
         }
         if (seeded.modelMappings !== repaired.modelMappings) {
@@ -1025,9 +1036,10 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
         if (getDb() !== db) throw new SettingsDatabaseChangedError()
       }
       try {
-        const settings = await getSettings({ db, assertActive })
+        const raw = await getSettings({ db, assertActive })
         assertActive()
         if (!get().loaded || get().loadFailed) return
+        const settings = sanitizeAppearanceSettingsRow(raw).settings
         set({ settings })
       } catch (err) {
         if (err instanceof SettingsDatabaseChangedError) return
@@ -1036,7 +1048,33 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
     },
 
     save: async (patch) => {
-      const next = await saveSettings(patch)
+      const normalizedPatch = { ...patch }
+      const curSettings = get().settings
+      const curMotion = curSettings?.motion
+      // Keep canonical `motion.reduce` and legacy `reduceMotion` in lock-step
+      // so every writer (mobile preferences, appearance a11y, desktop menus)
+      // produces one consistent reduced-motion preference.
+      if (normalizedPatch.motion !== undefined && normalizedPatch.reduceMotion === undefined) {
+        normalizedPatch.reduceMotion = Boolean(normalizedPatch.motion.reduce)
+      } else if (
+        normalizedPatch.reduceMotion !== undefined &&
+        normalizedPatch.motion === undefined
+      ) {
+        normalizedPatch.motion = {
+          ...DEFAULT_MOTION,
+          ...(curMotion ?? {}),
+          reduce: Boolean(normalizedPatch.reduceMotion),
+        }
+      }
+      // Record a device-local manual override snooze when the user explicitly
+      // changes `theme` while auto-mode is enabled; clear it when the user
+      // changes auto-mode configuration directly.
+      if (normalizedPatch.autoMode !== undefined) {
+        clearLocalAutoModeManualOverride()
+      } else if (normalizedPatch.theme !== undefined && curSettings?.autoMode?.enabled === true) {
+        recordLocalAutoModeManualOverride()
+      }
+      const next = await saveSettings(normalizedPatch)
       set({ settings: next })
       // If the patch touched `networkProxy`, push the new config into the
       // Rust process so reqwest clients see the change before the next
@@ -1488,6 +1526,9 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
     // ---------------------------------------------------------------------------
 
     setTheme: async (mode) => {
+      if (get().settings?.autoMode?.enabled === true) {
+        recordLocalAutoModeManualOverride()
+      }
       const next = await saveSettings({ theme: mode })
       set({ settings: next })
       emitSystemBusEvent(SystemEvents.THEME_CHANGED, { theme: mode })
@@ -1543,21 +1584,25 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
 
     deleteCustomTheme: (id) => {
       const cur = get().settings
-      const list = cur?.customThemes ?? []
+      const list = Array.isArray(cur?.customThemes) ? cur.customThemes : []
       const next = list.filter((t) => t.id !== id)
       if (next.length === list.length) return
       const activeCustomThemeId =
         cur?.activeCustomThemeId === id ? null : (cur?.activeCustomThemeId ?? null)
+      const imported = Array.isArray(cur?.importedVscodeThemes) ? cur.importedVscodeThemes : []
+      const nextImported = imported.filter((r) => r.customThemeId !== id)
+      const patch: Partial<Omit<AppSettings, "id">> = {
+        customThemes: next,
+        activeCustomThemeId,
+        ...(nextImported.length !== imported.length ? { importedVscodeThemes: nextImported } : {}),
+      }
       set({
         settings: {
           ...(cur ?? DEFAULTS),
-          customThemes: next,
-          activeCustomThemeId,
+          ...patch,
         },
       })
-      void saveSettings({ customThemes: next, activeCustomThemeId }).catch((err) =>
-        console.warn("deleteCustomTheme persist failed", err)
-      )
+      void saveSettings(patch).catch((err) => console.warn("deleteCustomTheme persist failed", err))
     },
 
     setActiveCustomTheme: (id) => {

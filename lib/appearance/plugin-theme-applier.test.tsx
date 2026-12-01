@@ -22,6 +22,11 @@ jest.mock("@/lib/tts/keyring", () => ({
 }))
 
 import { useSettingsStore } from "@/stores/settings"
+import {
+  __resetBootCapabilitiesForTesting,
+  isBootCapabilityRequested,
+  markBootCapabilityReady,
+} from "@/lib/boot/capabilities"
 import { registerPluginTheme, __resetThemeRegistryForTesting } from "@/lib/theme/theme-registry"
 import { PluginThemeApplier, serializePluginThemeCss } from "./plugin-theme-applier"
 
@@ -33,8 +38,13 @@ function styleEl(): HTMLElement | null {
 
 beforeEach(() => {
   __resetThemeRegistryForTesting()
+  __resetBootCapabilitiesForTesting("main")
   styleEl()?.remove()
-  useSettingsStore.setState({ activePluginThemeId: null, activeCustomThemeId: null })
+  useSettingsStore.setState({
+    activePluginThemeId: null,
+    activeCustomThemeId: null,
+    settings: null,
+  })
 })
 
 describe("serializePluginThemeCss", () => {
@@ -111,10 +121,34 @@ describe("PluginThemeApplier", () => {
     await waitFor(() => expect(styleEl()).toBeNull())
   })
 
-  it("clears a dangling active id and removes the block when the plugin is gone", async () => {
-    // activePluginThemeId points at a theme that is NOT registered (plugin
-    // disabled / uninstalled). The applier must remove any block and reset the
-    // pointer so the preset/custom theme takes over.
+  it("preserves activePluginThemeId during cold start until plugin-runtime finishes booting (A04)", async () => {
+    useSettingsStore.setState({ activePluginThemeId: "demo.neon" })
+
+    await act(async () => {
+      render(<PluginThemeApplier />)
+    })
+
+    // Plugin runtime is NOT ready yet: must request boot and NOT clear saved ID.
+    expect(isBootCapabilityRequested("plugin-runtime")).toBe(true)
+    expect(useSettingsStore.getState().activePluginThemeId).toBe("demo.neon")
+    expect(styleEl()).toBeNull()
+
+    // Once the plugin registers its theme, the applier immediately paints it.
+    await act(async () => {
+      registerPluginTheme({
+        id: "demo.neon",
+        name: "Neon Noir",
+        pluginId: "demo",
+        variant: "dark",
+        variables: { "--background": "#101014" },
+      })
+    })
+    await waitFor(() => expect(styleEl()).not.toBeNull())
+    expect(styleEl()?.textContent).toContain("--background: #101014;")
+  })
+
+  it("clears a dangling active id only after plugin-runtime is ready and theme is still missing", async () => {
+    markBootCapabilityReady("plugin-runtime")
     useSettingsStore.setState({ activePluginThemeId: "ghost.theme" })
 
     await act(async () => {
@@ -123,6 +157,32 @@ describe("PluginThemeApplier", () => {
 
     await waitFor(() => {
       expect(useSettingsStore.getState().activePluginThemeId).toBeNull()
+    })
+    expect(styleEl()).toBeNull()
+  })
+
+  it("suppresses raw plugin vars while High Contrast is active (首轮 5)", async () => {
+    registerPluginTheme({
+      id: "demo.neon",
+      name: "Neon Noir",
+      pluginId: "demo",
+      variant: "dark",
+      variables: { "--background": "#101014" },
+    })
+    useSettingsStore.setState({
+      settings: {
+        activePluginThemeId: "demo.neon",
+        a11y: {
+          wcagTarget: "AA",
+          enforcement: "warn+fix",
+          highContrast: "dark",
+          colorblindMode: "off",
+        },
+      } as never,
+    })
+
+    await act(async () => {
+      render(<PluginThemeApplier />)
     })
     expect(styleEl()).toBeNull()
   })

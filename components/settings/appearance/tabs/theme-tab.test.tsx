@@ -240,6 +240,7 @@ describe("ThemeTab", () => {
       expect.objectContaining({
         name: "Dracula",
         baseVariant: "dark",
+        derivedVariant: "light",
         sourceBuiltinName: "Dracula",
       })
     )

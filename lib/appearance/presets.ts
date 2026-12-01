@@ -11,6 +11,7 @@
 // builtin flag from the saved row.
 
 import type { BackgroundSettings, Wallpaper } from "@/types/appearance"
+import { listPluginWallpapers } from "@cognia/plugin-contract/lib/plugin/bridge/wallpaper-bridge"
 
 const PRESET_PREFIX = "preset-"
 
@@ -117,6 +118,27 @@ export function withBuiltinPresets(userWallpapers: Wallpaper[] | undefined): Wal
 }
 
 /**
+ * Merge built-ins, user-saved wallpapers, and registered plugin wallpapers.
+ * Built-ins always appear first, followed by user-added and plugin-contributed
+ * wallpapers, deduped by id (first writer wins).
+ */
+export function withAllWallpapers(
+  userWallpapers: Wallpaper[] | undefined,
+  pluginWallpapers: Wallpaper[] | undefined = listPluginWallpapers()
+): Wallpaper[] {
+  const seen = new Set<string>()
+  const out: Wallpaper[] = []
+  for (const list of [BUILTIN_WALLPAPERS, userWallpapers ?? [], pluginWallpapers ?? []]) {
+    for (const wp of list) {
+      if (!wp || typeof wp.id !== "string" || seen.has(wp.id)) continue
+      seen.add(wp.id)
+      out.push(wp)
+    }
+  }
+  return out
+}
+
+/**
  * The wallpaper actually being painted, or null when the layer is off, nothing
  * is selected, or the selection points at a deleted row. The one lookup the
  * applier, the legibility guard and wallpaper-driven auto light/dark share, so
@@ -124,8 +146,12 @@ export function withBuiltinPresets(userWallpapers: Wallpaper[] | undefined): Wal
  */
 export function findActiveWallpaper(
   background: Pick<BackgroundSettings, "enabled" | "activeId">,
-  userWallpapers: Wallpaper[] | undefined
+  userWallpapers: Wallpaper[] | undefined,
+  pluginWallpapers?: Wallpaper[]
 ): Wallpaper | null {
   if (!background.enabled || !background.activeId) return null
-  return withBuiltinPresets(userWallpapers).find((w) => w.id === background.activeId) ?? null
+  return (
+    withAllWallpapers(userWallpapers, pluginWallpapers).find((w) => w.id === background.activeId) ??
+    null
+  )
 }

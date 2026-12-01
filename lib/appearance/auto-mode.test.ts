@@ -1,7 +1,11 @@
 import {
+  clearLocalAutoModeManualOverride,
+  computeSunTimesEpochMs,
   computeSunTimesMinutes,
+  isEffectiveSnooze,
   isWithinSnooze,
   parseHmToMinutes,
+  recordLocalAutoModeManualOverride,
   resolveAutoPhase,
 } from "./auto-mode"
 import { DEFAULT_AUTOMODE } from "@/types/appearance"
@@ -117,6 +121,53 @@ describe("resolveAutoPhase — sunset", () => {
     })
     const phase = resolveAutoPhase(am, { now: new Date(2024, 5, 21, 12), systemPrefersDark: false })
     expect(["light", "dark"]).toContain(phase)
+  })
+
+  it("evaluates sunrise/sunset timezone-invariantly even across local midnight (A03)", () => {
+    // 2026-03-20 12:00 UTC at (0, 0) is solar noon (light), regardless of device TZ.
+    const eq = automode({
+      trigger: "sunset",
+      location: { latitude: 0, longitude: 0, source: "manual" },
+    })
+    expect(
+      resolveAutoPhase(eq, { now: new Date("2026-03-20T12:00:00Z"), systemPrefersDark: true })
+    ).toBe("light")
+    expect(
+      resolveAutoPhase(eq, { now: new Date("2026-03-20T00:00:00Z"), systemPrefersDark: false })
+    ).toBe("dark")
+
+    // NYC (40, -74) at 2026-06-21T23:30:00Z (~19:30 EDT, before ~20:30 EDT sunset = 00:30 UTC next day).
+    // Even though sunset crosses midnight in UTC / Asia/Shanghai, it is still daytime.
+    const nyc = automode({
+      trigger: "sunset",
+      location: { latitude: 40, longitude: -74, source: "manual" },
+    })
+    const epoch = computeSunTimesEpochMs(nyc.location!, new Date("2026-06-21T23:30:00Z"))
+    expect(epoch).not.toBeNull()
+    expect(epoch!.riseMs).toBeLessThan(epoch!.setMs)
+    expect(
+      resolveAutoPhase(nyc, { now: new Date("2026-06-21T23:30:00Z"), systemPrefersDark: true })
+    ).toBe("light")
+    expect(
+      resolveAutoPhase(nyc, { now: new Date("2026-06-21T06:00:00Z"), systemPrefersDark: false })
+    ).toBe("dark")
+  })
+})
+
+describe("device-local manual snooze", () => {
+  afterEach(() => {
+    clearLocalAutoModeManualOverride()
+  })
+
+  it("tracks manual override locally without mutating settings", () => {
+    const am = automode({ enabled: true, snoozeMs: 30 * 60 * 1000 })
+    const now = 2_000_000_000
+    expect(isEffectiveSnooze(am, now)).toBe(false)
+    recordLocalAutoModeManualOverride(now - 5_000)
+    expect(isEffectiveSnooze(am, now)).toBe(true)
+    expect(isEffectiveSnooze(am, now + 31 * 60 * 1000)).toBe(false)
+    clearLocalAutoModeManualOverride()
+    expect(isEffectiveSnooze(am, now)).toBe(false)
   })
 })
 

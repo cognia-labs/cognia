@@ -3,6 +3,12 @@
 import { useEffect, useSyncExternalStore } from "react"
 import { useSettingsStore } from "@/stores/settings"
 import {
+  ensureBootCapability,
+  getBootCapabilitySnapshot,
+  isBootCapabilityReady,
+  subscribeBootCapabilities,
+} from "@/lib/boot/capabilities"
+import {
   listPluginThemes,
   subscribeThemeRegistry,
   type PluginTheme,
@@ -12,20 +18,21 @@ import {
  * Applies a directly-activated plugin theme (`settings.activePluginThemeId`)
  * as a scoped `<style data-plugin-theme="<pluginId>">:root{…}</style>` block
  * in `<head>` — the runtime consumer that ADR-0026 §3 §D promised but never
- * shipped. Before this, a plugin's `cssVariables` theme was sanitized,
- * registered, and cloned, yet its variables never reached the DOM.
+ * shipped.
  *
- * Coordination with `CustomThemeApplier`: the two active pointers
- * (`activeCustomThemeId` / `activePluginThemeId`) are mutually exclusive in
- * the settings store, and `CustomThemeApplier` clears its inline `<html>`
- * vars whenever a plugin theme is active — otherwise an inline custom
- * property would out-specify this stylesheet block. So exactly one of the two
- * appliers paints at a time: this one owns the `<style>` block; the other
- * owns inline `<html>` vars.
+ * Coordination with `CustomThemeApplier` and accessibility overlays:
+ * - High Contrast (`a11y.highContrast === "light" | "dark"`) takes precedence
+ *   over every base theme, including plugin themes. While High Contrast is on,
+ *   this applier removes the raw plugin `<style>` block so `CustomThemeApplier`
+ *   paints the high-contrast palette cleanly without raw plugin tokens leaking.
+ * - Colorblindness overlays are applied inline on `<html>` by
+ *   `CustomThemeApplier`, out-specifying the `:root{…}` rule written here.
  *
- * Graceful fallback: if the active plugin theme is missing from the registry
- * (its owning plugin was disabled or uninstalled), the block is removed and
- * `activePluginThemeId` is reset to null so the preset / custom theme resumes.
+ * Cold-start safety: on initial mount the plugin runtime may not have booted
+ * yet (or may be on-demand under the `main` boot profile). When an
+ * `activePluginThemeId` is persisted we request `"plugin-runtime"` and keep
+ * the persisted selection intact while waiting; only once `"plugin-runtime"`
+ * reports ready and the theme is still absent do we clear the dangling id.
  */
 
 const STYLE_ELEMENT_ID = "cognia-plugin-theme"
@@ -35,6 +42,10 @@ const STYLE_ELEMENT_ID = "cognia-plugin-theme"
 const EMPTY_PLUGIN_THEMES: PluginTheme[] = []
 function getServerPluginThemes(): PluginTheme[] {
   return EMPTY_PLUGIN_THEMES
+}
+
+function getServerBootSnapshot(): number {
+  return 0
 }
 
 /**
@@ -56,12 +67,19 @@ export function serializePluginThemeCss(vars: Record<string, string>): string {
 
 export function PluginThemeApplier(): null {
   const activePluginThemeId = useSettingsStore((s) => s.activePluginThemeId)
+  const highContrast = useSettingsStore((s) => s.settings?.a11y?.highContrast ?? "off")
   const setActivePluginTheme = useSettingsStore((s) => s.setActivePluginTheme)
   const pluginThemes = useSyncExternalStore(
     subscribeThemeRegistry,
     listPluginThemes,
     getServerPluginThemes
   )
+  const bootVersion = useSyncExternalStore(
+    subscribeBootCapabilities,
+    getBootCapabilitySnapshot,
+    getServerBootSnapshot
+  )
+  const pluginRuntimeReady = isBootCapabilityReady("plugin-runtime")
 
   useEffect(() => {
     if (typeof document === "undefined") return
@@ -75,8 +93,23 @@ export function PluginThemeApplier(): null {
     const theme = pluginThemes.find((t) => t.id === activePluginThemeId)
     if (!theme) {
       existing?.remove()
-      // Owning plugin gone — reset so the preset/custom theme takes over.
+      if (!pluginRuntimeReady) {
+        // Plugin registration hasn't completed yet (or is lazy on this route).
+        // Trigger plugin-runtime boot and preserve the user's saved selection
+        // until initialization completes.
+        void ensureBootCapability("plugin-runtime").catch(() => undefined)
+        return
+      }
+      // Plugin runtime is ready and the theme is still missing — owning plugin
+      // was disabled or uninstalled, so reset to the fallback preset/custom theme.
       setActivePluginTheme(null)
+      return
+    }
+
+    // High Contrast replaces the entire theme palette; suppress raw plugin CSS
+    // vars while HC is active so CustomThemeApplier owns the cascade cleanly.
+    if (highContrast === "light" || highContrast === "dark") {
+      existing?.remove()
       return
     }
 
@@ -94,7 +127,14 @@ export function PluginThemeApplier(): null {
     el.setAttribute("data-plugin-theme", theme.pluginId ?? "")
     el.setAttribute("data-theme-id", theme.id)
     if (el.textContent !== css) el.textContent = css
-  }, [activePluginThemeId, pluginThemes, setActivePluginTheme])
+  }, [
+    activePluginThemeId,
+    highContrast,
+    pluginThemes,
+    pluginRuntimeReady,
+    bootVersion,
+    setActivePluginTheme,
+  ])
 
   // Remove the block on unmount (e.g. app teardown) so a stale theme never
   // outlives the applier.

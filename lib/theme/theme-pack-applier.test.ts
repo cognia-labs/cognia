@@ -120,15 +120,20 @@ describe("applyThemePack", () => {
     expect(res.applied).toContain("density:level")
   })
 
-  it("applies a named density preset via the injected applier; skips unknown ones", () => {
+  it("applies a named density preset via the injected applier and persists density.preset; skips unknown ones", () => {
     const ok = makeDeps({ applyDensityPreset: jest.fn(() => true) })
     expect(applyThemePack(makePack({ density: "airy" }), ok).applied).toContain("density:preset")
+    expect(ok.save).toHaveBeenCalledWith(
+      expect.objectContaining({ density: expect.objectContaining({ preset: "airy" }) })
+    )
+    expect(ok.save).toHaveBeenCalledWith({ activeThemePackId: "pack1" })
 
     const bad = makeDeps({ applyDensityPreset: jest.fn(() => false) })
     expect(applyThemePack(makePack({ density: "ghost" }), bad).skipped).toContainEqual({
       field: "density",
       reason: "unknown-preset",
     })
+    expect(bad.save).not.toHaveBeenCalledWith({ activeThemePackId: "pack1" })
   })
 
   it("clamps radius into 0..1.5", () => {

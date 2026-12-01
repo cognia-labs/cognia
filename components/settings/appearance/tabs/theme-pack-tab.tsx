@@ -2,16 +2,17 @@
 
 // Theme-pack picker. Lists `manifest.themePacks` contributions registered by
 // enabled plugins (ADR-0029/0030) and applies a one-click bundle (theme +
-// fonts + wallpaper + density + radius + motion) via `applyThemePack`. Before
-// this tab the theme-pack registry had no UI consumer at all — packs were
-// registered on enable but unreachable.
+// fonts + wallpaper + density + radius + motion) via `applyThemePack`.
 
-import { useSyncExternalStore } from "react"
+import { useEffect, useSyncExternalStore } from "react"
 import { useTheme } from "next-themes"
 import { useTranslations } from "next-intl"
+import { toast } from "sonner"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Label } from "@/components/ui/label"
+import { ensureBootCapability } from "@/lib/boot/capabilities"
 import { useSettingsStore } from "@/stores/settings"
 import {
   listThemePacks,
@@ -33,6 +34,9 @@ const EMPTY_THEMES: PluginTheme[] = []
 export function ThemePackTab() {
   const t = useTranslations("settings.appearance.themePack")
   const { resolvedTheme } = useTheme()
+  useEffect(() => {
+    void ensureBootCapability("plugin-runtime").catch(() => undefined)
+  }, [])
   const packs = useSyncExternalStore(subscribeThemePackRegistry, listThemePacks, () => EMPTY_PACKS)
   const pluginThemes = useSyncExternalStore(
     subscribeThemeRegistry,
@@ -44,9 +48,10 @@ export function ThemePackTab() {
   const setActiveWallpaper = useSettingsStore((s) => s.setActiveWallpaper)
   const setActiveCustomTheme = useSettingsStore((s) => s.setActiveCustomTheme)
   const createCustomTheme = useSettingsStore((s) => s.createCustomTheme)
+  const activeThemePackId = settings?.activeThemePackId ?? null
 
   const onApply = (pack: RegisteredThemePack) => {
-    applyThemePack(pack, {
+    const result = applyThemePack(pack, {
       settings: {
         typographyExt: settings?.typographyExt,
         radius: settings?.radius,
@@ -60,6 +65,25 @@ export function ThemePackTab() {
       setActiveCustomTheme,
       createCustomTheme,
     })
+
+    if (result.applied.length === 0 && result.skipped.length > 0) {
+      toast.warning(
+        t("applySkippedAll", {
+          name: pack.name,
+          skipped: result.skipped.map((s) => s.field).join(", "),
+        })
+      )
+    } else if (result.skipped.length > 0) {
+      toast.info(
+        t("applyPartial", {
+          name: pack.name,
+          applied: result.applied.length,
+          skipped: result.skipped.map((s) => s.field).join(", "),
+        })
+      )
+    } else {
+      toast.success(t("applySuccess", { name: pack.name }))
+    }
   }
 
   return (
@@ -84,6 +108,7 @@ export function ThemePackTab() {
             const light = themePackPreviewSrc(pack.pluginId, pack.preview?.light)
             const dark = themePackPreviewSrc(pack.pluginId, pack.preview?.dark)
             const preview = resolvedTheme === "light" ? (light ?? dark) : (dark ?? light)
+            const isActive = activeThemePackId === pack.id
 
             return (
               <Card
@@ -106,7 +131,14 @@ export function ThemePackTab() {
                 )}
                 <div className="flex flex-1 flex-col gap-2 p-3">
                   <div className="space-y-0.5">
-                    <p className="text-sm font-medium">{pack.name}</p>
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-sm font-medium">{pack.name}</p>
+                      {isActive && (
+                        <Badge variant="secondary" className="text-[10px]">
+                          {t("active")}
+                        </Badge>
+                      )}
+                    </div>
                     {pack.pluginName && (
                       <p className="text-[10px] uppercase tracking-wide text-muted-foreground">
                         {pack.pluginName}

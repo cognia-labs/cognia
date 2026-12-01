@@ -124,6 +124,14 @@ describe("PresetGrid", () => {
     expect(wrapper).not.toHaveClass("invisible", "pointer-events-none")
   })
 
+  it("shows Deactivate instead of Set active in the menu of an active card", () => {
+    render(<PresetGrid items={ITEMS} activeKey="builtin:A" onSelect={jest.fn()} />)
+    const triggerA = screen.getByRole("button", { name: "settings.appearance.vscode.menu.aria:A" })
+    fireEvent.keyDown(triggerA, { key: "Enter" })
+    expect(screen.getByText("settings.appearance.vscode.menu.deactivate")).toBeInTheDocument()
+    expect(screen.queryByText("settings.appearance.vscode.menu.setActive")).not.toBeInTheDocument()
+  })
+
   it("shows the empty-state hint when items is []", () => {
     render(<PresetGrid items={[]} activeKey={null} onSelect={jest.fn()} />)
     expect(screen.getByText("settings.appearance.vscode.noResults")).toBeInTheDocument()
