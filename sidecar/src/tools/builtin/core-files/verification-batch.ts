@@ -1,7 +1,12 @@
 // Explicit foreground batches reuse Bash execution and its command-level gate.
 // No command rewriting, background escape, or claim of whole-task validation.
 //
-// Result semantics:
+// Execution & result semantics:
+//   - Serial execution (`max_concurrency: 1`) is the safe default. Callers may
+//     opt into bounded concurrency (`max_concurrency: 2..4`) for explicitly
+//     independent checks; per-command authorization remains strictly serialized
+//     and every command still passes rewrite validation, sandbox confinement,
+//     pre-spawn admission, and the shared batch deadline / cancellation signal.
 //   - Tool execution status (`toolStatus: "ok"`, `isError` unset) is separate
 //     from the verification `conclusion` ("passed" | "failed" | "incomplete"):
 //     a `batch_failed` outcome is a successful business result, not a tool
@@ -75,6 +80,7 @@ export interface VerificationBatchMeta {
   conclusion: VerificationConclusion
   status: "batch_passed" | "batch_failed" | "incomplete"
   reason: string
+  concurrency: number
   summary: VerificationBatchSummary
   pending: string[]
   allDeclaredCommandsExecuted: boolean
@@ -94,9 +100,24 @@ export const verificationBatchShape = {
     .min(1)
     .max(4)
     .describe(
-      "Up to four explicit validation commands, executed sequentially under one shared batch deadline."
+      "Up to four explicit validation commands, executed sequentially by default under one shared batch deadline."
     ),
   max_duration_ms: z.number().int().min(1).max(120_000).optional(),
+  max_concurrency: z
+    .number()
+    .int()
+    .min(1)
+    .max(4)
+    .optional()
+    .describe(
+      "Optional concurrency cap (default 1 = serial). Set 2..4 only for explicitly independent checks that do not contend on shared build caches or output files; every command is still individually authorized."
+    ),
+  fail_fast: z
+    .boolean()
+    .optional()
+    .describe(
+      "Stop dispatching remaining commands and cancel in-flight siblings after the first failed check (default false)."
+    ),
 }
 
 /** Sentinel error for invalid approval rewrites (distinct from policy/user denial). */
@@ -216,6 +237,7 @@ export function createVerificationBatchTool(context: CoreFileToolContext) {
   return tool(
     VERIFICATION_BATCH_NAME,
     "Run a small named verification batch in the foreground. Each command retains Bash permissions, sandbox and cancellation. " +
+      "Runs serially by default; opt-in `max_concurrency` (2..4) may be used only for independent checks. " +
       "The shared runtime budget bounds the batch; unexecuted commands are returned as pending. " +
       "Split large sweeps into incremental batches and retain every original acceptance check. Batch success does not certify the full task.",
     verificationBatchShape,
@@ -223,257 +245,300 @@ export function createVerificationBatchTool(context: CoreFileToolContext) {
       const args = z.object(verificationBatchShape).parse(input)
       const budget = context.verificationBudget
       const authorization = context.authorizeVerificationCommand
-      const results: VerificationCheckResult[] = []
+      const effectiveConcurrency = Math.min(args.max_concurrency ?? 1, args.commands.length)
+      const failFast = args.fail_fast === true
+      const resultsByIndex: Array<VerificationCheckResult | undefined> = new Array(
+        args.commands.length
+      )
       const lease = budget?.reserveBatch(args.max_duration_ms)
       let reason = lease ? "batch_complete" : "no_verification_time_available"
       let notExecutedReason = lease ? "stopped_by_earlier_check" : "no_verification_time_available"
+      let stopped = false
       const approvedSchema = z.object(bashShape)
       const callerSignal = extra?.signal
       const deadlineAbort = new AbortController()
+      const failFastAbort = new AbortController()
       const signal = callerSignal
-        ? AbortSignal.any([callerSignal, deadlineAbort.signal])
-        : deadlineAbort.signal
+        ? AbortSignal.any([callerSignal, deadlineAbort.signal, failFastAbort.signal])
+        : AbortSignal.any([deadlineAbort.signal, failFastAbort.signal])
       const timer = lease
         ? setTimeout(
             () => deadlineAbort.abort(new Error("Verification batch deadline elapsed")),
             lease.remainingMs()
           )
         : undefined
-      const boundedApproval = (approvalInput: unknown) =>
-        new Promise<unknown>((resolve, reject) => {
-          const abort = () => reject(signal.reason ?? new Error("Verification batch interrupted"))
-          if (signal.aborted) {
-            abort()
+
+      const stopBatch = (
+        nextReason: string,
+        nextNotExecutedReason: string,
+        abortSiblings = false
+      ) => {
+        if (!stopped) {
+          stopped = true
+          reason = nextReason
+          notExecutedReason = nextNotExecutedReason
+        }
+        if (abortSiblings && !failFastAbort.signal.aborted) {
+          failFastAbort.abort(new Error(nextReason))
+        }
+      }
+
+      // Serialize per-command authorization even when `max_concurrency > 1` so
+      // interactive user approval prompts never race or overlap.
+      let approvalChain: Promise<unknown> = Promise.resolve()
+      const serializedApproval = (approvalInput: unknown): Promise<unknown> => {
+        const run = () =>
+          new Promise<unknown>((resolve, reject) => {
+            const abort = () => reject(signal.reason ?? new Error("Verification batch interrupted"))
+            if (signal.aborted) {
+              abort()
+              return
+            }
+            signal.addEventListener("abort", abort, { once: true })
+            Promise.resolve()
+              .then(() => authorization!(approvalInput, signal))
+              .then(resolve, reject)
+              .finally(() => signal.removeEventListener("abort", abort))
+          })
+        const next = approvalChain.then(run, run)
+        approvalChain = next.catch(() => undefined)
+        return next
+      }
+
+      const executeCommandAt = async (index: number): Promise<void> => {
+        const command = args.commands[index]!
+        if (stopped) return
+        if (callerSignal?.aborted) {
+          stopBatch("cancelled", "cancelled")
+          return
+        }
+        if (!lease!.current()) {
+          stopBatch("turn_changed", "turn_changed")
+          return
+        }
+        if (deadlineAbort.signal.aborted || lease!.remainingMs() < 1) {
+          stopBatch("batch_deadline_elapsed", "batch_deadline_elapsed")
+          return
+        }
+
+        const started = performance.now()
+        try {
+          const granted = await serializedApproval({
+            command: command.command,
+            description: command.label,
+            ...(command.workdir ? { workdir: command.workdir } : {}),
+            timeout: Math.max(
+              1,
+              Math.floor(Math.min(command.timeout_ms ?? 120_000, lease!.remainingMs()))
+            ),
+          })
+          // If an earlier sibling failed/denied/stopped the batch while this
+          // item was queued for approval, leave it unexecuted instead of running it.
+          if (stopped && !callerSignal?.aborted && !deadlineAbort.signal.aborted) {
             return
           }
-          signal.addEventListener("abort", abort, { once: true })
-          Promise.resolve()
-            .then(() => authorization!(approvalInput, signal))
-            .then(resolve, reject)
-            .finally(() => signal.removeEventListener("abort", abort))
-        })
+          let approved: z.infer<typeof approvedSchema>
+          try {
+            approved = approvedSchema.parse(granted)
+          } catch (parseErr) {
+            throw new VerificationInvalidCommandError(
+              parseErr instanceof Error ? parseErr.message : String(parseErr)
+            )
+          }
+          if (approved.run_in_background || approved.detach) {
+            throw new VerificationInvalidCommandError(
+              "Verification batches cannot run in background or detach"
+            )
+          }
+          if (approved.command !== command.command || approved.workdir !== command.workdir) {
+            throw new VerificationInvalidCommandError(
+              "Changed commands or working directories require a new verification batch"
+            )
+          }
+          if (callerSignal?.aborted) {
+            resultsByIndex[index] = {
+              label: command.label,
+              status: "cancelled",
+              elapsedMs: performance.now() - started,
+              reason: "cancelled_during_approval",
+            }
+            stopBatch("cancelled", "cancelled")
+            return
+          }
+          if (!lease!.current()) {
+            resultsByIndex[index] = {
+              label: command.label,
+              status: "cancelled",
+              elapsedMs: performance.now() - started,
+              reason: "turn_changed_during_approval",
+            }
+            stopBatch("turn_changed", "turn_changed")
+            return
+          }
+          if (deadlineAbort.signal.aborted || lease!.remainingMs() < 1) {
+            resultsByIndex[index] = {
+              label: command.label,
+              status: "timed_out",
+              elapsedMs: performance.now() - started,
+              reason: "budget_elapsed_during_approval",
+            }
+            stopBatch("budget_elapsed_during_approval", "budget_elapsed_during_approval")
+            return
+          }
+          assertToolCallWithinRoots(context.builtinProcessSandbox, "bash", approved, context.cwd)
+          context.beforeVerificationCommand?.()
+
+          const rawResult = await bash.handler(
+            {
+              command: approved.command,
+              ...(approved.description ? { description: approved.description } : {}),
+              ...(approved.workdir ? { workdir: approved.workdir } : {}),
+              timeout: Math.max(
+                1,
+                Math.floor(
+                  Math.min(
+                    approved.timeout ?? 120_000,
+                    command.timeout_ms ?? 120_000,
+                    lease!.remainingMs()
+                  )
+                )
+              ),
+              run_in_background: false,
+              detach: false,
+            },
+            { ...extra, signal }
+          )
+          const elapsedMs = performance.now() - started
+          const failureKind = rawResult._meta?.["cognia/failure"]?.kind
+          let status: VerificationCheckStatus
+          let itemReason: string | undefined
+          if (!rawResult.isError) {
+            status = "passed"
+          } else if (
+            failureKind === "timeout" ||
+            (deadlineAbort.signal.aborted && !callerSignal?.aborted)
+          ) {
+            status = "timed_out"
+            itemReason = deadlineAbort.signal.aborted
+              ? "batch_deadline_elapsed"
+              : "command_timed_out"
+          } else if (
+            callerSignal?.aborted ||
+            failFastAbort.signal.aborted ||
+            failureKind === "aborted"
+          ) {
+            status = "cancelled"
+            itemReason = failFastAbort.signal.aborted ? "cancelled_by_fail_fast" : "cancelled"
+          } else {
+            status = "failed"
+            itemReason = failureKind ?? "execution-failed"
+          }
+
+          const rawText = resultText(rawResult)
+          let logRef = parseBashLogRef(rawText) ?? undefined
+          const bodyWithoutRef = stripLeadingRefLine(rawText)
+          const previewLimit =
+            status === "passed" ? PASSED_PREVIEW_MAX_CHARS : FAILED_PREVIEW_MAX_CHARS
+          const warnings = status === "passed" ? extractWarnings(bodyWithoutRef) : []
+
+          // If the output exceeds the per-status first-return budget and bash
+          // did not already spill it, spill it now into the session store so
+          // the model gets a compact summary + session-authorized logRef.
+          if (!logRef && bodyWithoutRef.length > previewLimit) {
+            const spilled = await spillStore.writeSpillText(bodyWithoutRef, "cognia-bash-verify")
+            if (spilled?.ok) {
+              logRef = {
+                path: spilled.path,
+                totalChars: spilled.totalChars,
+                retainedChars: spilled.retainedChars,
+                truncated: spilled.truncated,
+              }
+            }
+          }
+
+          const { preview, truncated: outputTruncated } = tailSlice(bodyWithoutRef, previewLimit)
+          const exitCode = extractExitCode(status, bodyWithoutRef)
+          resultsByIndex[index] = {
+            label: command.label,
+            status,
+            elapsedMs,
+            exitCode,
+            ...(itemReason ? { reason: itemReason } : {}),
+            ...(warnings.length > 0 ? { warnings } : {}),
+            preview,
+            ...(outputTruncated || logRef ? { outputTruncated: true } : {}),
+            ...(logRef ? { logRef } : {}),
+          }
+
+          if (status === "timed_out" && deadlineAbort.signal.aborted) {
+            stopBatch("batch_deadline_elapsed", "batch_deadline_elapsed")
+          } else if (status === "cancelled" && callerSignal?.aborted) {
+            stopBatch("cancelled", "cancelled")
+          } else if (status === "failed" && failFast) {
+            stopBatch("fail_fast", "stopped_by_fail_fast", true)
+          }
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          const elapsedMs = performance.now() - started
+          if (callerSignal?.aborted) {
+            resultsByIndex[index] = {
+              label: command.label,
+              status: "cancelled",
+              elapsedMs,
+              reason: message,
+            }
+            stopBatch("cancelled", "cancelled")
+          } else if (deadlineAbort.signal.aborted) {
+            resultsByIndex[index] = {
+              label: command.label,
+              status: "timed_out",
+              elapsedMs,
+              reason: message,
+            }
+            stopBatch("batch_deadline_elapsed", "batch_deadline_elapsed")
+          } else if (failFastAbort.signal.aborted) {
+            // Left undefined so it becomes `not_executed` with the fail_fast reason.
+            return
+          } else if (error instanceof VerificationInvalidCommandError) {
+            resultsByIndex[index] = {
+              label: command.label,
+              status: "invalid",
+              elapsedMs,
+              reason: message,
+            }
+            stopBatch("command_invalid", "stopped_after_invalid_command")
+          } else {
+            resultsByIndex[index] = {
+              label: command.label,
+              status: "denied",
+              elapsedMs,
+              reason: message,
+            }
+            stopBatch("command_denied", "stopped_after_denied_command")
+          }
+        }
+      }
 
       try {
         if (!authorization) {
           reason = "command_authorization_unavailable"
           notExecutedReason = "command_authorization_unavailable"
         } else if (lease) {
-          for (const command of args.commands) {
-            if (callerSignal?.aborted) {
-              reason = "cancelled"
-              notExecutedReason = "cancelled"
-              break
+          if (effectiveConcurrency <= 1) {
+            for (let i = 0; i < args.commands.length; i++) {
+              if (stopped) break
+              await executeCommandAt(i)
             }
-            if (!lease.current()) {
-              reason = "turn_changed"
-              notExecutedReason = "turn_changed"
-              break
+          } else {
+            let nextIndex = 0
+            const worker = async () => {
+              while (!stopped) {
+                const idx = nextIndex++
+                if (idx >= args.commands.length) break
+                await executeCommandAt(idx)
+              }
             }
-            if (deadlineAbort.signal.aborted || lease.remainingMs() < 1) {
-              reason = "batch_deadline_elapsed"
-              notExecutedReason = "batch_deadline_elapsed"
-              break
-            }
-            const started = performance.now()
-            try {
-              const granted = await boundedApproval({
-                command: command.command,
-                description: command.label,
-                ...(command.workdir ? { workdir: command.workdir } : {}),
-                timeout: Math.max(
-                  1,
-                  Math.floor(Math.min(command.timeout_ms ?? 120_000, lease.remainingMs()))
-                ),
-              })
-              let approved: z.infer<typeof approvedSchema>
-              try {
-                approved = approvedSchema.parse(granted)
-              } catch (parseErr) {
-                throw new VerificationInvalidCommandError(
-                  parseErr instanceof Error ? parseErr.message : String(parseErr)
-                )
-              }
-              if (approved.run_in_background || approved.detach) {
-                throw new VerificationInvalidCommandError(
-                  "Verification batches cannot run in background or detach"
-                )
-              }
-              if (approved.command !== command.command || approved.workdir !== command.workdir) {
-                throw new VerificationInvalidCommandError(
-                  "Changed commands or working directories require a new verification batch"
-                )
-              }
-              if (callerSignal?.aborted) {
-                results.push({
-                  label: command.label,
-                  status: "cancelled",
-                  elapsedMs: performance.now() - started,
-                  reason: "cancelled_during_approval",
-                })
-                reason = "cancelled"
-                notExecutedReason = "cancelled"
-                break
-              }
-              if (!lease.current()) {
-                results.push({
-                  label: command.label,
-                  status: "cancelled",
-                  elapsedMs: performance.now() - started,
-                  reason: "turn_changed_during_approval",
-                })
-                reason = "turn_changed"
-                notExecutedReason = "turn_changed"
-                break
-              }
-              if (deadlineAbort.signal.aborted || lease.remainingMs() < 1) {
-                results.push({
-                  label: command.label,
-                  status: "timed_out",
-                  elapsedMs: performance.now() - started,
-                  reason: "budget_elapsed_during_approval",
-                })
-                reason = "budget_elapsed_during_approval"
-                notExecutedReason = "budget_elapsed_during_approval"
-                break
-              }
-              assertToolCallWithinRoots(
-                context.builtinProcessSandbox,
-                "bash",
-                approved,
-                context.cwd
-              )
-              context.beforeVerificationCommand?.()
-              const rawResult = await bash.handler(
-                {
-                  command: approved.command,
-                  ...(approved.description ? { description: approved.description } : {}),
-                  ...(approved.workdir ? { workdir: approved.workdir } : {}),
-                  timeout: Math.max(
-                    1,
-                    Math.floor(
-                      Math.min(
-                        approved.timeout ?? 120_000,
-                        command.timeout_ms ?? 120_000,
-                        lease.remainingMs()
-                      )
-                    )
-                  ),
-                  run_in_background: false,
-                  detach: false,
-                },
-                { ...extra, signal }
-              )
-              const elapsedMs = performance.now() - started
-              const failureKind = rawResult._meta?.["cognia/failure"]?.kind
-              let status: VerificationCheckStatus
-              let itemReason: string | undefined
-              if (!rawResult.isError) {
-                status = "passed"
-              } else if (
-                failureKind === "timeout" ||
-                (deadlineAbort.signal.aborted && !callerSignal?.aborted)
-              ) {
-                status = "timed_out"
-                itemReason = deadlineAbort.signal.aborted
-                  ? "batch_deadline_elapsed"
-                  : "command_timed_out"
-              } else if (callerSignal?.aborted || failureKind === "aborted") {
-                status = "cancelled"
-                itemReason = "cancelled"
-              } else {
-                status = "failed"
-                itemReason = failureKind ?? "execution-failed"
-              }
-
-              const rawText = resultText(rawResult)
-              let logRef = parseBashLogRef(rawText) ?? undefined
-              const bodyWithoutRef = stripLeadingRefLine(rawText)
-              const previewLimit =
-                status === "passed" ? PASSED_PREVIEW_MAX_CHARS : FAILED_PREVIEW_MAX_CHARS
-              const warnings = status === "passed" ? extractWarnings(bodyWithoutRef) : []
-
-              // If the output exceeds the per-status first-return budget and bash
-              // did not already spill it, spill it now into the session store so
-              // the model gets a compact summary + session-authorized logRef.
-              if (!logRef && bodyWithoutRef.length > previewLimit) {
-                const spilled = await spillStore.writeSpillText(
-                  bodyWithoutRef,
-                  "cognia-bash-verify"
-                )
-                if (spilled?.ok) {
-                  logRef = {
-                    path: spilled.path,
-                    totalChars: spilled.totalChars,
-                    retainedChars: spilled.retainedChars,
-                    truncated: spilled.truncated,
-                  }
-                }
-              }
-
-              const { preview, truncated: outputTruncated } = tailSlice(
-                bodyWithoutRef,
-                previewLimit
-              )
-              const exitCode = extractExitCode(status, bodyWithoutRef)
-              results.push({
-                label: command.label,
-                status,
-                elapsedMs,
-                exitCode,
-                ...(itemReason ? { reason: itemReason } : {}),
-                ...(warnings.length > 0 ? { warnings } : {}),
-                preview,
-                ...(outputTruncated || logRef ? { outputTruncated: true } : {}),
-                ...(logRef ? { logRef } : {}),
-              })
-
-              if (status === "timed_out" && deadlineAbort.signal.aborted) {
-                reason = "batch_deadline_elapsed"
-                notExecutedReason = "batch_deadline_elapsed"
-                break
-              }
-              if (status === "cancelled") {
-                reason = "cancelled"
-                notExecutedReason = "cancelled"
-                break
-              }
-            } catch (error) {
-              const message = error instanceof Error ? error.message : String(error)
-              const elapsedMs = performance.now() - started
-              if (callerSignal?.aborted) {
-                results.push({
-                  label: command.label,
-                  status: "cancelled",
-                  elapsedMs,
-                  reason: message,
-                })
-                reason = "cancelled"
-                notExecutedReason = "cancelled"
-              } else if (deadlineAbort.signal.aborted) {
-                results.push({
-                  label: command.label,
-                  status: "timed_out",
-                  elapsedMs,
-                  reason: message,
-                })
-                reason = "batch_deadline_elapsed"
-                notExecutedReason = "batch_deadline_elapsed"
-              } else if (error instanceof VerificationInvalidCommandError) {
-                results.push({
-                  label: command.label,
-                  status: "invalid",
-                  elapsedMs,
-                  reason: message,
-                })
-                reason = "command_invalid"
-                notExecutedReason = "stopped_after_invalid_command"
-              } else {
-                results.push({ label: command.label, status: "denied", elapsedMs, reason: message })
-                reason = "command_denied"
-                notExecutedReason = "stopped_after_denied_command"
-              }
-              break
-            }
+            await Promise.all(Array.from({ length: effectiveConcurrency }, () => worker()))
           }
         }
       } finally {
@@ -481,16 +546,18 @@ export function createVerificationBatchTool(context: CoreFileToolContext) {
         lease?.finish()
       }
 
-      // Every remaining declared command that was never started is explicitly
-      // recorded as `not_executed` and listed in `pending`.
-      for (const skipped of args.commands.slice(results.length)) {
-        results.push({
-          label: skipped.label,
-          status: "not_executed",
-          elapsedMs: 0,
-          reason: notExecutedReason,
-        })
-      }
+      // Assemble deterministic ordered results; any command that never started
+      // is explicitly recorded as `not_executed` and listed in `pending`.
+      const results: VerificationCheckResult[] = args.commands.map((command, index) => {
+        return (
+          resultsByIndex[index] ?? {
+            label: command.label,
+            status: "not_executed",
+            elapsedMs: 0,
+            reason: notExecutedReason,
+          }
+        )
+      })
 
       const summary = computeSummary(results)
       const { conclusion, status } = deriveConclusion(summary)
@@ -503,6 +570,7 @@ export function createVerificationBatchTool(context: CoreFileToolContext) {
         conclusion,
         status,
         reason,
+        concurrency: effectiveConcurrency,
         summary,
         pending,
         allDeclaredCommandsExecuted,
@@ -519,6 +587,6 @@ export function createVerificationBatchTool(context: CoreFileToolContext) {
         { meta: { "cognia/verification": verificationMeta } }
       )
     },
-    { searchHint: "verification validation tests checks batches deadline budget" }
+    { searchHint: "verification validation tests checks batches deadline budget concurrency" }
   )
 }

@@ -1,5 +1,6 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js"
 import type { ToolSessionSendOptions } from "../../tools/session.ts"
+import { createVerificationBudget } from "../../shared/verification-budget.ts"
 import type { StdioInput, StdioOutput } from "../stdio-server.ts"
 import type { BrokerConnection, BrokerConnector } from "../client/broker.ts"
 import { connectBroker } from "../client/broker.ts"
@@ -20,6 +21,7 @@ export interface BridgeSession {
   hostTools?: { name: string; description: string; jsonSchema?: unknown }[]
   toolExecutionTimeoutMs?: number
   maxToolResultTokens?: number
+  verificationBudget?: Parameters<ReturnType<typeof createVerificationBudget>["reset"]>[0]
 }
 export interface BridgeTool {
   name: string
@@ -158,7 +160,28 @@ export function buildToolSurface(
     log,
     sessionId: session.sessionId!,
   })
+  let verificationBudget: ReturnType<typeof createVerificationBudget> | undefined
+  if (session.verificationBudget && visible.has("bash") && visible.has("verification_batch")) {
+    verificationBudget = createVerificationBudget()
+    verificationBudget.reset(session.verificationBudget)
+  }
   const defs = collectCogniaToolDefs({
+    ...(verificationBudget
+      ? {
+          verificationBudget,
+          authorizeVerificationCommand: async (input: unknown) => {
+            if (!visible.has("bash")) throw new Error("Bash is not allowed in this tool surface")
+            const verdict = await broker.call("authorize", {
+              name: "bash",
+              args: (input && typeof input === "object" ? input : {}) as Record<string, unknown>,
+            })
+            if (!verdict.allow) {
+              throw new Error(verdict.reason ?? "Bash command denied by host policy")
+            }
+            return verdict.updatedArgs ?? input
+          },
+        }
+      : {}),
     enabled: session.enabledCategories,
     builtinProcessSandbox: session.builtinProcessSandbox ?? undefined,
     ...toolSession.toolContext(),

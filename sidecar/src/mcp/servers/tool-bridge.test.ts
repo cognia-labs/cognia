@@ -248,3 +248,49 @@ test("one unsafe tool in a real-size manifest still withholds the surface, namin
     138
   )
 })
+
+test("tool-bridge exposes verification_batch when budgeted and authorizes every nested bash command via broker", async () => {
+  const authorizedNames: string[] = []
+  const { broker } = scriptedBroker((method, params) => {
+    if (method === "authorize") {
+      authorizedNames.push(String(params.name))
+      const cmd = String((params.args as { command?: unknown } | undefined)?.command ?? "")
+      if (cmd.includes("deny-me")) return { allow: false, reason: "policy refused nested bash" }
+      return { allow: true }
+    }
+    if (method === "review") return { result: params.result }
+    return {}
+  })
+  const now = Date.now()
+  const tools = buildToolSurface(
+    "cognia-tools",
+    {
+      sessionId: "bridge-verify-session",
+      cwd: process.cwd(),
+      enabledCategories: { coreFiles: true },
+      visibleBuiltinTools: ["bash", "verification_batch"],
+      verificationBudget: { startedAtEpochMs: now, deadlineEpochMs: now + 120_000 },
+      model: "m",
+      provider: "p",
+    },
+    broker
+  )
+  const batchTool = tools.find((t) => t.name === "verification_batch")
+  assert.ok(batchTool, "expected verification_batch to be exposed on bridge")
+  const res = await batchTool!.run({
+    commands: [
+      { label: "ok-cmd", command: "echo bridge-ok" },
+      { label: "blocked-cmd", command: "echo deny-me" },
+      { label: "skipped-cmd", command: "echo never" },
+    ],
+  })
+  const parsed = JSON.parse(firstText(res))
+  assert.equal(parsed.conclusion, "incomplete")
+  assert.equal(parsed.results[0].status, "passed")
+  assert.equal(parsed.results[1].status, "denied")
+  assert.match(parsed.results[1].reason, /policy refused nested bash/)
+  assert.equal(parsed.results[2].status, "not_executed")
+  assert.deepEqual(parsed.pending, ["skipped-cmd"])
+  // Top-level verification_batch + 2 nested bash authorizations (third never authorized).
+  assert.deepEqual(authorizedNames, ["verification_batch", "bash", "bash"])
+})

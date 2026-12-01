@@ -27,6 +27,7 @@ import { splitToolName } from "../../policy/tool-catalog/names.ts"
 import { toolPermissionDecision } from "../../policy/permission/ladder.ts"
 import { passesToolLists } from "../../tools/adapters/allow-list.ts"
 import type { ToolPresentationOptions } from "../../tools/middleware/presentation.ts"
+import { createVerificationBudget } from "../../shared/verification-budget.ts"
 
 const nativeToolNames = new Set<string>(BUILTIN_TOOL_NAMES)
 const nativeToolAliases = new Map(
@@ -136,8 +137,26 @@ export function buildToolSurface({
   let nestedToolAuthorizer: ToolPresentationOptions["authorizeTool"]
   const allowed = sendOptions.allowedTools?.length ? new Set(sendOptions.allowedTools) : null
   const denied = new Set(sendOptions.disallowedTools ?? [])
+  const bashVisible = () => passesToolLists("bash", BUILTIN_SERVER_NAME, allowed, denied)
+  let verificationBudget: ReturnType<typeof createVerificationBudget> | undefined
+  if (sendOptions.verificationBudget && bashVisible()) {
+    verificationBudget = createVerificationBudget()
+    verificationBudget.reset(sendOptions.verificationBudget)
+  }
 
   const builtinServer = buildCogniaToolsServer({
+    ...(verificationBudget
+      ? {
+          verificationBudget,
+          authorizeVerificationCommand: async (input: unknown, signal?: AbortSignal) => {
+            if (!bashVisible()) throw new Error("Bash is not allowed in this tool surface")
+            if (!nestedToolAuthorizer) {
+              throw new Error("Nested tool authorization unavailable: bash")
+            }
+            return nestedToolAuthorizer(`mcp__${BUILTIN_SERVER_NAME}__bash`, input, { signal })
+          },
+        }
+      : {}),
     enabled: builtinEnabled,
     contentSafety: sendOptions.contentSafety,
     builtinProcessSandbox: sendOptions.builtinProcessSandbox,

@@ -413,3 +413,53 @@ test("H3: a third-party server shadowing the Host relay never inherits its track
     await toolSession.disposeProcesses()
   }
 })
+
+test("anthropic tool surface wires verification_batch through nestedToolAuthorizer when budgeted", async () => {
+  const { buildToolSurface } = await import("./tool-surface.ts")
+  const { createToolSessionContext } = await import("../../tools/session.ts")
+  const now = Date.now()
+  const sendOptions = {
+    cwd: process.cwd(),
+    builtinTools: { coreFiles: true, coreFilesOnAnthropic: true },
+    verificationBudget: { startedAtEpochMs: now, deadlineEpochMs: now + 120_000 },
+  }
+  const toolSession = createToolSessionContext({
+    sendOptions: { cwd: sendOptions.cwd },
+    sessionId: "anthropic-verify",
+    log() {},
+  })
+  try {
+    const surface = buildToolSurface({
+      sendOptions,
+      sessionId: "anthropic-verify",
+      log() {},
+      emit() {},
+      toolSession,
+      pendingPluginToolCalls: new Map(),
+    })
+    const authorized: string[] = []
+    surface.setNestedToolAuthorizer(async (name, input) => {
+      authorized.push(name)
+      return input
+    })
+    const server = surface.mergedMcpServers?.["cognia-tools"] as unknown as {
+      instance: {
+        _registeredTools?: Record<
+          string,
+          { handler: (args: unknown, extra?: unknown) => Promise<CallToolResult> }
+        >
+      }
+    }
+    const batchDef = server.instance._registeredTools?.["verification_batch"]
+    assert.ok(batchDef, "expected verification_batch registered on anthropic cognia-tools server")
+    const out = await batchDef!.handler({
+      commands: [{ label: "ping", command: "echo anthropic-ok" }],
+    })
+    const text = (out.content[0] as { text: string }).text
+    const parsed = JSON.parse(text)
+    assert.equal(parsed.conclusion, "passed")
+    assert.deepEqual(authorized, ["mcp__cognia-tools__bash"])
+  } finally {
+    await toolSession.dispose()
+  }
+})

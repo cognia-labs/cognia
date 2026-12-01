@@ -428,3 +428,67 @@ test("first-return output budgets keep passed logs concise with warnings+logRef 
     await spillStore.dispose()
   }
 })
+
+test("opt-in max_concurrency runs independent checks in parallel while serializing approvals and preserving order", async () => {
+  const { budget } = fixture()
+  let activeApprovals = 0
+  let maxConcurrentApprovals = 0
+  const batch = createVerificationBatchTool({
+    cwd: os.tmpdir(),
+    verificationBudget: budget,
+    authorizeVerificationCommand: async (args) => {
+      activeApprovals++
+      maxConcurrentApprovals = Math.max(maxConcurrentApprovals, activeApprovals)
+      await new Promise((r) => setTimeout(r, 15))
+      activeApprovals--
+      return args
+    },
+  })
+  const slowEcho = (label: string, ms: number) =>
+    `${JSON.stringify(process.execPath)} -e "setTimeout(() => console.log('${label}'), ${ms})"`
+  const result = decode(
+    await batch.handler({
+      max_concurrency: 2,
+      commands: [
+        { label: "first-slower", command: slowEcho("one", 100) },
+        { label: "second-faster", command: slowEcho("two", 20) },
+      ],
+    })
+  )
+  assert.equal(maxConcurrentApprovals, 1, "per-command approvals must never overlap")
+  assert.equal(result.concurrency, 2)
+  assert.equal(result.conclusion, "passed")
+  assert.deepEqual(
+    result.results.map((r: { label: string; status: string }) => [r.label, r.status]),
+    [
+      ["first-slower", "passed"],
+      ["second-faster", "passed"],
+    ]
+  )
+})
+
+test("fail_fast under concurrency stops unstarted commands and cancels slow siblings", async () => {
+  const { budget } = fixture()
+  const batch = createVerificationBatchTool({
+    cwd: os.tmpdir(),
+    verificationBudget: budget,
+    authorizeVerificationCommand: async (args) => args,
+  })
+  const result = decode(
+    await batch.handler({
+      max_concurrency: 2,
+      fail_fast: true,
+      commands: [
+        { label: "fast-fail", command: "exit 1" },
+        { label: "slow-sibling", command: "sleep 10" },
+        { label: "third-unstarted", command: "echo never" },
+      ],
+    })
+  )
+  assert.equal(result.conclusion, "incomplete")
+  assert.equal(result.reason, "fail_fast")
+  assert.equal(result.results[0].status, "failed")
+  assert.ok(result.results[1].status === "cancelled" || result.results[1].status === "not_executed")
+  assert.equal(result.results[2].status, "not_executed")
+  assert.ok(result.pending.includes("third-unstarted"))
+})
