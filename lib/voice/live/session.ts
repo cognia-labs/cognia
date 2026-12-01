@@ -44,6 +44,7 @@ import type {
   PreparedRealtimeSession,
 } from "./types"
 import { assertLiveVoicePayloadPiiSafe } from "./reducer"
+import type { LiveVoiceTurnMode } from "./turn-control"
 
 /** One deployment that passed every eligibility check, with its dial details resolved. */
 export interface LiveVoiceCandidate {
@@ -61,6 +62,8 @@ export interface BuildLiveVoiceSessionConfigOptions {
   tools?: RealtimeToolDefinition[]
   /** Gemini-issued handle used only when resuming the same provider session. */
   resumptionHandle?: string
+  /** `"push-to-talk"` disables server VAD so the user controls turn commit manually (PG3). */
+  turnMode?: LiveVoiceTurnMode
 }
 
 /** Build the one config object shared by token minting and the socket update. */
@@ -69,6 +72,7 @@ export function buildLiveVoiceSessionConfig({
   instructions,
   tools,
   resumptionHandle,
+  turnMode = "vad",
 }: BuildLiveVoiceSessionConfigOptions): RealtimeSessionConfig {
   const { capabilities } = candidate
   return {
@@ -79,9 +83,12 @@ export function buildLiveVoiceSessionConfig({
     outputAudioFormat: { type: "audio/pcm", rate: capabilities.outputSampleRate },
     ...(capabilities.supportsInputTranscript ? { inputAudioTranscription: {} } : {}),
     ...(capabilities.supportsOutputTranscript ? { outputAudioTranscription: {} } : {}),
-    turnDetection: capabilities.supportsServerVad
-      ? { type: candidate.deployment.provider === "openai" ? "semantic-vad" : "server-vad" }
-      : null,
+    turnDetection:
+      turnMode === "push-to-talk"
+        ? null
+        : capabilities.supportsServerVad
+          ? { type: candidate.deployment.provider === "openai" ? "semantic-vad" : "server-vad" }
+          : null,
     ...(capabilities.supportsTools && tools?.length ? { tools } : {}),
     ...(candidate.deployment.provider === "google"
       ? {
@@ -286,6 +293,8 @@ export interface ResolveLiveVoiceSessionRequest {
   apiKeys?: Partial<Record<LiveVoiceProviderId, string>>
   /** Requested secret lifetime; providers may clamp it. */
   expiresAfterSeconds?: number
+  /** Turn-taking mode (`"vad"` or `"push-to-talk"`) (PG3). */
+  turnMode?: LiveVoiceTurnMode
 }
 
 export interface ResolveLiveVoiceSessionDeps extends SelectLiveVoiceCandidatesDeps {
@@ -328,6 +337,7 @@ export async function resolveLiveVoiceSession(
         instructions: request.instructions,
         tools: request.tools,
         resumptionHandle: request.resumptionHandle,
+        turnMode: request.turnMode,
       })
       assertLiveVoicePayloadPiiSafe(sessionConfig)
       if (capabilities.transport === "native") {

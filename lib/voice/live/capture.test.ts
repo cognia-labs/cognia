@@ -797,4 +797,33 @@ describe("MicCapture.dispose", () => {
     await h.capture.dispose()
     expect(track.removeEventListener).toHaveBeenCalledWith("ended", expect.any(Function))
   })
+
+  it("forwards OS track mute/unmute events and detaches listeners on dispose (PG5)", async () => {
+    const listeners = new Map<string, Array<() => void>>()
+    const track = {
+      enabled: true,
+      stop: jest.fn(),
+      addEventListener: jest.fn((type: "ended" | "mute" | "unmute", fn: () => void) => {
+        const list = listeners.get(type) ?? []
+        list.push(fn)
+        listeners.set(type, list)
+      }),
+      removeEventListener: jest.fn(),
+    }
+    const stream = { getAudioTracks: () => [track], getTracks: () => [track] }
+    const onTrackMuteChange = jest.fn()
+    const h = harness({
+      getUserMedia: jest.fn(async () => stream),
+      onTrackMuteChange,
+    })
+    await h.capture.start()
+
+    listeners.get("mute")?.[0]?.()
+    listeners.get("unmute")?.[0]?.()
+    expect(onTrackMuteChange.mock.calls).toEqual([[true], [false]])
+
+    await h.capture.dispose()
+    expect(track.removeEventListener).toHaveBeenCalledWith("mute", expect.any(Function))
+    expect(track.removeEventListener).toHaveBeenCalledWith("unmute", expect.any(Function))
+  })
 })

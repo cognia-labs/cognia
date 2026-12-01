@@ -28,6 +28,8 @@ export default defineHostModule({
   // The settings section's drafts and the settings view are the settings
   // store's. (Live voice tool approvals wait in the kernel's HITL registry.)
   dependsOn: ["settings-store"],
+  // Mid-call mixed image attachments optionally run on-device OCR via the `ocr` port (PG1).
+  requires: ["ocr?"],
   // What the composer opens (live voice), what the character editor tries a
   // voice with, and the speech preferences and provider keys others read.
   api: [

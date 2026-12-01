@@ -63,6 +63,8 @@ export interface LiveVoiceCapabilities {
   supportsTools: boolean
   /** Whether the provider wire protocol accepts seeded prior chat history (defaults to true). */
   supportsContextSeed?: boolean
+  /** Whether the provider wire protocol accepts mid-call client text messages (defaults to true) (PG1). */
+  supportsTextInput?: boolean
   supportsServerVad: boolean
   supportsBargeIn: boolean
   supportsInputTranscript: boolean

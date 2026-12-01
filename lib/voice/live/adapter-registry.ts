@@ -84,10 +84,11 @@ export const LIVE_VOICE_CAPABILITIES: Readonly<Record<LiveVoiceProviderId, LiveV
       transport: "native",
     },
     doubao: {
-      // Doubao's documented realtime-dialogue protocol has no tool-call or
-      // prior-history seeding surface (AV16).
+      // Doubao's documented realtime-dialogue protocol has no tool-call,
+      // prior-history seeding, or mid-call text injection surface (AV16, PG1).
       supportsTools: false,
       supportsContextSeed: false,
+      supportsTextInput: false,
       supportsServerVad: true,
       supportsBargeIn: true,
       supportsInputTranscript: true,
@@ -321,6 +322,11 @@ export function wrapGoogleRealtimeAdapter(
             turnComplete: false,
           },
         }
+      }
+      if (event.type === "response-create") {
+        // Explicit response-create signals end-of-turn for mid-call text input
+        // without changing history seeding (`turnComplete: false` above) (PG1, BV19).
+        return { clientContent: { turnComplete: true } }
       }
       return adapter.serializeClientEvent(event)
     },

@@ -42,10 +42,17 @@ import type {
   Experimental_RealtimeModelV4ServerEvent as RealtimeServerEvent,
   Experimental_RealtimeModelV4SessionConfig as RealtimeSessionConfig,
   Experimental_RealtimeModelV4ToolDefinition as RealtimeToolDefinition,
+  Experimental_RealtimeModelV4Usage as RealtimeUsage,
 } from "@ai-sdk/provider"
 
 import type { RealtimeToolPolicy } from "./approval"
 import { LiveVoiceAudioGate, createLiveVoiceAudioGate } from "./audio-gate"
+import {
+  createLiveVoiceAudioLifecycleMonitor,
+  type LiveVoiceAudioLifecycleMonitor,
+  type LiveVoiceAudioLifecycleMonitorOptions,
+  type LiveVoiceAudioRouteChangeEvent,
+} from "./audio-lifecycle"
 import {
   MicCapture,
   createMicCapture,
@@ -66,6 +73,7 @@ import {
   createInitialLiveVoiceState,
   liveVoiceTurnId,
   reduceLiveVoiceServerEvent,
+  screenLiveVoiceText,
   type LiveVoiceState,
 } from "./reducer"
 import {
@@ -81,7 +89,15 @@ import {
   createLiveVoiceTransport,
   type LiveVoiceTransportOptions,
 } from "./transport"
+import {
+  buildInterruptedReplyRecoveryPrompt,
+  DEFAULT_INTERRUPTION_CONFIRM_MS,
+  isBackchannelUtterance,
+  type LiveVoiceInterruptionMode,
+  type LiveVoiceTurnMode,
+} from "./turn-control"
 import type { PreparedRealtimeSession } from "./types"
+import { applyLiveVoiceUsage, createEmptyLiveVoiceMetrics } from "./usage"
 import { trackEvent } from "@/lib/telemetry/events/track-event"
 
 const RECONNECT_DELAYS_MS = [0, 1_000, 2_000] as const
@@ -153,13 +169,28 @@ export interface LiveVoiceControllerOptions {
    * opens and before the microphone does. Already screened by the caller.
    */
   contextTranscript?: string
+  /** Initial turn-taking mode (`vad` or `push-to-talk`, PG3). */
+  turnMode?: LiveVoiceTurnMode
+  /** Initial barge-in interruption handling (`immediate` | `confirm` | `off`, PG3). */
+  interruptionMode?: LiveVoiceInterruptionMode
+  /** Hold window in ms before soft-paused playback escalates to barge-in in `confirm` mode (PG3). */
+  interruptionConfirmMs?: number
   onError?(error: Error): void
   onToolRecord?(record: RealtimeToolRecord): void
+  /** Fires whenever provider usage deltas or snapshots arrive for billing ledger sync (PG4). */
+  onUsage?(event: {
+    operationKey: string
+    usage: RealtimeUsage | { seconds?: number }
+    mode: "increment" | "snapshot"
+  }): void
 
   // ── Seams ─────────────────────────────────────────────────────────
   createCapture?(options: MicCaptureOptions): MicCapture
   createPlayback?(options: LiveVoicePlaybackOptions): LiveVoicePlayback
   createTransport?(options: LiveVoiceTransportOptions): LiveVoiceTransport
+  createLifecycleMonitor?(
+    options: LiveVoiceAudioLifecycleMonitorOptions
+  ): LiveVoiceAudioLifecycleMonitor
   now?(): number
   sleep?(ms: number): Promise<void>
 }
@@ -183,6 +214,18 @@ export class LiveVoiceController {
   private connectionCount = 0
   private connectionStartedAt = 0
   private lastEndOfUtteranceAt: number | null = null
+  private pendingAudibleEouAt: number | null = null
+  private lastTransportFirstAudioMs: number | null = null
+  private turnMode: LiveVoiceTurnMode
+  private pushToTalkActive = false
+  private interruptionMode: LiveVoiceInterruptionMode
+  private pendingSoftInterruption: {
+    timer: ReturnType<typeof setTimeout>
+    startedAt: number
+  } | null = null
+  private textTurnCounter = 0
+  private lifecyclePaused = false
+  private lifecycleMonitor: LiveVoiceAudioLifecycleMonitor | null = null
   private readiness: {
     promise: Promise<void>
     resolve(): void
@@ -252,6 +295,8 @@ export class LiveVoiceController {
     this.activeSession = options.session
     this.activeAdapter = options.adapter
     this.activeSessionConfig = options.sessionConfig
+    this.turnMode = options.turnMode ?? "vad"
+    this.interruptionMode = options.interruptionMode ?? "immediate"
   }
 
   // ── External store ──────────────────────────────────────────────────
@@ -286,6 +331,12 @@ export class LiveVoiceController {
     this.connectionResumed = false
     this.checkpointTurnTextById.clear()
     this.lastEndOfUtteranceAt = null
+    this.pendingAudibleEouAt = null
+    this.lastTransportFirstAudioMs = null
+    this.pushToTalkActive = false
+    this.clearPendingSoftInterruption()
+    this.textTurnCounter = 0
+    this.lifecyclePaused = false
     this.lastInputLevelAt = Number.NEGATIVE_INFINITY
     this.inputLevel = 0
     this.transportReadyForUplink = false
@@ -302,7 +353,15 @@ export class LiveVoiceController {
     this.suppressedResponseId = null
     this.pendingAssistantFinal = null
     this.beginFirstAudioFrame()
-    this.setState({ ...createInitialLiveVoiceState(), phase: "connecting" })
+    this.setState({
+      ...createInitialLiveVoiceState(),
+      phase: "connecting",
+      turnMode: this.turnMode,
+      pushToTalkActive: false,
+      interruptionMode: this.interruptionMode,
+      metrics: createEmptyLiveVoiceMetrics(),
+      audioLifecycle: { phase: "active", updatedAt: (this.options.now ?? Date.now)() },
+    })
 
     const { toolExecution, createPlayback = createLiveVoicePlayback } = this.options
     const advertisedToolNames = this.resolveAdvertisedToolNames()
@@ -334,9 +393,20 @@ export class LiveVoiceController {
       sampleRate: this.activeSession.capabilities.outputSampleRate,
       onError: (error) => this.fail(error),
       onEnded: () => this.handlePlaybackEnded(),
+      onAudibleStart: () => this.handlePlaybackAudibleStart(),
     })
     // Attempt to unlock a suspended AudioContext during start (BV08).
     void this.playback.ensureRunning?.()
+
+    const createLifecycleMonitor =
+      this.options.createLifecycleMonitor ?? createLiveVoiceAudioLifecycleMonitor
+    this.lifecycleMonitor = createLifecycleMonitor({
+      getSelectedDeviceId: () => this.options.deviceId,
+      onBackgrounded: () => this.pauseForLifecycle("background"),
+      onForegrounded: () => this.handleForegroundReturn(),
+      onRouteChanged: (event) => this.handleAudioRouteChange(event),
+    })
+    this.lifecycleMonitor.start()
 
     try {
       await this.connectActiveSession()
@@ -358,9 +428,215 @@ export class LiveVoiceController {
       // commit half a sentence recorded before the mute.
       this.transport?.send({ type: "input-audio-clear" })
       this.setInputLevel(0)
-    } else if (this.capture && this.transportReadyForUplink && !this.firstAudioFrameSent) {
+    } else if (
+      this.capture &&
+      this.transportReadyForUplink &&
+      !this.firstAudioFrameSent &&
+      !this.isCaptureMuted()
+    ) {
       this.armFirstAudioFrameTimer()
     }
+  }
+
+  /** Switch between hands-free VAD and hold-to-talk (PG3). */
+  setTurnMode(mode: LiveVoiceTurnMode): void {
+    if (this.turnMode === mode) return
+    this.turnMode = mode
+    this.pushToTalkActive = false
+    this.setState({
+      ...this.state,
+      turnMode: mode,
+      pushToTalkActive: false,
+    })
+    this.applyMicrophoneMute()
+    if (mode === "push-to-talk") {
+      this.uplinkResampler?.reset()
+      this.transport?.clearPendingAudio?.()
+      this.setInputLevel(0)
+    } else if (
+      this.capture &&
+      this.transportReadyForUplink &&
+      !this.firstAudioFrameSent &&
+      !this.isCaptureMuted()
+    ) {
+      this.armFirstAudioFrameTimer()
+    }
+    if (
+      this.started &&
+      this.transport?.isOpen &&
+      this.activeSession.capabilities.supportsServerVad
+    ) {
+      const baseConfig = this.buildSessionUpdateConfig()
+      this.activeSessionConfig = baseConfig
+      assertLiveVoicePayloadPiiSafe(baseConfig)
+      this.transport.send({ type: "session-update", config: baseConfig })
+    }
+  }
+
+  /** Press and hold to speak in `push-to-talk` mode (PG3). */
+  beginPushToTalk(): void {
+    if (!this.started || this.turnMode !== "push-to-talk" || this.pushToTalkActive) return
+    this.pushToTalkActive = true
+    if (this.isAssistantBusy()) {
+      this.bargeIn()
+    }
+    this.applyMicrophoneMute()
+    if (
+      this.capture &&
+      this.transportReadyForUplink &&
+      !this.firstAudioFrameSent &&
+      !this.isCaptureMuted()
+    ) {
+      this.armFirstAudioFrameTimer()
+    }
+    this.setState({
+      ...this.state,
+      pushToTalkActive: true,
+      phase: this.transportReadyForUplink ? "speaking" : this.state.phase,
+      error: undefined,
+      errorInfo: undefined,
+    })
+  }
+
+  /** Release push-to-talk, commit buffered audio, and request a reply (PG3). */
+  endPushToTalk(): void {
+    if (!this.pushToTalkActive) return
+    this.pushToTalkActive = false
+    this.applyMicrophoneMute()
+    this.uplinkResampler?.reset()
+    this.setInputLevel(0)
+    if (this.started && this.transport?.isOpen && this.transportReadyForUplink) {
+      const now = (this.options.now ?? Date.now)()
+      this.lastEndOfUtteranceAt = now
+      this.pendingAudibleEouAt = now
+      this.transport.send({ type: "input-audio-commit" })
+      this.transport.send({ type: "response-create" })
+      this.setState({
+        ...this.state,
+        pushToTalkActive: false,
+        phase: "thinking",
+      })
+      return
+    }
+    this.setState({ ...this.state, pushToTalkActive: false })
+  }
+
+  /** Configure how VAD speech-started events interrupt assistant playback (PG3). */
+  setInterruptionMode(mode: LiveVoiceInterruptionMode): void {
+    if (this.interruptionMode === mode) return
+    this.interruptionMode = mode
+    this.setState({ ...this.state, interruptionMode: mode })
+    if (this.pendingSoftInterruption) {
+      if (mode === "off") {
+        this.clearPendingSoftInterruption()
+        this.playback?.resume?.()
+      } else if (mode === "immediate") {
+        this.clearPendingSoftInterruption()
+        this.bargeIn()
+        this.setState({ ...this.state, phase: "speaking" })
+      }
+    }
+  }
+
+  /** Recover an accidentally interrupted assistant reply via a continuation prompt (PG3). */
+  resumeInterruptedReply(): boolean {
+    const draft = this.state.interruptedAssistantDraft
+    if (!draft) return false
+    const prompt = buildInterruptedReplyRecoveryPrompt(draft)
+    this.setState({ ...this.state, interruptedAssistantDraft: undefined })
+    return this.sendTextMessage(prompt)
+  }
+
+  /** Dismiss the interrupted-reply recovery banner without sending a prompt (PG3). */
+  dismissInterruptedReply(): void {
+    if (!this.state.interruptedAssistantDraft) return
+    this.setState({ ...this.state, interruptedAssistantDraft: undefined })
+  }
+
+  /**
+   * Send a typed/mixed-input user text message during an active call (PG1).
+   *
+   * Returns `false` when the active provider does not support mid-call text
+   * items (e.g. Doubao), the socket is not ready, or the PII gate rejects text.
+   */
+  sendTextMessage(text: string): boolean {
+    if (!this.started || !this.transport?.isOpen || !this.transportReadyForUplink) return false
+    if (this.activeSession.capabilities.supportsTextInput === false) return false
+    const screened = screenLiveVoiceText(text)
+    if (!screened) return false
+
+    this.clearPendingSoftInterruption()
+    if (this.isAssistantBusy()) {
+      this.bargeIn()
+    }
+
+    const turnId = liveVoiceTurnId(this.turnScope(), `text-${++this.textTurnCounter}`)
+    const now = (this.options.now ?? Date.now)()
+    this.lastEndOfUtteranceAt = now
+    this.pendingAudibleEouAt = now
+
+    this.setState({
+      ...this.state,
+      phase: "thinking",
+      assistantDraft: "",
+      userDraft: undefined,
+      interruptedAssistantDraft: undefined,
+      turns: [...this.state.turns, { id: turnId, role: "user", text: screened }],
+    })
+
+    this.transport.send({
+      type: "conversation-item-create",
+      item: { type: "text-message", role: "user", text: screened },
+    })
+    this.transport.send({ type: "response-create" })
+    return true
+  }
+
+  /** Pause capture & playback on mobile backgrounding or OS audio interruption (PG5). */
+  pauseForLifecycle(reason: "background" | "os-interruption"): void {
+    if (!this.started) return
+    this.lifecyclePaused = true
+    this.clearPendingSoftInterruption()
+    this.applyMicrophoneMute()
+    this.uplinkResampler?.reset()
+    this.transport?.clearPendingAudio?.()
+    if (this.transport?.isOpen && this.transportReadyForUplink) {
+      this.transport.send({ type: "input-audio-clear" })
+    }
+    this.playback?.pause?.()
+    this.setInputLevel(0)
+    this.setState({
+      ...this.state,
+      audioLifecycle: {
+        phase: reason === "background" ? "backgrounded" : "interrupted",
+        reason,
+        updatedAt: (this.options.now ?? Date.now)(),
+      },
+    })
+  }
+
+  /** Resume capture & playback after returning from background or OS interruption (PG5). */
+  resumeFromLifecycle(): void {
+    if (!this.started) return
+    this.lifecyclePaused = false
+    void this.playback?.ensureRunning?.()
+    this.playback?.resume?.()
+    this.applyMicrophoneMute()
+    if (
+      this.capture &&
+      this.transportReadyForUplink &&
+      !this.firstAudioFrameSent &&
+      !this.isCaptureMuted()
+    ) {
+      this.armFirstAudioFrameTimer()
+    }
+    this.setState({
+      ...this.state,
+      audioLifecycle: {
+        phase: "active",
+        updatedAt: (this.options.now ?? Date.now)(),
+      },
+    })
   }
 
   /** Switch microphone without dropping the socket. */
@@ -432,6 +708,11 @@ export class LiveVoiceController {
     this.connectAbort = null
     this.rejectReadiness(new Error("live voice connection was cancelled"))
     this.rejectFirstAudioFrame(new Error("live voice connection was cancelled"))
+    this.clearPendingSoftInterruption()
+    this.pushToTalkActive = false
+    this.lifecyclePaused = false
+    this.lifecycleMonitor?.dispose()
+    this.lifecycleMonitor = null
     this.transportReadyForUplink = false
     this.playbackGeneration += 1
     this.cancelledResponseIds.clear()
@@ -485,12 +766,26 @@ export class LiveVoiceController {
     return this.options.toolExecution?.allowedToolNames
   }
 
-  private async handleOpen(): Promise<void> {
+  private buildSessionUpdateConfig(): RealtimeSessionConfig {
     const { instructions, voice, tools } = this.options
     const session = this.activeSession
     const capabilities = session.capabilities
+    const turnDetection =
+      capabilities.supportsServerVad && this.turnMode !== "push-to-talk"
+        ? {
+            type:
+              session.provider === "openai" ? ("semantic-vad" as const) : ("server-vad" as const),
+          }
+        : null
 
-    const config: RealtimeSessionConfig = this.activeSessionConfig ?? {
+    if (this.activeSessionConfig) {
+      return {
+        ...this.activeSessionConfig,
+        turnDetection,
+      }
+    }
+
+    return {
       ...(instructions ? { instructions } : {}),
       ...(voice ? { voice } : {}),
       outputModalities: ["audio"],
@@ -498,19 +793,15 @@ export class LiveVoiceController {
       outputAudioFormat: { type: "audio/pcm", rate: capabilities.outputSampleRate },
       ...(capabilities.supportsInputTranscript ? { inputAudioTranscription: {} } : {}),
       ...(capabilities.supportsOutputTranscript ? { outputAudioTranscription: {} } : {}),
-      ...(capabilities.supportsServerVad
-        ? {
-            turnDetection: {
-              type:
-                session.provider === "openai" ? ("semantic-vad" as const) : ("server-vad" as const),
-            },
-          }
-        : { turnDetection: null }),
+      turnDetection,
       // A provider with tools dormant must not be sent any, even if the caller
       // passed some — the capability table is the authority.
       ...(capabilities.supportsTools && tools?.length ? { tools } : {}),
     }
+  }
 
+  private async handleOpen(): Promise<void> {
+    const config = this.activeSessionConfig ?? this.buildSessionUpdateConfig()
     assertLiveVoicePayloadPiiSafe(config)
     this.transport?.send({ type: "session-update", config })
   }
@@ -630,12 +921,17 @@ export class LiveVoiceController {
         })
       }
       this.transportReadyForUplink = true
-      if (!this.firstAudioFrameSent && !this.state.muted) {
+      if (!this.firstAudioFrameSent && !this.isCaptureMuted()) {
         this.armFirstAudioFrameTimer()
       }
+      const connectDurationMs = Math.max(
+        0,
+        (this.options.now ?? Date.now)() - this.connectionStartedAt
+      )
+      this.updateMetrics({ connectDurationMs })
       void trackEvent("voice.connection.ready", {
         provider: this.activeSession.provider,
-        durationMs: Math.max(0, (this.options.now ?? Date.now)() - this.connectionStartedAt),
+        durationMs: connectDurationMs,
       })
       readiness.resolve()
     } catch (cause) {
@@ -663,6 +959,7 @@ export class LiveVoiceController {
       onFrame: (frame) => this.sendFrame(frame),
       onError: (error) => this.fail(error, "capture"),
       onTrackEnded: () => this.handleTrackEnded(),
+      onTrackMuteChange: (muted) => this.handleTrackMuteChange(muted),
     })
 
     // Visible to stop() while starting: a hang-up during getUserMedia or the
@@ -683,7 +980,7 @@ export class LiveVoiceController {
     this.uplinkResampler = null
     this.uplinkResamplerRates = null
     this.applyMicrophoneMute()
-    if (!this.firstAudioFrameSent && !this.state.muted) {
+    if (!this.firstAudioFrameSent && !this.isCaptureMuted()) {
       this.armFirstAudioFrameTimer()
     }
     this.setState({
@@ -705,18 +1002,27 @@ export class LiveVoiceController {
     this.fail(error, "capture")
   }
 
-  /** The capture is muted while the user muted it or any tool hold is up. */
+  /** True whenever uplink microphone audio must be suppressed. */
+  private isCaptureMuted(): boolean {
+    return (
+      this.state.muted ||
+      this.gate.suspended ||
+      this.lifecyclePaused ||
+      (this.turnMode === "push-to-talk" && !this.pushToTalkActive)
+    )
+  }
+
+  /** The capture is muted while the user muted it, PTT is released, lifecycle paused, or a tool hold is up. */
   private applyMicrophoneMute(): void {
-    this.capture?.setMuted(this.state.muted || this.gate.suspended)
+    this.capture?.setMuted(this.isCaptureMuted())
   }
 
   private sendFrame(frame: CaptureFrame): void {
     const capture = this.capture
     const transport = this.transport
     if (!capture || !transport || !this.transportReadyForUplink) return
-    // Enforce mute, tool approval hold, and terminal error at the last hop too
-    // (AV01, AV03, BV21).
-    if (this.state.muted || this.gate.suspended || this.state.phase === "error") return
+    // Enforce mute, push-to-talk gate, lifecycle pause, tool hold, and terminal error (AV01, AV03, BV21, PG3, PG5).
+    if (this.isCaptureMuted() || this.state.phase === "error") return
 
     const wireRate = this.activeSession.capabilities.inputSampleRate
     this.publishInputLevel(frame.rms)
@@ -783,11 +1089,18 @@ export class LiveVoiceController {
     switch (event.type) {
       case "audio-delta":
         if (this.lastEndOfUtteranceAt !== null) {
+          const eouToAudioMs = Math.max(
+            0,
+            (this.options.now ?? Date.now)() - this.lastEndOfUtteranceAt
+          )
+          this.pendingAudibleEouAt = this.lastEndOfUtteranceAt
+          this.lastTransportFirstAudioMs = eouToAudioMs
+          this.lastEndOfUtteranceAt = null
+          this.updateMetrics({ lastFirstAudioMs: eouToAudioMs })
           void trackEvent("voice.first-audio", {
             provider: this.activeSession.provider,
-            eouToAudioMs: Math.max(0, (this.options.now ?? Date.now)() - this.lastEndOfUtteranceAt),
+            eouToAudioMs,
           })
-          this.lastEndOfUtteranceAt = null
         }
         this.assistantResponseActive = true
         this.assistantPlaybackEnded = false
@@ -798,13 +1111,32 @@ export class LiveVoiceController {
       case "audio-done":
         this.playback?.endTurn()
         break
-      case "speech-started":
+      case "speech-started": {
+        if (this.isAssistantBusy()) {
+          if (this.interruptionMode === "off") {
+            return
+          }
+          if (this.interruptionMode === "confirm") {
+            this.beginSoftInterruption()
+            return
+          }
+        }
         this.bargeIn()
         break
+      }
       case "speech-stopped":
+        if (this.pendingSoftInterruption) {
+          // Brief sound ended before confirmation threshold — resume assistant playback (PG3).
+          this.recoverFalseInterruption()
+          return
+        }
         this.lastEndOfUtteranceAt = (this.options.now ?? Date.now)()
+        this.pendingAudibleEouAt = this.lastEndOfUtteranceAt
         break
       case "input-transcription-completed": {
+        if (event.usage) {
+          this.recordUsage(`in:${event.itemId}`, event.usage, "increment")
+        }
         const raw = event.raw as
           | {
               inputTranscription?: { finished?: unknown }
@@ -814,17 +1146,32 @@ export class LiveVoiceController {
         const unfinished =
           raw?.inputTranscription?.finished === false ||
           raw?.serverContent?.inputTranscription?.finished === false
+        if (this.pendingSoftInterruption) {
+          const transcript = event.transcript ?? ""
+          if (isBackchannelUtterance(transcript)) {
+            this.recoverFalseInterruption()
+            return
+          }
+          if (transcript.trim()) {
+            this.clearPendingSoftInterruption()
+            this.bargeIn()
+          }
+        }
         if (
           !unfinished &&
           this.activeSession.provider === "google" &&
           this.lastEndOfUtteranceAt === null
         ) {
           this.lastEndOfUtteranceAt = (this.options.now ?? Date.now)()
+          this.pendingAudibleEouAt = this.lastEndOfUtteranceAt
         }
         break
       }
       case "response-done": {
         this.assistantResponseActive = false
+        if (event.usage) {
+          this.recordUsage(`resp:${event.responseId}`, event.usage, "increment")
+        }
         const status = event.status
         if (status === "failed" || status === "cancelled" || status === "incomplete") {
           this.pendingAssistantFinal = null
@@ -931,6 +1278,7 @@ export class LiveVoiceController {
    * matches the conversation the user experienced.
    */
   private bargeIn(): void {
+    this.clearPendingSoftInterruption()
     const playback = this.playback
     if (!playback) return
 
@@ -941,6 +1289,7 @@ export class LiveVoiceController {
       this.assistantItemId = null
       return
     }
+    const interruptedDraft = this.state.assistantDraft.trim()
     this.suppressAssistantOutput = true
     this.suppressedResponseId = this.assistantResponseId
     if (this.assistantResponseId) {
@@ -959,6 +1308,9 @@ export class LiveVoiceController {
     // Read before interrupting — `interrupt()` rewinds the played clock.
     const audioEndMs = playback.playedMs()
     this.interruptPlayback()
+    this.updateMetrics({
+      interruptionCount: (this.state.metrics?.interruptionCount ?? 0) + 1,
+    })
     void trackEvent("voice.interrupted", {
       provider: this.activeSession.provider,
       playedMs: audioEndMs,
@@ -978,6 +1330,7 @@ export class LiveVoiceController {
       this.setState({
         ...this.state,
         assistantDraft: "",
+        ...(interruptedDraft ? { interruptedAssistantDraft: interruptedDraft } : {}),
         turns: itemId
           ? this.state.turns.filter((turn) => turn.id !== liveVoiceTurnId(this.turnScope(), itemId))
           : this.state.turns,
@@ -997,6 +1350,7 @@ export class LiveVoiceController {
    */
   private resetConnectionState(): void {
     this.transportReadyForUplink = false
+    this.clearPendingSoftInterruption()
     this.interruptPlayback()
     this.pendingAssistantFinal = null
     this.assistantResponseActive = false
@@ -1205,6 +1559,9 @@ export class LiveVoiceController {
         if (!current()) return
         await this.waitUntilReady()
         if (!current()) return
+        this.updateMetrics({
+          reconnectCount: (this.state.metrics?.reconnectCount ?? 0) + 1,
+        })
         void trackEvent("voice.reconnect", {
           provider: this.activeSession.provider,
           attempt,
@@ -1230,15 +1587,34 @@ export class LiveVoiceController {
   }
 
   private handleCustomEvent(event: Extract<RealtimeServerEvent, { type: "custom" }>): void {
-    if (this.activeSession.provider !== "google") return
+    if (event.usage) {
+      this.recordUsage(`custom:${this.connectionCount}:${event.rawType}`, event.usage, "snapshot")
+    }
     const raw = event.raw as
       | {
           sessionResumptionUpdate?: { newHandle?: string; resumable?: boolean }
           goAway?: { timeLeft?: string }
           toolCallCancellation?: { ids?: string[] }
           voiceActivity?: { voiceActivityType?: string; activityType?: string }
+          usageMetadata?: {
+            promptTokenCount?: number
+            responseTokenCount?: number
+            cachedContentTokenCount?: number
+          }
         }
       | undefined
+    if (raw?.usageMetadata && !event.usage) {
+      this.recordUsage(
+        `gemini-usage:${this.connectionCount}:${event.rawType}`,
+        {
+          inputTokens: raw.usageMetadata.promptTokenCount,
+          outputTokens: raw.usageMetadata.responseTokenCount,
+          cachedInputTokens: raw.usageMetadata.cachedContentTokenCount,
+        },
+        "snapshot"
+      )
+    }
+    if (this.activeSession.provider !== "google") return
     if (event.rawType === "toolCallCancellation") {
       for (const callId of raw?.toolCallCancellation?.ids ?? []) this.toolRuntime?.cancel(callId)
       return
@@ -1248,6 +1624,7 @@ export class LiveVoiceController {
       if (activityType === "ACTIVITY_END") {
         // Gemini reports end-of-user-speech through voiceActivity custom events (BV17).
         this.lastEndOfUtteranceAt = (this.options.now ?? Date.now)()
+        this.pendingAudibleEouAt = this.lastEndOfUtteranceAt
       }
       return
     }
@@ -1314,12 +1691,133 @@ export class LiveVoiceController {
     }
   }
 
+  private handlePlaybackAudibleStart(): void {
+    if (this.activePlaybackGeneration !== this.playbackGeneration) return
+    if (this.pendingAudibleEouAt === null) return
+    const audibleMs = Math.max(0, (this.options.now ?? Date.now)() - this.pendingAudibleEouAt)
+    this.pendingAudibleEouAt = null
+    this.updateMetrics({ lastAudibleFirstAudioMs: audibleMs })
+    void trackEvent("voice.first-audio", {
+      provider: this.activeSession.provider,
+      eouToAudioMs: this.lastTransportFirstAudioMs ?? audibleMs,
+      eouToAudibleAudioMs: audibleMs,
+    })
+  }
+
+  private isAssistantBusy(): boolean {
+    const playbackState = this.playback?.state
+    return (
+      this.assistantResponseActive ||
+      playbackState === "playing" ||
+      playbackState === "paused" ||
+      this.state.phase === "responding"
+    )
+  }
+
+  private beginSoftInterruption(): void {
+    if (this.pendingSoftInterruption) return
+    this.playback?.pause?.()
+    const confirmMs = this.options.interruptionConfirmMs ?? DEFAULT_INTERRUPTION_CONFIRM_MS
+    const timer = setTimeout(() => {
+      if (!this.pendingSoftInterruption) return
+      this.pendingSoftInterruption = null
+      this.bargeIn()
+      this.setState({
+        ...this.state,
+        phase: "speaking",
+        assistantDraft: "",
+        userDraft: undefined,
+      })
+    }, confirmMs)
+    ;(timer as unknown as { unref?: () => void }).unref?.()
+    this.pendingSoftInterruption = {
+      timer,
+      startedAt: (this.options.now ?? Date.now)(),
+    }
+  }
+
+  private clearPendingSoftInterruption(): void {
+    if (!this.pendingSoftInterruption) return
+    clearTimeout(this.pendingSoftInterruption.timer)
+    this.pendingSoftInterruption = null
+  }
+
+  private recoverFalseInterruption(): void {
+    this.clearPendingSoftInterruption()
+    this.playback?.resume?.()
+    this.updateMetrics({
+      falseInterruptionCount: (this.state.metrics?.falseInterruptionCount ?? 0) + 1,
+    })
+  }
+
+  private recordUsage(
+    operationKey: string,
+    usage: RealtimeUsage | { seconds?: number },
+    mode: "increment" | "snapshot"
+  ): void {
+    const nextUsage = applyLiveVoiceUsage(this.state.usage, usage, mode)
+    if (!nextUsage || nextUsage === this.state.usage) return
+    this.setState({ ...this.state, usage: nextUsage })
+    this.options.onUsage?.({ operationKey, usage, mode })
+  }
+
+  private updateMetrics(patch: Partial<NonNullable<LiveVoiceState["metrics"]>>): void {
+    const current = this.state.metrics ?? createEmptyLiveVoiceMetrics()
+    this.setState({
+      ...this.state,
+      metrics: { ...current, ...patch },
+    })
+  }
+
+  private handleTrackMuteChange(muted: boolean): void {
+    if (!this.started) return
+    if (muted) {
+      // OS muted the input track (phone call, Siri, audio focus preemption, PG5).
+      this.pauseForLifecycle("os-interruption")
+      return
+    }
+    if (this.state.audioLifecycle?.phase === "interrupted") {
+      this.resumeFromLifecycle()
+    }
+  }
+
+  private handleForegroundReturn(): void {
+    if (!this.started) return
+    // Returning from background unlocks AudioContext if possible, while keeping
+    // the explicit Resume button visible so the mic does not hot-open unexpectedly.
+    void this.playback?.ensureRunning?.()
+  }
+
+  private handleAudioRouteChange(event: LiveVoiceAudioRouteChangeEvent): void {
+    if (!this.started) return
+    this.setState({
+      ...this.state,
+      audioLifecycle: {
+        phase: "route-changed",
+        reason: event.activeDeviceLost ? "device-lost" : "route-changed",
+        routeLabel: event.routeLabel,
+        updatedAt: (this.options.now ?? Date.now)(),
+      },
+    })
+    if (event.activeDeviceLost && this.capture) {
+      // Selected Bluetooth/USB device disappeared — fall back to system default automatically.
+      void this.setDevice(undefined).catch((cause) => {
+        this.fail(cause instanceof Error ? cause : new Error(String(cause)), "capture")
+      })
+    }
+  }
+
   private commitPendingAssistantFinal(): void {
     const pending = this.pendingAssistantFinal
     if (!pending || this.suppressAssistantOutput) return
     this.pendingAssistantFinal = null
+    const nextState = reduceLiveVoiceServerEvent(this.state, pending.event, {
+      turnScope: pending.scope,
+    })
     this.setState(
-      reduceLiveVoiceServerEvent(this.state, pending.event, { turnScope: pending.scope })
+      nextState.interruptedAssistantDraft
+        ? { ...nextState, interruptedAssistantDraft: undefined }
+        : nextState
     )
   }
 

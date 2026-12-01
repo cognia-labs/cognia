@@ -2145,3 +2145,236 @@ describe("audit regressions (AV01-AV04, AV06, AV17, BV07, BV09, BV10, BV16, BV17
     expect(h.transport.eventsOfType("response-create")).toHaveLength(1)
   })
 })
+
+describe("LiveVoiceController product feature gaps (PG1, PG3, PG4, PG5)", () => {
+  it("sends mid-call typed text messages and respects supportsTextInput=false (PG1)", async () => {
+    const h = harness()
+    await h.controller.start()
+    await h.open()
+
+    const sent = h.controller.sendTextMessage("Check the deploy logs please")
+    expect(sent).toBe(true)
+    expect(h.controller.getSnapshot().turns).toEqual([
+      expect.objectContaining({ role: "user", text: "Check the deploy logs please" }),
+    ])
+    expect(h.controller.getSnapshot().phase).toBe("thinking")
+    expect(h.transport.eventsOfType("conversation-item-create")).toEqual([
+      {
+        type: "conversation-item-create",
+        item: { type: "text-message", role: "user", text: "Check the deploy logs please" },
+      },
+    ])
+    expect(h.transport.eventsOfType("response-create")).toEqual([{ type: "response-create" }])
+
+    // Provider without text input support (e.g. Doubao) rejects cleanly.
+    const noText = harness({
+      session: session({
+        capabilities: { ...CAPABILITIES, supportsTextInput: false },
+      }),
+    })
+    await noText.controller.start()
+    await noText.open()
+    expect(noText.controller.sendTextMessage("blocked")).toBe(false)
+    expect(noText.transport.eventsOfType("conversation-item-create")).toEqual([])
+  })
+
+  it("supports push-to-talk gating, commit, and response-create on release (PG3)", async () => {
+    const h = harness({ turnMode: "push-to-talk" })
+    await h.controller.start()
+    await h.open()
+    const cap = h.getCapture()!
+
+    // Muted while PTT is not held
+    expect(cap.isMuted).toBe(true)
+    cap.emit([0.2, 0.2], 0.2)
+    expect(h.transport.eventsOfType("input-audio-append")).toHaveLength(0)
+
+    // Hold PTT -> unmutes and streams frames
+    h.controller.beginPushToTalk()
+    expect(cap.isMuted).toBe(false)
+    expect(h.controller.getSnapshot().pushToTalkActive).toBe(true)
+    cap.emit([0.2, 0.2], 0.2)
+    expect(h.transport.eventsOfType("input-audio-append")).toHaveLength(1)
+
+    // Release PTT -> mutes, commits audio, requests response
+    h.controller.endPushToTalk()
+    expect(cap.isMuted).toBe(true)
+    expect(h.controller.getSnapshot().pushToTalkActive).toBe(false)
+    expect(h.controller.getSnapshot().phase).toBe("thinking")
+    expect(h.transport.eventsOfType("input-audio-commit")).toHaveLength(1)
+    expect(h.transport.eventsOfType("response-create")).toHaveLength(1)
+  })
+
+  it("soft-pauses on confirm interruption mode and auto-resumes on backchannels or brief noise (PG3)", async () => {
+    let paused = false
+    let resumed = 0
+    const h = harness({
+      interruptionMode: "confirm",
+      interruptionConfirmMs: 500,
+      createPlayback: (opts) => {
+        const pb = new FakePlayback()
+        pb.onEnded = opts.onEnded
+        return Object.assign(pb, {
+          pause: () => {
+            paused = true
+          },
+          resume: () => {
+            paused = false
+            resumed += 1
+          },
+        }) as unknown as ReturnType<NonNullable<LiveVoiceControllerOptions["createPlayback"]>>
+      },
+    })
+    await h.controller.start()
+    await h.open()
+
+    h.emitServer(event({ type: "response-created", responseId: "r1" }))
+    h.emitServer(event({ type: "audio-delta", responseId: "r1", itemId: "a1", delta: "AAAA" }))
+    h.emitServer(
+      event({
+        type: "audio-transcript-delta",
+        responseId: "r1",
+        itemId: "a1",
+        delta: "Working on it",
+      })
+    )
+
+    // User utters backchannel "嗯" -> playback pauses softly, then resumes without cancelling r1!
+    h.emitServer(event({ type: "speech-started" }))
+    expect(paused).toBe(true)
+    expect(h.transport.eventsOfType("response-cancel")).toHaveLength(0)
+
+    h.emitServer(event({ type: "input-transcription-completed", itemId: "u1", transcript: "嗯" }))
+    expect(paused).toBe(false)
+    expect(resumed).toBe(1)
+    expect(h.transport.eventsOfType("response-cancel")).toHaveLength(0)
+    expect(h.controller.getSnapshot().metrics?.falseInterruptionCount).toBe(1)
+    expect(h.controller.getSnapshot().assistantDraft).toBe("Working on it")
+  })
+
+  it("ignores VAD barge-in when interruptionMode is off and supports interrupted reply recovery (PG3)", async () => {
+    const h = harness({ interruptionMode: "off" })
+    await h.controller.start()
+    await h.open()
+
+    h.emitServer(event({ type: "response-created", responseId: "r1" }))
+    h.emitServer(event({ type: "audio-delta", responseId: "r1", itemId: "a1", delta: "AAAA" }))
+    h.emitServer(
+      event({
+        type: "audio-transcript-delta",
+        responseId: "r1",
+        itemId: "a1",
+        delta: "Step one is",
+      })
+    )
+
+    h.emitServer(event({ type: "speech-started" }))
+    expect(h.transport.eventsOfType("response-cancel")).toHaveLength(0)
+    expect(h.controller.getSnapshot().assistantDraft).toBe("Step one is")
+
+    // Switch back to immediate, interrupt, and recover the cut-off reply
+    h.controller.setInterruptionMode("immediate")
+    h.emitServer(event({ type: "speech-started" }))
+    expect(h.controller.getSnapshot().interruptedAssistantDraft).toBe("Step one is")
+
+    expect(h.controller.resumeInterruptedReply()).toBe(true)
+    expect(h.controller.getSnapshot().interruptedAssistantDraft).toBeUndefined()
+    const created = h.transport.eventsOfType("conversation-item-create")
+    expect(JSON.stringify(created.at(-1))).toContain("Step one is")
+  })
+
+  it("accumulates usage and records both transport and audible first-audio latency (PG4)", async () => {
+    let clock = 1_000
+    let onAudibleStart: (() => void) | undefined
+    const onUsage = jest.fn()
+    const h = harness({
+      now: () => clock,
+      onUsage,
+      createPlayback: (opts) => {
+        const pb = new FakePlayback()
+        pb.onEnded = opts.onEnded
+        onAudibleStart = opts.onAudibleStart
+        return pb as unknown as ReturnType<
+          NonNullable<LiveVoiceControllerOptions["createPlayback"]>
+        >
+      },
+    })
+    await h.controller.start()
+    clock = 1_120
+    await h.open()
+    expect(h.controller.getSnapshot().metrics?.connectDurationMs).toBe(120)
+
+    clock = 2_000
+    h.emitServer(event({ type: "speech-stopped" }))
+    clock = 2_180
+    h.emitServer(event({ type: "audio-delta", responseId: "r1", itemId: "a1", delta: "AAAA" }))
+    clock = 2_250
+    onAudibleStart?.()
+
+    expect(h.controller.getSnapshot().metrics?.lastFirstAudioMs).toBe(180)
+    expect(h.controller.getSnapshot().metrics?.lastAudibleFirstAudioMs).toBe(250)
+
+    h.emitServer(
+      event({
+        type: "response-done",
+        responseId: "r1",
+        status: "completed",
+        usage: { inputTokens: 100, outputTokens: 40 },
+      })
+    )
+    expect(h.controller.getSnapshot().usage).toMatchObject({
+      inputTokens: 100,
+      outputTokens: 40,
+      hasData: true,
+    })
+    expect(onUsage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        operationKey: "resp:r1",
+        mode: "increment",
+      })
+    )
+  })
+
+  it("pauses on app backgrounding, recovers on resume, and rebinds on Bluetooth route loss (PG5)", async () => {
+    const lifecycleHolder: {
+      callbacks:
+        Parameters<NonNullable<LiveVoiceControllerOptions["createLifecycleMonitor"]>>[0] | null
+    } = { callbacks: null }
+    const disposeMonitor = jest.fn()
+    const h = harness({
+      deviceId: "bt-1",
+      createLifecycleMonitor: (opts) => {
+        lifecycleHolder.callbacks = opts
+        return { start: jest.fn(), dispose: disposeMonitor }
+      },
+    })
+    await h.controller.start()
+    await h.open()
+    const cap = h.getCapture()!
+
+    // App moves to background -> capture muted and lifecycle marks backgrounded
+    lifecycleHolder.callbacks?.onBackgrounded()
+    expect(cap.isMuted).toBe(true)
+    expect(h.controller.getSnapshot().audioLifecycle?.phase).toBe("backgrounded")
+    cap.emit([0.4], 0.4)
+    expect(h.transport.eventsOfType("input-audio-append")).toHaveLength(0)
+
+    // Explicit resume restores capture and lifecycle state
+    h.controller.resumeFromLifecycle()
+    expect(cap.isMuted).toBe(false)
+    expect(h.controller.getSnapshot().audioLifecycle?.phase).toBe("active")
+
+    // Active Bluetooth device disappears -> rebinds to system default (undefined)
+    lifecycleHolder.callbacks?.onRouteChanged({
+      activeDeviceLost: true,
+      routeLabel: "Built-in Mic",
+      deviceIds: ["default"],
+    })
+    await Promise.resolve()
+    expect(h.controller.getSnapshot().audioLifecycle?.phase).toBe("route-changed")
+    expect(cap.device).toBeUndefined()
+
+    await h.controller.stop()
+    expect(disposeMonitor).toHaveBeenCalledTimes(1)
+  })
+})

@@ -28,6 +28,9 @@ import {
   classifyProviderErrorInfo,
   isTransientErrorClass,
 } from "@cognia/provider-routing/error-classifier"
+import type { LiveVoiceAudioLifecycleInfo } from "./audio-lifecycle"
+import type { LiveVoiceInterruptionMode, LiveVoiceTurnMode } from "./turn-control"
+import type { LiveVoiceMetrics, LiveVoiceUsageSummary } from "./usage"
 
 export type LiveVoicePhase =
   | "idle"
@@ -73,6 +76,20 @@ export interface LiveVoiceState {
   error?: string
   errorInfo?: LiveVoiceErrorInfo
   reconnect?: { attempt: number; maxAttempts: number }
+  /** Accumulated call token/duration usage reported by the provider (PG4). */
+  usage?: LiveVoiceUsageSummary
+  /** Live call quality & latency metrics (PG4). */
+  metrics?: LiveVoiceMetrics
+  /** Current turn-taking mode (`vad` or `push-to-talk`, PG3). */
+  turnMode?: LiveVoiceTurnMode
+  /** True while the user is holding push-to-talk (PG3). */
+  pushToTalkActive?: boolean
+  /** Barge-in handling policy (`immediate` | `confirm` | `off`, PG3). */
+  interruptionMode?: LiveVoiceInterruptionMode
+  /** Last assistant draft cut short by barge-in, enabling one-click recovery (PG3). */
+  interruptedAssistantDraft?: string
+  /** Mobile/desktop app & audio-route lifecycle state (PG5). */
+  audioLifecycle?: LiveVoiceAudioLifecycleInfo
 }
 
 export function createInitialLiveVoiceState(): LiveVoiceState {

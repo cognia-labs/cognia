@@ -544,4 +544,15 @@ describe("resolveLiveVoiceSession", () => {
     expect((error as LiveVoiceUnavailableError).reason).toBe(reason)
     expect(mintToken).not.toHaveBeenCalled()
   })
+
+  it("sets turnDetection to null when turnMode is push-to-talk (PG3)", async () => {
+    const mintToken = jest.fn().mockResolvedValue({ token: "ek", url: "wss://x", adapter: ADAPTER })
+
+    const resolved = await resolveLiveVoiceSession(
+      { settings: settings(), turnMode: "push-to-talk" },
+      resolveDeps({ mintToken })
+    )
+
+    expect(resolved.sessionConfig.turnDetection).toBeNull()
+  })
 })

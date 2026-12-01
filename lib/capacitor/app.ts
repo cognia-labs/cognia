@@ -20,6 +20,14 @@ interface AppPluginShape {
     handler: (event: RestoredAppResult) => void
   ): Promise<{ remove(): Promise<void> | void }>
   addListener(
+    event: "appStateChange",
+    handler: (state: { isActive: boolean }) => void
+  ): Promise<{ remove(): Promise<void> } | { remove(): void }>
+  addListener(
+    event: "pause",
+    handler: () => void
+  ): Promise<{ remove(): Promise<void> } | { remove(): void }>
+  addListener(
     event: "resume",
     handler: () => void
   ): Promise<{ remove(): Promise<void> } | { remove(): void }>
@@ -155,4 +163,70 @@ export async function subscribeResume(
     document.addEventListener("visibilitychange", onVisible)
     return () => document.removeEventListener("visibilitychange", onVisible)
   }
+}
+
+/**
+ * Subscribe to both foreground and background transitions (`isActive: true | false`).
+ *
+ * Uses `@capacitor/app` `appStateChange` (plus `pause`/`resume` safety signals)
+ * when running in Capacitor, falling back to `document.visibilitychange` on web
+ * and Tauri desktop. Deduplicates consecutive identical `isActive` values so
+ * callers receive clean state edges.
+ */
+export async function subscribeAppStateChange(
+  handler: (state: { isActive: boolean }) => void,
+  loader: AppLoader = defaultLoader
+): Promise<Unsubscribe> {
+  let lastActive: boolean | undefined
+  const emit = (isActive: boolean) => {
+    if (lastActive === isActive) return
+    lastActive = isActive
+    handler({ isActive })
+  }
+
+  try {
+    const app = await loader()
+    const removers: Array<() => void> = []
+    const register = async (
+      event: "appStateChange" | "pause" | "resume",
+      callback: (...args: never[]) => void
+    ) => {
+      try {
+        const listener = await (
+          app.addListener as (
+            e: string,
+            cb: (...args: never[]) => void
+          ) => Promise<{ remove(): Promise<void> | void }>
+        )(event, callback)
+        removers.push(() => {
+          void Promise.resolve()
+            .then(() => listener.remove())
+            .catch(() => undefined)
+        })
+      } catch {
+        // Optional event unsupported by a stripped plugin stub — ignore.
+      }
+    }
+
+    await register("appStateChange", ((state: { isActive: boolean }) => {
+      emit(Boolean(state?.isActive))
+    }) as (...args: never[]) => void)
+    await register("pause", (() => emit(false)) as (...args: never[]) => void)
+    await register("resume", (() => emit(true)) as (...args: never[]) => void)
+
+    if (removers.length > 0) {
+      return () => {
+        for (const remove of removers) remove()
+      }
+    }
+  } catch {
+    // Fall through to browser visibilitychange below.
+  }
+
+  if (typeof document === "undefined") return () => {}
+  const onVisibilityChange = () => {
+    emit(document.visibilityState === "visible")
+  }
+  document.addEventListener("visibilitychange", onVisibilityChange)
+  return () => document.removeEventListener("visibilitychange", onVisibilityChange)
 }

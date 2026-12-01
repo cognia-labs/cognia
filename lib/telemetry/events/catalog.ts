@@ -129,7 +129,11 @@ export interface TelemetryEventCatalog {
     activeCount: number
   }
   "voice.connection.ready": { provider: string; durationMs: number }
-  "voice.first-audio": { provider: string; eouToAudioMs: number }
+  "voice.first-audio": {
+    provider: string
+    eouToAudioMs: number
+    eouToAudibleAudioMs?: number
+  }
   "voice.interrupted": { provider: string; playedMs: number }
   "voice.reconnect": {
     provider: string

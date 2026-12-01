@@ -46,9 +46,10 @@ export interface CaptureFrame {
 export interface MediaStreamTrackLike {
   enabled: boolean
   readonly readyState?: string
+  readonly muted?: boolean
   stop(): void
-  addEventListener?(type: "ended", listener: () => void): void
-  removeEventListener?(type: "ended", listener: () => void): void
+  addEventListener?(type: "ended" | "mute" | "unmute", listener: () => void): void
+  removeEventListener?(type: "ended" | "mute" | "unmute", listener: () => void): void
 }
 
 export interface MediaStreamLike {
@@ -88,6 +89,8 @@ export interface MicCaptureOptions {
   onError?(error: Error): void
   /** Fires when an active input audio track ends unexpectedly (device unplugged / OS revocation, BV22). */
   onTrackEnded?(): void
+  /** Fires when the OS mutes or unmutes the input track (phone call, Siri, audio focus loss, PG5). */
+  onTrackMuteChange?(muted: boolean): void
   /** Stream acquired during permission preflight, before any token is minted. */
   initialStream?: MediaStreamLike
 
@@ -388,6 +391,14 @@ export class MicCapture {
       fired = true
       this.options.onTrackEnded?.()
     }
+    const onMute = () => {
+      if (this.disposed || this.stream !== stream) return
+      this.options.onTrackMuteChange?.(true)
+    }
+    const onUnmute = () => {
+      if (this.disposed || this.stream !== stream) return
+      this.options.onTrackMuteChange?.(false)
+    }
     for (const track of stream.getAudioTracks()) {
       if (track.readyState === "ended") {
         onEnded()
@@ -395,7 +406,13 @@ export class MicCapture {
       }
       if (typeof track.addEventListener === "function") {
         track.addEventListener("ended", onEnded)
-        this.trackCleanup.push(() => track.removeEventListener?.("ended", onEnded))
+        track.addEventListener("mute", onMute)
+        track.addEventListener("unmute", onUnmute)
+        this.trackCleanup.push(() => {
+          track.removeEventListener?.("ended", onEnded)
+          track.removeEventListener?.("mute", onMute)
+          track.removeEventListener?.("unmute", onUnmute)
+        })
       }
     }
   }

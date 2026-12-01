@@ -29,6 +29,8 @@ export interface LiveVoicePlaybackOptions {
   audioContextFactory?: () => AudioContextLike
   /** Reports a delta that could not be decoded; playback continues. */
   onError?: (error: Error) => void
+  /** Fires once per assistant turn when audio actually becomes audible (PG4). */
+  onAudibleStart?: () => void
   /** Fires only after the provider ended the turn and queued audio fully drained. */
   onEnded?: () => void
 }
@@ -44,6 +46,7 @@ export class LiveVoicePlayback {
       volume: options.volume,
       audioContextFactory: options.audioContextFactory,
       keepAlive: true,
+      onAudibleStart: options.onAudibleStart,
       onEnded: options.onEnded,
       onError: options.onError,
     })
@@ -52,6 +55,16 @@ export class LiveVoicePlayback {
   /** Unlock / resume a suspended playback AudioContext (BV08). */
   ensureRunning(): Promise<void> {
     return this.player.ensureRunning()
+  }
+
+  /** Temporarily suspend output without discarding scheduled buffers (PG3, PG5). */
+  pause(): void {
+    this.player.pause()
+  }
+
+  /** Resume suspended output after a false interruption or foreground return (PG3, PG5). */
+  resume(): void {
+    this.player.resume()
   }
 
   /**

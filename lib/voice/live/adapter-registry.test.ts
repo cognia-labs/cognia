@@ -291,5 +291,8 @@ describe("wrapGoogleRealtimeAdapter (BV19, AV05)", () => {
     }
     const wrapped = wrapGoogleRealtimeAdapter(inner)
     expect(wrapped.serializeClientEvent({ type: "input-audio-clear" })).toEqual({ fallback: true })
+    expect(wrapped.serializeClientEvent({ type: "response-create" })).toEqual({
+      clientContent: { turnComplete: true },
+    })
   })
 })

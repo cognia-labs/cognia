@@ -19,6 +19,8 @@ export interface PcmPlayerOptions {
   audioContextFactory?: () => AudioContextLike
   onProgress?: (progress: number) => void
   onEnded?: () => void
+  /** Fires once per turn when the first audio chunk is scheduled on a running AudioContext (PG4). */
+  onAudibleStart?: () => void
   /** Reports playback recovery failures (e.g. AudioContext.resume rejected). */
   onError?: (error: Error) => void
   /**
@@ -106,12 +108,14 @@ export class PcmPlayer {
   private readonly sampleRate: number
   private readonly onProgress?: (progress: number) => void
   private readonly onEnded?: () => void
+  private readonly onAudibleStart?: () => void
   private readonly onError?: (error: Error) => void
   private ctx: AudioContextLike | null = null
   private gain: GainNodeLike | null = null
   private readonly volume: number
   private readonly factory: () => AudioContextLike
   private resumeInFlight: Promise<void> | null = null
+  private audibleStartEmitted = false
 
   /** Absolute context time where the next chunk should start. */
   private nextStartTime = 0
@@ -132,6 +136,7 @@ export class PcmPlayer {
     this.volume = Math.max(0, Math.min(1, options.volume ?? 1))
     this.onProgress = options.onProgress
     this.onEnded = options.onEnded
+    this.onAudibleStart = options.onAudibleStart
     this.onError = options.onError
     this.factory = options.audioContextFactory ?? defaultAudioContextFactory
     this.keepAlive = options.keepAlive ?? false
@@ -183,6 +188,10 @@ export class PcmPlayer {
     this.nextStartTime = startAt + duration
     this.scheduledDuration += duration
     if (this.state === "idle") this.state = "playing"
+    if (!this.audibleStartEmitted && ctx.state === "running") {
+      this.audibleStartEmitted = true
+      this.onAudibleStart?.()
+    }
   }
 
   /** Signal that no more deltas will arrive. */
@@ -233,7 +242,12 @@ export class PcmPlayer {
       }
     }
     this.liveSources.clear()
+    const wasPaused = this.state === "paused"
     this.resetSchedule()
+    if (wasPaused) {
+      this.state = "idle"
+      if (this.ctx) void this.resumeIfNeeded(this.ctx)
+    }
   }
 
   /**
@@ -270,6 +284,7 @@ export class PcmPlayer {
     this.endedSources = 0
     this.totalSources = 0
     this.inputEnded = false
+    this.audibleStartEmitted = false
     if (this.state !== "paused") this.state = "idle"
   }
 
@@ -293,6 +308,15 @@ export class PcmPlayer {
     op = (async () => {
       try {
         await ctx.resume()
+        if (
+          !this.audibleStartEmitted &&
+          this.totalSources > this.endedSources &&
+          this.ctx === ctx &&
+          ctx.state === "running"
+        ) {
+          this.audibleStartEmitted = true
+          this.onAudibleStart?.()
+        }
       } catch (error: unknown) {
         this.onError?.(error instanceof Error ? error : new Error(String(error)))
       } finally {

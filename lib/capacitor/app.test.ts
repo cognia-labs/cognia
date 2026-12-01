@@ -4,6 +4,7 @@
 import {
   getAppInfo,
   minimizeApp,
+  subscribeAppStateChange,
   subscribeBackButton,
   subscribeResume,
   subscribeRestoredResult,
@@ -135,5 +136,51 @@ describe("app.minimizeApp", () => {
       throw new Error("web/tauri")
     })
     expect(out).toEqual({ kind: "unsupported" })
+  })
+})
+
+describe("app.subscribeAppStateChange", () => {
+  it("forwards deduplicated appStateChange, pause, and resume transitions", async () => {
+    const removers: jest.Mock[] = []
+    const handlers = new Map<string, (...args: unknown[]) => void>()
+    const addListener = jest.fn(async (event: string, handler: (...args: unknown[]) => void) => {
+      handlers.set(event, handler)
+      const remove = jest.fn()
+      removers.push(remove)
+      return { remove }
+    })
+
+    const onChange = jest.fn()
+    const unsub = await subscribeAppStateChange(onChange, async () => makeApp({ addListener }))
+
+    handlers.get("appStateChange")?.({ isActive: false })
+    handlers.get("pause")?.() // duplicate false — deduplicated
+    handlers.get("resume")?.()
+    handlers.get("appStateChange")?.({ isActive: true }) // duplicate true — deduplicated
+
+    expect(onChange.mock.calls).toEqual([[{ isActive: false }], [{ isActive: true }]])
+
+    unsub()
+    await Promise.resolve()
+    expect(removers.every((fn) => fn.mock.calls.length === 1)).toBe(true)
+  })
+
+  it("falls back to visibilitychange on web/Tauri", async () => {
+    const onChange = jest.fn()
+    const unsub = await subscribeAppStateChange(onChange, async () => {
+      throw new Error("plugin missing")
+    })
+
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" })
+    document.dispatchEvent(new Event("visibilitychange"))
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" })
+    document.dispatchEvent(new Event("visibilitychange"))
+
+    expect(onChange.mock.calls).toEqual([[{ isActive: false }], [{ isActive: true }]])
+
+    unsub()
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" })
+    document.dispatchEvent(new Event("visibilitychange"))
+    expect(onChange).toHaveBeenCalledTimes(2)
   })
 })
