@@ -3,7 +3,7 @@
 - Status: verifying
 - Lane: deep
 - Created: 2026-10-22
-- Updated: 2026-11-17
+- Updated: 2026-12-01
 - Related: ADR-0079, ADR-0128, ADR-0167; docs/reports/2026-10-22-scheduled-task-implementation-audit.md
 
 <!--
@@ -106,6 +106,14 @@ Basis: where it comes from + scope + date, e.g. "sidecar log 2026-10-21, macOS o
 | O38 | User explicitly skipped additional CLI review. One boundary-review continuation was stopped by automatic tool risk review before its remaining candidate checks completed. | Observed | User reply and agent result possible cybersecurity risk, 2026-11-17; no external CLI invoked | G9 |
 | Q4 | Do queue-one concurrent replacements or late writes after account DB swap violate their boundaries? | Open | Independent source-level candidates; not reproduced or counted as verified findings in this bounded review, 2026-11-17 | - |
 
+| G10 | Recheck current gaps and compare primary industry references. | Agreed | User request, 2026-12-01. | - |
+| O39 | Claimed slot and scheduled retry recover; an interrupted manually buffered start is recorded as cancelled. | Verified | Current integration fixture on 2026-12-01; 15 focused Jest suites and 670 tests passed. | - |
+| O40 | Batch backfill can execute an old account's remaining slot and record it in the next unlocked account. | Verified | Isolated scheduler, two encrypted fake IndexedDB partitions, two past slots, first held while scheduler stopped and account switched; got two executor invocations and one completed B record containing A's marker on 2026-12-01. | - |
+| O41 | Workflow pause resolves when projection reports failure; schedule status is derived from publication and configured pause. | Verified | Isolated source probe got a resolved promise for a returned failure on 2026-12-01; workflow-source.ts and trigger-registration-health.ts. | - |
+| O42 | Backfill counts failed, skipped and pending rows as completed. | Verified | Scheduler store probe expected zero and received three on 2026-12-01; BackfillDialog resolves that count to its success copy. | - |
+| O43 | Workflow cron recalculates from now at registration and from delivery time after a late wake. | Observed | cron_daemon.rs:214 and :254, 2026-12-01 source inspection. | - |
+| O44 | Native fixes for Linux task ID/offset, Windows month and replacement rollback exist. | Observed | Commit 03077915fd and current Rust converter/replacement tests, 2026-12-01. | - |
+
 ## Implementation authorization
 
 On 2026-10-22 the user requested fixing every finding from both reviews, permanent regressions, real Tauri verification and preservation of unrelated uncommitted work. This supersedes the original audit-only boundary for this increment. The existing unrelated managed Tauri session must not be stopped or have its schedules altered. No external model CLI is authorized.
@@ -155,6 +163,10 @@ claim false. -->
 | R13 | The audit overstates fixture evidence or recommends incomplete repairs. | high | doubt-driven fresh-context review | Each finding names its actual boundary and repair addresses all owning writers/continuations. | A stop/start fixture is called a real crash test or another whole-row writer still reverses pause after the proposed change. |
 | R14 | Buffered starts ignore cancellation, occurrence identities merge, or post-effect failures cause unsafe replay. | high | Independent failure hunt; STPA and failure-injection lenses | Cancellation fences pending starts and each admitted slot/attempt retains an accountable identity. | Paused/deleted work starts after a pending read, distinct accepted slots share a row, or completed effects are retried due only to bookkeeping failure. |
 
+| R15 | A batch continues under a new account and uses the previous account's task data. | high | ADR-0167; account boundary and lifecycle failure injection | Every remaining slot stops at the originating account or lifecycle boundary. | An A task's second executor call happens in B or B stores its input. |
+| R16 | Reported schedule state differs from runtime registration and obscures missed triggers. | high | ADR-0179; STPA failure to fire or stop | Status and next time reflect registration, and projection errors reach the operator. | A failed projection gets success feedback or a trigger with failed registration looks active. |
+| R17 | Unsuccessful or deferred backfill is reported as completed. | medium | ADR-0179; backfill result call path | Backfill outcomes identify completed, failed, skipped and queued work. | The store reports three completed when three returned rows have only non-completed statuses. |
+
 ## Verification obligations
 
 <!-- ID prefix V. Risk: the R id(s) this obligation discharges.
@@ -202,6 +214,12 @@ Coverage: which conditions the evidence covers (and which it does not). -->
 | V30 | R13 | Independently challenge findings, mocks, product reachability, severity and platform evidence. | fresh-reviewer | Two bounded review cycles; A4 rejected; F1/F3 capability scope, F6 display-only evidence, F7 cooperation, F2 public due and all-writer repair boundaries reconciled in report, 2026-11-17. | One reviewer completed both cycles; second contributed independent drain/candidate trace before its continuation stopped (O38). No external CLI or product edits. | passed |
 | V31 | R14 | Run isolated desired-invariant checks for completion scheduling, drain cancellation, occurrence/retry identity and post-effect failures. | tool | O36: 10 red assertions / 3 controls; nine defect counterexamples plus the independently rejected A4 expectation. Current regressions O37 pass 338 tests. | Private fake-IndexedDB core/DB fixture; due callback and cooperative-executor controls; no actual process death, native OS or external effects. | failed |
 
+| V32 | R15 | Stop an in-progress two-slot batch while switching between unlocked accounts. | tool | O40: two calls and one completed B row with A input. | Real scheduler and encryption middleware over private fake IndexedDB, fake executor. | failed |
+| V33 | R16 | Inject a returned projection error into the Scheduler workflow source. | tool | O41: pause resolved undefined instead of rejecting. | Source adapter boundary; no real daemon error injected. | failed |
+| V34 | R17 | Feed the existing store failed, skipped and pending rows. | tool | O42: got three, expected zero completed. | Existing store fixture plus source trace of the success copy. | failed |
+| V35 | R9, R11, R12, R14 | Rerun current focused scheduler, form, source and workflow suites; check industry contracts. | tool | 15 Jest suites and 670 tests passed; primary links recorded in the current report. | macOS host, Node/Jest fixtures and public documentation; no full platform matrix. | passed |
+| V36 | R3, R9, R10, R15, R16 | Verify actual app account switch, process termination, mobile, OS native wake and paired Host partition; check real notification receipts. | real-env | Real-platform validation remains open after the read-only audit; O40/O41 use private tests. | Current packaged shells, real Hosts and providers. | planned |
+
 ## Decisions
 
 <!-- ID prefix D. Based on: only the IDs this decision ASSUMES still hold (if one is
@@ -236,6 +254,8 @@ Reversal trigger: the new evidence that would reopen this decision. -->
 | D35 | 2026-11-17 | Preserve first-pass facts with narrower evidence claims; add F12-F14 and extend F4/F5. Require all-writer lifecycle consistency and cooperative cancellation semantics rather than a single-point statistics fix or unsafe reservation transfer. | diagnose | G9, H30, H33, O35, O36, O37 | A corrected fixture refutes a result or current owning source changes. |
 | D36 | 2026-11-17 | Stop after two cycles on materially changed artifacts; user skips extra CLI review. Carry Q4 as unverified rather than expanding findings from an incomplete reviewer continuation. | diagnose | G9, O38 | Repair scope or additional private-fixture evidence warrants reopening. |
 
+| D37 | 2026-12-01 | Prioritize backfill isolation, workflow runtime truth and bounded recovery using the current verified behavior. | diagnose | G10, O39, O40, O41, O42, O43 | New platform evidence disproves the source behavior or product priorities change. |
+
 ## Residual risks
 
 <!-- ID prefix X. From: the R / V / H / M ids this residual comes from.
@@ -265,6 +285,11 @@ percentages. Status: open | accepted | closed. "accepted" needs the user. -->
 | X36 | Additional confirmed controls, identity precision and post-success replay problems remain unfixed. | V31, R14 | Nine defect assertions remain red; no product repair is authorized. A4 is excluded as a rejected expectation. | Fix F12-F14 and expand F4/F5 remediation, retain controls, then verify actual process/Host/platform boundaries. | open |
 | X37 | Queue-one concurrency and late account-switch writes remain source-level candidates only. | Q4, O38 | The second reviewer continuation stopped at tool risk review; no completed reproduction exists. | Run separately bounded private fixtures if these candidates affect the repair design; do not treat them as verified defects. | open |
 
+| X38 | Earlier findings changed on the November baseline. | O39, O44 | Retry and claimed-slot regressions pass; interrupted manual queues still settle, and native generator changes lack new runtime acceptance. | Use the 2026-12-01 report for current state while retaining the prior rows as historical evidence. | open |
+| X39 | Batch input can cross into another account. | V32, R15 | Reproduced in a private encrypted fixture, with production prevalence and external effects unmeasured. | Bind the whole batch to its original scope and check every subsequent slot. | open |
+| X40 | Workflow schedule and backfill feedback can misreport results. | V33, V34 | Both target invariants fail in private fixtures; live daemon behavior remains unverified. | Propagate projection failures and retain typed batch outcomes. | open |
+| X41 | No current true-device restart, native wake, partition, or actual delivery acceptance. | V36 | Current audit used source and private deterministic fixtures. | Run packaged-shell and real-Host acceptance when changing these paths. | open |
+
 ## Outcome
 
 <!-- ID prefix M. Signals that the ORIGINAL problem improved (validation, not verification).
@@ -284,7 +309,17 @@ Status: pending | met | not-met | not-measurable -->
 
 | M8 | Adversarially review the scheduler gap audit, correct evidence/scope, and reproduce material omitted cases. | Original 7 red assertions/2 controls; new 10 red/3 controls with A4 explicitly rejected; current 338 regressions pass; two bounded fresh-review cycles, 2026-11-17. | Report adds three new issue groups and expands two existing impacts, narrows unsupported claims, and leaves repairs/real environments and Q4 candidates explicitly pending. | met |
 
+| M9 | Deliver a current scheduler inventory, prioritized findings and industry comparison. | Source review, 15 focused suites, three isolated probes and primary references on 2026-12-01. | Report in docs/reports/2026-12-01-scheduled-task-gap-audit.md. Three desired invariants failed and live platform evidence remains pending. | met |
+
 ## Final verification notes
+
+### Current audit-only follow-up (2026-12-01)
+
+- Standard lane for this increment. The frame is to distinguish current defects, reliability boundaries and useful product capabilities. The original ledger's recorded lane and historical results describe previous increments.
+- Scope and coupling are high across App, workflow, native system scheduling and account/Host placement. The analysis has low implementation risk and medium technical uncertainty; real device and Host validation remain separate in V36.
+- Focused Jest used the repository entry point `node scripts/test/jest.mjs`, narrowed roots and a private temporary memory volume for cache after two filesystem failures with `ENOSPC`. The suite selected the scheduler, store, editor and workflow regressions described in the report.
+- For O40, extend the existing integration fixture with two independently keyed `AccountContentCipher.createForTesting` partitions. Use an interval task with two prior slots and a holding executor. Call `backfillTask`, wait until the first executor starts, call `stop`, switch to the second unlocked partition, release the first executor and wait for the batch. Query B's run history by A's task ID. The observed second executor call wrote a completed B row containing a synthetic marker from A. No actual account, provider or connected device participated.
+- For O41, supply `createWorkflowSource` with one published trigger and a `setPaused` stub that resolves `{ ok: false, error }`. Calling `pause` resolves `undefined`. For O42, supply three backfill rows with `failed`, `skipped` and `pending` status in the scheduler-store fixture; the batch method returns three.
 
 ### Adversarial review follow-up (2026-11-17)
 
