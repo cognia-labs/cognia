@@ -47,6 +47,10 @@ export interface LiveVoiceTransparencyInfo {
   supportsTools: boolean
   supportsContextSeed: boolean
   supportsTextInput: boolean
+  supportsPushToTalk?: boolean
+  supportsNonInterruptingVad?: boolean
+  /** True before the active session has finished connecting (pre-call disclosure, PG4). */
+  preCall?: boolean
   toolCount: number
   fallback?: LiveVoiceFallbackNotice
 }

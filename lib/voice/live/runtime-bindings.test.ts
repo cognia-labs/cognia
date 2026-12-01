@@ -423,4 +423,53 @@ describe("module-contributed tools", () => {
       },
     })
   })
+
+  it("advertises read-only get_delegation_status when onCheckDelegations is supplied (PG2)", async () => {
+    const onCheckDelegations = jest.fn(async () => [
+      {
+        runId: "execution:delegation:voice:s1:c1:9999",
+        delegationId: "voice:s1:c1:9999",
+        sessionId: "s1",
+        summary: "Draft PR",
+        status: "waiting" as const,
+        createdAt: 1000,
+        created: false,
+        dispatchedToChat: true,
+        pendingApprovals: 1,
+        latestDetail: "Awaiting push approval",
+      },
+    ])
+    const bindings = await buildLiveVoiceRuntimeBindings(
+      options({
+        onCheckDelegations,
+        deps: deps({
+          buildPluginToolsManifest: jest.fn(async () => []),
+        }),
+      })
+    )
+
+    expect(bindings.tools?.map((tool) => tool.name)).toEqual(["get_delegation_status"])
+    expect(bindings.toolExecution?.policy.toolAccess?.get_delegation_status).toBe("read")
+
+    const output = await bindings.toolExecution?.execute({
+      sessionId: "s1",
+      callId: "call-2",
+      name: "get_delegation_status",
+      args: {},
+      signal: new AbortController().signal,
+    })
+    expect(output).toEqual({
+      result: {
+        delegations: [
+          {
+            runId: "execution:delegation:voice:s1:c1:9999",
+            status: "waiting",
+            summary: "Draft PR",
+            pendingApprovals: 1,
+            latestDetail: "Awaiting push approval",
+          },
+        ],
+      },
+    })
+  })
 })

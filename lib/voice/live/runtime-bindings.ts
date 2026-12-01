@@ -31,6 +31,8 @@ import { prepareOwnerHistory } from "@/lib/execution/personal-visibility"
 import type { RealtimeToolPolicy } from "./approval"
 import { buildLiveVoiceContextResult, type LiveVoiceContextLimits } from "./context"
 import {
+  VOICE_DELEGATION_STATUS_TOOL_DEFINITION,
+  VOICE_DELEGATION_STATUS_TOOL_NAME,
   VOICE_DELEGATION_TOOL_DEFINITION,
   VOICE_DELEGATION_TOOL_NAME,
   type LiveVoiceDelegationRecord,
@@ -75,6 +77,11 @@ export interface BuildLiveVoiceRuntimeOptions {
     callId: string
     signal?: AbortSignal
   }): Promise<LiveVoiceDelegationRecord>
+  /**
+   * Optional read-only delegation progress query handler (PG2). Advertises
+   * `get_delegation_status` so the user can ask about delegated runs by voice.
+   */
+  onCheckDelegations?(request: { runId?: string }): Promise<LiveVoiceDelegationRecord[]>
   deps?: Partial<LiveVoiceRuntimeDeps>
 }
 
@@ -199,6 +206,12 @@ export async function buildLiveVoiceRuntimeBindings(
     ) {
       advertisedTools.push(VOICE_DELEGATION_TOOL_DEFINITION)
     }
+    if (
+      options.onCheckDelegations &&
+      !advertisedTools.some((tool) => tool.name === VOICE_DELEGATION_STATUS_TOOL_NAME)
+    ) {
+      advertisedTools.push(VOICE_DELEGATION_STATUS_TOOL_DEFINITION)
+    }
 
     if (advertisedTools.length > 0) {
       let sessionMeta: LiveVoiceSessionMetadata | undefined
@@ -222,6 +235,10 @@ export async function buildLiveVoiceRuntimeBindings(
 
       if (options.onDelegate && !(VOICE_DELEGATION_TOOL_NAME in toolAccess)) {
         toolAccess[VOICE_DELEGATION_TOOL_NAME] = "write"
+        hasToolMeta = true
+      }
+      if (options.onCheckDelegations && !(VOICE_DELEGATION_STATUS_TOOL_NAME in toolAccess)) {
+        toolAccess[VOICE_DELEGATION_STATUS_TOOL_NAME] = "read"
         hasToolMeta = true
       }
 
@@ -269,38 +286,69 @@ export async function buildLiveVoiceRuntimeBindings(
         : options.policy
 
       const onDelegate = options.onDelegate
-      const execute = onDelegate
-        ? async (request: RealtimeToolExecutionRequest): Promise<RealtimeToolExecutionResult> => {
-            if (request.name === VOICE_DELEGATION_TOOL_NAME) {
-              const task = typeof request.args.task === "string" ? request.args.task.trim() : ""
-              if (!task) {
-                return { error: "delegate_to_assistant requires a non-empty task description" }
-              }
-              try {
-                const record = await onDelegate({
-                  task,
-                  callId: request.callId,
-                  signal: request.signal,
-                })
-                return {
-                  result: {
-                    runId: record.runId,
-                    sessionId: record.sessionId,
-                    status: record.status,
-                    created: record.created,
-                    deduplicated: !record.created,
-                    dispatchedToChat: record.dispatchedToChat,
-                  },
+      const onCheckDelegations = options.onCheckDelegations
+      const execute =
+        onDelegate || onCheckDelegations
+          ? async (request: RealtimeToolExecutionRequest): Promise<RealtimeToolExecutionResult> => {
+              if (onDelegate && request.name === VOICE_DELEGATION_TOOL_NAME) {
+                const task = typeof request.args.task === "string" ? request.args.task.trim() : ""
+                if (!task) {
+                  return { error: "delegate_to_assistant requires a non-empty task description" }
                 }
-              } catch (cause) {
-                return {
-                  error: cause instanceof Error ? cause.message : String(cause),
+                try {
+                  const record = await onDelegate({
+                    task,
+                    callId: request.callId,
+                    signal: request.signal,
+                  })
+                  return {
+                    result: {
+                      runId: record.runId,
+                      sessionId: record.sessionId,
+                      status: record.status,
+                      created: record.created,
+                      deduplicated: !record.created,
+                      dispatchedToChat: record.dispatchedToChat,
+                    },
+                  }
+                } catch (cause) {
+                  return {
+                    error: cause instanceof Error ? cause.message : String(cause),
+                  }
                 }
               }
+              if (onCheckDelegations && request.name === VOICE_DELEGATION_STATUS_TOOL_NAME) {
+                const runId =
+                  typeof request.args.runId === "string" && request.args.runId.trim()
+                    ? request.args.runId.trim()
+                    : undefined
+                try {
+                  const records = await onCheckDelegations({ runId })
+                  const filtered = runId
+                    ? records.filter((item) => item.runId === runId || item.runId.endsWith(runId))
+                    : records
+                  return {
+                    result: {
+                      delegations: filtered.map((item) => ({
+                        runId: item.runId,
+                        status: item.status,
+                        summary: item.summary,
+                        ...(item.pendingApprovals
+                          ? { pendingApprovals: item.pendingApprovals }
+                          : {}),
+                        ...(item.latestDetail ? { latestDetail: item.latestDetail } : {}),
+                      })),
+                    },
+                  }
+                } catch (cause) {
+                  return {
+                    error: cause instanceof Error ? cause.message : String(cause),
+                  }
+                }
+              }
+              return deps.executeTool(request)
             }
-            return deps.executeTool(request)
-          }
-        : deps.executeTool
+          : deps.executeTool
 
       bindings.tools = advertisedTools
       bindings.toolExecution = {

@@ -295,4 +295,34 @@ describe("wrapGoogleRealtimeAdapter (BV19, AV05)", () => {
       clientContent: { turnComplete: true },
     })
   })
+
+  it("folds interruptResponse: false into OpenAI audio.input.turn_detection without leaking root keys (PG3)", async () => {
+    const adapter = await createLiveAdapter({
+      provider: "openai",
+      modelId: "gpt-realtime-2.1",
+      apiKey: "test-key",
+    })
+
+    const wire = adapter.buildSessionConfig({
+      turnDetection: { type: "semantic-vad" },
+      providerOptions: { interruptResponse: false },
+    }) as Record<string, unknown>
+
+    expect(wire.interruptResponse).toBeUndefined()
+    expect(
+      (wire.audio as { input?: { turn_detection?: { interrupt_response?: boolean } } })?.input
+        ?.turn_detection?.interrupt_response
+    ).toBe(false)
+
+    const update = adapter.serializeClientEvent({
+      type: "session-update",
+      config: {
+        turnDetection: { type: "semantic-vad" },
+        providerOptions: { interruptResponse: false },
+      },
+    }) as {
+      session?: { audio?: { input?: { turn_detection?: { interrupt_response?: boolean } } } }
+    }
+    expect(update.session?.audio?.input?.turn_detection?.interrupt_response).toBe(false)
+  })
 })

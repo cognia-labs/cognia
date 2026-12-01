@@ -545,14 +545,19 @@ describe("resolveLiveVoiceSession", () => {
     expect(mintToken).not.toHaveBeenCalled()
   })
 
-  it("sets turnDetection to null when turnMode is push-to-talk (PG3)", async () => {
+  it("sets turnDetection to disabled when turnMode is push-to-talk and forwards interruptionMode (PG3)", async () => {
     const mintToken = jest.fn().mockResolvedValue({ token: "ek", url: "wss://x", adapter: ADAPTER })
 
-    const resolved = await resolveLiveVoiceSession(
+    const resolvedPtt = await resolveLiveVoiceSession(
       { settings: settings(), turnMode: "push-to-talk" },
       resolveDeps({ mintToken })
     )
+    expect(resolvedPtt.sessionConfig.turnDetection).toEqual({ type: "disabled" })
 
-    expect(resolved.sessionConfig.turnDetection).toBeNull()
+    const resolvedConfirm = await resolveLiveVoiceSession(
+      { settings: settings(), turnMode: "vad", interruptionMode: "confirm" },
+      resolveDeps({ mintToken })
+    )
+    expect(resolvedConfirm.sessionConfig.providerOptions).toEqual({ interruptResponse: false })
   })
 })

@@ -91,8 +91,11 @@ import {
 } from "./transport"
 import {
   buildInterruptedReplyRecoveryPrompt,
+  buildLiveVoiceTurnDetection,
+  buildLiveVoiceTurnProviderOptions,
   DEFAULT_INTERRUPTION_CONFIRM_MS,
   isBackchannelUtterance,
+  resolveEffectiveTurnMode,
   type LiveVoiceInterruptionMode,
   type LiveVoiceTurnMode,
 } from "./turn-control"
@@ -140,6 +143,8 @@ export interface LiveVoiceControllerOptions {
   instructions?: string
   voice?: string
   deviceId?: string
+  /** Optional audio output device id (`AudioContext.setSinkId`, PG5). */
+  outputDeviceId?: string
   /** Permission-preflight stream retained before token minting. */
   initialStream?: MediaStreamLike
   connectTimeoutMs?: number
@@ -219,10 +224,7 @@ export class LiveVoiceController {
   private turnMode: LiveVoiceTurnMode
   private pushToTalkActive = false
   private interruptionMode: LiveVoiceInterruptionMode
-  private pendingSoftInterruption: {
-    timer: ReturnType<typeof setTimeout>
-    startedAt: number
-  } | null = null
+  private pendingSoftInterruptionTimer: ReturnType<typeof setTimeout> | null = null
   private textTurnCounter = 0
   private lifecyclePaused = false
   private lifecycleMonitor: LiveVoiceAudioLifecycleMonitor | null = null
@@ -295,7 +297,10 @@ export class LiveVoiceController {
     this.activeSession = options.session
     this.activeAdapter = options.adapter
     this.activeSessionConfig = options.sessionConfig
-    this.turnMode = options.turnMode ?? "vad"
+    this.turnMode = resolveEffectiveTurnMode(
+      options.turnMode ?? "vad",
+      options.session.capabilities
+    )
     this.interruptionMode = options.interruptionMode ?? "immediate"
   }
 
@@ -391,6 +396,7 @@ export class LiveVoiceController {
 
     this.playback = createPlayback({
       sampleRate: this.activeSession.capabilities.outputSampleRate,
+      outputDeviceId: this.options.outputDeviceId,
       onError: (error) => this.fail(error),
       onEnded: () => this.handlePlaybackEnded(),
       onAudibleStart: () => this.handlePlaybackAudibleStart(),
@@ -402,6 +408,7 @@ export class LiveVoiceController {
       this.options.createLifecycleMonitor ?? createLiveVoiceAudioLifecycleMonitor
     this.lifecycleMonitor = createLifecycleMonitor({
       getSelectedDeviceId: () => this.options.deviceId,
+      getSelectedOutputDeviceId: () => this.options.outputDeviceId,
       onBackgrounded: () => this.pauseForLifecycle("background"),
       onForegrounded: () => this.handleForegroundReturn(),
       onRouteChanged: (event) => this.handleAudioRouteChange(event),
@@ -428,49 +435,31 @@ export class LiveVoiceController {
       // commit half a sentence recorded before the mute.
       this.transport?.send({ type: "input-audio-clear" })
       this.setInputLevel(0)
-    } else if (
-      this.capture &&
-      this.transportReadyForUplink &&
-      !this.firstAudioFrameSent &&
-      !this.isCaptureMuted()
-    ) {
-      this.armFirstAudioFrameTimer()
+    } else {
+      this.maybeArmFirstAudioFrameTimer()
     }
   }
 
   /** Switch between hands-free VAD and hold-to-talk (PG3). */
   setTurnMode(mode: LiveVoiceTurnMode): void {
-    if (this.turnMode === mode) return
-    this.turnMode = mode
+    const effective = resolveEffectiveTurnMode(mode, this.activeSession.capabilities)
+    if (this.turnMode === effective) return
+    this.turnMode = effective
     this.pushToTalkActive = false
     this.setState({
       ...this.state,
-      turnMode: mode,
+      turnMode: effective,
       pushToTalkActive: false,
     })
     this.applyMicrophoneMute()
-    if (mode === "push-to-talk") {
+    if (effective === "push-to-talk") {
       this.uplinkResampler?.reset()
       this.transport?.clearPendingAudio?.()
       this.setInputLevel(0)
-    } else if (
-      this.capture &&
-      this.transportReadyForUplink &&
-      !this.firstAudioFrameSent &&
-      !this.isCaptureMuted()
-    ) {
-      this.armFirstAudioFrameTimer()
+    } else {
+      this.maybeArmFirstAudioFrameTimer()
     }
-    if (
-      this.started &&
-      this.transport?.isOpen &&
-      this.activeSession.capabilities.supportsServerVad
-    ) {
-      const baseConfig = this.buildSessionUpdateConfig()
-      this.activeSessionConfig = baseConfig
-      assertLiveVoicePayloadPiiSafe(baseConfig)
-      this.transport.send({ type: "session-update", config: baseConfig })
-    }
+    this.sendMidCallSessionUpdateIfSupported()
   }
 
   /** Press and hold to speak in `push-to-talk` mode (PG3). */
@@ -481,14 +470,7 @@ export class LiveVoiceController {
       this.bargeIn()
     }
     this.applyMicrophoneMute()
-    if (
-      this.capture &&
-      this.transportReadyForUplink &&
-      !this.firstAudioFrameSent &&
-      !this.isCaptureMuted()
-    ) {
-      this.armFirstAudioFrameTimer()
-    }
+    this.maybeArmFirstAudioFrameTimer()
     this.setState({
       ...this.state,
       pushToTalkActive: true,
@@ -526,7 +508,7 @@ export class LiveVoiceController {
     if (this.interruptionMode === mode) return
     this.interruptionMode = mode
     this.setState({ ...this.state, interruptionMode: mode })
-    if (this.pendingSoftInterruption) {
+    if (this.pendingSoftInterruptionTimer !== null) {
       if (mode === "off") {
         this.clearPendingSoftInterruption()
         this.playback?.resume?.()
@@ -535,6 +517,9 @@ export class LiveVoiceController {
         this.bargeIn()
         this.setState({ ...this.state, phase: "speaking" })
       }
+    }
+    if (this.activeSession.capabilities.supportsNonInterruptingVad === true) {
+      this.sendMidCallSessionUpdateIfSupported()
     }
   }
 
@@ -622,14 +607,7 @@ export class LiveVoiceController {
     void this.playback?.ensureRunning?.()
     this.playback?.resume?.()
     this.applyMicrophoneMute()
-    if (
-      this.capture &&
-      this.transportReadyForUplink &&
-      !this.firstAudioFrameSent &&
-      !this.isCaptureMuted()
-    ) {
-      this.armFirstAudioFrameTimer()
-    }
+    this.maybeArmFirstAudioFrameTimer()
     this.setState({
       ...this.state,
       audioLifecycle: {
@@ -652,6 +630,12 @@ export class LiveVoiceController {
         errorInfo: undefined,
       })
     }
+  }
+
+  /** Switch audio output device without dropping the socket (PG5). */
+  async setOutputDevice(deviceId: string | undefined): Promise<void> {
+    this.options.outputDeviceId = deviceId
+    await this.playback?.setOutputDevice?.(deviceId)
   }
 
   /** Reset the retry budget after the user explicitly asks to try again. */
@@ -766,22 +750,50 @@ export class LiveVoiceController {
     return this.options.toolExecution?.allowedToolNames
   }
 
+  private sendMidCallSessionUpdateIfSupported(): void {
+    if (
+      !this.started ||
+      !this.transport?.isOpen ||
+      !this.activeSession.capabilities.supportsServerVad ||
+      this.activeSession.capabilities.supportsMidCallSessionUpdate === false
+    ) {
+      return
+    }
+    const nextConfig = this.buildSessionUpdateConfig()
+    this.activeSessionConfig = nextConfig
+    assertLiveVoicePayloadPiiSafe(nextConfig)
+    this.transport.send({ type: "session-update", config: nextConfig })
+  }
+
   private buildSessionUpdateConfig(): RealtimeSessionConfig {
     const { instructions, voice, tools } = this.options
     const session = this.activeSession
     const capabilities = session.capabilities
-    const turnDetection =
-      capabilities.supportsServerVad && this.turnMode !== "push-to-talk"
-        ? {
-            type:
-              session.provider === "openai" ? ("semantic-vad" as const) : ("server-vad" as const),
-          }
-        : null
+    const turnDetection = buildLiveVoiceTurnDetection({
+      provider: session.provider,
+      capabilities,
+      turnMode: this.turnMode,
+    })
+    const turnProviderOptions = buildLiveVoiceTurnProviderOptions({
+      provider: session.provider,
+      capabilities,
+      turnMode: this.turnMode,
+      interruptionMode: this.interruptionMode,
+    })
 
     if (this.activeSessionConfig) {
+      const existingOpts = { ...(this.activeSessionConfig.providerOptions ?? {}) }
+      delete existingOpts.interruptResponse
+      if (session.provider === "google") {
+        delete existingOpts.realtimeInputConfig
+      }
+      const mergedOpts = { ...existingOpts, ...(turnProviderOptions ?? {}) }
       return {
         ...this.activeSessionConfig,
         turnDetection,
+        ...(Object.keys(mergedOpts).length > 0
+          ? { providerOptions: mergedOpts }
+          : { providerOptions: undefined }),
       }
     }
 
@@ -797,6 +809,7 @@ export class LiveVoiceController {
       // A provider with tools dormant must not be sent any, even if the caller
       // passed some — the capability table is the authority.
       ...(capabilities.supportsTools && tools?.length ? { tools } : {}),
+      ...(turnProviderOptions ? { providerOptions: turnProviderOptions } : {}),
     }
   }
 
@@ -1125,7 +1138,7 @@ export class LiveVoiceController {
         break
       }
       case "speech-stopped":
-        if (this.pendingSoftInterruption) {
+        if (this.pendingSoftInterruptionTimer !== null) {
           // Brief sound ended before confirmation threshold — resume assistant playback (PG3).
           this.recoverFalseInterruption()
           return
@@ -1146,7 +1159,7 @@ export class LiveVoiceController {
         const unfinished =
           raw?.inputTranscription?.finished === false ||
           raw?.serverContent?.inputTranscription?.finished === false
-        if (this.pendingSoftInterruption) {
+        if (this.pendingSoftInterruptionTimer !== null) {
           const transcript = event.transcript ?? ""
           if (isBackchannelUtterance(transcript)) {
             this.recoverFalseInterruption()
@@ -1221,6 +1234,12 @@ export class LiveVoiceController {
         }
         return
       }
+      case "session-usage":
+        this.recordUsage(`session:${this.connectionCount}`, event.usage, "snapshot")
+        break
+      case "session-closed":
+        this.recordUsage(`session:${this.connectionCount}`, event.usage, "snapshot")
+        break
       case "custom":
         this.handleCustomEvent(event)
         break
@@ -1553,6 +1572,10 @@ export class LiveVoiceController {
         this.activeSession = refreshed.session
         this.activeAdapter = refreshed.adapter
         this.activeSessionConfig = refreshed.sessionConfig
+        this.turnMode = resolveEffectiveTurnMode(this.turnMode, refreshed.session.capabilities)
+        if (this.activeSessionConfig) {
+          this.activeSessionConfig = this.buildSessionUpdateConfig()
+        }
         this.toolRuntime?.setAllowedToolNames(this.resolveAdvertisedToolNames())
         this.connectionResumed = resumptionHandle !== undefined
         await this.connectActiveSession()
@@ -1697,7 +1720,7 @@ export class LiveVoiceController {
     const audibleMs = Math.max(0, (this.options.now ?? Date.now)() - this.pendingAudibleEouAt)
     this.pendingAudibleEouAt = null
     this.updateMetrics({ lastAudibleFirstAudioMs: audibleMs })
-    void trackEvent("voice.first-audio", {
+    void trackEvent("voice.first-audible-audio", {
       provider: this.activeSession.provider,
       eouToAudioMs: this.lastTransportFirstAudioMs ?? audibleMs,
       eouToAudibleAudioMs: audibleMs,
@@ -1715,12 +1738,12 @@ export class LiveVoiceController {
   }
 
   private beginSoftInterruption(): void {
-    if (this.pendingSoftInterruption) return
+    if (this.pendingSoftInterruptionTimer !== null) return
     this.playback?.pause?.()
     const confirmMs = this.options.interruptionConfirmMs ?? DEFAULT_INTERRUPTION_CONFIRM_MS
     const timer = setTimeout(() => {
-      if (!this.pendingSoftInterruption) return
-      this.pendingSoftInterruption = null
+      if (this.pendingSoftInterruptionTimer !== timer) return
+      this.pendingSoftInterruptionTimer = null
       this.bargeIn()
       this.setState({
         ...this.state,
@@ -1730,16 +1753,13 @@ export class LiveVoiceController {
       })
     }, confirmMs)
     ;(timer as unknown as { unref?: () => void }).unref?.()
-    this.pendingSoftInterruption = {
-      timer,
-      startedAt: (this.options.now ?? Date.now)(),
-    }
+    this.pendingSoftInterruptionTimer = timer
   }
 
   private clearPendingSoftInterruption(): void {
-    if (!this.pendingSoftInterruption) return
-    clearTimeout(this.pendingSoftInterruption.timer)
-    this.pendingSoftInterruption = null
+    if (this.pendingSoftInterruptionTimer === null) return
+    clearTimeout(this.pendingSoftInterruptionTimer)
+    this.pendingSoftInterruptionTimer = null
   }
 
   private recoverFalseInterruption(): void {
@@ -1790,20 +1810,25 @@ export class LiveVoiceController {
 
   private handleAudioRouteChange(event: LiveVoiceAudioRouteChangeEvent): void {
     if (!this.started) return
+    const anyDeviceLost = event.activeDeviceLost || Boolean(event.activeOutputDeviceLost)
     this.setState({
       ...this.state,
       audioLifecycle: {
         phase: "route-changed",
-        reason: event.activeDeviceLost ? "device-lost" : "route-changed",
-        routeLabel: event.routeLabel,
+        reason: anyDeviceLost ? "device-lost" : "route-changed",
+        routeLabel: event.routeLabel ?? event.outputRouteLabel,
         updatedAt: (this.options.now ?? Date.now)(),
       },
     })
     if (event.activeDeviceLost && this.capture) {
-      // Selected Bluetooth/USB device disappeared — fall back to system default automatically.
+      // Selected Bluetooth/USB microphone disappeared — fall back to system default automatically.
       void this.setDevice(undefined).catch((cause) => {
         this.fail(cause instanceof Error ? cause : new Error(String(cause)), "capture")
       })
+    }
+    if (event.activeOutputDeviceLost && this.playback) {
+      // Selected Bluetooth/USB output disappeared — fall back to system default output sink.
+      void this.setOutputDevice(undefined).catch(() => undefined)
     }
   }
 
@@ -1837,6 +1862,17 @@ export class LiveVoiceController {
       reject: rejectPromise,
       timer: null,
       settled: false,
+    }
+  }
+
+  private maybeArmFirstAudioFrameTimer(): void {
+    if (
+      this.capture &&
+      this.transportReadyForUplink &&
+      !this.firstAudioFrameSent &&
+      !this.isCaptureMuted()
+    ) {
+      this.armFirstAudioFrameTimer()
     }
   }
 

@@ -19,18 +19,30 @@ import type { Experimental_RealtimeModelV4ToolDefinition as RealtimeToolDefiniti
 import type { ChatSession } from "@cognia/agent-config-types"
 
 import { dispatchComposerAppend, type ComposerAppendDetail } from "@/lib/chat/composer-append"
-import { listExecutionRuns, runEventJournal, semanticRunEvent } from "@/lib/db/execution-runs"
+import {
+  listChildExecutionRuns,
+  listExecutionRuns,
+  runEventJournal,
+  semanticRunEvent,
+} from "@/lib/db/execution-runs"
 import { getSession } from "@/lib/db/sessions"
 import {
   acceptDelegation,
+  settleDelegation,
   type AcceptDelegationInput,
   type AcceptDelegationResult,
 } from "@/lib/execution/delegation"
-import type { ExecutionRun } from "@/types/execution/run"
+import {
+  cancelDirectChatSession,
+  clearPendingDelegationParent,
+  registerPendingDelegationParent,
+} from "@/lib/execution/direct-chat-run"
+import { isTerminalRunStatus, type ExecutionRun } from "@/types/execution/run"
 
 import { screenLiveVoiceText } from "./reducer"
 
 export const VOICE_DELEGATION_TOOL_NAME = "delegate_to_assistant"
+export const VOICE_DELEGATION_STATUS_TOOL_NAME = "get_delegation_status"
 
 export const VOICE_DELEGATION_TOOL_DEFINITION: RealtimeToolDefinition = {
   type: "function",
@@ -49,6 +61,23 @@ export const VOICE_DELEGATION_TOOL_DEFINITION: RealtimeToolDefinition = {
   },
 }
 
+export const VOICE_DELEGATION_STATUS_TOOL_DEFINITION: RealtimeToolDefinition = {
+  type: "function",
+  name: VOICE_DELEGATION_STATUS_TOOL_NAME,
+  description:
+    "Check the current progress, approval waits, Run ID, and result summary of durable delegated tasks in this chat session.",
+  parameters: {
+    type: "object",
+    properties: {
+      runId: {
+        type: "string",
+        description:
+          "Optional specific Run ID to check; omit to list recent delegations in this chat.",
+      },
+    },
+  },
+}
+
 export interface LiveVoiceDelegationRecord {
   runId: string
   delegationId: string
@@ -58,8 +87,14 @@ export interface LiveVoiceDelegationRecord {
   createdAt: number
   /** False when an equal delegation in this call already existed (deduplicated). */
   created: boolean
-  /** True when the bound chat composer claimed and submitted the delegated turn. */
+  /** True when the bound chat composer claimed or staged the delegated turn. */
   dispatchedToChat: boolean
+  /** Number of pending approval/handoff interrupts blocking this delegation or its children. */
+  pendingApprovals?: number
+  /** Latest projected progress or outcome detail from the delegation or its child run. */
+  latestDetail?: string
+  /** Most recent child `agent-turn` run id adopted under this delegation. */
+  childRunId?: string
 }
 
 export interface SubmitVoiceDelegationInput {
@@ -79,24 +114,120 @@ export interface VoiceDelegationDeps {
   getSession(sessionId: string): Promise<ChatSession | undefined>
   acceptDelegation(input: AcceptDelegationInput): Promise<AcceptDelegationResult>
   dispatchComposerAppend(detail: ComposerAppendDetail): boolean
+  /**
+   * Fallback when no composer for `sessionId` is mounted yet (e.g. blank chat
+   * just created a new session and React has not re-rendered `ComposerAppendBridge`).
+   */
+  stageComposerIntent(input: {
+    sessionId: string
+    candidateId: string
+    prompt: string
+    files?: readonly File[]
+  }): Promise<boolean>
+  registerPendingDelegationParent(sessionId: string, parentRunId: string): void
+  clearPendingDelegationParent(sessionId: string, parentRunId?: string): void
+  cancelDirectChatSession(sessionId: string): Promise<boolean>
   listExecutionRuns: typeof listExecutionRuns
+  listChildExecutionRuns: typeof listChildExecutionRuns
+  countPendingInterrupts(runIds: readonly string[]): Promise<number>
   cancelRun(runId: string, now: number): Promise<void>
+}
+
+async function fileToBase64Image(file: File): Promise<{ data: string; mimeType: string } | null> {
+  if (!file.type.startsWith("image/")) return null
+  try {
+    if (typeof FileReader !== "undefined") {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "")
+        reader.onerror = () => reject(reader.error ?? new Error("Failed to read file"))
+        reader.readAsDataURL(file)
+      })
+      const comma = dataUrl.indexOf(",")
+      if (comma > 0) {
+        return { data: dataUrl.slice(comma + 1), mimeType: file.type }
+      }
+    }
+  } catch {
+    return null
+  }
+  return null
+}
+
+async function defaultStageComposerIntent(input: {
+  sessionId: string
+  candidateId: string
+  prompt: string
+  files?: readonly File[]
+}): Promise<boolean> {
+  try {
+    const { useComposerIntentStore } = await import("@/stores/chat/composer-intent-store")
+    const images: Array<{ data: string; mimeType: string }> = []
+    for (const file of input.files ?? []) {
+      const encoded = await fileToBase64Image(file)
+      if (encoded) images.push(encoded)
+    }
+    useComposerIntentStore.getState().stage(input.sessionId, {
+      candidateId: input.candidateId,
+      prompt: input.prompt,
+      mode: "append",
+      autoSend: true,
+      ...(images.length > 0 ? { images } : {}),
+    })
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function defaultCountPendingInterrupts(runIds: readonly string[]): Promise<number> {
+  if (runIds.length === 0) return 0
+  try {
+    const { getDb } = await import("@/lib/db/schema")
+    const db = getDb()
+    const counts = await Promise.all(
+      runIds.map((id) =>
+        db.executionRunInterrupts.where("[runId+status]").equals([id, "pending"]).count()
+      )
+    )
+    return counts.reduce((sum, count) => sum + count, 0)
+  } catch {
+    return 0
+  }
 }
 
 const defaultDeps: VoiceDelegationDeps = {
   getSession,
   acceptDelegation,
   dispatchComposerAppend,
+  stageComposerIntent: defaultStageComposerIntent,
+  registerPendingDelegationParent,
+  clearPendingDelegationParent,
+  cancelDirectChatSession,
   listExecutionRuns,
+  listChildExecutionRuns,
+  countPendingInterrupts: defaultCountPendingInterrupts,
   cancelRun: async (runId, now) => {
-    await runEventJournal.append(
+    const children = await listChildExecutionRuns(runId).catch(() => [])
+    for (const child of children) {
+      if (isTerminalRunStatus(child.status)) continue
+      await runEventJournal
+        .append(
+          child.id,
+          semanticRunEvent(
+            "run.cancelled",
+            { reason: "cancelled_from_live_voice" },
+            { ts: now, sourceEventId: `${child.id}:voice-cancel` }
+          )
+        )
+        .catch(() => undefined)
+    }
+    await settleDelegation({
       runId,
-      semanticRunEvent(
-        "run.cancelled",
-        { reason: "cancelled_from_live_voice" },
-        { ts: now, sourceEventId: `${runId}:voice-cancel` }
-      )
-    )
+      status: "cancelled",
+      summary: "Cancelled from Live Voice",
+      now,
+    })
   },
 }
 
@@ -167,12 +298,26 @@ export async function submitVoiceDelegation(
 
   let dispatchedToChat = false
   if (accepted.created) {
+    deps.registerPendingDelegationParent(sessionId, accepted.runId)
     dispatchedToChat = deps.dispatchComposerAppend({
       sessionId,
       text: screenedTask,
       ...(input.files?.length ? { files: input.files } : {}),
       submit: true,
     })
+    if (!dispatchedToChat) {
+      // Blank-chat / unmounted-pane fallback: stage an auto-send composer intent
+      // so the composer submits the turn as soon as it mounts for `sessionId`.
+      dispatchedToChat = await deps.stageComposerIntent({
+        sessionId,
+        candidateId: delegationId,
+        prompt: screenedTask,
+        files: input.files,
+      })
+    }
+    if (!dispatchedToChat) {
+      deps.clearPendingDelegationParent(sessionId, accepted.runId)
+    }
   }
 
   return {
@@ -194,32 +339,91 @@ export async function submitVoiceDelegation(
 export async function cancelVoiceDelegation(
   runId: string,
   options?: {
+    sessionId?: string
     onAbortSessionStream?: () => void
     now?: () => number
-    deps?: Partial<Pick<VoiceDelegationDeps, "cancelRun">>
+    deps?: Partial<
+      Pick<
+        VoiceDelegationDeps,
+        "cancelRun" | "clearPendingDelegationParent" | "cancelDirectChatSession"
+      >
+    >
   }
 ): Promise<void> {
   const cancelRun = options?.deps?.cancelRun ?? defaultDeps.cancelRun
+  const clearPending =
+    options?.deps?.clearPendingDelegationParent ?? defaultDeps.clearPendingDelegationParent
+  const cancelSession =
+    options?.deps?.cancelDirectChatSession ?? defaultDeps.cancelDirectChatSession
+  if (options?.sessionId) {
+    clearPending(options.sessionId, runId)
+  }
   const now = (options?.now ?? Date.now)()
   await cancelRun(runId, now)
+  if (options?.sessionId) {
+    await cancelSession(options.sessionId).catch(() => false)
+  }
   options?.onAbortSessionStream?.()
+}
+
+function summarizeRunDetail(
+  run: ExecutionRun,
+  children: readonly ExecutionRun[]
+): string | undefined {
+  const parentSummary = run.latestSnapshot?.summary?.trim()
+  if (parentSummary) return parentSummary
+  const latestChild = children[0]
+  if (!latestChild) return undefined
+  const snapshot = latestChild.latestSnapshot
+  const detail =
+    snapshot?.summary?.trim() ||
+    snapshot?.pendingInterrupt?.title?.trim() ||
+    snapshot?.waitingReason?.trim() ||
+    snapshot?.activeSteps.at(-1)?.title?.trim() ||
+    snapshot?.recentSteps.at(-1)?.title?.trim()
+  return detail || undefined
 }
 
 /** Query durable delegation runs owned by a chat session (survives call hang-up & reload). */
 export async function listSessionVoiceDelegations(
   sessionId: string,
-  deps?: Partial<Pick<VoiceDelegationDeps, "listExecutionRuns">>
+  deps?: Partial<
+    Pick<
+      VoiceDelegationDeps,
+      "listExecutionRuns" | "listChildExecutionRuns" | "countPendingInterrupts"
+    >
+  >
 ): Promise<LiveVoiceDelegationRecord[]> {
   const list = deps?.listExecutionRuns ?? defaultDeps.listExecutionRuns
+  const listChildren = deps?.listChildExecutionRuns ?? defaultDeps.listChildExecutionRuns
+  const countInterrupts = deps?.countPendingInterrupts ?? defaultDeps.countPendingInterrupts
   const runs = await list({ sessionId, kinds: ["delegation"], limit: 10 })
-  return runs.map((run) => ({
-    runId: run.id,
-    delegationId: run.sourceId,
-    sessionId: run.sessionId ?? sessionId,
-    summary: run.title,
-    status: run.status,
-    createdAt: run.startedAt,
-    created: false,
-    dispatchedToChat: true,
-  }))
+  return Promise.all(
+    runs.map(async (run) => {
+      const children = await listChildren(run.id).catch(() => [])
+      const pendingApprovals = await countInterrupts([
+        run.id,
+        ...children.map((child) => child.id),
+      ]).catch(() => 0)
+      const childWaiting = children.some((child) => child.status === "waiting")
+      const effectiveStatus: ExecutionRun["status"] =
+        !isTerminalRunStatus(run.status) && (pendingApprovals > 0 || childWaiting)
+          ? "waiting"
+          : run.status
+      const latestDetail = summarizeRunDetail(run, children)
+      return {
+        runId: run.id,
+        delegationId: run.sourceId,
+        sessionId: run.sessionId ?? sessionId,
+        summary: run.title,
+        status: effectiveStatus,
+        createdAt: run.startedAt,
+        created: false,
+        dispatchedToChat: true,
+        ...(pendingApprovals > 0 ? { pendingApprovals } : {}),
+        ...(latestDetail ? { latestDetail } : {}),
+        ...(children[0] ? { childRunId: children[0].id } : {}),
+      }
+    })
+  )
 }

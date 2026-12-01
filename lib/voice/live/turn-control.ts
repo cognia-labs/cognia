@@ -1,24 +1,31 @@
 /**
  * Turn-taking and adaptive interruption helpers for Live Voice (PG3).
  *
- * Separates three user-facing controls without touching persisted plugin-contract
- * settings schemas:
+ * Preferences live inside the `speech` module's owned `liveVoice` settings
+ * object via `lib/speech/settings.ts` (never raw `localStorage`), keeping
+ * Settings → Speech review/reset ownership intact without breaking the frozen
+ * `@cognia/plugin-contract` ABI pin.
  *
  * 1. **Turn mode**: `"vad"` (continuous hands-free server/semantic VAD) vs
  *    `"push-to-talk"` (microphone only streams while held; releasing commits the
- *    audio buffer and requests a response).
+ *    audio buffer and requests a response on providers with `supportsPushToTalk`).
  * 2. **Interruption mode**:
  *    - `"immediate"` (default): any `speech-started` cuts playback and cancels
  *      remote inference immediately.
- *    - `"confirm"`: `speech-started` while the assistant is speaking softly pauses
- *      local playback first, escalating to full barge-in only when speech sustains
- *      past `confirmMs` or produces non-backchannel words; short noise bursts or
- *      backchannels ("嗯", "好的", "uh-huh") automatically resume playback.
+ *    - `"confirm"`: disables server auto-cancel (`interrupt_response: false`)
+ *      where supported, softly pauses local playback on `speech-started`, and
+ *      escalates to full barge-in only when speech sustains past `confirmMs` or
+ *      produces non-backchannel words; short noise bursts or backchannels
+ *      ("嗯", "好的", "uh-huh") automatically resume playback.
  *    - `"off"`: ignores VAD barge-in while the assistant is speaking (manual
  *      interrupt or push-to-talk still works).
  * 3. **False-interruption recovery**: records the last interrupted assistant draft
  *    so the user can resume an accidentally interrupted reply with one action.
  */
+
+import type { Experimental_RealtimeModelV4SessionConfig as RealtimeSessionConfig } from "@ai-sdk/provider"
+
+import type { LiveVoiceCapabilities, LiveVoiceProviderId } from "./types"
 
 export type LiveVoiceTurnMode = "vad" | "push-to-talk"
 export type LiveVoiceInterruptionMode = "immediate" | "confirm" | "off"
@@ -38,8 +45,6 @@ export const DEFAULT_LIVE_VOICE_TURN_CONTROL: Readonly<LiveVoiceTurnControlPrefs
  * assistant playback escalates into a hard remote `response-cancel`.
  */
 export const DEFAULT_INTERRUPTION_CONFIRM_MS = 350
-
-const STORAGE_KEY = "cognia:live-voice:turn-control"
 
 const BACKCHANNEL_PHRASES = new Set([
   // Chinese conversational acknowledgements
@@ -121,30 +126,105 @@ export function buildInterruptedReplyRecoveryPrompt(interruptedDraft: string): s
   return `Sorry for the accidental interruption. Please continue your previous response right after: "${snippet}"`
 }
 
-export function loadLiveVoiceTurnControlPrefs(): LiveVoiceTurnControlPrefs {
-  try {
-    if (typeof globalThis.localStorage === "undefined") {
-      return { ...DEFAULT_LIVE_VOICE_TURN_CONTROL }
-    }
-    const raw = globalThis.localStorage.getItem(STORAGE_KEY)
-    if (!raw) return { ...DEFAULT_LIVE_VOICE_TURN_CONTROL }
-    const parsed = JSON.parse(raw) as Partial<LiveVoiceTurnControlPrefs>
-    const turnMode: LiveVoiceTurnMode = parsed.turnMode === "push-to-talk" ? "push-to-talk" : "vad"
-    const interruptionMode: LiveVoiceInterruptionMode =
-      parsed.interruptionMode === "confirm" || parsed.interruptionMode === "off"
-        ? parsed.interruptionMode
-        : "immediate"
-    return { turnMode, interruptionMode }
-  } catch {
+/** Read normalized turn-taking & interruption prefs from a `liveVoice` settings object. */
+export function readLiveVoiceTurnControlPrefs(liveVoice: unknown): LiveVoiceTurnControlPrefs {
+  if (!liveVoice || typeof liveVoice !== "object") {
     return { ...DEFAULT_LIVE_VOICE_TURN_CONTROL }
+  }
+  const record = liveVoice as Partial<LiveVoiceTurnControlPrefs>
+  const turnMode: LiveVoiceTurnMode = record.turnMode === "push-to-talk" ? "push-to-talk" : "vad"
+  const interruptionMode: LiveVoiceInterruptionMode =
+    record.interruptionMode === "confirm" || record.interruptionMode === "off"
+      ? record.interruptionMode
+      : "immediate"
+  return { turnMode, interruptionMode }
+}
+
+/** Merge a partial turn-control preference patch onto a `liveVoice` settings object. */
+export function withLiveVoiceTurnControlPrefs<T extends object>(
+  liveVoice: T,
+  patch: Partial<LiveVoiceTurnControlPrefs>
+): T & LiveVoiceTurnControlPrefs {
+  const current = readLiveVoiceTurnControlPrefs(liveVoice)
+  return {
+    ...liveVoice,
+    turnMode:
+      patch.turnMode === "push-to-talk" || patch.turnMode === "vad"
+        ? patch.turnMode
+        : current.turnMode,
+    interruptionMode:
+      patch.interruptionMode === "immediate" ||
+      patch.interruptionMode === "confirm" ||
+      patch.interruptionMode === "off"
+        ? patch.interruptionMode
+        : current.interruptionMode,
   }
 }
 
-export function saveLiveVoiceTurnControlPrefs(prefs: LiveVoiceTurnControlPrefs): void {
-  try {
-    if (typeof globalThis.localStorage === "undefined") return
-    globalThis.localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs))
-  } catch {
-    // Storage unavailable (private mode / quota) — keep in-memory selection only.
+/** Clamp requested turn mode against the active provider's wire capabilities. */
+export function resolveEffectiveTurnMode(
+  requested: LiveVoiceTurnMode,
+  capabilities: Pick<LiveVoiceCapabilities, "supportsPushToTalk">
+): LiveVoiceTurnMode {
+  if (requested === "push-to-talk" && capabilities.supportsPushToTalk === false) {
+    return "vad"
   }
+  return requested
+}
+
+/**
+ * Build the provider-neutral `turnDetection` config shared by initial token
+ * minting (`session.ts`) and mid-call updates (`controller.ts`).
+ *
+ * Uses `{ type: "disabled" }` (not `null`) for push-to-talk because
+ * `@ai-sdk/openai` and `@ai-sdk/xai` skip `turnDetection == null` and only emit
+ * wire `turn_detection: null` when `turnDetection.type === "disabled"`.
+ */
+export function buildLiveVoiceTurnDetection(options: {
+  provider: LiveVoiceProviderId
+  capabilities: Pick<LiveVoiceCapabilities, "supportsServerVad" | "supportsPushToTalk">
+  turnMode: LiveVoiceTurnMode
+}): RealtimeSessionConfig["turnDetection"] {
+  const effectiveMode = resolveEffectiveTurnMode(options.turnMode, options.capabilities)
+  if (effectiveMode === "push-to-talk") {
+    return { type: "disabled" }
+  }
+  if (!options.capabilities.supportsServerVad) {
+    return { type: "disabled" }
+  }
+  return {
+    type: options.provider === "openai" ? "semantic-vad" : "server-vad",
+  }
+}
+
+/**
+ * Provider-specific VAD interruption overrides so `"confirm"` and `"off"` modes
+ * do not let the server unilaterally cancel assistant audio before local
+ * backchannel confirmation runs (PG3).
+ */
+export function buildLiveVoiceTurnProviderOptions(options: {
+  provider: LiveVoiceProviderId
+  capabilities: Pick<
+    LiveVoiceCapabilities,
+    "supportsServerVad" | "supportsPushToTalk" | "supportsNonInterruptingVad"
+  >
+  turnMode: LiveVoiceTurnMode
+  interruptionMode: LiveVoiceInterruptionMode
+}): Record<string, unknown> | undefined {
+  const effectiveMode = resolveEffectiveTurnMode(options.turnMode, options.capabilities)
+  if (effectiveMode === "push-to-talk" || !options.capabilities.supportsServerVad) {
+    return undefined
+  }
+  if (options.capabilities.supportsNonInterruptingVad !== true) {
+    return undefined
+  }
+  if (options.provider === "google") {
+    return options.interruptionMode === "off"
+      ? { realtimeInputConfig: { activityHandling: "NO_INTERRUPTION" } }
+      : undefined
+  }
+  if (options.interruptionMode !== "immediate") {
+    return { interruptResponse: false }
+  }
+  return undefined
 }

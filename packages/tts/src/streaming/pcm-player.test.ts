@@ -425,3 +425,79 @@ describe("PcmPlayer keepAlive", () => {
     expect(player.getState()).toBe("ended")
   })
 })
+
+describe("PcmPlayer audible start, pause/interrupt recovery, and sink routing (PG3, PG4, PG5)", () => {
+  it("fires onAudibleStart once per turn on enqueue when running and after resume when suspended", async () => {
+    const ctx = new FakeContext()
+    const onAudibleStart = jest.fn()
+    const player = new PcmPlayer({
+      audioContextFactory: () => ctx,
+      keepAlive: true,
+      onAudibleStart,
+    })
+
+    player.enqueue(pcm(2400))
+    player.enqueue(pcm(2400))
+    expect(onAudibleStart).toHaveBeenCalledTimes(1)
+
+    ctx.sources[0].onended?.()
+    ctx.sources[1].onended?.()
+    player.end()
+
+    // Next turn starts while AudioContext is suspended -> emits only once resume completes.
+    ctx.state = "suspended"
+    let resolveResume: (() => void) | undefined
+    ctx.resume.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveResume = () => {
+            ctx.state = "running"
+            resolve()
+          }
+        })
+    )
+    player.enqueue(pcm(2400))
+    expect(onAudibleStart).toHaveBeenCalledTimes(1)
+    resolveResume?.()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(onAudibleStart).toHaveBeenCalledTimes(2)
+  })
+
+  it("resumes context cleanly when interrupt() cuts a paused turn", () => {
+    const ctx = new FakeContext()
+    ctx.resume.mockImplementation(async () => {
+      ctx.state = "running"
+    })
+    ctx.suspend.mockImplementation(async () => {
+      ctx.state = "suspended"
+    })
+    const player = new PcmPlayer({ audioContextFactory: () => ctx, keepAlive: true })
+
+    player.enqueue(pcm(2400))
+    player.pause()
+    expect(player.getState()).toBe("paused")
+
+    player.interrupt()
+    expect(player.getState()).toBe("idle")
+    expect(ctx.resume).toHaveBeenCalled()
+  })
+
+  it("applies sinkId via AudioContext.setSinkId on construction and live switch", async () => {
+    const setSinkId = jest.fn(async () => undefined)
+    const ctx = Object.assign(new FakeContext(), { setSinkId })
+    const player = new PcmPlayer({
+      audioContextFactory: () => ctx,
+      sinkId: "bt-headset",
+    })
+
+    player.enqueue(pcm(2400))
+    expect(setSinkId).toHaveBeenCalledWith("bt-headset")
+
+    await player.setSinkId("desk-speaker")
+    expect(setSinkId).toHaveBeenLastCalledWith("desk-speaker")
+
+    await player.setSinkId(undefined)
+    expect(setSinkId).toHaveBeenLastCalledWith("")
+  })
+})

@@ -3,7 +3,16 @@
 // setters that clamp the read-aloud sliders before they are saved. Other
 // modules read a speech preference through this file, not the settings store.
 
-import type { AppSettings } from "@cognia/agent-config-types"
+import {
+  DEFAULT_LIVE_VOICE_SETTINGS,
+  type AppSettings,
+  type LiveVoiceSettings,
+} from "@cognia/agent-config-types"
+import {
+  readLiveVoiceTurnControlPrefs,
+  withLiveVoiceTurnControlPrefs,
+  type LiveVoiceTurnControlPrefs,
+} from "@/lib/voice/live/turn-control"
 import { defineSettingsView } from "@/stores/settings/view"
 import speechModule from "./module"
 
@@ -41,4 +50,23 @@ export function setTtsPitch(pitch: number): Promise<void> {
 /** Volume, clamped to [0, 1]. */
 export function setTtsVolume(volume: number): Promise<void> {
   return speechSettingsView.update({ ttsVolume: clamp(volume, 0, 1) })
+}
+
+/** Read Live Voice turn-taking & interruption preferences from module-owned settings (PG3). */
+export function getLiveVoiceTurnControlPrefs(
+  settings: Readonly<AppSettings> | null = speechSettingsView.get()
+): LiveVoiceTurnControlPrefs {
+  return readLiveVoiceTurnControlPrefs(settings?.liveVoice)
+}
+
+/** Persist Live Voice turn-taking & interruption preferences through `speechSettingsView` (PG3). */
+export function setLiveVoiceTurnControlPrefs(
+  patch: Partial<LiveVoiceTurnControlPrefs>
+): Promise<void> {
+  const current: LiveVoiceSettings = {
+    ...DEFAULT_LIVE_VOICE_SETTINGS,
+    ...(speechSettingsView.get()?.liveVoice ?? {}),
+  }
+  const next = withLiveVoiceTurnControlPrefs(current, patch) as LiveVoiceSettings
+  return speechSettingsView.update({ liveVoice: next })
 }

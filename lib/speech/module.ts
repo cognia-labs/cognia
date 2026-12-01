@@ -16,6 +16,7 @@ export default defineHostModule({
   // phone's speech page is the Me tab's, which edits the same settings.
   owns: [
     "components/chat/composer/live-voice-dialog",
+    "components/chat/composer/live-voice/",
     "components/settings/speech-section",
     "components/settings/speech/",
     "components/tts/",

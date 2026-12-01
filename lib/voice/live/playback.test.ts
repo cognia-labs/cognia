@@ -228,4 +228,31 @@ describe("LiveVoicePlayback lifecycle", () => {
     await h.playback.ensureRunning()
     expect(h.context.resume).toHaveBeenCalledTimes(2)
   })
+
+  it("forwards onAudibleStart, pause/resume, and setOutputDevice to PcmPlayer (PG3, PG4, PG5)", async () => {
+    const setSinkId = jest.fn(async () => undefined)
+    const context = Object.assign(new FakeContext(), { setSinkId })
+    const onAudibleStart = jest.fn()
+    const playback = createLiveVoicePlayback({
+      sampleRate: 24_000,
+      outputDeviceId: "speaker-1",
+      audioContextFactory: () => context,
+      onAudibleStart,
+    })
+
+    playback.enqueueBase64(delta(2400))
+    expect(onAudibleStart).toHaveBeenCalledTimes(1)
+    expect(setSinkId).toHaveBeenCalledWith("speaker-1")
+
+    playback.pause()
+    expect(playback.state).toBe("paused")
+    expect(context.suspend).toHaveBeenCalledTimes(1)
+
+    playback.resume()
+    expect(playback.state).toBe("playing")
+    expect(context.resume).toHaveBeenCalled()
+
+    await playback.setOutputDevice("headphones-2")
+    expect(setSinkId).toHaveBeenLastCalledWith("headphones-2")
+  })
 })

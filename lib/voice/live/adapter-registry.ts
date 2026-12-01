@@ -40,6 +40,9 @@ export const LIVE_VOICE_CAPABILITIES: Readonly<Record<LiveVoiceProviderId, LiveV
   {
     openai: {
       supportsTools: true,
+      supportsPushToTalk: true,
+      supportsMidCallSessionUpdate: true,
+      supportsNonInterruptingVad: true,
       supportsServerVad: true,
       supportsBargeIn: true,
       supportsInputTranscript: true,
@@ -50,7 +53,12 @@ export const LIVE_VOICE_CAPABILITIES: Readonly<Record<LiveVoiceProviderId, LiveV
       transport: "browser",
     },
     google: {
+      // `@ai-sdk/google` ignores `turnDetection: null`/`disabled` and only sends
+      // `setup` once on connection open — mid-call `setup` closes the socket (PG3).
       supportsTools: true,
+      supportsPushToTalk: false,
+      supportsMidCallSessionUpdate: false,
+      supportsNonInterruptingVad: true,
       supportsServerVad: true,
       supportsBargeIn: true,
       supportsInputTranscript: true,
@@ -63,6 +71,9 @@ export const LIVE_VOICE_CAPABILITIES: Readonly<Record<LiveVoiceProviderId, LiveV
     },
     xai: {
       supportsTools: true,
+      supportsPushToTalk: true,
+      supportsMidCallSessionUpdate: true,
+      supportsNonInterruptingVad: false,
       supportsServerVad: true,
       supportsBargeIn: true,
       supportsInputTranscript: true,
@@ -74,6 +85,9 @@ export const LIVE_VOICE_CAPABILITIES: Readonly<Record<LiveVoiceProviderId, LiveV
     },
     qwen: {
       supportsTools: true,
+      supportsPushToTalk: true,
+      supportsMidCallSessionUpdate: true,
+      supportsNonInterruptingVad: true,
       supportsServerVad: true,
       supportsBargeIn: true,
       supportsInputTranscript: true,
@@ -85,10 +99,14 @@ export const LIVE_VOICE_CAPABILITIES: Readonly<Record<LiveVoiceProviderId, LiveV
     },
     doubao: {
       // Doubao's documented realtime-dialogue protocol has no tool-call,
-      // prior-history seeding, or mid-call text injection surface (AV16, PG1).
+      // prior-history seeding, mid-call text injection, manual commit, or
+      // mid-call session-update surface (AV16, PG1, PG3).
       supportsTools: false,
       supportsContextSeed: false,
       supportsTextInput: false,
+      supportsPushToTalk: false,
+      supportsMidCallSessionUpdate: false,
+      supportsNonInterruptingVad: false,
       supportsServerVad: true,
       supportsBargeIn: true,
       supportsInputTranscript: true,
@@ -102,6 +120,9 @@ export const LIVE_VOICE_CAPABILITIES: Readonly<Record<LiveVoiceProviderId, LiveV
       // Public Qianfan realtime docs do not yet publish a verified end-to-end
       // tool-call / result / continuation contract (BV15).
       supportsTools: false,
+      supportsPushToTalk: true,
+      supportsMidCallSessionUpdate: true,
+      supportsNonInterruptingVad: true,
       supportsServerVad: true,
       supportsBargeIn: true,
       supportsInputTranscript: true,
@@ -366,10 +387,111 @@ export function wrapGoogleRealtimeAdapter(
   }
 }
 
+/**
+ * Wrap `@ai-sdk/openai`'s realtime adapter so `providerOptions.interruptResponse`
+ * is folded cleanly into `audio.input.turn_detection.interrupt_response` without
+ * leaking an unknown top-level field or clobbering `session.audio` (PG3).
+ */
+export function wrapOpenAIRealtimeAdapter(
+  adapter: Experimental_RealtimeModelV4
+): Experimental_RealtimeModelV4 {
+  const stripInterruptOption = (
+    config: Parameters<Experimental_RealtimeModelV4["buildSessionConfig"]>[0]
+  ) => {
+    const providerOptions = config.providerOptions
+    if (
+      !providerOptions ||
+      typeof providerOptions !== "object" ||
+      !("interruptResponse" in providerOptions)
+    ) {
+      return { sanitized: config, interruptResponse: undefined as boolean | undefined }
+    }
+    const { interruptResponse, ...rest } = providerOptions as Record<string, unknown>
+    return {
+      sanitized: {
+        ...config,
+        ...(Object.keys(rest).length > 0
+          ? { providerOptions: rest }
+          : { providerOptions: undefined }),
+      },
+      interruptResponse: typeof interruptResponse === "boolean" ? interruptResponse : undefined,
+    }
+  }
+
+  const applyInterruptResponse = (wireSession: unknown, interruptResponse: boolean | undefined) => {
+    if (interruptResponse === undefined || !wireSession || typeof wireSession !== "object") {
+      return wireSession
+    }
+    const session = wireSession as {
+      audio?: { input?: { turn_detection?: Record<string, unknown> | null } }
+    }
+    const td = session.audio?.input?.turn_detection
+    if (!td || typeof td !== "object") return wireSession
+    return {
+      ...session,
+      audio: {
+        ...session.audio,
+        input: {
+          ...session.audio?.input,
+          turn_detection: { ...td, interrupt_response: interruptResponse },
+        },
+      },
+    }
+  }
+
+  return {
+    specificationVersion: adapter.specificationVersion,
+    provider: adapter.provider,
+    modelId: adapter.modelId,
+    ...(adapter.doCreateClientSecret
+      ? {
+          doCreateClientSecret: (options) => {
+            if (!options?.sessionConfig) return adapter.doCreateClientSecret!(options)
+            const { sanitized } = stripInterruptOption(options.sessionConfig)
+            return adapter.doCreateClientSecret!({ ...options, sessionConfig: sanitized })
+          },
+        }
+      : {}),
+    ...(adapter.getWebSocketConfig
+      ? { getWebSocketConfig: (options) => adapter.getWebSocketConfig!(options) }
+      : {}),
+    ...(adapter.getHealthCheckResponse
+      ? { getHealthCheckResponse: (raw) => adapter.getHealthCheckResponse!(raw) }
+      : {}),
+    buildSessionConfig: (config) => {
+      const { sanitized, interruptResponse } = stripInterruptOption(config)
+      return applyInterruptResponse(adapter.buildSessionConfig(sanitized), interruptResponse)
+    },
+    serializeClientEvent: (event: Experimental_RealtimeModelV4ClientEvent) => {
+      if (event.type === "session-update") {
+        const { sanitized, interruptResponse } = stripInterruptOption(event.config)
+        const serialized = adapter.serializeClientEvent({ ...event, config: sanitized })
+        if (
+          interruptResponse !== undefined &&
+          serialized &&
+          typeof serialized === "object" &&
+          "session" in serialized
+        ) {
+          const payload = serialized as Record<string, unknown>
+          return {
+            ...payload,
+            session: applyInterruptResponse(payload.session, interruptResponse),
+          }
+        }
+        return serialized
+      }
+      return adapter.serializeClientEvent(event)
+    },
+    parseServerEvent: (raw: unknown) => adapter.parseServerEvent(raw),
+  }
+}
+
 const DEFAULT_LOADERS: Readonly<Record<ImplementedLiveVoiceProvider, LiveAdapterLoader>> = {
   openai: async ({ modelId, apiKey, baseURL, fetch }) => {
     const { createOpenAI } = await import("@ai-sdk/openai")
-    return createOpenAI({ apiKey, baseURL, fetch }).experimental_realtime(modelId)
+    return wrapOpenAIRealtimeAdapter(
+      createOpenAI({ apiKey, baseURL, fetch }).experimental_realtime(modelId)
+    )
   },
   google: async ({ modelId, apiKey, baseURL, fetch }) => {
     const { createGoogle } = await import("@ai-sdk/google")

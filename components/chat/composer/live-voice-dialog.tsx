@@ -2,36 +2,20 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { UIMessage } from "ai"
+import Dexie from "dexie"
 import { useTranslations } from "next-intl"
 import {
-  AudioLinesIcon,
   AudioWaveformIcon,
   CornerDownLeftIcon,
-  HandIcon,
-  ImageIcon,
-  ListChecksIcon,
   MicIcon,
-  MicOffIcon,
-  PhoneOffIcon,
+  Minimize2Icon,
   PlayIcon,
-  QuoteIcon,
   RefreshCwIcon,
-  SendIcon,
   XIcon,
 } from "lucide-react"
 import { toast } from "sonner"
-import {
-  MicSelector,
-  MicSelectorContent,
-  MicSelectorEmpty,
-  MicSelectorItem,
-  MicSelectorLabel,
-  MicSelectorList,
-  MicSelectorTrigger,
-  MicSelectorValue,
-} from "@/components/ai-elements/mic-selector"
 import { Persona, type PersonaState } from "@/components/ai-elements/persona"
-import { Badge } from "@/components/ui/badge"
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -40,13 +24,11 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import { Input } from "@/components/ui/input"
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useLiveVoiceInputLevel, useLiveVoiceState } from "@/hooks/voice/use-live-voice"
 import { acquireLiveVoiceFocus } from "@/lib/runtime/audio-focus"
-import { captureDatabaseScope, type DatabaseScopeSnapshot } from "@/lib/db/schema"
+import { captureDatabaseScope, getDb, type DatabaseScopeSnapshot } from "@/lib/db/schema"
 import { createLiveVoiceController, type LiveVoiceController } from "@/lib/voice/live/controller"
 import { preflightMicrophone, type MediaStreamLike } from "@/lib/voice/live/capture"
 import {
@@ -81,11 +63,11 @@ import {
   screenLiveVoiceText,
   type LiveVoiceErrorCode,
   type LiveVoiceErrorInfo,
+  type LiveVoiceState,
   type LiveVoiceTurn,
 } from "@/lib/voice/live/reducer"
 import {
-  loadLiveVoiceTurnControlPrefs,
-  saveLiveVoiceTurnControlPrefs,
+  resolveEffectiveTurnMode,
   type LiveVoiceInterruptionMode,
   type LiveVoiceTurnMode,
 } from "@/lib/voice/live/turn-control"
@@ -94,26 +76,36 @@ import { recordLiveVoiceUsageLedger, type LiveVoiceTransparencyInfo } from "@/li
 import { DEFAULT_LIVE_VOICE_SETTINGS } from "@cognia/agent-config-types"
 import { useChatStore } from "@/stores/chat/chat-store"
 import { ensureSpeechProviderKeys, useSpeechProviderKeys } from "@/lib/speech/provider-keys"
-import { speechSettingsView, useSpeechSettingsView } from "@/lib/speech/settings"
+import {
+  getLiveVoiceTurnControlPrefs,
+  setLiveVoiceTurnControlPrefs,
+  speechSettingsView,
+  useSpeechSettingsView,
+} from "@/lib/speech/settings"
 import { ttsOrchestrator } from "@/lib/tts/tts-orchestrator"
 import { cn } from "@/lib/utils"
-import type { LiveVoiceState } from "@/lib/voice/live/reducer"
 import type { RealtimeToolRecord } from "@/lib/voice/live/tool-runtime"
+import {
+  LiveVoiceControlsPanel,
+  type AudioOutputDeviceOption,
+} from "./live-voice/live-voice-controls-panel"
+import { LiveVoiceDelegationsPanel, shortRunId } from "./live-voice/live-voice-delegations-panel"
+import { LiveVoiceDockedBar } from "./live-voice/live-voice-docked-bar"
+import { LiveVoiceMixedInput } from "./live-voice/live-voice-mixed-input"
+import {
+  LiveVoiceTransparencyBar,
+  type LiveVoiceTranslate,
+} from "./live-voice/live-voice-transparency-bar"
 
 interface LiveVoiceDialogProps {
   disabled?: boolean
   /** Enclosing pane session id (`null` for a blank composer, `undefined` to fall back to focused chat) (LV1). */
   sessionId?: string | null
   onUserTranscript?: (text: string) => void
+  /** Shell-supplied hook to abort an active chat stream when cancelling a delegated task (PG2). */
+  onCancelSessionStream?: (sessionId: string) => void
 }
 
-/**
- * Which message explains a failed start.
- *
- * Kept as a translation-key suffix rather than a sentence so the four
- * "nothing to dial" situations stay distinguishable — "no provider configured"
- * and "your key was rejected" need very different next actions from the user.
- */
 type StartFailure = LiveVoiceUnavailableReason
 
 const UNAVAILABLE_MESSAGE_KEYS: Record<StartFailure, string> = {
@@ -145,27 +137,8 @@ const ERROR_MESSAGE_KEYS: Record<LiveVoiceErrorCode, string> = {
   "provider-error": "errors.codes.provider",
 }
 
-const DELEGATION_STATUS_KEYS: Record<LiveVoiceDelegationRecord["status"], string> = {
-  running: "delegation.statusRunning",
-  queued: "delegation.statusRunning",
-  waiting: "delegation.statusWaiting",
-  paused: "delegation.statusWaiting",
-  recovery_required: "delegation.statusWaiting",
-  completed: "delegation.statusCompleted",
-  cancelled: "delegation.statusCancelled",
-  failed: "delegation.statusFailed",
-}
-
-const INTERRUPTION_MODES: readonly LiveVoiceInterruptionMode[] = ["immediate", "confirm", "off"]
-
-function shortRunId(runId: string): string {
-  const tail = runId.split(":").pop() ?? runId
-  return tail.length > 10 ? tail.slice(-10) : tail
-}
-
 const LIVE_VOICE_START_CANCELLED = Symbol("live-voice-start-cancelled")
 
-/** What the connected call is missing, so the dialog can say so. */
 interface LiveVoiceDegradation {
   history: boolean
   tools: boolean
@@ -180,18 +153,26 @@ interface BlankChatCallMeta {
   scope: DatabaseScopeSnapshot
 }
 
+function supportsOutputSinkSelection(): boolean {
+  const Ctor = (
+    globalThis as unknown as {
+      AudioContext?: { prototype?: { setSinkId?: unknown } }
+    }
+  ).AudioContext
+  return typeof Ctor?.prototype?.setSinkId === "function"
+}
+
 export function LiveVoiceDialog({
   disabled,
   sessionId: paneSessionId,
   onUserTranscript,
+  onCancelSessionStream,
 }: LiveVoiceDialogProps) {
-  const t = useTranslations("chat.composer.voice.live")
+  const t = useTranslations("chat.composer.voice.live") as unknown as LiveVoiceTranslate
   const settings = useSpeechSettingsView((s) => s)
   const providerKeys = useSpeechProviderKeys((keys) => keys)
   const saveSettings = speechSettingsView.update
-  // Bind to the enclosing composer pane's session (LV1): `undefined` means the
-  // caller did not pass a pane session id (fall back to focused activeSessionId);
-  // `null` means a blank/hero composer with no session yet.
+  // Bind to the enclosing composer pane's session (LV1).
   const activeSessionId = useChatStore((store) => store.activeSessionId)
   const sessionId = paneSessionId === undefined ? activeSessionId : paneSessionId
   const chatStatus = useChatStore((store) =>
@@ -206,7 +187,9 @@ export function LiveVoiceDialog({
         (sessionId === store.activeSessionId ? store.permissionMode : null))
       : null
   )
+
   const [open, setOpen] = useState(false)
+  const [docked, setDocked] = useState(false)
   const [controller, setController] = useState<LiveVoiceController | null>(null)
   const [startFailure, setStartFailure] = useState<StartFailure | null>(null)
   const [startError, setStartError] = useState<LiveVoiceErrorInfo | null>(null)
@@ -216,25 +199,21 @@ export function LiveVoiceDialog({
   const [prevSelectedMicId, setPrevSelectedMicId] = useState<string | undefined>(
     settings?.selectedMicId
   )
+  const [outputDevices, setOutputDevices] = useState<AudioOutputDeviceOption[]>([])
+  const [activeOutputId, setActiveOutputId] = useState<string | undefined>(undefined)
   const [personaFailed, setPersonaFailed] = useState(false)
   const [degradation, setDegradation] = useState<LiveVoiceDegradation | null>(null)
-  /** A transcript write failed; cleared once all pending turns are persisted. */
   const [saveFailed, setSaveFailed] = useState(false)
   const [callSessionId, setCallSessionId] = useState<string | null>(null)
-  /** Active call transparency, capability, and fallback disclosure (PG4). */
   const [transparency, setTransparency] = useState<LiveVoiceTransparencyInfo | null>(null)
-  /** Turn-taking and adaptive interruption controls persisted across calls (PG3). */
-  const [turnPrefs, setTurnPrefs] = useState(() => loadLiveVoiceTurnControlPrefs())
-  /** Mid-call mixed input state (PG1). */
   const [mixedText, setMixedText] = useState("")
   const [attachedImage, setAttachedImage] = useState<LiveVoiceMixedImageAttachment | null>(null)
   const [quotedMessage, setQuotedMessage] = useState<LiveVoiceQuotableMessage | null>(null)
   const [quotePickerOpen, setQuotePickerOpen] = useState(false)
   const [quotableMessages, setQuotableMessages] = useState<LiveVoiceQuotableMessage[]>([])
-  /** Durable delegations linked to the bound chat session (PG2). */
   const [delegations, setDelegations] = useState<LiveVoiceDelegationRecord[]>([])
   const [delegating, setDelegating] = useState(false)
-  const imageInputRef = useRef<HTMLInputElement | null>(null)
+
   const activeCallIdRef = useRef<string | null>(null)
   const controllerRef = useRef<LiveVoiceController | null>(null)
   const persisterRef = useRef<LiveVoiceTurnPersister | null>(null)
@@ -254,28 +233,37 @@ export function LiveVoiceDialog({
   const state = useLiveVoiceState(controller)
   const inputLevel = useLiveVoiceInputLevel(controller)
 
-  // Read out before the callback closes over them: depending on
-  // `settings?.liveVoice` inside the callback makes the React Compiler infer
-  // the whole `settings` object as the dependency, which it then refuses to
-  // memoize because that is broader than the declared list.
   const liveVoiceSettings = settings?.liveVoice
   const microphoneId = settings?.selectedMicId
   const agentPermissions = settings?.agentPermissions
   const alwaysAllowTools = settings?.alwaysAllowTools
   const defaultPermissionMode = settings?.permissionMode
 
-  // Only mirror external preference edits into display state while idle.
-  // During an active call, the effect below applies the hardware switch first
-  // so `activeMicId` always reflects the real capture device (AV23).
+  // Module-owned turn control prefs via `lib/speech/settings.ts` (PG3, ADR-0250 §14).
+  const persistedTurnPrefs = useMemo(() => getLiveVoiceTurnControlPrefs(settings), [settings])
+  const [turnPrefs, setTurnPrefs] = useState(persistedTurnPrefs)
+  const [prevPersistedTurnPrefs, setPrevPersistedTurnPrefs] = useState(persistedTurnPrefs)
+  if (
+    prevPersistedTurnPrefs.turnMode !== persistedTurnPrefs.turnMode ||
+    prevPersistedTurnPrefs.interruptionMode !== persistedTurnPrefs.interruptionMode
+  ) {
+    setPrevPersistedTurnPrefs(persistedTurnPrefs)
+    setTurnPrefs(persistedTurnPrefs)
+  }
+  const turnPrefsRef = useRef(turnPrefs)
+  useEffect(() => {
+    turnPrefsRef.current = turnPrefs
+  }, [turnPrefs])
+
   if (prevSelectedMicId !== microphoneId) {
     setPrevSelectedMicId(microphoneId)
-    if (!open) {
+    if (!open && !docked) {
       setActiveMicId(microphoneId)
     }
   }
 
   useEffect(() => {
-    if (!open && !controllerRef.current && !startingRef.current) {
+    if (!open && !docked && !controllerRef.current && !startingRef.current) {
       appliedMicIdRef.current = microphoneId
       return
     }
@@ -308,10 +296,37 @@ export function LiveVoiceDialog({
     return () => {
       cancelled = true
     }
-  }, [microphoneId, microphoneReady, open])
+  }, [microphoneId, microphoneReady, open, docked])
 
-  // Browser providers consume their BYOK values while native providers only
-  // use the in-memory keyring-presence marker for configuration gating.
+  // Enumerate audio output sinks when the host supports `AudioContext.setSinkId` (PG5).
+  useEffect(() => {
+    if ((!open && !docked) || !supportsOutputSinkSelection()) return
+    const mediaDevices = globalThis.navigator?.mediaDevices
+    if (!mediaDevices?.enumerateDevices) return
+    let cancelled = false
+    const refreshOutputs = () => {
+      void mediaDevices
+        .enumerateDevices()
+        .then((devices) => {
+          if (cancelled) return
+          const outputs = devices
+            .filter((device) => device.kind === "audiooutput" && device.deviceId !== "default")
+            .map((device, index) => ({
+              deviceId: device.deviceId,
+              label: device.label?.trim() || `${t("selectOutput")} ${index + 1}`,
+            }))
+          setOutputDevices(outputs)
+        })
+        .catch(() => undefined)
+    }
+    refreshOutputs()
+    mediaDevices.addEventListener?.("devicechange", refreshOutputs)
+    return () => {
+      cancelled = true
+      mediaDevices.removeEventListener?.("devicechange", refreshOutputs)
+    }
+  }, [open, docked, t])
+
   const apiKeys = useMemo(
     () => ({
       openai: providerKeys?.openai,
@@ -338,7 +353,27 @@ export function LiveVoiceDialog({
       ? explainLiveVoiceUnavailability(liveVoiceSettings, { hasCredential })
       : null
   const chatBusy = chatStatus === "streaming" || chatStatus === "awaiting_approval"
-  const triggerDisabled = Boolean(disabled || chatBusy || unavailableReason)
+  // PG1: do not hard-block launching Live Voice while text chat is streaming or awaiting approval.
+  const triggerDisabled = Boolean(disabled || unavailableReason)
+
+  // Pre-call disclosure from the primary eligible candidate (PG4).
+  const plannedTransparency = useMemo<LiveVoiceTransparencyInfo | null>(() => {
+    const primary = configuredCandidates[0]
+    if (!primary) return null
+    return {
+      provider: primary.deployment.provider,
+      modelOrResource: primary.modelOrResource,
+      region: primary.deployment.region,
+      transport: primary.capabilities.transport,
+      supportsTools: primary.capabilities.supportsTools,
+      supportsContextSeed: primary.capabilities.supportsContextSeed !== false,
+      supportsTextInput: primary.capabilities.supportsTextInput !== false,
+      supportsPushToTalk: primary.capabilities.supportsPushToTalk !== false,
+      supportsNonInterruptingVad: primary.capabilities.supportsNonInterruptingVad === true,
+      preCall: true,
+      toolCount: 0,
+    }
+  }, [configuredCandidates])
 
   const upsertPersistedMessages = useCallback(
     (targetSessionId: string, messages: readonly UIMessage[]) => {
@@ -356,13 +391,6 @@ export function LiveVoiceDialog({
     for (const track of stream.getTracks()) track.stop()
   }, [])
 
-  /**
-   * Reflect one transcript write in the unsaved notice. A failed write is
-   * surfaced (and retried by the next write or the explicit "save again"
-   * action) rather than swallowed: the call goes on, but the user knows the
-   * history has a gap. Only clears once the persister reports zero unsaved rows
-   * (AV15).
-   */
   const trackSave = useCallback((persister: LiveVoiceTurnPersister, write: Promise<void>) => {
     write.then(
       () => {
@@ -376,7 +404,6 @@ export function LiveVoiceDialog({
     )
   }, [])
 
-  // Archive finalized turns incrementally.
   useEffect(() => {
     const persister = persisterRef.current
     if (!persister) return
@@ -391,11 +418,6 @@ export function LiveVoiceDialog({
     trackSave(persister, persister.flush(active.getSnapshot().turns, active.getToolRecords()))
   }, [trackSave])
 
-  /**
-   * Final archive after the call ended. The dialog is already closed, so a
-   * failure is a toast whose action retries the same flush, as often as the
-   * user asks; the persister re-sends exactly what has not been written yet.
-   */
   const flushAfterCall = useCallback(
     (persister: LiveVoiceTurnPersister, turns: LiveVoiceTurn[], tools: RealtimeToolRecord[]) => {
       const attempt = () => {
@@ -419,10 +441,6 @@ export function LiveVoiceDialog({
     [t]
   )
 
-  /**
-   * Archive a call started from a blank chat by lazily creating a conversation
-   * and persisting both user and assistant turns (LV4).
-   */
   const archiveBlankChatAfterCall = useCallback(
     (meta: BlankChatCallMeta, turns: LiveVoiceTurn[], tools: RealtimeToolRecord[]) => {
       const attempt = () => {
@@ -461,8 +479,6 @@ export function LiveVoiceDialog({
     releaseFocusRef.current = null
     releaseFocus?.()
 
-    // Release any microphone stream retained during preflight / bindings / token
-    // mint synchronously before async teardown (LV2).
     stopPreflightStream()
 
     const active = controllerRef.current
@@ -474,13 +490,9 @@ export function LiveVoiceDialog({
     callSessionIdRef.current = null
     callMetaRef.current = null
 
-    // Read the transcript before stopping — `stop()` resets the state, so the
-    // turns are gone by the time the promise settles.
     const turns = [...(active?.getSnapshot().turns ?? [])]
     const preStopTools = [...(active?.getToolRecords() ?? [])]
     latestToolRecordsRef.current = preStopTools
-    // `stop()` synchronously cancels in-flight tools and fires `onToolRecord`
-    // with the final `cancelled` records before detaching `toolRuntime`.
     void active?.stop()
     const toolRecords =
       latestToolRecordsRef.current.length > 0 ? [...latestToolRecordsRef.current] : preStopTools
@@ -509,6 +521,7 @@ export function LiveVoiceDialog({
     setQuotePickerOpen(false)
     setQuotableMessages([])
     setSaveFailed(false)
+    setDocked(false)
     activeCallIdRef.current = null
     setOpen(false)
   }, [archiveBlankChatAfterCall, flushAfterCall, stopPreflightStream])
@@ -517,16 +530,14 @@ export function LiveVoiceDialog({
     endSessionRef.current = endSession
   }, [endSession])
 
-  // Disabling Live Voice in settings while a call is open or starting must stop
-  // the active call rather than only hiding the dialog UI (AV12).
   useEffect(() => {
     if (
       !liveVoiceSettings?.enabled &&
-      (open || startingRef.current || controllerRef.current || preflightStreamRef.current)
+      (open || docked || startingRef.current || controllerRef.current || preflightStreamRef.current)
     ) {
       endSession()
     }
-  }, [liveVoiceSettings?.enabled, open, endSession])
+  }, [liveVoiceSettings?.enabled, open, docked, endSession])
 
   useEffect(
     () => () => {
@@ -558,23 +569,42 @@ export function LiveVoiceDialog({
     return created.id
   }, [])
 
-  // Load existing durable delegations for the bound session when the dialog opens (PG2).
+  // Watch durable delegations & child progress live while the call is open or docked (PG2).
   useEffect(() => {
-    if (!open || !callSessionId) return
+    if ((!open && !docked) || !callSessionId) return
     let cancelled = false
-    void listSessionVoiceDelegations(callSessionId)
-      .then((rows) => {
-        if (!cancelled) setDelegations(rows)
+    const refresh = () => {
+      void listSessionVoiceDelegations(callSessionId)
+        .then((rows) => {
+          if (!cancelled) setDelegations(rows)
+        })
+        .catch(() => undefined)
+    }
+    refresh()
+
+    let unsubscribe: (() => void) | null = null
+    try {
+      const subscription = Dexie.liveQuery(async () => {
+        const db = getDb()
+        const rows = await db.executionRuns.where("sessionId").equals(callSessionId).toArray()
+        return rows.map((row) => `${row.id}:${row.status}:${row.currentRevision}`).join("|")
+      }).subscribe({
+        next: () => refresh(),
+        error: () => undefined,
       })
-      .catch(() => undefined)
+      unsubscribe = () => subscription.unsubscribe()
+    } catch {
+      // Dexie unavailable in minimal jsdom test harnesses — one-shot refresh already ran.
+    }
     return () => {
       cancelled = true
+      unsubscribe?.()
     }
-  }, [open, callSessionId])
+  }, [open, docked, callSessionId])
 
   // Space-bar shortcut for push-to-talk when focus is not inside an editable field (PG3).
   useEffect(() => {
-    if (!open || !controller || turnPrefs.turnMode !== "push-to-talk") return
+    if ((!open && !docked) || !controller || turnPrefs.turnMode !== "push-to-talk") return
     const isEditableTarget = (target: EventTarget | null): boolean => {
       if (!(target instanceof HTMLElement)) return false
       const tag = target.tagName
@@ -596,7 +626,7 @@ export function LiveVoiceDialog({
       window.removeEventListener("keydown", onKeyDown)
       window.removeEventListener("keyup", onKeyUp)
     }
-  }, [open, controller, turnPrefs.turnMode])
+  }, [open, docked, controller, turnPrefs.turnMode])
 
   const startSession = useCallback(async () => {
     if (triggerDisabled || controllerRef.current || startingRef.current) return
@@ -613,16 +643,16 @@ export function LiveVoiceDialog({
     callMetaRef.current = null
     latestToolRecordsRef.current = []
     setCallSessionId(boundCallSessionId)
+    setDocked(false)
     setOpen(true)
     setMicrophoneReady(false)
     setStartFailure(null)
     setStartError(null)
     setPersonaFailed(false)
     setDegradation(null)
-    setTransparency(null)
+    setTransparency(plannedTransparency)
     setSaveFailed(false)
 
-    // Claim audio/microphone focus for the entire call lifecycle (BV05, BV06).
     const releaseFocus = acquireLiveVoiceFocus(`live-voice:${generation}`)
     releaseFocusRef.current = releaseFocus
 
@@ -637,12 +667,8 @@ export function LiveVoiceDialog({
         )
       }
 
-      // Live conversation owns audio focus from this point forward. Existing
-      // speech is intentionally not resumed when the session ends.
       ttsOrchestrator.stop()
 
-      // Permission is settled before minting an ephemeral token. The retained
-      // stream is handed to the capture graph after provider readiness.
       failureStage = "capture"
       const acquiredStream = await preflightMicrophone(microphoneId)
       preflightStream = acquiredStream
@@ -650,10 +676,6 @@ export function LiveVoiceDialog({
       assertStartActive()
       failureStage = "provider"
 
-      // Tools, permissions and the conversation seed, resolved once for every
-      // candidate: tools are fetched if ANY of them can use them, and each
-      // candidate below receives them only if it can itself. A failure in here
-      // degrades the session (and says so) rather than blocking it.
       const bindings = await buildLiveVoiceRuntimeBindings({
         sessionId: boundCallSessionId ?? undefined,
         supportsTools: candidates.some((candidate) => candidate.capabilities.supportsTools),
@@ -685,6 +707,13 @@ export function LiveVoiceDialog({
           )
           return record
         },
+        onCheckDelegations: async () => {
+          const targetSessionId = callSessionIdRef.current
+          if (!targetSessionId) return []
+          const rows = await listSessionVoiceDelegations(targetSessionId)
+          setDelegations(rows)
+          return rows
+        },
       })
       assertStartActive()
 
@@ -711,13 +740,19 @@ export function LiveVoiceDialog({
               deployments: [candidate.deployment],
             }
           : liveVoiceSettings
+        const activeTurnPrefs = turnPrefsRef.current
+        const effectiveInitialTurnMode = resolveEffectiveTurnMode(
+          activeTurnPrefs.turnMode,
+          candidate.capabilities
+        )
         try {
           resolved = await resolveLiveVoiceSession({
             settings: lockedSettings,
             instructions: liveVoiceSettings?.instructions,
             tools: candidateTools,
             apiKeys,
-            turnMode: turnPrefs.turnMode,
+            turnMode: effectiveInitialTurnMode,
+            interruptionMode: activeTurnPrefs.interruptionMode,
           })
           assertStartActive()
           const initial = resolved
@@ -750,9 +785,10 @@ export function LiveVoiceDialog({
             adapter: initial.adapter,
             sessionConfig: initial.sessionConfig,
             deviceId: microphoneId,
+            outputDeviceId: activeOutputId,
             initialStream: preflightStream,
-            turnMode: turnPrefs.turnMode,
-            interruptionMode: turnPrefs.interruptionMode,
+            turnMode: effectiveInitialTurnMode,
+            interruptionMode: activeTurnPrefs.interruptionMode,
             connectTimeoutMs:
               liveVoiceSettings?.connectTimeoutMs ?? DEFAULT_LIVE_VOICE_SETTINGS.connectTimeoutMs,
             contextLimits: {
@@ -785,13 +821,16 @@ export function LiveVoiceDialog({
               )
             },
             reconnectSession: async ({ resumptionHandle }) => {
+              // Always read the latest turn/interruption mode rather than the start closure (PG3).
+              const latestPrefs = turnPrefsRef.current
               const refreshed = await resolveLiveVoiceSession({
                 settings: lockedSettings,
                 instructions: liveVoiceSettings?.instructions,
                 tools: candidateTools,
                 apiKeys,
                 resumptionHandle,
-                turnMode: turnPrefs.turnMode,
+                turnMode: resolveEffectiveTurnMode(latestPrefs.turnMode, candidate.capabilities),
+                interruptionMode: latestPrefs.interruptionMode,
               })
               return {
                 session: refreshed.session,
@@ -809,7 +848,6 @@ export function LiveVoiceDialog({
           assertStartActive()
           await controllerInstance.waitUntilReady()
           assertStartActive()
-          // Capture graph now owns `preflightStream`.
           if (preflightStreamRef.current === preflightStream) {
             preflightStreamRef.current = null
           }
@@ -817,7 +855,7 @@ export function LiveVoiceDialog({
           appliedMicIdRef.current = microphoneId
           setActiveMicId(microphoneId)
           setMicrophoneReady(true)
-          if (turnPrefs.turnMode !== "push-to-talk") {
+          if (effectiveInitialTurnMode !== "push-to-talk") {
             await controllerInstance.waitUntilFirstAudioFrame()
             assertStartActive()
           }
@@ -834,8 +872,6 @@ export function LiveVoiceDialog({
           skippedReasons.push(errorInfo.code)
           if (controllerRef.current === next) controllerRef.current = null
           await next?.stop()
-          // Re-verify generation after async teardown so a late failure from a
-          // previous attempt cannot clobber a newly started call (AV21).
           if (generation !== startGenerationRef.current) {
             candidatePersister?.dispose?.()
             throw LIVE_VOICE_START_CANCELLED
@@ -847,8 +883,6 @@ export function LiveVoiceDialog({
           setController(null)
           setMicrophoneReady(false)
           if (microphoneOpened && candidateIndex < candidates.length - 1) {
-            // The previous capture graph owned (and stopped) the retained
-            // stream. Re-preflight before minting the next candidate.
             candidateStage = "capture"
             const nextStream = await preflightMicrophone(microphoneId)
             preflightStream = nextStream
@@ -874,13 +908,16 @@ export function LiveVoiceDialog({
         supportsTools: resolved.session.capabilities.supportsTools,
         supportsContextSeed: resolved.session.capabilities.supportsContextSeed !== false,
         supportsTextInput: resolved.session.capabilities.supportsTextInput !== false,
+        supportsPushToTalk: resolved.session.capabilities.supportsPushToTalk !== false,
+        supportsNonInterruptingVad:
+          resolved.session.capabilities.supportsNonInterruptingVad === true,
+        preCall: false,
         toolCount: connectedToolCount,
         ...(skippedProviders.length > 0
           ? { fallback: { fromProviders: skippedProviders, reasons: skippedReasons } }
           : {}),
       })
 
-      // Tool degradation only matters for a provider that could have used them.
       const toolsMatter = connectedCandidate.capabilities.supportsTools
       const historyUnsupported =
         connectedCandidate.capabilities.supportsContextSeed === false &&
@@ -899,8 +936,6 @@ export function LiveVoiceDialog({
     } catch (error) {
       const stale =
         error === LIVE_VOICE_START_CANCELLED || generation !== startGenerationRef.current
-      // Drop a half-built controller: leaving it in the ref would make the next
-      // click a no-op with the dialog stuck on an error.
       if (next && controllerRef.current === next) {
         controllerRef.current = null
         void next.stop()
@@ -931,16 +966,16 @@ export function LiveVoiceDialog({
     triggerDisabled,
     liveVoiceSettings,
     microphoneId,
+    activeOutputId,
     apiKeys,
     configuredCandidates,
+    plannedTransparency,
     sessionId,
     agentPermissions,
     alwaysAllowTools,
     sessionPermissionMode,
     defaultPermissionMode,
     hasCredential,
-    turnPrefs.turnMode,
-    turnPrefs.interruptionMode,
     ensureDelegationSession,
     upsertDelegationRecord,
     stopPreflightStream,
@@ -989,8 +1024,7 @@ export function LiveVoiceDialog({
             await active.setDevice(previous)
             rolledBack = true
           } catch {
-            // The previous device is no longer available. Keep the selector
-            // honest about the capture that is still live.
+            // Keep selector honest about the capture that is still live.
           }
         }
         const liveMic = rolledBack ? previous : next
@@ -1018,21 +1052,28 @@ export function LiveVoiceDialog({
     [changeMicrophone]
   )
 
+  const selectOutputDevice = useCallback((next: string | undefined) => {
+    setActiveOutputId(next)
+    void controllerRef.current?.setOutputDevice?.(next).catch(() => undefined)
+  }, [])
+
   const updateTurnMode = useCallback((nextMode: LiveVoiceTurnMode) => {
     setTurnPrefs((prev) => {
       const updated = { ...prev, turnMode: nextMode }
-      saveLiveVoiceTurnControlPrefs(updated)
+      turnPrefsRef.current = updated
       return updated
     })
+    void setLiveVoiceTurnControlPrefs({ turnMode: nextMode }).catch(() => undefined)
     controllerRef.current?.setTurnMode?.(nextMode)
   }, [])
 
   const updateInterruptionMode = useCallback((nextMode: LiveVoiceInterruptionMode) => {
     setTurnPrefs((prev) => {
       const updated = { ...prev, interruptionMode: nextMode }
-      saveLiveVoiceTurnControlPrefs(updated)
+      turnPrefsRef.current = updated
       return updated
     })
+    void setLiveVoiceTurnControlPrefs({ interruptionMode: nextMode }).catch(() => undefined)
     controllerRef.current?.setInterruptionMode?.(nextMode)
   }, [])
 
@@ -1124,7 +1165,14 @@ export function LiveVoiceDialog({
   const handleCancelDelegation = useCallback(
     async (runId: string) => {
       try {
-        await cancelVoiceDelegation(runId)
+        const targetSessionId = callSessionIdRef.current ?? undefined
+        await cancelVoiceDelegation(runId, {
+          sessionId: targetSessionId,
+          onAbortSessionStream:
+            targetSessionId && onCancelSessionStream
+              ? () => onCancelSessionStream(targetSessionId)
+              : undefined,
+        })
         setDelegations((prev) =>
           prev.map((item) => (item.runId === runId ? { ...item, status: "cancelled" } : item))
         )
@@ -1132,8 +1180,18 @@ export function LiveVoiceDialog({
         toast.error(t("delegation.cancelFailed"))
       }
     },
-    [t]
+    [onCancelSessionStream, t]
   )
+
+  const minimizeToChat = useCallback(() => {
+    setOpen(false)
+    setDocked(true)
+  }, [])
+
+  const expandFromDock = useCallback(() => {
+    setDocked(false)
+    setOpen(true)
+  }, [])
 
   const onOpenChange = useCallback(
     (next: boolean) => {
@@ -1146,12 +1204,16 @@ export function LiveVoiceDialog({
   const phase = startFailure || startError ? "error" : state.phase
   const canInsertToDraft = Boolean(onUserTranscript) && (sessionId ?? null) === callSessionId
   const showContextTruncated = Boolean(degradation?.contextTruncated || state.contextTruncated)
-  const effectiveTurnMode = state.turnMode ?? turnPrefs.turnMode
+  const displayTransparency = transparency ?? plannedTransparency
+  const supportsPushToTalk = displayTransparency?.supportsPushToTalk !== false
+  const effectiveTurnMode = resolveEffectiveTurnMode(state.turnMode ?? turnPrefs.turnMode, {
+    supportsPushToTalk,
+  })
   const effectiveInterruptionMode = state.interruptionMode ?? turnPrefs.interruptionMode
   const canSendMixedText = Boolean(
     controller &&
     phase !== "connecting" &&
-    transparency?.supportsTextInput !== false &&
+    displayTransparency?.supportsTextInput !== false &&
     (mixedText.trim() || quotedMessage || attachedImage)
   )
   const canDelegate = Boolean(
@@ -1161,14 +1223,29 @@ export function LiveVoiceDialog({
       attachedImage ||
       state.turns.some((turn) => turn.role === "user"))
   )
+  const activeDelegationCount = delegations.filter(
+    (item) => item.status === "running" || item.status === "waiting" || item.status === "queued"
+  ).length
 
   if (!liveVoiceSettings?.enabled) return null
 
   const triggerHint = unavailableReason
     ? t(UNAVAILABLE_MESSAGE_KEYS[unavailableReason])
-    : chatBusy
-      ? t("busyHint")
-      : t("startLive")
+    : plannedTransparency
+      ? t("preCallHint", {
+          provider: plannedTransparency.provider,
+          region:
+            plannedTransparency.region === "cn"
+              ? t("transparency.regionCn")
+              : t("transparency.regionGlobal"),
+          transport:
+            plannedTransparency.transport === "native"
+              ? t("transparency.transportNative")
+              : t("transparency.transportBrowser"),
+        })
+      : chatBusy
+        ? t("busyConcurrentHint")
+        : t("startLive")
 
   return (
     <>
@@ -1178,7 +1255,10 @@ export function LiveVoiceDialog({
             aria-label={t("startLive")}
             className="touch-hit size-8 shrink-0 text-muted-foreground hover:bg-muted/60 hover:text-foreground dark:hover:bg-muted/60"
             disabled={triggerDisabled}
-            onClick={() => void startSession()}
+            onClick={() => {
+              if (docked) expandFromDock()
+              else void startSession()
+            }}
             size="icon"
             type="button"
             variant="ghost"
@@ -1189,74 +1269,50 @@ export function LiveVoiceDialog({
         <TooltipContent>{triggerHint}</TooltipContent>
       </Tooltip>
 
+      {docked && (
+        <LiveVoiceDockedBar
+          activeDelegationCount={activeDelegationCount}
+          muted={state.muted}
+          onBeginPushToTalk={() => controllerRef.current?.beginPushToTalk?.()}
+          onEndPushToTalk={() => controllerRef.current?.endPushToTalk?.()}
+          onEndSession={endSession}
+          onExpand={expandFromDock}
+          onToggleMute={toggleMute}
+          phase={phase}
+          pushToTalkActive={Boolean(state.pushToTalkActive)}
+          t={t}
+          turnMode={effectiveTurnMode}
+        />
+      )}
+
       <Dialog open={open} onOpenChange={onOpenChange}>
         <DialogContent className="overflow-hidden p-0 sm:max-w-lg">
           <DialogHeader className="border-b px-5 py-4">
-            <DialogTitle className="flex items-center gap-2">
-              <AudioWaveformIcon className="size-5 text-primary" />
-              {t("title")}
-            </DialogTitle>
+            <div className="flex items-center justify-between gap-2 pr-6">
+              <DialogTitle className="flex items-center gap-2">
+                <AudioWaveformIcon className="size-5 text-primary" />
+                {t("title")}
+              </DialogTitle>
+              {controller && (
+                <Button
+                  aria-label={t("minimize")}
+                  className="size-7 shrink-0"
+                  onClick={minimizeToChat}
+                  size="icon"
+                  type="button"
+                  variant="ghost"
+                >
+                  <Minimize2Icon className="size-3.5" />
+                </Button>
+              )}
+            </div>
             <DialogDescription>{t("description")}</DialogDescription>
-            {transparency && (
-              <div
-                className="flex flex-wrap items-center gap-1.5 pt-1"
-                data-testid="live-voice-transparency"
-              >
-                <Badge className="text-[10px]" variant="secondary">
-                  {t("transparency.providerModel", {
-                    provider: transparency.provider,
-                    model: transparency.modelOrResource,
-                  })}
-                </Badge>
-                <Badge className="text-[10px]" variant="outline">
-                  {transparency.region === "cn"
-                    ? t("transparency.regionCn")
-                    : t("transparency.regionGlobal")}
-                </Badge>
-                <Badge className="text-[10px]" variant="outline">
-                  {transparency.transport === "native"
-                    ? t("transparency.transportNative")
-                    : t("transparency.transportBrowser")}
-                </Badge>
-                <Badge className="text-[10px]" variant="outline">
-                  {transparency.supportsTools
-                    ? t("transparency.toolsAvailable", { count: transparency.toolCount })
-                    : t("transparency.conversationOnly")}
-                </Badge>
-                {state.metrics?.lastFirstAudioMs !== undefined && (
-                  <Badge className="text-[10px]" variant="outline">
-                    {t("transparency.firstAudioMs", { ms: state.metrics.lastFirstAudioMs })}
-                  </Badge>
-                )}
-                {state.metrics?.lastAudibleFirstAudioMs !== undefined && (
-                  <Badge className="text-[10px]" variant="outline">
-                    {t("transparency.audibleAudioMs", {
-                      ms: state.metrics.lastAudibleFirstAudioMs,
-                    })}
-                  </Badge>
-                )}
-                {state.usage?.hasData && (
-                  <Badge className="text-[10px]" variant="outline">
-                    {state.usage.inputTokens + state.usage.outputTokens > 0
-                      ? t("transparency.usageTokens", {
-                          input: state.usage.inputTokens,
-                          output: state.usage.outputTokens,
-                        })
-                      : t("transparency.usageSeconds", {
-                          seconds: Math.round(state.usage.seconds),
-                        })}
-                  </Badge>
-                )}
-              </div>
-            )}
-            {transparency?.fallback && (
-              <p className="text-xs text-muted-foreground" data-testid="live-voice-fallback-notice">
-                {t("transparency.fallbackNotice", {
-                  from: transparency.fallback.fromProviders.join(", "),
-                  to: transparency.provider,
-                })}
-              </p>
-            )}
+            <LiveVoiceTransparencyBar
+              metrics={state.metrics}
+              t={t}
+              transparency={displayTransparency}
+              usage={state.usage}
+            />
           </DialogHeader>
 
           <div className="flex min-h-72 flex-col">
@@ -1347,9 +1403,11 @@ export function LiveVoiceDialog({
                 </div>
               )}
               {state.interruptedAssistantDraft && (
-                <div
-                  className="flex items-center gap-2 rounded-md border bg-muted/40 px-3 py-1.5 text-xs"
+                <Surface
+                  className="flex items-center gap-2 border px-3 py-1.5 text-xs"
                   data-testid="live-voice-interrupted-recovery"
+                  layer="raised"
+                  radius="control"
                 >
                   <span className="text-muted-foreground">
                     {t("turnControl.interruptedBanner")}
@@ -1372,7 +1430,7 @@ export function LiveVoiceDialog({
                   >
                     <XIcon className="size-3" />
                   </Button>
-                </div>
+                </Surface>
               )}
               {controller && phase !== "connecting" && (
                 <div className="flex w-full max-w-48 items-center gap-2">
@@ -1452,314 +1510,60 @@ export function LiveVoiceDialog({
               </ScrollArea>
             )}
 
-            {delegations.length > 0 && (
-              <div
-                className="space-y-1.5 border-t bg-muted/20 px-4 py-2.5"
-                data-testid="live-voice-delegations"
-              >
-                <p className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
-                  <ListChecksIcon className="size-3.5" />
-                  {t("delegation.activeTitle")}
-                </p>
-                <div className="space-y-1">
-                  {delegations.slice(0, 3).map((item) => (
-                    <div
-                      key={item.runId}
-                      className="flex items-center justify-between gap-2 rounded-md border bg-background px-2.5 py-1.5 text-xs"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate font-medium">{item.summary}</p>
-                        <p className="text-[10px] text-muted-foreground">
-                          {shortRunId(item.runId)} · {t(DELEGATION_STATUS_KEYS[item.status])}
-                        </p>
-                      </div>
-                      {(item.status === "running" || item.status === "waiting") && (
-                        <Button
-                          onClick={() => void handleCancelDelegation(item.runId)}
-                          size="sm"
-                          type="button"
-                          variant="ghost"
-                        >
-                          {t("delegation.cancelTask")}
-                        </Button>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
+            <LiveVoiceDelegationsPanel
+              delegations={delegations}
+              onCancelDelegation={(runId) => void handleCancelDelegation(runId)}
+              t={t}
+            />
 
             {controller && phase !== "connecting" && (
-              <div className="space-y-2 border-t px-4 py-2.5" data-testid="live-voice-mixed-input">
-                {(quotedMessage || attachedImage) && (
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {quotedMessage && (
-                      <Badge className="max-w-full gap-1 text-[11px]" variant="secondary">
-                        <QuoteIcon className="size-3 shrink-0" />
-                        <span className="truncate">{quotedMessage.preview}</span>
-                        <button
-                          aria-label={t("mixedInput.removeQuote")}
-                          className="ml-0.5 hover:text-destructive"
-                          onClick={() => setQuotedMessage(null)}
-                          type="button"
-                        >
-                          <XIcon className="size-3" />
-                        </button>
-                      </Badge>
-                    )}
-                    {attachedImage && (
-                      <Badge className="max-w-full gap-1 text-[11px]" variant="secondary">
-                        <ImageIcon className="size-3 shrink-0" />
-                        <span className="truncate">
-                          {attachedImage.filename} (
-                          {attachedImage.extractedText
-                            ? t("mixedInput.imageOcrReady")
-                            : t("mixedInput.imageNoText")}
-                          )
-                        </span>
-                        <button
-                          aria-label={t("mixedInput.removeImage")}
-                          className="ml-0.5 hover:text-destructive"
-                          onClick={() => setAttachedImage(null)}
-                          type="button"
-                        >
-                          <XIcon className="size-3" />
-                        </button>
-                      </Badge>
-                    )}
-                  </div>
-                )}
-
-                {transparency?.supportsTextInput === false && (
-                  <p className="text-[11px] text-muted-foreground">
-                    {t("mixedInput.voiceOnlyHint")}
-                  </p>
-                )}
-
-                <div className="flex items-center gap-1.5">
-                  <input
-                    accept="image/*"
-                    className="hidden"
-                    onChange={(event) => {
-                      const file = event.target.files?.[0]
-                      event.target.value = ""
-                      void handleAttachImage(file)
-                    }}
-                    ref={imageInputRef}
-                    type="file"
-                  />
-                  <Button
-                    aria-label={t("mixedInput.attachImage")}
-                    className="size-8 shrink-0"
-                    onClick={() => imageInputRef.current?.click()}
-                    size="icon"
-                    type="button"
-                    variant="ghost"
-                  >
-                    <ImageIcon className="size-4" />
-                  </Button>
-                  {callSessionId && (
-                    <Popover onOpenChange={openQuotePicker} open={quotePickerOpen}>
-                      <PopoverTrigger asChild>
-                        <Button
-                          aria-label={t("mixedInput.quoteMessage")}
-                          className="size-8 shrink-0"
-                          size="icon"
-                          type="button"
-                          variant="ghost"
-                        >
-                          <QuoteIcon className="size-4" />
-                        </Button>
-                      </PopoverTrigger>
-                      <PopoverContent align="start" className="w-72 p-2">
-                        <p className="px-2 py-1 text-xs font-medium text-muted-foreground">
-                          {t("mixedInput.quoteTitle")}
-                        </p>
-                        {quotableMessages.length === 0 ? (
-                          <p className="px-2 py-2 text-xs text-muted-foreground">
-                            {t("mixedInput.quoteEmpty")}
-                          </p>
-                        ) : (
-                          <div className="max-h-48 space-y-1 overflow-y-auto">
-                            {quotableMessages.map((msg) => (
-                              <button
-                                key={msg.id}
-                                className="block w-full rounded px-2 py-1.5 text-left text-xs hover:bg-muted"
-                                onClick={() => {
-                                  setQuotedMessage(msg)
-                                  setQuotePickerOpen(false)
-                                }}
-                                type="button"
-                              >
-                                <span className="line-clamp-2">{msg.preview}</span>
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </PopoverContent>
-                    </Popover>
-                  )}
-                  <Input
-                    className="h-8 text-xs"
-                    onChange={(event) => setMixedText(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" && !event.shiftKey) {
-                        event.preventDefault()
-                        if (canSendMixedText) sendMixedInput()
-                      }
-                    }}
-                    placeholder={t("mixedInput.placeholder")}
-                    value={mixedText}
-                  />
-                  {transparency?.supportsTextInput !== false && (
-                    <Button
-                      aria-label={t("mixedInput.send")}
-                      className="size-8 shrink-0"
-                      disabled={!canSendMixedText}
-                      onClick={sendMixedInput}
-                      size="icon"
-                      type="button"
-                      variant="secondary"
-                    >
-                      <SendIcon className="size-3.5" />
-                    </Button>
-                  )}
-                  <Button
-                    aria-label={t("delegation.delegateAria")}
-                    className="h-8 shrink-0 px-2 text-xs"
-                    disabled={!canDelegate}
-                    onClick={() => void delegateFromDialog()}
-                    size="sm"
-                    type="button"
-                    variant="outline"
-                  >
-                    {t("delegation.delegateButton")}
-                  </Button>
-                </div>
-              </div>
+              <LiveVoiceMixedInput
+                attachedImage={attachedImage}
+                callSessionId={callSessionId}
+                canDelegate={canDelegate}
+                canSendMixedText={canSendMixedText}
+                mixedText={mixedText}
+                onAttachImage={(file) => void handleAttachImage(file)}
+                onDelegate={() => void delegateFromDialog()}
+                onMixedTextChange={setMixedText}
+                onQuotePickerOpenChange={openQuotePicker}
+                onRemoveImage={() => setAttachedImage(null)}
+                onRemoveQuote={() => setQuotedMessage(null)}
+                onSelectQuote={setQuotedMessage}
+                onSendMixedInput={sendMixedInput}
+                quotableMessages={quotableMessages}
+                quotePickerOpen={quotePickerOpen}
+                quotedMessage={quotedMessage}
+                supportsTextInput={displayTransparency?.supportsTextInput !== false}
+                t={t}
+              />
             )}
 
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t bg-muted/20 px-4 py-2 text-xs">
-              <div className="flex items-center gap-1" data-testid="live-voice-turn-mode">
-                <Button
-                  className="h-7 px-2 text-xs"
-                  onClick={() => updateTurnMode("vad")}
-                  size="sm"
-                  type="button"
-                  variant={effectiveTurnMode === "vad" ? "secondary" : "ghost"}
-                >
-                  {t("turnControl.vad")}
-                </Button>
-                <Button
-                  className="h-7 px-2 text-xs"
-                  onClick={() => updateTurnMode("push-to-talk")}
-                  size="sm"
-                  type="button"
-                  variant={effectiveTurnMode === "push-to-talk" ? "secondary" : "ghost"}
-                >
-                  {t("turnControl.pushToTalk")}
-                </Button>
-              </div>
-              {effectiveTurnMode === "vad" && (
-                <div className="flex items-center gap-1" data-testid="live-voice-interruption-mode">
-                  <span className="text-[11px] text-muted-foreground">
-                    {t("turnControl.interruptionLabel")}:
-                  </span>
-                  {INTERRUPTION_MODES.map((mode) => (
-                    <Button
-                      key={mode}
-                      className="h-6 px-1.5 text-[11px]"
-                      onClick={() => updateInterruptionMode(mode)}
-                      size="sm"
-                      type="button"
-                      variant={effectiveInterruptionMode === mode ? "secondary" : "ghost"}
-                    >
-                      {t(
-                        mode === "immediate"
-                          ? "turnControl.interruptionImmediate"
-                          : mode === "confirm"
-                            ? "turnControl.interruptionConfirm"
-                            : "turnControl.interruptionOff"
-                      )}
-                    </Button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <div className="flex items-center justify-center gap-3 border-t p-4">
-              <MicSelector
-                onOpenChange={(isOpen) => {
-                  if (isOpen) failedMicIdRef.current = null
-                }}
-                onValueChange={selectMicrophone}
-                value={activeMicId}
-              >
-                <MicSelectorTrigger
-                  aria-label={t("selectMicrophone")}
-                  className="h-9 max-w-36 justify-between gap-2 px-3"
-                  disabled={!microphoneReady || switchingMic}
-                  size="sm"
-                  variant="outline"
-                >
-                  <AudioLinesIcon className="size-3.5 shrink-0" />
-                  <MicSelectorValue className="truncate" />
-                </MicSelectorTrigger>
-                <MicSelectorContent>
-                  <MicSelectorList>
-                    {(devices) =>
-                      devices.length ? (
-                        devices.map((device) => (
-                          <MicSelectorItem key={device.deviceId} value={device.deviceId}>
-                            <MicSelectorLabel device={device} />
-                          </MicSelectorItem>
-                        ))
-                      ) : (
-                        <MicSelectorEmpty>{t("noMicrophone")}</MicSelectorEmpty>
-                      )
-                    }
-                  </MicSelectorList>
-                </MicSelectorContent>
-              </MicSelector>
-              {effectiveTurnMode === "push-to-talk" && controller && (
-                <Button
-                  className="h-9 gap-1.5 px-3"
-                  data-testid="live-voice-ptt-button"
-                  onPointerCancel={() => controllerRef.current?.endPushToTalk?.()}
-                  onPointerDown={() => controllerRef.current?.beginPushToTalk?.()}
-                  onPointerLeave={() => controllerRef.current?.endPushToTalk?.()}
-                  onPointerUp={() => controllerRef.current?.endPushToTalk?.()}
-                  size="sm"
-                  type="button"
-                  variant={state.pushToTalkActive ? "default" : "outline"}
-                >
-                  <HandIcon className="size-3.5" />
-                  {state.pushToTalkActive
-                    ? t("turnControl.releaseToSend")
-                    : t("turnControl.holdToTalk")}
-                </Button>
-              )}
-              <Button
-                aria-label={state.muted ? t("unmute") : t("mute")}
-                disabled={!controller}
-                onClick={toggleMute}
-                size="icon"
-                type="button"
-                variant="secondary"
-              >
-                {state.muted ? <MicOffIcon className="size-4" /> : <MicIcon className="size-4" />}
-              </Button>
-              <Button
-                aria-label={t("end")}
-                className="rounded-full"
-                onClick={endSession}
-                size="icon"
-                type="button"
-                variant="destructive"
-              >
-                <PhoneOffIcon className="size-4" />
-              </Button>
-            </div>
+            <LiveVoiceControlsPanel
+              activeMicId={activeMicId}
+              activeOutputId={activeOutputId}
+              effectiveInterruptionMode={effectiveInterruptionMode}
+              effectiveTurnMode={effectiveTurnMode}
+              hasController={Boolean(controller)}
+              microphoneReady={microphoneReady}
+              muted={state.muted}
+              onBeginPushToTalk={() => controllerRef.current?.beginPushToTalk?.()}
+              onEndPushToTalk={() => controllerRef.current?.endPushToTalk?.()}
+              onEndSession={endSession}
+              onInterruptionModeChange={updateInterruptionMode}
+              onMicOpenChange={(isOpen) => {
+                if (isOpen) failedMicIdRef.current = null
+              }}
+              onSelectMicrophone={selectMicrophone}
+              onSelectOutputDevice={selectOutputDevice}
+              onToggleMute={toggleMute}
+              onTurnModeChange={updateTurnMode}
+              outputDevices={outputDevices}
+              pushToTalkActive={Boolean(state.pushToTalkActive)}
+              supportsPushToTalk={supportsPushToTalk}
+              switchingMic={switchingMic}
+              t={t}
+            />
           </div>
         </DialogContent>
       </Dialog>

@@ -132,7 +132,11 @@ export interface TelemetryEventCatalog {
   "voice.first-audio": {
     provider: string
     eouToAudioMs: number
-    eouToAudibleAudioMs?: number
+  }
+  "voice.first-audible-audio": {
+    provider: string
+    eouToAudioMs: number
+    eouToAudibleAudioMs: number
   }
   "voice.interrupted": { provider: string; playedMs: number }
   "voice.reconnect": {
@@ -293,6 +297,7 @@ export const TELEMETRY_EVENT_CATALOG: Readonly<
   "chat.list.filtered": { category: "chat" },
   "voice.connection.ready": { category: "chat" },
   "voice.first-audio": { category: "chat" },
+  "voice.first-audible-audio": { category: "chat" },
   "voice.interrupted": { category: "chat" },
   "voice.reconnect": { category: "chat" },
   "voice.tool.completed": { category: "chat" },

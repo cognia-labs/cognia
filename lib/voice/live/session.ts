@@ -44,7 +44,12 @@ import type {
   PreparedRealtimeSession,
 } from "./types"
 import { assertLiveVoicePayloadPiiSafe } from "./reducer"
-import type { LiveVoiceTurnMode } from "./turn-control"
+import {
+  buildLiveVoiceTurnDetection,
+  buildLiveVoiceTurnProviderOptions,
+  type LiveVoiceInterruptionMode,
+  type LiveVoiceTurnMode,
+} from "./turn-control"
 
 /** One deployment that passed every eligibility check, with its dial details resolved. */
 export interface LiveVoiceCandidate {
@@ -64,6 +69,8 @@ export interface BuildLiveVoiceSessionConfigOptions {
   resumptionHandle?: string
   /** `"push-to-talk"` disables server VAD so the user controls turn commit manually (PG3). */
   turnMode?: LiveVoiceTurnMode
+  /** Interruption policy (`immediate` | `confirm` | `off`) forwarded to VAD options (PG3). */
+  interruptionMode?: LiveVoiceInterruptionMode
 }
 
 /** Build the one config object shared by token minting and the socket update. */
@@ -73,8 +80,32 @@ export function buildLiveVoiceSessionConfig({
   tools,
   resumptionHandle,
   turnMode = "vad",
+  interruptionMode = "immediate",
 }: BuildLiveVoiceSessionConfigOptions): RealtimeSessionConfig {
   const { capabilities } = candidate
+  const provider = candidate.deployment.provider
+  const turnDetection = buildLiveVoiceTurnDetection({ provider, capabilities, turnMode })
+  const turnProviderOptions = buildLiveVoiceTurnProviderOptions({
+    provider,
+    capabilities,
+    turnMode,
+    interruptionMode,
+  })
+  const googleOptions =
+    provider === "google"
+      ? {
+          sessionResumption: resumptionHandle ? { handle: resumptionHandle } : {},
+          contextWindowCompression: {
+            triggerTokens: 25_600,
+            slidingWindow: { targetTokens: 12_800 },
+          },
+        }
+      : undefined
+  const providerOptions =
+    googleOptions || turnProviderOptions
+      ? { ...(googleOptions ?? {}), ...(turnProviderOptions ?? {}) }
+      : undefined
+
   return {
     ...(instructions ? { instructions } : {}),
     ...(candidate.voice ? { voice: candidate.voice } : {}),
@@ -83,24 +114,9 @@ export function buildLiveVoiceSessionConfig({
     outputAudioFormat: { type: "audio/pcm", rate: capabilities.outputSampleRate },
     ...(capabilities.supportsInputTranscript ? { inputAudioTranscription: {} } : {}),
     ...(capabilities.supportsOutputTranscript ? { outputAudioTranscription: {} } : {}),
-    turnDetection:
-      turnMode === "push-to-talk"
-        ? null
-        : capabilities.supportsServerVad
-          ? { type: candidate.deployment.provider === "openai" ? "semantic-vad" : "server-vad" }
-          : null,
+    turnDetection,
     ...(capabilities.supportsTools && tools?.length ? { tools } : {}),
-    ...(candidate.deployment.provider === "google"
-      ? {
-          providerOptions: {
-            sessionResumption: resumptionHandle ? { handle: resumptionHandle } : {},
-            contextWindowCompression: {
-              triggerTokens: 25_600,
-              slidingWindow: { targetTokens: 12_800 },
-            },
-          },
-        }
-      : {}),
+    ...(providerOptions ? { providerOptions } : {}),
   }
 }
 
@@ -295,6 +311,8 @@ export interface ResolveLiveVoiceSessionRequest {
   expiresAfterSeconds?: number
   /** Turn-taking mode (`"vad"` or `"push-to-talk"`) (PG3). */
   turnMode?: LiveVoiceTurnMode
+  /** Interruption policy (`"immediate"` | `"confirm"` | `"off"`) (PG3). */
+  interruptionMode?: LiveVoiceInterruptionMode
 }
 
 export interface ResolveLiveVoiceSessionDeps extends SelectLiveVoiceCandidatesDeps {
@@ -338,6 +356,7 @@ export async function resolveLiveVoiceSession(
         tools: request.tools,
         resumptionHandle: request.resumptionHandle,
         turnMode: request.turnMode,
+        interruptionMode: request.interruptionMode,
       })
       assertLiveVoicePayloadPiiSafe(sessionConfig)
       if (capabilities.transport === "native") {

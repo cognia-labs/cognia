@@ -12,6 +12,8 @@ jest.mock("@/stores/settings/settings-store", () => {
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import speechModule from "./module"
 import {
+  getLiveVoiceTurnControlPrefs,
+  setLiveVoiceTurnControlPrefs,
   setTtsAutoPlay,
   setTtsEnabled,
   setTtsPitch,
@@ -62,5 +64,19 @@ describe("speech settings", () => {
     expect(save()).toHaveBeenLastCalledWith({ ttsVolume: 1 })
     await setTtsVolume(-3)
     expect(save()).toHaveBeenLastCalledWith({ ttsVolume: 0 })
+  })
+
+  it("reads and persists live-voice turn-control prefs through the owned liveVoice key (PG3)", async () => {
+    expect(getLiveVoiceTurnControlPrefs()).toEqual({
+      turnMode: "vad",
+      interruptionMode: "immediate",
+    })
+    await setLiveVoiceTurnControlPrefs({ turnMode: "push-to-talk", interruptionMode: "confirm" })
+    expect(save()).toHaveBeenLastCalledWith({
+      liveVoice: expect.objectContaining({
+        turnMode: "push-to-talk",
+        interruptionMode: "confirm",
+      }),
+    })
   })
 })

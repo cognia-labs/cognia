@@ -1,10 +1,14 @@
 import {
   buildInterruptedReplyRecoveryPrompt,
+  buildLiveVoiceTurnDetection,
+  buildLiveVoiceTurnProviderOptions,
   DEFAULT_LIVE_VOICE_TURN_CONTROL,
   isBackchannelUtterance,
-  loadLiveVoiceTurnControlPrefs,
-  saveLiveVoiceTurnControlPrefs,
+  readLiveVoiceTurnControlPrefs,
+  resolveEffectiveTurnMode,
+  withLiveVoiceTurnControlPrefs,
 } from "./turn-control"
+import { getLiveVoiceCapabilities } from "./adapter-registry"
 
 describe("isBackchannelUtterance (PG3)", () => {
   it.each([
@@ -43,31 +47,95 @@ describe("buildInterruptedReplyRecoveryPrompt (PG3)", () => {
   })
 })
 
-describe("turn-control preference persistence (PG3)", () => {
-  it("falls back to defaults when storage is absent and round-trips when present", () => {
-    const store = new Map<string, string>()
-    const original = globalThis.localStorage
-    Object.defineProperty(globalThis, "localStorage", {
-      configurable: true,
-      value: {
-        getItem: (key: string) => store.get(key) ?? null,
-        setItem: (key: string, value: string) => {
-          store.set(key, value)
-        },
-      },
+describe("settings-backed turn-control preferences (PG3)", () => {
+  it("normalizes missing or unknown settings to defaults and merges patches cleanly", () => {
+    expect(readLiveVoiceTurnControlPrefs(undefined)).toEqual(DEFAULT_LIVE_VOICE_TURN_CONTROL)
+    expect(readLiveVoiceTurnControlPrefs({ turnMode: "unknown", interruptionMode: 123 })).toEqual(
+      DEFAULT_LIVE_VOICE_TURN_CONTROL
+    )
+
+    const merged = withLiveVoiceTurnControlPrefs(
+      { enabled: true, region: "global" },
+      { turnMode: "push-to-talk", interruptionMode: "confirm" }
+    )
+    expect(merged).toMatchObject({
+      enabled: true,
+      region: "global",
+      turnMode: "push-to-talk",
+      interruptionMode: "confirm",
     })
-    try {
-      expect(loadLiveVoiceTurnControlPrefs()).toEqual(DEFAULT_LIVE_VOICE_TURN_CONTROL)
-      saveLiveVoiceTurnControlPrefs({ turnMode: "push-to-talk", interruptionMode: "confirm" })
-      expect(loadLiveVoiceTurnControlPrefs()).toEqual({
+    expect(readLiveVoiceTurnControlPrefs(merged)).toEqual({
+      turnMode: "push-to-talk",
+      interruptionMode: "confirm",
+    })
+  })
+})
+
+describe("provider-aware turnDetection & interruption options (PG3)", () => {
+  it("emits { type: 'disabled' } for push-to-talk on supported providers and clamps unsupported ones to VAD", () => {
+    expect(
+      buildLiveVoiceTurnDetection({
+        provider: "openai",
+        capabilities: getLiveVoiceCapabilities("openai"),
         turnMode: "push-to-talk",
+      })
+    ).toEqual({ type: "disabled" })
+
+    expect(
+      buildLiveVoiceTurnDetection({
+        provider: "xai",
+        capabilities: getLiveVoiceCapabilities("xai"),
+        turnMode: "push-to-talk",
+      })
+    ).toEqual({ type: "disabled" })
+
+    // Doubao & Google do not support push-to-talk commit — clamp honestly to VAD.
+    expect(resolveEffectiveTurnMode("push-to-talk", getLiveVoiceCapabilities("doubao"))).toBe("vad")
+    expect(resolveEffectiveTurnMode("push-to-talk", getLiveVoiceCapabilities("google"))).toBe("vad")
+    expect(
+      buildLiveVoiceTurnDetection({
+        provider: "google",
+        capabilities: getLiveVoiceCapabilities("google"),
+        turnMode: "push-to-talk",
+      })
+    ).toEqual({ type: "server-vad" })
+  })
+
+  it("disables server auto-cancel for confirm/off on supported providers", () => {
+    expect(
+      buildLiveVoiceTurnProviderOptions({
+        provider: "openai",
+        capabilities: getLiveVoiceCapabilities("openai"),
+        turnMode: "vad",
         interruptionMode: "confirm",
       })
-    } finally {
-      Object.defineProperty(globalThis, "localStorage", {
-        configurable: true,
-        value: original,
+    ).toEqual({ interruptResponse: false })
+
+    expect(
+      buildLiveVoiceTurnProviderOptions({
+        provider: "baidu",
+        capabilities: getLiveVoiceCapabilities("baidu"),
+        turnMode: "vad",
+        interruptionMode: "off",
       })
-    }
+    ).toEqual({ interruptResponse: false })
+
+    expect(
+      buildLiveVoiceTurnProviderOptions({
+        provider: "google",
+        capabilities: getLiveVoiceCapabilities("google"),
+        turnMode: "vad",
+        interruptionMode: "off",
+      })
+    ).toEqual({ realtimeInputConfig: { activityHandling: "NO_INTERRUPTION" } })
+
+    expect(
+      buildLiveVoiceTurnProviderOptions({
+        provider: "openai",
+        capabilities: getLiveVoiceCapabilities("openai"),
+        turnMode: "vad",
+        interruptionMode: "immediate",
+      })
+    ).toBeUndefined()
   })
 })

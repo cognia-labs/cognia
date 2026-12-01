@@ -372,7 +372,9 @@ describe("session config", () => {
   })
 
   it("disables turn detection when the provider has no server VAD", async () => {
-    expect((await configFor({ supportsServerVad: false })).turnDetection).toBeNull()
+    expect((await configFor({ supportsServerVad: false })).turnDetection).toEqual({
+      type: "disabled",
+    })
   })
 
   it("omits transcription the provider cannot do", async () => {
@@ -2313,6 +2315,20 @@ describe("LiveVoiceController product feature gaps (PG1, PG3, PG4, PG5)", () => 
 
     expect(h.controller.getSnapshot().metrics?.lastFirstAudioMs).toBe(180)
     expect(h.controller.getSnapshot().metrics?.lastAudibleFirstAudioMs).toBe(250)
+    // Emit voice.first-audio once for delta arrival and voice.first-audible-audio once for audible start.
+    const firstAudioCalls = trackEventMock.mock.calls.filter(
+      ([name]) => name === "voice.first-audio"
+    )
+    const audibleCalls = trackEventMock.mock.calls.filter(
+      ([name]) => name === "voice.first-audible-audio"
+    )
+    expect(firstAudioCalls).toHaveLength(1)
+    expect(audibleCalls).toEqual([
+      [
+        "voice.first-audible-audio",
+        { provider: "openai", eouToAudioMs: 180, eouToAudibleAudioMs: 250 },
+      ],
+    ])
 
     h.emitServer(
       event({
@@ -2322,9 +2338,16 @@ describe("LiveVoiceController product feature gaps (PG1, PG3, PG4, PG5)", () => 
         usage: { inputTokens: 100, outputTokens: 40 },
       })
     )
+    h.emitServer(
+      event({
+        type: "session-usage",
+        usage: { seconds: 42 },
+      })
+    )
     expect(h.controller.getSnapshot().usage).toMatchObject({
       inputTokens: 100,
       outputTokens: 40,
+      seconds: 42,
       hasData: true,
     })
     expect(onUsage).toHaveBeenCalledWith(
@@ -2333,6 +2356,59 @@ describe("LiveVoiceController product feature gaps (PG1, PG3, PG4, PG5)", () => 
         mode: "increment",
       })
     )
+    expect(onUsage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        operationKey: "session:1",
+        mode: "snapshot",
+      })
+    )
+  })
+
+  it("clamps push-to-talk and suppresses mid-call session-update on providers without support (PG3)", async () => {
+    const h = harness({
+      session: session({
+        provider: "doubao",
+        capabilities: {
+          ...CAPABILITIES,
+          supportsPushToTalk: false,
+          supportsMidCallSessionUpdate: false,
+          supportsNonInterruptingVad: false,
+        },
+      }),
+      turnMode: "push-to-talk",
+    })
+    await h.controller.start()
+    await h.open()
+
+    expect(h.controller.getSnapshot().turnMode).toBe("vad")
+    const initialUpdates = h.transport.eventsOfType("session-update").length
+    h.controller.setTurnMode("push-to-talk")
+    h.controller.setInterruptionMode("confirm")
+    expect(h.controller.getSnapshot().turnMode).toBe("vad")
+    expect(h.transport.eventsOfType("session-update")).toHaveLength(initialUpdates)
+  })
+
+  it("sends session-update with interruptResponse: false when switching to confirm on OpenAI (PG3)", async () => {
+    const h = harness({
+      session: session({
+        capabilities: {
+          ...CAPABILITIES,
+          supportsMidCallSessionUpdate: true,
+          supportsNonInterruptingVad: true,
+        },
+      }),
+    })
+    await h.controller.start()
+    await h.open()
+
+    const before = h.transport.eventsOfType("session-update").length
+    h.controller.setInterruptionMode("confirm")
+    const updates = h.transport.eventsOfType("session-update")
+    expect(updates).toHaveLength(before + 1)
+    expect(updates.at(-1)).toMatchObject({
+      type: "session-update",
+      config: { providerOptions: { interruptResponse: false } },
+    })
   })
 
   it("pauses on app backgrounding, recovers on resume, and rebinds on Bluetooth route loss (PG5)", async () => {

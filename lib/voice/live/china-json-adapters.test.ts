@@ -119,9 +119,57 @@ it("suppresses Qwen input_audio_buffer.clear in server_vad mode and emits it in 
 
   qwen.serializeClientEvent({
     type: "session-update",
-    config: { turnDetection: null },
+    config: { turnDetection: { type: "disabled" } },
   })
   expect(qwen.serializeClientEvent({ type: "input-audio-clear" })).toEqual({
     type: "input_audio_buffer.clear",
+  })
+})
+
+it("honors interruptResponse: false on Baidu/Qwen and parses response.done usage (PG3, PG4)", () => {
+  const baidu = createBaiduLiveAdapter("audio-realtime-near")
+  const baiduConfig = baidu.buildSessionConfig({
+    turnDetection: { type: "server-vad" },
+    providerOptions: { interruptResponse: false },
+  }) as { turn_detection?: { interrupt_response?: boolean } }
+  expect(baiduConfig.turn_detection?.interrupt_response).toBe(false)
+
+  const baiduPtt = baidu.buildSessionConfig({
+    turnDetection: { type: "disabled" },
+  }) as { turn_detection?: unknown }
+  expect(baiduPtt.turn_detection).toBeNull()
+
+  const qwen = createQwenLiveAdapter("qwen-audio-3.1-realtime-plus")
+  const qwenConfig = qwen.buildSessionConfig({
+    turnDetection: { type: "server-vad" },
+    providerOptions: { interruptResponse: false },
+  }) as { turn_detection?: { interrupt_response?: boolean } }
+  expect(qwenConfig.turn_detection?.interrupt_response).toBe(false)
+
+  const parsed = qwen.parseServerEvent({
+    type: "response.done",
+    response: {
+      id: "resp-1",
+      status: "completed",
+      usage: {
+        input_tokens: 80,
+        output_tokens: 30,
+        input_token_details: { cached_tokens: 10, audio_tokens: 60, text_tokens: 20 },
+        output_token_details: { audio_tokens: 25, text_tokens: 5 },
+      },
+    },
+  })
+  expect(parsed).toMatchObject({
+    type: "response-done",
+    responseId: "resp-1",
+    usage: {
+      inputTokens: 80,
+      outputTokens: 30,
+      cachedInputTokens: 10,
+      inputAudioTokens: 60,
+      inputTextTokens: 20,
+      outputAudioTokens: 25,
+      outputTextTokens: 5,
+    },
   })
 })

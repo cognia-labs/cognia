@@ -49,15 +49,21 @@ const TRANSCRIPT_HEADER =
   "Continue it naturally in speech. Do not read this transcript aloud."
 
 /** Concatenate a message's text parts. Non-text parts are intentionally lost. */
-function textOf(message: LiveVoiceContextMessage): string {
-  let out = ""
+export function extractLiveVoiceMessageText(
+  message: LiveVoiceContextMessage,
+  separator = " "
+): string {
+  const chunks: string[] = []
   for (const part of message.parts ?? []) {
     if (part && typeof part === "object" && (part as { type?: unknown }).type === "text") {
       const text = (part as { text?: unknown }).text
-      if (typeof text === "string") out += (out ? " " : "") + text
+      if (typeof text === "string") {
+        const trimmed = separator === "\n" ? text.trim() : text
+        if (trimmed) chunks.push(trimmed)
+      }
     }
   }
-  return out
+  return chunks.join(separator).trim()
 }
 
 function speakerLabel(role: string): string | null {
@@ -96,7 +102,7 @@ export function buildLiveVoiceContextResult<T extends LiveVoiceContextMessage>(
     const label = speakerLabel(message?.role ?? "")
     if (!label) continue
 
-    const screened = screenLiveVoiceText(textOf(message))
+    const screened = screenLiveVoiceText(extractLiveVoiceMessageText(message))
     if (!screened) continue
 
     if (entries.length >= limits.turnLimit) {

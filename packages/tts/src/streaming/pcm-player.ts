@@ -15,6 +15,8 @@ export interface PcmPlayerOptions {
   sampleRate?: number
   /** 0..1 output gain. */
   volume?: number
+  /** Optional output sink device id passed to `AudioContext.setSinkId` when supported (PG5). */
+  sinkId?: string
   /** Injectable AudioContext factory (tests pass a fake). */
   audioContextFactory?: () => AudioContextLike
   onProgress?: (progress: number) => void
@@ -47,6 +49,7 @@ export interface AudioContextLike {
   suspend(): Promise<void>
   resume(): Promise<void>
   close(): Promise<void>
+  setSinkId?(sinkId: string): Promise<void>
 }
 
 export interface AudioNodeLike {
@@ -113,6 +116,7 @@ export class PcmPlayer {
   private ctx: AudioContextLike | null = null
   private gain: GainNodeLike | null = null
   private readonly volume: number
+  private sinkId: string | undefined
   private readonly factory: () => AudioContextLike
   private resumeInFlight: Promise<void> | null = null
   private audibleStartEmitted = false
@@ -134,6 +138,7 @@ export class PcmPlayer {
   constructor(options: PcmPlayerOptions = {}) {
     this.sampleRate = options.sampleRate ?? 24000
     this.volume = Math.max(0, Math.min(1, options.volume ?? 1))
+    this.sinkId = options.sinkId
     this.onProgress = options.onProgress
     this.onEnded = options.onEnded
     this.onAudibleStart = options.onAudibleStart
@@ -151,6 +156,14 @@ export class PcmPlayer {
     if (this.state === "ended") return
     const ctx = this.ensureContext()
     await this.resumeIfNeeded(ctx)
+  }
+
+  /** Switch the output sink when the browser/WebView exposes `AudioContext.setSinkId` (PG5). */
+  async setSinkId(sinkId: string | undefined): Promise<void> {
+    this.sinkId = sinkId
+    if (this.ctx?.setSinkId) {
+      await this.ctx.setSinkId(sinkId ?? "")
+    }
   }
 
   /** Queue one PCM16 delta for playback. Lazily opens the audio context. */
@@ -295,6 +308,9 @@ export class PcmPlayer {
       this.gain.gain.value = this.volume
       this.gain.connect(this.ctx.destination)
       this.nextStartTime = this.ctx.currentTime
+      if (this.sinkId && this.ctx.setSinkId) {
+        void this.ctx.setSinkId(this.sinkId).catch(() => undefined)
+      }
       if (this.state !== "paused") void this.resumeIfNeeded(this.ctx)
     }
     return this.ctx

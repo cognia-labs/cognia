@@ -101,9 +101,63 @@ describe("createLiveVoiceAudioLifecycleMonitor (PG5)", () => {
       activeDeviceLost: true,
       routeLabel: "Built-in Mic",
       deviceIds: ["default"],
+      activeOutputDeviceLost: false,
+      outputRouteLabel: undefined,
+      outputDeviceIds: [],
     })
 
     monitor.dispose()
     expect(removeEventListener).toHaveBeenCalledWith("devicechange", expect.any(Function))
+  })
+
+  it("monitors audiooutput route changes and detects lost output sinks", async () => {
+    const holder: { deviceChangeHandler: (() => void) | null } = { deviceChangeHandler: null }
+    let currentDevices = [
+      { kind: "audioinput", deviceId: "default", label: "Built-in Mic" },
+      { kind: "audiooutput", deviceId: "default", label: "MacBook Speakers" },
+      { kind: "audiooutput", deviceId: "bt-out-1", label: "AirPods Output" },
+    ]
+    const onRouteChanged = jest.fn()
+
+    const monitor = createLiveVoiceAudioLifecycleMonitor({
+      getSelectedDeviceId: () => "default",
+      getSelectedOutputDeviceId: () => "bt-out-1",
+      onBackgrounded: jest.fn(),
+      onForegrounded: jest.fn(),
+      onRouteChanged,
+      subscribeAppStateChange: async () => () => {},
+      mediaDevices: {
+        addEventListener: (_type, cb) => {
+          holder.deviceChangeHandler = cb
+        },
+        removeEventListener: jest.fn(),
+        enumerateDevices: async () => currentDevices,
+      },
+    })
+
+    monitor.start()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(onRouteChanged).not.toHaveBeenCalled()
+
+    // Output sink disconnects while mic remains
+    currentDevices = [
+      { kind: "audioinput", deviceId: "default", label: "Built-in Mic" },
+      { kind: "audiooutput", deviceId: "default", label: "MacBook Speakers" },
+    ]
+    holder.deviceChangeHandler?.()
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(onRouteChanged).toHaveBeenCalledWith({
+      activeDeviceLost: false,
+      routeLabel: "Built-in Mic",
+      deviceIds: ["default"],
+      activeOutputDeviceLost: true,
+      outputRouteLabel: "MacBook Speakers",
+      outputDeviceIds: ["default"],
+    })
+
+    monitor.dispose()
   })
 })

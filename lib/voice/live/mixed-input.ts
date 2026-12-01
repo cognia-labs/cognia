@@ -10,6 +10,7 @@
 import type { UIMessage } from "ai"
 import { prepareOwnerHistory } from "@/lib/execution/personal-visibility"
 import { loadPort } from "@/lib/modules/ports"
+import { extractLiveVoiceMessageText } from "./context"
 import { screenLiveVoiceText } from "./reducer"
 
 export interface LiveVoiceQuotableMessage {
@@ -33,23 +34,6 @@ export interface LoadQuotableMessagesDeps {
   limit?: number
 }
 
-function extractMessageText(message: UIMessage): string {
-  const parts = Array.isArray(message.parts) ? message.parts : []
-  const chunks: string[] = []
-  for (const part of parts) {
-    if (
-      part &&
-      typeof part === "object" &&
-      (part as { type?: unknown }).type === "text" &&
-      typeof (part as { text?: unknown }).text === "string"
-    ) {
-      const t = ((part as { text: string }).text ?? "").trim()
-      if (t) chunks.push(t)
-    }
-  }
-  return chunks.join("\n").trim()
-}
-
 /**
  * Load recent quotable messages from `sessionId` after applying owner personal
  * visibility withholding and PII screening (PG1).
@@ -71,7 +55,7 @@ export async function loadQuotableSessionMessages(
   const out: LiveVoiceQuotableMessage[] = []
   for (const message of visible.messages) {
     if (message.role !== "user" && message.role !== "assistant") continue
-    const raw = extractMessageText(message as UIMessage)
+    const raw = extractLiveVoiceMessageText(message as UIMessage, "\n")
     if (!raw || raw.startsWith("[Withheld:")) continue
     const screened = screenLiveVoiceText(raw)
     if (!screened) continue

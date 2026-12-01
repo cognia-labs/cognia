@@ -25,6 +25,8 @@ export interface LiveVoicePlaybackOptions {
   sampleRate: number
   /** 0..1 output gain. */
   volume?: number
+  /** Optional output sink device id for `AudioContext.setSinkId` routing (PG5). */
+  outputDeviceId?: string
   /** Injectable AudioContext factory (tests pass a fake). */
   audioContextFactory?: () => AudioContextLike
   /** Reports a delta that could not be decoded; playback continues. */
@@ -44,6 +46,7 @@ export class LiveVoicePlayback {
     this.player = new PcmPlayer({
       sampleRate: options.sampleRate,
       volume: options.volume,
+      sinkId: options.outputDeviceId,
       audioContextFactory: options.audioContextFactory,
       keepAlive: true,
       onAudibleStart: options.onAudibleStart,
@@ -65,6 +68,11 @@ export class LiveVoicePlayback {
   /** Resume suspended output after a false interruption or foreground return (PG3, PG5). */
   resume(): void {
     this.player.resume()
+  }
+
+  /** Route playback to a chosen audio output device when supported by the host WebView (PG5). */
+  setOutputDevice(deviceId: string | undefined): Promise<void> {
+    return this.player.setSinkId(deviceId)
   }
 
   /**

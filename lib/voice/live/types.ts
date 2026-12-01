@@ -65,6 +65,12 @@ export interface LiveVoiceCapabilities {
   supportsContextSeed?: boolean
   /** Whether the provider wire protocol accepts mid-call client text messages (defaults to true) (PG1). */
   supportsTextInput?: boolean
+  /** Whether the provider supports manual push-to-talk (`turn_detection: null` + commit/response-create, defaults to true) (PG3). */
+  supportsPushToTalk?: boolean
+  /** Whether the provider accepts mid-call `session-update` messages without resetting or closing the socket (defaults to true) (PG3). */
+  supportsMidCallSessionUpdate?: boolean
+  /** Whether the provider can keep generating on server VAD speech-start (`interrupt_response: false` / `NO_INTERRUPTION`) (PG3). */
+  supportsNonInterruptingVad?: boolean
   supportsServerVad: boolean
   supportsBargeIn: boolean
   supportsInputTranscript: boolean

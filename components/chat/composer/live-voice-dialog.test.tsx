@@ -12,6 +12,7 @@ const startMock = jest.fn()
 const stopMock = jest.fn()
 const muteMock = jest.fn()
 const setDeviceMock = jest.fn()
+const setOutputDeviceMock = jest.fn()
 const retryMock = jest.fn()
 const setTurnModeMock = jest.fn()
 const beginPushToTalkMock = jest.fn()
@@ -21,6 +22,8 @@ const resumeInterruptedReplyMock = jest.fn()
 const dismissInterruptedReplyMock = jest.fn()
 const sendTextMessageMock = jest.fn()
 const resumeFromLifecycleMock = jest.fn()
+const setTurnControlPrefsMock = jest.fn()
+const cancelSessionStreamMock = jest.fn()
 const waitUntilReadyMock = jest.fn()
 const waitUntilFirstAudioFrameMock = jest.fn()
 const resolveSessionMock = jest.fn()
@@ -107,6 +110,7 @@ jest.mock("@/lib/voice/live/controller", () => ({
     stop: stopMock,
     setMuted: muteMock,
     setDevice: setDeviceMock,
+    setOutputDevice: setOutputDeviceMock,
     retry: retryMock,
     setTurnMode: setTurnModeMock,
     beginPushToTalk: beginPushToTalkMock,
@@ -227,6 +231,11 @@ jest.mock("@/lib/speech/settings", () => ({
       },
     }),
   speechSettingsView: { update: (patch: unknown) => saveSettingsMock(patch) },
+  getLiveVoiceTurnControlPrefs: () => ({
+    turnMode: "vad" as const,
+    interruptionMode: "immediate" as const,
+  }),
+  setLiveVoiceTurnControlPrefs: (patch: unknown) => setTurnControlPrefsMock(patch),
 }))
 
 jest.mock("@/lib/speech/provider-keys", () => ({
@@ -276,10 +285,15 @@ const RESOLVED = {
   voice: "marin",
 }
 
-function renderDialog(props: { onUserTranscript?: (text: string) => void } = {}) {
+function renderDialog(
+  props: {
+    onUserTranscript?: (text: string) => void
+    onCancelSessionStream?: (sessionId: string) => void
+  } = {}
+) {
   return render(
     <TooltipProvider>
-      <LiveVoiceDialog {...props} />
+      <LiveVoiceDialog onCancelSessionStream={cancelSessionStreamMock} {...props} />
     </TooltipProvider>
   )
 }
@@ -293,6 +307,9 @@ beforeEach(() => {
   startMock.mockResolvedValue(undefined)
   stopMock.mockResolvedValue(undefined)
   setDeviceMock.mockResolvedValue(undefined)
+  setOutputDeviceMock.mockResolvedValue(undefined)
+  setTurnControlPrefsMock.mockResolvedValue({ turnMode: "vad", interruptionMode: "immediate" })
+  cancelSessionStreamMock.mockResolvedValue(undefined)
   sendTextMessageMock.mockReturnValue(true)
   resumeInterruptedReplyMock.mockReturnValue(true)
   listSessionVoiceDelegationsMock.mockResolvedValue([])
@@ -383,11 +400,11 @@ describe("LiveVoiceDialog — starting a session", () => {
   })
 
   it.each(["streaming", "awaiting_approval"] as const)(
-    "disables live voice while text chat is %s",
+    "keeps live voice available concurrently while text chat is %s (PG1)",
     (status) => {
       currentChatStatus = status
       renderDialog()
-      expect(screen.getByLabelText("startLive")).toBeDisabled()
+      expect(screen.getByLabelText("startLive")).not.toBeDisabled()
     }
   )
 
@@ -1565,10 +1582,11 @@ describe("LiveVoiceDialog — audit regressions (LV1, LV2, AV12, AV18, AV21, AV2
     // Switch to push-to-talk and press/release hold button
     await user.click(screen.getByRole("button", { name: "turnControl.pushToTalk" }))
     expect(setTurnModeMock).toHaveBeenCalledWith("push-to-talk")
+    expect(setTurnControlPrefsMock).toHaveBeenCalledWith({ turnMode: "push-to-talk" })
     const ptt = screen.getByTestId("live-voice-ptt-button")
-    fireEvent.pointerDown(ptt)
+    await user.pointer([{ target: ptt, keys: "[MouseLeft>]" }])
     expect(beginPushToTalkMock).toHaveBeenCalledTimes(1)
-    fireEvent.pointerUp(ptt)
+    await user.pointer([{ target: ptt, keys: "[/MouseLeft]" }])
     expect(endPushToTalkMock).toHaveBeenCalledTimes(1)
 
     // Interrupted reply recovery action
@@ -1601,9 +1619,67 @@ describe("LiveVoiceDialog — audit regressions (LV1, LV2, AV12, AV18, AV21, AV2
     await user.click(screen.getByRole("button", { name: "delegation.cancelTask" }))
     await waitFor(() =>
       expect(cancelVoiceDelegationMock).toHaveBeenCalledWith(
-        "execution:delegation:voice:chat-1:c1:deadbeef"
+        "execution:delegation:voice:chat-1:c1:deadbeef",
+        expect.objectContaining({
+          sessionId: "chat-1",
+          onAbortSessionStream: expect.any(Function),
+        })
       )
     )
+    const cancelOptions = cancelVoiceDelegationMock.mock.calls[0][1] as {
+      onAbortSessionStream?: () => void
+    }
+    cancelOptions.onAbortSessionStream?.()
+    expect(cancelSessionStreamMock).toHaveBeenCalledTimes(1)
     expect(stopMock).not.toHaveBeenCalled()
+  })
+
+  it("minimizes an active call to a non-blocking docked bar without ending the call (PG1, PG2)", async () => {
+    const user = userEvent.setup()
+    renderDialog()
+
+    await user.click(screen.getByLabelText("startLive"))
+    act(() => publish({ phase: "listening" }))
+
+    await user.click(screen.getByLabelText("minimize"))
+    expect(stopMock).not.toHaveBeenCalled()
+    expect(screen.getByTestId("live-voice-docked-bar")).toBeInTheDocument()
+
+    await user.click(screen.getByLabelText("expand"))
+    expect(screen.queryByTestId("live-voice-docked-bar")).not.toBeInTheDocument()
+    expect(screen.getByRole("dialog")).toBeInTheDocument()
+  })
+
+  it("shows pre-call provider disclosure before connecting and passes updated turn prefs on reconnect (PG3, PG4)", async () => {
+    const user = userEvent.setup()
+    renderDialog()
+
+    // Hover trigger before call starts -> pre-call transparency hint
+    await user.hover(screen.getByLabelText("startLive"))
+    expect(await screen.findByText("preCallHint")).toBeInTheDocument()
+
+    await user.click(screen.getByLabelText("startLive"))
+    act(() => publish({ phase: "listening" }))
+
+    // Change turn control mid-call
+    await user.click(screen.getByRole("button", { name: "turnControl.interruptionConfirm" }))
+    await user.click(screen.getByRole("button", { name: "turnControl.pushToTalk" }))
+
+    const { createLiveVoiceController } = jest.requireMock("@/lib/voice/live/controller") as {
+      createLiveVoiceController: jest.Mock
+    }
+    const lastOptions = createLiveVoiceController.mock.calls.at(-1)?.[0] as {
+      reconnectSession: (input: { resumptionHandle?: string }) => Promise<unknown>
+    }
+    resolveSessionMock.mockClear()
+    await lastOptions.reconnectSession({ resumptionHandle: "h-1" })
+
+    expect(resolveSessionMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        resumptionHandle: "h-1",
+        turnMode: "push-to-talk",
+        interruptionMode: "confirm",
+      })
+    )
   })
 })

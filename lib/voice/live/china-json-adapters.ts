@@ -3,6 +3,7 @@ import type {
   Experimental_RealtimeModelV4ClientEvent as ClientEvent,
   Experimental_RealtimeModelV4ServerEvent as ServerEvent,
   Experimental_RealtimeModelV4SessionConfig as SessionConfig,
+  Experimental_RealtimeModelV4Usage as RealtimeUsage,
 } from "@ai-sdk/provider"
 
 type JsonRecord = Record<string, unknown>
@@ -27,19 +28,71 @@ function ids(event: JsonRecord): { responseId: string; itemId: string } {
   }
 }
 
+function numberField(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined
+}
+
+function parseUsage(rawUsage: unknown): RealtimeUsage | undefined {
+  if (!rawUsage || typeof rawUsage !== "object" || Array.isArray(rawUsage)) return undefined
+  const u = rawUsage as JsonRecord
+  const inputDetails =
+    u.input_token_details && typeof u.input_token_details === "object"
+      ? (u.input_token_details as JsonRecord)
+      : undefined
+  const outputDetails =
+    u.output_token_details && typeof u.output_token_details === "object"
+      ? (u.output_token_details as JsonRecord)
+      : undefined
+  const usage: RealtimeUsage = {
+    ...(numberField(u.input_tokens) !== undefined
+      ? { inputTokens: numberField(u.input_tokens) }
+      : {}),
+    ...(numberField(u.output_tokens) !== undefined
+      ? { outputTokens: numberField(u.output_tokens) }
+      : {}),
+    ...(numberField(inputDetails?.cached_tokens) !== undefined
+      ? { cachedInputTokens: numberField(inputDetails?.cached_tokens) }
+      : {}),
+    ...(numberField(inputDetails?.audio_tokens) !== undefined
+      ? { inputAudioTokens: numberField(inputDetails?.audio_tokens) }
+      : {}),
+    ...(numberField(inputDetails?.text_tokens) !== undefined
+      ? { inputTextTokens: numberField(inputDetails?.text_tokens) }
+      : {}),
+    ...(numberField(outputDetails?.audio_tokens) !== undefined
+      ? { outputAudioTokens: numberField(outputDetails?.audio_tokens) }
+      : {}),
+    ...(numberField(outputDetails?.text_tokens) !== undefined
+      ? { outputTextTokens: numberField(outputDetails?.text_tokens) }
+      : {}),
+  }
+  return Object.keys(usage).length > 0 ? usage : undefined
+}
+
 function buildSessionConfig(provider: "qwen" | "baidu", config: SessionConfig): JsonRecord {
   const isQwen = provider === "qwen"
+  const interruptResponse =
+    typeof config.providerOptions?.interruptResponse === "boolean"
+      ? config.providerOptions.interruptResponse
+      : undefined
   const turnDetection =
     config.turnDetection === undefined
       ? undefined
-      : config.turnDetection === null
+      : config.turnDetection === null || config.turnDetection.type === "disabled"
         ? null
         : {
             type:
               config.turnDetection.type === "semantic-vad"
                 ? "server_vad"
                 : config.turnDetection.type.replaceAll("-", "_"),
-            ...(isQwen ? {} : { create_response: true, interrupt_response: true }),
+            ...(isQwen
+              ? interruptResponse !== undefined
+                ? { interrupt_response: interruptResponse }
+                : {}
+              : {
+                  create_response: true,
+                  interrupt_response: interruptResponse ?? true,
+                }),
           }
   return {
     modalities: isQwen ? ["audio", "text"] : ["text", "audio"],
@@ -141,13 +194,17 @@ function parse(raw: unknown): ServerEvent | ServerEvent[] {
       }
     case "response.created":
       return { type: "response-created", responseId, raw }
-    case "response.done":
+    case "response.done": {
+      const response = record(event.response ?? {})
+      const usage = parseUsage(response.usage)
       return {
         type: "response-done",
         responseId,
-        status: stringField(record(event.response ?? {}).status, "completed"),
+        status: stringField(response.status, "completed"),
+        ...(usage ? { usage } : {}),
         raw,
       }
+    }
     case "response.audio.delta":
       return { type: "audio-delta", responseId, itemId, delta: stringField(event.delta), raw }
     case "response.audio.done":
@@ -232,7 +289,8 @@ function createJsonAdapter(provider: "qwen" | "baidu", modelId: string): Realtim
     serializeClientEvent: (event) => {
       if (provider === "qwen") {
         if (event.type === "session-update") {
-          qwenAutoVadActive = event.config.turnDetection !== null
+          qwenAutoVadActive =
+            event.config.turnDetection !== null && event.config.turnDetection?.type !== "disabled"
         } else if (event.type === "input-audio-clear" && qwenAutoVadActive) {
           return null
         }
