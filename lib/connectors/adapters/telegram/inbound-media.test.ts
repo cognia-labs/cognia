@@ -80,6 +80,12 @@ describe("mimeFromFilePath", () => {
     expect(mimeFromFilePath("a/b.webp")).toBe("image/webp")
   })
 
+  it("resolves audio extensions for Telegram voice notes", () => {
+    expect(mimeFromFilePath("voice/file_9.oga")).toBe("audio/ogg")
+    expect(mimeFromFilePath("voice/file_9.mp3")).toBe("audio/mpeg")
+    expect(mimeFromFilePath("voice/file_9.m4a")).toBe("audio/mp4")
+  })
+
   it("is undefined for anything it cannot name", () => {
     expect(mimeFromFilePath("documents/file_2.bin")).toBeUndefined()
     expect(mimeFromFilePath(undefined)).toBeUndefined()
@@ -220,6 +226,32 @@ describe("enrichTelegramInboundMedia", () => {
     await enrichTelegramInboundMedia(event([doc("clip.mp4")]), d)
 
     expect(extractDocText).not.toHaveBeenCalled()
+  })
+
+  it("downloads and caches a Telegram voice note via getFile", async () => {
+    const d = deps({
+      httpRequest: jest.fn().mockResolvedValue({
+        status: 200,
+        headers: {},
+        body: JSON.stringify({ ok: true, result: { file_path: "voice/file_9.oga" } }),
+      }),
+    })
+    d.readAttachment.mockResolvedValueOnce(null).mockResolvedValueOnce("T2dnUw==")
+    const e = event([{ type: "voice", url: `${TELEGRAM_FILE_SCHEME}AwACvoice` }])
+
+    await enrichTelegramInboundMedia(e, d)
+
+    expect(d.fetchAttachment).toHaveBeenCalledWith(
+      "tg-1",
+      "telegram:AwACvoice",
+      "https://api.telegram.org/file/botTOKEN/voice/file_9.oga",
+      undefined
+    )
+    expect(e.segments[0]).toMatchObject({
+      type: "voice",
+      dataBase64: "T2dnUw==",
+      mimeType: "audio/ogg",
+    })
   })
 
   it("is inert off-desktop, where the attachment commands do not exist", async () => {

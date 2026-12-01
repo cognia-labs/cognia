@@ -342,4 +342,20 @@ describe("enrichLarkInboundMedia — guards & best-effort", () => {
     ).resolves.toBeUndefined()
     expect((event.segments[0] as Extract<MessageSegment, { type: "file" }>).ocrText).toBeUndefined()
   })
+
+  it("caches untexted voice segments through plan.voice with auth header (PG6)", async () => {
+    const seg: MessageSegment = { type: "voice", url: "file_v3_audio_1" }
+    const event = makeEvent([seg])
+    const deps = baseDeps()
+
+    await enrichLarkInboundMedia(event, deps)
+
+    expect(deps.fetchAttachment).toHaveBeenCalledWith(
+      "lark-1",
+      "lark:om_msg_1:file_v3_audio_1",
+      "https://open.feishu.cn/open-apis/im/v1/messages/om_msg_1/resources/file_v3_audio_1?type=file",
+      { Authorization: "Bearer tat_123" }
+    )
+    expect((event.segments[0] as MessageSegment & { dataBase64?: string }).dataBase64).toBe("QUJD")
+  })
 })

@@ -120,6 +120,21 @@ describe("enrichQQInboundMedia", () => {
     expect((e.segments[0] as { dataBase64?: string }).dataBase64).toBeUndefined()
   })
 
+  it("caches a voice message from QQ's media CDN for inbound transcription", async () => {
+    const d = deps()
+    const voiceUrl = "https://multimedia.nt.qq.com.cn/voice/note.silk?rkey=1"
+    const e = event([{ type: "voice", url: voiceUrl }])
+
+    await enrichQQInboundMedia(e, d)
+
+    expect(d._fetch).toHaveBeenCalledWith("qq-1", "qq:/voice/note.silk", voiceUrl, undefined)
+    expect(e.segments[0]).toMatchObject({
+      type: "voice",
+      dataBase64: "QUJD",
+      mimeType: "audio/silk",
+    })
+  })
+
   it("is inert off-desktop, where the attachment commands do not exist", async () => {
     const d = deps()
     await enrichQQInboundMedia(event([image()]), { ...d, enabled: false })

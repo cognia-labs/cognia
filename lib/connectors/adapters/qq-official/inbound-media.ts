@@ -49,6 +49,11 @@ export async function enrichQQInboundMedia(
       ref: (seg: EnrichableSegment) =>
         isQQMediaUrl(seg.url) ? stableMediaRef("qq", seg.url) : undefined,
       source: (seg: EnrichableSegment) => ({ url: seg.url }),
+      voice: {
+        ref: (seg) => (isQQMediaUrl(seg.url) ? stableMediaRef("qq", seg.url) : undefined),
+        source: (seg) => ({ url: seg.url }),
+        defaultMime: "audio/silk",
+      },
       extractLabel: "qq-inbound",
     },
     deps

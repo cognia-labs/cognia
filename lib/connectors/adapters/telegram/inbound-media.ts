@@ -61,6 +61,17 @@ export function mimeFromFilePath(filePath: string | undefined): string | undefin
       return "image/gif"
     case "webp":
       return "image/webp"
+    case "oga":
+    case "ogg":
+      return "audio/ogg"
+    case "opus":
+      return "audio/opus"
+    case "mp3":
+      return "audio/mpeg"
+    case "m4a":
+      return "audio/mp4"
+    case "wav":
+      return "audio/wav"
     default:
       return undefined
   }
@@ -116,6 +127,24 @@ export async function enrichTelegramInboundMedia(
       },
       // Telegram photos are JPEG; the generic fallback is PNG.
       defaultImageMime: "image/jpeg",
+      voice: {
+        ref: (seg) => {
+          const fileId = fileIdFromUrl(seg.url)
+          return fileId ? `telegram:${fileId}` : undefined
+        },
+        source: async (seg): Promise<InboundMediaSource | undefined> => {
+          const fileId = fileIdFromUrl(seg.url)
+          if (!fileId) return undefined
+          const resolved = await token()
+          const filePath = await resolveFilePath(resolved, fileId, httpRequest)
+          if (!filePath) return undefined
+          return {
+            url: `${TELEGRAM_API_BASE}/file/bot${resolved}/${filePath}`,
+            mimeType: mimeFromFilePath(filePath),
+          }
+        },
+        defaultMime: "audio/ogg",
+      },
       extractLabel: "telegram-inbound",
     },
     deps

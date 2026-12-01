@@ -21,6 +21,7 @@
  */
 
 import { withTimeout } from "@cognia/primitives/with-timeout"
+import { buildProviderOperationProfile } from "@cognia/provider-core/operations/capability-matrix"
 import { isLocalProviderName } from "@cognia/provider-types/local-provider"
 import { builtInTranscriptionModels } from "@cognia/provider-types/transcription-models"
 
@@ -35,7 +36,8 @@ import {
 } from "@/lib/audio/transcode"
 import type { MediaModelPolicy } from "@/lib/db/connector-types"
 import { recordSurfaceUsage, swallowUsageWrite } from "@/lib/db/session-usage"
-import type { MessageSegment } from "@/types/connectors/segment"
+import { decodeBase64 } from "@/lib/share/encoding"
+import { segmentsToPlainText, type MessageSegment } from "@/types/connectors/segment"
 
 import { appendAudit } from "./audit"
 
@@ -54,15 +56,11 @@ export interface ExtractedVoicePayload {
   mimeType: string
 }
 
-function decodeBase64ToBytes(b64: string): Uint8Array | null {
+const DEFAULT_LOCAL_TRANSCRIPTION_MODEL = "whisper-1"
+
+function safeDecodeBase64(b64: string): Uint8Array | null {
   try {
-    if (typeof Buffer !== "undefined") {
-      return new Uint8Array(Buffer.from(b64, "base64"))
-    }
-    const binary = atob(b64)
-    const bytes = new Uint8Array(binary.length)
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
-    return bytes
+    return decodeBase64(b64)
   } catch {
     return null
   }
@@ -75,7 +73,7 @@ export function extractInlineVoicePayload(seg: MessageSegment): ExtractedVoicePa
 
   const voice = seg as InboundVoiceSegment
   if (typeof voice.dataBase64 === "string" && voice.dataBase64.length > 0) {
-    const bytes = decodeBase64ToBytes(voice.dataBase64)
+    const bytes = safeDecodeBase64(voice.dataBase64)
     if (!bytes || bytes.length === 0 || bytes.length > MAX_INBOUND_VOICE_BYTES) return null
     return {
       bytes,
@@ -86,7 +84,7 @@ export function extractInlineVoicePayload(seg: MessageSegment): ExtractedVoicePa
   if (typeof voice.url === "string" && voice.url.startsWith("data:")) {
     const match = DATA_URL_RE.exec(voice.url)
     if (!match || !match[2]) return null
-    const bytes = decodeBase64ToBytes(match[3])
+    const bytes = safeDecodeBase64(match[3])
     if (!bytes || bytes.length === 0 || bytes.length > MAX_INBOUND_VOICE_BYTES) return null
     return {
       bytes,
@@ -123,8 +121,9 @@ function isLocalProvider(providerId: string): boolean {
 export function resolveInboundVoiceTranscriptionTarget(options: {
   mediaModelPolicy: MediaModelPolicy
   preferredProviderId?: string
+  preferredModelId?: string
   grantedProviders?: readonly string[]
-  fallbackCloudProviders?: readonly string[]
+  localDefaultModelId?: string
 }): InboundVoiceTranscriptionTarget | null {
   const candidates: string[] = []
   const addCandidate = (id: string | undefined) => {
@@ -134,13 +133,13 @@ export function resolveInboundVoiceTranscriptionTarget(options: {
 
   addCandidate(options.preferredProviderId)
   for (const provider of options.grantedProviders ?? []) addCandidate(provider)
-  for (const provider of options.fallbackCloudProviders ?? []) addCandidate(provider)
 
   const allowCloud = options.mediaModelPolicy === "allow_cloud_binary"
   const grantedSet =
     options.grantedProviders && options.grantedProviders.length > 0
       ? new Set(options.grantedProviders)
       : null
+  const preferredModel = options.preferredModelId?.trim() || undefined
 
   for (const providerId of candidates) {
     const local = isLocalProvider(providerId)
@@ -148,9 +147,26 @@ export function resolveInboundVoiceTranscriptionTarget(options: {
       if (!allowCloud) continue
       if (grantedSet && !grantedSet.has(providerId)) continue
     }
+    const cell = buildProviderOperationProfile({ providerId }).cells.find(
+      (candidate) => candidate.operationId === "transcription.create"
+    )
+    if (cell?.support === "unsupported") continue
+
     const models = builtInTranscriptionModels(providerId)
-    if (models && models.length > 0) {
-      return { providerId, modelId: models[0], isLocal: local }
+    if (models !== null) {
+      if (models.length === 0) continue
+      const chosen = preferredModel && models.includes(preferredModel) ? preferredModel : models[0]
+      return { providerId, modelId: chosen, isLocal: local }
+    }
+
+    // `builtInTranscriptionModels` returns `null` for local engines, Azure, and
+    // custom deployments that name their own models. Honour configured model ids
+    // (and fall back to a sensible OpenAI-compatible local Whisper id for local providers).
+    const modelId =
+      (providerId === options.preferredProviderId?.trim() ? preferredModel : undefined) ??
+      (local ? options.localDefaultModelId?.trim() || DEFAULT_LOCAL_TRANSCRIPTION_MODEL : undefined)
+    if (modelId) {
+      return { providerId, modelId, isLocal: local }
     }
   }
 
@@ -174,19 +190,21 @@ export interface InboundVoiceTranscriptionDeps {
 
 /**
  * Mutate untexted inbound voice segments in place, attaching `transcript` when
- * transcription succeeds. Never throws and never leaks bytes past the policy gate.
+ * transcription succeeds. Returns `true` when at least one segment gained a
+ * transcript. Never throws and never leaks bytes past the policy gate.
  */
 export async function maybeTranscribeInboundVoiceSegments(
   segments: MessageSegment[],
   deps: InboundVoiceTranscriptionDeps
-): Promise<void> {
+): Promise<boolean> {
   const target = deps.target
-  if (!target) return
-  if (!target.isLocal && deps.mediaModelPolicy !== "allow_cloud_binary") return
+  if (!target) return false
+  if (!target.isLocal && deps.mediaModelPolicy !== "allow_cloud_binary") return false
 
   const transcode = deps.transcode ?? transcodeAudio
   const record = deps.recordUsage ?? recordSurfaceUsage
   const timeoutMs = deps.timeoutMs ?? DEFAULT_TRANSCRIBE_TIMEOUT_MS
+  let transcribedAny = false
 
   for (const seg of segments) {
     const payload = extractInlineVoicePayload(seg)
@@ -234,6 +252,7 @@ export async function maybeTranscribeInboundVoiceSegments(
       const text = typeof result.output?.text === "string" ? result.output.text.trim() : ""
       if (text.length > 0 && seg.type === "voice") {
         seg.transcript = text
+        transcribedAny = true
       }
 
       swallowUsageWrite(
@@ -255,41 +274,46 @@ export async function maybeTranscribeInboundVoiceSegments(
       deps.onError?.({ error })
     }
   }
+  return transcribedAny
 }
 
 export interface RunInboundVoiceTranscriptionOptions {
   mediaModelPolicy: MediaModelPolicy
   preferredProviderId?: string
+  preferredModelId?: string
   grantedProviders?: readonly string[]
 }
 
 /**
  * Production wrapper invoked by `ConnectorBus.dispatchInboundFull`.
- * Best-effort: never throws and audits failures as `adapter.error` with
- * `reason: "voice_transcription_failed"`.
+ * Best-effort: never throws, keeps `event.plainText` in sync when transcripts
+ * land so keyword/regex/slash triggers see the voice text, and audits failures
+ * as `adapter.error` with `reason: "voice_transcription_failed"`.
  */
 export async function runInboundVoiceTranscription(
   event: {
     segments: MessageSegment[]
+    plainText?: string
     adapterId?: string
     conversationKey?: string
   },
   options: RunInboundVoiceTranscriptionOptions
-): Promise<void> {
-  if (!hasTranscribableInboundVoice(event.segments)) return
+): Promise<boolean> {
+  if (!hasTranscribableInboundVoice(event.segments)) return false
 
   const target = resolveInboundVoiceTranscriptionTarget({
     mediaModelPolicy: options.mediaModelPolicy,
     preferredProviderId: options.preferredProviderId,
+    preferredModelId: options.preferredModelId,
     grantedProviders: options.grantedProviders,
   })
-  if (!target) return
+  if (!target) return false
 
   const { getProviderOperationExecutor } = await import("@/lib/ai/operations")
   const adapterId = event.adapterId
   const conversationKey = event.conversationKey
 
-  await maybeTranscribeInboundVoiceSegments(event.segments, {
+  const transcribed = await maybeTranscribeInboundVoiceSegments(event.segments, {
     target,
     mediaModelPolicy: options.mediaModelPolicy,
     executor: getProviderOperationExecutor(),
@@ -308,4 +332,8 @@ export async function runInboundVoiceTranscription(
           }
         : undefined,
   })
+  if (transcribed && typeof event.plainText === "string") {
+    event.plainText = segmentsToPlainText(event.segments)
+  }
+  return transcribed
 }

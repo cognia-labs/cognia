@@ -64,6 +64,11 @@ export async function enrichDiscordInboundMedia(
         isDiscordCdnUrl(seg.url) ? stableMediaRef("discord", seg.url) : undefined,
       // The signed URL is the download; no header, no second round trip.
       source: (seg: EnrichableSegment) => ({ url: seg.url }),
+      voice: {
+        ref: (seg) => (isDiscordCdnUrl(seg.url) ? stableMediaRef("discord", seg.url) : undefined),
+        source: (seg) => ({ url: seg.url }),
+        defaultMime: "audio/ogg",
+      },
       extractLabel: "discord-inbound",
     },
     deps

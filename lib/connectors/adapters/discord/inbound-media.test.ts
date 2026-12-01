@@ -132,6 +132,26 @@ describe("enrichDiscordInboundMedia", () => {
     expect((e.segments[0] as { dataBase64?: string }).dataBase64).toBeUndefined()
   })
 
+  it("caches a voice attachment so inbound transcription can read its bytes", async () => {
+    const d = deps()
+    const voiceUrl = `${CDN.replace("shot.png", "voice-note.ogg")}?ex=1`
+    const e = event([{ type: "voice", url: voiceUrl }])
+
+    await enrichDiscordInboundMedia(e, d)
+
+    expect(d._fetch).toHaveBeenCalledWith(
+      "dc-1",
+      "discord:/attachments/100/200/voice-note.ogg",
+      voiceUrl,
+      undefined
+    )
+    expect(e.segments[0]).toMatchObject({
+      type: "voice",
+      dataBase64: "QUJD",
+      mimeType: "audio/ogg",
+    })
+  })
+
   it("is inert off-desktop, where the attachment commands do not exist", async () => {
     const d = deps()
     await enrichDiscordInboundMedia(event([image()]), { ...d, enabled: false })

@@ -53,6 +53,14 @@ export async function enrichLarkInboundMedia(
         url: resourceUrl(messageId, seg.url, seg.type === "image" ? "image" : "file"),
         headers: { Authorization: `Bearer ${await token()}` },
       }),
+      voice: {
+        ref: (seg) => (seg.url ? `lark:${messageId}:${seg.url}` : undefined),
+        source: async (seg) => ({
+          url: resourceUrl(messageId, seg.url, "file"),
+          headers: { Authorization: `Bearer ${await token()}` },
+        }),
+        defaultMime: "audio/ogg",
+      },
       extractLabel: "lark-inbound",
     },
     deps

@@ -146,4 +146,37 @@ describe("inbound voice fallback transcription (PG6)", () => {
     expect(seg.transcript).toBeUndefined()
     expect(onError).toHaveBeenCalledTimes(1)
   })
+
+  it("resolves transcription-capable local providers under local_extract_only policy (PG6)", () => {
+    expect(
+      resolveInboundVoiceTranscriptionTarget({
+        mediaModelPolicy: "local_extract_only",
+        preferredProviderId: "localai",
+        preferredModelId: "whisper-large-v3",
+      })
+    ).toEqual({
+      providerId: "localai",
+      modelId: "whisper-large-v3",
+      isLocal: true,
+    })
+
+    expect(
+      resolveInboundVoiceTranscriptionTarget({
+        mediaModelPolicy: "local_extract_only",
+        preferredProviderId: "vllm",
+      })
+    ).toEqual({
+      providerId: "vllm",
+      modelId: "whisper-1",
+      isLocal: true,
+    })
+
+    // Local providers without a transcription endpoint are skipped honestly.
+    expect(
+      resolveInboundVoiceTranscriptionTarget({
+        mediaModelPolicy: "local_extract_only",
+        preferredProviderId: "ollama",
+      })
+    ).toBeNull()
+  })
 })

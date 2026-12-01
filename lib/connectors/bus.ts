@@ -1043,21 +1043,6 @@ export class ConnectorBus {
       await runInboundOcr(event).catch(() => undefined)
     }
 
-    // Fallback transcription for untexted voice notes under mediaModelPolicy (PG6).
-    if (hasTranscribableInboundVoice(event.segments)) {
-      const voicePolicy = resolveMediaModelPolicy({
-        adapter: adapterRow,
-        override,
-        adapterDefaultProvider: adapterRow.defaultProvider,
-        now,
-      })
-      await runInboundVoiceTranscription(event, {
-        mediaModelPolicy: voicePolicy,
-        preferredProviderId: override?.providerOverride ?? adapterRow.defaultProvider,
-        grantedProviders: override?.mediaModelGrant?.providers,
-      }).catch(() => undefined)
-    }
-
     // ── Step 3.5: lifecycle auto-reopen (CRM, schema v83) ─────────────────────
     // A fresh inbound on a resolved or snoozed conversation reopens it
     // (Chatwoot behaviour). Only `create` events reach this point (edit /
@@ -1209,7 +1194,7 @@ export class ConnectorBus {
             ],
           }
         : resolved.trigger
-    const evalResult = evaluatePolicy(trigger, event, this.policyState, now)
+    let evalResult = evaluatePolicy(trigger, event, this.policyState, now)
 
     // ── Step 7: route ─────────────────────────────────────────────────────────
     // Routed from the composition axes, not from `mode`. `mode` cannot express
@@ -1236,7 +1221,7 @@ export class ConnectorBus {
       },
       scope: event.channel.kind,
     })
-    const routed = routeInboundFromComposition({
+    let routed = routeInboundFromComposition({
       engagement: axes.engagement.effective,
       autonomy: axes.autonomy.effective,
       evalResult,
@@ -1245,7 +1230,53 @@ export class ConnectorBus {
     // Projected back to the legacy five-value decision the route handler and
     // every existing test speak. `requireAcceptance` survives the projection
     // as `draft-prepare`, which the runtime reads as "run, hold the product".
-    const decision: RouteDecision = toRouteDecision(routed)
+    let decision: RouteDecision = toRouteDecision(routed)
+
+    // Fallback transcription for untexted voice notes (PG6): runs ONLY when the
+    // conversation can actually invoke AI (never on blocked, `observe`/store-only,
+    // or non-text-dropped messages), respects `mediaModelPolicy`, syncs
+    // `event.plainText`, and re-evaluates text-dependent triggers & blockers
+    // BEFORE Step 9.7 (`applyMediaModelGate`) PII-gates the transcript.
+    if (
+      hasTranscribableInboundVoice(event.segments) &&
+      !evalResult.blocked &&
+      axes.engagement.effective !== "human" &&
+      axes.autonomy.effective !== "observe"
+    ) {
+      const hasTextDependentTrigger = trigger.rules.some(
+        (rule) => rule.kind === "keyword" || rule.kind === "regex" || rule.kind === "slash-command"
+      )
+      const shouldTranscribeVoice =
+        decision === "ai-run" ||
+        decision === "draft-prepare" ||
+        (!evalResult.matched && hasTextDependentTrigger)
+      if (shouldTranscribeVoice) {
+        const voicePolicy = resolveMediaModelPolicy({
+          adapter: adapterRow,
+          override,
+          adapterDefaultProvider: adapterRow.defaultProvider,
+          now,
+        })
+        const transcribed = await runInboundVoiceTranscription(event, {
+          mediaModelPolicy: voicePolicy,
+          preferredProviderId: override?.providerOverride ?? adapterRow.defaultProvider,
+          preferredModelId: override?.modelOverride ?? adapterRow.defaultModel,
+          grantedProviders: override?.mediaModelGrant?.providers,
+        }).catch(() => false)
+        if (transcribed) {
+          event = { ...event, plainText: segmentsToPlainText(event.segments) }
+          await updateConnectorInboundJobPayload(inboundJob.id, event, dispatchMode, { now })
+          evalResult = evaluatePolicy(trigger, event, this.policyState, now)
+          routed = routeInboundFromComposition({
+            engagement: axes.engagement.effective,
+            autonomy: axes.autonomy.effective,
+            evalResult,
+            storeUnmatchedInDraftMode: resolved.trigger.storeUnmatchedInDraftMode,
+          })
+          decision = toRouteDecision(routed)
+        }
+      }
+    }
     try {
       await recordConnectorRouteGovernance({
         adapterId: event.adapterId,

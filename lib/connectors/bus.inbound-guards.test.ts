@@ -46,6 +46,14 @@ jest.mock("./inbound-ocr", () => ({
   ...jest.requireActual("./inbound-ocr"),
   runInboundOcr: async () => undefined,
 }))
+const mockRunInboundVoiceTranscription = jest.fn<Promise<boolean>, [unknown, unknown]>(
+  async () => false
+)
+jest.mock("./inbound-voice", () => ({
+  ...jest.requireActual("./inbound-voice"),
+  runInboundVoiceTranscription: (evt: unknown, opts: unknown) =>
+    mockRunInboundVoiceTranscription(evt, opts),
+}))
 jest.mock("@/lib/governance/producers/connector", () => ({
   recordConnectorRouteGovernance: async () => "connector-decision",
 }))
@@ -702,5 +710,97 @@ describe("managed Feishu thread continuation", () => {
     })
     await bus.flushInboundTurns()
     expect(handler).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("inbound voice transcription routing guard (PG6)", () => {
+  const voiceB64 = Buffer.from("voice-bytes").toString("base64")
+
+  function voiceEvent(
+    adapterId: string,
+    messageId: string,
+    overrides: Partial<NormalizedInboundEvent> = {}
+  ): NormalizedInboundEvent {
+    const base = groupEvent(adapterId, messageId)
+    return {
+      ...base,
+      plainText: "[voice]",
+      segments: [{ type: "voice", url: `data:audio/ogg;base64,${voiceB64}` }],
+      mentions: { selfMentioned: false, users: [] },
+      ...overrides,
+    }
+  }
+
+  beforeEach(() => {
+    mockRunInboundVoiceTranscription.mockReset()
+    mockRunInboundVoiceTranscription.mockResolvedValue(false)
+  })
+
+  it("never uploads/transcribes voice for non-text-dropped or observe/store-only messages", async () => {
+    // 1) Group chat requiring @mention -> unmentioned voice note is dropped without transcribing
+    const mentionAdapterId = await seedAdapter({
+      defaultProvider: "openai",
+      trigger: {
+        rules: [{ kind: "self-mention" }],
+        blockers: [],
+        storeUnmatchedInDraftMode: false,
+      },
+    })
+    const bus = getBus()
+    bus.routeHandler = jest.fn()
+    await bus.dispatchInboundFull(voiceEvent(mentionAdapterId, "v-drop"))
+    await bus.flushInboundTurns()
+    expect(mockRunInboundVoiceTranscription).not.toHaveBeenCalled()
+
+    // 2) Manual-store (observe) conversation -> never runs voice transcription
+    const observeAdapterId = await seedAdapter({
+      defaultProvider: "openai",
+      defaultMode: "manual",
+      trigger: ALWAYS_TRIGGER,
+    })
+    await bus.dispatchInboundFull(
+      voiceEvent(observeAdapterId, "v-observe", {
+        channel: { id: "dm-1", kind: "private" },
+        conversationKey: `telegram:${observeAdapterId}:dm-1`,
+      })
+    )
+    await bus.flushInboundTurns()
+    expect(mockRunInboundVoiceTranscription).not.toHaveBeenCalled()
+  })
+
+  it("transcribes voice notes, syncs event.plainText, and fires keyword triggers before route dispatch", async () => {
+    const adapterId = await seedAdapter({
+      defaultProvider: "openai",
+      trigger: {
+        rules: [{ kind: "keyword", words: ["deploy"], caseInsensitive: true }],
+        blockers: [],
+        storeUnmatchedInDraftMode: false,
+      },
+    })
+    mockRunInboundVoiceTranscription.mockImplementationOnce(async (evt: unknown) => {
+      const target = evt as { segments: Array<{ type: string; transcript?: string }> }
+      const seg = target.segments[0]
+      if (seg && seg.type === "voice") seg.transcript = "Please deploy release v2"
+      return true
+    })
+
+    const bus = getBus()
+    const handler = jest.fn()
+    bus.routeHandler = handler
+
+    await bus.dispatchInboundFull(
+      voiceEvent(adapterId, "v-keyword", {
+        channel: { id: "dm-kw", kind: "private" },
+        conversationKey: `telegram:${adapterId}:dm-kw`,
+      })
+    )
+    await bus.flushInboundTurns()
+
+    expect(mockRunInboundVoiceTranscription).toHaveBeenCalledTimes(1)
+    expect(handler).toHaveBeenCalledTimes(1)
+    expect(handler.mock.calls[0][1]).toBe("ai-run")
+    expect((handler.mock.calls[0][0] as NormalizedInboundEvent).plainText).toContain(
+      "Please deploy release v2"
+    )
   })
 })

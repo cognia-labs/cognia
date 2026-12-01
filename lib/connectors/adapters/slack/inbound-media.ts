@@ -65,6 +65,14 @@ export async function enrichSlackInboundMedia(
         url: seg.url,
         headers: { Authorization: `Bearer ${await token()}` },
       }),
+      voice: {
+        ref: (seg) => (isSlackFileUrl(seg.url) ? stableMediaRef("slack", seg.url) : undefined),
+        source: async (seg) => ({
+          url: seg.url,
+          headers: { Authorization: `Bearer ${await token()}` },
+        }),
+        defaultMime: "audio/mp4",
+      },
       extractLabel: "slack-inbound",
     },
     deps

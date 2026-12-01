@@ -144,6 +144,23 @@ describe("enrichSlackInboundMedia", () => {
     expect((e.segments[0] as { dataBase64?: string }).dataBase64).toBeUndefined()
   })
 
+  it("caches a voice clip with bot-token auth for inbound transcription", async () => {
+    const d = deps()
+    const voiceUrl = "https://files.slack.com/files-pri/T1-F4/note.m4a"
+    const e = event([{ type: "voice", url: voiceUrl }])
+
+    await enrichSlackInboundMedia(e, d)
+
+    expect(d._fetch).toHaveBeenCalledWith("sl-1", "slack:/files-pri/T1-F4/note.m4a", voiceUrl, {
+      Authorization: "Bearer xoxb-1",
+    })
+    expect(e.segments[0]).toMatchObject({
+      type: "voice",
+      dataBase64: "QUJD",
+      mimeType: "audio/mp4",
+    })
+  })
+
   it("is inert off-desktop, where the attachment commands do not exist", async () => {
     const d = deps()
     await enrichSlackInboundMedia(event([image()]), { ...d, enabled: false })

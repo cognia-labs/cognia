@@ -215,6 +215,26 @@ describe("enrichOneBotInboundMedia", () => {
     expect((e.segments[0] as { dataBase64?: string }).dataBase64).toBeUndefined()
   })
 
+  it("caches a voice message URL from QQ's CDN for inbound transcription", async () => {
+    const d = deps()
+    const voiceUrl = "https://gchat.qpic.cn/gchatpic_new/1/2/voice.silk"
+    const e = event([{ type: "voice", url: voiceUrl }])
+
+    await enrichOneBotInboundMedia(e, d)
+
+    expect(d._fetch).toHaveBeenCalledWith(
+      "ob-1",
+      "onebot:/gchatpic_new/1/2/voice.silk",
+      voiceUrl,
+      undefined
+    )
+    expect(e.segments[0]).toMatchObject({
+      type: "voice",
+      dataBase64: "QUJD",
+      mimeType: "audio/silk",
+    })
+  })
+
   it("is inert off-desktop, where the attachment commands do not exist", async () => {
     const d = deps()
     await enrichOneBotInboundMedia(event([image()]), { ...d, enabled: false })

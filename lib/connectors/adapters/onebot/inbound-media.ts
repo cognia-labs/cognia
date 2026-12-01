@@ -231,6 +231,11 @@ export async function enrichOneBotInboundMedia(
       // `image/png`, and QQ media is overwhelmingly JPEG. The bytes still get
       // the last word; this only covers a format the sniffer cannot name.
       defaultImageMime: "image/jpeg",
+      voice: {
+        ref: (seg) => (isHttpUrl(seg.url) ? stableMediaRef("onebot", seg.url) : undefined),
+        source: (seg) => ({ url: seg.url, headers: headers.get(seg.url) }),
+        defaultMime: "audio/silk",
+      },
       extractLabel: "onebot-inbound",
     },
     {
