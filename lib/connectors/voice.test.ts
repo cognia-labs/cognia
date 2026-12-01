@@ -187,3 +187,97 @@ it("uses shared encoded-format admission for a native M4A destination", async ()
     expect.objectContaining({ source: { mimeType: "audio/mp4" }, target: "wav" })
   )
 })
+
+it("serializes concurrent voice replies before synthesis so the single-slot transcoder never throws busy (BV20)", async () => {
+  let activeTranscode = 0
+  let releaseFirstTranscode: (() => void) | undefined
+  const events: string[] = []
+
+  jest.mocked(mockSpeech.synthesize).mockImplementation(async ({ text }: { text: string }) => {
+    events.push(`synth:${text}`)
+    return {
+      success: true,
+      audioData: new Uint8Array([1, 2, 3]).buffer,
+      mimeType: "audio/mpeg",
+      provider: "openai",
+      billedCharacters: text.length,
+    }
+  })
+  jest.mocked(transcodeAudio).mockImplementation(async () => {
+    activeTranscode += 1
+    if (activeTranscode > 1) {
+      const busy = new Error("Audio transcoder is busy") as Error & { code?: string }
+      busy.code = "busy"
+      throw busy
+    }
+    events.push("transcode:start")
+    if (!releaseFirstTranscode) {
+      await new Promise<void>((resolve) => {
+        releaseFirstTranscode = resolve
+      })
+    }
+    activeTranscode -= 1
+    events.push("transcode:end")
+    return {
+      bytes: new Uint8Array([2, 3]),
+      mimeType: "audio/wav",
+      sampleRate: 24000,
+      channels: 1,
+      durationSec: 1,
+    }
+  })
+
+  const first = synthesizeConnectorVoice({ adapter, target, text: "First" })
+  const second = synthesizeConnectorVoice({ adapter, target, text: "Second" })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+
+  // Second request has not called paid synthesis while first is transcoding.
+  expect(mockSpeech.synthesize).toHaveBeenCalledTimes(1)
+  releaseFirstTranscode?.()
+
+  const [r1, r2] = await Promise.all([first, second])
+  expect(r1.transcript).toBe("First")
+  expect(r2.transcript).toBe("Second")
+  expect(events).toEqual([
+    "synth:First",
+    "transcode:start",
+    "transcode:end",
+    "synth:Second",
+    "transcode:start",
+    "transcode:end",
+  ])
+})
+
+it("cancels a queued voice reply before synthesis so aborted waiters are never billed (BV20)", async () => {
+  let releaseFirst: (() => void) | undefined
+  jest.mocked(mockSpeech.synthesize).mockImplementation(async ({ text }: { text: string }) => {
+    if (text === "Hold") {
+      await new Promise<void>((resolve) => {
+        releaseFirst = resolve
+      })
+    }
+    return {
+      success: true,
+      audioData: new Uint8Array([1, 2, 3]).buffer,
+      mimeType: "audio/mpeg",
+      provider: "openai",
+      billedCharacters: text.length,
+    }
+  })
+
+  const ac = new AbortController()
+  const first = synthesizeConnectorVoice({ adapter, target, text: "Hold" })
+  const queued = synthesizeConnectorVoice({
+    adapter,
+    target,
+    text: "CancelMe",
+    signal: ac.signal,
+  })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+
+  ac.abort()
+  await expect(queued).rejects.toMatchObject({ name: "AbortError" })
+  releaseFirst?.()
+  await expect(first).resolves.toMatchObject({ transcript: "Hold" })
+  expect(mockSpeech.synthesize).toHaveBeenCalledTimes(1)
+})

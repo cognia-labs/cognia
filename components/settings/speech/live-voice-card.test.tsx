@@ -248,6 +248,38 @@ describe("LiveVoiceCard — providers", () => {
       "zh_female_vv_jupiter_bigtts"
     )
   })
+
+  it("clears custom model and voice back to undefined when emptied or whitespace-only (AV24)", () => {
+    currentLiveVoice = {
+      enabled: true,
+      deployments: [{ ...enabledDeployment(), model: "gpt-realtime-custom", voice: "cedar" }],
+    }
+    render(<LiveVoiceCard />)
+
+    fireEvent.change(screen.getByLabelText("model"), { target: { value: "   " } })
+    expect(savedLiveVoice().deployments[0].model).toBeUndefined()
+
+    fireEvent.change(screen.getByLabelText("voice"), { target: { value: "" } })
+    expect(savedLiveVoice().deployments[0].voice).toBeUndefined()
+  })
+
+  it("shows the Qwen 3.1 default voice placeholder when a 3.1 model is configured (BV25)", () => {
+    mockIsTauri.mockReturnValue(true)
+    currentLiveVoice = {
+      enabled: true,
+      region: "cn",
+      deployments: [
+        {
+          ...enabledDeployment("qwen", "cn"),
+          workspaceId: "ws-beijing",
+          model: "qwen-audio-3.1-realtime-plus",
+        },
+      ],
+    }
+    render(<LiveVoiceCard />)
+
+    expect(screen.getByLabelText("voice")).toHaveAttribute("placeholder", "longanqian_v3.1")
+  })
 })
 
 describe("LiveVoiceCard — primary provider", () => {

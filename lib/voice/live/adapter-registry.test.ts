@@ -6,6 +6,8 @@ import {
   getLiveVoiceCapabilities,
   isLiveVoiceProviderImplemented,
   LIVE_VOICE_PROVIDER_DESCRIPTORS,
+  resolveDefaultLiveVoice,
+  wrapGoogleRealtimeAdapter,
   type LiveAdapterLoader,
 } from "./adapter-registry"
 import { LIVE_VOICE_PROVIDER_IDS, type LiveVoiceProviderId } from "./types"
@@ -35,16 +37,18 @@ describe("LIVE_VOICE_CAPABILITIES", () => {
     )
   })
 
-  it("omits unsupported tools only for Doubao", () => {
+  it("omits unsupported tools for Doubao and Baidu (BV15)", () => {
     expect(LIVE_VOICE_CAPABILITIES.doubao.supportsTools).toBe(false)
+    expect(LIVE_VOICE_CAPABILITIES.baidu.supportsTools).toBe(false)
   })
 
-  it.each(["openai", "google", "xai", "qwen", "baidu"] as const)(
-    "enables tools for %s",
-    (provider) => {
-      expect(LIVE_VOICE_CAPABILITIES[provider].supportsTools).toBe(true)
-    }
-  )
+  it("marks Doubao as not supporting prior-history seeding (AV16)", () => {
+    expect(LIVE_VOICE_CAPABILITIES.doubao.supportsContextSeed).toBe(false)
+  })
+
+  it.each(["openai", "google", "xai", "qwen"] as const)("enables tools for %s", (provider) => {
+    expect(LIVE_VOICE_CAPABILITIES[provider].supportsTools).toBe(true)
+  })
 
   it("expects 16 kHz uplink for Gemini Live, not the OpenAI 24 kHz default", () => {
     expect(LIVE_VOICE_CAPABILITIES.google.inputSampleRate).toBe(16_000)
@@ -189,5 +193,103 @@ describe("real AI SDK adapters", () => {
         turnDetection: { type: "semantic-vad" },
       })
     ).toEqual(expect.any(Object))
+  })
+})
+
+describe("resolveDefaultLiveVoice (BV25)", () => {
+  it("picks the matching Qwen voice for 3.0, 3.1, and custom models", () => {
+    expect(resolveDefaultLiveVoice("qwen")).toBe("longanqian")
+    expect(resolveDefaultLiveVoice("qwen", "qwen-audio-3.0-realtime-plus")).toBe("longanqian")
+    expect(resolveDefaultLiveVoice("qwen", "qwen-audio-3.1-realtime-plus")).toBe("longanqian_v3.1")
+    expect(resolveDefaultLiveVoice("qwen", "qwen3.1-omni-flash-realtime")).toBe("longanqian_v3.1")
+    expect(resolveDefaultLiveVoice("qwen", "qwen-custom-realtime")).toBeNull()
+  })
+
+  it("keeps static defaults for non-Qwen providers", () => {
+    expect(resolveDefaultLiveVoice("openai")).toBe("marin")
+    expect(resolveDefaultLiveVoice("google")).toBeNull()
+    expect(resolveDefaultLiveVoice("doubao")).toBe("zh_female_vv_jupiter_bigtts")
+  })
+})
+
+describe("wrapGoogleRealtimeAdapter (BV19, AV05)", () => {
+  it("serializes seeded text-message events as clientContent turns with turnComplete: false (BV19)", async () => {
+    const adapter = await createLiveAdapter({
+      provider: "google",
+      modelId: "gemini-2.5-flash-native-audio-latest",
+      apiKey: "test-key",
+    })
+
+    expect(
+      adapter.serializeClientEvent({
+        type: "conversation-item-create",
+        item: { type: "text-message", role: "user", text: "Earlier context" },
+      })
+    ).toEqual({
+      clientContent: {
+        turns: [{ role: "user", parts: [{ text: "Earlier context" }] }],
+        turnComplete: false,
+      },
+    })
+
+    expect(
+      adapter.serializeClientEvent({
+        type: "conversation-item-create",
+        item: {
+          type: "text-message",
+          role: "assistant" as unknown as "user",
+          text: "Prior reply",
+        },
+      })
+    ).toEqual({
+      clientContent: {
+        turns: [{ role: "model", parts: [{ text: "Prior reply" }] }],
+        turnComplete: false,
+      },
+    })
+  })
+
+  it("flushes buffered partial inputTranscription when finished: true arrives with empty text (AV05)", async () => {
+    const adapter = await createLiveAdapter({
+      provider: "google",
+      modelId: "gemini-2.5-flash-native-audio-latest",
+      apiKey: "test-key",
+    })
+
+    const partial = adapter.parseServerEvent({
+      serverContent: { inputTranscription: { text: "Hello ", finished: false } },
+    })
+    const partial2 = adapter.parseServerEvent({
+      serverContent: { inputTranscription: { text: "world", finished: false } },
+    })
+    expect(partial).toBeTruthy()
+    expect(partial2).toBeTruthy()
+
+    const flushed = adapter.parseServerEvent({
+      serverContent: { inputTranscription: { text: "", finished: true } },
+    })
+    const events = Array.isArray(flushed) ? flushed : [flushed]
+    expect(events).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: "input-transcription-completed",
+          transcript: "Hello world",
+        }),
+      ])
+    )
+  })
+
+  it("exposes wrapGoogleRealtimeAdapter cleanly for custom inner adapters", () => {
+    const inner = {
+      specificationVersion: "v4" as const,
+      provider: "google",
+      modelId: "gemini-live",
+      doCreateClientSecret: jest.fn(),
+      buildSessionConfig: jest.fn(),
+      serializeClientEvent: jest.fn(() => ({ fallback: true })),
+      parseServerEvent: jest.fn(() => []),
+    }
+    const wrapped = wrapGoogleRealtimeAdapter(inner)
+    expect(wrapped.serializeClientEvent({ type: "input-audio-clear" })).toEqual({ fallback: true })
   })
 })

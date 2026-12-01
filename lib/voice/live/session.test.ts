@@ -178,6 +178,44 @@ describe("selectLiveVoiceCandidates — dial details", () => {
 
     expect(selectLiveVoiceCandidates(s, selectDeps())[0]).not.toHaveProperty("voice")
   })
+
+  it("treats blank or whitespace-only custom model and voice as unset (AV24)", () => {
+    const s = settings({
+      deployments: [deployment({ model: "   ", voice: "" })],
+    })
+
+    const [candidate] = selectLiveVoiceCandidates(s, selectDeps())
+    expect(candidate.modelOrResource).toBe("gpt-realtime-2.1")
+    expect(candidate.voice).toBe("marin")
+  })
+
+  it("selects Qwen 3.1 default voice when configured for a 3.1 model and omits for unknown Qwen models (BV25)", () => {
+    const qwen31 = settings({
+      region: "cn",
+      deployments: [
+        deployment({
+          provider: "qwen",
+          region: "cn",
+          workspaceId: "ws-1",
+          model: "qwen-audio-3.1-realtime-plus",
+        }),
+      ],
+    })
+    expect(selectLiveVoiceCandidates(qwen31, selectDeps())[0].voice).toBe("longanqian_v3.1")
+
+    const qwenCustom = settings({
+      region: "cn",
+      deployments: [
+        deployment({
+          provider: "qwen",
+          region: "cn",
+          workspaceId: "ws-1",
+          model: "qwen-experimental-realtime",
+        }),
+      ],
+    })
+    expect(selectLiveVoiceCandidates(qwenCustom, selectDeps())[0]).not.toHaveProperty("voice")
+  })
 })
 
 describe("buildLiveVoiceSessionConfig", () => {
@@ -268,6 +306,32 @@ describe("selectLiveVoiceCandidates — ordering and limits", () => {
     const s = { ...three, maxCandidates: max }
 
     expect(selectLiveVoiceCandidates(s, selectDeps())).toHaveLength(1)
+  })
+
+  it("filters out keyless deployments before slicing maxCandidates when fallback is enabled (LV3)", () => {
+    const s = { ...three, maxCandidates: 1, fallbackEnabled: true }
+    const candidates = selectLiveVoiceCandidates(
+      s,
+      selectDeps({ hasCredential: (provider) => provider === "xai" })
+    )
+
+    expect(candidates.map((c) => c.deployment.id)).toEqual(["c"])
+  })
+
+  it("does not silently fall back to a second keyed candidate when fallback is disabled (LV3)", () => {
+    const s = { ...three, fallbackEnabled: false }
+    const candidates = selectLiveVoiceCandidates(
+      s,
+      selectDeps({ hasCredential: (provider) => provider === "xai" })
+    )
+
+    expect(candidates).toEqual([])
+    expect(
+      explainLiveVoiceUnavailability(
+        s,
+        selectDeps({ hasCredential: (provider) => provider === "xai" })
+      )
+    ).toBe("missing-credential")
   })
 })
 

@@ -20,8 +20,8 @@ import { DEFAULT_LIVE_VOICE_SETTINGS, type LiveVoiceSettings } from "@cognia/age
 import {
   IMPLEMENTED_LIVE_VOICE_PROVIDERS,
   LIVE_VOICE_DEFAULT_MODELS,
-  LIVE_VOICE_DEFAULT_VOICES,
   LIVE_VOICE_PROVIDER_DESCRIPTORS,
+  resolveDefaultLiveVoice,
 } from "@/lib/voice/live/adapter-registry"
 import { isLiveVoiceProviderEnabled } from "@/lib/voice/live/feature-flags"
 import { isTauri } from "@/lib/platform/detect"
@@ -201,8 +201,17 @@ export function LiveVoiceCard() {
                         </Label>
                         <Input
                           id={`live-voice-${provider}-workspace-id`}
+                          onBlur={(event) =>
+                            upsertDeployment(provider, {
+                              workspaceId: event.target.value.trim() || undefined,
+                            })
+                          }
                           onChange={(event) =>
-                            upsertDeployment(provider, { workspaceId: event.target.value })
+                            upsertDeployment(provider, {
+                              workspaceId: event.target.value.trim()
+                                ? event.target.value
+                                : undefined,
+                            })
                           }
                           placeholder={t("workspaceIdPlaceholder")}
                           value={deployment.workspaceId ?? ""}
@@ -214,8 +223,15 @@ export function LiveVoiceCard() {
                         <Label htmlFor={`live-voice-${provider}-app-id`}>{t("appId")}</Label>
                         <Input
                           id={`live-voice-${provider}-app-id`}
+                          onBlur={(event) =>
+                            upsertDeployment(provider, {
+                              appId: event.target.value.trim() || undefined,
+                            })
+                          }
                           onChange={(event) =>
-                            upsertDeployment(provider, { appId: event.target.value })
+                            upsertDeployment(provider, {
+                              appId: event.target.value.trim() ? event.target.value : undefined,
+                            })
                           }
                           placeholder={t("appIdPlaceholder")}
                           value={deployment.appId ?? ""}
@@ -228,8 +244,15 @@ export function LiveVoiceCard() {
                           <Label htmlFor={`live-voice-${provider}-model`}>{t("model")}</Label>
                           <Input
                             id={`live-voice-${provider}-model`}
+                            onBlur={(event) =>
+                              upsertDeployment(provider, {
+                                model: event.target.value.trim() || undefined,
+                              })
+                            }
                             onChange={(event) =>
-                              upsertDeployment(provider, { model: event.target.value })
+                              upsertDeployment(provider, {
+                                model: event.target.value.trim() ? event.target.value : undefined,
+                              })
                             }
                             placeholder={LIVE_VOICE_DEFAULT_MODELS[provider] ?? ""}
                             value={deployment.model ?? ""}
@@ -241,10 +264,20 @@ export function LiveVoiceCard() {
                           <Label htmlFor={`live-voice-${provider}-voice`}>{t("voice")}</Label>
                           <Input
                             id={`live-voice-${provider}-voice`}
-                            onChange={(event) =>
-                              upsertDeployment(provider, { voice: event.target.value })
+                            onBlur={(event) =>
+                              upsertDeployment(provider, {
+                                voice: event.target.value.trim() || undefined,
+                              })
                             }
-                            placeholder={LIVE_VOICE_DEFAULT_VOICES[provider] ?? t("voiceDefault")}
+                            onChange={(event) =>
+                              upsertDeployment(provider, {
+                                voice: event.target.value.trim() ? event.target.value : undefined,
+                              })
+                            }
+                            placeholder={
+                              resolveDefaultLiveVoice(provider, deployment.model) ??
+                              t("voiceDefault")
+                            }
                             value={deployment.voice ?? ""}
                           />
                         </div>

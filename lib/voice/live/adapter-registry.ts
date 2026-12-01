@@ -22,7 +22,11 @@
  * bundle — this ships to a mobile WebView.
  */
 
-import type { Experimental_RealtimeModelV4 } from "@ai-sdk/provider"
+import type {
+  Experimental_RealtimeModelV4,
+  Experimental_RealtimeModelV4ClientEvent,
+  Experimental_RealtimeModelV4ServerEvent,
+} from "@ai-sdk/provider"
 
 import type { LiveVoiceCapabilities, LiveVoiceProviderId } from "./types"
 
@@ -80,8 +84,10 @@ export const LIVE_VOICE_CAPABILITIES: Readonly<Record<LiveVoiceProviderId, LiveV
       transport: "native",
     },
     doubao: {
-      // Doubao's documented realtime-dialogue protocol has no tool-call surface.
+      // Doubao's documented realtime-dialogue protocol has no tool-call or
+      // prior-history seeding surface (AV16).
       supportsTools: false,
+      supportsContextSeed: false,
       supportsServerVad: true,
       supportsBargeIn: true,
       supportsInputTranscript: true,
@@ -92,7 +98,9 @@ export const LIVE_VOICE_CAPABILITIES: Readonly<Record<LiveVoiceProviderId, LiveV
       transport: "native",
     },
     baidu: {
-      supportsTools: true,
+      // Public Qianfan realtime docs do not yet publish a verified end-to-end
+      // tool-call / result / continuation contract (BV15).
+      supportsTools: false,
       supportsServerVad: true,
       supportsBargeIn: true,
       supportsInputTranscript: true,
@@ -141,6 +149,24 @@ export const LIVE_VOICE_DEFAULT_VOICES: Readonly<Record<LiveVoiceProviderId, str
   qwen: "longanqian",
   doubao: "zh_female_vv_jupiter_bigtts",
   baidu: null,
+}
+
+/**
+ * Resolve the model-aware default voice for a provider (BV25).
+ *
+ * Qwen 3.1 realtime models specify `longanqian_v3.1`, Qwen 3.0 models specify
+ * `longanqian`, and unrecognized custom Qwen model ids omit the voice so the
+ * server selects its own default instead of rejecting a mismatched 3.0 voice.
+ */
+export function resolveDefaultLiveVoice(
+  provider: LiveVoiceProviderId,
+  modelOrResource?: string | null
+): string | null {
+  if (provider !== "qwen") return LIVE_VOICE_DEFAULT_VOICES[provider]
+  const normalized = (modelOrResource?.trim() || LIVE_VOICE_DEFAULT_MODELS.qwen || "").toLowerCase()
+  if (/3\.1(?:\b|[-_])/.test(normalized)) return "longanqian_v3.1"
+  if (/3\.0(?:\b|[-_])/.test(normalized)) return "longanqian"
+  return null
 }
 
 export type LiveVoiceSettingField = "workspaceId" | "appId" | "model" | "voice"
@@ -236,6 +262,104 @@ export type LiveAdapterLoader = (
   request: LiveAdapterRequest
 ) => Promise<Experimental_RealtimeModelV4>
 
+/**
+ * Wrap `@ai-sdk/google`'s realtime adapter to align two wire contracts with
+ * Google's published Gemini Live API:
+ *
+ * 1. **Structured incremental history seeding (BV19):** serialize
+ *    `conversation-item-create` (`text-message`) as
+ *    `{ clientContent: { turns: [...], turnComplete: false } }` rather than
+ *    `{ realtimeInput: { text } }` so seeded context does not masquerade as a
+ *    live user utterance that can trigger an unsolicited reply.
+ * 2. **Empty-text final transcription flush (AV05):** `@ai-sdk/google` drops
+ *    `inputTranscription: { text: "", finished: true }` because `!text`. Retain
+ *    the buffered partial transcript from earlier `finished: false` frames and
+ *    emit the final `input-transcription-completed` event when `finished: true`
+ *    arrives with empty text.
+ */
+export function wrapGoogleRealtimeAdapter(
+  adapter: Experimental_RealtimeModelV4
+): Experimental_RealtimeModelV4 {
+  let pendingInput: { itemId: string; transcript: string } | null = null
+
+  const extractInputTranscription = (
+    raw: unknown
+  ): { text?: unknown; finished?: unknown } | undefined => {
+    if (!raw || typeof raw !== "object") return undefined
+    const record = raw as {
+      inputTranscription?: { text?: unknown; finished?: unknown }
+      serverContent?: { inputTranscription?: { text?: unknown; finished?: unknown } }
+    }
+    return record.serverContent?.inputTranscription ?? record.inputTranscription
+  }
+
+  return {
+    specificationVersion: adapter.specificationVersion,
+    provider: adapter.provider,
+    modelId: adapter.modelId,
+    ...(adapter.doCreateClientSecret
+      ? { doCreateClientSecret: (options) => adapter.doCreateClientSecret!(options) }
+      : {}),
+    ...(adapter.getWebSocketConfig
+      ? { getWebSocketConfig: (options) => adapter.getWebSocketConfig!(options) }
+      : {}),
+    ...(adapter.getHealthCheckResponse
+      ? { getHealthCheckResponse: (raw) => adapter.getHealthCheckResponse!(raw) }
+      : {}),
+    buildSessionConfig: (config) => adapter.buildSessionConfig(config),
+    serializeClientEvent: (event: Experimental_RealtimeModelV4ClientEvent) => {
+      if (event.type === "conversation-item-create" && event.item.type === "text-message") {
+        const itemRole: string = event.item.role
+        return {
+          clientContent: {
+            turns: [
+              {
+                role: itemRole === "assistant" ? "model" : "user",
+                parts: [{ text: event.item.text }],
+              },
+            ],
+            turnComplete: false,
+          },
+        }
+      }
+      return adapter.serializeClientEvent(event)
+    },
+    parseServerEvent: (raw: unknown) => {
+      const parsed = adapter.parseServerEvent(raw)
+      const list = (Array.isArray(parsed) ? parsed : [parsed]).filter(
+        (item): item is Experimental_RealtimeModelV4ServerEvent => Boolean(item)
+      )
+      const inputTx = extractInputTranscription(raw)
+      let sawInputCompletion = false
+
+      for (const event of list) {
+        if (event.type === "input-transcription-completed") {
+          sawInputCompletion = true
+          if (inputTx?.finished === false) {
+            pendingInput = { itemId: event.itemId, transcript: event.transcript ?? "" }
+          } else {
+            pendingInput = null
+          }
+        }
+      }
+
+      if (!sawInputCompletion && inputTx?.finished === true && pendingInput) {
+        const finalized = pendingInput
+        pendingInput = null
+        const synthetic: Experimental_RealtimeModelV4ServerEvent = {
+          type: "input-transcription-completed",
+          itemId: finalized.itemId,
+          transcript: finalized.transcript,
+          raw,
+        }
+        return [...list, synthetic]
+      }
+
+      return parsed
+    },
+  }
+}
+
 const DEFAULT_LOADERS: Readonly<Record<ImplementedLiveVoiceProvider, LiveAdapterLoader>> = {
   openai: async ({ modelId, apiKey, baseURL, fetch }) => {
     const { createOpenAI } = await import("@ai-sdk/openai")
@@ -243,7 +367,9 @@ const DEFAULT_LOADERS: Readonly<Record<ImplementedLiveVoiceProvider, LiveAdapter
   },
   google: async ({ modelId, apiKey, baseURL, fetch }) => {
     const { createGoogle } = await import("@ai-sdk/google")
-    return createGoogle({ apiKey, baseURL, fetch }).experimental_realtime(modelId)
+    return wrapGoogleRealtimeAdapter(
+      createGoogle({ apiKey, baseURL, fetch }).experimental_realtime(modelId)
+    )
   },
   xai: async ({ modelId, apiKey, baseURL, fetch }) => {
     const { createXai } = await import("@ai-sdk/xai")

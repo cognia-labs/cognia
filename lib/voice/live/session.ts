@@ -31,8 +31,8 @@ import {
   getLiveVoiceCapabilities,
   isLiveVoiceProviderImplemented,
   LIVE_VOICE_DEFAULT_MODELS,
-  LIVE_VOICE_DEFAULT_VOICES,
   LIVE_VOICE_PROVIDER_DESCRIPTORS,
+  resolveDefaultLiveVoice,
 } from "./adapter-registry"
 import { isLiveVoiceProviderEnabled } from "./feature-flags"
 import { mintLiveToken, type MintLiveTokenDeps } from "./token"
@@ -103,6 +103,8 @@ export type LiveVoiceUnavailableReason =
   | "disabled"
   /** Nothing configured yet. */
   | "no-deployments"
+  /** Eligible deployment(s) exist, but lack required API credentials (LV3). */
+  | "missing-credential"
   /** Deployments exist, but none is usable in this region / shell / rollout. */
   | "none-eligible"
 
@@ -132,6 +134,18 @@ export interface SelectLiveVoiceCandidatesDeps {
   isProviderImplemented?: (provider: LiveVoiceProviderId) => boolean
   /** Relay-only providers are desktop-only; a browser cannot set their auth headers. */
   isDesktop?: () => boolean
+  /**
+   * Optional credential check applied BEFORE the `maxCandidates` budget slice
+   * when fallback is enabled so keyless deployments never consume fallback
+   * slots (LV3). When fallback is disabled, only the preferred deployment is
+   * considered.
+   */
+  hasCredential?: (provider: LiveVoiceProviderId) => boolean
+}
+
+function normalizedField(value: string | undefined): string | undefined {
+  const trimmed = value?.trim()
+  return trimmed ? trimmed : undefined
 }
 
 /**
@@ -151,6 +165,7 @@ export function selectLiveVoiceCandidates(
     // are genuinely unreachable from a browser, and assuming desktop would
     // offer a session the web shell cannot open.
     isDesktop = detectTauri,
+    hasCredential,
   } = deps
 
   if (!settings?.enabled) return []
@@ -176,20 +191,51 @@ export function selectLiveVoiceCandidates(
       continue
     }
 
+    // Trim whitespace-only overrides so clearing a custom model/voice cleanly
+    // falls back to the provider default (AV24).
+    const trimmedModel = normalizedField(deployment.model)
     const modelOrResource =
-      deployment.model ?? LIVE_VOICE_DEFAULT_MODELS[deployment.provider] ?? undefined
+      trimmedModel ?? LIVE_VOICE_DEFAULT_MODELS[deployment.provider] ?? undefined
     // A provider whose ids are account-scoped has no safe default; dialling a
     // guessed one produces an opaque vendor error rather than a clear setup one.
     if (!modelOrResource) continue
 
-    const voice = deployment.voice ?? LIVE_VOICE_DEFAULT_VOICES[deployment.provider] ?? undefined
-    eligible.push({ deployment, capabilities, modelOrResource, ...(voice ? { voice } : {}) })
+    const trimmedVoice = normalizedField(deployment.voice)
+    const voice =
+      trimmedVoice ?? resolveDefaultLiveVoice(deployment.provider, modelOrResource) ?? undefined
+    const normalizedDeployment: LiveVoiceDeployment = {
+      ...deployment,
+      ...(normalizedField(deployment.workspaceId)
+        ? { workspaceId: normalizedField(deployment.workspaceId) }
+        : { workspaceId: undefined }),
+      ...(normalizedField(deployment.appId)
+        ? { appId: normalizedField(deployment.appId) }
+        : { appId: undefined }),
+      model: trimmedModel,
+      voice: trimmedVoice,
+    }
+    eligible.push({
+      deployment: normalizedDeployment,
+      capabilities,
+      modelOrResource,
+      ...(voice ? { voice } : {}),
+    })
   }
 
   const ordered = orderByPreference(eligible, settings.preferredDeploymentId)
+  if (!settings.fallbackEnabled) {
+    const primary = ordered[0]
+    if (!primary) return []
+    if (hasCredential && !hasCredential(primary.deployment.provider)) return []
+    return [primary]
+  }
+
+  const credentialed = hasCredential
+    ? ordered.filter((candidate) => hasCredential(candidate.deployment.provider))
+    : ordered
   // `maxCandidates` counts the preferred one, so it can never mean "zero tries".
-  const limit = settings.fallbackEnabled ? Math.max(1, Math.trunc(settings.maxCandidates || 1)) : 1
-  return ordered.slice(0, limit)
+  const limit = Math.max(1, Math.trunc(settings.maxCandidates || 1))
+  return credentialed.slice(0, limit)
 }
 
 function orderByPreference(
@@ -204,10 +250,18 @@ function orderByPreference(
 
 /** Which of the possible "nothing to dial" situations the user is in. */
 export function explainLiveVoiceUnavailability(
-  settings: LiveVoiceSettings | undefined
+  settings: LiveVoiceSettings | undefined,
+  deps?: SelectLiveVoiceCandidatesDeps
 ): LiveVoiceUnavailableReason {
   if (!settings?.enabled) return "disabled"
   if ((settings.deployments ?? []).length === 0) return "no-deployments"
+  if (deps?.hasCredential) {
+    const withoutCredCheck = selectLiveVoiceCandidates(settings, {
+      ...deps,
+      hasCredential: undefined,
+    })
+    if (withoutCredCheck.length > 0) return "missing-credential"
+  }
   return "none-eligible"
 }
 

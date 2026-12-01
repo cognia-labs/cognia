@@ -61,6 +61,8 @@ export function isLiveVoiceProviderId(value: unknown): value is LiveVoiceProvide
  */
 export interface LiveVoiceCapabilities {
   supportsTools: boolean
+  /** Whether the provider wire protocol accepts seeded prior chat history (defaults to true). */
+  supportsContextSeed?: boolean
   supportsServerVad: boolean
   supportsBargeIn: boolean
   supportsInputTranscript: boolean
