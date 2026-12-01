@@ -39,6 +39,8 @@ import {
   MicSelectorValue,
 } from "@/components/ai-elements/mic-selector"
 import { detectSpeechInputMode, SpeechInput } from "@/components/ai-elements/speech-input"
+import { isLiveVoiceFocusActive, subscribeLiveVoiceFocus } from "@/lib/runtime/audio-focus"
+import { useComposerSessionId } from "./composer-session-context"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import {
@@ -79,6 +81,7 @@ export const VOICE_START_TIMEOUT_MS = 5000
 
 export function VoiceControls({ onTranscription, disabled }: VoiceControlsProps) {
   const t = useTranslations("chat.composer.voice")
+  const composerSessionId = useComposerSessionId()
   const settings = useSettingsStore((s) => s.settings)
   const save = useSettingsStore((s) => s.save)
   // Unset follows the app language, so a zh-CN UI dictates in zh-CN.
@@ -211,6 +214,14 @@ export function VoiceControls({ onTranscription, disabled }: VoiceControlsProps)
   // an `onAudioRecorded` transcription backend this app doesn't ship, so the
   // button is disabled in every non-SpeechRecognition environment.
   const speechUsable = useSyncExternalStore(noopSubscribe, speechUsableSnapshot, usableOnServer)
+  // Live Voice holds exclusive microphone focus while active: disable (and
+  // immediately abort) dictation so both modes can never capture at once (BV05).
+  const liveVoiceActive = useSyncExternalStore(
+    subscribeLiveVoiceFocus,
+    isLiveVoiceFocusActive,
+    () => false
+  )
+  const dictationDisabled = Boolean(disabled || liveVoiceActive)
 
   const speechLabel = !speechUsable
     ? t("errors.unsupported")
@@ -232,7 +243,7 @@ export function VoiceControls({ onTranscription, disabled }: VoiceControlsProps)
             ? "bg-destructive! text-destructive-foreground! hover:bg-destructive/80! hover:text-destructive-foreground!"
             : "bg-transparent! text-muted-foreground! hover:bg-muted/60! hover:text-foreground!"
         )}
-        disabled={disabled}
+        disabled={dictationDisabled}
         lang={lang}
         onError={onSpeechError}
         onListeningChange={onListeningChange}
@@ -270,7 +281,11 @@ export function VoiceControls({ onTranscription, disabled }: VoiceControlsProps)
         <TooltipContent>{speechLabel}</TooltipContent>
       </Tooltip>
 
-      <LiveVoiceDialog disabled={disabled} onUserTranscript={onTranscription} />
+      <LiveVoiceDialog
+        disabled={disabled}
+        onUserTranscript={onTranscription}
+        sessionId={composerSessionId}
+      />
 
       <Popover>
         <Tooltip>

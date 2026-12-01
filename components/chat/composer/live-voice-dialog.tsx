@@ -6,6 +6,7 @@ import { useTranslations } from "next-intl"
 import {
   AudioLinesIcon,
   AudioWaveformIcon,
+  CornerDownLeftIcon,
   MicIcon,
   MicOffIcon,
   PhoneOffIcon,
@@ -34,6 +35,8 @@ import {
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useLiveVoiceInputLevel, useLiveVoiceState } from "@/hooks/voice/use-live-voice"
+import { acquireLiveVoiceFocus } from "@/lib/runtime/audio-focus"
+import { captureDatabaseScope, type DatabaseScopeSnapshot } from "@/lib/db/schema"
 import { createLiveVoiceController, type LiveVoiceController } from "@/lib/voice/live/controller"
 import { preflightMicrophone, type MediaStreamLike } from "@/lib/voice/live/capture"
 import {
@@ -45,8 +48,10 @@ import {
 } from "@/lib/voice/live/session"
 import { buildLiveVoiceRuntimeBindings } from "@/lib/voice/live/runtime-bindings"
 import {
+  archiveBlankChatLiveVoiceCall,
   createLiveVoiceTurnPersister,
   type LiveVoiceTurnPersister,
+  type LiveVoiceTurnProvenance,
 } from "@/lib/voice/live/persist-turns"
 import {
   classifyLiveVoiceError,
@@ -66,6 +71,8 @@ import type { RealtimeToolRecord } from "@/lib/voice/live/tool-runtime"
 
 interface LiveVoiceDialogProps {
   disabled?: boolean
+  /** Enclosing pane session id (`null` for a blank composer, `undefined` to fall back to focused chat) (LV1). */
+  sessionId?: string | null
   onUserTranscript?: (text: string) => void
 }
 
@@ -81,6 +88,7 @@ type StartFailure = LiveVoiceUnavailableReason
 const UNAVAILABLE_MESSAGE_KEYS: Record<StartFailure, string> = {
   disabled: "errors.disabled",
   "no-deployments": "errors.noDeployments",
+  "missing-credential": "errors.missingCredential",
   "none-eligible": "errors.noneEligible",
 }
 
@@ -113,35 +121,71 @@ interface LiveVoiceDegradation {
   history: boolean
   tools: boolean
   droppedTools: number
+  contextTruncated?: boolean
 }
 
-export function LiveVoiceDialog({ disabled, onUserTranscript }: LiveVoiceDialogProps) {
+interface BlankChatCallMeta {
+  callId: string
+  provenance: LiveVoiceTurnProvenance
+  startedAt: number
+  scope: DatabaseScopeSnapshot
+}
+
+export function LiveVoiceDialog({
+  disabled,
+  sessionId: paneSessionId,
+  onUserTranscript,
+}: LiveVoiceDialogProps) {
   const t = useTranslations("chat.composer.voice.live")
   const settings = useSpeechSettingsView((s) => s)
   const providerKeys = useSpeechProviderKeys((keys) => keys)
   const saveSettings = speechSettingsView.update
-  const sessionId = useChatStore((store) => store.activeSessionId)
-  const chatStatus = useChatStore((store) => store.status)
+  // Bind to the enclosing composer pane's session (LV1): `undefined` means the
+  // caller did not pass a pane session id (fall back to focused activeSessionId);
+  // `null` means a blank/hero composer with no session yet.
+  const activeSessionId = useChatStore((store) => store.activeSessionId)
+  const sessionId = paneSessionId === undefined ? activeSessionId : paneSessionId
+  const chatStatus = useChatStore((store) =>
+    sessionId
+      ? (store.sessions?.[sessionId]?.status ??
+        (sessionId === store.activeSessionId ? store.status : "idle"))
+      : "idle"
+  )
+  const sessionPermissionMode = useChatStore((store) =>
+    sessionId
+      ? (store.sessions?.[sessionId]?.permissionMode ??
+        (sessionId === store.activeSessionId ? store.permissionMode : null))
+      : null
+  )
   const [open, setOpen] = useState(false)
   const [controller, setController] = useState<LiveVoiceController | null>(null)
   const [startFailure, setStartFailure] = useState<StartFailure | null>(null)
   const [startError, setStartError] = useState<LiveVoiceErrorInfo | null>(null)
   const [microphoneReady, setMicrophoneReady] = useState(false)
+  const [switchingMic, setSwitchingMic] = useState(false)
   const [activeMicId, setActiveMicId] = useState<string | undefined>(settings?.selectedMicId)
   const [prevSelectedMicId, setPrevSelectedMicId] = useState<string | undefined>(
     settings?.selectedMicId
   )
   const [personaFailed, setPersonaFailed] = useState(false)
   const [degradation, setDegradation] = useState<LiveVoiceDegradation | null>(null)
-  /** A transcript write failed; cleared by the next successful write. */
+  /** A transcript write failed; cleared once all pending turns are persisted. */
   const [saveFailed, setSaveFailed] = useState(false)
+  const [callSessionId, setCallSessionId] = useState<string | null>(null)
   const controllerRef = useRef<LiveVoiceController | null>(null)
   const persisterRef = useRef<LiveVoiceTurnPersister | null>(null)
+  const preflightStreamRef = useRef<MediaStreamLike | null>(null)
+  const releaseFocusRef = useRef<(() => void) | null>(null)
+  const callSessionIdRef = useRef<string | null>(null)
+  const callMetaRef = useRef<BlankChatCallMeta | null>(null)
+  const latestToolRecordsRef = useRef<RealtimeToolRecord[]>([])
   const switchingMicRef = useRef(false)
+  const appliedMicIdRef = useRef<string | undefined>(settings?.selectedMicId)
   const lastMicSelectionRef = useRef<string | undefined | null>(null)
   const failedMicIdRef = useRef<string | undefined | null>(null)
   const startGenerationRef = useRef(0)
   const startingRef = useRef(false)
+  const endSessionRef = useRef<() => void>(() => {})
 
   const state = useLiveVoiceState(controller)
   const inputLevel = useLiveVoiceInputLevel(controller)
@@ -154,14 +198,53 @@ export function LiveVoiceDialog({ disabled, onUserTranscript }: LiveVoiceDialogP
   const microphoneId = settings?.selectedMicId
   const agentPermissions = settings?.agentPermissions
   const alwaysAllowTools = settings?.alwaysAllowTools
+  const defaultPermissionMode = settings?.permissionMode
 
-  // Keep the optimistic local selector aligned with settings changed by
-  // another mounted control or window. React recommends adjusting derived
-  // state during render instead of a synchronous setState effect.
+  // Only mirror external preference edits into display state while idle.
+  // During an active call, the effect below applies the hardware switch first
+  // so `activeMicId` always reflects the real capture device (AV23).
   if (prevSelectedMicId !== microphoneId) {
     setPrevSelectedMicId(microphoneId)
-    setActiveMicId(microphoneId)
+    if (!open) {
+      setActiveMicId(microphoneId)
+    }
   }
+
+  useEffect(() => {
+    if (!open && !controllerRef.current && !startingRef.current) {
+      appliedMicIdRef.current = microphoneId
+      return
+    }
+    const active = controllerRef.current
+    if (
+      !microphoneReady ||
+      !active ||
+      switchingMicRef.current ||
+      microphoneId === appliedMicIdRef.current
+    ) {
+      return
+    }
+    let cancelled = false
+    switchingMicRef.current = true
+    setSwitchingMic(true)
+    const targetMicId = microphoneId
+    void Promise.resolve(active.setDevice(targetMicId))
+      .then(() => {
+        if (cancelled || controllerRef.current !== active) return
+        appliedMicIdRef.current = targetMicId
+        setActiveMicId(targetMicId)
+      })
+      .catch(() => {
+        // Keep `activeMicId` honest about the hardware track that is still live.
+      })
+      .finally(() => {
+        switchingMicRef.current = false
+        setSwitchingMic(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [microphoneId, microphoneReady, open])
 
   // Browser providers consume their BYOK values while native providers only
   // use the in-memory keyring-presence marker for configuration gating.
@@ -178,43 +261,50 @@ export function LiveVoiceDialog({ disabled, onUserTranscript }: LiveVoiceDialogP
     void ensureSpeechProviderKeys()
   }, [])
 
-  const liveVoiceCandidates = useMemo(
-    () => selectLiveVoiceCandidates(liveVoiceSettings),
-    [liveVoiceSettings]
+  const hasCredential = useCallback(
+    (provider: keyof NonNullable<typeof providerKeys>) => Boolean(providerKeys?.[provider]?.trim()),
+    [providerKeys]
   )
   const configuredCandidates = useMemo(
-    () =>
-      liveVoiceCandidates.filter(({ deployment }) =>
-        Boolean(providerKeys?.[deployment.provider]?.trim())
-      ),
-    [liveVoiceCandidates, providerKeys]
+    () => selectLiveVoiceCandidates(liveVoiceSettings, { hasCredential }),
+    [liveVoiceSettings, hasCredential]
   )
   const unavailableReason =
     liveVoiceSettings?.enabled && configuredCandidates.length === 0
-      ? explainLiveVoiceUnavailability(liveVoiceSettings)
+      ? explainLiveVoiceUnavailability(liveVoiceSettings, { hasCredential })
       : null
   const chatBusy = chatStatus === "streaming" || chatStatus === "awaiting_approval"
   const triggerDisabled = Boolean(disabled || chatBusy || unavailableReason)
 
   const upsertPersistedMessages = useCallback(
-    (messages: readonly UIMessage[]) => {
-      if (sessionId && messages.length > 0) {
-        useChatStore.getState().upsertSessionMessages(sessionId, messages)
+    (targetSessionId: string, messages: readonly UIMessage[]) => {
+      if (targetSessionId && messages.length > 0) {
+        useChatStore.getState().upsertSessionMessages(targetSessionId, messages)
       }
     },
-    [sessionId]
+    []
   )
+
+  const stopPreflightStream = useCallback((expected?: MediaStreamLike | null) => {
+    const stream = expected !== undefined ? expected : preflightStreamRef.current
+    if (!stream) return
+    if (preflightStreamRef.current === stream) preflightStreamRef.current = null
+    for (const track of stream.getTracks()) track.stop()
+  }, [])
 
   /**
    * Reflect one transcript write in the unsaved notice. A failed write is
    * surfaced (and retried by the next write or the explicit "save again"
    * action) rather than swallowed: the call goes on, but the user knows the
-   * history has a gap. A later success means every released turn was re-sent.
+   * history has a gap. Only clears once the persister reports zero unsaved rows
+   * (AV15).
    */
   const trackSave = useCallback((persister: LiveVoiceTurnPersister, write: Promise<void>) => {
     write.then(
       () => {
-        if (persisterRef.current === persister) setSaveFailed(false)
+        if (persisterRef.current === persister) {
+          setSaveFailed(Boolean(persister.hasUnsavedChanges))
+        }
       },
       () => {
         if (persisterRef.current === persister) setSaveFailed(true)
@@ -226,7 +316,8 @@ export function LiveVoiceDialog({ disabled, onUserTranscript }: LiveVoiceDialogP
   useEffect(() => {
     const persister = persisterRef.current
     if (!persister) return
-    trackSave(persister, persister.append(state.turns, controller?.getToolRecords() ?? []))
+    const tools = controller?.getToolRecords() ?? latestToolRecordsRef.current
+    trackSave(persister, persister.append(state.turns, tools))
   }, [state.turns, controller, trackSave])
 
   const retrySave = useCallback(() => {
@@ -244,58 +335,131 @@ export function LiveVoiceDialog({ disabled, onUserTranscript }: LiveVoiceDialogP
   const flushAfterCall = useCallback(
     (persister: LiveVoiceTurnPersister, turns: LiveVoiceTurn[], tools: RealtimeToolRecord[]) => {
       const attempt = () => {
-        persister.flush(turns, tools).catch(() => {
-          toast.error(t("errors.saveFailed"), {
-            action: { label: t("retrySave"), onClick: attempt },
+        persister
+          .flush(turns, tools)
+          .then(() => {
+            persister.dispose?.()
           })
-        })
+          .catch(() => {
+            if (persister.isInvalidated) {
+              persister.dispose?.()
+              return
+            }
+            toast.error(t("errors.saveFailed"), {
+              action: { label: t("retrySave"), onClick: attempt },
+            })
+          })
       }
       attempt()
     },
     [t]
   )
 
+  /**
+   * Archive a call started from a blank chat by lazily creating a conversation
+   * and persisting both user and assistant turns (LV4).
+   */
+  const archiveBlankChatAfterCall = useCallback(
+    (meta: BlankChatCallMeta, turns: LiveVoiceTurn[], tools: RealtimeToolRecord[]) => {
+      const attempt = () => {
+        void archiveBlankChatLiveVoiceCall({
+          callId: meta.callId,
+          provenance: meta.provenance,
+          startedAt: meta.startedAt,
+          scope: meta.scope,
+          turns,
+          toolRecords: tools,
+          onPersisted: upsertPersistedMessages,
+        })
+          .then((createdSessionId) => {
+            if (!createdSessionId) return
+            const store = useChatStore.getState()
+            if (store.activeSessionId == null && typeof store.setActiveSession === "function") {
+              store.setActiveSession(createdSessionId)
+            }
+          })
+          .catch(() => {
+            toast.error(t("errors.saveFailed"), {
+              action: { label: t("retrySave"), onClick: attempt },
+            })
+          })
+      }
+      attempt()
+    },
+    [t, upsertPersistedMessages]
+  )
+
   const endSession = useCallback(() => {
     startGenerationRef.current++
     startingRef.current = false
+
+    const releaseFocus = releaseFocusRef.current
+    releaseFocusRef.current = null
+    releaseFocus?.()
+
+    // Release any microphone stream retained during preflight / bindings / token
+    // mint synchronously before async teardown (LV2).
+    stopPreflightStream()
+
     const active = controllerRef.current
     const persister = persisterRef.current
+    const boundCallSessionId = callSessionIdRef.current
+    const blankCallMeta = callMetaRef.current
     controllerRef.current = null
     persisterRef.current = null
+    callSessionIdRef.current = null
+    callMetaRef.current = null
 
     // Read the transcript before stopping — `stop()` resets the state, so the
     // turns are gone by the time the promise settles.
-    const turns = active?.getSnapshot().turns ?? []
-    const toolRecords = [...(active?.getToolRecords() ?? [])]
+    const turns = [...(active?.getSnapshot().turns ?? [])]
+    const preStopTools = [...(active?.getToolRecords() ?? [])]
+    latestToolRecordsRef.current = preStopTools
+    // `stop()` synchronously cancels in-flight tools and fires `onToolRecord`
+    // with the final `cancelled` records before detaching `toolRuntime`.
     void active?.stop()
+    const toolRecords =
+      latestToolRecordsRef.current.length > 0 ? [...latestToolRecordsRef.current] : preStopTools
+    latestToolRecordsRef.current = []
 
-    // Hand the composer what the user said, once, as complete utterances. Mid
-    // call a provider can still revise a turn under the same id (Gemini grows
-    // one input item as the user keeps talking), so delivering per turn would
-    // append the partial and drop the rest. Screened again here because the
-    // transcript is model output, not the instructions gated at mint time.
-    for (const turn of turns) {
-      if (turn.role !== "user") continue
-      const safeText = screenLiveVoiceText(turn.text)
-      if (safeText) onUserTranscript?.(safeText)
+    if (persister) {
+      flushAfterCall(persister, turns, toolRecords)
+    } else if (
+      boundCallSessionId == null &&
+      blankCallMeta &&
+      (turns.length > 0 || toolRecords.length > 0)
+    ) {
+      archiveBlankChatAfterCall(blankCallMeta, turns, toolRecords)
     }
 
-    if (persister) flushAfterCall(persister, [...turns], toolRecords)
-
     setController(null)
+    setCallSessionId(null)
     setMicrophoneReady(false)
     setStartFailure(null)
     setStartError(null)
     setDegradation(null)
     setSaveFailed(false)
     setOpen(false)
-  }, [flushAfterCall, onUserTranscript])
+  }, [archiveBlankChatAfterCall, flushAfterCall, stopPreflightStream])
+
+  useEffect(() => {
+    endSessionRef.current = endSession
+  }, [endSession])
+
+  // Disabling Live Voice in settings while a call is open or starting must stop
+  // the active call rather than only hiding the dialog UI (AV12).
+  useEffect(() => {
+    if (
+      !liveVoiceSettings?.enabled &&
+      (open || startingRef.current || controllerRef.current || preflightStreamRef.current)
+    ) {
+      endSession()
+    }
+  }, [liveVoiceSettings?.enabled, open, endSession])
 
   useEffect(
     () => () => {
-      startGenerationRef.current++
-      startingRef.current = false
-      void controllerRef.current?.stop()
+      endSessionRef.current()
     },
     []
   )
@@ -307,6 +471,12 @@ export function LiveVoiceDialog({ disabled, onUserTranscript }: LiveVoiceDialogP
       if (generation !== startGenerationRef.current) throw LIVE_VOICE_START_CANCELLED
     }
     startingRef.current = true
+    const boundCallSessionId = sessionId ?? null
+    const callScope = captureDatabaseScope()
+    callSessionIdRef.current = boundCallSessionId
+    callMetaRef.current = null
+    latestToolRecordsRef.current = []
+    setCallSessionId(boundCallSessionId)
     setOpen(true)
     setMicrophoneReady(false)
     setStartFailure(null)
@@ -315,12 +485,19 @@ export function LiveVoiceDialog({ disabled, onUserTranscript }: LiveVoiceDialogP
     setDegradation(null)
     setSaveFailed(false)
 
+    // Claim audio/microphone focus for the entire call lifecycle (BV05, BV06).
+    const releaseFocus = acquireLiveVoiceFocus(`live-voice:${generation}`)
+    releaseFocusRef.current = releaseFocus
+
     let next: LiveVoiceController | null = null
     let preflightStream: MediaStreamLike | null = null
+    let failureStage: "capture" | "provider" = "provider"
     try {
       const candidates = configuredCandidates
       if (candidates.length === 0) {
-        throw new LiveVoiceUnavailableError(explainLiveVoiceUnavailability(liveVoiceSettings))
+        throw new LiveVoiceUnavailableError(
+          explainLiveVoiceUnavailability(liveVoiceSettings, { hasCredential })
+        )
       }
 
       // Live conversation owns audio focus from this point forward. Existing
@@ -329,20 +506,26 @@ export function LiveVoiceDialog({ disabled, onUserTranscript }: LiveVoiceDialogP
 
       // Permission is settled before minting an ephemeral token. The retained
       // stream is handed to the capture graph after provider readiness.
-      preflightStream = await preflightMicrophone(microphoneId)
+      failureStage = "capture"
+      const acquiredStream = await preflightMicrophone(microphoneId)
+      preflightStream = acquiredStream
+      preflightStreamRef.current = acquiredStream
       assertStartActive()
+      failureStage = "provider"
 
       // Tools, permissions and the conversation seed, resolved once for every
       // candidate: tools are fetched if ANY of them can use them, and each
       // candidate below receives them only if it can itself. A failure in here
       // degrades the session (and says so) rather than blocking it.
       const bindings = await buildLiveVoiceRuntimeBindings({
-        sessionId: sessionId ?? undefined,
+        sessionId: boundCallSessionId ?? undefined,
         supportsTools: candidates.some((candidate) => candidate.capabilities.supportsTools),
         policy: {
           toolRules: agentPermissions?.toolRules,
           alwaysAllowTools,
+          ...(sessionPermissionMode ? { permissionMode: sessionPermissionMode } : {}),
         },
+        ...(defaultPermissionMode ? { defaultPermissionMode } : {}),
         limits: {
           turnLimit:
             liveVoiceSettings?.historyTurnLimit ?? DEFAULT_LIVE_VOICE_SETTINGS.historyTurnLimit,
@@ -356,11 +539,14 @@ export function LiveVoiceDialog({ disabled, onUserTranscript }: LiveVoiceDialogP
       let resolved: Awaited<ReturnType<typeof resolveLiveVoiceSession>> | null = null
       let connectedCandidate: (typeof candidates)[number] | null = null
       let lastError: unknown
+      let lastErrorStage: "capture" | "provider" = "provider"
       // One id per call: turn ids restart on every call (and every reconnect),
       // so the archived rows are keyed by call as well.
       const callId = crypto.randomUUID()
       for (const [candidateIndex, candidate] of candidates.entries()) {
         let microphoneOpened = false
+        let candidatePersister: LiveVoiceTurnPersister | null = null
+        let candidateStage: "capture" | "provider" = "provider"
         const candidateTools = candidate.capabilities.supportsTools ? bindings.tools : undefined
         const candidateToolExecution = candidate.capabilities.supportsTools
           ? bindings.toolExecution
@@ -382,20 +568,31 @@ export function LiveVoiceDialog({ disabled, onUserTranscript }: LiveVoiceDialogP
           })
           assertStartActive()
           const initial = resolved
-          const candidatePersister = sessionId
+          const startedAt = Date.now()
+          const provenance: LiveVoiceTurnProvenance = {
+            provider: initial.session.provider,
+            modelOrResource: initial.session.modelOrResource,
+            region: initial.session.region,
+          }
+          callMetaRef.current = { callId, provenance, startedAt, scope: callScope }
+          candidatePersister = boundCallSessionId
             ? createLiveVoiceTurnPersister({
-                sessionId,
+                sessionId: boundCallSessionId,
                 callId,
-                provenance: {
-                  provider: initial.session.provider,
-                  modelOrResource: initial.session.modelOrResource,
-                  region: initial.session.region,
+                provenance,
+                startedAt,
+                scope: callScope,
+                inheritedPersonalMarks: bindings.inheritedPersonalMarks,
+                onPersisted: (messages) => upsertPersistedMessages(boundCallSessionId, messages),
+                onInvalidated: () => {
+                  if (persisterRef.current === candidatePersister) {
+                    endSessionRef.current()
+                  }
                 },
-                startedAt: Date.now(),
-                onPersisted: upsertPersistedMessages,
               })
             : null
-          next = createLiveVoiceController({
+          const persisterForCall = candidatePersister
+          const controllerInstance = createLiveVoiceController({
             session: initial.session,
             adapter: initial.adapter,
             sessionConfig: initial.sessionConfig,
@@ -403,17 +600,23 @@ export function LiveVoiceDialog({ disabled, onUserTranscript }: LiveVoiceDialogP
             initialStream: preflightStream,
             connectTimeoutMs:
               liveVoiceSettings?.connectTimeoutMs ?? DEFAULT_LIVE_VOICE_SETTINGS.connectTimeoutMs,
+            contextLimits: {
+              turnLimit:
+                liveVoiceSettings?.historyTurnLimit ?? DEFAULT_LIVE_VOICE_SETTINGS.historyTurnLimit,
+              characterLimit:
+                liveVoiceSettings?.historyCharacterLimit ??
+                DEFAULT_LIVE_VOICE_SETTINGS.historyCharacterLimit,
+            },
             tools: candidateTools,
             toolExecution: candidateToolExecution,
             contextTranscript: bindings.contextTranscript,
             onToolRecord: () => {
-              if (!candidatePersister) return
+              const tools = [...controllerInstance.getToolRecords()]
+              latestToolRecordsRef.current = tools
+              if (!persisterForCall) return
               trackSave(
-                candidatePersister,
-                candidatePersister.append(
-                  next?.getSnapshot().turns ?? [],
-                  next?.getToolRecords() ?? []
-                )
+                persisterForCall,
+                persisterForCall.append(controllerInstance.getSnapshot().turns, tools)
               )
             },
             reconnectSession: async ({ resumptionHandle }) => {
@@ -431,72 +634,107 @@ export function LiveVoiceDialog({ disabled, onUserTranscript }: LiveVoiceDialogP
               }
             },
           })
+          next = controllerInstance
           assertStartActive()
-          controllerRef.current = next
+          controllerRef.current = controllerInstance
           persisterRef.current = candidatePersister
-          setController(next)
-          await next.start()
+          setController(controllerInstance)
+          await controllerInstance.start()
           assertStartActive()
-          await next.waitUntilReady()
+          await controllerInstance.waitUntilReady()
           assertStartActive()
+          // Capture graph now owns `preflightStream`.
+          if (preflightStreamRef.current === preflightStream) {
+            preflightStreamRef.current = null
+          }
           microphoneOpened = true
+          appliedMicIdRef.current = microphoneId
+          setActiveMicId(microphoneId)
           setMicrophoneReady(true)
-          await next.waitUntilFirstAudioFrame()
+          await controllerInstance.waitUntilFirstAudioFrame()
           assertStartActive()
           connectedCandidate = candidate
           break
         } catch (error) {
           if (generation !== startGenerationRef.current) throw LIVE_VOICE_START_CANCELLED
           lastError = error
-          const errorInfo = classifyLiveVoiceError(
-            error instanceof Error ? error : new Error(String(error))
-          )
+          const err = error instanceof Error ? error : new Error(String(error))
+          const errorInfo = classifyLiveVoiceError(err, { stage: candidateStage })
+          lastErrorStage = candidateStage
           if (controllerRef.current === next) controllerRef.current = null
           await next?.stop()
-          persisterRef.current = null
+          // Re-verify generation after async teardown so a late failure from a
+          // previous attempt cannot clobber a newly started call (AV21).
+          if (generation !== startGenerationRef.current) {
+            candidatePersister?.dispose?.()
+            throw LIVE_VOICE_START_CANCELLED
+          }
+          candidatePersister?.dispose?.()
+          if (persisterRef.current === candidatePersister) persisterRef.current = null
           next = null
           resolved = null
+          setController(null)
           setMicrophoneReady(false)
           if (microphoneOpened && candidateIndex < candidates.length - 1) {
             // The previous capture graph owned (and stopped) the retained
             // stream. Re-preflight before minting the next candidate.
-            preflightStream = await preflightMicrophone(microphoneId)
+            candidateStage = "capture"
+            const nextStream = await preflightMicrophone(microphoneId)
+            preflightStream = nextStream
+            preflightStreamRef.current = nextStream
             assertStartActive()
           }
           if (errorInfo.code === "device-permission" || errorInfo.code === "device-unavailable") {
+            failureStage = "capture"
             throw error
           }
         }
       }
       if (!next || !resolved || !connectedCandidate) {
+        failureStage = lastErrorStage
         throw lastError ?? new Error("No live voice provider connected")
       }
 
       // Tool degradation only matters for a provider that could have used them.
       const toolsMatter = connectedCandidate.capabilities.supportsTools
+      const historyUnsupported =
+        connectedCandidate.capabilities.supportsContextSeed === false &&
+        Boolean(bindings.contextTranscript)
       const missing: LiveVoiceDegradation = {
-        history: bindings.historyUnavailable,
+        history: bindings.historyUnavailable || historyUnsupported,
         tools: toolsMatter && bindings.toolsUnavailable,
         droppedTools: toolsMatter ? bindings.droppedTools.length : 0,
+        contextTruncated: bindings.contextTruncated,
       }
-      setDegradation(missing.history || missing.tools || missing.droppedTools > 0 ? missing : null)
+      setDegradation(
+        missing.history || missing.tools || missing.droppedTools > 0 || missing.contextTruncated
+          ? missing
+          : null
+      )
     } catch (error) {
-      const cancelled = error === LIVE_VOICE_START_CANCELLED
+      const stale =
+        error === LIVE_VOICE_START_CANCELLED || generation !== startGenerationRef.current
       // Drop a half-built controller: leaving it in the ref would make the next
       // click a no-op with the dialog stuck on an error.
       if (next && controllerRef.current === next) {
         controllerRef.current = null
-        void next?.stop()
-        if (!cancelled) setController(null)
+        void next.stop()
+        if (!stale) setController(null)
       }
-      for (const track of preflightStream?.getTracks() ?? []) track.stop()
-      if (cancelled) return
+      stopPreflightStream(preflightStream)
+      if (releaseFocusRef.current === releaseFocus) {
+        releaseFocusRef.current = null
+        releaseFocus()
+      }
+      if (stale) return
+      callMetaRef.current = null
       if (error instanceof LiveVoiceUnavailableError) {
         setStartFailure(error.reason)
         toast.error(t(UNAVAILABLE_MESSAGE_KEYS[error.reason]))
       } else {
         const errorInfo = classifyLiveVoiceError(
-          error instanceof Error ? error : new Error(String(error))
+          error instanceof Error ? error : new Error(String(error)),
+          { stage: failureStage }
         )
         setStartError(errorInfo)
         toast.error(t(ERROR_MESSAGE_KEYS[errorInfo.code]))
@@ -513,6 +751,10 @@ export function LiveVoiceDialog({ disabled, onUserTranscript }: LiveVoiceDialogP
     sessionId,
     agentPermissions,
     alwaysAllowTools,
+    sessionPermissionMode,
+    defaultPermissionMode,
+    hasCredential,
+    stopPreflightStream,
     t,
     trackSave,
     upsertPersistedMessages,
@@ -523,23 +765,32 @@ export function LiveVoiceDialog({ disabled, onUserTranscript }: LiveVoiceDialogP
   }, [state.muted])
 
   const retrySession = useCallback(() => {
-    setStartError(null)
     const active = controllerRef.current
-    if (active) void active.retry()
+    const retryingStart = !active || Boolean(startError)
+    setStartError(null)
+    if (!retryingStart && active) void active.retry()
     else void startSession()
-  }, [startSession])
+  }, [startError, startSession])
 
   const changeMicrophone = useCallback(
     async (next: string | undefined) => {
       const active = controllerRef.current
-      if (!microphoneReady || !active || switchingMicRef.current || next === activeMicId) return
+      if (
+        !microphoneReady ||
+        !active ||
+        switchingMicRef.current ||
+        next === appliedMicIdRef.current
+      )
+        return
       switchingMicRef.current = true
-      const previous = activeMicId
+      setSwitchingMic(true)
+      const previous = appliedMicIdRef.current
       let deviceChanged = false
-      setActiveMicId(next)
       try {
         await active.setDevice(next)
         deviceChanged = true
+        appliedMicIdRef.current = next
+        setActiveMicId(next)
         await saveSettings({ selectedMicId: next })
       } catch {
         failedMicIdRef.current = next
@@ -553,13 +804,16 @@ export function LiveVoiceDialog({ disabled, onUserTranscript }: LiveVoiceDialogP
             // honest about the capture that is still live.
           }
         }
-        setActiveMicId(rolledBack ? previous : next)
+        const liveMic = rolledBack ? previous : next
+        appliedMicIdRef.current = liveMic
+        setActiveMicId(liveMic)
         toast.error(t("errors.deviceSwitchFailed"))
       } finally {
         switchingMicRef.current = false
+        setSwitchingMic(false)
       }
     },
-    [activeMicId, microphoneReady, saveSettings, t]
+    [microphoneReady, saveSettings, t]
   )
 
   const selectMicrophone = useCallback(
@@ -584,6 +838,8 @@ export function LiveVoiceDialog({ disabled, onUserTranscript }: LiveVoiceDialogP
   )
 
   const phase = startFailure || startError ? "error" : state.phase
+  const canInsertToDraft = Boolean(onUserTranscript) && (sessionId ?? null) === callSessionId
+  const showContextTruncated = Boolean(degradation?.contextTruncated || state.contextTruncated)
 
   if (!liveVoiceSettings?.enabled) return null
 
@@ -661,12 +917,13 @@ export function LiveVoiceDialog({ disabled, onUserTranscript }: LiveVoiceDialogP
                   {t("reconnectProgress", state.reconnect)}
                 </p>
               )}
-              {degradation && (
+              {(degradation || showContextTruncated) && (
                 <div className="space-y-0.5 text-center text-xs text-muted-foreground">
-                  {degradation.history && <p>{t("degraded.history")}</p>}
-                  {degradation.tools && <p>{t("degraded.tools")}</p>}
-                  {degradation.droppedTools > 0 && (
-                    <p>{t("degraded.droppedTools", { count: degradation.droppedTools })}</p>
+                  {degradation?.history && <p>{t("degraded.history")}</p>}
+                  {showContextTruncated && <p>{t("degraded.contextTruncated")}</p>}
+                  {degradation?.tools && <p>{t("degraded.tools")}</p>}
+                  {(degradation?.droppedTools ?? 0) > 0 && (
+                    <p>{t("degraded.droppedTools", { count: degradation!.droppedTools })}</p>
                   )}
                 </div>
               )}
@@ -699,32 +956,57 @@ export function LiveVoiceDialog({ disabled, onUserTranscript }: LiveVoiceDialogP
                   </div>
                 </div>
               )}
-              {phase === "error" &&
-                ((controller && state.errorInfo?.retryable) ||
-                  (!controller && startError?.retryable)) && (
-                  <Button onClick={retrySession} size="sm" type="button" variant="outline">
-                    <RefreshCwIcon className="size-3.5" />
-                    {t("retry")}
-                  </Button>
-                )}
+              {phase === "error" && (startError ?? state.errorInfo)?.retryable && (
+                <Button onClick={retrySession} size="sm" type="button" variant="outline">
+                  <RefreshCwIcon className="size-3.5" />
+                  {t("retry")}
+                </Button>
+              )}
             </div>
 
-            {(state.turns.length > 0 || state.assistantDraft) && (
+            {(state.turns.length > 0 || state.userDraft || state.assistantDraft) && (
               <ScrollArea className="max-h-44 border-t">
                 <div className="space-y-3 p-4">
                   {state.turns.map((turn) => (
                     <div
                       key={turn.id}
                       className={cn(
-                        "rounded-lg px-3 py-2 text-sm",
+                        "flex items-start justify-between gap-2 rounded-lg px-3 py-2 text-sm",
                         turn.role === "user"
                           ? "ml-8 bg-primary text-primary-foreground"
                           : "mr-8 bg-muted"
                       )}
                     >
-                      {turn.text}
+                      <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">
+                        {turn.text}
+                      </span>
+                      {canInsertToDraft && (
+                        <Button
+                          aria-label={t("insertToDraft")}
+                          className={cn(
+                            "size-6 shrink-0 opacity-75 hover:opacity-100",
+                            turn.role === "user"
+                              ? "text-primary-foreground hover:bg-primary-foreground/15"
+                              : "text-muted-foreground hover:bg-background/60"
+                          )}
+                          onClick={() => {
+                            const safeText = screenLiveVoiceText(turn.text)
+                            if (safeText) onUserTranscript?.(safeText)
+                          }}
+                          size="icon"
+                          type="button"
+                          variant="ghost"
+                        >
+                          <CornerDownLeftIcon className="size-3.5" />
+                        </Button>
+                      )}
                     </div>
                   ))}
+                  {state.userDraft && (
+                    <div className="ml-8 rounded-lg bg-primary/80 px-3 py-2 text-sm text-primary-foreground/90">
+                      {state.userDraft}
+                    </div>
+                  )}
                   {state.assistantDraft && (
                     <div className="mr-8 rounded-lg bg-muted px-3 py-2 text-sm">
                       {state.assistantDraft}
@@ -745,7 +1027,7 @@ export function LiveVoiceDialog({ disabled, onUserTranscript }: LiveVoiceDialogP
                 <MicSelectorTrigger
                   aria-label={t("selectMicrophone")}
                   className="h-9 max-w-36 justify-between gap-2 px-3"
-                  disabled={!microphoneReady}
+                  disabled={!microphoneReady || switchingMic}
                   size="sm"
                   variant="outline"
                 >

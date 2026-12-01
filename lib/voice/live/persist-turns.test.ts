@@ -196,12 +196,13 @@ describe("liveVoiceMessageId", () => {
   })
 })
 
-function persisterWith(commit: jest.Mock, callId = "call-a") {
+function persisterWith(commit: jest.Mock, callId = "call-a", now: () => number = () => 1_000) {
   return createLiveVoiceTurnPersister({
     sessionId: "s1",
     callId,
     provenance: PROVENANCE,
     startedAt: 1_000,
+    now,
     commit,
   })
 }
@@ -319,9 +320,74 @@ describe("LiveVoiceTurnPersister", () => {
     const persister = persisterWith(commit)
 
     await expect(persister.append([TURNS[0]])).rejects.toThrow("dexie unavailable")
+    expect(persister.hasUnsavedChanges).toBe(true)
     await expect(persister.flush([TURNS[0]])).resolves.toBeUndefined()
+    expect(persister.hasUnsavedChanges).toBe(false)
 
     expect(commit).toHaveBeenCalledTimes(2)
+  })
+
+  it("never rolls a finalized turn back to an earlier partial snapshot on retry/flush (AV14)", async () => {
+    const commit = jest
+      .fn<Promise<void>, [string, UIMessage[]]>()
+      .mockRejectedValueOnce(new Error("transient write failure"))
+      .mockResolvedValue(undefined)
+    const persister = persisterWith(commit)
+
+    await expect(persister.append([{ id: "1:u1", role: "user", text: "half" }])).rejects.toThrow(
+      "transient write failure"
+    )
+    await persister.append([{ id: "1:u1", role: "user", text: "half and the rest" }])
+    // A stale retry holding the earlier snapshot must not overwrite the final text.
+    await persister.flush([{ id: "1:u1", role: "user", text: "half" }])
+
+    expect(commit).toHaveBeenCalledTimes(2)
+    expect(textOf(committed(commit, 1)[0])).toBe("half and the rest")
+  })
+
+  it("never rolls a cancelled tool record back to an earlier snapshot (AV14)", async () => {
+    const commit = jest.fn<Promise<void>, [string, UIMessage[]]>().mockResolvedValue(undefined)
+    const persister = persisterWith(commit)
+
+    const earlier = { callId: "c1", name: "search", status: "completed" as const, durationMs: 4 }
+    const cancelled = { callId: "c1", name: "search", status: "cancelled" as const, durationMs: 12 }
+
+    await persister.append([], [earlier])
+    await persister.append([], [cancelled])
+    // A pre-stop snapshot captured before stop() cancelled the tool must not win.
+    await persister.flush([], [earlier])
+
+    expect(commit).toHaveBeenCalledTimes(2)
+    const lastPart = (committed(commit, 1)[0].parts as Array<{ output?: { status?: string } }>)[0]
+    expect(lastPart.output?.status).toBe("cancelled")
+  })
+
+  it("does not report success when re-submitting the same snapshot after a failed write (AV15)", async () => {
+    const commit = jest
+      .fn<Promise<void>, [string, UIMessage[]]>()
+      .mockRejectedValueOnce(new Error("disk full"))
+      .mockRejectedValueOnce(new Error("still full"))
+    const persister = persisterWith(commit)
+
+    await expect(persister.append([TURNS[0]])).rejects.toThrow("disk full")
+    expect(persister.hasUnsavedChanges).toBe(true)
+    await expect(persister.append([TURNS[0]])).rejects.toThrow("still full")
+    expect(persister.hasUnsavedChanges).toBe(true)
+    expect(commit).toHaveBeenCalledTimes(2)
+  })
+
+  it("assigns wall-clock timestamps as turns arrive instead of startedAt + offset (AV19)", async () => {
+    let clock = 1_000
+    const commit = jest.fn<Promise<void>, [string, UIMessage[]]>().mockResolvedValue(undefined)
+    const persister = persisterWith(commit, "call-clock", () => clock)
+
+    clock = 5_000
+    await persister.append([TURNS[0]])
+    clock = 9_500
+    await persister.append(TURNS)
+
+    expect(metaOf(committed(commit, 0)[0]).createdAt).toBe(5_000)
+    expect(metaOf(committed(commit, 1)[0]).createdAt).toBe(9_500)
   })
 })
 

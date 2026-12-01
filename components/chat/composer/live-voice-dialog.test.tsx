@@ -5,7 +5,7 @@ import React from "react"
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { TooltipProvider } from "@/components/ui/tooltip"
-
+import { __resetLiveVoiceFocusForTests, isLiveVoiceFocusActive } from "@/lib/runtime/audio-focus"
 import type { LiveVoiceState } from "@/lib/voice/live/reducer"
 
 const startMock = jest.fn()
@@ -28,6 +28,8 @@ const buildBindingsMock = jest.fn()
 const persistTurnsMock = jest.fn()
 const persistAppendMock = jest.fn()
 const persistFlushMock = jest.fn()
+const persistDisposeMock = jest.fn()
+const archiveBlankChatMock = jest.fn()
 const persisterOptionsMock = jest.fn()
 /** Replaces the real candidate selection when a test needs specific capabilities. */
 let candidatesOverride: unknown[] | undefined
@@ -35,9 +37,14 @@ const saveSettingsMock = jest.fn()
 const ensureProviderKeysMock = jest.fn()
 const stopTTSMock = jest.fn()
 const upsertSessionMessagesMock = jest.fn()
+const setActiveSessionMock = jest.fn()
 /** The chat session the composer is mounted in; `undefined` = scratch pane. */
 let currentSessionId: string | undefined = "chat-1"
 let currentChatStatus: "idle" | "streaming" | "awaiting_approval" | "error" = "idle"
+let currentSessions: Record<
+  string,
+  { status: "idle" | "streaming" | "awaiting_approval" | "error" }
+> = {}
 let currentLiveVoiceEnabled = true
 let currentDeployments = [{ id: "d1", provider: "openai", region: "global", enabled: true }]
 let currentProviderKeys: Record<string, string> = { openai: "sk-user", xai: "xai-user" }
@@ -110,10 +117,17 @@ jest.mock("@/stores/chat/chat-store", () => ({
       selector({
         activeSessionId: currentSessionId,
         status: currentChatStatus,
+        sessions: currentSessions,
         upsertSessionMessages: upsertSessionMessagesMock,
+        setActiveSession: setActiveSessionMock,
       }),
     {
-      getState: () => ({ upsertSessionMessages: upsertSessionMessagesMock }),
+      getState: () => ({
+        activeSessionId: currentSessionId,
+        sessions: currentSessions,
+        upsertSessionMessages: upsertSessionMessagesMock,
+        setActiveSession: setActiveSessionMock,
+      }),
     }
   ),
 }))
@@ -127,9 +141,13 @@ jest.mock("@/lib/voice/live/runtime-bindings", () => ({
 }))
 
 jest.mock("@/lib/voice/live/persist-turns", () => ({
+  archiveBlankChatLiveVoiceCall: (...args: unknown[]) => archiveBlankChatMock(...args),
   createLiveVoiceTurnPersister: (options: Record<string, unknown>) => {
     persisterOptionsMock(options)
     return {
+      hasUnsavedChanges: false,
+      isInvalidated: false,
+      dispose: () => persistDisposeMock(options),
       append: async (turns: unknown, toolRecords: unknown) => {
         persistAppendMock(turns, toolRecords)
         return []
@@ -227,10 +245,12 @@ function renderDialog(props: { onUserTranscript?: (text: string) => void } = {})
 
 beforeEach(() => {
   jest.clearAllMocks()
+  __resetLiveVoiceFocusForTests()
   currentState = IDLE
   notify = undefined
   startMock.mockResolvedValue(undefined)
   stopMock.mockResolvedValue(undefined)
+  setDeviceMock.mockResolvedValue(undefined)
   resolveSessionMock.mockResolvedValue(RESOLVED)
   waitUntilReadyMock.mockResolvedValue(undefined)
   waitUntilFirstAudioFrameMock.mockResolvedValue(undefined)
@@ -241,6 +261,7 @@ beforeEach(() => {
   saveSettingsMock.mockResolvedValue(undefined)
   currentSessionId = "chat-1"
   currentChatStatus = "idle"
+  currentSessions = {}
   currentLiveVoiceEnabled = true
   currentSelectedMicId = "mic-1"
   currentToolRecords = []
@@ -253,6 +274,7 @@ beforeEach(() => {
   })
   persistTurnsMock.mockResolvedValue([])
   persistAppendMock.mockImplementation(() => undefined)
+  archiveBlankChatMock.mockResolvedValue("blank-session-1")
   candidatesOverride = undefined
 })
 
@@ -283,7 +305,18 @@ describe("LiveVoiceDialog — starting a session", () => {
     const trigger = screen.getByLabelText("startLive")
     expect(trigger).toBeDisabled()
     await user.hover(trigger)
-    expect(await screen.findByText("errors.noneEligible")).toBeInTheDocument()
+    expect(await screen.findByText("errors.missingCredential")).toBeInTheDocument()
+  })
+
+  it("skips keyless candidates before applying maxCandidates when fallback is enabled (LV3)", () => {
+    currentDeployments = [
+      { id: "d1", provider: "openai", region: "global", enabled: true },
+      { id: "d2", provider: "xai", region: "global", enabled: true },
+    ]
+    currentProviderKeys = { xai: "xai-user" }
+    renderDialog()
+
+    expect(screen.getByLabelText("startLive")).not.toBeDisabled()
   })
 
   it.each(["streaming", "awaiting_approval"] as const)(
@@ -756,7 +789,7 @@ describe("LiveVoiceDialog — live conversation", () => {
     expect(screen.getByTestId("live-voice-persona-fallback")).toBeInTheDocument()
   })
 
-  it("renders transcripts and hands the user's turns to the composer when the call ends", async () => {
+  it("renders transcripts, preserves draft on hangup, and inserts selected text on explicit action (LV4)", async () => {
     const user = userEvent.setup()
     const onUserTranscript = jest.fn()
     renderDialog({ onUserTranscript })
@@ -774,13 +807,15 @@ describe("LiveVoiceDialog — live conversation", () => {
     expect(screen.getByText("Working…")).toBeInTheDocument()
     expect(onUserTranscript).not.toHaveBeenCalled()
 
-    await user.click(screen.getByLabelText("end"))
+    await user.click(screen.getByLabelText("insertToDraft"))
     expect(onUserTranscript).toHaveBeenCalledWith("Check the build")
+
+    onUserTranscript.mockClear()
+    await user.click(screen.getByLabelText("end"))
+    expect(onUserTranscript).not.toHaveBeenCalled()
   })
 
-  it("delivers the final revision of a user turn once, never its partial", async () => {
-    // Gemini grows one input item as the user keeps talking; delivering the
-    // first partial appended "hello" and lost " world".
+  it("inserts the final revision of a revised user turn when requested (LV4)", async () => {
     const user = userEvent.setup()
     const onUserTranscript = jest.fn()
     renderDialog({ onUserTranscript })
@@ -800,12 +835,14 @@ describe("LiveVoiceDialog — live conversation", () => {
     })
     expect(onUserTranscript).not.toHaveBeenCalled()
 
-    await user.click(screen.getByLabelText("end"))
+    const insertButtons = screen.getAllByLabelText("insertToDraft")
+    await user.click(insertButtons[0])
+    await user.click(insertButtons[2])
 
     expect(onUserTranscript.mock.calls).toEqual([["hello world"], ["and more"]])
   })
 
-  it("screens a user transcript again before forwarding it to the composer", async () => {
+  it("screens a user transcript again before inserting it into the composer draft", async () => {
     // The transcript is model output, not the persona gated at mint time.
     const user = userEvent.setup()
     const onUserTranscript = jest.fn()
@@ -818,7 +855,7 @@ describe("LiveVoiceDialog — live conversation", () => {
         turns: [{ id: "u-sensitive", role: "user", text: "Email me at alex@example.com" }],
       })
     })
-    await user.click(screen.getByLabelText("end"))
+    await user.click(screen.getByLabelText("insertToDraft"))
 
     expect(onUserTranscript).toHaveBeenCalledWith("Email me at [EMAIL_1]")
     expect(onUserTranscript).not.toHaveBeenCalledWith(expect.stringContaining("alex@example.com"))
@@ -1103,7 +1140,7 @@ describe("LiveVoiceDialog — archiving the conversation", () => {
     expect(persistTurnsMock).not.toHaveBeenCalled()
   })
 
-  it("archives nothing when the composer has no chat session", async () => {
+  it("archives both user and assistant turns into a newly created session when starting from a blank chat (LV4)", async () => {
     currentSessionId = undefined
     const user = userEvent.setup()
     renderDialog()
@@ -1113,6 +1150,17 @@ describe("LiveVoiceDialog — archiving the conversation", () => {
     await user.click(screen.getByLabelText("end"))
 
     expect(persistTurnsMock).not.toHaveBeenCalled()
+    expect(archiveBlankChatMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        turns: TURNS,
+        provenance: {
+          provider: "openai",
+          modelOrResource: "gpt-realtime-2.1",
+          region: "global",
+        },
+      })
+    )
+    await waitFor(() => expect(setActiveSessionMock).toHaveBeenCalledWith("blank-session-1"))
   })
 
   it("still closes the dialog when archiving fails, and offers to save again", async () => {
@@ -1176,5 +1224,202 @@ describe("LiveVoiceDialog — archiving the conversation", () => {
     expect(first).toEqual(expect.any(String))
     expect(second).toEqual(expect.any(String))
     expect(first).not.toBe(second)
+  })
+})
+
+describe("LiveVoiceDialog — audit regressions (LV1, LV2, AV12, AV18, AV21, AV22, AV23, BV11)", () => {
+  it("binds split-pane calls to the passed pane sessionId instead of global activeSessionId (LV1)", async () => {
+    currentSessionId = "chat-left"
+    currentChatStatus = "streaming"
+    currentSessions = {
+      "chat-left": { status: "streaming" },
+      "chat-right": { status: "idle" },
+    }
+    const user = userEvent.setup()
+    render(
+      <TooltipProvider>
+        <LiveVoiceDialog sessionId="chat-right" />
+      </TooltipProvider>
+    )
+
+    // Left pane is busy, but right pane is idle -> trigger must stay enabled.
+    const trigger = screen.getByLabelText("startLive")
+    expect(trigger).not.toBeDisabled()
+
+    await user.click(trigger)
+    expect(buildBindingsMock).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: "chat-right" })
+    )
+    expect(persisterOptionsMock).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: "chat-right" })
+    )
+  })
+
+  it("immediately releases preflight microphone tracks when ending while token mint is pending (LV2)", async () => {
+    const stopTrack = jest.fn()
+    preflightMicrophoneMock.mockResolvedValueOnce({
+      getTracks: () => [{ stop: stopTrack }],
+      getAudioTracks: () => [{ enabled: true, stop: stopTrack }],
+    })
+    let releaseToken: ((value: unknown) => void) | undefined
+    resolveSessionMock.mockReturnValueOnce(
+      new Promise((resolve) => {
+        releaseToken = resolve
+      })
+    )
+    const user = userEvent.setup()
+    renderDialog()
+
+    await user.click(screen.getByLabelText("startLive"))
+    await waitFor(() => expect(resolveSessionMock).toHaveBeenCalledTimes(1))
+
+    // Hang up while token mint is still suspended -> track stops synchronously!
+    await user.click(screen.getByLabelText("end"))
+    expect(stopTrack).toHaveBeenCalledTimes(1)
+    expect(isLiveVoiceFocusActive()).toBe(false)
+
+    // Resolving the stale token afterwards must not start a controller.
+    await act(async () => releaseToken?.(RESOLVED))
+    expect(startMock).not.toHaveBeenCalled()
+  })
+
+  it("stops an active call when the Live Voice master switch is turned off (AV12)", async () => {
+    const user = userEvent.setup()
+    const view = renderDialog()
+    await user.click(screen.getByLabelText("startLive"))
+    expect(isLiveVoiceFocusActive()).toBe(true)
+
+    currentLiveVoiceEnabled = false
+    view.rerender(
+      <TooltipProvider>
+        <LiveVoiceDialog />
+      </TooltipProvider>
+    )
+
+    await waitFor(() => expect(stopMock).toHaveBeenCalled())
+    expect(isLiveVoiceFocusActive()).toBe(false)
+  })
+
+  it("keeps archiving to session A and hides draft insertion when switching to session B mid-call (AV18)", async () => {
+    const user = userEvent.setup()
+    const onUserTranscript = jest.fn()
+    const view = renderDialog({ onUserTranscript })
+    await user.click(screen.getByLabelText("startLive"))
+    act(() => publish({ turns: [{ id: "u1", role: "user", text: "from session A" }] }))
+    expect(screen.getByLabelText("insertToDraft")).toBeInTheDocument()
+
+    // Switch focused session to B while call is still active.
+    currentSessionId = "chat-2"
+    view.rerender(
+      <TooltipProvider>
+        <LiveVoiceDialog onUserTranscript={onUserTranscript} />
+      </TooltipProvider>
+    )
+    expect(screen.queryByLabelText("insertToDraft")).not.toBeInTheDocument()
+
+    const projected = [
+      { id: "voice:chat-1:u1", role: "user", parts: [{ type: "text", text: "from session A" }] },
+    ]
+    persistTurnsMock.mockResolvedValueOnce(projected)
+    await user.click(screen.getByLabelText("end"))
+
+    await waitFor(() => expect(upsertSessionMessagesMock).toHaveBeenCalledWith("chat-1", projected))
+    expect(onUserTranscript).not.toHaveBeenCalled()
+  })
+
+  it("prevents a late failed candidate teardown from clobbering a newly started call (AV21)", async () => {
+    let releaseSlowStop: (() => void) | undefined
+    waitUntilReadyMock
+      .mockRejectedValueOnce(new Error("network down"))
+      .mockResolvedValueOnce(undefined)
+    stopMock
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            releaseSlowStop = resolve
+          })
+      )
+      .mockResolvedValue(undefined)
+
+    const user = userEvent.setup()
+    renderDialog()
+    await user.click(screen.getByLabelText("startLive"))
+    await waitFor(() => expect(stopMock).toHaveBeenCalledTimes(1))
+
+    // User closes the stuck attempt and immediately dials a fresh call before the first stop() settles.
+    await user.click(screen.getByLabelText("end"))
+    await user.click(screen.getByLabelText("startLive"))
+    await waitFor(() => expect(screen.getByLabelText("selectMicrophone")).not.toBeDisabled())
+
+    // Now the stale stop() from call 1 finishes: call 2's mic selector and persister must stay intact.
+    await act(async () => releaseSlowStop?.())
+    expect(screen.getByLabelText("selectMicrophone")).not.toBeDisabled()
+    act(() => publish({ turns: [{ id: "u2", role: "user", text: "call two" }] }))
+    await waitFor(() => expect(persistAppendMock).toHaveBeenCalled())
+  })
+
+  it("clears the stopped controller and offers Retry after a retryable first-frame failure (AV22)", async () => {
+    waitUntilFirstAudioFrameMock
+      .mockRejectedValueOnce(new Error("connection lost before first frame"))
+      .mockResolvedValueOnce(undefined)
+    const user = userEvent.setup()
+    renderDialog()
+
+    await user.click(screen.getByLabelText("startLive"))
+    const retryBtn = await screen.findByRole("button", { name: "retry" })
+    await user.click(retryBtn)
+
+    expect(startMock).toHaveBeenCalledTimes(2)
+  })
+
+  it("switches hardware device on external mic preference change and stays honest when switching fails (AV23)", async () => {
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: {
+        enumerateDevices: jest.fn().mockResolvedValue([
+          { deviceId: "mic-1", groupId: "g", kind: "audioinput", label: "Built-in Mic" },
+          { deviceId: "mic-2", groupId: "g", kind: "audioinput", label: "Studio Mic" },
+        ]),
+      },
+    })
+    setDeviceMock.mockRejectedValueOnce(new Error("unplugged"))
+    const user = userEvent.setup()
+    const view = renderDialog()
+    await user.click(screen.getByLabelText("startLive"))
+
+    currentSelectedMicId = "mic-2"
+    view.rerender(
+      <TooltipProvider>
+        <LiveVoiceDialog />
+      </TooltipProvider>
+    )
+
+    await waitFor(() => expect(setDeviceMock).toHaveBeenCalledWith("mic-2"))
+    // Switch failed -> selector must continue displaying the live hardware device ("Built-in Mic").
+    expect(screen.getByLabelText("selectMicrophone")).toHaveTextContent("Built-in Mic")
+  })
+
+  it("falls back to the next provider on a provider 403 permission error instead of blaming microphone permissions (BV11)", async () => {
+    currentProviderKeys.google = "google-user"
+    currentDeployments = [
+      { id: "d1", provider: "openai", region: "global", enabled: true },
+      { id: "d2", provider: "google", region: "global", enabled: true },
+    ]
+    const googleResolved = {
+      ...RESOLVED,
+      session: { ...RESOLVED.session, deploymentId: "d2", provider: "google" },
+      sessionConfig: { turnDetection: { type: "server-vad" } },
+    }
+    resolveSessionMock
+      .mockRejectedValueOnce(new Error("HTTP 403: Permission denied for realtime model"))
+      .mockResolvedValueOnce(googleResolved)
+    const user = userEvent.setup()
+    renderDialog()
+
+    await user.click(screen.getByLabelText("startLive"))
+
+    expect(resolveSessionMock).toHaveBeenCalledTimes(2)
+    expect(startMock).toHaveBeenCalledTimes(1)
+    expect(toastErrorMock).not.toHaveBeenCalledWith("errors.codes.devicePermission")
   })
 })

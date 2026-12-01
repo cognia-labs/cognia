@@ -10,12 +10,30 @@
  * told to delete.
  */
 import type { UIMessage } from "ai"
+import { withholdForReaders } from "@cognia/plugin-contract/types/execution/personal-visibility"
+import type { PersonalMarkV1 } from "@cognia/plugin-contract/types/execution/acting-identity"
 
-import { commitMessageDelta, listMessages, persistMessages } from "@/lib/db/messages"
-import { getDb } from "@/lib/db/schema"
+import {
+  __resetAccountContentCipherForTesting,
+  AccountContentCipher,
+  activateAccountContentCipher,
+} from "@/lib/accounts/content-cipher"
+import {
+  clearMessages,
+  commitMessageDelta,
+  deleteStoredMessage,
+  listMessages,
+  persistMessages,
+} from "@/lib/db/messages"
+import { activateAccountDatabase, clearAccountDatabaseSelection, getDb } from "@/lib/db/schema"
+import { deleteSession } from "@/lib/db/sessions"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 
-import { createLiveVoiceTurnPersister, liveVoiceMessageId } from "./persist-turns"
+import {
+  createLiveVoiceTurnPersister,
+  liveVoiceMessageId,
+  liveVoiceToolMessageId,
+} from "./persist-turns"
 
 jest.mock("@/lib/memory/lifecycle/claim-deletion-closure", () => ({
   revokeClaimsForDeletedMessages: jest.fn(),
@@ -89,6 +107,7 @@ it("updates a revised turn in place and refreshes the session preview", async ()
     callId: "call-1",
     provenance: PROVENANCE as never,
     startedAt: 2_000,
+    now: () => 2_000,
   })
 
   await persister.append([{ id: "1:google-input-0", role: "user", text: "hello" }])
@@ -139,4 +158,141 @@ it("keeps two calls in one chat as separate rows", async () => {
     { type: "text", text: "first call" },
     { type: "text", text: "second call" },
   ])
+})
+
+it("drops late writes after switching accounts or locking back to the default database (BV01)", async () => {
+  const invalidated: string[] = []
+  try {
+    activateAccountDatabase("acct-a")
+    activateAccountContentCipher(
+      await AccountContentCipher.createForTesting("acct-a", getDb().name)
+    )
+    await putSession("chat-a")
+    const persister = createLiveVoiceTurnPersister({
+      sessionId: "chat-a",
+      callId: "call-acct",
+      provenance: PROVENANCE as never,
+      startedAt: 1_000,
+      onInvalidated: (reason) => invalidated.push(reason),
+    })
+
+    // Switch to account B before releasing a delayed turn + tool archive.
+    activateAccountDatabase("acct-b")
+    activateAccountContentCipher(
+      await AccountContentCipher.createForTesting("acct-b", getDb().name)
+    )
+    await persister.flush(
+      [{ id: "1:u1", role: "user", text: "account A secret" }],
+      [{ callId: "t1", name: "notes", status: "completed", durationMs: 5 }]
+    )
+    expect(await getDb().messages.toArray()).toHaveLength(0)
+
+    // Lock / clear account selection back to the legacy database and retry.
+    __resetAccountContentCipherForTesting()
+    clearAccountDatabaseSelection()
+    await persister.flush([{ id: "1:u1", role: "user", text: "account A secret" }])
+    expect(await getDb().messages.where("sessionId").equals("chat-a").toArray()).toHaveLength(0)
+    expect(invalidated).toEqual(["database-scope-changed"])
+    persister.dispose()
+  } finally {
+    __resetAccountContentCipherForTesting()
+    clearAccountDatabaseSelection()
+  }
+})
+
+it("refuses to write orphans after permanent session deletion or resurrect a deleted voice message (BV02)", async () => {
+  await putSession("chat-del")
+  const persister = createLiveVoiceTurnPersister({
+    sessionId: "chat-del",
+    callId: "call-del",
+    provenance: PROVENANCE as never,
+    startedAt: 1_000,
+  })
+  await persister.append([{ id: "1:u1", role: "user", text: "initial" }])
+
+  // Deleting a single message prevents a later transcript revision from resurrecting its ID.
+  const voiceMsgId = liveVoiceMessageId("chat-del", "call-del", "1:u1")
+  await deleteStoredMessage(voiceMsgId)
+  await persister.append([{ id: "1:u1", role: "user", text: "revised after delete" }])
+  expect(await getDb().messages.get(voiceMsgId)).toBeUndefined()
+
+  // Permanently deleting the session prevents delayed turns & tools from creating orphan rows.
+  await deleteSession("chat-del")
+  await persister.flush(
+    [{ id: "1:u2", role: "user", text: "after session delete" }],
+    [{ callId: "t1", name: "notes", status: "completed", durationMs: 3 }]
+  )
+  expect(await getDb().messages.where("sessionId").equals("chat-del").toArray()).toHaveLength(0)
+  expect(await getDb().messages.get(liveVoiceToolMessageId("chat-del", "call-del"))).toBeUndefined()
+  persister.dispose()
+})
+
+it("recomputes or clears session lastMessagePreview when deleting or clearing voice messages (BV03)", async () => {
+  await putSession("chat-preview")
+  const persister = createLiveVoiceTurnPersister({
+    sessionId: "chat-preview",
+    callId: "call-prev",
+    provenance: PROVENANCE as never,
+    startedAt: 1_000,
+    now: () => 1_000,
+  })
+  await persister.flush([
+    { id: "1:u1", role: "user", text: "first line" },
+    { id: "1:a1", role: "assistant", text: "secret deleted line" },
+  ])
+  expect((await getDb().sessions.get("chat-preview"))?.lastMessagePreview).toBe(
+    "secret deleted line"
+  )
+
+  // Deleting the newest message must recompute the preview from the surviving previous message.
+  await deleteStoredMessage(liveVoiceMessageId("chat-preview", "call-prev", "1:a1"))
+  expect((await getDb().sessions.get("chat-preview"))?.lastMessagePreview).toBe("first line")
+
+  // Deleting the last remaining message clears the preview completely.
+  await deleteStoredMessage(liveVoiceMessageId("chat-preview", "call-prev", "1:u1"))
+  expect((await getDb().sessions.get("chat-preview"))?.lastMessagePreview).toBeUndefined()
+
+  // Clearing the session also clears the preview.
+  const persister2 = createLiveVoiceTurnPersister({
+    sessionId: "chat-preview",
+    callId: "call-prev-2",
+    provenance: PROVENANCE as never,
+    startedAt: 5_000,
+    now: () => 5_000,
+  })
+  await persister2.flush([{ id: "1:u1", role: "user", text: "will be cleared" }])
+  expect((await getDb().sessions.get("chat-preview"))?.lastMessagePreview).toBe("will be cleared")
+  await clearMessages("chat-preview")
+  expect((await getDb().sessions.get("chat-preview"))?.lastMessagePreview).toBeUndefined()
+  persister.dispose()
+  persister2.dispose()
+})
+
+it("propagates inherited personalMarks so anonymous share projection withholds derived voice replies (BV04)", async () => {
+  await putSession("chat-private")
+  const mark: PersonalMarkV1 = {
+    person: { kind: "local-person" },
+    source: "lark-user",
+    markedAt: 100,
+  }
+  const persister = createLiveVoiceTurnPersister({
+    sessionId: "chat-private",
+    callId: "call-priv",
+    provenance: PROVENANCE as never,
+    startedAt: 1_000,
+    inheritedPersonalMarks: [mark],
+  })
+  await persister.flush([
+    { id: "1:u1", role: "user", text: "summarize my private note" },
+    { id: "1:a1", role: "assistant", text: "your private code is 9912" },
+  ])
+
+  const stored = await getDb().messages.where("sessionId").equals("chat-private").toArray()
+  expect(stored).toHaveLength(2)
+  const session = await getDb().sessions.get("chat-private")
+  const projected = withholdForReaders(stored, [], session ?? {})
+  expect(projected.withheldMessageIds).toHaveLength(2)
+  expect(JSON.stringify(projected.messages)).not.toContain("9912")
+  expect(JSON.stringify(projected.messages)).toContain("[Withheld:")
+  persister.dispose()
 })

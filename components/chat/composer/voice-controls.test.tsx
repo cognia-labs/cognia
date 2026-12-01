@@ -23,6 +23,7 @@ jest.mock("@/components/ai-elements/speech-input", () => ({
           data-lang={props.lang as string | undefined}
           data-voice-trigger={props["data-voice-trigger"] as string | undefined}
           aria-label={String(props["aria-label"] ?? "")}
+          disabled={Boolean(props.disabled)}
           onClick={() => {
             // A WebView recognizer that never fires `start` (the on-device bug).
             if ((globalThis as Record<string, unknown>).__mockSpeechDeadStart) return
@@ -85,9 +86,14 @@ jest.mock("@/stores/settings", () => ({
   ) => selector({ settings: mockSettings, save: jest.fn() }),
 }))
 
-// Live voice is its own surface with its own suite; here it only has to exist.
+// Live voice is its own surface with its own suite; capture forwarded props so
+// LV1 pane-session wiring can be verified here without crossing module edges.
+const liveVoiceDialogPropsMock = jest.fn()
 jest.mock("./live-voice-dialog", () => ({
-  LiveVoiceDialog: () => null,
+  LiveVoiceDialog: (props: unknown) => {
+    liveVoiceDialogPropsMock(props)
+    return null
+  },
 }))
 
 jest.mock("@cognia/tts/speech", () => ({
@@ -494,5 +500,96 @@ describe("SpeechInput recognizer lifecycle", () => {
     expect(onTranscriptionChange).not.toHaveBeenCalled()
     expect(onListeningChange).toHaveBeenLastCalledWith(false)
     delete (navigator as unknown as Record<string, unknown>).mediaDevices
+  })
+
+  it("aborts a late SpeechRecognition start event if the control was disabled while starting (AV25)", async () => {
+    // Recognizer whose start() does NOT synchronously fire `start` (browser async start).
+    class DelayedStartRecognition extends EventTarget {
+      static last: DelayedStartRecognition | null = null
+      continuous = false
+      interimResults = false
+      lang = ""
+      starts = 0
+      aborts = 0
+      constructor() {
+        super()
+        DelayedStartRecognition.last = this
+      }
+      start() {
+        this.starts += 1
+      }
+      stop() {}
+      abort() {
+        this.aborts += 1
+      }
+    }
+    win.SpeechRecognition = DelayedStartRecognition
+    const user = userEvent.setup()
+    const { onListeningChange, rerender } = renderInput()
+
+    // Click to start dictation, then disable BEFORE the browser fires `start`.
+    await user.click(screen.getByRole("button"))
+    const rec = DelayedStartRecognition.last!
+    expect(rec.starts).toBe(1)
+
+    await act(async () => rerender({ disabled: true }))
+    expect(rec.aborts).toBe(1)
+
+    // Now the late `start` event arrives from the browser — must abort again and never enter listening.
+    act(() => {
+      rec.dispatchEvent(new Event("start"))
+    })
+    expect(rec.aborts).toBe(2)
+    expect(screen.getByRole("button")).not.toHaveAttribute("data-listening")
+    expect(onListeningChange).not.toHaveBeenCalledWith(true)
+  })
+})
+
+describe("VoiceControls — Live Voice microphone mutual exclusion (BV05)", () => {
+  it("forwards ComposerSessionProvider sessionId into LiveVoiceDialog (LV1)", async () => {
+    liveVoiceDialogPropsMock.mockClear()
+    const { VoiceControls } = await import("./voice-controls")
+    const { ComposerSessionProvider } = await import("./composer-session-context")
+    const { TooltipProvider } = await import("@/components/ui/tooltip")
+
+    render(
+      <TooltipProvider>
+        <ComposerSessionProvider value="pane-session-2">
+          <VoiceControls onTranscription={jest.fn()} />
+        </ComposerSessionProvider>
+      </TooltipProvider>
+    )
+
+    expect(liveVoiceDialogPropsMock).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: "pane-session-2" })
+    )
+  })
+
+  it("disables SpeechInput while Live Voice holds audio focus", async () => {
+    const { __resetLiveVoiceFocusForTests, acquireLiveVoiceFocus } =
+      await import("@/lib/runtime/audio-focus")
+    __resetLiveVoiceFocusForTests()
+    const { VoiceControls } = await import("./voice-controls")
+    const { TooltipProvider } = await import("@/components/ui/tooltip")
+
+    render(
+      <TooltipProvider>
+        <VoiceControls onTranscription={jest.fn()} />
+      </TooltipProvider>
+    )
+    const btn = screen.getByTestId("speech-input")
+    expect(btn).not.toBeDisabled()
+
+    let release: (() => void) | undefined
+    act(() => {
+      release = acquireLiveVoiceFocus("live-voice:bv05")
+    })
+    expect(btn).toBeDisabled()
+
+    act(() => {
+      release?.()
+    })
+    expect(btn).not.toBeDisabled()
+    __resetLiveVoiceFocusForTests()
   })
 })
