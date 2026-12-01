@@ -43,6 +43,7 @@ import {
   toggleStatusBarAction,
 } from "@/lib/desktop/menu-actions"
 import { DOCS_URL } from "@/lib/constants/external-urls"
+import { resolveReduceMotion } from "@/lib/appearance/reduced-motion"
 import { filterExposedSessions } from "@/lib/chat/session-exposure"
 import { listSessions } from "@/lib/db/sessions"
 import { requestCommandPalette } from "@/lib/shell/command-palette-request"
@@ -154,7 +155,8 @@ export function useAppMenuController({
 
   const persistedZoom = useSettingsStore((s) => s.settings?.webviewZoom)
   const persistedLanguage = useSettingsStore((s) => s.settings?.language)
-  const persistedReduceMotion = useSettingsStore((s) => s.settings?.reduceMotion)
+  const persistedMotion = useSettingsStore((s) => s.settings?.motion)
+  const persistedReduceMotion = useSettingsStore((s) => resolveReduceMotion(s.settings))
   const saveSettings = useSettingsStore((s) => s.save)
 
   const terminalOpen = useTerminalStore((s) => s.panelOpen)
@@ -293,7 +295,7 @@ export function useAppMenuController({
           toggleStatusBarAction()
           return
         case "toggle-reduce-motion":
-          void toggleReduceMotionAction(reduceMotion, saveSettings)
+          void toggleReduceMotionAction(reduceMotion, saveSettings, persistedMotion)
           return
         case "reload":
           log.info("title-bar menu reload")
@@ -388,6 +390,7 @@ export function useAppMenuController({
     [
       onShowShortcuts,
       openFind,
+      persistedMotion,
       reduceMotion,
       router,
       saveSettings,

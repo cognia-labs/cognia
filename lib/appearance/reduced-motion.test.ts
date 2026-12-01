@@ -1,9 +1,12 @@
 /** @jest-environment jsdom */
 
 import {
+  patchReduceMotion,
   prefersReducedMotion,
+  REDUCE_MOTION_ATTR,
   REDUCE_MOTION_CLASS,
   REDUCED_MOTION_QUERY,
+  resolveReduceMotion,
   subscribeReducedMotion,
 } from "./reduced-motion"
 
@@ -29,6 +32,7 @@ function stubMatchMedia(query: FakeQuery | null): void {
 
 afterEach(() => {
   document.documentElement.classList.remove(REDUCE_MOTION_CLASS)
+  document.documentElement.removeAttribute(REDUCE_MOTION_ATTR)
   Object.defineProperty(window, "matchMedia", {
     configurable: true,
     writable: true,
@@ -51,6 +55,26 @@ describe("prefersReducedMotion", () => {
     stubMatchMedia({ matches: false })
     document.documentElement.classList.add(REDUCE_MOTION_CLASS)
     expect(prefersReducedMotion()).toBe(true)
+  })
+
+  it("also recognises data-reduce-motion='true' attribute (A16)", () => {
+    stubMatchMedia({ matches: false })
+    document.documentElement.setAttribute(REDUCE_MOTION_ATTR, "true")
+    expect(prefersReducedMotion()).toBe(true)
+  })
+
+  it("resolveReduceMotion and patchReduceMotion keep motion.reduce and reduceMotion unified (A16)", () => {
+    expect(resolveReduceMotion({ reduceMotion: true })).toBe(true)
+    expect(resolveReduceMotion({ motion: { reduce: true, speed: 1 }, reduceMotion: false })).toBe(
+      true
+    )
+    expect(resolveReduceMotion({ motion: { reduce: false, speed: 1 }, reduceMotion: true })).toBe(
+      false
+    )
+    expect(patchReduceMotion({ speed: 1.5, reduce: false }, true)).toEqual({
+      motion: { speed: 1.5, reduce: true },
+      reduceMotion: true,
+    })
   })
 
   it("reports no preference when matchMedia is unavailable", () => {

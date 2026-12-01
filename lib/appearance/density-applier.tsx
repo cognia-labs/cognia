@@ -1,11 +1,19 @@
 "use client"
 
-import { useEffect } from "react"
+import { useEffect, useSyncExternalStore } from "react"
 import { useSettingsStore } from "@/stores/settings"
 import { DEFAULT_DENSITY, type DensityLevel, type DensitySettings } from "@/types/appearance"
 import { resolveStylePack, type StylePackSettings } from "@/types/appearance/style-pack"
 import { setDataAttr } from "./css-var"
-import { getDensityPreset } from "./density-preset-registry"
+import {
+  getDensityPreset,
+  listDensityPresets,
+  subscribeDensityPresets,
+  type RegisteredDensityPreset,
+} from "./density-preset-registry"
+
+const EMPTY_DENSITY_PRESETS: RegisteredDensityPreset[] = []
+const getServerDensityPresets = () => EMPTY_DENSITY_PRESETS
 
 /** The `--density-*` custom properties a plugin density preset may override. */
 const DENSITY_PRESET_VARS = [
@@ -113,6 +121,11 @@ const SURFACE_ATTRS = ["data-density-chat", "data-density-table", "data-density-
 export function DensityApplier(): null {
   const density = useSettingsStore((s) => s.settings?.density)
   const stylePack = useSettingsStore((s) => s.settings?.stylePack)
+  const registeredPresets = useSyncExternalStore(
+    subscribeDensityPresets,
+    listDensityPresets,
+    getServerDensityPresets
+  )
 
   useEffect(() => {
     if (typeof document === "undefined") return
@@ -122,12 +135,21 @@ export function DensityApplier(): null {
     for (const attr of SURFACE_ATTRS) {
       setDataAttr(root, attr, attrs[attr] ?? null)
     }
+    const presetName = density?.preset
+    if (presetName) {
+      if (!applyDensityPresetVars(presetName)) {
+        clearDensityPresetVars()
+      }
+    } else {
+      clearDensityPresetVars()
+    }
     return () => {
-      // Cleanup wipes the global and any surface overrides we set.
+      // Cleanup wipes the global, surface overrides, and preset vars we set.
       root.removeAttribute("data-density")
       for (const attr of SURFACE_ATTRS) root.removeAttribute(attr)
+      clearDensityPresetVars()
     }
-  }, [density, stylePack])
+  }, [density, stylePack, registeredPresets])
 
   return null
 }
@@ -136,15 +158,32 @@ export function DensityApplier(): null {
  * Helper for surface containers to compute the `data-surface` value they
  * should render. Exported so chat/table/sidebar layouts stay in sync with
  * the attribute names this applier scans.
+ *
+ * When a user explicitly sets a surface override (e.g. `density.chat = "comfortable"`
+ * while Sharp style pack tightens effective global density to `"compact"`),
+ * emit `data-density-surface` whenever it differs from the *effective* global
+ * density — or, when `stylePack` is not provided by the caller, whenever an
+ * explicit surface override is present so style-pack-driven global density
+ * never swallows an explicit `"comfortable"` zone override.
  */
 export function densitySurfaceProps(
   surface: "chat" | "table" | "sidebar",
-  density: DensitySettings | undefined
+  density: DensitySettings | undefined,
+  stylePack?: StylePackSettings
 ): { "data-surface": string; "data-density-surface"?: DensityLevel } {
   const d = { ...DEFAULT_DENSITY, ...(density ?? {}) }
   const override = d[surface]
-  if (override && override !== d.global) {
-    return { "data-surface": surface, "data-density-surface": override }
+  if (!override) return { "data-surface": surface }
+  if (stylePack !== undefined) {
+    const packDensity = stylePackDensity(stylePack)
+    const effectiveGlobal = d.global !== DEFAULT_DENSITY.global ? d.global : packDensity
+    if (override !== effectiveGlobal) {
+      return { "data-surface": surface, "data-density-surface": override }
+    }
+    return { "data-surface": surface }
   }
-  return { "data-surface": surface }
+  // Without `stylePack`, effective global may still differ from `d.global`
+  // (e.g. Sharp sets global to `compact` while `d.global` stays `comfortable`),
+  // so honour any explicit per-surface override directly.
+  return { "data-surface": surface, "data-density-surface": override }
 }

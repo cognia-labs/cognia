@@ -46,7 +46,11 @@ export function DensityCard() {
         <Label className="text-xs">{t("density.globalLabel")}</Label>
         <Select
           value={density.global}
-          onValueChange={(value) => update({ global: value as DensityLevel })}
+          onValueChange={(value) => {
+            const next: DensitySettings = { ...density, global: value as DensityLevel }
+            delete next.preset
+            void save({ density: next })
+          }}
         >
           <SelectTrigger className="w-full max-w-xs">
             <SelectValue />

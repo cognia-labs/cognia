@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect } from "react"
+import { useEffect, useSyncExternalStore } from "react"
 import { useTheme } from "next-themes"
 import { useSettingsStore } from "@/stores/settings"
 import { followStoredSettings } from "@/stores/settings/follow-stored-settings"
@@ -12,7 +12,11 @@ import {
 import { getShellColors } from "@/lib/appearance/shell-sync"
 import { resolveAppPalette } from "@/lib/appearance/resolve-app-palette"
 import { THEME_TOKEN_CATALOG } from "@/lib/appearance/theme-token-catalog"
-import { resolveActiveThemeColors } from "@/lib/themes"
+import {
+  listPluginThemes,
+  subscribeThemeRegistry,
+  type PluginTheme,
+} from "@/lib/theme/theme-registry"
 import { resolveRadiusVar, stylePackRadiusBase } from "@/lib/appearance/radius-applier"
 import { stylePackDensity } from "@/lib/appearance/density-applier"
 import { resolveStylePackDom } from "@/lib/appearance/style-pack-applier"
@@ -23,6 +27,9 @@ import {
   saveBehaviorTelemetrySettings,
 } from "@/lib/telemetry/events/settings"
 import { setUsagePricingSettingsSource } from "@/lib/usage/usage-ledger"
+
+const EMPTY_PLUGIN_THEMES: PluginTheme[] = []
+const getServerPluginThemes = () => EMPTY_PLUGIN_THEMES
 
 /**
  * Mounts at the root layout and triggers `useSettingsStore.load()` exactly
@@ -56,6 +63,14 @@ export function SettingsHydrator(): null {
   const density = useSettingsStore((s) => s.settings?.density)
   const stylePack = useSettingsStore((s) => s.settings?.stylePack)
   const behaviorTelemetry = useSettingsStore((s) => s.settings?.behaviorTelemetry)
+  const pluginThemes = useSyncExternalStore(
+    subscribeThemeRegistry,
+    listPluginThemes,
+    getServerPluginThemes
+  )
+  const activePluginTheme = activePluginThemeId
+    ? (pluginThemes.find((t) => t.id === activePluginThemeId) ?? null)
+    : null
 
   useEffect(() => {
     void useSettingsStore.getState().load()
@@ -118,28 +133,29 @@ export function SettingsHydrator(): null {
       customThemes,
       accentColor,
       a11y,
+      pluginTheme: activePluginTheme,
     })
     const usesA11yPalette = palette.highContrast || (a11y?.colorblindMode ?? "off") !== "off"
     const skipColors =
-      activePluginThemeId != null ||
+      (activePluginThemeId != null && !palette.highContrast) ||
       (colorTheme === "default" && !activeCustomThemeId && !accentColor && !usesA11yPalette)
     if (!skipColors) {
       const shellColors = getShellColors(
-        { colorTheme, activeCustomThemeId, customThemes, accentColor },
+        {
+          colorTheme,
+          activeCustomThemeId,
+          customThemes,
+          accentColor,
+          a11y,
+          pluginTheme: activePluginTheme,
+        },
         variant
       )
-      const resolved = resolveActiveThemeColors({
-        colorTheme,
-        resolvedTheme: variant,
-        activeCustomThemeId,
-        customThemes,
-        accentColor,
-      })
       payload.colorScheme = variant
       payload["--background"] = shellColors.backgroundHex
       payload["--foreground"] = shellColors.foregroundHex
-      payload["--primary"] = resolved.colors.primary
-      payload["--accent"] = resolved.colors.accent
+      payload["--primary"] = palette.colors.primary
+      payload["--accent"] = palette.colors.accent
       const paletteVars: Record<string, string> = {}
       for (const def of THEME_TOKEN_CATALOG) {
         const value = palette.colors[def.key]
@@ -204,6 +220,7 @@ export function SettingsHydrator(): null {
     typography,
     density,
     stylePack,
+    activePluginTheme,
   ])
 
   return null

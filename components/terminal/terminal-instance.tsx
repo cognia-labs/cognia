@@ -59,6 +59,7 @@ import {
 } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
+import { converter, parse as parseCulori } from "culori"
 
 import { HostConsentRequiredError } from "@/lib/tauri/admin-lease"
 import { getActiveRemoteEndpoint, isRemoteHostActive } from "@/lib/tauri/transport-routing"
@@ -327,9 +328,34 @@ function rebuildAtlasWhenFontReady(
  * scheme matching the surrounding `bg-background` chrome under any theme —
  * including user custom themes that retune the oklch tokens in `globals.css`.
  */
-/** Convert `rgb(r, g, b)` to `rgba(r, g, b, a)`; passes other formats through. */
+const toCuloriRgb = converter("rgb")
+
+/**
+ * Convert any valid CSS color string (`oklch(...)`, `color(srgb ...)`, `hsl(...)`,
+ * hex, `rgb(...)`, `rgba(...)`) into an `rgb(r, g, b)` string that xterm.js
+ * reliably parses (A17).
+ */
+function cssColorToRgb(raw: string | null | undefined): string | null {
+  if (!raw) return null
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed === "transparent") return null
+  const parsed = parseCulori(trimmed)
+  if (!parsed) return null
+  const rgb = toCuloriRgb(parsed)
+  if (!rgb || !Number.isFinite(rgb.r) || !Number.isFinite(rgb.g) || !Number.isFinite(rgb.b)) {
+    return null
+  }
+  const r = Math.round(Math.min(1, Math.max(0, rgb.r)) * 255)
+  const g = Math.round(Math.min(1, Math.max(0, rgb.g)) * 255)
+  const b = Math.round(Math.min(1, Math.max(0, rgb.b)) * 255)
+  return `rgb(${r}, ${g}, ${b})`
+}
+
+/** Convert any CSS color (`oklch(...)`, `rgb(...)`, hex, …) to `rgba(r, g, b, a)`. */
 function rgbToRgba(color: string, alpha: number): string {
-  const m = color.match(/^rgb\(([^)]+)\)$/)
+  const rgb = cssColorToRgb(color)
+  if (!rgb) return color
+  const m = rgb.match(/^rgb\(([^)]+)\)$/)
   return m ? `rgba(${m[1]}, ${alpha})` : color
 }
 
@@ -337,14 +363,18 @@ function readAppAutoTokens(): Partial<
   Pick<TerminalTheme, "background" | "foreground" | "cursor" | "selectionBackground">
 > | null {
   if (typeof document === "undefined" || !document.body) return null
+  const rootStyle = getComputedStyle(document.documentElement)
   const resolveVar = (varName: string): string | null => {
     const probe = document.createElement("span")
     probe.style.color = `var(${varName})`
     probe.style.display = "none"
     document.body.appendChild(probe)
-    const rgb = getComputedStyle(probe).color
+    const computed = getComputedStyle(probe).color
     probe.remove()
-    return rgb && rgb.startsWith("rgb") ? rgb : null
+    const fromProbe = cssColorToRgb(computed)
+    if (fromProbe) return fromProbe
+    // Fallback to raw root custom property (handles jsdom or oklch-preserving engines).
+    return cssColorToRgb(rootStyle.getPropertyValue(varName))
   }
   const background = resolveVar("--background")
   const foreground = resolveVar("--foreground")
@@ -357,6 +387,13 @@ function readAppAutoTokens(): Partial<
   const accent = resolveVar("--accent") ?? resolveVar("--primary")
   if (accent) out.selectionBackground = rgbToRgba(accent, 0.35)
   return out
+}
+
+/** Exported for unit tests covering OKLCH / CSS token resolution (A17). */
+export const __TERMINAL_THEME_INTERNALS__ = {
+  cssColorToRgb,
+  rgbToRgba,
+  readAppAutoTokens,
 }
 
 function makeTheme(isDark: boolean, schemeId?: string) {
@@ -1418,19 +1455,37 @@ function TerminalInstanceImpl(
       }
       const linkDisposable = term.registerLinkProvider?.(fileLinkProvider)
 
-      // Watch `<html>` for `.dark` flips and retheme on demand.
+      // Watch `<html>` for `.dark` flips AND same-mode palette/accent/style updates,
+      // plus `<head>` for plugin theme `<style>` swaps, coalescing burst writes (A17).
+      let themeRefreshQueued = false
+      const scheduleThemeRefresh = () => {
+        if (themeRefreshQueued || disposedRef.current) return
+        themeRefreshQueued = true
+        queueMicrotask(() => {
+          themeRefreshQueued = false
+          if (disposedRef.current) return
+          try {
+            term.options.theme = makeTheme(isHtmlDark(), colorSchemeRef.current)
+          } catch {
+            /* noop */
+          }
+        })
+      }
       const themeObserver = new MutationObserver(() => {
-        try {
-          term.options.theme = makeTheme(isHtmlDark(), colorSchemeRef.current)
-        } catch {
-          /* noop */
-        }
+        scheduleThemeRefresh()
       })
       if (typeof document !== "undefined") {
         themeObserver.observe(document.documentElement, {
           attributes: true,
-          attributeFilter: ["class"],
+          attributeFilter: ["class", "style", "data-color-theme", "data-style-pack"],
         })
+        if (document.head) {
+          themeObserver.observe(document.head, {
+            childList: true,
+            subtree: true,
+            characterData: true,
+          })
+        }
       }
 
       // Resize: debounced through ResizeObserver. fit.fit() reads container

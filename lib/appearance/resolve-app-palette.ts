@@ -23,12 +23,13 @@
  * without mounting React.
  */
 import { colorblindThemeOverrides } from "@/lib/appearance/colorblind-palettes"
+import { targetRatio } from "@/lib/appearance/contrast-audit"
 import { ensureForegroundContrast } from "@/lib/appearance/ensure-contrast"
 import { highContrastOverride } from "@/lib/appearance/high-contrast-presets"
 import { themeKeyToCssVar } from "@/lib/appearance/css-var"
 import { THEME_COLOR_KEYS, normalizeThemeColors } from "@/lib/appearance/theme-token-catalog"
 import { resolveActiveThemeColors } from "@/lib/themes"
-import type { A11ySettings } from "@/types/appearance"
+import { DEFAULT_A11Y, type A11ySettings } from "@/types/appearance"
 import type {
   ColorThemePreset,
   CustomTheme,
@@ -175,9 +176,16 @@ export function resolveAppPalette(input: AppPaletteInput): ResolvedAppPalette {
   // `background`) is computed from the palette that actually won — including a
   // high-contrast replacement or a colorblind patch, not the theme underneath.
   const resolvedColors = normalizeThemeColors(colors, variant)
+  const wcagTarget = input.a11y?.wcagTarget ?? DEFAULT_A11Y.wcagTarget
+  const enforcement = input.a11y?.enforcement ?? DEFAULT_A11Y.enforcement
+  const ratio = targetRatio(wcagTarget)
+  const hardenedColors =
+    ratio > 0 && enforcement === "warn+fix"
+      ? ensureForegroundContrast(resolvedColors, ratio)
+      : resolvedColors
 
   return {
-    colors: ensureForegroundContrast(resolvedColors),
+    colors: hardenedColors,
     variant,
     source,
     highContrast: hcOverride != null,

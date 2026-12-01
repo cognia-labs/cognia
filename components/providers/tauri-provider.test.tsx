@@ -60,8 +60,9 @@ jest.mock("@/lib/tauri/close-behavior", () => ({
 jest.mock("@/lib/tauri/shell-window", () => ({
   setWindowBackgroundColor: jest.fn(async () => undefined),
 }))
+const getShellColorsMock = jest.fn((..._args: unknown[]) => ({ backgroundHex: "#000000" }))
 jest.mock("@/lib/appearance/shell-sync", () => ({
-  getShellColors: () => ({ backgroundHex: "#000000" }),
+  getShellColors: (...args: unknown[]) => getShellColorsMock(...args),
 }))
 jest.mock("@/lib/tray/store", () => ({
   useTrayStore: { getState: () => ({ hydrate: jest.fn(async () => undefined) }) },
@@ -91,10 +92,14 @@ jest.mock("@/stores/chat", () => ({
     getState: () => ({ clear: chatClearMock, setActiveSession: setActiveSessionMock }),
   }),
 }))
+const mockSettingsSlice: Record<string, unknown> = {}
 jest.mock("@/stores/settings", () => ({
-  useSettingsStore: Object.assign(<T,>(selector: (s: unknown) => T): T => selector({}), {
-    getState: () => ({ save: saveSettingsMock }),
-  }),
+  useSettingsStore: Object.assign(
+    <T,>(selector: (s: typeof mockSettingsSlice) => T): T => selector(mockSettingsSlice),
+    {
+      getState: () => ({ save: saveSettingsMock }),
+    }
+  ),
 }))
 jest.mock("@/stores/ui", () => ({
   useUIStore: Object.assign(<T,>(selector: (s: unknown) => T): T => selector({}), {
@@ -309,5 +314,38 @@ describe("<TauriProvider /> launch CLI args", () => {
     expect(routerPushMock).toHaveBeenCalledWith("/issues?id=iss-42")
     view.unmount()
     expect(notificationActionUnsubMock).toHaveBeenCalledTimes(1)
+  })
+
+  it("passes accentColor and active plugin theme to getShellColors (A18)", async () => {
+    const { registerPluginTheme, __resetThemeRegistryForTesting } =
+      await import("@/lib/theme/theme-registry")
+    registerPluginTheme({
+      id: "demo.shell",
+      name: "Shell",
+      variables: { "--background": "#102030" },
+      variant: "dark",
+      source: "plugin",
+    })
+    mockSettingsSlice.activePluginThemeId = "demo.shell"
+    mockSettingsSlice.accentColor = "#22c55e"
+    getShellColorsMock.mockClear()
+
+    render(
+      <TauriProvider>
+        <div />
+      </TauriProvider>
+    )
+    await waitFor(() =>
+      expect(getShellColorsMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          accentColor: "#22c55e",
+          pluginTheme: expect.objectContaining({ id: "demo.shell" }),
+        }),
+        "dark"
+      )
+    )
+    delete mockSettingsSlice.activePluginThemeId
+    delete mockSettingsSlice.accentColor
+    __resetThemeRegistryForTesting()
   })
 })

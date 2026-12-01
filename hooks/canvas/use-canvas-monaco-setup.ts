@@ -8,7 +8,7 @@
  * separate suggestions panel so this hook is just the editor wiring.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import type { editor as MonacoEditor } from "monaco-editor"
 import { useTheme } from "next-themes"
 import type { MonacoLike, EditorLike } from "@/hooks/use-monaco-markers"
@@ -19,7 +19,12 @@ import {
   COGNIA_ACTIVE_THEME_ID,
   syncCogniaActiveTheme,
 } from "@/lib/canvas/themes/cognia-active-theme"
-import { resolveActiveThemeColors } from "@/lib/themes"
+import { resolveAppPalette } from "@/lib/appearance/resolve-app-palette"
+import {
+  listPluginThemes,
+  subscribeThemeRegistry,
+  type PluginTheme,
+} from "@/lib/theme/theme-registry"
 import { registerAllSnippets, registerEmmetSupport } from "@/lib/monaco/snippets"
 import {
   registerCanvasEditorActions,
@@ -33,6 +38,9 @@ import {
 } from "@/lib/editor-workbench/monaco-workbench"
 import { getCanvasPerformanceProfile } from "@/lib/canvas/utils"
 import { loggers } from "@cognia/logging"
+
+const EMPTY_PLUGIN_THEMES: PluginTheme[] = []
+const getServerPluginThemes = () => EMPTY_PLUGIN_THEMES
 
 export interface UseCanvasMonacoSetupOptions {
   documentId?: string
@@ -84,7 +92,22 @@ export function useCanvasMonacoSetup(opts: UseCanvasMonacoSetupOptions = {}) {
   const monacoLink = useSettingsStore((s) => s.monacoLink)
   const appearanceColorTheme = useSettingsStore((s) => s.colorTheme)
   const appearanceActiveCustomThemeId = useSettingsStore((s) => s.activeCustomThemeId)
+  const appearanceActivePluginThemeId = useSettingsStore((s) => s.activePluginThemeId)
+  const appearanceAccentColor = useSettingsStore((s) => s.accentColor)
   const appearanceCustomThemes = useSettingsStore((s) => s.customThemes)
+  const appearanceA11y = useSettingsStore((s) => s.settings?.a11y)
+  const pluginThemes = useSyncExternalStore(
+    subscribeThemeRegistry,
+    listPluginThemes,
+    getServerPluginThemes
+  )
+  const activePluginTheme = useMemo(
+    () =>
+      appearanceActivePluginThemeId
+        ? (pluginThemes.find((t) => t.id === appearanceActivePluginThemeId) ?? null)
+        : null,
+    [appearanceActivePluginThemeId, pluginThemes]
+  )
 
   const getEditorOptions = useCanvasSettingsStore((s) => s.getEditorOptions)
   const editorSettings = useCanvasSettingsStore((s) => s.settings.editor)
@@ -193,31 +216,57 @@ export function useCanvasMonacoSetup(opts: UseCanvasMonacoSetupOptions = {}) {
   //   5. Otherwise → the cognia-active theme derived from the live app palette,
   //      so "auto" actually matches the user's chosen colors instead of the
   //      generic VS Code light/dark defaults.
+  const resolvedPalette = useMemo(
+    () =>
+      resolveAppPalette({
+        colorTheme: appearanceColorTheme,
+        resolvedTheme: resolvedTheme === "dark" ? "dark" : "light",
+        activeCustomThemeId: appearanceActiveCustomThemeId,
+        customThemes: appearanceCustomThemes,
+        accentColor: appearanceAccentColor,
+        a11y: appearanceA11y,
+        pluginTheme: activePluginTheme,
+      }),
+    [
+      appearanceColorTheme,
+      resolvedTheme,
+      appearanceActiveCustomThemeId,
+      appearanceCustomThemes,
+      appearanceAccentColor,
+      appearanceA11y,
+      activePluginTheme,
+    ]
+  )
+
   const resolvedThemeId = useMemo(() => {
-    if (highContrast) return resolvedTheme === "dark" ? "hc-black" : "hc-light"
+    if (highContrast || resolvedPalette.highContrast) {
+      if (appearanceA11y?.highContrast === "light") return "hc-light"
+      if (appearanceA11y?.highContrast === "dark") return "hc-black"
+      return resolvedTheme === "dark" ? "hc-black" : "hc-light"
+    }
     if (monacoLink.lockedThemeId) return monacoLink.lockedThemeId
     if (themePref && themePref !== "auto") return themePref
     if (!monacoLink.enabled) return "vs-dark"
     return COGNIA_ACTIVE_THEME_ID
-  }, [highContrast, monacoLink, themePref, resolvedTheme])
+  }, [
+    highContrast,
+    resolvedPalette.highContrast,
+    appearanceA11y?.highContrast,
+    monacoLink,
+    themePref,
+    resolvedTheme,
+  ])
 
   // Apply the resolved theme. When the target is cognia-active we (re)build it
-  // from the current appearance palette + light/dark variant first, because the
-  // theme id stays "cognia-active" across a light↔dark flip — Monaco only
-  // repaints on a `setTheme` call, so redefining alone wouldn't refresh it.
+  // from the unified `resolveAppPalette` (including accent, active plugin theme,
+  // colorblind, and WCAG hardening) so Canvas matches Pro IDE and the DOM (A18).
   useEffect(() => {
     const monaco = monacoRef.current
     if (!monaco || !resolvedTheme) return
     if (resolvedThemeId === COGNIA_ACTIVE_THEME_ID) {
       const variant: "light" | "dark" = resolvedTheme === "dark" ? "dark" : "light"
-      const resolved = resolveActiveThemeColors({
-        colorTheme: appearanceColorTheme,
-        resolvedTheme: variant,
-        activeCustomThemeId: appearanceActiveCustomThemeId,
-        customThemes: appearanceCustomThemes,
-      })
       try {
-        syncCogniaActiveTheme(monaco, resolved.colors, variant)
+        syncCogniaActiveTheme(monaco, resolvedPalette.colors, variant)
       } catch (err) {
         loggers.canvas.warn("cognia-active monaco theme sync failed", { err: String(err) })
       }
@@ -228,13 +277,7 @@ export function useCanvasMonacoSetup(opts: UseCanvasMonacoSetupOptions = {}) {
       // Theme not registered yet — registry registers built-ins on mount and
       // the panel's `theme` prop re-applies once it is.
     }
-  }, [
-    resolvedThemeId,
-    resolvedTheme,
-    appearanceColorTheme,
-    appearanceActiveCustomThemeId,
-    appearanceCustomThemes,
-  ])
+  }, [diagnostics, resolvedThemeId, resolvedTheme, resolvedPalette])
 
   // Tear the workbench down when the editor unmounts OR when the
   // surface identity (documentId/sessionId) changes. The workbench's

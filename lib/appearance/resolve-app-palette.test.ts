@@ -143,6 +143,61 @@ describe("resolveAppPalette", () => {
     })
     expect(resolved.colors.foreground).not.toBe("#050505")
   })
+
+  it("skips contrast hardening when wcagTarget is off or enforcement is warn (首轮 4)", () => {
+    const custom: CustomTheme = {
+      id: "clash",
+      name: "Clash",
+      baseVariant: "dark",
+      tokens: { dark: { background: "#000000", foreground: "#050505" }, light: {} },
+    } as unknown as CustomTheme
+
+    const offResolved = resolveAppPalette({
+      colorTheme: "default",
+      resolvedTheme: "dark",
+      activeCustomThemeId: "clash",
+      customThemes: [custom],
+      a11y: { ...DEFAULT_A11Y, wcagTarget: "off", enforcement: "warn+fix" },
+    })
+    expect(offResolved.colors.foreground).toBe("#050505")
+
+    const warnOnly = resolveAppPalette({
+      colorTheme: "default",
+      resolvedTheme: "dark",
+      activeCustomThemeId: "clash",
+      customThemes: [custom],
+      a11y: { ...DEFAULT_A11Y, wcagTarget: "AA", enforcement: "warn" },
+    })
+    expect(warnOnly.colors.foreground).toBe("#050505")
+  })
+
+  it("hardens foregrounds to AAA (7:1) when wcagTarget is AAA and enforcement is warn+fix (首轮 4)", () => {
+    // `#767676` on `#000000` is ~4.6:1 (passes AA, fails AAA).
+    const custom: CustomTheme = {
+      id: "aa-only",
+      name: "AA Only",
+      baseVariant: "dark",
+      tokens: { dark: { background: "#000000", foreground: "#767676" }, light: {} },
+    } as unknown as CustomTheme
+
+    const aa = resolveAppPalette({
+      colorTheme: "default",
+      resolvedTheme: "dark",
+      activeCustomThemeId: "aa-only",
+      customThemes: [custom],
+      a11y: { ...DEFAULT_A11Y, wcagTarget: "AA", enforcement: "warn+fix" },
+    })
+    expect(aa.colors.foreground).toBe("#767676")
+
+    const aaa = resolveAppPalette({
+      colorTheme: "default",
+      resolvedTheme: "dark",
+      activeCustomThemeId: "aa-only",
+      customThemes: [custom],
+      a11y: { ...DEFAULT_A11Y, wcagTarget: "AAA", enforcement: "warn+fix" },
+    })
+    expect(aaa.colors.foreground).not.toBe("#767676")
+  })
 })
 
 describe("pluginThemeColors", () => {

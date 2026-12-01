@@ -21,7 +21,7 @@
  */
 
 import "fake-indexeddb/auto"
-import { act, render, waitFor } from "@testing-library/react"
+import { act, cleanup, render, waitFor } from "@testing-library/react"
 import type { ReactNode } from "react"
 
 // next-themes is mocked here, before any module that imports `useTheme`
@@ -132,6 +132,20 @@ beforeEach(async () => {
   // Reset the controllable resolvedTheme back to a known starting point.
   themeRef.current = "dark"
   applyThemeClass("dark")
+})
+
+afterEach(async () => {
+  // Unmount trees and let any fire-and-forget `saveSettings` Dexie writes
+  // finish cleanly BEFORE the next `beforeEach` deletes or resets the database
+  // (fixes post-teardown async persistence noise — 测试 2).
+  cleanup()
+  if (useSettingsStore.getState().loaded) {
+    await useSettingsStore
+      .getState()
+      .save({})
+      .catch(() => undefined)
+  }
+  await new Promise((resolve) => setTimeout(resolve, 0))
 })
 
 describe("appearance integration: 8-step manual checklist", () => {

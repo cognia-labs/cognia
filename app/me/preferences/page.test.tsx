@@ -248,12 +248,25 @@ describe("MobilePreferencesPage", () => {
     fireEvent.click(screen.getByTestId("pref-reduce-motion"))
     await Promise.resolve()
     await Promise.resolve()
-    expect(saveMock).toHaveBeenCalledWith({ reduceMotion: true })
+    expect(saveMock).toHaveBeenCalledWith({
+      motion: { speed: 1, reduce: true },
+      reduceMotion: true,
+    })
     // Host mirroring moved out of `useSettingsPatch` and into the persistence
     // funnel (`lib/settings/mirror-to-host.ts`) so it also covers the mobile
     // routes that embed a desktop settings section. Enqueuing here as well
     // would send every edit twice.
     expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it("reflects canonical motion.reduce even when legacy reduceMotion disagrees (A16)", () => {
+    settingsRef.current = {
+      ...settingsRef.current,
+      motion: { speed: 1, reduce: true },
+      reduceMotion: false,
+    }
+    render(<Page />)
+    expect(screen.getByTestId("pref-reduce-motion")).toHaveAttribute("aria-checked", "true")
   })
 
   it("toggling telemetry persists the new value", async () => {

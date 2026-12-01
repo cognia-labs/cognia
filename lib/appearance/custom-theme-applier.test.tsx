@@ -29,6 +29,7 @@ jest.mock("next-themes", () => ({
 
 import { useSettingsStore } from "@/stores/settings"
 import { CustomThemeApplier } from "./custom-theme-applier"
+import { __resetThemeRegistryForTesting, registerPluginTheme } from "@/lib/theme/theme-registry"
 import { CSS_VAR_KEYS } from "./css-var"
 import {
   __resetIconThemeHighContrastForTesting,
@@ -323,10 +324,20 @@ describe("CustomThemeApplier", () => {
 })
 
 describe("CustomThemeApplier — a11y layers", () => {
+  afterEach(() => {
+    act(() => {
+      __resetThemeRegistryForTesting()
+    })
+  })
+
   const setA11y = (patch: { colorblindMode?: string; highContrast?: string }) => {
+    const prev = useSettingsStore.getState()
     useSettingsStore.setState({
       settings: {
-        ...(useSettingsStore.getState().settings ?? {}),
+        ...(prev.settings ?? {}),
+        activeCustomThemeId: prev.activeCustomThemeId,
+        customThemes: prev.customThemes,
+        activePluginThemeId: prev.activePluginThemeId,
         a11y: { wcagTarget: "AA", enforcement: "warn+fix", highContrast: "off", ...patch },
       },
     } as never)
@@ -366,7 +377,15 @@ describe("CustomThemeApplier — a11y layers", () => {
    */
   it("restores the theme's own categorical colours when colourblind mode is switched off", async () => {
     const theme = makeCustomTheme(withPalette(buildTokens({ chart1: "#ff0000" })))
-    useSettingsStore.setState({ activeCustomThemeId: theme.id, customThemes: [theme] })
+    useSettingsStore.setState({
+      settings: {
+        ...(useSettingsStore.getState().settings ?? {}),
+        activeCustomThemeId: theme.id,
+        customThemes: [theme],
+      } as never,
+      activeCustomThemeId: theme.id,
+      customThemes: [theme],
+    })
     setA11y({ colorblindMode: "deuter" })
     const { rerender } = render(<CustomThemeApplier />)
     const html = document.documentElement
@@ -408,8 +427,15 @@ describe("CustomThemeApplier — a11y layers", () => {
     expect(isIconThemeHighContrast()).toBe(false)
   })
 
-  it("reports no high contrast under a plugin colour theme, which paints none", async () => {
+  it("keeps high contrast active over a directly-activated plugin colour theme (首轮 5)", async () => {
     __resetIconThemeHighContrastForTesting()
+    registerPluginTheme({
+      id: "plugin-theme-1",
+      name: "Plugin One",
+      variables: { "--background": "#123456", "--foreground": "#eeeeee" },
+      variant: "dark",
+      source: "plugin",
+    })
     setA11y({ highContrast: "dark" })
     const { rerender } = render(<CustomThemeApplier />)
     await waitFor(() => expect(isIconThemeHighContrast()).toBe(true))
@@ -418,18 +444,31 @@ describe("CustomThemeApplier — a11y layers", () => {
       useSettingsStore.setState({ activePluginThemeId: "plugin-theme-1" })
       rerender(<CustomThemeApplier />)
     })
-    expect(isIconThemeHighContrast()).toBe(false)
+    expect(isIconThemeHighContrast()).toBe(true)
+    expect(document.documentElement.style.getPropertyValue("--background")).toBe("oklch(0 0 0)")
     act(() => useSettingsStore.setState({ activePluginThemeId: null }))
   })
 
-  it("stands down and clears everything when a plugin theme takes over", async () => {
-    // Inline custom properties out-specify the plugin theme's stylesheet block, so
-    // both the tokens and the extra vars have to be dropped — including the
-    // colorblind ones, which have their own cleanup path.
+  it("clears base inline vars when a registered plugin theme takes over while keeping colorblind overlays (首轮 5)", async () => {
+    registerPluginTheme({
+      id: "plugin-theme-1",
+      name: "Plugin One",
+      variables: { "--background": "#111111", "--foreground": "#ffffff", "--primary": "#3366ff" },
+      variant: "dark",
+      source: "plugin",
+    })
     setA11y({ colorblindMode: "deuter" })
     // A cloned theme so the extra `cssVars` cleanup path is exercised too.
     const theme = makeCustomTheme({ cssVars: { "--custom-x": "#123456" } })
-    useSettingsStore.setState({ activeCustomThemeId: theme.id, customThemes: [theme] })
+    useSettingsStore.setState({
+      settings: {
+        ...(useSettingsStore.getState().settings ?? {}),
+        activeCustomThemeId: theme.id,
+        customThemes: [theme],
+      } as never,
+      activeCustomThemeId: theme.id,
+      customThemes: [theme],
+    })
     const { rerender } = render(<CustomThemeApplier />)
     const html = document.documentElement
     await waitFor(() => expect(html.style.getPropertyValue("--primary")).toBe("#ff00ff"))
@@ -441,9 +480,30 @@ describe("CustomThemeApplier — a11y layers", () => {
       rerender(<CustomThemeApplier />)
     })
 
+    // Base theme tokens and cloned cssVars stand down so the plugin `<style>` owns them...
     await waitFor(() => expect(html.style.getPropertyValue("--primary")).toBe(""))
-    expect(html.style.getPropertyValue("--chart-1")).toBe("")
     expect(html.style.getPropertyValue("--custom-x")).toBe("")
+    // ...while colorblind overrides stay painted inline on top!
+    expect(html.style.getPropertyValue("--chart-1")).toMatch(/^oklch/)
+  })
+
+  it("keeps fallback palette while an unregistered plugin theme is still loading on cold start (A04)", async () => {
+    const theme = makeCustomTheme()
+    useSettingsStore.setState({
+      settings: {
+        ...(useSettingsStore.getState().settings ?? {}),
+        activeCustomThemeId: theme.id,
+        customThemes: [theme],
+        activePluginThemeId: "plugin.not-loaded-yet",
+      } as never,
+      activeCustomThemeId: theme.id,
+      customThemes: [theme],
+      activePluginThemeId: "plugin.not-loaded-yet",
+    })
+    render(<CustomThemeApplier />)
+    await waitFor(() =>
+      expect(document.documentElement.style.getPropertyValue("--primary")).toBe("#ff00ff")
+    )
   })
 
   it("clears a cloned theme's extra cssVars when it is swapped for a plain one", async () => {

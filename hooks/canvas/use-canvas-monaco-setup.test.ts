@@ -15,23 +15,18 @@ jest.mock("@/stores/canvas/canvas-settings-store", () => ({
   useCanvasSettingsStore: <T>(selector: (s: typeof settingsRef) => T): T => selector(settingsRef),
 }))
 
-// Cut the heavy `@/stores` barrel (→ artifact/plugin/chat → broker) out of this
-// unit; the hook only needs `useSettingsStore` for the appearance palette.
+const appSettingsRef = {
+  colorTheme: "default" as string,
+  activeCustomThemeId: null as string | null,
+  activePluginThemeId: null as string | null,
+  accentColor: null as string | null,
+  customThemes: [] as unknown[],
+  monacoLink: { enabled: true } as { enabled: boolean; lockedThemeId?: string },
+  settings: { a11y: undefined as Record<string, unknown> | undefined },
+}
+
 jest.mock("@/stores", () => ({
-  useSettingsStore: <T>(
-    selector: (s: {
-      colorTheme: string
-      activeCustomThemeId: string | null
-      customThemes: unknown[]
-      monacoLink: { enabled: boolean; lockedThemeId?: string }
-    }) => T
-  ): T =>
-    selector({
-      colorTheme: "default",
-      activeCustomThemeId: null,
-      customThemes: [],
-      monacoLink: { enabled: true },
-    }),
+  useSettingsStore: <T>(selector: (s: typeof appSettingsRef) => T): T => selector(appSettingsRef),
 }))
 
 jest.mock("next-themes", () => ({
@@ -73,6 +68,7 @@ jest.mock("@cognia/logging", () => ({
 }))
 
 import { useCanvasMonacoSetup } from "./use-canvas-monaco-setup"
+import { __resetThemeRegistryForTesting, registerPluginTheme } from "@/lib/theme/theme-registry"
 
 beforeEach(() => {
   mockBindings = { "canvas.find": "Ctrl+F" }
@@ -84,6 +80,15 @@ beforeEach(() => {
     .mockReset()
     .mockReturnValue({ uri: "canvas:///default/doc-1.ts", dispose: jest.fn() })
   settingsRef.settings.theme = "auto"
+  settingsRef.settings.accessibility.highContrast = false
+  appSettingsRef.colorTheme = "default"
+  appSettingsRef.activeCustomThemeId = null
+  appSettingsRef.activePluginThemeId = null
+  appSettingsRef.accentColor = null
+  appSettingsRef.customThemes = []
+  appSettingsRef.monacoLink = { enabled: true }
+  appSettingsRef.settings = { a11y: undefined }
+  __resetThemeRegistryForTesting()
 })
 
 describe("useCanvasMonacoSetup", () => {
@@ -253,5 +258,37 @@ describe("useCanvasMonacoSetup", () => {
     disposeMock.mockClear()
     unmount()
     expect(disposeMock).toHaveBeenCalled()
+  })
+
+  it("honors app-wide a11y.highContrast ahead of monacoLink.lockedThemeId (A18)", () => {
+    appSettingsRef.monacoLink = { enabled: true, lockedThemeId: "vs-dark" }
+    appSettingsRef.settings = { a11y: { highContrast: "dark" } }
+    const { result } = renderHook(() => useCanvasMonacoSetup())
+    expect(result.current.resolvedThemeId).toBe("hc-black")
+  })
+
+  it("feeds active plugin theme and accentColor into cognia-active Monaco theme sync (A18)", () => {
+    registerPluginTheme({
+      id: "demo.cobalt",
+      name: "Cobalt",
+      variables: { "--background": "#001122", "--foreground": "#f8fafc" },
+      variant: "dark",
+      source: "plugin",
+    })
+    appSettingsRef.activePluginThemeId = "demo.cobalt"
+    appSettingsRef.accentColor = "#ff0088"
+    const defineTheme = jest.fn()
+    const setTheme = jest.fn()
+    const { result, rerender } = renderHook(() => useCanvasMonacoSetup())
+    act(() => {
+      result.current.onMount(
+        { getValue: () => "" } as never,
+        { editor: { defineTheme, setTheme } } as never
+      )
+      rerender()
+    })
+    expect(defineTheme).toHaveBeenCalled()
+    const themeData = defineTheme.mock.calls.at(-1)?.[1] as { colors?: Record<string, string> }
+    expect(themeData?.colors?.["editor.background"]).toBe("#001122")
   })
 })

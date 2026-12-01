@@ -17,11 +17,46 @@
  * both are easy to write by accident, so the composition lives here.
  */
 
+import { DEFAULT_MOTION, type MotionSettings } from "@/types/appearance"
+
 /** The media query both the CSS and this module key off. */
 export const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)"
 
 /** The class `motion-applier` puts on `<html>` for an explicit opt-in. */
 export const REDUCE_MOTION_CLASS = "reduce-motion"
+
+/** The attribute `SettingsSyncProvider` puts on `<html>` for explicit opt-in. */
+export const REDUCE_MOTION_ATTR = "data-reduce-motion"
+
+/**
+ * Single authoritative reader for the app's persisted reduce-motion preference.
+ *
+ * Canonical `motion.reduce` wins when explicitly set; falls back to the legacy
+ * top-level `reduceMotion` boolean when `motion.reduce` is unset. All UI
+ * toggles, DOM appliers, and JS motion hooks must read through this helper so
+ * mobile preferences, desktop menus, and the A11y tab can never disagree (A16).
+ */
+export function resolveReduceMotion(
+  settings: { motion?: Partial<MotionSettings>; reduceMotion?: boolean } | null | undefined
+): boolean {
+  if (typeof settings?.motion?.reduce === "boolean") return settings.motion.reduce
+  return Boolean(settings?.reduceMotion)
+}
+
+/**
+ * Produce the synchronized settings patch for toggling reduce-motion so both
+ * `motion.reduce` (canonical) and `reduceMotion` (legacy) always stay in
+ * lock-step across every entry point (A16).
+ */
+export function patchReduceMotion(
+  currentMotion: Partial<MotionSettings> | undefined,
+  reduce: boolean
+): { motion: MotionSettings; reduceMotion: boolean } {
+  return {
+    motion: { ...DEFAULT_MOTION, ...(currentMotion ?? {}), reduce },
+    reduceMotion: reduce,
+  }
+}
 
 /**
  * Whether motion should be suppressed right now.
@@ -32,7 +67,12 @@ export const REDUCE_MOTION_CLASS = "reduce-motion"
  */
 export function prefersReducedMotion(): boolean {
   if (typeof window === "undefined" || typeof document === "undefined") return false
-  if (document.documentElement.classList.contains(REDUCE_MOTION_CLASS)) return true
+  if (
+    document.documentElement.classList.contains(REDUCE_MOTION_CLASS) ||
+    document.documentElement.getAttribute(REDUCE_MOTION_ATTR) === "true"
+  ) {
+    return true
+  }
   // `matchMedia` is absent in some test environments and in older WebViews.
   // Treating its absence as "no preference" matches the CSS fallback.
   if (typeof window.matchMedia !== "function") return false

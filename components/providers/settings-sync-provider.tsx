@@ -4,7 +4,9 @@ import { useEffect, useRef } from "react"
 import { useTheme } from "next-themes"
 import { useSettingsStore } from "@/stores/settings"
 import { useAccountStore } from "@/stores/account/account-store"
+import { isEffectiveSnooze } from "@/lib/appearance/auto-mode"
 import { writeAccountTheme } from "@/lib/appearance/lock-screen-preferences"
+import { resolveReduceMotion } from "@/lib/appearance/reduced-motion"
 import type { AppFontScale, AppTheme } from "@cognia/agent-config-types"
 import { applyZoom, DEFAULT_ZOOM } from "@/lib/tauri/webview-zoom"
 import { getWindowRole } from "@/lib/platform/window-role"
@@ -39,8 +41,10 @@ export function SettingsSyncProvider({ children }: { children: React.ReactNode }
   // repaints the whole webview (the visible flicker after e.g. a theme save).
   const ready = loaded && settings !== null
   const theme = settings?.theme ?? "system"
+  const autoMode = settings?.autoMode
+  const autoModeEnabled = autoMode?.enabled === true
   const fontScale = settings?.fontScale ?? "md"
-  const reduceMotion = settings?.reduceMotion ?? false
+  const reduceMotion = resolveReduceMotion(settings)
   const webviewZoom = settings?.webviewZoom ?? DEFAULT_ZOOM
   // next-themes recreates `setTheme` on every theme flip (its useCallback keys
   // on the theme state), so it must NOT sit in this effect's deps: each flip
@@ -74,13 +78,24 @@ export function SettingsSyncProvider({ children }: { children: React.ReactNode }
     const role = getWindowRole()
     const ownsWindowTheme = role === "main" || role === "web"
 
+    // While auto-mode is actively driving this device's phase (and not
+    // snoozed by a local manual override), `useAutoMode` owns `next-themes`
+    // and the device-local account theme mirror so synced `settings.theme`
+    // from another device never overrides this device's local phase.
+    const autoDrivesTheme =
+      autoModeEnabled && autoMode !== undefined && !isEffectiveSnooze(autoMode, Date.now())
+
     // next-themes' shared key may describe a different account. Keep this
     // account's canonical choice readable before the next unlock.
-    if (ownsWindowTheme && localAccountId) writeAccountTheme(localAccountId, theme)
+    if (ownsWindowTheme && localAccountId && !autoDrivesTheme) {
+      writeAccountTheme(localAccountId, theme)
+    }
 
     if (ownsWindowTheme && theme !== lastTheme.current) {
       lastTheme.current = theme
-      setThemeRef.current(theme)
+      if (!autoDrivesTheme) {
+        setThemeRef.current(theme)
+      }
     }
 
     const px = FONT_SIZE_PX[fontScale]
@@ -103,7 +118,16 @@ export function SettingsSyncProvider({ children }: { children: React.ReactNode }
       lastZoom.current = webviewZoom
       void applyZoom(webviewZoom)
     }
-  }, [ready, localAccountId, theme, fontScale, reduceMotion, webviewZoom])
+  }, [
+    ready,
+    localAccountId,
+    theme,
+    autoMode,
+    autoModeEnabled,
+    fontScale,
+    reduceMotion,
+    webviewZoom,
+  ])
 
   return <>{children}</>
 }

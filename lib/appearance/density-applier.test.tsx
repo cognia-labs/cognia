@@ -127,4 +127,40 @@ describe("densitySurfaceProps", () => {
       "data-density-surface": "compact",
     })
   })
+
+  it("honours explicit comfortable zone overrides under Sharp style pack (A15)", () => {
+    expect(
+      resolveDensityAttrs(
+        {
+          global: "comfortable",
+          chat: "comfortable",
+          table: "comfortable",
+          sidebar: "comfortable",
+        },
+        "compact"
+      )
+    ).toEqual({
+      "data-density": "compact",
+      "data-density-chat": "comfortable",
+      "data-density-table": "comfortable",
+      "data-density-sidebar": "comfortable",
+    })
+    expect(
+      densitySurfaceProps(
+        "chat",
+        { global: "comfortable", chat: "comfortable" },
+        { packId: "sharp" }
+      )
+    ).toEqual({
+      "data-surface": "chat",
+      "data-density-surface": "comfortable",
+    })
+    // Even when callers omit `stylePack`, an explicit zone override is preserved.
+    expect(
+      densitySurfaceProps("sidebar", { global: "comfortable", sidebar: "comfortable" })
+    ).toEqual({
+      "data-surface": "sidebar",
+      "data-density-surface": "comfortable",
+    })
+  })
 })

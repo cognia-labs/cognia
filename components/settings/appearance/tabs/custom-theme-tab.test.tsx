@@ -954,4 +954,79 @@ describe("CustomThemeTab", () => {
     rerender(<CustomThemeTab />)
     expect(screen.getByPlaceholderText("namePlaceholder")).toHaveValue("Renamed")
   })
+
+  it("skips contrast audit and save warning when wcagTarget is off (首轮 4)", () => {
+    const lowContrast = sampleTheme("low", {
+      tokens: {
+        light: buildTokens({ background: "#ffffff", foreground: "#eeeeee" }),
+        dark: buildTokens({ background: "#000000", foreground: "#111111" }),
+      },
+    })
+    storeState.settings = {
+      customThemes: [lowContrast],
+      activeCustomThemeId: lowContrast.id,
+      a11y: {
+        wcagTarget: "off",
+        enforcement: "warn+fix",
+        highContrast: "off",
+        colorblindMode: "off",
+      },
+    }
+    render(<CustomThemeTab />)
+    expect(screen.getByTestId("custom-theme-audit-disabled")).toBeInTheDocument()
+    expect(screen.queryByTestId("custom-theme-audit-summary")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "updateButton" }))
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
+    expect(updateCustomTheme).toHaveBeenCalledTimes(1)
+  })
+
+  it("enforces AAA threshold and hides auto-fix buttons under warn-only enforcement (首轮 4)", () => {
+    // `#767676` on `#000000` passes AA (4.6:1) but fails AAA (<7:1).
+    const aaOnly = sampleTheme("aa", {
+      tokens: {
+        light: buildTokens({ background: "#ffffff", foreground: "#767676" }),
+        dark: buildTokens({ background: "#000000", foreground: "#767676" }),
+      },
+    })
+    storeState.settings = {
+      customThemes: [aaOnly],
+      activeCustomThemeId: aaOnly.id,
+      a11y: { wcagTarget: "AAA", enforcement: "warn", highContrast: "off", colorblindMode: "off" },
+    }
+    render(<CustomThemeTab />)
+    expect(screen.getByTestId("custom-theme-audit-summary")).toBeInTheDocument()
+    expect(screen.queryByTestId("custom-theme-auto-fix")).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole("button", { name: "updateButton" }))
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument()
+    expect(screen.queryByTestId("custom-theme-auto-fix-save")).not.toBeInTheDocument()
+  })
+
+  it("offers Auto-fix & save when enforcement is warn+fix and repairs failing pairs (首轮 4)", () => {
+    const lowContrast = sampleTheme("low2", {
+      tokens: {
+        light: buildTokens({ background: "#ffffff", foreground: "#eeeeee" }),
+        dark: buildTokens({ background: "#000000", foreground: "#111111" }),
+      },
+    })
+    storeState.settings = {
+      customThemes: [lowContrast],
+      activeCustomThemeId: lowContrast.id,
+      a11y: {
+        wcagTarget: "AA",
+        enforcement: "warn+fix",
+        highContrast: "off",
+        colorblindMode: "off",
+      },
+    }
+    render(<CustomThemeTab />)
+    expect(screen.getByTestId("custom-theme-auto-fix")).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole("button", { name: "updateButton" }))
+    fireEvent.click(screen.getByTestId("custom-theme-auto-fix-save"))
+    expect(updateCustomTheme).toHaveBeenCalledTimes(1)
+    const savedPatch = updateCustomTheme.mock.calls[0][1] as CustomTheme
+    expect(savedPatch.tokens?.light.foreground).not.toBe("#eeeeee")
+    expect(savedPatch.tokens?.dark.foreground).not.toBe("#111111")
+  })
 })

@@ -2,6 +2,7 @@
 
 import { useEffect } from "react"
 import { useSettingsStore } from "@/stores/settings"
+import { resolveReduceMotion } from "@/lib/appearance/reduced-motion"
 import { DEFAULT_MOTION, type MotionSettings } from "@/types/appearance"
 
 /**
@@ -78,8 +79,7 @@ export function MotionApplier(): null {
     const merged: MotionSettings = {
       ...DEFAULT_MOTION,
       ...(motion ?? {}),
-      // Legacy field acts as a baseline; explicit `motion.reduce` wins.
-      reduce: motion?.reduce ?? legacyReduceMotion ?? false,
+      reduce: resolveReduceMotion({ motion, reduceMotion: legacyReduceMotion }),
     }
     const { reduceClass, cssVarValue } = resolveMotionState(merged)
     root.style.setProperty("--motion-duration-scale", cssVarValue)

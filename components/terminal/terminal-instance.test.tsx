@@ -96,7 +96,10 @@ const mockWebglAddon = {
 const mockCanvasAddon = { dispose: mockCanvasDispose }
 
 jest.mock("@xterm/xterm", () => ({
-  Terminal: jest.fn(() => mockTermInstance),
+  Terminal: jest.fn((opts?: { theme?: unknown }) => {
+    if (opts && "theme" in opts) mockTermInstance.options.theme = opts.theme
+    return mockTermInstance
+  }),
 }))
 jest.mock("@xterm/addon-fit", () => ({
   FitAddon: jest.fn(() => ({ fit: mockFit })),
@@ -1358,5 +1361,58 @@ describe("TerminalInstance stylesheet", () => {
     const { join } = require("node:path") as typeof import("node:path")
     const source = readFileSync(join(__dirname, "terminal-instance.tsx"), "utf8")
     expect(source).toMatch(/import\s+["']@xterm\/xterm\/css\/xterm\.css["']/)
+  })
+})
+
+describe("TerminalInstance Auto theme OKLCH & same-mode retheming (A17)", () => {
+  it("converts oklch() and other CSS color formats to rgb/rgba strings for xterm", async () => {
+    const { __TERMINAL_THEME_INTERNALS__ } = await import("./terminal-instance")
+    expect(__TERMINAL_THEME_INTERNALS__.cssColorToRgb("oklch(0.6 0.15 250)")).toMatch(
+      /^rgb\(\d+, \d+, \d+\)$/
+    )
+    expect(__TERMINAL_THEME_INTERNALS__.rgbToRgba("oklch(0.6 0.15 250)", 0.35)).toMatch(
+      /^rgba\(\d+, \d+, \d+, 0\.35\)$/
+    )
+
+    document.documentElement.style.setProperty("--background", "oklch(0.2 0.02 250)")
+    document.documentElement.style.setProperty("--foreground", "oklch(0.95 0 0)")
+    document.documentElement.style.setProperty("--accent", "oklch(0.65 0.2 260)")
+    const tokens = __TERMINAL_THEME_INTERNALS__.readAppAutoTokens()
+    expect(tokens?.background).toMatch(/^rgb\(\d+, \d+, \d+\)$/)
+    expect(tokens?.foreground).toMatch(/^rgb\(\d+, \d+, \d+\)$/)
+    expect(tokens?.selectionBackground).toMatch(/^rgba\(\d+, \d+, \d+, 0\.35\)$/)
+    document.documentElement.style.removeProperty("--background")
+    document.documentElement.style.removeProperty("--foreground")
+    document.documentElement.style.removeProperty("--accent")
+  })
+
+  it("refreshes xterm theme on same-mode style mutations without toggling .dark", async () => {
+    document.documentElement.classList.add("dark")
+    document.documentElement.style.setProperty("--background", "oklch(0.18 0.02 240)")
+    document.documentElement.style.setProperty("--foreground", "oklch(0.95 0 0)")
+    render(<TerminalInstance sessionId="s-1" />)
+    await flushAsync()
+
+    const beforeBg = (mockTermInstance.options.theme as { background?: string } | undefined)
+      ?.background
+    expect(beforeBg).toMatch(/^rgb\(/)
+
+    // Same dark mode, change palette CSS variable inline (e.g. switching dark themes or accent).
+    await act(async () => {
+      document.documentElement.style.setProperty("--background", "oklch(0.35 0.08 150)")
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    await waitFor(() => {
+      const afterBg = (mockTermInstance.options.theme as { background?: string } | undefined)
+        ?.background
+      expect(afterBg).toMatch(/^rgb\(/)
+      expect(afterBg).not.toBe(beforeBg)
+    })
+
+    document.documentElement.classList.remove("dark")
+    document.documentElement.style.removeProperty("--background")
+    document.documentElement.style.removeProperty("--foreground")
   })
 })

@@ -29,6 +29,7 @@ import {
 
 import { useSettingsStore } from "@/stores/settings"
 import { speedToDurationScale } from "@/lib/appearance/motion-applier"
+import { resolveReduceMotion } from "@/lib/appearance/reduced-motion"
 import { MOBILE_DURATION, MOBILE_EASE, MOBILE_SPRING } from "@/lib/ui/motion"
 import { cn } from "@/lib/utils"
 import type { MessageMotion } from "@/types/appearance"
@@ -90,9 +91,10 @@ export interface FlowMotion {
 export function useFlowMotion(): FlowMotion {
   const osReduce = useReducedMotion()
   const motionPref = useSettingsStore((s) => s.settings?.motion)
+  const reducePref = useSettingsStore((s) => resolveReduceMotion(s.settings))
   const messageMotion = useContext(MessageMotionContext)
   return {
-    reduce: messageMotion === "off" || osReduce === true || (motionPref?.reduce ?? false),
+    reduce: messageMotion === "off" || osReduce === true || reducePref,
     durationScale: speedToDurationScale(motionPref?.speed),
   }
 }

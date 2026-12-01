@@ -33,6 +33,7 @@ import type { BiometricGuardPolicy } from "@cognia/agent-config-types"
 import { DEFAULT_BIOMETRIC_GUARD } from "@cognia/agent-config-types"
 import { useSettingsPatch } from "@/hooks/use-settings-patch"
 import { useBiometricPolicyUpdate } from "@/hooks/use-biometric-policy-update"
+import { patchReduceMotion, resolveReduceMotion } from "@/lib/appearance/reduced-motion"
 import { isImeComposing } from "@/lib/ui/ime"
 import { isDeviceManagedAccount } from "@/lib/accounts/desktop-local-account"
 import {
@@ -61,7 +62,7 @@ export default function MobilePreferencesPage() {
   const fontScale = settings?.fontScale ?? "md"
   const defaultModel = settings?.defaultModel ?? ""
   const policy: BiometricGuardPolicy = settings?.biometricRequiredFor ?? DEFAULT_BIOMETRIC_GUARD
-  const reduceMotion = settings?.reduceMotion ?? false
+  const reduceMotion = resolveReduceMotion(settings)
   const telemetryEnabled =
     settings?.behaviorTelemetry?.enabled ??
     settings?.telemetryEnabled ??
@@ -209,7 +210,7 @@ export default function MobilePreferencesPage() {
             label={tPanel("reduceMotion")}
             help={tPanel("reduceMotionHelp")}
             checked={reduceMotion}
-            onChange={(v) => void update({ reduceMotion: v })}
+            onChange={(v) => void update(patchReduceMotion(settings?.motion, v))}
             testid="pref-reduce-motion"
           />
           <BiometricRow

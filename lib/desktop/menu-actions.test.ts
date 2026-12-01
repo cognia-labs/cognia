@@ -438,7 +438,10 @@ test("setLanguageAction warns when persistence throws", async () => {
 
 test("toggleReduceMotionAction flips the current value", async () => {
   await toggleReduceMotionAction(false, settingsSave)
-  expect(settingsSave).toHaveBeenCalledWith({ reduceMotion: true })
+  expect(settingsSave).toHaveBeenCalledWith({
+    motion: { speed: 1, reduce: true },
+    reduceMotion: true,
+  })
 })
 
 test("toggleReduceMotionAction warns when persistence throws", async () => {

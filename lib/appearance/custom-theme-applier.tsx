@@ -1,15 +1,27 @@
 "use client"
 
-import { useRef } from "react"
+import { useRef, useSyncExternalStore } from "react"
 import { useTheme } from "next-themes"
 import { useIsomorphicLayoutEffect } from "@/hooks/use-isomorphic-layout-effect"
 import { useSettingsStore } from "@/stores/settings"
 import { setIconThemeHighContrast } from "@/lib/plugin/bridge/icon-theme-high-contrast"
-import type { ResolvedThemeColors } from "@/types/plugin/plugin"
+import {
+  listPluginThemes,
+  subscribeThemeRegistry,
+  type PluginTheme,
+} from "@/lib/theme/theme-registry"
+import { colorblindThemeOverrides } from "@/lib/appearance/colorblind-palettes"
+import { targetRatio } from "@/lib/appearance/contrast-audit"
+import { ensureForegroundContrast } from "@/lib/appearance/ensure-contrast"
+import { DEFAULT_A11Y } from "@/types/appearance"
+import type { ResolvedThemeColors, ThemeColors } from "@/types/plugin/plugin"
 import { CSS_VAR_KEYS, applyCssVars, removeCssVars } from "./css-var"
 import { BOOT_MIRROR_KEYS } from "./boot-script"
 import { resolveAppPalette } from "./resolve-app-palette"
 import { THEME_TOKEN_CATALOG } from "./theme-token-catalog"
+
+const EMPTY_PLUGIN_THEMES: PluginTheme[] = []
+const getServerPluginThemes = () => EMPTY_PLUGIN_THEMES
 
 /**
  * Mounts at the root layout and writes resolved theme tokens onto `<html>`
@@ -31,6 +43,11 @@ export function CustomThemeApplier(): null {
   const colorTheme = useSettingsStore((s) => s.colorTheme)
   const a11y = useSettingsStore((s) => s.settings?.a11y)
   const { resolvedTheme } = useTheme()
+  const pluginThemes = useSyncExternalStore(
+    subscribeThemeRegistry,
+    listPluginThemes,
+    getServerPluginThemes
+  )
   const lastApplied = useRef(false)
   // Extra CSS vars carried by a cloned `cssVariables` plugin theme
   // (`CustomTheme.cssVars`), tracked separately so we can clear them cleanly
@@ -49,46 +66,14 @@ export function CustomThemeApplier(): null {
     const root = document.documentElement
     const variant: "light" | "dark" = resolvedTheme === "light" ? "light" : "dark"
 
-    // A directly-activated plugin theme owns the cascade via a
-    // `<style data-plugin-theme>` block (PluginThemeApplier). Inline `<html>`
-    // custom properties out-specify a stylesheet `:root{}` rule, so we must
-    // clear ours and stand down while a plugin theme is active. When it is
-    // deactivated, this effect re-runs (activePluginThemeId dep) and repaints.
-    if (activePluginThemeId) {
-      // The plugin theme's palette is what shows; no high-contrast override
-      // is painted under it, so file icons use its light/dark sets.
-      setIconThemeHighContrast(false)
-      clearInlinePalette(root)
-      lastApplied.current = false
-      // Clear the cloned-theme extra CSS vars too (see cssVarsApplied ref).
-      if (cssVarsApplied.current.length > 0) {
-        removeCssVars(root, cssVarsApplied.current)
-        cssVarsApplied.current = []
-      }
-      return
-    }
-
-    // v47 — a11y overrides win, but only when explicitly enabled. The
-    // high-contrast preset replaces the entire ThemeColors object; the
-    // colorblind layer then patches the signal and categorical tokens.
-    // Layering order:
-    //   1. resolved base (preset / custom theme / VSCode import)
-    //   2. high-contrast override (replaces ThemeColors when active)
-    //   3. colorblind theme overrides (destructive + chart/workflow categoricals)
-    //   4. advanced-token fill, then AA foreground hardening
-    //
-    // Charts and workflow colours used to be written on a second, CSS-var-keyed
-    // path with its own clear-then-write ref. That ordering was a live bug:
-    // the structured pass wrote the tokens and the extra-var cleanup ran
-    // *after* it, so the frame in which a user turned colourblind mode off
-    // stripped the `--chart-*` values it had just painted. One pass now.
     const colorblind = a11y?.colorblindMode ?? "off"
+    const activePluginTheme = activePluginThemeId
+      ? (pluginThemes.find((t) => t.id === activePluginThemeId) ?? null)
+      : null
 
-    // Steps 1-4 live in `resolveAppPalette` so the native shell and the embedded
-    // Pro IDE resolve the palette exactly the way this applier does — they used
-    // to each re-implement a subset and disagree with what the DOM showed. No
-    // `pluginTheme` is passed: this applier stands down entirely while a plugin
-    // theme owns the cascade (see the early return above).
+    // Resolve the unified palette first so high-contrast, colorblind, and WCAG
+    // contrast rules follow the exact same layering whether a built-in, custom,
+    // or directly-activated plugin theme is active (首轮 5).
     const resolved = resolveAppPalette({
       colorTheme,
       resolvedTheme: variant,
@@ -96,12 +81,61 @@ export function CustomThemeApplier(): null {
       customThemes,
       accentColor,
       a11y,
+      pluginTheme: activePluginTheme,
     })
     const tokens = resolved.colors
     const hcOverride = resolved.highContrast
     // File-icon themes carry high-contrast association overrides (VS Code's
-    // `highContrast` section); they apply exactly while this palette does.
+    // `highContrast` section); they apply whenever High Contrast wins, even if
+    // a plugin colour theme is selected underneath.
     setIconThemeHighContrast(hcOverride)
+
+    // A directly-activated *registered* plugin theme owns the base cascade via
+    // `<style id="cognia-plugin-theme">` (PluginThemeApplier) unless High
+    // Contrast overrides it. Clear our inline base vars so the plugin's styles
+    // shine through, then overlay ONLY accessibility adjustments (colorblind
+    // overrides and WCAG foreground hardening nudges) inline on `:root` so
+    // a11y settings are never bypassed by plugin themes (首轮 5).
+    // If `activePluginThemeId` is set during cold start before the plugin has
+    // registered (A04), `activePluginTheme` is null and we fall through to
+    // paint the fallback preset/custom + a11y palette cleanly until it arrives.
+    if (activePluginTheme && !hcOverride) {
+      clearInlinePalette(root)
+      if (cssVarsApplied.current.length > 0) {
+        removeCssVars(root, cssVarsApplied.current)
+        cssVarsApplied.current = []
+      }
+      const overlays: Partial<ThemeColors> = { ...colorblindThemeOverrides(colorblind) }
+      const wcagTarget = a11y?.wcagTarget ?? DEFAULT_A11Y.wcagTarget
+      const enforcement = a11y?.enforcement ?? DEFAULT_A11Y.enforcement
+      const ratio = targetRatio(wcagTarget)
+      if (ratio > 0 && enforcement === "warn+fix") {
+        // Re-check only tokens that needed contrast nudging on top of the plugin theme.
+        const unhardened = resolveAppPalette({
+          colorTheme,
+          resolvedTheme: variant,
+          activeCustomThemeId,
+          customThemes,
+          accentColor,
+          a11y: { ...DEFAULT_A11Y, ...(a11y ?? {}), wcagTarget: "off" },
+          pluginTheme: activePluginTheme,
+        }).colors
+        const hardened = ensureForegroundContrast(unhardened, ratio)
+        if (hardened !== unhardened) {
+          for (const def of THEME_TOKEN_CATALOG) {
+            if (hardened[def.key] !== unhardened[def.key]) {
+              overlays[def.key] = hardened[def.key]
+            }
+          }
+        }
+      }
+      const hasOverlays = Object.keys(overlays).length > 0
+      if (hasOverlays) {
+        applyPartialTokens(root, overlays)
+      }
+      lastApplied.current = hasOverlays
+      return
+    }
 
     // Decide whether the inline `:root` write is necessary. When there is
     // no a11y override AND the base resolved to the default preset for the
@@ -165,6 +199,7 @@ export function CustomThemeApplier(): null {
     colorTheme,
     resolvedTheme,
     a11y,
+    pluginThemes,
   ])
 
   return null
@@ -192,6 +227,14 @@ function clearInlinePalette(root: HTMLElement): void {
  * key riding along in a palette never reaches `setProperty`.
  */
 function applyTokens(root: HTMLElement, tokens: ResolvedThemeColors): void {
+  for (const def of THEME_TOKEN_CATALOG) {
+    const value = tokens[def.key]
+    if (!value) continue
+    root.style.setProperty(def.cssVar, value)
+  }
+}
+
+function applyPartialTokens(root: HTMLElement, tokens: Partial<ThemeColors>): void {
   for (const def of THEME_TOKEN_CATALOG) {
     const value = tokens[def.key]
     if (!value) continue

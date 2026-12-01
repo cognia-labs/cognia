@@ -66,6 +66,7 @@ import {
 import { Surface } from "@/components/surface/surface"
 import { SearchIcon, Trash2Icon } from "lucide-react"
 import { useSettingsStore } from "@/stores/settings"
+import { DEFAULT_A11Y } from "@/types/appearance"
 import type { CustomTheme, ResolvedThemeColors, ThemeColors } from "@/types/plugin/plugin"
 import {
   ADVANCED_THEME_COLOR_KEYS,
@@ -73,7 +74,7 @@ import {
   THEME_COLOR_KEYS,
   normalizeThemeColors,
 } from "@/lib/appearance"
-import { auditThemeContrast } from "@/lib/appearance/contrast-audit"
+import { auditTokens, autoFixViolations } from "@/lib/appearance/contrast-audit"
 import { exportThemeToJson, importThemeFromJson } from "@/lib/appearance/theme-export"
 import {
   DEFAULT_GROUP_OPEN,
@@ -82,7 +83,7 @@ import {
   type TokenGroupKey,
 } from "../components/token-group"
 import { SavedThemesRail } from "../components/saved-themes-rail"
-import { usePreviewDraftPublisher } from "../preview-draft-context"
+import { useAppearanceDirtyGuard, usePreviewDraftPublisher } from "../preview-draft-context"
 import { exportFilenameStem } from "@/lib/files/export-filename"
 
 /**
@@ -284,8 +285,14 @@ export function CustomThemeTab() {
     () => ({ light: resolvedLight, dark: resolvedDark }),
     [resolvedLight, resolvedDark]
   )
-  const auditLight = useMemo(() => auditThemeContrast(resolvedLight), [resolvedLight])
-  const auditDark = useMemo(() => auditThemeContrast(resolvedDark), [resolvedDark])
+  const a11y = useMemo(() => ({ ...DEFAULT_A11Y, ...(settings?.a11y ?? {}) }), [settings?.a11y])
+  const wcagTarget = a11y.wcagTarget
+  const wcagEnforcement = a11y.enforcement
+  const auditLight = useMemo(
+    () => auditTokens(resolvedLight, wcagTarget),
+    [resolvedLight, wcagTarget]
+  )
+  const auditDark = useMemo(() => auditTokens(resolvedDark, wcagTarget), [resolvedDark, wcagTarget])
   const auditByVariant = useMemo(
     () => ({ light: auditLight, dark: auditDark }),
     [auditLight, auditDark]
@@ -299,6 +306,7 @@ export function CustomThemeTab() {
   // this panel unmounts. Keying off committed state covers every mutation path
   // — event handlers and the render-phase reconcilers alike.
   const publishDraft = usePreviewDraftPublisher()
+  useAppearanceDirtyGuard("custom", isDirty)
   useEffect(() => {
     publishDraft({ colors: resolvedByVariant[editing], isDark: editing === "dark" })
     return () => publishDraft(null)
@@ -383,32 +391,63 @@ export function CustomThemeTab() {
 
   // Writes both variants and clears `derivedVariant`: once a theme has been
   // through this editor, neither side is an algorithm's guess any more.
-  const performSave = () => {
-    if (!draft.name.trim()) return
+  const performSave = (targetDraft: DraftTheme = draft) => {
+    if (!targetDraft.name.trim()) return
     const tokens = {
-      light: tokensToPersist(draft.tokens.light, "light"),
-      dark: tokensToPersist(draft.tokens.dark, "dark"),
+      light: tokensToPersist(targetDraft.tokens.light, "light"),
+      dark: tokensToPersist(targetDraft.tokens.dark, "dark"),
     }
     const patch = {
-      name: draft.name.trim(),
-      baseVariant: draft.baseVariant,
+      name: targetDraft.name.trim(),
+      baseVariant: targetDraft.baseVariant,
       derivedVariant: undefined,
       tokens,
     }
-    if (draft.id) {
-      updateCustomTheme(draft.id, patch)
-      setBaseline(draft)
+    if (targetDraft.id) {
+      updateCustomTheme(targetDraft.id, patch)
+      setDraft(targetDraft)
+      setBaseline(targetDraft)
     } else {
       const newId = createCustomTheme(patch)
-      const saved = { ...draft, id: newId, name: patch.name }
+      const saved = { ...targetDraft, id: newId, name: patch.name }
       setDraft(saved)
       setBaseline(saved)
     }
   }
 
+  const buildAutoFixedDraft = (): { nextDraft: DraftTheme; movedCount: number } => {
+    const lightFix = autoFixViolations(resolvedLight, wcagTarget)
+    const darkFix = autoFixViolations(resolvedDark, wcagTarget)
+    const nextLight: Partial<ThemeColors> = { ...draft.tokens.light }
+    for (const key of lightFix.movedKeys) nextLight[key] = lightFix.tokens[key]
+    const nextDark: Partial<ThemeColors> = { ...draft.tokens.dark }
+    for (const key of darkFix.movedKeys) nextDark[key] = darkFix.tokens[key]
+    return {
+      nextDraft: { ...draft, tokens: { light: nextLight, dark: nextDark } },
+      movedCount: lightFix.movedKeys.length + darkFix.movedKeys.length,
+    }
+  }
+
+  const handleAutoFixDraft = () => {
+    const { nextDraft, movedCount } = buildAutoFixedDraft()
+    setDraft(nextDraft)
+    if (movedCount > 0 && wcagTarget !== "off") {
+      toast.success(t("audit.autoFixedToast", { count: movedCount, target: wcagTarget }))
+    }
+  }
+
+  const handleAutoFixAndSave = () => {
+    setShowSaveWarning(false)
+    const { nextDraft, movedCount } = buildAutoFixedDraft()
+    performSave(nextDraft)
+    if (movedCount > 0 && wcagTarget !== "off") {
+      toast.success(t("audit.autoFixedToast", { count: movedCount, target: wcagTarget }))
+    }
+  }
+
   const handleSaveClick = () => {
     if (!draft.name.trim()) return
-    if (totalFailures > 0) {
+    if (wcagTarget !== "off" && totalFailures > 0) {
       setShowSaveWarning(true)
     } else {
       performSave()
@@ -608,15 +647,32 @@ export function CustomThemeTab() {
                   {t("unsavedBadge")}
                 </Badge>
               )}
-              {totalFailures === 0 ? (
+              {wcagTarget === "off" ? (
+                <Badge variant="outline" data-testid="custom-theme-audit-disabled">
+                  {t("audit.disabled")}
+                </Badge>
+              ) : totalFailures === 0 ? (
                 <Badge variant="default">{t("audit.allPass")}</Badge>
               ) : (
-                <Badge variant="destructive" data-testid="custom-theme-audit-summary">
-                  {t("audit.failuresBothVariants", {
-                    count: totalFailures,
-                    total: audit.totalPairs * 2,
-                  })}
-                </Badge>
+                <>
+                  <Badge variant="destructive" data-testid="custom-theme-audit-summary">
+                    {t("audit.failuresBothVariants", {
+                      count: totalFailures,
+                      total: audit.totalPairs * 2,
+                      target: wcagTarget,
+                    })}
+                  </Badge>
+                  {wcagEnforcement === "warn+fix" && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={handleAutoFixDraft}
+                      data-testid="custom-theme-auto-fix"
+                    >
+                      {t("audit.autoFix")}
+                    </Button>
+                  )}
+                </>
               )}
             </div>
           </div>
@@ -710,11 +766,19 @@ export function CustomThemeTab() {
           <AlertDialogHeader>
             <AlertDialogTitle>{t("audit.saveWarningTitle")}</AlertDialogTitle>
             <AlertDialogDescription>
-              {t("audit.saveWarningBody", { count: totalFailures })}
+              {t("audit.saveWarningBody", { count: totalFailures, target: wcagTarget })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t("audit.cancel")}</AlertDialogCancel>
+            {wcagEnforcement === "warn+fix" && (
+              <AlertDialogAction
+                onClick={handleAutoFixAndSave}
+                data-testid="custom-theme-auto-fix-save"
+              >
+                {t("audit.autoFixAndSave")}
+              </AlertDialogAction>
+            )}
             <AlertDialogAction onClick={handleConfirmSaveAnyway}>
               {t("audit.saveAnyway")}
             </AlertDialogAction>

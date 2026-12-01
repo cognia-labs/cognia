@@ -31,6 +31,7 @@ import {
 } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { responsiveSelectClass } from "@/lib/utils"
+import { patchReduceMotion, resolveReduceMotion } from "@/lib/appearance/reduced-motion"
 import { useSettingsStore } from "@/stores/settings"
 import {
   DEFAULT_A11Y,
@@ -79,9 +80,7 @@ export function A11yTab() {
 
   const a11y = { ...DEFAULT_A11Y, ...(settings?.a11y ?? {}) }
   const motion = { ...DEFAULT_MOTION, ...(settings?.motion ?? {}) }
-  // Explicit `motion.reduce` wins; otherwise fall back to the legacy
-  // `reduceMotion` baseline so a toggle set from the desktop menu is reflected.
-  const reduceMotionChecked = settings?.motion?.reduce ?? Boolean(settings?.reduceMotion)
+  const reduceMotionChecked = resolveReduceMotion(settings)
 
   return (
     <div className="space-y-4">
@@ -155,7 +154,7 @@ export function A11yTab() {
             checked={reduceMotionChecked}
             onCheckedChange={(checked) => {
               // Keep the legacy boolean in lock-step with the canonical one.
-              void save({ motion: { ...motion, reduce: checked }, reduceMotion: checked })
+              void save(patchReduceMotion(motion, checked))
             }}
             aria-label={t("motion.reduceLabel")}
           />

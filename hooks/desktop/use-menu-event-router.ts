@@ -52,6 +52,7 @@ import {
   type MenuActionId,
 } from "@/lib/desktop/menu-actions"
 import { takeNativeMenuClaim } from "@/lib/shortcuts/menu-focus-claims"
+import { resolveReduceMotion } from "@/lib/appearance/reduced-motion"
 
 const log = loggers.ui
 
@@ -111,7 +112,7 @@ export function useMenuEventRouter(options: UseMenuEventRouterOptions = {}): voi
       }
       const saveSettings = useSettingsStore.getState().save
       const settings = useSettingsStore.getState().settings
-      const reduceMotionCurrent = settings?.reduceMotion ?? false
+      const reduceMotionCurrent = resolveReduceMotion(settings)
       try {
         // Every Go destination routes through `goAction`, ahead of the
         // switch: the Go ids are derived from the navigation catalog, so a
@@ -186,7 +187,7 @@ export function useMenuEventRouter(options: UseMenuEventRouterOptions = {}): voi
             await setLanguageAction(saveSettings, "zh-CN")
             break
           case "toggle-reduce-motion":
-            await toggleReduceMotionAction(reduceMotionCurrent, saveSettings)
+            await toggleReduceMotionAction(reduceMotionCurrent, saveSettings, settings?.motion)
             break
           case "automation-kill-switch":
             await automationKillSwitchAction()

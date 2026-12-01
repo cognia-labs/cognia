@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useRef } from "react"
+import { useEffect, useRef, useSyncExternalStore } from "react"
 import { useRouter } from "next/navigation"
 import { useTheme } from "next-themes"
 import { useLocale } from "next-intl"
@@ -12,6 +12,11 @@ import { getLaunchDeepLink } from "@/lib/tauri/deep-link"
 import { getCloseBehavior, pushCloseBehaviorToRust } from "@/lib/tauri/close-behavior"
 import { setWindowBackgroundColor } from "@/lib/tauri/shell-window"
 import { getShellColors } from "@/lib/appearance/shell-sync"
+import {
+  listPluginThemes,
+  subscribeThemeRegistry,
+  type PluginTheme,
+} from "@/lib/theme/theme-registry"
 import { isTauri } from "@/lib/tauri"
 import { startNewSession } from "@/lib/chat/start-session"
 import { useSettingsStore } from "@/stores/settings"
@@ -23,6 +28,9 @@ import { rasterizeAndRegisterTrayIcons } from "@/lib/tray/icon-builder"
 import { pushCrashContext } from "@/lib/native/crash-context"
 import { installNotificationBridges } from "@/lib/notifications/install"
 import { isMainAppWindow } from "@/lib/platform/window-role"
+
+const EMPTY_PLUGIN_THEMES: PluginTheme[] = []
+const getServerPluginThemes = () => EMPTY_PLUGIN_THEMES
 
 /**
  * Single mount point for desktop-runtime concerns:
@@ -58,10 +66,20 @@ export function TauriProvider({ children }: { children: React.ReactNode }) {
   const locale = useLocale()
   const appearanceColorTheme = useSettingsStore((s) => s.colorTheme)
   const appearanceActiveCustomThemeId = useSettingsStore((s) => s.activeCustomThemeId)
+  const appearanceActivePluginThemeId = useSettingsStore((s) => s.activePluginThemeId)
+  const appearanceAccentColor = useSettingsStore((s) => s.accentColor)
   const appearanceCustomThemes = useSettingsStore((s) => s.customThemes)
   // High contrast replaces the whole palette, so without this the window
   // background stayed on the normal palette while the app repainted.
   const appearanceA11y = useSettingsStore((s) => s.settings?.a11y)
+  const pluginThemes = useSyncExternalStore(
+    subscribeThemeRegistry,
+    listPluginThemes,
+    getServerPluginThemes
+  )
+  const activePluginTheme = appearanceActivePluginThemeId
+    ? (pluginThemes.find((t) => t.id === appearanceActivePluginThemeId) ?? null)
+    : null
 
   // Feed the crash-report subsystem a redacted config snapshot so a later Rust
   // panic / native crash report reflects the current app state. Change-driven
@@ -90,7 +108,9 @@ export function TauriProvider({ children }: { children: React.ReactNode }) {
         colorTheme: appearanceColorTheme,
         activeCustomThemeId: appearanceActiveCustomThemeId,
         customThemes: appearanceCustomThemes,
+        accentColor: appearanceAccentColor,
         a11y: appearanceA11y,
+        pluginTheme: activePluginTheme,
       },
       resolvedTheme
     )
@@ -103,8 +123,10 @@ export function TauriProvider({ children }: { children: React.ReactNode }) {
     resolvedTheme,
     appearanceColorTheme,
     appearanceActiveCustomThemeId,
+    appearanceAccentColor,
     appearanceCustomThemes,
     appearanceA11y,
+    activePluginTheme,
   ])
 
   useEffect(() => {

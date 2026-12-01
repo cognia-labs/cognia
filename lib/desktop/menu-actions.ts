@@ -36,6 +36,8 @@ import type { AppLanguage, AppSettings, ChatSession } from "@cognia/agent-config
 import { requestCommandPalette } from "@/lib/shell/command-palette-request"
 import { navCatalog } from "@/lib/shell/nav-catalog"
 import { GO_MENU_IDS, isGoMenuId, type GoMenuId } from "@/lib/desktop/go-menu"
+import { patchReduceMotion } from "@/lib/appearance/reduced-motion"
+import type { MotionSettings } from "@/types/appearance"
 
 const log = loggers.ui
 
@@ -397,11 +399,12 @@ export async function setLanguageAction(
 
 export async function toggleReduceMotionAction(
   current: boolean,
-  saveSettings: (patch: { reduceMotion: boolean }) => Promise<void>
+  saveSettings: (patch: Partial<AppSettings>) => Promise<void>,
+  currentMotion?: Partial<MotionSettings>
 ): Promise<void> {
   log.info("menu action toggle-reduce-motion", { from: current })
   try {
-    await saveSettings({ reduceMotion: !current })
+    await saveSettings(patchReduceMotion(currentMotion, !current))
   } catch (err) {
     log.warn("menu action toggle-reduce-motion persist failed", {
       error: err instanceof Error ? err.message : String(err),
