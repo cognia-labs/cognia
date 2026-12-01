@@ -26,11 +26,39 @@
  * {@link requestSftpTransferApproval}.
  */
 
-import { isTauri, transport } from "@/lib/tauri"
+import { isTauri, localTransport, transport } from "@/lib/tauri"
 import { issueHostAdminLease } from "@/lib/tauri/admin-lease"
+import type { Transport } from "@/lib/tauri/transport-types"
 import type { WorkspaceEntry } from "@/lib/files/types"
 import type { ProjectFileTreeDeps } from "@/components/editor/project/project-file-tree"
+import { isLocalSshHostScope, type SshHostScope } from "@/lib/terminal/ssh-profiles"
 import { SftpTransferTooLargeError } from "./transfer-types"
+
+export interface SftpCallTarget {
+  /**
+   * Which Host owns `profileId` (D1.4).
+   *
+   * Defaults to `"local"`: on desktop Tauri, local SSH profiles always route
+   * through `localTransport` (`tauri-channel`) even when desktop is driving a
+   * remote Cognia Host, preventing `ssh-1` from being misrouted to another
+   * machine. Pass an explicit remote host id (or `targetTransport`) to operate
+   * on an SSH profile owned by that remote Host.
+   */
+  hostScope?: SshHostScope
+  targetTransport?: Pick<Transport, "call">
+}
+
+function sftpTransportFor(target?: SftpCallTarget): Pick<Transport, "call"> {
+  if (target?.targetTransport) return target.targetTransport
+  if (isTauri() && isLocalSshHostScope(target?.hostScope)) {
+    return localTransport ?? transport
+  }
+  return transport
+}
+
+function isLocalDesktopSftp(target?: SftpCallTarget): boolean {
+  return !target?.targetTransport && isTauri() && isLocalSshHostScope(target?.hostScope)
+}
 
 /** Mirrors Rust `SftpEntry`. */
 export interface SftpEntry {
@@ -59,8 +87,8 @@ export const SFTP_TRANSFER_OPERATIONS = ["sftp_download_open", "sftp_upload_open
  * somebody, and a background refresh that triggers a prompt is how a permission
  * dialog stops meaning anything.
  */
-export async function requestSftpTransferApproval(): Promise<string | null> {
-  if (isTauri()) return null
+export async function requestSftpTransferApproval(target?: SftpCallTarget): Promise<string | null> {
+  if (isLocalDesktopSftp(target)) return null
   const lease = await issueHostAdminLease([...SFTP_TRANSFER_OPERATIONS])
   return lease.token
 }
@@ -76,16 +104,27 @@ function withLease(
 // Browsing
 // ---------------------------------------------------------------------------
 
-export async function listSftpDir(profileId: string, path: string): Promise<SftpEntry[]> {
-  const result = await transport.call<{ entries: SftpEntry[] }>("sftp_list_dir", {
+export async function listSftpDir(
+  profileId: string,
+  path: string,
+  target?: SftpCallTarget
+): Promise<SftpEntry[]> {
+  const result = await sftpTransportFor(target).call<{ entries: SftpEntry[] }>("sftp_list_dir", {
     profileId,
     path,
   })
   return result.entries
 }
 
-export async function statSftpEntry(profileId: string, path: string): Promise<SftpEntry> {
-  const result = await transport.call<{ entry: SftpEntry }>("sftp_stat", { profileId, path })
+export async function statSftpEntry(
+  profileId: string,
+  path: string,
+  target?: SftpCallTarget
+): Promise<SftpEntry> {
+  const result = await sftpTransportFor(target).call<{ entry: SftpEntry }>("sftp_stat", {
+    profileId,
+    path,
+  })
   return result.entry
 }
 
@@ -96,25 +135,42 @@ export async function statSftpEntry(profileId: string, path: string): Promise<Sf
  * which is how a browser opens on the profile user's home without this side
  * inventing a path for it.
  */
-export async function resolveSftpPath(profileId: string, path: string): Promise<string> {
-  const result = await transport.call<{ path: string }>("sftp_realpath", { profileId, path })
+export async function resolveSftpPath(
+  profileId: string,
+  path: string,
+  target?: SftpCallTarget
+): Promise<string> {
+  const result = await sftpTransportFor(target).call<{ path: string }>("sftp_realpath", {
+    profileId,
+    path,
+  })
   return result.path
 }
 
-export async function createSftpDir(profileId: string, path: string): Promise<void> {
-  await transport.call("sftp_create_dir", { profileId, path })
+export async function createSftpDir(
+  profileId: string,
+  path: string,
+  target?: SftpCallTarget
+): Promise<void> {
+  await sftpTransportFor(target).call("sftp_create_dir", { profileId, path })
 }
 
-export async function renameSftpEntry(profileId: string, from: string, to: string): Promise<void> {
-  await transport.call("sftp_rename_entry", { profileId, from, to })
+export async function renameSftpEntry(
+  profileId: string,
+  from: string,
+  to: string,
+  target?: SftpCallTarget
+): Promise<void> {
+  await sftpTransportFor(target).call("sftp_rename_entry", { profileId, from, to })
 }
 
 export async function deleteSftpEntry(
   profileId: string,
   path: string,
-  isDir: boolean
+  isDir: boolean,
+  target?: SftpCallTarget
 ): Promise<void> {
-  await transport.call("sftp_delete_entry", { profileId, path, isDir })
+  await sftpTransportFor(target).call("sftp_delete_entry", { profileId, path, isDir })
 }
 
 /**
@@ -124,8 +180,13 @@ export async function deleteSftpEntry(
  * done and would rather the connection to their production box not sit open.
  * Answers with how many were closed, and zero is an ordinary answer.
  */
-export async function closeSftpSession(profileId: string): Promise<number> {
-  const result = await transport.call<{ closed: number }>("sftp_session_close", { profileId })
+export async function closeSftpSession(
+  profileId: string,
+  target?: SftpCallTarget
+): Promise<number> {
+  const result = await sftpTransportFor(target).call<{ closed: number }>("sftp_session_close", {
+    profileId,
+  })
   return result.closed
 }
 
@@ -188,33 +249,38 @@ export function toWorkspaceEntry(base: string, entry: SftpEntry): WorkspaceEntry
  * `writeFile` creates an empty file by uploading zero bytes. The tree only ever
  * calls it to create one, so this never needs the chunk loop.
  */
-export function createSftpFileTreeDeps(profileId: string): ProjectFileTreeDeps {
+export function createSftpFileTreeDeps(
+  profileId: string,
+  target?: SftpCallTarget
+): ProjectFileTreeDeps {
   return {
     listDir: async (root, relPath) =>
-      (await listSftpDir(profileId, joinRemotePath(root, relPath))).map((entry) =>
+      (await listSftpDir(profileId, joinRemotePath(root, relPath), target)).map((entry) =>
         toWorkspaceEntry(root, entry)
       ),
     createDir: async (root, relPath) => {
-      await createSftpDir(profileId, joinRemotePath(root, relPath))
+      await createSftpDir(profileId, joinRemotePath(root, relPath), target)
     },
     writeFile: async (root, relPath, contents) => {
       // File creation is an explicit user action and opens the same transfer
       // as a queued upload, including when the file has zero bytes.
       let adminLease: string | null
       try {
-        adminLease = await requestSftpTransferApproval()
+        adminLease = await requestSftpTransferApproval(target)
       } catch (error) {
         throw new SftpFileWriteApprovalError(error)
       }
       await uploadSftpFile(profileId, joinRemotePath(root, relPath), new Blob([contents]), {
         adminLease,
+        hostScope: target?.hostScope,
+        targetTransport: target?.targetTransport,
       })
     },
     deleteEntry: async (root, relPath, isDir) => {
-      await deleteSftpEntry(profileId, joinRemotePath(root, relPath), isDir === true)
+      await deleteSftpEntry(profileId, joinRemotePath(root, relPath), isDir === true, target)
     },
     renameEntry: async (root, from, to) => {
-      await renameSftpEntry(profileId, joinRemotePath(root, from), joinRemotePath(root, to))
+      await renameSftpEntry(profileId, joinRemotePath(root, from), joinRemotePath(root, to), target)
     },
   }
 }
@@ -249,7 +315,7 @@ export interface SftpDownloadSnapshot {
   restarted: boolean
 }
 
-export interface SftpTransferOptions {
+export interface SftpTransferOptions extends SftpCallTarget {
   /** The approval from {@link requestSftpTransferApproval}. Null on the desktop. */
   adminLease?: string | null
   onProgress?: (progress: SftpTransferProgress) => void
@@ -269,6 +335,12 @@ export interface SftpTransferOptions {
   expectedSize?: number
   /** Maximum bytes the caller can buffer; rejects with {@link SftpTransferTooLargeError}. */
   maxBytes?: number
+  /**
+   * Resume an interrupted upload from the remote file's current length.
+   * Defaults to `false` (truncate/overwrite from byte 0) so replacing an
+   * existing remote file never splices old prefix bytes with a new tail.
+   */
+  resume?: boolean
 }
 
 interface DownloadHandle {
@@ -325,7 +397,8 @@ export async function downloadSftpFile(
   options: SftpTransferOptions = {}
 ): Promise<Blob> {
   throwIfAborted(options.signal)
-  const handle = await transport.call<DownloadHandle>(
+  const rpc = sftpTransportFor(options)
+  const handle = await rpc.call<DownloadHandle>(
     "sftp_download_open",
     withLease({ profileId, path }, options.adminLease)
   )
@@ -383,10 +456,10 @@ export async function downloadSftpFile(
     // the only authority on where it stops.
     for (;;) {
       throwIfAborted(options.signal)
-      const chunk = await transport.call<{ data: string; eof: boolean }>(
-        "sftp_download_read_chunk",
-        { transferId: handle.transferId, offset }
-      )
+      const chunk = await rpc.call<{ data: string; eof: boolean }>("sftp_download_read_chunk", {
+        transferId: handle.transferId,
+        offset,
+      })
       const bytes = decodeBase64(chunk.data)
       if (bytes.length > 0) {
         chunks.push(bytes)
@@ -408,9 +481,7 @@ export async function downloadSftpFile(
     }
     return new Blob(chunks as BlobPart[])
   } finally {
-    await transport
-      .call("sftp_download_close", { transferId: handle.transferId })
-      .catch(() => undefined)
+    await rpc.call("sftp_download_close", { transferId: handle.transferId }).catch(() => undefined)
   }
 }
 
@@ -425,10 +496,10 @@ export interface SftpUploadResult {
 /**
  * Write a whole file to the remote machine.
  *
- * Resumes from the host's write head rather than from zero, and the host reads
- * that from the machine itself at `_open`. A client that resumed from its own
- * arithmetic could write past a hole and leave a file of the right length and
- * the wrong contents.
+ * Defaults to a clean truncate/overwrite (`resume: false`) so replacing an
+ * existing remote file never splices old head bytes with a new tail or skips
+ * writing a smaller replacement. Pass `resume: true` only when continuing a
+ * previously paused/interrupted upload for the same file.
  *
  * An abort deliberately leaves the partial file in place. Removing it would be
  * a delete nobody asked for, and those bytes are what a later resume starts
@@ -441,10 +512,17 @@ export async function uploadSftpFile(
   options: SftpTransferOptions = {}
 ): Promise<SftpUploadResult> {
   throwIfAborted(options.signal)
+  const rpc = sftpTransportFor(options)
   const bytes = new Uint8Array(await body.arrayBuffer())
-  const handle = await transport.call<UploadHandle>(
+  const openArgs: Record<string, unknown> = {
+    profileId,
+    path,
+    size: bytes.byteLength,
+    ...(options.resume === true ? { resume: true } : {}),
+  }
+  const handle = await rpc.call<UploadHandle>(
     "sftp_upload_open",
-    withLease({ profileId, path, size: bytes.byteLength }, options.adminLease)
+    withLease(openArgs, options.adminLease)
   )
   let sent = Math.min(handle.writeHead, bytes.byteLength)
   options.onProgress?.({ transferred: sent, total: bytes.byteLength })
@@ -452,7 +530,7 @@ export async function uploadSftpFile(
     while (sent < bytes.byteLength) {
       throwIfAborted(options.signal)
       const slice = bytes.subarray(sent, sent + handle.chunkBytes)
-      const result = await transport.call<{ writeHead: number }>("sftp_upload_write_chunk", {
+      const result = await rpc.call<{ writeHead: number }>("sftp_upload_write_chunk", {
         transferId: handle.transferId,
         data: encodeBase64(slice),
       })
@@ -465,13 +543,11 @@ export async function uploadSftpFile(
       sent = result.writeHead
       options.onProgress?.({ transferred: sent, total: bytes.byteLength })
     }
-    return await transport.call<SftpUploadResult>("sftp_upload_commit", {
+    return await rpc.call<SftpUploadResult>("sftp_upload_commit", {
       transferId: handle.transferId,
     })
   } catch (error) {
-    await transport
-      .call("sftp_upload_abort", { transferId: handle.transferId })
-      .catch(() => undefined)
+    await rpc.call("sftp_upload_abort", { transferId: handle.transferId }).catch(() => undefined)
     throw error
   }
 }

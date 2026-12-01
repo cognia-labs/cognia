@@ -1,13 +1,16 @@
 import {
   buildForwardedConnectRequest,
   buildSynchronizedConnectRequest,
+  formatDynamicForward,
   formatLocalForward,
   formatRemoteForward,
   jumpHostCandidates,
   MAX_JUMP_DEPTH,
+  newDynamicForward,
   newLocalForward,
   newRemoteForward,
   resolveJumpChain,
+  validateDynamicForward,
   validateLocalForward,
   validateRemoteForward,
 } from "./ssh-forwarding"
@@ -255,6 +258,56 @@ describe("buildForwardedConnectRequest", () => {
     })
     expect(buildForwardedConnectRequest({ profile, allProfiles: [profile], ...base }).kind).toBe(
       "ok"
+    )
+  })
+
+  it("defaults interactive connects to strict pre-auth TOFU and forwards an approved fingerprint", () => {
+    const profile = host("target")
+    const first = buildForwardedConnectRequest({ profile, allProfiles: [profile], ...base })
+    expect(first.kind).toBe("ok")
+    if (first.kind === "ok") {
+      expect(first.request.hostKeyTrustPolicy).toBe("strict")
+      expect(first.request.acceptHostKeyFingerprint).toBeUndefined()
+    }
+    const retry = buildForwardedConnectRequest({
+      profile,
+      allProfiles: [profile],
+      ...base,
+      acceptHostKeyFingerprint: "SHA256:approved",
+      otpCode: "123456",
+    })
+    expect(retry.kind).toBe("ok")
+    if (retry.kind === "ok") {
+      expect(retry.request.hostKeyTrustPolicy).toBe("strict")
+      expect(retry.request.acceptHostKeyFingerprint).toBe("SHA256:approved")
+      expect(retry.request.otpCode).toBe("123456")
+    }
+  })
+
+  it("validates and carries SOCKS5 dynamicForwards, proxyCommand, and openssh transport (D1.3)", () => {
+    expect(formatDynamicForward(newDynamicForward([]))).toBe("127.0.0.1:1080 (SOCKS5)")
+    expect(validateDynamicForward({ id: "d1", localPort: 8080, enabled: true }, [8080])).toBe(
+      "duplicate_local_port"
+    )
+    const profile = host("target", {
+      localForwards: [local({ id: "l1", localPort: 8080 })],
+      dynamicForwards: [{ id: "d1", localPort: 1080, enabled: true }],
+      proxyCommand: "cloudflared access ssh --hostname %h",
+      transport: "openssh",
+    })
+    const built = buildForwardedConnectRequest({ profile, allProfiles: [profile], ...base })
+    expect(built.kind).toBe("ok")
+    if (built.kind === "ok") {
+      expect(built.request.dynamicForwards).toEqual([{ id: "d1", localPort: 1080, enabled: true }])
+      expect(built.request.proxyCommand).toBe("cloudflared access ssh --hostname %h")
+      expect(built.request.transport).toBe("openssh")
+    }
+    const clash = host("target", {
+      localForwards: [local({ id: "l1", localPort: 1080 })],
+      dynamicForwards: [{ id: "d1", localPort: 1080, enabled: true }],
+    })
+    expect(buildForwardedConnectRequest({ profile: clash, allProfiles: [clash], ...base })).toEqual(
+      { kind: "invalid", reason: "dynamicForward" }
     )
   })
 })

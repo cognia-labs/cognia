@@ -102,7 +102,7 @@ desktop_sftp_command!(
 desktop_sftp_command!(
     sftp_upload_open,
     "sftp_upload_open",
-    [profile_id as "profileId": String, path as "path": String, size as "size": u64]
+    [profile_id as "profileId": String, path as "path": String, size as "size": u64, resume as "resume": Option<bool>]
 );
 desktop_sftp_command!(
     sftp_upload_write_chunk,

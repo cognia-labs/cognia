@@ -31,8 +31,9 @@ use crate::osc633::Osc633Parser;
 use crate::replay::ReplayBuffer;
 use crate::session::{EventSink, TerminalEvent};
 use crate::ssh_forward::{
-    validate_local_forwards, validate_remote_forwards, ForwardRegistry, ForwardRunState,
-    ForwardStatus, LocalForward, RemoteForward, FORWARD_BIND_ADDRESS, MAX_JUMP_DEPTH,
+    validate_dynamic_forwards, validate_local_forwards, validate_remote_forwards, DynamicForward,
+    ForwardRegistry, ForwardRunState, ForwardStatus, LocalForward, RemoteForward,
+    FORWARD_BIND_ADDRESS, MAX_JUMP_DEPTH,
 };
 
 const SSH_CREDENTIAL_NAMESPACE: &str = "cognia-ssh";
@@ -45,7 +46,52 @@ const SSH_CREDENTIAL_NAMESPACE: &str = "cognia-ssh";
 /// `ssh_shell_integration_*` degraded reasons), so it needs no wire-protocol
 /// change to reach the renderer intact.
 pub const HOST_KEY_CHANGED_CODE: &str = "ssh_host_key_changed";
+/// Prefix marking a pre-auth refusal when an unknown server host key is
+/// presented under [`HostKeyTrustPolicy::Strict`]. No credentials are sent
+/// before the user confirms the presented fingerprint.
+pub const HOST_KEY_UNKNOWN_CODE: &str = "ssh_host_key_unknown";
+/// Prefix marking a `keyboard-interactive` 2FA/OTP challenge the user must
+/// answer before retrying with `otpCode` (D1.3).
+pub const KEYBOARD_INTERACTIVE_CODE: &str = "ssh_keyboard_interactive_required";
 const COMMAND_QUEUE_CAPACITY: usize = 256;
+
+/// Process-wide lock serializing reads and atomic rewrites of `known_hosts`.
+static KNOWN_HOSTS_LOCK: StdMutex<()> = StdMutex::new(());
+
+fn atomic_write_file(path: &Path, contents: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("known_hosts directory could not be created: {error}"))?;
+    }
+    let tmp_name = format!(
+        ".{}.tmp.{}",
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("known_hosts"),
+        uuid::Uuid::new_v4().simple()
+    );
+    let tmp_path = path.with_file_name(tmp_name);
+    let write_res = (|| -> std::io::Result<()> {
+        use std::io::Write as _;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&tmp_path)?;
+        file.write_all(contents.as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(&tmp_path, path)?;
+        Ok(())
+    })();
+    if let Err(error) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("known_hosts could not be written atomically: {error}"));
+    }
+    Ok(())
+}
 const RECONNECT_DELAYS: [Duration; 5] = [
     Duration::from_secs(1),
     Duration::from_secs(2),
@@ -135,6 +181,35 @@ impl SshJumpHop {
     }
 }
 
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum HostKeyTrustPolicy {
+    /// Prompt before authenticating when a server's key is not yet in
+    /// `known_hosts` (`ssh_host_key_unknown:<json>`).
+    Strict,
+    /// Legacy auto-learn on first contact.
+    #[default]
+    AutoLearn,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum SshTransportKind {
+    /// Built-in in-process `russh` engine (default everywhere).
+    #[default]
+    Russh,
+    /// Opt-in Desktop system OpenSSH binary with `ControlMaster` multiplexing (D1.3).
+    OpenSsh,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyboardInteractiveChallenge {
+    pub name: String,
+    pub instructions: String,
+    pub prompts: Vec<String>,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SshSpawnRequest {
@@ -156,6 +231,29 @@ pub struct SshSpawnRequest {
     pub local_forwards: Vec<LocalForward>,
     #[serde(default)]
     pub remote_forwards: Vec<RemoteForward>,
+    /// Dynamic SOCKS5 forwards (`-D`, loopback-only `127.0.0.1`, D1.3).
+    #[serde(default)]
+    pub dynamic_forwards: Vec<DynamicForward>,
+    /// Optional OpenSSH `ProxyCommand` template supporting `%h`, `%p`, `%%` (D1.3).
+    #[serde(default)]
+    pub proxy_command: Option<String>,
+    /// Engine selection: `russh` default or opt-in Desktop `openssh` (D1.3).
+    #[serde(default)]
+    pub transport: SshTransportKind,
+    /// Transient one-time 2FA/OTP response for `keyboard-interactive` (never persisted).
+    #[serde(default)]
+    pub otp_code: Option<String>,
+    /// Pre-auth host-key verification mode (`strict` refuses unknown keys
+    /// before sending credentials unless `accept_host_key_fingerprint` matches).
+    #[serde(default)]
+    pub host_key_trust_policy: HostKeyTrustPolicy,
+    /// Exact SHA-256 fingerprint explicitly confirmed by the user on first use.
+    #[serde(default)]
+    pub accept_host_key_fingerprint: Option<String>,
+    /// Opt-in OSC 633 shell integration (defaults to `false` to avoid blind
+    /// `eval` injection into remote PTY stdin).
+    #[serde(default)]
+    pub enable_shell_integration: bool,
 }
 
 impl SshSpawnRequest {
@@ -181,11 +279,19 @@ impl SshSpawnRequest {
         }
         validate_local_forwards(&self.local_forwards)?;
         validate_remote_forwards(&self.remote_forwards)?;
+        validate_dynamic_forwards(&self.dynamic_forwards, &self.local_forwards)?;
+        if let Some(cmd) = self.proxy_command.as_deref().map(str::trim) {
+            if !cmd.is_empty() && (cmd.contains('\n') || cmd.contains('\r') || cmd.contains('\0')) {
+                return Err("SSH ProxyCommand contains invalid control characters".into());
+            }
+        }
         Ok(())
     }
 
     fn has_forwards(&self) -> bool {
-        !self.local_forwards.is_empty() || !self.remote_forwards.is_empty()
+        !self.local_forwards.is_empty()
+            || !self.remote_forwards.is_empty()
+            || !self.dynamic_forwards.is_empty()
     }
 }
 
@@ -283,11 +389,21 @@ pub struct HostKeyChange {
     pub presented_fingerprint: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct HostKeyUnknown {
+    pub host: String,
+    pub port: u16,
+    pub key_type: String,
+    pub presented_fingerprint: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostKeyVerdict {
     Learned,
     Verified,
     Changed(HostKeyChange),
+    Unknown(HostKeyUnknown),
 }
 
 fn fingerprint_of(key: &ssh_key::PublicKey) -> String {
@@ -308,9 +424,40 @@ pub fn verify_or_learn_host_key(
     key: &ssh_key::PublicKey,
     known_hosts_path: &Path,
 ) -> Result<HostKeyVerdict, russh::keys::Error> {
+    verify_host_key_with_policy(
+        host,
+        port,
+        key,
+        known_hosts_path,
+        HostKeyTrustPolicy::AutoLearn,
+        None,
+    )
+}
+
+pub fn verify_host_key_with_policy(
+    host: &str,
+    port: u16,
+    key: &ssh_key::PublicKey,
+    known_hosts_path: &Path,
+    policy: HostKeyTrustPolicy,
+    accept_fingerprint: Option<&str>,
+) -> Result<HostKeyVerdict, russh::keys::Error> {
+    let _lock = KNOWN_HOSTS_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     match check_known_hosts_path(host, port, key, known_hosts_path) {
         Ok(true) => Ok(HostKeyVerdict::Verified),
         Ok(false) => {
+            let presented = fingerprint_of(key);
+            let approved = accept_fingerprint.is_some_and(|fp| fp.trim() == presented);
+            if policy == HostKeyTrustPolicy::Strict && !approved {
+                return Ok(HostKeyVerdict::Unknown(HostKeyUnknown {
+                    host: host.to_string(),
+                    port,
+                    key_type: key.algorithm().to_string(),
+                    presented_fingerprint: presented,
+                }));
+            }
             learn_known_hosts_path(host, port, key, known_hosts_path)?;
             Ok(HostKeyVerdict::Learned)
         }
@@ -334,6 +481,9 @@ pub fn verify_or_learn_host_key(
 /// local-identity caller (ADR-0082 §8.3 — a remote or mobile client must never
 /// be able to re-trust a server on the desktop's behalf).
 pub fn forget_host_key(host: &str, port: u16, known_hosts_path: &Path) -> Result<usize, String> {
+    let _lock = KNOWN_HOSTS_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let entries = known_host_keys_path(host, port, known_hosts_path)
         .map_err(|error| format!("known_hosts could not be read: {error}"))?;
     if entries.is_empty() {
@@ -353,8 +503,7 @@ pub fn forget_host_key(host: &str, port: u16, known_hosts_path: &Path) -> Result
     if !next.is_empty() {
         next.push('\n');
     }
-    std::fs::write(known_hosts_path, next)
-        .map_err(|error| format!("known_hosts could not be written: {error}"))?;
+    atomic_write_file(known_hosts_path, &next)?;
     Ok(doomed.len())
 }
 
@@ -383,6 +532,13 @@ fn known_host_address(address: &str) -> Option<(&str, u16)> {
 
 /// Read the owner-only TOFU file, including hosts with no remaining saved profile.
 pub fn list_host_keys(path: &Path) -> Result<Vec<TrustedHostKey>, String> {
+    let _lock = KNOWN_HOSTS_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    list_host_keys_unlocked(path)
+}
+
+fn list_host_keys_unlocked(path: &Path) -> Result<Vec<TrustedHostKey>, String> {
     let contents = match std::fs::read_to_string(path) {
         Ok(contents) => contents,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
@@ -432,7 +588,10 @@ pub fn forget_host_key_entry(
     fingerprint: &str,
     path: &Path,
 ) -> Result<usize, String> {
-    let entries = list_host_keys(path)?;
+    let _lock = KNOWN_HOSTS_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let entries = list_host_keys_unlocked(path)?;
     if !entries
         .iter()
         .any(|entry| entry.host == host && entry.port == port && entry.fingerprint == fingerprint)
@@ -467,8 +626,7 @@ pub fn forget_host_key_entry(
     if !next.is_empty() {
         next.push('\n');
     }
-    std::fs::write(path, next)
-        .map_err(|error| format!("known_hosts could not be written: {error}"))?;
+    atomic_write_file(path, &next)?;
     Ok(removed)
 }
 
@@ -477,6 +635,7 @@ struct HostObservation {
     status: Option<HostKeyStatus>,
     fingerprint: Option<String>,
     changed: Option<HostKeyChange>,
+    unknown: Option<HostKeyUnknown>,
 }
 
 #[derive(Clone)]
@@ -484,6 +643,8 @@ struct ClientHandler {
     host: String,
     port: u16,
     known_hosts_path: PathBuf,
+    trust_policy: HostKeyTrustPolicy,
+    accept_fingerprint: Option<String>,
     observation: Arc<StdMutex<HostObservation>>,
     /// Present only on the target connection. Jump hops carry no forwards, so
     /// an inbound channel on a bastion has nowhere to land and is refused.
@@ -513,11 +674,13 @@ impl client::Handler for ClientHandler {
         else {
             return Ok(false);
         };
-        let verdict = verify_or_learn_host_key(
+        let verdict = verify_host_key_with_policy(
             &self.host,
             self.port,
             server_public_key,
             &self.known_hosts_path,
+            self.trust_policy,
+            self.accept_fingerprint.as_deref(),
         )?;
         let mut observation = self
             .observation
@@ -531,6 +694,12 @@ impl client::Handler for ClientHandler {
             // `connect_remote` to turn into a message the user can act on.
             HostKeyVerdict::Changed(change) => {
                 observation.changed = Some(change);
+                return Ok(false);
+            }
+            // Pre-auth strict TOFU refusal: abort BEFORE sending any password
+            // or key signature so the user can inspect the fingerprint first.
+            HostKeyVerdict::Unknown(unknown) => {
+                observation.unknown = Some(unknown);
                 return Ok(false);
             }
         }
@@ -733,16 +902,28 @@ fn describe_connect_failure(
     error: &dyn std::fmt::Display,
     observation: &StdMutex<HostObservation>,
 ) -> String {
-    let changed = observation
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .changed
-        .clone();
+    let (changed, unknown) = {
+        let guard = observation
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        (guard.changed.clone(), guard.unknown.clone())
+    };
     if let Some(change) = changed {
         let payload = serde_json::to_string(&change).unwrap_or_else(|_| "{}".to_string());
         return format!("{HOST_KEY_CHANGED_CODE}:{payload}");
     }
+    if let Some(unknown) = unknown {
+        let payload = serde_json::to_string(&unknown).unwrap_or_else(|_| "{}".to_string());
+        return format!("{HOST_KEY_UNKNOWN_CODE}:{payload}");
+    }
     format!("SSH connection to {host}:{port} failed: {error}")
+}
+
+fn is_non_retryable_ssh_error(error: &str) -> bool {
+    error.starts_with(&format!("{HOST_KEY_CHANGED_CODE}:"))
+        || error.starts_with(&format!("{HOST_KEY_UNKNOWN_CODE}:"))
+        || error.starts_with(&format!("{KEYBOARD_INTERACTIVE_CODE}:"))
+        || error.contains("authentication was rejected")
 }
 
 /// How long a connection may go without anything arriving before russh gives
@@ -854,6 +1035,8 @@ fn make_handler(
     port: u16,
     known_hosts_path: &Path,
     forwards: Option<Arc<ForwardRegistry>>,
+    trust_policy: HostKeyTrustPolicy,
+    accept_fingerprint: Option<String>,
 ) -> (ClientHandler, Arc<StdMutex<HostObservation>>) {
     let observation = Arc::new(StdMutex::new(HostObservation::default()));
     (
@@ -861,11 +1044,208 @@ fn make_handler(
             host: host.to_string(),
             port,
             known_hosts_path: known_hosts_path.to_path_buf(),
+            trust_policy,
+            accept_fingerprint,
             observation: Arc::clone(&observation),
             forwards,
         },
         observation,
     )
+}
+
+fn expand_proxy_command(template: &str, host: &str, port: u16) -> Result<String, String> {
+    let trimmed = template.trim();
+    if trimmed.is_empty() {
+        return Err("SSH ProxyCommand is empty".into());
+    }
+    // Prevent shell metacharacter injection via `%h` expansion.
+    if host.chars().any(|c| {
+        c.is_whitespace()
+            || c.is_control()
+            || matches!(
+                c,
+                ';' | '&' | '|' | '`' | '$' | '(' | ')' | '\'' | '"' | '\\' | '<' | '>'
+            )
+    }) {
+        return Err("SSH host contains characters not permitted with ProxyCommand".into());
+    }
+    let mut expanded = String::with_capacity(trimmed.len() + host.len() + 8);
+    let mut chars = trimmed.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '%' {
+            match chars.next() {
+                Some('h') => expanded.push_str(host),
+                Some('p') => expanded.push_str(&port.to_string()),
+                Some('%') => expanded.push('%'),
+                Some(other) => {
+                    expanded.push('%');
+                    expanded.push(other);
+                }
+                None => expanded.push('%'),
+            }
+        } else {
+            expanded.push(ch);
+        }
+    }
+    Ok(expanded)
+}
+
+/// Bidirectional async stream backed by a `ProxyCommand` child process's
+/// stdout/stdin pipes, suitable for `russh::client::connect_stream` (D1.3).
+struct ProxyCommandStream {
+    _child: tokio::process::Child,
+    stdout: tokio::process::ChildStdout,
+    stdin: tokio::process::ChildStdin,
+}
+
+impl tokio::io::AsyncRead for ProxyCommandStream {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.stdout).poll_read(cx, buf)
+    }
+}
+
+impl tokio::io::AsyncWrite for ProxyCommandStream {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.stdin).poll_write(cx, buf)
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.stdin).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.stdin).poll_shutdown(cx)
+    }
+}
+
+fn spawn_proxy_command_stream(
+    template: &str,
+    host: &str,
+    port: u16,
+) -> Result<ProxyCommandStream, String> {
+    let command = expand_proxy_command(template, host, port)?;
+    let mut cmd = if cfg!(windows) {
+        let mut c = tokio::process::Command::new("cmd");
+        c.args(["/C", &command]);
+        c
+    } else {
+        let mut c = tokio::process::Command::new("/bin/sh");
+        c.args(["-c", &command]);
+        c
+    };
+    cmd.stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let mut child = cmd
+        .spawn()
+        .map_err(|error| format!("SSH ProxyCommand could not start: {error}"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "SSH ProxyCommand stdout pipe unavailable".to_string())?;
+    let stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| "SSH ProxyCommand stdin pipe unavailable".to_string())?;
+    Ok(ProxyCommandStream {
+        _child: child,
+        stdout,
+        stdin,
+    })
+}
+
+fn is_password_prompt(prompt: &str) -> bool {
+    let lower = prompt.to_ascii_lowercase();
+    lower.contains("password") || lower.contains("passphrase")
+}
+
+async fn authenticate_keyboard_interactive(
+    handle: &mut client::Handle<ClientHandler>,
+    username: &str,
+    password: Option<&str>,
+    otp_code: Option<&str>,
+) -> Result<bool, String> {
+    use russh::client::KeyboardInteractiveAuthResponse;
+
+    let mut response = handle
+        .authenticate_keyboard_interactive_start(username, None)
+        .await
+        .map_err(|error| format!("SSH keyboard-interactive auth failed: {error}"))?;
+    let mut password_used = false;
+    let mut otp_used = false;
+
+    for _round in 0..8 {
+        match response {
+            KeyboardInteractiveAuthResponse::Success => return Ok(true),
+            KeyboardInteractiveAuthResponse::Failure { .. } => return Ok(false),
+            KeyboardInteractiveAuthResponse::InfoRequest {
+                name,
+                instructions,
+                prompts,
+            } => {
+                if prompts.is_empty() {
+                    response = handle
+                        .authenticate_keyboard_interactive_respond(Vec::new())
+                        .await
+                        .map_err(|error| {
+                            format!("SSH keyboard-interactive response failed: {error}")
+                        })?;
+                    continue;
+                }
+                let mut answers = Vec::with_capacity(prompts.len());
+                let mut missing_prompts = Vec::new();
+                for p in &prompts {
+                    if is_password_prompt(&p.prompt) && !password_used {
+                        if let Some(secret) = password {
+                            answers.push(secret.to_string());
+                            password_used = true;
+                            continue;
+                        }
+                    }
+                    if !otp_used {
+                        if let Some(code) = otp_code.map(str::trim).filter(|c| !c.is_empty()) {
+                            answers.push(code.to_string());
+                            otp_used = true;
+                            continue;
+                        }
+                    }
+                    missing_prompts.push(p.prompt.clone());
+                }
+                if !missing_prompts.is_empty() {
+                    let challenge = KeyboardInteractiveChallenge {
+                        name,
+                        instructions,
+                        prompts: missing_prompts,
+                    };
+                    let payload = serde_json::to_string(&challenge)
+                        .unwrap_or_else(|_| "{}".to_string());
+                    return Err(format!("{KEYBOARD_INTERACTIVE_CODE}:{payload}"));
+                }
+                response = handle
+                    .authenticate_keyboard_interactive_respond(answers)
+                    .await
+                    .map_err(|error| {
+                        format!("SSH keyboard-interactive response failed: {error}")
+                    })?;
+            }
+        }
+    }
+    Ok(false)
 }
 
 async fn authenticate_handle(
@@ -874,6 +1254,7 @@ async fn authenticate_handle(
     auth_method: SshAuthMethod,
     private_key_path: Option<&str>,
     credential: &StoredCredential,
+    otp_code: Option<&str>,
 ) -> Result<(), String> {
     let authenticated = match auth_method {
         SshAuthMethod::Password => {
@@ -881,11 +1262,18 @@ async fn authenticate_handle(
                 .password
                 .as_deref()
                 .ok_or_else(|| "SSH password credential is missing".to_string())?;
-            handle
+            let result = handle
                 .authenticate_password(username, password)
                 .await
-                .map_err(|error| format!("SSH password authentication failed: {error}"))?
-                .success()
+                .map_err(|error| format!("SSH password authentication failed: {error}"))?;
+            if result.success() {
+                true
+            } else {
+                // Fall back to PAM / 2FA `keyboard-interactive` when the server
+                // rejects plain `password` or requires a second factor (D1.3).
+                authenticate_keyboard_interactive(handle, username, Some(password), otp_code)
+                    .await?
+            }
         }
         SshAuthMethod::PrivateKey => {
             let path = expand_home(
@@ -898,13 +1286,33 @@ async fn authenticate_handle(
                 .await
                 .map_err(|error| format!("SSH RSA negotiation failed: {error}"))?
                 .flatten();
-            handle
+            let result = handle
                 .authenticate_publickey(username, PrivateKeyWithHashAlg::new(Arc::new(key), hash))
                 .await
-                .map_err(|error| format!("SSH private-key authentication failed: {error}"))?
-                .success()
+                .map_err(|error| format!("SSH private-key authentication failed: {error}"))?;
+            if result.success() {
+                true
+            } else if matches!(
+                result,
+                client::AuthResult::Failure {
+                    partial_success: true,
+                    ..
+                }
+            ) {
+                authenticate_keyboard_interactive(handle, username, None, otp_code).await?
+            } else {
+                false
+            }
         }
-        SshAuthMethod::Agent => authenticate_with_platform_agent(handle, username).await?,
+        SshAuthMethod::Agent => {
+            if authenticate_with_platform_agent(handle, username).await? {
+                true
+            } else if otp_code.is_some() {
+                authenticate_keyboard_interactive(handle, username, None, otp_code).await?
+            } else {
+                false
+            }
+        }
     };
     if !authenticated {
         return Err("SSH authentication was rejected by the server".into());
@@ -926,7 +1334,14 @@ async fn open_jump_chain(
 ) -> Result<Vec<Arc<client::Handle<ClientHandler>>>, String> {
     let mut handles: Vec<Arc<client::Handle<ClientHandler>>> = Vec::new();
     for (index, hop) in request.jump_chain.iter().enumerate() {
-        let (handler, observation) = make_handler(&hop.host, hop.port, known_hosts_path, None);
+        let (handler, observation) = make_handler(
+            &hop.host,
+            hop.port,
+            known_hosts_path,
+            None,
+            request.host_key_trust_policy,
+            request.accept_host_key_fingerprint.clone(),
+        );
         let mut handle = match handles.last() {
             None => client::connect(
                 policy.client_config(),
@@ -967,6 +1382,7 @@ async fn open_jump_chain(
             hop.auth_method,
             hop.private_key_path.as_deref(),
             credential,
+            None,
         )
         .await
         .map_err(|error| format!("{error} (jump host {}:{})", hop.host, hop.port))?;
@@ -1013,17 +1429,35 @@ async fn dial_authenticated(
         request.port,
         known_hosts_path,
         forwards.clone(),
+        request.host_key_trust_policy,
+        request.accept_host_key_fingerprint.clone(),
     );
     let mut handle = match jump_handles.last() {
-        None => client::connect(
-            policy.client_config(),
-            (request.host.as_str(), request.port),
-            handler,
-        )
-        .await
-        .map_err(|error| {
-            describe_connect_failure(&request.host, request.port, &error, &observation)
-        })?,
+        None => {
+            if let Some(proxy_cmd) = request
+                .proxy_command
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let stream = spawn_proxy_command_stream(proxy_cmd, &request.host, request.port)?;
+                client::connect_stream(policy.client_config(), stream, handler)
+                    .await
+                    .map_err(|error| {
+                        describe_connect_failure(&request.host, request.port, &error, &observation)
+                    })?
+            } else {
+                client::connect(
+                    policy.client_config(),
+                    (request.host.as_str(), request.port),
+                    handler,
+                )
+                .await
+                .map_err(|error| {
+                    describe_connect_failure(&request.host, request.port, &error, &observation)
+                })?
+            }
+        }
         Some(previous) => {
             let channel = previous
                 .channel_open_direct_tcpip(
@@ -1053,6 +1487,7 @@ async fn dial_authenticated(
         request.auth_method,
         request.private_key_path.as_deref(),
         &credentials.target,
+        request.otp_code.as_deref(),
     )
     .await?;
     Ok(DialedSsh {
@@ -1082,7 +1517,11 @@ async fn connect_remote(
     )
     .await?;
 
-    let probed_shell = probe_remote_shell(&handle).await;
+    let probed_shell = if request.enable_shell_integration {
+        Some(probe_remote_shell(&handle).await)
+    } else {
+        None
+    };
 
     let channel = handle
         .channel_open_session()
@@ -1106,7 +1545,11 @@ async fn connect_remote(
         .map_err(|error| format!("SSH shell request failed: {error}"))?;
     let (reader, writer) = channel.split();
     let integration = match probed_shell {
-        Ok(Some(shell)) => match ssh_integration_command(shell, integration_nonce) {
+        None => SshIntegrationNegotiation {
+            enabled: false,
+            degraded_reason: Some("ssh_shell_integration_disabled".into()),
+        },
+        Some(Ok(Some(shell))) => match ssh_integration_command(shell, integration_nonce) {
             Some(command) => match writer.data_bytes(command.into_bytes()).await {
                 Ok(()) => SshIntegrationNegotiation {
                     enabled: true,
@@ -1124,11 +1567,11 @@ async fn connect_remote(
                 degraded_reason: Some("ssh_shell_integration_unsupported".into()),
             },
         },
-        Ok(None) => SshIntegrationNegotiation {
+        Some(Ok(None)) => SshIntegrationNegotiation {
             enabled: false,
             degraded_reason: Some("ssh_shell_integration_unsupported".into()),
         },
-        Err(error) => SshIntegrationNegotiation {
+        Some(Err(error)) => SshIntegrationNegotiation {
             enabled: false,
             degraded_reason: Some(format!("ssh_shell_integration_probe_failed:{error}")),
         },
@@ -1220,7 +1663,8 @@ end"#
         _ => return None,
     };
     let quoted = script.replace('\'', "'\"'\"'");
-    Some(format!("eval '{quoted}'\r"))
+    // Leading space respects bash `HISTCONTROL=ignorespace` / zsh `HIST_IGNORE_SPACE`.
+    Some(format!(" eval '{quoted}'\r"))
 }
 
 /// The handle currently carrying the session, republished on every reconnect
@@ -1245,32 +1689,54 @@ async fn await_connection(slot: &mut ConnectionSlot) -> Option<Arc<client::Handl
     }
 }
 
+async fn wait_rule_cancelled(cancel: &mut watch::Receiver<bool>) {
+    while !*cancel.borrow() {
+        if cancel.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
 /// Carry one inbound caller on a `-L` rule.
 ///
 /// The socket has already been accepted, so the tunnel being down is a wait
 /// rather than a refusal: the caller is parked until the link returns. That is
-/// what keeps a reconnect invisible to whatever is using the forward.
+/// what keeps a reconnect invisible to whatever is using the forward. Disabling
+/// the rule cancels both queued and active connections immediately.
 async fn serve_local_connection(
     mut socket: TcpStream,
     rule: LocalForward,
     registry: Arc<ForwardRegistry>,
     mut slot: ConnectionSlot,
+    mut cancel: watch::Receiver<bool>,
 ) {
+    if *cancel.borrow() {
+        return;
+    }
     registry.connection_queued(&rule.id);
-    let waited = tokio::time::timeout(FORWARD_QUEUE_TIMEOUT, await_connection(&mut slot)).await;
+    let waited = tokio::select! {
+        _ = wait_rule_cancelled(&mut cancel) => {
+            registry.connection_dequeued(&rule.id);
+            return;
+        }
+        res = tokio::time::timeout(FORWARD_QUEUE_TIMEOUT, await_connection(&mut slot)) => res,
+    };
     registry.connection_dequeued(&rule.id);
+    if *cancel.borrow() {
+        return;
+    }
     let Ok(Some(handle)) = waited else {
         return;
     };
-    let channel = match handle
-        .channel_open_direct_tcpip(
+    let channel = match tokio::select! {
+        _ = wait_rule_cancelled(&mut cancel) => return,
+        opened = handle.channel_open_direct_tcpip(
             rule.remote_host.clone(),
             u32::from(rule.remote_port),
             FORWARD_BIND_ADDRESS,
             u32::from(rule.local_port),
-        )
-        .await
-    {
+        ) => opened,
+    } {
         Ok(channel) => channel,
         Err(error) => {
             // The listener is healthy; this destination is not. Keep the rule
@@ -1289,7 +1755,10 @@ async fn serve_local_connection(
     };
     registry.connection_opened(&rule.id);
     let mut stream = channel.into_stream();
-    let _ = tokio::io::copy_bidirectional(&mut socket, &mut stream).await;
+    tokio::select! {
+        _ = wait_rule_cancelled(&mut cancel) => {}
+        _ = tokio::io::copy_bidirectional(&mut socket, &mut stream) => {}
+    }
     registry.connection_closed(&rule.id);
 }
 
@@ -1298,6 +1767,7 @@ async fn run_local_forward(
     rule: LocalForward,
     registry: Arc<ForwardRegistry>,
     slot: ConnectionSlot,
+    mut cancel: watch::Receiver<bool>,
 ) {
     let listener = match TcpListener::bind((FORWARD_BIND_ADDRESS, rule.local_port)).await {
         Ok(listener) => listener,
@@ -1315,25 +1785,29 @@ async fn run_local_forward(
     };
     registry.mark(&rule.id, ForwardRunState::Listening, None);
     loop {
-        match listener.accept().await {
-            Ok((socket, _)) => {
-                tokio::spawn(serve_local_connection(
-                    socket,
-                    rule.clone(),
-                    Arc::clone(&registry),
-                    slot.clone(),
-                ));
-            }
-            Err(error) => {
-                // Accept failures on an already-bound listener do not clear up
-                // on their own (descriptor exhaustion, a revoked socket), so
-                // report the rule as failed instead of spinning on the error.
-                registry.mark(
-                    &rule.id,
-                    ForwardRunState::Failed,
-                    Some(format!("the listener stopped accepting: {error}")),
-                );
-                return;
+        tokio::select! {
+            _ = wait_rule_cancelled(&mut cancel) => return,
+            accepted = listener.accept() => match accepted {
+                Ok((socket, _)) => {
+                    tokio::spawn(serve_local_connection(
+                        socket,
+                        rule.clone(),
+                        Arc::clone(&registry),
+                        slot.clone(),
+                        cancel.clone(),
+                    ));
+                }
+                Err(error) => {
+                    // Accept failures on an already-bound listener do not clear up
+                    // on their own (descriptor exhaustion, a revoked socket), so
+                    // report the rule as failed instead of spinning on the error.
+                    registry.mark(
+                        &rule.id,
+                        ForwardRunState::Failed,
+                        Some(format!("the listener stopped accepting: {error}")),
+                    );
+                    return;
+                }
             }
         }
     }
@@ -1345,7 +1819,18 @@ async fn serve_remote_forward(
     rule: RemoteForward,
     registry: Arc<ForwardRegistry>,
 ) {
-    let mut socket = match TcpStream::connect((rule.local_host.clone(), rule.local_port)).await {
+    let mut cancel = registry.rule_cancel_receiver(&rule.id);
+    if *cancel.borrow() {
+        let _ = channel.close().await;
+        return;
+    }
+    let mut socket = match tokio::select! {
+        _ = wait_rule_cancelled(&mut cancel) => {
+            let _ = channel.close().await;
+            return;
+        }
+        conn = TcpStream::connect((rule.local_host.clone(), rule.local_port)) => conn,
+    } {
         Ok(socket) => socket,
         Err(error) => {
             registry.mark(
@@ -1362,7 +1847,191 @@ async fn serve_remote_forward(
     };
     registry.connection_opened(&rule.id);
     let mut stream = channel.into_stream();
-    let _ = tokio::io::copy_bidirectional(&mut stream, &mut socket).await;
+    tokio::select! {
+        _ = wait_rule_cancelled(&mut cancel) => {}
+        _ = tokio::io::copy_bidirectional(&mut stream, &mut socket) => {}
+    }
+    registry.connection_closed(&rule.id);
+}
+
+/// Loopback-only RFC 1928 SOCKS5 dynamic port forward (`-D`, D1.3).
+async fn run_dynamic_forward(
+    rule: DynamicForward,
+    registry: Arc<ForwardRegistry>,
+    connection: ConnectionSlot,
+    mut cancel: watch::Receiver<bool>,
+) {
+    let listener = match TcpListener::bind((FORWARD_BIND_ADDRESS, rule.local_port)).await {
+        Ok(listener) => listener,
+        Err(error) => {
+            registry.mark(
+                &rule.id,
+                ForwardRunState::Failed,
+                Some(format!(
+                    "could not listen on {FORWARD_BIND_ADDRESS}:{}: {error}",
+                    rule.local_port
+                )),
+            );
+            return;
+        }
+    };
+    registry.mark(
+        &rule.id,
+        if connection.borrow().is_some() {
+            ForwardRunState::Listening
+        } else {
+            ForwardRunState::Waiting
+        },
+        None,
+    );
+    loop {
+        let accepted = tokio::select! {
+            _ = wait_rule_cancelled(&mut cancel) => break,
+            res = listener.accept() => res,
+        };
+        let (socket, peer) = match accepted {
+            Ok(pair) => pair,
+            Err(error) => {
+                registry.mark(
+                    &rule.id,
+                    ForwardRunState::Failed,
+                    Some(format!("SOCKS5 listener stopped: {error}")),
+                );
+                return;
+            }
+        };
+        tokio::spawn(serve_socks5_connection(
+            socket,
+            peer.port(),
+            rule.clone(),
+            Arc::clone(&registry),
+            connection.clone(),
+            cancel.clone(),
+        ));
+    }
+}
+
+async fn serve_socks5_connection(
+    mut socket: TcpStream,
+    peer_port: u16,
+    rule: DynamicForward,
+    registry: Arc<ForwardRegistry>,
+    connection: ConnectionSlot,
+    mut cancel: watch::Receiver<bool>,
+) {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    // 1. Greeting: VER(0x05), NMETHODS, METHODS...
+    let mut header = [0u8; 2];
+    if socket.read_exact(&mut header).await.is_err() || header[0] != 0x05 {
+        return;
+    }
+    let mut methods = vec![0u8; usize::from(header[1])];
+    if socket.read_exact(&mut methods).await.is_err() {
+        return;
+    }
+    if !methods.contains(&0x00) {
+        let _ = socket.write_all(&[0x05, 0xFF]).await;
+        return;
+    }
+    if socket.write_all(&[0x05, 0x00]).await.is_err() {
+        return;
+    }
+
+    // 2. Request: VER(0x05), CMD(0x01 CONNECT), RSV(0x00), ATYP, DST.ADDR, DST.PORT
+    let mut req_head = [0u8; 4];
+    if socket.read_exact(&mut req_head).await.is_err() || req_head[0] != 0x05 {
+        return;
+    }
+    if req_head[1] != 0x01 {
+        let _ = socket
+            .write_all(&[0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+            .await;
+        return;
+    }
+    let dest_host = match req_head[3] {
+        0x01 => {
+            let mut ip = [0u8; 4];
+            if socket.read_exact(&mut ip).await.is_err() {
+                return;
+            }
+            std::net::Ipv4Addr::from(ip).to_string()
+        }
+        0x03 => {
+            let mut len = [0u8; 1];
+            if socket.read_exact(&mut len).await.is_err() {
+                return;
+            }
+            let mut name = vec![0u8; usize::from(len[0])];
+            if socket.read_exact(&mut name).await.is_err() {
+                return;
+            }
+            match String::from_utf8(name) {
+                Ok(domain) => domain,
+                Err(_) => return,
+            }
+        }
+        0x04 => {
+            let mut ip = [0u8; 16];
+            if socket.read_exact(&mut ip).await.is_err() {
+                return;
+            }
+            std::net::Ipv6Addr::from(ip).to_string()
+        }
+        _ => {
+            let _ = socket
+                .write_all(&[0x05, 0x08, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+                .await;
+            return;
+        }
+    };
+    let mut port_bytes = [0u8; 2];
+    if socket.read_exact(&mut port_bytes).await.is_err() {
+        return;
+    }
+    let dest_port = u16::from_be_bytes(port_bytes);
+
+    let active_handle = connection.borrow().clone();
+    let handle = match active_handle {
+        Some(handle) => handle,
+        None => {
+            let _ = socket
+                .write_all(&[0x05, 0x03, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+                .await;
+            return;
+        }
+    };
+    let channel = match handle
+        .channel_open_direct_tcpip(
+            dest_host.clone(),
+            u32::from(dest_port),
+            FORWARD_BIND_ADDRESS,
+            u32::from(peer_port),
+        )
+        .await
+    {
+        Ok(channel) => channel,
+        Err(_) => {
+            let _ = socket
+                .write_all(&[0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+                .await;
+            return;
+        }
+    };
+    if socket
+        .write_all(&[0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0])
+        .await
+        .is_err()
+    {
+        let _ = channel.close().await;
+        return;
+    }
+    registry.connection_opened(&rule.id);
+    let mut stream = channel.into_stream();
+    tokio::select! {
+        _ = wait_rule_cancelled(&mut cancel) => {}
+        _ = tokio::io::copy_bidirectional(&mut socket, &mut stream) => {}
+    }
     registry.connection_closed(&rule.id);
 }
 
@@ -1375,6 +2044,7 @@ async fn serve_remote_forward(
 async fn run_forward_supervisor(
     local_rules: Vec<LocalForward>,
     remote_rules: Vec<RemoteForward>,
+    dynamic_rules: Vec<DynamicForward>,
     registry: Arc<ForwardRegistry>,
     mut connection: ConnectionSlot,
 ) {
@@ -1403,12 +2073,14 @@ async fn run_forward_supervisor(
                 listeners.contains_key(&rule.id),
             ) {
                 (true, false) => {
+                    let cancel = registry.rule_cancel_receiver(&rule.id);
                     listeners.insert(
                         rule.id.clone(),
                         tokio::spawn(run_local_forward(
                             rule.clone(),
                             Arc::clone(&registry),
                             connection.clone(),
+                            cancel,
                         )),
                     );
                 }
@@ -1421,6 +2093,35 @@ async fn run_forward_supervisor(
             }
             // A listener that stayed bound through an outage is working again
             // the moment the link returns; one that never bound keeps its error.
+            if current.is_some() && listeners.contains_key(&rule.id) {
+                registry.resume(&rule.id);
+            }
+        }
+
+        for rule in &dynamic_rules {
+            match (
+                registry.is_enabled(&rule.id),
+                listeners.contains_key(&rule.id),
+            ) {
+                (true, false) => {
+                    let cancel = registry.rule_cancel_receiver(&rule.id);
+                    listeners.insert(
+                        rule.id.clone(),
+                        tokio::spawn(run_dynamic_forward(
+                            rule.clone(),
+                            Arc::clone(&registry),
+                            connection.clone(),
+                            cancel,
+                        )),
+                    );
+                }
+                (false, true) => {
+                    if let Some(task) = listeners.remove(&rule.id) {
+                        task.abort();
+                    }
+                }
+                _ => {}
+            }
             if current.is_some() && listeners.contains_key(&rule.id) {
                 registry.resume(&rule.id);
             }
@@ -1469,6 +2170,7 @@ async fn run_forward_supervisor(
     for (_, task) in listeners {
         task.abort();
     }
+    registry.cancel_all();
 }
 
 #[derive(Debug)]
@@ -1478,39 +2180,71 @@ enum SessionCommand {
     Kill,
 }
 
+enum SshSessionTransport {
+    Russh {
+        command_tx: mpsc::Sender<SessionCommand>,
+        /// Flow-control pause, deliberately NOT routed through `command_tx`.
+        flow_tx: watch::Sender<bool>,
+        alive: Arc<AtomicBool>,
+        replay: Arc<ReplayBuffer>,
+    },
+    OpenSsh {
+        pty: Arc<crate::session::PtySession>,
+    },
+}
+
 pub struct SshTerminalSession {
-    command_tx: mpsc::Sender<SessionCommand>,
-    /// Flow-control pause, deliberately NOT routed through `command_tx`.
-    ///
-    /// The command queue is bounded and `try_send` fails exactly when a client
-    /// is drowning — the one moment a pause must not be lost. A `watch` channel
-    /// is lossless for the latest value and always accepts a send.
-    flow_tx: watch::Sender<bool>,
-    alive: Arc<AtomicBool>,
-    replay: Arc<ReplayBuffer>,
+    transport: SshSessionTransport,
     forwards: Arc<ForwardRegistry>,
 }
 
 impl SshTerminalSession {
+    pub(crate) fn from_openssh_pty(
+        pty: Arc<crate::session::PtySession>,
+        forwards: Arc<ForwardRegistry>,
+    ) -> Self {
+        Self {
+            transport: SshSessionTransport::OpenSsh { pty },
+            forwards,
+        }
+    }
+
     fn write_owned(&self, data: Vec<u8>) -> Result<(), String> {
-        self.command_tx
-            .try_send(SessionCommand::Write(data))
-            .map_err(|error| format!("SSH write queue unavailable: {error}"))
+        match &self.transport {
+            SshSessionTransport::Russh { command_tx, .. } => command_tx
+                .try_send(SessionCommand::Write(data))
+                .map_err(|error| format!("SSH write queue unavailable: {error}")),
+            SshSessionTransport::OpenSsh { pty } => {
+                pty.write(&data).map_err(|error| error.to_string())
+            }
+        }
     }
 
     fn resize_terminal(&self, rows: u16, cols: u16) -> Result<(), String> {
-        self.command_tx
-            .try_send(SessionCommand::Resize { rows, cols })
-            .map_err(|error| format!("SSH resize queue unavailable: {error}"))
+        match &self.transport {
+            SshSessionTransport::Russh { command_tx, .. } => command_tx
+                .try_send(SessionCommand::Resize { rows, cols })
+                .map_err(|error| format!("SSH resize queue unavailable: {error}")),
+            SshSessionTransport::OpenSsh { pty } => {
+                pty.resize(rows, cols).map_err(|error| error.to_string())
+            }
+        }
     }
 
     fn kill_terminal(&self) -> Result<(), String> {
-        if !self.alive.load(Ordering::Acquire) {
-            return Ok(());
+        match &self.transport {
+            SshSessionTransport::Russh {
+                alive, command_tx, ..
+            } => {
+                if !alive.load(Ordering::Acquire) {
+                    return Ok(());
+                }
+                command_tx
+                    .try_send(SessionCommand::Kill)
+                    .map_err(|error| format!("SSH command queue unavailable: {error}"))
+            }
+            SshSessionTransport::OpenSsh { pty } => pty.kill().map_err(|error| error.to_string()),
         }
-        self.command_tx
-            .try_send(SessionCommand::Kill)
-            .map_err(|error| format!("SSH command queue unavailable: {error}"))
     }
 }
 
@@ -1528,20 +2262,32 @@ impl HostedTerminalProcess for SshTerminalSession {
     }
 
     fn is_alive(&self) -> bool {
-        self.alive.load(Ordering::Acquire)
+        match &self.transport {
+            SshSessionTransport::Russh { alive, .. } => alive.load(Ordering::Acquire),
+            SshSessionTransport::OpenSsh { pty } => pty.is_alive(),
+        }
     }
 
     fn replay(&self) -> Arc<ReplayBuffer> {
-        Arc::clone(&self.replay)
+        match &self.transport {
+            SshSessionTransport::Russh { replay, .. } => Arc::clone(replay),
+            SshSessionTransport::OpenSsh { pty } => pty.replay(),
+        }
     }
 
     /// russh does its own window-based flow control; the equivalent of "stop
     /// reading" is to stop polling the channel, so russh stops issuing window
     /// adjustments and the remote end backs off.
     fn set_flow_paused(&self, paused: bool) -> Result<(), String> {
-        self.flow_tx
-            .send(paused)
-            .map_err(|_| "SSH session is no longer running".to_string())
+        match &self.transport {
+            SshSessionTransport::Russh { flow_tx, .. } => flow_tx
+                .send(paused)
+                .map_err(|_| "SSH session is no longer running".to_string()),
+            SshSessionTransport::OpenSsh { pty } => {
+                pty.set_flow_paused(paused);
+                Ok(())
+            }
+        }
     }
 
     fn forward_status(&self) -> Vec<ForwardStatus> {
@@ -1592,6 +2338,7 @@ async fn drive_connection(
     flow_rx: &mut watch::Receiver<bool>,
 ) -> ConnectionEnd {
     let mut exit_code = None;
+    let mut exited_by_signal = false;
     loop {
         if let Some(command) = pending.pop_front() {
             if handle_session_command(command, connection, request).await {
@@ -1620,8 +2367,11 @@ async fn drive_connection(
                     Some(ChannelMsg::ExitStatus { exit_status }) => {
                         exit_code = Some(exit_status);
                     }
+                    Some(ChannelMsg::ExitSignal { .. }) => {
+                        exited_by_signal = true;
+                    }
                     Some(ChannelMsg::Close) | None => {
-                        return if exit_code.is_some() {
+                        return if exit_code.is_some() || exited_by_signal {
                             ConnectionEnd::Normal(exit_code)
                         } else {
                             ConnectionEnd::Lost
@@ -1838,6 +2588,14 @@ async fn run_ssh_session(
                             emit_notice(&output.replay, &output.sink, reconnect_msg);
                             break;
                         }
+                        Err(error) if is_non_retryable_ssh_error(&error) => {
+                            emit_notice(
+                                &output.replay,
+                                &output.sink,
+                                &format!("[SSH reconnect aborted for security/auth failure: {error}]"),
+                            );
+                            break;
+                        }
                         Err(error) if attempt + 1 < RECONNECT_DELAYS.len() => {
                             emit_notice(
                                 &output.replay,
@@ -1863,10 +2621,11 @@ async fn run_ssh_session(
     };
     output.alive.store(false, Ordering::Release);
     // Dropping the sender is what stops the forward supervisor, which aborts
-    // every listener it owns; clearing it first parks them in case anything is
-    // mid-handoff.
+    // every listener it owns; cancelling all rules also tears down active and
+    // queued connections immediately.
     let _ = connection_tx.send(None);
     forwards.connection_lost();
+    forwards.cancel_all();
     drop(connection_tx);
     emit_event(
         &output.replay,
@@ -1910,15 +2669,19 @@ pub async fn spawn_hosted_ssh_with_updates(
     on_capabilities_changed: Option<SshCapabilitiesCallback>,
 ) -> Result<HostedSshSpawn, String> {
     req.validate()?;
+    if req.transport == SshTransportKind::OpenSsh {
+        return crate::ssh_openssh::spawn_openssh_pty(&req, &known_hosts_path, replay, sink);
+    }
     let credential_request = req.clone();
     let credentials =
         tokio::task::spawn_blocking(move || load_all_credentials(&credential_request))
             .await
             .map_err(|error| format!("SSH credential task failed: {error}"))??;
     let integration_nonce = uuid::Uuid::new_v4().simple().to_string();
-    let forwards = Arc::new(ForwardRegistry::new(
+    let forwards = Arc::new(ForwardRegistry::new_with_dynamic(
         &req.local_forwards,
         &req.remote_forwards,
+        &req.dynamic_forwards,
     ));
     let (connection, observation, integration) = connect_remote(
         &req,
@@ -1939,16 +2702,19 @@ pub async fn spawn_hosted_ssh_with_updates(
     let (connection_tx, connection_rx) = watch::channel(Some(Arc::clone(&connection.handle)));
     let alive = Arc::new(AtomicBool::new(true));
     let process = SshTerminalSession {
-        command_tx,
-        flow_tx,
-        alive: alive.clone(),
-        replay: Arc::clone(&replay),
+        transport: SshSessionTransport::Russh {
+            command_tx,
+            flow_tx,
+            alive: alive.clone(),
+            replay: Arc::clone(&replay),
+        },
         forwards: Arc::clone(&forwards),
     };
     if !forwards.is_empty() {
         tokio::spawn(run_forward_supervisor(
             req.local_forwards.clone(),
             req.remote_forwards.clone(),
+            req.dynamic_forwards.clone(),
             Arc::clone(&forwards),
             connection_rx,
         ));
@@ -2167,10 +2933,91 @@ pub async fn open_hosted_exec(
     })
 }
 
+/// Handle for an ephemeral loopback TCP forward (`127.0.0.1:<local_port> ->
+/// remote 127.0.0.1:<remote_port>`) opened over an existing [`HostedSshExec`]
+/// connection (e.g. non-Relay Host Installer pairing fallback, D1.5).
+/// Dropping this handle cancels the accept loop and closes the listener.
+pub struct EphemeralLoopbackForward {
+    local_port: u16,
+    cancel: watch::Sender<bool>,
+}
+
+impl EphemeralLoopbackForward {
+    pub fn local_port(&self) -> u16 {
+        self.local_port
+    }
+}
+
+impl Drop for EphemeralLoopbackForward {
+    fn drop(&mut self) {
+        let _ = self.cancel.send(true);
+    }
+}
+
 impl HostedSshExec {
     /// Whether the SSH connection underneath is still up.
     pub fn is_connected(&self) -> bool {
         !self.handle.is_closed() && self.jump_handles.iter().all(|hop| !hop.is_closed())
+    }
+
+    /// Open a temporary loopback-only forward (`127.0.0.1:0` → remote
+    /// `127.0.0.1:<remote_port>`) over this already-authenticated SSH link.
+    pub async fn start_ephemeral_loopback_forward(
+        &self,
+        remote_port: u16,
+    ) -> Result<EphemeralLoopbackForward, String> {
+        if remote_port == 0 {
+            return Err("remote port must be in 1..=65535".into());
+        }
+        let listener = TcpListener::bind((FORWARD_BIND_ADDRESS, 0))
+            .await
+            .map_err(|error| format!("failed to bind ephemeral SSH tunnel port: {error}"))?;
+        let local_port = listener
+            .local_addr()
+            .map_err(|error| format!("failed to read ephemeral tunnel port: {error}"))?
+            .port();
+        let (cancel_tx, mut cancel_rx) = watch::channel(false);
+        let handle = Arc::clone(&self.handle);
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    changed = cancel_rx.changed() => {
+                        if changed.is_err() || *cancel_rx.borrow() {
+                            break;
+                        }
+                    }
+                    accepted = listener.accept() => {
+                        let Ok((mut socket, peer)) = accepted else {
+                            break;
+                        };
+                        let handle = Arc::clone(&handle);
+                        let mut conn_cancel = cancel_rx.clone();
+                        tokio::spawn(async move {
+                            let Ok(channel) = handle
+                                .channel_open_direct_tcpip(
+                                    FORWARD_BIND_ADDRESS,
+                                    u32::from(remote_port),
+                                    FORWARD_BIND_ADDRESS,
+                                    u32::from(peer.port()),
+                                )
+                                .await
+                            else {
+                                return;
+                            };
+                            let mut stream = channel.into_stream();
+                            tokio::select! {
+                                _ = tokio::io::copy_bidirectional(&mut socket, &mut stream) => {}
+                                _ = conn_cancel.changed() => {}
+                            }
+                        });
+                    }
+                }
+            }
+        });
+        Ok(EphemeralLoopbackForward {
+            local_port,
+            cancel: cancel_tx,
+        })
     }
 
     /// Run `command` through the remote login shell, as `ssh host command`
@@ -2698,9 +3545,9 @@ mod tests {
         load_stored_credential, mpsc, open_hosted_exec, parse_stored_credential, spawn_hosted_ssh,
         ssh_integration_command, verify_or_learn_host_key, wait_before_reconnect, Arc,
         ForwardStatus, HostKeyChange, HostKeyStatus, HostKeyVerdict, HostedSshExec, HostedSshSpawn,
-        HostedTerminalProcess, LocalForward, PathBuf, SessionCommand, ShellKind, SshAuthMethod,
-        SshExecError, SshJumpHop, SshSpawnRequest, SshTerminalSession, VecDeque,
-        HOST_KEY_CHANGED_CODE, MAX_JUMP_DEPTH,
+        HostedTerminalProcess, HostKeyTrustPolicy, LocalForward, PathBuf, SessionCommand,
+        ShellKind, SshAuthMethod, SshExecError, SshJumpHop, SshSpawnRequest, SshTerminalSession,
+        SshTransportKind, VecDeque, HOST_KEY_CHANGED_CODE, MAX_JUMP_DEPTH,
     };
 
     const KEY_A: &str = "AAAAC3NzaC1lZDI1NTE5AAAAIJdD7y3aLq454yWBdwLWbieU1ebz9/cu7/QEXn9OIeZJ";
@@ -2815,6 +3662,8 @@ mod tests {
             host: "host.example".into(),
             port: 22,
             known_hosts_path: directory.path().join("known_hosts"),
+            trust_policy: HostKeyTrustPolicy::AutoLearn,
+            accept_fingerprint: None,
             observation: observation.clone(),
             forwards: None,
         };
@@ -2907,6 +3756,97 @@ mod tests {
         );
     }
 
+    #[test]
+    fn strict_pre_auth_tofu_refuses_unknown_host_until_fingerprint_confirmed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("known_hosts");
+        let pub_key = key(KEY_A);
+        let fp = super::fingerprint_of(&pub_key);
+
+        let verdict = super::verify_host_key_with_policy(
+            "fresh.example",
+            22,
+            &pub_key,
+            &path,
+            HostKeyTrustPolicy::Strict,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            verdict,
+            HostKeyVerdict::Unknown(super::HostKeyUnknown {
+                host: "fresh.example".into(),
+                port: 22,
+                key_type: pub_key.algorithm().to_string(),
+                presented_fingerprint: fp.clone(),
+            })
+        );
+        // Must NOT have been written to known_hosts before confirmation.
+        assert!(!path.exists());
+
+        // Mismatched approval fingerprint still refuses.
+        assert!(matches!(
+            super::verify_host_key_with_policy(
+                "fresh.example",
+                22,
+                &pub_key,
+                &path,
+                HostKeyTrustPolicy::Strict,
+                Some("SHA256:wrong"),
+            )
+            .unwrap(),
+            HostKeyVerdict::Unknown(_)
+        ));
+
+        // Exact confirmed fingerprint learns atomically and subsequent connects verify.
+        assert_eq!(
+            super::verify_host_key_with_policy(
+                "fresh.example",
+                22,
+                &pub_key,
+                &path,
+                HostKeyTrustPolicy::Strict,
+                Some(&fp),
+            )
+            .unwrap(),
+            HostKeyVerdict::Learned
+        );
+        assert_eq!(
+            super::verify_host_key_with_policy(
+                "fresh.example",
+                22,
+                &pub_key,
+                &path,
+                HostKeyTrustPolicy::Strict,
+                None,
+            )
+            .unwrap(),
+            HostKeyVerdict::Verified
+        );
+
+        assert!(super::is_non_retryable_ssh_error(&format!(
+            "{HOST_KEY_CHANGED_CODE}:{{}}"
+        )));
+        assert!(super::is_non_retryable_ssh_error(&format!(
+            "{}:{{}}",
+            super::HOST_KEY_UNKNOWN_CODE
+        )));
+        assert!(super::is_non_retryable_ssh_error(&format!(
+            "{}:{{}}",
+            super::KEYBOARD_INTERACTIVE_CODE
+        )));
+        assert!(super::is_non_retryable_ssh_error(
+            "SSH authentication was rejected by the server"
+        ));
+        assert!(!super::is_non_retryable_ssh_error("connection reset by peer"));
+        assert_eq!(
+            super::expand_proxy_command("nc -X connect -x 127.0.0.1:7890 %h %p %%", "prod.example", 2222)
+                .unwrap(),
+            "nc -X connect -x 127.0.0.1:7890 prod.example 2222 %"
+        );
+        assert!(super::expand_proxy_command("nc %h %p", "evil;rm -rf /", 22).is_err());
+    }
+
     fn request() -> SshSpawnRequest {
         SshSpawnRequest {
             host: "host.example".into(),
@@ -2923,6 +3863,13 @@ mod tests {
             jump_chain: Vec::new(),
             local_forwards: Vec::new(),
             remote_forwards: Vec::new(),
+            dynamic_forwards: Vec::new(),
+            proxy_command: None,
+            transport: SshTransportKind::Russh,
+            otp_code: None,
+            host_key_trust_policy: HostKeyTrustPolicy::AutoLearn,
+            accept_host_key_fingerprint: None,
+            enable_shell_integration: false,
         }
     }
 
@@ -3101,6 +4048,13 @@ mod tests {
             jump_chain: Vec::new(),
             local_forwards: Vec::new(),
             remote_forwards: Vec::new(),
+            dynamic_forwards: Vec::new(),
+            proxy_command: None,
+            transport: SshTransportKind::Russh,
+            otp_code: None,
+            host_key_trust_policy: HostKeyTrustPolicy::AutoLearn,
+            accept_host_key_fingerprint: None,
+            enable_shell_integration: false,
         }
     }
 

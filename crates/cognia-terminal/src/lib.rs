@@ -27,6 +27,7 @@ pub mod exec;
 pub mod headless;
 pub mod host;
 pub mod host_capabilities;
+pub mod host_ssh_profiles;
 // ADR-0196 — the desktop bridge to the durable terminal host: the
 // `terminal_*` / `ssh_terminal_*` command shells and their managed state.
 // `src-tauri`'s `terminal_host_bridge` glob-re-exports it.
@@ -51,7 +52,9 @@ pub mod sftp;
 pub mod sftp_memory;
 pub mod sftp_service;
 pub mod ssh;
+pub mod ssh_exec;
 pub mod ssh_forward;
+pub mod ssh_openssh;
 // ADR-0067 Tier C — the durable terminal-host service moved in from
 // `app_lib` (it had zero `crate::` deps there and already built on this
 // crate's host/host_wire/session). `app_lib` re-aliases it so

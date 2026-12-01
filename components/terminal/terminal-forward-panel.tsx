@@ -74,7 +74,7 @@ export function TerminalForwardPanel({
   className,
   read = readSshForwardStatus,
   setEnabled = setSshForwardEnabled,
-  canSteer = canControlSshForwards(),
+  canSteer = canControlSshForwards(undefined, sessionId),
 }: TerminalForwardPanelProps) {
   const t = useTranslations("terminal.forwards")
   // Mounted with `key={sessionId}`, so every piece of state below belongs to

@@ -18,15 +18,17 @@
 import {
   sshHostToConnectRequest,
   validateSshHostProfile,
+  type DynamicForward,
   type LocalForward,
   type RemoteForward,
   type SshConnectRequest,
+  type SshHostKeyTrustPolicy,
   type SshHostProfile,
   type SshHostValidationField,
   type SshJumpHop,
 } from "./ssh-profiles"
 
-export type { LocalForward, RemoteForward, SshJumpHop } from "./ssh-profiles"
+export type { DynamicForward, LocalForward, RemoteForward, SshJumpHop } from "./ssh-profiles"
 export { FORWARD_BIND_ADDRESS } from "./ssh-profiles"
 
 /** Bastions a chain may traverse before the target. Matches the native limit. */
@@ -82,6 +84,16 @@ export function validateRemoteForward(
   return null
 }
 
+/** Validate a dynamic SOCKS5 forward (`-D`), checking against all local listener ports. */
+export function validateDynamicForward(
+  forward: DynamicForward,
+  takenLocalPorts?: readonly number[]
+): ForwardValidationError {
+  if (!isPort(forward.localPort)) return "port_out_of_range"
+  if (takenLocalPorts?.includes(forward.localPort)) return "duplicate_local_port"
+  return null
+}
+
 /** `127.0.0.1:8080 → db.internal:5432` */
 export function formatLocalForward(forward: LocalForward): string {
   return `127.0.0.1:${forward.localPort} → ${forward.remoteHost}:${forward.remotePort}`
@@ -90,6 +102,11 @@ export function formatLocalForward(forward: LocalForward): string {
 /** `remote 127.0.0.1:8080 → localhost:3000` */
 export function formatRemoteForward(forward: RemoteForward): string {
   return `remote 127.0.0.1:${forward.remotePort} → ${forward.localHost}:${forward.localPort}`
+}
+
+/** `127.0.0.1:1080 (SOCKS5)` */
+export function formatDynamicForward(forward: DynamicForward): string {
+  return `127.0.0.1:${forward.localPort} (SOCKS5)`
 }
 
 /**
@@ -157,7 +174,12 @@ function toJumpHop(profile: SshHostProfile): SshJumpHop {
  * because "host" and "jumpChain" send the user to different fields.
  */
 export type ForwardedRequestError =
-  SshHostValidationField | "profile" | "jumpChain" | "localForward" | "remoteForward"
+  | SshHostValidationField
+  | "profile"
+  | "jumpChain"
+  | "localForward"
+  | "remoteForward"
+  | "dynamicForward"
 
 export type ForwardedRequest =
   { kind: "ok"; request: SshConnectRequest } | { kind: "invalid"; reason: ForwardedRequestError }
@@ -175,6 +197,10 @@ export function buildForwardedConnectRequest(input: {
   rows: number
   cols: number
   projectId?: string
+  hostKeyTrustPolicy?: SshHostKeyTrustPolicy
+  acceptHostKeyFingerprint?: string
+  enableShellIntegration?: boolean
+  otpCode?: string
 }): ForwardedRequest {
   const base = sshHostToConnectRequest(input.profile, input.rows, input.cols, input.projectId)
   if (!base) {
@@ -198,12 +224,23 @@ export function buildForwardedConnectRequest(input: {
     seenLocal.push(rule.localPort)
   }
 
+  const dynamicForwards = (input.profile.dynamicForwards ?? []).filter((rule) => rule.enabled)
+  for (const rule of dynamicForwards) {
+    if (validateDynamicForward(rule, seenLocal)) {
+      return { kind: "invalid", reason: "dynamicForward" }
+    }
+    seenLocal.push(rule.localPort)
+  }
+
   const remoteForwards = (input.profile.remoteForwards ?? []).filter((rule) => rule.enabled)
   const seenRemote: number[] = []
   for (const rule of remoteForwards) {
     if (validateRemoteForward(rule, seenRemote)) return { kind: "invalid", reason: "remoteForward" }
     seenRemote.push(rule.remotePort)
   }
+
+  const proxyCommand = input.profile.proxyCommand?.trim() || undefined
+  const transport = input.profile.transport ?? "russh"
 
   return {
     kind: "ok",
@@ -212,6 +249,17 @@ export function buildForwardedConnectRequest(input: {
       jumpChain: hops.map(toJumpHop),
       localForwards,
       remoteForwards,
+      ...(dynamicForwards.length > 0 ? { dynamicForwards } : {}),
+      ...(proxyCommand ? { proxyCommand } : {}),
+      ...(transport !== "russh" ? { transport } : {}),
+      ...(input.otpCode ? { otpCode: input.otpCode } : {}),
+      hostKeyTrustPolicy: input.hostKeyTrustPolicy ?? "strict",
+      ...(input.acceptHostKeyFingerprint
+        ? { acceptHostKeyFingerprint: input.acceptHostKeyFingerprint }
+        : {}),
+      ...(input.enableShellIntegration !== undefined
+        ? { enableShellIntegration: input.enableShellIntegration }
+        : {}),
     },
   }
 }
@@ -288,5 +336,14 @@ export function newRemoteForward(existing: readonly RemoteForward[]): RemoteForw
     localHost: "localhost",
     localPort: 3000,
     enabled: false,
+  }
+}
+
+/** A new `-D` SOCKS5 rule, loopback-only `127.0.0.1` on this machine. */
+export function newDynamicForward(existing: readonly DynamicForward[]): DynamicForward {
+  return {
+    id: nextForwardId("dfwd", existing),
+    localPort: 1080,
+    enabled: true,
   }
 }

@@ -24,6 +24,8 @@ export class SshTerminalSession extends BaseTerminalSession {
   readonly profileId: string
   readonly hostKeyStatus: HostKeyStatus
   readonly hostKeyFingerprint: string
+  /** Marks sessions owned by this desktop's local terminal host even while driving a remote Host. */
+  readonly isLocalSshSession = true
 
   private constructor(result: SshSpawnResult, profileId: string, channel: Channel<SeqEvent>) {
     super()

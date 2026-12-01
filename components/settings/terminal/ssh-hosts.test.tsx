@@ -11,7 +11,8 @@ const setPanelOpen = jest.fn()
 const toastSuccess = jest.fn((..._args: unknown[]) => undefined)
 const toastError = jest.fn((..._args: unknown[]) => undefined)
 const mockSyncHostProfiles = jest.fn(async (..._args: unknown[]) => undefined)
-let mockTauri = true
+// eslint-disable-next-line no-var -- jest.mock factories hoist above `let`.
+var mockTauri: boolean | undefined = true
 let settings: { terminal?: Record<string, unknown> } | undefined = {}
 
 jest.mock("next-intl", () => ({
@@ -76,7 +77,7 @@ jest.mock("@/lib/terminal/ssh-connect", () => ({
 jest.mock("@/lib/terminal/host-profiles", () => ({
   syncTerminalHostProfiles: (...args: unknown[]) => mockSyncHostProfiles(...args),
 }))
-jest.mock("@/lib/tauri", () => ({ isTauri: () => mockTauri }))
+jest.mock("@/lib/tauri", () => ({ isTauri: () => mockTauri ?? true }))
 /**
  * The same switch, through the canonical detector.
  *
@@ -87,7 +88,7 @@ jest.mock("@/lib/tauri", () => ({ isTauri: () => mockTauri }))
  */
 jest.mock("@/lib/platform/detect", () => ({
   ...jest.requireActual("@/lib/platform/detect"),
-  isTauri: () => mockTauri,
+  isTauri: () => mockTauri ?? true,
 }))
 const mockForgetHostKey = jest.fn(async (..._args: unknown[]) => 1)
 jest.mock("@/lib/terminal/ssh-host-key", () => ({

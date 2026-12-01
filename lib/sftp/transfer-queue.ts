@@ -397,6 +397,7 @@ function runOne(row: SftpTransferRow): Promise<void> {
           adminLease: currentSftpTransferApproval(),
           signal: controller.signal,
           onProgress,
+          resume: row.transferred > 0,
         }
       )
       if (active.intent === "cancel") return

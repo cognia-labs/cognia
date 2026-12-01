@@ -48,20 +48,32 @@ const CHANGED = `ssh_host_key_changed:${JSON.stringify({
   presentedFingerprint: "SHA256:new",
 })}`
 
+const UNKNOWN = `ssh_host_key_unknown:${JSON.stringify({
+  host: "10.0.4.22",
+  port: 22,
+  keyType: "ssh-ed25519",
+  presentedFingerprint: "SHA256:first",
+})}`
+
 function Harness({
   message,
   onForgotten,
+  onAcceptedUnknown,
 }: {
   message: unknown
   onForgotten?: (change: { host: string }) => void
+  onAcceptedUnknown?: (unknown: { host: string; presentedFingerprint: string }) => void
 }) {
-  const guard = useSshHostKeyChange(onForgotten ? { onForgotten } : {})
+  const guard = useSshHostKeyChange({
+    ...(onForgotten ? { onForgotten } : {}),
+    ...(onAcceptedUnknown ? { onAcceptedUnknown } : {}),
+  })
   return (
     <div>
       <button data-testid="offer" onClick={() => guard.capture(message)}>
         offer
       </button>
-      <span data-testid="taken">{String(guard.change !== null)}</span>
+      <span data-testid="taken">{String(guard.change !== null || guard.unknown !== null)}</span>
       {guard.dialog}
     </div>
   )
@@ -143,5 +155,18 @@ it("closes without touching known_hosts when the warning is dismissed", async ()
   await userEvent.click(screen.getByTestId("offer"))
   await userEvent.click(screen.getByTestId("ssh-host-key-cancel"))
   expect(forgetHostKey).not.toHaveBeenCalled()
+  expect(screen.getByTestId("taken")).toHaveTextContent("false")
+})
+
+it("captures pre-auth unknown host keys and hands the approved fingerprint back on trust", async () => {
+  const onAcceptedUnknown = jest.fn()
+  render(<Harness message={UNKNOWN} onAcceptedUnknown={onAcceptedUnknown} />)
+  await userEvent.click(screen.getByTestId("offer"))
+  expect(screen.getByTestId("taken")).toHaveTextContent("true")
+  expect(screen.getByTestId("ssh-host-key-unknown-fingerprint")).toHaveTextContent("SHA256:first")
+  await userEvent.click(screen.getByTestId("ssh-host-key-accept-unknown"))
+  expect(onAcceptedUnknown).toHaveBeenCalledWith(
+    expect.objectContaining({ host: "10.0.4.22", presentedFingerprint: "SHA256:first" })
+  )
   expect(screen.getByTestId("taken")).toHaveTextContent("false")
 })

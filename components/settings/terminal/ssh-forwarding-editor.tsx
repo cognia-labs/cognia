@@ -31,12 +31,19 @@ import {
 import { Switch } from "@/components/ui/switch"
 import {
   jumpHostCandidates,
+  newDynamicForward,
   newLocalForward,
   newRemoteForward,
+  validateDynamicForward,
   validateLocalForward,
   validateRemoteForward,
 } from "@/lib/terminal/ssh-forwarding"
-import type { LocalForward, RemoteForward, SshHostProfile } from "@/lib/terminal/ssh-profiles"
+import type {
+  DynamicForward,
+  LocalForward,
+  RemoteForward,
+  SshHostProfile,
+} from "@/lib/terminal/ssh-profiles"
 
 /** Sentinel for "no jump host" — a Radix `SelectItem` cannot have an empty value. */
 export const NO_JUMP_HOST = "__direct__"
@@ -57,6 +64,7 @@ export function SshForwardingEditor({ profile, allProfiles, onChange }: SshForwa
   const candidates = jumpHostCandidates(profile, allProfiles)
   const localForwards = profile.localForwards ?? []
   const remoteForwards = profile.remoteForwards ?? []
+  const dynamicForwards = profile.dynamicForwards ?? []
 
   function patchLocal(id: string, patch: Partial<LocalForward>): void {
     onChange({
@@ -67,6 +75,14 @@ export function SshForwardingEditor({ profile, allProfiles, onChange }: SshForwa
   function patchRemote(id: string, patch: Partial<RemoteForward>): void {
     onChange({
       remoteForwards: remoteForwards.map((rule) => (rule.id === id ? { ...rule, ...patch } : rule)),
+    })
+  }
+
+  function patchDynamic(id: string, patch: Partial<DynamicForward>): void {
+    onChange({
+      dynamicForwards: dynamicForwards.map((rule) =>
+        rule.id === id ? { ...rule, ...patch } : rule
+      ),
     })
   }
 
@@ -283,6 +299,87 @@ export function SshForwardingEditor({ profile, allProfiles, onChange }: SshForwa
                 <p
                   className="text-[10px] text-red-500"
                   data-testid={`ssh-remote-forward-error-${rule.id}`}
+                >
+                  {t(`errors.${problem}`)}
+                </p>
+              ) : null}
+            </div>
+          )
+        })}
+      </div>
+
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between">
+          <Label className="text-[11px]">{t("dynamic.label")}</Label>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="h-6 text-[11px]"
+            onClick={() =>
+              onChange({
+                dynamicForwards: [...dynamicForwards, newDynamicForward(dynamicForwards)],
+              })
+            }
+            data-testid="ssh-dynamic-forward-add"
+          >
+            <PlusIcon className="mr-1 h-3 w-3" />
+            {t("add")}
+          </Button>
+        </div>
+        <p className="text-[10px] text-muted-foreground">{t("dynamic.helper")}</p>
+        {dynamicForwards.map((rule) => {
+          const problem = validateDynamicForward(
+            rule,
+            dynamicForwards
+              .filter((other) => other.id !== rule.id)
+              .map((other) => other.localPort)
+              .concat(localForwards.map((other) => other.localPort))
+          )
+          return (
+            <div key={rule.id} className="space-y-1" data-testid={`ssh-dynamic-forward-${rule.id}`}>
+              <div className="grid grid-cols-[110px_1fr_auto_auto] items-center gap-1.5">
+                <Input
+                  type="number"
+                  min={1}
+                  max={65_535}
+                  value={rule.localPort}
+                  onChange={(event) =>
+                    patchDynamic(rule.id, { localPort: portValue(event.target.value) })
+                  }
+                  aria-label={t("dynamic.localPort")}
+                  className="h-8 text-xs"
+                />
+                <span className="font-mono text-[11px] text-muted-foreground">
+                  {t("dynamic.endpoint", { port: rule.localPort })}
+                </span>
+                <Switch
+                  className="scale-75"
+                  checked={rule.enabled}
+                  onCheckedChange={(enabled) => patchDynamic(rule.id, { enabled })}
+                  aria-label={t("dynamic.enable")}
+                  data-testid={`ssh-dynamic-forward-enable-${rule.id}`}
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 w-7 p-0 text-muted-foreground"
+                  onClick={() =>
+                    onChange({
+                      dynamicForwards: dynamicForwards.filter((other) => other.id !== rule.id),
+                    })
+                  }
+                  aria-label={t("remove")}
+                  data-testid={`ssh-dynamic-forward-remove-${rule.id}`}
+                >
+                  <Trash2Icon className="h-3.5 w-3.5" />
+                </Button>
+              </div>
+              {problem ? (
+                <p
+                  className="text-[10px] text-red-500"
+                  data-testid={`ssh-dynamic-forward-error-${rule.id}`}
                 >
                   {t(`errors.${problem}`)}
                 </p>

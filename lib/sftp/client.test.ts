@@ -17,11 +17,13 @@ import {
 } from "./client"
 
 const call = jest.fn()
+const localCall = jest.fn()
 const isTauri = jest.fn(() => true)
 const issueHostAdminLease = jest.fn()
 
 jest.mock("@/lib/tauri", () => ({
   transport: { call: (...args: unknown[]) => call(...args) },
+  localTransport: { call: (...args: unknown[]) => localCall(...args) },
   isTauri: () => isTauri(),
 }))
 jest.mock("@/lib/tauri/admin-lease", () => ({
@@ -47,6 +49,10 @@ function base64(bytes: number[]): string {
 
 beforeEach(() => {
   call.mockReset()
+  localCall.mockReset()
+  // Default desktop local transport shares the spy helper unless a test asserts
+  // strict separation between `localTransport` and `transport` (RoutingTransport).
+  localCall.mockImplementation((...args: unknown[]) => call(...args))
   isTauri.mockReturnValue(true)
   issueHostAdminLease.mockReset()
 })
@@ -181,6 +187,26 @@ describe("requestSftpTransferApproval", () => {
     issueHostAdminLease.mockResolvedValue({ token: "lease-1", operations: [], expiresAt: 0 })
     await expect(requestSftpTransferApproval()).resolves.toBe("lease-1")
     expect(issueHostAdminLease).toHaveBeenCalledWith(["sftp_download_open", "sftp_upload_open"])
+  })
+
+  it("routes desktop local-scoped SFTP through localTransport even when remote host is active, and requests a lease for remote hostScope", async () => {
+    isTauri.mockReturnValue(true)
+    localCall.mockReset()
+    localCall.mockResolvedValue({ entries: [entry()] })
+    call.mockResolvedValue({ entries: [] })
+
+    // Default (local) scope on desktop MUST use localTransport, never RoutingTransport.
+    await listSftpDir("ssh-1", "/srv")
+    expect(localCall).toHaveBeenCalledWith("sftp_list_dir", { profileId: "ssh-1", path: "/srv" })
+    expect(call).not.toHaveBeenCalled()
+
+    // Explicit remote hostScope routes through transport AND requests interactive lease on desktop.
+    issueHostAdminLease.mockResolvedValue({ token: "remote-lease", operations: [], expiresAt: 0 })
+    await expect(requestSftpTransferApproval({ hostScope: "host-remote-1" })).resolves.toBe(
+      "remote-lease"
+    )
+    await listSftpDir("ssh-1", "/srv", { hostScope: "host-remote-1" })
+    expect(call).toHaveBeenCalledWith("sftp_list_dir", { profileId: "ssh-1", path: "/srv" })
   })
 })
 
@@ -323,6 +349,31 @@ describe("downloadSftpFile", () => {
 })
 
 describe("uploadSftpFile", () => {
+  it("defaults to clean overwrite (no resume flag) and passes resume: true only when requested", async () => {
+    call.mockImplementation(async (name: string) => {
+      if (name === "sftp_upload_open") return { transferId: "t1", chunkBytes: 4, writeHead: 0 }
+      if (name === "sftp_upload_write_chunk") return { writeHead: 2 }
+      return { path: "/srv/a", size: 2, declaredSize: 2, complete: true }
+    })
+    await uploadSftpFile("production", "/srv/a", new Blob([new Uint8Array([1, 2])]))
+    expect(call).toHaveBeenCalledWith("sftp_upload_open", {
+      profileId: "production",
+      path: "/srv/a",
+      size: 2,
+    })
+
+    call.mockClear()
+    await uploadSftpFile("production", "/srv/a", new Blob([new Uint8Array([1, 2])]), {
+      resume: true,
+    })
+    expect(call).toHaveBeenCalledWith("sftp_upload_open", {
+      profileId: "production",
+      path: "/srv/a",
+      size: 2,
+      resume: true,
+    })
+  })
+
   it("starts at the host's write head, not at zero", async () => {
     const offsets: unknown[] = []
     call.mockImplementation(async (name: string, args: Record<string, unknown>) => {

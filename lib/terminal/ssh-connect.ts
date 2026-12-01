@@ -7,7 +7,11 @@ import { selectTerminalTransportChain } from "./pick-transport"
 import { registerLiveSession } from "./session-registry"
 import { spawnFromDock, wireSessionToStore, type TerminalStoreLike } from "./spawn-orchestrator"
 import { buildForwardedConnectRequest, resolveJumpChain } from "./ssh-forwarding"
-import { type SshHostProfile } from "./ssh-profiles"
+import {
+  isLocalSshHostScope,
+  type SshHostKeyTrustPolicy,
+  type SshHostProfile,
+} from "./ssh-profiles"
 import { SshTerminalSession } from "./ssh-session"
 
 export type SshConnectOutcome =
@@ -164,6 +168,12 @@ export async function connectSshFromDock(input: {
   cols: number
   projectId?: string
   store: TerminalStoreLike
+  /** Exact SHA-256 server fingerprint approved by the user for pre-auth first-time trust. */
+  acceptHostKeyFingerprint?: string
+  /** Override the pre-auth TOFU policy (defaults to `"strict"`). */
+  hostKeyTrustPolicy?: SshHostKeyTrustPolicy
+  /** Optional one-time 2FA/OTP response for keyboard-interactive retries. */
+  otpCode?: string
   connect?: typeof SshTerminalSession.connect
   /** Test seam for the host-mediated path. */
   spawn?: typeof spawnFromDock
@@ -177,7 +187,9 @@ export async function connectSshFromDock(input: {
   dialsLocally?: () => boolean
 }): Promise<SshConnectOutcome> {
   const chain = (input.transportChain ?? selectTerminalTransportChain)()
-  const local = (input.dialsLocally ?? isTauri)() || chain[0] === "tauri-channel"
+  const wantsLocalHost = isLocalSshHostScope(input.profile.hostScope)
+  const local =
+    wantsLocalHost && ((input.dialsLocally ?? isTauri)() || chain[0] === "tauri-channel")
   if (!local) {
     if (chain.length === 0) {
       return { kind: "error", message: "no terminal host is reachable from this shell" }
@@ -191,6 +203,9 @@ export async function connectSshFromDock(input: {
     rows: input.rows,
     cols: input.cols,
     projectId: input.projectId,
+    hostKeyTrustPolicy: input.hostKeyTrustPolicy ?? "strict",
+    acceptHostKeyFingerprint: input.acceptHostKeyFingerprint,
+    ...(input.otpCode ? { otpCode: input.otpCode } : {}),
   })
   if (built.kind === "invalid") {
     return { kind: "error", message: `invalid SSH host profile: ${built.reason}` }

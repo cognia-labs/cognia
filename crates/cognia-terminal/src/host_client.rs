@@ -555,7 +555,7 @@ fn bridge_error(frame: &TerminalFrame, message: &str) -> Result<TerminalFrame, S
     ))
 }
 
-async fn request_over_host_stream(
+pub(crate) async fn request_over_host_stream(
     stream: &mut BoxedTerminalHostIo,
     frame: TerminalFrame,
 ) -> Result<TerminalFrame, String> {

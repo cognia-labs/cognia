@@ -13,6 +13,26 @@
 export type SshAuthMethod = "password" | "privateKey" | "agent"
 
 /**
+ * Which Host owns and dials an SSH profile (D1.4).
+ *
+ * - `"local"` (or omitted): owned by this desktop's local terminal host and
+ *   keyring; never misrouted to an active remote Cognia Host.
+ * - Any other non-empty string: explicit remote Cognia Host id that owns the
+ *   profile and dials outbound from that Host (e.g. intranet bastion scenarios).
+ */
+export type SshHostScope = "local" | (string & {})
+
+export function isLocalSshHostScope(scope?: string | null): boolean {
+  const trimmed = scope?.trim()
+  return !trimmed || trimmed === "local"
+}
+
+export function sshHostScopeOf(profile?: Pick<SshHostProfile, "hostScope"> | null): SshHostScope {
+  const trimmed = profile?.hostScope?.trim()
+  return trimmed && trimmed.length > 0 ? trimmed : "local"
+}
+
+/**
  * Every tunnel this app opens binds the loopback interface, on both ends.
  *
  * A forward reachable from the LAN turns one trusted machine into an open relay
@@ -47,6 +67,16 @@ export interface RemoteForward {
   enabled: boolean
 }
 
+/** A dynamic SOCKS5 forward (`-D`): loopback-only `127.0.0.1` listener (D1.3). */
+export interface DynamicForward {
+  id: string
+  localPort: number
+  enabled: boolean
+}
+
+/** Built-in `russh` engine (default) or opt-in Desktop System OpenSSH (D1.3). */
+export type SshTransportKind = "russh" | "openssh"
+
 /**
  * One hop of a resolved jump chain, ordered outermost first.
  *
@@ -73,11 +103,21 @@ export interface SshHostProfile {
   authMethod: SshAuthMethod
   privateKeyPath?: string
   credentialRef?: string
+  /** Which Host owns and dials this profile (`"local"` by default). */
+  hostScope?: SshHostScope
   /** Id of another profile to reach this host through. */
   jumpHostId?: string | null
   localForwards?: LocalForward[]
   remoteForwards?: RemoteForward[]
+  /** Dynamic SOCKS5 forwards (`-D`, loopback-only `127.0.0.1`, D1.3). */
+  dynamicForwards?: DynamicForward[]
+  /** Optional OpenSSH `ProxyCommand` supporting `%h`, `%p`, `%%` (D1.3). */
+  proxyCommand?: string
+  /** Transport engine: `"russh"` (default) or opt-in Desktop `"openssh"` (D1.3). */
+  transport?: SshTransportKind
 }
+
+export type SshHostKeyTrustPolicy = "strict" | "autoLearn"
 
 export interface SshConnectRequest {
   host: string
@@ -94,6 +134,21 @@ export interface SshConnectRequest {
   jumpChain?: SshJumpHop[]
   localForwards?: LocalForward[]
   remoteForwards?: RemoteForward[]
+  dynamicForwards?: DynamicForward[]
+  proxyCommand?: string
+  transport?: SshTransportKind
+  /** Transient 2FA/OTP response for `keyboard-interactive` (never persisted). */
+  otpCode?: string
+  /**
+   * Pre-auth TOFU policy. Defaults to `"strict"` on desktop interactive
+   * launches so unknown server keys prompt the user before credentials leave
+   * the machine.
+   */
+  hostKeyTrustPolicy?: SshHostKeyTrustPolicy
+  /** Exact SHA-256 fingerprint the user explicitly approved for first-time trust. */
+  acceptHostKeyFingerprint?: string
+  /** Opt-in remote OSC 633 shell integration (disabled by default to avoid blind PTY stdin eval). */
+  enableShellIntegration?: boolean
 }
 
 export type SshHostValidationField = "name" | "host" | "port" | "username" | "privateKeyPath"

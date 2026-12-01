@@ -102,4 +102,32 @@ describe("SshHostKeyDialog", () => {
     expect(screen.getByTestId("ssh-host-key-trust")).not.toBeDisabled()
     expect(screen.getByTestId("ssh-host-key-cancel")).not.toBeDisabled()
   })
+
+  it("renders a pre-auth unknown-host confirmation dialog and invokes onAcceptUnknown", async () => {
+    const unknown = {
+      host: "fresh.example.com",
+      port: 22,
+      keyType: "ssh-ed25519",
+      presentedFingerprint: "SHA256:freshkey",
+    }
+    const onAcceptUnknown = jest.fn(async () => undefined)
+    render(
+      <SshHostKeyDialog
+        change={null}
+        unknown={unknown}
+        onDismiss={jest.fn()}
+        onTrust={jest.fn()}
+        onAcceptUnknown={onAcceptUnknown}
+      />
+    )
+    expect(screen.getByTestId("ssh-host-key-unknown-dialog")).toBeInTheDocument()
+    expect(screen.getByTestId("ssh-host-key-unknown-type")).toHaveTextContent("ssh-ed25519")
+    expect(screen.getByTestId("ssh-host-key-unknown-fingerprint")).toHaveTextContent(
+      "SHA256:freshkey"
+    )
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("ssh-host-key-accept-unknown"))
+    })
+    expect(onAcceptUnknown).toHaveBeenCalledWith(unknown)
+  })
 })

@@ -17,7 +17,7 @@
  * cannot open a listening port on the desktop (ADR-0082 §8.3).
  */
 
-import { transport } from "@/lib/tauri"
+import { localTransport, transport } from "@/lib/tauri"
 
 import { hostSupportsProtocolFeature } from "./host-capabilities"
 import { selectTerminalTransportChain } from "./pick-transport"
@@ -100,8 +100,13 @@ export const SSH_FORWARD_HOST_TOO_OLD = "ssh_forward_host_too_old"
 
 /** Whether this shell owns the SSH client, and may therefore change a tunnel. */
 export function canControlSshForwards(
-  chain: typeof selectTerminalTransportChain = selectTerminalTransportChain
+  chain: typeof selectTerminalTransportChain = selectTerminalTransportChain,
+  sessionId?: string
 ): boolean {
+  if (sessionId) {
+    if (isLocalSshSession(sessionId)) return true
+    if (remoteForwardSession(sessionId)) return false
+  }
   return chain()[0] === "tauri-channel"
 }
 
@@ -109,6 +114,15 @@ interface RemoteForwardCapableSession {
   sshForwardControl(
     payload: { kind: "status" } | { kind: "setEnabled"; forwardId: string; enabled: boolean }
   ): Promise<unknown>
+}
+
+function isLocalSshSession(sessionId: string): boolean {
+  const session = getLiveSession(sessionId) as { isLocalSshSession?: unknown } | undefined
+  return session?.isLocalSshSession === true
+}
+
+function localForwardTransport() {
+  return localTransport ?? transport
 }
 
 /**
@@ -126,9 +140,9 @@ function remoteForwardSession(sessionId: string): RemoteForwardCapableSession | 
 }
 
 export async function readSshForwardStatus(sessionId: string): Promise<SshForwardStatus[]> {
-  if (canControlSshForwards()) {
+  if (canControlSshForwards(selectTerminalTransportChain, sessionId)) {
     return parseForwardStatuses(
-      await transport.call<unknown>("ssh_terminal_forward_status", { id: sessionId })
+      await localForwardTransport().call<unknown>("ssh_terminal_forward_status", { id: sessionId })
     )
   }
   // `forward_status` admits any attached connection, so the read is legal from
@@ -153,9 +167,11 @@ export async function setSshForwardEnabled(
   // device must not be able to make this machine — or a server this machine can
   // reach — start listening on a port. Sending it anyway would spend a round
   // trip to be told the same thing in a vocabulary the panel cannot translate.
-  if (!canControlSshForwards()) throw new Error(SSH_FORWARD_TOGGLE_LOCAL_ONLY)
+  if (!canControlSshForwards(selectTerminalTransportChain, sessionId)) {
+    throw new Error(SSH_FORWARD_TOGGLE_LOCAL_ONLY)
+  }
   return parseForwardStatuses(
-    await transport.call<unknown>("ssh_terminal_set_forward_enabled", {
+    await localForwardTransport().call<unknown>("ssh_terminal_set_forward_enabled", {
       id: sessionId,
       forwardId,
       enabled,

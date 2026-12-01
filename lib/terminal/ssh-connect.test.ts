@@ -342,6 +342,27 @@ describe("connectSshFromDock, through the host", () => {
     ).resolves.toMatchObject({ kind: "error" })
     expect(spawnFromDock).not.toHaveBeenCalled()
   })
+
+  it("routes explicitly remote-scoped SSH profiles through the remote Host even on desktop", async () => {
+    spawnFromDock.mockResolvedValue({ kind: "ok", sessionId: "remote-12" })
+    const remoteScoped: SshHostProfile = { ...profile, hostScope: "host-remote-1" }
+    await expect(
+      connectSshFromDock({
+        profile: remoteScoped,
+        allProfiles: [remoteScoped],
+        rows: 24,
+        cols: 80,
+        store: store(),
+        dialsLocally: () => true,
+        transportChain: REMOTE,
+      })
+    ).resolves.toMatchObject({ kind: "connected", sessionId: "remote-12" })
+    expect(spawnFromDock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        req: expect.objectContaining({ profileId: remoteScoped.id }),
+      })
+    )
+  })
 })
 
 describe("isUnknownHostProfileError", () => {

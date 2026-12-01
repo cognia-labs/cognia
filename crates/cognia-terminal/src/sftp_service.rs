@@ -52,7 +52,9 @@
 //! for a permission there is nobody else to grant.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
+use base64::Engine as _;
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use serde::de::DeserializeOwned;
@@ -174,9 +176,47 @@ pub struct Transfer {
     /// a hole and produce a file that is the right length and wrong.
     write_head: u64,
     last_used_at: u64,
+    /// Per-transfer async mutex serializing `write_chunk` and `commit` so
+    /// concurrent RPC calls on the same `transfer_id` cannot race `write_head`.
+    op_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 static TRANSFERS: Lazy<Mutex<HashMap<String, Transfer>>> = Lazy::new(|| Mutex::new(HashMap::new()));
+
+/// Enforce that writing `chunk_len` bytes at `write_head` stays within the
+/// interactively approved `declared_size` (G3).
+pub fn check_upload_bounds(
+    write_head: u64,
+    chunk_len: usize,
+    declared_size: u64,
+) -> Result<u64, SftpFailure> {
+    let chunk_bytes = u64::try_from(chunk_len)
+        .map_err(|_| SftpFailure::new("sftp_size_exceeded", "upload chunk size overflow"))?;
+    let end = write_head
+        .checked_add(chunk_bytes)
+        .ok_or_else(|| SftpFailure::new("sftp_size_exceeded", "upload size overflow"))?;
+    if end > declared_size {
+        return Err(SftpFailure::new(
+            "sftp_size_exceeded",
+            format!(
+                "chunk would write {end} bytes, exceeding approved declaredSize {declared_size}"
+            ),
+        ));
+    }
+    Ok(end)
+}
+
+fn decoded_base64_len(encoded: &str) -> Result<usize, SftpFailure> {
+    base64::engine::general_purpose::STANDARD
+        .decode(encoded.as_bytes())
+        .map(|bytes| bytes.len())
+        .map_err(|error| {
+            SftpFailure::new(
+                "sftp_invalid_request",
+                format!("chunk is not valid base64: {error}"),
+            )
+        })
+}
 
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
@@ -218,6 +258,7 @@ fn mint_transfer(
             declared_size,
             write_head,
             last_used_at: now,
+            op_lock: Arc::new(tokio::sync::Mutex::new(())),
         },
     );
     id
@@ -541,27 +582,60 @@ pub async fn dispatch_sftp(
             let profile_id: String = required(&args, "profileId")?;
             let path: String = required(&args, "path")?;
             let size: u64 = required(&args, "size")?;
-            // Resume from what is already on the machine rather than from what
-            // the client remembers. A stat that fails because the file does not
-            // exist yet is the ordinary case, so it starts at zero rather than
-            // refusing.
-            let write_head = match sftp_call(
-                resource_dir,
-                json!({
-                    "kind": "stat",
-                    "profileId": profile_id,
-                    "path": path,
-                    "onBehalfOfDevice": device_id,
-                }),
-            )
-            .await
-            {
-                Ok(entry) => entry
-                    .get("entry")
-                    .and_then(|entry| entry.get("size"))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0),
-                Err(_) => 0,
+            let resume: bool = optional(&args, "resume")?.unwrap_or(false);
+            let write_head = if resume {
+                // Resume from what is already on the machine only when the
+                // caller explicitly asks to continue an interrupted upload. If
+                // the remote file is missing, or already larger than the
+                // declared size, start clean at byte 0 via truncateOrCreate.
+                let existing = match sftp_call(
+                    resource_dir,
+                    json!({
+                        "kind": "stat",
+                        "profileId": profile_id,
+                        "path": path,
+                        "onBehalfOfDevice": device_id,
+                    }),
+                )
+                .await
+                {
+                    Ok(entry) => entry
+                        .get("entry")
+                        .and_then(|entry| entry.get("size"))
+                        .and_then(Value::as_u64),
+                    Err(_) => None,
+                };
+                match existing {
+                    Some(existing_size) if existing_size <= size => existing_size,
+                    _ => {
+                        sftp_call(
+                            resource_dir,
+                            json!({
+                                "kind": "truncateOrCreate",
+                                "profileId": profile_id,
+                                "path": path,
+                                "onBehalfOfDevice": device_id,
+                            }),
+                        )
+                        .await?;
+                        0
+                    }
+                }
+            } else {
+                // Fresh/replace upload: truncate or create an empty target so
+                // overwriting an existing file never splices old prefix bytes
+                // with a new tail, and zero-byte uploads exist at commit time.
+                sftp_call(
+                    resource_dir,
+                    json!({
+                        "kind": "truncateOrCreate",
+                        "profileId": profile_id,
+                        "path": path,
+                        "onBehalfOfDevice": device_id,
+                    }),
+                )
+                .await?;
+                0
             };
             let transfer_id = mint_transfer(
                 device_id,
@@ -580,10 +654,20 @@ pub async fn dispatch_sftp(
         "sftp_upload_write_chunk" => {
             let transfer_id: String = required(&args, "transferId")?;
             let data: String = required(&args, "data")?;
+            let chunk_len = decoded_base64_len(&data)?;
+            let Some(initial) = claim_transfer(&transfer_id, device_id, TransferDirection::Upload)
+            else {
+                return Err(transfer_not_found());
+            };
+            // Serialize concurrent chunk writes for this transfer so two
+            // overlapping calls cannot read the same `write_head` or bypass
+            // `declared_size`.
+            let _op_guard = initial.op_lock.lock().await;
             let Some(transfer) = claim_transfer(&transfer_id, device_id, TransferDirection::Upload)
             else {
                 return Err(transfer_not_found());
             };
+            check_upload_bounds(transfer.write_head, chunk_len, transfer.declared_size)?;
             // The offset is the host's write head, never the request's. A
             // client that resumed from its own arithmetic could otherwise write
             // past a hole and produce a file of the right length and the wrong
@@ -609,6 +693,11 @@ pub async fn dispatch_sftp(
         }
         "sftp_upload_commit" => {
             let transfer_id: String = required(&args, "transferId")?;
+            let Some(initial) = claim_transfer(&transfer_id, device_id, TransferDirection::Upload)
+            else {
+                return Err(transfer_not_found());
+            };
+            let _op_guard = initial.op_lock.lock().await;
             let Some(transfer) = claim_transfer(&transfer_id, device_id, TransferDirection::Upload)
             else {
                 return Err(transfer_not_found());
@@ -637,7 +726,7 @@ pub async fn dispatch_sftp(
                 "path": transfer.path,
                 "size": size,
                 "declaredSize": transfer.declared_size,
-                "complete": size >= transfer.declared_size,
+                "complete": size == transfer.declared_size,
             }))
         }
         "sftp_upload_abort" => {
@@ -916,6 +1005,21 @@ mod tests {
     fn an_unidentified_device_cannot_open_a_transfer() {
         assert!(require_attributable_device("   ").is_err());
         assert!(require_attributable_device("phone-a").is_ok());
+    }
+
+    #[test]
+    fn upload_bounds_enforces_approved_declared_size_and_overflow() {
+        assert_eq!(check_upload_bounds(0, 4, 4).unwrap(), 4);
+        assert_eq!(check_upload_bounds(2, 2, 4).unwrap(), 4);
+        let err = check_upload_bounds(2, 3, 4).unwrap_err();
+        assert_eq!(err.code, "sftp_size_exceeded");
+        let overflow = check_upload_bounds(u64::MAX, 1, u64::MAX).unwrap_err();
+        assert_eq!(overflow.code, "sftp_size_exceeded");
+        assert_eq!(decoded_base64_len("AQID").unwrap(), 3);
+        assert_eq!(
+            decoded_base64_len("!!!not-base64!!!").unwrap_err().code,
+            "sftp_invalid_request"
+        );
     }
 }
 

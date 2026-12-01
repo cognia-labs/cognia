@@ -12,7 +12,7 @@
 
 import { useState } from "react"
 import { useTranslations } from "next-intl"
-import { ShieldAlertIcon } from "lucide-react"
+import { ShieldAlertIcon, ShieldQuestionIcon } from "lucide-react"
 
 import {
   AlertDialog,
@@ -24,15 +24,19 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
-import type { SshHostKeyChange } from "@/lib/terminal/ssh-host-key"
+import type { SshHostKeyChange, SshHostKeyUnknown } from "@/lib/terminal/ssh-host-key"
 
 export interface SshHostKeyDialogProps {
-  /** The mismatch to explain. `null` keeps the dialog closed. */
+  /** The mismatch to explain. `null` keeps the changed-key dialog closed. */
   change: SshHostKeyChange | null
+  /** An unverified first-connection key waiting for pre-auth confirmation. */
+  unknown?: SshHostKeyUnknown | null
   /** Dismiss without changing what is trusted. */
   onDismiss: () => void
   /** Forget the stored key so the next connection re-learns this one. */
   onTrust: (change: SshHostKeyChange) => Promise<void> | void
+  /** Explicitly trust the first-connection fingerprint and proceed with auth. */
+  onAcceptUnknown?: (unknown: SshHostKeyUnknown) => Promise<void> | void
   /**
    * Whether re-trusting can happen from this shell.
    *
@@ -49,12 +53,15 @@ export interface SshHostKeyDialogProps {
 
 export function SshHostKeyDialog({
   change,
+  unknown = null,
   onDismiss,
   onTrust,
+  onAcceptUnknown,
   canTrust = true,
   unavailableReason,
 }: SshHostKeyDialogProps) {
   const t = useTranslations("settings.terminal.ssh.hostKeyChanged")
+  const tUnknown = useTranslations("settings.terminal.ssh.hostKeyUnknown")
   const [busy, setBusy] = useState(false)
 
   async function trust(): Promise<void> {
@@ -70,6 +77,85 @@ export function SshHostKeyDialog({
     } finally {
       setBusy(false)
     }
+  }
+
+  async function acceptUnknown(): Promise<void> {
+    if (!unknown || !onAcceptUnknown) return
+    setBusy(true)
+    try {
+      await onAcceptUnknown(unknown)
+    } catch {
+      // Caller reports errors; keep buttons responsive.
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (change === null && unknown !== null) {
+    return (
+      <AlertDialog
+        open
+        onOpenChange={(open) => {
+          if (!open && !busy) onDismiss()
+        }}
+      >
+        <AlertDialogContent data-testid="ssh-host-key-unknown-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="flex items-center gap-2">
+              <ShieldQuestionIcon className="h-4 w-4 text-amber-500" />
+              {tUnknown("title")}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {tUnknown("body", { host: unknown.host, port: unknown.port })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+
+          <dl className="space-y-2 rounded border p-2.5 text-xs">
+            <div className="space-y-0.5">
+              <dt className="text-[11px] text-muted-foreground">{tUnknown("keyType")}</dt>
+              <dd className="font-mono break-all" data-testid="ssh-host-key-unknown-type">
+                {unknown.keyType}
+              </dd>
+            </div>
+            <div className="space-y-0.5">
+              <dt className="text-[11px] text-muted-foreground">{tUnknown("fingerprint")}</dt>
+              <dd className="font-mono break-all" data-testid="ssh-host-key-unknown-fingerprint">
+                {unknown.presentedFingerprint}
+              </dd>
+            </div>
+          </dl>
+
+          <p className="text-[11px] text-muted-foreground">{tUnknown("guidance")}</p>
+
+          {!canTrust && unavailableReason ? (
+            <p
+              className="text-[11px] text-muted-foreground"
+              data-testid="ssh-host-key-desktop-only"
+            >
+              {unavailableReason}
+            </p>
+          ) : null}
+
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={busy} data-testid="ssh-host-key-cancel">
+              {tUnknown("cancel")}
+            </AlertDialogCancel>
+            {canTrust && onAcceptUnknown ? (
+              <AlertDialogAction
+                disabled={busy}
+                onClick={(event) => {
+                  event.preventDefault()
+                  void acceptUnknown()
+                }}
+                data-testid="ssh-host-key-accept-unknown"
+              >
+                {busy ? tUnknown("trusting") : tUnknown("trust")}
+              </AlertDialogAction>
+            ) : null}
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    )
   }
 
   return (

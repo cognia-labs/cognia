@@ -775,6 +775,81 @@ pub async fn ssh_list_host_keys() -> Result<Vec<crate::ssh::TrustedHostKey>, Str
         .map_err(|error| format!("SSH known_hosts task failed: {error}"))?
 }
 
+/// Cap `~/.ssh/config` imports so a pathological file cannot exhaust memory.
+const MAX_SSH_CONFIG_BYTES: u64 = 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum SshLocalConfigSource {
+    Found { path: String, text: String },
+    Absent { path: Option<String> },
+}
+
+/// Read ONLY `<home>/.ssh/config` without exposing `$HOME/.ssh/**` to WebView fs scopes.
+pub fn read_local_ssh_config_in(
+    home: Option<&std::path::Path>,
+) -> Result<SshLocalConfigSource, String> {
+    let Some(home) = home else {
+        return Ok(SshLocalConfigSource::Absent { path: None });
+    };
+    let path = home.join(".ssh").join("config");
+    let path_str = path.to_string_lossy().to_string();
+    let meta = match std::fs::metadata(&path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(SshLocalConfigSource::Absent {
+                path: Some(path_str),
+            });
+        }
+        Err(error) => return Err(format!("could not read {path_str}: {error}")),
+    };
+    if !meta.is_file() {
+        return Err(format!("{path_str} is not a regular file"));
+    }
+    if meta.len() > MAX_SSH_CONFIG_BYTES {
+        return Err(format!(
+            "{path_str} exceeds the {MAX_SSH_CONFIG_BYTES}-byte import limit"
+        ));
+    }
+    let text = std::fs::read_to_string(&path)
+        .map_err(|error| format!("could not read {path_str}: {error}"))?;
+    Ok(SshLocalConfigSource::Found {
+        path: path_str,
+        text,
+    })
+}
+
+/// Narrow client-local reader for `~/.ssh/config` (never accepts a caller path and
+/// never exposes `$HOME/.ssh/**` or private keys to WebView fs capabilities).
+#[tauri::command]
+pub async fn ssh_read_local_config() -> Result<SshLocalConfigSource, String> {
+    tokio::task::spawn_blocking(|| read_local_ssh_config_in(dirs::home_dir().as_deref()))
+        .await
+        .map_err(|error| format!("SSH config read task failed: {error}"))?
+}
+
+fn ssh_exec_pool() -> &'static crate::ssh_exec::SshExecPool {
+    static POOL: std::sync::OnceLock<crate::ssh_exec::SshExecPool> = std::sync::OnceLock::new();
+    POOL.get_or_init(crate::ssh_exec::SshExecPool::new)
+}
+
+/// Execute one bounded remote command over a saved SSH profile for
+/// Zero-Deployment Lightweight SSH Workspaces (D1.2).
+#[tauri::command]
+pub async fn ssh_exec_command(
+    request: crate::ssh_exec::SshExecCommandRequest,
+) -> Result<crate::ssh_exec::SshExecCommandResult, String> {
+    let known_hosts = ssh_known_hosts_path();
+    ssh_exec_pool().execute(request, known_hosts).await
+}
+
+/// Probe whether the system OpenSSH (`ssh`) binary is installed on `PATH`
+/// for the opt-in Desktop OpenSSH transport (D1.3).
+#[tauri::command]
+pub async fn ssh_openssh_probe() -> crate::ssh_openssh::OpenSshProbe {
+    crate::ssh_openssh::probe_openssh().await
+}
+
 async fn ssh_forward_control<R: Runtime>(
     app: &AppHandle<R>,
     state: &TerminalHostBridgeState,
@@ -1253,5 +1328,41 @@ mod tests {
             configure,
             TerminalHostServiceAction::Configure { .. }
         ));
+    }
+
+    #[test]
+    fn read_local_ssh_config_handles_missing_home_absent_valid_and_oversized() {
+        assert_eq!(
+            read_local_ssh_config_in(None).unwrap(),
+            SshLocalConfigSource::Absent { path: None }
+        );
+
+        let dir = std::env::temp_dir().join(format!("cognia-ssh-cfg-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join(".ssh")).unwrap();
+
+        let expected = dir.join(".ssh").join("config").to_string_lossy().to_string();
+        assert_eq!(
+            read_local_ssh_config_in(Some(&dir)).unwrap(),
+            SshLocalConfigSource::Absent {
+                path: Some(expected.clone())
+            }
+        );
+
+        let config_path = dir.join(".ssh").join("config");
+        std::fs::write(&config_path, "Host prod\n  HostName 10.0.0.1\n").unwrap();
+        assert_eq!(
+            read_local_ssh_config_in(Some(&dir)).unwrap(),
+            SshLocalConfigSource::Found {
+                path: expected,
+                text: "Host prod\n  HostName 10.0.0.1\n".into(),
+            }
+        );
+
+        std::fs::write(&config_path, vec![b'a'; (MAX_SSH_CONFIG_BYTES + 1) as usize]).unwrap();
+        assert!(read_local_ssh_config_in(Some(&dir))
+            .unwrap_err()
+            .contains("import limit"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

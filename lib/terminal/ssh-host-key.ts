@@ -20,6 +20,88 @@ import { transport } from "@/lib/tauri"
 
 /** Must match `HOST_KEY_CHANGED_CODE` in `crates/cognia-terminal/src/ssh.rs`. */
 export const HOST_KEY_CHANGED_CODE = "ssh_host_key_changed"
+/** Must match `HOST_KEY_UNKNOWN_CODE` in `crates/cognia-terminal/src/ssh.rs`. */
+export const HOST_KEY_UNKNOWN_CODE = "ssh_host_key_unknown"
+/** Must match `KEYBOARD_INTERACTIVE_CODE` in `crates/cognia-terminal/src/ssh.rs`. */
+export const KEYBOARD_INTERACTIVE_CODE = "ssh_keyboard_interactive_required"
+
+export interface SshKeyboardInteractiveChallenge {
+  name: string
+  instructions: string
+  prompts: string[]
+}
+
+export function parseKeyboardInteractiveChallenge(
+  message: unknown
+): SshKeyboardInteractiveChallenge | null {
+  if (typeof message !== "string") return null
+  const marker = `${KEYBOARD_INTERACTIVE_CODE}:`
+  const start = message.indexOf(marker)
+  if (start < 0) return null
+  const payload = message.slice(start + marker.length).trim()
+  try {
+    const parsed = JSON.parse(payload) as Record<string, unknown>
+    if (
+      typeof parsed?.name === "string" &&
+      typeof parsed?.instructions === "string" &&
+      Array.isArray(parsed?.prompts) &&
+      parsed.prompts.every((p) => typeof p === "string")
+    ) {
+      return {
+        name: parsed.name,
+        instructions: parsed.instructions,
+        prompts: parsed.prompts,
+      }
+    }
+  } catch {
+    return null
+  }
+  return null
+}
+
+export interface SshHostKeyUnknown {
+  host: string
+  port: number
+  keyType: string
+  presentedFingerprint: string
+}
+
+function isHostKeyUnknown(value: unknown): value is SshHostKeyUnknown {
+  if (typeof value !== "object" || value === null) return false
+  const v = value as Record<string, unknown>
+  return (
+    typeof v.host === "string" &&
+    v.host.length > 0 &&
+    typeof v.port === "number" &&
+    Number.isInteger(v.port) &&
+    typeof v.keyType === "string" &&
+    v.keyType.length > 0 &&
+    typeof v.presentedFingerprint === "string" &&
+    v.presentedFingerprint.length > 0
+  )
+}
+
+/** Decode a pre-auth unknown-host-key refusal so the UI can prompt before sending credentials. */
+export function parseHostKeyUnknown(message: unknown): SshHostKeyUnknown | null {
+  if (typeof message !== "string") return null
+  const marker = `${HOST_KEY_UNKNOWN_CODE}:`
+  const start = message.indexOf(marker)
+  if (start < 0) return null
+  const payload = message.slice(start + marker.length).trim()
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(payload)
+  } catch {
+    return null
+  }
+  if (!isHostKeyUnknown(parsed)) return null
+  return {
+    host: parsed.host,
+    port: parsed.port,
+    keyType: parsed.keyType,
+    presentedFingerprint: parsed.presentedFingerprint,
+  }
+}
 
 export interface SshHostKeyChange {
   host: string

@@ -974,6 +974,45 @@ impl TerminalHost {
         Ok(())
     }
 
+    /// Atomically replace only the Host's synchronized SSH profiles without
+    /// disturbing local shell launch profiles (e.g. `default` on headless Hosts).
+    pub fn replace_synchronized_ssh_profiles(
+        &self,
+        connection_id: &str,
+        ssh_profiles: HashMap<String, SshSpawnRequest>,
+    ) -> Result<(), HostError> {
+        let connection = parse_connection_id(connection_id)?;
+        let identity = self.identity(connection)?;
+        if !identity.local {
+            return Err(HostError::PermissionDenied);
+        }
+        if ssh_profiles
+            .keys()
+            .any(|profile_id| profile_id.trim().is_empty())
+        {
+            return Err(HostError::InvalidRequest("profileId is required".into()));
+        }
+        for (profile_id, request) in &ssh_profiles {
+            request.validate().map_err(HostError::InvalidRequest)?;
+            if request.profile_id != *profile_id {
+                return Err(HostError::InvalidRequest(
+                    "SSH profile identifier does not match its request".into(),
+                ));
+            }
+        }
+        let mut state = self.inner.state.lock();
+        if ssh_profiles
+            .keys()
+            .any(|profile_id| state.profiles.contains_key(profile_id))
+        {
+            return Err(HostError::InvalidRequest(
+                "terminal and SSH profile identifiers must be unique".into(),
+            ));
+        }
+        state.ssh_profiles = ssh_profiles;
+        Ok(())
+    }
+
     /// Replace the profile set owned by one paired device.
     ///
     /// Local connections only, and the device is named by the caller rather
@@ -2297,6 +2336,33 @@ impl TerminalHost {
         Ok(bytes)
     }
 
+    /// Create an empty file or truncate an existing file to zero bytes for a
+    /// fresh upload (G3).
+    pub async fn sftp_truncate_or_create(
+        &self,
+        actor: &ClientIdentity,
+        profile_id: &str,
+        path: &str,
+        known_hosts_path: &Path,
+    ) -> Result<(), SftpError> {
+        let (request, pooled) = self.sftp_preamble(profile_id)?;
+        self.inner
+            .sftp
+            .truncate_or_create(
+                SftpCall {
+                    request: &request,
+                    known_hosts_path,
+                },
+                path,
+            )
+            .await?;
+        if !pooled {
+            self.record_sftp_connection(actor, profile_id, &request);
+        }
+        self.record_sftp_mutation(actor, profile_id, "write", path);
+        Ok(())
+    }
+
     /// Append `bytes` at `offset`, answering with the host's new write head.
     ///
     /// The answer is the resume point a client records. It is the host's
@@ -2403,6 +2469,9 @@ fn narrow_ssh_request_for(
     request.project_id = None;
     request.local_forwards.clear();
     request.remote_forwards.clear();
+    request.dynamic_forwards.clear();
+    request.transport = crate::ssh::SshTransportKind::Russh;
+    request.otp_code = None;
     request
 }
 
@@ -2880,6 +2949,13 @@ mod tests {
             jump_chain: Vec::new(),
             local_forwards: Vec::new(),
             remote_forwards: Vec::new(),
+            dynamic_forwards: Vec::new(),
+            proxy_command: None,
+            transport: crate::ssh::SshTransportKind::Russh,
+            otp_code: None,
+            host_key_trust_policy: crate::ssh::HostKeyTrustPolicy::AutoLearn,
+            accept_host_key_fingerprint: None,
+            enable_shell_integration: false,
         }
     }
 

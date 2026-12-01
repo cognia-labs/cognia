@@ -199,6 +199,12 @@ enum SftpControlPayload {
         on_behalf_of_device: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
+    TruncateOrCreate {
+        profile_id: String,
+        path: String,
+        on_behalf_of_device: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
     WriteChunk {
         profile_id: String,
         path: String,
@@ -506,7 +512,7 @@ async fn dispatch_command(
                         )?;
                     }
                     None => {
-                        if payload.profiles.is_some() || payload.ssh_profiles.is_some() {
+                        if payload.profiles.is_some() {
                             host.replace_synchronized_profiles(
                                 connection_id,
                                 payload
@@ -518,6 +524,14 @@ async fn dispatch_command(
                                 payload
                                     .ssh_profiles
                                     .unwrap_or_default()
+                                    .into_iter()
+                                    .map(|profile| (profile.profile_id, profile.request))
+                                    .collect::<HashMap<_, _>>(),
+                            )?;
+                        } else if let Some(ssh_profiles) = payload.ssh_profiles {
+                            host.replace_synchronized_ssh_profiles(
+                                connection_id,
+                                ssh_profiles
                                     .into_iter()
                                     .map(|profile| (profile.profile_id, profile.request))
                                     .collect::<HashMap<_, _>>(),
@@ -813,6 +827,10 @@ async fn sftp_command(
             on_behalf_of_device,
             ..
         }
+        | SftpControlPayload::TruncateOrCreate {
+            on_behalf_of_device,
+            ..
+        }
         | SftpControlPayload::WriteChunk {
             on_behalf_of_device,
             ..
@@ -888,6 +906,12 @@ async fn sftp_command(
                 eof: bytes.len() < length,
                 data: B64.encode(&bytes),
             }),
+        SftpControlPayload::TruncateOrCreate {
+            profile_id, path, ..
+        } => host
+            .sftp_truncate_or_create(&actor, &profile_id, &path, known_hosts_path)
+            .await
+            .map(|()| SftpSnapshotPayload::Ok),
         SftpControlPayload::WriteChunk {
             profile_id,
             path,
@@ -1079,6 +1103,13 @@ mod tests {
             jump_chain: Vec::new(),
             local_forwards: Vec::new(),
             remote_forwards: Vec::new(),
+            dynamic_forwards: Vec::new(),
+            proxy_command: None,
+            transport: crate::ssh::SshTransportKind::Russh,
+            otp_code: None,
+            host_key_trust_policy: crate::ssh::HostKeyTrustPolicy::AutoLearn,
+            accept_host_key_fingerprint: None,
+            enable_shell_integration: false,
         }
     }
 

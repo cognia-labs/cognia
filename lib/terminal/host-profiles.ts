@@ -20,7 +20,7 @@
  * erase pending agent profiles — T01, T02, T05, T13, T14).
  */
 
-import { transport } from "@/lib/tauri"
+import { isTauri, localTransport, transport } from "@/lib/tauri"
 import type { Transport } from "@/lib/tauri/transport-types"
 
 import { getObservedTerminalHostId } from "./host-capabilities"
@@ -33,7 +33,7 @@ import {
 import { selectTerminalTransportChain } from "./pick-transport"
 import { profileToSpawnFields, type TerminalProfile } from "./profiles"
 import { buildSynchronizedConnectRequest } from "./ssh-forwarding"
-import { type SshConnectRequest, type SshHostProfile } from "./ssh-profiles"
+import { isLocalSshHostScope, type SshConnectRequest, type SshHostProfile } from "./ssh-profiles"
 import type { SpawnRequest } from "./types"
 
 export const ADHOC_PROFILE_ID = "__adhoc"
@@ -125,7 +125,7 @@ export function buildSynchronizedTerminalProfiles(
 export function buildSynchronizedSshProfiles(
   profiles: SshHostProfile[] | undefined
 ): SynchronizedSshProfile[] {
-  const all = profiles ?? []
+  const all = (profiles ?? []).filter((profile) => isLocalSshHostScope(profile.hostScope))
   return all.flatMap((profile) => {
     const request = buildSynchronizedConnectRequest(profile, all)
     return request ? [{ profileId: profile.id, request }] : []
@@ -213,7 +213,7 @@ export async function syncTerminalHostProfiles(
         request: sanitizeWireSpawnRequest(profile.request),
       })
     }
-    const invoke = call ?? transport.call.bind(transport)
+    const invoke = call ?? (localTransport ?? transport).call.bind(localTransport ?? transport)
     await invoke("terminal_host_service", {
       action: {
         kind: "syncProfiles",
@@ -224,8 +224,29 @@ export async function syncTerminalHostProfiles(
     return
   }
 
+  // When desktop is driving a remote Cognia Host, local-scoped SSH profiles
+  // still live in this desktop's TerminalHost (used by local SFTP & paired
+  // clients). Sync them to desktop's localTransport in parallel with the remote
+  // terminal profile sync so editing SSH hosts never leaves local SFTP stale.
+  const desktopLocalSshSync =
+    !defaults.targetTransport &&
+    defaults.sshProfiles !== undefined &&
+    typeof isTauri === "function" &&
+    isTauri()
+      ? (call ?? (localTransport ?? transport).call.bind(localTransport ?? transport))(
+          "terminal_host_service",
+          {
+            action: {
+              kind: "syncProfiles",
+              profiles: buildSynchronizedTerminalProfiles(profiles, defaults),
+              sshProfiles: buildSynchronizedSshProfiles(defaults.sshProfiles),
+            },
+          }
+        )
+      : null
+
   const targetKey = defaults.targetKey ?? (await resolveDefaultRemoteTargetKey())
-  await enqueueTargetSync(targetKey, async () => {
+  const remoteSync = enqueueTargetSync(targetKey, async () => {
     const synchronized = buildSynchronizedTerminalProfiles(profiles, defaults)
     const extras = collectTargetExtras(targetKey, defaults.transientProfiles)
     for (const profile of extras) {
@@ -259,6 +280,7 @@ export async function syncTerminalHostProfiles(
     const caller = defaults.targetTransport ?? transport
     await caller.call("terminal_host_sync_profiles", { profiles: remote })
   })
+  await Promise.all([remoteSync, desktopLocalSshSync].filter(Boolean))
 }
 
 function computeSettingsRevision(terminal: SettingsSnapshot["terminal"]): string {

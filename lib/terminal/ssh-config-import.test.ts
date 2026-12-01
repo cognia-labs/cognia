@@ -38,15 +38,28 @@ Host prod
     })
   })
 
-  it("accepts the key=value spelling and strips quotes and comments", () => {
+  it("accepts key=value and key = value spellings and strips quotes and comments", () => {
     const { entries } = parseSshConfig(`
 # a comment
 Host prod
   HostName=server.example.com
-  User="deploy user"
+  User = "deploy user"
+  Port = 2222
 `)
     expect(entries[0].hostName).toBe("server.example.com")
     expect(entries[0].user).toBe("deploy user")
+    expect(entries[0].port).toBe(2222)
+  })
+
+  it("materializes every alias when a multi-host block has no shared HostName", () => {
+    const { entries } = parseSshConfig(`
+Host web1 web2
+  User deploy
+  Port 2202
+`)
+    expect(entries.map((entry) => entry.aliases)).toEqual([["web1"], ["web2"]])
+    expect(entries[0]).toMatchObject({ user: "deploy", port: 2202 })
+    expect(entries[1]).toMatchObject({ user: "deploy", port: 2202 })
   })
 
   it("keeps the first IdentityFile because this app holds exactly one", () => {
@@ -143,12 +156,28 @@ Match host bastion
     expect(notices).toContainEqual({ kind: "include", line: 1, subject: "~/.ssh/config.d/*" })
   })
 
-  it("reports ProxyCommand, which has no equivalent here", () => {
-    const { notices } = parseSshConfig(`
+  it("imports ProxyCommand and DynamicForward while still flagging ProxyCommand for review", () => {
+    const { entries, notices } = parseSshConfig(`
 Host prod
+  HostName prod.internal
+  User deploy
   ProxyCommand ssh gateway -W %h:%p
+  DynamicForward 0.0.0.0:1080
 `)
-    expect(notices).toContainEqual({ kind: "proxyCommand", line: 3, subject: "prod" })
+    expect(notices).toContainEqual({ kind: "proxyCommand", line: 5, subject: "prod" })
+    expect(entries[0].proxyCommand).toBe("ssh gateway -W %h:%p")
+    expect(entries[0].dynamicForwards).toEqual([{ bindAddress: "0.0.0.0", localPort: 1080 }])
+    const applied = apply(`
+Host prod
+  HostName prod.internal
+  User deploy
+  ProxyCommand ssh gateway -W %h:%p
+  DynamicForward 0.0.0.0:1080
+`)
+    expect(applied.profiles[0]).toMatchObject({
+      proxyCommand: "ssh gateway -W %h:%p",
+      dynamicForwards: [{ id: "dfwd-1", localPort: 1080, enabled: true }],
+    })
   })
 
   it("notes an alias with no HostName without refusing it", () => {
@@ -335,6 +364,37 @@ Host prod
     expect(prod?.jumpKey).toBe(inner?.key)
   })
 
+  it("resolves ProxyJump user@alias:port against the aliased Host block instead of literal alias", () => {
+    const { entries } = plan(`
+Host bastion
+  HostName 10.0.0.1
+  User ops
+  IdentityFile ~/.ssh/id_ed25519
+Host app
+  HostName 10.0.0.2
+  ProxyJump admin@bastion:2222
+`)
+    const app = entries.find((entry) => entry.name === "app")
+    const jump = entries.find((entry) => entry.key === app?.jumpKey)
+    expect(jump).toMatchObject({
+      synthesized: true,
+      host: "10.0.0.1",
+      username: "admin",
+      port: 2222,
+      privateKeyPath: "~/.ssh/id_ed25519",
+    })
+  })
+
+  it("warns when IdentityFile looks like a file-based RSA key", () => {
+    const { entries } = plan(`
+Host legacy
+  HostName 10.0.0.5
+  User ops
+  IdentityFile ~/.ssh/id_rsa
+`)
+    expect(entries[0]?.adjustments).toContain("rsaKeyMayRequireAgentOrOpenSsh")
+  })
+
   it("defaults a synthesized bastion that already exists to skip", () => {
     // The user has already configured that machine here; a hop invented from
     // a ProxyJump line should not overwrite their work.
@@ -367,45 +427,56 @@ describe("applySshConfigImport", () => {
     expect(result.profiles.find((p) => p.name === "prod")).toMatchObject({
       host: "server.example",
       username: "deploy",
-      authMethod: "password",
+      authMethod: "agent",
       jumpHostId: null,
     })
   })
 
-  it("picks key auth when the config named a key, password otherwise", () => {
+  it("picks key auth when the config named a key, and agent otherwise", () => {
     const withKey = apply("Host prod\n  IdentityFile ~/.ssh/id_ed25519\n")
     expect(withKey.profiles[0]).toMatchObject({
       authMethod: "privateKey",
       privateKeyPath: "~/.ssh/id_ed25519",
     })
     const withoutKey = apply("Host prod\n  HostName s.example\n")
-    expect(withoutKey.profiles[0].authMethod).toBe("password")
+    expect(withoutKey.profiles[0].authMethod).toBe("agent")
     expect(withoutKey.profiles[0].privateKeyPath).toBeUndefined()
   })
 
-  it("keeps the keyring reference when replacing a saved profile", () => {
-    // `~/.ssh/config` has never held a secret, so an import must not orphan the
-    // one already in the keyring under this profile's id.
+  it("keeps the keyring reference only when endpoint identity is unchanged", () => {
     const existing: SshHostProfile[] = [
       {
         id: "ssh-1",
         name: "prod",
-        host: "old.example",
+        host: "same.example",
         port: 22,
-        username: "old",
+        username: "deploy",
         authMethod: "password",
         credentialRef: "ssh-1",
       },
     ]
-    const result = apply("Host prod\n  HostName new.example\n  User deploy\n", existing)
-    expect(result.replaced).toBe(1)
-    expect(result.profiles).toHaveLength(1)
-    expect(result.profiles[0]).toMatchObject({
+    const sameTarget = apply(
+      "Host prod\n  HostName same.example\n  User deploy\n  LocalForward 8080 db:5432\n",
+      existing
+    )
+    expect(sameTarget.replaced).toBe(1)
+    expect(sameTarget.profiles[0]).toMatchObject({
+      id: "ssh-1",
+      host: "same.example",
+      username: "deploy",
+      authMethod: "password",
+      credentialRef: "ssh-1",
+    })
+
+    const changedHost = apply("Host prod\n  HostName new.example\n  User deploy\n", existing)
+    expect(changedHost.replaced).toBe(1)
+    expect(changedHost.profiles[0]).toMatchObject({
       id: "ssh-1",
       host: "new.example",
       username: "deploy",
-      credentialRef: "ssh-1",
+      authMethod: "agent",
     })
+    expect(changedHost.profiles[0]?.credentialRef).toBeUndefined()
   })
 
   it("leaves a skipped entry exactly as it was", () => {
@@ -521,5 +592,24 @@ describe("readSshConfigFile", () => {
         },
       })
     ).rejects.toThrow("permission denied")
+  })
+
+  it("uses the narrow native reader when injected and returns absent off desktop", async () => {
+    const readNative = jest.fn(async () => ({
+      kind: "found" as const,
+      path: "/Users/dev/.ssh/config",
+      text: "Host box\n",
+    }))
+    await expect(readSshConfigFile({ readNative })).resolves.toEqual({
+      kind: "found",
+      path: "/Users/dev/.ssh/config",
+      text: "Host box\n",
+    })
+    expect(readNative).toHaveBeenCalledTimes(1)
+
+    await expect(readSshConfigFile({ isDesktop: () => false })).resolves.toEqual({
+      kind: "absent",
+      path: null,
+    })
   })
 })

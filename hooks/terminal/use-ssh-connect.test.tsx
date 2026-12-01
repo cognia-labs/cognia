@@ -50,15 +50,20 @@ jest.mock("@/stores/terminal/terminal-store", () => ({
 }))
 
 // eslint-disable-next-line no-var -- same hoisting rule.
-var hostKeyOptions: { onForgotten?: (change: unknown) => void } = {}
+var hostKeyOptions: {
+  onForgotten?: (change: { presentedFingerprint?: string }) => void
+  onAcceptedUnknown?: (unknown: { presentedFingerprint: string }) => void
+} = {}
 // eslint-disable-next-line no-var -- same hoisting rule.
 var capture = jest.fn(
-  (message: unknown) => typeof message === "string" && message.startsWith("ssh_host_key_changed:")
+  (message: unknown) =>
+    typeof message === "string" &&
+    (message.startsWith("ssh_host_key_changed:") || message.startsWith("ssh_host_key_unknown:"))
 )
 jest.mock("@/hooks/terminal/use-ssh-host-key-change", () => ({
-  useSshHostKeyChange: (options: { onForgotten?: (change: unknown) => void }) => {
+  useSshHostKeyChange: (options: typeof hostKeyOptions) => {
     hostKeyOptions = options
-    return { capture, dialog: null, change: null }
+    return { capture, dialog: null, change: null, unknown: null }
   },
 }))
 
@@ -226,9 +231,31 @@ it("hands a changed host key to the dialog and retries once it is re-trusted", a
   expect(connectSsh).toHaveBeenCalledTimes(1)
 
   await act(async () => {
-    hostKeyOptions.onForgotten?.({})
+    hostKeyOptions.onForgotten?.({ presentedFingerprint: "SHA256:rebuilt" })
   })
   expect(connectSsh).toHaveBeenCalledTimes(2)
+  expect(connectSsh).toHaveBeenLastCalledWith(
+    expect.objectContaining({ acceptHostKeyFingerprint: "SHA256:rebuilt" })
+  )
+  expect(toastSuccess).toHaveBeenCalled()
+})
+
+it("hands a pre-auth unknown host key to the dialog and retries with the approved fingerprint", async () => {
+  connectSsh.mockResolvedValueOnce({ kind: "error", message: "ssh_host_key_unknown:{}" })
+  const { result } = renderHook(() => useSshConnect())
+  await act(async () => {
+    await result.current.connect({ hostId: "ssh-1" })
+  })
+  expect(toastError).not.toHaveBeenCalled()
+  expect(connectSsh).toHaveBeenCalledTimes(1)
+
+  await act(async () => {
+    hostKeyOptions.onAcceptedUnknown?.({ presentedFingerprint: "SHA256:first-seen" })
+  })
+  expect(connectSsh).toHaveBeenCalledTimes(2)
+  expect(connectSsh).toHaveBeenLastCalledWith(
+    expect.objectContaining({ acceptHostKeyFingerprint: "SHA256:first-seen" })
+  )
   expect(toastSuccess).toHaveBeenCalled()
 })
 

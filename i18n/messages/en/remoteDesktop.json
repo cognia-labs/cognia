@@ -122,7 +122,8 @@
     "unmanagedNote": "Clients that connect to this server directly are not governed by Cognia.",
     "hostLabel": "Through {host}",
     "needsHost": "This link names a remote desktop on a desktop's own Host. Open it from that Host in Devices.",
-    "remoteHost": "On a paired Host"
+    "remoteHost": "On a paired Host",
+    "relayDegradedBanner": "Connected via Signaling Relay fallback (capped frame rate and byte budget). Configure Cloudflared, Microsoft Dev Tunnels, or Tailscale for full-framerate Remote Desktop."
   },
   "console": {
     "providerManaged": "Permissions managed by the provider",

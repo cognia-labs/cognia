@@ -54,11 +54,23 @@ pub struct RemoteForward {
     pub enabled: bool,
 }
 
+/// A dynamic SOCKS5 forward (`-D`): this machine listens on `127.0.0.1` and
+/// opens a `direct-tcpip` channel per SOCKS5 `CONNECT` destination (D1.3).
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DynamicForward {
+    pub id: String,
+    pub local_port: u16,
+    #[serde(default)]
+    pub enabled: bool,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum ForwardDirection {
     Local,
     Remote,
+    Dynamic,
 }
 
 /// What a rule is doing right now, as opposed to what it was asked to do.
@@ -161,6 +173,32 @@ pub fn validate_remote_forwards(rules: &[RemoteForward]) -> Result<(), String> {
     Ok(())
 }
 
+pub fn validate_dynamic_forwards(
+    rules: &[DynamicForward],
+    local_rules: &[LocalForward],
+) -> Result<(), String> {
+    let mut seen: Vec<u16> = local_rules.iter().map(|r| r.local_port).collect();
+    for rule in rules {
+        if rule.id.trim().is_empty() {
+            return Err("SSH dynamic forward is missing an identifier".into());
+        }
+        if !valid_port(rule.local_port) {
+            return Err(format!(
+                "SSH dynamic forward {} has an invalid port",
+                rule.id
+            ));
+        }
+        if seen.contains(&rule.local_port) {
+            return Err(format!(
+                "SSH local port {} is claimed by more than one forward",
+                rule.local_port
+            ));
+        }
+        seen.push(rule.local_port);
+    }
+    Ok(())
+}
+
 pub fn describe_local_forward(rule: &LocalForward) -> String {
     format!(
         "{FORWARD_BIND_ADDRESS}:{} \u{2192} {}:{}",
@@ -173,6 +211,10 @@ pub fn describe_remote_forward(rule: &RemoteForward) -> String {
         "remote {FORWARD_BIND_ADDRESS}:{} \u{2192} {}:{}",
         rule.remote_port, rule.local_host, rule.local_port
     )
+}
+
+pub fn describe_dynamic_forward(rule: &DynamicForward) -> String {
+    format!("{FORWARD_BIND_ADDRESS}:{} (SOCKS5)", rule.local_port)
 }
 
 #[derive(Debug, Clone)]
@@ -209,6 +251,9 @@ struct RegistryState {
     /// Remote listening port to the rule that claims it, for the inbound
     /// `forwarded-tcpip` callback which knows nothing but the port.
     remote_targets: HashMap<u16, RemoteForward>,
+    /// Per-rule cancellation watch: sending `true` tears down all active and
+    /// queued connections for that rule immediately when disabled or stopped.
+    rule_cancels: HashMap<String, watch::Sender<bool>>,
 }
 
 /// The live view of a session's forwards, shared between the supervisor task,
@@ -228,8 +273,18 @@ pub struct ForwardRegistry {
 
 impl ForwardRegistry {
     pub fn new(local: &[LocalForward], remote: &[RemoteForward]) -> Self {
-        let mut rules: Vec<RuleRuntime> = Vec::with_capacity(local.len() + remote.len());
+        Self::new_with_dynamic(local, remote, &[])
+    }
+
+    pub fn new_with_dynamic(
+        local: &[LocalForward],
+        remote: &[RemoteForward],
+        dynamic: &[DynamicForward],
+    ) -> Self {
+        let mut rules: Vec<RuleRuntime> =
+            Vec::with_capacity(local.len() + remote.len() + dynamic.len());
         let mut remote_targets = HashMap::new();
+        let mut rule_cancels = HashMap::new();
         for rule in local {
             rules.push(RuleRuntime {
                 id: rule.id.clone(),
@@ -245,6 +300,7 @@ impl ForwardRegistry {
                 queued: 0,
                 error: None,
             });
+            rule_cancels.insert(rule.id.clone(), watch::channel(!rule.enabled).0);
         }
         for rule in remote {
             rules.push(RuleRuntime {
@@ -262,11 +318,30 @@ impl ForwardRegistry {
                 error: None,
             });
             remote_targets.insert(rule.remote_port, rule.clone());
+            rule_cancels.insert(rule.id.clone(), watch::channel(!rule.enabled).0);
+        }
+        for rule in dynamic {
+            rules.push(RuleRuntime {
+                id: rule.id.clone(),
+                direction: ForwardDirection::Dynamic,
+                summary: describe_dynamic_forward(rule),
+                enabled: rule.enabled,
+                state: if rule.enabled {
+                    ForwardRunState::Starting
+                } else {
+                    ForwardRunState::Stopped
+                },
+                active: 0,
+                queued: 0,
+                error: None,
+            });
+            rule_cancels.insert(rule.id.clone(), watch::channel(!rule.enabled).0);
         }
         Self {
             state: StdMutex::new(RegistryState {
                 rules,
                 remote_targets,
+                rule_cancels,
             }),
             control: watch::channel(0).0,
         }
@@ -315,9 +390,36 @@ impl ForwardRegistry {
                 rule.queued = 0;
                 ForwardRunState::Stopped
             };
+            if enabled {
+                state
+                    .rule_cancels
+                    .insert(id.to_string(), watch::channel(false).0);
+            } else if let Some(cancel) = state.rule_cancels.get(id) {
+                let _ = cancel.send(true);
+            }
         }
         self.control.send_modify(|generation| *generation += 1);
         Ok(())
+    }
+
+    /// Watch receiver that flips to `true` when rule `id` is disabled or the
+    /// whole session shuts down. Active and queued forward tasks select on this
+    /// so disabling a forward terminates live tunnels immediately.
+    pub fn rule_cancel_receiver(&self, id: &str) -> watch::Receiver<bool> {
+        let state = self.lock();
+        state
+            .rule_cancels
+            .get(id)
+            .map(watch::Sender::subscribe)
+            .unwrap_or_else(|| watch::channel(true).1)
+    }
+
+    /// Cancel every rule's active/queued connection tasks (called on session end).
+    pub fn cancel_all(&self) {
+        let state = self.lock();
+        for cancel in state.rule_cancels.values() {
+            let _ = cancel.send(true);
+        }
     }
 
     pub fn enabled_ids(&self, direction: ForwardDirection) -> Vec<String> {

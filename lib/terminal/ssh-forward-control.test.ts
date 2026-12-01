@@ -1,6 +1,8 @@
 const call = jest.fn(async (..._args: unknown[]): Promise<unknown> => [])
+const localCall = jest.fn(async (...args: unknown[]): Promise<unknown> => call(...args))
 jest.mock("@/lib/tauri", () => ({
   transport: { call: (...args: unknown[]) => call(...args) },
+  localTransport: { call: (...args: unknown[]) => localCall(...args) },
   isTauri: () => true,
   isCapacitor: () => false,
 }))
@@ -42,7 +44,9 @@ function row(overrides: Partial<SshForwardStatus> = {}): SshForwardStatus {
 
 beforeEach(() => {
   call.mockClear()
+  localCall.mockClear()
   call.mockResolvedValue([])
+  localCall.mockImplementation(async (...args: unknown[]) => call(...args))
   remoteHostActive = false
   __resetHostCapabilitiesForTests()
 })
@@ -174,5 +178,30 @@ describe("the remote path", () => {
     expect(canControlSshForwards()).toBe(true)
     remoteHostActive = true
     expect(canControlSshForwards()).toBe(false)
+  })
+
+  it("allows reading and toggling forwards for locally-dialed SSH tabs while driving a remote Host", async () => {
+    remoteHostActive = true
+    localCall.mockReset()
+    localCall.mockResolvedValue([row({ enabled: false, state: "stopped" })])
+    registerLiveSession({
+      id: "session-1",
+      isLocalSshSession: true,
+      onInfo: undefined,
+    } as unknown as Parameters<typeof registerLiveSession>[0])
+
+    expect(canControlSshForwards(undefined, "session-1")).toBe(true)
+    await expect(readSshForwardStatus("session-1")).resolves.toEqual([
+      row({ enabled: false, state: "stopped" }),
+    ])
+    expect(localCall).toHaveBeenCalledWith("ssh_terminal_forward_status", { id: "session-1" })
+    expect(call).not.toHaveBeenCalled()
+
+    await setSshForwardEnabled("session-1", "lfwd-1", false)
+    expect(localCall).toHaveBeenCalledWith("ssh_terminal_set_forward_enabled", {
+      id: "session-1",
+      forwardId: "lfwd-1",
+      enabled: false,
+    })
   })
 })

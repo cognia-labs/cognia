@@ -586,4 +586,27 @@ describe("terminal host profile synchronization", () => {
     await ensureTerminalHostProfilesSynced({ targetKey: "host-b", call: call as never })
     expect(call).toHaveBeenCalledTimes(3)
   })
+
+  it("keeps local-scoped SSH profiles synced and filters out remote-scoped ones", () => {
+    const built = buildSynchronizedSshProfiles([
+      {
+        id: "ssh-1",
+        name: "Local Box",
+        host: "10.0.0.1",
+        port: 22,
+        username: "ops",
+        authMethod: "agent",
+      },
+      {
+        id: "ssh-2",
+        name: "Remote Host Box",
+        host: "10.0.0.2",
+        port: 22,
+        username: "ops",
+        authMethod: "agent",
+        hostScope: "remote-host-1",
+      },
+    ])
+    expect(built.map((entry) => entry.profileId)).toEqual(["ssh-1"])
+  })
 })

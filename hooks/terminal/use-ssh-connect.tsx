@@ -36,6 +36,18 @@ import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
 import { useSshHostKeyChange } from "@/hooks/terminal/use-ssh-host-key-change"
 import { readSavedSshHosts } from "@/lib/terminal/saved-ssh-hosts"
 import { killFromDock } from "@/lib/terminal/spawn-orchestrator"
@@ -45,6 +57,10 @@ import {
   SSH_PROFILE_NOT_ON_HOST,
   type SshConnectOutcome,
 } from "@/lib/terminal/ssh-connect"
+import {
+  parseKeyboardInteractiveChallenge,
+  type SshKeyboardInteractiveChallenge,
+} from "@/lib/terminal/ssh-host-key"
 import type { SshHostProfile } from "@/lib/terminal/ssh-profiles"
 import { sshHostSettingsHref } from "@/lib/terminal/terminal-settings-link"
 import { useTerminalStore } from "@/stores/terminal/terminal-store"
@@ -66,6 +82,10 @@ export interface SshConnectInput {
   projectId?: string
   rows?: number
   cols?: number
+  /** Exact SHA-256 fingerprint explicitly approved by the user for pre-auth first-time trust. */
+  acceptHostKeyFingerprint?: string
+  /** Optional one-time 2FA/OTP response for keyboard-interactive retries. */
+  otpCode?: string
   /**
    * Restart semantics: once the new connection is up, close this session. The
    * old tab is closed only after the new one exists, so a refused reconnect (a
@@ -103,13 +123,36 @@ export function useSshConnect(options: UseSshConnectOptions = {}): UseSshConnect
   const router = useRouter()
   const { onFailure, revealDock = true, onConnected, connectImpl = connectSshFromDock } = options
   const [pendingHostId, setPendingHostId] = useState<string | null>(null)
+  const [otpChallenge, setOtpChallenge] = useState<{
+    host: string
+    port: number
+    challenge: SshKeyboardInteractiveChallenge
+  } | null>(null)
+  const [otpValue, setOtpValue] = useState("")
   const lastInput = useRef<SshConnectInput | null>(null)
   const retryRef = useRef<((input: SshConnectInput) => Promise<unknown>) | null>(null)
 
   const hostKeyGuard = useSshHostKeyChange({
-    onForgotten: () => {
+    onForgotten: (forgotten) => {
       const input = lastInput.current
-      if (input && retryRef.current) void retryRef.current(input)
+      if (input && retryRef.current) {
+        // After forgetting the previous key, pass the presented fingerprint so
+        // the strict pre-auth check does not prompt a second time for the key
+        // the user just inspected and chose to trust.
+        void retryRef.current({
+          ...input,
+          acceptHostKeyFingerprint: forgotten.presentedFingerprint,
+        })
+      }
+    },
+    onAcceptedUnknown: (unknown) => {
+      const input = lastInput.current
+      if (input && retryRef.current) {
+        void retryRef.current({
+          ...input,
+          acceptHostKeyFingerprint: unknown.presentedFingerprint,
+        })
+      }
     },
   })
   const { capture } = hostKeyGuard
@@ -170,6 +213,10 @@ export function useSshConnect(options: UseSshConnectOptions = {}): UseSshConnect
           rows: input.rows ?? DEFAULT_ROWS,
           cols: input.cols ?? DEFAULT_COLS,
           projectId: input.projectId,
+          ...(input.acceptHostKeyFingerprint
+            ? { acceptHostKeyFingerprint: input.acceptHostKeyFingerprint }
+            : {}),
+          ...(input.otpCode ? { otpCode: input.otpCode } : {}),
           // Read at call time: subscribing the whole store here would re-render
           // every consumer on each keystroke in any terminal.
           store: useTerminalStore.getState(),
@@ -184,6 +231,12 @@ export function useSshConnect(options: UseSshConnectOptions = {}): UseSshConnect
         // A changed server key is refused before anything else can happen, and
         // it is the one failure the user must adjudicate rather than retry.
         if (capture(outcome.message)) return outcome
+        const challenge = parseKeyboardInteractiveChallenge(outcome.message)
+        if (challenge) {
+          setOtpValue("")
+          setOtpChallenge({ host: profile.host, port: profile.port, challenge })
+          return outcome
+        }
         if (outcome.message.startsWith(`${SSH_PROFILE_NOT_ON_HOST}:`)) {
           fail(t("notOnHost", { name: outcome.message.slice(SSH_PROFILE_NOT_ON_HOST.length + 1) }))
           return outcome
@@ -242,7 +295,83 @@ export function useSshConnect(options: UseSshConnectOptions = {}): UseSshConnect
     retryRef.current = connect
   }, [connect])
 
-  return { connect, pendingHostId, dialog: hostKeyGuard.dialog }
+  const submitOtp = useCallback(() => {
+    const input = lastInput.current
+    const code = otpValue
+    setOtpChallenge(null)
+    setOtpValue("")
+    if (input && retryRef.current && code.trim().length > 0) {
+      void retryRef.current({ ...input, otpCode: code })
+    }
+  }, [otpValue])
+
+  const otpDialog = otpChallenge ? (
+    <AlertDialog
+      open
+      onOpenChange={(open) => {
+        if (!open) {
+          setOtpChallenge(null)
+          setOtpValue("")
+        }
+      }}
+    >
+      <AlertDialogContent data-testid="ssh-otp-dialog">
+        <AlertDialogHeader>
+          <AlertDialogTitle>{t("otp.title")}</AlertDialogTitle>
+          <AlertDialogDescription>
+            {t("otp.body", { host: otpChallenge.host, port: otpChallenge.port })}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <div className="space-y-2 py-1">
+          {otpChallenge.challenge.instructions ? (
+            <p className="text-xs text-muted-foreground">{otpChallenge.challenge.instructions}</p>
+          ) : null}
+          <Label htmlFor="ssh-otp-input" className="text-xs">
+            {otpChallenge.challenge.prompts[0]?.trim() || t("otp.promptLabel")}
+          </Label>
+          <Input
+            id="ssh-otp-input"
+            type="password"
+            autoComplete="one-time-code"
+            value={otpValue}
+            onChange={(event) => setOtpValue(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault()
+                submitOtp()
+              }
+            }}
+            placeholder={t("otp.placeholder")}
+            data-testid="ssh-otp-input"
+          />
+        </div>
+        <AlertDialogFooter>
+          <AlertDialogCancel>{t("otp.cancel")}</AlertDialogCancel>
+          <AlertDialogAction
+            onClick={(event) => {
+              event.preventDefault()
+              submitOtp()
+            }}
+            disabled={otpValue.trim().length === 0}
+            data-testid="ssh-otp-submit"
+          >
+            {t("otp.submit")}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  ) : null
+
+  return {
+    connect,
+    pendingHostId,
+    dialog: (
+      <>
+        {hostKeyGuard.dialog}
+        {otpDialog}
+      </>
+    ),
+  }
 }
 
 /** The field `buildForwardedConnectRequest` named, or `profile` when unknown. */
@@ -263,6 +392,8 @@ const INVALID_FIELDS = [
   "jumpChain",
   "localForward",
   "remoteForward",
+  "dynamicForward",
+  "proxyCommand",
 ] as const
 
 type InvalidField = (typeof INVALID_FIELDS)[number]

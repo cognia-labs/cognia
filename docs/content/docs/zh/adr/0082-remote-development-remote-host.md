@@ -105,3 +105,10 @@ description: 桌面外向传输路由、远程主机注册表,以及会话级「
 **5. 连接只有一条路径，切换只有一条路径。** `useSshConnect`（`hooks/terminal/use-ssh-connect.tsx`）是唯一的连接流程，由设置编辑器、终端面板、设备控制台和手机端共同挂载：在拨号前拒绝未保存密码的目标**或跳板机**以及无法解析的跳板链，并附带打开对应配置进行修复的操作；主机密钥变更被重新信任后自动重试；所有标记都会被翻译。SSH 标签页的“重启”改为从已保存配置重新连接（`restartFromDock` 拒绝非本地 PTY 的行，而不再把 `ssh user@host` 当作本地命令重新启动）。对于远程主机，`useExecutionHostSwitch` 是唯一的切换路径，所有由用户发起的激活、重连、回到本地以及删除当前激活主机，都经过其运行中任务保护；GitHub runner 租约结束时自动回到本地被有意豁免，因为那台机器已经不存在。
 
 **对上文记录的更正。** 主机注册表持久化在 `cognia-remote-hosts`（store 版本 3），而非 `cognia.remoteHosts.v1`；其中保存的是凭据保险库里的 ES256 设备密钥，而不是设备 JWT。`RoutingTransport.subscribe` 会在激活主机变化时重新绑定所有已打开的订阅（先绑定新目标再释放旧目标），取代“后果”一节中“已打开的订阅不会重新指向”的说法。
+
+## 2026-11-29 修订 — SSH 双模式、混合引擎、显式 `hostScope` 与 `/devices` 收口
+
+- **SSH 双模式（`D1.1` / `D1.2`）**：在完整 Cognia Host 部署之外，桌面端支持零远端部署的 **轻量 SSH 工作区**（`lib/ssh-workspace/lightweight-ssh-workspace.ts` + `crates/cognia-terminal/src/ssh_exec.rs` 连接池执行），提供终端、SFTP 文件、端口转发及受 Workspace Trust 门控的命令执行，并在 UI 中显式标明 **无沙箱 · 等价 Shell · 断开即停**，不宣称容器隔离或离机常驻。
+- **混合 SSH 引擎（`D1.3`）**：默认保持纯 Rust `russh` 引擎并补齐 `keyboard-interactive`（2FA/PAM）、`-D` 仅回环 SOCKS5 动态转发、`ProxyCommand` stdio 管道、原子 `0o600` `known_hosts` 写入及认证前严格主机密钥 TOFU 确认；桌面端同时提供可选 **系统 OpenSSH 传输**（`crates/cognia-terminal/src/ssh_openssh.rs`、`ssh_openssh_probe`），在不启用存在安全隐患的 `russh/rsa` 特性的前提下兼容旧 RSA 服务器、主机证书与 FIDO2 硬件密钥。
+- **显式 `hostScope` 与无头 Host SSH 配置（`D1.4`）**：SFTP、端口转发与 SSH 配置同步显式携带 `hostScope` 作用域（本机 vs 当前远端 Host），消除跨主机串台；无头 `cognia-server` 提供 owner 级 `ssh_host_profiles_{list,upsert,delete}`，原子 `0o600` 持久化至 `host-ssh-profiles.json` 并实时同步到 `terminal-host`。
+- **桌面本地容器与 UI 收口（`D3.1`–`D3.4`）**：桌面端 `cognia-sandbox-pool` 启用本地 Docker Driver（`localDockerEnabled`）；内置 Agent `container` 档位通过桌面 `environment_local_call` 对齐容器执行面；Windows 支持可选 WSL2 `bwrap` 隔离且无后端时严格 fail-closed。远程主机 CRUD 统一收敛至 `/devices`，聊天顶栏通过 `SessionEnvironmentChip` 持续展示执行位置与隔离级别。

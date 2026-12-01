@@ -20,6 +20,7 @@
 
 import {
   nextSshHostId,
+  type DynamicForward,
   type LocalForward,
   type RemoteForward,
   type SshHostProfile,
@@ -37,6 +38,11 @@ export interface ParsedForward {
   destinationPort: number
 }
 
+export interface ParsedDynamicForward {
+  bindAddress?: string
+  localPort: number
+}
+
 export interface SshConfigHostEntry {
   /** Literal aliases from the `Host` line(s). Patterns are reported, not kept. */
   aliases: string[]
@@ -48,8 +54,11 @@ export interface SshConfigHostEntry {
   identityFiles?: string[]
   /** Raw `ProxyJump` value, resolved into hops by the planner. */
   proxyJump?: string
+  /** Raw `ProxyCommand` template (`%h`, `%p`, `%r`) imported for stdio tunneling. */
+  proxyCommand?: string
   localForwards: ParsedForward[]
   remoteForwards: ParsedForward[]
+  dynamicForwards: ParsedDynamicForward[]
   /** 1-based line of the `Host` line this block opened with. */
   line: number
 }
@@ -85,8 +94,10 @@ const SUPPORTED = new Set([
   "port",
   "identityfile",
   "proxyjump",
+  "proxycommand",
   "localforward",
   "remoteforward",
+  "dynamicforward",
 ])
 
 /**
@@ -129,15 +140,15 @@ function unquote(value: string): string {
   return trimmed
 }
 
-/** Split a config line into its keyword and the rest, honouring `key=value`. */
+/** Split a config line into its keyword and the rest, honouring `key = value` and `key=value`. */
 function splitDirective(line: string): { keyword: string; value: string } | null {
   const trimmed = line.trim()
   if (!trimmed || trimmed.startsWith("#")) return null
-  const separator = trimmed.search(/[\s=]/)
-  if (separator < 0) return { keyword: trimmed.toLowerCase(), value: "" }
+  const match = /^([^\s=]+)(?:\s*=\s*|\s+)(.*)$/.exec(trimmed)
+  if (!match) return { keyword: trimmed.toLowerCase(), value: "" }
   return {
-    keyword: trimmed.slice(0, separator).toLowerCase(),
-    value: trimmed.slice(separator + 1).trim(),
+    keyword: match[1]!.toLowerCase(),
+    value: match[2]!.trim(),
   }
 }
 
@@ -208,6 +219,17 @@ function matchesHostPatterns(alias: string, patterns: readonly string[]): boolea
   return matchedPositive
 }
 
+function parseDynamicForward(value: string): ParsedDynamicForward | null {
+  const tokens = value.split(/\s+/).filter(Boolean)
+  if (tokens.length !== 1) return null
+  const listen = splitHostPort(tokens[0]!)
+  if (!listen || listen.port < 1 || listen.port > 65_535) return null
+  return {
+    ...(listen.host ? { bindAddress: listen.host } : {}),
+    localPort: listen.port,
+  }
+}
+
 interface RawHostBlock {
   patterns: string[]
   literals: string[]
@@ -218,9 +240,11 @@ interface RawHostBlock {
   port?: number
   identityFiles: string[]
   proxyJump?: string
+  proxyCommand?: string
   proxyCommandLines: number[]
   localForwards: ParsedForward[]
   remoteForwards: ParsedForward[]
+  dynamicForwards: ParsedDynamicForward[]
 }
 
 export function parseSshConfig(text: string): SshConfigDocument {
@@ -234,6 +258,7 @@ export function parseSshConfig(text: string): SshConfigDocument {
     proxyCommandLines: [],
     localForwards: [],
     remoteForwards: [],
+    dynamicForwards: [],
   }
   const blocks: RawHostBlock[] = [globalBlock]
   let current: RawHostBlock | null = globalBlock
@@ -274,6 +299,7 @@ export function parseSshConfig(text: string): SshConfigDocument {
         proxyCommandLines: [],
         localForwards: [],
         remoteForwards: [],
+        dynamicForwards: [],
       }
       blocks.push(current)
       return
@@ -320,13 +346,27 @@ export function parseSshConfig(text: string): SshConfigDocument {
         if (parsed) current.proxyJump ??= parsed
         return
       }
-      case "proxycommand":
+      case "proxycommand": {
+        const parsed = unquote(value)
+        if (parsed && parsed.toLowerCase() !== "none") {
+          current.proxyCommand ??= parsed
+        }
         if (current.literals.length > 0) {
           notices.push({ kind: "proxyCommand", line, subject: current.literals[0]! })
         } else {
           current.proxyCommandLines.push(line)
         }
         return
+      }
+      case "dynamicforward": {
+        const dynamic = parseDynamicForward(value)
+        if (!dynamic) {
+          notices.push({ kind: "malformedForward", line, subject: value })
+          return
+        }
+        current.dynamicForwards.push(dynamic)
+        return
+      }
       case "localforward":
       case "remoteforward": {
         const forward = parseForward(value)
@@ -345,12 +385,31 @@ export function parseSshConfig(text: string): SshConfigDocument {
     }
   })
 
-  // Materialize one entry per unique primary literal alias in file order, then
-  // evaluate every matching block (top-of-file globals, wildcards, duplicate
-  // literal blocks) using OpenSSH first-match-wins semantics (T09).
+  // Materialize literal aliases in file order. When a multi-alias `Host a b`
+  // block shares a single `HostName`, treat the extra names as secondary
+  // aliases for the primary host (unless a later block defines them as primary
+  // hosts of their own). When a multi-alias `Host a b` block sets no `HostName`,
+  // OpenSSH connects to each literal name directly, so materialize every alias
+  // instead of silently dropping `b..N`.
   const entriesByPrimary = new Map<string, SshConfigHostEntry>()
   for (const block of blocks) {
     if (block.literals.length === 0) continue
+    const expandAllLiterals = block.hostName === undefined && block.literals.length > 1
+    if (expandAllLiterals) {
+      for (const alias of block.literals) {
+        if (!entriesByPrimary.has(alias)) {
+          entriesByPrimary.set(alias, {
+            aliases: [alias],
+            identityFiles: [],
+            localForwards: [],
+            remoteForwards: [],
+            dynamicForwards: [],
+            line: block.line,
+          })
+        }
+      }
+      continue
+    }
     const primary = block.literals[0]!
     const existing = entriesByPrimary.get(primary)
     if (existing) {
@@ -363,9 +422,15 @@ export function parseSshConfig(text: string): SshConfigDocument {
         identityFiles: [],
         localForwards: [],
         remoteForwards: [],
+        dynamicForwards: [],
         line: block.line,
       })
     }
+  }
+  for (const [primary, entry] of entriesByPrimary.entries()) {
+    entry.aliases = entry.aliases.filter(
+      (alias) => alias === primary || !entriesByPrimary.has(alias)
+    )
   }
 
   const entries = [...entriesByPrimary.values()]
@@ -378,11 +443,13 @@ export function parseSshConfig(text: string): SshConfigDocument {
       if (block.user !== undefined) entry.user ??= block.user
       if (block.port !== undefined) entry.port ??= block.port
       if (block.proxyJump !== undefined) entry.proxyJump ??= block.proxyJump
+      if (block.proxyCommand !== undefined) entry.proxyCommand ??= block.proxyCommand
       for (const keyPath of block.identityFiles) {
         if (!identityFiles.includes(keyPath)) identityFiles.push(keyPath)
       }
       entry.localForwards.push(...block.localForwards)
       entry.remoteForwards.push(...block.remoteForwards)
+      entry.dynamicForwards.push(...block.dynamicForwards)
       for (const proxyLine of block.proxyCommandLines) {
         const alreadyNoted = notices.some(
           (n) => n.kind === "proxyCommand" && n.line === proxyLine && n.subject === primary
@@ -417,6 +484,7 @@ export type SshImportAdjustment =
   | "extraAliasesDropped"
   | "extraIdentityFilesDropped"
   | "missingUsername"
+  | "rsaKeyMayRequireAgentOrOpenSsh"
 
 export type SshImportResolution = "create" | "overwrite" | "skip"
 
@@ -429,8 +497,10 @@ export interface SshImportEntry {
   username: string
   port: number
   privateKeyPath?: string
+  proxyCommand?: string
   localForwards: LocalForward[]
   remoteForwards: RemoteForward[]
+  dynamicForwards: DynamicForward[]
   /** Key of the entry this one jumps through, resolved to an id on apply. */
   jumpKey?: string
   /** Id of the saved profile this would replace, when one already exists. */
@@ -491,20 +561,37 @@ function toRemoteForward(forward: ParsedForward, index: number): RemoteForward {
   }
 }
 
+function toDynamicForward(forward: ParsedDynamicForward, index: number): DynamicForward {
+  return {
+    id: `dfwd-${index + 1}`,
+    localPort: forward.localPort,
+    enabled: true,
+  }
+}
+
 function isWiderThanLoopback(bind: string | undefined): boolean {
   return bind !== undefined && bind !== "127.0.0.1" && bind !== "localhost" && bind !== "::1"
 }
 
+function looksLikeRsaKeyPath(path: string | undefined): boolean {
+  if (!path) return false
+  const base = path.split(/[/\\]/).pop()?.toLowerCase() ?? ""
+  return (
+    base === "id_rsa" || base.endsWith("_rsa") || base.endsWith("-rsa") || base.endsWith(".pem")
+  )
+}
+
 function adjustmentsFor(entry: SshConfigHostEntry): SshImportAdjustment[] {
   const adjustments: SshImportAdjustment[] = []
-  const widened = [...entry.localForwards, ...entry.remoteForwards].some((forward) =>
-    isWiderThanLoopback(forward.bindAddress)
+  const widened = [...entry.localForwards, ...entry.remoteForwards, ...entry.dynamicForwards].some(
+    (forward) => isWiderThanLoopback(forward.bindAddress)
   )
   if (widened) adjustments.push("bindNarrowedToLoopback")
   if (entry.remoteForwards.length > 0) adjustments.push("remoteForwardDisabled")
   if (entry.aliases.length > 1) adjustments.push("extraAliasesDropped")
   if ((entry.identityFiles?.length ?? 0) > 1) adjustments.push("extraIdentityFilesDropped")
   if (!entry.user || entry.user.trim().length === 0) adjustments.push("missingUsername")
+  if (looksLikeRsaKeyPath(entry.identityFile)) adjustments.push("rsaKeyMayRequireAgentOrOpenSsh")
   return adjustments
 }
 
@@ -536,15 +623,22 @@ export function planSshConfigImport(
       username: parsed.user ?? "",
       port: parsed.port ?? 22,
       ...(parsed.identityFile ? { privateKeyPath: parsed.identityFile } : {}),
+      ...(parsed.proxyCommand ? { proxyCommand: parsed.proxyCommand } : {}),
       localForwards: parsed.localForwards.map(toLocalForward),
       remoteForwards: parsed.remoteForwards.map(toRemoteForward),
+      dynamicForwards: parsed.dynamicForwards.map(toDynamicForward),
       ...(match ? { existingId: match.id } : {}),
       synthesized: false,
       adjustments: adjustmentsFor(parsed),
       defaultResolution: match ? "overwrite" : "create",
     }
     entries.push(entry)
-    for (const alias of parsed.aliases) byAlias.set(alias, entry)
+    // Register primary names first so a secondary alias on another block can
+    // never shadow an entry's own primary alias.
+    byAlias.set(name, entry)
+    for (const alias of parsed.aliases) {
+      if (!byAlias.has(alias)) byAlias.set(alias, entry)
+    }
   }
 
   // Second pass: `ProxyJump` can name an alias defined further down the file,
@@ -577,24 +671,44 @@ export function planSshConfigImport(
         previousKey = undefined
         continue
       }
+      // `ProxyJump user@alias:port` references a Host alias with overridden
+      // user/port: reuse the alias when nothing is overridden, or inherit its
+      // resolved HostName/key/chain instead of connecting to the literal alias.
+      const aliased = byAlias.get(spec.host)
+      if (aliased && spec.user === undefined && spec.port === undefined) {
+        if (!aliased.jumpKey && previousKey && previousKey !== aliased.key) {
+          aliased.jumpKey = previousKey
+        }
+        previousKey = aliased.key
+        continue
+      }
       const key = `jump:${hop}`
       let synthesized = entries.find((candidate) => candidate.key === key)
       if (!synthesized) {
-        const match = findExisting(spec.host)
+        const resolvedHost = aliased?.host ?? spec.host
+        const resolvedName = aliased
+          ? `${spec.user ? `${spec.user}@` : ""}${aliased.name}${spec.port ? `:${spec.port}` : ""}`
+          : spec.host
+        const match = findExisting(resolvedName)
         synthesized = {
           key,
-          name: spec.host,
-          host: spec.host,
-          username: spec.user ?? "",
-          port: spec.port ?? 22,
+          name: resolvedName,
+          host: resolvedHost,
+          username: spec.user ?? aliased?.username ?? "",
+          port: spec.port ?? aliased?.port ?? 22,
+          ...(aliased?.privateKeyPath ? { privateKeyPath: aliased.privateKeyPath } : {}),
           localForwards: [],
           remoteForwards: [],
+          dynamicForwards: [],
           ...(match ? { existingId: match.id } : {}),
           synthesized: true,
-          adjustments: [],
+          adjustments: looksLikeRsaKeyPath(aliased?.privateKeyPath)
+            ? ["rsaKeyMayRequireAgentOrOpenSsh"]
+            : [],
           defaultResolution: match ? "skip" : "create",
         }
-        if (previousKey) synthesized.jumpKey = previousKey
+        if (aliased?.jumpKey) synthesized.jumpKey = aliased.jumpKey
+        else if (previousKey) synthesized.jumpKey = previousKey
         entries.push(synthesized)
       }
       previousKey = synthesized.key
@@ -675,22 +789,41 @@ export function applySshConfigImport(
     }
 
     const previous = next.get(id)
+    const sameEndpoint =
+      previous !== undefined &&
+      previous.host === entry.host &&
+      previous.port === entry.port &&
+      previous.username === entry.username
+    const nextAuthMethod = entry.privateKeyPath
+      ? "privateKey"
+      : sameEndpoint && previous?.authMethod
+        ? previous.authMethod
+        : "agent"
+    const canKeepCredentialRef =
+      sameEndpoint &&
+      previous?.credentialRef !== undefined &&
+      nextAuthMethod === previous.authMethod &&
+      (nextAuthMethod !== "privateKey" || previous.privateKeyPath === entry.privateKeyPath)
     const profile: SshHostProfile = {
       id,
       name: entry.name,
       host: entry.host,
       username: entry.username,
       port: entry.port,
-      // A key path means key auth; anything else needs a secret this file
-      // never held, so it defaults to a password the user supplies later.
-      authMethod: entry.privateKeyPath ? "privateKey" : "password",
+      // A key path means key auth; omitting IdentityFile in OpenSSH config
+      // normally relies on ssh-agent (or preserves the saved auth method when
+      // overwriting the exact same host/port/user).
+      authMethod: nextAuthMethod,
       ...(entry.privateKeyPath ? { privateKeyPath: entry.privateKeyPath } : {}),
-      // The keyring reference belongs to whatever was saved under this id
-      // before; the config file has nothing to say about it.
-      ...(previous?.credentialRef ? { credentialRef: previous.credentialRef } : {}),
+      // Never carry a keyring reference across a host, port, username, auth
+      // method, or key-path change — doing so could send an existing secret to
+      // a completely different machine.
+      ...(canKeepCredentialRef ? { credentialRef: previous.credentialRef } : {}),
       jumpHostId,
+      ...(entry.proxyCommand ? { proxyCommand: entry.proxyCommand } : {}),
       localForwards: entry.localForwards,
       remoteForwards: entry.remoteForwards,
+      ...(entry.dynamicForwards.length > 0 ? { dynamicForwards: entry.dynamicForwards } : {}),
     }
     if (previous) replaced += 1
     else created += 1
@@ -710,17 +843,11 @@ function blankProfile(id: string): SshHostProfile {
 // ---------------------------------------------------------------------------
 
 export interface ReadSshConfigDeps {
-  home: () => Promise<string | null>
-  exists: (path: string) => Promise<boolean>
-  readTextFile: (path: string) => Promise<string>
-}
-
-async function defaultDeps(): Promise<ReadSshConfigDeps> {
-  const [{ resolveHome }, files] = await Promise.all([
-    import("@/lib/memory/external/home"),
-    import("@/lib/file/file-operations"),
-  ])
-  return { home: resolveHome, exists: files.exists, readTextFile: files.readTextFile }
+  home?: () => Promise<string | null>
+  exists?: (path: string) => Promise<boolean>
+  readTextFile?: (path: string) => Promise<string>
+  readNative?: () => Promise<SshConfigSource>
+  isDesktop?: () => boolean
 }
 
 export type SshConfigSource =
@@ -729,14 +856,26 @@ export type SshConfigSource =
 /**
  * Read `~/.ssh/config` if it is there.
  *
+ * On desktop Tauri, reads through the narrow client-local `ssh_read_local_config`
+ * command instead of `@tauri-apps/plugin-fs` (whose capability scope deliberately
+ * excludes `$HOME/.ssh/**`). Off desktop, returns `{ kind: "absent", path: null }`.
+ *
  * A missing file is the common case on a fresh machine and is not an error;
  * only an unreadable one throws, because that is something the user can act on.
  */
 export async function readSshConfigFile(deps?: ReadSshConfigDeps): Promise<SshConfigSource> {
-  const resolved = deps ?? (await defaultDeps())
-  const home = await resolved.home()
-  if (!home) return { kind: "absent", path: null }
-  const path = `${home.replace(/[/\\]+$/, "")}/.ssh/config`
-  if (!(await resolved.exists(path))) return { kind: "absent", path }
-  return { kind: "found", path, text: await resolved.readTextFile(path) }
+  if (deps?.home && deps.exists && deps.readTextFile) {
+    const home = await deps.home()
+    if (!home) return { kind: "absent", path: null }
+    const path = `${home.replace(/[/\\]+$/, "")}/.ssh/config`
+    if (!(await deps.exists(path))) return { kind: "absent", path }
+    return { kind: "found", path, text: await deps.readTextFile(path) }
+  }
+  if (deps?.readNative) {
+    return deps.readNative()
+  }
+  const [{ isTauri, localTransport }] = await Promise.all([import("@/lib/tauri")])
+  const desktop = deps?.isDesktop ? deps.isDesktop() : isTauri()
+  if (!desktop) return { kind: "absent", path: null }
+  return localTransport.call<SshConfigSource>("ssh_read_local_config")
 }

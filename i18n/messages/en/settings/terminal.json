@@ -272,7 +272,8 @@
         "extraAliasesDropped": "Only the first alias on the Host line becomes a profile.",
         "extraIdentityFilesDropped": "Multiple IdentityFile paths matched this host; only the first key path is imported.",
         "missingUsername": "No User was set in OpenSSH config; fill in a username after importing before connecting.",
-        "remoteForwardDisabled": "Remote forwards are imported switched off; turn one on when you want it."
+        "remoteForwardDisabled": "Remote forwards are imported switched off; turn one on when you want it.",
+        "rsaKeyMayRequireAgentOrOpenSsh": "File-based RSA keys are disabled in the built-in SSH engine (RUSTSEC-2023-0071). Load this key into ssh-agent, switch to an Ed25519 key, or use System OpenSSH transport."
       },
       "badges": {
         "exists": "Already saved",
@@ -291,7 +292,7 @@
         "malformedPort": "Port “{subject}” is invalid and was ignored.",
         "matchBlock": "Match block “{subject}” was skipped.",
         "missingHostName": "“{subject}” has no HostName, so it will connect to that name directly.",
-        "proxyCommand": "ProxyCommand on “{subject}” has no equivalent here; set a jump host instead.",
+        "proxyCommand": "ProxyCommand on “{subject}” was imported and runs locally when connecting; review it before dialing.",
         "title": "Not imported",
         "unsupportedDirective": "Directive “{subject}” is not modelled.",
         "wildcardHost": "Host pattern “{subject}” cannot become a single profile."
@@ -325,7 +326,15 @@
       "privateKeyPathPlaceholder": "~/.ssh/id_ed25519",
       "username": "Username",
       "secretSavedOnConnect": "Saved to the system keyring when you connect.",
-      "secretDesktopOnly": "Passwords and passphrases are kept in the desktop's keyring, so they can only be entered in the desktop app."
+      "secretDesktopOnly": "Passwords and passphrases are kept in the desktop's keyring, so they can only be entered in the desktop app.",
+      "transport": "SSH engine",
+      "proxyCommand": "ProxyCommand (optional)",
+      "proxyCommandPlaceholder": "ssh -W %h:%p bastion",
+      "opensshNotice": "Uses your system OpenSSH (`ssh`) with ControlMaster multiplexing, FIDO2/hardware keys, certificates, and OpenSSH config support. Desktop only."
+    },
+    "transport": {
+      "russh": "Built-in (russh)",
+      "openssh": "System OpenSSH (desktop)"
     },
     "forwarding": {
       "add": "Add rule",
@@ -360,6 +369,13 @@
         "remotePort": "Port on the server",
         "warning": "The server listens on its own 127.0.0.1 and sends each connection back here. Anyone with access to that machine can then reach the local port you name. Off until you turn it on, and never included when a profile is shared with your phone or another device."
       },
+      "dynamic": {
+        "enable": "Enable this dynamic SOCKS5 proxy",
+        "helper": "Opens a SOCKS5 proxy on 127.0.0.1 on this machine and routes outbound TCP through the SSH server. Loopback-only, never exposed to LAN.",
+        "label": "Dynamic SOCKS5 (-D)",
+        "localPort": "Local SOCKS5 port",
+        "endpoint": "127.0.0.1:{port} (SOCKS5)"
+      },
       "remove": "Remove rule"
     },
     "helper": "Credentials are stored in the system keyring. The first connection trusts and saves the host fingerprint; changed fingerprints are rejected.",
@@ -374,6 +390,16 @@
       "trusting": "Forgetting…",
       "unknownFingerprint": "Not readable from known_hosts",
       "desktopOnly": "Forgetting the old key writes to this machine's known_hosts, which only the desktop app can do. Both fingerprints are above: verify the new one out of band, then re-trust it from the desktop."
+    },
+    "hostKeyUnknown": {
+      "body": "You have not connected to {host}:{port} before. No password or key has been sent yet. Confirm that this server fingerprint matches what you expect before continuing.",
+      "cancel": "Cancel",
+      "fingerprint": "SHA256 fingerprint",
+      "guidance": "Trusting saves this key to known_hosts and retries the connection. Future connections will reject any different key automatically.",
+      "keyType": "Key algorithm",
+      "title": "Trust this SSH server?",
+      "trust": "Trust fingerprint and connect",
+      "trusting": "Connecting…"
     },
     "newName": "New SSH host",
     "notSynced": "Saved on this device only. The desktop app is what pushes these to the Host, so a host added here will not exist there until the desktop syncs it, and Connect will report that the profile is not on the Host. The Host receives each profile with its jump hosts; port forwards never sync, by design.",

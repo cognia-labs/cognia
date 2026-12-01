@@ -287,6 +287,40 @@ fn install_default_terminal_profile(host: &TerminalHost) -> Result<(), String> {
     .map_err(|error| error.to_string())
 }
 
+/// Seed any owner-managed Host SSH profiles persisted on disk (D1.4) so a
+/// headless `cognia-server` Host immediately knows its intranet SSH targets
+/// after a reboot without waiting for a desktop renderer to sync them.
+fn install_persisted_host_ssh_profiles(host: &TerminalHost, terminal_data_dir: &Path) {
+    let mut dirs_to_check = vec![terminal_data_dir.to_path_buf()];
+    if let Ok(companion_dir) = std::env::var("COGNIA_DATA_DIR") {
+        let p = PathBuf::from(companion_dir.trim());
+        if !p.as_os_str().is_empty() && !dirs_to_check.contains(&p) {
+            dirs_to_check.push(p);
+        }
+    }
+    let mut combined = std::collections::HashMap::new();
+    for dir in dirs_to_check {
+        match crate::host_ssh_profiles::load_host_ssh_spawn_map(&dir) {
+            Ok(map) => combined.extend(map),
+            Err(error) => {
+                log::warn!(
+                    "terminal-host: failed to load host SSH profiles from {}: {error}",
+                    dir.display()
+                );
+            }
+        }
+    }
+    if combined.is_empty() {
+        return;
+    }
+    if let Ok(client) = host.connect(ClientIdentity::local("terminal-host-ssh-bootstrap")) {
+        if let Err(error) = host.replace_synchronized_ssh_profiles(&client.connection_id, combined)
+        {
+            log::warn!("terminal-host: failed to seed host SSH profiles: {error}");
+        }
+    }
+}
+
 pub fn set_terminal_host_login_service(
     enabled: bool,
     binary: &Path,
@@ -830,6 +864,7 @@ pub async fn run_terminal_host(endpoint: String) -> Result<(), String> {
             TerminalHost::with_path_injection(host_id, config, host_baseline_path_injection())
                 .map_err(|error| error.to_string())?;
         install_default_terminal_profile(&host)?;
+        install_persisted_host_ssh_profiles(&host, &data_dir);
         Ok::<_, String>((host, terminal_script_dir(), known_hosts_path, diagnostics))
     })
     .await

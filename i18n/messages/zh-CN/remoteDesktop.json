@@ -122,7 +122,8 @@
     "unmanagedNote": "直接连接该服务器的客户端不受 Cognia 管理。",
     "hostLabel": "经由 {host}",
     "needsHost": "此链接指向某台桌面端自身 Host 上的远程桌面，请在“设备”中从该 Host 打开。",
-    "remoteHost": "位于已配对的 Host"
+    "remoteHost": "位于已配对的 Host",
+    "relayDegradedBanner": "当前正通过信令中继降级通道连接（已限制帧率与流量配额）。建议配置 Cloudflared、Microsoft Dev Tunnels 或 Tailscale 以获得全帧率远程桌面体验。"
   },
   "console": {
     "providerManaged": "权限由提供方管理",

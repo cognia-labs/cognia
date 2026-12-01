@@ -447,6 +447,26 @@ pub async fn read_chunk_on(
     Ok(buffer)
 }
 
+/// Create a zero-byte file or truncate an existing file to zero bytes.
+///
+/// Called by `sftp_upload_open` for fresh (non-resumed) uploads so replacing an
+/// existing remote file starts clean from byte 0 instead of splicing old prefix
+/// bytes with a new tail, and so zero-byte uploads (`writeFile(..., "")`) create
+/// the file cleanly before `sftp_upload_commit` stats it.
+pub async fn truncate_or_create_on(session: &SftpSession, path: &str) -> SftpResult<()> {
+    validate_remote_path(path)?;
+    use russh_sftp::protocol::OpenFlags;
+    let mut file = session
+        .open_with_flags(
+            path.to_string(),
+            OpenFlags::CREATE | OpenFlags::WRITE | OpenFlags::TRUNCATE,
+        )
+        .await
+        .map_err(map_op)?;
+    file.flush().await.map_err(io_op)?;
+    Ok(())
+}
+
 /// Write `bytes` at `offset`, creating the file if it is not there.
 ///
 /// The caller owns the offset because the host owns the write head: a resumed
@@ -620,6 +640,14 @@ impl SftpRegistry {
         .await
     }
 
+    pub async fn truncate_or_create(&self, call: SftpCall<'_>, path: &str) -> SftpResult<()> {
+        let owned = path.to_string();
+        self.with_session(&call, move |session| {
+            Box::pin(async move { truncate_or_create_on(session, &owned).await })
+        })
+        .await
+    }
+
     pub async fn write_chunk(
         &self,
         call: SftpCall<'_>,
@@ -657,6 +685,13 @@ mod tests {
             jump_chain: Vec::new(),
             local_forwards: Vec::new(),
             remote_forwards: Vec::new(),
+            dynamic_forwards: Vec::new(),
+            proxy_command: None,
+            transport: crate::ssh::SshTransportKind::Russh,
+            otp_code: None,
+            host_key_trust_policy: crate::ssh::HostKeyTrustPolicy::AutoLearn,
+            accept_host_key_fingerprint: None,
+            enable_shell_integration: false,
         }
     }
 

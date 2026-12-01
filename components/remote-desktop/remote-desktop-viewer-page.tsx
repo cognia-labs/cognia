@@ -247,6 +247,10 @@ export function RemoteDesktopViewerPage({
 
   const session = state.status === "open" ? state.session : null
   const connection = state.status === "open" ? state.connection : null
+  const isDegradedRelay =
+    typeof connection === "object" &&
+    connection !== null &&
+    Boolean((connection as unknown as { degradedRfb?: boolean }).degradedRfb)
   const toggleFullscreen = () => {
     if (document.fullscreenElement) void document.exitFullscreen()
     else void stage.current?.requestFullscreen()
@@ -322,6 +326,15 @@ export function RemoteDesktopViewerPage({
           ) : null}
         </div>
       </header>
+
+      {isDegradedRelay ? (
+        <Alert
+          className="m-3 w-auto border-amber-500/40 bg-amber-500/10"
+          data-testid="remote-desktop-relay-degraded"
+        >
+          <AlertDescription>{t("viewer.relayDegradedBanner")}</AlertDescription>
+        </Alert>
+      ) : null}
 
       {state.status === "busy" ? (
         <Alert className="m-3 w-auto">

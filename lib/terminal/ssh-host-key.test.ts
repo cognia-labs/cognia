@@ -5,7 +5,11 @@ import {
   forgetSshHostKey,
   listSshHostKeys,
   parseHostKeyChange,
+  parseHostKeyUnknown,
+  parseKeyboardInteractiveChallenge,
   HOST_KEY_CHANGED_CODE,
+  HOST_KEY_UNKNOWN_CODE,
+  KEYBOARD_INTERACTIVE_CODE,
 } from "./ssh-host-key"
 
 const payload = {
@@ -68,6 +72,42 @@ describe("parseHostKeyChange", () => {
     expect(parseHostKeyChange(new Error("boom"))).toBeNull()
     expect(parseHostKeyChange(undefined)).toBeNull()
     expect(parseHostKeyChange({ code: HOST_KEY_CHANGED_CODE })).toBeNull()
+  })
+})
+
+describe("parseHostKeyUnknown", () => {
+  const unknownPayload = {
+    host: "new.example.com",
+    port: 22,
+    keyType: "ssh-ed25519",
+    presentedFingerprint: "SHA256:fresh",
+  }
+
+  it("decodes pre-auth unknown host key refusals and rejects malformed payloads", () => {
+    expect(
+      parseHostKeyUnknown(
+        `terminal process error: ${HOST_KEY_UNKNOWN_CODE}:${JSON.stringify(unknownPayload)}`
+      )
+    ).toEqual(unknownPayload)
+    expect(parseHostKeyUnknown(`${HOST_KEY_UNKNOWN_CODE}:bad`)).toBeNull()
+    expect(parseHostKeyUnknown("plain error")).toBeNull()
+  })
+})
+
+describe("parseKeyboardInteractiveChallenge", () => {
+  it("decodes keyboard-interactive 2FA/OTP challenges and rejects malformed payloads", () => {
+    const challenge = {
+      name: "Two-factor auth",
+      instructions: "Enter TOTP code",
+      prompts: ["Verification code: "],
+    }
+    expect(
+      parseKeyboardInteractiveChallenge(
+        `SSH error: ${KEYBOARD_INTERACTIVE_CODE}:${JSON.stringify(challenge)}`
+      )
+    ).toEqual(challenge)
+    expect(parseKeyboardInteractiveChallenge(`${KEYBOARD_INTERACTIVE_CODE}:not-json`)).toBeNull()
+    expect(parseKeyboardInteractiveChallenge("plain auth failure")).toBeNull()
   })
 })
 

@@ -330,3 +330,34 @@ an ES256 device key in the credential vault rather than a device JWT.
 host changes (binding the new target before releasing the old), which
 supersedes the Consequences bullet saying open subscriptions are not
 retargeted.
+
+## 2026-11-29 amendment — Dual-mode SSH, hybrid engine, explicit `hostScope`, and `/devices` consolidation
+
+- **Dual-mode SSH (`D1.1` / `D1.2`)**: Alongside full Cognia Host deployment,
+  desktop shells support a zero-deployment **Lightweight SSH Workspace**
+  (`lib/ssh-workspace/lightweight-ssh-workspace.ts` + `ssh_exec_command` pooled
+  execution in `crates/cognia-terminal/src/ssh_exec.rs`) providing terminal,
+  SFTP files, port forwarding, and Workspace-Trust-gated command execution. It
+  is explicitly labeled **No Sandbox · Shell-Equivalent · Stops on Disconnect**
+  and never claims container isolation or unattended background persistence.
+- **Hybrid SSH engine (`D1.3`)**: `russh` remains the default engine with added
+  `keyboard-interactive` (2FA/PAM), `-D` loopback-only SOCKS5 dynamic
+  forwarding, `ProxyCommand` stdio pipe transport, atomic `0o600`
+  `known_hosts`, and pre-auth strict host-key TOFU confirmation. Desktop shells
+  also offer an opt-in **System OpenSSH** transport
+  (`crates/cognia-terminal/src/ssh_openssh.rs`, `ssh_openssh_probe`) for legacy
+  RSA servers, host certificates, and FIDO2/hardware keys without enabling the
+  vulnerable `russh/rsa` crate feature.
+- **Explicit `hostScope` & headless SSH profiles (`D1.4`)**: SFTP, port
+  forwarding, and SSH profile operations carry explicit `hostScope` routing
+  (`local` vs active remote Host), preventing cross-Host profile collisions.
+  Headless `cognia-server` Hosts expose owner-scoped `ssh_host_profiles_{list,upsert,delete}`
+  backed by atomic `0o600` `host-ssh-profiles.json` and synchronized live into
+  `terminal-host`.
+- **Desktop local containers & UI consolidation (`D3.1`–`D3.4`)**: Desktop
+  `cognia-sandbox-pool` supports the local Docker driver (`localDockerEnabled`)
+  alongside remote providers; Built-in Agent `container` tier routes through
+  `environment_local_call` on Desktop; Windows supports optional WSL2 `bwrap`
+  confinement (`windows_path_to_wsl` / `build_wsl_bwrap_args`) and remains
+  strictly fail-closed when unavailable. Remote Host management is consolidated
+  onto `/devices` and surfaced in chat headers via `SessionEnvironmentChip`.

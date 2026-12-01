@@ -272,7 +272,8 @@
         "extraAliasesDropped": "Host 行中只有第一个别名会成为配置。",
         "extraIdentityFilesDropped": "此主机匹配了多个 IdentityFile 路径，仅导入第一个密钥路径。",
         "missingUsername": "OpenSSH 配置中未设置 User，导入后请先补充用户名再连接。",
-        "remoteForwardDisabled": "远程转发导入后默认关闭，需要时再手动启用。"
+        "remoteForwardDisabled": "远程转发导入后默认关闭，需要时再手动启用。",
+        "rsaKeyMayRequireAgentOrOpenSsh": "内置 SSH 引擎已禁用基于文件的 RSA 私钥（RUSTSEC-2023-0071）。建议将该密钥加入 ssh-agent、改用 Ed25519 密钥，或切换为系统 OpenSSH 传输。"
       },
       "badges": {
         "exists": "已存在",
@@ -291,7 +292,7 @@
         "malformedPort": "端口「{subject}」无效，已被忽略。",
         "matchBlock": "已跳过 Match 块「{subject}」。",
         "missingHostName": "「{subject}」没有 HostName，将直接以该名称连接。",
-        "proxyCommand": "「{subject}」上的 ProxyCommand 在此没有对应能力，请改用跳板机设置。",
+        "proxyCommand": "已导入「{subject}」上的 ProxyCommand，连接时会在本机执行；拨号前请先核对命令内容。",
         "title": "未导入的内容",
         "unsupportedDirective": "指令「{subject}」不在支持范围内。",
         "wildcardHost": "通配 Host「{subject}」无法对应到单个主机配置。"
@@ -325,7 +326,15 @@
       "privateKeyPathPlaceholder": "~/.ssh/id_ed25519",
       "username": "用户名",
       "secretSavedOnConnect": "连接时保存到系统钥匙串。",
-      "secretDesktopOnly": "密码和私钥口令保存在桌面端的系统钥匙串中，只能在桌面应用中填写。"
+      "secretDesktopOnly": "密码和私钥口令保存在桌面端的系统钥匙串中，只能在桌面应用中填写。",
+      "transport": "SSH 引擎",
+      "proxyCommand": "ProxyCommand（可选）",
+      "proxyCommandPlaceholder": "ssh -W %h:%p bastion",
+      "opensshNotice": "使用系统 OpenSSH（`ssh`），支持 ControlMaster 复用、FIDO2/硬件密钥、SSH 证书及完整 OpenSSH 配置。仅桌面端可用。"
+    },
+    "transport": {
+      "russh": "内置引擎（russh）",
+      "openssh": "系统 OpenSSH（桌面端）"
     },
     "forwarding": {
       "add": "添加规则",
@@ -360,6 +369,13 @@
         "remotePort": "服务器上的端口",
         "warning": "服务器在它自己的 127.0.0.1 上监听，并把每个连接送回本机。能访问那台机器的人都可以借此访问你指定的本地端口。默认关闭，需手动启用；同步给手机或其他设备的配置中也永远不会包含它。"
       },
+      "dynamic": {
+        "enable": "启用此动态 SOCKS5 代理",
+        "helper": "在本机 127.0.0.1 上启动 SOCKS5 代理，将出站 TCP 经由 SSH 服务器转发。仅限回环地址，绝不对局域网开放。",
+        "label": "动态 SOCKS5 代理 (-D)",
+        "localPort": "本地 SOCKS5 端口",
+        "endpoint": "127.0.0.1:{port}（SOCKS5）"
+      },
       "remove": "删除规则"
     },
     "helper": "凭据保存在系统密钥环中。首次连接会信任并保存主机指纹；后续若指纹发生变化将拒绝连接。",
@@ -374,6 +390,16 @@
       "trusting": "正在忘记…",
       "unknownFingerprint": "无法从 known_hosts 中读取",
       "desktopOnly": "忘记旧密钥需要写入这台机器的 known_hosts，只有桌面应用能做到。两个指纹都在上面：请通过其他渠道核实新指纹，然后在桌面端重新信任。"
+    },
+    "hostKeyUnknown": {
+      "body": "这是首次连接 {host}:{port}，目前尚未发送任何密码或密钥。请先核实该服务器指纹是否符合预期，再决定是否继续。",
+      "cancel": "取消",
+      "fingerprint": "SHA256 指纹",
+      "guidance": "信任后会将此密钥写入 known_hosts 并重新发起连接；此后若服务器出示不同密钥将被自动拒绝。",
+      "keyType": "密钥算法",
+      "title": "信任此 SSH 服务器？",
+      "trust": "信任此指纹并连接",
+      "trusting": "正在连接…"
     },
     "newName": "新 SSH 主机",
     "notSynced": "仅保存在本设备上。由桌面应用负责将这些主机推送到主机端，因此在桌面端同步之前，这里新增的主机在主机端并不存在，连接时会提示该配置不在主机上。主机端收到的配置包含跳板机；端口转发按设计永不同步。",

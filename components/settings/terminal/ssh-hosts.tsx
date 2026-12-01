@@ -73,6 +73,7 @@ import {
   validateSshHostProfile,
   type SshAuthMethod,
   type SshHostProfile,
+  type SshTransportKind,
 } from "@/lib/terminal/ssh-profiles"
 import { NEW_SSH_HOST_LINK, SSH_HOST_PARAM } from "@/lib/terminal/terminal-settings-link"
 import { cn } from "@/lib/utils"
@@ -760,6 +761,50 @@ function SshHostRow({
               )}
             </div>
           )}
+          <div className="grid grid-cols-[minmax(0,180px)_1fr] items-end gap-2">
+            <div className="space-y-1">
+              <span className="text-[11px] text-muted-foreground">{t("fields.transport")}</span>
+              <Select
+                value={profile.transport ?? "russh"}
+                onValueChange={(value) => onUpdate({ transport: value as SshTransportKind })}
+                disabled={!canStoreSecrets}
+              >
+                <SelectTrigger
+                  className="h-8 text-xs"
+                  aria-label={t("fields.transport")}
+                  data-testid={`ssh-host-transport-${profile.id}`}
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="russh">{t("transport.russh")}</SelectItem>
+                  <SelectItem value="openssh">{t("transport.openssh")}</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <SshField id={`${fieldId}-proxy-command`} label={t("fields.proxyCommand")}>
+              <Input
+                id={`${fieldId}-proxy-command`}
+                value={profile.proxyCommand ?? ""}
+                onChange={(event) =>
+                  onUpdate({
+                    proxyCommand: event.target.value.trim() ? event.target.value : undefined,
+                  })
+                }
+                placeholder={t("fields.proxyCommandPlaceholder")}
+                className="h-8 font-mono text-xs"
+                data-testid={`ssh-host-proxy-command-${profile.id}`}
+              />
+            </SshField>
+          </div>
+          {profile.transport === "openssh" ? (
+            <p
+              className="text-[11px] text-muted-foreground"
+              data-testid={`ssh-host-openssh-notice-${profile.id}`}
+            >
+              {t("fields.opensshNotice")}
+            </p>
+          ) : null}
           <SshForwardingEditor profile={profile} allProfiles={hosts} onChange={onUpdate} />
 
           <div className="flex flex-wrap items-center gap-1.5 pt-1">

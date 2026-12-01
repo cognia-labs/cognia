@@ -30,27 +30,33 @@ import { isTauri } from "@/lib/platform/detect"
 import {
   forgetSshHostKey,
   parseHostKeyChange,
+  parseHostKeyUnknown,
   type SshHostKeyChange,
+  type SshHostKeyUnknown,
 } from "@/lib/terminal/ssh-host-key"
 
 export interface UseSshHostKeyChangeResult {
   /**
    * Offer a failed connection's message to the guard.
    *
-   * Returns `true` when it was a host-key change and the dialog has taken it,
-   * so the caller skips its own error path. Returns `false` for every other
-   * failure, which the caller still owns: this guard knows about exactly one.
+   * Returns `true` when it was a host-key change or a pre-auth unknown-key
+   * refusal and the dialog has taken it, so the caller skips its own error
+   * path. Returns `false` for every other failure, which the caller still owns.
    */
   capture: (message: unknown) => boolean
   /** Mount this. It renders nothing until something is captured. */
   dialog: React.ReactNode
   /** The pending mismatch, for a caller that wants to suppress other UI. */
   change: SshHostKeyChange | null
+  /** The pending first-connection fingerprint awaiting pre-auth confirmation. */
+  unknown: SshHostKeyUnknown | null
 }
 
 export interface UseSshHostKeyChangeOptions {
   /** Run after the old key is forgotten, typically to retry the connection. */
   onForgotten?: (change: SshHostKeyChange) => void
+  /** Run after the user approves a first-connection host key, to retry with that fingerprint. */
+  onAcceptedUnknown?: (unknown: SshHostKeyUnknown) => void
 }
 
 export function useSshHostKeyChange(
@@ -58,7 +64,8 @@ export function useSshHostKeyChange(
 ): UseSshHostKeyChangeResult {
   const t = useTranslations("settings.terminal.ssh")
   const [change, setChange] = useState<SshHostKeyChange | null>(null)
-  const { onForgotten } = options
+  const [unknown, setUnknown] = useState<SshHostKeyUnknown | null>(null)
+  const { onForgotten, onAcceptedUnknown } = options
 
   /**
    * `isTauri()` is the right question here, and one of the few places it is.
@@ -72,19 +79,32 @@ export function useSshHostKeyChange(
   const canTrust = isTauri()
 
   const capture = useCallback((message: unknown) => {
-    const parsed = parseHostKeyChange(message)
-    if (!parsed) return false
-    setChange(parsed)
-    return true
+    const parsedChange = parseHostKeyChange(message)
+    if (parsedChange) {
+      setUnknown(null)
+      setChange(parsedChange)
+      return true
+    }
+    const parsedUnknown = parseHostKeyUnknown(message)
+    if (parsedUnknown) {
+      setChange(null)
+      setUnknown(parsedUnknown)
+      return true
+    }
+    return false
   }, [])
 
   const dialog = useMemo(
     () => (
       <SshHostKeyDialog
         change={change}
+        unknown={unknown}
         canTrust={canTrust}
         unavailableReason={canTrust ? undefined : t("hostKeyChanged.desktopOnly")}
-        onDismiss={() => setChange(null)}
+        onDismiss={() => {
+          setChange(null)
+          setUnknown(null)
+        }}
         onTrust={async (pending) => {
           try {
             await forgetSshHostKey(pending.host, pending.port)
@@ -97,10 +117,18 @@ export function useSshHostKeyChange(
             })
           }
         }}
+        onAcceptUnknown={
+          onAcceptedUnknown
+            ? (pending) => {
+                setUnknown(null)
+                onAcceptedUnknown(pending)
+              }
+            : undefined
+        }
       />
     ),
-    [canTrust, change, onForgotten, t]
+    [canTrust, change, onAcceptedUnknown, onForgotten, t, unknown]
   )
 
-  return { capture, dialog, change }
+  return { capture, dialog, change, unknown }
 }

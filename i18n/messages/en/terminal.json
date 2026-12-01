@@ -160,7 +160,8 @@
     "close": "Close port forwards",
     "direction": {
       "local": "Local (-L)",
-      "remote": "Remote (-R)"
+      "remote": "Remote (-R)",
+      "dynamic": "SOCKS5 (-D)"
     },
     "error": {
       "toggleLocalOnly": "This tunnel can only be started or stopped from the desktop that holds the SSH connection.",
@@ -181,7 +182,8 @@
     "title": "Port forwards",
     "toggle": {
       "local": "Enable or disable the local forward {summary}",
-      "remote": "Enable or disable the remote forward {summary}"
+      "remote": "Enable or disable the remote forward {summary}",
+      "dynamic": "Enable or disable the SOCKS5 forward {summary}"
     },
     "edit": "Edit forwarding rules",
     "editHint": "Only rules that were on when this connection opened are listed. Turn one on in the saved host and reconnect to add it."
@@ -479,7 +481,17 @@
       "profile": "Check the saved fields.",
       "jumpChain": "A jump host in its route is missing a host, username or port.",
       "localForward": "One of its local forwards is invalid.",
-      "remoteForward": "One of its remote forwards is invalid."
+      "remoteForward": "One of its remote forwards is invalid.",
+      "dynamicForward": "One of its dynamic SOCKS5 forwards is invalid.",
+      "proxyCommand": "Its ProxyCommand is invalid."
+    },
+    "otp": {
+      "title": "Two-factor verification required",
+      "body": "{host}:{port} requested an interactive verification code before finishing sign-in.",
+      "promptLabel": "Verification code",
+      "placeholder": "Enter one-time code",
+      "cancel": "Cancel",
+      "submit": "Verify and connect"
     },
     "agentUnavailable": "No SSH agent is reachable for “{name}”",
     "failed": "Could not connect to “{name}”",
