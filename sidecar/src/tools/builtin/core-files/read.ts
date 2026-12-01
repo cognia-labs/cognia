@@ -24,7 +24,7 @@ import {
   extractPdfText,
 } from "./read-media.ts"
 import type { CoreFileToolContext } from "./context.ts"
-import { getSessionBashSpillStore, isBashSpillPath } from "../../state/bash-spill.ts"
+import { checkBashSpillAccess, getSessionBashSpillStore } from "../../state/bash-spill.ts"
 
 export const DEFAULT_LIMIT = 2000
 export const MAX_LINE_CHARS = 2000
@@ -76,17 +76,12 @@ export function createReadTool({
     try {
       const abs = resolveToolPath(cwd, args.file_path)
       const activeSpillStore = bashSpillStore ?? getSessionBashSpillStore(sessionId)
-      if (
-        isBashSpillPath(abs) ||
-        (activeSpillStore !== undefined && isBashSpillPath(abs, activeSpillStore.rootDir))
-      ) {
-        if (!activeSpillStore || !activeSpillStore.ownsPath(abs)) {
-          return toolError(
-            `access denied: bash spill log ${abs} is not owned by this session`,
-            "read",
-            { kind: "permission-denied", effects: "none" }
-          )
-        }
+      const spillAccess = checkBashSpillAccess(abs, activeSpillStore)
+      if (!spillAccess.allowed) {
+        return toolError(spillAccess.reason, "read", {
+          kind: "permission-denied",
+          effects: "none",
+        })
       }
       let st: Stats
       try {

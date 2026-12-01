@@ -13,6 +13,7 @@ import { detectRipgrep, runRipgrep } from "./rg.ts"
 import { jsGlob } from "./js-search.ts"
 import { resolveToolPath } from "../../../platform/fs/paths.ts"
 import type { CoreFileToolContext } from "./context.ts"
+import { checkBashSpillAccess, getSessionBashSpillStore } from "../../state/bash-spill.ts"
 
 export const MAX_FILES = 1000
 
@@ -59,10 +60,18 @@ export async function enumerateGlob({
   return jsGlob({ pattern, cwd: root, cap: MAX_FILES })
 }
 
-export function createGlobTool({ cwd }: CoreFileToolContext) {
+export function createGlobTool({ cwd, sessionId, bashSpillStore }: CoreFileToolContext) {
   async function execGlob(args: ToolArgs<typeof globShape>, extra?: unknown) {
     try {
       const root = resolveToolPath(cwd, args.path ?? ".")
+      const activeSpillStore = bashSpillStore ?? getSessionBashSpillStore(sessionId)
+      const spillAccess = checkBashSpillAccess(root, activeSpillStore)
+      if (!spillAccess.allowed) {
+        return toolError(spillAccess.reason, "glob", {
+          kind: "permission-denied",
+          effects: "none",
+        })
+      }
       const { files, truncated } = await enumerateGlob({
         pattern: args.pattern,
         root,

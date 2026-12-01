@@ -16,6 +16,7 @@ import { jsGrep } from "./js-search.ts"
 import { decodeText } from "./text-io.ts"
 import { resolveToolPath } from "../../../platform/fs/paths.ts"
 import type { CoreFileToolContext } from "./context.ts"
+import { checkBashSpillAccess, getSessionBashSpillStore } from "../../state/bash-spill.ts"
 
 export const DEFAULT_HEAD_LIMIT = 250
 export const MAX_LINE_CHARS = 1000
@@ -281,10 +282,18 @@ async function execWithJsFallback(
   return { lines, streamTruncated: truncated }
 }
 
-export function createGrepTool({ cwd }: CoreFileToolContext) {
+export function createGrepTool({ cwd, sessionId, bashSpillStore }: CoreFileToolContext) {
   async function execGrep(args: GrepArgs, extra?: unknown) {
     try {
       const resolvedPath = resolveToolPath(cwd, args.path ?? ".")
+      const activeSpillStore = bashSpillStore ?? getSessionBashSpillStore(sessionId)
+      const spillAccess = checkBashSpillAccess(resolvedPath, activeSpillStore)
+      if (!spillAccess.allowed) {
+        return toolError(spillAccess.reason, "grep", {
+          kind: "permission-denied",
+          effects: "none",
+        })
+      }
       const stat = await fsp.stat(resolvedPath)
       const isFile = stat.isFile()
       const root = isFile ? path.dirname(resolvedPath) : resolvedPath

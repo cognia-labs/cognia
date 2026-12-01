@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events"
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import fsp from "node:fs/promises"
@@ -5,6 +6,7 @@ import os from "node:os"
 import path from "node:path"
 
 import {
+  checkBashSpillAccess,
   createBashSpillStore,
   disposeSessionBashSpills,
   getOrCreateSessionBashSpillStore,
@@ -144,5 +146,75 @@ test("session ownership isolates spill logs across sessions and dispose removes 
   } finally {
     await disposeSessionBashSpills("spill-owner-a")
     await disposeSessionBashSpills("spill-owner-b")
+  }
+})
+
+test("checkBashSpillAccess denies the spill root itself and other sessions while allowing owner dir/files", async () => {
+  const root = await tempRoot()
+  const storeA = createBashSpillStore({ sessionId: "owner-a", rootDir: root })
+  const storeB = createBashSpillStore({ sessionId: "owner-b", rootDir: root })
+  try {
+    const logA = await storeA.writeSpillText("secret-a\n")
+    assert.ok(logA?.ok)
+    assert.equal(isBashSpillPath(root, root), true)
+    assert.equal(checkBashSpillAccess(root, storeA).allowed, false)
+    assert.equal(checkBashSpillAccess(root, storeB).allowed, false)
+    assert.equal(checkBashSpillAccess(storeA.sessionDir, storeA).allowed, true)
+    assert.equal(checkBashSpillAccess(storeA.sessionDir, storeB).allowed, false)
+    assert.equal(checkBashSpillAccess(logA!.path, storeA).allowed, true)
+    assert.equal(checkBashSpillAccess(logA!.path, storeB).allowed, false)
+  } finally {
+    await storeA.dispose()
+    await storeB.dispose()
+    await fsp.rm(root, { recursive: true, force: true })
+  }
+})
+
+test("onceDrain cleans up error and drain listeners across repeated backpressure cycles", async () => {
+  const root = await tempRoot()
+  const store = createBashSpillStore({ sessionId: "drain-cleanup", rootDir: root })
+  const events = new EventEmitter()
+  let removedDrains = 0
+  try {
+    const writer = store.createSpillWriter({
+      createStream: () => ({
+        destroyed: false,
+        write: () => false,
+        end: (cb?: () => void) => cb?.(),
+        destroy: () => {},
+        on: (event, listener) => events.on(event, listener),
+        once: (event, listener) => events.once(event, listener),
+        removeListener: (event, listener) => {
+          if (event === "drain") removedDrains++
+          events.removeListener(event, listener)
+        },
+      }),
+    })
+    let drainCalls = 0
+    for (let i = 0; i < 5; i++) {
+      assert.equal(writer.write("chunk"), false)
+      writer.onceDrain(() => {
+        drainCalls++
+      })
+      events.emit("drain")
+    }
+    assert.equal(drainCalls, 5)
+    assert.equal(events.listenerCount("drain"), 0)
+
+    // Register one pending drain, then fail the stream: callback runs once and drain is detached.
+    let errorWokeDrain = 0
+    assert.equal(writer.write("more"), false)
+    writer.onceDrain(() => {
+      errorWokeDrain++
+    })
+    events.emit("error", new Error("ENOSPC"))
+    assert.equal(errorWokeDrain, 1)
+    assert.equal(drainCalls, 5, "already-settled drain listeners must not re-fire on later error")
+    assert.equal(events.listenerCount("drain"), 0)
+    assert.ok(removedDrains >= 1)
+    await writer.discard()
+  } finally {
+    await store.dispose()
+    await fsp.rm(root, { recursive: true, force: true })
   }
 })

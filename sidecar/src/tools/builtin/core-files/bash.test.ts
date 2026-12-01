@@ -34,6 +34,9 @@ import { createHostBgShellRegistry } from "../../state/host-background-shells.ts
 import { resolveShellDescriptor, activeShellDescriptor } from "../../../platform/process/shell.ts"
 import type { SessionBgShellRegistry } from "../../state/host-background-shells.ts"
 import { createReadTool } from "./read.ts"
+import { createLsTool } from "./ls.ts"
+import { createGlobTool } from "./glob.ts"
+import { createGrepTool } from "./grep.ts"
 import { createBashSpillStore } from "../../state/bash-spill.ts"
 import { asCallable } from "../../../../test-support/tool-result.ts"
 import type { CallableTool } from "../../../../test-support/tool-result.ts"
@@ -292,6 +295,44 @@ test("bash spills oversized output to a temp file and previews it", async () => 
     assert.equal(deniedRes.isError, true)
     assert.equal(deniedRes._meta?.["cognia/failure"]?.kind, "permission-denied")
     assert.match(textOf(deniedRes), /not owned by this session/)
+
+    // Sibling core tools (ls/glob/grep) and reading the spill root itself must
+    // enforce the same session boundary instead of leaking other sessions' logs.
+    const rootRead = await otherRead.handler({ file_path: spillStore.rootDir }, {})
+    assert.equal(rootRead.isError, true)
+    assert.equal(rootRead._meta?.["cognia/failure"]?.kind, "permission-denied")
+
+    const otherLs = asCallable(createLsTool({ cwd: os.tmpdir(), bashSpillStore: otherStore }))
+    const deniedLsRoot = await otherLs.handler({ path: spillStore.rootDir }, {})
+    assert.equal(deniedLsRoot.isError, true)
+    assert.equal(deniedLsRoot._meta?.["cognia/failure"]?.kind, "permission-denied")
+    const deniedLsDir = await otherLs.handler({ path: spillStore.sessionDir }, {})
+    assert.equal(deniedLsDir.isError, true)
+    assert.equal(deniedLsDir._meta?.["cognia/failure"]?.kind, "permission-denied")
+
+    const otherGlob = asCallable(createGlobTool({ cwd: os.tmpdir(), bashSpillStore: otherStore }))
+    const deniedGlob = await otherGlob.handler(
+      { pattern: "**/*.log", path: spillStore.rootDir },
+      {}
+    )
+    assert.equal(deniedGlob.isError, true)
+    assert.equal(deniedGlob._meta?.["cognia/failure"]?.kind, "permission-denied")
+
+    const otherGrep = asCallable(createGrepTool({ cwd: os.tmpdir(), bashSpillStore: otherStore }))
+    const deniedGrep = await otherGrep.handler(
+      { pattern: "x", path: m[1]!, output_mode: "content" },
+      {}
+    )
+    assert.equal(deniedGrep.isError, true)
+    assert.equal(deniedGrep._meta?.["cognia/failure"]?.kind, "permission-denied")
+
+    // The owning session can still search its own spill log.
+    const ownerGrep = asCallable(createGrepTool({ cwd: os.tmpdir(), bashSpillStore: spillStore }))
+    const allowedGrep = await ownerGrep.handler(
+      { pattern: "xxx", path: m[1]!, output_mode: "files_with_matches" },
+      {}
+    )
+    assert.ok(!allowedGrep.isError, textOf(allowedGrep))
     await otherStore.dispose()
   } finally {
     await spillStore.dispose()

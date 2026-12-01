@@ -143,16 +143,35 @@ function sliceUtf8Prefix(text: string, maxBytes: number): string {
   return text.slice(0, lo)
 }
 
-function isInsideDir(targetAbs: string, dirAbs: string): boolean {
+function isSameOrInsideDir(targetAbs: string, dirAbs: string): boolean {
   const realTarget = canonicalisePartial(targetAbs)
   const realDir = canonicalisePartial(dirAbs)
   const rel = path.relative(realDir, realTarget)
-  return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel)
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel))
 }
 
-/** True when `absPath` points anywhere inside the Cognia bash spill root. */
+/** True when `absPath` is the Cognia bash spill root or lies anywhere inside it. */
 export function isBashSpillPath(absPath: string, rootDir: string = BASH_SPILL_ROOT): boolean {
-  return isInsideDir(absPath, rootDir)
+  return isSameOrInsideDir(absPath, rootDir)
+}
+
+/**
+ * Authorize read/list/search access to `absPath` against `store`.
+ * Non-spill paths are always allowed here; any path at or under the spill root
+ * (including the root directory itself) is allowed ONLY when owned by `store`.
+ */
+export function checkBashSpillAccess(
+  absPath: string,
+  store: BashSpillStore | undefined
+): { allowed: true } | { allowed: false; reason: string } {
+  const inSpillRoot =
+    isBashSpillPath(absPath) || (store !== undefined && isBashSpillPath(absPath, store.rootDir))
+  if (!inSpillRoot) return { allowed: true }
+  if (store?.ownsPath(absPath)) return { allowed: true }
+  return {
+    allowed: false,
+    reason: `access denied: bash spill log ${absPath} is not owned by this session`,
+  }
 }
 
 const activeSessionDirs = new Set<string>()
@@ -234,12 +253,12 @@ export function createBashSpillStore(
     let retainedChars = 0
     let totalChars = 0
     let closed = false
-    const errorListeners: Array<(err: Error) => void> = []
+    const errorListeners = new Set<(err: Error) => void>()
     let stream: BashSpillStreamLike | null = null
 
     const markError = (err: Error) => {
       ok = false
-      for (const listener of errorListeners) {
+      for (const listener of [...errorListeners]) {
         try {
           listener(err)
         } catch {
@@ -298,14 +317,18 @@ export function createBashSpillStore(
         listener()
         return
       }
+      const activeStream = stream
       let settled = false
       const done = () => {
         if (settled) return
         settled = true
+        errorListeners.delete(onStreamError)
+        activeStream.removeListener?.("drain", done)
         listener()
       }
-      errorListeners.push(() => done())
-      stream.once("drain", done)
+      const onStreamError = () => done()
+      errorListeners.add(onStreamError)
+      activeStream.once("drain", done)
     }
 
     const onError = (listener: (err: Error) => void) => {
@@ -313,7 +336,7 @@ export function createBashSpillStore(
         listener(new Error("spill stream failed"))
         return
       }
-      errorListeners.push(listener)
+      errorListeners.add(listener)
     }
 
     const finish = async (): Promise<BashSpillFinal> => {
@@ -343,9 +366,11 @@ export function createBashSpillStore(
           const done = () => {
             if (settled) return
             settled = true
+            errorListeners.delete(onFinishError)
             resolve()
           }
-          errorListeners.push(() => done())
+          const onFinishError = () => done()
+          errorListeners.add(onFinishError)
           try {
             stream!.end(done)
           } catch {
@@ -434,7 +459,7 @@ export function createBashSpillStore(
 
   function ownsPath(absPath: string): boolean {
     if (!dirCreated) return false
-    return isInsideDir(absPath, sessionDir)
+    return isSameOrInsideDir(absPath, sessionDir)
   }
 
   async function sweepExpired(nowMs = Date.now()): Promise<number> {

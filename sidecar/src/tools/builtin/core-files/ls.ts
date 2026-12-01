@@ -7,6 +7,7 @@ import { toolError, toolText } from "../../kernel/result.ts"
 import { resolveToolPath } from "../../../platform/fs/paths.ts"
 import { tool, type ToolArgs } from "../../kernel/define.ts"
 import type { CoreFileToolContext } from "./context.ts"
+import { checkBashSpillAccess, getSessionBashSpillStore } from "../../state/bash-spill.ts"
 
 export const MAX_ENTRIES = 500
 
@@ -32,10 +33,22 @@ export function nameGlobToRegExp(glob: string): RegExp {
   return new RegExp(`^${escaped}$`)
 }
 
-export function createLsTool({ cwd }: Pick<CoreFileToolContext, "cwd">) {
+export function createLsTool({
+  cwd,
+  sessionId,
+  bashSpillStore,
+}: Pick<CoreFileToolContext, "cwd" | "sessionId" | "bashSpillStore">) {
   async function execLs(args: ToolArgs<typeof lsShape>) {
     try {
       const abs = resolveToolPath(cwd, args.path ?? ".")
+      const activeSpillStore = bashSpillStore ?? getSessionBashSpillStore(sessionId)
+      const spillAccess = checkBashSpillAccess(abs, activeSpillStore)
+      if (!spillAccess.allowed) {
+        return toolError(spillAccess.reason, "ls", {
+          kind: "permission-denied",
+          effects: "none",
+        })
+      }
       let entries: import("node:fs").Dirent[]
       try {
         entries = await fsp.readdir(abs, { withFileTypes: true })
