@@ -65,7 +65,11 @@ export interface LiveVoiceState {
   phase: LiveVoicePhase
   turns: LiveVoiceTurn[]
   assistantDraft: string
+  /** Screened in-progress user speech transcript (e.g. Gemini `finished: false`). */
+  userDraft?: string
   muted: boolean
+  /** True when a cold reconnect had to truncate older turns to stay within context limits. */
+  contextTruncated?: boolean
   error?: string
   errorInfo?: LiveVoiceErrorInfo
   reconnect?: { attempt: number; maxAttempts: number }
@@ -84,6 +88,20 @@ export function screenLiveVoiceText(text: string): string | null {
   return redacted && hasNoLeakingPii(redacted) ? redacted : null
 }
 
+/**
+ * Fail-closed PII boundary for incremental streaming subtitles.
+ * Preserves whitespace boundaries between deltas when safe, redacts inline PII
+ * immediately before it reaches React state, and clears to empty if redaction
+ * still cannot prove the string safe.
+ */
+export function screenLiveVoiceStreamingText(text: string): string {
+  if (!text) return ""
+  if (!text.trim()) return text
+  if (hasNoLeakingPii(text)) return text
+  const redacted = redactText(text).redacted
+  return hasNoLeakingPii(redacted) ? redacted : ""
+}
+
 /** Fail closed at structured outbound boundaries, including nested tool metadata. */
 export function assertLiveVoicePayloadPiiSafe(payload: unknown): void {
   if (!hasNoLeakingPiiDeep(payload)) {
@@ -91,18 +109,54 @@ export function assertLiveVoicePayloadPiiSafe(payload: unknown): void {
   }
 }
 
+export interface ClassifyLiveVoiceErrorOptions {
+  /**
+   * Separates local microphone capture failures from remote provider errors so
+   * a 403 "permission denied" from an API endpoint is classified as
+   * `authentication` (allowing provider fallback) rather than `device-permission`.
+   */
+  stage?: "capture" | "provider"
+}
+
 /** Normalize browser, transport and provider failures into stable UI codes. */
-export function classifyLiveVoiceError(error: Error): LiveVoiceErrorInfo {
+export function classifyLiveVoiceError(
+  error: Error,
+  options?: ClassifyLiveVoiceErrorOptions
+): LiveVoiceErrorInfo {
+  const stage = options?.stage
   const message = error.message || error.name || "Realtime voice session failed"
-  if (
+
+  const isExplicitMicPermission =
     error.name === "NotAllowedError" ||
-    /permission|notallowed|microphone.{0,12}denied|denied.{0,12}microphone/i.test(message)
-  ) {
+    /notallowed|microphone.{0,16}denied|denied.{0,16}microphone|audio.{0,16}permission|permission.{0,16}(?:microphone|audio)/i.test(
+      message
+    )
+  const isExplicitMicUnavailable =
+    error.name === "NotFoundError" || error.name === "OverconstrainedError"
+
+  if (isExplicitMicPermission) {
     return { code: "device-permission", message, retryable: false }
   }
-  if (error.name === "NotFoundError" || error.name === "OverconstrainedError") {
+  if (isExplicitMicUnavailable) {
     return { code: "device-unavailable", message, retryable: true }
   }
+
+  if (stage !== "provider") {
+    const looksLikeProviderAuth =
+      /(?:^|\b)(?:401|403|forbidden|unauthorized|api[ _-]?key|credential|billing|quota)(?:\b|$)/i.test(
+        message
+      )
+    if (
+      (stage === "capture" && /permission|denied/i.test(message)) ||
+      (!looksLikeProviderAuth && /permission/i.test(message))
+    ) {
+      return { code: "device-permission", message, retryable: false }
+    }
+    if (stage === "capture" && /microphone|device|audio input|track ended/i.test(message)) {
+      return { code: "device-unavailable", message, retryable: true }
+    }
+  }
+
   if (/session.{0,12}(expired|closed)|token.{0,12}expired/i.test(message)) {
     return { code: "session-expired", message, retryable: true }
   }
@@ -110,7 +164,10 @@ export function classifyLiveVoiceError(error: Error): LiveVoiceErrorInfo {
     return { code: "network", message, retryable: true }
   }
   const { errorClass } = classifyProviderErrorInfo(message)
-  if (errorClass === "auth") {
+  if (
+    errorClass === "auth" ||
+    (stage === "provider" && /permission|forbidden|unauthorized|403|401/i.test(message))
+  ) {
     return { code: "authentication", message, retryable: false }
   }
   if (errorClass === "rate-limit") {
@@ -158,6 +215,37 @@ function upsertTurn(turns: LiveVoiceTurn[], next: LiveVoiceTurn): LiveVoiceTurn[
  * bare string, so the function stays safe to hand to `Array.prototype.reduce`
  * (whose third argument is the index).
  */
+function isIncompleteInputTranscription(raw: unknown): boolean {
+  if (!raw || typeof raw !== "object") return false
+  const record = raw as {
+    inputTranscription?: { finished?: unknown }
+    serverContent?: { inputTranscription?: { finished?: unknown } }
+  }
+  return (
+    record.inputTranscription?.finished === false ||
+    record.serverContent?.inputTranscription?.finished === false
+  )
+}
+
+function responseFailureMessage(raw: unknown): string {
+  if (raw && typeof raw === "object") {
+    const record = raw as {
+      response?: {
+        status_details?: { error?: { message?: unknown }; reason?: unknown }
+      }
+      status_details?: { error?: { message?: unknown }; reason?: unknown }
+    }
+    const details = record.response?.status_details ?? record.status_details
+    if (typeof details?.error?.message === "string" && details.error.message.trim()) {
+      return details.error.message.trim()
+    }
+    if (typeof details?.reason === "string" && details.reason.trim()) {
+      return `Realtime response failed: ${details.reason.trim()}`
+    }
+  }
+  return "Realtime response failed"
+}
+
 export function reduceLiveVoiceServerEvent(
   state: LiveVoiceState,
   event: RealtimeServerEvent,
@@ -180,22 +268,58 @@ export function reduceLiveVoiceServerEvent(
     case "speech-started":
       // The user started talking. Barge-in: whatever the assistant was part-way
       // through saying is no longer what the conversation contains.
-      return { ...state, phase: "speaking", assistantDraft: "", error: undefined }
+      return {
+        ...state,
+        phase: "speaking",
+        assistantDraft: "",
+        userDraft: undefined,
+        error: undefined,
+        errorInfo: undefined,
+      }
 
     case "speech-stopped":
       return { ...state, phase: "thinking" }
 
     case "response-created":
-      return { ...state, phase: "responding" }
+      return { ...state, phase: "responding", error: undefined, errorInfo: undefined }
 
-    case "response-done":
+    case "response-done": {
+      if (event.status === "failed") {
+        const classified = classifyLiveVoiceError(new Error(responseFailureMessage(event.raw)), {
+          stage: "provider",
+        })
+        const errorInfo: LiveVoiceErrorInfo =
+          classified.code === "authentication" ? classified : { ...classified, retryable: true }
+        return {
+          ...state,
+          phase: "error",
+          assistantDraft: "",
+          error: errorInfo.message,
+          errorInfo,
+        }
+      }
+      if (event.status === "cancelled" || event.status === "incomplete") {
+        const nextPhase = state.phase === "speaking" ? "speaking" : "listening"
+        return state.phase === nextPhase && !state.assistantDraft
+          ? state
+          : { ...state, phase: nextPhase, assistantDraft: "" }
+      }
       return { ...state, phase: "listening" }
+    }
 
     case "input-transcription-completed": {
+      if (isIncompleteInputTranscription(event.raw)) {
+        const screenedDraft = screenLiveVoiceStreamingText(event.transcript ?? "").trim()
+        if (!screenedDraft) {
+          return state.userDraft ? { ...state, userDraft: undefined } : state
+        }
+        return state.userDraft === screenedDraft ? state : { ...state, userDraft: screenedDraft }
+      }
       const text = screenLiveVoiceText(event.transcript ?? "")
-      if (!text) return state
+      if (!text) return state.userDraft ? { ...state, userDraft: undefined } : state
       return {
         ...state,
+        userDraft: undefined,
         turns: upsertTurn(state.turns, {
           id: liveVoiceTurnId(turnScope, event.itemId),
           role: "user",
@@ -207,10 +331,11 @@ export function reduceLiveVoiceServerEvent(
     case "audio-transcript-delta":
     case "text-delta": {
       if (!event.delta) return state
+      const nextDraft = screenLiveVoiceStreamingText(state.assistantDraft + event.delta)
       return {
         ...state,
         phase: "responding",
-        assistantDraft: state.assistantDraft + event.delta,
+        assistantDraft: nextDraft,
       }
     }
 
@@ -235,7 +360,8 @@ export function reduceLiveVoiceServerEvent(
 
     case "error": {
       const errorInfo = classifyLiveVoiceError(
-        new Error(event.message || "Realtime voice session failed")
+        new Error(event.message || "Realtime voice session failed"),
+        { stage: "provider" }
       )
       return {
         ...state,

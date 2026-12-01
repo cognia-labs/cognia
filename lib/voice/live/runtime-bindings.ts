@@ -18,19 +18,32 @@
  */
 
 import type { Experimental_RealtimeModelV4ToolDefinition as RealtimeToolDefinition } from "@ai-sdk/provider"
+import type { AppSettings } from "@cognia/agent-config-types"
+
+type PermissionMode = NonNullable<AppSettings["permissionMode"]>
 import type { UIMessage } from "ai"
+import {
+  mergePersonalMarks,
+  type PersonalMarkV1,
+} from "@cognia/plugin-contract/types/execution/acting-identity"
 import { prepareOwnerHistory } from "@/lib/execution/personal-visibility"
 
 import type { RealtimeToolPolicy } from "./approval"
-import { buildLiveVoiceContext, type LiveVoiceContextLimits } from "./context"
+import { buildLiveVoiceContextResult, type LiveVoiceContextLimits } from "./context"
 import { mapRealtimeTools, type DroppedTool, type PluginToolEntry } from "./tools"
 import type { RealtimeToolExecutionRequest, RealtimeToolExecutionResult } from "./tool-runtime"
-import { moduleToolNamesWhere } from "@/lib/modules/tool-declarations"
+import { findDeclaredModuleTool, moduleToolNamesWhere } from "@/lib/modules/tool-declarations"
+
+export interface LiveVoiceSessionMetadata {
+  permissionMode?: PermissionMode | null
+  workingDir?: string
+}
 
 export interface LiveVoiceRuntimeDeps {
   listMessages(sessionId: string): Promise<UIMessage[]>
   buildPluginToolsManifest(): Promise<PluginToolEntry[]>
   executeTool(request: RealtimeToolExecutionRequest): Promise<RealtimeToolExecutionResult>
+  getSession?(sessionId: string): Promise<LiveVoiceSessionMetadata | undefined>
 }
 
 export interface BuildLiveVoiceRuntimeOptions {
@@ -44,6 +57,8 @@ export interface BuildLiveVoiceRuntimeOptions {
    */
   supportsTools: boolean
   policy: RealtimeToolPolicy
+  /** App-level fallback permission mode when the session specifies none (AV10). */
+  defaultPermissionMode?: PermissionMode | null
   limits: LiveVoiceContextLimits
   deps?: Partial<LiveVoiceRuntimeDeps>
 }
@@ -53,9 +68,15 @@ export interface LiveVoiceRuntimeBindings {
   toolExecution?: {
     sessionId: string
     policy: RealtimeToolPolicy
+    /** Exact tool names advertised to the realtime provider (AV11). */
+    allowedToolNames: ReadonlySet<string>
     execute(request: RealtimeToolExecutionRequest): Promise<RealtimeToolExecutionResult>
   }
   contextTranscript?: string
+  /** Personal source marks inherited from seeded history messages. */
+  inheritedPersonalMarks?: PersonalMarkV1[]
+  /** True when the seeded history had to drop or clip turns to stay within budget. */
+  contextTruncated?: boolean
   /** Tools the manifest offered that could not be advertised. */
   droppedTools: DroppedTool[]
   /** The chat history could not be read; the call starts without context. */
@@ -110,6 +131,10 @@ const defaultDeps: LiveVoiceRuntimeDeps = {
     })
     return { result: response.result, error: response.error }
   },
+  getSession: async (sessionId) => {
+    const { getSession } = await import("@/lib/db/sessions")
+    return getSession(sessionId)
+  },
 }
 
 /**
@@ -141,10 +166,73 @@ export async function buildLiveVoiceRuntimeBindings(
       const mapping = mapRealtimeTools(cancellable)
       bindings.droppedTools = mapping.dropped
       if (mapping.tools.length > 0) {
+        let sessionMeta: LiveVoiceSessionMetadata | undefined
+        const shouldReadSession =
+          (options.policy.permissionMode == null || !options.policy.cwd) &&
+          (options.deps?.getSession !== undefined || options.deps === undefined)
+        if (shouldReadSession && deps.getSession) {
+          try {
+            sessionMeta = await deps.getSession(options.sessionId)
+          } catch {
+            // Session lookup unavailable — continue with explicit policy fields.
+          }
+        }
+
+        const toolAccess: Record<string, string> = { ...(options.policy.toolAccess ?? {}) }
+        const toolPathParams: Record<string, readonly string[]> = {
+          ...(options.policy.toolPathParams ?? {}),
+        }
+        const requiresPerCallTools = new Set<string>(options.policy.requiresPerCallTools ?? [])
+        let hasToolMeta = false
+
+        for (const tool of mapping.tools) {
+          const meta = mapping.toolMeta?.[tool.name]
+          const declared = findDeclaredModuleTool(tool.name)?.declaration
+          const access = meta?.access ?? declared?.effect
+          if (access && !(tool.name in toolAccess)) {
+            toolAccess[tool.name] = access
+            hasToolMeta = true
+          }
+          if (meta?.pathParams?.length && !(tool.name in toolPathParams)) {
+            toolPathParams[tool.name] = meta.pathParams
+            hasToolMeta = true
+          }
+          if (
+            (meta?.requiresApproval === true || declared?.consent === "per-call") &&
+            !requiresPerCallTools.has(tool.name)
+          ) {
+            requiresPerCallTools.add(tool.name)
+            hasToolMeta = true
+          }
+        }
+
+        const resolvedPermissionMode =
+          options.policy.permissionMode ??
+          sessionMeta?.permissionMode ??
+          options.defaultPermissionMode
+        const resolvedCwd = options.policy.cwd ?? sessionMeta?.workingDir
+        const needsPolicyEnrichment =
+          hasToolMeta ||
+          (resolvedPermissionMode != null &&
+            resolvedPermissionMode !== options.policy.permissionMode) ||
+          (resolvedCwd !== undefined && resolvedCwd !== options.policy.cwd)
+
+        const resolvedPolicy: RealtimeToolPolicy = needsPolicyEnrichment
+          ? {
+              ...options.policy,
+              ...(resolvedPermissionMode != null ? { permissionMode: resolvedPermissionMode } : {}),
+              ...(resolvedCwd !== undefined ? { cwd: resolvedCwd } : {}),
+              ...(Object.keys(toolAccess).length > 0 ? { toolAccess } : {}),
+              ...(Object.keys(toolPathParams).length > 0 ? { toolPathParams } : {}),
+              ...(requiresPerCallTools.size > 0 ? { requiresPerCallTools } : {}),
+            }
+          : options.policy
+
         bindings.tools = mapping.tools
         bindings.toolExecution = {
           sessionId: options.sessionId,
-          policy: options.policy,
+          policy: resolvedPolicy,
+          allowedToolNames: new Set(mapping.tools.map((tool) => tool.name)),
           execute: deps.executeTool,
         }
       }
@@ -161,8 +249,19 @@ export async function buildLiveVoiceRuntimeBindings(
       const visible = await prepareOwnerHistory(
         history.map((message) => ({ ...message, sessionId: options.sessionId }))
       )
-      const transcript = buildLiveVoiceContext(visible.messages, options.limits)
-      if (transcript) bindings.contextTranscript = transcript
+      const seeded = buildLiveVoiceContextResult(visible.messages, options.limits)
+      if (seeded) {
+        bindings.contextTranscript = seeded.transcript
+        bindings.contextTruncated = seeded.truncated
+        const marks = seeded.includedMessages.flatMap((message) => {
+          const metadata = message.metadata as
+            { personalMarks?: readonly PersonalMarkV1[] } | undefined
+          return metadata?.personalMarks ?? []
+        })
+        if (marks.length > 0) {
+          bindings.inheritedPersonalMarks = mergePersonalMarks(marks)
+        }
+      }
     } catch {
       // History unreadable — start cold rather than not at all, and say so.
       bindings.historyUnavailable = true

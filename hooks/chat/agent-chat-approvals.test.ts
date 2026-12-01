@@ -61,7 +61,10 @@ jest.mock("@/lib/db/mobile-outbound-queue", () => ({
   enqueueHostStateIntentIfAvailable: async () => false,
 }))
 jest.mock("@/lib/chat/canonical-sink", () => ({ recordChatCanonicalEvents: jest.fn() }))
-jest.mock("@/lib/modules/ports", () => ({ loadPort: async () => null }))
+const loadPort = jest.fn(async (..._args: unknown[]): Promise<unknown> => null)
+jest.mock("@/lib/modules/ports", () => ({
+  loadPort: (...args: unknown[]) => loadPort(...args),
+}))
 jest.mock("@/lib/ai/agent/external/session/chat-decision-bridge", () => ({
   isExternalAgentApprovalRequestId: () => false,
 }))
@@ -98,6 +101,7 @@ function context(pendingApprovals: PendingApproval[] = []) {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  loadPort.mockResolvedValue(null)
   authorizeSharedSessionApproval.mockImplementation(async (_approval, decision) => decision)
   resolveApproval.mockReturnValue(true)
 })
@@ -320,5 +324,56 @@ describe("permission wait on the tool span", () => {
     toolFrame("user")
 
     expect(spans[0].events?.map((event) => event.name)).toEqual(["permission.requested"])
+  })
+})
+
+describe("realtime voice tool approvals (AV10, AV11)", () => {
+  it("downgrades allow_always on a per-call voice approval without persisting a standing rule (AV11)", async () => {
+    const allowToolAlways = jest.fn(() => ({}))
+    loadPort.mockResolvedValueOnce({
+      live: {
+        isToolApprovalRequest: (id: string) => id.startsWith("realtime-tool:"),
+        allowToolAlways,
+      },
+    })
+    const { ctx, clearApproval } = context()
+
+    await respondToChatApproval(
+      ctx,
+      approval("realtime-tool:call_1", {
+        toolName: "send_wire",
+        requiresPerCallApproval: true,
+        suppressAlwaysAllowRule: true,
+      }),
+      "allow_always"
+    )
+
+    expect(resolveApproval).toHaveBeenCalledWith("chat", "realtime-tool:call_1", {
+      decision: "allow",
+    })
+    expect(allowToolAlways).not.toHaveBeenCalled()
+    expect(saveSettings).not.toHaveBeenCalled()
+    expect(clearApproval).toHaveBeenCalledWith("realtime-tool:call_1", "chat")
+  })
+
+  it("remembers denials on rejected voice tool approvals (AV10)", async () => {
+    loadPort.mockResolvedValueOnce({
+      live: {
+        isToolApprovalRequest: (id: string) => id.startsWith("realtime-tool:"),
+        allowToolAlways: jest.fn(),
+      },
+    })
+    const { ctx } = context()
+
+    await respondToChatApproval(
+      ctx,
+      approval("realtime-tool:call_2", {
+        toolName: "read_file",
+        input: { path: "/secret/env" },
+      }),
+      "deny"
+    )
+
+    expect(rememberDenial).toHaveBeenCalledWith("chat", "read_file", { path: "/secret/env" })
   })
 })

@@ -67,6 +67,73 @@ function speakerLabel(role: string): string | null {
   return null
 }
 
+export interface LiveVoiceContextResult<
+  T extends LiveVoiceContextMessage = LiveVoiceContextMessage,
+> {
+  transcript: string
+  /** Messages that actually survived limits and the PII gate into `transcript`. */
+  includedMessages: T[]
+  /** True when turn or character limits dropped or clipped eligible history. */
+  truncated: boolean
+}
+
+/**
+ * Render the recent conversation as a transcript alongside the exact source
+ * messages that entered it, or `null` when nothing survives limits and PII.
+ */
+export function buildLiveVoiceContextResult<T extends LiveVoiceContextMessage>(
+  messages: readonly T[],
+  limits: LiveVoiceContextLimits
+): LiveVoiceContextResult<T> | null {
+  if (limits.turnLimit <= 0 || limits.characterLimit <= 0) return null
+
+  const entries: Array<{ line: string; message: T }> = []
+  let truncated = false
+  // Walk backwards: when the budget runs out it is the OLDEST context that
+  // should be dropped, not the most recent.
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i]
+    const label = speakerLabel(message?.role ?? "")
+    if (!label) continue
+
+    const screened = screenLiveVoiceText(textOf(message))
+    if (!screened) continue
+
+    if (entries.length >= limits.turnLimit) {
+      truncated = true
+      break
+    }
+    entries.push({ line: `${label}: ${screened}`, message })
+  }
+
+  if (entries.length === 0) return null
+  entries.reverse()
+
+  // Trim whole lines off the front until the transcript fits. Truncating
+  // mid-line would hand the model a sentence fragment as if it were complete.
+  let body = entries.map((entry) => entry.line).join("\n")
+  while (entries.length > 1 && TRANSCRIPT_HEADER.length + 2 + body.length > limits.characterLimit) {
+    entries.shift()
+    truncated = true
+    body = entries.map((entry) => entry.line).join("\n")
+  }
+
+  const rendered = `${TRANSCRIPT_HEADER}\n\n${body}`
+  // A single line that still busts the budget is truncated rather than dropped:
+  // some context beats none, and there is no earlier line left to shed.
+  if (rendered.length > limits.characterLimit) {
+    truncated = true
+  }
+  const transcript =
+    rendered.length > limits.characterLimit ? rendered.slice(0, limits.characterLimit) : rendered
+
+  return {
+    transcript,
+    includedMessages: entries.map((entry) => entry.message),
+    truncated,
+  }
+}
+
 /**
  * Render the recent conversation as a transcript, or `null` when nothing
  * survives the limits and the PII gate.
@@ -75,39 +142,7 @@ export function buildLiveVoiceContext(
   messages: readonly LiveVoiceContextMessage[],
   limits: LiveVoiceContextLimits
 ): string | null {
-  if (limits.turnLimit <= 0 || limits.characterLimit <= 0) return null
-
-  const lines: string[] = []
-  // Walk backwards: when the budget runs out it is the OLDEST context that
-  // should be dropped, not the most recent.
-  for (let i = messages.length - 1; i >= 0 && lines.length < limits.turnLimit; i -= 1) {
-    const message = messages[i]
-    const label = speakerLabel(message?.role ?? "")
-    if (!label) continue
-
-    const screened = screenLiveVoiceText(textOf(message))
-    if (!screened) continue
-
-    lines.push(`${label}: ${screened}`)
-  }
-
-  if (lines.length === 0) return null
-  lines.reverse()
-
-  // Trim whole lines off the front until the transcript fits. Truncating
-  // mid-line would hand the model a sentence fragment as if it were complete.
-  let body = lines.join("\n")
-  while (lines.length > 1 && TRANSCRIPT_HEADER.length + 2 + body.length > limits.characterLimit) {
-    lines.shift()
-    body = lines.join("\n")
-  }
-
-  const rendered = `${TRANSCRIPT_HEADER}\n\n${body}`
-  // A single line that still busts the budget is truncated rather than dropped:
-  // some context beats none, and there is no earlier line left to shed.
-  return rendered.length > limits.characterLimit
-    ? rendered.slice(0, limits.characterLimit)
-    : rendered
+  return buildLiveVoiceContextResult(messages, limits)?.transcript ?? null
 }
 
 /** Wrap a rendered transcript in the client event that injects it. */

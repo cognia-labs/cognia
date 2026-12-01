@@ -267,6 +267,102 @@ describe("assistant transcripts", () => {
 
     expect(state.turns[0]?.text ?? "").not.toContain("bob@example.com")
   })
+
+  it("screens streaming assistant deltas before rendering them in assistantDraft (AV20)", () => {
+    const first = fold(
+      event({
+        type: "audio-transcript-delta",
+        responseId: "r1",
+        itemId: "a1",
+        delta: "Reach me at alice@example.com",
+      })
+    )
+    expect(first.assistantDraft).not.toContain("alice@example.com")
+
+    // PII split across two consecutive deltas is also redacted as soon as it forms.
+    const split = fold(
+      event({
+        type: "audio-transcript-delta",
+        responseId: "r1",
+        itemId: "a1",
+        delta: "Email alice@",
+      }),
+      event({
+        type: "audio-transcript-delta",
+        responseId: "r1",
+        itemId: "a1",
+        delta: "example.com",
+      })
+    )
+    expect(split.assistantDraft).not.toContain("alice@example.com")
+  })
+
+  it("holds Gemini unfinished inputTranscription in userDraft instead of committing a final turn (AV05)", () => {
+    const partial = fold(
+      event({
+        type: "input-transcription-completed",
+        itemId: "google-input-0",
+        transcript: "half a sentence",
+        raw: {
+          serverContent: { inputTranscription: { text: "half a sentence", finished: false } },
+        },
+      })
+    )
+
+    expect(partial.turns).toHaveLength(0)
+    expect(partial.userDraft).toBe("half a sentence")
+
+    const completed = reduceLiveVoiceServerEvent(
+      partial,
+      event({
+        type: "input-transcription-completed",
+        itemId: "google-input-0",
+        transcript: "half a sentence finished",
+        raw: { serverContent: { inputTranscription: { text: " finished", finished: true } } },
+      })
+    )
+
+    expect(completed.userDraft).toBeUndefined()
+    expect(completed.turns).toEqual([
+      { id: "google-input-0", role: "user", text: "half a sentence finished" },
+    ])
+  })
+
+  it("surfaces a failed response-done as a retryable turn error and clears draft (BV16)", () => {
+    const mid = fold(
+      event({ type: "response-created", responseId: "r1" }),
+      event({ type: "audio-transcript-delta", responseId: "r1", itemId: "a1", delta: "partial" })
+    )
+
+    const failed = reduceLiveVoiceServerEvent(
+      mid,
+      event({
+        type: "response-done",
+        responseId: "r1",
+        status: "failed",
+        raw: { response: { status_details: { error: { message: "upstream TTS error" } } } },
+      })
+    )
+
+    expect(failed.phase).toBe("error")
+    expect(failed.assistantDraft).toBe("")
+    expect(failed.errorInfo).toMatchObject({
+      message: "upstream TTS error",
+      retryable: true,
+    })
+  })
+
+  it("classifies provider 403 permission errors as authentication instead of device-permission (BV11)", () => {
+    expect(
+      classifyLiveVoiceError(new Error("HTTP 403: Permission denied for model"), {
+        stage: "provider",
+      })
+    ).toMatchObject({ code: "authentication", retryable: false })
+
+    expect(
+      classifyLiveVoiceError(new Error("Permission denied"), { stage: "capture" })
+    ).toMatchObject({ code: "device-permission", retryable: false })
+  })
 })
 
 describe("errors", () => {

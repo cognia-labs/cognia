@@ -50,6 +50,8 @@ export interface RealtimeToolCall {
   name: string
   /** Complete JSON string of the arguments. */
   arguments: string
+  /** Provider response id this call belongs to, when available (AV17). */
+  responseId?: string
 }
 
 export interface RealtimeToolExecutionRequest {
@@ -70,6 +72,12 @@ export interface RealtimeToolRuntimeOptions {
   sessionId: string
   /** Read from `AppSettings.agentPermissions` when the session starts. */
   policy: RealtimeToolPolicy
+  /**
+   * Exact set of tool names advertised to the provider for this connection.
+   * When present, any model call targeting an unadvertised tool is rejected
+   * before approval or execution (AV11).
+   */
+  allowedToolNames?: ReadonlySet<string>
   gate: LiveVoiceAudioGate
   send(event: RealtimeClientEvent): void
   /** Runs the tool. Must not throw — mirrors `handlePluginToolExec`. */
@@ -91,17 +99,34 @@ export interface RealtimeToolRecord {
 /** Sent back when the user declines, so the model stops waiting on the call. */
 export const REALTIME_TOOL_DENIED_ERROR = "denied by user"
 
+interface ResponseToolBatch {
+  open: boolean
+  inFlight: number
+  completedAny: boolean
+  continued: boolean
+  abandoned: boolean
+}
+
 export class RealtimeToolRuntime {
   private epoch = 0
   private inFlight = 0
   private readonly seenCallIds = new Set<string>()
   private readonly pendingCalls = new Map<
     string,
-    { name: string; startedAt: number; abortController: AbortController }
+    { name: string; responseId?: string; startedAt: number; abortController: AbortController }
   >()
+  private readonly responseBatches = new Map<string, ResponseToolBatch>()
   private readonly lifecycleRecords: RealtimeToolRecord[] = []
+  private allowedToolNames?: ReadonlySet<string>
 
-  constructor(private readonly options: RealtimeToolRuntimeOptions) {}
+  constructor(private readonly options: RealtimeToolRuntimeOptions) {
+    this.allowedToolNames = options.allowedToolNames
+  }
+
+  /** Update the advertised tool allowlist whenever the active connection changes (AV11). */
+  setAllowedToolNames(allowedToolNames: ReadonlySet<string> | undefined): void {
+    this.allowedToolNames = allowedToolNames
+  }
 
   /** Calls still awaiting approval or execution. Exposed for assertions. */
   get pending(): number {
@@ -112,10 +137,57 @@ export class RealtimeToolRuntime {
     return this.lifecycleRecords
   }
 
+  /** Mark a provider response open so `response-create` waits for `endResponse` (AV17). */
+  beginResponse(responseId: string): void {
+    if (!responseId) return
+    this.responseBatches.set(responseId, {
+      open: true,
+      inFlight: 0,
+      completedAny: false,
+      continued: false,
+      abandoned: false,
+    })
+  }
+
   /**
-   * Invalidate everything in flight, e.g. because the session ended. Results
-   * that land afterwards are dropped rather than sent to whatever session has
-   * taken this one's place.
+   * Mark a provider response finished. Emits at most one `response-create`
+   * once every tool call emitted by that response has returned (AV17).
+   */
+  endResponse(responseId: string): void {
+    if (!responseId) return
+    const batch = this.responseBatches.get(responseId)
+    if (!batch) return
+    batch.open = false
+    this.maybeRequestContinuation(responseId, batch)
+  }
+
+  /**
+   * Mark a response abandoned (e.g. user barged in or response failed/cancelled):
+   * late completions from this response will never trigger a surprise
+   * `response-create` (AV17).
+   */
+  abandonResponse(responseId: string | null | undefined): void {
+    if (!responseId) return
+    const existing = this.responseBatches.get(responseId)
+    if (existing) {
+      existing.open = false
+      existing.abandoned = true
+    } else {
+      this.responseBatches.set(responseId, {
+        open: false,
+        inFlight: 0,
+        completedAny: false,
+        continued: false,
+        abandoned: true,
+      })
+    }
+  }
+
+  /**
+   * Invalidate everything in flight, e.g. because the session ended or
+   * disconnected (AV06). Results that land afterwards are dropped rather than
+   * sent to whatever session replaces this one, and `seenCallIds` is cleared
+   * so a fresh connection that restarts its call-id counter still works (CR2).
    */
   reset(): void {
     this.epoch += 1
@@ -131,6 +203,8 @@ export class RealtimeToolRuntime {
       })
     }
     this.pendingCalls.clear()
+    this.seenCallIds.clear()
+    this.responseBatches.clear()
     this.inFlight = 0
   }
 
@@ -142,6 +216,13 @@ export class RealtimeToolRuntime {
     cancelRealtimeToolApproval(this.options.sessionId, callId)
     this.pendingCalls.delete(callId)
     this.inFlight = Math.max(0, this.inFlight - 1)
+    if (pending.responseId) {
+      const batch = this.responseBatches.get(pending.responseId)
+      if (batch) {
+        batch.inFlight = Math.max(0, batch.inFlight - 1)
+        this.maybeRequestContinuation(pending.responseId, batch)
+      }
+    }
     this.record({
       callId,
       name: pending.name,
@@ -155,12 +236,17 @@ export class RealtimeToolRuntime {
     if (this.seenCallIds.has(call.callId)) return
     this.seenCallIds.add(call.callId)
     const epoch = this.epoch
+    const batch = call.responseId ? this.responseBatches.get(call.responseId) : undefined
+    if (batch?.abandoned) return
+
     this.pendingCalls.set(call.callId, {
       name: call.name,
+      responseId: call.responseId,
       startedAt: (this.options.now ?? Date.now)(),
       abortController: new AbortController(),
     })
     this.inFlight += 1
+    if (batch) batch.inFlight += 1
 
     let outcome: RealtimeToolExecutionResult
     try {
@@ -178,16 +264,21 @@ export class RealtimeToolRuntime {
 
   private async runCall(call: RealtimeToolCall): Promise<RealtimeToolExecutionResult> {
     const { sessionId, policy, gate } = this.options
+    const allowedToolNames = this.allowedToolNames
+
+    if (allowedToolNames && !allowedToolNames.has(call.name)) {
+      return { error: `tool "${call.name}" is not available in this session` }
+    }
 
     const parsed = parseToolArguments(call.arguments)
     if ("error" in parsed) return { error: parsed.error }
     const signal = this.pendingCalls.get(call.callId)?.abortController.signal
-    if (!signal) return { error: "tool call is no longer active" }
+    if (!signal || signal.aborted) return { error: "tool call is no longer active" }
 
     // Only hold the microphone when a dialog is actually going up. Muting
     // around a tool that auto-allows would cut the user off mid-sentence for
     // no reason they can see.
-    const willPrompt = realtimeToolWillPrompt(sessionId, call.name, policy)
+    const willPrompt = realtimeToolWillPrompt(sessionId, call.name, policy, parsed.args)
     const release = willPrompt ? gate.suspend() : undefined
 
     try {
@@ -197,7 +288,9 @@ export class RealtimeToolRuntime {
         toolName: call.name,
         args: parsed.args,
         policy,
+        signal,
       })
+      if (signal.aborted) return { error: "tool call is no longer active" }
       if (!approval.approved) return { error: REALTIME_TOOL_DENIED_ERROR }
 
       return await this.options.execute({
@@ -236,6 +329,12 @@ export class RealtimeToolRuntime {
       durationMs: pending ? Math.max(0, (this.options.now ?? Date.now)() - pending.startedAt) : 0,
     })
 
+    const batch = call.responseId ? this.responseBatches.get(call.responseId) : undefined
+    if (batch) {
+      batch.inFlight = Math.max(0, batch.inFlight - 1)
+      batch.completedAny = true
+    }
+
     this.options.send({
       type: "conversation-item-create",
       item: {
@@ -247,10 +346,27 @@ export class RealtimeToolRuntime {
       },
     })
 
-    // Ask for the continuation only once the whole batch has answered.
-    if (this.inFlight === 0) {
+    if (batch) {
+      this.maybeRequestContinuation(call.responseId!, batch)
+    } else if (this.inFlight === 0) {
+      // Fallback for providers/tests that emit tool calls without response-created/done.
       this.options.send({ type: "response-create" })
     }
+  }
+
+  private maybeRequestContinuation(responseId: string, batch: ResponseToolBatch): void {
+    if (
+      batch.abandoned ||
+      batch.continued ||
+      batch.open ||
+      !batch.completedAny ||
+      batch.inFlight > 0
+    ) {
+      return
+    }
+    batch.continued = true
+    this.responseBatches.delete(responseId)
+    this.options.send({ type: "response-create" })
   }
 
   private record(record: RealtimeToolRecord): void {

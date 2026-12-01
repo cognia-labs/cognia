@@ -192,4 +192,53 @@ describe("mapRealtimeTools", () => {
     const { tools } = mapRealtimeTools([entry({ jsonSchema: {} })])
     expect(tools[0].parameters).toMatchObject({ type: "object", additionalProperties: false })
   })
+
+  it("enforces the 32 KiB byte budget using UTF-8 bytes rather than UTF-16 code units (BV12)", () => {
+    // 20,000 Chinese characters are 20,000 UTF-16 code units (< 32,768) but 60,000 UTF-8 bytes (> 32,768).
+    const cjk = entry({ name: "cjk_tool", description: "测".repeat(20_000) })
+
+    const { tools, dropped } = mapRealtimeTools([cjk])
+
+    expect(tools).toHaveLength(0)
+    expect(dropped).toEqual([{ name: "cjk_tool", pluginId: "notes", reason: "byte-budget" }])
+  })
+
+  it("accounts for JSON array framing when checking the byte budget (BV12)", () => {
+    const first = entry({ name: "tool_a", description: "a" })
+    const second = entry({ name: "tool_b", description: "b" })
+    const exactFirstArrayBytes = new TextEncoder().encode(
+      JSON.stringify([
+        {
+          type: "function",
+          name: first.name,
+          description: first.description,
+          parameters: first.jsonSchema,
+        },
+      ])
+    ).byteLength
+
+    const { tools, dropped } = mapRealtimeTools([first, second], { maxBytes: exactFirstArrayBytes })
+    expect(tools.map((tool) => tool.name)).toEqual(["tool_a"])
+    expect(dropped).toEqual([{ name: "tool_b", pluginId: "notes", reason: "byte-budget" }])
+  })
+
+  it("preserves per-tool access, pathParams, and requiresApproval metadata (AV10, AV11)", () => {
+    const { tools, toolMeta } = mapRealtimeTools([
+      entry({
+        name: "delete_note",
+        access: "write",
+        pathParams: ["note_path"],
+        requiresApproval: true,
+      }),
+    ])
+
+    expect(tools).toHaveLength(1)
+    expect(toolMeta).toEqual({
+      delete_note: {
+        access: "write",
+        pathParams: ["note_path"],
+        requiresApproval: true,
+      },
+    })
+  })
 })

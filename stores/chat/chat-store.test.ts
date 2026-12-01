@@ -406,6 +406,46 @@ describe("useChatStore", () => {
       expect(result.current.status).toBe("streaming")
     })
 
+    it("restores idle status after clearing an approval pushed from an idle session (AV08)", () => {
+      const { result } = renderHook(() => useChatStore())
+      act(() => result.current.pushApproval(approval("voice-req"), { restoreStatus: "idle" }))
+      expect(result.current.status).toBe("awaiting_approval")
+
+      act(() => result.current.clearApproval("voice-req"))
+      expect(result.current.pendingApprovals).toEqual([])
+      expect(result.current.status).toBe("idle")
+    })
+
+    it("upsertSessionMessages keeps new messages ordered by createdAt so live order matches reload (AV19)", () => {
+      const { result } = renderHook(() => useChatStore())
+      act(() => {
+        result.current.setSessionMessages("s1", [
+          {
+            id: "m1",
+            role: "user",
+            parts: [{ type: "text", text: "first" }],
+            metadata: { createdAt: 100 },
+          } as UIMessage,
+          {
+            id: "m3",
+            role: "user",
+            parts: [{ type: "text", text: "third" }],
+            metadata: { createdAt: 300 },
+          } as UIMessage,
+        ])
+        result.current.upsertSessionMessages("s1", [
+          {
+            id: "v2",
+            role: "assistant",
+            parts: [{ type: "text", text: "second" }],
+            metadata: { createdAt: 200 },
+          } as UIMessage,
+        ])
+      })
+
+      expect(result.current.sessions.s1.messages.map((m) => m.id)).toEqual(["m1", "v2", "m3"])
+    })
+
     it("clearApproval leaves status untouched when status was not awaiting_approval", () => {
       const { result } = renderHook(() => useChatStore())
       act(() => {

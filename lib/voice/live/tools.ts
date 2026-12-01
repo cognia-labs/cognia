@@ -32,6 +32,16 @@ export interface PluginToolEntry {
   description: string
   jsonSchema: object
   pluginId: string
+  access?: "read" | "write" | "network" | "exec"
+  pathParams?: readonly string[]
+  requiresApproval?: boolean
+}
+
+/** Per-tool permission metadata preserved alongside mapped definitions (AV10, AV11). */
+export interface RealtimeToolMeta {
+  access?: "read" | "write" | "network" | "exec"
+  pathParams?: readonly string[]
+  requiresApproval?: boolean
 }
 
 /** Vendor-accepted tool name. Anything else is refused by the provider. */
@@ -70,6 +80,8 @@ export interface RealtimeToolMapping {
   tools: RealtimeToolDefinition[]
   /** Everything that did not make it, so the UI and telemetry can say why. */
   dropped: DroppedTool[]
+  /** Optional permission metadata for admitted tools that declare it (AV10, AV11). */
+  toolMeta?: Record<string, RealtimeToolMeta>
 }
 
 export interface MapRealtimeToolsOptions {
@@ -106,6 +118,12 @@ export function normalizeToolSchema(schema: object): JSONSchema7 {
  * drops the least important tools instead of the alphabetically last ones. The
  * result is still deterministic for a given manifest.
  */
+const UTF8_ENCODER = new TextEncoder()
+
+function utf8ByteLength(value: string): number {
+  return UTF8_ENCODER.encode(value).byteLength
+}
+
 export function mapRealtimeTools(
   entries: readonly PluginToolEntry[] | undefined,
   options: MapRealtimeToolsOptions = {}
@@ -115,6 +133,7 @@ export function mapRealtimeTools(
 
   const tools: RealtimeToolDefinition[] = []
   const dropped: DroppedTool[] = []
+  const toolMeta: Record<string, RealtimeToolMeta> = {}
   const seen = new Set<string>()
   let bytes = 0
 
@@ -153,18 +172,28 @@ export function mapRealtimeTools(
       continue
     }
 
-    const size = JSON.stringify(tool).length
-    if (bytes + size > maxBytes) {
+    // Measure actual UTF-8 bytes including JSON array framing (`[`, `,`, `]`)
+    // so multibyte CJK descriptions cannot overflow the 32 KiB wire budget (BV12).
+    const toolBytes = utf8ByteLength(JSON.stringify(tool))
+    const arrayAddition = tools.length === 0 ? 2 + toolBytes : 1 + toolBytes
+    if (bytes + arrayAddition > maxBytes) {
       // Keep scanning rather than stopping: one tool with a huge schema should
       // not shut out every smaller tool behind it. Still deterministic.
       dropped.push({ name, pluginId, reason: "byte-budget" })
       continue
     }
 
-    bytes += size
+    bytes += arrayAddition
     seen.add(name)
     tools.push(tool)
+    if (entry.access || entry.pathParams?.length || entry.requiresApproval === true) {
+      toolMeta[name] = {
+        ...(entry.access ? { access: entry.access } : {}),
+        ...(entry.pathParams?.length ? { pathParams: entry.pathParams } : {}),
+        ...(entry.requiresApproval === true ? { requiresApproval: true } : {}),
+      }
+    }
   }
 
-  return { tools, dropped }
+  return Object.keys(toolMeta).length > 0 ? { tools, dropped, toolMeta } : { tools, dropped }
 }

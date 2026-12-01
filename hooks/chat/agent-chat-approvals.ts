@@ -46,11 +46,13 @@ export async function respondToChatApproval(
 ): Promise<void> {
   const { store, sendRef, getExecutionHandle } = ctx
 
-  if (approval.suppressAlwaysAllowRule && decision === "allow_always") decision = "allow"
+  const forbidAlwaysAllow = Boolean(
+    approval.suppressAlwaysAllowRule || approval.requiresPerCallApproval
+  )
+  if (forbidAlwaysAllow && decision === "allow_always") decision = "allow"
   const authorized = await authorizeSharedSessionApproval(approval, decision)
   if (authorized === null) return
-  decision =
-    approval.suppressAlwaysAllowRule && authorized === "allow_always" ? "allow" : authorized
+  decision = forbidAlwaysAllow && authorized === "allow_always" ? "allow" : authorized
   // An interrupted ask was already denied by its runtime (the turn stopped,
   // the session closed). Its card stays only so the user sees why; an answer
   // to it is a dismissal, never a grant, a standing rule or a follow-up.
@@ -138,15 +140,21 @@ export async function respondToChatApproval(
       })
       store.getState().clearApproval(approval.requestId, approval.sessionId)
       if (!answered) return
+      if (decision === "deny") {
+        const { rememberDenial } =
+          await import("@/lib/ai/agent/execution/permissions/session-denials")
+        rememberDenial(approval.sessionId, approval.toolName, approval.input)
+      }
       // After the resolve, so a call that is no longer waiting never leaves
       // a standing rule behind. The worst a slow save costs is one more ask.
-      if (decision === "allow_always") {
+      if (decision === "allow_always" && !forbidAlwaysAllow) {
         const settingsState = useSettingsStore.getState()
         const ap = settingsState.settings?.agentPermissions ?? {}
         const nextRules = speech.live.allowToolAlways(
           approval.sessionId,
           approval.toolName,
-          ap.toolRules
+          ap.toolRules,
+          { input: approval.input, requiresPerCall: forbidAlwaysAllow }
         )
         await settingsState.save({ agentPermissions: { ...ap, toolRules: nextRules } })
       }

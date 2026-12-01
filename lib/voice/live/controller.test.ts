@@ -4,8 +4,10 @@ import type {
   Experimental_RealtimeModelV4ServerEvent as RealtimeServerEvent,
 } from "@ai-sdk/provider"
 
+import type { MicCapture } from "./capture"
 import { createLiveVoiceController, type LiveVoiceControllerOptions } from "./controller"
 import { liveVoiceTurnId } from "./reducer"
+import type { LiveVoiceTransport, LiveVoiceTransportOptions } from "./transport"
 import type {
   LiveVoiceCapabilities,
   PreparedEphemeralRealtimeSession,
@@ -217,7 +219,8 @@ function harness(
   }
 }
 
-const event = (partial: Record<string, unknown>) => partial
+const event = (partial: Record<string, unknown>): RealtimeServerEvent =>
+  ({ raw: {}, ...partial }) as RealtimeServerEvent
 
 beforeEach(() => {
   trackEventMock.mockReset().mockResolvedValue(undefined)
@@ -1685,5 +1688,460 @@ describe("conversation seed after a reconnect", () => {
       [{ resumptionHandle: "h-1" }],
       [{ resumptionHandle: undefined }],
     ])
+  })
+})
+
+describe("audit regressions (AV01-AV04, AV06, AV17, BV07, BV09, BV10, BV16, BV17, BV22, BV24)", () => {
+  it("immediately tears down capture and stops uplink on a terminal authentication error (AV01)", async () => {
+    const h = harness()
+    await h.controller.start()
+    await h.open()
+    const capture = h.getCapture()!
+    capture.emit([0.2, 0.3])
+    const sendsBefore = h.transport.eventsOfType("input-audio-append").length
+
+    h.emitServer(event({ type: "error", message: "HTTP 401 unauthorized api key" }))
+
+    expect(h.controller.getSnapshot().phase).toBe("error")
+    expect(h.controller.getSnapshot().errorInfo).toMatchObject({
+      code: "authentication",
+      retryable: false,
+    })
+    expect(capture.disposed).toBe(true)
+
+    // Even if a late frame fires, it must not reach the transport.
+    capture.emit([0.4, 0.5])
+    expect(h.transport.eventsOfType("input-audio-append")).toHaveLength(sendsBefore)
+  })
+
+  it("does not show listening on OpenAI session-created and times out when no first audio frame arrives (AV02)", async () => {
+    jest.useFakeTimers()
+    try {
+      const h = harness({ firstAudioFrameTimeoutMs: 500 })
+      await h.controller.start()
+      h.hooks.onOpen?.()
+      h.emitServer(event({ type: "session-created", sessionId: "s1" }))
+      expect(h.controller.getSnapshot().phase).toBe("connecting")
+
+      h.emitServer(event({ type: "session-updated" }))
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(h.controller.getSnapshot().phase).toBe("listening")
+
+      const firstFrame = h.controller.waitUntilFirstAudioFrame()
+      await jest.advanceTimersByTimeAsync(500)
+      await expect(firstFrame).rejects.toThrow(/first audio frame timed out/)
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it("interrupts old playback on disconnect and blocks uplink frames until replacement ACK (AV03)", async () => {
+    const generations: Array<{ transport: FakeTransport; hooks: LiveVoiceTransportOptions }> = []
+    const h = harness({
+      createTransport: (opts) => {
+        const t = new FakeTransport()
+        generations.push({ transport: t, hooks: opts })
+        return t as unknown as LiveVoiceTransport
+      },
+      reconnectSession: jest.fn(async () => ({
+        session: session({ token: "fresh" }),
+        adapter: adapter(),
+        sessionConfig: {},
+      })),
+      sleep: async () => undefined,
+    })
+    await h.controller.start()
+    generations[0].hooks.onOpen?.()
+    generations[0].hooks.onServerEvent?.(event({ type: "session-updated" }))
+    await Promise.resolve()
+    h.getCapture()?.emit([0.1])
+
+    // Assistant starts playing and sends final transcript awaiting playback drain.
+    generations[0].hooks.onServerEvent?.(
+      event({ type: "audio-delta", responseId: "r1", itemId: "a1", delta: "AAAA" })
+    )
+    generations[0].hooks.onServerEvent?.(
+      event({
+        type: "audio-transcript-done",
+        responseId: "r1",
+        itemId: "a1",
+        transcript: "stale reply",
+      })
+    )
+
+    // Disconnect before playback drains: playback must be interrupted and stale final dropped.
+    generations[0].hooks.onClose?.({ code: 1006 })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(h.playback.interrupts).toBeGreaterThanOrEqual(1)
+    h.playback.drain()
+    expect(h.controller.getSnapshot().turns).toEqual([])
+
+    // Replacement socket opened, NOT yet ACKed -> uplink frames must not be sent yet.
+    generations[1].hooks.onOpen?.()
+    h.getCapture()?.emit([0.2, 0.3])
+    expect(generations[1].transport.eventsOfType("input-audio-append")).toHaveLength(0)
+  })
+
+  it("keeps a cancelled response dead even after a newer response starts (AV04)", async () => {
+    const h = harness()
+    await h.controller.start()
+    await h.open()
+
+    h.emitServer(event({ type: "response-created", responseId: "r1" }))
+    h.emitServer(event({ type: "audio-delta", responseId: "r1", itemId: "a1", delta: "AAAA" }))
+    h.emitServer(event({ type: "speech-started" }))
+
+    // New response r2 begins.
+    h.emitServer(event({ type: "response-created", responseId: "r2" }))
+    // Out-of-order late audio & final transcript from cancelled r1 arrive after r2 started.
+    h.emitServer(event({ type: "audio-delta", responseId: "r1", itemId: "a1", delta: "BBBB" }))
+    h.emitServer(
+      event({
+        type: "audio-transcript-done",
+        responseId: "r1",
+        itemId: "a1",
+        transcript: "resurrected r1",
+      })
+    )
+
+    expect(h.playback.queued).toEqual(["AAAA"])
+    expect(h.controller.getSnapshot().turns).toEqual([])
+  })
+
+  it("keeps phase in responding until local playback drains after response-done (BV07)", async () => {
+    const h = harness()
+    await h.controller.start()
+    await h.open()
+
+    h.emitServer(event({ type: "response-created", responseId: "r1" }))
+    h.emitServer(event({ type: "audio-delta", responseId: "r1", itemId: "a1", delta: "AAAA" }))
+    h.emitServer(event({ type: "response-done", responseId: "r1", status: "completed" }))
+
+    expect(h.controller.getSnapshot().phase).toBe("responding")
+
+    h.playback.drain()
+    expect(h.controller.getSnapshot().phase).toBe("listening")
+  })
+
+  it("replays revised earlier turns as well as new turns on Gemini handle resume (BV09)", async () => {
+    const reconnectSession = jest.fn(async () => ({
+      session: session({ provider: "google", token: "fresh" }),
+      adapter: adapter(),
+      sessionConfig: {},
+    }))
+    const h = harness({
+      session: session({ provider: "google" }),
+      reconnectSession,
+      sleep: async () => undefined,
+    })
+    await h.controller.start()
+    h.hooks.onOpen?.()
+    h.emitServer(event({ type: "session-created" }))
+    await Promise.resolve()
+    h.getCapture()?.emit([0])
+
+    // u1 lands, checkpoint is recorded, then u1 is revised and u2 is added.
+    h.emitServer(
+      event({ type: "input-transcription-completed", itemId: "u1", transcript: "first" })
+    )
+    h.emitServer(
+      event({
+        type: "custom",
+        rawType: "sessionResumptionUpdate",
+        raw: { sessionResumptionUpdate: { resumable: true, newHandle: "h-rev" } },
+      })
+    )
+    h.emitServer(
+      event({ type: "input-transcription-completed", itemId: "u1", transcript: "first revised" })
+    )
+    h.emitServer(
+      event({ type: "input-transcription-completed", itemId: "u2", transcript: "second" })
+    )
+    const seedsBefore = h.transport.eventsOfType("conversation-item-create").length
+
+    h.hooks.onClose?.({ code: 1006 })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    h.hooks.onOpen?.()
+    h.emitServer(event({ type: "session-created" }))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    const seeds = h.transport
+      .eventsOfType("conversation-item-create")
+      .slice(seedsBefore)
+      .map((s) => (s as { item: { text: string } }).item.text)
+    expect(seeds).toEqual(["User: first revised\nUser: second"])
+  })
+
+  it("enforces turn and character limits during cold reconnect seeding (BV10)", async () => {
+    const reconnectSession = jest.fn(async () => ({
+      session: session({ token: "fresh" }),
+      adapter: adapter(),
+      sessionConfig: {},
+    }))
+    const h = harness({
+      contextLimits: { turnLimit: 12, characterLimit: 16_000 },
+      reconnectSession,
+      sleep: async () => undefined,
+    })
+    await h.controller.start()
+    await h.open()
+    h.getCapture()?.emit([0])
+
+    for (let i = 0; i < 32; i += 1) {
+      h.emitServer(
+        event({
+          type: "input-transcription-completed",
+          itemId: `u${i}`,
+          transcript: `turn-${i}-${"x".repeat(1200)}`,
+        })
+      )
+    }
+    const seedsBefore = h.transport.eventsOfType("conversation-item-create").length
+
+    h.hooks.onClose?.({ code: 1006 })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    h.hooks.onOpen?.()
+    h.emitServer(event({ type: "session-updated" }))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    const seeds = h.transport
+      .eventsOfType("conversation-item-create")
+      .slice(seedsBefore)
+      .map((s) => (s as { item: { text: string } }).item.text)
+    expect(seeds).toHaveLength(1)
+    expect(seeds[0].length).toBeLessThanOrEqual(16_000)
+    expect(seeds[0]).toContain("turn-31-")
+    expect(seeds[0]).not.toContain("turn-0-")
+    expect(h.controller.getSnapshot().contextTruncated).toBe(true)
+  })
+
+  it("surfaces a failed response-done without archiving a partial reply (BV16)", async () => {
+    const h = harness()
+    await h.controller.start()
+    await h.open()
+
+    h.emitServer(event({ type: "response-created", responseId: "r1" }))
+    h.emitServer(
+      event({
+        type: "audio-transcript-done",
+        responseId: "r1",
+        itemId: "a1",
+        transcript: "half failed answer",
+      })
+    )
+    h.emitServer(
+      event({
+        type: "response-done",
+        responseId: "r1",
+        status: "failed",
+        raw: { response: { status_details: { error: { message: "synthesis failed" } } } },
+      })
+    )
+
+    expect(h.controller.getSnapshot().phase).toBe("error")
+    expect(h.controller.getSnapshot().errorInfo?.retryable).toBe(true)
+    expect(h.controller.getSnapshot().turns).toEqual([])
+  })
+
+  it("records Gemini first-audio latency from voiceActivity ACTIVITY_END events (BV17)", async () => {
+    let clock = 1_000
+    const h = harness({
+      session: session({ provider: "google" }),
+      now: () => clock,
+    })
+    await h.controller.start()
+    h.hooks.onOpen?.()
+    h.emitServer(event({ type: "session-created" }))
+    await Promise.resolve()
+
+    clock = 1_200
+    h.emitServer(
+      event({
+        type: "custom",
+        rawType: "voiceActivity",
+        raw: { voiceActivity: { voiceActivityType: "ACTIVITY_END" } },
+      })
+    )
+    clock = 1_450
+    h.emitServer(event({ type: "audio-delta", responseId: "r1", itemId: "a1", delta: "AAAA" }))
+
+    expect(trackEventMock).toHaveBeenCalledWith("voice.first-audio", {
+      provider: "google",
+      eouToAudioMs: 250,
+    })
+  })
+
+  it("skips response-cancel on barge-in after remote inference already completed and ignores benign cancel errors (BV24)", async () => {
+    const h = harness()
+    await h.controller.start()
+    await h.open()
+
+    h.emitServer(event({ type: "response-created", responseId: "r1" }))
+    h.emitServer(event({ type: "audio-delta", responseId: "r1", itemId: "a1", delta: "AAAA" }))
+    h.emitServer(event({ type: "response-done", responseId: "r1", status: "completed" }))
+    h.playback.played = 150
+
+    // User speaks while local playback still drains, after remote generation ended.
+    h.emitServer(event({ type: "speech-started" }))
+    expect(h.transport.eventsOfType("response-cancel")).toHaveLength(0)
+    expect(h.transport.eventsOfType("conversation-item-truncate")).toHaveLength(1)
+
+    // Even if a benign response_cancel_not_active error arrives over an open socket, stay healthy.
+    h.emitServer(
+      event({
+        type: "error",
+        code: "response_cancel_not_active",
+        message: "Cancellation failed: no active response found",
+      })
+    )
+    expect(h.controller.getSnapshot().phase).not.toBe("error")
+  })
+
+  it("surfaces a retryable device error and zeroes inputLevel when the mic track ends unexpectedly (BV22)", async () => {
+    let onTrackEnded: (() => void) | undefined
+    let createdCapture: FakeCapture | null = null
+    const h = harness({
+      createCapture: (opts) => {
+        onTrackEnded = opts.onTrackEnded
+        createdCapture = new FakeCapture(opts.onFrame, opts.sampleRate, true)
+        return createdCapture as unknown as MicCapture
+      },
+    })
+    await h.controller.start()
+    await h.open()
+    createdCapture!.emit([0.8], 0.8)
+    expect(h.controller.getInputLevelSnapshot()).toBe(0.8)
+
+    onTrackEnded?.()
+    expect(h.controller.getInputLevelSnapshot()).toBe(0)
+    expect(h.controller.getSnapshot().phase).toBe("error")
+    expect(h.controller.getSnapshot().errorInfo).toMatchObject({
+      code: "device-unavailable",
+      retryable: true,
+    })
+
+    // Switching device recovers back to listening.
+    await h.controller.setDevice("mic-2")
+    expect(h.controller.getSnapshot().phase).toBe("listening")
+  })
+
+  it("cancels in-flight tools on a failed reconnect attempt so results never leak onto the next socket (AV06)", async () => {
+    const generations: Array<{ transport: FakeTransport; hooks: LiveVoiceTransportOptions }> = []
+    let finishTool: ((res: { result: string }) => void) | undefined
+    const execute = jest.fn(
+      () =>
+        new Promise<{ result: string }>((resolve) => {
+          finishTool = resolve
+        })
+    )
+    const h = harness({
+      createTransport: (opts) => {
+        const t = new FakeTransport()
+        generations.push({ transport: t, hooks: opts })
+        return t as unknown as LiveVoiceTransport
+      },
+      toolExecution: {
+        sessionId: "s1",
+        policy: { alwaysAllowTools: ["search"] },
+        execute,
+      },
+      tools: [{ type: "function", name: "search", parameters: {} } as never],
+      reconnectSession: jest.fn(async () => ({
+        session: session({ token: "fresh" }),
+        adapter: adapter(),
+        sessionConfig: {},
+      })),
+      sleep: async () => undefined,
+    })
+    await h.controller.start()
+    generations[0].hooks.onOpen?.()
+    generations[0].hooks.onServerEvent?.(event({ type: "session-updated" }))
+    await Promise.resolve()
+    h.getCapture()?.emit([0.1])
+
+    // Start a tool call on connection 0, then drop connection 0 before it finishes.
+    generations[0].hooks.onServerEvent?.(
+      event({
+        type: "function-call-arguments-done",
+        responseId: "r1",
+        itemId: "i1",
+        callId: "call-stale",
+        name: "search",
+        arguments: "{}",
+      })
+    )
+    await Promise.resolve()
+    expect(execute).toHaveBeenCalledTimes(1)
+
+    generations[0].hooks.onClose?.({ code: 1006 })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    generations[1].hooks.onOpen?.()
+    generations[1].hooks.onServerEvent?.(event({ type: "session-updated" }))
+    await Promise.resolve()
+
+    // Old tool resolves after connection 1 is live -> must NOT send output/continue to connection 1!
+    finishTool?.({ result: "late" })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(generations[1].transport.eventsOfType("conversation-item-create")).toEqual([])
+    expect(generations[1].transport.eventsOfType("response-create")).toEqual([])
+  })
+
+  it("emits at most one response-create for batched tools in one response and suppresses continuation after barge-in (AV17)", async () => {
+    const resolvers: Array<(res: { result: string }) => void> = []
+    const execute = jest.fn(
+      () =>
+        new Promise<{ result: string }>((resolve) => {
+          resolvers.push(resolve)
+        })
+    )
+    const h = harness({
+      toolExecution: {
+        sessionId: "s1",
+        policy: { alwaysAllowTools: ["t1", "t2"] },
+        execute,
+      },
+      tools: [
+        { type: "function", name: "t1", parameters: {} } as never,
+        { type: "function", name: "t2", parameters: {} } as never,
+      ],
+    })
+    await h.controller.start()
+    await h.open()
+
+    // Response r1 emits t1, t1 completes BEFORE t2 arrives and BEFORE response-done.
+    h.emitServer(event({ type: "response-created", responseId: "r1" }))
+    h.emitServer(
+      event({
+        type: "function-call-arguments-done",
+        responseId: "r1",
+        itemId: "i1",
+        callId: "c1",
+        name: "t1",
+        arguments: "{}",
+      })
+    )
+    await Promise.resolve()
+    resolvers[0]({ result: "one" })
+    await Promise.resolve()
+    // Must wait for response-done before asking for continuation!
+    expect(h.transport.eventsOfType("response-create")).toHaveLength(0)
+
+    h.emitServer(
+      event({
+        type: "function-call-arguments-done",
+        responseId: "r1",
+        itemId: "i2",
+        callId: "c2",
+        name: "t2",
+        arguments: "{}",
+      })
+    )
+    h.emitServer(event({ type: "response-done", responseId: "r1", status: "completed" }))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    resolvers[1]({ result: "two" })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(h.transport.eventsOfType("response-create")).toHaveLength(1)
   })
 })

@@ -1,16 +1,23 @@
 /** @jest-environment jsdom */
 import {
+  __resetRealtimeApprovalStateForTesting,
   cancelRealtimeToolApproval,
   grantRealtimeToolAlwaysAllow,
   isRealtimeToolApprovalRequestId,
   REALTIME_TOOL_APPROVAL_PREFIX,
+  realtimeToolWillPrompt,
   requestRealtimeToolApproval,
   resolveRealtimeToolVerdict,
 } from "./approval"
 import {
   __resetApprovalRegistryForTesting,
+  grantSessionBypass,
   resolveApproval,
 } from "@/lib/ai/agent/execution/hitl/approval-registry"
+import {
+  __resetSessionDenialsForTesting,
+  rememberDenial,
+} from "@/lib/ai/agent/execution/permissions/session-denials"
 
 /** Short alias — this file resolves a lot of verdicts. */
 const resolve = resolveRealtimeToolVerdict
@@ -25,6 +32,8 @@ jest.mock("@/stores/chat/chat-store", () => ({
 beforeEach(() => {
   jest.clearAllMocks()
   __resetApprovalRegistryForTesting()
+  __resetRealtimeApprovalStateForTesting()
+  __resetSessionDenialsForTesting()
 })
 
 /**
@@ -92,6 +101,94 @@ describe("resolveRealtimeToolVerdict", () => {
       })
     ).toBe("deny")
   })
+
+  it("lets explicit deny beat alwaysAllowTools for the same tool (AV10)", () => {
+    expect(
+      resolve("delete_everything", {
+        alwaysAllowTools: ["delete_everything"],
+        toolRules: { delete_everything: "deny" },
+      })
+    ).toBe("deny")
+  })
+
+  it("enforces target-level deny rules over alwaysAllowTools (AV10)", () => {
+    const policy = {
+      alwaysAllowTools: ["read_file"],
+      toolRules: { read_file: { "/secret/*": "deny" as const } },
+      toolPathParams: { read_file: ["target_file"] },
+    }
+    expect(resolve("read_file", policy, { target_file: "/secret/keys.txt" })).toBe("deny")
+    expect(resolve("read_file", policy, { target_file: "/public/readme.md" })).toBe("allow")
+  })
+
+  it("enforces Bash command deny rules against args.command (AV10)", () => {
+    expect(
+      resolve(
+        "bash",
+        {
+          alwaysAllowTools: ["bash"],
+          toolRules: { Bash: { "rm **": "deny" } },
+        },
+        { command: "echo ok && rm -rf /tmp/x" }
+      )
+    ).toBe("deny")
+    expect(
+      resolve(
+        "bash",
+        {
+          alwaysAllowTools: ["bash"],
+          toolRules: { Bash: { rm: "deny" } },
+        },
+        { command: "echo ok && rm -rf /tmp/x" }
+      )
+    ).toBe("deny")
+  })
+
+  it("enforces session plan mode: read tools allowed to proceed, write/unknown denied (AV10)", () => {
+    const policy = {
+      permissionMode: "plan" as const,
+      alwaysAllowTools: ["search_notes", "edit_note", "unknown_tool"],
+      toolAccess: { search_notes: "read", edit_note: "write" },
+    }
+    expect(resolve("search_notes", policy)).toBe("allow")
+    expect(resolve("edit_note", policy)).toBe("deny")
+    expect(resolve("unknown_tool", policy)).toBe("deny")
+  })
+
+  it("enforces dontAsk mode without prompting for unapproved tools (AV10)", () => {
+    expect(resolve("search_notes", { permissionMode: "dontAsk" })).toBe("deny")
+    expect(
+      resolve("search_notes", {
+        permissionMode: "dontAsk",
+        toolRules: { search_notes: "allow" },
+      })
+    ).toBe("allow")
+  })
+
+  it("honours remembered session denials over standing allow grants (AV10)", () => {
+    rememberDenial("s-denied", "read_file", { path: "/tmp/blocked.txt" })
+    expect(
+      resolve(
+        "read_file",
+        { alwaysAllowTools: ["read_file"], toolRules: { read_file: "allow" } },
+        { path: "/tmp/blocked.txt" },
+        "s-denied"
+      )
+    ).toBe("deny")
+  })
+
+  it("forces per-call tools to ask despite alwaysAllowTools, allow rules, or bypassPermissions (AV11)", () => {
+    const policy = {
+      permissionMode: "bypassPermissions" as const,
+      alwaysAllowTools: ["send_wire"],
+      toolRules: { send_wire: "allow" as const },
+      requiresPerCallTools: new Set(["send_wire"]),
+    }
+    expect(resolve("send_wire", policy)).toBe("ask")
+    grantSessionBypass("s-per-call", "send_wire")
+    expect(realtimeToolWillPrompt("s-per-call", "send_wire", policy)).toBe(true)
+    expect(resolve("send_wire", { ...policy, permissionMode: "dontAsk" })).toBe("deny")
+  })
 })
 
 describe("requestRealtimeToolApproval", () => {
@@ -131,7 +228,7 @@ describe("requestRealtimeToolApproval", () => {
     expect(pushApproval).not.toHaveBeenCalled()
   })
 
-  it("shows a card keyed to the provider call id", async () => {
+  it("shows a card keyed to the provider call id and preserves idle restoreStatus (AV08)", async () => {
     const pending = requestRealtimeToolApproval({ ...base, policy: {} })
     await flush()
 
@@ -141,11 +238,62 @@ describe("requestRealtimeToolApproval", () => {
         requestId: `${REALTIME_TOOL_APPROVAL_PREFIX}call_1`,
         toolName: "search_notes",
         input: { q: "hi" },
-      })
+      }),
+      { restoreStatus: "idle" }
     )
 
     resolveApproval("s1", `${REALTIME_TOOL_APPROVAL_PREFIX}call_1`, { decision: "allow" })
     await expect(pending).resolves.toEqual({ approved: true, reason: "user" })
+  })
+
+  it("marks per-call voice approvals with requiresPerCallApproval and suppressAlwaysAllowRule (AV11)", async () => {
+    grantSessionBypass("s1", "send_wire")
+    const pending = requestRealtimeToolApproval({
+      ...base,
+      toolName: "send_wire",
+      policy: {
+        alwaysAllowTools: ["send_wire"],
+        requiresPerCallTools: new Set(["send_wire"]),
+      },
+    })
+    await flush()
+
+    expect(pushApproval).toHaveBeenCalledWith(
+      expect.objectContaining({
+        toolName: "send_wire",
+        requiresPerCallApproval: true,
+        suppressAlwaysAllowRule: true,
+      }),
+      { restoreStatus: "idle" }
+    )
+
+    resolveApproval("s1", `${REALTIME_TOOL_APPROVAL_PREFIX}call_1`, { decision: "allow" })
+    await expect(pending).resolves.toEqual({ approved: true, reason: "user" })
+  })
+
+  it("aborts immediately without pushing a card when cancelled before registration settles (AV09)", async () => {
+    const pending = requestRealtimeToolApproval({ ...base, callId: "race_1", policy: {} })
+    // Cancel synchronously while the dynamic chat-store import is still in flight.
+    cancelRealtimeToolApproval("s1", "race_1")
+
+    await expect(pending).resolves.toEqual({ approved: false, reason: "cancelled" })
+    await flush()
+    expect(pushApproval).not.toHaveBeenCalled()
+  })
+
+  it("aborts an in-flight approval immediately when AbortSignal fires (AV09)", async () => {
+    const ac = new AbortController()
+    const pending = requestRealtimeToolApproval({
+      ...base,
+      callId: "abort_1",
+      policy: {},
+      signal: ac.signal,
+    })
+    await flush()
+
+    ac.abort()
+    await expect(pending).resolves.toEqual({ approved: false, reason: "cancelled" })
+    expect(clearApproval).toHaveBeenCalledWith(`${REALTIME_TOOL_APPROVAL_PREFIX}abort_1`, "s1")
   })
 
   it("clears the card once the user answers", async () => {
@@ -193,7 +341,7 @@ describe("cancelRealtimeToolApproval", () => {
 
     cancelRealtimeToolApproval("s1", "call_1")
 
-    await expect(pending).resolves.toEqual({ approved: false, reason: "user" })
+    await expect(pending).resolves.toEqual({ approved: false, reason: "cancelled" })
     await flush()
     expect(clearApproval).toHaveBeenCalledWith(`${REALTIME_TOOL_APPROVAL_PREFIX}call_1`, "s1")
   })
@@ -239,5 +387,21 @@ describe("grantRealtimeToolAlwaysAllow", () => {
     })
 
     expect(resolveRealtimeToolVerdict("delete_everything", { toolRules: rules })).toBe("deny")
+  })
+
+  it("refuses standing grants for per-call tools (AV11)", async () => {
+    const rules = grantRealtimeToolAlwaysAllow(
+      "s4",
+      "send_wire",
+      { other: "allow" },
+      { requiresPerCall: true }
+    )
+    expect(rules).toEqual({ other: "allow" })
+    expect(
+      realtimeToolWillPrompt("s4", "send_wire", {
+        toolRules: rules,
+        requiresPerCallTools: new Set(["send_wire"]),
+      })
+    ).toBe(true)
   })
 })

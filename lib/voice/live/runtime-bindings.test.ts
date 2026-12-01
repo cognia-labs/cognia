@@ -206,7 +206,7 @@ describe("buildLiveVoiceRuntimeBindings", () => {
     expect(bindings.contextTranscript).not.toMatch(/PRIVATE|secret-tool/)
   })
 
-  it("includes the owner's marked history in their own live voice dialog", async () => {
+  it("includes the owner's marked history in their own live voice dialog and propagates inheritedPersonalMarks (BV04)", async () => {
     const bindings = await buildLiveVoiceRuntimeBindings(
       options({
         deps: deps({
@@ -224,6 +224,9 @@ describe("buildLiveVoiceRuntimeBindings", () => {
       })
     )
     expect(bindings.contextTranscript).toContain("OWNER VOICE CONTEXT")
+    expect(bindings.inheritedPersonalMarks).toEqual([
+      expect.objectContaining({ person: { kind: "local-person" }, source: "read" }),
+    ])
   })
 
   it("skips the seed when there is no session", async () => {
@@ -285,6 +288,46 @@ describe("buildLiveVoiceRuntimeBindings", () => {
       toolsUnavailable: false,
       droppedTools: [],
     })
+  })
+
+  it("propagates session permissionMode, workingDir, tool metadata, and advertised allowlist (AV10, AV11)", async () => {
+    const bindings = await buildLiveVoiceRuntimeBindings(
+      options({
+        deps: deps({
+          getSession: jest.fn(async () => ({
+            permissionMode: "plan",
+            workingDir: "/workspace",
+          })),
+          buildPluginToolsManifest: jest.fn(async () => [
+            {
+              name: "read_note",
+              description: "read",
+              jsonSchema: {},
+              pluginId: "notes",
+              access: "read",
+              pathParams: ["note_path"],
+            },
+            {
+              name: "send_note",
+              description: "send",
+              jsonSchema: {},
+              pluginId: "notes",
+              access: "network",
+              requiresApproval: true,
+            },
+          ]),
+        }),
+      })
+    )
+
+    expect(bindings.toolExecution?.allowedToolNames).toEqual(new Set(["read_note", "send_note"]))
+    expect(bindings.toolExecution?.policy).toMatchObject({
+      permissionMode: "plan",
+      cwd: "/workspace",
+      toolAccess: { read_note: "read", send_note: "network" },
+      toolPathParams: { read_note: ["note_path"] },
+    })
+    expect(bindings.toolExecution?.policy.requiresPerCallTools).toEqual(new Set(["send_note"]))
   })
 })
 

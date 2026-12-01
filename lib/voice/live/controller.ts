@@ -53,8 +53,8 @@ import {
   type MediaStreamLike,
   type MicCaptureOptions,
 } from "./capture"
-import { buildLiveVoiceContextEvent } from "./context"
-import { encodeUplinkAudio, resampleAudio } from "./pcm-codec"
+import { buildLiveVoiceContextEvent, type LiveVoiceContextLimits } from "./context"
+import { createStreamingResampler, encodeUplinkAudio, type StreamingResampler } from "./pcm-codec"
 import {
   LiveVoicePlayback,
   createLiveVoicePlayback,
@@ -85,6 +85,24 @@ import type { PreparedRealtimeSession } from "./types"
 import { trackEvent } from "@/lib/telemetry/events/track-event"
 
 const RECONNECT_DELAYS_MS = [0, 1_000, 2_000] as const
+const DEFAULT_CONTEXT_LIMITS: LiveVoiceContextLimits = {
+  turnLimit: 12,
+  characterLimit: 16_000,
+}
+
+function isBenignCancelNotActiveError(
+  event: Extract<RealtimeServerEvent, { type: "error" }>
+): boolean {
+  const code = (event.code ?? "").toLowerCase()
+  const message = (event.message ?? "").toLowerCase()
+  return (
+    code === "response_cancel_not_active" ||
+    code === "no_active_response" ||
+    /response_cancel_not_active|no active response|cancellation failed: no active response/i.test(
+      message
+    )
+  )
+}
 
 export interface RefreshedLiveVoiceSession {
   session: PreparedRealtimeSession
@@ -109,6 +127,10 @@ export interface LiveVoiceControllerOptions {
   /** Permission-preflight stream retained before token minting. */
   initialStream?: MediaStreamLike
   connectTimeoutMs?: number
+  /** Maximum time after capture opens to wait for the first audio frame before failing (AV02). */
+  firstAudioFrameTimeoutMs?: number
+  /** Budget applied to cold-reconnect history re-seeding (BV10). */
+  contextLimits?: LiveVoiceContextLimits
   /** Re-mint the locked provider for transparent recovery. */
   reconnectSession?(options: { resumptionHandle?: string }): Promise<RefreshedLiveVoiceSession>
   /** Tool definitions to advertise. Omitted for providers without tool support. */
@@ -122,6 +144,8 @@ export interface LiveVoiceControllerOptions {
     /** Chat session the approval cards belong to. */
     sessionId: string
     policy: RealtimeToolPolicy
+    /** Exact tool names advertised to the provider for this connection (AV11). */
+    allowedToolNames?: ReadonlySet<string>
     execute(request: RealtimeToolExecutionRequest): Promise<RealtimeToolExecutionResult>
   }
   /**
@@ -170,9 +194,20 @@ export class LiveVoiceController {
     promise: Promise<void>
     resolve(): void
     reject(error: Error): void
+    timer: ReturnType<typeof setTimeout> | null
     settled: boolean
   } | null = null
   private firstAudioFrameSent = false
+  /** True only after the active socket has completed provider ACK + context seeding (AV03). */
+  private transportReadyForUplink = false
+  /** Monotonic playback generation so interrupted/disconnected playback callbacks are ignored (AV03). */
+  private playbackGeneration = 0
+  private activePlaybackGeneration = 0
+  /** Responses cancelled on the active connection; late events for them stay permanently dropped (AV04). */
+  private readonly cancelledResponseIds = new Set<string>()
+  /** Stateful streaming resampler for mismatched hardware capture rates (BV18). */
+  private uplinkResampler: StreamingResampler | null = null
+  private uplinkResamplerRates: { from: number; to: number } | null = null
   /** Item the assistant is currently speaking, needed to truncate on barge-in. */
   private assistantItemId: string | null = null
   private assistantResponseId: string | null = null
@@ -192,8 +227,8 @@ export class LiveVoiceController {
   private pendingCapture: MicCapture | null = null
   /** Whether the current connection resumed a Gemini checkpoint by handle. */
   private connectionResumed = false
-  /** How many live turns the latest Gemini checkpoint already contains. */
-  private checkpointTurnCount = 0
+  /** Text snapshot per turn id present at the latest resumable Gemini checkpoint (BV09). */
+  private checkpointTurnTextById = new Map<string, string>()
   /**
    * Reference-counted hold on audio while tool approvals are up. Created once
    * per controller so a release issued during one session can be recognised as
@@ -203,8 +238,12 @@ export class LiveVoiceController {
     // Suspension is combined with the user's own mute rather than written over
     // it, so the capture's mute is always `userMuted || held`.
     setMicrophoneEnabled: () => this.applyMicrophoneMute(),
-    cancelResponse: () => this.transport?.send({ type: "response-cancel" }),
-    interruptPlayback: () => this.playback?.interrupt(),
+    cancelResponse: () => {
+      if (this.assistantResponseActive) {
+        this.transport?.send({ type: "response-cancel" })
+      }
+    },
+    interruptPlayback: () => this.interruptPlayback(),
     isUserMuted: () => this.state.muted,
   })
   private toolRuntime: RealtimeToolRuntime | null = null
@@ -245,10 +284,16 @@ export class LiveVoiceController {
     this.connectionCount = 0
     this.resumptionHandle = undefined
     this.connectionResumed = false
-    this.checkpointTurnCount = 0
+    this.checkpointTurnTextById.clear()
     this.lastEndOfUtteranceAt = null
     this.lastInputLevelAt = Number.NEGATIVE_INFINITY
     this.inputLevel = 0
+    this.transportReadyForUplink = false
+    this.playbackGeneration += 1
+    this.activePlaybackGeneration = this.playbackGeneration
+    this.cancelledResponseIds.clear()
+    this.uplinkResampler = null
+    this.uplinkResamplerRates = null
     this.assistantItemId = null
     this.assistantResponseId = null
     this.assistantResponseActive = false
@@ -260,13 +305,18 @@ export class LiveVoiceController {
     this.setState({ ...createInitialLiveVoiceState(), phase: "connecting" })
 
     const { toolExecution, createPlayback = createLiveVoicePlayback } = this.options
+    const advertisedToolNames = this.resolveAdvertisedToolNames()
 
     this.toolRuntime = toolExecution
       ? createRealtimeToolRuntime({
           sessionId: toolExecution.sessionId,
           policy: toolExecution.policy,
+          allowedToolNames: advertisedToolNames,
           gate: this.gate,
-          send: (event) => this.transport?.send(event),
+          send: (event) => {
+            if (!this.transportReadyForUplink) return
+            this.transport?.send(event)
+          },
           execute: toolExecution.execute,
           onError: (error) => this.options.onError?.(error),
           onRecord: (record) => {
@@ -285,11 +335,13 @@ export class LiveVoiceController {
       onError: (error) => this.fail(error),
       onEnded: () => this.handlePlaybackEnded(),
     })
+    // Attempt to unlock a suspended AudioContext during start (BV08).
+    void this.playback.ensureRunning?.()
 
     try {
       await this.connectActiveSession()
     } catch (error) {
-      this.fail(error instanceof Error ? error : new Error(String(error)))
+      this.fail(error instanceof Error ? error : new Error(String(error)), "provider")
       await this.stop()
       throw error
     }
@@ -299,25 +351,60 @@ export class LiveVoiceController {
   setMuted(muted: boolean): void {
     this.setState({ ...this.state, muted })
     this.applyMicrophoneMute()
-    // Drop whatever partial utterance the server buffered, so unmuting cannot
-    // commit half a sentence recorded before the mute.
-    if (muted) this.transport?.send({ type: "input-audio-clear" })
-    if (muted) this.setInputLevel(0)
+    if (muted) {
+      this.uplinkResampler?.reset()
+      this.transport?.clearPendingAudio?.()
+      // Drop whatever partial utterance the server buffered, so unmuting cannot
+      // commit half a sentence recorded before the mute.
+      this.transport?.send({ type: "input-audio-clear" })
+      this.setInputLevel(0)
+    } else if (this.capture && this.transportReadyForUplink && !this.firstAudioFrameSent) {
+      this.armFirstAudioFrameTimer()
+    }
   }
 
   /** Switch microphone without dropping the socket. */
   async setDevice(deviceId: string | undefined): Promise<void> {
+    this.options.deviceId = deviceId
     await this.capture?.setDevice(deviceId)
+    this.uplinkResampler?.reset()
+    if (this.state.errorInfo?.code === "device-unavailable" && this.transportReadyForUplink) {
+      this.setState({
+        ...this.state,
+        phase: "listening",
+        error: undefined,
+        errorInfo: undefined,
+      })
+    }
   }
 
   /** Reset the retry budget after the user explicitly asks to try again. */
   async retry(): Promise<void> {
     if (!this.started || this.reconnecting) return
+    if (
+      this.state.errorInfo?.code === "device-unavailable" &&
+      this.capture &&
+      this.transportReadyForUplink
+    ) {
+      try {
+        await this.capture.setDevice(this.options.deviceId)
+        this.uplinkResampler?.reset()
+        this.setState({
+          ...this.state,
+          phase: "listening",
+          error: undefined,
+          errorInfo: undefined,
+        })
+        return
+      } catch (error) {
+        this.fail(error instanceof Error ? error : new Error(String(error)), "capture")
+        return
+      }
+    }
     this.connectAbort?.abort()
     this.connectAbort = null
     this.rejectReadiness(new Error("live voice readiness was superseded"))
-    this.toolRuntime?.reset()
-    this.playback?.interrupt()
+    this.resetConnectionState()
     const transport = this.transport
     this.transport = null
     transport?.close(4004, "manual reconnect")
@@ -345,7 +432,14 @@ export class LiveVoiceController {
     this.connectAbort = null
     this.rejectReadiness(new Error("live voice connection was cancelled"))
     this.rejectFirstAudioFrame(new Error("live voice connection was cancelled"))
+    this.transportReadyForUplink = false
+    this.playbackGeneration += 1
+    this.cancelledResponseIds.clear()
+    this.uplinkResampler = null
+    this.uplinkResamplerRates = null
     this.assistantItemId = null
+    this.assistantResponseId = null
+    this.assistantResponseActive = false
     this.pendingAssistantFinal = null
     this.suppressAssistantOutput = false
     this.suppressedResponseId = null
@@ -361,18 +455,35 @@ export class LiveVoiceController {
     const pendingCapture = this.pendingCapture
     this.capture = null
     this.pendingCapture = null
+    // Stop an unconsumed preflight stream if stop() raced before openMicrophone().
+    if (!capture && !pendingCapture && this.options.initialStream) {
+      for (const track of this.options.initialStream.getTracks()) track.stop()
+      this.options.initialStream = undefined
+    }
     this.playback?.stop()
     this.playback = null
     const transport = this.transport
     this.transport = null
     transport?.close(1000, "client ended session")
     this.reconnecting = null
-    this.inputLevel = 0
+    this.setInputLevel(0)
     this.setState(createInitialLiveVoiceState())
     await Promise.all([capture?.dispose(), pendingCapture?.dispose()])
   }
 
   // ── Internals ───────────────────────────────────────────────────────
+
+  /** Bind execution strictly to the active connection's advertised tool list (AV11). */
+  private resolveAdvertisedToolNames(): ReadonlySet<string> | undefined {
+    if (!this.activeSession.capabilities.supportsTools) return new Set<string>()
+    if (this.activeSessionConfig?.tools !== undefined) {
+      return new Set(this.activeSessionConfig.tools.map((tool) => tool.name))
+    }
+    if (this.options.tools !== undefined) {
+      return new Set(this.options.tools.map((tool) => tool.name))
+    }
+    return this.options.toolExecution?.allowedToolNames
+  }
 
   private async handleOpen(): Promise<void> {
     const { instructions, voice, tools } = this.options
@@ -407,6 +518,7 @@ export class LiveVoiceController {
   private seedProviderContext(): void {
     // Seed the conversation before the microphone opens, so the model is
     // already oriented on the user's first word rather than a sentence later.
+    if (this.activeSession.capabilities.supportsContextSeed === false) return
     const { contextTranscript } = this.options
     if (this.connectionCount === 1) {
       if (contextTranscript) this.transport?.send(buildLiveVoiceContextEvent(contextTranscript))
@@ -415,41 +527,97 @@ export class LiveVoiceController {
 
     // A Gemini connection that resumed a checkpoint by handle already holds the
     // conversation up to that checkpoint — chat history and earlier live turns
-    // included. The checkpoint can be older than the latest turns, though, so
-    // the turns completed after it are replayed. Every other reconnect is a
-    // brand-new provider session that knows nothing: it gets the original chat
-    // seed again plus every completed live turn.
+    // included. The checkpoint can be older than the latest turns or miss a
+    // revision to an earlier turn, so replay every turn whose final text differs
+    // from the checkpoint snapshot (BV09).
     const resumed = this.activeSession.provider === "google" && this.connectionResumed
-    if (!resumed && contextTranscript) {
-      this.transport?.send(buildLiveVoiceContextEvent(contextTranscript))
+    const rawTurns = resumed
+      ? this.state.turns.filter((turn) => this.checkpointTurnTextById.get(turn.id) !== turn.text)
+      : this.state.turns
+
+    const limits = this.options.contextLimits ?? DEFAULT_CONTEXT_LIMITS
+    let truncated = false
+
+    // Budget live turns (BV10): keep the newest turns within turnLimit & characterLimit.
+    let budgetedTurns = rawTurns
+    if (!resumed && limits.turnLimit > 0 && rawTurns.length > limits.turnLimit) {
+      budgetedTurns = rawTurns.slice(rawTurns.length - limits.turnLimit)
+      truncated = true
     }
-    const turns = resumed ? this.state.turns.slice(this.checkpointTurnCount) : this.state.turns
-    const completedTranscript = turns
-      .map((turn) => `${turn.role === "user" ? "User" : "Assistant"}: ${turn.text}`)
-      .join("\n")
+
+    const lines = budgetedTurns.map(
+      (turn) => `${turn.role === "user" ? "User" : "Assistant"}: ${turn.text}`
+    )
+    let completedTranscript = lines.join("\n")
+    if (!resumed && limits.characterLimit > 0) {
+      while (lines.length > 1 && completedTranscript.length > limits.characterLimit) {
+        lines.shift()
+        truncated = true
+        completedTranscript = lines.join("\n")
+      }
+      if (completedTranscript.length > limits.characterLimit) {
+        completedTranscript = completedTranscript.slice(0, limits.characterLimit)
+        truncated = true
+      }
+    }
+
+    if (!resumed && contextTranscript) {
+      const remainingChars =
+        limits.characterLimit > 0
+          ? limits.characterLimit - completedTranscript.length
+          : contextTranscript.length
+      if (remainingChars <= 0) {
+        truncated = true
+      } else if (contextTranscript.length > remainingChars) {
+        this.transport?.send(buildLiveVoiceContextEvent(contextTranscript.slice(0, remainingChars)))
+        truncated = true
+      } else {
+        this.transport?.send(buildLiveVoiceContextEvent(contextTranscript))
+      }
+    }
+
     if (completedTranscript) {
       // RealtimeModelV4 only accepts user-authored client text. Send one
       // explicitly labelled transcript rather than forging assistant items;
       // drafts and pending tool state never enter `state.turns`.
       this.transport?.send(buildLiveVoiceContextEvent(completedTranscript))
     }
+
+    if (truncated && !this.state.contextTruncated) {
+      this.setState({ ...this.state, contextTruncated: true })
+    }
   }
 
-  private async finishProviderReadiness(): Promise<void> {
+  private async finishProviderReadiness(expectedTransport: LiveVoiceTransport): Promise<void> {
     const readiness = this.readiness
     if (!readiness || readiness.settled) return
     readiness.settled = true
     clearTimeout(readiness.timer)
     const epoch = this.sessionEpoch
     const cancelled = () => new Error("live voice connection was cancelled")
+    const isCurrentConnection = () =>
+      epoch === this.sessionEpoch && this.started && this.transport === expectedTransport
     try {
+      if (!isCurrentConnection()) {
+        readiness.reject(cancelled())
+        return
+      }
       this.seedProviderContext()
       if (!this.capture) {
-        await this.openMicrophone()
-        // Hung up while the microphone was starting: the capture was released
-        // by stop(); report nothing and leave the reset state alone.
-        if (epoch !== this.sessionEpoch) {
-          readiness.reject(cancelled())
+        await this.openMicrophone(expectedTransport)
+        // Hung up or disconnected while the microphone was starting (AV02):
+        // never transition back to listening or resolve readiness for a dead socket.
+        if (!isCurrentConnection()) {
+          const stale = this.capture as MicCapture | null
+          if (stale && epoch !== this.sessionEpoch) {
+            this.capture = null
+            await stale.dispose()
+          }
+          readiness.reject(
+            epoch !== this.sessionEpoch
+              ? cancelled()
+              : new Error("Realtime connection was lost during startup")
+          )
           return
         }
       } else {
@@ -460,6 +628,10 @@ export class LiveVoiceController {
           errorInfo: undefined,
           reconnect: undefined,
         })
+      }
+      this.transportReadyForUplink = true
+      if (!this.firstAudioFrameSent && !this.state.muted) {
+        this.armFirstAudioFrameTimer()
       }
       void trackEvent("voice.connection.ready", {
         provider: this.activeSession.provider,
@@ -473,11 +645,11 @@ export class LiveVoiceController {
       }
       const error = cause instanceof Error ? cause : new Error(String(cause))
       readiness.reject(error)
-      this.fail(error)
+      this.fail(error, "capture")
     }
   }
 
-  private async openMicrophone(): Promise<void> {
+  private async openMicrophone(expectedTransport: LiveVoiceTransport): Promise<void> {
     const { deviceId, initialStream, createCapture = createMicCapture } = this.options
     const session = this.activeSession
     const wireRate = session.capabilities.inputSampleRate
@@ -489,7 +661,8 @@ export class LiveVoiceController {
       deviceId,
       initialStream,
       onFrame: (frame) => this.sendFrame(frame),
-      onError: (error) => this.fail(error),
+      onError: (error) => this.fail(error, "capture"),
+      onTrackEnded: () => this.handleTrackEnded(),
     })
 
     // Visible to stop() while starting: a hang-up during getUserMedia or the
@@ -501,13 +674,35 @@ export class LiveVoiceController {
     } finally {
       if (this.pendingCapture === capture) this.pendingCapture = null
     }
-    if (epoch !== this.sessionEpoch || !this.started) {
+    if (epoch !== this.sessionEpoch || !this.started || this.transport !== expectedTransport) {
       await capture.dispose()
       return
     }
     this.capture = capture
+    this.transportReadyForUplink = true
+    this.uplinkResampler = null
+    this.uplinkResamplerRates = null
     this.applyMicrophoneMute()
-    this.setState({ ...this.state, phase: "listening", error: undefined })
+    if (!this.firstAudioFrameSent && !this.state.muted) {
+      this.armFirstAudioFrameTimer()
+    }
+    this.setState({
+      ...this.state,
+      phase: "listening",
+      error: undefined,
+      errorInfo: undefined,
+      reconnect: undefined,
+    })
+  }
+
+  /** Handle an unexpected microphone track `ended` event (unplugged / OS revoked, BV22). */
+  private handleTrackEnded(): void {
+    if (!this.started) return
+    this.uplinkResampler?.reset()
+    this.setInputLevel(0)
+    const error = new Error("Microphone input track ended")
+    error.name = "NotFoundError"
+    this.fail(error, "capture")
   }
 
   /** The capture is muted while the user muted it or any tool hold is up. */
@@ -518,24 +713,47 @@ export class LiveVoiceController {
   private sendFrame(frame: CaptureFrame): void {
     const capture = this.capture
     const transport = this.transport
-    if (!capture || !transport) return
-    // A frame already in flight when a tool hold went up is not the user's
-    // to send; the hold is enforced at delivery too, not only at the track.
-    if (this.gate.suspended) return
+    if (!capture || !transport || !this.transportReadyForUplink) return
+    // Enforce mute, tool approval hold, and terminal error at the last hop too
+    // (AV01, AV03, BV21).
+    if (this.state.muted || this.gate.suspended || this.state.phase === "error") return
 
     const wireRate = this.activeSession.capabilities.inputSampleRate
     this.publishInputLevel(frame.rms)
-    const payload = capture.sampleRateMatches
-      ? frame.samples
-      : resampleAudio(frame.samples, capture.sampleRate, wireRate)
+    let payload: Float32Array
+    if (capture.sampleRateMatches) {
+      payload = frame.samples
+    } else {
+      if (
+        !this.uplinkResampler ||
+        this.uplinkResamplerRates?.from !== capture.sampleRate ||
+        this.uplinkResamplerRates?.to !== wireRate
+      ) {
+        this.uplinkResampler = createStreamingResampler(capture.sampleRate, wireRate)
+        this.uplinkResamplerRates = { from: capture.sampleRate, to: wireRate }
+      }
+      payload = this.uplinkResampler.process(frame.samples)
+      if (payload.length === 0) return
+    }
 
     transport.send({ type: "input-audio-append", audio: encodeUplinkAudio(payload) })
     this.resolveFirstAudioFrame()
   }
 
-  private handleServerEvent(event: RealtimeServerEvent): void {
+  private handleServerEvent(
+    event: RealtimeServerEvent,
+    expectedTransport: LiveVoiceTransport
+  ): void {
+    // Permanently ignore late/out-of-order events for responses cancelled on
+    // this connection even after a newer response has started (AV04).
+    if (this.isAssistantOutputEvent(event)) {
+      const responseId = this.assistantEventResponseId(event)
+      if (responseId && this.cancelledResponseIds.has(responseId)) return
+    }
+
     if (event.type === "response-created") {
       this.beginAssistantResponse(event.responseId)
+      this.toolRuntime?.beginResponse(event.responseId)
     } else if (this.suppressAssistantOutput && this.isAssistantOutputEvent(event)) {
       const responseId = this.assistantEventResponseId(event)
       if (!responseId || responseId === this.suppressedResponseId) return
@@ -552,7 +770,15 @@ export class LiveVoiceController {
     const providerReady =
       (this.activeSession.provider === "google" && event.type === "session-created") ||
       (this.activeSession.provider !== "google" && event.type === "session-updated")
-    if (providerReady) void this.finishProviderReadiness()
+    if (providerReady) void this.finishProviderReadiness(expectedTransport)
+
+    // Never jump to "listening" before provider config ACK and microphone
+    // capture have actually completed (AV02).
+    if (event.type === "session-created" || event.type === "session-updated") {
+      if (!providerReady || !this.capture || !this.transportReadyForUplink) {
+        return
+      }
+    }
 
     switch (event.type) {
       case "audio-delta":
@@ -565,6 +791,7 @@ export class LiveVoiceController {
         }
         this.assistantResponseActive = true
         this.assistantPlaybackEnded = false
+        this.activePlaybackGeneration = this.playbackGeneration
         this.assistantItemId = event.itemId
         this.playback?.enqueueBase64(event.delta)
         break
@@ -577,10 +804,45 @@ export class LiveVoiceController {
       case "speech-stopped":
         this.lastEndOfUtteranceAt = (this.options.now ?? Date.now)()
         break
-      case "response-done":
-        this.assistantResponseActive = false
-        if (this.playback?.state === "idle") this.commitPendingAssistantFinal()
+      case "input-transcription-completed": {
+        const raw = event.raw as
+          | {
+              inputTranscription?: { finished?: unknown }
+              serverContent?: { inputTranscription?: { finished?: unknown } }
+            }
+          | undefined
+        const unfinished =
+          raw?.inputTranscription?.finished === false ||
+          raw?.serverContent?.inputTranscription?.finished === false
+        if (
+          !unfinished &&
+          this.activeSession.provider === "google" &&
+          this.lastEndOfUtteranceAt === null
+        ) {
+          this.lastEndOfUtteranceAt = (this.options.now ?? Date.now)()
+        }
         break
+      }
+      case "response-done": {
+        this.assistantResponseActive = false
+        const status = event.status
+        if (status === "failed" || status === "cancelled" || status === "incomplete") {
+          this.pendingAssistantFinal = null
+          this.interruptPlayback()
+          this.toolRuntime?.abandonResponse(event.responseId)
+        } else {
+          this.playback?.endTurn()
+          this.toolRuntime?.endResponse(event.responseId)
+          const stillPlaying =
+            this.playback?.state === "playing" || this.playback?.state === "paused"
+          if (stillPlaying) {
+            // Keep UI in `responding` until local audio actually drains (BV07).
+            return
+          }
+          this.commitPendingAssistantFinal()
+        }
+        break
+      }
       case "audio-transcript-delta":
       case "text-delta":
         this.assistantResponseActive = true
@@ -597,6 +859,21 @@ export class LiveVoiceController {
       case "function-call-arguments-done":
         this.runToolCall(event)
         break
+      case "error": {
+        // Ignore benign race where a cancel arrived right after inference finished (BV24).
+        if (isBenignCancelNotActiveError(event) && this.transport?.isOpen) {
+          return
+        }
+        const nextState = reduceLiveVoiceServerEvent(this.state, event, {
+          turnScope: this.turnScope(),
+        })
+        this.setState(nextState)
+        if (nextState.errorInfo && !nextState.errorInfo.retryable) {
+          // Terminal provider error: stop capturing and transmitting immediately (AV01).
+          this.tearDownForFatalError()
+        }
+        return
+      }
       case "custom":
         this.handleCustomEvent(event)
         break
@@ -622,7 +899,12 @@ export class LiveVoiceController {
   private runToolCall(
     event: Extract<RealtimeServerEvent, { type: "function-call-arguments-done" }>
   ): void {
-    const call = { callId: event.callId, name: event.name, arguments: event.arguments }
+    const call = {
+      callId: event.callId,
+      name: event.name,
+      arguments: event.arguments,
+      responseId: event.responseId,
+    }
 
     if (!this.toolRuntime) {
       this.transport?.send({
@@ -653,23 +935,30 @@ export class LiveVoiceController {
     if (!playback) return
 
     const playbackActive = playback.state === "playing" || playback.state === "paused"
-    const interrupted = playbackActive || this.assistantResponseActive
+    const wasResponseActive = this.assistantResponseActive
+    const interrupted = playbackActive || wasResponseActive
     if (!interrupted) {
       this.assistantItemId = null
       return
     }
     this.suppressAssistantOutput = true
     this.suppressedResponseId = this.assistantResponseId
+    if (this.assistantResponseId) {
+      this.cancelledResponseIds.add(this.assistantResponseId)
+      this.toolRuntime?.abandonResponse(this.assistantResponseId)
+    }
     this.assistantResponseActive = false
 
-    // Stop generation at the source before reconciling local playback. The
-    // provider adapters that expose cancellation serialize this immediately;
-    // adapters whose server already reported an interruption may no-op it.
-    this.transport?.send({ type: "response-cancel" })
+    // Only cancel remote inference while the provider is actually generating;
+    // when response-done already landed and only local PCM is draining, sending
+    // response.cancel causes providers like Qwen to return an error (BV24).
+    if (wasResponseActive) {
+      this.transport?.send({ type: "response-cancel" })
+    }
 
     // Read before interrupting — `interrupt()` rewinds the played clock.
     const audioEndMs = playback.playedMs()
-    playback.interrupt()
+    this.interruptPlayback()
     void trackEvent("voice.interrupted", {
       provider: this.activeSession.provider,
       playedMs: audioEndMs,
@@ -697,29 +986,85 @@ export class LiveVoiceController {
     this.assistantItemId = null
   }
 
+  private interruptPlayback(): void {
+    this.playbackGeneration += 1
+    this.playback?.interrupt()
+  }
+
+  /**
+   * Freeze connection-scoped playback, uplink, tool executions, and audio holds
+   * whenever a socket closes or is replaced (AV03, AV06).
+   */
+  private resetConnectionState(): void {
+    this.transportReadyForUplink = false
+    this.interruptPlayback()
+    this.pendingAssistantFinal = null
+    this.assistantResponseActive = false
+    this.assistantItemId = null
+    this.assistantResponseId = null
+    this.suppressAssistantOutput = false
+    this.suppressedResponseId = null
+    this.cancelledResponseIds.clear()
+    this.toolRuntime?.reset()
+    this.gate.reset()
+    if (this.state.assistantDraft || this.state.userDraft) {
+      this.setState({
+        ...this.state,
+        assistantDraft: "",
+        userDraft: undefined,
+      })
+    }
+  }
+
+  /**
+   * Stop capture, playback, socket, and tools after a non-retryable terminal
+   * error while preserving `state.phase === "error"` for the UI (AV01).
+   */
+  private tearDownForFatalError(): void {
+    this.transportReadyForUplink = false
+    this.connectAbort?.abort()
+    this.connectAbort = null
+    this.rejectReadiness(new Error("live voice session failed"))
+    this.rejectFirstAudioFrame(new Error("live voice session failed"))
+    this.resetConnectionState()
+    const capture = this.capture
+    const pendingCapture = this.pendingCapture
+    this.capture = null
+    this.pendingCapture = null
+    this.playback?.stop()
+    this.playback = null
+    const transport = this.transport
+    this.transport = null
+    transport?.close(4000, "fatal live voice error")
+    this.setInputLevel(0)
+    void Promise.all([capture?.dispose(), pendingCapture?.dispose()])
+  }
+
   private handleClose(): void {
     if (!this.started) return
     const error = new Error("Realtime connection was lost")
     this.rejectReadiness(error)
     this.transport = null
+    // Always cancel in-flight tools, audio holds, and stale playback on EVERY
+    // disconnect — including while a reconnect attempt is in progress (AV03, AV06).
+    this.resetConnectionState()
     if (this.reconnecting) return
-    this.toolRuntime?.reset()
     if (!this.firstAudioFrameSent) {
       this.rejectFirstAudioFrame(error)
-      this.fail(error)
+      this.fail(error, "provider")
       return
     }
     if (!this.capture || !this.options.reconnectSession) {
-      this.fail(new Error("Realtime connection was lost"))
+      this.fail(new Error("Realtime connection was lost"), "provider")
       return
     }
     void this.reconnect()
   }
 
-  private fail(error: Error): void {
+  private fail(error: Error, stage?: "capture" | "provider"): void {
     if (!this.firstAudioFrameSent) this.rejectFirstAudioFrame(error)
     this.options.onError?.(error)
-    const errorInfo = classifyLiveVoiceError(error)
+    const errorInfo = classifyLiveVoiceError(error, stage ? { stage } : undefined)
     void trackEvent("voice.error", {
       provider: this.activeSession.provider,
       code: errorInfo.code,
@@ -731,6 +1076,9 @@ export class LiveVoiceController {
       errorInfo,
       reconnect: undefined,
     })
+    if (!errorInfo.retryable) {
+      this.tearDownForFatalError()
+    }
   }
 
   private setState(next: LiveVoiceState): void {
@@ -755,11 +1103,15 @@ export class LiveVoiceController {
 
   private async connectActiveSession(): Promise<void> {
     const { createTransport = createLiveVoiceTransport } = this.options
+    this.transportReadyForUplink = false
+    this.toolRuntime?.reset()
+    this.gate.reset()
+    this.cancelledResponseIds.clear()
     this.beginReadiness()
     const transport = createTransport({
       adapter: this.activeAdapter,
       onServerEvent: (event) => {
-        if (this.transport === transport) this.handleServerEvent(event)
+        if (this.transport === transport) this.handleServerEvent(event, transport)
       },
       onOpen: () => {
         if (this.transport !== transport) return
@@ -768,7 +1120,7 @@ export class LiveVoiceController {
           const error = cause instanceof Error ? cause : new Error(String(cause))
           this.started = false
           this.rejectReadiness(error)
-          this.fail(error)
+          this.fail(error, "provider")
           this.transport?.close(4003, "session config rejected")
           this.transport = null
         })
@@ -777,7 +1129,7 @@ export class LiveVoiceController {
         if (this.transport === transport) this.handleClose()
       },
       onError: (error) => {
-        if (this.transport === transport) this.fail(error)
+        if (this.transport === transport) this.fail(error, "provider")
       },
     })
     this.transport = transport
@@ -847,6 +1199,7 @@ export class LiveVoiceController {
         this.activeSession = refreshed.session
         this.activeAdapter = refreshed.adapter
         this.activeSessionConfig = refreshed.sessionConfig
+        this.toolRuntime?.setAllowedToolNames(this.resolveAdvertisedToolNames())
         this.connectionResumed = resumptionHandle !== undefined
         await this.connectActiveSession()
         if (!current()) return
@@ -862,6 +1215,7 @@ export class LiveVoiceController {
         // stop() already closed whatever this attempt opened.
         if (!current()) return
         lastError = cause instanceof Error ? cause : new Error(String(cause))
+        this.resetConnectionState()
         this.transport?.close(4001, "reconnect attempt failed")
         this.transport = null
         void trackEvent("voice.reconnect", {
@@ -872,7 +1226,7 @@ export class LiveVoiceController {
       }
     }
 
-    if (current()) this.fail(lastError)
+    if (current()) this.fail(lastError, "provider")
   }
 
   private handleCustomEvent(event: Extract<RealtimeServerEvent, { type: "custom" }>): void {
@@ -882,10 +1236,19 @@ export class LiveVoiceController {
           sessionResumptionUpdate?: { newHandle?: string; resumable?: boolean }
           goAway?: { timeLeft?: string }
           toolCallCancellation?: { ids?: string[] }
+          voiceActivity?: { voiceActivityType?: string; activityType?: string }
         }
       | undefined
     if (event.rawType === "toolCallCancellation") {
       for (const callId of raw?.toolCallCancellation?.ids ?? []) this.toolRuntime?.cancel(callId)
+      return
+    }
+    if (event.rawType === "voiceActivity") {
+      const activityType = raw?.voiceActivity?.voiceActivityType ?? raw?.voiceActivity?.activityType
+      if (activityType === "ACTIVITY_END") {
+        // Gemini reports end-of-user-speech through voiceActivity custom events (BV17).
+        this.lastEndOfUtteranceAt = (this.options.now ?? Date.now)()
+      }
       return
     }
     if (event.rawType === "sessionResumptionUpdate") {
@@ -894,19 +1257,19 @@ export class LiveVoiceController {
       // the newest state is not checkpointed yet, so the old handle is kept.
       if (update?.resumable && update.newHandle) {
         this.resumptionHandle = update.newHandle
-        this.checkpointTurnCount = this.state.turns.length
+        this.checkpointTurnTextById = new Map(this.state.turns.map((turn) => [turn.id, turn.text]))
       }
       return
     }
     if (event.rawType === "goAway" && this.capture && !this.reconnecting) {
-      this.toolRuntime?.reset()
+      this.resetConnectionState()
       const transport = this.transport
       this.transport = null
       transport?.close(4002, "provider requested reconnect")
       if (!this.firstAudioFrameSent) {
         const error = new Error("Realtime connection was lost before the first audio frame")
         this.rejectFirstAudioFrame(error)
-        this.fail(error)
+        this.fail(error, "provider")
         return
       }
       void this.reconnect()
@@ -942,8 +1305,13 @@ export class LiveVoiceController {
   }
 
   private handlePlaybackEnded(): void {
+    // Ignore stale playback-ended callbacks from a previous/interrupted turn (AV03).
+    if (this.activePlaybackGeneration !== this.playbackGeneration) return
     this.assistantPlaybackEnded = true
     this.commitPendingAssistantFinal()
+    if (!this.assistantResponseActive && this.state.phase === "responding") {
+      this.setState({ ...this.state, phase: "listening" })
+    }
   }
 
   private commitPendingAssistantFinal(): void {
@@ -969,14 +1337,32 @@ export class LiveVoiceController {
       promise,
       resolve: resolvePromise,
       reject: rejectPromise,
+      timer: null,
       settled: false,
     }
+  }
+
+  private armFirstAudioFrameTimer(): void {
+    const first = this.firstAudioFrame
+    if (!first || first.settled || first.timer) return
+    const timeoutMs =
+      this.options.firstAudioFrameTimeoutMs ?? this.options.connectTimeoutMs ?? 10_000
+    if (timeoutMs <= 0) return
+    first.timer = setTimeout(() => {
+      if (first.settled) return
+      const error = new Error(`live voice first audio frame timed out after ${timeoutMs}ms`)
+      this.rejectFirstAudioFrame(error)
+      this.fail(error, "capture")
+    }, timeoutMs)
+    ;(first.timer as unknown as { unref?: () => void }).unref?.()
   }
 
   private resolveFirstAudioFrame(): void {
     const first = this.firstAudioFrame
     if (!first || first.settled) return
     first.settled = true
+    if (first.timer) clearTimeout(first.timer)
+    first.timer = null
     this.firstAudioFrameSent = true
     first.resolve()
   }
@@ -985,6 +1371,8 @@ export class LiveVoiceController {
     const first = this.firstAudioFrame
     if (!first || first.settled) return
     first.settled = true
+    if (first.timer) clearTimeout(first.timer)
+    first.timer = null
     first.reject(error)
   }
 

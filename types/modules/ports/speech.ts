@@ -69,8 +69,14 @@ export interface SpeechLive {
   /**
    * "Always allow" for a live voice tool: the session stops asking now, and the
    * returned rules allow the tool from then on (the caller saves them).
+   * Per-call tools refuse standing grants and return `rules` unchanged.
    */
-  allowToolAlways(sessionId: string, toolName: string, rules: Ruleset | undefined): Ruleset
+  allowToolAlways(
+    sessionId: string,
+    toolName: string,
+    rules: Ruleset | undefined,
+    options?: { input?: Record<string, unknown>; requiresPerCall?: boolean }
+  ): Ruleset
 }
 
 export interface SpeechPort {

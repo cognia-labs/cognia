@@ -273,6 +273,13 @@ export interface SessionChatSlice {
    * elapsed. Slice-only (not projected); cleared when a fresh turn starts.
    */
   toolTimestamps: Record<string, { startedAt: number; endedAt?: number }>
+  /**
+   * Status to restore once the last live approval in this slice settles.
+   * Defaults to `"streaming"` for sidecar turns, while idle-chat voice tool
+   * approvals pass `"idle"` so settling does not strand an idle chat in
+   * `"streaming"` (AV08). Slice-only (not projected).
+   */
+  approvalReturnStatus: ChatStatus | null
 
   // --- Composer draft context -----------------------------------------------
   // These used to be single top-level fields, wiped on every focus change by a
@@ -340,6 +347,7 @@ export function makeSessionSlice(loading = false): SessionChatSlice {
     runTiming: IDLE_TIMING,
     runId: 0,
     toolTimestamps: {},
+    approvalReturnStatus: null,
     permissionMode: null,
     referencedPaths: [],
     referencedWorkflowElements: [],
@@ -545,6 +553,7 @@ function sliceForId(state: ChatState, id: string): SessionChatSlice {
       runTiming: IDLE_TIMING,
       runId: 0,
       toolTimestamps: {},
+      approvalReturnStatus: null,
     }
   }
   return makeSessionSlice()
@@ -953,7 +962,7 @@ interface ChatState {
   setSessionActiveBranch: (id: string, branchGroupId: string, messageId: string) => void
   hydrateSessionActiveBranches: (id: string, map: Record<string, string>) => void
   /** Append an approval, routed by `approval.sessionId` (per-session queue). */
-  pushApproval: (approval: PendingApproval) => void
+  pushApproval: (approval: PendingApproval, options?: { restoreStatus?: ChatStatus }) => void
   /** Drop the approval with `requestId`. When `sessionId` is omitted the slice
    * holding it is located by scan. */
   clearApproval: (requestId: string, sessionId?: string) => void
@@ -1243,7 +1252,15 @@ export const useChatStore = create<ChatState>((set) => ({
   setStatus: (st) =>
     set((s) => {
       const id = s.activeSessionId
-      return patchActiveState(s, id ? statusPatch(s, id, st) : { status: st })
+      return patchActiveState(
+        s,
+        id
+          ? {
+              ...statusPatch(s, id, st),
+              ...(st !== "awaiting_approval" ? { approvalReturnStatus: null } : {}),
+            }
+          : { status: st }
+      )
     }),
   setError: (msg) =>
     set((s) => {
@@ -1281,12 +1298,29 @@ export const useChatStore = create<ChatState>((set) => ({
     }),
   upsertSessionMessages: (id, msgs) =>
     set((s) => {
+      const createdAtOf = (message: UIMessage): number | null => {
+        const meta = (message as { metadata?: { createdAt?: unknown } }).metadata
+        return typeof meta?.createdAt === "number" && Number.isFinite(meta.createdAt)
+          ? meta.createdAt
+          : null
+      }
       const existing = sliceForId(s, id).messages
       const incoming = new Map(msgs.map((message) => [message.id, message]))
       const existingIds = new Set(existing.map((message) => message.id))
       const messages = existing.map((message) => incoming.get(message.id) ?? message)
       for (const message of msgs) {
-        if (!existingIds.has(message.id)) messages.push(message)
+        if (existingIds.has(message.id)) continue
+        const msgTime = createdAtOf(message)
+        if (msgTime == null) {
+          messages.push(message)
+          continue
+        }
+        const insertAt = messages.findIndex((candidate) => {
+          const candidateTime = createdAtOf(candidate)
+          return candidateTime != null && candidateTime > msgTime
+        })
+        if (insertAt < 0) messages.push(message)
+        else messages.splice(insertAt, 0, message)
       }
       return patchSliceState(s, id, { messages })
     }),
@@ -1302,7 +1336,12 @@ export const useChatStore = create<ChatState>((set) => ({
       })
     ),
   setSessionStatus: (id, st, opts) =>
-    set((s) => patchSliceState(s, id, statusPatch(s, id, st, opts))),
+    set((s) =>
+      patchSliceState(s, id, {
+        ...statusPatch(s, id, st, opts),
+        ...(st !== "awaiting_approval" ? { approvalReturnStatus: null } : {}),
+      })
+    ),
   setSessionError: (id, msg) =>
     set((s) =>
       patchSliceState(s, id, {
@@ -1386,7 +1425,7 @@ export const useChatStore = create<ChatState>((set) => ({
     }),
   hydrateSessionActiveBranches: (id, map) =>
     set((s) => patchSliceState(s, id, { activeBranchByGroup: { ...map } })),
-  pushApproval: (approval) =>
+  pushApproval: (approval, options) =>
     set((s) => {
       // Team tool approvals arrive tagged with the *sub-session* id
       // (`…::char::…`); dispatched-subagent approvals arrive on an ephemeral
@@ -1404,11 +1443,18 @@ export const useChatStore = create<ChatState>((set) => ({
       )
         return s
       const stamped: PendingApproval = { requestedAt: Date.now(), ...approval }
+      const hadLiveApproval = slice.pendingApprovals.some((a) => a.status !== "interrupted")
+      const approvalReturnStatus: ChatStatus = hadLiveApproval
+        ? options?.restoreStatus === undefined
+          ? "streaming"
+          : (slice.approvalReturnStatus ?? options.restoreStatus)
+        : (options?.restoreStatus ?? "streaming")
       // Durable mirror: persist the ask so a crash/restart surfaces it as
       // interrupted instead of dropping it silently.
       writeApprovalJournal((j) => j.record(toPersistedApproval(stamped, bucketId)))
       return patchSliceState(s, bucketId, {
         pendingApprovals: [...slice.pendingApprovals, stamped],
+        approvalReturnStatus,
         ...statusPatch(s, bucketId, "awaiting_approval"),
       })
     }),
@@ -1427,10 +1473,14 @@ export const useChatStore = create<ChatState>((set) => ({
       const next = slice.pendingApprovals.filter((a) => a.requestId !== requestId)
       if (next.length === slice.pendingApprovals.length) return s
       writeApprovalJournal((j) => j.settle(requestId))
+      const liveRemain = next.some((a) => a.status !== "interrupted")
       const nextStatus: ChatStatus =
-        next.length === 0 && slice.status === "awaiting_approval" ? "streaming" : slice.status
+        !liveRemain && slice.status === "awaiting_approval"
+          ? (slice.approvalReturnStatus ?? "streaming")
+          : slice.status
       return patchSliceState(s, targetId, {
         pendingApprovals: next,
+        approvalReturnStatus: liveRemain ? slice.approvalReturnStatus : null,
         ...statusPatch(s, targetId, nextStatus),
       })
     }),
@@ -1469,9 +1519,12 @@ export const useChatStore = create<ChatState>((set) => ({
       writeApprovalJournal((j) => j.interrupt(requestId, reason))
       const liveRemain = next.some((a) => a.status !== "interrupted")
       const nextStatus: ChatStatus =
-        !liveRemain && slice.status === "awaiting_approval" ? "streaming" : slice.status
+        !liveRemain && slice.status === "awaiting_approval"
+          ? (slice.approvalReturnStatus ?? "streaming")
+          : slice.status
       return patchSliceState(s, resolvedBucket, {
         pendingApprovals: next,
+        approvalReturnStatus: liveRemain ? slice.approvalReturnStatus : null,
         ...statusPatch(s, resolvedBucket, nextStatus),
       })
     }),
