@@ -18,7 +18,7 @@
  * render it as absent, never as "this agent has no models".
  */
 
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 
 import {
   AGENT_MODEL_CATALOG,
@@ -161,9 +161,18 @@ export function useExternalAgentModels(sessionId: string | undefined): ExternalA
   )
   const agentName = storedName ?? (runtimeRef.kind === "host" ? (runtimeRef.name ?? null) : null)
 
-  const [externalSessionId, setExternalSessionId] = useState<string | null>(null)
-  const [result, setResult] = useState<ModelSurfaceResult | null>(null)
-  const [loading, setLoading] = useState(false)
+  const [resolvedSession, setResolvedSession] = useState<{
+    scopeKey: string
+    sessionId: string | null
+  }>({ scopeKey: "", sessionId: null })
+  const [resolvedResult, setResolvedResult] = useState<{
+    scopeKey: string
+    value: ModelSurfaceResult | null
+  }>({ scopeKey: "", value: null })
+  const [loadingState, setLoadingState] = useState<{ scopeKey: string; loading: boolean }>({
+    scopeKey: "",
+    loading: false,
+  })
   const [nonce, setNonce] = useState(0)
   /**
    * Which machine the answer would come from.
@@ -215,17 +224,44 @@ export function useExternalAgentModels(sessionId: string | undefined): ExternalA
     () => 0
   )
 
+  // Every discovered session id and model surface belongs to ONE
+  // (conversation, agent, hostConfig, plane, epoch) identity. Tagging state
+  // with this key prevents a switch from session A to session B from exposing
+  // or writing to A's native session while B's discovery is still pending.
+  const scopeKey = `${sessionId ?? ""}\u0000${agentId ?? ""}\u0000${hostConfigId ?? ""}\u0000${planeScope}\u0000${cacheEpoch}`
+  const scopeKeyRef = useRef(scopeKey)
   useEffect(() => {
-    // No clearing here: the memo below already answers IDLE for a built-in
-    // lane, so state left over from a previous agent is unreachable, and
-    // clearing it would be a render cascade for a value nothing reads.
+    scopeKeyRef.current = scopeKey
+  }, [scopeKey])
+
+  useEffect(() => {
+    // No clearing here: state is tagged with `scopeKey`, so a leftover from a
+    // previous session or agent is ignored during render and blocked on write.
     if (!agentId || reportedLane) return
     let cancelled = false
+    const runScopeKey = scopeKey
+    const setScopedSession = (next: string | null) =>
+      setResolvedSession({ scopeKey: runScopeKey, sessionId: next })
+    const setScopedResult = (
+      next:
+        | ModelSurfaceResult
+        | null
+        | ((current: ModelSurfaceResult | null) => ModelSurfaceResult | null)
+    ) =>
+      setResolvedResult((prev) => {
+        const current = prev.scopeKey === runScopeKey ? prev.value : null
+        return {
+          scopeKey: runScopeKey,
+          value: typeof next === "function" ? next(current) : next,
+        }
+      })
+    const setScopedLoading = (next: boolean) =>
+      setLoadingState({ scopeKey: runScopeKey, loading: next })
     // Bounds THIS run's claim on the spinner, not the run itself. See
     // `MODEL_DISCOVERY_DEADLINE_MS`.
     const deadline = setTimeout(() => {
       if (cancelled) return
-      setResult((current) =>
+      setScopedResult((current) =>
         current?.status === "ready"
           ? current
           : {
@@ -235,7 +271,7 @@ export function useExternalAgentModels(sessionId: string | undefined): ExternalA
               detail: `The agent did not answer within ${MODEL_DISCOVERY_DEADLINE_MS / 1000} s`,
             }
       )
-      setLoading(false)
+      setScopedLoading(false)
     }, MODEL_DISCOVERY_DEADLINE_MS)
     void (async () => {
       try {
@@ -245,7 +281,7 @@ export function useExternalAgentModels(sessionId: string | undefined): ExternalA
         // reaches the Host through the process plane, which is the same route
         // the turn itself takes.
         if (hostConfigId) {
-          setLoading(true)
+          setScopedLoading(true)
           let mountedId: string | null
           try {
             mountedId = await mountHostConfigForCatalog(hostConfigId)
@@ -257,7 +293,7 @@ export function useExternalAgentModels(sessionId: string | undefined): ExternalA
             // that can reject, and an uncaught one is an unhandled rejection
             // in an effect.
             if (cancelled) return
-            setResult({
+            setScopedResult({
               status: "error",
               surface: EMPTY_MODEL_SURFACE,
               thinking: EMPTY_THINKING_SURFACE,
@@ -270,13 +306,13 @@ export function useExternalAgentModels(sessionId: string | undefined): ExternalA
             // The host no longer has this configuration. Not an error: the
             // conversation outlived it, and the picker says so by having
             // nothing to offer rather than by reporting a failure.
-            setResult(null)
+            setScopedResult(null)
             return
           }
         }
         const resolved = sessionId ? await resolveSessionId(agentId, sessionId) : null
         if (cancelled) return
-        setExternalSessionId(resolved)
+        setScopedSession(resolved)
         // Published to the shared cache as well, so a reader with no hooks (a
         // plugin's effort dial) describes the same session this hook does.
         if (sessionId) bindConversationSession(agentId, sessionId, resolved)
@@ -290,27 +326,27 @@ export function useExternalAgentModels(sessionId: string | undefined): ExternalA
           const cachedCatalog =
             nonce === 0 ? cachedAgentModelSurface(agentId, AGENT_MODEL_CATALOG) : null
           if (cachedCatalog && cachedCatalog.status !== "error") {
-            setResult(cachedCatalog)
+            setScopedResult(cachedCatalog)
             return
           }
-          setLoading(true)
+          setScopedLoading(true)
           const catalog = await loadAgentModelCatalog(agentId, { refresh: nonce > 0 })
           if (cancelled) return
-          setResult(catalog)
+          setScopedResult(catalog)
           return
         }
         const cached = nonce === 0 ? cachedAgentModelSurface(agentId, resolved) : null
         if (cached && cached.status !== "error") {
-          setResult(cached)
+          setScopedResult(cached)
           return
         }
-        setLoading(true)
+        setScopedLoading(true)
         const next = await loadAgentModelSurface(agentId, resolved, { refresh: nonce > 0 })
         if (cancelled) return
-        setResult(next)
+        setScopedResult(next)
       } catch (cause) {
         if (!cancelled)
-          setResult({
+          setScopedResult({
             status: "error",
             surface: EMPTY_MODEL_SURFACE,
             thinking: EMPTY_THINKING_SURFACE,
@@ -324,7 +360,7 @@ export function useExternalAgentModels(sessionId: string | undefined): ExternalA
         // the picker would sit on "asking the agent" for the rest of the
         // conversation. Clearing here is what makes the flag this run's own
         // property rather than a latch shared with whatever comes next.
-        if (!cancelled) setLoading(false)
+        if (!cancelled) setScopedLoading(false)
         clearTimeout(deadline)
       }
     })()
@@ -341,7 +377,13 @@ export function useExternalAgentModels(sessionId: string | undefined): ExternalA
     planeScope,
     connectionStatus,
     cacheEpoch,
+    scopeKey,
   ])
+
+  const sessionResolved = reportedLane || !sessionId || resolvedSession.scopeKey === scopeKey
+  const externalSessionId = sessionResolved ? resolvedSession.sessionId : null
+  const result = resolvedResult.scopeKey === scopeKey ? resolvedResult.value : null
+  const loading = loadingState.scopeKey === scopeKey ? loadingState.loading : false
 
   /**
    * What the shared cache holds right now, derived rather than mirrored.
@@ -361,8 +403,11 @@ export function useExternalAgentModels(sessionId: string | undefined): ExternalA
     // A reported lane resolves no session of its own: the Host's report binds
     // the conversation to the session it ran, and the cache answers for it.
     if (reportedLane) return cachedConversationSurface(agentId, sessionId)
+    // Until this conversation's native session id resolves, do not surface a
+    // previous conversation's session or prematurely fall back to catalog.
+    if (!sessionResolved) return null
     return cachedAgentModelSurface(agentId, externalSessionId ?? AGENT_MODEL_CATALOG)
-  }, [agentId, externalSessionId, reportedLane, sessionId, cacheRevision])
+  }, [agentId, externalSessionId, reportedLane, sessionId, sessionResolved, cacheRevision])
   // The cache wins when it has an answer. `result` covers the frames before
   // the first write lands, and whatever this run of the effect is holding. A
   // reported lane holds nothing of its own, so a leftover from before the lane
@@ -376,7 +421,14 @@ export function useExternalAgentModels(sessionId: string | undefined): ExternalA
       // Throw rather than resolve. A silent return is indistinguishable from a
       // completed write to the caller, which then keeps its optimistic chip and
       // its persisted session row while the agent was never told anything.
-      if (!agentId || !effective || effective.status !== "ready") {
+      const expectedScope = scopeKey
+      if (
+        !agentId ||
+        !sessionResolved ||
+        scopeKeyRef.current !== expectedScope ||
+        !effective ||
+        effective.status !== "ready"
+      ) {
         throw new Error("The agent has no open session to set a model on")
       }
       // A catalog pick has nowhere to go yet: the caller persists it on the
@@ -386,6 +438,9 @@ export function useExternalAgentModels(sessionId: string | undefined): ExternalA
         throw new Error("The agent has no open session to set a model on")
       }
       const { getExternalAgentManager } = await import("@/lib/ai/agent/external/manager")
+      if (scopeKeyRef.current !== expectedScope) {
+        throw new Error("The active session changed before the model could be applied")
+      }
       await getExternalAgentManager().selectSessionModel(
         agentId,
         externalSessionId,
@@ -396,9 +451,11 @@ export function useExternalAgentModels(sessionId: string | undefined): ExternalA
       // more than the model (Pi clamps the thinking level to what the new one
       // supports), and a hand-patched surface would hide that.
       const next = await loadAgentModelSurface(agentId, externalSessionId, { refresh: true })
-      setResult(next)
+      if (scopeKeyRef.current === expectedScope) {
+        setResolvedResult({ scopeKey: expectedScope, value: next })
+      }
     },
-    [agentId, externalSessionId, effective]
+    [agentId, externalSessionId, effective, scopeKey, sessionResolved]
   )
 
   return useMemo(() => {

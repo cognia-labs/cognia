@@ -134,7 +134,7 @@ export function isGatewaySessionLink(sessionId: string | undefined): sessionId i
 }
 
 /** A gateway link's parts, or `undefined` for a native id or a malformed link. */
-function gatewayLinkParts(sessionId: string | undefined) {
+export function gatewayLinkParts(sessionId: string | undefined) {
   if (!isGatewaySessionLink(sessionId)) return undefined
   try {
     return parseGatewaySessionId(sessionId)
@@ -243,8 +243,14 @@ export function rememberGatewaySession(
   row: Pick<ChatSession, "externalAgentSession" | "externalAgentGatewaySessions"> | undefined,
   link: GatewaySessionLink
 ): { sessions: GatewaySessionLink[]; evicted: GatewaySessionLink[] } {
+  const gatewayTaskIdentity = (entry: GatewaySessionLink) => {
+    const taskId = gatewayLinkParts(entry.sessionId)?.taskId
+    return taskId
+      ? `${entry.agentId}\u0000task:${taskId}`
+      : `${entry.agentId}\u0000${entry.sessionId}`
+  }
   const same = (a: GatewaySessionLink, b: GatewaySessionLink) =>
-    a.agentId === b.agentId && a.sessionId === b.sessionId
+    gatewayTaskIdentity(a) === gatewayTaskIdentity(b)
   const ordered: GatewaySessionLink[] = []
   for (const candidate of [
     ...(row?.externalAgentGatewaySessions ?? []),
@@ -412,13 +418,24 @@ export function resolveExternalAgentModelSelection(
       }
     }
     const binding = choice.binding
-    const candidates = [
+    const rawCandidates = [
       ...(currentLink ? [currentLink] : []),
       ...[...(session?.externalAgentGatewaySessions ?? [])]
         .reverse()
         .filter((link) => link.agentId === agentId)
         .map((link) => link.sessionId),
     ]
+    // Keep only the newest binding link per gateway taskId: an older link for
+    // a task that has since been rebound to another model is stale and would
+    // fail the Rust persisted-binding check if resumed without `rebind: true`.
+    const seenTasks = new Set<string>()
+    const candidates: string[] = []
+    for (const sessionId of rawCandidates) {
+      const taskKey = gatewayLinkParts(sessionId)?.taskId ?? sessionId
+      if (seenTasks.has(taskKey)) continue
+      seenTasks.add(taskKey)
+      candidates.push(sessionId)
+    }
     const gatewayLink = candidates.find((sessionId) => {
       const bound = gatewayLinkParts(sessionId)?.binding
       return bound !== undefined && sameCogniaModelBinding(binding, bound)

@@ -2828,6 +2828,35 @@ describe("execute — model selection", () => {
     ).rejects.toThrow(/stayed on "deepseek\/deepseek-v4-pro"/)
   })
 
+  it("refuses selectSessionModel when ACP setConfigOption leaves the session on the old model", async () => {
+    const m = await connectedManager()
+    currentMock.setConfigOptionImpl.mockResolvedValueOnce([
+      {
+        id: "model",
+        name: "Model",
+        category: "model",
+        type: "select",
+        currentValue: "deepseek/deepseek-v4-pro",
+        options: [],
+      },
+    ])
+    await expect(
+      m.selectSessionModel(
+        "agent-1",
+        "s_1",
+        {
+          choices: [
+            { modelId: "deepseek/deepseek-v4-pro", name: "DeepSeek V4 Pro" },
+            { modelId: "commandcode/claude-opus-5", name: "Claude Opus 5" },
+          ],
+          currentModelId: "deepseek/deepseek-v4-pro",
+          write: { kind: "config-option", optionId: "model" },
+        },
+        "commandcode/claude-opus-5"
+      )
+    ).rejects.toThrow(/stayed on "deepseek\/deepseek-v4-pro"/)
+  })
+
   it("does not fail a turn over an answer it cannot read", async () => {
     // Only a positively contradictory read refuses. An adapter that answers
     // with no model option has told us nothing, and grounding a working agent

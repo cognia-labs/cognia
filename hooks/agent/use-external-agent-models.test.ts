@@ -424,4 +424,37 @@ describe("useExternalAgentModels", () => {
       expect(loadAgentModelSurface).toHaveBeenLastCalledWith("pi-1", "sess-1", { refresh: true })
     )
   })
+
+  it("refuses writes to the previous session while the newly focused session is still resolving", async () => {
+    let resolveSurfaceB!: (value: { status: "ready"; surface: ExternalAgentModelSurface }) => void
+    const pendingSurfaceB = new Promise<{ status: "ready"; surface: ExternalAgentModelSurface }>(
+      (resolve) => {
+        resolveSurfaceB = resolve
+      }
+    )
+    resolveConversationSessionId.mockImplementation((_agentId: string, chatId: string) =>
+      chatId === "chat-a" ? "native-a" : "native-b"
+    )
+    loadAgentModelSurface.mockImplementation(async (_agentId: string, nativeId: string) =>
+      nativeId === "native-a" ? { status: "ready", surface: SURFACE } : pendingSurfaceB
+    )
+    const { result, rerender } = renderHook(
+      ({ chatId }: { chatId: string }) => useExternalAgentModels(chatId),
+      { initialProps: { chatId: "chat-a" } }
+    )
+    await waitFor(() => expect(result.current.externalSessionId).toBe("native-a"))
+    expect(result.current.surface).toEqual(SURFACE)
+
+    rerender({ chatId: "chat-b" })
+    expect(result.current.externalSessionId).toBeNull()
+    expect(result.current.surface).toBeNull()
+    await expect(result.current.select("deepseek/pro")).rejects.toThrow(/no open session/i)
+    expect(selectSessionModel).not.toHaveBeenCalled()
+
+    await act(async () => {
+      resolveSurfaceB({ status: "ready", surface: SURFACE })
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(result.current.externalSessionId).toBe("native-b"))
+  })
 })

@@ -435,6 +435,46 @@ describe("resolveExternalAgentModelSelection", () => {
     ).toBe("none")
   })
 
+  it("deduplicates gateway sessions by taskId so rebinding across 5 models never evicts or selects stale bindings", () => {
+    const bindings = ["m1", "m2", "m3", "m4", "m5"].map((modelId) => ({
+      providerId: "openai",
+      modelId,
+    }))
+    let row: {
+      externalAgentSession?: { agentId: string; sessionId: string }
+      externalAgentGatewaySessions?: Array<{ agentId: string; sessionId: string }>
+    } = {}
+    for (const binding of bindings) {
+      const nextLink = { agentId: AGENT, sessionId: link("task-shared", binding) }
+      const { sessions, evicted } = rememberGatewaySession(row, nextLink)
+      expect(evicted).toEqual([])
+      expect(sessions).toHaveLength(1)
+      expect(sessions[0].sessionId).toBe(nextLink.sessionId)
+      row = { externalAgentSession: nextLink, externalAgentGatewaySessions: sessions }
+    }
+
+    // Even on a legacy row that still holds stale T:m1 beside current T:m2,
+    // switching back to m1 must rebind T:m2 instead of picking stale T:m1.
+    const staleA = link("task-shared", bindings[0])
+    const currentB = link("task-shared", bindings[1])
+    const backToA = resolveExternalAgentModelSelection({
+      agentId: AGENT,
+      session: {
+        externalAgentModels: { [AGENT]: { kind: "cognia", binding: bindings[0] } },
+        externalAgentSession: { agentId: AGENT, sessionId: currentB },
+        externalAgentGatewaySessions: [
+          { agentId: AGENT, sessionId: staleA },
+          { agentId: AGENT, sessionId: currentB },
+        ],
+      },
+    })
+    expect(backToA).toMatchObject({
+      gatewayLink: currentB,
+      rebind: true,
+      cogniaModel: bindings[0],
+    })
+  })
+
   it("replays the legacy marker as a native pick, from the row or the app default", () => {
     expect(
       resolveExternalAgentModelSelection({
