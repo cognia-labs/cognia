@@ -2106,14 +2106,15 @@
       "choicePending": "This device and your account both hold data. Choose how to combine them before sync starts.",
       "choose": "Choose…",
       "classes": {
-        "content": "Chats, characters, skills and memories",
-        "contentHint": "Built-in characters and skills, and memories that belong to a project, stay on this device.",
+        "content": "Chats, projects, folders, presets, templates, characters, skills and memories",
+        "contentHint": "Built-in items and machine-specific folder paths stay on this device.",
         "failed": "Could not change what syncs: {message}",
         "offHint": "Off: changes stay on this device. They are sent when you turn this back on, and where both sides changed the same item, the newer change wins.",
         "settings": "Shared settings",
         "settingsHint": "Preferences meant for every device, such as your profile. Device-specific settings and API keys stay here.",
         "title": "What syncs"
       },
+      "clockSkew": "This device's clock is too far out of sync with the server. Check your system date and time, then try syncing again.",
       "error": "Sync is having trouble: {message}",
       "follower": "Syncing in another Cognia window.",
       "headlessHint": "If that host is a Cognia server, enroll it from its terminal: {command}",
@@ -2201,8 +2202,13 @@
       "continue": "Back up and continue",
       "counts": {
         "characters": "{count, plural, one {# character} other {# characters}}",
+        "chatTemplates": "{count, plural, one {# template} other {# templates}}",
         "memories": "{count, plural, one {# memory} other {# memories}}",
         "messages": "{count, plural, one {# message} other {# messages}}",
+        "projects": "{count, plural, one {# project} other {# projects}}",
+        "promptOverrides": "{count, plural, one {# prompt override} other {# prompt overrides}}",
+        "promptPresets": "{count, plural, one {# prompt preset} other {# prompt presets}}",
+        "sessionFolders": "{count, plural, one {# folder} other {# folders}}",
         "sessions": "{count, plural, one {# chat} other {# chats}}",
         "settings": "{count, plural, one {# shared setting} other {# shared settings}}",
         "skills": "{count, plural, one {# skill} other {# skills}}"
@@ -2215,7 +2221,7 @@
       "mergeHint": "Keep both. Where the same item was changed on both sides, the newer change wins.",
       "onDevice": "On this device",
       "replace": "Use the account's data",
-      "replaceHint": "Remove this device's chats, characters, skills and memories, then download the account's. Built-ins stay. Shared settings take the account's values where it has them.",
+      "replaceHint": "Remove this device's chats, projects, folders, presets, templates, characters, skills and memories, then download the account's. Built-ins stay. Shared settings take the account's values where it has them.",
       "title": "Combine this device's data with your account?"
     },
     "notification": {
@@ -7207,6 +7213,12 @@
         "required": "Browser access needs approval from this host. Authorization lasts up to 10 minutes."
       },
       "canvas": "Remote browser canvas",
+      "clipboard": {
+        "empty": "Clipboard is empty",
+        "failed": "Could not read clipboard",
+        "paste": "Paste clipboard to remote browser",
+        "pasted": "Pasted clipboard text"
+      },
       "closePage": "Close page",
       "connection": {
         "connected": "Connected",
@@ -7214,6 +7226,16 @@
         "failed": "Disconnected",
         "offline": "Offline",
         "reconnecting": "Reconnecting…"
+      },
+      "downloads": {
+        "delete": "Delete download",
+        "deleteFailed": "Could not delete download",
+        "deleted": "Deleted {name}",
+        "empty": "No downloads in this session.",
+        "label": "Cloud downloads",
+        "save": "Save to workspace",
+        "saveFailed": "Could not save download",
+        "saved": "Saved {name} to workspace"
       },
       "error": "Remote browser unavailable ({code})",
       "find": "Find in page",
@@ -7232,6 +7254,7 @@
       "runtimeUnavailable": "The cloud browser is not available ({reason})",
       "takeover": "Take control",
       "untitledPage": "Untitled page",
+      "viewers": "{count} viewing",
       "waiting": "Waiting for the remote browser…"
     },
     "screenshot": {
@@ -7527,11 +7550,13 @@
       "title": "Import sign-in cookies"
     },
     "extensions": {
+      "applyAndRestart": "Apply & restart",
       "cancel": "Cancel",
       "checkUpdates": "Check for updates",
       "checking": "Checking…",
       "description": "Extensions run in the local Chromium browser. Enabling, disabling or installing one restarts open local sessions.",
       "disable": "Disable {name}",
+      "discard": "Discard",
       "empty": "No extensions installed.",
       "enable": "Enable {name}",
       "errors": {
@@ -7539,6 +7564,7 @@
         "crx_invalid": "That file is not a valid Chrome extension package.",
         "extension_install_expired": "That install was not confirmed in time. Start it again.",
         "extension_not_found": "That extension is no longer installed.",
+        "extension_permissions_expanded": "This update asks for new permissions. Review and confirm before updating.",
         "extensions_unsupported_backend": "Extensions only run in the local Chromium browser.",
         "manifest_invalid": "The extension's manifest is missing or invalid.",
         "webstore_unavailable": "The Chrome Web Store could not be reached, or it does not offer that extension.",
@@ -7570,6 +7596,7 @@
       "openOptions": "Options",
       "openPopup": "Open popup",
       "openRequiresSession": "Open a local Chromium session to use extension pages.",
+      "pendingChanges": "{count, plural, one {# extension change pending restart} other {# extension changes pending restart}}",
       "permissions": "{count, plural, one {# permission} other {# permissions}}",
       "remove": "Remove",
       "removeConfirm": {
@@ -9811,13 +9838,28 @@
           "workingState": "Working state"
         },
         "branch": "Branch",
+        "execution": "Execution",
+        "isolation": "Isolation",
         "manage": "Manage environment",
+        "manageDevices": "Devices & Hosts",
         "modes": {
           "local": "Local",
           "managed": "Worktree",
           "permanent": "Permanent"
         },
-        "state": "State"
+        "placement": {
+          "lightweightSsh": "Lightweight SSH · {label}",
+          "local": "This machine",
+          "localDocker": "Local Docker",
+          "remoteHost": "Remote Host · {label}"
+        },
+        "state": "State",
+        "tiers": {
+          "container": "Container Sandbox",
+          "fullHost": "Full Host",
+          "noSandboxSsh": "No Sandbox · Shell-Equivalent",
+          "osSandbox": "OS Sandbox"
+        }
       },
       "execution": {
         "addEnv": "Add variable",
@@ -10000,6 +10042,7 @@
       "workingDirPlaceholder": "/path/to/project"
     },
     "history": {
+      "cachedOfflineNotice": "Showing cached local messages while offline. Reconnect to load full Host history.",
       "loadError": "Couldn't load this conversation.",
       "loading": "Loading conversation…",
       "loadingEarlier": "Loading earlier messages…",
@@ -11363,6 +11406,7 @@
       "denyReasonPlaceholder": "e.g. Don't delete it. Back it up first.",
       "denyReasonSubmit": "Deny and send",
       "denyWithReason": "Deny with a reason…",
+      "destructiveHint": "Destructive action",
       "dismiss": "Dismiss",
       "inputLabel": "Input",
       "interruptedNotice": "This request was interrupted — the tool was already denied. Resend the message to retry.",
@@ -16239,7 +16283,34 @@
       "revokedTitle": "This device is revoked",
       "sshFilesReachIsWhole": "This grant has no folder limit. SFTP paths are that machine's own absolute paths and it resolves its own symlinks, so there is no root to confine this to.",
       "terminalReachesSsh": "This grant also lets the device open any SSH host saved on this machine. The host connects with the key or password it keeps, and the saved list is shared across granted devices rather than chosen per device.",
-      "title": "Access"
+      "title": "Access",
+      "workspaceGrants": {
+        "add": "Grant",
+        "adding": "Granting…",
+        "capabilities": {
+          "filesRead": "Read files",
+          "filesWrite": "Write files",
+          "sessionsRead": "Read sessions"
+        },
+        "capabilityLabel": "Capability",
+        "description": "Let a restricted paired device read or write files only inside the Host workspaces you pick (ADR-0245).",
+        "dormant": "not in effect yet",
+        "dormantOption": "{capability} (not in effect yet)",
+        "empty": "No per-workspace grants assigned to this device.",
+        "grantedToast": "Granted {capability} on {workspaceId}.",
+        "hostLevelWarning": "Workspace grants confine the workspace file commands. Terminal, shell, and agent execution grants remain Host-level unless the workspace runs inside a container sandbox.",
+        "hostLevelWarningTitle": "Host-level shell and agent grants bypass file-tool limits",
+        "loadError": "Could not load workspace grants: {error}",
+        "noWorkspaces": "This Host has no workspaces to grant yet. Add a project folder on the Host first.",
+        "refresh": "Refresh",
+        "revoke": "Revoke",
+        "revokeAria": "Revoke {capability} on {workspaceId}",
+        "revokedToast": "Revoked {capability} on {workspaceId}.",
+        "saveError": "Could not update workspace grant: {error}",
+        "title": "Workspace grants",
+        "workspaceLabel": "Workspace",
+        "workspacePlaceholder": "Choose a workspace"
+      }
     },
     "actions": {
       "addHost": "Add a host",
@@ -16532,6 +16603,78 @@
       "suspended": "Suspended",
       "unknown": "Unknown"
     },
+    "grantedWorkspaces": {
+      "back": "Devices",
+      "browser": {
+        "changeError": "Could not save {name}: {error}",
+        "createSubmit": "Create",
+        "emptyFolder": "This folder is empty.",
+        "entryActions": "Actions for {name}",
+        "listError": "Could not list this folder: {error}",
+        "newFile": "New file",
+        "newFileTitle": "New file",
+        "newFolder": "New folder",
+        "newFolderTitle": "New folder",
+        "refresh": "Refresh folder",
+        "rename": "Rename",
+        "renameSubmit": "Rename",
+        "renameTitle": "Rename {name}",
+        "restoreError": "Could not restore {name}: {error}",
+        "restored": "Restored {name}.",
+        "trash": "Move to Trash",
+        "trashError": "Could not move {name} to Trash: {error}",
+        "trashed": "Moved {name} to Trash.",
+        "undo": "Undo",
+        "up": "Up one folder",
+        "writeOnly": "This grant lets the device write here but not read, so the workspace cannot be listed. Ask the Host's owner for Read files as well."
+      },
+      "capabilities": {
+        "read": "Read",
+        "write": "Write"
+      },
+      "choose": "Choose a workspace to browse.",
+      "description": "The folders on the Host this device may open. The Host's owner chooses them under Devices → Access.",
+      "emptyBody": "Ask the Host's owner to grant this device a workspace under Devices → Access → Workspace grants, then refresh.",
+      "emptyTitle": "No workspace granted yet",
+      "file": {
+        "close": "Back to folder",
+        "conflict": "{name} changed on the Host since you opened it, so your save was not written. Reload to see the Host's version; your edits are replaced when you do.",
+        "discard": "Discard",
+        "discardBody": "Your edits have not been saved to the Host.",
+        "discardTitle": "Discard changes to {name}?",
+        "keepEditing": "Keep editing",
+        "loading": "Opening…",
+        "openError": "Could not open {name}: {error}",
+        "readOnly": "Read only",
+        "reload": "Reload",
+        "save": "Save",
+        "saveError": "Could not save {name}: {error}",
+        "saved": "Saved {name}.",
+        "saving": "Saving…",
+        "tooLarge": "{name} is {size}, too large to open here.",
+        "unsaved": "Unsaved changes"
+      },
+      "listLabel": "Workspaces",
+      "loadError": "Could not ask the Host which workspaces this device may open: {error}",
+      "loading": "Asking the Host…",
+      "nameDialog": {
+        "cancel": "Cancel",
+        "description": "The name is created in the folder you are viewing.",
+        "invalidName": "Use a name without slashes, other than . or ..",
+        "nameLabel": "Name"
+      },
+      "notRestrictedBody": "It reaches the Host's files through its projects. This page lists workspaces only for a device paired with a restricted invitation, and only while it is connected to that Host.",
+      "notRestrictedTitle": "This device is not limited to granted workspaces",
+      "notice": {
+        "body": "{count, plural, =0 {This device holds no workspace grant yet.} one {This device may open # workspace on the Host.} other {This device may open # workspaces on the Host.}}",
+        "open": "Open",
+        "title": "Granted workspaces"
+      },
+      "refresh": "Refresh",
+      "retry": "Try again",
+      "title": "Granted workspaces",
+      "unsavedSwitch": "Save or discard the open file's changes first."
+    },
     "host": {
       "cancel": "Cancel",
       "connect": "Connect",
@@ -16667,6 +16810,14 @@
           "os": "{name} is not a supported operating system.",
           "windows": "Windows machines are not supported."
         }
+      },
+      "fallback": {
+        "description": "Use a temporary SSH tunnel over this installer connection or specify a direct LAN / DevTunnel HTTPS URL to complete pairing.",
+        "directUrlAction": "Pair directly",
+        "directUrlLabel": "Direct Host HTTPS URL",
+        "directUrlPlaceholder": "https://192.168.1.50:27890",
+        "sshTunnel": "Pair via temporary SSH tunnel",
+        "title": "Pair without the Signaling Relay"
       },
       "heading": {
         "connecting": "Signing in to {name}",
@@ -17237,6 +17388,10 @@
       "forwardEnabled": "On",
       "forwardsLoopback": "Both ends always bind 127.0.0.1. A forward reachable from the network would turn one machine into an open relay for the other.",
       "forwardsNone": "No forwarding rules.",
+      "lightweightWorkspace": {
+        "badge": "No Sandbox · Shell-Equivalent · Stops on Disconnect",
+        "title": "Lightweight SSH workspace"
+      },
       "noHostBody": "SSH runs on a machine, not in a browser tab. Pair a host, or open the desktop app, and this host becomes connectable again.",
       "noHostTitle": "No terminal host to connect through",
       "probe": {
@@ -17245,6 +17400,7 @@
         "desktopOnly": "Testing a connection dials from this machine, so it can only be done from the desktop app. Opening a shell still works here: the paired desktop dials for you.",
         "invalid": "This profile cannot produce a connection ({reason}), so the host was never contacted. Fix it in Settings → Terminal.",
         "invalidReason": {
+          "dynamicForward": "a dynamic SOCKS5 forward is invalid",
           "host": "its host address is empty or contains spaces",
           "jumpChain": "its jump host is missing, loops back, or is incomplete",
           "localForward": "a local forward is invalid",
@@ -17252,6 +17408,7 @@
           "port": "its port is outside 1–65535",
           "privateKeyPath": "private-key authentication has no key path",
           "profile": "a saved field is invalid",
+          "proxyCommand": "its ProxyCommand is invalid",
           "remoteForward": "a remote forward is invalid",
           "username": "its username is empty or contains spaces"
         },
@@ -17265,7 +17422,7 @@
         "direct": "Direct",
         "thisMachine": "This machine"
       },
-      "shellOnly": "A shell and nothing else. No agent, workspace or sandbox runs over SSH.",
+      "shellOnly": "Zero-deployment mode supports terminal, SFTP files, port forwards, and Workspace-Trust-gated built-in agent commands. Install Cognia Host for offline runs, sandboxes, bots/schedules, and external CLIs.",
       "title": "SSH",
       "unknownHostBody": "Nothing in Settings → Terminal matches {ref}. The profile was renamed or removed after this row was listed; reopen Settings to add it back.",
       "unknownHostTitle": "Saved profile not found",
@@ -19513,19 +19670,23 @@
   },
   "export": {
     "batch": {
+      "cancel": "Cancel",
       "deselectAll": "Clear selection",
       "empty": "No conversations to export.",
       "exportButton": "Export ZIP",
       "exporting": "Building ZIP…",
+      "noExportableMessages": "None of the selected conversations contain exportable messages.",
       "progress": "Exporting {completed}/{total} — {current}",
       "selectAll": "Select all",
       "selectedCount": "{count} of {total} selected",
       "sessionsLabel": "Sessions",
+      "skippedWarning": "{count, plural, =1 {# conversation was skipped (empty or unavailable)} other {# conversations were skipped (empty or unavailable)}}.",
       "someSelected": "partial selection",
       "success": "{count, plural, =1 {# session} other {# sessions}} exported."
     },
     "batchDescription": "Pick the sessions to bundle into a single ZIP archive.",
     "batchTitle": "Bulk export",
+    "branchPathsTruncated": "Exported the first {emitted} branch paths (limit: {limit}).",
     "document": {
       "attachedContext": "Attached context",
       "attachedContextOmitted": "[attached context omitted]",
@@ -24122,26 +24283,36 @@
     "dialog": {
       "applyButton": "Apply",
       "applying": "Applying…",
+      "applyingProgress": "Importing {processed} of {total} conversations…",
       "cancel": "Cancel",
-      "description": "Bring chat history from another AI assistant into Cognia. Pick a file and we'll auto-detect the format.",
+      "description": "Bring chat history from Cognia or another AI assistant into Cognia. Pick one or more export files (JSON, JSONL, or ZIP) and we'll auto-detect the format.",
       "done": "Close",
       "loading": "Reading file…",
       "pickButton": "Choose file…",
-      "pickPrompt": "Pick an export file to begin.",
+      "pickPrompt": "Pick export files or a ZIP archive to begin.",
       "title": "Import conversations",
       "tryAgain": "Try another file"
     },
     "errors": {
       "cogniaBackup": "This is a Cognia backup, not a conversation export. Restore it from Backup & restore.",
+      "empty": "This file matched a supported format, but no importable conversations or messages were found.",
       "encrypted": "This backup is encrypted. Restore it from Backup & restore, where you can enter its password.",
       "unrecognized": "This file wasn't recognized as a conversation export from a supported assistant."
     },
+    "options": {
+      "conflictDuplicate": "Create copy",
+      "conflictLabel": "If conversation already exists",
+      "conflictOverwrite": "Update existing",
+      "conflictSkip": "Skip duplicates",
+      "defaultWorkspace": "Default workspace",
+      "targetWorkspace": "Target workspace"
+    },
     "platform": {
       "chatgpt": {
-        "hint": "ChatGPT Data Export → conversations.json"
+        "hint": "ChatGPT Data Export → ZIP archive or conversations.json"
       },
       "claude": {
-        "hint": "Claude.ai Data Export → conversations.json"
+        "hint": "Claude.ai Data Export → ZIP archive or conversations.json"
       },
       "gemini": {
         "hint": "Google Takeout → Bard or Gemini → MyActivity.json"
@@ -24154,8 +24325,20 @@
     },
     "summary": {
       "body": "Added {sessions, plural, =1 {# conversation} other {# conversations}} and {messages, plural, =1 {# message} other {# messages}} from {format}.",
+      "bodyWithSkipped": "Added {sessions, plural, =1 {# conversation} other {# conversations}} and {messages, plural, =1 {# message} other {# messages}} from {format} ({skipped} skipped as duplicates).",
       "success": "Imported {sessions, plural, =1 {# conversation} other {# conversations}} ({messages, plural, =1 {# message} other {# messages}}).",
+      "successWithSkipped": "Imported {sessions, plural, =1 {# conversation} other {# conversations}} ({messages, plural, =1 {# message} other {# messages}}, {skipped} skipped).",
       "title": "Import complete"
+    },
+    "warnings": {
+      "branchesOmitted": "{count, plural, =1 {# alternate branch message was omitted} other {# alternate branch messages were omitted}} (only the active branch is imported).",
+      "emptyConversationsSkipped": "{count, plural, =1 {# empty conversation was skipped} other {# empty conversations were skipped}}.",
+      "heuristicRoles": "{count, plural, =1 {# message role was inferred heuristically} other {# message roles were inferred heuristically}}.",
+      "inferredSessions": "Conversation boundaries were inferred using a 30-minute time gap ({count, plural, =1 {# group} other {# groups}}).",
+      "invalidLinesSkipped": "{count, plural, =1 {# malformed line was skipped} other {# malformed lines were skipped}}.",
+      "missingMedia": "{count, plural, =1 {# local attachment reference is not present on this device} other {# local attachment references are not present on this device}} — use a full V4 backup to transfer media.",
+      "nonTextOmitted": "{count, plural, =1 {# non-text block or attachment was omitted} other {# non-text blocks or attachments were omitted}}.",
+      "unsupportedZipEntries": "{count, plural, =1 {# non-JSON/JSONL file in the ZIP archive was skipped} other {# non-JSON/JSONL files in the ZIP archive were skipped}}."
     }
   },
   "inboundLabels": {
@@ -28981,6 +29164,7 @@
       "denyMatchingTooltip": "Save the current filter as a rule that also covers future tools",
       "denyToolAria": "Deny {name}",
       "desktopOnly": "Tool discovery runs on the desktop app.",
+      "destructiveHint": "Destructive",
       "discoveredAt": "Tool list read {time}",
       "emptyDesktop": "No tools discovered yet. Refresh to connect and read this server's tool list.",
       "loading": "Loading tools…",
@@ -36494,6 +36678,7 @@
       "filterPermissionLabel": "Permission",
       "filterPluginAll": "All plugins",
       "filterPluginLabel": "Plugin",
+      "showMore": "Show more ({shown} / {total})",
       "title": "Audit log"
     },
     "auth": {
@@ -40632,7 +40817,8 @@
       "driverUnreachable": "The sandbox driver is unreachable: {reason}",
       "egress": "Network presets",
       "egressAll": "Every preset the deployment defines",
-      "egressNotEnforced": "Recorded, not yet enforced: until the egress proxy ships, only a sandbox with networking off is actually restricted.",
+      "egressEnforced": "Enforced by the sandbox driver: network-off and domain allowlist presets are applied at runtime.",
+      "egressNotEnforced": "Recorded, not yet enforced while the sandbox driver is unavailable.",
       "hostProcess": "Run as host processes on an always-on host",
       "hostProcessHint": "An always-on host runs a project's Bots, scheduled tasks and phone turns in this runtime environment by default. Turn this on to run them as host processes instead. Other devices ignore it.",
       "isolation": "Minimum isolation",
@@ -40643,7 +40829,8 @@
       "lifecyclePersistent": "Persistent — keeps its workspace between runs",
       "loading": "Reading the image catalog…",
       "localContainer": "Run in a local container on this device",
-      "localContainerDormant": "This device cannot run local containers yet, so a project that turns this on is refused rather than run unsandboxed.",
+      "localContainerDormant": "Local Docker is not reachable on this device; a project that turns this on is refused rather than run unsandboxed.",
+      "localContainerLive": "Uses this machine's reachable local Docker daemon for project containers and Built-in Agent container tools.",
       "noEnvironment": "Create and enable an environment above to choose a runtime environment for it.",
       "optIn": "Run this project's external agents in a runtime environment",
       "optInHint": "Off: external agents run on the standard execution path, exactly as before.",
@@ -43427,6 +43614,7 @@
       "opening": "Opening session…",
       "providerMissing": "The provider for this remote desktop is not installed or enabled.",
       "reconnect": "Reconnect",
+      "relayDegradedBanner": "Connected via Signaling Relay fallback (capped frame rate and byte budget). Configure Cloudflared, Microsoft Dev Tunnels, or Tailscale for full-framerate Remote Desktop.",
       "release": "Stop controlling",
       "remoteHost": "On a paired Host",
       "takeControl": "Take control",
@@ -44507,6 +44695,7 @@
       },
       "connectionSettings": "Connection settings",
       "diagnose": "Open diagnostics",
+      "openGrantedWorkspaces": "Open granted workspaces",
       "pairHost": "Pair or switch host",
       "reasons": {
         "companion-not-paired": "This device isn't paired with a host yet, or its pairing no longer works.",
@@ -44516,6 +44705,7 @@
         "host-protocol": "The host protocol is not compatible with this browser.",
         "legacy-readonly": "This legacy data space is preserved for search and export only.",
         "missing-grant": "This browser has not been granted the required device permission.",
+        "no-host-grants": "This device holds no permissions on its host. It can open only the workspaces its owner has granted it.",
         "offline-cache": "Cached data remains available while the host is offline.",
         "offline-queue": "This low-risk idempotent action will remain in the visible target queue.",
         "operation-unavailable": "The current host doesn't offer this feature yet.",
@@ -44837,6 +45027,8 @@
         "autoPaused": "{name} paused itself after {count} consecutive failures",
         "awaitingConfirmation": "{count, plural, one {# system task is waiting for your confirmation} other {# system tasks are waiting for your confirmation}}",
         "consecutiveFailures": "{name} has failed {count} times in a row",
+        "deliveryFailed": "{name} ran, but notification delivery failed",
+        "deliveryFailedWith": "{name} ran, but notification delivery failed: {error}",
         "hostSuspended": "This device's schedule is suspended while a paired host runs it",
         "lastRunFailed": "{name} failed its last run",
         "lastRunFailedWith": "{name} failed its last run: {error}",
@@ -44864,6 +45056,8 @@
       "row": {
         "autoPaused": "Paused itself after {count} failures",
         "consecutiveFailures": "{count} failures in a row",
+        "deliveryFailed": "Notification delivery failed",
+        "deliveryFailedWith": "Delivery failed: {error}",
         "lastRunFailed": "Last run failed",
         "lastRunFailedWith": "Last run failed: {error}",
         "missedRuns": "Missed {count} scheduled run(s)",
@@ -45117,6 +45311,43 @@
     "deleteItemConfirm": "Delete “{name}” ({kind})? This cannot be undone.",
     "deleteTask": "Delete Task",
     "deleteTaskConfirm": "Are you sure you want to delete this task? This action cannot be undone.",
+    "delivery": {
+      "attempts": "{count} attempt(s)",
+      "channelStatuses": {
+        "delivered": "Delivered",
+        "failed": "Failed",
+        "skipped": "Skipped"
+      },
+      "channels": {
+        "desktop": "Desktop",
+        "im": "IM",
+        "none": "None",
+        "toast": "Toast",
+        "webhook": "Webhook"
+      },
+      "reasons": {
+        "im-target-missing": "No IM conversation configured",
+        "notifications-disabled": "Notifications disabled",
+        "routine-maintenance": "Suppressed for routine maintenance",
+        "unchanged": "Suppressed: monitored result unchanged",
+        "webhook-url-missing": "Webhook URL is not configured"
+      },
+      "resend": "Resend notification",
+      "resendCount": "Resend attempts",
+      "resendFailed": "Notification resend failed",
+      "resendFailedWith": "Notification resend failed: {error}",
+      "resendNoChannels": "No notification channels are configured for this task",
+      "resendRemoteUnsupported": "Resending notifications on a paired host is not supported yet",
+      "resendSuccess": "Notification resent",
+      "resending": "Resending...",
+      "sectionTitle": "Notification Delivery",
+      "statuses": {
+        "delivered": "Delivered",
+        "failed": "Delivery failed",
+        "partial": "Partial delivery",
+        "skipped": "Delivery skipped"
+      }
+    },
     "dependencies": {
       "add": "Add dependency",
       "description": "Tasks that must complete successfully before this task runs",
@@ -47998,9 +48229,16 @@
       "title": "Agent runtime",
       "toolSearch": {
         "addAria": "Add",
-        "description": "Load tools on demand to keep the system prompt small. Pin servers or tools below to keep them always available.",
+        "bridgeFullBuiltinsHelp": "By default, local external coding agents (Claude Code, Codex, etc.) only receive Cognia-unique tools to avoid duplicating their native file/shell tools. Enable this to bridge all Cognia built-in categories 1:1.",
+        "bridgeFullBuiltinsLabel": "Bridge all built-in tools to external agents",
+        "description": "Load tools on demand to keep the system prompt small and preserve prompt caching. Pin servers or tools below to keep them always available.",
         "enableHelp": "Tools are discovered on demand instead of all being injected up front. When the deferrable tools are smaller than the search tool and its tool list, they stay loaded instead.",
         "enableLabel": "Enable deferred tool loading",
+        "modeAuto": "Automatic (recommended)",
+        "modeHelp": "Automatic defers tools once the tool catalog grows large (>30 tools or >10k schema tokens) while keeping prompt caches stable.",
+        "modeLabel": "Deferred loading mode",
+        "modeOff": "Always eager (off)",
+        "modeOn": "Always defer (on)",
         "removeAria": "Remove {value}",
         "serversHelp": "These MCP servers stay resident and are never deferred.",
         "serversLabel": "Always-loaded MCP servers",
@@ -49759,9 +49997,10 @@
             "label": "Tool filter"
           },
           "toolSearch": {
+            "auto": "Automatic",
             "description": "Replaces the app-wide deferred-loading policy for this agent.",
             "disabled": "Disabled",
-            "enabled": "Enabled",
+            "enabled": "Always defer",
             "label": "Deferred tool loading",
             "remove": "Remove"
           },
@@ -52999,7 +53238,10 @@
         "reachDirect": "Same network",
         "reachDirectHint": "This invitation has no relay room: the device must reach the address above directly. Turn the relay on under Cloud & relay to pair from anywhere.",
         "reachRelay": "Anywhere",
-        "reachRelayHint": "This invitation carries a relay room: the device may redeem it from any network, and the direct address is tried first."
+        "reachRelayHint": "This invitation carries a relay room: the device may redeem it from any network, and the direct address is tried first.",
+        "restrictedDescription": "Enrols with no capabilities. Grant per-workspace file or session access afterwards in the Device Console (ADR-0245).",
+        "restrictedToggle": "Restricted device (zero initial grants)",
+        "restrictedWarning": "This invitation enrols a restricted device with zero capabilities. Add per-workspace file/session grants in the Device Console; avoid granting Host-level shell or agent access unless the workspace runs inside a container sandbox."
       },
       "push": {
         "testDescription": "Sends a metadata-only push through the configured providers to every paired device whose socket is closed right now.",
@@ -53085,15 +53327,19 @@
       },
       "remoteHosts": {
         "active": "Active",
+        "activeSummary": "Active host: {label}",
         "addDescription": "Paste an invitation from the Host's Pairing topic. The relay is used when the Host cannot be reached directly.",
         "addDescriptionCompanion": "This browser or phone pairs with a Host on the pairing page, which keeps it connected across launches.",
         "addOnPairPage": "Open the pairing page",
         "addTitle": "Add a host",
         "alwaysOn": "Always-on",
         "connect": "Connect",
+        "consolidatedBody": "Adding, switching, renaming, removing remote Hosts, and managing SSH workspaces now live in the Device Console.",
         "count": "{count, plural, =0 {none} =1 {1 host} other {# hosts}}",
         "disconnect": "Disconnect",
         "empty": "No hosts are registered yet. Add one below with an invitation from the Host.",
+        "localSummary": "Currently executing on this machine.",
+        "openDevices": "Open Device Console",
         "registryDescription": "Hosts this device can drive. One is active at a time.",
         "registryTitle": "Registered hosts",
         "removeAria": "Remove {label}",
@@ -53417,6 +53663,7 @@
     "data": {
       "apply": "Apply",
       "applying": "Applying…",
+      "applyingProgress": "Applying backup… ({count} records processed)",
       "backendReadiness": {
         "description": "Where your local data actually lives.",
         "domains": {
@@ -53444,6 +53691,28 @@
         "title": "Local persistence runtime"
       },
       "backup": {
+        "desktopHotBackup": {
+          "badge": "Desktop disaster recovery (.cgdh)",
+          "createButton": "Create hot backup…",
+          "createFailed": "Desktop hot backup failed: {error}",
+          "createSuccess": "Verified hot backup saved ({databases} SQLite databases, {files} files).",
+          "creating": "Creating snapshot…",
+          "description": "Take a passphrase-encrypted, WAL-safe online snapshot of all native desktop SQLite stores (agent sessions, jobs, workflows, environments, task workspaces, file shares, and plugin databases). Rebuildable vector caches are excluded. Distinct from portable .cbk packages.",
+          "lastVerifySummary": "Last integrity check passed: {checks} checks across {files} files.",
+          "passphraseLabel": "Snapshot passphrase",
+          "passphrasePlaceholder": "At least 8 characters (required for restore)",
+          "passphraseRequiredForRestore": "Enter the snapshot passphrase before choosing an archive to restore.",
+          "passphraseTooShort": "Snapshot passphrase must be at least {min} characters.",
+          "restoreButton": "Restore to folder…",
+          "restoreFailed": "Desktop hot backup restore failed: {error}",
+          "restoreSuccess": "Restored and verified {files} files into {destination}.",
+          "restoring": "Restoring…",
+          "title": "Whole-machine SQLite hot backup",
+          "verifyButton": "Verify databases",
+          "verifyFailed": "SQLite integrity check failed: {error}",
+          "verifySuccess": "All desktop SQLite databases passed integrity check ({checks} checks, {files} files).",
+          "verifying": "Verifying…"
+        },
         "encryptedFileDetected": "Encrypted backup detected",
         "encryption": {
           "autoKey": {
@@ -53570,17 +53839,25 @@
           "canvas": "Canvas documents",
           "character": "Characters",
           "chat": "Messages",
+          "connector": "Connectors & bots",
+          "issue": "Projects & issues",
+          "knowledge": "Knowledge & twins",
           "mcp": "MCP servers",
+          "memory": "Memories",
           "other": "Other",
           "pet": "Desktop pet",
+          "plugin": "Plugins & extensions",
           "preset": "Prompt presets",
           "session": "Sessions",
           "settings": "Settings",
+          "site": "Sites",
           "skill": "Skills",
           "system": "System",
           "team": "Teams",
+          "telemetry": "Traces & diagnostics",
           "ttsKey": "TTS keys",
           "vector": "Vector store",
+          "workflow": "Workflows",
           "workspaceApproval": "Workspace approvals"
         },
         "clearCategory": "Clear this category",
@@ -53963,6 +54240,9 @@
         },
         "success": "Success"
       },
+      "overwriteSyncConfirm": "I understand this will overwrite data across all synced devices",
+      "overwriteSyncWarning": "Account Sync is active. Overwriting rows here will propagate to every device linked to this account.",
+      "partialRestoreWarning": "Earlier sections were already written before this failure. Re-running with Skip keeps committed items and restores the remaining ones.",
       "pluginDestinations": {
         "backupNow": "Back up now",
         "cancel": "Cancel",
@@ -54024,6 +54304,7 @@
       "preview": "Preview (counts in file)",
       "privacyTitle": "Privacy",
       "reset": "Reset",
+      "restoreDeleted": "Restore previously deleted items",
       "retention": {
         "desc": "Agent trace spans older than this are pruned on startup and once a day to keep the local database from growing without bound.",
         "title": "Trace retention",
@@ -59600,7 +59881,7 @@
         "bundleUnpinnedTitle": "Not available in this build",
         "noProviders": "No provider is configured, so every run stays on this desktop."
       },
-      "description": "Cloud sandboxes this desktop can run project agents in, created when a run needs one: E2B, or a Kubernetes cluster you connect.",
+      "description": "Local Docker and cloud compute sandboxes (E2B, Kubernetes) for running project agents and code tools. For GUI desktop sandboxes (CUA), use Settings → Automation → Computer-Use Sandboxes.",
       "editor": {
         "cancel": "Cancel",
         "createTitle": "Add a remote sandbox provider",
@@ -59691,6 +59972,14 @@
         "title": "Remote sandboxes did not start"
       },
       "loading": "Reading the remote sandbox settings…",
+      "localDocker": {
+        "description": "Run project containers and Built-in Agent container tools on this machine's local Docker daemon. Fails closed if Docker is unavailable.",
+        "reachable": "Docker daemon reachable",
+        "restartHint": "Takes effect on next app launch.",
+        "title": "Local Docker containers",
+        "toggleAria": "Enable local Docker containers",
+        "unreachable": "Docker daemon unreachable ({code})"
+      },
       "providers": {
         "add": "Add provider",
         "clearDefault": "Clear default",
@@ -59753,7 +60042,7 @@
         "title": "Restart Cognia to apply"
       },
       "saved": "Saved. Restart Cognia to apply.",
-      "title": "Remote sandboxes"
+      "title": "Compute sandboxes"
     },
     "sandbox": {
       "backend": {
@@ -61392,7 +61681,8 @@
             "extraAliasesDropped": "Only the first alias on the Host line becomes a profile.",
             "extraIdentityFilesDropped": "Multiple IdentityFile paths matched this host; only the first key path is imported.",
             "missingUsername": "No User was set in OpenSSH config; fill in a username after importing before connecting.",
-            "remoteForwardDisabled": "Remote forwards are imported switched off; turn one on when you want it."
+            "remoteForwardDisabled": "Remote forwards are imported switched off; turn one on when you want it.",
+            "rsaKeyMayRequireAgentOrOpenSsh": "File-based RSA keys are disabled in the built-in SSH engine (RUSTSEC-2023-0071). Load this key into ssh-agent, switch to an Ed25519 key, or use System OpenSSH transport."
           },
           "badges": {
             "exists": "Already saved",
@@ -61411,7 +61701,7 @@
             "malformedPort": "Port “{subject}” is invalid and was ignored.",
             "matchBlock": "Match block “{subject}” was skipped.",
             "missingHostName": "“{subject}” has no HostName, so it will connect to that name directly.",
-            "proxyCommand": "ProxyCommand on “{subject}” has no equivalent here; set a jump host instead.",
+            "proxyCommand": "ProxyCommand on “{subject}” was imported and runs locally when connecting; review it before dialing.",
             "title": "Not imported",
             "unsupportedDirective": "Directive “{subject}” is not modelled.",
             "wildcardHost": "Host pattern “{subject}” cannot become a single profile."
@@ -61441,14 +61731,18 @@
           "host": "Host",
           "hostPlaceholder": "server.example.com",
           "name": "Display name",
+          "opensshNotice": "Uses your system OpenSSH (`ssh`) with ControlMaster multiplexing, FIDO2/hardware keys, certificates, and OpenSSH config support. Desktop only.",
           "passphrase": "Key passphrase",
           "passphraseOptional": "Key passphrase (optional)",
           "password": "Password",
           "port": "Port",
           "privateKeyPath": "Private key path",
           "privateKeyPathPlaceholder": "~/.ssh/id_ed25519",
+          "proxyCommand": "ProxyCommand (optional)",
+          "proxyCommandPlaceholder": "ssh -W %h:%p bastion",
           "secretDesktopOnly": "Passwords and passphrases are kept in the desktop's keyring, so they can only be entered in the desktop app.",
           "secretSavedOnConnect": "Saved to the system keyring when you connect.",
+          "transport": "SSH engine",
           "username": "Username"
         },
         "filterPlaceholder": "Filter by name, user or address",
@@ -61456,6 +61750,12 @@
         "forwarding": {
           "add": "Add rule",
           "desktopApplies": "Port forwards are applied only by the desktop that dials. The Host receives this profile with its jump hosts, so a connection made through it from a paired device takes the same route, but it never receives a forwarding rule: a phone naming a profile gets a shell, never a listening port.",
+          "dynamic": {
+            "enable": "Enable this dynamic SOCKS5 proxy",
+            "helper": "Opens a SOCKS5 proxy on 127.0.0.1 on this machine and routes outbound TCP through the SSH server. Loopback-only, never exposed to LAN.",
+            "label": "Dynamic SOCKS5 (-D)",
+            "localPort": "Local SOCKS5 port"
+          },
           "errors": {
             "duplicate_local_port": "Another rule already listens on this local port.",
             "duplicate_remote_port": "Another rule already uses this port on the server.",
@@ -61500,6 +61800,16 @@
           "trust": "Forget the old key and trust this one",
           "trusting": "Forgetting…",
           "unknownFingerprint": "Not readable from known_hosts"
+        },
+        "hostKeyUnknown": {
+          "body": "You have not connected to {host}:{port} before. No password or key has been sent yet. Confirm that this server fingerprint matches what you expect before continuing.",
+          "cancel": "Cancel",
+          "fingerprint": "SHA256 fingerprint",
+          "guidance": "Trusting saves this key to known_hosts and retries the connection. Future connections will reject any different key automatically.",
+          "keyType": "Key algorithm",
+          "title": "Trust this SSH server?",
+          "trust": "Trust fingerprint and connect",
+          "trusting": "Connecting…"
         },
         "newName": "New SSH host",
         "noMatch": "No saved host matches “{query}”.",
@@ -61565,6 +61875,10 @@
           "imported": "Imported {created} new and replaced {replaced} SSH host(s)",
           "removeFailed": "Could not remove the SSH host",
           "syncFailed": "Could not synchronize SSH profiles with the terminal host"
+        },
+        "transport": {
+          "openssh": "System OpenSSH (desktop)",
+          "russh": "Built-in (russh)"
         },
         "trustedKeys": {
           "confirm": {
@@ -66672,6 +66986,7 @@
       "active": "{count} open",
       "close": "Close port forwards",
       "direction": {
+        "dynamic": "SOCKS5 (-D)",
         "local": "Local (-L)",
         "remote": "Remote (-R)"
       },
@@ -66695,6 +67010,7 @@
       },
       "title": "Port forwards",
       "toggle": {
+        "dynamic": "Enable or disable the SOCKS5 forward {summary}",
         "local": "Enable or disable the local forward {summary}",
         "remote": "Enable or disable the remote forward {summary}"
       }
@@ -66925,6 +67241,7 @@
       "credentialRequiredBastion": "“{name}” connects through “{bastion}”, which uses a password and has none stored on this desktop yet.",
       "failed": "Could not connect to “{name}”",
       "invalidField": {
+        "dynamicForward": "One of its dynamic SOCKS5 forwards is invalid.",
         "host": "Its host address is empty or contains spaces.",
         "jumpChain": "A jump host in its route is missing a host, username or port.",
         "localForward": "One of its local forwards is invalid.",
@@ -66932,11 +67249,20 @@
         "port": "Its port must be between 1 and 65535.",
         "privateKeyPath": "Private-key authentication needs a key path.",
         "profile": "Check the saved fields.",
+        "proxyCommand": "Its ProxyCommand is invalid.",
         "remoteForward": "One of its remote forwards is invalid.",
         "username": "Its username is empty or contains spaces."
       },
       "invalidProfile": "“{name}” is not complete enough to connect.",
       "notOnHost": "“{name}” is not saved on the host this shell connects through. Only SSH hosts saved on that host's own desktop can be opened from here.",
+      "otp": {
+        "body": "{host}:{port} requested an interactive verification code before finishing sign-in.",
+        "cancel": "Cancel",
+        "placeholder": "Enter one-time code",
+        "promptLabel": "Verification code",
+        "submit": "Verify and connect",
+        "title": "Two-factor verification required"
+      },
       "unknownHost": "This SSH host is no longer saved."
     },
     "stickyScroll": {

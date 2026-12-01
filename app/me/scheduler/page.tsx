@@ -158,6 +158,7 @@ function MobileSchedulerBody() {
     selectTask,
     refresh,
     cancelExecution,
+    resendExecutionNotification,
     cloneTask,
     backfillTask,
     hasMoreExecutions,
@@ -417,6 +418,24 @@ function MobileSchedulerBody() {
       if (run) void handleCancelRun(run)
     },
     [recentRuns, handleCancelRun]
+  )
+
+  const handleResendNotification = useCallback(
+    async (run: UnifiedExecutionRun) => {
+      const parsed = parseUnifiedId(run.unifiedId)
+      if (!parsed || !isAppTableKind(run.kind)) {
+        toast.error(t("delivery.resendFailed"))
+        return
+      }
+      const outcome = await resendExecutionNotification(parsed.sourceId)
+      if (outcome.ok) toast.success(t("delivery.resendSuccess"))
+      else if (outcome.reason === "unsupported-on-remote")
+        toast.error(t("delivery.resendRemoteUnsupported"))
+      else if (outcome.reason === "no-channels") toast.info(t("delivery.resendNoChannels"))
+      else if (outcome.error) toast.error(t("delivery.resendFailedWith", { error: outcome.error }))
+      else toast.error(t("delivery.resendFailed"))
+    },
+    [resendExecutionNotification, t]
   )
 
   const handleCloneTask = useCallback(async () => {
@@ -845,6 +864,7 @@ function MobileSchedulerBody() {
         onNavigate={handleOpenRun}
         onOpenItem={handleSelectUnifiedId}
         onCancelRun={handleCancelRun}
+        onResendNotification={handleResendNotification}
       />
 
       <DeleteItemDialog

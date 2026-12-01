@@ -203,6 +203,16 @@ export function RunRow({
                 {t(`triggerSources.${run.triggerSource}`)}
               </Badge>
             ) : null}
+            {run.delivery &&
+            (run.delivery.status === "failed" || run.delivery.status === "partial") ? (
+              <Badge
+                variant="outline"
+                className="h-4 rounded-pill border-amber-500/40 px-1 text-[10px] font-normal text-amber-700 dark:text-amber-400"
+                data-testid="run-row-delivery-failed"
+              >
+                {t(`delivery.statuses.${run.delivery.status}`)}
+              </Badge>
+            ) : null}
           </span>
           {approval ? (
             <span

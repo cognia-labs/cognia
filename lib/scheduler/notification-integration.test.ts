@@ -12,6 +12,8 @@ jest.mock("@/lib/connectors/personal-delivery", () => ({
 
 import {
   __setSchedulerNotificationSettingsForTesting,
+  deliverTaskNotification,
+  mergeDeliverySummary,
   notifyTaskEvent,
   testNotificationChannel,
 } from "./notification-integration"
@@ -606,6 +608,58 @@ describe("notification-integration", () => {
 
       await expect(notifyTaskEvent(mockTask, mockExecution, "start")).resolves.toBeUndefined()
       // Should not throw, just log error
+    })
+
+    it("tracks partial delivery when toast succeeds and webhook fails, and upgrades to delivered on resend", async () => {
+      global.fetch = jest
+        .fn()
+        .mockResolvedValue({ ok: false, status: 502, text: async () => "Bad Gateway" })
+      const dualTask = {
+        ...mockTask,
+        notification: {
+          ...mockTask.notification,
+          channels: ["toast", "webhook"] as const,
+          webhookUrl: "https://example.com/hook",
+        },
+      } as unknown as ScheduledTask
+
+      const { startToolExecutionRun } = await import("@/lib/execution/acting-authority")
+      const run = await startToolExecutionRun(undefined, { localAuthorization: LOCAL_PERSON_RUN })
+      const exec = { ...mockExecution, id: run.id }
+
+      const initial = await deliverTaskNotification(dualTask, exec, "complete")
+      expect(initial.status).toBe("partial")
+      expect(initial.channels).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ channel: "toast", status: "delivered", attempts: 1 }),
+          expect.objectContaining({
+            channel: "webhook",
+            status: "failed",
+            attempts: 1,
+            httpStatus: 502,
+          }),
+        ])
+      )
+
+      // Resend ONLY the failed webhook channel after endpoint recovers.
+      global.fetch = jest.fn().mockResolvedValue({ ok: true, status: 200 })
+      const retryPass = await deliverTaskNotification(dualTask, exec, "complete", {
+        channels: ["webhook"],
+      })
+      const merged = mergeDeliverySummary(initial, retryPass, true)
+      expect(merged.status).toBe("delivered")
+      expect(merged.resendCount).toBe(1)
+      expect(merged.channels).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ channel: "toast", status: "delivered", attempts: 1 }),
+          expect.objectContaining({
+            channel: "webhook",
+            status: "delivered",
+            attempts: 2,
+            httpStatus: 200,
+          }),
+        ])
+      )
     })
   })
 

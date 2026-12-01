@@ -30,6 +30,7 @@ export type AttentionKind =
   // many fires, the issue finished) is what tells the user what to fix.
   | "wakeup-paused"
   | "registration-failed"
+  | "delivery-failed"
   | "missed-runs"
   | "needs-approval"
   | "consecutive-failures"
@@ -221,6 +222,23 @@ export function itemAttention(
       ...base,
       runUnifiedId: latestRun?.status === "failed" ? latestRun.unifiedId : undefined,
       detail: task?.lastError ?? latestRun?.error?.message,
+    }
+  }
+  const failedDeliveryChannels =
+    latestRun?.delivery &&
+    (latestRun.delivery.status === "failed" || latestRun.delivery.status === "partial")
+      ? latestRun.delivery.channels.filter((record) => record.status === "failed")
+      : []
+  if (latestRun && failedDeliveryChannels.length > 0) {
+    const firstError = failedDeliveryChannels.find((record) => record.error)?.error
+    return {
+      id: `delivery-failed:${item.unifiedId}`,
+      kind: "delivery-failed",
+      severity: "attention",
+      ...base,
+      runUnifiedId: latestRun.unifiedId,
+      count: failedDeliveryChannels.length,
+      detail: firstError ?? failedDeliveryChannels.map((record) => record.channel).join(", "),
     }
   }
   const droppedMissedCount =

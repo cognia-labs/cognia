@@ -154,6 +154,7 @@ export function useScheduler() {
     loadMoreExecutions: store.loadMoreExecutions,
     cleanupOldExecutions: store.cleanupOldExecutions,
     cancelExecution: store.cancelExecution,
+    resendExecutionNotification: store.resendExecutionNotification,
 
     // Import/Export & Clone
     exportTasks: store.exportTasks,

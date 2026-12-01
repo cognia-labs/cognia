@@ -341,4 +341,52 @@ describe("RunDetailSheet · stopping a run from where it is read", () => {
     )
     expect(screen.getByTestId("run-phase-breakdown")).toHaveTextContent("Agent turn")
   })
+
+  it("renders per-channel notification delivery outcomes and triggers standalone resend", async () => {
+    const onResendNotification = jest.fn().mockResolvedValue(undefined)
+    const run = makeRun({
+      status: "succeeded",
+      delivery: {
+        status: "partial",
+        eventType: "complete",
+        updatedAt: 2_000,
+        resendCount: 1,
+        channels: [
+          {
+            channel: "toast",
+            status: "delivered",
+            eventType: "complete",
+            attempts: 1,
+            attemptedAt: 1_000,
+            deliveredAt: 1_000,
+          },
+          {
+            channel: "webhook",
+            status: "failed",
+            eventType: "complete",
+            attempts: 2,
+            attemptedAt: 2_000,
+            httpStatus: 502,
+            error: "Bad Gateway",
+          },
+        ],
+      },
+    })
+    render(
+      <RunDetailSheet
+        open
+        onOpenChange={jest.fn()}
+        run={run}
+        onResendNotification={onResendNotification}
+      />
+    )
+    expect(screen.getByTestId("run-sheet-delivery-status")).toHaveTextContent("Partial delivery")
+    expect(screen.getByTestId("run-sheet-delivery-channel-webhook")).toHaveTextContent("HTTP 502")
+    expect(screen.getByTestId("run-sheet-delivery-channel-webhook")).toHaveTextContent(
+      "Bad Gateway"
+    )
+    fireEvent.click(screen.getByTestId("run-sheet-resend-notification"))
+    expect(onResendNotification).toHaveBeenCalledWith(run)
+    await screen.findByText("Resend notification")
+  })
 })

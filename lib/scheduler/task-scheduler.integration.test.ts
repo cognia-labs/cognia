@@ -25,7 +25,29 @@ jest.mock("./task-workspace-binding", () => ({
   resolveTaskWorkspace: async () => undefined,
   backfillSessionWorkspace: async () => null,
 }))
-jest.mock("./notification-integration", () => ({ notifyTaskEvent: jest.fn(async () => {}) }))
+jest.mock("./notification-integration", () => {
+  const actual = jest.requireActual("./notification-integration")
+  return {
+    notifyTaskEvent: jest.fn(async () => {}),
+    deliverTaskNotification: jest.fn(async () => ({
+      status: "delivered",
+      eventType: "complete",
+      updatedAt: Date.now(),
+      channels: [
+        {
+          channel: "webhook",
+          status: "delivered",
+          eventType: "complete",
+          attempts: 1,
+          attemptedAt: Date.now(),
+          deliveredAt: Date.now(),
+          httpStatus: 200,
+        },
+      ],
+    })),
+    mergeDeliverySummary: actual.mergeDeliverySummary,
+  }
+})
 jest.mock("./event-integration", () => ({ emitSchedulerEvent: jest.fn(async () => {}) }))
 jest.mock("./task-completion-linkage", () => ({
   dispatchScheduledTaskSettled: jest.fn(async () => {}),
@@ -2049,5 +2071,83 @@ describe("backfill account, epoch and lifecycle isolation (F01)", () => {
     expect(second).toHaveLength(1)
     expect(second[0]).toMatchObject({ status: "skipped", terminalReason: "overlap-skipped" })
     expect(executor).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("notification delivery tracking and standalone resend", () => {
+  it("resends only failed channels without re-running the task executor and updates the delivery ledger", async () => {
+    const task = liveDraft({
+      notification: {
+        onStart: false,
+        onComplete: true,
+        onError: true,
+        channels: ["toast", "webhook"],
+        webhookUrl: "https://example.com/hook",
+      },
+    })
+    await schedulerDb.createTask(task)
+    const executor = jest.fn(async () => ({ success: true, output: { ok: true } }))
+    registerTaskExecutor("test", executor)
+
+    const { notifyTaskEvent, deliverTaskNotification } = jest.requireMock(
+      "./notification-integration"
+    ) as {
+      notifyTaskEvent: jest.Mock
+      deliverTaskNotification: jest.Mock
+    }
+    notifyTaskEvent.mockImplementationOnce(async (_t: ScheduledTask, exec: TaskExecution) => {
+      exec.delivery = {
+        status: "partial",
+        eventType: "complete",
+        updatedAt: 1_000,
+        channels: [
+          {
+            channel: "toast",
+            status: "delivered",
+            eventType: "complete",
+            attempts: 1,
+            attemptedAt: 1_000,
+            deliveredAt: 1_000,
+          },
+          {
+            channel: "webhook",
+            status: "failed",
+            eventType: "complete",
+            attempts: 1,
+            attemptedAt: 1_000,
+            httpStatus: 503,
+            error: "Service Unavailable",
+          },
+        ],
+      }
+    })
+
+    const run = await scheduler.runTaskNow(task.id)
+    expect(run?.status).toBe("completed")
+    expect(executor).toHaveBeenCalledTimes(1)
+    const storedBefore = await schedulerDb.getExecution(run!.id)
+    expect(storedBefore?.delivery?.status).toBe("partial")
+
+    deliverTaskNotification.mockClear()
+    const outcome = await scheduler.resendExecutionNotification(run!.id)
+    expect(outcome.ok).toBe(true)
+    // Task executor must NOT run again during a notification resend.
+    expect(executor).toHaveBeenCalledTimes(1)
+    expect(deliverTaskNotification).toHaveBeenCalledWith(
+      expect.objectContaining({ id: task.id }),
+      expect.objectContaining({ id: run!.id }),
+      "complete",
+      { channels: ["webhook"] }
+    )
+
+    const storedAfter = await schedulerDb.getExecution(run!.id)
+    expect(storedAfter?.delivery?.status).toBe("delivered")
+    expect(storedAfter?.delivery?.resendCount).toBe(1)
+    expect(storedAfter?.delivery?.channels).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ channel: "toast", status: "delivered", attempts: 1 }),
+        expect.objectContaining({ channel: "webhook", status: "delivered", attempts: 2 }),
+      ])
+    )
   })
 })

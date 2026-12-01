@@ -13,7 +13,13 @@
 import { Surface } from "@/components/surface/surface"
 import { useState } from "react"
 import { useTranslations } from "next-intl"
-import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, SquareIcon } from "lucide-react"
+import {
+  ChevronDownIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  RefreshCwIcon,
+  SquareIcon,
+} from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -80,6 +86,11 @@ export interface RunDetailSheetProps {
    * one place it could not be stopped.
    */
   onCancelRun?: (run: UnifiedExecutionRun) => void
+  /**
+   * Resend notifications for a settled run without re-executing the task.
+   * Shown in the delivery ledger so failed notifications can be retried independently.
+   */
+  onResendNotification?: (run: UnifiedExecutionRun) => Promise<void> | void
 }
 
 /**
@@ -109,13 +120,16 @@ export function RunDetailSheet({
   onOpenItem,
   onOpenSession,
   onCancelRun,
+  onResendNotification,
 }: RunDetailSheetProps) {
   const t = useTranslations("scheduler")
   const tSheet = useTranslations("scheduler.runSheet")
   const tApproval = useTranslations("scheduler.approval")
+  const tDelivery = useTranslations("scheduler.delivery")
   const terminalReasonLabel = useTerminalReasonLabel()
   const [showLogs, setShowLogs] = useState(false)
   const [showStack, setShowStack] = useState(false)
+  const [isResending, setIsResending] = useState(false)
 
   if (!run) return null
 
@@ -259,6 +273,97 @@ export function RunDetailSheet({
             </FactList>
             {run.phases && run.phases.length > 0 ? <RunPhaseBreakdown phases={run.phases} /> : null}
           </section>
+
+          {run.delivery ? (
+            <section data-testid="run-sheet-delivery">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <h3 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                    {tDelivery("sectionTitle")}
+                  </h3>
+                  <Badge
+                    variant={
+                      run.delivery.status === "failed" || run.delivery.status === "partial"
+                        ? "destructive"
+                        : "outline"
+                    }
+                    className="h-4 rounded-pill px-1.5 text-[10px] font-normal"
+                    data-testid="run-sheet-delivery-status"
+                  >
+                    {tDelivery(`statuses.${run.delivery.status}`)}
+                  </Badge>
+                </div>
+                {onResendNotification && run.status !== "running" ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant={
+                      run.delivery.status === "failed" || run.delivery.status === "partial"
+                        ? "default"
+                        : "outline"
+                    }
+                    className="h-6 gap-1 px-2 text-[11px]"
+                    disabled={isResending}
+                    onClick={async () => {
+                      setIsResending(true)
+                      try {
+                        await onResendNotification(run)
+                      } finally {
+                        setIsResending(false)
+                      }
+                    }}
+                    data-testid="run-sheet-resend-notification"
+                  >
+                    <RefreshCwIcon
+                      className={isResending ? "size-3 animate-spin" : "size-3"}
+                      aria-hidden="true"
+                    />
+                    {isResending ? tDelivery("resending") : tDelivery("resend")}
+                  </Button>
+                ) : null}
+              </div>
+              <FactList>
+                {run.delivery.channels.map((record) => (
+                  <FactRow
+                    key={`${record.channel}-${record.eventType}`}
+                    label={tDelivery(`channels.${record.channel}`)}
+                  >
+                    <div
+                      className="space-y-0.5 text-xs"
+                      data-testid={`run-sheet-delivery-channel-${record.channel}`}
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span>{tDelivery(`channelStatuses.${record.status}`)}</span>
+                        {record.attempts > 0 ? (
+                          <span className="text-[11px] text-muted-foreground">
+                            {tDelivery("attempts", { count: record.attempts })}
+                          </span>
+                        ) : null}
+                        {record.httpStatus !== undefined ? (
+                          <span className="font-mono text-[11px] text-muted-foreground">
+                            {/* i18n-exempt: standard HTTP status code format */}
+                            {`HTTP ${record.httpStatus}`}
+                          </span>
+                        ) : null}
+                      </div>
+                      {record.error ? (
+                        <p className="text-[11px] text-red-600 dark:text-red-400">{record.error}</p>
+                      ) : record.reason ? (
+                        <p className="text-[11px] text-muted-foreground">
+                          {tDelivery(`reasons.${record.reason}`)}
+                        </p>
+                      ) : null}
+                    </div>
+                  </FactRow>
+                ))}
+                {run.delivery.resendCount && run.delivery.resendCount > 0 ? (
+                  <FactRow label={tDelivery("resendCount")}>
+                    {String(run.delivery.resendCount)}
+                  </FactRow>
+                ) : null}
+              </FactList>
+            </section>
+          ) : null}
 
           {run.payload !== undefined ? (
             <section>

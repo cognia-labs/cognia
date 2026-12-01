@@ -13,6 +13,7 @@
  */
 
 import type { RunStatus } from "@/types/workflow/visual"
+import type { TaskExecutionDeliverySummary } from "@/types/scheduler"
 import type { TaskExecutionPhase } from "./execution-phases"
 import type { ScheduledItemKind } from "./unified"
 
@@ -72,6 +73,8 @@ export interface UnifiedExecutionRun {
   terminalReason?: string
   /** Latency breakdown (app-task executions only); see `TaskExecutionPhase`. */
   phases?: TaskExecutionPhase[]
+  /** Notification delivery outcome tracked separately from execution status. */
+  delivery?: TaskExecutionDeliverySummary
   origin: {
     tableName: string
     nativeId: string

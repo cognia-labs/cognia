@@ -2106,14 +2106,15 @@
       "choicePending": "此设备和你的账号都有数据。请先选择如何合并，然后开始同步。",
       "choose": "选择…",
       "classes": {
-        "content": "聊天、角色、技能和记忆",
-        "contentHint": "内置角色和技能，以及属于某个项目的记忆，会留在此设备上。",
+        "content": "聊天、项目、文件夹、预设、模板、角色、技能和记忆",
+        "contentHint": "内置项目与本机目录路径等设备专属字段会留在此设备上。",
         "failed": "无法更改同步内容：{message}",
         "offHint": "已关闭：更改只保留在此设备上。重新打开后会发送；两边改了同一项时，以较新的更改为准。",
         "settings": "共享设置",
         "settingsHint": "适用于所有设备的偏好，例如你的个人资料。设备专属设置和 API 密钥会留在这里。",
         "title": "同步内容"
       },
+      "clockSkew": "本设备系统时间与服务端偏差过大，请校准系统时间后重试同步。",
       "error": "同步遇到问题：{message}",
       "follower": "正在另一个 Cognia 窗口中同步。",
       "headlessHint": "如果那台主机是 Cognia 服务器，请在它的终端里登记：{command}",
@@ -2201,8 +2202,13 @@
       "continue": "备份并继续",
       "counts": {
         "characters": "{count, plural, other {# 个角色}}",
+        "chatTemplates": "{count, plural, other {# 个模板}}",
         "memories": "{count, plural, other {# 条记忆}}",
         "messages": "{count, plural, other {# 条消息}}",
+        "projects": "{count, plural, other {# 个项目}}",
+        "promptOverrides": "{count, plural, other {# 项提示词覆盖}}",
+        "promptPresets": "{count, plural, other {# 个提示词预设}}",
+        "sessionFolders": "{count, plural, other {# 个文件夹}}",
         "sessions": "{count, plural, other {# 个聊天}}",
         "settings": "{count, plural, other {# 项共享设置}}",
         "skills": "{count, plural, other {# 个技能}}"
@@ -2215,7 +2221,7 @@
       "mergeHint": "两边都保留。同一项目在两边都被修改时，以较新的修改为准。",
       "onDevice": "此设备上",
       "replace": "使用账号中的数据",
-      "replaceHint": "删除此设备上的聊天、角色、技能和记忆，然后下载账号中的数据。内置项目会保留。账号中已有的共享设置会替换此设备上的值。",
+      "replaceHint": "删除此设备上的聊天、项目、文件夹、预设、模板、角色、技能和记忆，然后下载账号中的数据。内置项目会保留。账号中已有的共享设置会替换此设备上的值。",
       "title": "要将此设备的数据与你的账号合并吗？"
     },
     "notification": {
@@ -7207,6 +7213,12 @@
         "required": "访问此主机上的浏览器需要审批，授权有效期最长为 10 分钟。"
       },
       "canvas": "远程浏览器画布",
+      "clipboard": {
+        "empty": "剪贴板为空",
+        "failed": "无法读取剪贴板",
+        "paste": "粘贴剪贴板到云端浏览器",
+        "pasted": "已粘贴剪贴板文本"
+      },
       "closePage": "关闭页面",
       "connection": {
         "connected": "已连接",
@@ -7214,6 +7226,16 @@
         "failed": "已断开",
         "offline": "离线",
         "reconnecting": "正在重连…"
+      },
+      "downloads": {
+        "delete": "删除下载文件",
+        "deleteFailed": "删除下载文件失败",
+        "deleted": "已删除 {name}",
+        "empty": "当前会话暂无下载文件。",
+        "label": "云端下载",
+        "save": "保存到工作区",
+        "saveFailed": "保存下载文件失败",
+        "saved": "已将 {name} 保存到工作区"
       },
       "error": "远程浏览器不可用（{code}）",
       "find": "在页面中查找",
@@ -7232,6 +7254,7 @@
       "runtimeUnavailable": "云端浏览器不可用（{reason}）",
       "takeover": "接管控制",
       "untitledPage": "未命名页面",
+      "viewers": "{count} 台设备查看",
       "waiting": "正在等待远程浏览器…"
     },
     "screenshot": {
@@ -7527,11 +7550,13 @@
       "title": "导入登录 Cookie"
     },
     "extensions": {
+      "applyAndRestart": "应用并重启会话",
       "cancel": "取消",
       "checkUpdates": "检查更新",
       "checking": "检查中…",
       "description": "扩展在本地 Chromium 浏览器中运行。启用、停用或安装扩展会重启已打开的本地会话。",
       "disable": "停用 {name}",
+      "discard": "放弃更改",
       "empty": "尚未安装扩展。",
       "enable": "启用 {name}",
       "errors": {
@@ -7539,6 +7564,7 @@
         "crx_invalid": "该文件不是有效的 Chrome 扩展包。",
         "extension_install_expired": "安装未及时确认，请重新开始。",
         "extension_not_found": "该扩展已不再安装。",
+        "extension_permissions_expanded": "此更新请求了新权限，请在更新前确认。",
         "extensions_unsupported_backend": "扩展只能在本地 Chromium 浏览器中运行。",
         "manifest_invalid": "扩展的 manifest 缺失或无效。",
         "webstore_unavailable": "无法访问 Chrome 应用商店，或商店未提供该扩展。",
@@ -7570,6 +7596,7 @@
       "openOptions": "选项",
       "openPopup": "打开弹出页",
       "openRequiresSession": "请先打开一个本地 Chromium 会话以使用扩展页面。",
+      "pendingChanges": "{count, plural, other {有 # 项扩展更改等待重启会话后生效}}",
       "permissions": "{count, plural, other {# 项权限}}",
       "remove": "移除",
       "removeConfirm": {
@@ -9811,13 +9838,28 @@
           "workingState": "当前工作状态"
         },
         "branch": "分支",
+        "execution": "执行位置",
+        "isolation": "隔离级别",
         "manage": "管理环境",
+        "manageDevices": "设备与主机",
         "modes": {
           "local": "本地",
           "managed": "工作树",
           "permanent": "永久环境"
         },
-        "state": "状态"
+        "placement": {
+          "lightweightSsh": "轻量 SSH · {label}",
+          "local": "本机",
+          "localDocker": "本机 Docker",
+          "remoteHost": "远程主机 · {label}"
+        },
+        "state": "状态",
+        "tiers": {
+          "container": "容器沙箱",
+          "fullHost": "完整主机权限",
+          "noSandboxSsh": "无沙箱 · 等价 Shell",
+          "osSandbox": "系统沙箱"
+        }
       },
       "execution": {
         "addEnv": "添加变量",
@@ -10000,6 +10042,7 @@
       "workingDirPlaceholder": "/path/to/project"
     },
     "history": {
+      "cachedOfflineNotice": "离线状态下仅显示本地已缓存消息，重新连接后可加载完整 Host 历史。",
       "loadError": "无法加载此对话。",
       "loading": "正在加载对话…",
       "loadingEarlier": "正在加载更早的消息…",
@@ -11363,6 +11406,7 @@
       "denyReasonPlaceholder": "例如：不要删除，先备份。",
       "denyReasonSubmit": "拒绝并发送",
       "denyWithReason": "拒绝并说明原因…",
+      "destructiveHint": "破坏性操作",
       "dismiss": "关闭",
       "inputLabel": "输入",
       "interruptedNotice": "该请求已被中断——工具调用已被拒绝。重新发送消息可重试。",
@@ -16239,7 +16283,34 @@
       "revokedTitle": "该设备已被吊销",
       "sshFilesReachIsWhole": "该授权没有目录范围限制。SFTP 路径是那台机器自己的绝对路径，符号链接也由它自己解析，因此没有可以限制的根目录。",
       "terminalReachesSsh": "该授权同时允许该设备打开本机保存的任意 SSH 主机。连接由宿主用它保存的密钥或密码发起，且这份已保存列表在所有获授权设备之间共享，无法按设备单独指定。",
-      "title": "访问授权"
+      "title": "访问授权",
+      "workspaceGrants": {
+        "add": "授予",
+        "adding": "正在授予…",
+        "capabilities": {
+          "filesRead": "读取文件",
+          "filesWrite": "写入文件",
+          "sessionsRead": "读取会话"
+        },
+        "capabilityLabel": "能力",
+        "description": "让受限配对设备只能在你选定的主机工作区内读写文件（ADR-0245）。",
+        "dormant": "暂未生效",
+        "dormantOption": "{capability}（暂未生效）",
+        "empty": "该设备尚未分配任何工作区级授权。",
+        "grantedToast": "已授予 {workspaceId} 的 {capability}。",
+        "hostLevelWarning": "工作区级授权只约束工作区文件命令。终端、Shell 与 Agent 执行授权仍是主机级权限，除非该工作区运行在容器沙箱内。",
+        "hostLevelWarningTitle": "主机级 Shell 与 Agent 授权会绕过文件工具限制",
+        "loadError": "无法加载工作区授权：{error}",
+        "noWorkspaces": "该主机还没有可授权的工作区，请先在主机上添加项目文件夹。",
+        "refresh": "刷新",
+        "revoke": "撤销",
+        "revokeAria": "撤销 {workspaceId} 上的 {capability}",
+        "revokedToast": "已撤销 {workspaceId} 的 {capability}。",
+        "saveError": "无法更新工作区授权：{error}",
+        "title": "工作区级授权",
+        "workspaceLabel": "工作区",
+        "workspacePlaceholder": "选择工作区"
+      }
     },
     "actions": {
       "addHost": "添加主机",
@@ -16532,6 +16603,78 @@
       "suspended": "已挂起",
       "unknown": "未知"
     },
+    "grantedWorkspaces": {
+      "back": "设备",
+      "browser": {
+        "changeError": "无法保存 {name}：{error}",
+        "createSubmit": "创建",
+        "emptyFolder": "这个文件夹是空的。",
+        "entryActions": "{name} 的操作",
+        "listError": "无法列出这个文件夹：{error}",
+        "newFile": "新建文件",
+        "newFileTitle": "新建文件",
+        "newFolder": "新建文件夹",
+        "newFolderTitle": "新建文件夹",
+        "refresh": "刷新文件夹",
+        "rename": "重命名",
+        "renameSubmit": "重命名",
+        "renameTitle": "重命名 {name}",
+        "restoreError": "无法恢复 {name}：{error}",
+        "restored": "已恢复 {name}。",
+        "trash": "移到废纸篓",
+        "trashError": "无法将 {name} 移到废纸篓：{error}",
+        "trashed": "已将 {name} 移到废纸篓。",
+        "undo": "撤销",
+        "up": "上一级文件夹",
+        "writeOnly": "这项授权只允许写入、不允许读取，所以无法列出这个工作区。请主机所有者同时授予“读取文件”。"
+      },
+      "capabilities": {
+        "read": "读取",
+        "write": "写入"
+      },
+      "choose": "选择一个工作区开始浏览。",
+      "description": "这台设备可以打开的主机文件夹，由主机所有者在“设备 → 访问”里指定。",
+      "emptyBody": "请主机所有者在“设备 → 访问 → 工作区级授权”里为这台设备授权一个工作区，然后刷新。",
+      "emptyTitle": "还没有授权的工作区",
+      "file": {
+        "close": "返回文件夹",
+        "conflict": "{name} 在你打开之后已在主机上被修改，所以这次保存没有写入。重新加载可查看主机上的版本，你的修改会被替换。",
+        "discard": "放弃",
+        "discardBody": "你的修改还没有保存到主机。",
+        "discardTitle": "放弃对 {name} 的修改？",
+        "keepEditing": "继续编辑",
+        "loading": "正在打开…",
+        "openError": "无法打开 {name}：{error}",
+        "readOnly": "只读",
+        "reload": "重新加载",
+        "save": "保存",
+        "saveError": "无法保存 {name}：{error}",
+        "saved": "已保存 {name}。",
+        "saving": "正在保存…",
+        "tooLarge": "{name} 有 {size}，太大了，无法在这里打开。",
+        "unsaved": "有未保存的修改"
+      },
+      "listLabel": "工作区",
+      "loadError": "无法向主机查询这台设备可打开的工作区：{error}",
+      "loading": "正在询问主机…",
+      "nameDialog": {
+        "cancel": "取消",
+        "description": "会在当前查看的文件夹里创建这个名称。",
+        "invalidName": "名称不能包含斜杠，也不能是 . 或 ..",
+        "nameLabel": "名称"
+      },
+      "notRestrictedBody": "它通过自己的项目访问主机文件。只有用受限邀请配对、且正连接着该主机的设备，才会在这里列出工作区。",
+      "notRestrictedTitle": "这台设备不限于已授权工作区",
+      "notice": {
+        "body": "{count, plural, =0 {这台设备还没有任何工作区授权。} other {这台设备可以打开主机上的 # 个工作区。}}",
+        "open": "打开",
+        "title": "已授权工作区"
+      },
+      "refresh": "刷新",
+      "retry": "重试",
+      "title": "已授权工作区",
+      "unsavedSwitch": "请先保存或放弃当前文件的修改。"
+    },
     "host": {
       "cancel": "取消",
       "connect": "连接",
@@ -16667,6 +16810,14 @@
           "os": "不支持 {name} 操作系统。",
           "windows": "不支持 Windows 机器。"
         }
+      },
+      "fallback": {
+        "description": "可以通过当前 SSH 安装连接建立临时加密隧道完成配对，或填写直连局域网 / DevTunnel HTTPS 地址。",
+        "directUrlAction": "直连配对",
+        "directUrlLabel": "直连 Host HTTPS 地址",
+        "directUrlPlaceholder": "https://192.168.1.50:27890",
+        "sshTunnel": "通过临时 SSH 隧道配对",
+        "title": "无中继直接配对"
       },
       "heading": {
         "connecting": "正在登录 {name}",
@@ -17237,6 +17388,10 @@
       "forwardEnabled": "已启用",
       "forwardsLoopback": "两端始终绑定 127.0.0.1。可从网络访问的转发会把一台机器变成另一台机器的开放中继。",
       "forwardsNone": "没有转发规则。",
+      "lightweightWorkspace": {
+        "badge": "无沙箱 · 等价于远程 Shell · 断线即停",
+        "title": "轻量 SSH 工作区"
+      },
       "noHostBody": "SSH 运行在机器上，而不是浏览器标签页里。配对一台宿主，或打开桌面应用，这台主机就能再次连接。",
       "noHostTitle": "没有可用于连接的终端宿主",
       "probe": {
@@ -17245,6 +17400,7 @@
         "desktopOnly": "测试连接是从这台机器发起的，只能在桌面端做。在这里打开 shell 仍然可用：由配对的桌面替你拨号。",
         "invalid": "该配置无法生成连接（{reason}），因此没有联系过这台主机。请在 设置 → 终端 中修正。",
         "invalidReason": {
+          "dynamicForward": "某条动态 SOCKS5 转发规则无效",
           "host": "主机地址为空或包含空格",
           "jumpChain": "跳板机缺失、形成循环或配置不完整",
           "localForward": "某条本地转发规则无效",
@@ -17252,6 +17408,7 @@
           "port": "端口不在 1–65535 范围内",
           "privateKeyPath": "私钥认证缺少私钥路径",
           "profile": "某个已保存字段无效",
+          "proxyCommand": "ProxyCommand 无效",
           "remoteForward": "某条远程转发规则无效",
           "username": "用户名为空或包含空格"
         },
@@ -17265,7 +17422,7 @@
         "direct": "直连",
         "thisMachine": "本机"
       },
-      "shellOnly": "只有 shell。Agent、工作区与沙箱都不会经由 SSH 运行。",
+      "shellOnly": "零部署模式支持终端、SFTP 文件浏览、端口转发与受工作区信任约束的内置 Agent 命令。如需离线续跑、沙箱隔离、定时/机器人或外部 CLI，请一键安装 Cognia Host。",
       "title": "SSH",
       "unknownHostBody": "设置 → 终端中没有与 {ref} 匹配的配置。它可能在该行列出后被重命名或删除；请打开设置重新添加。",
       "unknownHostTitle": "未找到已保存的配置",
@@ -19513,19 +19670,23 @@
   },
   "export": {
     "batch": {
+      "cancel": "取消",
       "deselectAll": "清除选择",
       "empty": "没有可导出的会话。",
       "exportButton": "导出 ZIP",
       "exporting": "正在打包 ZIP…",
+      "noExportableMessages": "所选会话均没有可导出的消息。",
       "progress": "正在导出 {completed}/{total} — {current}",
       "selectAll": "全选",
       "selectedCount": "已选 {count} / {total}",
       "sessionsLabel": "会话",
+      "skippedWarning": "已跳过 {count} 个会话（无消息或无法读取）。",
       "someSelected": "部分选择",
       "success": "已导出 {count} 个会话。"
     },
     "batchDescription": "选择要打包到一个 ZIP 中的会话。",
     "batchTitle": "批量导出",
+    "branchPathsTruncated": "分支路径过多，仅导出前 {emitted} 条路径（上限 {limit} 条）。",
     "document": {
       "attachedContext": "附加上下文",
       "attachedContextOmitted": "[已省略附加上下文]",
@@ -24122,26 +24283,36 @@
     "dialog": {
       "applyButton": "应用",
       "applying": "应用中…",
+      "applyingProgress": "正在导入 {processed} / {total} 个会话…",
       "cancel": "取消",
-      "description": "把其他 AI 助手的聊天记录导入到 Cognia。选择文件后我们会自动识别格式。",
+      "description": "把 Cognia 或其他 AI 助手的聊天记录导入到 Cognia。可选择一个或多个导出文件（JSON、JSONL 或 ZIP），系统会自动识别格式。",
       "done": "完成",
       "loading": "读取文件中…",
       "pickButton": "选择文件…",
-      "pickPrompt": "选择一个导出文件开始。",
+      "pickPrompt": "选择导出文件或 ZIP 压缩包开始。",
       "title": "导入会话",
       "tryAgain": "重新选择文件"
     },
     "errors": {
       "cogniaBackup": "这是 Cognia 备份文件，不是对话导出文件。请在「备份与恢复」中恢复它。",
+      "empty": "已识别到受支持的格式，但未提取出可导入的会话或消息。",
       "encrypted": "该备份已加密。请在「备份与恢复」中恢复，那里可以输入密码。",
       "unrecognized": "无法识别该文件，它不是受支持助手的对话导出文件。"
     },
+    "options": {
+      "conflictDuplicate": "创建副本",
+      "conflictLabel": "若会话已存在",
+      "conflictOverwrite": "更新已有会话",
+      "conflictSkip": "跳过重复会话",
+      "defaultWorkspace": "默认工作区",
+      "targetWorkspace": "目标工作区"
+    },
     "platform": {
       "chatgpt": {
-        "hint": "ChatGPT 数据导出 → conversations.json"
+        "hint": "ChatGPT 数据导出 → ZIP 压缩包或 conversations.json"
       },
       "claude": {
-        "hint": "Claude.ai 数据导出 → conversations.json"
+        "hint": "Claude.ai 数据导出 → ZIP 压缩包或 conversations.json"
       },
       "gemini": {
         "hint": "Google Takeout → Bard 或 Gemini → MyActivity.json"
@@ -24154,8 +24325,20 @@
     },
     "summary": {
       "body": "已从 {format} 添加 {sessions} 个会话 / {messages} 条消息。",
+      "bodyWithSkipped": "已从 {format} 添加 {sessions} 个会话 / {messages} 条消息（跳过 {skipped} 个重复会话）。",
       "success": "已导入 {sessions} 个会话（{messages} 条消息）。",
+      "successWithSkipped": "已导入 {sessions} 个会话（{messages} 条消息，跳过 {skipped} 个重复）。",
       "title": "导入完成"
+    },
+    "warnings": {
+      "branchesOmitted": "已略过 {count} 条非当前分支的历史消息（仅导入主分支）。",
+      "emptyConversationsSkipped": "已跳过 {count} 个空会话。",
+      "heuristicRoles": "有 {count} 条消息的角色由启发式规则推断。",
+      "inferredSessions": "原始数据不含会话边界，已按 30 分钟间隔推断为 {count} 组会话。",
+      "invalidLinesSkipped": "已跳过 {count} 行无法解析的记录。",
+      "missingMedia": "有 {count} 个本地附件引用在当前设备上不存在媒体文件——如需迁移附件请使用 V4 全量备份。",
+      "nonTextOmitted": "已略过 {count} 项非文本内容或附件。",
+      "unsupportedZipEntries": "ZIP 压缩包中有 {count} 个非 JSON/JSONL 文件已被跳过。"
     }
   },
   "inboundLabels": {
@@ -28981,6 +29164,7 @@
       "denyMatchingTooltip": "把当前筛选存成规则，之后新增的同名工具也会被禁用",
       "denyToolAria": "禁用 {name}",
       "desktopOnly": "工具探测只在桌面端可用。",
+      "destructiveHint": "破坏性",
       "discoveredAt": "工具列表读取于 {time}",
       "emptyDesktop": "还没有探测到工具。点击刷新以连接并读取该服务器的工具列表。",
       "loading": "正在加载工具…",
@@ -36494,6 +36678,7 @@
       "filterPermissionLabel": "权限",
       "filterPluginAll": "全部插件",
       "filterPluginLabel": "插件",
+      "showMore": "显示更多（{shown} / {total}）",
       "title": "审计日志"
     },
     "auth": {
@@ -40632,7 +40817,8 @@
       "driverUnreachable": "无法连接沙箱驱动：{reason}",
       "egress": "网络预设",
       "egressAll": "部署定义的全部预设",
-      "egressNotEnforced": "仅记录，尚未强制执行：在出站代理上线之前，只有关闭网络的沙箱才会真正受限。",
+      "egressEnforced": "由沙箱驱动强制执行：离线模式与域名白名单预设均会在运行时生效。",
+      "egressNotEnforced": "当前沙箱驱动不可用，仅记录设置、尚未强制执行。",
       "hostProcess": "在常驻主机上以主机进程运行",
       "hostProcessHint": "常驻主机默认在此运行环境中执行项目的 Bot、定时任务和手机端对话。开启后改为以主机进程运行。其他设备会忽略此项。",
       "isolation": "最低隔离级别",
@@ -40643,7 +40829,8 @@
       "lifecyclePersistent": "持久 — 多次运行之间保留工作区",
       "loading": "正在读取镜像目录…",
       "localContainer": "在本设备的本地容器中运行",
-      "localContainerDormant": "本设备暂时无法运行本地容器；开启此项的项目会被拒绝运行，而不会在无沙箱的情况下继续。",
+      "localContainerDormant": "本机 Docker 守护进程当前不可达；开启此项的项目会被拒绝运行，而不会在无沙箱的情况下继续。",
+      "localContainerLive": "使用本机可达的 Docker 守护进程运行项目容器和内置 Agent 容器工具。",
       "noEnvironment": "请先在上方创建并启用一个环境，再为它选择运行环境。",
       "optIn": "让该项目的外部 Agent 在运行环境中运行",
       "optInHint": "关闭时：外部 Agent 按原有的标准执行路径运行，与之前完全一致。",
@@ -43427,6 +43614,7 @@
       "opening": "正在打开会话…",
       "providerMissing": "该远程桌面的提供方未安装或未启用。",
       "reconnect": "重新连接",
+      "relayDegradedBanner": "当前正通过信令中继降级通道连接（已限制帧率与流量配额）。建议配置 Cloudflared、Microsoft Dev Tunnels 或 Tailscale 以获得全帧率远程桌面体验。",
       "release": "停止控制",
       "remoteHost": "位于已配对的 Host",
       "takeControl": "取得控制",
@@ -44507,6 +44695,7 @@
       },
       "connectionSettings": "连接设置",
       "diagnose": "打开诊断",
+      "openGrantedWorkspaces": "打开已授权工作区",
       "pairHost": "配对或切换主机",
       "reasons": {
         "companion-not-paired": "此设备尚未与主机配对，或配对已失效。",
@@ -44516,6 +44705,7 @@
         "host-protocol": "主机协议与此浏览器不兼容。",
         "legacy-readonly": "此旧版数据空间仅保留搜索和导出能力。",
         "missing-grant": "此浏览器尚未获得所需的设备权限。",
+        "no-host-grants": "此设备在主机上没有任何权限，只能打开所有者授权给它的工作区。",
         "offline-cache": "主机离线期间仍可读取缓存数据。",
         "offline-queue": "此低风险幂等操作会保留在当前目标的可见队列中。",
         "operation-unavailable": "当前主机尚未提供此功能。",
@@ -44837,6 +45027,8 @@
         "autoPaused": "{name} 连续失败 {count} 次后已自动暂停",
         "awaitingConfirmation": "{count} 个系统任务等待你确认",
         "consecutiveFailures": "{name} 已连续失败 {count} 次",
+        "deliveryFailed": "{name} 已完成执行，但通知交付失败",
+        "deliveryFailedWith": "{name} 已完成执行，但通知交付失败：{error}",
         "hostSuspended": "配对主机接管期间，本设备的计划表已挂起",
         "lastRunFailed": "{name} 上次运行失败",
         "lastRunFailedWith": "{name} 上次运行失败：{error}",
@@ -44864,6 +45056,8 @@
       "row": {
         "autoPaused": "连续失败 {count} 次后已自动暂停",
         "consecutiveFailures": "已连续失败 {count} 次",
+        "deliveryFailed": "通知交付失败",
+        "deliveryFailedWith": "通知交付失败：{error}",
         "lastRunFailed": "上次运行失败",
         "lastRunFailedWith": "上次运行失败：{error}",
         "missedRuns": "漏跑了 {count} 次计划运行",
@@ -45117,6 +45311,43 @@
     "deleteItemConfirm": "确定删除「{name}」（{kind}）吗？此操作无法撤销。",
     "deleteTask": "删除任务",
     "deleteTaskConfirm": "确定要删除此任务吗？此操作无法撤销。",
+    "delivery": {
+      "attempts": "尝试 {count} 次",
+      "channelStatuses": {
+        "delivered": "已送达",
+        "failed": "送达失败",
+        "skipped": "已跳过"
+      },
+      "channels": {
+        "desktop": "桌面通知",
+        "im": "即时消息",
+        "none": "无",
+        "toast": "应用内提示",
+        "webhook": "Webhook"
+      },
+      "reasons": {
+        "im-target-missing": "未配置 IM 会话目标",
+        "notifications-disabled": "未启用通知",
+        "routine-maintenance": "例行维护通知已静默",
+        "unchanged": "已抑制：监测结果无变化",
+        "webhook-url-missing": "未配置 Webhook 地址"
+      },
+      "resend": "重发通知",
+      "resendCount": "重发次数",
+      "resendFailed": "通知重发失败",
+      "resendFailedWith": "通知重发失败：{error}",
+      "resendNoChannels": "该任务未配置任何通知渠道",
+      "resendRemoteUnsupported": "暂不支持在配对主机上直接重发通知",
+      "resendSuccess": "通知已重发",
+      "resending": "正在重发...",
+      "sectionTitle": "通知交付",
+      "statuses": {
+        "delivered": "已送达",
+        "failed": "交付失败",
+        "partial": "部分送达",
+        "skipped": "未发送"
+      }
+    },
     "dependencies": {
       "add": "添加依赖",
       "description": "在此任务运行前必须成功完成的前置任务",
@@ -47998,9 +48229,16 @@
       "title": "Agent 运行时",
       "toolSearch": {
         "addAria": "添加",
-        "description": "按需加载工具以保持系统提示精简。在下方固定服务器或工具以使其始终可用。",
+        "bridgeFullBuiltinsHelp": "默认情况下，本地外部编码 Agent（Claude Code、Codex 等）仅桥接 Cognia 独有工具以避免与原生文件/Shell 工具重复。开启后将 1:1 桥接全部 Cognia 内置工具分类。",
+        "bridgeFullBuiltinsLabel": "向外部 Agent 桥接全部内置工具",
+        "description": "按需加载工具以保持系统提示精简并维持提示词缓存稳定。在下方固定服务器或工具以使其始终可用。",
         "enableHelp": "工具将按需被发现，而非一次性全部注入。可延迟的工具比搜索工具及其工具清单还小时，仍会直接载入。",
         "enableLabel": "启用工具延迟加载",
+        "modeAuto": "自动（推荐）",
+        "modeHelp": "自动模式在工具目录较大（>30 个工具或 >10k schema tokens）时按需延迟加载，同时保持提示词缓存前缀稳定。",
+        "modeLabel": "延迟加载模式",
+        "modeOff": "全部常驻（关闭）",
+        "modeOn": "始终延迟（开启）",
         "removeAria": "移除 {value}",
         "serversHelp": "这些 MCP 服务器将常驻、永不延迟加载。",
         "serversLabel": "始终加载的 MCP 服务器",
@@ -49759,9 +49997,10 @@
             "label": "工具过滤"
           },
           "toolSearch": {
+            "auto": "自动",
             "description": "为此智能体替换应用级延迟加载策略。",
             "disabled": "停用",
-            "enabled": "启用",
+            "enabled": "始终延迟",
             "label": "延迟加载工具",
             "remove": "移除"
           },
@@ -52999,7 +53238,10 @@
         "reachDirect": "同一网络",
         "reachDirectHint": "这个邀请没有中继房间：设备必须直接访问上面的地址。到「云与中继」打开中继即可从任何地方配对。",
         "reachRelay": "任意网络",
-        "reachRelayHint": "这个邀请携带中继房间：设备可以从任何网络兑换，并且会先尝试直连地址。"
+        "reachRelayHint": "这个邀请携带中继房间：设备可以从任何网络兑换，并且会先尝试直连地址。",
+        "restrictedDescription": "配对后默认不拥有任何能力；随后在设备控制台中按工作区授予文件或会话访问权限（ADR-0245）。",
+        "restrictedToggle": "受限设备（零初始授权）",
+        "restrictedWarning": "该邀请将注册一台零初始授权的受限设备。请在设备控制台中按工作区分配文件/会话权限；除非工作区运行在容器沙箱内，否则不要为其开启主机级 Shell 或 Agent 授权。"
       },
       "push": {
         "testDescription": "通过已配置的提供方，向当前套接字已关闭的每台已配对设备发送一条仅含元数据的推送。",
@@ -53085,15 +53327,19 @@
       },
       "remoteHosts": {
         "active": "活动",
+        "activeSummary": "当前活动主机：{label}",
         "addDescription": "粘贴来自主机「配对」主题的邀请。主机无法直连时会走中继。",
         "addDescriptionCompanion": "浏览器或手机在配对页与 Host 配对，之后每次启动都会自动连回。",
         "addOnPairPage": "打开配对页",
         "addTitle": "添加主机",
         "alwaysOn": "常驻",
         "connect": "连接",
+        "consolidatedBody": "远程主机的添加、切换、重命名、移除以及 SSH 工作区管理已统一收纳到「设备控制台」。",
         "count": "{count, plural, =0 {无} =1 {1 台主机} other {# 台主机}}",
         "disconnect": "断开",
         "empty": "还没有登记任何主机。在下方用主机的邀请添加一台。",
+        "localSummary": "当前在本机执行。",
+        "openDevices": "打开设备控制台",
         "registryDescription": "这台设备可以驱动的主机。同一时间只有一台处于活动状态。",
         "registryTitle": "已登记的主机",
         "removeAria": "移除 {label}",
@@ -53417,6 +53663,7 @@
     "data": {
       "apply": "应用",
       "applying": "应用中…",
+      "applyingProgress": "正在恢复备份…（已处理 {count} 条记录）",
       "backendReadiness": {
         "description": "本地数据当前的存储位置。",
         "domains": {
@@ -53444,6 +53691,28 @@
         "title": "本地持久化运行时"
       },
       "backup": {
+        "desktopHotBackup": {
+          "badge": "桌面整机灾备（.cgdh）",
+          "createButton": "创建整机热备…",
+          "createFailed": "桌面整机热备失败：{error}",
+          "createSuccess": "已完成校验并保存整机热备（{databases} 个 SQLite 数据库，{files} 个文件）。",
+          "creating": "正在生成热备快照…",
+          "description": "对桌面端全部原生 SQLite 强状态库（Agent 会话、后台任务、工作流镜像、运行环境、任务工作区、文件共享与插件数据库）执行 WAL 安全在线热快照并使用口令加密；自动排除可重建的向量缓存库。与便携 .cbk 备份包相互独立。",
+          "lastVerifySummary": "上次完整性校验通过：共 {checks} 项检查，覆盖 {files} 个文件。",
+          "passphraseLabel": "快照加密口令",
+          "passphrasePlaceholder": "至少 8 位字符（恢复时必须提供）",
+          "passphraseRequiredForRestore": "选择待恢复归档前，请先输入该快照的加密口令。",
+          "passphraseTooShort": "快照加密口令至少需要 {min} 位字符。",
+          "restoreButton": "恢复到空目录…",
+          "restoreFailed": "桌面整机热备恢复失败：{error}",
+          "restoreSuccess": "已恢复并校验 {files} 个文件至 {destination}。",
+          "restoring": "正在恢复…",
+          "title": "桌面整机 SQLite 热备与灾备迁移",
+          "verifyButton": "校验本地数据库",
+          "verifyFailed": "SQLite 完整性校验失败：{error}",
+          "verifySuccess": "全部桌面 SQLite 数据库通过完整性校验（{checks} 项检查，{files} 个文件）。",
+          "verifying": "正在校验…"
+        },
         "encryptedFileDetected": "检测到加密备份",
         "encryption": {
           "autoKey": {
@@ -53570,17 +53839,25 @@
           "canvas": "画布文档",
           "character": "角色",
           "chat": "消息",
+          "connector": "连接器与机器人",
+          "issue": "项目与议题",
+          "knowledge": "知识库与分身",
           "mcp": "MCP 服务器",
+          "memory": "记忆",
           "other": "其他",
           "pet": "桌面宠物",
+          "plugin": "插件与扩展",
           "preset": "提示词预设",
           "session": "会话",
           "settings": "设置",
+          "site": "站点",
           "skill": "技能",
           "system": "系统",
           "team": "团队",
+          "telemetry": "追踪与诊断",
           "ttsKey": "TTS 密钥",
           "vector": "向量库",
+          "workflow": "工作流",
           "workspaceApproval": "工作区批准"
         },
         "clearCategory": "清理此类别",
@@ -53963,6 +54240,9 @@
         },
         "success": "成功"
       },
+      "overwriteSyncConfirm": "我已了解此操作将覆盖当前账号下所有同步设备的数据",
+      "overwriteSyncWarning": "当前已开启账号同步。覆盖本地记录后，新版本将同步并覆盖此账号下的所有设备。",
+      "partialRestoreWarning": "失败前已有部分分段写入数据库。改用「跳过已有」重试可保留已提交记录并补齐剩余内容。",
       "pluginDestinations": {
         "backupNow": "立即备份",
         "cancel": "取消",
@@ -54024,6 +54304,7 @@
       "preview": "预览（文件中的条目数）",
       "privacyTitle": "隐私",
       "reset": "重置",
+      "restoreDeleted": "同时恢复此前已删除的项目",
       "retention": {
         "desc": "超过此天数的 Agent 追踪 span 会在启动时及每天清理一次，避免本地数据库无限增长。",
         "title": "追踪保留期",
@@ -59600,7 +59881,7 @@
         "bundleUnpinnedTitle": "此版本不可用",
         "noProviders": "尚未配置提供方，所有运行都留在本机。"
       },
-      "description": "本机可以把项目智能体放进去运行的云端沙箱，在运行需要时按需创建：E2B，或你接入的 Kubernetes 集群。",
+      "description": "用于运行项目智能体与代码工具的本机 Docker 与云端计算沙箱（E2B、Kubernetes）。如需 GUI 桌面沙箱（CUA），请前往「设置 → 自动化 → Computer-Use 沙箱」。",
       "editor": {
         "cancel": "取消",
         "createTitle": "添加远程沙箱提供方",
@@ -59691,6 +59972,14 @@
         "title": "远程沙箱未能启动"
       },
       "loading": "正在读取远程沙箱设置…",
+      "localDocker": {
+        "description": "使用本机 Docker 守护进程运行项目容器及内置 Agent 容器工具。若 Docker 不可用则严格拒绝执行（Fail-Closed）。",
+        "reachable": "Docker 守护进程可达",
+        "restartHint": "将在下次启动应用时生效。",
+        "title": "本机 Docker 容器",
+        "toggleAria": "启用本机 Docker 容器",
+        "unreachable": "Docker 守护进程不可达（{code}）"
+      },
       "providers": {
         "add": "添加提供方",
         "clearDefault": "取消默认",
@@ -59753,7 +60042,7 @@
         "title": "重启 Cognia 后生效"
       },
       "saved": "已保存。重启 Cognia 后生效。",
-      "title": "远程沙箱"
+      "title": "计算沙箱"
     },
     "sandbox": {
       "backend": {
@@ -61392,7 +61681,8 @@
             "extraAliasesDropped": "Host 行中只有第一个别名会成为配置。",
             "extraIdentityFilesDropped": "此主机匹配了多个 IdentityFile 路径，仅导入第一个密钥路径。",
             "missingUsername": "OpenSSH 配置中未设置 User，导入后请先补充用户名再连接。",
-            "remoteForwardDisabled": "远程转发导入后默认关闭，需要时再手动启用。"
+            "remoteForwardDisabled": "远程转发导入后默认关闭，需要时再手动启用。",
+            "rsaKeyMayRequireAgentOrOpenSsh": "内置 SSH 引擎已禁用基于文件的 RSA 私钥（RUSTSEC-2023-0071）。建议将该密钥加入 ssh-agent、改用 Ed25519 密钥，或切换为系统 OpenSSH 传输。"
           },
           "badges": {
             "exists": "已存在",
@@ -61411,7 +61701,7 @@
             "malformedPort": "端口「{subject}」无效，已被忽略。",
             "matchBlock": "已跳过 Match 块「{subject}」。",
             "missingHostName": "「{subject}」没有 HostName，将直接以该名称连接。",
-            "proxyCommand": "「{subject}」上的 ProxyCommand 在此没有对应能力，请改用跳板机设置。",
+            "proxyCommand": "已导入「{subject}」上的 ProxyCommand，连接时会在本机执行；拨号前请先核对命令内容。",
             "title": "未导入的内容",
             "unsupportedDirective": "指令「{subject}」不在支持范围内。",
             "wildcardHost": "通配 Host「{subject}」无法对应到单个主机配置。"
@@ -61441,14 +61731,18 @@
           "host": "主机",
           "hostPlaceholder": "server.example.com",
           "name": "显示名称",
+          "opensshNotice": "使用系统 OpenSSH（`ssh`），支持 ControlMaster 复用、FIDO2/硬件密钥、SSH 证书及完整 OpenSSH 配置。仅桌面端可用。",
           "passphrase": "私钥口令",
           "passphraseOptional": "私钥口令（可选）",
           "password": "密码",
           "port": "端口",
           "privateKeyPath": "私钥路径",
           "privateKeyPathPlaceholder": "~/.ssh/id_ed25519",
+          "proxyCommand": "ProxyCommand（可选）",
+          "proxyCommandPlaceholder": "ssh -W %h:%p bastion",
           "secretDesktopOnly": "密码和私钥口令保存在桌面端的系统钥匙串中，只能在桌面应用中填写。",
           "secretSavedOnConnect": "连接时保存到系统钥匙串。",
+          "transport": "SSH 引擎",
           "username": "用户名"
         },
         "filterPlaceholder": "按名称、用户或地址筛选",
@@ -61456,6 +61750,12 @@
         "forwarding": {
           "add": "添加规则",
           "desktopApplies": "端口转发只由发起连接的桌面端应用。主机端收到的配置包含跳板机，因此配对设备经由主机建立的连接会走同样的路由，但主机端永远不会收到转发规则：手机按名称打开配置只会得到一个 shell，绝不会开启监听端口。",
+          "dynamic": {
+            "enable": "启用此动态 SOCKS5 代理",
+            "helper": "在本机 127.0.0.1 上启动 SOCKS5 代理，将出站 TCP 经由 SSH 服务器转发。仅限回环地址，绝不对局域网开放。",
+            "label": "动态 SOCKS5 代理 (-D)",
+            "localPort": "本地 SOCKS5 端口"
+          },
           "errors": {
             "duplicate_local_port": "已有其他规则监听这个本地端口。",
             "duplicate_remote_port": "已有其他规则占用服务器上的这个端口。",
@@ -61500,6 +61800,16 @@
           "trust": "忘记旧密钥并信任这一个",
           "trusting": "正在忘记…",
           "unknownFingerprint": "无法从 known_hosts 中读取"
+        },
+        "hostKeyUnknown": {
+          "body": "这是首次连接 {host}:{port}，目前尚未发送任何密码或密钥。请先核实该服务器指纹是否符合预期，再决定是否继续。",
+          "cancel": "取消",
+          "fingerprint": "SHA256 指纹",
+          "guidance": "信任后会将此密钥写入 known_hosts 并重新发起连接；此后若服务器出示不同密钥将被自动拒绝。",
+          "keyType": "密钥算法",
+          "title": "信任此 SSH 服务器？",
+          "trust": "信任此指纹并连接",
+          "trusting": "正在连接…"
         },
         "newName": "新 SSH 主机",
         "noMatch": "没有与“{query}”匹配的已保存主机。",
@@ -61565,6 +61875,10 @@
           "imported": "已新增 {created} 个、覆盖 {replaced} 个 SSH 主机",
           "removeFailed": "无法移除 SSH 主机",
           "syncFailed": "无法与终端主机同步 SSH 配置"
+        },
+        "transport": {
+          "openssh": "系统 OpenSSH（桌面端）",
+          "russh": "内置引擎（russh）"
         },
         "trustedKeys": {
           "confirm": {
@@ -66672,6 +66986,7 @@
       "active": "{count} 个连接",
       "close": "关闭端口转发",
       "direction": {
+        "dynamic": "SOCKS5 (-D)",
         "local": "本地 (-L)",
         "remote": "远程 (-R)"
       },
@@ -66695,6 +67010,7 @@
       },
       "title": "端口转发",
       "toggle": {
+        "dynamic": "启用或停用 SOCKS5 转发 {summary}",
         "local": "启用或停用本地转发 {summary}",
         "remote": "启用或停用远程转发 {summary}"
       }
@@ -66925,6 +67241,7 @@
       "credentialRequiredBastion": "“{name}”需经由“{bastion}”连接，而“{bastion}”使用密码认证且此桌面端尚未保存密码。",
       "failed": "无法连接到“{name}”",
       "invalidField": {
+        "dynamicForward": "某条动态 SOCKS5 转发规则无效。",
         "host": "主机地址为空或包含空格。",
         "jumpChain": "路由中的某个跳板机缺少主机、用户名或端口。",
         "localForward": "某条本地转发规则无效。",
@@ -66932,11 +67249,20 @@
         "port": "端口必须在 1 到 65535 之间。",
         "privateKeyPath": "私钥认证需要填写私钥路径。",
         "profile": "请检查已保存的字段。",
+        "proxyCommand": "ProxyCommand 无效。",
         "remoteForward": "某条远程转发规则无效。",
         "username": "用户名为空或包含空格。"
       },
       "invalidProfile": "“{name}”的配置不完整，无法连接。",
       "notOnHost": "当前连接的主机上没有保存“{name}”。只有该主机自身桌面端保存的 SSH 主机才能从这里打开。",
+      "otp": {
+        "body": "{host}:{port} 要求输入动态验证码后才能完成登录。",
+        "cancel": "取消",
+        "placeholder": "输入一次性验证码",
+        "promptLabel": "验证码",
+        "submit": "验证并连接",
+        "title": "需要二次验证"
+      },
       "unknownHost": "此 SSH 主机已不在已保存列表中。"
     },
     "stickyScroll": {

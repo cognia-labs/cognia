@@ -3,7 +3,14 @@
  * Integrates with existing notification systems (desktop, toast, webhook)
  */
 
-import type { ScheduledTask, TaskExecution, NotificationChannel } from "@/types/scheduler"
+import type {
+  NotificationChannel,
+  ScheduledTask,
+  TaskChannelDeliveryRecord,
+  TaskDeliveryStatus,
+  TaskExecution,
+  TaskExecutionDeliverySummary,
+} from "@/types/scheduler"
 import {
   assertPersonalSink,
   explicitHostPersonalSinkContext,
@@ -77,26 +84,94 @@ function centerLevelFor(eventType: TaskEventType): NotificationLevel {
   return "info"
 }
 
+function aggregateDeliveryStatus(
+  channels: readonly TaskChannelDeliveryRecord[]
+): TaskDeliveryStatus {
+  const delivered = channels.filter((c) => c.status === "delivered").length
+  const failed = channels.filter((c) => c.status === "failed").length
+  if (failed > 0 && delivered > 0) return "partial"
+  if (failed > 0) return "failed"
+  if (delivered > 0) return "delivered"
+  return "skipped"
+}
+
 /**
- * Notify about a task event.
- *
- * Desktop + toast channels funnel through the Unified Notification Center
- * (ADR-0042): one durable record + preference-governed fan-out. The webhook
- * channel stays a scheduler-owned outbound HTTP integration (not a user-facing
- * notification), so it is dispatched directly here.
+ * Merge a new notification delivery pass (initial or resend) onto an existing
+ * execution delivery summary. Keeps previously delivered channels intact when a
+ * resend targets only failed channels, accumulates attempt counts, and
+ * recomputes aggregate status.
  */
-export async function notifyTaskEvent(
+export function mergeDeliverySummary(
+  previous: TaskExecutionDeliverySummary | undefined,
+  next: TaskExecutionDeliverySummary,
+  isResend = false
+): TaskExecutionDeliverySummary {
+  const byChannel = new Map<NotificationChannel, TaskChannelDeliveryRecord>()
+  if (previous) {
+    for (const record of previous.channels) {
+      byChannel.set(record.channel, record)
+    }
+  }
+  for (const record of next.channels) {
+    const prev = byChannel.get(record.channel)
+    byChannel.set(record.channel, {
+      ...record,
+      attempts: (prev?.attempts ?? 0) + record.attempts,
+    })
+  }
+  const channels = Array.from(byChannel.values())
+  const resendCount = (previous?.resendCount ?? 0) + (isResend ? 1 : 0)
+  return {
+    status: aggregateDeliveryStatus(channels),
+    eventType: next.eventType,
+    updatedAt: next.updatedAt,
+    ...(resendCount > 0 ? { resendCount } : {}),
+    channels,
+  }
+}
+
+export interface DeliverTaskNotificationOptions {
+  /** Override which channels to deliver to (used when resending failed channels only). */
+  channels?: readonly NotificationChannel[]
+}
+
+/**
+ * Deliver notifications for a task event and return a structured per-channel
+ * delivery summary (separate from the execution's own status).
+ *
+ * Desktop + toast + IM channels funnel through the Unified Notification Center
+ * (ADR-0042): one durable record + preference-governed fan-out. The webhook
+ * channel stays a scheduler-owned outbound HTTP integration dispatched here.
+ */
+export async function deliverTaskNotification(
   task: ScheduledTask,
   execution: TaskExecution,
-  eventType: TaskEventType
-): Promise<void> {
-  const channels = task.notification.channels ?? []
+  eventType: TaskEventType,
+  options: DeliverTaskNotificationOptions = {}
+): Promise<TaskExecutionDeliverySummary> {
+  const now = Date.now()
+  const channels = options.channels ?? task.notification.channels ?? []
 
   if (channels.includes("none") || channels.length === 0) {
-    return
+    return {
+      status: "skipped",
+      eventType,
+      updatedAt: now,
+      channels: [
+        {
+          channel: "none",
+          status: "skipped",
+          eventType,
+          attempts: 0,
+          attemptedAt: now,
+          reason: "notifications-disabled",
+        },
+      ],
+    }
   }
 
   const { title, body } = getNotificationContent(task, execution, eventType)
+  const records: TaskChannelDeliveryRecord[] = []
 
   // Legacy maintenance has no explicit reminder policy. Retain its routine
   // suppression; migrated silent defaults exit above through `none`, while an
@@ -113,6 +188,7 @@ export async function notifyTaskEvent(
   const wantsIm = channels.includes("im")
   const imConversationKey = wantsIm ? await resolveImConversationKey(task) : undefined
   let imAllowed = Boolean(imConversationKey)
+  let imError: string | undefined
   if (imConversationKey) {
     try {
       const { adapterId } = parseConversationKey(imConversationKey)
@@ -124,14 +200,27 @@ export async function notifyTaskEvent(
       )
     } catch (error) {
       imAllowed = false
+      imError = error instanceof Error ? error.message : String(error)
       log.error("Scheduler IM notification withheld by personal content policy:", error)
     }
   }
-  // A center-eligible channel was requested (toast/desktop/im). The `im` arm
-  // only lands a push when a conversation resolved — but an IM-only request
-  // with no configured target must STILL write the center record, or the
-  // event is lost silently (the missing-target diagnostic is the record).
-  if (!routineMaintenance && (wantsToast || wantsDesktop || wantsIm)) {
+
+  if (routineMaintenance && (wantsToast || wantsDesktop || wantsIm)) {
+    for (const ch of [
+      ...(wantsToast ? (["toast"] as const) : []),
+      ...(wantsDesktop ? (["desktop"] as const) : []),
+      ...(wantsIm ? (["im"] as const) : []),
+    ]) {
+      records.push({
+        channel: ch,
+        status: "skipped",
+        eventType,
+        attempts: 0,
+        attemptedAt: now,
+        reason: "routine-maintenance",
+      })
+    }
+  } else if (wantsToast || wantsDesktop || wantsIm) {
     const coreChannels: CenterChannel[] = ["center"]
     if (wantsToast) coreChannels.push("toast")
     if (wantsDesktop) coreChannels.push("os")
@@ -161,32 +250,154 @@ export async function notifyTaskEvent(
         },
         { personalContext: { executionRunId: execution.id } }
       )
+      if (wantsToast) {
+        records.push({
+          channel: "toast",
+          status: "delivered",
+          eventType,
+          attempts: 1,
+          attemptedAt: now,
+          deliveredAt: now,
+        })
+      }
+      if (wantsDesktop) {
+        records.push({
+          channel: "desktop",
+          status: "delivered",
+          eventType,
+          attempts: 1,
+          attemptedAt: now,
+          deliveredAt: now,
+        })
+      }
+      if (wantsIm) {
+        if (imAllowed) {
+          records.push({
+            channel: "im",
+            status: "delivered",
+            eventType,
+            attempts: 1,
+            attemptedAt: now,
+            deliveredAt: now,
+          })
+        } else if (imError) {
+          records.push({
+            channel: "im",
+            status: "failed",
+            eventType,
+            attempts: 1,
+            attemptedAt: now,
+            error: imError,
+          })
+        } else {
+          records.push({
+            channel: "im",
+            status: "skipped",
+            eventType,
+            attempts: 0,
+            attemptedAt: now,
+            reason: "im-target-missing",
+          })
+        }
+      }
     } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
       log.error("Failed to dispatch scheduler notification to the center:", error)
+      for (const ch of [
+        ...(wantsToast ? (["toast"] as const) : []),
+        ...(wantsDesktop ? (["desktop"] as const) : []),
+        ...(wantsIm ? (["im"] as const) : []),
+      ]) {
+        records.push({
+          channel: ch,
+          status: "failed",
+          eventType,
+          attempts: 1,
+          attemptedAt: now,
+          error: ch === "im" && imError ? imError : message,
+        })
+      }
     }
   }
 
   // Webhook — scheduler-owned outbound integration, retained verbatim.
-  if (channels.includes("webhook") && task.notification.webhookUrl) {
-    try {
-      await sendWebhookNotification(
-        task.notification.webhookUrl,
-        {
-          task: { id: task.id, name: task.name, type: task.type },
-          execution: {
-            id: execution.id,
-            status: execution.status,
-            duration: execution.duration,
-            error: execution.error,
+  if (channels.includes("webhook")) {
+    if (!task.notification.webhookUrl) {
+      records.push({
+        channel: "webhook",
+        status: "skipped",
+        eventType,
+        attempts: 0,
+        attemptedAt: now,
+        reason: "webhook-url-missing",
+      })
+    } else {
+      try {
+        const webhookResult = await sendWebhookNotification(
+          task.notification.webhookUrl,
+          {
+            task: { id: task.id, name: task.name, type: task.type },
+            execution: {
+              id: execution.id,
+              status: execution.status,
+              duration: execution.duration,
+              error: execution.error,
+            },
+            eventType,
+            timestamp: new Date().toISOString(),
           },
+          { executionRunId: execution.id }
+        )
+        records.push({
+          channel: "webhook",
+          status: "delivered",
           eventType,
-          timestamp: new Date().toISOString(),
-        },
-        { executionRunId: execution.id }
-      )
-    } catch (error) {
-      log.error("Failed to send webhook notification:", error)
+          attempts: 1,
+          attemptedAt: now,
+          deliveredAt: now,
+          ...(webhookResult.httpStatus !== undefined
+            ? { httpStatus: webhookResult.httpStatus }
+            : {}),
+        })
+      } catch (error) {
+        log.error("Failed to send webhook notification:", error)
+        const httpStatus =
+          error instanceof SchedulerError &&
+          typeof (error.details as { status?: unknown } | undefined)?.status === "number"
+            ? (error.details as { status: number }).status
+            : undefined
+        records.push({
+          channel: "webhook",
+          status: "failed",
+          eventType,
+          attempts: 1,
+          attemptedAt: now,
+          ...(httpStatus !== undefined ? { httpStatus } : {}),
+          error: error instanceof Error ? error.message : String(error),
+        })
+      }
     }
+  }
+
+  return {
+    status: aggregateDeliveryStatus(records),
+    eventType,
+    updatedAt: now,
+    channels: records,
+  }
+}
+
+/**
+ * Notify about a task event and attach the delivery ledger onto `execution.delivery`.
+ */
+export async function notifyTaskEvent(
+  task: ScheduledTask,
+  execution: TaskExecution,
+  eventType: TaskEventType
+): Promise<void> {
+  const summary = await deliverTaskNotification(task, execution, eventType)
+  if (summary.channels.some((record) => record.channel !== "none")) {
+    execution.delivery = mergeDeliverySummary(execution.delivery, summary, false)
   }
 }
 
@@ -356,7 +567,7 @@ async function sendWebhookNotification(
   url: string,
   payload: Record<string, unknown>,
   personalContext: PersonalSinkContext
-): Promise<void> {
+): Promise<{ httpStatus?: number }> {
   const [
     { getWebhookOutboundConfig },
     { deliverWebhook },
@@ -421,6 +632,7 @@ async function sendWebhookNotification(
     )
   }
   log.debug(`Webhook notification sent to: ${url}`)
+  return { httpStatus: result.httpStatus }
 }
 
 /**

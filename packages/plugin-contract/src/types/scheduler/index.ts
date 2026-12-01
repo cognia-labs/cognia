@@ -118,6 +118,36 @@ export type TaskExecutionStatus =
 export type TaskExecutionTriggerSource =
   "schedule" | "run-now" | "retry" | "event" | "dependency" | "catch-up" | "remote" | "backfill"
 
+/** Aggregate delivery outcome for a run's notifications (separate from execution status). */
+export type TaskDeliveryStatus = "delivered" | "partial" | "failed" | "skipped"
+
+/** Per-channel notification delivery record attached to a `TaskExecution`. */
+export interface TaskChannelDeliveryRecord {
+  channel: NotificationChannel
+  status: "delivered" | "failed" | "skipped"
+  eventType: "start" | "progress" | "complete" | "error" | "needs-approval" | "auto-paused"
+  attempts: number
+  attemptedAt: number
+  deliveredAt?: number
+  httpStatus?: number
+  error?: string
+  reason?: string
+}
+
+/**
+ * Structured notification delivery ledger on an execution row. Keeps
+ * execution success/failure cleanly separated from notification delivery
+ * success/failure (EventBridge Scheduler pattern) and enables standalone
+ * notification resend without re-running the task executor.
+ */
+export interface TaskExecutionDeliverySummary {
+  status: TaskDeliveryStatus
+  eventType: "start" | "progress" | "complete" | "error" | "needs-approval" | "auto-paused"
+  updatedAt: number
+  resendCount?: number
+  channels: TaskChannelDeliveryRecord[]
+}
+
 export type TaskExecutionTerminalReason =
   | "completed"
   | "executor-failure"
@@ -865,6 +895,8 @@ export interface TaskExecution {
   triggerSource?: TaskExecutionTriggerSource
   /** Structured terminal outcome reason */
   terminalReason?: TaskExecutionTerminalReason | string
+  /** Notification delivery outcome, tracked separately from execution status. */
+  delivery?: TaskExecutionDeliverySummary
   /** Timestamp when a retry attempt was scheduled */
   retryScheduledAt?: Date
   startedAt: Date

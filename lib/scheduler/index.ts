@@ -71,7 +71,12 @@ export {
 export { schedulerDb, SchedulerDatabase } from "./scheduler-db"
 
 // Notifications
-export { notifyTaskEvent, testNotificationChannel } from "./notification-integration"
+export {
+  deliverTaskNotification,
+  mergeDeliverySummary,
+  notifyTaskEvent,
+  testNotificationChannel,
+} from "./notification-integration"
 
 // Executors
 export {

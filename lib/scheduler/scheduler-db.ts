@@ -1067,6 +1067,7 @@ function serializeExecution(execution: TaskExecution): DBTaskExecution {
     ...(execution.phases && execution.phases.length > 0
       ? { phases: JSON.stringify(execution.phases) }
       : {}),
+    ...(execution.delivery ? { delivery: JSON.stringify(execution.delivery) } : {}),
   }
 }
 
@@ -1097,7 +1098,35 @@ function deserializeExecution(dbExecution: DBTaskExecution): TaskExecution {
       timestamp: new Date(entry.timestamp as string),
     })),
     ...deserializePhases(dbExecution.phases),
+    ...deserializeDelivery(dbExecution.delivery),
   }
+}
+
+function deserializeDelivery(raw: string | undefined): { delivery?: TaskExecution["delivery"] } {
+  if (!raw) return {}
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return {}
+  }
+  if (
+    typeof parsed !== "object" ||
+    parsed === null ||
+    !Array.isArray((parsed as { channels?: unknown }).channels)
+  ) {
+    return {}
+  }
+  const candidate = parsed as NonNullable<TaskExecution["delivery"]>
+  if (
+    candidate.status !== "delivered" &&
+    candidate.status !== "partial" &&
+    candidate.status !== "failed" &&
+    candidate.status !== "skipped"
+  ) {
+    return {}
+  }
+  return { delivery: candidate }
 }
 
 /**

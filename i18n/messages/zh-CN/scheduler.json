@@ -183,6 +183,43 @@
   "clearSearch": "清空搜索",
   "clearSelection": "清除选择",
   "cloneFailed": "无法创建该任务的副本",
+  "delivery": {
+    "attempts": "尝试 {count} 次",
+    "channelStatuses": {
+      "delivered": "已送达",
+      "failed": "送达失败",
+      "skipped": "已跳过"
+    },
+    "channels": {
+      "desktop": "桌面通知",
+      "im": "即时消息",
+      "none": "无",
+      "toast": "应用内提示",
+      "webhook": "Webhook"
+    },
+    "reasons": {
+      "im-target-missing": "未配置 IM 会话目标",
+      "notifications-disabled": "未启用通知",
+      "routine-maintenance": "例行维护通知已静默",
+      "unchanged": "已抑制：监测结果无变化",
+      "webhook-url-missing": "未配置 Webhook 地址"
+    },
+    "resend": "重发通知",
+    "resendCount": "重发次数",
+    "resendFailed": "通知重发失败",
+    "resendFailedWith": "通知重发失败：{error}",
+    "resendNoChannels": "该任务未配置任何通知渠道",
+    "resendRemoteUnsupported": "暂不支持在配对主机上直接重发通知",
+    "resendSuccess": "通知已重发",
+    "resending": "正在重发...",
+    "sectionTitle": "通知交付",
+    "statuses": {
+      "delivered": "已送达",
+      "failed": "交付失败",
+      "partial": "部分送达",
+      "skipped": "未发送"
+    }
+  },
   "cloneSuccess": "已创建副本“{name}”",
   "cloneTask": "克隆任务",
   "close": "关闭",
@@ -1260,6 +1297,8 @@
       "autoPaused": "{name} 连续失败 {count} 次后已自动暂停",
       "awaitingConfirmation": "{count} 个系统任务等待你确认",
       "consecutiveFailures": "{name} 已连续失败 {count} 次",
+      "deliveryFailed": "{name} 已完成执行，但通知交付失败",
+      "deliveryFailedWith": "{name} 已完成执行，但通知交付失败：{error}",
       "hostSuspended": "配对主机接管期间，本设备的计划表已挂起",
       "lastRunFailed": "{name} 上次运行失败",
       "lastRunFailedWith": "{name} 上次运行失败：{error}",
@@ -1287,6 +1326,8 @@
     "row": {
       "autoPaused": "连续失败 {count} 次后已自动暂停",
       "consecutiveFailures": "已连续失败 {count} 次",
+      "deliveryFailed": "通知交付失败",
+      "deliveryFailedWith": "通知交付失败：{error}",
       "lastRunFailed": "上次运行失败",
       "lastRunFailedWith": "上次运行失败：{error}",
       "missedRuns": "漏跑了 {count} 次计划运行",

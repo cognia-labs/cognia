@@ -39,6 +39,7 @@ export interface DBTaskExecution {
   completedAt?: string // ISO date string
   logs: string // JSON serialized TaskExecutionLog[]
   phases?: string // JSON serialized TaskExecutionPhase[] (non-indexed)
+  delivery?: string // JSON serialized TaskExecutionDeliverySummary (non-indexed)
   /**
    * `"queued"` on the placeholder row of a start an overlap policy or the
    * host cap is holding back. The row is replaced when the start runs or is

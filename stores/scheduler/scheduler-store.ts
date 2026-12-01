@@ -21,7 +21,11 @@ import type { ScheduledItemKind } from "@/types/scheduler/unified"
 import type { UnifiedStatusFilter } from "@/lib/scheduler/unified-filter"
 import { getSchedulerDataSource } from "@/lib/scheduler/scheduler-data-source"
 import { summarizeBackfillExecutions, type BackfillSummary } from "@/lib/scheduler/backfill"
-import type { CancelExecutionOutcome, UpdateTaskOptions } from "@/lib/scheduler/task-scheduler"
+import type {
+  CancelExecutionOutcome,
+  ResendNotificationOutcome,
+  UpdateTaskOptions,
+} from "@/lib/scheduler/task-scheduler"
 import { isRemoteHostActive, subscribeActiveRemoteTransport } from "@/lib/tauri/transport-routing"
 import { subscribeSchedulerHostTarget } from "@/lib/scheduler/scheduler-host-target"
 import {
@@ -164,6 +168,10 @@ interface SchedulerActions {
    * scheduler's abort controller.
    */
   cancelExecution: (executionId: string) => Promise<CancelExecutionOutcome>
+  resendExecutionNotification: (
+    executionId: string,
+    options?: { failedOnly?: boolean }
+  ) => Promise<ResendNotificationOutcome>
 
   // Permission Management
   /** Hydrate {@link permissionPolicy} from `AppSettings`. Idempotent. */
@@ -782,6 +790,25 @@ export const useSchedulerStore = create<SchedulerStore>()(
         } catch (error) {
           log.error("SchedulerStore: Cancel execution failed", error as Error)
           return { cancelled: false, reason: "not-found" }
+        }
+      },
+
+      resendExecutionNotification: async (executionId, options) => {
+        try {
+          const outcome = await getSchedulerDataSource().resendExecutionNotification(
+            executionId,
+            options
+          )
+          const { selectedTaskId } = get()
+          if (selectedTaskId) await get().loadTaskExecutions(selectedTaskId)
+          return outcome
+        } catch (error) {
+          log.error("SchedulerStore: Resend notification failed", error as Error)
+          return {
+            ok: false,
+            reason: "delivery-failed",
+            error: error instanceof Error ? error.message : String(error),
+          }
         }
       },
 

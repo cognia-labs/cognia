@@ -245,6 +245,47 @@ describe("itemAttention", () => {
     expect(clearedAfterNewRun).toBeNull()
   })
 
+  it("reports notification delivery failures separately even when the run itself succeeded", () => {
+    const signal = itemAttention(item("app", "a"), {
+      task: task("a"),
+      latestRun: {
+        ...run("app:a", "succeeded", 10),
+        delivery: {
+          status: "partial",
+          eventType: "complete",
+          updatedAt: 10,
+          channels: [
+            {
+              channel: "toast",
+              status: "delivered",
+              eventType: "complete",
+              attempts: 1,
+              attemptedAt: 10,
+              deliveredAt: 10,
+            },
+            {
+              channel: "webhook",
+              status: "failed",
+              eventType: "complete",
+              attempts: 1,
+              attemptedAt: 10,
+              httpStatus: 500,
+              error: "Webhook timed out",
+            },
+          ],
+        },
+      },
+      hostSupport: supported,
+    })
+    expect(signal).toMatchObject({
+      id: "delivery-failed:app:a",
+      kind: "delivery-failed",
+      severity: "attention",
+      count: 1,
+      detail: "Webhook timed out",
+    })
+  })
+
   describe("a run that stopped for approval", () => {
     const blocked = (): UnifiedExecutionRun => ({
       ...run("app:a", "failed", 7),

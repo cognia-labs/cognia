@@ -8,6 +8,7 @@ import { nanoid } from "nanoid"
 import { computeBackoffDelay } from "@cognia/primitives"
 import {
   type ScheduledTask,
+  type NotificationChannel,
   type TaskExecution,
   type TaskExecutionLog,
   type TaskExecutionConfig,
@@ -58,7 +59,12 @@ import {
   type MissedRunSlotPlan,
 } from "./runtime-policy"
 import { reconcileMaintenanceNotifications } from "./managed-tasks"
-import { notifyTaskEvent } from "./notification-integration"
+import {
+  deliverTaskNotification,
+  mergeDeliverySummary,
+  notifyTaskEvent,
+  type TaskEventType,
+} from "./notification-integration"
 import {
   isRetiredMaintenanceTask,
   isSilentMaintenanceType,
@@ -163,6 +169,19 @@ import type {
 } from "@/types/scheduler/system-scheduler"
 import type { CancelExecutionOutcome } from "@cognia/plugin-contract/lib/scheduler/task-scheduler"
 export type { CancelExecutionOutcome } from "@cognia/plugin-contract/lib/scheduler/task-scheduler"
+
+export type ResendNotificationOutcome =
+  | {
+      ok: true
+      delivery: NonNullable<TaskExecution["delivery"]>
+    }
+  | {
+      ok: false
+      reason:
+        "not-found" | "still-running" | "no-channels" | "delivery-failed" | "unsupported-on-remote"
+      delivery?: TaskExecution["delivery"]
+      error?: string
+    }
 
 // Logger
 const log = loggers.scheduler
@@ -2974,6 +2993,87 @@ class TaskSchedulerImpl {
   }
 
   /**
+   * Resend the notification for an already-settled execution WITHOUT re-running
+   * its task executor. When `failedOnly` is true (default) and the execution
+   * already recorded failed channels, only those failed channels are retried;
+   * otherwise all configured channels are re-delivered.
+   */
+  async resendExecutionNotification(
+    executionId: string,
+    options: { failedOnly?: boolean } = {}
+  ): Promise<ResendNotificationOutcome> {
+    const home = schedulerDb.pinned()
+    if (!home.isActive()) {
+      return { ok: false, reason: "not-found" }
+    }
+    const execution = await home.getExecution(executionId)
+    if (!home.isActive() || !execution) {
+      return { ok: false, reason: "not-found" }
+    }
+    if (execution.status === "running" || execution.status === "pending") {
+      return { ok: false, reason: "still-running" }
+    }
+    const task = await home.getTask(execution.taskId)
+    if (!home.isActive() || !task) {
+      return { ok: false, reason: "not-found" }
+    }
+    const configured: NotificationChannel[] = (task.notification.channels ?? []).filter(
+      (ch) => ch !== "none"
+    )
+    if (configured.length === 0) {
+      return { ok: false, reason: "no-channels" }
+    }
+    const failedChannels =
+      execution.delivery?.channels
+        .filter((record) => record.status === "failed" && configured.includes(record.channel))
+        .map((record) => record.channel) ?? []
+    const targetChannels =
+      options.failedOnly !== false && failedChannels.length > 0 ? failedChannels : configured
+
+    const eventType: TaskEventType =
+      execution.delivery?.eventType ??
+      (execution.status === "completed"
+        ? "complete"
+        : execution.terminalReason === "needs-approval"
+          ? "needs-approval"
+          : execution.terminalReason === "auto-paused"
+            ? "auto-paused"
+            : "error")
+
+    const summary = await deliverTaskNotification(task, execution, eventType, {
+      channels: targetChannels,
+    })
+    if (!home.isActive()) {
+      return { ok: false, reason: "not-found" }
+    }
+    const merged = mergeDeliverySummary(execution.delivery, summary, true)
+    const updated: TaskExecution = {
+      ...execution,
+      delivery: merged,
+      logs: [
+        ...execution.logs,
+        this.createLog(
+          merged.status === "delivered" ? "info" : "warn",
+          `Resent notification (${targetChannels.join(", ")}): ${merged.status}`
+        ),
+      ],
+    }
+    await home.updateExecution(updated)
+    publishExecutionEvent(task, updated)
+
+    if (merged.status === "delivered") {
+      return { ok: true, delivery: merged }
+    }
+    const firstError = merged.channels.find((c) => c.status === "failed")?.error
+    return {
+      ok: false,
+      reason: "delivery-failed",
+      delivery: merged,
+      ...(firstError ? { error: firstError } : {}),
+    }
+  }
+
+  /**
    * Get task executions
    */
   async getTaskExecutions(taskId: string, limit: number = 50): Promise<TaskExecution[]> {
@@ -3948,15 +4048,21 @@ class TaskSchedulerImpl {
       )
       if (!atHome()) return execution
 
-      // Notify completion
+      // Notify completion and persist delivery ledger separately from execution outcome.
       if (result.success && task.notification.onComplete) {
-        await this.settleQuietly(execution, "send the completion notification", () =>
-          notifyTaskEvent(task, execution, "complete")
-        )
+        await this.settleQuietly(execution, "send the completion notification", async () => {
+          await notifyTaskEvent(task, execution, "complete")
+          if (execution.delivery && atHome()) {
+            await db.updateExecution(execution)
+          }
+        })
       } else if (!result.success && task.notification.onError) {
-        await this.settleQuietly(execution, "send the failure notification", () =>
-          notifyTaskEvent(task, execution, needsApproval ? "needs-approval" : "error")
-        )
+        await this.settleQuietly(execution, "send the failure notification", async () => {
+          await notifyTaskEvent(task, execution, needsApproval ? "needs-approval" : "error")
+          if (execution.delivery && atHome()) {
+            await db.updateExecution(execution)
+          }
+        })
       }
       if (!atHome()) return execution
 
@@ -4043,9 +4149,12 @@ class TaskSchedulerImpl {
 
       // Notify error. A failure to send it must not cost the run its retry.
       if (task.notification.onError) {
-        await this.settleQuietly(execution, "send the failure notification", () =>
-          notifyTaskEvent(task, execution, "error")
-        )
+        await this.settleQuietly(execution, "send the failure notification", async () => {
+          await notifyTaskEvent(task, execution, "error")
+          if (execution.delivery && atHome()) {
+            await db.updateExecution(execution)
+          }
+        })
       }
       if (!atHome()) return execution
 

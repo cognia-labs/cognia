@@ -183,6 +183,43 @@
   "clearSearch": "Clear search",
   "clearSelection": "Clear selection",
   "cloneFailed": "Could not duplicate this task",
+  "delivery": {
+    "attempts": "{count} attempt(s)",
+    "channelStatuses": {
+      "delivered": "Delivered",
+      "failed": "Failed",
+      "skipped": "Skipped"
+    },
+    "channels": {
+      "desktop": "Desktop",
+      "im": "IM",
+      "none": "None",
+      "toast": "Toast",
+      "webhook": "Webhook"
+    },
+    "reasons": {
+      "im-target-missing": "No IM conversation configured",
+      "notifications-disabled": "Notifications disabled",
+      "routine-maintenance": "Suppressed for routine maintenance",
+      "unchanged": "Suppressed: monitored result unchanged",
+      "webhook-url-missing": "Webhook URL is not configured"
+    },
+    "resend": "Resend notification",
+    "resendCount": "Resend attempts",
+    "resendFailed": "Notification resend failed",
+    "resendFailedWith": "Notification resend failed: {error}",
+    "resendNoChannels": "No notification channels are configured for this task",
+    "resendRemoteUnsupported": "Resending notifications on a paired host is not supported yet",
+    "resendSuccess": "Notification resent",
+    "resending": "Resending...",
+    "sectionTitle": "Notification Delivery",
+    "statuses": {
+      "delivered": "Delivered",
+      "failed": "Delivery failed",
+      "partial": "Partial delivery",
+      "skipped": "Delivery skipped"
+    }
+  },
   "cloneSuccess": "Duplicated as “{name}”",
   "cloneTask": "Clone Task",
   "close": "Close",
@@ -1260,6 +1297,8 @@
       "autoPaused": "{name} paused itself after {count} consecutive failures",
       "awaitingConfirmation": "{count, plural, one {# system task is waiting for your confirmation} other {# system tasks are waiting for your confirmation}}",
       "consecutiveFailures": "{name} has failed {count} times in a row",
+      "deliveryFailed": "{name} ran, but notification delivery failed",
+      "deliveryFailedWith": "{name} ran, but notification delivery failed: {error}",
       "hostSuspended": "This device's schedule is suspended while a paired host runs it",
       "lastRunFailed": "{name} failed its last run",
       "lastRunFailedWith": "{name} failed its last run: {error}",
@@ -1287,6 +1326,8 @@
     "row": {
       "autoPaused": "Paused itself after {count} failures",
       "consecutiveFailures": "{count} failures in a row",
+      "deliveryFailed": "Notification delivery failed",
+      "deliveryFailedWith": "Delivery failed: {error}",
       "lastRunFailed": "Last run failed",
       "lastRunFailedWith": "Last run failed: {error}",
       "missedRuns": "Missed {count} scheduled run(s)",

@@ -14,6 +14,7 @@ import { resolveTaskWorkspace } from "./task-workspace-binding"
 import {
   getTaskScheduler,
   type CancelExecutionOutcome,
+  type ResendNotificationOutcome,
   type UpdateTaskOptions,
 } from "./task-scheduler"
 
@@ -64,6 +65,11 @@ export interface SchedulerDataSource {
    * at all yet, and saying so is different from saying the run had finished.
    */
   cancelExecution(executionId: string): Promise<CancelExecutionOutcome>
+  /** Resend notification(s) for an already-settled execution without re-running it. */
+  resendExecutionNotification(
+    executionId: string,
+    options?: { failedOnly?: boolean }
+  ): Promise<ResendNotificationOutcome>
 }
 
 class LocalSchedulerDataSource implements SchedulerDataSource {
@@ -156,6 +162,10 @@ class LocalSchedulerDataSource implements SchedulerDataSource {
 
   cancelExecution(executionId: string) {
     return getTaskScheduler().cancelExecution(executionId)
+  }
+
+  resendExecutionNotification(executionId: string, options?: { failedOnly?: boolean }) {
+    return getTaskScheduler().resendExecutionNotification(executionId, options)
   }
 }
 
@@ -368,6 +378,23 @@ class RemoteSchedulerDataSource implements SchedulerDataSource {
       // this, not that their run had finished or that the network failed.
       if (isUnknownCommandError(error)) {
         return { cancelled: false, reason: "unsupported-on-remote" }
+      }
+      throw error
+    }
+  }
+
+  async resendExecutionNotification(
+    executionId: string,
+    options?: { failedOnly?: boolean }
+  ): Promise<ResendNotificationOutcome> {
+    try {
+      return await transport.call<ResendNotificationOutcome>("scheduled_task_resend_notification", {
+        runId: executionId,
+        failedOnly: options?.failedOnly,
+      })
+    } catch (error) {
+      if (isUnknownCommandError(error)) {
+        return { ok: false, reason: "unsupported-on-remote" }
       }
       throw error
     }
