@@ -9,7 +9,7 @@ Delivers a local issue end to end on the desktop (ADR-0264, slice one):
 5. **Verify**: the worktree is captured as a changeset, reviewed and checked at its head. Failures go back to the engine with the findings, up to the configured number of attempts, then to a person.
 6. **Pull request**: the verified head is published; the pull request's head always equals the checked head.
 7. **Acceptance**: a person accepts the pull request (or sends it back). With the `merged` profile, a person also merges it.
-8. **Completion**: the acceptance satisfies the issue's completion hold, the root's obligation closes with the receipt, and the issue moves to Done.
+8. **Completion**: the acceptance satisfies the issue's completion hold, the issue moves to Done, and the receipt closes the root's obligation. Each step is the Host's confirmed answer: a refused acceptance is asked again, an issue that does not move is asked of a person, and a stop during completion ends the delivery as stopped. An acceptance counts only for the head it named; when the change moves on, it is asked again at the new head.
 
 Every decision is asked on the delivery's root and answered by a person: from the Deliveries view or the issue's panel (the Answer button opens the Host's own dialog), or from the run in the Runs view. The answer is approve, request changes (saying what to change) or reject. An unanswered decision becomes overdue; it is never answered for anyone. Pausing or stopping the root in the Runs view pauses or stops the delivery.
 

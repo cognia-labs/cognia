@@ -6,6 +6,7 @@
  * imported by the plugin entry.
  */
 import type {
+  BotDeliveryStatus,
   BotRunContextV1,
   PluginChangeset,
   PluginContext,
@@ -106,7 +107,15 @@ export function createFakeHost(options: { config?: Record<string, unknown> } = {
   const runs = new Map<string, PluginIssueRun>()
   const holds = new Map<string, { rootId: string; profile: string; accepted?: string }>()
   const changesets = new Map<string, PluginChangeset>()
-  const enqueued: Array<{ triggerId: string; eventId: string; payload: unknown }> = []
+  const enqueued: Array<{
+    triggerId: string
+    eventId: string
+    payload: unknown
+    type?: string
+    resource?: { kind: string; id: string }
+  }> = []
+  /** Queue state per enqueued event id; `pending` until a test settles it. */
+  const queueStatus = new Map<string, BotDeliveryStatus>()
   const botRuns = new Map<string, string>()
   const calls: string[] = []
   let head = "head-1"
@@ -164,7 +173,7 @@ export function createFakeHost(options: { config?: Record<string, unknown> } = {
     },
     holdCompletion: async (ref: string, input: { rootId: string; profile: string }) => {
       const hold = holds.get(ref)
-      if (hold && hold.rootId !== input.rootId) return "hold-exists" as const
+      if (hold) return hold.rootId === input.rootId ? ("held" as const) : ("hold-exists" as const)
       holds.set(ref, { rootId: input.rootId, profile: input.profile })
       return "held" as const
     },
@@ -299,6 +308,19 @@ export function createFakeHost(options: { config?: Record<string, unknown> } = {
           throw new Error("A different question under the same request key")
         }
         return { outcome: "exists" as const, decision: { ...existing } }
+      }
+      // As the Host does: a newer question about the same subject retires the
+      // pending one about an older revision.
+      for (const older of decisions.values()) {
+        if (
+          older.rootId === input.rootId &&
+          older.status === "pending" &&
+          older.subject.kind === input.subject.kind &&
+          older.subject.id === input.subject.id &&
+          older.subjectRevision !== input.subjectRevision
+        ) {
+          older.status = "expired"
+        }
       }
       const decision: PluginDeliveryDecision = {
         id: `dd-${decisions.size + 1}`,
@@ -482,9 +504,41 @@ export function createFakeHost(options: { config?: Record<string, unknown> } = {
         _runId: string,
         input: { triggerId: string; eventId: string; payload: unknown }
       ) => {
-        if (!enqueued.some((entry) => entry.eventId === input.eventId)) enqueued.push(input)
+        // One record per event id, whatever became of it: the Host's dedupe.
+        if (!enqueued.some((entry) => entry.eventId === input.eventId)) {
+          enqueued.push(input)
+          queueStatus.set(input.eventId, "pending")
+        }
         return { deliveryId: `bd-${input.eventId}` }
       },
+      listDeliveries: async (
+        _runId: string,
+        query: {
+          resourceId?: string
+          triggerId?: string
+          status?: BotDeliveryStatus[]
+          limit?: number
+        } = {}
+      ) =>
+        [...enqueued]
+          .reverse()
+          .filter(
+            (entry) =>
+              (!query.resourceId || entry.resource?.id === query.resourceId) &&
+              (!query.triggerId || entry.triggerId === query.triggerId) &&
+              (!query.status || query.status.includes(queueStatus.get(entry.eventId)!))
+          )
+          .slice(0, query.limit ?? 50)
+          .map((entry) => ({
+            id: `bd-${entry.eventId}`,
+            eventId: `bev_bot_${entry.eventId}`,
+            triggerId: entry.triggerId,
+            type: entry.type ?? "",
+            status: queueStatus.get(entry.eventId)!,
+            ...(entry.resource ? { resource: entry.resource } : {}),
+            receivedAt: clock,
+            attempts: 0,
+          })),
       getRunResult: async (_runId: string, input: { runId: string }) => {
         const status = botRuns.get(input.runId)
         return status ? { status } : null
@@ -572,6 +626,8 @@ export function createFakeHost(options: { config?: Record<string, unknown> } = {
   ): PluginDeliveryDecision {
     const found = [...decisions.values()].find((entry) => entry.requestKey === requestKey)
     if (!found) throw new Error(`No decision ${requestKey}`)
+    // The Host's gate refuses an answer to a question that is no longer pending.
+    if (found.status !== "pending") throw new Error(`Decision ${requestKey} is ${found.status}`)
     found.status = outcome === "approve" ? "approved" : "denied"
     found.outcome = { outcome, ...(text ? { text } : {}), at: clock, notified: true }
     return found
@@ -592,6 +648,10 @@ export function createFakeHost(options: { config?: Record<string, unknown> } = {
     holds,
     changesets,
     enqueued,
+    /** Settle a queued advance, as the Host's queue would after running it. */
+    settleQueued: (eventId: string, status: BotDeliveryStatus) => {
+      queueStatus.set(eventId, status)
+    },
     botRuns,
     calls,
     briefs,

@@ -42,7 +42,8 @@ export type DeliveryWait =
   | { kind: "decision"; decisionKind: DecisionKind; requestKey: string; since: number }
   | { kind: "run"; issueRunId: string; since: number }
   /** The root is paused, or the issue already has another run going. */
-  | { kind: "control"; reason: "paused" | "run-active" | "team-busy"; since: number }
+  /** `settling`: closing the root's obligation kept racing; the watch tries again. */
+  | { kind: "control"; reason: "paused" | "run-active" | "team-busy" | "settling"; since: number }
   | { kind: "project-paused"; issueProjectId: string; since: number }
   /** The outbound policy holds the publish, or GitHub reported another head: publish again. */
   | { kind: "publish-retry"; reason: "held" | "head_mismatch"; since: number }

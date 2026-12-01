@@ -10,6 +10,7 @@
  */
 import type {
   PluginChangeset,
+  PluginExecutionRoot,
   PluginChangesetEligibilityGap,
   PluginIssueRunRefusalReason,
 } from "@cognia/plugin-sdk"
@@ -67,7 +68,10 @@ async function unanswered(
       requestKey: result.requestKey,
     })
   }
-  if (result.answer.outcome === "superseded") return proceed(env, consumedAsk(delivery, kind))
+  if (result.answer.outcome === "superseded") {
+    await record(env, delivery, "superseded", result.requestKey, { kind })
+    return proceed(env, consumedAsk(delivery, kind))
+  }
   return null
 }
 
@@ -499,14 +503,20 @@ const publish: Stage = async (env, delivery) => {
   }
   if (delivery.publishApproval && !changeset.approval) {
     const head = changeset.headSha
-    const result = await awaitDecision(env, delivery, "acceptance", () => ({
-      subject: { kind: "changeset", id: changeset.id },
-      subjectRevision: head,
-      title: translate(env, "decision.publish.title", {
-        identifier: delivery.issueIdentifier,
-        head: head.slice(0, 12),
+    const result = await awaitDecision(
+      env,
+      delivery,
+      "acceptance",
+      () => ({
+        subject: { kind: "changeset", id: changeset.id },
+        subjectRevision: head,
+        title: translate(env, "decision.publish.title", {
+          identifier: delivery.issueIdentifier,
+          head: head.slice(0, 12),
+        }),
       }),
-    }))
+      { revisionBound: true }
+    )
     const pending = await unanswered(env, delivery, result, "acceptance")
     if (pending || result.status !== "answered") return pending ?? proceed(env, delivery)
     const answer = result.answer
@@ -617,14 +627,20 @@ const accept: Stage = async (env, delivery) => {
     return waitFor(env, delivery, { kind: "merge", changesetId: changeset.id })
   }
 
-  const result = await awaitDecision(env, delivery, "acceptance", () => ({
-    subject: { kind: "changeset", id: changeset.id },
-    subjectRevision: changeset.headSha,
-    title: translate(env, "decision.acceptance.title", {
-      identifier: delivery.issueIdentifier,
-      url: pullRequest.url,
+  const result = await awaitDecision(
+    env,
+    delivery,
+    "acceptance",
+    () => ({
+      subject: { kind: "changeset", id: changeset.id },
+      subjectRevision: changeset.headSha,
+      title: translate(env, "decision.acceptance.title", {
+        identifier: delivery.issueIdentifier,
+        url: pullRequest.url,
+      }),
     }),
-  }))
+    { revisionBound: true }
+  )
   const pending = await unanswered(env, delivery, result, "acceptance")
   if (pending || result.status !== "answered") return pending ?? proceed(env, delivery)
   const answer = result.answer
@@ -659,37 +675,113 @@ const accept: Stage = async (env, delivery) => {
 
 // ── Completion ──────────────────────────────────────────────────────────────
 
+/**
+ * The root settled because this delivery closed its obligation with its own
+ * receipt: a run that died after that write still has to end the delivery,
+ * so the completion stage runs instead of ending it as stopped.
+ */
+export function closedByThisDelivery(delivery: Delivery, root: PluginExecutionRoot): boolean {
+  const closed = root.completionObligation?.closed
+  return (
+    delivery.stage === "complete" &&
+    closed !== undefined &&
+    closed.kind === delivery.receipt?.kind &&
+    closed.ref === delivery.receipt.ref
+  )
+}
+
+/** Tries at closing the obligation in one pass before the watch retries it. */
+const CLOSE_TRIES = 3
+
+/**
+ * Completion, in the order that keeps every step answerable: the acceptance
+ * satisfies the issue's hold, the issue moves to Done, and only then does the
+ * receipt close the root's obligation, which settles the root. Each step is
+ * confirmed by the Host before the next; a step the Host refuses keeps the
+ * delivery open (asking a person while the root can still ask), and a person
+ * stopping the root meanwhile ends it as stopped. The delivery is Completed
+ * only once the obligation is closed.
+ */
 const complete: Stage = async (env, delivery) => {
   const { ctx } = env
   const receipt = delivery.receipt
-  if (!receipt || !delivery.acceptance) return proceed(env, delivery, { stage: "accept" })
-  const accepted = await ctx.issues.acceptCompletion(delivery.issueId, {
-    rootId: delivery.rootId,
-    decisionId: delivery.acceptance.decisionId,
-  })
-  await record(env, delivery, "hold-accepted", delivery.acceptance.decisionId, {
-    outcome: accepted.outcome,
-    ...(accepted.outcome === "refused" ? { reason: accepted.reason } : {}),
-  })
-  for (let tries = 0; tries < 3; tries++) {
-    const root = await ctx.executionRoots.get(delivery.rootId)
-    if (!root || ROOT_TERMINAL.has(root.status)) break
+  const acceptance = delivery.acceptance
+  if (!receipt || !acceptance) return proceed(env, delivery, { stage: "accept" })
+  const root = await ctx.executionRoots.get(delivery.rootId)
+  if (root && closedByThisDelivery(delivery, root)) {
+    return endDelivery(env, delivery, "completed", receipt.kind)
+  }
+
+  const issue = await ctx.issues.get(delivery.issueId)
+  if (!issue) return endDelivery(env, delivery, "stopped", "issue-missing")
+  if (issue.status !== "done") {
+    if (issue.statusCategory === "completed" || issue.statusCategory === "canceled") {
+      return endDelivery(env, delivery, "stopped", "issue-finished")
+    }
+    // The hold the acceptance satisfies, placed again if it went missing.
+    const held = await ctx.issues.holdCompletion(delivery.issueId, {
+      rootId: delivery.rootId,
+      profile: delivery.profile,
+    })
+    if (held === "hold-exists") {
+      return recover(env, delivery, "hold-exists", "", (next) => proceed(env, next))
+    }
+    const accepted = await ctx.issues.acceptCompletion(delivery.issueId, {
+      rootId: delivery.rootId,
+      decisionId: acceptance.decisionId,
+    })
+    await record(env, delivery, "hold-accepted", acceptance.decisionId, {
+      outcome: accepted.outcome,
+      ...(accepted.outcome === "refused" ? { reason: accepted.reason } : {}),
+    })
+    if (accepted.outcome === "refused") {
+      // The Host does not count this answer as this root's acceptance: ask again.
+      await record(env, delivery, "acceptance-void", acceptance.decisionId)
+      return proceed(env, delivery, { stage: "accept", acceptance: undefined, receipt: undefined })
+    }
+    const moved = await ctx.issues.update(delivery.issueId, { status: "done" })
+    if (moved.applied === 0) {
+      await record(env, delivery, "issue-not-completed", issue.status)
+      return recover(env, delivery, "issue-not-completed", issue.status, (next) =>
+        proceed(env, next)
+      )
+    }
+  }
+
+  for (let tries = 0; tries < CLOSE_TRIES; tries++) {
+    const current = await ctx.executionRoots.get(delivery.rootId)
+    if (!current) return endDelivery(env, delivery, "stopped", "root-missing")
+    if (closedByThisDelivery(delivery, current)) {
+      return endDelivery(env, delivery, "completed", receipt.kind)
+    }
+    // A person stopped the root while it settled: the stop wins.
+    if (ROOT_TERMINAL.has(current.status)) {
+      return endDelivery(env, delivery, "stopped", `root-${current.status}`)
+    }
     const closed = await ctx.executionRoots.closeObligation({
       rootId: delivery.rootId,
       receipt,
-      expectedRevision: root.revision,
+      expectedRevision: current.revision,
     })
-    if (closed.outcome !== "stale") {
-      await record(env, delivery, "obligation", closed.outcome, { receipt: receipt.kind })
-      break
+    if (closed.outcome === "stale") continue
+    await record(env, delivery, "obligation", closed.outcome, { receipt: receipt.kind })
+    if (closed.outcome === "closed" || closed.outcome === "already-closed") {
+      return endDelivery(env, delivery, "completed", receipt.kind)
     }
+    if (closed.outcome === "no-obligation") {
+      return endDelivery(env, delivery, "failed", "obligation-missing")
+    }
+    // `settled`: the root ended before the close; the next read says how.
   }
-  const issue = await ctx.issues.get(delivery.issueId)
-  if (issue && issue.status !== "done") {
-    const moved = await ctx.issues.update(delivery.issueId, { status: "done" })
-    if (moved.applied === 0) await record(env, delivery, "issue-not-completed", issue.status)
+  const settledNow = await ctx.executionRoots.get(delivery.rootId)
+  if (settledNow && closedByThisDelivery(delivery, settledNow)) {
+    return endDelivery(env, delivery, "completed", receipt.kind)
   }
-  return endDelivery(env, delivery, "completed", receipt.kind)
+  if (!settledNow || ROOT_TERMINAL.has(settledNow.status)) {
+    return endDelivery(env, delivery, "stopped", `root-${settledNow?.status ?? "missing"}`)
+  }
+  // The root kept moving under every try: the watch tries again.
+  return waitFor(env, delivery, { kind: "control", reason: "settling" })
 }
 
 export const STAGES: Record<DeliveryStage, Stage> = {

@@ -9,7 +9,9 @@
  * A question is asked once, under the delivery's current key for its kind:
  * a later pass reads it back instead of asking again, so a question stays the
  * one the person was shown even when the facts behind it change meanwhile
- * (the person answers it; the stage then looks again). Taking an answer bumps
+ * (the person answers it; the stage then looks again). A question whose
+ * answer authorizes one revision of its subject (a head to accept) is the
+ * exception: once the subject moves on, it is asked again at the new one. Taking an answer bumps
  * the kind's counter in the same write as the answer's effect, so a replayed
  * run never asks twice nor takes one answer twice.
  *
@@ -60,22 +62,45 @@ export type DecisionResult =
   /** The root has ended; nothing waits on a decision any more. */
   | { status: "root-ended" }
 
+export interface AwaitDecisionOptions {
+  /**
+   * The answer authorizes one revision of the subject (a head a person
+   * accepts): an open question about another revision answers nothing now,
+   * so it reads as superseded and the stage asks again at the current one.
+   * The Host then retires the older question, so nobody can still answer it.
+   */
+  revisionBound?: boolean
+}
+
 /**
  * The open question of this kind, asked now when it has not been: `ask`
- * builds it only then. Answers at once when it is already settled, otherwise
- * waits a bounded time for the answer.
+ * builds it only then (and, for a revision-bound question, to compare the
+ * revision). Answers at once when it is already settled, otherwise waits a
+ * bounded time for the answer.
  */
 export async function awaitDecision(
   env: DeliveryEnv,
   delivery: Delivery,
   kind: DecisionKind,
-  ask: () => DecisionAsk | Promise<DecisionAsk>
+  ask: () => DecisionAsk | Promise<DecisionAsk>,
+  options: AwaitDecisionOptions = {}
 ): Promise<DecisionResult> {
   const { ctx, run } = env
   const requestKey = openDecisionKey(delivery, kind)
   let decision = await ctx.deliveryDecisions.get(delivery.rootId, requestKey)
+  let current: DecisionAsk | undefined
+  if (decision && options.revisionBound) {
+    current = await ask()
+    if (
+      decision.subject.kind !== current.subject.kind ||
+      decision.subject.id !== current.subject.id ||
+      decision.subjectRevision !== current.subjectRevision
+    ) {
+      return { status: "answered", answer: { outcome: "superseded", decision }, requestKey }
+    }
+  }
   if (!decision) {
-    const question = await ask()
+    const question = current ?? (await ask())
     const requested = await ctx.deliveryDecisions.request({
       rootId: delivery.rootId,
       requestKey,

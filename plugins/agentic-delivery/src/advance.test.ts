@@ -584,3 +584,147 @@ describe("crashes (A04)", () => {
     )
   })
 })
+
+describe("an acceptance is about one head (audit A01)", () => {
+  /** Waiting for acceptance at head-1, then the worktree moves to head-2. */
+  async function movedUnderTheQuestion(host: FakeHost) {
+    const waiting = await toAcceptance(host)
+    const asked = host.pending().find((decision) => decision.kind === "acceptance")!
+    host.setHead("head-2")
+    await host.context.changesets.capture({
+      rootId: waiting.rootId,
+      title: "a newer change",
+      changesetId: "cs-1",
+    })
+    return { waiting, asked }
+  }
+
+  it("asks again at the new head, and the old question can no longer be answered", async () => {
+    const host = createFakeHost()
+    const { waiting, asked } = await movedUnderTheQuestion(host)
+    const { delivery } = await pass(host, waiting, "a1")
+
+    expect(host.changesets.get("cs-1")!.pullRequest?.headSha).toBe("head-2")
+    expect(host.decisions.get(`${waiting.rootId}::${asked.requestKey}`)!.status).toBe("expired")
+    const current = host.pending()
+    expect(current).toHaveLength(1)
+    expect(current[0]).toMatchObject({ kind: "acceptance", subjectRevision: "head-2" })
+    expect(delivery.wait).toMatchObject({ kind: "decision", requestKey: current[0]!.requestKey })
+    // A rejection meant for head-1 cannot reach head-2.
+    expect(() => host.answer(asked.requestKey, "reject")).toThrow(/expired/)
+    expect(host.changesets.get("cs-1")!.state).not.toBe("abandoned")
+
+    host.answer(current[0]!.requestKey, "approve")
+    const { delivery: done } = await pass(host, waiting, "a2")
+    expect(done).toMatchObject({ status: "completed", acceptance: { headSha: "head-2" } })
+    expect(host.roots.get(waiting.rootId)!.completionObligation?.closed).toMatchObject({
+      ref: current[0]!.id,
+    })
+  })
+
+  it("takes no approval given at the old head as the new head's acceptance", async () => {
+    const host = createFakeHost()
+    const waiting = await toAcceptance(host)
+    const asked = host.pending().find((decision) => decision.kind === "acceptance")!
+    // The person approved head-1; the head moved before the delivery read it.
+    host.answer(asked.requestKey, "approve")
+    host.setHead("head-2")
+    await host.context.changesets.capture({
+      rootId: waiting.rootId,
+      title: "t",
+      changesetId: "cs-1",
+    })
+    const { delivery } = await pass(host, waiting, "a1")
+
+    expect(delivery).toMatchObject({ status: "waiting", stage: "accept" })
+    expect(delivery.acceptance).toBeUndefined()
+    expect(host.pending()).toEqual([
+      expect.objectContaining({ kind: "acceptance", subjectRevision: "head-2" }),
+    ])
+    expect(host.issues.get("issue-1")!.status).not.toBe("done")
+    expect(host.roots.get(waiting.rootId)!.completionObligation?.closed).toBeUndefined()
+    expect((await host.store.events(waiting.id)).some((event) => event.kind === "superseded")).toBe(
+      true
+    )
+  })
+})
+
+describe("completion is what the Host confirmed (audit A02)", () => {
+  async function accepted(host: FakeHost) {
+    const waiting = await toAcceptance(host)
+    host.answer(keyOf(host, "acceptance"), "approve")
+    return waiting
+  }
+
+  it("asks again when the Host does not count the acceptance, and completes nothing", async () => {
+    const host = createFakeHost()
+    const waiting = await accepted(host)
+    const real = host.context.issues.acceptCompletion
+    host.context.issues.acceptCompletion = async () =>
+      ({ outcome: "refused", reason: "not_accepted" }) as never
+    const { delivery } = await pass(host, waiting, "c1")
+
+    expect(delivery).toMatchObject({ status: "waiting", stage: "accept" })
+    expect(delivery.acceptance).toBeUndefined()
+    expect(host.issues.get("issue-1")!.status).not.toBe("done")
+    expect(host.roots.get(waiting.rootId)).toMatchObject({ status: "running" })
+    expect(host.pending()).toEqual([expect.objectContaining({ kind: "acceptance" })])
+
+    host.context.issues.acceptCompletion = real
+    host.answer(keyOf(host, "acceptance"), "approve")
+    expect((await pass(host, waiting, "c2")).delivery.status).toBe("completed")
+  })
+
+  it("asks a person when the issue does not move to Done, with the root still open", async () => {
+    const host = createFakeHost()
+    const waiting = await accepted(host)
+    const real = host.context.issues.update
+    host.context.issues.update = async () => ({ applied: 0, skipped: 1, failed: 0 })
+    const { delivery } = await pass(host, waiting, "c1")
+
+    expect(delivery).toMatchObject({ status: "waiting", stage: "complete" })
+    expect(host.pending()).toEqual([expect.objectContaining({ kind: "recovery" })])
+    expect(host.roots.get(waiting.rootId)!.completionObligation?.closed).toBeUndefined()
+
+    host.context.issues.update = real
+    host.answer(keyOf(host, "recovery"), "approve")
+    const { delivery: done } = await pass(host, waiting, "c2")
+    expect(done.status).toBe("completed")
+    expect(host.issues.get("issue-1")!.status).toBe("done")
+  })
+
+  it("waits and tries again when closing the obligation keeps racing", async () => {
+    const host = createFakeHost()
+    const waiting = await accepted(host)
+    const real = host.context.executionRoots.closeObligation
+    host.context.executionRoots.closeObligation = async () =>
+      ({ outcome: "stale", currentRevision: 9 }) as never
+    const { delivery } = await pass(host, waiting, "c1")
+
+    expect(delivery).toMatchObject({
+      status: "waiting",
+      stage: "complete",
+      wait: { kind: "control", reason: "settling" },
+    })
+    expect(host.roots.get(waiting.rootId)!.completionObligation?.closed).toBeUndefined()
+
+    host.context.executionRoots.closeObligation = real
+    expect((await pass(host, waiting, "c2")).delivery.status).toBe("completed")
+  })
+
+  it("ends as stopped when a person stops the root while it settles", async () => {
+    const host = createFakeHost()
+    const waiting = await accepted(host)
+    const real = host.context.issues.update
+    // The person presses Stop right after the issue moved.
+    host.context.issues.update = async (ref: string, patch: { status?: string }) => {
+      const moved = await real(ref, patch)
+      host.roots.get(waiting.rootId)!.status = "cancelled"
+      return moved
+    }
+    const { delivery } = await pass(host, waiting, "c1")
+
+    expect(delivery).toMatchObject({ status: "stopped", outcome: { reason: "root-cancelled" } })
+    expect(host.roots.get(waiting.rootId)!.completionObligation?.closed).toBeUndefined()
+  })
+})

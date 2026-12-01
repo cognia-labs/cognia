@@ -10,12 +10,10 @@
  * late wake-up off a delivery another live run holds (a run parked on a
  * decision still holds it).
  */
-import type { PluginExecutionRoot } from "@cognia/plugin-sdk"
-
 import type { DeliveryEnv } from "./env"
 import { endDelivery, record, save, waitFor } from "./ops"
 import { isTerminalDelivery, type Delivery, type DeliveryStatus } from "./records"
-import { ROOT_TERMINAL, STAGES } from "./stages"
+import { closedByThisDelivery, ROOT_TERMINAL, STAGES } from "./stages"
 import type { DeliveryStage } from "./template"
 
 /** Stages one pass takes at most; a loop past this is a bug, not progress. */
@@ -27,23 +25,6 @@ export interface AdvanceSummary {
   status?: DeliveryStatus
   stage?: DeliveryStage
   waitingOn?: string
-}
-
-/**
- * The root settled because this delivery closed its obligation with its own
- * receipt: a run that died after that write still has the issue to move to
- * Done, so the completion stage runs instead of ending the delivery as
- * stopped.
- */
-function closedByThisDelivery(delivery: Delivery, root: PluginExecutionRoot): boolean {
-  const closed = root.completionObligation?.closed
-  return (
-    delivery.stage === "complete" &&
-    root.status === "completed" &&
-    closed !== undefined &&
-    closed.kind === delivery.receipt?.kind &&
-    closed.ref === delivery.receipt.ref
-  )
 }
 
 /** Take the lease unless another live run holds it. */

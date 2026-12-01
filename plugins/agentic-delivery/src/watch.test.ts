@@ -2,7 +2,7 @@ import { advanceDelivery } from "./advance"
 import { createFakeHost, type FakeHost } from "./delivery.test-helpers"
 import { startDelivery } from "./intake"
 import type { Delivery } from "./records"
-import { STALL_MS, enqueueAdvance, wakeReason, watchDeliveries } from "./watch"
+import { REQUEUE_INTERVALS, STALL_MS, enqueueAdvance, wakeReason, watchDeliveries } from "./watch"
 
 async function waitingOnPlan(host: FakeHost) {
   const start = await startDelivery(host.env(host.botRun("r1").run), { issue: "MERC-12" })
@@ -17,6 +17,13 @@ function watcher(host: FakeHost) {
   return host.env(host.botRun("watch").run)
 }
 
+/** The requeue window the watch names its event ids with now. */
+function windowOf(host: FakeHost): number {
+  return Math.floor(
+    host.env(host.botRun("clock").run).now() / (host.config.watchIntervalMs * REQUEUE_INTERVALS)
+  )
+}
+
 it("wakes a delivery once its decision is answered, once per answer", async () => {
   const host = createFakeHost()
   const delivery = await waitingOnPlan(host)
@@ -29,7 +36,7 @@ it("wakes a delivery once its decision is answered, once per answer", async () =
   expect(host.enqueued).toEqual([
     {
       triggerId: "advance",
-      eventId: `advance:${delivery.id}:decision:${delivery.id}:plan:1:approved`,
+      eventId: `advance:${delivery.id}:decision:${delivery.id}:plan:1:approved:${windowOf(host)}`,
       type: "agentic-delivery.advance",
       payload: { delivery: delivery.id },
       resource: { kind: "delivery", id: delivery.id },
@@ -118,7 +125,7 @@ it("ignores ended deliveries and keeps going past one it cannot read", async () 
     return original(id)
   }
   const summary = await watchDeliveries(env)
-  expect(summary).toEqual({ open: 2, woken: [delivery.id], failed: ["broken"] })
+  expect(summary).toEqual({ open: 2, woken: [delivery.id], deferred: [], failed: ["broken"] })
   expect(env.run.log).toHaveBeenCalledWith(
     "warn",
     "Could not look at a delivery",
@@ -133,4 +140,43 @@ it("keys a wake-up by its reason", async () => {
   await enqueueAdvance(env, { id: "d:1" }, "x")
   await enqueueAdvance(env, { id: "d:1" }, "y")
   expect(host.enqueued.map((entry) => entry.eventId)).toEqual(["advance:d:1:x", "advance:d:1:y"])
+})
+
+describe("a change no advance took (audit A03)", () => {
+  it("queues nothing more while an advance for the delivery waits to run", async () => {
+    const host = createFakeHost()
+    const delivery = await waitingOnPlan(host)
+    host.answer(`${delivery.id}:plan:1`, "approve")
+    const env = watcher(host)
+    expect((await watchDeliveries(env)).woken).toEqual([delivery.id])
+    host.tick(host.config.watchIntervalMs * REQUEUE_INTERVALS)
+    // Still pending in the queue: a later window adds nothing.
+    expect(await watchDeliveries(env)).toMatchObject({ woken: [], deferred: [] })
+    expect(host.enqueued).toHaveLength(1)
+  })
+
+  it("does not call a dead-lettered change woken, and queues it again in the next window", async () => {
+    const host = createFakeHost()
+    const delivery = await waitingOnPlan(host)
+    host.answer(`${delivery.id}:plan:1`, "approve")
+    const env = watcher(host)
+    await watchDeliveries(env)
+    const [first] = host.enqueued
+    // The advance gave up without moving the delivery.
+    host.settleQueued(first!.eventId, "deadletter")
+    expect(await watchDeliveries(env)).toMatchObject({ woken: [], deferred: [delivery.id] })
+    expect(env.run.log).toHaveBeenCalledWith(
+      "warn",
+      "An advance gave up before taking a change; queued again later",
+      expect.objectContaining({ delivery: delivery.id })
+    )
+    expect(host.enqueued).toHaveLength(1)
+
+    host.tick(host.config.watchIntervalMs * REQUEUE_INTERVALS)
+    expect(await watchDeliveries(env)).toMatchObject({ woken: [delivery.id], deferred: [] })
+    expect(host.enqueued.map((entry) => entry.eventId)).toEqual([
+      first!.eventId,
+      `advance:${delivery.id}:decision:${delivery.id}:plan:1:approved:${windowOf(host)}`,
+    ])
+  })
 })

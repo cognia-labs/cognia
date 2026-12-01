@@ -8,13 +8,42 @@
  * open delivery waits on and enqueues an `advance` for those that can move.
  * The wake-up's event id names what changed, so the same change wakes a
  * delivery once, and a later change wakes it again.
+ *
+ * A change is queued only while no advance for the delivery is queued or
+ * running (that one takes it when it runs). An advance that gave up
+ * (dead-lettered) without taking the change leaves it unconsumed, and the
+ * queue answers a repeated event id with that dead record, so the event id
+ * also names a window of `REQUEUE_INTERVALS` watch intervals: the change is
+ * queued again in the next window, never more often than once per window.
  */
+import type { BotDeliveryStatus } from "@cognia/plugin-sdk"
+
 import { ADVANCE_EVENT_TYPE, TRIGGERS, type DeliveryEnv } from "./env"
 import { answerOf, isTerminalDelivery, type Delivery } from "./records"
 import { ROOT_TERMINAL } from "./stages"
 
 /** An active delivery with no live run on it this long has lost its run. */
 export const STALL_MS = 10 * 60_000
+
+/** Watch intervals per window in which one unconsumed change is queued once. */
+export const REQUEUE_INTERVALS = 10
+
+/** Queue states of an advance that may still run, and so take the change. */
+const IN_FLIGHT: BotDeliveryStatus[] = ["pending", "leased", "running", "parked", "failed"]
+
+/** Whether an advance for the delivery is queued or running now. */
+export async function advanceInFlight(
+  env: DeliveryEnv,
+  delivery: Pick<Delivery, "id">
+): Promise<boolean> {
+  const queued = await env.ctx.bots.listDeliveries(env.run.runId, {
+    resourceId: delivery.id,
+    triggerId: TRIGGERS.advance,
+    status: IN_FLIGHT,
+    limit: 1,
+  })
+  return queued.length > 0
+}
 
 /** Why a delivery should take its next step now; `null` to leave it. */
 export async function wakeReason(env: DeliveryEnv, delivery: Delivery): Promise<string | null> {
@@ -83,19 +112,33 @@ export async function enqueueAdvance(
 
 export interface WatchSummary {
   open: number
+  /** Deliveries an advance is now queued for. */
   woken: string[]
+  /** Deliveries with a change whose advance gave up; queued again next window. */
+  deferred: string[]
   failed: string[]
 }
 
 export async function watchDeliveries(env: DeliveryEnv): Promise<WatchSummary> {
   const open = (await env.store.list()).filter((delivery) => !isTerminalDelivery(delivery))
-  const summary: WatchSummary = { open: open.length, woken: [], failed: [] }
+  const summary: WatchSummary = { open: open.length, woken: [], deferred: [], failed: [] }
+  const window = Math.floor(env.now() / (env.config.watchIntervalMs * REQUEUE_INTERVALS))
   for (const delivery of open) {
     try {
       const reason = await wakeReason(env, delivery)
       if (!reason) continue
-      await enqueueAdvance(env, delivery, reason)
-      summary.woken.push(delivery.id)
+      if (await advanceInFlight(env, delivery)) continue
+      await enqueueAdvance(env, delivery, `${reason}:${window}`)
+      // The queue keeps one record per event id: count only what now waits to run.
+      if (await advanceInFlight(env, delivery)) {
+        summary.woken.push(delivery.id)
+      } else {
+        summary.deferred.push(delivery.id)
+        env.run.log("warn", "An advance gave up before taking a change; queued again later", {
+          delivery: delivery.id,
+          reason,
+        })
+      }
     } catch (error) {
       // One delivery the host cannot read must not stop the others.
       summary.failed.push(delivery.id)
