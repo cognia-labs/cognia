@@ -46,6 +46,9 @@ use tokio_tungstenite::{
 use webrtc::peer_connection::{RTCIceCandidateInit, RTCIceServer, RTCPeerConnectionState};
 
 use super::carrier::{DataCarrier, RelayFrame, RELAY_OUTBOUND_QUEUE};
+use cognia_companion_connectivity::signaling::relay_mux::{
+    RelayMuxChannel, RelayMuxFrame, RelayMuxHub,
+};
 
 /// Relay data pause when a `relay_quota_exceeded` refusal names no reset time.
 const RELAY_QUOTA_DEFAULT_PAUSE_MS: u64 = 15 * 60 * 1000;
@@ -313,6 +316,7 @@ struct PeerState {
     /// task's ends of the relay path (frames out to be sealed, decrypted
     /// bytes in to the dispatcher's reassembler).
     carrier: Option<Arc<DataCarrier>>,
+    relay_mux: Option<Arc<RelayMuxHub>>,
     relay_out_rx: Option<mpsc::Receiver<RelayFrame>>,
     relay_data_tx: Option<mpsc::Sender<Vec<u8>>>,
     pending_remote_ice: PendingRemoteIce,
@@ -358,6 +362,9 @@ impl PeerState {
             carrier.set_relay_open(false);
             carrier.detach_peer().await;
         }
+        if let Some(mux) = self.relay_mux.take() {
+            mux.close_all();
+        }
         self.relay_out_rx = None;
         self.relay_data_tx = None;
         if let Some(guard) = self.dispatcher.take() {
@@ -377,6 +384,8 @@ struct DataBody {
     text: Option<String>,
     #[serde(default)]
     b64: Option<String>,
+    #[serde(default)]
+    mux: Option<RelayMuxFrame>,
 }
 
 impl DataBody {
@@ -399,6 +408,7 @@ fn relay_frame_body(frame: RelayFrame) -> Value {
     match frame {
         RelayFrame::Text(bytes) => json!({ "text": String::from_utf8_lossy(&bytes) }),
         RelayFrame::Binary(bytes) => json!({ "b64": URL_SAFE_NO_PAD.encode(bytes) }),
+        RelayFrame::Mux(mux) => json!({ "mux": mux }),
     }
 }
 
@@ -1389,7 +1399,7 @@ async fn handle_relay(
                     &config.rendezvous_id,
                     *next_seq,
                     EnvelopeKind::Hello,
-                    &json!({ "deviceId": "host", "relay": true }),
+                    &json!({ "deviceId": "host", "relay": true, "relayMux": true }),
                 )?;
                 *next_seq += 1;
                 push_relay(out_tx, &config.rendezvous_id, &reply, RelayLane::Signal).await?;
@@ -1399,6 +1409,70 @@ async fn handle_relay(
             }
         }
         EnvelopeKind::Data => {
+            let parsed = serde_json::from_value::<DataBody>(body)
+                .map_err(|e| SessionError::Protocol(format!("data envelope: {e}")))?;
+            if let Some(mux_frame) = parsed.mux {
+                let Some(mux_hub) = ps.relay_mux.as_ref().cloned() else {
+                    log::warn!(
+                        "signaling::client[{}]: mux envelope before the relay lane was opened",
+                        config.device_id
+                    );
+                    return Ok(());
+                };
+                match mux_hub.handle_inbound(mux_frame) {
+                    Ok(Some(incoming)) => {
+                        let stream = incoming.stream;
+                        let device_id = config.device_id.clone();
+                        let state = Arc::clone(state);
+                        tokio::spawn(async move {
+                            let label = stream.channel.label();
+                            match stream.channel {
+                                RelayMuxChannel::Terminal | RelayMuxChannel::Rfb => {
+                                    if let Err(error) = authorize_datachannel(label, &device_id).await {
+                                        log::warn!(
+                                            "signaling::client: relay mux {label} refused: {}",
+                                            error.code
+                                        );
+                                        stream.close(Some(error.code.to_string())).await;
+                                        return;
+                                    }
+                                    match stream.channel {
+                                        RelayMuxChannel::Terminal => {
+                                            crate::ws_terminal::proxy_terminal_relay_mux(
+                                                stream, device_id, state,
+                                            )
+                                            .await;
+                                        }
+                                        RelayMuxChannel::Rfb => {
+                                            crate::ws_remote_desktop::proxy_rfb_relay_mux(
+                                                stream, device_id,
+                                            )
+                                            .await;
+                                        }
+                                        RelayMuxChannel::Worker => unreachable!(),
+                                    }
+                                }
+                                RelayMuxChannel::Worker => {
+                                    // Worker streams require explicit worker authorization;
+                                    // close cleanly until a worker dispatcher binds.
+                                    log::info!(
+                                        "signaling::client[{device_id}]: relay mux worker stream {} opened",
+                                        stream.stream_id
+                                    );
+                                }
+                            }
+                        });
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        log::warn!(
+                            "signaling::client[{}]: dropped invalid relay mux frame: {error}",
+                            config.device_id
+                        );
+                    }
+                }
+                return Ok(());
+            }
             let Some(data_tx) = ps.relay_data_tx.as_ref() else {
                 log::warn!(
                     "signaling::client[{}]: data envelope before the relay lane was opened",
@@ -1406,9 +1480,7 @@ async fn handle_relay(
                 );
                 return Ok(());
             };
-            let bytes = serde_json::from_value::<DataBody>(body)
-                .map_err(|e| SessionError::Protocol(format!("data envelope: {e}")))?
-                .into_bytes()?;
+            let bytes = parsed.into_bytes()?;
             if data_tx.send(bytes).await.is_err() {
                 log::warn!(
                     "signaling::client[{}]: dispatcher is gone; dropping relayed frame",
@@ -1674,56 +1746,108 @@ async fn handle_pairing_envelope(
                 return Ok(());
             };
             let response = if rpc.method != PAIR_HTTP_METHOD {
-                ResponseFrame {
-                    id: rpc.id,
-                    ok: false,
-                    result: None,
-                    error: Some(ErrorBody {
-                        code: "pair_method_only".into(),
-                        message: "a pairing room only answers pair.http".into(),
-                    }),
-                }
-            } else {
-                match serde_json::from_value::<PairHttpRequest>(rpc.params) {
-                    Err(error) => ResponseFrame {
+                (
+                    ResponseFrame {
                         id: rpc.id,
                         ok: false,
                         result: None,
                         error: Some(ErrorBody {
-                            code: "pair_invalid_request".into(),
-                            message: error.to_string(),
+                            code: "pair_method_only".into(),
+                            message: "a pairing room only answers pair.http".into(),
                         }),
                     },
-                    Ok(request) => match pairing::admit(&request, room.expires_at_ms, now_ms()) {
-                        Err(refusal) => ResponseFrame {
+                    None,
+                )
+            } else {
+                match serde_json::from_value::<PairHttpRequest>(rpc.params) {
+                    Err(error) => (
+                        ResponseFrame {
                             id: rpc.id,
                             ok: false,
                             result: None,
                             error: Some(ErrorBody {
-                                code: refusal.code().into(),
-                                message: "pairing request refused".into(),
+                                code: "pair_invalid_request".into(),
+                                message: error.to_string(),
                             }),
                         },
-                        Ok(()) => match pairing::answer(room, state, request, "127.0.0.1").await {
-                            Ok(answer) => ResponseFrame {
-                                id: rpc.id,
-                                ok: true,
-                                result: Some(serde_json::to_value(answer).unwrap_or(Value::Null)),
-                                error: None,
-                            },
-                            Err(error) => ResponseFrame {
-                                id: rpc.id,
-                                ok: false,
-                                result: None,
-                                error: Some(ErrorBody {
-                                    code: "pair_router_failed".into(),
-                                    message: error,
-                                }),
-                            },
-                        },
-                    },
+                        None::<(&'static str, bool)>,
+                    ),
+                    Ok(request) => {
+                        let req_path = request.path.split('?').next().unwrap_or("").to_string();
+                        if room.is_redeemed() {
+                            (
+                                ResponseFrame {
+                                    id: rpc.id,
+                                    ok: false,
+                                    result: None,
+                                    error: Some(ErrorBody {
+                                        code: "pair_room_closed".into(),
+                                        message: "pairing room already redeemed".into(),
+                                    }),
+                                },
+                                None,
+                            )
+                        } else {
+                            match pairing::admit(&request, room.expires_at_ms, now_ms()) {
+                                Err(refusal) => (
+                                    ResponseFrame {
+                                        id: rpc.id,
+                                        ok: false,
+                                        result: None,
+                                        error: Some(ErrorBody {
+                                            code: refusal.code().into(),
+                                            message: "pairing request refused".into(),
+                                        }),
+                                    },
+                                    None,
+                                ),
+                                Ok(()) => match pairing::answer(room, state, request, "127.0.0.1")
+                                    .await
+                                {
+                                    Ok(answer) => {
+                                        let succeeded = (200..300).contains(&answer.status);
+                                        let close_action = if succeeded && req_path == "/api/auth/token" {
+                                            room.mark_redeemed();
+                                            Some(("immediate", true))
+                                        } else if succeeded
+                                            && req_path == "/api/auth/device/register"
+                                        {
+                                            Some(("grace", false))
+                                        } else {
+                                            None
+                                        };
+                                        (
+                                            ResponseFrame {
+                                                id: rpc.id,
+                                                ok: true,
+                                                result: Some(
+                                                    serde_json::to_value(answer)
+                                                        .unwrap_or(Value::Null),
+                                                ),
+                                                error: None,
+                                            },
+                                            close_action,
+                                        )
+                                    }
+                                    Err(error) => (
+                                        ResponseFrame {
+                                            id: rpc.id,
+                                            ok: false,
+                                            result: None,
+                                            error: Some(ErrorBody {
+                                                code: "pair_router_failed".into(),
+                                                message: error,
+                                            }),
+                                        },
+                                        None,
+                                    ),
+                                },
+                            }
+                        }
+                    }
                 }
             };
+            let (response, close_action) = response;
             let frame = OutboundFrame::Response(response);
             let bytes =
                 serde_json::to_vec(&frame).map_err(|e| SessionError::Protocol(e.to_string()))?;
@@ -1739,6 +1863,22 @@ async fn handle_pairing_envelope(
                 )?;
                 *next_seq += 1;
                 push_relay(out_tx, &config.rendezvous_id, &env, RelayLane::Data).await?;
+            }
+            // Close the one-shot pairing room immediately once token issuance
+            // succeeds (or after a brief 5s grace window post-registration if
+            // the peer finishes `/api/auth/token` over LAN instead of relay).
+            if let Some((_, immediate)) = close_action {
+                let room_id = config.rendezvous_id.clone();
+                if let Some(hub) = super::installed_hub() {
+                    if immediate {
+                        hub.close_pairing_room(&room_id);
+                    } else {
+                        tokio::spawn(async move {
+                            tokio::time::sleep(Duration::from_secs(5)).await;
+                            hub.close_pairing_room(&room_id);
+                        });
+                    }
+                }
             }
             Ok(())
         }
@@ -1756,6 +1896,7 @@ fn open_relay_lane(config: &ClientConfig, state: &SharedState, ps: &mut PeerStat
     }
     let (relay_tx, relay_rx) = mpsc::channel(RELAY_OUTBOUND_QUEUE);
     let (data_tx, data_rx) = mpsc::channel(INBOUND_FRAME_QUEUE_CAPACITY);
+    let relay_mux = RelayMuxHub::new(relay_tx.clone());
     let carrier = DataCarrier::with_relay(relay_tx);
     let handle = spawn_dispatcher(
         Arc::clone(&carrier),
@@ -1768,6 +1909,7 @@ fn open_relay_lane(config: &ClientConfig, state: &SharedState, ps: &mut PeerStat
     }
     ps.dispatcher = Some(DispatcherGuard::new(Arc::clone(&carrier), handle));
     ps.carrier = Some(carrier);
+    ps.relay_mux = Some(relay_mux);
     ps.relay_out_rx = Some(relay_rx);
     ps.relay_data_tx = Some(data_tx);
     log::info!(

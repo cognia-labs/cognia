@@ -87,6 +87,16 @@ jest.mock("@/lib/chat/mentions/host-reference-rpc", () => ({
   sessionReferenceSearch: jest.fn(async () => ({ candidates: [] })),
   sessionReferenceSnapshot: jest.fn(async () => ({ records: [] })),
 }))
+jest.mock("@/lib/chat/search/host-history-search", () => ({
+  handleHostChatHistorySearch: jest.fn(async () => ({
+    results: [],
+    moreOlderHistory: false,
+    indexIncomplete: false,
+  })),
+}))
+jest.mock("@/lib/companion/desktop-message-source", () => ({
+  locateTranscriptMessage: jest.fn(async () => ({ found: true, revision: 1, itemKey: "t1" })),
+}))
 
 jest.mock("@/lib/ai/agent/external/config/host-config-service", () => ({
   defaultReadinessAssessor: jest.fn(async () => async () => ({ status: "ready" })),
@@ -533,6 +543,20 @@ describe("dispatchCommand: history references", () => {
       records: [],
     })
     expect(references.sessionReferenceSnapshot).toHaveBeenCalledWith(snapshot)
+
+    const historySearch = { query: "invoice", maxResults: 10, pairedReader: "owner" }
+    await expect(dispatchCommand("session_history_search", historySearch)).resolves.toEqual({
+      results: [],
+      moreOlderHistory: false,
+      indexIncomplete: false,
+    })
+
+    const locate = { sessionId: "s1", messageId: "m1", pairedReader: "owner" }
+    await expect(dispatchCommand("session_message_find", locate)).resolves.toEqual({
+      found: true,
+      revision: 1,
+      itemKey: "t1",
+    })
   })
 })
 

@@ -308,6 +308,61 @@ pub(crate) async fn proxy_rfb_datachannel(channel: Arc<dyn DataChannel>, tag: Da
     .await;
 }
 
+/// Degraded-FPS `cognia.rfb` fallback bridged over the Signaling Relay byte-stream
+/// multiplexer (D2.1). Reuses `serve_rfb_channel` with the exact same attach/lease
+/// enforcement while pacing frames through `RelayMuxStream`.
+pub(crate) async fn proxy_rfb_relay_mux(
+    stream: Arc<cognia_companion_connectivity::signaling::relay_mux::RelayMuxStream>,
+    device_id: String,
+) {
+    let tag = DataChannelTag {
+        label: "cognia.rfb".to_string(),
+        stream_id: u16::try_from(stream.stream_id).ok(),
+        handle: usize::try_from(stream.stream_id).unwrap_or(0),
+    };
+    let adapter = Arc::new(RelayMuxRfbChannel(stream));
+    let principal = device_principal(None, &device_id);
+    serve_rfb_channel(adapter, &tag, ATTACH_TIMEOUT, move |session_id, host_stream| {
+        attach_to_host(&principal, session_id, host_stream)
+    })
+    .await;
+}
+
+struct RelayMuxRfbChannel(
+    Arc<cognia_companion_connectivity::signaling::relay_mux::RelayMuxStream>,
+);
+
+#[async_trait::async_trait]
+impl RfbChannel for RelayMuxRfbChannel {
+    async fn send(&self, data: bytes::BytesMut) -> webrtc::error::Result<()> {
+        self.0
+            .send(&data, false, DC_SEND_TIMEOUT)
+            .await
+            .map_err(|error| webrtc::error::Error::Other(error.to_string()))
+    }
+    async fn send_text(&self, text: &str) -> webrtc::error::Result<()> {
+        self.0
+            .send(text.as_bytes(), true, DC_SEND_TIMEOUT)
+            .await
+            .map_err(|error| webrtc::error::Error::Other(error.to_string()))
+    }
+    async fn poll(&self) -> Option<DataChannelEvent> {
+        match self.0.recv().await {
+            Some(msg) => Some(DataChannelEvent::OnMessage(
+                webrtc::data_channel::RTCDataChannelMessage {
+                    is_string: msg.is_text,
+                    data: bytes::BytesMut::from(msg.bytes.as_slice()),
+                },
+            )),
+            None => Some(DataChannelEvent::OnClose),
+        }
+    }
+    async fn close(&self) -> webrtc::error::Result<()> {
+        self.0.close(None).await;
+        Ok(())
+    }
+}
+
 async fn serve_rfb_channel<C, A>(channel: Arc<C>, tag: &DataChannelTag, attach_timeout: Duration, attach: A)
 where
     C: RfbChannel + ?Sized + 'static,

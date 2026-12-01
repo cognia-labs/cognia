@@ -565,6 +565,10 @@
       "reason": "Stops, removes or cancels existing work/artifacts; does not start execution (cleanup remains available)."
     },
     {
+      "arm": "environment_task_shell_cancel",
+      "reason": "Stops, removes or cancels existing work/artifacts; does not start execution (cleanup remains available)."
+    },
+    {
       "arm": "execution_run_approval_list",
       "reason": "Read-only status, capability, metadata or file-system query; no executable workload is launched by this target."
     },
@@ -797,8 +801,16 @@
       "reason": "Starts an observation/listener/controller task, not a user process, agent, PTY, workflow or plugin code."
     },
     {
+      "arm": "session_history_search",
+      "reason": "Read-only status, capability, metadata or file-system query; no executable workload is launched by this target."
+    },
+    {
       "arm": "session_import_watch_start",
       "reason": "Starts an observation/listener/controller task, not a user process, agent, PTY, workflow or plugin code."
+    },
+    {
+      "arm": "session_message_find",
+      "reason": "Read-only status, capability, metadata or file-system query; no executable workload is launched by this target."
     },
     {
       "arm": "session_reference_search",
@@ -1079,6 +1091,46 @@
     {
       "arm": "workspace_trust_status",
       "reason": "Read-only status, capability, metadata or file-system query; no executable workload is launched by this target."
+    },
+    {
+      "arm": "ssh_host_profiles_list",
+      "reason": "Read-only status, capability, metadata or file-system query; no executable workload is launched by this target."
+    },
+    {
+      "arm": "ssh_host_profiles_upsert",
+      "reason": "Persists owner-managed SSH connection metadata under Host data_dir; does not execute a workload."
+    },
+    {
+      "arm": "ssh_host_profiles_delete",
+      "reason": "Removes an owner-managed SSH profile record from Host data_dir; does not execute a workload."
+    },
+    {
+      "arm": "companion_tunnel_route_get",
+      "reason": "Read-only status, capability, metadata or file-system query; no executable workload is launched by this target."
+    },
+    {
+      "arm": "companion_tunnel_route_set",
+      "reason": "Persists a validated public-CA tunnel route URL (ADR-0235 §4) into tunnel-ingress.json; does not execute a workload."
+    },
+    {
+      "arm": "companion_tunnel_route_clear",
+      "reason": "Clears the published tunnel route URL in tunnel-ingress.json; does not execute a workload."
+    },
+    {
+      "arm": "companion_create_restricted_invitation",
+      "reason": "Mints a one-time zero-grant restricted pairing invitation (ADR-0245); does not execute a workload."
+    },
+    {
+      "arm": "companion_workspace_grants_list",
+      "reason": "Read-only query of ADR-0245 workspace grants; does not execute a workload."
+    },
+    {
+      "arm": "companion_workspace_grant_set",
+      "reason": "Records an explicit per-workspace file/session grant (ADR-0245); does not execute a workload."
+    },
+    {
+      "arm": "companion_workspace_grant_revoke",
+      "reason": "Revokes a per-workspace grant (ADR-0245); narrows access and does not execute a workload."
     }
   ],
   "commandOverrides": {

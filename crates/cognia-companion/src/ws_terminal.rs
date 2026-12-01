@@ -362,6 +362,63 @@ pub(crate) async fn proxy_terminal_datachannel(
     device_id: String,
     state: SharedState,
 ) {
+    proxy_terminal_channel_impl(channel, tag, device_id, state).await;
+}
+
+/// Bridge a Signaling Relay multiplexed `cognia.terminal` stream (D2.1) into
+/// the exact same terminal-host proxy pipeline as a WebRTC DataChannel.
+pub(crate) async fn proxy_terminal_relay_mux(
+    stream: std::sync::Arc<cognia_companion_connectivity::signaling::relay_mux::RelayMuxStream>,
+    device_id: String,
+    state: SharedState,
+) {
+    let tag = DataChannelTag {
+        label: "cognia.terminal".to_string(),
+        stream_id: u16::try_from(stream.stream_id).ok(),
+        handle: usize::try_from(stream.stream_id).unwrap_or(0),
+    };
+    let adapter = std::sync::Arc::new(RelayMuxTerminalChannel(stream));
+    proxy_terminal_channel_impl(adapter, tag, device_id, state).await;
+}
+
+struct RelayMuxTerminalChannel(
+    std::sync::Arc<cognia_companion_connectivity::signaling::relay_mux::RelayMuxStream>,
+);
+
+#[async_trait::async_trait]
+impl TerminalDataChannel for RelayMuxTerminalChannel {
+    async fn send(&self, data: bytes::BytesMut) -> webrtc::error::Result<()> {
+        self.0
+            .send(&data, false, TERMINAL_DC_SEND_TIMEOUT)
+            .await
+            .map_err(|error| webrtc::error::Error::Other(error.to_string()))
+    }
+    async fn try_send(&self, data: bytes::BytesMut) -> webrtc::error::Result<()> {
+        self.send(data).await
+    }
+    async fn poll(&self) -> Option<DataChannelEvent> {
+        match self.0.recv().await {
+            Some(msg) => Some(DataChannelEvent::OnMessage(
+                webrtc::data_channel::RTCDataChannelMessage {
+                    is_string: msg.is_text,
+                    data: bytes::BytesMut::from(msg.bytes.as_slice()),
+                },
+            )),
+            None => Some(DataChannelEvent::OnClose),
+        }
+    }
+    async fn close(&self) -> webrtc::error::Result<()> {
+        self.0.close(None).await;
+        Ok(())
+    }
+}
+
+async fn proxy_terminal_channel_impl<C: TerminalDataChannel + ?Sized + 'static>(
+    channel: std::sync::Arc<C>,
+    tag: DataChannelTag,
+    device_id: String,
+    state: SharedState,
+) {
     if !terminal_remote_client_authorized(&device_id).await {
         refuse_terminal_data_channel(
             channel.as_ref(),

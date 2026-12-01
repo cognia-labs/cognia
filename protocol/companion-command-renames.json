@@ -3242,8 +3242,14 @@
     "session_import_watch_stop": {
       "to": "session.import.watch.stop"
     },
+    "session_history_search": {
+      "to": "session.history.search"
+    },
     "session_list": {
       "to": "session.list"
+    },
+    "session_message_find": {
+      "to": "session.message.find"
     },
     "session_reference_search": {
       "to": "session.reference.search"

@@ -85,6 +85,154 @@ impl GrantKind {
     }
 }
 
+/// Kind of pairing invitation issued by a Host (ADR-0245 §1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InvitationKind {
+    /// Full owner invitation for a person's own devices (existing defaults).
+    Owner,
+    /// Zero-grant restricted invitation: starts with no workspace grants and no
+    /// Host management capabilities until explicitly granted per workspace.
+    Restricted,
+}
+
+impl InvitationKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Owner => "owner",
+            Self::Restricted => "restricted",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "owner" => Some(Self::Owner),
+            "restricted" => Some(Self::Restricted),
+            _ => None,
+        }
+    }
+}
+
+/// Per-workspace capability grantable to a restricted paired device (ADR-0245 §2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum WorkspaceCapability {
+    #[serde(rename = "files.read")]
+    FilesRead,
+    #[serde(rename = "files.write")]
+    FilesWrite,
+    /// Dormant: stored and listed, but no command honours it until a session
+    /// read names a workspace the Host can check (see
+    /// [`WorkspaceCapability::for_command`]).
+    #[serde(rename = "sessions.read")]
+    SessionsRead,
+}
+
+/// Workspace file reads a `files.read` grant authorizes (see
+/// [`WorkspaceCapability::for_command`]).
+pub const WORKSPACE_READ_COMMANDS: &[&str] = &[
+    "fs_list_workspace_dir",
+    "fs_list_workspace_dir_page",
+    "fs_read_workspace_file",
+    "fs_read_workspace_file_base64",
+    "fs_read_workspace_file_chunk",
+    "fs_read_workspace_file_versioned",
+    "fs_search_content_workspace",
+    "fs_search_workspace",
+    "fs_stat_workspace_file",
+];
+
+/// Workspace file writes a `files.write` grant authorizes (see
+/// [`WorkspaceCapability::for_command`]).
+pub const WORKSPACE_WRITE_COMMANDS: &[&str] = &[
+    "fs_copy_workspace_entry",
+    "fs_create_workspace_dir",
+    "fs_delete_workspace_entry",
+    "fs_rename_workspace_entry",
+    "fs_restore_workspace_trash",
+    "fs_trash_workspace_entry",
+    "fs_write_workspace_file",
+];
+
+/// The commands a restricted device runs with no Host capability (ADR-0245):
+/// what it needs to start and to find its workspaces, and nothing about the
+/// Host it was not granted.
+///
+/// - `fs_workspace_roots` answers it with its own grants, each workspace named
+///   by the id the Host resolves and never by path.
+/// - `host_feature_manifest` is how any client learns what a Host offers and
+///   what this device holds. The Host injects the caller's grants
+///   (`callerDeviceGrants`), which for a restricted device is an empty list, so
+///   its client degrades every surface it cannot use instead of waiting on a
+///   manifest it was refused (ADR-0253 D05).
+///
+/// The event stream is not here: it carries the Host's session and state
+/// events, and its socket ticket still requires `host.observe`.
+pub const RESTRICTED_DEVICE_OPEN_COMMANDS: &[&str] =
+    &["fs_workspace_roots", "host_feature_manifest"];
+
+impl WorkspaceCapability {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FilesRead => "files.read",
+            Self::FilesWrite => "files.write",
+            Self::SessionsRead => "sessions.read",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "files.read" => Some(Self::FilesRead),
+            "files.write" => Some(Self::FilesWrite),
+            "sessions.read" => Some(Self::SessionsRead),
+            _ => None,
+        }
+    }
+
+    /// Host-level equivalent checked for unrestricted Owner devices.
+    pub fn host_equivalent(self) -> &'static str {
+        match self {
+            Self::FilesRead => "workspace.read",
+            Self::FilesWrite => "workspace.write",
+            Self::SessionsRead => "client.read",
+        }
+    }
+
+    /// The workspace grant a restricted device needs to run `command`
+    /// (ADR-0245 §2–§3), or `None` when no workspace grant can authorize it.
+    ///
+    /// Only the workspace file commands are listed, each because it resolves
+    /// its root from the request's `workspaceId` on the Host. A Host
+    /// capability is never mapped as a whole: `workspace.write` also guards
+    /// agent runs, backups and the automation kill switch, and none of those
+    /// is confined to a workspace. The chunked upload commands are left out:
+    /// their handles are not bound to the device or workspace that opened
+    /// them.
+    ///
+    /// `sessions.read` is grantable and stored, but no command honours it
+    /// yet: a session read names no workspace the Host could check it
+    /// against, so every session read from a restricted device is refused.
+    pub fn for_command(command: &str) -> Option<Self> {
+        if WORKSPACE_READ_COMMANDS.contains(&command) {
+            Some(Self::FilesRead)
+        } else if WORKSPACE_WRITE_COMMANDS.contains(&command) {
+            Some(Self::FilesWrite)
+        } else {
+            None
+        }
+    }
+
+    pub fn all() -> [Self; 3] {
+        [Self::FilesRead, Self::FilesWrite, Self::SessionsRead]
+    }
+
+    /// Stored and listed but authorizing nothing: no command maps to it
+    /// ([`WorkspaceCapability::for_command`]), so it is never reported as
+    /// access a device holds.
+    pub fn is_dormant(self) -> bool {
+        matches!(self, Self::SessionsRead)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -156,6 +304,72 @@ mod tests {
         assert!(!GrantKind::SshFiles
             .capabilities()
             .contains(&"terminal.open"));
+    }
+
+    #[test]
+    fn a_workspace_grant_authorizes_only_workspace_file_commands() {
+        // ADR-0245 §2: a workspace grant used to stand in for whole Host
+        // capabilities, so `files.write` on one workspace opened every
+        // `workspace.write` command (agent runs, backup import, the
+        // automation kill switch) to a request that named that workspace.
+        assert_eq!(
+            WorkspaceCapability::for_command("fs_read_workspace_file"),
+            Some(WorkspaceCapability::FilesRead)
+        );
+        assert_eq!(
+            WorkspaceCapability::for_command("fs_write_workspace_file"),
+            Some(WorkspaceCapability::FilesWrite)
+        );
+        for command in [
+            "best_of_n_start",
+            "backup_import",
+            "automation_kill_switch",
+            "browser_get_page",
+            "fs_workspace_roots",
+            "fs_walk_workspace",
+            "fs_workspace_file_upload_open",
+            "fs_workspace_file_upload_write_chunk",
+            "read_text_file",
+            "write_text_file",
+        ] {
+            assert_eq!(WorkspaceCapability::for_command(command), None, "{command}");
+        }
+        for command in WORKSPACE_READ_COMMANDS {
+            assert!(!WORKSPACE_WRITE_COMMANDS.contains(command), "{command}");
+        }
+    }
+
+    #[test]
+    fn only_sessions_read_is_dormant_and_the_open_commands_need_no_grant() {
+        assert_eq!(
+            WorkspaceCapability::all()
+                .into_iter()
+                .filter(|capability| capability.is_dormant())
+                .collect::<Vec<_>>(),
+            vec![WorkspaceCapability::SessionsRead]
+        );
+        for command in RESTRICTED_DEVICE_OPEN_COMMANDS {
+            assert_eq!(WorkspaceCapability::for_command(command), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn sessions_read_is_stored_but_authorizes_no_command_yet() {
+        // Dormant by design until session reads name a workspace the Host can
+        // check (ADR-0245 implementation status).
+        assert_eq!(
+            WorkspaceCapability::parse("sessions.read"),
+            Some(WorkspaceCapability::SessionsRead)
+        );
+        for command in WORKSPACE_READ_COMMANDS
+            .iter()
+            .chain(WORKSPACE_WRITE_COMMANDS)
+        {
+            assert_ne!(
+                WorkspaceCapability::for_command(command),
+                Some(WorkspaceCapability::SessionsRead)
+            );
+        }
     }
 
     #[test]

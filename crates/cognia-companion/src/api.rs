@@ -628,12 +628,28 @@ pub struct DevicesResponse {
     devices: Vec<super::security_store::DeviceSummary>,
 }
 
+async fn blocking_security<T: Send + 'static>(
+    work: impl FnOnce(std::sync::Arc<SecurityStore>) -> Result<T, Problem> + Send + 'static,
+) -> Result<T, Problem> {
+    let security = store()?;
+    tokio::task::spawn_blocking(move || work(security))
+        .await
+        .map_err(|_| {
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "security_worker_failed",
+                "security database worker exited unexpectedly",
+            )
+        })?
+}
+
 pub(crate) async fn devices_handler(
     Extension(context): Extension<DeviceContext>,
 ) -> ApiResult<DevicesResponse> {
-    let devices = store()?
-        .list_devices(&context.tenant_id)
-        .map_err(store_error)?;
+    let tenant_id = context.tenant_id;
+    let devices =
+        blocking_security(move |security| security.list_devices(&tenant_id).map_err(store_error))
+            .await?;
     Ok(Json(DevicesResponse { devices }))
 }
 
@@ -656,21 +672,35 @@ pub(crate) async fn replace_device_capabilities_handler(
     body: Result<Json<ReplaceCapabilitiesRequest>, JsonRejection>,
 ) -> ApiResult<ReplaceCapabilitiesResponse> {
     let request = parse_public_json(body)?;
-    let capabilities = super::ws_browser_companion::update_device_authorization(
-        &context.tenant_id,
-        &device_id,
-        || {
-            store()?
-                .replace_device_capabilities(
-                    &context.tenant_id,
-                    &context.device_id,
-                    &device_id,
-                    &request.capabilities,
-                    unix_time_secs(),
-                )
-                .map_err(store_error)
-        },
-    )?;
+    let tenant_id = context.tenant_id;
+    let actor_device_id = context.device_id;
+    let target_device_id = device_id.clone();
+    let requested_capabilities = request.capabilities;
+    let capabilities = tokio::task::spawn_blocking(move || {
+        super::ws_browser_companion::update_device_authorization(
+            &tenant_id,
+            &target_device_id,
+            || {
+                store()?
+                    .replace_device_capabilities(
+                        &tenant_id,
+                        &actor_device_id,
+                        &target_device_id,
+                        &requested_capabilities,
+                        unix_time_secs(),
+                    )
+                    .map_err(store_error)
+            },
+        )
+    })
+    .await
+    .map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "security_worker_failed",
+            "security database worker exited unexpectedly",
+        )
+    })??;
     Ok(Json(ReplaceCapabilitiesResponse {
         device_id,
         capabilities,
@@ -710,14 +740,14 @@ pub(crate) async fn worker_enrollment_handler(
             "ttlSeconds must be between 1 and 3600",
         ));
     }
-    let enrollment = store()?
-        .create_worker_enrollment(
-            &context.tenant_id,
-            &context.device_id,
-            unix_time_secs(),
-            ttl,
-        )
-        .map_err(store_error)?;
+    let tenant_id = context.tenant_id;
+    let actor_device_id = context.device_id;
+    let enrollment = blocking_security(move |security| {
+        security
+            .create_worker_enrollment(&tenant_id, &actor_device_id, unix_time_secs(), ttl)
+            .map_err(store_error)
+    })
+    .await?;
     Ok(Json(WorkerEnrollmentResponse {
         enrollment,
         expires_in: ttl,
@@ -744,14 +774,14 @@ pub(crate) async fn invitation_handler(
             "ttlSeconds must be between 1 and 3600",
         ));
     }
-    let invitation = store()?
-        .create_owner_invitation(
-            &context.tenant_id,
-            &context.device_id,
-            unix_time_secs(),
-            ttl,
-        )
-        .map_err(store_error)?;
+    let tenant_id = context.tenant_id;
+    let actor_device_id = context.device_id;
+    let invitation = blocking_security(move |security| {
+        security
+            .create_owner_invitation(&tenant_id, &actor_device_id, unix_time_secs(), ttl)
+            .map_err(store_error)
+    })
+    .await?;
     Ok(Json(InvitationResponse {
         invitation,
         expires_in: ttl,
@@ -800,12 +830,23 @@ pub(crate) async fn revoke_device_handler(
     Extension(context): Extension<DeviceContext>,
     State(state): State<SharedState>,
 ) -> ApiResult<DeviceRevocationResponse> {
-    apply_lifecycle(
-        &state,
-        &context,
-        &device_id,
-        super::device_lifecycle::LifecycleAction::Revoke,
-    )?;
+    let target_device_id = device_id.clone();
+    tokio::task::spawn_blocking(move || {
+        apply_lifecycle(
+            &state,
+            &context,
+            &target_device_id,
+            super::device_lifecycle::LifecycleAction::Revoke,
+        )
+    })
+    .await
+    .map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "security_worker_failed",
+            "security database worker exited unexpectedly",
+        )
+    })??;
     Ok(Json(DeviceRevocationResponse {
         revoked_device_id: device_id,
     }))
@@ -820,15 +861,25 @@ pub(crate) async fn forget_device_handler(
     Extension(context): Extension<DeviceContext>,
     State(state): State<SharedState>,
 ) -> ApiResult<DeviceForgetResponse> {
-    let outcome = super::device_lifecycle::forget(
-        &lifecycle_context(&state),
-        &super::device_lifecycle::LifecycleActor::owner_device(
-            &context.tenant_id,
-            &context.device_id,
-        ),
-        &device_id,
-    )
-    .map_err(lifecycle_error)?;
+    let outcome = tokio::task::spawn_blocking(move || {
+        super::device_lifecycle::forget(
+            &lifecycle_context(&state),
+            &super::device_lifecycle::LifecycleActor::owner_device(
+                &context.tenant_id,
+                &context.device_id,
+            ),
+            &device_id,
+        )
+        .map_err(lifecycle_error)
+    })
+    .await
+    .map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "security_worker_failed",
+            "security database worker exited unexpectedly",
+        )
+    })??;
     Ok(Json(DeviceForgetResponse {
         forgotten_device_id: outcome.device_id,
     }))
@@ -839,12 +890,22 @@ pub(crate) async fn suspend_device_handler(
     Extension(context): Extension<DeviceContext>,
     State(state): State<SharedState>,
 ) -> ApiResult<DeviceLifecycleResponse> {
-    let outcome = apply_lifecycle(
-        &state,
-        &context,
-        &device_id,
-        super::device_lifecycle::LifecycleAction::Suspend,
-    )?;
+    let outcome = tokio::task::spawn_blocking(move || {
+        apply_lifecycle(
+            &state,
+            &context,
+            &device_id,
+            super::device_lifecycle::LifecycleAction::Suspend,
+        )
+    })
+    .await
+    .map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "security_worker_failed",
+            "security database worker exited unexpectedly",
+        )
+    })??;
     Ok(Json(DeviceLifecycleResponse::from(outcome)))
 }
 
@@ -853,12 +914,22 @@ pub(crate) async fn resume_device_handler(
     Extension(context): Extension<DeviceContext>,
     State(state): State<SharedState>,
 ) -> ApiResult<DeviceLifecycleResponse> {
-    let outcome = apply_lifecycle(
-        &state,
-        &context,
-        &device_id,
-        super::device_lifecycle::LifecycleAction::Resume,
-    )?;
+    let outcome = tokio::task::spawn_blocking(move || {
+        apply_lifecycle(
+            &state,
+            &context,
+            &device_id,
+            super::device_lifecycle::LifecycleAction::Resume,
+        )
+    })
+    .await
+    .map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "security_worker_failed",
+            "security database worker exited unexpectedly",
+        )
+    })??;
     Ok(Json(DeviceLifecycleResponse::from(outcome)))
 }
 
@@ -1041,9 +1112,13 @@ pub struct CreatePolicyRequest {
 pub(crate) async fn policies_handler(
     Extension(context): Extension<DeviceContext>,
 ) -> ApiResult<PoliciesResponse> {
-    let policies = store()?
-        .list_host_policies(&context.tenant_id, unix_time_secs())
-        .map_err(store_error)?;
+    let tenant_id = context.tenant_id;
+    let policies = blocking_security(move |security| {
+        security
+            .list_host_policies(&tenant_id, unix_time_secs())
+            .map_err(store_error)
+    })
+    .await?;
     Ok(Json(PoliciesResponse { policies }))
 }
 
@@ -1058,16 +1133,23 @@ pub(crate) async fn create_policy_handler(
         "commands": request.commands,
         "constraints": request.constraints,
     });
-    let created = store()?
-        .create_host_policy(
-            &context.tenant_id,
-            &context.device_id,
-            &request.capability,
-            &policy,
-            Some(request.expires_at),
-            unix_time_secs(),
-        )
-        .map_err(store_error)?;
+    let tenant_id = context.tenant_id;
+    let device_id = context.device_id;
+    let capability = request.capability;
+    let expires_at = request.expires_at;
+    let created = blocking_security(move |security| {
+        security
+            .create_host_policy(
+                &tenant_id,
+                &device_id,
+                &capability,
+                &policy,
+                Some(expires_at),
+                unix_time_secs(),
+            )
+            .map_err(store_error)
+    })
+    .await?;
     Ok(Json(created))
 }
 
@@ -1568,9 +1650,12 @@ async fn challenge_handler(
 ) -> ApiResult<ChallengeResponse> {
     let request = parse_public_json(body)?;
     let tenant_id = request_tenant(request.tenant_id)?;
-    let challenge = store()?
-        .issue_challenge(&tenant_id, unix_time_secs(), CHALLENGE_TTL_SECS)
-        .map_err(store_error)?;
+    let challenge = blocking_security(move |security| {
+        security
+            .issue_challenge(&tenant_id, unix_time_secs(), CHALLENGE_TTL_SECS)
+            .map_err(store_error)
+    })
+    .await?;
     Ok(Json(ChallengeResponse {
         challenge_id: challenge.id,
         nonce: challenge.nonce,
@@ -2369,16 +2454,21 @@ async fn socket_ticket_handler(
     let (path, audience) = request.channel.binding(request.session_id.as_deref())?;
     let token = bearer_token(&headers)?;
     let access = decode_access_token(token)?;
-    let snapshot = store()?
-        .authorization_snapshot(&access.tenant_id, &access.sub)
-        .map_err(store_error)?
-        .ok_or_else(|| {
-            api_error(
-                StatusCode::UNAUTHORIZED,
-                "device_unavailable",
-                "the device is unknown or revoked",
-            )
-        })?;
+    let tenant_id = access.tenant_id.clone();
+    let sub = access.sub.clone();
+    let snapshot = blocking_security(move |security| {
+        security
+            .authorization_snapshot(&tenant_id, &sub)
+            .map_err(store_error)?
+            .ok_or_else(|| {
+                api_error(
+                    StatusCode::UNAUTHORIZED,
+                    "device_unavailable",
+                    "the device is unknown or revoked",
+                )
+            })
+    })
+    .await?;
     if snapshot.key_thumbprint != access.cnf.key_thumbprint {
         return Err(api_error(
             StatusCode::UNAUTHORIZED,
@@ -2405,7 +2495,6 @@ async fn socket_ticket_handler(
         "/api/auth/socket-ticket",
         unix_time_secs(),
     )?;
-    let security = store()?;
     consume_device_proof(&access.tenant_id, &access.sub, &verified_proof)?;
     let required_capability = request.channel.capability();
     let principal = DeviceContext {
@@ -2447,16 +2536,23 @@ async fn socket_ticket_handler(
         cognia_terminal::terminal_host_service::terminal_remote_access_enabled().await,
         super::browser_access::submissions_enabled(),
     )?;
-    let ticket = security
-        .issue_socket_ticket(
-            &access.tenant_id,
-            &access.sub,
-            &path,
-            audience,
-            unix_time_secs(),
-            SOCKET_TICKET_TTL_SECS,
-        )
-        .map_err(store_error)?;
+    let ticket_tenant_id = access.tenant_id.clone();
+    let ticket_sub = access.sub.clone();
+    let ticket_path = path.clone();
+    let ticket_audience = audience.to_string();
+    let ticket = blocking_security(move |security| {
+        security
+            .issue_socket_ticket(
+                &ticket_tenant_id,
+                &ticket_sub,
+                &ticket_path,
+                &ticket_audience,
+                unix_time_secs(),
+                SOCKET_TICKET_TTL_SECS,
+            )
+            .map_err(store_error)
+    })
+    .await?;
     Ok(Json(SocketTicketResponse {
         ticket,
         expires_in: SOCKET_TICKET_TTL_SECS,

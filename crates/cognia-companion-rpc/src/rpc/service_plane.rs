@@ -13,6 +13,7 @@ pub(super) const COMMANDS: &[&str] = &[
     "get_external_agent_status",
     "environment_task_shell_exec",
     "environment_task_shell_release",
+    "environment_task_shell_cancel",
     "connectors_register",
     "connectors_unregister",
     "connectors_list_adapters",
@@ -142,6 +143,140 @@ fn require_org_server(kind: &str) -> Result<(), (StatusCode, Json<RpcError>)> {
     } else {
         let problem = cognia_companion::org_policy::org_scope_unavailable();
         Err((problem.status_code(), Json(RpcError::new(problem.code, problem.detail))))
+    }
+}
+
+/// Host task shell commands shared between the headless service plane and
+/// Desktop Tauri local IPC (`rpc::environment::local_call`, Wave 3 / D3.2).
+pub(super) const TASK_SHELL_COMMANDS: &[&str] = &[
+    "environment_task_shell_exec",
+    "environment_task_shell_release",
+    "environment_task_shell_cancel",
+];
+
+/// Dispatch `environment_task_shell_{exec,release,cancel}` against the
+/// installed sandbox pool runtime. Called from both the headless service plane
+/// and Desktop local IPC (never from remote device transports).
+pub(super) async fn dispatch_task_shell(
+    name: &str,
+    args: Value,
+    host: &dyn RpcHost,
+    device_id: &str,
+    scope: Option<&str>,
+) -> Result<Value, (StatusCode, Json<RpcError>)> {
+    match name {
+        "environment_task_shell_exec" => {
+            let policy = host.remote_spawn_policy().map_err(RpcError::internal)?;
+            let mut placement: cognia_external_agent::sandbox_routing_backend::SandboxPlacement =
+                required(&args, "placement")?;
+            let owner: String = required(&args, "owner")?;
+            let workspace_path: String = required(&args, "workspaceRoot")?;
+            let cwd: Option<String> = optional(&args, "cwd")?;
+            let argv: Vec<String> = required(&args, "argv")?;
+            let env: std::collections::BTreeMap<String, String> =
+                optional(&args, "env")?.unwrap_or_default();
+            if let Some(decision) = cognia_external_agent::spawn_authority::execution_admission() {
+                decision
+                    .authorize_inputs(
+                        env.keys().map(String::as_str),
+                        argv.iter().map(String::as_str),
+                        false,
+                    )
+                    .map_err(tenant_execution_refusal)?;
+                placement
+                    .stamp(decision)
+                    .map_err(tenant_execution_refusal)?;
+            } else if cognia_companion::deployment::deployment_mode()
+                == cognia_companion::deployment::DeploymentMode::MultiTenant
+            {
+                return Err(tenant_execution_refusal("execution_isolation_unavailable"));
+            }
+            let stdin: Option<String> = optional(&args, "stdin")?;
+            let operation_id: Option<String> = optional(&args, "operationId")?;
+            let network = optional(&args, "network")?
+                .unwrap_or(cognia_exec_sandbox::types::NetworkPolicy::On);
+            let timeout_ms: u64 = required(&args, "timeoutMs")?;
+            let denied = |violation: cognia_external_agent::presets::PolicyViolation| {
+                RpcError::forbidden(format!("task shell denied by policy: {violation}"))
+            };
+            let workspace_root = policy
+                .validate_workspace_path(&workspace_path)
+                .map_err(denied)?;
+            let cwd = cwd.unwrap_or_else(|| workspace_path.clone());
+            // The command starts under the workspace both as named and once
+            // resolved: a symlink inside it cannot lead the cwd out.
+            if !std::path::Path::new(&cwd).starts_with(&workspace_path)
+                || !std::path::Path::new(&policy.validate_workspace_path(&cwd).map_err(denied)?)
+                    .starts_with(&workspace_root)
+            {
+                return Err(RpcError::forbidden(
+                    "task shell denied by policy: the cwd is outside its workspace",
+                ));
+            }
+            let runtime = task_shell_runtime()?;
+            let mut fields = serde_json::json!({
+                "owner": owner,
+                "program": argv.first().cloned().unwrap_or_default(),
+                "cwd": cwd,
+                "sandbox": placement.audit_fields(),
+            });
+            let outcome = runtime
+                .exec_task_shell(cognia_sandbox_pool::runtime::TaskShellRequest {
+                    placement,
+                    owner,
+                    workspace_root,
+                    workspace_path,
+                    cwd,
+                    argv,
+                    env,
+                    stdin,
+                    network,
+                    timeout_ms,
+                    operation_id,
+                })
+                .await;
+            match &outcome {
+                Ok(result) => {
+                    fields["exit_code"] = serde_json::json!(result.exit_code);
+                    fields["timed_out"] = Value::Bool(result.timed_out);
+                    fields["tier"] = Value::String(result.tier.clone());
+                }
+                Err(error) => fields["reason"] = Value::String(error.code.clone()),
+            }
+            cognia_companion::audit::record_async(
+                "environment_task_shell",
+                device_id,
+                scope.unwrap_or(""),
+                if outcome.is_ok() { "allow" } else { "deny" },
+                fields,
+            )
+            .await;
+            to_json(outcome.map_err(task_shell_error)?)
+        }
+        "environment_task_shell_release" => {
+            let provider: String = required(&args, "provider")?;
+            let container_ids: Vec<String> = required(&args, "containerIds")?;
+            let removed = task_shell_runtime()?
+                .release_task_shell(&provider, &container_ids)
+                .await
+                .map_err(task_shell_error)?;
+            to_json(cognia_sandbox_pool::runtime::TaskShellRelease { removed })
+        }
+        "environment_task_shell_cancel" => {
+            let operation_id: String = required(&args, "operationId")?;
+            let cancelled = task_shell_runtime()?
+                .cancel_task_shell(&operation_id)
+                .await
+                .map_err(task_shell_error)?;
+            to_json(cognia_sandbox_pool::runtime::TaskShellCancel { cancelled })
+        }
+        _ => Err((
+            StatusCode::NOT_FOUND,
+            Json(RpcError::new(
+                "command_unknown",
+                format!("unknown task shell command: {name}"),
+            )),
+        )),
     }
 }
 
@@ -1194,100 +1329,10 @@ pub(super) async fn dispatch(
         // in a retained runtime of the task's environment, never on the Host.
         // Service-only: the brain stamps the placement it resolved; the
         // workspace must clear the same SpawnPolicy rule a spawn's cwd does.
-        "environment_task_shell_exec" => {
-            let policy = host.remote_spawn_policy().map_err(RpcError::internal)?;
-            let mut placement: cognia_external_agent::sandbox_routing_backend::SandboxPlacement =
-                required(&args, "placement")?;
-            let owner: String = required(&args, "owner")?;
-            let workspace_path: String = required(&args, "workspaceRoot")?;
-            let cwd: Option<String> = optional(&args, "cwd")?;
-            let argv: Vec<String> = required(&args, "argv")?;
-            let env: std::collections::BTreeMap<String, String> =
-                optional(&args, "env")?.unwrap_or_default();
-            if let Some(decision) = cognia_external_agent::spawn_authority::execution_admission() {
-                decision
-                    .authorize_inputs(
-                        env.keys().map(String::as_str),
-                        argv.iter().map(String::as_str),
-                        false,
-                    )
-                    .map_err(tenant_execution_refusal)?;
-                placement
-                    .stamp(decision)
-                    .map_err(tenant_execution_refusal)?;
-            } else if cognia_companion::deployment::deployment_mode()
-                == cognia_companion::deployment::DeploymentMode::MultiTenant
-            {
-                return Err(tenant_execution_refusal("execution_isolation_unavailable"));
-            }
-            let stdin: Option<String> = optional(&args, "stdin")?;
-            let network = optional(&args, "network")?
-                .unwrap_or(cognia_exec_sandbox::types::NetworkPolicy::On);
-            let timeout_ms: u64 = required(&args, "timeoutMs")?;
-            let denied = |violation: cognia_external_agent::presets::PolicyViolation| {
-                RpcError::forbidden(format!("task shell denied by policy: {violation}"))
-            };
-            let workspace_root = policy
-                .validate_workspace_path(&workspace_path)
-                .map_err(denied)?;
-            let cwd = cwd.unwrap_or_else(|| workspace_path.clone());
-            // The command starts under the workspace both as named and once
-            // resolved: a symlink inside it cannot lead the cwd out.
-            if !std::path::Path::new(&cwd).starts_with(&workspace_path)
-                || !std::path::Path::new(&policy.validate_workspace_path(&cwd).map_err(denied)?)
-                    .starts_with(&workspace_root)
-            {
-                return Err(RpcError::forbidden(
-                    "task shell denied by policy: the cwd is outside its workspace",
-                ));
-            }
-            let runtime = task_shell_runtime()?;
-            let mut fields = serde_json::json!({
-                "owner": owner,
-                "program": argv.first().cloned().unwrap_or_default(),
-                "cwd": cwd,
-                "sandbox": placement.audit_fields(),
-            });
-            let outcome = runtime
-                .exec_task_shell(cognia_sandbox_pool::runtime::TaskShellRequest {
-                    placement,
-                    owner,
-                    workspace_root,
-                    workspace_path,
-                    cwd,
-                    argv,
-                    env,
-                    stdin,
-                    network,
-                    timeout_ms,
-                })
-                .await;
-            match &outcome {
-                Ok(result) => {
-                    fields["exit_code"] = serde_json::json!(result.exit_code);
-                    fields["timed_out"] = Value::Bool(result.timed_out);
-                    fields["tier"] = Value::String(result.tier.clone());
-                }
-                Err(error) => fields["reason"] = Value::String(error.code.clone()),
-            }
-            cognia_companion::audit::record_async(
-                "environment_task_shell",
-                device_id,
-                scope.unwrap_or(""),
-                if outcome.is_ok() { "allow" } else { "deny" },
-                fields,
-            )
-            .await;
-            to_json(outcome.map_err(task_shell_error)?)
-        }
-        "environment_task_shell_release" => {
-            let provider: String = required(&args, "provider")?;
-            let container_ids: Vec<String> = required(&args, "containerIds")?;
-            let removed = task_shell_runtime()?
-                .release_task_shell(&provider, &container_ids)
-                .await
-                .map_err(task_shell_error)?;
-            to_json(cognia_sandbox_pool::runtime::TaskShellRelease { removed })
+        "environment_task_shell_exec"
+        | "environment_task_shell_release"
+        | "environment_task_shell_cancel" => {
+            dispatch_task_shell(name, args, host, device_id, scope).await
         }
         "connectors_register" => {
             let services = host
@@ -2697,31 +2742,50 @@ pub(super) async fn dispatch(
         // can query its own standing.
         "companion_can_control" => Ok(can_control_response(device_id)),
 
-        // Read-only channel inventory. Deliberately degrades instead of 503-ing
-        // off the desktop: the tunnel launcher is Tauri-managed state, and a
-        // headless `cognia-server` simply has no tunnel — that is a `null`
-        // `tunnelBaseUrl`, not an unsupported command. The LAN address and the
-        // TLS fingerprint are process-global and answer correctly on both hosts.
+        // Read-only channel inventory (ADR-0235 §4 precedence):
+        // 1. Running Cloudflared tunnel
+        // 2. Named Cloudflared hostname
+        // 3. Published tunnel route persisted in `tunnel-ingress.json` (e.g.
+        //    Microsoft Dev Tunnels `*.devtunnels.ms`), or `COGNIA_TUNNEL_BASE_URL`
+        //    on headless `cognia-server`.
         "companion_endpoints" => {
             let (tunnel_base_url, bind_lan, data_dir) = match host.companion_server() {
                 Some(server_state) => {
+                    let dir = server_state.data_dir().map(|d| d.to_path_buf());
                     let tunnel = server_state
                         .tunnel
                         .current()
                         .map(|info| info.public_url)
-                        .or_else(|| server_state.tunnel.named_public_url());
+                        .or_else(|| server_state.tunnel.named_public_url())
+                        .or_else(|| {
+                            dir.as_deref()
+                                .and_then(|d| cognia_companion::tunnel_ingress::load(d).published_url)
+                        });
                     let bind_lan = server_state
                         .bind_mode()
                         .map(|mode| matches!(mode, cognia_companion::BindMode::Lan));
-                    (
-                        tunnel,
-                        bind_lan,
-                        server_state.data_dir().map(|d| d.to_path_buf()),
-                    )
+                    (tunnel, bind_lan, dir)
                 }
-                // Headless: no tunnel launcher, and the listener is bound
-                // `0.0.0.0`, so leave `bind_lan` unknown (= assume LAN).
-                None => (None, None, None),
+                // Headless: listener is bound `0.0.0.0` (leave `bind_lan` None
+                // so LAN is probed), and check persisted Dev Tunnel route in
+                // `tunnel-ingress.json` (or `COGNIA_TUNNEL_BASE_URL`).
+                None => {
+                    let dir = host.data_dir().ok();
+                    let published = dir
+                        .as_deref()
+                        .and_then(|d| cognia_companion::tunnel_ingress::load(d).published_url)
+                        .or_else(|| {
+                            std::env::var("COGNIA_TUNNEL_BASE_URL")
+                                .ok()
+                                .and_then(|raw| {
+                                    cognia_companion::tunnel_ingress::validate_published_tunnel_url(
+                                        &raw,
+                                    )
+                                    .ok()
+                                })
+                        });
+                    (published, None, dir)
+                }
             };
             let server_id = cognia_companion::healthz::derive_server_id(&state.secret.read());
             Ok(endpoints_response(

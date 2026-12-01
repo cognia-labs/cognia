@@ -833,7 +833,7 @@ describe("transcript bridge projections", () => {
     expect(older.hasMore).toBe(false)
   })
 
-  it("returns only complete turns at the scan cap and refuses an oversized single turn", async () => {
+  it("returns only complete turns at the scan cap and paginates an oversized single turn instead of throwing", async () => {
     const rows = Array.from({ length: 2_003 }, (_, index) => ({
       id: `message-${index}`,
       sessionId: "s1",
@@ -857,10 +857,14 @@ describe("transcript bridge projections", () => {
       // Ten scan chunks, then one row to learn whether anything is older.
       expect(reads).toEqual([...Array(10).fill(200), 1])
       reads.length = 0
-      await expect(
-        readTranscriptTimeline({ sessionId: "s1", cursor: page.nextCursor })
-      ).rejects.toMatchObject({ code: "INVALID_PARAMS" })
-      expect(reads).toEqual([...Array(10).fill(200), 1])
+      const oversizedPage = await readTranscriptTimeline({
+        sessionId: "s1",
+        cursor: page.nextCursor,
+      })
+      expect(oversizedPage.items).toHaveLength(1)
+      expect(oversizedPage.items[0]).toMatchObject({ itemKey: "oversized" })
+      expect(oversizedPage.hasMore).toBe(false)
+      expect(oversizedPage.nextCursor).toBeUndefined()
     } finally {
       query.mockRestore()
     }
@@ -1224,17 +1228,97 @@ describe("transcript bridge projections", () => {
     })
     expect(page.messages).toHaveLength(1)
     expect(page.hasMore).toBe(true)
-    await getDb().messages.update("large-0", {
-      parts: [{ type: "text", text: "x".repeat(2_100_000) }],
-    } as never)
-    await expect(
-      readTranscriptTurnMessages({
+    await getDb().messages.bulkPut([
+      {
+        id: "large-0",
         sessionId: "s1",
         turnKey: "large",
-        revision: 4,
-        detailRevision: await versionOf("large"),
-      })
-    ).rejects.toMatchObject({ code: "INVALID_PARAMS" })
+        role: "assistant",
+        parts: [{ type: "text", text: "x".repeat(2_100_000) }],
+        createdAt: 1,
+      },
+      {
+        id: "large-2",
+        sessionId: "s1",
+        turnKey: "large",
+        role: "assistant",
+        parts: [{ type: "text", text: "x".repeat(1_100_000) }],
+        createdAt: 3,
+      },
+    ] as never[])
+    const omittedPage = await readTranscriptTurnMessages({
+      sessionId: "s1",
+      turnKey: "large",
+      revision: 4,
+      detailRevision: await versionOf("large"),
+    })
+    // F31: oversized single row returns a bounded omission placeholder and packs
+    // subsequent rows that fit, while issuing a continuation cursor for the rest.
+    expect(omittedPage.messages.map((m) => m.id)).toEqual(["large-0", "large-1"])
+    expect(omittedPage.messages[0]?.metadata).toMatchObject({
+      transcriptOmitted: { reason: "oversized" },
+    })
+    expect(omittedPage.hasMore).toBe(true)
+    expect(omittedPage.nextCursor).toBeDefined()
+    const nextPage = await readTranscriptTurnMessages({
+      sessionId: "s1",
+      turnKey: "large",
+      revision: 4,
+      detailRevision: await versionOf("large"),
+      cursor: omittedPage.nextCursor,
+    })
+    expect(nextPage.messages.map((m) => m.id)).toEqual(["large-2"])
+    expect(nextPage.hasMore).toBe(false)
+  })
+
+  it("provides a continuation cursor past a single turn spanning more than 2,000 rows (F9)", async () => {
+    await getDb().sessions.put({
+      id: "s-huge",
+      title: "Huge Turn",
+      createdAt: 1,
+      updatedAt: 1,
+      transcriptRevision: 2,
+    } as never)
+    const rows = [
+      {
+        id: "older-u",
+        sessionId: "s-huge",
+        turnKey: "turn-older",
+        role: "user",
+        parts: [{ type: "text", text: "older turn question" }],
+        createdAt: 1,
+      },
+      {
+        id: "huge-u",
+        sessionId: "s-huge",
+        turnKey: "turn-huge",
+        role: "user",
+        parts: [{ type: "text", text: "huge turn prompt" }],
+        createdAt: 2,
+      },
+      ...Array.from({ length: 2_050 }, (_, index) => ({
+        id: `huge-a-${String(index).padStart(4, "0")}`,
+        sessionId: "s-huge",
+        turnKey: "turn-huge",
+        role: "assistant",
+        parts: [{ type: "text", text: `step ${index}` }],
+        createdAt: 3 + index,
+      })),
+    ]
+    await getDb().messages.bulkPut(rows as never[])
+
+    const page1 = await readTranscriptTimeline({ sessionId: "s-huge", limit: 1 })
+    expect(page1.items.map((item) => item.itemKey)).toEqual(["turn-huge"])
+    expect(page1.hasMore).toBe(true)
+    expect(page1.nextCursor).toBeDefined()
+
+    const page2 = await readTranscriptTimeline({
+      sessionId: "s-huge",
+      limit: 1,
+      cursor: page1.nextCursor,
+    })
+    expect(page2.items.map((item) => item.itemKey)).toEqual(["turn-older"])
+    expect(page2.hasMore).toBe(false)
   })
 
   it.each(["turn:", "turn:missing", "turn:other-session"])(
@@ -2042,4 +2126,105 @@ it("keeps marked media available to its owner and refuses it for paired members"
       )
   }
   stop?.()
+})
+
+describe("locateTranscriptMessage (F6)", () => {
+  it("locates an older message's turn, detailRevision, position and cursor while respecting branches and privacy", async () => {
+    await getDb().sessions.put({
+      id: "s-locate",
+      title: "Locate Test",
+      createdAt: 1,
+      updatedAt: 1,
+      transcriptRevision: 7,
+      activeBranchByGroup: { "edit::u1": "u2" },
+    } as never)
+    await getDb().messages.bulkPut([
+      {
+        id: "u1",
+        sessionId: "s-locate",
+        turnKey: "turn:u1",
+        role: "user",
+        parts: [{ type: "text", text: "old branch prompt" }],
+        metadata: { branchGroupId: "edit::u1", branchIndex: 0 },
+        createdAt: 10,
+      },
+      {
+        id: "a1",
+        sessionId: "s-locate",
+        turnKey: "turn:u1",
+        role: "assistant",
+        parts: [{ type: "text", text: "old branch answer" }],
+        metadata: { branchOwnerId: "u1" },
+        createdAt: 11,
+      },
+      {
+        id: "u2",
+        sessionId: "s-locate",
+        turnKey: "turn:u2",
+        role: "user",
+        parts: [{ type: "text", text: "selected prompt" }],
+        metadata: { branchGroupId: "edit::u1", branchIndex: 1 },
+        createdAt: 20,
+      },
+      {
+        id: "a2-mid",
+        sessionId: "s-locate",
+        turnKey: "turn:u2",
+        role: "assistant",
+        parts: [{ type: "text", text: "middle tool step" }],
+        metadata: { branchOwnerId: "u2" },
+        createdAt: 21,
+      },
+      {
+        id: "a2-final",
+        sessionId: "s-locate",
+        turnKey: "turn:u2",
+        role: "assistant",
+        parts: [{ type: "text", text: "final reply" }],
+        metadata: { branchOwnerId: "u2" },
+        createdAt: 22,
+      },
+      {
+        id: "u3",
+        sessionId: "s-locate",
+        turnKey: "turn:u3",
+        role: "user",
+        parts: [{ type: "text", text: "newer turn" }],
+        createdAt: 30,
+      },
+    ] as never[])
+
+    const { locateTranscriptMessage } = await import("./desktop-message-source")
+    // Intermediate message in an older turn resolves with turnKey, positionInTurn & pageCursor.
+    const located = await locateTranscriptMessage({
+      sessionId: "s-locate",
+      messageId: "a2-mid",
+      pairedReader: "owner",
+    })
+    expect(located).toMatchObject({
+      found: true,
+      revision: 7,
+      itemKey: "turn:u2",
+      turnKey: "turn:u2",
+      positionInTurn: 1,
+    })
+    expect(typeof located.detailRevision).toBe("number")
+    expect(typeof located.pageCursor).toBe("string")
+
+    // Hidden unselected edit branch turn reports found: false.
+    const hidden = await locateTranscriptMessage({
+      sessionId: "s-locate",
+      messageId: "a1",
+      pairedReader: "owner",
+    })
+    expect(hidden).toEqual({ found: false, revision: 7 })
+
+    // Unknown message id reports found: false.
+    const missing = await locateTranscriptMessage({
+      sessionId: "s-locate",
+      messageId: "does-not-exist",
+      pairedReader: "owner",
+    })
+    expect(missing).toEqual({ found: false, revision: 7 })
+  })
 })

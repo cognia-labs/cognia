@@ -133,6 +133,7 @@ pub const APP_SETTINGS_MOBILE_ALLOWED_KEYS: &[&str] = &[
     "costBudget",
     "customCss",
     "customCssEnabled",
+    "customCssScope",
     "customThemes",
     "debugMode",
     "deepgramVoice",

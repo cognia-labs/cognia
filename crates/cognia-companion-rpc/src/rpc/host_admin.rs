@@ -46,6 +46,16 @@ pub(super) const COMMANDS: &[&str] = &[
     "workspace_trust_grant",
     "workspace_trust_revoke",
     "workspace_trust_set_enforce",
+    "ssh_host_profiles_list",
+    "ssh_host_profiles_upsert",
+    "ssh_host_profiles_delete",
+    "companion_tunnel_route_get",
+    "companion_tunnel_route_set",
+    "companion_tunnel_route_clear",
+    "companion_create_restricted_invitation",
+    "companion_workspace_grants_list",
+    "companion_workspace_grant_set",
+    "companion_workspace_grant_revoke",
 ];
 
 /// This host's updater (ADR-0224 A10); the desktop app has none.
@@ -263,7 +273,8 @@ pub(super) async fn dispatch(
         }
 
         // ── Pairing ────────────────────────────────────────────────────────
-        "companion_create_owner_invitation" => {
+        "companion_create_owner_invitation" | "companion_create_restricted_invitation" => {
+            let restricted = name == "companion_create_restricted_invitation";
             let (base_url, fingerprint, app_version) = match host.headless() {
                 None => {
                     let state = host.companion_server().ok_or_else(|| {
@@ -295,23 +306,43 @@ pub(super) async fn dispatch(
                 }
                 Some(_) => {
                     let port = cognia_companion::advertised_port();
-                    let base_url = std::env::var("COGNIA_PUBLIC_URL")
+                    let data_dir = host.data_dir().ok();
+                    let published_tunnel = data_dir
+                        .as_deref()
+                        .and_then(|d| cognia_companion::tunnel_ingress::load(d).published_url);
+                    let (base_url, is_tunnel) = match std::env::var("COGNIA_PUBLIC_URL")
                         .ok()
                         .map(|value| value.trim().to_string())
                         .filter(|value| !value.is_empty())
-                        .unwrap_or_else(|| format!("https://127.0.0.1:{port}"));
-                    (
-                        base_url,
-                        cognia_companion::tls_fingerprint(),
-                        host.app_version(),
-                    )
+                    {
+                        Some(url) => (url, false),
+                        None => match published_tunnel {
+                            Some(url) => (url, true),
+                            None => (format!("https://127.0.0.1:{port}"), false),
+                        },
+                    };
+                    let fingerprint = if is_tunnel {
+                        String::new()
+                    } else {
+                        cognia_companion::tls_fingerprint()
+                    };
+                    (base_url, fingerprint, host.app_version())
                 }
             };
             let host_id = {
                 let secret = state.secret.read();
                 cognia_companion::healthz::derive_server_id(&secret)
             };
-            to_json(
+            let issued = if restricted {
+                crate::command_services::issue_restricted_invitation(
+                    base_url,
+                    fingerprint,
+                    app_version,
+                    host_id,
+                    "host-admin-rpc",
+                )
+                .await
+            } else {
                 crate::command_services::issue_owner_invitation(
                     base_url,
                     fingerprint,
@@ -320,8 +351,9 @@ pub(super) async fn dispatch(
                     "host-admin-rpc",
                 )
                 .await
-                .map_err(RpcError::internal)?,
-            )
+            }
+            .map_err(RpcError::internal)?;
+            to_json(issued)
         }
 
         // ── Server status ──────────────────────────────────────────────────
@@ -447,6 +479,162 @@ pub(super) async fn dispatch(
                 .await
                 .map_err(trust_refused)
                 .and_then(to_json)
+        }
+
+        // D1.4: Owner-scoped SSH profile management on a Host (primarily headless
+        // `cognia-server`), persisted under `data_dir` and isolated from any
+        // desktop renderer's local `ssh-N` namespace.
+        "ssh_host_profiles_list" => {
+            let data_dir = host.data_dir().map_err(RpcError::internal)?;
+            let profiles = cognia_terminal::host_ssh_profiles::load_host_ssh_profiles(&data_dir)
+                .map_err(RpcError::internal)?;
+            to_json(profiles)
+        }
+
+        "ssh_host_profiles_upsert" => {
+            let record: cognia_terminal::host_ssh_profiles::HostSshProfileRecord =
+                required(&args, "profile")?;
+            let data_dir = host.data_dir().map_err(RpcError::internal)?;
+            let saved =
+                cognia_terminal::host_ssh_profiles::upsert_host_ssh_profile(&data_dir, record)
+                    .map_err(RpcError::malformed)?;
+            cognia_terminal::host_ssh_profiles::sync_host_ssh_profiles_to_local_terminal_host(
+                &data_dir,
+            )
+            .await;
+            log::info!(
+                "ssh_host_profiles_upsert: profile {} updated by device {device_id}",
+                saved.id
+            );
+            to_json(saved)
+        }
+
+        "ssh_host_profiles_delete" => {
+            let id: String = required(&args, "id")?;
+            let data_dir = host.data_dir().map_err(RpcError::internal)?;
+            let removed =
+                cognia_terminal::host_ssh_profiles::delete_host_ssh_profile(&data_dir, &id)
+                    .map_err(RpcError::malformed)?;
+            if removed {
+                cognia_terminal::host_ssh_profiles::sync_host_ssh_profiles_to_local_terminal_host(
+                    &data_dir,
+                )
+                .await;
+            }
+            log::info!(
+                "ssh_host_profiles_delete: profile {id} (removed={removed}) by device {device_id}"
+            );
+            to_json(serde_json::json!({ "removed": removed }))
+        }
+
+        // ADR-0235 §4: Published public-CA tunnel route (e.g. Microsoft Dev
+        // Tunnels `*.devtunnels.ms`) on a Host, persisted in `tunnel-ingress.json`
+        // and surfaced in `companion_endpoints.tunnelBaseUrl`.
+        "companion_tunnel_route_get" => {
+            let data_dir = host.data_dir().map_err(RpcError::internal)?;
+            to_json(cognia_companion::tunnel_ingress::load(&data_dir))
+        }
+
+        "companion_tunnel_route_set" => {
+            let published_url: String =
+                required_aliased(&args, "published_url", "publishedUrl")?;
+            let enable_ingress: Option<bool> =
+                optional_aliased(&args, "enable_ingress", "enableIngress")?;
+            let port: Option<u16> = optional(&args, "port")?;
+            let data_dir = host.data_dir().map_err(RpcError::internal)?;
+            let saved = cognia_companion::tunnel_ingress::set_published_url(
+                &data_dir,
+                Some(&published_url),
+                enable_ingress,
+                port,
+            )
+            .map_err(RpcError::malformed)?;
+            log::info!(
+                "companion_tunnel_route_set: route updated by device {device_id} (enabled={}, port={})",
+                saved.enabled,
+                saved.port
+            );
+            to_json(saved)
+        }
+
+        "companion_tunnel_route_clear" => {
+            let data_dir = host.data_dir().map_err(RpcError::internal)?;
+            let saved = cognia_companion::tunnel_ingress::set_published_url(
+                &data_dir, None, None, None,
+            )
+            .map_err(RpcError::internal)?;
+            log::info!("companion_tunnel_route_clear: route cleared by device {device_id}");
+            to_json(saved)
+        }
+
+        // ADR-0245: Per-workspace grants (`files.read`, `files.write`,
+        // `sessions.read`) for restricted paired devices.
+        "companion_workspace_grants_list" => {
+            let target_device: Option<String> =
+                optional_aliased(&args, "device_id", "deviceId")?;
+            let store = cognia_companion::security_store::security_store()
+                .ok_or_else(|| RpcError::internal("security store unavailable".into()))?;
+            let resolved_tenant = tenant_id
+                .map(str::to_string)
+                .unwrap_or_else(crate::command_services::paired_tenant_id);
+            let grants = store
+                .list_workspace_grants(&resolved_tenant, target_device.as_deref())
+                .map_err(|e| RpcError::internal(e.to_string()))?;
+            to_json(grants)
+        }
+
+        "companion_workspace_grant_set" => {
+            let target_device: String = required_aliased(&args, "device_id", "deviceId")?;
+            let workspace_id: String = required_aliased(&args, "workspace_id", "workspaceId")?;
+            let raw_cap: String = required(&args, "capability")?;
+            let cap =
+                cognia_companion::device_grants::WorkspaceCapability::parse(&raw_cap)
+                    .ok_or_else(|| {
+                        RpcError::malformed(format!("unsupported workspace capability: {raw_cap}"))
+                    })?;
+            let store = cognia_companion::security_store::security_store()
+                .ok_or_else(|| RpcError::internal("security store unavailable".into()))?;
+            let resolved_tenant = tenant_id
+                .map(str::to_string)
+                .unwrap_or_else(crate::command_services::paired_tenant_id);
+            let record = store
+                .grant_workspace_capability(
+                    &resolved_tenant,
+                    &target_device,
+                    &workspace_id,
+                    cap,
+                    device_id,
+                    crate::command_services::unix_time_secs(),
+                )
+                .map_err(|e| RpcError::malformed(e.to_string()))?;
+            to_json(record)
+        }
+
+        "companion_workspace_grant_revoke" => {
+            let target_device: String = required_aliased(&args, "device_id", "deviceId")?;
+            let workspace_id: String = required_aliased(&args, "workspace_id", "workspaceId")?;
+            let raw_cap: String = required(&args, "capability")?;
+            let cap =
+                cognia_companion::device_grants::WorkspaceCapability::parse(&raw_cap)
+                    .ok_or_else(|| {
+                        RpcError::malformed(format!("unsupported workspace capability: {raw_cap}"))
+                    })?;
+            let store = cognia_companion::security_store::security_store()
+                .ok_or_else(|| RpcError::internal("security store unavailable".into()))?;
+            let resolved_tenant = tenant_id
+                .map(str::to_string)
+                .unwrap_or_else(crate::command_services::paired_tenant_id);
+            let revoked = store
+                .revoke_workspace_capability(
+                    &resolved_tenant,
+                    &target_device,
+                    &workspace_id,
+                    cap,
+                    device_id,
+                    crate::command_services::unix_time_secs(),
+                )
+                .map_err(|e| RpcError::malformed(e.to_string()))?;
+            to_json(serde_json::json!({ "revoked": revoked }))
         }
 
         _ => Err(RpcError::unknown_command(name)),

@@ -480,19 +480,6 @@ const schemas = {
     // operator's default, a boolean is the organization's choice.
     resumeAfterRestart: z.boolean().nullable().optional(),
   }),
-  fs_read_workspace_file_versioned: z.object({
-    root: z.string(),
-    relPath: z.string(),
-    maxBytes: z.number().int().nonnegative().optional(),
-  }),
-  fs_write_workspace_file: z.object({
-    root: z.string(),
-    relPath: z.string(),
-    content: z.string(),
-    encoding: z.enum(["utf-8", "base64"]).optional(),
-    expectedSha256: z.string().regex(/^[a-fA-F0-9]{64}$/).optional(),
-    expectAbsent: z.boolean().optional(),
-  }),
   task_workspace_canonical_root: z.object({ path: z.string().min(1) }),
   best_of_n_start: z.object({ input: z.object({
     requestId: z.string().min(1),
@@ -959,6 +946,26 @@ const schemas = {
     op: z.enum(["pull", "delete", "stop"]),
     model: z.string().min(1).max(512),
     ...localEngineEndpoint,
+  }),
+
+  // Full-text conversation history search & permalink message locator for
+  // paired devices (F6 / F16). Uses `maxResults`/`createdAfter`/`createdBefore`
+  // so no legacy paging parameter names appear on non-paginated search RPCs.
+  session_history_search: z.object({
+    query: z.string().min(1).max(500),
+    maxResults: z.number().int().min(1).max(500).optional(),
+    projectId: z.string().max(1000).optional(),
+    includeArchived: z.boolean().optional(),
+    archivedFilter: z.enum(["active", "archived", "all"]).optional(),
+    collapseBySession: z.boolean().optional(),
+    roles: z.array(z.enum(["user", "assistant", "system", "other"])).max(4).optional(),
+    createdAfter: z.number().int().nonnegative().optional(),
+    createdBefore: z.number().int().nonnegative().optional(),
+    includeScopedAsides: z.boolean().optional(),
+  }),
+  session_message_find: z.object({
+    sessionId: z.string().min(1).max(1000),
+    messageId: z.string().min(1).max(1000),
   }),
 
   // `@msg:` / `@prompt:` / `^` from a paired device, answered with the host's

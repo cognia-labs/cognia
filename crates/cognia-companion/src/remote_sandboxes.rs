@@ -312,6 +312,12 @@ fn install_inner(
     let baseline = write_baseline(dir, &settings, bundle).map_err(|error| error.to_string())?;
     let env = |name: &str| std::env::var(name).ok();
     let secrets = |id: &str| stored_secret(id);
+    let local = if settings.local_docker_enabled {
+        LocalDriver::IfBuilt
+    } else {
+        LocalDriver::None
+    };
+    let providers = (!settings.providers.providers.is_empty()).then_some(settings.providers);
     let pool = install_with_inputs(
         existing,
         PoolInputs {
@@ -319,12 +325,12 @@ fn install_inner(
                 baseline_file: Some(baseline),
                 ..BaselineInputs::default()
             },
-            providers: Some(settings.providers),
+            providers,
             lookups: CredentialLookups {
                 env: &env,
                 secrets: &secrets,
             },
-            local: LocalDriver::None,
+            local,
             device_approvals: true,
             fallback_confinement,
         },
@@ -411,6 +417,7 @@ mod tests {
                 default_provider_id: None,
             },
             registry_allowlist: Vec::new(),
+            local_docker_enabled: false,
         }
     }
 

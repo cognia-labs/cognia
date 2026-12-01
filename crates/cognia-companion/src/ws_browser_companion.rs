@@ -64,6 +64,10 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 /// heartbeat is therefore an application text frame.
 const HEARTBEAT_SECS: u64 = 20;
 const IDLE_TIMEOUT_SECS: u64 = 75;
+/// Periodic authorization reconciliation cadence (executed on `spawn_blocking`
+/// so SQLite reads never block Tokio async worker threads). Every outbound
+/// frame also re-checks authorization synchronously before send.
+const AUTHORIZATION_CHECK_SECS: u64 = 5;
 /// Ceiling on how long one operation may take, whatever the caller asked for.
 pub const MAX_OPERATION_TIMEOUT: Duration = Duration::from_secs(120);
 const CLOSE_GOING_AWAY: u16 = 1001;
@@ -365,7 +369,7 @@ async fn handle_socket(mut socket: WebSocket, tenant_id: String, device_id: Stri
 
     let mut heartbeat = interval(Duration::from_secs(HEARTBEAT_SECS));
     heartbeat.tick().await;
-    let mut authorization = interval(Duration::from_secs(1));
+    let mut authorization = interval(Duration::from_secs(AUTHORIZATION_CHECK_SECS));
     authorization.tick().await;
     let idle_timeout = Duration::from_secs(IDLE_TIMEOUT_SECS);
     let mut last_activity = Instant::now();
@@ -446,22 +450,38 @@ async fn handle_socket(mut socket: WebSocket, tenant_id: String, device_id: Stri
                     close_for(&mut socket, reason).await;
                     break;
                 }
-                if !connection_authorization_current(&tenant_id, &device_id, &connection_id) {
+                // Run SQLite-backed authorization & capability lookups on the
+                // blocking pool so Tokio async worker threads never stall.
+                let check_tenant = tenant_id.clone();
+                let check_device = device_id.clone();
+                let check_conn = connection_id.clone();
+                let auth_state = tokio::task::spawn_blocking(move || {
+                    let current =
+                        connection_authorization_current(&check_tenant, &check_device, &check_conn);
+                    let socket_ok = has_capability(&check_tenant, &check_device, SOCKET_CAPABILITY);
+                    let submissions_ok = super::browser_access::submissions_enabled();
+                    let drive_ok = has_capability(&check_tenant, &check_device, DRIVE_CAPABILITY);
+                    (current, socket_ok, submissions_ok, drive_ok)
+                })
+                .await;
+                let Ok((current, socket_ok, submissions_ok, now_allowed)) = auth_state else {
+                    break;
+                };
+                if !current {
                     fail_pending(&pending, "browser_drive_revoked");
                     close_with(&mut socket, CLOSE_POLICY_VIOLATION, "browser authorization changed").await;
                     break;
                 }
-                if !has_capability(&tenant_id, &device_id, SOCKET_CAPABILITY) {
+                if !socket_ok {
                     close_with(&mut socket, CLOSE_POLICY_VIOLATION, "this browser is no longer paired").await;
                     break;
                 }
-                if !super::browser_access::submissions_enabled() {
+                if !submissions_ok {
                     close_with(&mut socket, CLOSE_POLICY_VIOLATION, "browser access is switched off on this Host").await;
                     break;
                 }
                 // Tell the extension when the Owner turns driving on or off, so
                 // the panel's agent mode follows without a reconnect.
-                let now_allowed = has_capability(&tenant_id, &device_id, DRIVE_CAPABILITY);
                 if now_allowed != drive_allowed {
                     drive_allowed = now_allowed;
                     if !drive_allowed {
@@ -620,6 +640,33 @@ fn enqueue(
         })
 }
 
+/// Rewrite the `"deadlineMs"` numeric field in an already-serialized JSON
+/// operation frame without parsing a potentially 16 MiB base64 payload into a
+/// `serde_json::Value` tree. Falls back to `serde_json` if the field is not
+/// found in its canonical ASCII numeric form.
+fn stamp_deadline_ms(text: &str, remaining_ms: u64) -> String {
+    const MARKER: &str = "\"deadlineMs\":";
+    if let Some(pos) = text.rfind(MARKER) {
+        let value_start = pos + MARKER.len();
+        let rest = &text[value_start..];
+        let digits_len = rest
+            .bytes()
+            .take_while(|byte| byte.is_ascii_digit())
+            .count();
+        let after = rest.as_bytes().get(digits_len).copied();
+        if digits_len > 0 && matches!(after, Some(b',') | Some(b'}')) {
+            let mut out = String::with_capacity(text.len() + 8);
+            out.push_str(&text[..value_start]);
+            out.push_str(&remaining_ms.to_string());
+            out.push_str(&rest[digits_len..]);
+            return out;
+        }
+    }
+    let mut frame: Value = serde_json::from_str(text).expect("queued operation JSON");
+    frame["deadlineMs"] = serde_json::json!(remaining_ms);
+    frame.to_string()
+}
+
 fn dispatch_queued<E>(
     tenant_id: &str,
     device_id: &str,
@@ -669,9 +716,6 @@ fn dispatch_queued<E>(
             pending.remove(&operation.id);
             return Ok(false);
         }
-        // Operations are generated locally by call(); preserve their payload
-        // while subtracting time already spent in the outbound queue.
-        let mut frame: Value = serde_json::from_str(&text).expect("queued operation JSON");
         let result =
             store.with_device_authorization_revision(tenant_id, device_id, revision, || {
                 // Acquiring the cross-process transaction may itself consume time.
@@ -682,9 +726,7 @@ fn dispatch_queued<E>(
                 if remaining == 0 {
                     return None;
                 }
-                frame["deadlineMs"] =
-                    serde_json::json!(u64::try_from(remaining).unwrap_or(u64::MAX));
-                let text = frame.to_string();
+                let stamped = stamp_deadline_ms(&text, u64::try_from(remaining).unwrap_or(u64::MAX));
                 if Instant::now() >= operation.expires_at
                     || pending
                         .get(&operation.id)
@@ -692,7 +734,7 @@ fn dispatch_queued<E>(
                 {
                     return None;
                 }
-                Some(send(text))
+                Some(send(stamped))
             });
         if matches!(&result, Ok(Some(None))) {
             if let Some(waiter) = pending.remove(&operation.id) {

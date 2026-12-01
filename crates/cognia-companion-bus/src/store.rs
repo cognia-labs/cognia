@@ -156,6 +156,7 @@ pub mod sqlite {
     use std::sync::Arc;
 
     use async_trait::async_trait;
+    use cognia_core::sqlite::{self, SqliteOpenProfile};
     use parking_lot::Mutex;
     use rusqlite::{params, Connection, OptionalExtension};
     use uuid::Uuid;
@@ -170,7 +171,7 @@ pub mod sqlite {
 
     impl SqliteAppStore {
         pub fn open<P: AsRef<Path>>(path: P) -> Result<Arc<Self>, StoreError> {
-            let conn = Connection::open(path)?;
+            let conn = sqlite::open_configured(path, SqliteOpenProfile::BalancedNormal)?;
             initialize_schema(&conn)?;
             Ok(Arc::new(Self {
                 conn: Arc::new(Mutex::new(conn)),
@@ -179,11 +180,18 @@ pub mod sqlite {
 
         /// In-memory store — used in tests.
         pub fn in_memory() -> Result<Arc<Self>, StoreError> {
-            let conn = Connection::open_in_memory()?;
+            let conn = sqlite::open_in_memory_configured(SqliteOpenProfile::BalancedNormal)?;
             initialize_schema(&conn)?;
             Ok(Arc::new(Self {
                 conn: Arc::new(Mutex::new(conn)),
             }))
+        }
+
+        /// Checkpoint and truncate the WAL file on shutdown or maintenance.
+        pub fn checkpoint_truncate(&self) -> Result<(), StoreError> {
+            let conn = self.conn.lock();
+            sqlite::checkpoint_truncate(&conn)?;
+            Ok(())
         }
     }
 
@@ -818,6 +826,31 @@ pub mod sqlite {
                 )
                 .unwrap();
             assert_eq!(column_count, 1);
+        }
+
+        #[test]
+        fn file_store_uses_balanced_wal_pragmas() {
+            let dir = tempfile::tempdir().unwrap();
+            let store = SqliteAppStore::open(&dir.path().join("bus.sqlite")).unwrap();
+            let conn = store.conn.lock();
+            let journal_mode: String = conn
+                .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+                .unwrap();
+            let synchronous: i64 = conn
+                .query_row("PRAGMA synchronous", [], |r| r.get(0))
+                .unwrap();
+            let busy_timeout: i64 = conn
+                .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+                .unwrap();
+            let foreign_keys: i64 = conn
+                .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+            assert_eq!(synchronous, 1);
+            assert!(busy_timeout >= 5_000);
+            assert_eq!(foreign_keys, 1);
+            drop(conn);
+            store.checkpoint_truncate().unwrap();
         }
     }
 }

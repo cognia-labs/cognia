@@ -314,6 +314,7 @@
         "device_grant": {},
         "endpoint": {},
         "host_state": {},
+        "http": {},
         "local_auth_config": {},
         "local_reachability": {},
         "locked_computer_use": {},
@@ -322,6 +323,8 @@
         "mesh": {},
         "message": {},
         "owner_invitation": {},
+        "restricted_invitation": {},
+        "workspace_grant": {},
         "push": {
           "children": {
             "apns": {},
@@ -347,7 +350,8 @@
           "children": {
             "config": {},
             "mode": {},
-            "named_config": {}
+            "named_config": {},
+            "route": {}
           }
         },
         "worker": {
@@ -1172,7 +1176,11 @@
     "slash_command": {},
     "ssh": {
       "children": {
+        "config": {},
+        "exec": {},
         "host_key": {},
+        "host_profile": {},
+        "openssh": {},
         "terminal": {
           "children": {
             "forward_enabled": {}

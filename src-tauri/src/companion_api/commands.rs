@@ -1320,7 +1320,22 @@ pub async fn companion_tunnel_start(
     state: State<'_, CompanionServerState>,
     local_url: String,
     replace: Option<bool>,
+    slot: Option<String>,
 ) -> Result<TunnelInfo, String> {
+    let slot_name = slot
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(tunnel::COMPANION_TUNNEL_SLOT);
+    // Connectors webhook ingress always runs a quick tunnel in its own slot
+    // so it never collides with or uses the Companion named tunnel config (G11).
+    if slot_name == tunnel::CONNECTORS_TUNNEL_SLOT {
+        return state
+            .tunnel
+            .start_for_slot(slot_name, &local_url, replace.unwrap_or(false))
+            .await
+            .map_err(map_tunnel_error);
+    }
     let config = super::tunnel_config::load_config(state.data_dir());
     match config.mode {
         super::tunnel_config::TunnelMode::Named => {
@@ -1330,13 +1345,13 @@ pub async fn companion_tunnel_start(
             let named = config.named.ok_or("named tunnel hostname not configured")?;
             state
                 .tunnel
-                .start_named(&token, &named)
+                .start_named_for_slot(slot_name, &token, &named)
                 .await
                 .map_err(map_tunnel_error)
         }
         super::tunnel_config::TunnelMode::Quick => state
             .tunnel
-            .start(&local_url, replace.unwrap_or(false))
+            .start_for_slot(slot_name, &local_url, replace.unwrap_or(false))
             .await
             .map_err(map_tunnel_error),
     }
@@ -1368,16 +1383,25 @@ fn map_tunnel_error(e: tunnel::TunnelError) -> String {
     }
 }
 
-/// Stop the Cloudflared tunnel. No-op if not running.
+/// Stop the Cloudflared tunnel in the given slot (default: companion). No-op if not running.
 #[tauri::command]
-pub fn companion_tunnel_stop(state: State<'_, CompanionServerState>) {
-    state.tunnel.stop();
+pub fn companion_tunnel_stop(state: State<'_, CompanionServerState>, slot: Option<String>) {
+    match slot.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(slot_name) => state.tunnel.stop_slot(slot_name),
+        None => state.tunnel.stop(),
+    }
 }
 
-/// Return the active tunnel info, or null when no tunnel is running.
+/// Return the active tunnel info for the given slot (default: companion), or null when not running.
 #[tauri::command]
-pub fn companion_tunnel_current(state: State<'_, CompanionServerState>) -> Option<TunnelInfo> {
-    state.tunnel.current()
+pub fn companion_tunnel_current(
+    state: State<'_, CompanionServerState>,
+    slot: Option<String>,
+) -> Option<TunnelInfo> {
+    match slot.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(slot_name) => state.tunnel.current_for_slot(slot_name),
+        None => state.tunnel.current(),
+    }
 }
 
 /// Save a named tunnel configuration: token goes to the OS keyring,

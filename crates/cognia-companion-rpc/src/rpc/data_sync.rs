@@ -1,5 +1,13 @@
 use super::*;
 
+static DEFAULT_SYNC_REGISTRY: std::sync::LazyLock<
+    std::sync::Arc<cognia_companion::sync_registry::SyncTableRegistry>,
+> = std::sync::LazyLock::new(cognia_companion::sync_registry::SyncTableRegistry::with_defaults);
+
+fn default_sync_registry() -> &'static cognia_companion::sync_registry::SyncTableRegistry {
+    DEFAULT_SYNC_REGISTRY.as_ref()
+}
+
 pub(super) const COMMANDS: &[&str] = &[
     "register_push_token",
     "revoke_push_token",
@@ -55,6 +63,8 @@ pub(super) const COMMANDS: &[&str] = &[
     "provider_diagnostics_cancel",
     "provider_local_engine_read",
     "provider_local_engine_mutate",
+    "session_history_search",
+    "session_message_find",
     "session_reference_search",
     "session_reference_snapshot",
     "connector_send",
@@ -463,7 +473,7 @@ pub(super) async fn dispatch(
             // table the phone is allowed to mirror. Used by the mobile
             // shell to discover plugin-added tables without a release.
             let descriptors = if cognia_companion::person_partition::current().is_some() {
-                cognia_companion::sync_registry::SyncTableRegistry::with_defaults().list()
+                default_sync_registry().list()
             } else { state.sync_registry.list() };
             let payload: Vec<serde_json::Value> = descriptors
                 .into_iter()
@@ -495,7 +505,7 @@ pub(super) async fn dispatch(
             // register new tables at boot without a code edit here.
             // The `with_defaults()` factory seeds the 9 Wave 1+2 tables.
             if !(if cognia_companion::person_partition::current().is_some() {
-                cognia_companion::sync_registry::SyncTableRegistry::with_defaults().contains(&table)
+                default_sync_registry().contains(&table)
             } else { state.sync_registry.contains(&table) }) {
                 return Err(RpcError::malformed(format!(
                     "table '{table}' is not exposed to mobile sync"
@@ -909,6 +919,10 @@ pub(super) async fn dispatch(
         // other reads; the change is gated by CONTROL_COMMANDS.
         | "provider_local_engine_read"
         | "provider_local_engine_mutate"
+        // Full-text conversation history search and permalink message lookup from
+        // a paired device (F6 / F16). Server stamps `pairedReader` before bridging.
+        | "session_history_search"
+        | "session_message_find"
         // `@msg:` / `@prompt:` / `^` from a paired device, which syncs only the
         // recent end of each conversation. Reads, answered by the host's own
         // history search in `lib/chat/mentions/host-reference-rpc.ts`.
@@ -1256,6 +1270,8 @@ pub(super) async fn dispatch(
                     | "memory_forget"
                     | "memory_mutate"
                     | "retrieval_profile_dek_export"
+                    | "session_history_search"
+                    | "session_message_find"
             ) {
                 paired_reader.stamp(args)
             } else {

@@ -448,6 +448,11 @@
       "category": "extensions"
     },
     {
+      "id": "ssh",
+      "title": "Ssh",
+      "category": "system"
+    },
+    {
       "id": "sync",
       "title": "Sync",
       "category": "system"
@@ -17339,6 +17344,78 @@
       "outputTyped": true
     },
     {
+      "name": "companion_create_restricted_invitation",
+      "category": "system",
+      "resource": "companion",
+      "target": "host-admin",
+      "operation": "write",
+      "capability": "host.admin",
+      "risk": "high",
+      "approval": "none",
+      "idempotency": "required",
+      "summary": "companion_create_restricted_invitation (host.admin)",
+      "description": "Loopback service-token command. Target: host-admin; risk: high.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "description": "One-time ADR-0245 zero-grant restricted pairing invitation.",
+        "type": "object",
+        "properties": {
+          "invitation": {
+            "type": "string"
+          },
+          "expiresAtMs": {
+            "type": "integer"
+          },
+          "baseUrl": {
+            "type": "string"
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "appVersion": {
+            "type": "string"
+          },
+          "hostId": {
+            "type": "string"
+          },
+          "tenantId": {
+            "type": "string"
+          },
+          "invitationKind": {
+            "type": "string"
+          },
+          "relay": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "relayUnavailable": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "invitation",
+          "expiresAtMs",
+          "baseUrl",
+          "fingerprint",
+          "appVersion",
+          "hostId",
+          "tenantId"
+        ]
+      },
+      "outputTyped": true
+    },
+    {
       "name": "companion_endpoints",
       "category": "system",
       "resource": "companion",
@@ -18074,6 +18151,462 @@
           }
         },
         "additionalProperties": false
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "companion_tunnel_route_clear",
+      "category": "system",
+      "resource": "companion",
+      "target": "host-admin",
+      "operation": "write",
+      "capability": "host.admin",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "required",
+      "summary": "companion_tunnel_route_clear (host.admin)",
+      "description": "Loopback service-token command. Target: host-admin; risk: low.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "description": "Cleared Host tunnel route config (ADR-0235 §4).",
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "publishedUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "enabled",
+          "port"
+        ]
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "companion_tunnel_route_get",
+      "category": "system",
+      "resource": "companion",
+      "target": "host-admin",
+      "operation": "read",
+      "capability": "host.admin",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "structural",
+      "summary": "companion_tunnel_route_get (host.admin)",
+      "description": "Loopback service-token command. Target: host-admin; risk: low.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "description": "Host tunnel ingress and published public-CA tunnel route config (ADR-0235 §4).",
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "publishedUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "enabled",
+          "port"
+        ]
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "companion_tunnel_route_set",
+      "category": "system",
+      "resource": "companion",
+      "target": "host-admin",
+      "operation": "write",
+      "capability": "host.admin",
+      "risk": "high",
+      "approval": "none",
+      "idempotency": "required",
+      "summary": "companion_tunnel_route_set (host.admin)",
+      "description": "Loopback service-token command. Target: host-admin; risk: high.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "publishedUrl": {
+            "type": "string",
+            "minLength": 1
+          },
+          "published_url": {
+            "type": "string",
+            "minLength": 1
+          },
+          "enableIngress": {
+            "type": "boolean"
+          },
+          "enable_ingress": {
+            "type": "boolean"
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          }
+        },
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "anyOf": [
+              {
+                "required": [
+                  "published_url"
+                ]
+              },
+              {
+                "required": [
+                  "publishedUrl"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "description": "Updated Host tunnel route config (ADR-0235 §4).",
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "publishedUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "enabled",
+          "port"
+        ]
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "companion_workspace_grant_revoke",
+      "category": "system",
+      "resource": "companion",
+      "target": "host-admin",
+      "operation": "write",
+      "capability": "host.admin",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "required",
+      "summary": "companion_workspace_grant_revoke (host.admin)",
+      "description": "Loopback service-token command. Target: host-admin; risk: low.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "capability"
+        ],
+        "properties": {
+          "deviceId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "device_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "workspace_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "capability": {
+            "type": "string",
+            "enum": [
+              "files.read",
+              "files.write",
+              "sessions.read"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "anyOf": [
+              {
+                "required": [
+                  "device_id"
+                ]
+              },
+              {
+                "required": [
+                  "deviceId"
+                ]
+              }
+            ]
+          },
+          {
+            "anyOf": [
+              {
+                "required": [
+                  "workspace_id"
+                ]
+              },
+              {
+                "required": [
+                  "workspaceId"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "description": "Revocation result for an ADR-0245 workspace grant.",
+        "type": "object",
+        "properties": {
+          "revoked": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "revoked"
+        ]
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "companion_workspace_grant_set",
+      "category": "system",
+      "resource": "companion",
+      "target": "host-admin",
+      "operation": "write",
+      "capability": "host.admin",
+      "risk": "high",
+      "approval": "none",
+      "idempotency": "required",
+      "summary": "companion_workspace_grant_set (host.admin)",
+      "description": "Loopback service-token command. Target: host-admin; risk: high.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "capability"
+        ],
+        "properties": {
+          "deviceId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "device_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "workspace_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "capability": {
+            "type": "string",
+            "enum": [
+              "files.read",
+              "files.write",
+              "sessions.read"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "anyOf": [
+              {
+                "required": [
+                  "device_id"
+                ]
+              },
+              {
+                "required": [
+                  "deviceId"
+                ]
+              }
+            ]
+          },
+          {
+            "anyOf": [
+              {
+                "required": [
+                  "workspace_id"
+                ]
+              },
+              {
+                "required": [
+                  "workspaceId"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "description": "Upserted ADR-0245 workspace grant record.",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "deviceId": {
+            "type": "string"
+          },
+          "workspaceId": {
+            "type": "string"
+          },
+          "capability": {
+            "type": "string",
+            "enum": [
+              "files.read",
+              "files.write",
+              "sessions.read"
+            ]
+          },
+          "createdAt": {
+            "type": "integer"
+          },
+          "revokedAt": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "deviceId",
+          "workspaceId",
+          "capability",
+          "createdAt"
+        ]
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "companion_workspace_grants_list",
+      "category": "system",
+      "resource": "companion",
+      "target": "host-admin",
+      "operation": "read",
+      "capability": "host.admin",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "structural",
+      "summary": "companion_workspace_grants_list (host.admin)",
+      "description": "Loopback service-token command. Target: host-admin; risk: low.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "deviceId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "device_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "description": "Active ADR-0245 per-workspace grants.",
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "deviceId": {
+              "type": "string"
+            },
+            "workspaceId": {
+              "type": "string"
+            },
+            "capability": {
+              "type": "string",
+              "enum": [
+                "files.read",
+                "files.write",
+                "sessions.read"
+              ]
+            },
+            "createdAt": {
+              "type": "integer"
+            },
+            "revokedAt": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "deviceId",
+            "workspaceId",
+            "capability",
+            "createdAt"
+          ]
+        }
       },
       "outputTyped": true
     },
@@ -26682,6 +27215,50 @@
       "outputTyped": true
     },
     {
+      "name": "environment_task_shell_cancel",
+      "category": "development",
+      "resource": "environment",
+      "target": "service",
+      "operation": "write",
+      "capability": "service.internal",
+      "risk": "critical",
+      "approval": "signed-policy",
+      "idempotency": "required",
+      "summary": "environment_task_shell_cancel (service.internal)",
+      "description": "Loopback service-token command. Target: service; risk: critical.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "description": "Cancel an in-flight task shell exec identified by operationId (X8).",
+        "type": "object",
+        "required": [
+          "operationId"
+        ],
+        "properties": {
+          "operationId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "description": "Outcome of an explicit per-exec task shell cancellation (X8).",
+        "type": "object",
+        "properties": {
+          "cancelled": {
+            "description": "True when a live task shell exec matched operationId and was signalled.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "cancelled"
+        ]
+      },
+      "outputTyped": true
+    },
+    {
       "name": "environment_task_shell_exec",
       "category": "development",
       "resource": "environment",
@@ -26789,6 +27366,12 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 3600000
+          },
+          "operationId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Optional caller-assigned identifier so environment_task_shell_cancel can stop this exec before timeout."
           }
         },
         "additionalProperties": false
@@ -38353,13 +38936,18 @@
       "inputSchema": {
         "type": "object",
         "required": [
-          "root",
           "fromRelPath",
           "toRelPath"
         ],
         "properties": {
           "root": {
-            "type": "string"
+            "type": "string",
+            "description": "An absolute root the Host registered (a desktop project root, or under the headless workspaces root). Name exactly one of `root` and `workspaceId`; a restricted paired device may only name `workspaceId` (ADR-0245)."
+          },
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "A Host workspace: a desktop project's registered id, or a directory name under the headless workspaces root. The Host resolves its root. Name exactly one of `root` and `workspaceId` (ADR-0245)."
           },
           "fromRelPath": {
             "type": "string"
@@ -38414,12 +39002,17 @@
       "inputSchema": {
         "type": "object",
         "required": [
-          "root",
           "relPath"
         ],
         "properties": {
           "root": {
-            "type": "string"
+            "type": "string",
+            "description": "An absolute root the Host registered (a desktop project root, or under the headless workspaces root). Name exactly one of `root` and `workspaceId`; a restricted paired device may only name `workspaceId` (ADR-0245)."
+          },
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "A Host workspace: a desktop project's registered id, or a directory name under the headless workspaces root. The Host resolves its root. Name exactly one of `root` and `workspaceId` (ADR-0245)."
           },
           "relPath": {
             "type": "string"
@@ -38449,12 +39042,17 @@
       "inputSchema": {
         "type": "object",
         "required": [
-          "root",
           "relPath"
         ],
         "properties": {
           "root": {
-            "type": "string"
+            "type": "string",
+            "description": "An absolute root the Host registered (a desktop project root, or under the headless workspaces root). Name exactly one of `root` and `workspaceId`; a restricted paired device may only name `workspaceId` (ADR-0245)."
+          },
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "A Host workspace: a desktop project's registered id, or a directory name under the headless workspaces root. The Host resolves its root. Name exactly one of `root` and `workspaceId` (ADR-0245)."
           },
           "relPath": {
             "type": "string"
@@ -38486,12 +39084,15 @@
       "inputSchemaSource": "contract",
       "inputSchema": {
         "type": "object",
-        "required": [
-          "root"
-        ],
         "properties": {
           "root": {
-            "type": "string"
+            "type": "string",
+            "description": "An absolute root the Host registered (a desktop project root, or under the headless workspaces root). Name exactly one of `root` and `workspaceId`; a restricted paired device may only name `workspaceId` (ADR-0245)."
+          },
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "A Host workspace: a desktop project's registered id, or a directory name under the headless workspaces root. The Host resolves its root. Name exactly one of `root` and `workspaceId` (ADR-0245)."
           },
           "relPath": {
             "type": "string"
@@ -38555,12 +39156,15 @@
       "inputSchemaSource": "contract",
       "inputSchema": {
         "type": "object",
-        "required": [
-          "root"
-        ],
         "properties": {
           "root": {
-            "type": "string"
+            "type": "string",
+            "description": "An absolute root the Host registered (a desktop project root, or under the headless workspaces root). Name exactly one of `root` and `workspaceId`; a restricted paired device may only name `workspaceId` (ADR-0245)."
+          },
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "A Host workspace: a desktop project's registered id, or a directory name under the headless workspaces root. The Host resolves its root. Name exactly one of `root` and `workspaceId` (ADR-0245)."
           },
           "relPath": {
             "type": "string"
@@ -38656,12 +39260,17 @@
       "inputSchema": {
         "type": "object",
         "required": [
-          "root",
           "relPath"
         ],
         "properties": {
           "root": {
-            "type": "string"
+            "type": "string",
+            "description": "An absolute root the Host registered (a desktop project root, or under the headless workspaces root). Name exactly one of `root` and `workspaceId`; a restricted paired device may only name `workspaceId` (ADR-0245)."
+          },
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "A Host workspace: a desktop project's registered id, or a directory name under the headless workspaces root. The Host resolves its root. Name exactly one of `root` and `workspaceId` (ADR-0245)."
           },
           "relPath": {
             "type": "string"
@@ -38694,12 +39303,17 @@
       "inputSchema": {
         "type": "object",
         "required": [
-          "root",
           "relPath"
         ],
         "properties": {
           "root": {
-            "type": "string"
+            "type": "string",
+            "description": "An absolute root the Host registered (a desktop project root, or under the headless workspaces root). Name exactly one of `root` and `workspaceId`; a restricted paired device may only name `workspaceId` (ADR-0245)."
+          },
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "A Host workspace: a desktop project's registered id, or a directory name under the headless workspaces root. The Host resolves its root. Name exactly one of `root` and `workspaceId` (ADR-0245)."
           },
           "relPath": {
             "type": "string"
@@ -38732,14 +39346,19 @@
       "inputSchema": {
         "type": "object",
         "required": [
-          "root",
           "relPath",
           "offset",
           "length"
         ],
         "properties": {
           "root": {
-            "type": "string"
+            "type": "string",
+            "description": "An absolute root the Host registered (a desktop project root, or under the headless workspaces root). Name exactly one of `root` and `workspaceId`; a restricted paired device may only name `workspaceId` (ADR-0245)."
+          },
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "A Host workspace: a desktop project's registered id, or a directory name under the headless workspaces root. The Host resolves its root. Name exactly one of `root` and `workspaceId` (ADR-0245)."
           },
           "relPath": {
             "type": "string"
@@ -38817,26 +39436,30 @@
       "idempotency": "structural",
       "summary": "fs_read_workspace_file_versioned (host.observe)",
       "description": "Loopback service-token command. Target: execution; risk: low.",
-      "inputSchemaSource": "zod-contract",
+      "inputSchemaSource": "contract",
       "inputSchema": {
         "type": "object",
+        "required": [
+          "relPath"
+        ],
         "properties": {
           "root": {
-            "type": "string"
+            "type": "string",
+            "description": "An absolute root the Host registered (a desktop project root, or under the headless workspaces root). Name exactly one of `root` and `workspaceId`; a restricted paired device may only name `workspaceId` (ADR-0245)."
+          },
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "A Host workspace: a desktop project's registered id, or a directory name under the headless workspaces root. The Host resolves its root. Name exactly one of `root` and `workspaceId` (ADR-0245)."
           },
           "relPath": {
             "type": "string"
           },
           "maxBytes": {
             "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
+            "minimum": 0
           }
         },
-        "required": [
-          "root",
-          "relPath"
-        ],
         "additionalProperties": false
       },
       "outputSchemaSource": "contract",
@@ -38889,13 +39512,18 @@
       "inputSchema": {
         "type": "object",
         "required": [
-          "root",
           "fromRelPath",
           "toRelPath"
         ],
         "properties": {
           "root": {
-            "type": "string"
+            "type": "string",
+            "description": "An absolute root the Host registered (a desktop project root, or under the headless workspaces root). Name exactly one of `root` and `workspaceId`; a restricted paired device may only name `workspaceId` (ADR-0245)."
+          },
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "A Host workspace: a desktop project's registered id, or a directory name under the headless workspaces root. The Host resolves its root. Name exactly one of `root` and `workspaceId` (ADR-0245)."
           },
           "fromRelPath": {
             "type": "string"
@@ -38928,12 +39556,17 @@
       "inputSchema": {
         "type": "object",
         "required": [
-          "root",
           "trashId"
         ],
         "properties": {
           "root": {
-            "type": "string"
+            "type": "string",
+            "description": "An absolute root the Host registered (a desktop project root, or under the headless workspaces root). Name exactly one of `root` and `workspaceId`; a restricted paired device may only name `workspaceId` (ADR-0245)."
+          },
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "A Host workspace: a desktop project's registered id, or a directory name under the headless workspaces root. The Host resolves its root. Name exactly one of `root` and `workspaceId` (ADR-0245)."
           },
           "trashId": {
             "type": "string",
@@ -38978,12 +39611,15 @@
       "inputSchemaSource": "contract",
       "inputSchema": {
         "type": "object",
-        "required": [
-          "root"
-        ],
         "properties": {
           "root": {
-            "type": "string"
+            "type": "string",
+            "description": "An absolute root the Host registered (a desktop project root, or under the headless workspaces root). Name exactly one of `root` and `workspaceId`; a restricted paired device may only name `workspaceId` (ADR-0245)."
+          },
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "A Host workspace: a desktop project's registered id, or a directory name under the headless workspaces root. The Host resolves its root. Name exactly one of `root` and `workspaceId` (ADR-0245)."
           },
           "query": {
             "type": "string"
@@ -39030,12 +39666,15 @@
       "inputSchemaSource": "contract",
       "inputSchema": {
         "type": "object",
-        "required": [
-          "root"
-        ],
         "properties": {
           "root": {
-            "type": "string"
+            "type": "string",
+            "description": "An absolute root the Host registered (a desktop project root, or under the headless workspaces root). Name exactly one of `root` and `workspaceId`; a restricted paired device may only name `workspaceId` (ADR-0245)."
+          },
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "A Host workspace: a desktop project's registered id, or a directory name under the headless workspaces root. The Host resolves its root. Name exactly one of `root` and `workspaceId` (ADR-0245)."
           },
           "query": {
             "type": "string"
@@ -39100,12 +39739,17 @@
       "inputSchema": {
         "type": "object",
         "required": [
-          "root",
           "relPath"
         ],
         "properties": {
           "root": {
-            "type": "string"
+            "type": "string",
+            "description": "An absolute root the Host registered (a desktop project root, or under the headless workspaces root). Name exactly one of `root` and `workspaceId`; a restricted paired device may only name `workspaceId` (ADR-0245)."
+          },
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "A Host workspace: a desktop project's registered id, or a directory name under the headless workspaces root. The Host resolves its root. Name exactly one of `root` and `workspaceId` (ADR-0245)."
           },
           "relPath": {
             "type": "string"
@@ -39138,12 +39782,17 @@
       "inputSchema": {
         "type": "object",
         "required": [
-          "root",
           "relPath"
         ],
         "properties": {
           "root": {
-            "type": "string"
+            "type": "string",
+            "description": "An absolute root the Host registered (a desktop project root, or under the headless workspaces root). Name exactly one of `root` and `workspaceId`; a restricted paired device may only name `workspaceId` (ADR-0245)."
+          },
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "A Host workspace: a desktop project's registered id, or a directory name under the headless workspaces root. The Host resolves its root. Name exactly one of `root` and `workspaceId` (ADR-0245)."
           },
           "relPath": {
             "type": "string"
@@ -39390,7 +40039,7 @@
       "outputSchema": {
         "type": "object",
         "x-cognia-wire-source": "crates/cognia-files/src/files.rs WorkspaceRootsReport",
-        "description": "Directories this Host will browse. `source` says why a root is allowed and therefore where it can be changed: `desktop-project` is registered by the active desktop project, `headless-workspaces-dir` is COGNIA_WORKSPACES_DIR and is fixed when the server starts.",
+        "description": "Directories this Host will browse. `source` says why a root is allowed and therefore where it can be changed: `desktop-project` is registered by the active desktop project, `headless-workspaces-dir` is COGNIA_WORKSPACES_DIR and is fixed when the server starts. A restricted paired device (ADR-0245) browses by grant instead: it gets no roots and `grantedWorkspaces` names each workspace it may use by id, never by path; an empty list means it holds no grant yet, and the key is absent for every other caller.",
         "required": [
           "roots"
         ],
@@ -39417,6 +40066,36 @@
               },
               "additionalProperties": false
             }
+          },
+          "grantedWorkspaces": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "workspaceId",
+                "displayName",
+                "capabilities"
+              ],
+              "properties": {
+                "workspaceId": {
+                  "type": "string"
+                },
+                "displayName": {
+                  "type": "string"
+                },
+                "capabilities": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "files.read",
+                      "files.write"
+                    ]
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
           }
         },
         "additionalProperties": false
@@ -39435,12 +40114,22 @@
       "idempotency": "required",
       "summary": "fs_write_workspace_file (workspace.write)",
       "description": "Loopback service-token command. Target: execution; risk: high.",
-      "inputSchemaSource": "zod-contract",
+      "inputSchemaSource": "contract",
       "inputSchema": {
         "type": "object",
+        "required": [
+          "relPath",
+          "content"
+        ],
         "properties": {
           "root": {
-            "type": "string"
+            "type": "string",
+            "description": "An absolute root the Host registered (a desktop project root, or under the headless workspaces root). Name exactly one of `root` and `workspaceId`; a restricted paired device may only name `workspaceId` (ADR-0245)."
+          },
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "A Host workspace: a desktop project's registered id, or a directory name under the headless workspaces root. The Host resolves its root. Name exactly one of `root` and `workspaceId` (ADR-0245)."
           },
           "relPath": {
             "type": "string"
@@ -39448,26 +40137,21 @@
           "content": {
             "type": "string"
           },
-          "encoding": {
-            "type": "string",
-            "enum": [
-              "utf-8",
-              "base64"
-            ]
-          },
           "expectedSha256": {
             "type": "string",
             "pattern": "^[a-fA-F0-9]{64}$"
           },
           "expectAbsent": {
             "type": "boolean"
+          },
+          "encoding": {
+            "type": "string",
+            "enum": [
+              "utf-8",
+              "base64"
+            ]
           }
         },
-        "required": [
-          "root",
-          "relPath",
-          "content"
-        ],
         "additionalProperties": false
       },
       "outputSchemaSource": "contract",
@@ -85021,6 +85705,175 @@
       "outputTyped": true
     },
     {
+      "name": "session_history_search",
+      "category": "sessions",
+      "resource": "session",
+      "target": "execution",
+      "operation": "read",
+      "capability": "client.read",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "structural",
+      "summary": "session_history_search (client.read)",
+      "description": "Loopback service-token command. Target: execution; risk: low.",
+      "inputSchemaSource": "zod-contract",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "maxResults": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500
+          },
+          "projectId": {
+            "type": "string",
+            "maxLength": 1000
+          },
+          "includeArchived": {
+            "type": "boolean"
+          },
+          "archivedFilter": {
+            "type": "string",
+            "enum": [
+              "active",
+              "archived",
+              "all"
+            ]
+          },
+          "collapseBySession": {
+            "type": "boolean"
+          },
+          "roles": {
+            "maxItems": 4,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "user",
+                "assistant",
+                "system",
+                "other"
+              ]
+            }
+          },
+          "createdAfter": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "createdBefore": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "includeScopedAsides": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "object",
+        "x-cognia-wire-source": "lib/chat/search/host-history-search.ts handleHostChatHistorySearch",
+        "required": [
+          "results",
+          "moreOlderHistory",
+          "indexIncomplete"
+        ],
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "messageId",
+                "sessionId",
+                "sessionTitle",
+                "role",
+                "snippet",
+                "score",
+                "createdAt",
+                "archived"
+              ],
+              "properties": {
+                "messageId": {
+                  "type": "string"
+                },
+                "sessionId": {
+                  "type": "string"
+                },
+                "sessionTitle": {
+                  "type": "string"
+                },
+                "role": {
+                  "type": "string"
+                },
+                "snippet": {
+                  "type": "object",
+                  "required": [
+                    "text",
+                    "positions"
+                  ],
+                  "properties": {
+                    "text": {
+                      "type": "string"
+                    },
+                    "positions": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer",
+                        "minimum": 0
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "score": {
+                  "type": "number"
+                },
+                "createdAt": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "archived": {
+                  "type": "boolean"
+                },
+                "count": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "otherBranchCount": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "asideParentId": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "moreOlderHistory": {
+            "type": "boolean"
+          },
+          "indexIncomplete": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputTyped": true
+    },
+    {
       "name": "session_list",
       "category": "sessions",
       "resource": "session",
@@ -85186,6 +86039,77 @@
       "outputSchemaSource": "contract",
       "outputSchema": {
         "type": "null"
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "session_message_find",
+      "category": "sessions",
+      "resource": "session",
+      "target": "execution",
+      "operation": "read",
+      "capability": "client.read",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "structural",
+      "summary": "session_message_find (client.read)",
+      "description": "Loopback service-token command. Target: execution; risk: low.",
+      "inputSchemaSource": "zod-contract",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sessionId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000
+          },
+          "messageId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000
+          }
+        },
+        "required": [
+          "sessionId",
+          "messageId"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "object",
+        "x-cognia-wire-source": "lib/companion/desktop-message-source.ts locateTranscriptMessage",
+        "required": [
+          "found",
+          "revision"
+        ],
+        "properties": {
+          "found": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "itemKey": {
+            "type": "string"
+          },
+          "turnKey": {
+            "type": "string"
+          },
+          "detailRevision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "positionInTurn": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "pageCursor": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       },
       "outputTyped": true
     },
@@ -86331,6 +87255,9 @@
             "format": "int64",
             "minimum": 0,
             "example": 0
+          },
+          "resume": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false
@@ -87219,6 +88146,207 @@
       "outputSchemaSource": "contract",
       "outputSchema": {
         "type": "string"
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "ssh_host_profiles_delete",
+      "category": "system",
+      "resource": "ssh",
+      "target": "host-admin",
+      "operation": "write",
+      "capability": "host.admin",
+      "risk": "high",
+      "approval": "interactive",
+      "idempotency": "required",
+      "summary": "ssh_host_profiles_delete (host.admin)",
+      "description": "Loopback service-token command. Target: host-admin; risk: high.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "description": "Deletion result for a Host-scoped SSH profile (D1.4).",
+        "type": "object",
+        "properties": {
+          "removed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "removed"
+        ]
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "ssh_host_profiles_list",
+      "category": "system",
+      "resource": "ssh",
+      "target": "host-admin",
+      "operation": "read",
+      "capability": "host.admin",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "forbidden",
+      "summary": "ssh_host_profiles_list (host.admin)",
+      "description": "Loopback service-token command. Target: host-admin; risk: low.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "description": "Owner-managed SSH profiles stored on this Host (D1.4).",
+        "type": "array",
+        "items": {
+          "type": "object"
+        }
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "ssh_host_profiles_upsert",
+      "category": "system",
+      "resource": "ssh",
+      "target": "host-admin",
+      "operation": "write",
+      "capability": "host.admin",
+      "risk": "high",
+      "approval": "interactive",
+      "idempotency": "required",
+      "summary": "ssh_host_profiles_upsert (host.admin)",
+      "description": "Loopback service-token command. Target: host-admin; risk: high.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "profile"
+        ],
+        "properties": {
+          "profile": {
+            "type": "object",
+            "required": [
+              "id",
+              "name",
+              "host",
+              "port",
+              "username",
+              "authMethod"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "host": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255
+              },
+              "port": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65535
+              },
+              "username": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "authMethod": {
+                "type": "string",
+                "enum": [
+                  "password",
+                  "privateKey",
+                  "agent"
+                ]
+              },
+              "privateKeyPath": {
+                "type": "string"
+              },
+              "credentialRef": {
+                "type": "string"
+              },
+              "jumpChain": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "host",
+                    "port",
+                    "username",
+                    "authMethod"
+                  ],
+                  "properties": {
+                    "host": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "port": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    },
+                    "username": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "authMethod": {
+                      "type": "string",
+                      "enum": [
+                        "password",
+                        "privateKey",
+                        "agent"
+                      ]
+                    },
+                    "credentialRef": {
+                      "type": "string"
+                    },
+                    "privateKeyPath": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "proxyCommand": {
+                "type": "string"
+              },
+              "updatedAt": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "description": "Created or updated Host-scoped SSH profile record (D1.4).",
+        "type": "object"
       },
       "outputTyped": true
     },
@@ -118694,5 +119822,5 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "ed810adeb1832ca9ee362e6c795f01bed05eda4ffe9601a08132e5dfe449d8b7"
+  "catalogHash": "9221582fa2b4a26a6ab47b8a7d118aafc5a2105569d79a6ca2e99a7886f2b4af"
 }

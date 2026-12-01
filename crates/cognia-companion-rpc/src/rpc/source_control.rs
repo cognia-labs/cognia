@@ -43,28 +43,30 @@ fn relative_path_from_args(
 /// policy-owned workspaces root as a Git workspace: the same trust boundary
 /// `authorize_workspace_root` already applies to `workspace.files`, so a
 /// remote client can `git_status` exactly what it can `fs_read_workspace_file`.
+/// The workspace file commands resolve a request's `workspaceId` through it
+/// too (ADR-0245 §3, `filesystem::workspace_command_root`).
 #[derive(Clone)]
-enum GitWorkspaceSource {
+pub(super) enum GitWorkspaceSource {
     DesktopRegistry,
     HeadlessPolicy(cognia_external_agent::presets::SpawnPolicy),
 }
 
 impl GitWorkspaceSource {
-    fn for_host(host: &dyn crate::rpc_host::RpcHost) -> Self {
+    pub(super) fn for_host(host: &dyn crate::rpc_host::RpcHost) -> Self {
         match host.headless() {
             Some(services) => Self::HeadlessPolicy(services.spawn_policy.clone()),
             None => Self::DesktopRegistry,
         }
     }
 
-    fn list(&self, account_id: &str) -> Vec<cognia_files::files::RemoteGitWorkspace> {
+    pub(super) fn list(&self, account_id: &str) -> Vec<cognia_files::files::RemoteGitWorkspace> {
         match self {
             Self::DesktopRegistry => cognia_files::files::list_remote_git_workspaces(account_id),
             Self::HeadlessPolicy(policy) => list_headless_git_workspaces(policy),
         }
     }
 
-    fn resolve(
+    pub(super) fn resolve(
         &self,
         account_id: &str,
         workspace_id: &str,
@@ -1325,6 +1327,103 @@ mod tests {
                 path: root.to_string_lossy().to_string(),
             }]),
         );
+    }
+
+    #[test]
+    fn workspace_file_commands_take_the_root_the_host_holds_for_a_workspace_id() {
+        // ADR-0245 §3: a restricted device names a workspace, never a root,
+        // and the Host answers with the root it registered for that id.
+        let _roots = lock_roots();
+        let root = tempfile::TempDir::new().unwrap();
+        register_workspace("acct-files-a", "workspace-a", root.path());
+        let source = GitWorkspaceSource::DesktopRegistry;
+        let resolve = |account: Option<&str>, args: Value| {
+            super::super::filesystem::workspace_root_for_id(&source, account, &args)
+                .map_err(|(status, _)| status)
+        };
+
+        assert_eq!(
+            resolve(Some("acct-files-a"), json!({ "workspaceId": "workspace-a" })).unwrap(),
+            Some(
+                root.path()
+                    .canonicalize()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            )
+        );
+        assert_eq!(resolve(Some("acct-files-a"), json!({ "root": "/r" })).unwrap(), None);
+        // Another account's id, an unknown id, no account, or a root beside
+        // the id never resolve.
+        for (account, args) in [
+            (Some("acct-files-b"), json!({ "workspaceId": "workspace-a" })),
+            (Some("acct-files-a"), json!({ "workspaceId": "workspace-b" })),
+            (None, json!({ "workspaceId": "workspace-a" })),
+            (
+                Some("acct-files-a"),
+                json!({ "workspaceId": "workspace-a", "root": "/elsewhere" }),
+            ),
+        ] {
+            assert!(resolve(account, args).is_err());
+        }
+    }
+
+    #[test]
+    fn a_restricted_device_sees_its_granted_workspaces_by_name_never_by_path() {
+        let _roots = lock_roots();
+        let alpha = tempfile::TempDir::new().unwrap();
+        let beta = tempfile::TempDir::new().unwrap();
+        let registration = |id: &str, name: &str, root: &std::path::Path| {
+            cognia_files::files::GitWorkspaceRegistration {
+                workspace_id: id.to_string(),
+                display_name: name.to_string(),
+                path: root.to_string_lossy().to_string(),
+            }
+        };
+        cognia_files::files::fs_set_allowed_roots(
+            vec![
+                alpha.path().to_string_lossy().to_string(),
+                beta.path().to_string_lossy().to_string(),
+            ],
+            Some("acct-grants-a".to_string()),
+            Some(vec![
+                registration("workspace-a", "Alpha", alpha.path()),
+                registration("workspace-b", "Beta", beta.path()),
+            ]),
+        );
+        let grant = |workspace: &str, capability: &str, revoked: Option<i64>| {
+            cognia_companion::security_store::WorkspaceGrantRecord {
+                id: format!("{workspace}-{capability}"),
+                device_id: "device-a".into(),
+                workspace_id: workspace.into(),
+                capability: capability.into(),
+                created_at: 1,
+                revoked_at: revoked,
+            }
+        };
+        let workspaces = super::super::filesystem::granted_workspaces(
+            &GitWorkspaceSource::DesktopRegistry,
+            "acct-grants-a",
+            &[
+                grant("workspace-b", "files.write", None),
+                grant("workspace-b", "files.read", None),
+                // Dormant: authorizes nothing, so it opens no workspace.
+                grant("workspace-a", "sessions.read", None),
+                grant("workspace-a", "files.read", Some(9)),
+                // No longer registered on the Host.
+                grant("workspace-gone", "files.read", None),
+            ],
+        );
+        let value = serde_json::to_value(&workspaces).unwrap();
+        assert_eq!(
+            value,
+            json!([{
+                "workspaceId": "workspace-b",
+                "displayName": "Beta",
+                "capabilities": ["files.read", "files.write"],
+            }])
+        );
+        assert!(!value.to_string().contains(&*beta.path().to_string_lossy()));
     }
 
     #[test]

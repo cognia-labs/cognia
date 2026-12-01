@@ -920,7 +920,52 @@ fn command_admitted_in_mode(
     }
     let capability =
         org_policy_device_capability(descriptor, mode).unwrap_or(descriptor.capability.as_str());
-    capability_granted(principal, capability, request_id)
+    if capability_granted(principal, capability, request_id)? {
+        return Ok(true);
+    }
+    restricted_catalog_admission(principal, descriptor, request_id)
+}
+
+/// Whether a restricted device may dispatch `descriptor` through its
+/// workspace grants (ADR-0245), for the catalog: the open commands, and
+/// each workspace file command whose grant the device holds on at least one
+/// workspace. Dispatch still checks the named workspace
+/// (`restricted_workspace_access`); the catalog cannot see a request body.
+#[allow(clippy::result_large_err)]
+fn restricted_catalog_admission(
+    principal: &DeviceContext,
+    descriptor: &CommandDescriptor,
+    request_id: &str,
+) -> Result<bool, Problem> {
+    use cognia_companion_security::device_grants::{
+        WorkspaceCapability, RESTRICTED_DEVICE_OPEN_COMMANDS,
+    };
+    let workspace_capability = WorkspaceCapability::for_command(&descriptor.arm);
+    if workspace_capability.is_none()
+        && !RESTRICTED_DEVICE_OPEN_COMMANDS.contains(&descriptor.arm.as_str())
+    {
+        return Ok(false);
+    }
+    // Without a security store no device is recorded as restricted; the
+    // catalog then lists only what the device's capabilities admit.
+    let Some(store) = security_store() else {
+        return Ok(false);
+    };
+    if !store
+        .is_restricted_device(&principal.tenant_id, &principal.device_id)
+        .map_err(|error| map_store_error(request_id, error))?
+    {
+        return Ok(false);
+    }
+    let Some(capability) = workspace_capability else {
+        return Ok(true);
+    };
+    let grants = store
+        .list_workspace_grants(&principal.tenant_id, Some(&principal.device_id))
+        .map_err(|error| map_store_error(request_id, error))?;
+    Ok(grants
+        .iter()
+        .any(|grant| WorkspaceCapability::parse(&grant.capability) == Some(capability)))
 }
 
 #[allow(clippy::result_large_err)]
@@ -957,6 +1002,80 @@ fn authorize_transport(
     Ok(())
 }
 
+/// What a restricted device's workspace grants (ADR-0245) make of one request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RestrictedWorkspaceAccess {
+    /// Not a restricted device, or a command no workspace grant concerns.
+    NotApplicable,
+    /// A command a restricted device runs with no Host capability
+    /// (`RESTRICTED_DEVICE_OPEN_COMMANDS`): its discovery, and the manifest.
+    Open,
+    /// A workspace file command on a workspace the device holds the grant for.
+    Granted,
+    /// A workspace file command the device's grants do not cover.
+    Refused(cognia_companion_security::device_grants::WorkspaceCapability),
+}
+
+/// The `workspaceId` a request names, trimmed; `None` when absent or blank.
+fn requested_workspace_id(request: &ExecutionRequest) -> Option<&str> {
+    request
+        .args
+        .get("workspaceId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+}
+
+/// Whether a restricted device's grants cover `request`. A workspace file
+/// command is covered only when it names a `workspaceId`, names no `root`,
+/// and the device holds the matching non-dormant grant on that workspace.
+/// The grant is the owner's standing approval for those commands too
+/// (`authorize_approval`), so it is re-read here on every request: a revoke
+/// takes effect for the next operation (ADR-0245 §6).
+#[allow(clippy::result_large_err)]
+fn restricted_workspace_access(
+    request: &ExecutionRequest,
+    descriptor: &CommandDescriptor,
+) -> Result<RestrictedWorkspaceAccess, Problem> {
+    use cognia_companion_security::device_grants::{
+        WorkspaceCapability, RESTRICTED_DEVICE_OPEN_COMMANDS,
+    };
+    let workspace_capability = WorkspaceCapability::for_command(&descriptor.arm);
+    let open = RESTRICTED_DEVICE_OPEN_COMMANDS.contains(&descriptor.arm.as_str());
+    if workspace_capability.is_none() && !open {
+        return Ok(RestrictedWorkspaceAccess::NotApplicable);
+    }
+    // Without a security store no device is recorded as restricted, so the
+    // caller's missing capability stands and the command is refused.
+    let Some(store) = security_store() else {
+        return Ok(RestrictedWorkspaceAccess::NotApplicable);
+    };
+    if !store
+        .is_restricted_device(&request.principal.tenant_id, &request.principal.device_id)
+        .map_err(|error| map_store_error(&request.request_id, error))?
+    {
+        return Ok(RestrictedWorkspaceAccess::NotApplicable);
+    }
+    let Some(capability) = workspace_capability else {
+        return Ok(RestrictedWorkspaceAccess::Open);
+    };
+    let names_root = request.args.get("root").is_some_and(|root| !root.is_null());
+    if let (Some(workspace_id), false) = (requested_workspace_id(request), names_root) {
+        if store
+            .has_workspace_capability(
+                &request.principal.tenant_id,
+                &request.principal.device_id,
+                workspace_id,
+                capability,
+            )
+            .map_err(|error| map_store_error(&request.request_id, error))?
+        {
+            return Ok(RestrictedWorkspaceAccess::Granted);
+        }
+    }
+    Ok(RestrictedWorkspaceAccess::Refused(capability))
+}
+
 #[allow(clippy::result_large_err)]
 fn authorize_capability(
     request: &ExecutionRequest,
@@ -987,6 +1106,31 @@ fn authorize_capability(
     for capability in required.into_iter().flatten() {
         let granted = capability_granted(&request.principal, capability, &request.request_id)?;
         if !granted {
+            // ADR-0245 §2–§3: A restricted device holds zero Host-level
+            // capabilities. Its per-workspace grants (`workspace_grants`)
+            // authorize only the workspace file commands, each named by
+            // `workspaceId` and run under the root the Host resolves for it
+            // (`rpc::filesystem`); a request naming its own `root` is
+            // refused, so a grant on one workspace never reaches another.
+            // The open commands (discovery, the manifest) answer with the
+            // device's own grants.
+            match restricted_workspace_access(request, descriptor)? {
+                RestrictedWorkspaceAccess::NotApplicable => {}
+                RestrictedWorkspaceAccess::Open | RestrictedWorkspaceAccess::Granted => continue,
+                RestrictedWorkspaceAccess::Refused(ws_cap) => {
+                    let mut error = problem(
+                        &request.request_id,
+                        StatusCode::FORBIDDEN,
+                        "missing_workspace_grant",
+                        "this restricted device requires an explicit workspace grant for this workspace",
+                    );
+                    error.details = json!({
+                        "capability": ws_cap.as_str(),
+                        "workspaceId": requested_workspace_id(request),
+                    });
+                    return Err(error);
+                }
+            }
             let mut error = problem(
                 &request.request_id,
                 StatusCode::FORBIDDEN,
@@ -1058,6 +1202,18 @@ fn authorize_approval(
         // its own confirmation; that is the hole `host_consent` closes, and
         // re-adding an argument check here would reopen it.
         CommandApproval::Interactive if request.command == "host_admin_lease_issue" => Ok(()),
+        // ADR-0245: an owner's `files.write` grant on a workspace is the
+        // standing approval for a restricted device's file writes there. The
+        // device cannot mint a lease (`host_admin_lease_issue` needs
+        // `host.admin`), so without this a write grant authorized nothing.
+        // Re-read per request, like the capability check, so a revoke stops
+        // the next write.
+        CommandApproval::Interactive
+            if restricted_workspace_access(request, descriptor)?
+                == RestrictedWorkspaceAccess::Granted =>
+        {
+            Ok(())
+        }
         CommandApproval::Interactive => {
             let lease = request
                 .args
@@ -2113,6 +2269,208 @@ mod tests {
             ));
             assert!(execution_admission().is_none());
         }
+    }
+
+    #[test]
+    fn a_restricted_devices_workspace_grant_reaches_only_its_workspace_file_commands() {
+        use crate::device_grants::{InvitationKind, WorkspaceCapability};
+        use crate::security_store::{install_security_store, test_guard, SecurityStore};
+
+        let _guard = test_guard();
+        let store = SecurityStore::in_memory().unwrap();
+        let invitation = store
+            .create_invitation_with_kind("tenant-a", "owner", InvitationKind::Restricted, 100, 300)
+            .unwrap();
+        let challenge = store.issue_challenge("tenant-a", 100, 120).unwrap();
+        store
+            .register_owner_device(
+                "tenant-a",
+                &invitation,
+                &challenge.id,
+                &challenge.nonce,
+                "device-a",
+                "Guest",
+                "pem",
+                "tp",
+                105,
+            )
+            .unwrap();
+        store
+            .grant_workspace_capability(
+                "tenant-a",
+                "device-a",
+                "ws-a",
+                WorkspaceCapability::FilesWrite,
+                "owner",
+                110,
+            )
+            .unwrap();
+        install_security_store(Some(store));
+
+        let outcome = |command: &str, args: Value| {
+            let descriptor = crate::command_manifest::descriptor(command).unwrap();
+            let mut request = execution_request("device", Some(vec![]));
+            request.command = command.into();
+            request.args = args;
+            authorize_capability(&request, descriptor).map_err(|error| error.code)
+        };
+        let write = json!({ "workspaceId": "ws-a", "relPath": "a.txt", "content": "x" });
+        assert!(outcome("fs_write_workspace_file", write.clone()).is_ok());
+        // A grant on one workspace used to stand in for every `workspace.write`
+        // command that carried its id.
+        assert_eq!(
+            outcome("best_of_n_start", json!({ "workspaceId": "ws-a" })).unwrap_err(),
+            "missing_capability"
+        );
+        // The Host resolves the root; a request naming its own is refused.
+        let mut with_root = write.clone();
+        with_root["root"] = json!("/somewhere/else");
+        assert_eq!(
+            outcome("fs_write_workspace_file", with_root).unwrap_err(),
+            "missing_workspace_grant"
+        );
+        let mut other_workspace = write;
+        other_workspace["workspaceId"] = json!("ws-b");
+        assert_eq!(
+            outcome("fs_write_workspace_file", other_workspace).unwrap_err(),
+            "missing_workspace_grant"
+        );
+        assert_eq!(
+            outcome(
+                "fs_read_workspace_file",
+                json!({ "workspaceId": "ws-a", "relPath": "a" })
+            )
+            .unwrap_err(),
+            "missing_workspace_grant"
+        );
+        install_security_store(None);
+    }
+
+    #[test]
+    fn a_restricted_devices_grants_open_discovery_the_catalog_and_its_writes() {
+        use crate::device_grants::{InvitationKind, WorkspaceCapability};
+        use crate::security_store::{install_security_store, test_guard, SecurityStore};
+
+        let _guard = test_guard();
+        let store = SecurityStore::in_memory().unwrap();
+        let invitation = store
+            .create_invitation_with_kind("tenant-a", "owner", InvitationKind::Restricted, 100, 300)
+            .unwrap();
+        let challenge = store.issue_challenge("tenant-a", 100, 120).unwrap();
+        store
+            .register_owner_device(
+                "tenant-a",
+                &invitation,
+                &challenge.id,
+                &challenge.nonce,
+                "device-a",
+                "Guest",
+                "pem",
+                "tp",
+                105,
+            )
+            .unwrap();
+        for capability in [
+            WorkspaceCapability::FilesWrite,
+            WorkspaceCapability::SessionsRead,
+        ] {
+            store
+                .grant_workspace_capability(
+                    "tenant-a", "device-a", "ws-a", capability, "owner", 110,
+                )
+                .unwrap();
+        }
+        install_security_store(Some(store));
+
+        let request = |command: &str, args: Value| {
+            let mut request = execution_request("device", Some(vec![]));
+            request.command = command.into();
+            request.args = args;
+            request
+        };
+        let descriptor = |command: &str| crate::command_manifest::descriptor(command).unwrap();
+
+        // Discovery and the manifest need no Host capability: both answer
+        // with the device's own grants, so its client can start at all.
+        for command in ["fs_workspace_roots", "host_feature_manifest"] {
+            let open = request(command, json!({}));
+            assert!(
+                authorize_capability(&open, descriptor(command)).is_ok(),
+                "{command}"
+            );
+            assert!(
+                authorize_approval(&open, descriptor(command)).is_ok(),
+                "{command}"
+            );
+        }
+        // Everything else about the Host stays closed, observation included.
+        for command in ["host_capabilities", "session_list", "host_state_snapshot"] {
+            assert_eq!(
+                authorize_capability(&request(command, json!({})), descriptor(command))
+                    .unwrap_err()
+                    .code,
+                "missing_capability",
+                "{command}"
+            );
+        }
+
+        // The write grant is the owner's approval: no lease for its writes,
+        // because a restricted device cannot mint one.
+        let write = request(
+            "fs_write_workspace_file",
+            json!({ "workspaceId": "ws-a", "relPath": "a.txt", "content": "x" }),
+        );
+        assert!(authorize_approval(&write, descriptor("fs_write_workspace_file")).is_ok());
+        let elsewhere = request(
+            "fs_write_workspace_file",
+            json!({ "workspaceId": "ws-b", "relPath": "a.txt", "content": "x" }),
+        );
+        assert_eq!(
+            authorize_approval(&elsewhere, descriptor("fs_write_workspace_file"))
+                .unwrap_err()
+                .code,
+            "interactive_approval_required"
+        );
+
+        // The catalog lists what the grants cover and nothing else: no read
+        // grant, and the dormant `sessions.read` opens no command.
+        let principal = write.principal.clone();
+        let admitted = |command: &str| {
+            command_admitted_in_mode(
+                &principal,
+                ExecutionTransport::Http,
+                descriptor(command),
+                "catalog",
+                super::super::deployment::DeploymentMode::SingleUser,
+            )
+            .unwrap()
+        };
+        assert!(admitted("fs_workspace_roots"));
+        assert!(admitted("host_feature_manifest"));
+        assert!(!admitted("host_capabilities"));
+        assert!(admitted("fs_write_workspace_file"));
+        assert!(admitted("fs_trash_workspace_entry"));
+        assert!(!admitted("fs_read_workspace_file"));
+        assert!(!admitted("best_of_n_start"));
+        assert!(!admitted("session_list"));
+        install_security_store(None);
+    }
+
+    #[test]
+    fn an_unrestricted_device_still_needs_a_lease_for_workspace_file_writes() {
+        use crate::security_store::{install_security_store, test_guard, SecurityStore};
+
+        let _guard = test_guard();
+        install_security_store(Some(SecurityStore::in_memory().unwrap()));
+        let mut write = execution_request("device", Some(vec!["workspace.write".into()]));
+        write.command = "fs_write_workspace_file".into();
+        write.args = json!({ "workspaceId": "ws-a", "relPath": "a.txt", "content": "x" });
+        let descriptor = crate::command_manifest::descriptor("fs_write_workspace_file").unwrap();
+        assert_eq!(
+            authorize_approval(&write, descriptor).unwrap_err().code,
+            "interactive_approval_required"
+        );
+        install_security_store(None);
     }
 
     fn execution_request(scope: &str, capabilities: Option<Vec<String>>) -> ExecutionRequest {

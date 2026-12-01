@@ -1162,6 +1162,7 @@
               "costBudget",
               "customCss",
               "customCssEnabled",
+              "customCssScope",
               "customThemes",
               "debugMode",
               "deepgramVoice",
@@ -4624,6 +4625,11 @@
       "properties": {},
       "additionalProperties": false
     },
+    "companion_create_restricted_invitation": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
     "companion_endpoints": {
       "type": "object",
       "description": "Empty body."
@@ -4787,6 +4793,125 @@
     "companion_signaling_status": {
       "type": "object",
       "properties": {},
+      "additionalProperties": false
+    },
+    "companion_tunnel_route_clear": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "companion_tunnel_route_get": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "companion_tunnel_route_set": {
+      "type": "object",
+      "properties": {
+        "publishedUrl": {
+          "type": "string",
+          "minLength": 1
+        },
+        "published_url": {
+          "type": "string",
+          "minLength": 1
+        },
+        "enableIngress": {
+          "type": "boolean"
+        },
+        "enable_ingress": {
+          "type": "boolean"
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        }
+      },
+      "additionalProperties": false
+    },
+    "companion_workspace_grant_revoke": {
+      "type": "object",
+      "required": [
+        "capability"
+      ],
+      "properties": {
+        "deviceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "device_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "workspace_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "capability": {
+          "type": "string",
+          "enum": [
+            "files.read",
+            "files.write",
+            "sessions.read"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "companion_workspace_grant_set": {
+      "type": "object",
+      "required": [
+        "capability"
+      ],
+      "properties": {
+        "deviceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "device_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "workspace_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "capability": {
+          "type": "string",
+          "enum": [
+            "files.read",
+            "files.write",
+            "sessions.read"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "companion_workspace_grants_list": {
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "device_id": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
       "additionalProperties": false
     },
     "connector_approve_draft": {
@@ -7159,6 +7284,21 @@
       },
       "additionalProperties": false
     },
+    "environment_task_shell_cancel": {
+      "description": "Cancel an in-flight task shell exec identified by operationId (X8).",
+      "type": "object",
+      "required": [
+        "operationId"
+      ],
+      "properties": {
+        "operationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "additionalProperties": false
+    },
     "environment_task_shell_exec": {
       "description": "Run one tool command of a Host task in the task's runtime environment (ADR-0224 A8): a built-in turn's sandboxed bash, edit or write on an always-on Host, where nothing a task runs may run on the Host itself. Service plane only: the brain stamps the placement it resolved, and the workspace and cwd clear the spawn policy rule an agent's cwd follows.",
       "type": "object",
@@ -7253,6 +7393,12 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 3600000
+        },
+        "operationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Optional caller-assigned identifier so environment_task_shell_cancel can stop this exec before timeout."
         }
       },
       "additionalProperties": false
@@ -9775,13 +9921,18 @@
     "fs_copy_workspace_entry": {
       "type": "object",
       "required": [
-        "root",
         "fromRelPath",
         "toRelPath"
       ],
       "properties": {
         "root": {
-          "type": "string"
+          "type": "string",
+          "description": "An absolute root the Host registered (a desktop project root, or under the headless workspaces root). Name exactly one of `root` and `workspaceId`; a restricted paired device may only name `workspaceId` (ADR-0245)."
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A Host workspace: a desktop project's registered id, or a directory name under the headless workspaces root. The Host resolves its root. Name exactly one of `root` and `workspaceId` (ADR-0245)."
         },
         "fromRelPath": {
           "type": "string"
@@ -9798,12 +9949,17 @@
     "fs_create_workspace_dir": {
       "type": "object",
       "required": [
-        "root",
         "relPath"
       ],
       "properties": {
         "root": {
-          "type": "string"
+          "type": "string",
+          "description": "An absolute root the Host registered (a desktop project root, or under the headless workspaces root). Name exactly one of `root` and `workspaceId`; a restricted paired device may only name `workspaceId` (ADR-0245)."
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A Host workspace: a desktop project's registered id, or a directory name under the headless workspaces root. The Host resolves its root. Name exactly one of `root` and `workspaceId` (ADR-0245)."
         },
         "relPath": {
           "type": "string"
@@ -9814,12 +9970,17 @@
     "fs_delete_workspace_entry": {
       "type": "object",
       "required": [
-        "root",
         "relPath"
       ],
       "properties": {
         "root": {
-          "type": "string"
+          "type": "string",
+          "description": "An absolute root the Host registered (a desktop project root, or under the headless workspaces root). Name exactly one of `root` and `workspaceId`; a restricted paired device may only name `workspaceId` (ADR-0245)."
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A Host workspace: a desktop project's registered id, or a directory name under the headless workspaces root. The Host resolves its root. Name exactly one of `root` and `workspaceId` (ADR-0245)."
         },
         "relPath": {
           "type": "string"
@@ -9832,12 +9993,15 @@
     },
     "fs_list_workspace_dir": {
       "type": "object",
-      "required": [
-        "root"
-      ],
       "properties": {
         "root": {
-          "type": "string"
+          "type": "string",
+          "description": "An absolute root the Host registered (a desktop project root, or under the headless workspaces root). Name exactly one of `root` and `workspaceId`; a restricted paired device may only name `workspaceId` (ADR-0245)."
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A Host workspace: a desktop project's registered id, or a directory name under the headless workspaces root. The Host resolves its root. Name exactly one of `root` and `workspaceId` (ADR-0245)."
         },
         "relPath": {
           "type": "string"
@@ -9850,12 +10014,15 @@
     },
     "fs_list_workspace_dir_page": {
       "type": "object",
-      "required": [
-        "root"
-      ],
       "properties": {
         "root": {
-          "type": "string"
+          "type": "string",
+          "description": "An absolute root the Host registered (a desktop project root, or under the headless workspaces root). Name exactly one of `root` and `workspaceId`; a restricted paired device may only name `workspaceId` (ADR-0245)."
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A Host workspace: a desktop project's registered id, or a directory name under the headless workspaces root. The Host resolves its root. Name exactly one of `root` and `workspaceId` (ADR-0245)."
         },
         "relPath": {
           "type": "string"
@@ -9878,12 +10045,17 @@
     "fs_read_workspace_file": {
       "type": "object",
       "required": [
-        "root",
         "relPath"
       ],
       "properties": {
         "root": {
-          "type": "string"
+          "type": "string",
+          "description": "An absolute root the Host registered (a desktop project root, or under the headless workspaces root). Name exactly one of `root` and `workspaceId`; a restricted paired device may only name `workspaceId` (ADR-0245)."
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A Host workspace: a desktop project's registered id, or a directory name under the headless workspaces root. The Host resolves its root. Name exactly one of `root` and `workspaceId` (ADR-0245)."
         },
         "relPath": {
           "type": "string"
@@ -9897,12 +10069,17 @@
     "fs_read_workspace_file_base64": {
       "type": "object",
       "required": [
-        "root",
         "relPath"
       ],
       "properties": {
         "root": {
-          "type": "string"
+          "type": "string",
+          "description": "An absolute root the Host registered (a desktop project root, or under the headless workspaces root). Name exactly one of `root` and `workspaceId`; a restricted paired device may only name `workspaceId` (ADR-0245)."
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A Host workspace: a desktop project's registered id, or a directory name under the headless workspaces root. The Host resolves its root. Name exactly one of `root` and `workspaceId` (ADR-0245)."
         },
         "relPath": {
           "type": "string"
@@ -9916,14 +10093,19 @@
     "fs_read_workspace_file_chunk": {
       "type": "object",
       "required": [
-        "root",
         "relPath",
         "offset",
         "length"
       ],
       "properties": {
         "root": {
-          "type": "string"
+          "type": "string",
+          "description": "An absolute root the Host registered (a desktop project root, or under the headless workspaces root). Name exactly one of `root` and `workspaceId`; a restricted paired device may only name `workspaceId` (ADR-0245)."
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A Host workspace: a desktop project's registered id, or a directory name under the headless workspaces root. The Host resolves its root. Name exactly one of `root` and `workspaceId` (ADR-0245)."
         },
         "relPath": {
           "type": "string"
@@ -9943,12 +10125,17 @@
     "fs_read_workspace_file_versioned": {
       "type": "object",
       "required": [
-        "root",
         "relPath"
       ],
       "properties": {
         "root": {
-          "type": "string"
+          "type": "string",
+          "description": "An absolute root the Host registered (a desktop project root, or under the headless workspaces root). Name exactly one of `root` and `workspaceId`; a restricted paired device may only name `workspaceId` (ADR-0245)."
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A Host workspace: a desktop project's registered id, or a directory name under the headless workspaces root. The Host resolves its root. Name exactly one of `root` and `workspaceId` (ADR-0245)."
         },
         "relPath": {
           "type": "string"
@@ -9963,13 +10150,18 @@
     "fs_rename_workspace_entry": {
       "type": "object",
       "required": [
-        "root",
         "fromRelPath",
         "toRelPath"
       ],
       "properties": {
         "root": {
-          "type": "string"
+          "type": "string",
+          "description": "An absolute root the Host registered (a desktop project root, or under the headless workspaces root). Name exactly one of `root` and `workspaceId`; a restricted paired device may only name `workspaceId` (ADR-0245)."
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A Host workspace: a desktop project's registered id, or a directory name under the headless workspaces root. The Host resolves its root. Name exactly one of `root` and `workspaceId` (ADR-0245)."
         },
         "fromRelPath": {
           "type": "string"
@@ -9983,12 +10175,17 @@
     "fs_restore_workspace_trash": {
       "type": "object",
       "required": [
-        "root",
         "trashId"
       ],
       "properties": {
         "root": {
-          "type": "string"
+          "type": "string",
+          "description": "An absolute root the Host registered (a desktop project root, or under the headless workspaces root). Name exactly one of `root` and `workspaceId`; a restricted paired device may only name `workspaceId` (ADR-0245)."
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A Host workspace: a desktop project's registered id, or a directory name under the headless workspaces root. The Host resolves its root. Name exactly one of `root` and `workspaceId` (ADR-0245)."
         },
         "trashId": {
           "type": "string",
@@ -10000,12 +10197,15 @@
     },
     "fs_search_content_workspace": {
       "type": "object",
-      "required": [
-        "root"
-      ],
       "properties": {
         "root": {
-          "type": "string"
+          "type": "string",
+          "description": "An absolute root the Host registered (a desktop project root, or under the headless workspaces root). Name exactly one of `root` and `workspaceId`; a restricted paired device may only name `workspaceId` (ADR-0245)."
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A Host workspace: a desktop project's registered id, or a directory name under the headless workspaces root. The Host resolves its root. Name exactly one of `root` and `workspaceId` (ADR-0245)."
         },
         "query": {
           "type": "string"
@@ -10024,12 +10224,15 @@
     },
     "fs_search_workspace": {
       "type": "object",
-      "required": [
-        "root"
-      ],
       "properties": {
         "root": {
-          "type": "string"
+          "type": "string",
+          "description": "An absolute root the Host registered (a desktop project root, or under the headless workspaces root). Name exactly one of `root` and `workspaceId`; a restricted paired device may only name `workspaceId` (ADR-0245)."
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A Host workspace: a desktop project's registered id, or a directory name under the headless workspaces root. The Host resolves its root. Name exactly one of `root` and `workspaceId` (ADR-0245)."
         },
         "query": {
           "type": "string"
@@ -10043,12 +10246,17 @@
     "fs_stat_workspace_file": {
       "type": "object",
       "required": [
-        "root",
         "relPath"
       ],
       "properties": {
         "root": {
-          "type": "string"
+          "type": "string",
+          "description": "An absolute root the Host registered (a desktop project root, or under the headless workspaces root). Name exactly one of `root` and `workspaceId`; a restricted paired device may only name `workspaceId` (ADR-0245)."
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A Host workspace: a desktop project's registered id, or a directory name under the headless workspaces root. The Host resolves its root. Name exactly one of `root` and `workspaceId` (ADR-0245)."
         },
         "relPath": {
           "type": "string"
@@ -10059,12 +10267,17 @@
     "fs_trash_workspace_entry": {
       "type": "object",
       "required": [
-        "root",
         "relPath"
       ],
       "properties": {
         "root": {
-          "type": "string"
+          "type": "string",
+          "description": "An absolute root the Host registered (a desktop project root, or under the headless workspaces root). Name exactly one of `root` and `workspaceId`; a restricted paired device may only name `workspaceId` (ADR-0245)."
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A Host workspace: a desktop project's registered id, or a directory name under the headless workspaces root. The Host resolves its root. Name exactly one of `root` and `workspaceId` (ADR-0245)."
         },
         "relPath": {
           "type": "string"
@@ -10160,13 +10373,18 @@
     "fs_write_workspace_file": {
       "type": "object",
       "required": [
-        "root",
         "relPath",
         "content"
       ],
       "properties": {
         "root": {
-          "type": "string"
+          "type": "string",
+          "description": "An absolute root the Host registered (a desktop project root, or under the headless workspaces root). Name exactly one of `root` and `workspaceId`; a restricted paired device may only name `workspaceId` (ADR-0245)."
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A Host workspace: a desktop project's registered id, or a directory name under the headless workspaces root. The Host resolves its root. Name exactly one of `root` and `workspaceId` (ADR-0245)."
         },
         "relPath": {
           "type": "string"
@@ -20165,6 +20383,9 @@
           "format": "int64",
           "minimum": 0,
           "example": 0
+        },
+        "resume": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -20530,6 +20751,38 @@
             }
           },
           "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "ssh_host_profiles_delete": {
+      "type": "object",
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "example": ""
+        }
+      },
+      "additionalProperties": false
+    },
+    "ssh_host_profiles_list": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "ssh_host_profiles_upsert": {
+      "type": "object",
+      "required": [
+        "profile"
+      ],
+      "properties": {
+        "profile": {
+          "type": "object",
+          "additionalProperties": true,
+          "example": {}
         }
       },
       "additionalProperties": false
@@ -25170,6 +25423,136 @@
         },
         "deleteBranch": {
           "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ssh_host_profiles_delete": {
+      "type": "object",
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "additionalProperties": false
+    },
+    "ssh_host_profiles_list": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "ssh_host_profiles_upsert": {
+      "type": "object",
+      "required": [
+        "profile"
+      ],
+      "properties": {
+        "profile": {
+          "type": "object",
+          "required": [
+            "id",
+            "name",
+            "host",
+            "port",
+            "username",
+            "authMethod"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "host": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255
+            },
+            "port": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "username": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "authMethod": {
+              "type": "string",
+              "enum": [
+                "password",
+                "privateKey",
+                "agent"
+              ]
+            },
+            "privateKeyPath": {
+              "type": "string"
+            },
+            "credentialRef": {
+              "type": "string"
+            },
+            "jumpChain": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "host",
+                  "port",
+                  "username",
+                  "authMethod"
+                ],
+                "properties": {
+                  "host": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "port": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535
+                  },
+                  "username": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "authMethod": {
+                    "type": "string",
+                    "enum": [
+                      "password",
+                      "privateKey",
+                      "agent"
+                    ]
+                  },
+                  "credentialRef": {
+                    "type": "string"
+                  },
+                  "privateKeyPath": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "proxyCommand": {
+              "type": "string"
+            },
+            "updatedAt": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false

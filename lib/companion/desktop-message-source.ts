@@ -883,6 +883,8 @@ export async function readTranscriptTimeline(
     if (chunk.length < TRANSCRIPT_SCAN_CHUNK) break
   }
 
+  let oversizedTurnBoundary: StoredMessage | undefined
+  let truncatedAtCap = false
   const [following] = await readOlderRows(request.sessionId, oldestRead(), 1)
   if (!reachedLimit && following && rowsDescending.length >= TRANSCRIPT_MAX_SCANNED_MESSAGES) {
     const oldest = rowsDescending.at(-1)
@@ -892,12 +894,76 @@ export async function readTranscriptTimeline(
     if (rowsDescending.every((row) => row.role === "system" && !row.turnKey)) {
       completeRowCount = rowsDescending.length
     }
-    // Never publish a fragment under a complete turn's itemKey: subsequent
-    // pages would reuse that key and the client would discard part of it.
-    if (completeRowCount === 0) throw transcriptError("INVALID_PARAMS")
+    if (completeRowCount === 0 && oldest) {
+      // Single oversized turn spanning > TRANSCRIPT_MAX_SCANNED_MESSAGES rows (F9):
+      // instead of throwing INVALID_PARAMS and stranding every older turn, walk
+      // past the rest of this single turn in O(1) extra memory to locate its true
+      // oldest row (and user prompt anchor) so we emit one complete turn summary
+      // and return a valid continuation cursor for all older turns.
+      let probeCursor = keyOf(oldest)
+      let turnOldest: StoredMessage = oldest
+      let turnAnchorUser: StoredMessage | undefined
+      const sameTurn = (row: StoredMessage) =>
+        oldest.turnKey ? row.turnKey === oldest.turnKey : !row.turnKey && row.role !== "user"
+      for (;;) {
+        const extra = await readOlderRows(request.sessionId, probeCursor, TRANSCRIPT_SCAN_CHUNK)
+        if (extra.length === 0) break
+        let crossedBoundary = false
+        for (const row of extra) {
+          if (sameTurn(row)) {
+            turnOldest = row
+            if (row.role === "user") turnAnchorUser = row
+            probeCursor = keyOf(row)
+          } else if (!oldest.turnKey && !row.turnKey && row.role === "user") {
+            // An implicit turn begins at its user message; include it as anchor and stop.
+            turnOldest = row
+            turnAnchorUser = row
+            probeCursor = keyOf(row)
+            crossedBoundary = true
+            break
+          } else {
+            crossedBoundary = true
+            break
+          }
+        }
+        if (crossedBoundary || extra.length < TRANSCRIPT_SCAN_CHUNK) break
+      }
+      if (turnAnchorUser && !rowsDescending.some((r) => r.id === turnAnchorUser!.id)) {
+        rowsDescending.push(turnAnchorUser)
+      }
+      oversizedTurnBoundary = turnOldest
+      completeRowCount = rowsDescending.length
+    }
+    if (completeRowCount < rowsDescending.length) {
+      truncatedAtCap = true
+    }
     rowsDescending.length = completeRowCount
   }
   const rows = rowsDescending.reverse()
+
+  // Cross-page branch context (F18): when any row carries edit/branch metadata or
+  // the session tracks active branches, load all branch-tagged rows of the session
+  // so `visibleThread` hides unselected cross-turn edit branches consistently even
+  // when siblings straddle timeline page boundaries.
+  const hasBranchMetadata =
+    Boolean(session.activeBranchByGroup && Object.keys(session.activeBranchByGroup).length > 0) ||
+    rows.some(
+      (row) =>
+        typeof row.metadata?.branchGroupId === "string" ||
+        typeof row.metadata?.branchOwnerId === "string"
+    )
+  const branchContextMessages = hasBranchMetadata
+    ? await getDb()
+        .messages.where("[sessionId+createdAt]")
+        .between([request.sessionId, 0], [request.sessionId, Number.MAX_SAFE_INTEGER])
+        .filter(
+          (row) =>
+            typeof row.metadata?.branchGroupId === "string" ||
+            typeof row.metadata?.branchOwnerId === "string"
+        )
+        .toArray()
+    : undefined
+
   // One projection of the Host's own rows feeds the summary index and, when
   // the reader sees every row as stored, the page itself. A reader whose view
   // withholds or rewrites rows gets its own projection, carrying the turn
@@ -908,6 +974,7 @@ export async function readTranscriptTimeline(
     revision: session.revision,
     messages: rows,
     activeBranchByGroup: session.activeBranchByGroup,
+    branchContextMessages,
   })
   const filtered = await preparePairedHistory(rows, request.pairedReader)
   const asStored =
@@ -921,6 +988,7 @@ export async function readTranscriptTimeline(
           revision: session.revision,
           messages: filtered.messages,
           activeBranchByGroup: session.activeBranchByGroup,
+          branchContextMessages,
         }),
         hostItems
       )
@@ -937,8 +1005,18 @@ export async function readTranscriptTimeline(
     : 0
   const consumedFrom = Math.max(0, firstRow)
   const consumedRows = rows.length - consumedFrom
-  const hasMore = Boolean(following) || consumedRows < rows.length
-  const boundary = rows[consumedFrom]
+  const boundaryCandidate =
+    oversizedTurnBoundary && consumedFrom === 0 ? oversizedTurnBoundary : rows[consumedFrom]
+  let hasMore: boolean
+  if (consumedRows < rows.length || truncatedAtCap) {
+    hasMore = true
+  } else if (oversizedTurnBoundary && consumedFrom === 0) {
+    const [afterBoundary] = await readOlderRows(request.sessionId, keyOf(oversizedTurnBoundary), 1)
+    hasMore = Boolean(afterBoundary)
+  } else {
+    hasMore = Boolean(following)
+  }
+  const boundary = boundaryCandidate
   // The summary index is a resumable cache, never a prerequisite for showing
   // the bounded page that was already read successfully. Quota/private-mode
   // failures must not turn a valid transcript response into a server error.
@@ -1052,23 +1130,55 @@ export async function readTranscriptTurnMessages(
   )
   const page: TranscriptMessage[] = []
   let approximateBytes = 2
-  const filtered = await preparePairedHistory(
-    allRows.slice(position, position + limit + 1),
-    request.pairedReader
-  )
+  const rawSlice = allRows.slice(position, position + limit + 1)
+  const filtered = await preparePairedHistory(rawSlice, request.pairedReader)
+  const rawIndexById = new Map(rawSlice.map((row, index) => [row.id, index] as const))
+  let rawConsumed = 0
   for (const row of filtered.messages) {
     if (page.length >= limit) break
-    const message = toTranscriptMessage(row)
-    const messageBytes = new TextEncoder().encode(JSON.stringify(message)).byteLength + 1
+    let message = toTranscriptMessage(row)
+    let messageBytes = new TextEncoder().encode(JSON.stringify(message)).byteLength + 1
     if (page.length > 0 && approximateBytes + messageBytes > TRANSCRIPT_DETAIL_PAGE_BYTE_LIMIT)
       break
     if (page.length === 0 && messageBytes > TRANSCRIPT_DETAIL_PAGE_BYTE_LIMIT) {
-      throw transcriptError("INVALID_PARAMS")
+      // Single row exceeds the 2 MiB per-page detail limit (F31): return a
+      // bounded omitted-message placeholder instead of failing with INVALID_PARAMS
+      // so the client receives a continuation cursor and can read subsequent rows.
+      message = {
+        id: row.id,
+        sessionId: row.sessionId,
+        ...(row.turnKey ? { turnKey: row.turnKey } : {}),
+        role: row.role,
+        parts: [
+          {
+            type: "text",
+            text: `[Message omitted: ${messageBytes.toLocaleString()} bytes exceeds ${TRANSCRIPT_DETAIL_PAGE_BYTE_LIMIT.toLocaleString()}-byte detail limit]`,
+          },
+        ],
+        ...(row.senderId ? { senderId: row.senderId } : {}),
+        ...(row.senderKind ? { senderKind: row.senderKind } : {}),
+        ...(row.collaboration ? { collaboration: row.collaboration } : {}),
+        metadata: {
+          transcriptOmitted: {
+            reason: "oversized",
+            byteLength: messageBytes,
+            byteLimit: TRANSCRIPT_DETAIL_PAGE_BYTE_LIMIT,
+          },
+        },
+        createdAt: row.createdAt,
+      }
+      messageBytes = new TextEncoder().encode(JSON.stringify(message)).byteLength + 1
     }
     page.push(message)
     approximateBytes += messageBytes
+    const rawIdx = rawIndexById.get(row.id)
+    if (rawIdx !== undefined) rawConsumed = Math.max(rawConsumed, rawIdx + 1)
+    else rawConsumed += 1
   }
-  const nextPosition = position + page.length
+  if (rawConsumed === 0 && rawSlice.length > 0 && filtered.messages.length === 0) {
+    rawConsumed = rawSlice.length
+  }
+  const nextPosition = position + rawConsumed
   const hasMore = nextPosition < allRows.length
   return {
     messages: page,
@@ -1087,6 +1197,140 @@ export async function readTranscriptTurnMessages(
         }
       : {}),
     hasMore,
+  }
+}
+
+export interface SessionMessageLocation {
+  found: boolean
+  revision: number
+  itemKey?: string
+  turnKey?: string
+  detailRevision?: number
+  positionInTurn?: number
+  pageCursor?: string
+}
+
+/**
+ * Locate a message inside a Host session's timeline projection (F6).
+ *
+ * Returns the turn identity, turn `detailRevision`, position within that turn,
+ * and an optional `pageCursor` positioned immediately after the turn so a paired
+ * client can navigate straight to deep-linked or search-hit messages even when
+ * they sit outside the local sync tail.
+ */
+export async function locateTranscriptMessage(payload: unknown): Promise<SessionMessageLocation> {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw transcriptError("INVALID_PARAMS")
+  }
+  const record = payload as Record<string, unknown>
+  const sessionId = typeof record.sessionId === "string" ? record.sessionId.trim() : ""
+  const messageId = typeof record.messageId === "string" ? record.messageId.trim() : ""
+  if (!sessionId || !messageId || sessionId.length > 1000 || messageId.length > 1000) {
+    throw transcriptError("INVALID_PARAMS")
+  }
+  const pairedReader = record.pairedReader
+  const session = await transcriptRevision(sessionId)
+  const target = await getDb().messages.get(messageId)
+  if (!target || target.sessionId !== sessionId) {
+    return { found: false, revision: session.revision }
+  }
+  const targetAccess = await preparePairedHistory([target], pairedReader)
+  if (targetAccess.withheldMessageIds.includes(messageId)) {
+    return { found: false, revision: session.revision }
+  }
+
+  const allRows = (await getDb()
+    .messages.where("[sessionId+createdAt]")
+    .between([sessionId, 0], [sessionId, Number.MAX_SAFE_INTEGER])
+    .toArray()) as StoredMessage[]
+  allRows.sort((a, b) =>
+    a.createdAt !== b.createdAt ? a.createdAt - b.createdAt : a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+  )
+
+  const { visibleThread } = await import("@/lib/chat/branch-visibility")
+  const visibleIds = new Set(
+    visibleThread(allRows, session.activeBranchByGroup ?? {}).map((row) => row.id)
+  )
+
+  // Partition using the exact turn-grouping rules of `projectTranscriptTimeline`.
+  type Bucket =
+    | { kind: "system"; itemKey: string; rows: [StoredMessage]; endIndex: number }
+    | { kind: "turn"; itemKey: string; turnKey: string; rows: StoredMessage[]; endIndex: number }
+
+  const buckets: Bucket[] = []
+  let current: { turnKey: string; rows: StoredMessage[] } | null = null
+  const flush = (endIndex: number) => {
+    if (!current) return
+    buckets.push({
+      kind: "turn",
+      itemKey: current.turnKey,
+      turnKey: current.turnKey,
+      rows: current.rows,
+      endIndex,
+    })
+    current = null
+  }
+
+  for (let i = 0; i < allRows.length; i++) {
+    const message = allRows[i]!
+    if (message.role === "system" && current === null && !message.turnKey) {
+      buckets.push({
+        kind: "system",
+        itemKey: `system:${message.id}`,
+        rows: [message],
+        endIndex: i,
+      })
+      continue
+    }
+    const explicitKey = message.turnKey
+    const startsNewImplicitTurn = message.role === "user" && current !== null && !explicitKey
+    const changesExplicitTurn =
+      explicitKey !== undefined && current !== null && explicitKey !== current.turnKey
+    if (startsNewImplicitTurn || changesExplicitTurn) flush(i - 1)
+    if (!current) {
+      const turnKey = explicitKey ?? `turn:${message.id}`
+      current = { turnKey, rows: [] }
+    }
+    current.rows.push(message)
+  }
+  flush(allRows.length - 1)
+
+  const match = buckets.find((bucket) => bucket.rows.some((row) => row.id === messageId))
+  if (!match) {
+    return { found: false, revision: session.revision }
+  }
+  const hasVisibleRow = match.rows.some((row) => visibleIds.has(row.id))
+  if (!hasVisibleRow) {
+    return { found: false, revision: session.revision }
+  }
+
+  const newerRow = allRows[match.endIndex + 1]
+  const pageCursor = newerRow
+    ? encodeTimelineCursor({
+        sessionId,
+        direction: "backward",
+        before: keyOf(newerRow),
+      })
+    : undefined
+
+  if (match.kind === "system") {
+    return {
+      found: true,
+      revision: session.revision,
+      itemKey: match.itemKey,
+      ...(pageCursor ? { pageCursor } : {}),
+    }
+  }
+
+  const positionInTurn = match.rows.findIndex((row) => row.id === messageId)
+  return {
+    found: true,
+    revision: session.revision,
+    itemKey: match.itemKey,
+    turnKey: match.turnKey,
+    detailRevision: transcriptTurnVersion(match.rows),
+    ...(positionInTurn >= 0 ? { positionInTurn } : {}),
+    ...(pageCursor ? { pageCursor } : {}),
   }
 }
 

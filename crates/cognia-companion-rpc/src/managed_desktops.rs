@@ -3217,6 +3217,7 @@ mod tests {
                 default_provider_id: None,
             },
             registry_allowlist: Vec::new(),
+            local_docker_enabled: false,
         }
         .save(directory.path())
         .unwrap();

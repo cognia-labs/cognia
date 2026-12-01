@@ -219,7 +219,8 @@ pub async fn local_call(
     name: String,
     args: Option<Value>,
 ) -> Result<Value, RpcError> {
-    if !COMMANDS.contains(&name.as_str()) {
+    let is_task_shell = super::service_plane::TASK_SHELL_COMMANDS.contains(&name.as_str());
+    if !COMMANDS.contains(&name.as_str()) && !is_task_shell {
         return Err(RpcError::new(
             "environment_command_unknown",
             format!("{name} is not an environment command"),
@@ -232,6 +233,15 @@ pub async fn local_call(
     // pool, driving its async parts (registry, driver) from there.
     let runtime = tokio::runtime::Handle::current();
     tokio::task::spawn_blocking(move || {
+        if is_task_shell {
+            return runtime.block_on(super::service_plane::dispatch_task_shell(
+                &name,
+                args.unwrap_or_else(|| Value::Object(Default::default())),
+                host.as_ref(),
+                LOCAL_DEVICE,
+                None,
+            ));
+        }
         if LOCAL_PREVIEW_COMMANDS.contains(&name.as_str()) {
             return runtime.block_on(dispatch_local_preview(
                 &name,

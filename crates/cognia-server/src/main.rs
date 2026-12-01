@@ -1143,6 +1143,7 @@ fn run_tunnel_ingress(
             TunnelIngressConfig {
                 enabled: true,
                 port: *port,
+                ..current
             },
         ),
         TunnelIngressCommand::Disable => tunnel_ingress::save(

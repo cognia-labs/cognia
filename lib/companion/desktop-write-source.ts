@@ -582,6 +582,19 @@ export async function dispatchCommand(
       const { handleLocalEngineMutate } = await import("@/lib/ai/local-engine/host-rpc")
       return handleLocalEngineMutate(payload)
     }
+    // Full-text conversation history search and permalink message lookup from
+    // a paired device whose local Dexie only holds a bounded recent window (F6 / F16).
+    case "session_history_search": {
+      const [{ handleHostChatHistorySearch }, { assertSharedSessionRead }] = await Promise.all([
+        import("@/lib/chat/search/host-history-search"),
+        import("@/lib/collab/shared-session-access"),
+      ])
+      return handleHostChatHistorySearch(payload, { assertSessionRead: assertSharedSessionRead })
+    }
+    case "session_message_find": {
+      const { locateTranscriptMessage } = await import("@/lib/companion/desktop-message-source")
+      return locateTranscriptMessage(payload)
+    }
     // `@msg:` / `@prompt:` / `^` from a paired device, which syncs only the
     // recent end of each conversation (`lib/chat/mentions/host-references.ts`).
     case "session_reference_search": {

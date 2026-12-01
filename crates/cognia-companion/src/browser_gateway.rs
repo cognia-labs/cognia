@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query};
 use axum::response::IntoResponse;
@@ -90,6 +91,8 @@ pub struct BrowserCapabilities {
     pub file_upload: bool,
     pub downloads: bool,
     pub persistent_profile: bool,
+    #[serde(default)]
+    pub codecs: Vec<String>,
 }
 
 /// Structured remote-browser process status. `healthy` is true only after a
@@ -119,6 +122,203 @@ pub struct EnsureBrowserSession {
     pub profile_id: Option<String>,
 }
 
+/// Per-session egress proxy configuration forwarded to WorkspaceRuntime.
+/// Credentials are redacted in `Debug` output and never placed on summaries.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserProxyConfig {
+    pub server: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bypass: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+}
+
+impl std::fmt::Debug for BrowserProxyConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BrowserProxyConfig")
+            .field("server", &self.server)
+            .field("bypass", &self.bypass)
+            .field("username", &self.username.as_ref().map(|_| "<redacted>"))
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
+fn is_blocked_proxy_host(raw_host: &str) -> bool {
+    let host = raw_host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if host.is_empty()
+        || matches!(
+            host.as_str(),
+            "metadata.google.internal" | "metadata.goog" | "metadata" | "instance-data"
+        )
+    {
+        return true;
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => {
+                let octets = v4.octets();
+                octets[0] == 0
+                    || (octets[0] == 169 && octets[1] == 254)
+                    || octets == [100, 100, 100, 200]
+            }
+            std::net::IpAddr::V6(v6) => {
+                if v6.is_unspecified() {
+                    return true;
+                }
+                if let Some(mapped) = v6.to_ipv4_mapped() {
+                    let octets = mapped.octets();
+                    return octets[0] == 0
+                        || (octets[0] == 169 && octets[1] == 254)
+                        || octets == [100, 100, 100, 200];
+                }
+                (v6.segments()[0] & 0xffc0) == 0xfe80
+            }
+        };
+    }
+    false
+}
+
+/// Validate and normalize an optional per-session egress proxy from RPC args
+/// (`args.proxy`) or the server default (`COGNIA_WORKSPACE_BROWSER_PROXY`).
+#[cfg(any(feature = "workspace-runtime-exec", test))]
+pub fn parse_proxy_config(
+    args: &Value,
+    default_proxy_url: Option<&str>,
+) -> Result<Option<BrowserProxyConfig>, BrowserGatewayError> {
+    let (raw_server, mut username, mut password, bypass) = match args.get("proxy") {
+        Some(Value::Null) | None => match default_proxy_url.map(str::trim).filter(|v| !v.is_empty())
+        {
+            Some(url) => (url.to_string(), None, None, None),
+            None => return Ok(None),
+        },
+        Some(Value::String(s)) => {
+            if s.trim().is_empty() {
+                return Ok(None);
+            }
+            (s.trim().to_string(), None, None, None)
+        }
+        Some(Value::Object(map)) => {
+            let server = map
+                .get("server")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| {
+                    BrowserGatewayError::new(
+                        "browser_proxy_invalid",
+                        "proxy.server must be a non-empty URL string",
+                    )
+                })?
+                .to_string();
+            let user = map
+                .get("username")
+                .and_then(Value::as_str)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string);
+            let pass = map
+                .get("password")
+                .and_then(Value::as_str)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string);
+            let bypass = match map.get("bypass") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(b)) => {
+                    if b.len() > 1024 || b.contains(['\r', '\n', '\0']) {
+                        return Err(BrowserGatewayError::new(
+                            "browser_proxy_invalid",
+                            "proxy.bypass is invalid",
+                        ));
+                    }
+                    let trimmed = b.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(trimmed.to_string())
+                    }
+                }
+                _ => {
+                    return Err(BrowserGatewayError::new(
+                        "browser_proxy_invalid",
+                        "proxy.bypass must be a string",
+                    ));
+                }
+            };
+            (server, user, pass, bypass)
+        }
+        _ => {
+            return Err(BrowserGatewayError::new(
+                "browser_proxy_invalid",
+                "proxy must be a URL string or object",
+            ));
+        }
+    };
+
+    if raw_server.contains(['\r', '\n', '\0', ' ']) {
+        return Err(BrowserGatewayError::new(
+            "browser_proxy_invalid",
+            "proxy server URL contains invalid characters",
+        ));
+    }
+    let (scheme, rest) = raw_server.split_once("://").ok_or_else(|| {
+        BrowserGatewayError::new("browser_proxy_invalid", "proxy server must include scheme://")
+    })?;
+    let scheme_lower = scheme.to_ascii_lowercase();
+    if !matches!(scheme_lower.as_str(), "http" | "https" | "socks5" | "socks5h") {
+        return Err(BrowserGatewayError::new(
+            "browser_proxy_invalid",
+            format!("unsupported proxy scheme: {scheme}"),
+        ));
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let (userinfo, hostport) = match authority.rsplit_once('@') {
+        Some((info, hp)) => (Some(info), hp),
+        None => (None, authority),
+    };
+    if let Some(info) = userinfo {
+        let (u, p) = match info.split_once(':') {
+            Some((u, p)) => (u, Some(p)),
+            None => (info, None),
+        };
+        if username.is_none() && !u.is_empty() {
+            username = Some(u.to_string());
+        }
+        if password.is_none() {
+            if let Some(p) = p.filter(|v| !v.is_empty()) {
+                password = Some(p.to_string());
+            }
+        }
+    }
+    let host_only = if hostport.starts_with('[') {
+        hostport
+            .split_once(']')
+            .map(|(h, _)| &h[1..])
+            .unwrap_or("")
+    } else {
+        hostport.split(':').next().unwrap_or("")
+    };
+    if hostport.is_empty() || is_blocked_proxy_host(host_only) {
+        return Err(BrowserGatewayError::new(
+            "browser_proxy_invalid",
+            "proxy host is missing or not permitted",
+        ));
+    }
+    Ok(Some(BrowserProxyConfig {
+        server: format!("{scheme_lower}://{hostport}"),
+        bypass,
+        username,
+        password,
+    }))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BrowserGatewayError {
     pub code: String,
@@ -146,7 +346,9 @@ struct BrowserSessionRecord {
     device_id: String,
     summary: BrowserSessionSummary,
     viewers: usize,
-    frame_tx: watch::Sender<Option<Arc<Vec<u8>>>>,
+    had_viewer: bool,
+    viewer_notify: Arc<tokio::sync::Notify>,
+    frame_tx: watch::Sender<Option<Bytes>>,
     input_tx: broadcast::Sender<BrowserInputCommand>,
     event_tx: broadcast::Sender<Value>,
     #[cfg(feature = "workspace-runtime-exec")]
@@ -277,6 +479,7 @@ impl BrowserGateway {
                 file_upload: true,
                 downloads: true,
                 persistent_profile: true,
+                codecs: vec!["jpeg".into(), "webp".into()],
             },
             created_at: now,
             last_activity_at: now,
@@ -293,6 +496,8 @@ impl BrowserGateway {
                 device_id: input.device_id,
                 summary: summary.clone(),
                 viewers: 0,
+                had_viewer: false,
+                viewer_notify: Arc::new(tokio::sync::Notify::new()),
                 frame_tx,
                 input_tx,
                 event_tx,
@@ -384,6 +589,8 @@ impl BrowserGateway {
         let failed = if let Some(record) = self.sessions.lock().get_mut(session_id) {
             record.summary.state = "failed".into();
             record.summary.controller = None;
+            record.frame_tx.send_replace(None);
+            record.viewer_notify.notify_waiters();
             let _ = record.event_tx.send(json!({
                 "kind": "session.failed",
                 "sessionId": session_id,
@@ -421,6 +628,7 @@ impl BrowserGateway {
 
     fn remove_session_locked(&self, session_id: &str) -> Option<BrowserSessionSummary> {
         let record = self.sessions.lock().remove(session_id)?;
+        record.viewer_notify.notify_waiters();
         self.session_ids_by_chat
             .lock()
             .retain(|_, id| id != session_id);
@@ -493,16 +701,47 @@ impl BrowserGateway {
     }
 
     #[cfg(feature = "workspace-runtime-exec")]
-    fn has_session(&self, session_id: &str) -> bool {
-        self.sessions.lock().contains_key(session_id)
-    }
-
-    #[cfg(feature = "workspace-runtime-exec")]
     fn is_stream_active(&self, session_id: &str) -> bool {
         self.sessions
             .lock()
             .get(session_id)
             .is_some_and(|record| !matches!(record.summary.state.as_str(), "closed" | "failed"))
+    }
+
+    #[cfg(feature = "workspace-runtime-exec")]
+    fn viewer_state(&self, session_id: &str) -> Option<(usize, bool, Arc<tokio::sync::Notify>)> {
+        self.sessions
+            .lock()
+            .get(session_id)
+            .map(|record| (record.viewers, record.had_viewer, Arc::clone(&record.viewer_notify)))
+    }
+
+    #[cfg(feature = "workspace-runtime-exec")]
+    fn publish_event(&self, session_id: &str, event: Value) {
+        if let Some(record) = self.sessions.lock().get(session_id) {
+            let _ = record.event_tx.send(event);
+        }
+    }
+
+    fn current_lease(&self, session_id: &str) -> Option<BrowserLease> {
+        let now = (self.now)();
+        let mut leases = self.leases.lock();
+        let lease = leases.get(session_id)?;
+        let reconnect_expired = lease
+            .disconnected_at
+            .is_some_and(|at| now > at + HUMAN_RECONNECT_GRACE_MS);
+        if now > lease.expires_at || reconnect_expired {
+            leases.remove(session_id);
+            if let Some(record) = self.sessions.lock().get_mut(session_id) {
+                record.summary.controller = None;
+            }
+            return None;
+        }
+        Some(BrowserLease {
+            epoch: lease.epoch,
+            controller: lease.controller.clone(),
+            expires_at: lease.expires_at,
+        })
     }
 
     pub fn acquire_agent_lease(
@@ -554,7 +793,13 @@ impl BrowserGateway {
         let mut leases = self.leases.lock();
         if !preempt {
             if let Some(current) = leases.get(session_id) {
-                if current.controller.kind == "human" && now <= current.expires_at {
+                let reconnect_expired = current
+                    .disconnected_at
+                    .is_some_and(|at| now > at + HUMAN_RECONNECT_GRACE_MS);
+                if current.controller.kind == "human"
+                    && now <= current.expires_at
+                    && !reconnect_expired
+                {
                     return Err(BrowserGatewayError::new(
                         "browser_control_held_by_human",
                         "browser control is held by a human",
@@ -598,7 +843,7 @@ impl BrowserGateway {
     pub fn validate_input(&self, session_id: &str, epoch: u64, controller_id: &str) -> bool {
         let now = (self.now)();
         let mut leases = self.leases.lock();
-        let Some(lease) = leases.get(session_id) else {
+        let Some(lease) = leases.get_mut(session_id) else {
             return false;
         };
         let reconnect_expired = lease
@@ -608,10 +853,32 @@ impl BrowserGateway {
             leases.remove(session_id);
             if let Some(record) = self.sessions.lock().get_mut(session_id) {
                 record.summary.controller = None;
+                let _ = record.event_tx.send(json!({
+                    "kind": "control.changed",
+                    "lease": Value::Null,
+                }));
             }
             return false;
         }
-        lease.epoch == epoch && lease.controller.id == controller_id
+        if lease.epoch != epoch || lease.controller.id != controller_id {
+            return false;
+        }
+        if lease.controller.kind == "human" {
+            lease.expires_at = now + HUMAN_IDLE_MS;
+            lease.disconnected_at = None;
+            let updated = BrowserLease {
+                epoch: lease.epoch,
+                controller: lease.controller.clone(),
+                expires_at: lease.expires_at,
+            };
+            if let Some(record) = self.sessions.lock().get_mut(session_id) {
+                record.summary.controller = Some(updated);
+                record.summary.last_activity_at = now;
+                record.summary.idle_expires_at =
+                    (now + SESSION_IDLE_MS).min(record.summary.max_expires_at);
+            }
+        }
+        true
     }
 
     pub fn disconnect_human(&self, session_id: &str, device_id: &str) {
@@ -622,7 +889,14 @@ impl BrowserGateway {
         }
     }
 
-    fn enter_viewer(&self, session_id: &str) -> Result<(), BrowserGatewayError> {
+    pub fn is_owner_device(&self, session_id: &str, device_id: &str) -> bool {
+        self.sessions
+            .lock()
+            .get(session_id)
+            .is_some_and(|record| record.device_id == device_id)
+    }
+
+    fn enter_viewer(&self, session_id: &str) -> Result<usize, BrowserGatewayError> {
         let mut sessions = self.sessions.lock();
         let record = sessions.get_mut(session_id).ok_or_else(|| {
             BrowserGatewayError::new("browser_session_not_found", "browser session not found")
@@ -633,16 +907,34 @@ impl BrowserGateway {
                 "browser viewer quota exceeded",
             ));
         }
+        let was_zero = record.viewers == 0;
         record.viewers += 1;
+        let viewer_count = record.viewers;
+        record.had_viewer = true;
         let now = (self.now)();
         record.summary.last_activity_at = now;
         record.summary.idle_expires_at = (now + SESSION_IDLE_MS).min(record.summary.max_expires_at);
-        Ok(())
+        if was_zero {
+            record.viewer_notify.notify_waiters();
+        }
+        let _ = record.event_tx.send(json!({
+            "kind": "viewers.changed",
+            "viewerCount": viewer_count,
+        }));
+        Ok(viewer_count)
     }
 
     fn leave_viewer(&self, session_id: &str) {
         if let Some(record) = self.sessions.lock().get_mut(session_id) {
             record.viewers = record.viewers.saturating_sub(1);
+            let viewer_count = record.viewers;
+            if viewer_count == 0 {
+                record.viewer_notify.notify_waiters();
+            }
+            let _ = record.event_tx.send(json!({
+                "kind": "viewers.changed",
+                "viewerCount": viewer_count,
+            }));
         }
     }
 
@@ -651,21 +943,20 @@ impl BrowserGateway {
         session_id: &str,
         frame: Vec<u8>,
     ) -> Result<(), BrowserGatewayError> {
-        let mut sessions = self.sessions.lock();
-        let record = sessions.get_mut(session_id).ok_or_else(|| {
+        let sessions = self.sessions.lock();
+        let record = sessions.get(session_id).ok_or_else(|| {
             BrowserGatewayError::new("browser_session_not_found", "browser session not found")
         })?;
-        let now = (self.now)();
-        record.summary.last_activity_at = now;
-        record.summary.idle_expires_at = (now + SESSION_IDLE_MS).min(record.summary.max_expires_at);
-        record.frame_tx.send_replace(Some(Arc::new(frame)));
+        // Passive screencast frames must never extend the session's idle TTL;
+        // real activity arrives through RPC calls, viewer connections, and human input.
+        record.frame_tx.send_replace(Some(Bytes::from(frame)));
         Ok(())
     }
 
     pub fn subscribe_frames(
         &self,
         session_id: &str,
-    ) -> Result<watch::Receiver<Option<Arc<Vec<u8>>>>, BrowserGatewayError> {
+    ) -> Result<watch::Receiver<Option<Bytes>>, BrowserGatewayError> {
         self.sessions
             .lock()
             .get(session_id)
@@ -750,6 +1041,7 @@ pub const BROWSER_RPC_COMMANDS: &[&str] = &[
     "browser_recording_ref",
     "browser_read_console",
     "browser_read_network",
+    "browser_network_request",
     "browser_back",
     "browser_forward",
     "browser_reload",
@@ -765,9 +1057,23 @@ pub const BROWSER_RPC_COMMANDS: &[&str] = &[
     "browser_screenshot",
     "browser_set_files",
     "browser_downloads",
+    "browser_download_save",
+    "browser_download_delete",
     "browser_set_zoom",
     "browser_find",
     "browser_find_clear",
+    "browser_select_mode",
+    "browser_selection_drain",
+    "browser_selection_clear",
+    "browser_selection_for_ref",
+    "browser_adjust",
+    "browser_emulate",
+    "browser_pdf",
+    "browser_cookies_list",
+    "browser_cookies_clear",
+    "browser_storage_get",
+    "browser_storage_set",
+    "browser_storage_clear",
     "browser_submission_configure",
     "browser_submission_drain",
     "browser_submission_resolve",
@@ -783,6 +1089,30 @@ struct WorkspaceRuntimeBrowserControl {
     client: Arc<dyn WorkspaceRuntimeClient>,
     endpoints: Mutex<HashMap<String, WorkspaceRuntimeEndpoint>>,
 }
+
+/// Parse the 24-byte media frame header (`protocol.mjs`: `[version=1, codec=1..3,
+/// headerBytes=24 (u16 BE), sequence (u32 BE), ...]`, or legacy `CB\x01\x01`) and
+/// return the embedded `frameSequence` (bytes 4..8, big-endian u32) that
+/// `browser.screencast.ack` expects on the workspace runtime.
+#[cfg(any(feature = "workspace-runtime-exec", test))]
+fn parse_media_frame_sequence(bytes: &[u8]) -> Option<u32> {
+    if bytes.len() < 24 {
+        return None;
+    }
+    let is_protocol_v1 = bytes[0] == 1
+        && matches!(bytes[1], 1 | 2 | 3)
+        && u16::from_be_bytes([bytes[2], bytes[3]]) == 24;
+    let is_legacy_magic = bytes[0] == b'C' && bytes[1] == b'B' && bytes[2] == 1 && bytes[3] == 1;
+    if !is_protocol_v1 && !is_legacy_magic {
+        return None;
+    }
+    Some(u32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]))
+}
+
+#[cfg(feature = "workspace-runtime-exec")]
+const NO_VIEWER_GRACE_AFTER_DISCONNECT: std::time::Duration = std::time::Duration::from_secs(5);
+#[cfg(feature = "workspace-runtime-exec")]
+const NO_VIEWER_INITIAL_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[cfg(feature = "workspace-runtime-exec")]
 impl WorkspaceRuntimeBrowserControl {
@@ -843,29 +1173,34 @@ impl WorkspaceRuntimeBrowserControl {
         Ok(endpoint)
     }
 
-    async fn endpoint(
-        &self,
-        workspace_id: &str,
-    ) -> Result<WorkspaceRuntimeEndpoint, BrowserGatewayError> {
-        self.probe(workspace_id).await
-    }
-
     async fn call(
         &self,
         workspace_id: &str,
         operation: &str,
         payload: Value,
     ) -> Result<Value, BrowserGatewayError> {
-        let endpoint = self.endpoint(workspace_id).await?;
+        // Use the cached endpoint directly instead of issuing an extra
+        // `GET /v1/health` before every control RPC; evict on transport failure.
+        let endpoint = self.located_endpoint(workspace_id).await?;
         self.client
             .control(&endpoint, operation, payload)
             .await
             .map_err(|error| {
-                let code = error
+                if let Some(code) = error
                     .strip_prefix("runtime_code=")
                     .and_then(|value| value.split(';').next())
-                    .unwrap_or("browser_runtime_error");
-                BrowserGatewayError::new(code, "workspace runtime rejected the browser operation")
+                {
+                    BrowserGatewayError::new(
+                        code,
+                        "workspace runtime rejected the browser operation",
+                    )
+                } else {
+                    self.endpoints.lock().remove(workspace_id);
+                    BrowserGatewayError::new(
+                        "browser_runtime_error",
+                        "workspace runtime rejected the browser operation",
+                    )
+                }
             })
     }
 
@@ -875,6 +1210,7 @@ impl WorkspaceRuntimeBrowserControl {
         tenant_id: &str,
         device_id: &str,
         grants: Vec<&str>,
+        proxy: Option<BrowserProxyConfig>,
     ) -> Result<Value, BrowserGatewayError> {
         let initialization = gateway()
             .sessions
@@ -893,16 +1229,22 @@ impl WorkspaceRuntimeBrowserControl {
             ));
         }
         let already_ready = summary.state == "ready";
+        let mut create_payload = json!({
+            "id": summary.id,
+            "profileId": summary.profile_id,
+            "grants": grants,
+            "reuseExisting": true,
+        });
+        if let Some(proxy_config) = proxy {
+            create_payload["proxy"] = serde_json::to_value(proxy_config).map_err(|error| {
+                BrowserGatewayError::new("browser_proxy_invalid", error.to_string())
+            })?;
+        }
         let created = self
             .call(
                 &summary.workspace_id,
                 "browser.session.create",
-                json!({
-                    "id": summary.id,
-                    "profileId": summary.profile_id,
-                    "grants": grants,
-                    "reuseExisting": true,
-                }),
+                create_payload,
             )
             .await;
         let created = match created {
@@ -961,7 +1303,7 @@ impl WorkspaceRuntimeBrowserControl {
         workspace_id: String,
         session_id: String,
     ) -> Result<(), BrowserGatewayError> {
-        let endpoint = self.endpoint(&workspace_id).await?;
+        let endpoint = self.located_endpoint(&workspace_id).await?;
         self.client
             .control(
                 &endpoint,
@@ -977,7 +1319,72 @@ impl WorkspaceRuntimeBrowserControl {
         tokio::spawn(async move {
             let mut cursor = 0;
             let mut failures = 0;
+            let mut ack_failures = 0;
+            let mut screencast_running = true;
+            let mut no_viewer_since: Option<tokio::time::Instant> = Some(tokio::time::Instant::now());
             loop {
+                if !gateway().is_stream_active(&media_session) {
+                    if screencast_running {
+                        let _ = media_client
+                            .control(
+                                &media_endpoint,
+                                "browser.screencast.stop",
+                                json!({ "sessionId": media_session }),
+                            )
+                            .await;
+                    }
+                    break;
+                }
+                if let Some((viewers, had_viewer, notify)) = gateway().viewer_state(&media_session) {
+                    if viewers > 0 {
+                        no_viewer_since = None;
+                        if !screencast_running {
+                            if media_client
+                                .control(
+                                    &media_endpoint,
+                                    "browser.screencast.start",
+                                    json!({ "sessionId": media_session, "quality": 70 }),
+                                )
+                                .await
+                                .is_ok()
+                            {
+                                screencast_running = true;
+                            } else {
+                                failures += 1;
+                                if failures >= 3 {
+                                    gateway().mark_failed(&media_session);
+                                    break;
+                                }
+                                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                                continue;
+                            }
+                        }
+                    } else {
+                        let since = *no_viewer_since.get_or_insert_with(tokio::time::Instant::now);
+                        let grace = if had_viewer {
+                            NO_VIEWER_GRACE_AFTER_DISCONNECT
+                        } else {
+                            NO_VIEWER_INITIAL_GRACE
+                        };
+                        if since.elapsed() >= grace {
+                            if screencast_running {
+                                let _ = media_client
+                                    .control(
+                                        &media_endpoint,
+                                        "browser.screencast.stop",
+                                        json!({ "sessionId": media_session }),
+                                    )
+                                    .await;
+                                screencast_running = false;
+                            }
+                            tokio::select! {
+                                _ = notify.notified() => {}
+                                _ = tokio::time::sleep(std::time::Duration::from_secs(2)) => {}
+                            }
+                            continue;
+                        }
+                    }
+                }
                 match media_client
                     .media(&media_endpoint, &media_session, cursor)
                     .await
@@ -985,19 +1392,46 @@ impl WorkspaceRuntimeBrowserControl {
                     Ok(Some((sequence, bytes))) => {
                         cursor = sequence;
                         failures = 0;
+                        // ACK the frameSequence embedded in the binary header (bytes 4..8),
+                        // which matches `ackScreencastFrame` even if the HTTP media store
+                        // counter differs; fall back to HTTP sequence for mock payloads.
+                        let ack_sequence = parse_media_frame_sequence(&bytes)
+                            .map(u64::from)
+                            .unwrap_or(sequence);
                         if gateway().publish_frame(&media_session, bytes).is_err() {
                             break;
                         }
-                        let _ = media_client
-                            .control(
-                                &media_endpoint,
-                                "browser.screencast.ack",
-                                json!({ "sessionId": media_session, "sequence": sequence }),
-                            )
-                            .await;
+                        let mut acked = false;
+                        for attempt in 0..3 {
+                            match media_client
+                                .control(
+                                    &media_endpoint,
+                                    "browser.screencast.ack",
+                                    json!({ "sessionId": media_session, "sequence": ack_sequence }),
+                                )
+                                .await
+                            {
+                                Ok(_) => {
+                                    acked = true;
+                                    ack_failures = 0;
+                                    break;
+                                }
+                                Err(_) if attempt < 2 && gateway().is_stream_active(&media_session) => {
+                                    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                        if !acked && gateway().is_stream_active(&media_session) {
+                            ack_failures += 1;
+                            if ack_failures >= 5 {
+                                gateway().mark_failed(&media_session);
+                                break;
+                            }
+                        }
                     }
                     Ok(None) => {
-                        if !gateway().has_session(&media_session) {
+                        if !gateway().is_stream_active(&media_session) {
                             break;
                         }
                         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
@@ -1018,22 +1452,105 @@ impl WorkspaceRuntimeBrowserControl {
         let input_client = Arc::clone(&self.client);
         let input_session = session_id;
         tokio::spawn(async move {
-            // Poll metadata beside input forwarding, so a stalled page cannot block control.
+            let saw_pages_event = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            // Tail runtime events (`pages.changed`, `dialog.opened`, `download.updated`,
+            // `session.closed`) so viewers see dialogs/downloads/tab changes immediately.
+            let events_seen_flag = Arc::clone(&saw_pages_event);
+            let events_pump = async {
+                let mut event_cursor = 0u64;
+                loop {
+                    if !gateway().is_stream_active(&input_session) {
+                        break;
+                    }
+                    let started = tokio::time::Instant::now();
+                    match input_client.events(&endpoint, event_cursor).await {
+                        Ok(events) => {
+                            let had_events = !events.is_empty();
+                            for event in events {
+                                event_cursor = event_cursor.max(event.sequence);
+                                if event.session_id.as_deref() != Some(input_session.as_str()) {
+                                    continue;
+                                }
+                                match event.kind.as_str() {
+                                    "pages.changed" => {
+                                        if let Some(pages_val) = event.extra.get("pages") {
+                                            if let Ok(pages) = serde_json::from_value::<
+                                                Vec<BrowserPageSummary>,
+                                            >(
+                                                pages_val.clone()
+                                            ) {
+                                                events_seen_flag.store(
+                                                    true,
+                                                    std::sync::atomic::Ordering::Relaxed,
+                                                );
+                                                let _ =
+                                                    gateway().update_pages(&input_session, pages);
+                                            }
+                                        }
+                                    }
+                                    "dialog.opened" => {
+                                        gateway().publish_event(
+                                            &input_session,
+                                            json!({
+                                                "kind": "dialog.opened",
+                                                "pageId": event.extra.get("pageId"),
+                                                "dialog": event.extra.get("dialog"),
+                                            }),
+                                        );
+                                    }
+                                    "download.updated" => {
+                                        gateway().publish_event(
+                                            &input_session,
+                                            json!({
+                                                "kind": "download.updated",
+                                                "download": event.extra.get("download"),
+                                            }),
+                                        );
+                                    }
+                                    "session.closed" => {
+                                        gateway().mark_failed(&input_session);
+                                        return;
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            if !had_events && started.elapsed() < std::time::Duration::from_millis(100)
+                            {
+                                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                            }
+                        }
+                        Err(_) => {
+                            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                        }
+                    }
+                }
+            };
+            // Fallback page refresh for runtimes/tests that do not emit `pages.changed`
+            // on `/v1/events`; stops polling once event-driven `pages.changed` arrives.
             let refresh = async {
                 loop {
                     tokio::time::sleep(std::time::Duration::from_millis(250)).await;
                     if !gateway().is_stream_active(&input_session) {
                         break;
                     }
+                    if saw_pages_event.load(std::sync::atomic::Ordering::Relaxed) {
+                        continue;
+                    }
                     Self::refresh_pages(input_client.as_ref(), &endpoint, &input_session).await;
                 }
             };
+            tokio::pin!(events_pump);
             tokio::pin!(refresh);
             loop {
                 tokio::select! {
+                    _ = &mut events_pump => break,
                     _ = &mut refresh => break,
                     received = input.recv() => {
-                        let Ok(command) = received else { break };
+                        let command = match received {
+                            Ok(command) => command,
+                            Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                            Err(broadcast::error::RecvError::Closed) => break,
+                        };
                         let operation =
                             if command.input.get("kind").and_then(Value::as_str) == Some("cancel") {
                                 "browser.cancel"
@@ -1220,6 +1737,7 @@ fn browser_operation(
         "browser_recording_ref" => Ok(("browser.recording.ref", false)),
         "browser_read_console" => Ok(("browser.console", false)),
         "browser_read_network" => Ok(("browser.network", false)),
+        "browser_network_request" => Ok(("browser.network.request", false)),
         "browser_back" => Ok(("browser.back", true)),
         "browser_forward" => Ok(("browser.forward", true)),
         "browser_reload" => Ok(("browser.reload", true)),
@@ -1234,9 +1752,23 @@ fn browser_operation(
         "browser_screenshot" => Ok(("browser.screenshot", false)),
         "browser_set_files" => Ok(("browser.files.set", true)),
         "browser_downloads" => Ok(("browser.downloads", false)),
+        "browser_download_save" => Ok(("browser.download.save", false)),
+        "browser_download_delete" => Ok(("browser.download.delete", false)),
         "browser_set_zoom" => Ok(("browser.set-zoom", true)),
         "browser_find" => Ok(("browser.find", false)),
         "browser_find_clear" => Ok(("browser.find.clear", false)),
+        "browser_select_mode" => Ok(("browser.select-mode", false)),
+        "browser_selection_drain" => Ok(("browser.selection.drain", false)),
+        "browser_selection_clear" => Ok(("browser.selection.clear", false)),
+        "browser_selection_for_ref" => Ok(("browser.selection.for-ref", false)),
+        "browser_adjust" => Ok(("browser.adjust", true)),
+        "browser_emulate" => Ok(("browser.emulate", true)),
+        "browser_pdf" => Ok(("browser.pdf", false)),
+        "browser_cookies_list" => Ok(("browser.cookies.list", false)),
+        "browser_cookies_clear" => Ok(("browser.cookies.clear", true)),
+        "browser_storage_get" => Ok(("browser.storage.get", false)),
+        "browser_storage_set" => Ok(("browser.storage.set", true)),
+        "browser_storage_clear" => Ok(("browser.storage.clear", true)),
         // The submission guard (ADR-0239 phase 2b) takes no agent lease: the
         // host answers held submissions even while a person holds the page,
         // and a lease would make a takeover strand them until they time out.
@@ -1343,6 +1875,8 @@ pub async fn dispatch_browser_rpc(
             .and_then(Value::as_array)
             .map(|values| values.iter().filter_map(Value::as_str).collect::<Vec<_>>())
             .unwrap_or_default();
+        let default_proxy = std::env::var("COGNIA_WORKSPACE_BROWSER_PROXY").ok();
+        let proxy = parse_proxy_config(&args, default_proxy.as_deref())?;
         let summary = gateway().ensure_session(EnsureBrowserSession {
             tenant_id: tenant_id.to_string(),
             device_id: device_id.to_string(),
@@ -1359,7 +1893,7 @@ pub async fn dispatch_browser_rpc(
                 .map(str::to_string),
         })?;
         return control
-            .ensure_runtime_session(summary, tenant_id, device_id, grants)
+            .ensure_runtime_session(summary, tenant_id, device_id, grants, proxy)
             .await;
     }
 
@@ -1430,7 +1964,7 @@ pub async fn dispatch_browser_rpc(
         .call(&summary.workspace_id, operation, payload)
         .await?;
     if browser_operation_refreshes_pages(name) {
-        if let Ok(endpoint) = control.endpoint(&summary.workspace_id).await {
+        if let Ok(endpoint) = control.located_endpoint(&summary.workspace_id).await {
             WorkspaceRuntimeBrowserControl::refresh_pages(
                 control.client.as_ref(),
                 &endpoint,
@@ -1494,7 +2028,10 @@ pub async fn browser_ws_handler(
                 );
             }
         };
-    match gateway().session_for_principal(&identity.tenant_id, &identity.device_id, &session_id) {
+    // Same-account multi-device viewing: any authorized device belonging to the
+    // session's account may subscribe to live frames/events and explicitly take
+    // over human control; cross-account requests still fail with forbidden.
+    match gateway().session_for_account(&identity.tenant_id, &session_id) {
         Ok(_) => ws
             .on_upgrade(move |socket| {
                 handle_browser_socket(socket, session_id, identity.tenant_id, identity.device_id)
@@ -1523,16 +2060,19 @@ async fn handle_browser_socket(
     tenant_id: String,
     device_id: String,
 ) {
-    if gateway().enter_viewer(&session_id).is_err() {
-        let _ = socket
-            .send(Message::Text(
-                json!({ "version": 1, "type": "error", "payload": { "code": "browser_viewer_quota_exceeded" } })
-                    .to_string()
-                    .into(),
-            ))
-            .await;
-        return;
-    }
+    let viewer_count = match gateway().enter_viewer(&session_id) {
+        Ok(count) => count,
+        Err(_) => {
+            let _ = socket
+                .send(Message::Text(
+                    json!({ "version": 1, "type": "error", "payload": { "code": "browser_viewer_quota_exceeded" } })
+                        .to_string()
+                        .into(),
+                ))
+                .await;
+            return;
+        }
+    };
     let mut frames = match gateway().subscribe_frames(&session_id) {
         Ok(receiver) => receiver,
         Err(_) => {
@@ -1550,7 +2090,12 @@ async fn handle_browser_socket(
     let connected = json!({
         "version": 1,
         "type": "connected",
-        "payload": { "sessionId": session_id }
+        "payload": {
+            "sessionId": session_id,
+            "lease": gateway().current_lease(&session_id),
+            "viewerCount": viewer_count,
+            "isOwnerDevice": gateway().is_owner_device(&session_id, &device_id),
+        }
     });
     if socket
         .send(Message::Text(connected.to_string().into()))
@@ -1582,18 +2127,22 @@ async fn handle_browser_socket(
                 }
             }
             event = events.recv() => {
-                if let Ok(payload) = event {
-                    let outgoing = json!({ "version": 1, "type": "event", "payload": payload });
-                    if socket.send(Message::Text(outgoing.to_string().into())).await.is_err() {
-                        break;
+                match event {
+                    Ok(payload) => {
+                        let outgoing = json!({ "version": 1, "type": "event", "payload": payload });
+                        if socket.send(Message::Text(outgoing.to_string().into())).await.is_err() {
+                            break;
+                        }
                     }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
                 }
             }
             changed = frames.changed() => {
                 if changed.is_err() { break; }
                 let frame = frames.borrow_and_update().clone();
                 if let Some(frame) = frame {
-                    if socket.send(Message::Binary(frame.as_slice().to_vec().into())).await.is_err() {
+                    if socket.send(Message::Binary(frame)).await.is_err() {
                         break;
                     }
                 }
@@ -1605,6 +2154,11 @@ async fn handle_browser_socket(
                         let Ok(envelope) = serde_json::from_str::<Value>(&text) else { continue; };
                         if envelope.get("version").and_then(Value::as_u64) != Some(1) { continue; }
                         let kind = envelope.get("type").and_then(Value::as_str).unwrap_or_default();
+                        if kind == "frame.ack" {
+                            // Runtime ACKs happen on the HTTP media pull; avoid sending
+                            // redundant JSON acks back over the WebSocket on every frame.
+                            continue;
+                        }
                         let payload = envelope.get("payload").cloned().unwrap_or(Value::Null);
                         let response = match kind {
                             "control.takeover" => gateway().takeover_and_cancel(&session_id, &device_id)
@@ -1623,7 +2177,6 @@ async fn handle_browser_socket(
                                     gateway().publish_input(command).map(|_| json!({ "accepted": true }))
                                 }
                             }
-                            "frame.ack" => Ok(json!({ "accepted": true })),
                             _ => Err(BrowserGatewayError::new("browser_message_unknown", "unknown browser message")),
                         };
                         let outgoing = match response {
@@ -1740,13 +2293,13 @@ mod tests {
             .expect("an idle page must replay its current frame to a new viewer")
             .unwrap();
         assert_eq!(
-            late.borrow_and_update().as_ref().unwrap().as_slice(),
-            &[1, 2, 3]
+            late.borrow_and_update().as_deref(),
+            Some(&[1u8, 2, 3][..])
         );
         assert!(!late.has_changed().unwrap());
         gateway.publish_frame(&session.id, vec![4]).unwrap();
         late.changed().await.unwrap();
-        assert_eq!(late.borrow_and_update().as_ref().unwrap().as_slice(), &[4]);
+        assert_eq!(late.borrow_and_update().as_deref(), Some(&[4u8][..]));
     }
 
     #[test]
@@ -1880,7 +2433,7 @@ mod tests {
             endpoints: Mutex::new(HashMap::new()),
         };
         control
-            .ensure_runtime_session(session.clone(), &unique, &unique, vec![])
+            .ensure_runtime_session(session.clone(), &unique, &unique, vec![], None)
             .await
             .unwrap();
         tokio::time::timeout(
@@ -1943,7 +2496,7 @@ mod tests {
             endpoints: Mutex::new(HashMap::new()),
         };
         control
-            .ensure_runtime_session(session.clone(), &unique, &unique, vec![])
+            .ensure_runtime_session(session.clone(), &unique, &unique, vec![], None)
             .await
             .unwrap();
         let mut events = gateway().subscribe_events(&session.id).unwrap();
@@ -1999,13 +2552,15 @@ mod tests {
                 session.clone(),
                 &tenant,
                 &device,
-                vec!["original.example.com"]
+                vec!["original.example.com"],
+                None,
             ),
             control.ensure_runtime_session(
                 session.clone(),
                 &tenant,
                 &device,
-                vec!["new.example.com"]
+                vec!["new.example.com"],
+                None,
             ),
         );
         assert_eq!(first.unwrap()["id"], second.unwrap()["id"]);
@@ -2020,7 +2575,7 @@ mod tests {
         );
         client.reject.store(true, Ordering::SeqCst);
         assert!(control
-            .ensure_runtime_session(session.clone(), &tenant, &device, vec![])
+            .ensure_runtime_session(session.clone(), &tenant, &device, vec![], None)
             .await
             .is_err());
         assert_eq!(
@@ -2034,7 +2589,7 @@ mod tests {
         client.fail_during_reuse.store(true, Ordering::SeqCst);
         assert_eq!(
             control
-                .ensure_runtime_session(session.clone(), &tenant, &device, vec![])
+                .ensure_runtime_session(session.clone(), &tenant, &device, vec![], None)
                 .await
                 .unwrap_err()
                 .code,
@@ -2148,8 +2703,8 @@ mod tests {
             .expect("frame timeout")
             .expect("frame channel");
         assert_eq!(
-            frames.borrow().as_deref().map(Vec::as_slice),
-            Some(&[1, 2, 3][..])
+            frames.borrow().as_deref(),
+            Some(&[1u8, 2, 3][..])
         );
 
         tokio::time::timeout(std::time::Duration::from_secs(3), async {
@@ -2485,5 +3040,188 @@ mod tests {
             Some("workspace-status-test")
         );
         assert!(status.reason.is_some());
+    }
+
+    #[test]
+    fn parses_media_frame_header_sequence_and_rejects_invalid_headers() {
+        // Real protocol.mjs 24-byte header: [version=1, codec=1|2|3, headerBytes=24, seq...]
+        for codec in [1u8, 2u8, 3u8] {
+            let mut proto_frame = vec![0u8; 32];
+            proto_frame[0] = 1;
+            proto_frame[1] = codec;
+            proto_frame[2..4].copy_from_slice(&24u16.to_be_bytes());
+            proto_frame[4..8].copy_from_slice(&99u32.to_be_bytes());
+            assert_eq!(parse_media_frame_sequence(&proto_frame), Some(99));
+        }
+
+        // Legacy CB\x01\x01 header still parses cleanly.
+        let mut frame = vec![0u8; 32];
+        frame[0] = b'C';
+        frame[1] = b'B';
+        frame[2] = 1;
+        frame[3] = 1;
+        frame[4..8].copy_from_slice(&42u32.to_be_bytes());
+        assert_eq!(parse_media_frame_sequence(&frame), Some(42));
+        assert_eq!(parse_media_frame_sequence(&frame[..10]), None);
+        frame[0] = b'X';
+        assert_eq!(parse_media_frame_sequence(&frame), None);
+    }
+
+    #[test]
+    fn same_account_multi_device_viewing_and_takeover_isolation() {
+        let (gateway, _) = fixture();
+        let session = gateway
+            .ensure_session(EnsureBrowserSession {
+                tenant_id: "acct-1".into(),
+                device_id: "device-1".into(),
+                chat_session_id: "chat-multi".into(),
+                parent_chat_session_id: None,
+                workspace_id: "workspace-1".into(),
+                backend: BrowserBackend::RemoteChromium,
+                profile_id: None,
+            })
+            .unwrap();
+
+        // Same account, second device can view via session_for_account; other account cannot.
+        assert!(gateway.session_for_account("acct-1", &session.id).is_ok());
+        assert_eq!(
+            gateway
+                .session_for_account("acct-2", &session.id)
+                .unwrap_err()
+                .code,
+            "browser_session_forbidden"
+        );
+        assert!(gateway.is_owner_device(&session.id, "device-1"));
+        assert!(!gateway.is_owner_device(&session.id, "device-2"));
+
+        let mut events = gateway.subscribe_events(&session.id).unwrap();
+        assert_eq!(gateway.enter_viewer(&session.id).unwrap(), 1);
+        assert_eq!(events.try_recv().unwrap()["viewerCount"], 1);
+        assert_eq!(gateway.enter_viewer(&session.id).unwrap(), 2);
+        assert_eq!(events.try_recv().unwrap()["viewerCount"], 2);
+
+        // Device 1 takes control, then Device 2 explicitly takes over and preempts Device 1.
+        let d1_lease = gateway.takeover(&session.id, "device-1").unwrap();
+        assert!(gateway.validate_input(&session.id, d1_lease.epoch, "device-1"));
+        assert!(!gateway.validate_input(&session.id, d1_lease.epoch, "device-2"));
+
+        let d2_lease = gateway.takeover(&session.id, "device-2").unwrap();
+        assert!(d2_lease.epoch > d1_lease.epoch);
+        assert!(!gateway.validate_input(&session.id, d1_lease.epoch, "device-1"));
+        assert!(gateway.validate_input(&session.id, d2_lease.epoch, "device-2"));
+
+        gateway.leave_viewer(&session.id);
+        let mut saw_one = false;
+        while let Ok(evt) = events.try_recv() {
+            if evt["kind"] == "viewers.changed" && evt["viewerCount"] == 1 {
+                saw_one = true;
+            }
+        }
+        assert!(saw_one, "leave_viewer must broadcast updated viewerCount");
+    }
+
+    #[test]
+    fn passive_frames_never_extend_idle_expiry_and_human_lease_renews_and_releases_on_grace() {
+        let (gateway, now) = fixture();
+        let session = gateway
+            .ensure_session(EnsureBrowserSession {
+                tenant_id: "acct-1".into(),
+                device_id: "device-1".into(),
+                chat_session_id: "chat-1".into(),
+                parent_chat_session_id: None,
+                workspace_id: "workspace-1".into(),
+                backend: BrowserBackend::RemoteChromium,
+                profile_id: None,
+            })
+            .unwrap();
+        let mut events = gateway.subscribe_events(&session.id).unwrap();
+        let human = gateway.takeover(&session.id, "device-1").unwrap();
+        let _ = events.try_recv();
+
+        // Active human input at t = 20_000 extends expiry to 50_000 (sliding 30s).
+        now.store(20_000, Ordering::Relaxed);
+        assert!(gateway.validate_input(&session.id, human.epoch, "device-1"));
+        now.store(45_000, Ordering::Relaxed);
+        assert!(gateway.validate_input(&session.id, human.epoch, "device-1"));
+
+        // Human disconnects at t = 45_000; after 5s grace, agent can acquire immediately.
+        gateway.disconnect_human(&session.id, "device-1");
+        now.store(50_001, Ordering::Relaxed);
+        assert!(gateway.acquire_agent_lease(&session.id, "agent-1").is_ok());
+
+        // Passive screencast frames must NOT extend idle_expires_at.
+        let initial_idle = gateway
+            .session_for_principal("acct-1", "device-1", &session.id)
+            .unwrap()
+            .idle_expires_at;
+        now.store(initial_idle - 1_000, Ordering::Relaxed);
+        gateway.publish_frame(&session.id, vec![1, 2, 3]).unwrap();
+        now.store(initial_idle + 1, Ordering::Relaxed);
+        assert_eq!(gateway.drain_expired().len(), 1);
+    }
+
+    #[test]
+    fn newly_exposed_cloud_browser_ops_are_registered() {
+        for (command, operation, mutating) in [
+            ("browser_select_mode", "browser.select-mode", false),
+            ("browser_selection_drain", "browser.selection.drain", false),
+            ("browser_selection_clear", "browser.selection.clear", false),
+            ("browser_selection_for_ref", "browser.selection.for-ref", false),
+            ("browser_adjust", "browser.adjust", true),
+            ("browser_download_save", "browser.download.save", false),
+            ("browser_download_delete", "browser.download.delete", false),
+            ("browser_emulate", "browser.emulate", true),
+            ("browser_pdf", "browser.pdf", false),
+            ("browser_cookies_list", "browser.cookies.list", false),
+            ("browser_cookies_clear", "browser.cookies.clear", true),
+            ("browser_storage_get", "browser.storage.get", false),
+            ("browser_storage_set", "browser.storage.set", true),
+            ("browser_storage_clear", "browser.storage.clear", true),
+            ("browser_network_request", "browser.network.request", false),
+        ] {
+            assert!(is_browser_rpc(command), "missing rpc: {command}");
+            assert_eq!(
+                browser_operation(command, &Value::Null).unwrap(),
+                (operation, mutating)
+            );
+        }
+    }
+
+    #[test]
+    fn parse_proxy_config_validates_redacts_and_blocks_metadata_hosts() {
+        assert_eq!(parse_proxy_config(&json!({}), None).unwrap(), None);
+
+        let parsed = parse_proxy_config(
+            &json!({ "proxy": "http://alice:super-secret@proxy.corp.example:8080" }),
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(parsed.server, "http://proxy.corp.example:8080");
+        assert_eq!(parsed.username.as_deref(), Some("alice"));
+        assert_eq!(parsed.password.as_deref(), Some("super-secret"));
+        let debug_str = format!("{parsed:?}");
+        assert!(!debug_str.contains("super-secret"));
+        assert!(debug_str.contains("<redacted>"));
+
+        let from_default = parse_proxy_config(
+            &json!({}),
+            Some("socks5h://egress.internal:1080"),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(from_default.server, "socks5h://egress.internal:1080");
+
+        for bad in [
+            json!({ "proxy": "ftp://proxy.example:21" }),
+            json!({ "proxy": "http://169.254.169.254:80" }),
+            json!({ "proxy": "http://100.100.100.200:80" }),
+            json!({ "proxy": "http://metadata.google.internal:80" }),
+            json!({ "proxy": "http://[fe80::1]:8080" }),
+            json!({ "proxy": { "server": "http://proxy.example:8080", "bypass": "a\nb" } }),
+        ] {
+            let err = parse_proxy_config(&bad, None).unwrap_err();
+            assert_eq!(err.code, "browser_proxy_invalid");
+        }
     }
 }

@@ -638,6 +638,16 @@ mod tests {
         ("workspace_trust_grant", OutputShape::Declared(RootType::Object)),
         ("workspace_trust_revoke", OutputShape::Declared(RootType::Object)),
         ("workspace_trust_set_enforce", OutputShape::Declared(RootType::Object)),
+        ("ssh_host_profiles_list", OutputShape::Derived(DerivedOutput { rust_type: "Vec<cognia_terminal::host_ssh_profiles::HostSshProfileRecord>", schema: schema_of::<Vec<cognia_terminal::host_ssh_profiles::HostSshProfileRecord>> })),
+        ("ssh_host_profiles_upsert", OutputShape::Derived(DerivedOutput { rust_type: "cognia_terminal::host_ssh_profiles::HostSshProfileRecord", schema: schema_of::<cognia_terminal::host_ssh_profiles::HostSshProfileRecord> })),
+        ("ssh_host_profiles_delete", OutputShape::Declared(RootType::Object)),
+        ("companion_tunnel_route_get", OutputShape::Derived(DerivedOutput { rust_type: "cognia_companion::tunnel_ingress::TunnelIngressConfig", schema: schema_of::<cognia_companion::tunnel_ingress::TunnelIngressConfig> })),
+        ("companion_tunnel_route_set", OutputShape::Derived(DerivedOutput { rust_type: "cognia_companion::tunnel_ingress::TunnelIngressConfig", schema: schema_of::<cognia_companion::tunnel_ingress::TunnelIngressConfig> })),
+        ("companion_tunnel_route_clear", OutputShape::Derived(DerivedOutput { rust_type: "cognia_companion::tunnel_ingress::TunnelIngressConfig", schema: schema_of::<cognia_companion::tunnel_ingress::TunnelIngressConfig> })),
+        ("companion_create_restricted_invitation", OutputShape::Declared(RootType::Object)),
+        ("companion_workspace_grants_list", OutputShape::Declared(RootType::Array)),
+        ("companion_workspace_grant_set", OutputShape::Declared(RootType::Object)),
+        ("companion_workspace_grant_revoke", OutputShape::Declared(RootType::Object)),
 
         // ── source_control (rpc/source_control.rs) ───────────────────────────
         ("git_is_repo", OutputShape::Scalar(ScalarShape::Bool)),
@@ -1079,6 +1089,7 @@ mod tests {
         ("environment_driver_status", OutputShape::Derived(DerivedOutput { rust_type: "crate::companion_api::environment_pool::DriverStatus", schema: schema_of::<crate::companion_api::environment_pool::DriverStatus> })),
         ("environment_task_shell_exec", OutputShape::Derived(DerivedOutput { rust_type: "cognia_sandbox_pool::runtime::TaskShellResult", schema: schema_of::<cognia_sandbox_pool::runtime::TaskShellResult> })),
         ("environment_task_shell_release", OutputShape::Derived(DerivedOutput { rust_type: "cognia_sandbox_pool::runtime::TaskShellRelease", schema: schema_of::<cognia_sandbox_pool::runtime::TaskShellRelease> })),
+        ("environment_task_shell_cancel", OutputShape::Derived(DerivedOutput { rust_type: "cognia_sandbox_pool::runtime::TaskShellCancel", schema: schema_of::<cognia_sandbox_pool::runtime::TaskShellCancel> })),
         ("environment_image_inspect", OutputShape::Derived(DerivedOutput { rust_type: "cognia_environment::registry::ImageMetadata", schema: schema_of::<cognia_environment::registry::ImageMetadata> })),
         // ── live file shares (cognia_file_share::rpc via rpc/file_share.rs) ──
         ("file_share_activate", OutputShape::Derived(DerivedOutput { rust_type: "cognia_file_share::service::FileShareStatus", schema: schema_of::<cognia_file_share::service::FileShareStatus> })),

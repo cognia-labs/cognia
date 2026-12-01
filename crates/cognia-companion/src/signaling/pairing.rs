@@ -17,6 +17,7 @@
 //! registered, the device holds its own room and the pairing room expires
 //! with the invitation.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -70,6 +71,9 @@ pub struct PairingRoomIssue {
 /// Per-session state of a pairing room on the Host.
 pub struct PairingRoom {
     pub expires_at_ms: i64,
+    /// Set once the invitation has been redeemed so no subsequent `pair.http`
+    /// requests are processed during asynchronous teardown (G7 P0).
+    redeemed: AtomicBool,
     /// Built lazily on the first request and reused: the router is a stack
     /// of layers, cheap to clone and not free to build.
     router: OnceCell<axum::Router>,
@@ -79,8 +83,17 @@ impl PairingRoom {
     pub fn new(expires_at_ms: i64) -> Arc<Self> {
         Arc::new(Self {
             expires_at_ms,
+            redeemed: AtomicBool::new(false),
             router: OnceCell::new(),
         })
+    }
+
+    pub fn is_redeemed(&self) -> bool {
+        self.redeemed.load(Ordering::Acquire)
+    }
+
+    pub fn mark_redeemed(&self) {
+        self.redeemed.store(true, Ordering::Release);
     }
 
     async fn router(&self, state: &SharedState) -> axum::Router {

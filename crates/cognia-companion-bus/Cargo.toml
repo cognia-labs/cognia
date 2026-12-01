@@ -32,6 +32,7 @@ tauri-host = ["dep:tauri"]
 test-support = []
 
 [dependencies]
+cognia-core = { path = "../cognia-core", features = ["sqlite"] }
 # `managed_client`: the dispatchers' HTTP clients honour the proxy policy.
 cognia-net = { path = "../cognia-net" }
 # FCM service-account and APNs key storage (`push_creds`).

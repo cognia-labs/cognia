@@ -39,7 +39,7 @@ const CONFIG_SUBDIR: &str = "cognia";
 pub const DEFAULT_TUNNEL_INGRESS_PORT: u16 = 27896;
 
 /// On-disk shape. Absent file == the default, which is "off".
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TunnelIngressConfig {
     /// Whether to bind the tunnel ingress listener at all.
@@ -47,6 +47,12 @@ pub struct TunnelIngressConfig {
     /// Loopback port for the listener.
     #[serde(default = "default_port")]
     pub port: u16,
+    /// Optional published public-CA tunnel origin (e.g. Microsoft Dev Tunnels
+    /// `https://<tunnelId>-<port>.<cluster>.devtunnels.ms`, ADR-0235 §4).
+    /// Reported in `companion_endpoints.tunnelBaseUrl` when no Cloudflared
+    /// route takes precedence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_url: Option<String>,
 }
 
 fn default_port() -> u16 {
@@ -58,8 +64,38 @@ impl Default for TunnelIngressConfig {
         Self {
             enabled: false,
             port: DEFAULT_TUNNEL_INGRESS_PORT,
+            published_url: None,
         }
     }
+}
+
+/// Validate a published public tunnel origin (`https://host[:port]`).
+/// Rejects plaintext `http://`, embedded credentials, query strings,
+/// fragments, and whitespace/control characters so an invalid route can never
+/// be persisted into `tunnel-ingress.json`.
+pub fn validate_published_tunnel_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    let parsed =
+        url::Url::parse(trimmed).map_err(|error| format!("invalid tunnel route URL: {error}"))?;
+    if parsed.scheme() != "https" {
+        return Err("tunnel route URL must use https://".into());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("tunnel route URL must not contain credentials".into());
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err("tunnel route URL must not contain query or fragment".into());
+    }
+    if parsed.path() != "/" && !parsed.path().is_empty() {
+        return Err("tunnel route URL must be an origin without a path".into());
+    }
+    let Some(host) = parsed.host_str() else {
+        return Err("tunnel route URL must include a host".into());
+    };
+    if host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1" {
+        return Err("tunnel route URL must not point to loopback".into());
+    }
+    Ok(parsed.origin().ascii_serialization())
 }
 
 impl TunnelIngressConfig {
@@ -69,6 +105,9 @@ impl TunnelIngressConfig {
         if self.port == 0 {
             self.port = DEFAULT_TUNNEL_INGRESS_PORT;
         }
+        self.published_url = self
+            .published_url
+            .and_then(|url| validate_published_tunnel_url(&url).ok());
         self
     }
 }
@@ -112,6 +151,28 @@ pub fn save(data_dir: &Path, config: TunnelIngressConfig) -> Result<TunnelIngres
     Ok(config)
 }
 
+/// Update only the published public tunnel URL (ADR-0235 §4), optionally
+/// enabling or pinning the ingress port while preserving existing fields.
+pub fn set_published_url(
+    data_dir: &Path,
+    published_url: Option<&str>,
+    enable_ingress: Option<bool>,
+    port: Option<u16>,
+) -> Result<TunnelIngressConfig, String> {
+    let mut current = load(data_dir);
+    current.published_url = match published_url {
+        Some(raw) => Some(validate_published_tunnel_url(raw)?),
+        None => None,
+    };
+    if let Some(enable) = enable_ingress {
+        current.enabled = enable;
+    }
+    if let Some(p) = port {
+        current.port = p;
+    }
+    save(data_dir, current)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,6 +197,7 @@ mod tests {
             TunnelIngressConfig {
                 enabled: true,
                 port: 28_123,
+                published_url: Some("https://abc-27896.usw2.devtunnels.ms".into()),
             },
         )
         .unwrap();
@@ -159,6 +221,7 @@ mod tests {
             TunnelIngressConfig {
                 enabled: true,
                 port: 0,
+                published_url: None,
             },
         )
         .unwrap();
@@ -186,5 +249,27 @@ mod tests {
             DEFAULT_TUNNEL_INGRESS_PORT,
             crate::browser_access::DEFAULT_BROWSER_PORT
         );
+    }
+
+    #[test]
+    fn published_tunnel_route_validates_https_and_clears_cleanly() {
+        let dir = temp_dir();
+        let saved = set_published_url(
+            dir.path(),
+            Some("https://abc-27896.usw2.devtunnels.ms/"),
+            Some(true),
+            None,
+        )
+        .unwrap();
+        assert!(saved.enabled);
+        assert_eq!(
+            saved.published_url.as_deref(),
+            Some("https://abc-27896.usw2.devtunnels.ms")
+        );
+        assert!(set_published_url(dir.path(), Some("http://insecure.example"), None, None).is_err());
+        assert!(set_published_url(dir.path(), Some("https://127.0.0.1:27896"), None, None).is_err());
+        let cleared = set_published_url(dir.path(), None, None, None).unwrap();
+        assert!(cleared.enabled);
+        assert_eq!(cleared.published_url, None);
     }
 }

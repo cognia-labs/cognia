@@ -395,6 +395,10 @@ const KNOWN_COMMANDS: &[&str] = &[
     "workspace_trust_grant",
     "workspace_trust_revoke",
     "workspace_trust_set_enforce",
+    // D1.4 — owner-managed persistent SSH profiles on headless Hosts.
+    "ssh_host_profiles_list",
+    "ssh_host_profiles_upsert",
+    "ssh_host_profiles_delete",
     // ADR-0153 — the approver side of the lease. Neither is step-up gated: a
     // lease is what they grant, so requiring one to reach them is a loop.
     "host_consent_pending",
@@ -482,6 +486,10 @@ const KNOWN_COMMANDS: &[&str] = &[
     // answered through desktop_writes_bridge (`lib/ai/local-engine/host-rpc.ts`).
     "provider_local_engine_read",
     "provider_local_engine_mutate",
+    // Full-text conversation history search and permalink message location from
+    // a paired device whose local Dexie only holds a bounded recent window (F6 / F16).
+    "session_history_search",
+    "session_message_find",
     // `@msg:` / `@prompt:` / `^` from a paired device — reads answered through
     // desktop_writes_bridge by the host's own history search.
     "session_reference_search",
@@ -540,6 +548,7 @@ const KNOWN_COMMANDS: &[&str] = &[
     // Service-scope only, same SpawnPolicy workspace rule and audit trail.
     "environment_task_shell_exec",
     "environment_task_shell_release",
+    "environment_task_shell_cancel",
     // ADR-0059 R12 — service-scope management of the public `/connectors`
     // webhook ingress registry on the headless front door.
     "connectors_register",
@@ -1660,6 +1669,8 @@ const READ_ONLY_COMMANDS: &[&str] = &[
     "provider_diagnostics_status",
     "provider_diagnostics_history",
     "provider_local_engine_read",
+    "session_history_search",
+    "session_message_find",
     "session_reference_search",
     "session_reference_snapshot",
     "scheduled_task_list",
@@ -2869,6 +2880,7 @@ const SERVICE_ONLY_COMMANDS: &[&str] = &[
     "code_snapshot_checkout_get",
     "environment_task_shell_exec",
     "environment_task_shell_release",
+    "environment_task_shell_cancel",
     "fleet_project_managed_session",
     "fleet_project_worker_load",
     "fleet_remove_managed_session",

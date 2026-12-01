@@ -658,7 +658,7 @@ const HOST_CATEGORIES = [
     // `recovery_` is what the Host's start holds (ADR-0260 §8), read by its
     // paired clients.
     pattern:
-      /^(app_|backup_|companion_|device_|external_bridge_|glance_|host_|keyring_|langfuse_|logs_|org_|perf_|recovery_|secret_|sync_|workspace_trust_)/,
+      /^(app_|backup_|companion_|device_|external_bridge_|glance_|host_|keyring_|langfuse_|logs_|org_|perf_|recovery_|secret_|ssh_host_profiles_|sync_|workspace_trust_)/,
   },
 ]
 

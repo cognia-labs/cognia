@@ -3,6 +3,7 @@
 //! Authorization state is transactional SQLite data. UI databases may cache
 //! projections, but they are never consulted as an authority.
 
+use cognia_core::sqlite::{self, SqliteOpenProfile};
 use cognia_tenant_auth::{OrgId, UserId};
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
@@ -612,10 +613,7 @@ impl SecurityStore {
     pub fn open(path: impl AsRef<Path>) -> Result<Arc<Self>, SecurityStoreError> {
         let _authorization_guard = WORKER_AUTHORIZATION_GATE.write();
         let path = path.as_ref();
-        let mut conn = Connection::open(path)?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.pragma_update(None, "foreign_keys", "ON")?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        let mut conn = sqlite::open_configured(path, SqliteOpenProfile::DurableFull)?;
         conn.execute_batch(SCHEMA_SQL)?;
         let now = unix_time_secs();
         apply_schema_migrations(&mut conn, now, Some(path))?;
@@ -631,8 +629,7 @@ impl SecurityStore {
 
     pub fn in_memory() -> Result<Arc<Self>, SecurityStoreError> {
         let _authorization_guard = WORKER_AUTHORIZATION_GATE.write();
-        let mut conn = Connection::open_in_memory()?;
-        conn.pragma_update(None, "foreign_keys", "ON")?;
+        let mut conn = sqlite::open_in_memory_configured(SqliteOpenProfile::DurableFull)?;
         conn.execute_batch(SCHEMA_SQL)?;
         // An in-memory database is built from the current `SCHEMA_SQL` and so
         // only ever records markers. Running the runner here anyway is what
@@ -647,6 +644,52 @@ impl SecurityStore {
         Ok(Arc::new(Self {
             conn: Arc::new(Mutex::new(conn)),
         }))
+    }
+
+    /// Checkpoint and truncate the WAL file on shutdown or periodic maintenance.
+    pub fn checkpoint_truncate(&self) -> Result<(), SecurityStoreError> {
+        let conn = self.conn.lock();
+        sqlite::checkpoint_truncate(&conn)?;
+        Ok(())
+    }
+
+    /// Reclaim expired ephemeral authentication artifacts (`device_challenges`,
+    /// `worker_enrollments`, `browser_enrollments`, `socket_tickets`) and aged
+    /// `audit_events` older than `audit_retention_secs`. Active unexpired rows
+    /// are never removed.
+    pub fn prune_expired_ephemeral_records(
+        &self,
+        now: i64,
+        audit_retention_secs: i64,
+    ) -> Result<usize, SecurityStoreError> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut removed = 0usize;
+        removed += tx.execute(
+            "DELETE FROM device_challenges WHERE expires_at <= ?1",
+            [now],
+        )?;
+        removed += tx.execute(
+            "DELETE FROM worker_enrollments WHERE expires_at <= ?1",
+            [now],
+        )?;
+        removed += tx.execute(
+            "DELETE FROM browser_enrollments WHERE expires_at <= ?1",
+            [now],
+        )?;
+        removed += tx.execute(
+            "DELETE FROM socket_tickets WHERE expires_at <= ?1",
+            [now],
+        )?;
+        if audit_retention_secs > 0 {
+            let audit_cutoff = now.saturating_sub(audit_retention_secs);
+            removed += tx.execute(
+                "DELETE FROM audit_events WHERE created_at < ?1",
+                [audit_cutoff],
+            )?;
+        }
+        tx.commit()?;
+        Ok(removed)
     }
 
     pub fn issue_challenge(
@@ -682,31 +725,48 @@ impl SecurityStore {
         now: i64,
         ttl_secs: i64,
     ) -> Result<String, SecurityStoreError> {
+        self.create_invitation_with_kind(
+            tenant_id,
+            actor_id,
+            super::device_grants::InvitationKind::Owner,
+            now,
+            ttl_secs,
+        )
+    }
+
+    /// Mint a one-time invitation of the requested ADR-0245 kind (`Owner` or
+    /// zero-grant `Restricted`).
+    pub fn create_invitation_with_kind(
+        &self,
+        tenant_id: &str,
+        actor_id: &str,
+        kind: super::device_grants::InvitationKind,
+        now: i64,
+        ttl_secs: i64,
+    ) -> Result<String, SecurityStoreError> {
         let secret = format!("{}.{}", uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
         let invitation_id = uuid::Uuid::new_v4().to_string();
         let conn = self.conn.lock();
         let tx = conn.unchecked_transaction()?;
         tx.execute(
             "INSERT INTO owner_invitations
-             (id, tenant_id, token_hash, expires_at, created_by, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+             (id, tenant_id, token_hash, invitation_kind, expires_at, created_by, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 invitation_id,
                 tenant_id,
                 hash_secret(&secret),
+                kind.as_str(),
                 now.saturating_add(ttl_secs),
                 actor_id,
                 now
             ],
         )?;
-        insert_audit(
-            &tx,
-            tenant_id,
-            actor_id,
-            "owner_invitation.created",
-            &invitation_id,
-            now,
-        )?;
+        let audit_event = match kind {
+            super::device_grants::InvitationKind::Owner => "owner_invitation.created",
+            super::device_grants::InvitationKind::Restricted => "restricted_invitation.created",
+        };
+        insert_audit(&tx, tenant_id, actor_id, audit_event, &invitation_id, now)?;
         tx.commit()?;
         Ok(secret)
     }
@@ -818,16 +878,18 @@ impl SecurityStore {
             return Err(SecurityStoreError::InvalidChallenge);
         }
 
-        let invitation_id: Option<String> = tx
+        let invitation_row: Option<(String, String)> = tx
             .query_row(
-                "SELECT id FROM owner_invitations
+                "SELECT id, invitation_kind FROM owner_invitations
                  WHERE tenant_id = ?1 AND token_hash = ?2
                    AND consumed_at IS NULL AND expires_at >= ?3",
                 params![tenant_id, hash_secret(invitation), now],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        let invitation_id = invitation_id.ok_or(SecurityStoreError::InvalidInvitation)?;
+        let (invitation_id, invitation_kind) =
+            invitation_row.ok_or(SecurityStoreError::InvalidInvitation)?;
+        let is_restricted = invitation_kind == "restricted";
         let consumed_invitation = tx.execute(
             "UPDATE owner_invitations SET consumed_at = ?1, consumed_by_device_id = ?2
              WHERE id = ?3 AND consumed_at IS NULL",
@@ -849,12 +911,23 @@ impl SecurityStore {
         // a deliberate act (`assign_device_user` clearing or reassigning an
         // owner), not the default outcome of an unconfigured host.
         let status = "active";
+        let role = if is_restricted { "member" } else { "owner" };
+        let restricted_flag: i64 = if is_restricted { 1 } else { 0 };
         refuse_retired_device_id(&tx, tenant_id, device_id)?;
         tx.execute(
             "INSERT INTO devices
-             (id, tenant_id, display_name, role, status, user_id, created_at, updated_at)
-             VALUES (?1, ?2, ?3, 'owner', ?4, ?5, ?6, ?6)",
-            params![device_id, tenant_id, display_name, status, owner, now],
+             (id, tenant_id, display_name, role, status, user_id, restricted, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+            params![
+                device_id,
+                tenant_id,
+                display_name,
+                role,
+                status,
+                owner,
+                restricted_flag,
+                now
+            ],
         )?;
         tx.execute(
             "INSERT INTO device_keys
@@ -869,12 +942,20 @@ impl SecurityStore {
                 now
             ],
         )?;
-        insert_default_grants(&tx, tenant_id, device_id, "owner", now)?;
+        // ADR-0245 §1: restricted invitations start with ZERO grants — no
+        // Host management and no workspace access until explicitly granted.
+        if !is_restricted {
+            insert_default_grants(&tx, tenant_id, device_id, "owner", now)?;
+        }
         insert_audit(
             &tx,
             tenant_id,
             device_id,
-            "device.registered",
+            if is_restricted {
+                "device.registered.restricted"
+            } else {
+                "device.registered"
+            },
             device_id,
             now,
         )?;
@@ -1526,6 +1607,218 @@ impl SecurityStore {
         let count: i64 = self.conn.lock().query_row(
             CAPABILITY_DECISION_SQL.as_str(),
             params![tenant_id, device_id, capability],
+            |row| row.get(0),
+        )?;
+        Ok(count > 0)
+    }
+
+    /// Whether `device_id` enrolled via an ADR-0245 restricted zero-grant
+    /// invitation. Restricted devices have no implicit workspace access and
+    /// must hold an explicit `workspace_grants` row for each workspace they
+    /// touch.
+    pub fn is_restricted_device(
+        &self,
+        tenant_id: &str,
+        device_id: &str,
+    ) -> Result<bool, SecurityStoreError> {
+        let restricted: Option<i64> = self
+            .conn
+            .lock()
+            .query_row(
+                "SELECT restricted FROM devices WHERE tenant_id = ?1 AND id = ?2",
+                params![tenant_id, device_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(restricted.unwrap_or(0) != 0)
+    }
+
+    /// Grant one ADR-0245 per-workspace capability (`files.read`, `files.write`,
+    /// or `sessions.read`) to a paired device.
+    pub fn grant_workspace_capability(
+        &self,
+        tenant_id: &str,
+        device_id: &str,
+        workspace_id: &str,
+        capability: super::device_grants::WorkspaceCapability,
+        actor_id: &str,
+        now: i64,
+    ) -> Result<WorkspaceGrantRecord, SecurityStoreError> {
+        let workspace_id = workspace_id.trim();
+        if workspace_id.is_empty() || workspace_id.len() > 256 {
+            return Err(SecurityStoreError::InvalidCapabilities);
+        }
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let device_exists: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM devices WHERE tenant_id = ?1 AND id = ?2 AND status != 'revoked'",
+            params![tenant_id, device_id],
+            |row| row.get(0),
+        )?;
+        if device_exists == 0 {
+            return Err(SecurityStoreError::DeviceUnavailable);
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        tx.execute(
+            "INSERT INTO workspace_grants (id, tenant_id, device_id, workspace_id, capability, created_at, revoked_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL)
+             ON CONFLICT(tenant_id, device_id, workspace_id, capability)
+             DO UPDATE SET revoked_at = NULL, created_at = excluded.created_at",
+            params![id, tenant_id, device_id, workspace_id, capability.as_str(), now],
+        )?;
+        insert_audit(
+            &tx,
+            tenant_id,
+            actor_id,
+            "workspace_grant.granted",
+            &format!("{device_id}:{workspace_id}:{}", capability.as_str()),
+            now,
+        )?;
+        let record = tx.query_row(
+            "SELECT id, device_id, workspace_id, capability, created_at, revoked_at
+             FROM workspace_grants
+             WHERE tenant_id = ?1 AND device_id = ?2 AND workspace_id = ?3 AND capability = ?4",
+            params![tenant_id, device_id, workspace_id, capability.as_str()],
+            |row| {
+                Ok(WorkspaceGrantRecord {
+                    id: row.get(0)?,
+                    device_id: row.get(1)?,
+                    workspace_id: row.get(2)?,
+                    capability: row.get(3)?,
+                    created_at: row.get(4)?,
+                    revoked_at: row.get(5)?,
+                })
+            },
+        )?;
+        tx.commit()?;
+        Ok(record)
+    }
+
+    /// Revoke one ADR-0245 per-workspace capability immediately for subsequent
+    /// operations (ADR-0245 §6).
+    pub fn revoke_workspace_capability(
+        &self,
+        tenant_id: &str,
+        device_id: &str,
+        workspace_id: &str,
+        capability: super::device_grants::WorkspaceCapability,
+        actor_id: &str,
+        now: i64,
+    ) -> Result<bool, SecurityStoreError> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let updated = tx.execute(
+            "UPDATE workspace_grants
+             SET revoked_at = ?1
+             WHERE tenant_id = ?2 AND device_id = ?3 AND workspace_id = ?4 AND capability = ?5 AND revoked_at IS NULL",
+            params![now, tenant_id, device_id, workspace_id.trim(), capability.as_str()],
+        )?;
+        if updated > 0 {
+            insert_audit(
+                &tx,
+                tenant_id,
+                actor_id,
+                "workspace_grant.revoked",
+                &format!("{device_id}:{workspace_id}:{}", capability.as_str()),
+                now,
+            )?;
+        }
+        tx.commit()?;
+        Ok(updated > 0)
+    }
+
+    /// List active ADR-0245 workspace grants for a tenant (optionally filtered
+    /// to one device).
+    pub fn list_workspace_grants(
+        &self,
+        tenant_id: &str,
+        device_id: Option<&str>,
+    ) -> Result<Vec<WorkspaceGrantRecord>, SecurityStoreError> {
+        let conn = self.conn.lock();
+        let mut records = Vec::new();
+        if let Some(dev) = device_id {
+            let mut stmt = conn.prepare(
+                "SELECT id, device_id, workspace_id, capability, created_at, revoked_at
+                 FROM workspace_grants
+                 WHERE tenant_id = ?1 AND device_id = ?2 AND revoked_at IS NULL
+                 ORDER BY workspace_id, capability",
+            )?;
+            let rows = stmt.query_map(params![tenant_id, dev], |row| {
+                Ok(WorkspaceGrantRecord {
+                    id: row.get(0)?,
+                    device_id: row.get(1)?,
+                    workspace_id: row.get(2)?,
+                    capability: row.get(3)?,
+                    created_at: row.get(4)?,
+                    revoked_at: row.get(5)?,
+                })
+            })?;
+            for row in rows {
+                records.push(row?);
+            }
+        } else {
+            let mut stmt = conn.prepare(
+                "SELECT id, device_id, workspace_id, capability, created_at, revoked_at
+                 FROM workspace_grants
+                 WHERE tenant_id = ?1 AND revoked_at IS NULL
+                 ORDER BY device_id, workspace_id, capability",
+            )?;
+            let rows = stmt.query_map(params![tenant_id], |row| {
+                Ok(WorkspaceGrantRecord {
+                    id: row.get(0)?,
+                    device_id: row.get(1)?,
+                    workspace_id: row.get(2)?,
+                    capability: row.get(3)?,
+                    created_at: row.get(4)?,
+                    revoked_at: row.get(5)?,
+                })
+            })?;
+            for row in rows {
+                records.push(row?);
+            }
+        }
+        Ok(records)
+    }
+
+    /// Check whether `device_id` may exercise `capability` on `workspace_id`.
+    /// - Restricted devices require an active row in `workspace_grants`.
+    /// - Unrestricted Owner/Member devices fall back to their Host-level
+    ///   equivalent capability (ADR-0245 §1 & §5).
+    /// - Inactive (suspended/quarantined/revoked) devices always fail closed.
+    pub fn has_workspace_capability(
+        &self,
+        tenant_id: &str,
+        device_id: &str,
+        workspace_id: &str,
+        capability: super::device_grants::WorkspaceCapability,
+    ) -> Result<bool, SecurityStoreError> {
+        let workspace_id = workspace_id.trim();
+        if workspace_id.is_empty() {
+            return Ok(false);
+        }
+        let status_and_restricted: Option<(String, i64)> = self
+            .conn
+            .lock()
+            .query_row(
+                "SELECT status, restricted FROM devices WHERE tenant_id = ?1 AND id = ?2",
+                params![tenant_id, device_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((status, restricted)) = status_and_restricted else {
+            return Ok(false);
+        };
+        if status != "active" {
+            return Ok(false);
+        }
+        if restricted == 0 {
+            return self.has_capability(tenant_id, device_id, capability.host_equivalent());
+        }
+        let count: i64 = self.conn.lock().query_row(
+            "SELECT COUNT(*) FROM workspace_grants
+             WHERE tenant_id = ?1 AND device_id = ?2 AND workspace_id = ?3
+               AND capability = ?4 AND revoked_at IS NULL",
+            params![tenant_id, device_id, workspace_id, capability.as_str()],
             |row| row.get(0),
         )?;
         Ok(count > 0)
@@ -3716,6 +4009,20 @@ const MIGRATION_HOST_BINDING_CANONICAL: &str = "host-binding-canonical-v1";
 const MIGRATION_HOST_BINDING_RECOVERY: &str = "host-binding-recovery-v1";
 const MIGRATION_DEVICE_USER: &str = "device-user-v1";
 const MIGRATION_DEVICE_PERSON: &str = "device-person-binding-v1";
+const MIGRATION_WORKSPACE_GRANTS: &str = "workspace-grants-adr0245-v1";
+
+/// One ADR-0245 per-workspace capability grant record.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceGrantRecord {
+    pub id: String,
+    pub device_id: String,
+    pub workspace_id: String,
+    pub capability: String,
+    pub created_at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revoked_at: Option<i64>,
+}
 const MIGRATION_DEVICE_QUARANTINE: &str = "device-quarantine-v1";
 
 /// Steps 4-7 of the rebuild. The column list is spelled out rather than
@@ -3809,6 +4116,54 @@ fn apply_schema_migrations(
     migrate_device_user(conn, now)?;
     migrate_device_quarantine(conn, now, backup_target)?;
     migrate_device_person_binding(conn, now)?;
+    migrate_workspace_grants(conn, now)?;
+    Ok(())
+}
+
+fn table_has_column(
+    tx: &rusqlite::Transaction<'_>,
+    table: &str,
+    column: &str,
+) -> Result<bool, rusqlite::Error> {
+    let mut stmt = tx.prepare(&format!("PRAGMA table_info('{table}')"))?;
+    let names = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(names.iter().any(|name| name == column))
+}
+
+fn migrate_workspace_grants(conn: &mut Connection, now: i64) -> Result<(), SecurityStoreError> {
+    if migration_applied(conn, MIGRATION_WORKSPACE_GRANTS)? {
+        return Ok(());
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if !table_has_column(&tx, "owner_invitations", "invitation_kind")? {
+        tx.execute(
+            "ALTER TABLE owner_invitations ADD COLUMN invitation_kind TEXT NOT NULL DEFAULT 'owner'",
+            [],
+        )?;
+    }
+    if !table_has_column(&tx, "devices", "restricted")? {
+        tx.execute(
+            "ALTER TABLE devices ADD COLUMN restricted INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS workspace_grants (
+            id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            device_id TEXT NOT NULL,
+            workspace_id TEXT NOT NULL,
+            capability TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            revoked_at INTEGER,
+            UNIQUE (tenant_id, device_id, workspace_id, capability),
+            FOREIGN KEY (tenant_id, device_id) REFERENCES devices(tenant_id, id) ON DELETE CASCADE
+        );",
+    )?;
+    mark_migration(&tx, MIGRATION_WORKSPACE_GRANTS, now)?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -4187,6 +4542,7 @@ CREATE TABLE IF NOT EXISTS devices (
     -- ADR-0149 §5 step 1: whose machine this is. Nullable, and NOTHING reads it
     -- for an authorization decision yet -- see `assign_device_user`.
     user_id TEXT,
+    restricted INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (tenant_id, id)
@@ -4244,11 +4600,23 @@ CREATE TABLE IF NOT EXISTS owner_invitations (
     id TEXT PRIMARY KEY,
     tenant_id TEXT NOT NULL,
     token_hash TEXT NOT NULL UNIQUE,
+    invitation_kind TEXT NOT NULL DEFAULT 'owner',
     expires_at INTEGER NOT NULL,
     created_by TEXT NOT NULL,
     created_at INTEGER NOT NULL,
     consumed_at INTEGER,
     consumed_by_device_id TEXT
+);
+CREATE TABLE IF NOT EXISTS workspace_grants (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    workspace_id TEXT NOT NULL,
+    capability TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    revoked_at INTEGER,
+    UNIQUE (tenant_id, device_id, workspace_id, capability),
+    FOREIGN KEY (tenant_id, device_id) REFERENCES devices(tenant_id, id) ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS worker_enrollments (
     id TEXT PRIMARY KEY,
@@ -4363,6 +4731,10 @@ CREATE TABLE IF NOT EXISTS audit_events (
     created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_socket_tickets_expiry ON socket_tickets(expires_at);
+CREATE INDEX IF NOT EXISTS idx_device_challenges_expiry ON device_challenges(expires_at);
+CREATE INDEX IF NOT EXISTS idx_worker_enrollments_expiry ON worker_enrollments(expires_at);
+CREATE INDEX IF NOT EXISTS idx_browser_enrollments_expiry ON browser_enrollments(expires_at);
+CREATE INDEX IF NOT EXISTS idx_audit_events_created ON audit_events(created_at);
 CREATE INDEX IF NOT EXISTS idx_device_keys_active
     ON device_keys(tenant_id, device_id, revoked_at, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_capability_grants_active
@@ -8459,5 +8831,178 @@ CREATE TABLE devices (
             missing.is_empty(),
             "an owner device cannot run these commands: {missing:?}"
         );
+    }
+
+    #[test]
+    fn restricted_invitation_enrols_zero_grants_and_enforces_workspace_grants_adr0245() {
+        use super::super::device_grants::{InvitationKind, WorkspaceCapability};
+
+        let store = SecurityStore::in_memory().unwrap();
+        let inv = store
+            .create_invitation_with_kind("tenant-a", "owner-ui", InvitationKind::Restricted, 100, 300)
+            .unwrap();
+        let challenge = store.issue_challenge("tenant-a", 100, 120).unwrap();
+        store
+            .register_owner_device(
+                "tenant-a",
+                &inv,
+                &challenge.id,
+                &challenge.nonce,
+                "dev-restricted",
+                "Guest Laptop",
+                "pem-restricted",
+                "tp-restricted",
+                105,
+            )
+            .unwrap();
+
+        assert!(store
+            .is_restricted_device("tenant-a", "dev-restricted")
+            .unwrap());
+        // Zero default grants: no host.admin, no terminal.open, no workspace.read.
+        assert!(!store
+            .has_capability("tenant-a", "dev-restricted", "host.admin")
+            .unwrap());
+        assert!(!store
+            .has_capability("tenant-a", "dev-restricted", "workspace.read")
+            .unwrap());
+        assert!(!store
+            .has_workspace_capability(
+                "tenant-a",
+                "dev-restricted",
+                "ws-alpha",
+                WorkspaceCapability::FilesRead
+            )
+            .unwrap());
+
+        // Grant files.read only on ws-alpha.
+        store
+            .grant_workspace_capability(
+                "tenant-a",
+                "dev-restricted",
+                "ws-alpha",
+                WorkspaceCapability::FilesRead,
+                "owner-1",
+                110,
+            )
+            .unwrap();
+        assert!(store
+            .has_workspace_capability(
+                "tenant-a",
+                "dev-restricted",
+                "ws-alpha",
+                WorkspaceCapability::FilesRead
+            )
+            .unwrap());
+        assert!(!store
+            .has_workspace_capability(
+                "tenant-a",
+                "dev-restricted",
+                "ws-alpha",
+                WorkspaceCapability::FilesWrite
+            )
+            .unwrap());
+        assert!(!store
+            .has_workspace_capability(
+                "tenant-a",
+                "dev-restricted",
+                "ws-beta",
+                WorkspaceCapability::FilesRead
+            )
+            .unwrap());
+
+        // Revocation takes effect immediately on the next check.
+        assert!(store
+            .revoke_workspace_capability(
+                "tenant-a",
+                "dev-restricted",
+                "ws-alpha",
+                WorkspaceCapability::FilesRead,
+                "owner-1",
+                120,
+            )
+            .unwrap());
+        assert!(!store
+            .has_workspace_capability(
+                "tenant-a",
+                "dev-restricted",
+                "ws-alpha",
+                WorkspaceCapability::FilesRead
+            )
+            .unwrap());
+        assert!(store
+            .list_workspace_grants("tenant-a", Some("dev-restricted"))
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn file_store_uses_durable_wal_pragmas_and_prunes_ephemeral_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SecurityStore::open(&dir.path().join("security.sqlite")).unwrap();
+        {
+            let conn = store.conn.lock();
+            let journal_mode: String = conn
+                .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+                .unwrap();
+            let synchronous: i64 = conn
+                .query_row("PRAGMA synchronous", [], |r| r.get(0))
+                .unwrap();
+            let busy_timeout: i64 = conn
+                .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+                .unwrap();
+            let foreign_keys: i64 = conn
+                .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+            assert_eq!(synchronous, 2);
+            assert!(busy_timeout >= 5_000);
+            assert_eq!(foreign_keys, 1);
+
+            let plan: Vec<String> = conn
+                .prepare("EXPLAIN QUERY PLAN DELETE FROM audit_events WHERE created_at < 500")
+                .unwrap()
+                .query_map([], |r| r.get(3))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            assert!(
+                plan.iter()
+                    .any(|step| step.contains("idx_audit_events_created")),
+                "expected idx_audit_events_created index, got {plan:?}"
+            );
+        }
+
+        // Insert expired + active ephemeral challenges, enrollments, tickets, and audit rows.
+        store.issue_challenge("tenant-a", 100, 10).unwrap(); // expires 110
+        store.issue_challenge("tenant-a", 100, 1_000).unwrap(); // expires 1100
+        store
+            .create_worker_enrollment("tenant-a", "owner-1", 100, 10)
+            .unwrap();
+        store
+            .create_worker_enrollment("tenant-a", "owner-1", 100, 1_000)
+            .unwrap();
+        store
+            .create_browser_enrollment("tenant-a", "owner-1", 100, 10)
+            .unwrap();
+        store
+            .create_browser_enrollment("tenant-a", "owner-1", 100, 1_000)
+            .unwrap();
+        register(&store, "tenant-a", "dev-1", 100);
+        store
+            .issue_socket_ticket("tenant-a", "dev-1", "/ws/events", "events", 100, 10)
+            .unwrap();
+        store
+            .issue_socket_ticket("tenant-a", "dev-1", "/ws/events", "events", 100, 1_000)
+            .unwrap();
+
+        let removed = store.prune_expired_ephemeral_records(200, 50).unwrap();
+        assert!(removed >= 4, "expected expired rows removed, got {removed}");
+        assert_eq!(scalar_i64(&store, "SELECT COUNT(*) FROM device_challenges"), 1);
+        assert_eq!(scalar_i64(&store, "SELECT COUNT(*) FROM worker_enrollments"), 1);
+        assert_eq!(scalar_i64(&store, "SELECT COUNT(*) FROM browser_enrollments"), 1);
+        assert_eq!(scalar_i64(&store, "SELECT COUNT(*) FROM socket_tickets"), 1);
+        assert_eq!(scalar_i64(&store, "SELECT COUNT(*) FROM audit_events"), 0);
+        store.checkpoint_truncate().unwrap();
     }
 }

@@ -54,6 +54,9 @@ pub struct OwnerInvitationIssue {
     /// a relay-less invitation unless asked for a direct one, and says why.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub relay_unavailable: Option<String>,
+    /// ADR-0245: `"owner"` (default) or `"restricted"` (zero-grant pairing).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub invitation_kind: Option<&'static str>,
 }
 
 /// One-time enrollment for a Cognia browser companion extension.
@@ -139,25 +142,58 @@ pub async fn issue_owner_invitation(
     host_id: String,
     trust_root: &str,
 ) -> Result<OwnerInvitationIssue, String> {
+    issue_invitation_with_kind(
+        base_url,
+        fingerprint,
+        app_version,
+        host_id,
+        trust_root,
+        cognia_companion::device_grants::InvitationKind::Owner,
+    )
+    .await
+}
+
+/// Mint an ADR-0245 zero-grant restricted invitation: the paired device starts
+/// with no Host management and no workspace access until explicitly granted.
+pub async fn issue_restricted_invitation(
+    base_url: String,
+    fingerprint: String,
+    app_version: String,
+    host_id: String,
+    trust_root: &str,
+) -> Result<OwnerInvitationIssue, String> {
+    issue_invitation_with_kind(
+        base_url,
+        fingerprint,
+        app_version,
+        host_id,
+        trust_root,
+        cognia_companion::device_grants::InvitationKind::Restricted,
+    )
+    .await
+}
+
+async fn issue_invitation_with_kind(
+    base_url: String,
+    fingerprint: String,
+    app_version: String,
+    host_id: String,
+    trust_root: &str,
+    kind: cognia_companion::device_grants::InvitationKind,
+) -> Result<OwnerInvitationIssue, String> {
     const INVITATION_TTL_SECS: i64 = 5 * 60;
     let now = unix_time_secs();
     let security = security_store::security_store()
         .ok_or_else(|| "companion security store is unavailable".to_string())?;
-    // Resolve once: the tenant the invitation is filed under and the tenant
-    // stamped into the QR must be the same string, or the phone dials a tenant
-    // that holds no invitation.
     let tenant_id = paired_tenant_id();
     let invitation = security
-        .create_owner_invitation(&tenant_id, trust_root, now, INVITATION_TTL_SECS)
+        .create_invitation_with_kind(&tenant_id, trust_root, kind, now, INVITATION_TTL_SECS)
         .map_err(|error| error.to_string())?;
     let expires_at_ms = now.saturating_add(INVITATION_TTL_SECS) * 1_000;
-    // Open the pairing room the invitation points at. No room is not an
-    // error here: the invitation is still valid over the direct route, and
-    // the caller decides whether a relay-less one is acceptable.
     let (relay, relay_unavailable) = match open_ready_pairing_room(expires_at_ms).await {
         Ok(issue) => (Some(issue), None),
         Err(reason) => {
-            log::warn!("owner invitation has no relay room: {reason}");
+            log::warn!("{} invitation has no relay room: {reason}", kind.as_str());
             (None, Some(reason.to_string()))
         }
     };
@@ -172,6 +208,7 @@ pub async fn issue_owner_invitation(
         tenant_id,
         relay,
         relay_unavailable,
+        invitation_kind: Some(kind.as_str()),
     })
 }
 

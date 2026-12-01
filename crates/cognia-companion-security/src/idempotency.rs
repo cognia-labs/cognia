@@ -7,8 +7,9 @@
 //! entries are never replayed: after a crash, or while another transport is
 //! executing the same command, callers receive `idempotency_indeterminate`.
 
+use cognia_core::sqlite::{self, SqliteOpenProfile};
 use parking_lot::Mutex;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
@@ -110,9 +111,9 @@ impl IdempotencyCache {
         capacity: usize,
         ttl: Duration,
     ) -> Result<Self, IdempotencyError> {
+        sqlite::configure_connection(&connection, SqliteOpenProfile::BalancedNormal)?;
         connection.execute_batch(
             "
-            PRAGMA journal_mode = WAL;
             CREATE TABLE IF NOT EXISTS rpc_idempotency (
                 device_id TEXT NOT NULL,
                 method TEXT NOT NULL,
@@ -138,6 +139,15 @@ impl IdempotencyCache {
             ttl,
             retain_pending: false,
         })
+    }
+
+    /// Checkpoint and truncate the WAL file when backed by SQLite.
+    pub fn checkpoint_truncate(&self) -> Result<(), IdempotencyError> {
+        let inner = self.inner.lock();
+        if let Some(database) = inner.database.as_ref() {
+            sqlite::checkpoint_truncate(database)?;
+        }
+        Ok(())
     }
 
     /// Atomically reserve a command before it is dispatched.
@@ -178,11 +188,12 @@ impl IdempotencyCache {
         let mut inner = self.inner.lock();
 
         if let Some(database) = inner.database.as_mut() {
-            database.execute(
+            let tx = database.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute(
                 "DELETE FROM rpc_idempotency WHERE updated_at_ms <= ?1",
                 [expires_before],
             )?;
-            let stored = database
+            let stored = tx
                 .query_row(
                     "SELECT params_digest, status, response_json
                      FROM rpc_idempotency
@@ -198,6 +209,7 @@ impl IdempotencyCache {
                 )
                 .optional()?;
             if let Some((stored_digest, status, response_json)) = stored {
+                tx.commit()?;
                 if stored_digest != digest {
                     return Ok(Some(IdempotencyDecision::Conflict));
                 }
@@ -210,17 +222,19 @@ impl IdempotencyCache {
             }
 
             if !reserve {
+                tx.commit()?;
                 return Ok(None);
             }
 
-            enforce_database_capacity(database, self.capacity)?;
-            database.execute(
+            enforce_database_capacity(&tx, self.capacity)?;
+            tx.execute(
                 "INSERT INTO rpc_idempotency
                  (device_id, method, idempotency_key, params_digest, status,
                   response_json, created_at_ms, updated_at_ms)
                  VALUES (?1, ?2, ?3, ?4, 'pending', NULL, ?5, ?5)",
                 params![device_id, method, key, digest, now_ms],
             )?;
+            tx.commit()?;
             return Ok(Some(IdempotencyDecision::Execute));
         }
 
@@ -714,5 +728,32 @@ mod tests {
             cache.begin("dev", "write", "k1", &json!({})).unwrap(),
             IdempotencyDecision::Cached(json!(42))
         );
+    }
+
+    #[test]
+    fn persistent_file_store_uses_balanced_wal_pragmas() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = IdempotencyCache::open(&dir.path().join("idempotency.sqlite")).unwrap();
+        {
+            let inner = cache.inner.lock();
+            let conn = inner.database.as_ref().expect("sqlite backend");
+            let journal_mode: String = conn
+                .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+                .unwrap();
+            let synchronous: i64 = conn
+                .query_row("PRAGMA synchronous", [], |r| r.get(0))
+                .unwrap();
+            let busy_timeout: i64 = conn
+                .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+                .unwrap();
+            let foreign_keys: i64 = conn
+                .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+            assert_eq!(synchronous, 1);
+            assert!(busy_timeout >= 5_000);
+            assert_eq!(foreign_keys, 1);
+        }
+        cache.checkpoint_truncate().unwrap();
     }
 }

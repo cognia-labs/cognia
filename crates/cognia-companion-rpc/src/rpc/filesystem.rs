@@ -247,6 +247,129 @@ fn confine_host_allowed_roots(
     Ok(effective)
 }
 
+/// What `fs_workspace_roots` answers a restricted paired device (ADR-0245
+/// §3), or `None` for any other caller: its grants joined to the workspaces
+/// the Host still holds, by id and name only. A device that browses by grant
+/// never learns a Host path, so `roots` stays empty.
+fn restricted_workspace_roots(
+    host: &dyn crate::rpc_host::RpcHost,
+    device_id: &str,
+    account_id: Option<&str>,
+) -> Result<Option<cognia_files::files::WorkspaceRootsReport>, (StatusCode, Json<RpcError>)> {
+    let (Some(account_id), Some(store)) =
+        (account_id, cognia_companion::security_store::security_store())
+    else {
+        return Ok(None);
+    };
+    if !store
+        .is_restricted_device(account_id, device_id)
+        .map_err(|error| RpcError::internal(error.to_string()))?
+    {
+        return Ok(None);
+    }
+    let grants = store
+        .list_workspace_grants(account_id, Some(device_id))
+        .map_err(|error| RpcError::internal(error.to_string()))?;
+    let source = super::source_control::GitWorkspaceSource::for_host(host);
+    Ok(Some(cognia_files::files::WorkspaceRootsReport {
+        roots: Vec::new(),
+        granted_workspaces: Some(granted_workspaces(&source, account_id, &grants)),
+    }))
+}
+
+/// A device's grants as the workspaces it may browse: each workspace the Host
+/// still holds that carries at least one grant in effect, with those grants
+/// in a stable order. A grant on a workspace the Host no longer resolves is
+/// left out (the device could only be refused there), and so is a dormant
+/// grant (`sessions.read`), which authorizes nothing.
+pub(super) fn granted_workspaces(
+    source: &super::source_control::GitWorkspaceSource,
+    account_id: &str,
+    grants: &[cognia_companion::security_store::WorkspaceGrantRecord],
+) -> Vec<cognia_files::files::GrantedWorkspace> {
+    use cognia_companion::device_grants::WorkspaceCapability;
+    let mut held: std::collections::BTreeMap<&str, Vec<WorkspaceCapability>> =
+        std::collections::BTreeMap::new();
+    for grant in grants.iter().filter(|grant| grant.revoked_at.is_none()) {
+        let Some(capability) = WorkspaceCapability::parse(&grant.capability) else {
+            continue;
+        };
+        if capability.is_dormant() {
+            continue;
+        }
+        let capabilities = held.entry(grant.workspace_id.as_str()).or_default();
+        if !capabilities.contains(&capability) {
+            capabilities.push(capability);
+        }
+    }
+    let mut workspaces: Vec<cognia_files::files::GrantedWorkspace> = source
+        .list(account_id)
+        .into_iter()
+        .filter_map(|workspace| {
+            let capabilities = held.get(workspace.workspace_id.as_str())?;
+            Some(cognia_files::files::GrantedWorkspace {
+                capabilities: WorkspaceCapability::all()
+                    .into_iter()
+                    .filter(|capability| capabilities.contains(capability))
+                    .map(|capability| capability.as_str().to_string())
+                    .collect(),
+                workspace_id: workspace.workspace_id,
+                display_name: workspace.display_name,
+            })
+        })
+        .collect();
+    workspaces.sort_by(|a, b| {
+        a.display_name
+            .cmp(&b.display_name)
+            .then_with(|| a.workspace_id.cmp(&b.workspace_id))
+    });
+    workspaces
+}
+
+/// The root a workspace file command runs under (ADR-0245 §3): the Host's own
+/// root for the request's `workspaceId` (a project root the desktop renderer
+/// registered, or a directory under the headless workspaces root), else a
+/// requested `root` inside the roots the Host registered. A request names
+/// one or the other; a restricted device may only name a workspace
+/// (`remote_execution::authorize_capability`).
+fn workspace_command_root(
+    host: &dyn crate::rpc_host::RpcHost,
+    account_id: Option<&str>,
+    args: &Value,
+) -> Result<String, (StatusCode, Json<RpcError>)> {
+    let source = super::source_control::GitWorkspaceSource::for_host(host);
+    match workspace_root_for_id(&source, account_id, args)? {
+        Some(root) => Ok(root),
+        None => authorize_workspace_root(host, required(args, "root")?),
+    }
+}
+
+/// The canonical root the Host holds for the request's `workspaceId`, or
+/// `None` when the request names no workspace.
+pub(super) fn workspace_root_for_id(
+    source: &super::source_control::GitWorkspaceSource,
+    account_id: Option<&str>,
+    args: &Value,
+) -> Result<Option<String>, (StatusCode, Json<RpcError>)> {
+    let Some(workspace_id) = optional::<String>(args, "workspaceId")? else {
+        return Ok(None);
+    };
+    if args.get("root").is_some_and(|root| !root.is_null()) {
+        return Err(RpcError::malformed(
+            "name either `workspaceId` or `root`, not both".into(),
+        ));
+    }
+    let account_id = account_id.ok_or_else(|| {
+        RpcError::forbidden("a workspace request needs an account-bound device token")
+    })?;
+    let (_, root) = source
+        .resolve(account_id, workspace_id.trim(), "")
+        .map_err(RpcError::forbidden)?;
+    root.canonicalize()
+        .map(|path| Some(path.to_string_lossy().into_owned()))
+        .map_err(|error| RpcError::malformed(format!("workspace root does not resolve: {error}")))
+}
+
 pub(super) async fn dispatch(
     name: &str,
     args: Value,
@@ -345,7 +468,7 @@ pub(super) async fn dispatch(
                 .map_err(RpcError::internal)
         }
         "fs_search_workspace" => {
-            let root = authorize_workspace_root(host, required(&args, "root")?)?;
+            let root = workspace_command_root(host, account_id, &args)?;
             let query: String = optional(&args, "query")?.unwrap_or_default();
             let limit: Option<usize> = optional(&args, "limit")?;
             tokio::task::spawn_blocking(move || {
@@ -357,7 +480,7 @@ pub(super) async fn dispatch(
             .and_then(to_json)
         }
         "fs_search_content_workspace" => {
-            let root = authorize_workspace_root(host, required(&args, "root")?)?;
+            let root = workspace_command_root(host, account_id, &args)?;
             let query: String = optional(&args, "query")?.unwrap_or_default();
             let is_regex: Option<bool> = optional(&args, "isRegex")?;
             let case_sensitive: Option<bool> = optional(&args, "caseSensitive")?;
@@ -380,7 +503,7 @@ pub(super) async fn dispatch(
             .and_then(to_json)
         }
         "fs_read_workspace_file" => {
-            let root = authorize_workspace_root(host, required(&args, "root")?)?;
+            let root = workspace_command_root(host, account_id, &args)?;
             let rel_path: String = required(&args, "relPath")?;
             let max_bytes: Option<usize> = optional(&args, "maxBytes")?;
             let allow_sensitive = authorize_workspace_read(&root, &rel_path, device_id, scope)?;
@@ -393,7 +516,7 @@ pub(super) async fn dispatch(
             .map_err(RpcError::internal)
         }
         "fs_read_workspace_file_versioned" => {
-            let root = authorize_workspace_root(host, required(&args, "root")?)?;
+            let root = workspace_command_root(host, account_id, &args)?;
             let rel_path: String = required(&args, "relPath")?;
             let max_bytes: Option<usize> = optional(&args, "maxBytes")?;
             let allow_sensitive = authorize_workspace_read(&root, &rel_path, device_id, scope)?;
@@ -411,7 +534,7 @@ pub(super) async fn dispatch(
             .and_then(to_json)
         }
         "fs_read_workspace_file_base64" => {
-            let root = authorize_workspace_root(host, required(&args, "root")?)?;
+            let root = workspace_command_root(host, account_id, &args)?;
             let rel_path: String = required(&args, "relPath")?;
             let max_bytes: Option<usize> = optional(&args, "maxBytes")?;
             let allow_sensitive = authorize_workspace_read(&root, &rel_path, device_id, scope)?;
@@ -429,7 +552,7 @@ pub(super) async fn dispatch(
             .map_err(RpcError::internal)
         }
         "fs_read_workspace_file_chunk" => {
-            let root = authorize_workspace_root(host, required(&args, "root")?)?;
+            let root = workspace_command_root(host, account_id, &args)?;
             let rel_path: String = required(&args, "relPath")?;
             let offset: u64 = required(&args, "offset")?;
             let length: usize = required(&args, "length")?;
@@ -449,7 +572,7 @@ pub(super) async fn dispatch(
             .and_then(to_json)
         }
         "fs_write_workspace_file" => {
-            let root = authorize_workspace_root(host, required(&args, "root")?)?;
+            let root = workspace_command_root(host, account_id, &args)?;
             let rel_path: String = required(&args, "relPath")?;
             let content: String = required(&args, "content")?;
             let encoding: Option<String> = optional(&args, "encoding")?;
@@ -744,6 +867,7 @@ pub(super) async fn dispatch(
                 workspace_id,
                 namespace,
             )
+            .await
             .map_err(RpcError::internal)
             .and_then(to_json)
         }
@@ -754,6 +878,7 @@ pub(super) async fn dispatch(
                 workspace_id,
                 namespace,
             )
+            .await
             .map_err(RpcError::internal)
             .and_then(to_json)
         }
@@ -766,6 +891,7 @@ pub(super) async fn dispatch(
                 workspace_id,
                 namespace,
             )
+            .await
             .map_err(RpcError::internal)
             .and_then(to_json)
         }
@@ -778,6 +904,7 @@ pub(super) async fn dispatch(
                 workspace_id,
                 namespace,
             )
+            .await
             .map_err(RpcError::internal)
             .and_then(to_json)
         }
@@ -789,6 +916,7 @@ pub(super) async fn dispatch(
             cognia_task_workspace_host::host_surface::task_workspace_port_lease_subject_ensure(
                 kind, key, root, namespace,
             )
+            .await
             .map_err(RpcError::internal)
             .and_then(to_json)
         }
@@ -799,6 +927,7 @@ pub(super) async fn dispatch(
             cognia_task_workspace_host::host_surface::task_workspace_port_lease_subject_get(
                 kind, key, namespace,
             )
+            .await
             .map_err(RpcError::internal)
             .and_then(to_json)
         }
@@ -810,6 +939,7 @@ pub(super) async fn dispatch(
             cognia_task_workspace_host::host_surface::task_workspace_port_lease_subject_release(
                 kind, key, namespace, lease_id,
             )
+            .await
             .map_err(RpcError::internal)
             .and_then(to_json)
         }
@@ -820,11 +950,13 @@ pub(super) async fn dispatch(
                 workspace_id,
                 namespace,
             )
+            .await
             .map_err(RpcError::internal)
             .and_then(to_json)
         }
         "task_workspace_port_lease_list" => {
             cognia_task_workspace_host::host_surface::task_workspace_port_lease_list()
+                .await
                 .map_err(RpcError::internal)
                 .and_then(to_json)
         }
@@ -1727,6 +1859,9 @@ pub(super) async fn dispatch(
         // (`validate_workspace_root` creates and canonicalizes the directory),
         // so the reported root is by construction a root this Host accepts.
         "fs_workspace_roots" => {
+            if let Some(report) = restricted_workspace_roots(host, device_id, account_id)? {
+                return to_json(report);
+            }
             if let Some(services) = host.headless() {
                 let policy = services.spawn_policy.clone();
                 tokio::task::spawn_blocking(move || {
@@ -1736,6 +1871,7 @@ pub(super) async fn dispatch(
                 .await
                 .map_err(|e| RpcError::internal(e.to_string()))?
                 .map(|path| cognia_files::files::WorkspaceRootsReport {
+                    granted_workspaces: None,
                     roots: vec![cognia_files::files::WorkspaceRoot {
                         path,
                         source: cognia_files::files::WORKSPACE_ROOT_SOURCE_HEADLESS.to_string(),
@@ -1750,7 +1886,7 @@ pub(super) async fn dispatch(
             }
         }
         "fs_list_workspace_dir" => {
-            let root = authorize_workspace_root(host, required(&args, "root")?)?;
+            let root = workspace_command_root(host, account_id, &args)?;
             let rel_path: Option<String> = optional(&args, "relPath")?;
             let include_ignored: Option<bool> = optional(&args, "includeIgnored")?;
             tokio::task::spawn_blocking(move || {
@@ -1762,7 +1898,7 @@ pub(super) async fn dispatch(
             .and_then(to_json)
         }
         "fs_list_workspace_dir_page" => {
-            let root = authorize_workspace_root(host, required(&args, "root")?)?;
+            let root = workspace_command_root(host, account_id, &args)?;
             let rel_path: Option<String> = optional(&args, "relPath")?;
             let include_ignored: Option<bool> = optional(&args, "includeIgnored")?;
             let page_size: Option<usize> = optional(&args, "pageSize")?;
@@ -1782,7 +1918,7 @@ pub(super) async fn dispatch(
             .and_then(to_json)
         }
         "fs_stat_workspace_file" => {
-            let root = authorize_workspace_root(host, required(&args, "root")?)?;
+            let root = workspace_command_root(host, account_id, &args)?;
             let rel_path: String = required(&args, "relPath")?;
             tokio::task::spawn_blocking(move || {
                 cognia_files::files::fs_stat_workspace_file(root, rel_path)
@@ -1793,7 +1929,7 @@ pub(super) async fn dispatch(
             .and_then(to_json)
         }
         "fs_create_workspace_dir" => {
-            let root = authorize_workspace_root(host, required(&args, "root")?)?;
+            let root = workspace_command_root(host, account_id, &args)?;
             let rel_path: String = required(&args, "relPath")?;
             tokio::task::spawn_blocking(move || {
                 cognia_files::files::fs_create_workspace_dir(root, rel_path)
@@ -1804,7 +1940,7 @@ pub(super) async fn dispatch(
             .map_err(RpcError::internal)
         }
         "fs_delete_workspace_entry" => {
-            let root = authorize_workspace_root(host, required(&args, "root")?)?;
+            let root = workspace_command_root(host, account_id, &args)?;
             let rel_path: String = required(&args, "relPath")?;
             let recursive: Option<bool> = optional(&args, "recursive")?;
             tokio::task::spawn_blocking(move || {
@@ -1816,7 +1952,7 @@ pub(super) async fn dispatch(
             .map_err(RpcError::internal)
         }
         "fs_trash_workspace_entry" => {
-            let root = authorize_workspace_root(host, required(&args, "root")?)?;
+            let root = workspace_command_root(host, account_id, &args)?;
             let rel_path: String = required(&args, "relPath")?;
             tokio::task::spawn_blocking(move || {
                 cognia_files::files::fs_trash_workspace_entry(root, rel_path)
@@ -1827,7 +1963,7 @@ pub(super) async fn dispatch(
             .and_then(to_json)
         }
         "fs_restore_workspace_trash" => {
-            let root = authorize_workspace_root(host, required(&args, "root")?)?;
+            let root = workspace_command_root(host, account_id, &args)?;
             let trash_id: String = required(&args, "trashId")?;
             tokio::task::spawn_blocking(move || {
                 cognia_files::files::fs_restore_workspace_trash(root, trash_id)
@@ -1838,7 +1974,7 @@ pub(super) async fn dispatch(
             .and_then(to_json)
         }
         "fs_rename_workspace_entry" => {
-            let root = authorize_workspace_root(host, required(&args, "root")?)?;
+            let root = workspace_command_root(host, account_id, &args)?;
             let from_rel_path: String = required(&args, "fromRelPath")?;
             let to_rel_path: String = required(&args, "toRelPath")?;
             tokio::task::spawn_blocking(move || {
@@ -1850,7 +1986,7 @@ pub(super) async fn dispatch(
             .map_err(RpcError::internal)
         }
         "fs_copy_workspace_entry" => {
-            let root = authorize_workspace_root(host, required(&args, "root")?)?;
+            let root = workspace_command_root(host, account_id, &args)?;
             let from_rel_path: String = required(&args, "fromRelPath")?;
             let to_rel_path: String = required(&args, "toRelPath")?;
             let recursive: Option<bool> = optional(&args, "recursive")?;
