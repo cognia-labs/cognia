@@ -34,7 +34,7 @@ import type {
 } from "@/types/scheduler"
 import { isTaskExecutionPhaseName } from "@/types/scheduler/execution-phases"
 import type { DBScheduledTask, DBTaskExecution } from "@/lib/db/scheduled-task-types"
-import { activeDatabaseName, getDb } from "@/lib/db/schema"
+import { activeDatabaseEpoch, activeDatabaseName, getDb } from "@/lib/db/schema"
 import { parseItemOwner } from "@/lib/placement/ownership"
 import { loggers } from "@cognia/logging"
 import {
@@ -116,28 +116,43 @@ export class SchedulerDatabaseMovedError extends Error {
 class SchedulerDatabase {
   /** The account database this facade is pinned to; none follows the active one. */
   private readonly pinnedTo: string | undefined
+  /**
+   * The activation epoch captured when pinned. Bumped on every account switch
+   * or lock, so locking and re-unlocking the same account does not reactivate
+   * work from the previous unlocked session.
+   */
+  private readonly pinnedEpoch: number | undefined
 
-  constructor(pinnedTo?: string) {
+  constructor(pinnedTo?: string, pinnedEpoch?: number) {
     this.pinnedTo = pinnedTo
+    this.pinnedEpoch = pinnedEpoch
   }
 
   /**
-   * A facade bound to `databaseName` (the active one by default): it serves
-   * that database while it is the active one and throws
-   * {@link SchedulerDatabaseMovedError} after.
+   * A facade bound to `databaseName` and its activation epoch (the active one
+   * by default): it serves that database while that activation stays current
+   * and throws {@link SchedulerDatabaseMovedError} after a switch or lock.
    */
-  pinned(databaseName: string = activeDatabaseName()): SchedulerDatabase {
-    return new SchedulerDatabase(databaseName)
+  pinned(
+    databaseName: string = activeDatabaseName(),
+    databaseEpoch: number | undefined = databaseName === activeDatabaseName()
+      ? activeDatabaseEpoch()
+      : undefined
+  ): SchedulerDatabase {
+    return new SchedulerDatabase(databaseName, databaseEpoch)
   }
 
   /** Whether this facade serves its database now: always, unless pinned to one no longer active. */
   isActive(): boolean {
-    return this.pinnedTo === undefined || activeDatabaseName() === this.pinnedTo
+    if (this.pinnedTo === undefined) return true
+    if (activeDatabaseName() !== this.pinnedTo) return false
+    if (this.pinnedEpoch !== undefined && activeDatabaseEpoch() !== this.pinnedEpoch) return false
+    return true
   }
 
   private db(): ReturnType<typeof getDb> {
     const pinned = this.pinnedTo
-    if (pinned !== undefined && activeDatabaseName() !== pinned) {
+    if (pinned !== undefined && !this.isActive()) {
       throw new SchedulerDatabaseMovedError(pinned)
     }
     return getDb()

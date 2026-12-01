@@ -151,9 +151,47 @@ describe("SchedulerDatabase", () => {
       expect(await Dexie.exists(away)).toBe(false)
 
       clearAccountDatabaseSelection()
-      expect(pinned.isActive()).toBe(true)
+      // Returning to the original database name after a switch or lock enters a
+      // new activation epoch, so work pinned before the switch stays inactive.
+      expect(pinned.isActive()).toBe(false)
+      await expect(
+        pinned.updateExecution(createMockExecution("home", { id: "late-after-return" }))
+      ).rejects.toBeInstanceOf(SchedulerDatabaseMovedError)
       expect(await schedulerDb.getTask("home")).toMatchObject({ status: "active" })
       expect(await schedulerDb.getExecution("late")).toBeNull()
+      expect(await schedulerDb.getExecution("late-after-return")).toBeNull()
+    })
+
+    it("stays inactive after locking and re-unlocking the same account database", async () => {
+      const { AccountContentCipher, activateAccountContentCipher, lockAccountContentCipher } =
+        await import("@/lib/accounts/content-cipher")
+      try {
+        activateAccountDatabase("scheduler-pin-reunlock")
+        const dbName = activeDatabaseName()
+        activateAccountContentCipher(
+          await AccountContentCipher.createForTesting("scheduler-pin-reunlock", dbName)
+        )
+        await schedulerDb.createTask(createMockTask({ id: "acct-a-task" }))
+        const pinned = schedulerDb.pinned()
+        expect(pinned.isActive()).toBe(true)
+
+        clearAccountDatabaseSelection()
+        lockAccountContentCipher()
+        expect(pinned.isActive()).toBe(false)
+
+        activateAccountDatabase("scheduler-pin-reunlock")
+        activateAccountContentCipher(
+          await AccountContentCipher.createForTesting("scheduler-pin-reunlock", dbName)
+        )
+        expect(pinned.isActive()).toBe(false)
+        await expect(
+          pinned.createExecution(createMockExecution("acct-a-task", { id: "stale-epoch" }))
+        ).rejects.toBeInstanceOf(SchedulerDatabaseMovedError)
+        expect(await schedulerDb.getExecution("stale-epoch")).toBeNull()
+      } finally {
+        clearAccountDatabaseSelection()
+        lockAccountContentCipher()
+      }
     })
 
     it("aborts a transaction the switch lands in, instead of finishing it in the next database", async () => {

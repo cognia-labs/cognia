@@ -36,6 +36,10 @@ import { loadSchedulerPolicy, type TaskWriteSource } from "./write-authority"
 import { getNextCronTime } from "./cron-parser"
 import { enumerateBackfillSlots } from "./backfill"
 import { schedulerDb, type SchedulerDatabase } from "./scheduler-db"
+
+function isSchedulerDatabaseMovedError(error: unknown): boolean {
+  return error instanceof Error && error.name === "SchedulerDatabaseMovedError"
+}
 import { registerPendingAccountWriteFlusher } from "@/lib/accounts/pending-write-flush"
 import { unlessAborted } from "@/lib/utils/abort"
 import {
@@ -553,6 +557,8 @@ interface QueuedStart {
   executionId: string
   /** See `ExecuteTaskContext.payloadOverride`. */
   payloadOverride?: Record<string, unknown>
+  /** Pinned account database this buffered start belongs to. */
+  home?: SchedulerDatabase
 }
 
 class TaskSchedulerImpl {
@@ -1652,20 +1658,26 @@ class TaskSchedulerImpl {
     }
     this.catchupVersions.set(task.id, version)
     try {
+      const home = schedulerDb.pinned()
       const taskVersion = this.getTaskLifecycleVersion(task.id)
       const isCurrent = () =>
+        home.isActive() &&
         version === this.lifecycleVersion &&
         taskVersion === this.getTaskLifecycleVersion(task.id) &&
         this.driverReady
       const { dueSlots, expiredSlots, nextFutureSlot } = this.collectMissedRunSlots(task, now)
       for (const slot of expiredSlots) {
         if (!isCurrent()) return
-        await this.createSkippedExecution(task, {
-          triggerSource: "catch-up",
-          scheduledFor: slot,
-          terminalReason: "catchup-window-expired",
-          message: `Skipped: missed slot older than the catch-up window (${task.config.catchupWindowMs}ms)`,
-        })
+        await this.createSkippedExecution(
+          task,
+          {
+            triggerSource: "catch-up",
+            scheduledFor: slot,
+            terminalReason: "catchup-window-expired",
+            message: `Skipped: missed slot older than the catch-up window (${task.config.catchupWindowMs}ms)`,
+          },
+          home
+        )
       }
       if (!isCurrent()) return
       if (!task.config.runMissedOnStartup || dueSlots.length === 0) {
@@ -1674,15 +1686,19 @@ class TaskSchedulerImpl {
             ? "catchup-window-expired"
             : "missed-run-skipped"
         if (terminalReason === "missed-run-skipped") {
-          await this.createSkippedExecution(task, {
-            triggerSource: "catch-up",
-            scheduledFor: task.nextRunAt,
-            terminalReason,
-            message: "Skipped missed run reconciliation by policy",
-          })
+          await this.createSkippedExecution(
+            task,
+            {
+              triggerSource: "catch-up",
+              scheduledFor: task.nextRunAt,
+              terminalReason,
+              message: "Skipped missed run reconciliation by policy",
+            },
+            home
+          )
         }
         if (!isCurrent() || !this.isTimingAuthorityFor(task)) return
-        const advanced = await schedulerDb.advanceTaskSchedule(
+        const advanced = await home.advanceTaskSchedule(
           task.id,
           task.nextRunAt,
           nextFutureSlot,
@@ -1696,7 +1712,7 @@ class TaskSchedulerImpl {
       let expectedRunAt: Date | undefined = task.nextRunAt
       for (let index = 0; index < dueSlots.length; index += 1) {
         if (!isCurrent() || !expectedRunAt) return
-        const latest = await schedulerDb.getTask(task.id)
+        const latest = await home.getTask(task.id)
         if (
           !isCurrent() ||
           !latest ||
@@ -1707,7 +1723,7 @@ class TaskSchedulerImpl {
         )
           return
         if (isPastEndAt(latest, new Date()) || isAtMaxRuns(latest)) {
-          await this.expireTask(latest, isAtMaxRuns(latest) ? "max-runs-reached" : "ended")
+          await this.expireTask(latest, isAtMaxRuns(latest) ? "max-runs-reached" : "ended", home)
           return
         }
         const nextRunAt = dueSlots[index + 1] ?? nextFutureSlot
@@ -1716,7 +1732,7 @@ class TaskSchedulerImpl {
           triggerSource: "catch-up",
           scheduledFor: dueSlots[index],
         })
-        const claimed = await schedulerDb.claimTaskSlot(
+        const claimed = await home.claimTaskSlot(
           task.id,
           expectedRunAt,
           nextRunAt,
@@ -1726,7 +1742,7 @@ class TaskSchedulerImpl {
         )
         if (!claimed) return
         if (!isCurrent() || !this.isTimingAuthorityFor(claimed)) {
-          if (occurrenceId) {
+          if (occurrenceId && home.isActive()) {
             await this.withdrawClaimedSlot(task.id, {
               executionId: occurrenceId,
               triggerSource: "catch-up",
@@ -1742,15 +1758,16 @@ class TaskSchedulerImpl {
             scheduledFor: dueSlots[index],
             deferNextRunUpdate: true,
             scheduledSlotClaimed: true,
+            home,
           })
         } catch (error) {
-          if (!isCurrent()) return
+          if (!isCurrent() || isSchedulerDatabaseMovedError(error)) return
           throw error
         }
         if (!isCurrent()) return
         expectedRunAt = claimed.nextRunAt
       }
-      const latest = await schedulerDb.getTask(task.id)
+      const latest = await home.getTask(task.id)
       if (
         latest &&
         isCurrent() &&
@@ -1760,6 +1777,9 @@ class TaskSchedulerImpl {
       ) {
         await this.scheduleTask(latest, version)
       }
+    } catch (error) {
+      if (isSchedulerDatabaseMovedError(error)) return
+      throw error
     } finally {
       if (this.catchupVersions.get(task.id) === version) this.catchupVersions.delete(task.id)
     }
@@ -2667,7 +2687,9 @@ class TaskSchedulerImpl {
       onAccepted?: (execution: TaskExecution) => void
     } = {}
   ): Promise<TaskExecution | null> {
-    const task = await schedulerDb.getTask(taskId)
+    const home = schedulerDb.pinned()
+    const task = await home.getTask(taskId)
+    if (!home.isActive()) return null
     if (!task) {
       log.warn(`Task not found for immediate run: ${taskId}`)
       return null
@@ -2677,6 +2699,7 @@ class TaskSchedulerImpl {
     const run = opts.payload ? { ...task, payload: { ...task.payload, ...opts.payload } } : task
     return this.executeTask(run, 0, {
       triggerSource: opts.triggerSource ?? "run-now",
+      home,
       ...(opts.payload ? { payloadOverride: opts.payload } : {}),
       ...(opts.onAccepted ? { onAccepted: opts.onAccepted } : {}),
     })
@@ -2747,16 +2770,25 @@ class TaskSchedulerImpl {
       if (index < 0) continue
       const [start] = queue.splice(index, 1)
       if (queue.length === 0) this.queues.delete(taskId)
-      const task = await schedulerDb.getTask(taskId)
-      if (task) {
-        await this.createSettledExecution(task, {
-          id: executionId,
-          status: "cancelled",
-          triggerSource: start.triggerSource,
-          scheduledFor: start.scheduledFor,
-          terminalReason: "user-cancelled",
-          message: "Cancelled before it started: the buffered start was withdrawn",
-        })
+      const db = start.home ?? schedulerDb
+      if (!db.isActive()) return true
+      const task = await db.getTask(taskId).catch((error) => {
+        if (isSchedulerDatabaseMovedError(error)) return null
+        throw error
+      })
+      if (task && db.isActive()) {
+        await this.createSettledExecution(
+          task,
+          {
+            id: executionId,
+            status: "cancelled",
+            triggerSource: start.triggerSource,
+            scheduledFor: start.scheduledFor,
+            terminalReason: "user-cancelled",
+            message: "Cancelled before it started: the buffered start was withdrawn",
+          },
+          db
+        )
       }
       log.info(`Buffered start ${executionId} withdrawn on request`)
       return true
@@ -2791,30 +2823,135 @@ class TaskSchedulerImpl {
    * `scheduledFor`; the live `nextRunAt` cadence is never touched
    * (`deferNextRunUpdate`). Runs go through the task's normal overlap policy,
    * so a live fire mid-backfill is governed uniformly.
+   *
+   * The entire batch is pinned to the originating account database (name and
+   * activation epoch), scheduler lifecycle version, task lifecycle version,
+   * and host ownership. Every slot re-verifies those boundaries against a
+   * fresh row before starting so an account switch/lock, scheduler stop, task
+   * delete, host migration, mid-batch pause, or `maxRuns` exhaustion halts
+   * remaining slots cleanly while still permitting explicit backfill of a task
+   * that was already paused when the batch began.
    */
   async backfillTask(taskId: string, range: { start: Date; end: Date }): Promise<TaskExecution[]> {
-    const task = await schedulerDb.getTask(taskId)
-    if (!task) {
+    const home = schedulerDb.pinned()
+    const version = this.lifecycleVersion
+    const taskVersion = this.getTaskLifecycleVersion(taskId)
+    const initialTask = await home.getTask(taskId)
+    if (!home.isActive() || version !== this.lifecycleVersion) {
+      return []
+    }
+    if (!initialTask) {
       throw SchedulerError.taskNotFound(taskId)
     }
-    assertRunsHere("scheduled-task", task.owner)
-    if (task.trigger.type !== "cron" && task.trigger.type !== "interval") {
+    assertRunsHere("scheduled-task", initialTask.owner)
+    if (isRetiredMaintenanceTask(initialTask)) {
+      throw new SchedulerError("RETIRED_MAINTENANCE_TASK", "Retired maintenance tasks cannot run", {
+        taskId: initialTask.id,
+      })
+    }
+    if (isDeprecatedTaskType(initialTask.type)) {
+      throw SchedulerError.deprecatedTaskType(initialTask.type)
+    }
+    if (initialTask.trigger.type !== "cron" && initialTask.trigger.type !== "interval") {
       throw SchedulerError.invalidTrigger("Backfill supports cron and interval triggers only", {
-        triggerType: task.trigger.type,
+        triggerType: initialTask.trigger.type,
       })
     }
 
-    const slots = enumerateBackfillSlots(task, range.start, range.end)
-    log.info(`Backfilling task ${task.name}: ${slots.length} slot(s) in range`)
+    const allowPaused = initialTask.status === "paused"
+    const slots = enumerateBackfillSlots(initialTask, range.start, range.end)
+    log.info(`Backfilling task ${initialTask.name}: ${slots.length} slot(s) in range`)
 
     const executions: TaskExecution[] = []
-    for (const slot of slots) {
-      const execution = await this.executeTask(task, 0, {
-        triggerSource: "backfill",
-        scheduledFor: slot,
-        deferNextRunUpdate: true,
-      })
-      executions.push(execution)
+    for (let index = 0; index < slots.length; index += 1) {
+      const slot = slots[index]
+      if (!home.isActive() || version !== this.lifecycleVersion) {
+        log.info(
+          `Stopping backfill for ${initialTask.name}: originating account or scheduler lifecycle ended`
+        )
+        break
+      }
+
+      let latest: ScheduledTask | null
+      if (index === 0) {
+        latest = initialTask
+      } else {
+        try {
+          latest = await home.getTask(taskId)
+        } catch (error) {
+          if (isSchedulerDatabaseMovedError(error) || !home.isActive()) {
+            log.info(`Stopping backfill for ${initialTask.name}: account database moved`)
+            break
+          }
+          throw error
+        }
+      }
+      if (!home.isActive() || version !== this.lifecycleVersion) {
+        break
+      }
+      if (!latest) {
+        log.info(`Stopping backfill for ${initialTask.name}: task was deleted`)
+        break
+      }
+      if (isOwnedElsewhere(latest.owner)) {
+        log.info(`Stopping backfill for ${latest.name}: task moved to ${latest.owner.hostLabel}`)
+        break
+      }
+      if (isRetiredMaintenanceTask(latest) || isDeprecatedTaskType(latest.type)) {
+        log.info(`Stopping backfill for ${latest.name}: task type is no longer runnable`)
+        break
+      }
+      if (latest.status === "disabled") {
+        log.info(`Stopping backfill for ${latest.name}: task is disabled`)
+        break
+      }
+      if (
+        latest.status === "paused" &&
+        (!allowPaused || taskVersion !== this.getTaskLifecycleVersion(taskId))
+      ) {
+        log.info(`Stopping backfill for ${latest.name}: task was paused`)
+        break
+      }
+      if (isAtMaxRuns(latest)) {
+        if (latest.status === "active") {
+          await this.expireTask(latest, "max-runs-reached", home).catch((err) => {
+            if (!isSchedulerDatabaseMovedError(err)) {
+              log.warn(`Failed to expire ${latest.name} after maxRuns during backfill:`, err)
+            }
+          })
+        }
+        log.info(`Stopping backfill for ${latest.name}: maxRuns quota reached`)
+        break
+      }
+      if (latest.status === "expired" && initialTask.status !== "expired") {
+        log.info(`Stopping backfill for ${latest.name}: task expired`)
+        break
+      }
+      if (latest.trigger.type !== "cron" && latest.trigger.type !== "interval") {
+        log.info(`Stopping backfill for ${latest.name}: trigger is no longer recurring`)
+        break
+      }
+
+      try {
+        const execution = await this.executeTask(latest, 0, {
+          triggerSource: "backfill",
+          scheduledFor: slot,
+          deferNextRunUpdate: true,
+          home,
+        })
+        executions.push(execution)
+      } catch (error) {
+        if (
+          isSchedulerDatabaseMovedError(error) ||
+          !home.isActive() ||
+          version !== this.lifecycleVersion ||
+          (error instanceof SchedulerError && error.code === "EXECUTION_CANCELLED")
+        ) {
+          log.info(`Stopping backfill for ${latest.name}: execution cancelled or scope closed`)
+          break
+        }
+        throw error
+      }
     }
     return executions
   }
@@ -3060,6 +3197,9 @@ class TaskSchedulerImpl {
     // The run belongs to the account database the task was read from, the
     // one active now. Everything it writes goes there or nowhere.
     const home = context.home ?? schedulerDb.pinned()
+    if (!home.isActive()) {
+      throw SchedulerError.executionCancelled(task.name, "scheduler-stopped")
+    }
     context = { ...context, home }
     const occurrenceId = context.executionId
       ? undefined
@@ -3078,12 +3218,13 @@ class TaskSchedulerImpl {
     try {
       const recorded = await home.getExecution(occurrenceId)
       if (
+        !home.isActive() ||
         version !== this.lifecycleVersion ||
         taskVersion !== this.getTaskLifecycleVersion(task.id)
       ) {
         // A slot this fire claimed is answered here when only the task
         // changed; a stopped scheduler leaves it to the next start-up.
-        if (context.scheduledSlotClaimed && !recorded) {
+        if (context.scheduledSlotClaimed && !recorded && home.isActive()) {
           await this.withdrawClaimedSlot(task.id, {
             executionId: occurrenceId,
             triggerSource: context.triggerSource === "catch-up" ? "catch-up" : "schedule",
@@ -3093,7 +3234,9 @@ class TaskSchedulerImpl {
         }
         throw SchedulerError.executionCancelled(
           task.name,
-          version !== this.lifecycleVersion ? "scheduler-stopped" : "user-cancelled"
+          !home.isActive() || version !== this.lifecycleVersion
+            ? "scheduler-stopped"
+            : "user-cancelled"
         )
       }
       if (recorded?.id === occurrenceId && recorded.taskId === task.id) {
@@ -3158,6 +3301,9 @@ class TaskSchedulerImpl {
     // left `running` there, is settled `interrupted-on-restart` when that
     // account's scheduler next starts (`interruptStaleExecutions`).
     const db = context.home ?? schedulerDb.pinned()
+    if (!db.isActive()) {
+      throw SchedulerError.executionCancelled(task.name, "scheduler-stopped")
+    }
     let leftHome = false
     const atHome = (): boolean => {
       if (leftHome) return false
@@ -3179,14 +3325,18 @@ class TaskSchedulerImpl {
     // so the refusal is visible rather than silent.
     if (isOwnedElsewhere(task.owner)) {
       log.warn(`Not running ${task.name} here: it runs on ${task.owner.hostLabel}`)
-      return this.createSkippedExecution(task, {
-        id: executionId,
-        triggerSource,
-        scheduledFor: context.scheduledFor,
-        terminalReason: "owned-elsewhere",
-        message: `Skipped: this task runs on ${task.owner.hostLabel}`,
-        retryAttempt,
-      })
+      return this.createSkippedExecution(
+        task,
+        {
+          id: executionId,
+          triggerSource,
+          scheduledFor: context.scheduledFor,
+          terminalReason: "owned-elsewhere",
+          message: `Skipped: this task runs on ${task.owner.hostLabel}`,
+          retryAttempt,
+        },
+        db
+      )
     }
     const isRetryExecution = triggerSource === "retry"
     const retryChainActive = this.retryChains.has(task.id)
@@ -3210,20 +3360,25 @@ class TaskSchedulerImpl {
             armedAtMs: context.armedAtMs,
             payloadOverride: context.payloadOverride,
             blockedBy: "overlap",
+            home: db,
           })
         }
         case "cancel-previous": {
           if (retryBlocked) {
             // A pending retry timer cannot be aborted safely — treat as skip.
             log.warn(`Task ${task.name} execution skipped due to retry-chain-active`)
-            return this.createSkippedExecution(task, {
-              id: executionId,
-              triggerSource,
-              scheduledFor: context.scheduledFor,
-              terminalReason: "retry-chain-active",
-              message: "Skipped: retry chain is still active for this task",
-              retryAttempt,
-            })
+            return this.createSkippedExecution(
+              task,
+              {
+                id: executionId,
+                triggerSource,
+                scheduledFor: context.scheduledFor,
+                terminalReason: "retry-chain-active",
+                message: "Skipped: retry chain is still active for this task",
+                retryAttempt,
+              },
+              db
+            )
           }
           // Abort every running execution of this task, wait for them to
           // actually stop, then go on to the host cap with the slot they held
@@ -3239,32 +3394,44 @@ class TaskSchedulerImpl {
           }
           log.info(`Task ${task.name}: cancelled previous execution(s) (cancel-previous)`)
           const stopped = await this.awaitReleased(displaced, CANCEL_PREVIOUS_EXIT_TIMEOUT_MS)
+          if (!atHome() || executionLifecycleVersion !== this.lifecycleVersion) {
+            throw SchedulerError.executionCancelled(task.name, "scheduler-stopped")
+          }
           if (this.replacementEpochs.get(task.id) !== epoch) {
             // A newer start of this task arrived while this one waited. The
             // newest start is the one `cancel-previous` keeps.
-            return this.createSkippedExecution(task, {
-              id: executionId,
-              triggerSource,
-              scheduledFor: context.scheduledFor,
-              terminalReason: "overlap-skipped",
-              message: "Skipped: a newer start replaced this one before it began (cancel-previous)",
-              retryAttempt,
-            })
+            return this.createSkippedExecution(
+              task,
+              {
+                id: executionId,
+                triggerSource,
+                scheduledFor: context.scheduledFor,
+                terminalReason: "overlap-skipped",
+                message:
+                  "Skipped: a newer start replaced this one before it began (cancel-previous)",
+                retryAttempt,
+              },
+              db
+            )
           }
           if (!stopped) {
             log.warn(
               `Task ${task.name}: the cancelled execution did not stop; not starting another`
             )
-            return this.createSkippedExecution(task, {
-              id: executionId,
-              triggerSource,
-              scheduledFor: context.scheduledFor,
-              terminalReason: "overlap-skipped",
-              message: `Skipped: the previous execution did not stop within ${Math.round(
-                CANCEL_PREVIOUS_EXIT_TIMEOUT_MS / 1000
-              )}s of being cancelled (cancel-previous)`,
-              retryAttempt,
-            })
+            return this.createSkippedExecution(
+              task,
+              {
+                id: executionId,
+                triggerSource,
+                scheduledFor: context.scheduledFor,
+                terminalReason: "overlap-skipped",
+                message: `Skipped: the previous execution did not stop within ${Math.round(
+                  CANCEL_PREVIOUS_EXIT_TIMEOUT_MS / 1000
+                )}s of being cancelled (cancel-previous)`,
+                retryAttempt,
+              },
+              db
+            )
           }
           break
         }
@@ -3272,17 +3439,21 @@ class TaskSchedulerImpl {
         default: {
           const terminalReason = retryBlocked ? "retry-chain-active" : "overlap-skipped"
           log.warn(`Task ${task.name} execution skipped due to ${terminalReason}`)
-          return this.createSkippedExecution(task, {
-            id: executionId,
-            triggerSource,
-            scheduledFor: context.scheduledFor,
-            terminalReason,
-            message:
-              terminalReason === "retry-chain-active"
-                ? "Skipped: retry chain is still active for this task"
-                : "Skipped: concurrent execution not allowed (overlap policy: skip)",
-            retryAttempt,
-          })
+          return this.createSkippedExecution(
+            task,
+            {
+              id: executionId,
+              triggerSource,
+              scheduledFor: context.scheduledFor,
+              terminalReason,
+              message:
+                terminalReason === "retry-chain-active"
+                  ? "Skipped: retry chain is still active for this task"
+                  : "Skipped: concurrent execution not allowed (overlap policy: skip)",
+              retryAttempt,
+            },
+            db
+          )
         }
       }
     }
@@ -3317,17 +3488,22 @@ class TaskSchedulerImpl {
           armedAtMs: context.armedAtMs,
           payloadOverride: context.payloadOverride,
           blockedBy: "concurrency",
+          home: db,
         })
       }
       log.warn(`Task ${task.name} start blocked: host concurrency cap (${concurrencyCap}) reached`)
-      return this.createSkippedExecution(task, {
-        id: executionId,
-        triggerSource,
-        scheduledFor: context.scheduledFor,
-        terminalReason: "concurrency-blocked",
-        message: admission.message,
-        retryAttempt,
-      })
+      return this.createSkippedExecution(
+        task,
+        {
+          id: executionId,
+          triggerSource,
+          scheduledFor: context.scheduledFor,
+          terminalReason: "concurrency-blocked",
+          message: admission.message,
+          retryAttempt,
+        },
+        db
+      )
     }
 
     const hooks = getPluginEventHooks()
@@ -3370,12 +3546,17 @@ class TaskSchedulerImpl {
       const allowed =
         !hasPreRunGate || (await hooks.dispatchScheduledTaskBeforeRun(task.id, executionId))
       const stale =
+        !atHome() ||
         controller.signal.aborted ||
         executionLifecycleVersion !== this.lifecycleVersion ||
         taskLifecycleVersion !== this.getTaskLifecycleVersion(task.id)
       if (!allowed || stale) {
         execution.status = stale ? "cancelled" : "skipped"
-        execution.terminalReason = stale ? "user-cancelled" : "plugin-vetoed"
+        execution.terminalReason = !atHome()
+          ? "scheduler-stopped"
+          : stale
+            ? "user-cancelled"
+            : "plugin-vetoed"
         execution.completedAt = new Date()
         execution.duration = execution.completedAt.getTime() - startTime.getTime()
         execution.logs.push(
@@ -3467,10 +3648,16 @@ class TaskSchedulerImpl {
         (await this.executeWithTimeout(
           (signal) => {
             if (
+              !atHome() ||
               executionLifecycleVersion !== this.lifecycleVersion ||
               taskLifecycleVersion !== this.getTaskLifecycleVersion(task.id)
             ) {
-              throw SchedulerError.executionCancelled(task.id, "user-cancelled")
+              throw SchedulerError.executionCancelled(
+                task.id,
+                !atHome() || executionLifecycleVersion !== this.lifecycleVersion
+                  ? "scheduler-stopped"
+                  : "user-cancelled"
+              )
             }
             const work = executor(task, execution, signal)
             executorWork = work
@@ -4137,18 +4324,24 @@ class TaskSchedulerImpl {
     disposition: QueueDropDisposition
   ): Promise<void> {
     if (disposition === "deleted") return
-    const task = await schedulerDb.getTask(taskId).catch(() => null)
-    if (!task) return
     for (const start of starts) {
+      const db = start.home ?? schedulerDb
+      if (!db.isActive()) continue
+      const task = await db.getTask(taskId).catch(() => null)
+      if (!task || !db.isActive()) continue
       try {
-        await this.createSettledExecution(task, {
-          id: start.executionId,
-          status: "cancelled",
-          triggerSource: start.triggerSource,
-          scheduledFor: start.scheduledFor,
-          terminalReason: disposition.reason,
-          message: disposition.message,
-        })
+        await this.createSettledExecution(
+          task,
+          {
+            id: start.executionId,
+            status: "cancelled",
+            triggerSource: start.triggerSource,
+            scheduledFor: start.scheduledFor,
+            terminalReason: disposition.reason,
+            message: disposition.message,
+          },
+          db
+        )
       } catch (error) {
         log.warn(`Could not settle the dropped start ${start.executionId}:`, {
           error: String(error),
@@ -4197,9 +4390,14 @@ class TaskSchedulerImpl {
       armedAtMs?: number
       payloadOverride?: Record<string, unknown>
       blockedBy: "overlap" | "concurrency"
+      home?: SchedulerDatabase
     }
   ): Promise<TaskExecution> {
     const { overlapPolicy, triggerSource, retryAttempt, blockedBy } = options
+    const db = options.home ?? schedulerDb.pinned()
+    if (!db.isActive()) {
+      throw SchedulerError.executionCancelled(task.name, "scheduler-stopped")
+    }
     // A start the buffer cannot take is reported under the reason it was held
     // for, so run history separates "this task was busy" from "the host was".
     const overflowReason: TaskExecutionTerminalReason =
@@ -4213,6 +4411,7 @@ class TaskSchedulerImpl {
       ...(options.armedAtMs !== undefined ? { armedAtMs: options.armedAtMs } : {}),
       executionId,
       ...(options.payloadOverride ? { payloadOverride: options.payloadOverride } : {}),
+      home: db,
     }
 
     if (overlapPolicy === "queue-one") {
@@ -4223,19 +4422,25 @@ class TaskSchedulerImpl {
       // without a record.
       this.queues.set(task.id, [queuedStart])
       for (const displaced of queue) {
+        const displacedDb = displaced.home ?? db
+        if (!displacedDb.isActive()) continue
         // The displaced start's placeholder id was handed to whoever asked for
         // it, so its skipped row reuses that id: the caller's id resolves to a
         // row that says what happened, rather than to nothing.
-        await this.createSkippedExecution(task, {
-          id: displaced.executionId,
-          triggerSource: displaced.triggerSource,
-          scheduledFor: displaced.scheduledFor,
-          terminalReason: "overlap-skipped",
-          message: "Skipped: displaced by a newer buffered start (queue-one)",
-        })
+        await this.createSkippedExecution(
+          task,
+          {
+            id: displaced.executionId,
+            triggerSource: displaced.triggerSource,
+            scheduledFor: displaced.scheduledFor,
+            terminalReason: "overlap-skipped",
+            message: "Skipped: displaced by a newer buffered start (queue-one)",
+          },
+          displacedDb
+        )
       }
       log.debug(`Task ${task.name} start buffered (queue-one, blocked by ${blockedBy})`)
-      return this.persistBufferedStart(task, executionId, queuedStart)
+      return this.persistBufferedStart(task, executionId, queuedStart, db)
     }
 
     const maxQueueSize = Math.max(
@@ -4244,14 +4449,18 @@ class TaskSchedulerImpl {
     )
     if (queue.length >= maxQueueSize) {
       log.warn(`Task ${task.name} start dropped: queue full (${maxQueueSize})`)
-      return this.createSkippedExecution(task, {
-        id: executionId,
-        triggerSource,
-        scheduledFor: options.scheduledFor,
-        terminalReason: overflowReason,
-        message: `Skipped: start buffer full (queue-all, max ${maxQueueSize})`,
-        retryAttempt,
-      })
+      return this.createSkippedExecution(
+        task,
+        {
+          id: executionId,
+          triggerSource,
+          scheduledFor: options.scheduledFor,
+          terminalReason: overflowReason,
+          message: `Skipped: start buffer full (queue-all, max ${maxQueueSize})`,
+          retryAttempt,
+        },
+        db
+      )
     }
 
     queue.push(queuedStart)
@@ -4259,7 +4468,7 @@ class TaskSchedulerImpl {
     log.debug(
       `Task ${task.name} start buffered (queue-all, ${queue.length} pending, blocked by ${blockedBy})`
     )
-    return this.persistBufferedStart(task, executionId, queuedStart)
+    return this.persistBufferedStart(task, executionId, queuedStart, db)
   }
 
   /**
@@ -4272,12 +4481,13 @@ class TaskSchedulerImpl {
   private async persistBufferedStart(
     task: ScheduledTask,
     executionId: string,
-    queued: QueuedStart
+    queued: QueuedStart,
+    db: SchedulerDatabase = schedulerDb
   ): Promise<TaskExecution> {
     const placeholder = this.createQueuedPlaceholderExecution(task, executionId, queued)
-    if (!queued.scheduledSlotClaimed) {
+    if (!queued.scheduledSlotClaimed && db.isActive()) {
       try {
-        await schedulerDb.recordBufferedStart(placeholder)
+        await db.recordBufferedStart(placeholder)
       } catch (error) {
         // The start still waits in memory; only its record is missing.
         log.warn(`Could not record the buffered start ${executionId} of ${task.name}:`, {
@@ -4347,16 +4557,21 @@ class TaskSchedulerImpl {
       const next = queue.shift()!
       if (queue.length === 0) this.queues.delete(taskId)
 
+      const db = next.home ?? schedulerDb.pinned()
+      if (!db.isActive()) continue
+
       // This start has left the buffer, so a pause, delete, expiry or stop that
       // lands during the row read below cannot drop it the way it drops the
       // starts still waiting. Both are compared after the read instead.
       const version = this.lifecycleVersion
       const epoch = this.queueEpochs.get(taskId) ?? 0
-      const latest = await schedulerDb.getTask(taskId).catch((err) => {
-        log.error(`Error loading task ${taskId} for its buffered start:`, err)
+      const latest = await db.getTask(taskId).catch((err) => {
+        if (!isSchedulerDatabaseMovedError(err)) {
+          log.error(`Error loading task ${taskId} for its buffered start:`, err)
+        }
         return undefined
       })
-      if (version !== this.lifecycleVersion) return
+      if (version !== this.lifecycleVersion || !db.isActive()) return
       if (epoch !== (this.queueEpochs.get(taskId) ?? 0)) {
         // Dropped with the rest of its buffer; settled the same way.
         void this.settleDroppedStarts(taskId, [next], this.queueDrops.get(taskId) ?? "deleted")
@@ -4373,13 +4588,17 @@ class TaskSchedulerImpl {
       if (this.isTaskRunning(taskId) || this.retryChains.has(taskId)) {
         const waiting = this.queues.get(taskId) ?? []
         if (resolveOverlapPolicy(latest.config) === "queue-one" && waiting.length > 0) {
-          await this.createSkippedExecution(latest, {
-            id: next.executionId,
-            triggerSource: next.triggerSource,
-            scheduledFor: next.scheduledFor,
-            terminalReason: "overlap-skipped",
-            message: "Skipped: displaced by a newer buffered start (queue-one)",
-          })
+          await this.createSkippedExecution(
+            latest,
+            {
+              id: next.executionId,
+              triggerSource: next.triggerSource,
+              scheduledFor: next.scheduledFor,
+              terminalReason: "overlap-skipped",
+              message: "Skipped: displaced by a newer buffered start (queue-one)",
+            },
+            db
+          )
         } else {
           this.queues.set(taskId, [next, ...waiting])
         }
@@ -4400,8 +4619,11 @@ class TaskSchedulerImpl {
         armedAtMs: next.armedAtMs,
         executionId: next.executionId,
         payloadOverride: next.payloadOverride,
+        home: db,
       }).catch((err) => {
-        log.error(`Error executing buffered start for task ${taskId}:`, err)
+        if (!isSchedulerDatabaseMovedError(err)) {
+          log.error(`Error executing buffered start for task ${taskId}:`, err)
+        }
       })
       return
     }
@@ -4743,9 +4965,10 @@ class TaskSchedulerImpl {
       terminalReason: string
       message: string
       retryAttempt?: number
-    }
+    },
+    db: SchedulerDatabase = schedulerDb
   ): Promise<TaskExecution> {
-    return this.createSettledExecution(task, { ...params, status: "skipped" })
+    return this.createSettledExecution(task, { ...params, status: "skipped" }, db)
   }
 
   /**
@@ -4765,7 +4988,8 @@ class TaskSchedulerImpl {
       terminalReason: string
       message: string
       retryAttempt?: number
-    }
+    },
+    db: SchedulerDatabase = schedulerDb
   ): Promise<TaskExecution> {
     const now = new Date()
     const skippedExecution: TaskExecution = {
@@ -4783,8 +5007,8 @@ class TaskSchedulerImpl {
       duration: 0,
       logs: [this.createLog("info", params.message)],
     }
-    await schedulerDb.createExecution(skippedExecution)
-    this.broadcastExecutionStatus(task, skippedExecution)
+    await db.createExecution(skippedExecution)
+    if (db.isActive()) this.broadcastExecutionStatus(task, skippedExecution)
     return skippedExecution
   }
 

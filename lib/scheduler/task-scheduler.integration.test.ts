@@ -1590,3 +1590,364 @@ describe("boot replay gate (ADR-0260 §4)", () => {
     expect(executor).toHaveBeenCalledTimes(2)
   })
 })
+
+describe("backfill account, epoch and lifecycle isolation (F01)", () => {
+  function backfillableTask(overrides: Partial<ScheduledTask> = {}): ScheduledTask {
+    const createdAt = new Date(Date.now() - 3 * 60 * 60_000)
+    return liveDraft({
+      id: "bf-scoped",
+      name: "Scoped Backfill Task",
+      trigger: { type: "interval", intervalMs: 30 * 60_000 },
+      payload: { marker: "account-A-secret" },
+      createdAt,
+      ...overrides,
+    })
+  }
+
+  function twoSlotRange(task: ScheduledTask) {
+    return {
+      start: new Date(task.createdAt.getTime() + 30 * 60_000),
+      end: new Date(task.createdAt.getTime() + 60 * 60_000),
+    }
+  }
+
+  async function unlockAccount(accountId: string): Promise<string> {
+    const { activateAccountDatabase, activeDatabaseName } = await import("@/lib/db/schema")
+    const { AccountContentCipher, activateAccountContentCipher } =
+      await import("@/lib/accounts/content-cipher")
+    activateAccountDatabase(accountId)
+    const dbName = activeDatabaseName()
+    activateAccountContentCipher(await AccountContentCipher.createForTesting(accountId, dbName))
+    return dbName
+  }
+
+  afterEach(async () => {
+    const { clearAccountDatabaseSelection } = await import("@/lib/db/schema")
+    const { lockAccountContentCipher } = await import("@/lib/accounts/content-cipher")
+    clearAccountDatabaseSelection()
+    lockAccountContentCipher()
+  })
+
+  it("stops remaining backfill slots when the scheduler stops and switches to another unlocked account (A -> B)", async () => {
+    const { clearAccountDatabaseSelection } = await import("@/lib/db/schema")
+    const { default: Dexie } = await import("dexie")
+
+    const dbA = await unlockAccount("backfill-acct-a")
+    const task = backfillableTask()
+    await schedulerDb.createTask(task)
+
+    const entered = latch()
+    const hold = latch()
+    const executor = jest.fn(async (runningTask: ScheduledTask) => {
+      if (executor.mock.calls.length === 1) {
+        entered.release()
+        await hold.promise
+      }
+      return { success: true, output: { from: runningTask.payload } }
+    })
+    registerTaskExecutor("test", executor)
+
+    const batch = scheduler.backfillTask(task.id, twoSlotRange(task))
+    await entered.promise
+
+    scheduler.stop()
+    const dbB = await unlockAccount("backfill-acct-b")
+    expect(dbB).not.toBe(dbA)
+    await schedulerDb.createTask(
+      backfillableTask({ id: "other-b-task", payload: { marker: "account-B" } })
+    )
+
+    hold.release()
+    const results = await batch
+    await settle(30)
+
+    expect(executor).toHaveBeenCalledTimes(1)
+    expect(results.length).toBeLessThanOrEqual(1)
+    expect(await schedulerDb.getTaskExecutions(task.id)).toEqual([])
+    const allBExecutions = await getDb().scheduledTaskRuns.toArray()
+    expect(allBExecutions).toEqual([])
+
+    clearAccountDatabaseSelection()
+    await Dexie.delete(dbA)
+    await Dexie.delete(dbB)
+  })
+
+  it("stops remaining backfill slots on account switch even without scheduler.stop()", async () => {
+    const { activateAccountDatabase, activeDatabaseName, clearAccountDatabaseSelection } =
+      await import("@/lib/db/schema")
+    const { default: Dexie } = await import("dexie")
+
+    const dbA = await unlockAccount("backfill-noswitch-stop-a")
+    const task = backfillableTask()
+    await schedulerDb.createTask(task)
+
+    const entered = latch()
+    const hold = latch()
+    const executor = jest.fn(async () => {
+      if (executor.mock.calls.length === 1) {
+        entered.release()
+        await hold.promise
+      }
+      return { success: true }
+    })
+    registerTaskExecutor("test", executor)
+
+    const batch = scheduler.backfillTask(task.id, twoSlotRange(task))
+    await entered.promise
+
+    activateAccountDatabase("backfill-noswitch-stop-b")
+    const dbB = activeDatabaseName()
+    hold.release()
+    await batch
+    await settle(30)
+
+    expect(executor).toHaveBeenCalledTimes(1)
+    expect(await Dexie.exists(dbB)).toBe(false)
+
+    clearAccountDatabaseSelection()
+    await Dexie.delete(dbA)
+    await Dexie.delete(dbB)
+  })
+
+  it("stops remaining backfill slots when account A locks and re-unlocks (epoch bump)", async () => {
+    const { activeDatabaseName, clearAccountDatabaseSelection } = await import("@/lib/db/schema")
+    const { lockAccountContentCipher } = await import("@/lib/accounts/content-cipher")
+    const { default: Dexie } = await import("dexie")
+
+    const dbA = await unlockAccount("backfill-reunlock-a")
+    const task = backfillableTask()
+    await schedulerDb.createTask(task)
+
+    const entered = latch()
+    const hold = latch()
+    const executor = jest.fn(async () => {
+      if (executor.mock.calls.length === 1) {
+        entered.release()
+        await hold.promise
+      }
+      return { success: true }
+    })
+    registerTaskExecutor("test", executor)
+
+    const batch = scheduler.backfillTask(task.id, twoSlotRange(task))
+    await entered.promise
+
+    // Lock A, then re-unlock the same account A before slot 1 settles.
+    clearAccountDatabaseSelection()
+    lockAccountContentCipher()
+    await unlockAccount("backfill-reunlock-a")
+    expect(activeDatabaseName()).toBe(dbA)
+
+    hold.release()
+    const results = await batch
+    await settle(30)
+
+    expect(executor).toHaveBeenCalledTimes(1)
+    expect(results.length).toBeLessThanOrEqual(1)
+
+    clearAccountDatabaseSelection()
+    await Dexie.delete(dbA)
+  })
+
+  it("stops remaining backfill slots when auto-paused after consecutive failures", async () => {
+    const task = backfillableTask({
+      id: "bf-autopause",
+      config: {
+        ...liveDraft().config,
+        maxRetries: 0,
+        pauseAfterConsecutiveFailures: 1,
+      },
+    })
+    await schedulerDb.createTask(task)
+    const executor = jest.fn(async () => ({ success: false, error: "boom" }))
+    registerTaskExecutor("test", executor)
+
+    const results = await scheduler.backfillTask(task.id, twoSlotRange(task))
+    expect(executor).toHaveBeenCalledTimes(1)
+    expect(results).toHaveLength(1)
+    expect(results[0].status).toBe("failed")
+    expect((await schedulerDb.getTask(task.id))?.status).toBe("paused")
+  })
+
+  it("stops remaining backfill slots when the task is deleted mid-batch", async () => {
+    const task = backfillableTask()
+    await schedulerDb.createTask(task)
+
+    const entered = latch()
+    const hold = latch()
+    const executor = jest.fn(async () => {
+      if (executor.mock.calls.length === 1) {
+        entered.release()
+        await hold.promise
+      }
+      return { success: true }
+    })
+    registerTaskExecutor("test", executor)
+
+    const batch = scheduler.backfillTask(task.id, twoSlotRange(task))
+    await entered.promise
+    await scheduler.deleteTask(task.id)
+    hold.release()
+
+    const results = await batch
+    expect(executor).toHaveBeenCalledTimes(1)
+    expect(results).toHaveLength(1)
+  })
+
+  it("stops remaining backfill slots when the task moves to another host mid-batch", async () => {
+    const task = backfillableTask()
+    await schedulerDb.createTask(task)
+
+    const entered = latch()
+    const hold = latch()
+    const executor = jest.fn(async () => {
+      if (executor.mock.calls.length === 1) {
+        entered.release()
+        await hold.promise
+      }
+      return { success: true }
+    })
+    registerTaskExecutor("test", executor)
+
+    const batch = scheduler.backfillTask(task.id, twoSlotRange(task))
+    await entered.promise
+    await scheduler.setTaskOwner(task.id, {
+      kind: "remote-host",
+      hostId: "brain-2",
+      hostLabel: "Always-on Brain",
+      remoteItemId: "remote-bf-1",
+      operationId: "op-bf-move-1",
+      movedAt: Date.now(),
+    })
+    hold.release()
+
+    const results = await batch
+    expect(executor).toHaveBeenCalledTimes(1)
+    expect(results).toHaveLength(1)
+  })
+
+  it("stops an active task's backfill when paused mid-batch, while still allowing explicit backfill of an already-paused task", async () => {
+    const activeTask = backfillableTask({ id: "bf-pause-mid", status: "active" })
+    await schedulerDb.createTask(activeTask)
+
+    const entered = latch()
+    const hold = latch()
+    const executor = jest.fn(async () => {
+      if (executor.mock.calls.length === 1) {
+        entered.release()
+        await hold.promise
+      }
+      return { success: true }
+    })
+    registerTaskExecutor("test", executor)
+
+    const batch = scheduler.backfillTask(activeTask.id, twoSlotRange(activeTask))
+    await entered.promise
+    await scheduler.pauseTask(activeTask.id)
+    hold.release()
+
+    const partial = await batch
+    expect(executor).toHaveBeenCalledTimes(1)
+    expect(partial).toHaveLength(1)
+
+    // Explicit backfill on an already-paused task runs all slots in range.
+    executor.mockClear()
+    const pausedTask = backfillableTask({ id: "bf-already-paused", status: "paused" })
+    await schedulerDb.createTask(pausedTask)
+    const pausedRuns = await scheduler.backfillTask(pausedTask.id, twoSlotRange(pausedTask))
+    expect(executor).toHaveBeenCalledTimes(2)
+    expect(pausedRuns).toHaveLength(2)
+    expect(pausedRuns.every((run) => run.status === "completed")).toBe(true)
+  })
+
+  it("stops backfill once maxRuns quota is reached", async () => {
+    const task = backfillableTask({
+      id: "bf-quota",
+      config: {
+        ...liveDraft().config,
+        maxRuns: 1,
+      },
+    })
+    await schedulerDb.createTask(task)
+    const executor = jest.fn(async () => ({ success: true }))
+    registerTaskExecutor("test", executor)
+
+    const results = await scheduler.backfillTask(task.id, twoSlotRange(task))
+    expect(executor).toHaveBeenCalledTimes(1)
+    expect(results).toHaveLength(1)
+    expect((await schedulerDb.getTask(task.id))?.status).toBe("expired")
+  })
+
+  it("stops before slot 2 when an account switch happens right after slot 1 finishes", async () => {
+    const { clearAccountDatabaseSelection } = await import("@/lib/db/schema")
+    const { default: Dexie } = await import("dexie")
+
+    const dbA = await unlockAccount("backfill-after-slot1-a")
+    const task = backfillableTask({ id: "bf-after-slot1" })
+    await schedulerDb.createTask(task)
+
+    let dbB = ""
+    const executor = jest.fn(async () => ({ success: true }))
+    registerTaskExecutor("test", executor)
+
+    // Switch account inside the first slot's completion hook, after slot 1 settled.
+    const realGetTask = SchedulerDatabase.prototype.getTask
+    let getCount = 0
+    const spy = jest
+      .spyOn(SchedulerDatabase.prototype, "getTask")
+      .mockImplementation(async function (this: SchedulerDatabase, id: string) {
+        getCount += 1
+        if (id === task.id && getCount === 2) {
+          dbB = await unlockAccount("backfill-after-slot1-b")
+        }
+        return realGetTask.call(this, id)
+      })
+    try {
+      const results = await scheduler.backfillTask(task.id, twoSlotRange(task))
+      expect(executor).toHaveBeenCalledTimes(1)
+      expect(results).toHaveLength(1)
+      expect(results[0].status).toBe("completed")
+      expect(await getDb().scheduledTaskRuns.toArray()).toEqual([])
+    } finally {
+      spy.mockRestore()
+      clearAccountDatabaseSelection()
+      await Dexie.delete(dbA)
+      if (dbB) await Dexie.delete(dbB)
+    }
+  })
+
+  it("governs concurrent backfill batches through the task overlap policy without cross-account leakage", async () => {
+    const task = backfillableTask({
+      id: "bf-concurrent",
+      config: { ...liveDraft().config, overlapPolicy: "skip" },
+    })
+    await schedulerDb.createTask(task)
+
+    const entered = latch()
+    const hold = latch()
+    const executor = jest.fn(async () => {
+      if (executor.mock.calls.length === 1) {
+        entered.release()
+        await hold.promise
+      }
+      return { success: true }
+    })
+    registerTaskExecutor("test", executor)
+
+    const range = {
+      start: new Date(task.createdAt.getTime() + 30 * 60_000),
+      end: new Date(task.createdAt.getTime() + 30 * 60_000),
+    }
+    const first = scheduler.backfillTask(task.id, range)
+    await entered.promise
+    const second = await scheduler.backfillTask(task.id, range)
+    hold.release()
+    const firstResults = await first
+
+    expect(firstResults).toHaveLength(1)
+    expect(firstResults[0].status).toBe("completed")
+    expect(second).toHaveLength(1)
+    expect(second[0]).toMatchObject({ status: "skipped", terminalReason: "overlap-skipped" })
+    expect(executor).toHaveBeenCalledTimes(1)
+  })
+})
