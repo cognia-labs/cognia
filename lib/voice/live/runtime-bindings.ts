@@ -30,6 +30,11 @@ import { prepareOwnerHistory } from "@/lib/execution/personal-visibility"
 
 import type { RealtimeToolPolicy } from "./approval"
 import { buildLiveVoiceContextResult, type LiveVoiceContextLimits } from "./context"
+import {
+  VOICE_DELEGATION_TOOL_DEFINITION,
+  VOICE_DELEGATION_TOOL_NAME,
+  type LiveVoiceDelegationRecord,
+} from "./delegation"
 import { mapRealtimeTools, type DroppedTool, type PluginToolEntry } from "./tools"
 import type { RealtimeToolExecutionRequest, RealtimeToolExecutionResult } from "./tool-runtime"
 import { findDeclaredModuleTool, moduleToolNamesWhere } from "@/lib/modules/tool-declarations"
@@ -60,6 +65,16 @@ export interface BuildLiveVoiceRuntimeOptions {
   /** App-level fallback permission mode when the session specifies none (AV10). */
   defaultPermissionMode?: PermissionMode | null
   limits: LiveVoiceContextLimits
+  /**
+   * Optional durable voice delegation handler (PG2). When provided on a
+   * tool-capable session, advertises the built-in `delegate_to_assistant` tool
+   * so the voice model can hand off complex tasks to the bound chat agent.
+   */
+  onDelegate?(request: {
+    task: string
+    callId: string
+    signal?: AbortSignal
+  }): Promise<LiveVoiceDelegationRecord>
   deps?: Partial<LiveVoiceRuntimeDeps>
 }
 
@@ -160,85 +175,140 @@ export async function buildLiveVoiceRuntimeBindings(
   // A provider whose tool support is dormant gets none, and without a chat
   // session there is nowhere to attribute an approval card to.
   if (options.supportsTools && options.sessionId) {
+    let mappedTools: RealtimeToolDefinition[] = []
+    let mappedToolMeta: Record<
+      string,
+      { access?: string; pathParams?: readonly string[]; requiresApproval?: boolean }
+    > = {}
     try {
       const manifest = await deps.buildPluginToolsManifest()
       const cancellable = manifest.filter(liveVoiceToolIsCancellable)
       const mapping = mapRealtimeTools(cancellable)
       bindings.droppedTools = mapping.dropped
-      if (mapping.tools.length > 0) {
-        let sessionMeta: LiveVoiceSessionMetadata | undefined
-        const shouldReadSession =
-          (options.policy.permissionMode == null || !options.policy.cwd) &&
-          (options.deps?.getSession !== undefined || options.deps === undefined)
-        if (shouldReadSession && deps.getSession) {
-          try {
-            sessionMeta = await deps.getSession(options.sessionId)
-          } catch {
-            // Session lookup unavailable — continue with explicit policy fields.
-          }
-        }
+      mappedTools = mapping.tools
+      mappedToolMeta = mapping.toolMeta ?? {}
+    } catch {
+      // Plugin store unavailable — carry on without plugin tools, and say so.
+      bindings.toolsUnavailable = true
+    }
 
-        const toolAccess: Record<string, string> = { ...(options.policy.toolAccess ?? {}) }
-        const toolPathParams: Record<string, readonly string[]> = {
-          ...(options.policy.toolPathParams ?? {}),
-        }
-        const requiresPerCallTools = new Set<string>(options.policy.requiresPerCallTools ?? [])
-        let hasToolMeta = false
+    const advertisedTools = [...mappedTools]
+    if (
+      options.onDelegate &&
+      !advertisedTools.some((tool) => tool.name === VOICE_DELEGATION_TOOL_NAME)
+    ) {
+      advertisedTools.push(VOICE_DELEGATION_TOOL_DEFINITION)
+    }
 
-        for (const tool of mapping.tools) {
-          const meta = mapping.toolMeta?.[tool.name]
-          const declared = findDeclaredModuleTool(tool.name)?.declaration
-          const access = meta?.access ?? declared?.effect
-          if (access && !(tool.name in toolAccess)) {
-            toolAccess[tool.name] = access
-            hasToolMeta = true
-          }
-          if (meta?.pathParams?.length && !(tool.name in toolPathParams)) {
-            toolPathParams[tool.name] = meta.pathParams
-            hasToolMeta = true
-          }
-          if (
-            (meta?.requiresApproval === true || declared?.consent === "per-call") &&
-            !requiresPerCallTools.has(tool.name)
-          ) {
-            requiresPerCallTools.add(tool.name)
-            hasToolMeta = true
-          }
-        }
-
-        const resolvedPermissionMode =
-          options.policy.permissionMode ??
-          sessionMeta?.permissionMode ??
-          options.defaultPermissionMode
-        const resolvedCwd = options.policy.cwd ?? sessionMeta?.workingDir
-        const needsPolicyEnrichment =
-          hasToolMeta ||
-          (resolvedPermissionMode != null &&
-            resolvedPermissionMode !== options.policy.permissionMode) ||
-          (resolvedCwd !== undefined && resolvedCwd !== options.policy.cwd)
-
-        const resolvedPolicy: RealtimeToolPolicy = needsPolicyEnrichment
-          ? {
-              ...options.policy,
-              ...(resolvedPermissionMode != null ? { permissionMode: resolvedPermissionMode } : {}),
-              ...(resolvedCwd !== undefined ? { cwd: resolvedCwd } : {}),
-              ...(Object.keys(toolAccess).length > 0 ? { toolAccess } : {}),
-              ...(Object.keys(toolPathParams).length > 0 ? { toolPathParams } : {}),
-              ...(requiresPerCallTools.size > 0 ? { requiresPerCallTools } : {}),
-            }
-          : options.policy
-
-        bindings.tools = mapping.tools
-        bindings.toolExecution = {
-          sessionId: options.sessionId,
-          policy: resolvedPolicy,
-          allowedToolNames: new Set(mapping.tools.map((tool) => tool.name)),
-          execute: deps.executeTool,
+    if (advertisedTools.length > 0) {
+      let sessionMeta: LiveVoiceSessionMetadata | undefined
+      const shouldReadSession =
+        (options.policy.permissionMode == null || !options.policy.cwd) &&
+        (options.deps?.getSession !== undefined || options.deps === undefined)
+      if (shouldReadSession && deps.getSession) {
+        try {
+          sessionMeta = await deps.getSession(options.sessionId)
+        } catch {
+          // Session lookup unavailable — continue with explicit policy fields.
         }
       }
-    } catch {
-      // Plugin store unavailable — carry on without tools, and say so.
-      bindings.toolsUnavailable = true
+
+      const toolAccess: Record<string, string> = { ...(options.policy.toolAccess ?? {}) }
+      const toolPathParams: Record<string, readonly string[]> = {
+        ...(options.policy.toolPathParams ?? {}),
+      }
+      const requiresPerCallTools = new Set<string>(options.policy.requiresPerCallTools ?? [])
+      let hasToolMeta = false
+
+      if (options.onDelegate && !(VOICE_DELEGATION_TOOL_NAME in toolAccess)) {
+        toolAccess[VOICE_DELEGATION_TOOL_NAME] = "write"
+        hasToolMeta = true
+      }
+
+      for (const tool of mappedTools) {
+        const meta = mappedToolMeta[tool.name]
+        const declared = findDeclaredModuleTool(tool.name)?.declaration
+        const access = meta?.access ?? declared?.effect
+        if (access && !(tool.name in toolAccess)) {
+          toolAccess[tool.name] = access
+          hasToolMeta = true
+        }
+        if (meta?.pathParams?.length && !(tool.name in toolPathParams)) {
+          toolPathParams[tool.name] = meta.pathParams
+          hasToolMeta = true
+        }
+        if (
+          (meta?.requiresApproval === true || declared?.consent === "per-call") &&
+          !requiresPerCallTools.has(tool.name)
+        ) {
+          requiresPerCallTools.add(tool.name)
+          hasToolMeta = true
+        }
+      }
+
+      const resolvedPermissionMode =
+        options.policy.permissionMode ??
+        sessionMeta?.permissionMode ??
+        options.defaultPermissionMode
+      const resolvedCwd = options.policy.cwd ?? sessionMeta?.workingDir
+      const needsPolicyEnrichment =
+        hasToolMeta ||
+        (resolvedPermissionMode != null &&
+          resolvedPermissionMode !== options.policy.permissionMode) ||
+        (resolvedCwd !== undefined && resolvedCwd !== options.policy.cwd)
+
+      const resolvedPolicy: RealtimeToolPolicy = needsPolicyEnrichment
+        ? {
+            ...options.policy,
+            ...(resolvedPermissionMode != null ? { permissionMode: resolvedPermissionMode } : {}),
+            ...(resolvedCwd !== undefined ? { cwd: resolvedCwd } : {}),
+            ...(Object.keys(toolAccess).length > 0 ? { toolAccess } : {}),
+            ...(Object.keys(toolPathParams).length > 0 ? { toolPathParams } : {}),
+            ...(requiresPerCallTools.size > 0 ? { requiresPerCallTools } : {}),
+          }
+        : options.policy
+
+      const onDelegate = options.onDelegate
+      const execute = onDelegate
+        ? async (request: RealtimeToolExecutionRequest): Promise<RealtimeToolExecutionResult> => {
+            if (request.name === VOICE_DELEGATION_TOOL_NAME) {
+              const task = typeof request.args.task === "string" ? request.args.task.trim() : ""
+              if (!task) {
+                return { error: "delegate_to_assistant requires a non-empty task description" }
+              }
+              try {
+                const record = await onDelegate({
+                  task,
+                  callId: request.callId,
+                  signal: request.signal,
+                })
+                return {
+                  result: {
+                    runId: record.runId,
+                    sessionId: record.sessionId,
+                    status: record.status,
+                    created: record.created,
+                    deduplicated: !record.created,
+                    dispatchedToChat: record.dispatchedToChat,
+                  },
+                }
+              } catch (cause) {
+                return {
+                  error: cause instanceof Error ? cause.message : String(cause),
+                }
+              }
+            }
+            return deps.executeTool(request)
+          }
+        : deps.executeTool
+
+      bindings.tools = advertisedTools
+      bindings.toolExecution = {
+        sessionId: options.sessionId,
+        policy: resolvedPolicy,
+        allowedToolNames: new Set(advertisedTools.map((tool) => tool.name)),
+        execute,
+      }
     }
   }
 

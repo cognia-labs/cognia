@@ -7,10 +7,17 @@ import {
   AudioLinesIcon,
   AudioWaveformIcon,
   CornerDownLeftIcon,
+  HandIcon,
+  ImageIcon,
+  ListChecksIcon,
   MicIcon,
   MicOffIcon,
   PhoneOffIcon,
+  PlayIcon,
+  QuoteIcon,
   RefreshCwIcon,
+  SendIcon,
+  XIcon,
 } from "lucide-react"
 import { toast } from "sonner"
 import {
@@ -24,6 +31,7 @@ import {
   MicSelectorValue,
 } from "@/components/ai-elements/mic-selector"
 import { Persona, type PersonaState } from "@/components/ai-elements/persona"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -32,6 +40,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
+import { Input } from "@/components/ui/input"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useLiveVoiceInputLevel, useLiveVoiceState } from "@/hooks/voice/use-live-voice"
@@ -39,6 +49,19 @@ import { acquireLiveVoiceFocus } from "@/lib/runtime/audio-focus"
 import { captureDatabaseScope, type DatabaseScopeSnapshot } from "@/lib/db/schema"
 import { createLiveVoiceController, type LiveVoiceController } from "@/lib/voice/live/controller"
 import { preflightMicrophone, type MediaStreamLike } from "@/lib/voice/live/capture"
+import {
+  cancelVoiceDelegation,
+  listSessionVoiceDelegations,
+  submitVoiceDelegation,
+  type LiveVoiceDelegationRecord,
+} from "@/lib/voice/live/delegation"
+import {
+  composeLiveVoiceMixedPrompt,
+  loadQuotableSessionMessages,
+  prepareLiveVoiceImageAttachment,
+  type LiveVoiceMixedImageAttachment,
+  type LiveVoiceQuotableMessage,
+} from "@/lib/voice/live/mixed-input"
 import {
   LiveVoiceUnavailableError,
   explainLiveVoiceUnavailability,
@@ -60,6 +83,14 @@ import {
   type LiveVoiceErrorInfo,
   type LiveVoiceTurn,
 } from "@/lib/voice/live/reducer"
+import {
+  loadLiveVoiceTurnControlPrefs,
+  saveLiveVoiceTurnControlPrefs,
+  type LiveVoiceInterruptionMode,
+  type LiveVoiceTurnMode,
+} from "@/lib/voice/live/turn-control"
+import type { LiveVoiceProviderId } from "@/lib/voice/live/types"
+import { recordLiveVoiceUsageLedger, type LiveVoiceTransparencyInfo } from "@/lib/voice/live/usage"
 import { DEFAULT_LIVE_VOICE_SETTINGS } from "@cognia/agent-config-types"
 import { useChatStore } from "@/stores/chat/chat-store"
 import { ensureSpeechProviderKeys, useSpeechProviderKeys } from "@/lib/speech/provider-keys"
@@ -112,6 +143,24 @@ const ERROR_MESSAGE_KEYS: Record<LiveVoiceErrorCode, string> = {
   network: "errors.codes.network",
   "session-expired": "errors.codes.sessionExpired",
   "provider-error": "errors.codes.provider",
+}
+
+const DELEGATION_STATUS_KEYS: Record<LiveVoiceDelegationRecord["status"], string> = {
+  running: "delegation.statusRunning",
+  queued: "delegation.statusRunning",
+  waiting: "delegation.statusWaiting",
+  paused: "delegation.statusWaiting",
+  recovery_required: "delegation.statusWaiting",
+  completed: "delegation.statusCompleted",
+  cancelled: "delegation.statusCancelled",
+  failed: "delegation.statusFailed",
+}
+
+const INTERRUPTION_MODES: readonly LiveVoiceInterruptionMode[] = ["immediate", "confirm", "off"]
+
+function shortRunId(runId: string): string {
+  const tail = runId.split(":").pop() ?? runId
+  return tail.length > 10 ? tail.slice(-10) : tail
 }
 
 const LIVE_VOICE_START_CANCELLED = Symbol("live-voice-start-cancelled")
@@ -172,6 +221,21 @@ export function LiveVoiceDialog({
   /** A transcript write failed; cleared once all pending turns are persisted. */
   const [saveFailed, setSaveFailed] = useState(false)
   const [callSessionId, setCallSessionId] = useState<string | null>(null)
+  /** Active call transparency, capability, and fallback disclosure (PG4). */
+  const [transparency, setTransparency] = useState<LiveVoiceTransparencyInfo | null>(null)
+  /** Turn-taking and adaptive interruption controls persisted across calls (PG3). */
+  const [turnPrefs, setTurnPrefs] = useState(() => loadLiveVoiceTurnControlPrefs())
+  /** Mid-call mixed input state (PG1). */
+  const [mixedText, setMixedText] = useState("")
+  const [attachedImage, setAttachedImage] = useState<LiveVoiceMixedImageAttachment | null>(null)
+  const [quotedMessage, setQuotedMessage] = useState<LiveVoiceQuotableMessage | null>(null)
+  const [quotePickerOpen, setQuotePickerOpen] = useState(false)
+  const [quotableMessages, setQuotableMessages] = useState<LiveVoiceQuotableMessage[]>([])
+  /** Durable delegations linked to the bound chat session (PG2). */
+  const [delegations, setDelegations] = useState<LiveVoiceDelegationRecord[]>([])
+  const [delegating, setDelegating] = useState(false)
+  const imageInputRef = useRef<HTMLInputElement | null>(null)
+  const activeCallIdRef = useRef<string | null>(null)
   const controllerRef = useRef<LiveVoiceController | null>(null)
   const persisterRef = useRef<LiveVoiceTurnPersister | null>(null)
   const preflightStreamRef = useRef<MediaStreamLike | null>(null)
@@ -438,7 +502,14 @@ export function LiveVoiceDialog({
     setStartFailure(null)
     setStartError(null)
     setDegradation(null)
+    setTransparency(null)
+    setMixedText("")
+    setAttachedImage(null)
+    setQuotedMessage(null)
+    setQuotePickerOpen(false)
+    setQuotableMessages([])
     setSaveFailed(false)
+    activeCallIdRef.current = null
     setOpen(false)
   }, [archiveBlankChatAfterCall, flushAfterCall, stopPreflightStream])
 
@@ -464,6 +535,69 @@ export function LiveVoiceDialog({
     []
   )
 
+  const upsertDelegationRecord = useCallback((record: LiveVoiceDelegationRecord) => {
+    setDelegations((prev) => {
+      const idx = prev.findIndex((item) => item.runId === record.runId)
+      if (idx < 0) return [record, ...prev]
+      const copy = [...prev]
+      copy[idx] = record
+      return copy
+    })
+  }, [])
+
+  const ensureDelegationSession = useCallback(async (): Promise<string | undefined> => {
+    if (callSessionIdRef.current) return callSessionIdRef.current
+    const { createSession } = await import("@/lib/db/sessions")
+    const created = await createSession()
+    callSessionIdRef.current = created.id
+    setCallSessionId(created.id)
+    const store = useChatStore.getState()
+    if (store.activeSessionId == null && typeof store.setActiveSession === "function") {
+      store.setActiveSession(created.id)
+    }
+    return created.id
+  }, [])
+
+  // Load existing durable delegations for the bound session when the dialog opens (PG2).
+  useEffect(() => {
+    if (!open || !callSessionId) return
+    let cancelled = false
+    void listSessionVoiceDelegations(callSessionId)
+      .then((rows) => {
+        if (!cancelled) setDelegations(rows)
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [open, callSessionId])
+
+  // Space-bar shortcut for push-to-talk when focus is not inside an editable field (PG3).
+  useEffect(() => {
+    if (!open || !controller || turnPrefs.turnMode !== "push-to-talk") return
+    const isEditableTarget = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLElement)) return false
+      const tag = target.tagName
+      return tag === "INPUT" || tag === "TEXTAREA" || target.isContentEditable
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.code !== "Space" || event.repeat || isEditableTarget(event.target)) return
+      event.preventDefault()
+      controllerRef.current?.beginPushToTalk?.()
+    }
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.code !== "Space" || isEditableTarget(event.target)) return
+      event.preventDefault()
+      controllerRef.current?.endPushToTalk?.()
+    }
+    window.addEventListener("keydown", onKeyDown)
+    window.addEventListener("keyup", onKeyUp)
+    return () => {
+      window.removeEventListener("keydown", onKeyDown)
+      window.removeEventListener("keyup", onKeyUp)
+    }
+  }, [open, controller, turnPrefs.turnMode])
+
   const startSession = useCallback(async () => {
     if (triggerDisabled || controllerRef.current || startingRef.current) return
     const generation = ++startGenerationRef.current
@@ -473,6 +607,8 @@ export function LiveVoiceDialog({
     startingRef.current = true
     const boundCallSessionId = sessionId ?? null
     const callScope = captureDatabaseScope()
+    const callId = crypto.randomUUID()
+    activeCallIdRef.current = callId
     callSessionIdRef.current = boundCallSessionId
     callMetaRef.current = null
     latestToolRecordsRef.current = []
@@ -483,6 +619,7 @@ export function LiveVoiceDialog({
     setStartError(null)
     setPersonaFailed(false)
     setDegradation(null)
+    setTransparency(null)
     setSaveFailed(false)
 
     // Claim audio/microphone focus for the entire call lifecycle (BV05, BV06).
@@ -533,16 +670,31 @@ export function LiveVoiceDialog({
             liveVoiceSettings?.historyCharacterLimit ??
             DEFAULT_LIVE_VOICE_SETTINGS.historyCharacterLimit,
         },
+        onDelegate: async ({ task }) => {
+          const record = await submitVoiceDelegation({
+            sessionId: callSessionIdRef.current ?? undefined,
+            callId,
+            task,
+            ensureSession: ensureDelegationSession,
+          })
+          upsertDelegationRecord(record)
+          toast.success(
+            t(record.created ? "delegation.delegatedToast" : "delegation.deduplicatedToast", {
+              runId: shortRunId(record.runId),
+            })
+          )
+          return record
+        },
       })
       assertStartActive()
 
       let resolved: Awaited<ReturnType<typeof resolveLiveVoiceSession>> | null = null
       let connectedCandidate: (typeof candidates)[number] | null = null
+      let connectedToolCount = 0
+      const skippedProviders: LiveVoiceProviderId[] = []
+      const skippedReasons: string[] = []
       let lastError: unknown
       let lastErrorStage: "capture" | "provider" = "provider"
-      // One id per call: turn ids restart on every call (and every reconnect),
-      // so the archived rows are keyed by call as well.
-      const callId = crypto.randomUUID()
       for (const [candidateIndex, candidate] of candidates.entries()) {
         let microphoneOpened = false
         let candidatePersister: LiveVoiceTurnPersister | null = null
@@ -565,6 +717,7 @@ export function LiveVoiceDialog({
             instructions: liveVoiceSettings?.instructions,
             tools: candidateTools,
             apiKeys,
+            turnMode: turnPrefs.turnMode,
           })
           assertStartActive()
           const initial = resolved
@@ -598,6 +751,8 @@ export function LiveVoiceDialog({
             sessionConfig: initial.sessionConfig,
             deviceId: microphoneId,
             initialStream: preflightStream,
+            turnMode: turnPrefs.turnMode,
+            interruptionMode: turnPrefs.interruptionMode,
             connectTimeoutMs:
               liveVoiceSettings?.connectTimeoutMs ?? DEFAULT_LIVE_VOICE_SETTINGS.connectTimeoutMs,
             contextLimits: {
@@ -610,6 +765,16 @@ export function LiveVoiceDialog({
             tools: candidateTools,
             toolExecution: candidateToolExecution,
             contextTranscript: bindings.contextTranscript,
+            onUsage: ({ operationKey, usage }) => {
+              void recordLiveVoiceUsageLedger({
+                callId,
+                operationKey,
+                sessionId: callSessionIdRef.current ?? undefined,
+                provider: initial.session.provider,
+                model: initial.session.modelOrResource,
+                usage,
+              })
+            },
             onToolRecord: () => {
               const tools = [...controllerInstance.getToolRecords()]
               latestToolRecordsRef.current = tools
@@ -626,6 +791,7 @@ export function LiveVoiceDialog({
                 tools: candidateTools,
                 apiKeys,
                 resumptionHandle,
+                turnMode: turnPrefs.turnMode,
               })
               return {
                 session: refreshed.session,
@@ -651,9 +817,12 @@ export function LiveVoiceDialog({
           appliedMicIdRef.current = microphoneId
           setActiveMicId(microphoneId)
           setMicrophoneReady(true)
-          await controllerInstance.waitUntilFirstAudioFrame()
-          assertStartActive()
+          if (turnPrefs.turnMode !== "push-to-talk") {
+            await controllerInstance.waitUntilFirstAudioFrame()
+            assertStartActive()
+          }
           connectedCandidate = candidate
+          connectedToolCount = candidateTools?.length ?? 0
           break
         } catch (error) {
           if (generation !== startGenerationRef.current) throw LIVE_VOICE_START_CANCELLED
@@ -661,6 +830,8 @@ export function LiveVoiceDialog({
           const err = error instanceof Error ? error : new Error(String(error))
           const errorInfo = classifyLiveVoiceError(err, { stage: candidateStage })
           lastErrorStage = candidateStage
+          skippedProviders.push(candidate.deployment.provider)
+          skippedReasons.push(errorInfo.code)
           if (controllerRef.current === next) controllerRef.current = null
           await next?.stop()
           // Re-verify generation after async teardown so a late failure from a
@@ -694,6 +865,20 @@ export function LiveVoiceDialog({
         failureStage = lastErrorStage
         throw lastError ?? new Error("No live voice provider connected")
       }
+
+      setTransparency({
+        provider: resolved.session.provider,
+        modelOrResource: resolved.session.modelOrResource,
+        region: resolved.session.region,
+        transport: resolved.session.capabilities.transport,
+        supportsTools: resolved.session.capabilities.supportsTools,
+        supportsContextSeed: resolved.session.capabilities.supportsContextSeed !== false,
+        supportsTextInput: resolved.session.capabilities.supportsTextInput !== false,
+        toolCount: connectedToolCount,
+        ...(skippedProviders.length > 0
+          ? { fallback: { fromProviders: skippedProviders, reasons: skippedReasons } }
+          : {}),
+      })
 
       // Tool degradation only matters for a provider that could have used them.
       const toolsMatter = connectedCandidate.capabilities.supportsTools
@@ -754,6 +939,10 @@ export function LiveVoiceDialog({
     sessionPermissionMode,
     defaultPermissionMode,
     hasCredential,
+    turnPrefs.turnMode,
+    turnPrefs.interruptionMode,
+    ensureDelegationSession,
+    upsertDelegationRecord,
     stopPreflightStream,
     t,
     trackSave,
@@ -829,6 +1018,123 @@ export function LiveVoiceDialog({
     [changeMicrophone]
   )
 
+  const updateTurnMode = useCallback((nextMode: LiveVoiceTurnMode) => {
+    setTurnPrefs((prev) => {
+      const updated = { ...prev, turnMode: nextMode }
+      saveLiveVoiceTurnControlPrefs(updated)
+      return updated
+    })
+    controllerRef.current?.setTurnMode?.(nextMode)
+  }, [])
+
+  const updateInterruptionMode = useCallback((nextMode: LiveVoiceInterruptionMode) => {
+    setTurnPrefs((prev) => {
+      const updated = { ...prev, interruptionMode: nextMode }
+      saveLiveVoiceTurnControlPrefs(updated)
+      return updated
+    })
+    controllerRef.current?.setInterruptionMode?.(nextMode)
+  }, [])
+
+  const openQuotePicker = useCallback((nextOpen: boolean) => {
+    setQuotePickerOpen(nextOpen)
+    if (!nextOpen) return
+    const targetSessionId = callSessionIdRef.current
+    if (!targetSessionId) {
+      setQuotableMessages([])
+      return
+    }
+    void loadQuotableSessionMessages(targetSessionId)
+      .then((items) => setQuotableMessages(items))
+      .catch(() => setQuotableMessages([]))
+  }, [])
+
+  const handleAttachImage = useCallback(async (file: File | undefined) => {
+    if (!file) return
+    const prepared = await prepareLiveVoiceImageAttachment(file)
+    setAttachedImage(prepared)
+  }, [])
+
+  const sendMixedInput = useCallback(() => {
+    const active = controllerRef.current
+    if (!active) return
+    const prompt = composeLiveVoiceMixedPrompt({
+      text: mixedText,
+      quote: quotedMessage,
+      image: attachedImage,
+    })
+    if (!prompt) return
+    const sent = active.sendTextMessage?.(prompt)
+    if (sent) {
+      setMixedText("")
+      setAttachedImage(null)
+      setQuotedMessage(null)
+    }
+  }, [attachedImage, mixedText, quotedMessage])
+
+  const delegateFromDialog = useCallback(async () => {
+    if (delegating) return
+    const composed =
+      composeLiveVoiceMixedPrompt({
+        text: mixedText,
+        quote: quotedMessage,
+        image: attachedImage,
+      }) ??
+      [...state.turns]
+        .reverse()
+        .find((turn) => turn.role === "user")
+        ?.text?.trim()
+    if (!composed) return
+
+    setDelegating(true)
+    try {
+      const callId = activeCallIdRef.current ?? crypto.randomUUID()
+      const record = await submitVoiceDelegation({
+        sessionId: callSessionIdRef.current ?? undefined,
+        callId,
+        task: composed,
+        ...(attachedImage?.file ? { files: [attachedImage.file] } : {}),
+        ensureSession: ensureDelegationSession,
+      })
+      upsertDelegationRecord(record)
+      setMixedText("")
+      setAttachedImage(null)
+      setQuotedMessage(null)
+      toast.success(
+        t(record.created ? "delegation.delegatedToast" : "delegation.deduplicatedToast", {
+          runId: shortRunId(record.runId),
+        })
+      )
+    } catch {
+      toast.error(t("delegation.delegateFailed"))
+    } finally {
+      setDelegating(false)
+    }
+  }, [
+    attachedImage,
+    delegating,
+    ensureDelegationSession,
+    mixedText,
+    quotedMessage,
+    state.turns,
+    t,
+    upsertDelegationRecord,
+  ])
+
+  const handleCancelDelegation = useCallback(
+    async (runId: string) => {
+      try {
+        await cancelVoiceDelegation(runId)
+        setDelegations((prev) =>
+          prev.map((item) => (item.runId === runId ? { ...item, status: "cancelled" } : item))
+        )
+      } catch {
+        toast.error(t("delegation.cancelFailed"))
+      }
+    },
+    [t]
+  )
+
   const onOpenChange = useCallback(
     (next: boolean) => {
       if (!next) endSession()
@@ -840,6 +1146,21 @@ export function LiveVoiceDialog({
   const phase = startFailure || startError ? "error" : state.phase
   const canInsertToDraft = Boolean(onUserTranscript) && (sessionId ?? null) === callSessionId
   const showContextTruncated = Boolean(degradation?.contextTruncated || state.contextTruncated)
+  const effectiveTurnMode = state.turnMode ?? turnPrefs.turnMode
+  const effectiveInterruptionMode = state.interruptionMode ?? turnPrefs.interruptionMode
+  const canSendMixedText = Boolean(
+    controller &&
+    phase !== "connecting" &&
+    transparency?.supportsTextInput !== false &&
+    (mixedText.trim() || quotedMessage || attachedImage)
+  )
+  const canDelegate = Boolean(
+    !delegating &&
+    (mixedText.trim() ||
+      quotedMessage ||
+      attachedImage ||
+      state.turns.some((turn) => turn.role === "user"))
+  )
 
   if (!liveVoiceSettings?.enabled) return null
 
@@ -869,17 +1190,104 @@ export function LiveVoiceDialog({
       </Tooltip>
 
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="overflow-hidden p-0 sm:max-w-md">
+        <DialogContent className="overflow-hidden p-0 sm:max-w-lg">
           <DialogHeader className="border-b px-5 py-4">
             <DialogTitle className="flex items-center gap-2">
               <AudioWaveformIcon className="size-5 text-primary" />
               {t("title")}
             </DialogTitle>
             <DialogDescription>{t("description")}</DialogDescription>
+            {transparency && (
+              <div
+                className="flex flex-wrap items-center gap-1.5 pt-1"
+                data-testid="live-voice-transparency"
+              >
+                <Badge className="text-[10px]" variant="secondary">
+                  {t("transparency.providerModel", {
+                    provider: transparency.provider,
+                    model: transparency.modelOrResource,
+                  })}
+                </Badge>
+                <Badge className="text-[10px]" variant="outline">
+                  {transparency.region === "cn"
+                    ? t("transparency.regionCn")
+                    : t("transparency.regionGlobal")}
+                </Badge>
+                <Badge className="text-[10px]" variant="outline">
+                  {transparency.transport === "native"
+                    ? t("transparency.transportNative")
+                    : t("transparency.transportBrowser")}
+                </Badge>
+                <Badge className="text-[10px]" variant="outline">
+                  {transparency.supportsTools
+                    ? t("transparency.toolsAvailable", { count: transparency.toolCount })
+                    : t("transparency.conversationOnly")}
+                </Badge>
+                {state.metrics?.lastFirstAudioMs !== undefined && (
+                  <Badge className="text-[10px]" variant="outline">
+                    {t("transparency.firstAudioMs", { ms: state.metrics.lastFirstAudioMs })}
+                  </Badge>
+                )}
+                {state.metrics?.lastAudibleFirstAudioMs !== undefined && (
+                  <Badge className="text-[10px]" variant="outline">
+                    {t("transparency.audibleAudioMs", {
+                      ms: state.metrics.lastAudibleFirstAudioMs,
+                    })}
+                  </Badge>
+                )}
+                {state.usage?.hasData && (
+                  <Badge className="text-[10px]" variant="outline">
+                    {state.usage.inputTokens + state.usage.outputTokens > 0
+                      ? t("transparency.usageTokens", {
+                          input: state.usage.inputTokens,
+                          output: state.usage.outputTokens,
+                        })
+                      : t("transparency.usageSeconds", {
+                          seconds: Math.round(state.usage.seconds),
+                        })}
+                  </Badge>
+                )}
+              </div>
+            )}
+            {transparency?.fallback && (
+              <p className="text-xs text-muted-foreground" data-testid="live-voice-fallback-notice">
+                {t("transparency.fallbackNotice", {
+                  from: transparency.fallback.fromProviders.join(", "),
+                  to: transparency.provider,
+                })}
+              </p>
+            )}
           </DialogHeader>
 
           <div className="flex min-h-72 flex-col">
-            <div className="flex flex-1 flex-col items-center justify-center gap-4 px-6 py-8">
+            {state.audioLifecycle && state.audioLifecycle.phase !== "active" && (
+              <div
+                className="flex items-center justify-between gap-2 border-b bg-muted/50 px-4 py-2 text-xs"
+                data-testid="live-voice-lifecycle-banner"
+                role="status"
+              >
+                <span className="min-w-0 flex-1 text-muted-foreground">
+                  {state.audioLifecycle.phase === "backgrounded"
+                    ? t("lifecycle.backgrounded")
+                    : state.audioLifecycle.phase === "interrupted"
+                      ? t("lifecycle.interrupted")
+                      : state.audioLifecycle.routeLabel
+                        ? t("lifecycle.routeChanged", { route: state.audioLifecycle.routeLabel })
+                        : t("lifecycle.routeChangedDefault")}
+                </span>
+                <Button
+                  onClick={() => controllerRef.current?.resumeFromLifecycle?.()}
+                  size="sm"
+                  type="button"
+                  variant="outline"
+                >
+                  <PlayIcon className="size-3" />
+                  {t("lifecycle.resume")}
+                </Button>
+              </div>
+            )}
+
+            <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 py-6">
               {personaFailed ? (
                 <div
                   className={cn(
@@ -938,6 +1346,34 @@ export function LiveVoiceDialog({
                   </Button>
                 </div>
               )}
+              {state.interruptedAssistantDraft && (
+                <div
+                  className="flex items-center gap-2 rounded-md border bg-muted/40 px-3 py-1.5 text-xs"
+                  data-testid="live-voice-interrupted-recovery"
+                >
+                  <span className="text-muted-foreground">
+                    {t("turnControl.interruptedBanner")}
+                  </span>
+                  <Button
+                    onClick={() => controllerRef.current?.resumeInterruptedReply?.()}
+                    size="sm"
+                    type="button"
+                    variant="outline"
+                  >
+                    {t("turnControl.resumeReply")}
+                  </Button>
+                  <Button
+                    aria-label={t("turnControl.dismissInterrupted")}
+                    className="size-6"
+                    onClick={() => controllerRef.current?.dismissInterruptedReply?.()}
+                    size="icon"
+                    type="button"
+                    variant="ghost"
+                  >
+                    <XIcon className="size-3" />
+                  </Button>
+                </div>
+              )}
               {controller && phase !== "connecting" && (
                 <div className="flex w-full max-w-48 items-center gap-2">
                   <MicIcon className="size-3.5 text-muted-foreground" />
@@ -965,7 +1401,7 @@ export function LiveVoiceDialog({
             </div>
 
             {(state.turns.length > 0 || state.userDraft || state.assistantDraft) && (
-              <ScrollArea className="max-h-44 border-t">
+              <ScrollArea className="max-h-40 border-t">
                 <div className="space-y-3 p-4">
                   {state.turns.map((turn) => (
                     <div
@@ -1016,6 +1452,241 @@ export function LiveVoiceDialog({
               </ScrollArea>
             )}
 
+            {delegations.length > 0 && (
+              <div
+                className="space-y-1.5 border-t bg-muted/20 px-4 py-2.5"
+                data-testid="live-voice-delegations"
+              >
+                <p className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+                  <ListChecksIcon className="size-3.5" />
+                  {t("delegation.activeTitle")}
+                </p>
+                <div className="space-y-1">
+                  {delegations.slice(0, 3).map((item) => (
+                    <div
+                      key={item.runId}
+                      className="flex items-center justify-between gap-2 rounded-md border bg-background px-2.5 py-1.5 text-xs"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate font-medium">{item.summary}</p>
+                        <p className="text-[10px] text-muted-foreground">
+                          {shortRunId(item.runId)} · {t(DELEGATION_STATUS_KEYS[item.status])}
+                        </p>
+                      </div>
+                      {(item.status === "running" || item.status === "waiting") && (
+                        <Button
+                          onClick={() => void handleCancelDelegation(item.runId)}
+                          size="sm"
+                          type="button"
+                          variant="ghost"
+                        >
+                          {t("delegation.cancelTask")}
+                        </Button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {controller && phase !== "connecting" && (
+              <div className="space-y-2 border-t px-4 py-2.5" data-testid="live-voice-mixed-input">
+                {(quotedMessage || attachedImage) && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {quotedMessage && (
+                      <Badge className="max-w-full gap-1 text-[11px]" variant="secondary">
+                        <QuoteIcon className="size-3 shrink-0" />
+                        <span className="truncate">{quotedMessage.preview}</span>
+                        <button
+                          aria-label={t("mixedInput.removeQuote")}
+                          className="ml-0.5 hover:text-destructive"
+                          onClick={() => setQuotedMessage(null)}
+                          type="button"
+                        >
+                          <XIcon className="size-3" />
+                        </button>
+                      </Badge>
+                    )}
+                    {attachedImage && (
+                      <Badge className="max-w-full gap-1 text-[11px]" variant="secondary">
+                        <ImageIcon className="size-3 shrink-0" />
+                        <span className="truncate">
+                          {attachedImage.filename} (
+                          {attachedImage.extractedText
+                            ? t("mixedInput.imageOcrReady")
+                            : t("mixedInput.imageNoText")}
+                          )
+                        </span>
+                        <button
+                          aria-label={t("mixedInput.removeImage")}
+                          className="ml-0.5 hover:text-destructive"
+                          onClick={() => setAttachedImage(null)}
+                          type="button"
+                        >
+                          <XIcon className="size-3" />
+                        </button>
+                      </Badge>
+                    )}
+                  </div>
+                )}
+
+                {transparency?.supportsTextInput === false && (
+                  <p className="text-[11px] text-muted-foreground">
+                    {t("mixedInput.voiceOnlyHint")}
+                  </p>
+                )}
+
+                <div className="flex items-center gap-1.5">
+                  <input
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(event) => {
+                      const file = event.target.files?.[0]
+                      event.target.value = ""
+                      void handleAttachImage(file)
+                    }}
+                    ref={imageInputRef}
+                    type="file"
+                  />
+                  <Button
+                    aria-label={t("mixedInput.attachImage")}
+                    className="size-8 shrink-0"
+                    onClick={() => imageInputRef.current?.click()}
+                    size="icon"
+                    type="button"
+                    variant="ghost"
+                  >
+                    <ImageIcon className="size-4" />
+                  </Button>
+                  {callSessionId && (
+                    <Popover onOpenChange={openQuotePicker} open={quotePickerOpen}>
+                      <PopoverTrigger asChild>
+                        <Button
+                          aria-label={t("mixedInput.quoteMessage")}
+                          className="size-8 shrink-0"
+                          size="icon"
+                          type="button"
+                          variant="ghost"
+                        >
+                          <QuoteIcon className="size-4" />
+                        </Button>
+                      </PopoverTrigger>
+                      <PopoverContent align="start" className="w-72 p-2">
+                        <p className="px-2 py-1 text-xs font-medium text-muted-foreground">
+                          {t("mixedInput.quoteTitle")}
+                        </p>
+                        {quotableMessages.length === 0 ? (
+                          <p className="px-2 py-2 text-xs text-muted-foreground">
+                            {t("mixedInput.quoteEmpty")}
+                          </p>
+                        ) : (
+                          <div className="max-h-48 space-y-1 overflow-y-auto">
+                            {quotableMessages.map((msg) => (
+                              <button
+                                key={msg.id}
+                                className="block w-full rounded px-2 py-1.5 text-left text-xs hover:bg-muted"
+                                onClick={() => {
+                                  setQuotedMessage(msg)
+                                  setQuotePickerOpen(false)
+                                }}
+                                type="button"
+                              >
+                                <span className="line-clamp-2">{msg.preview}</span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </PopoverContent>
+                    </Popover>
+                  )}
+                  <Input
+                    className="h-8 text-xs"
+                    onChange={(event) => setMixedText(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" && !event.shiftKey) {
+                        event.preventDefault()
+                        if (canSendMixedText) sendMixedInput()
+                      }
+                    }}
+                    placeholder={t("mixedInput.placeholder")}
+                    value={mixedText}
+                  />
+                  {transparency?.supportsTextInput !== false && (
+                    <Button
+                      aria-label={t("mixedInput.send")}
+                      className="size-8 shrink-0"
+                      disabled={!canSendMixedText}
+                      onClick={sendMixedInput}
+                      size="icon"
+                      type="button"
+                      variant="secondary"
+                    >
+                      <SendIcon className="size-3.5" />
+                    </Button>
+                  )}
+                  <Button
+                    aria-label={t("delegation.delegateAria")}
+                    className="h-8 shrink-0 px-2 text-xs"
+                    disabled={!canDelegate}
+                    onClick={() => void delegateFromDialog()}
+                    size="sm"
+                    type="button"
+                    variant="outline"
+                  >
+                    {t("delegation.delegateButton")}
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t bg-muted/20 px-4 py-2 text-xs">
+              <div className="flex items-center gap-1" data-testid="live-voice-turn-mode">
+                <Button
+                  className="h-7 px-2 text-xs"
+                  onClick={() => updateTurnMode("vad")}
+                  size="sm"
+                  type="button"
+                  variant={effectiveTurnMode === "vad" ? "secondary" : "ghost"}
+                >
+                  {t("turnControl.vad")}
+                </Button>
+                <Button
+                  className="h-7 px-2 text-xs"
+                  onClick={() => updateTurnMode("push-to-talk")}
+                  size="sm"
+                  type="button"
+                  variant={effectiveTurnMode === "push-to-talk" ? "secondary" : "ghost"}
+                >
+                  {t("turnControl.pushToTalk")}
+                </Button>
+              </div>
+              {effectiveTurnMode === "vad" && (
+                <div className="flex items-center gap-1" data-testid="live-voice-interruption-mode">
+                  <span className="text-[11px] text-muted-foreground">
+                    {t("turnControl.interruptionLabel")}:
+                  </span>
+                  {INTERRUPTION_MODES.map((mode) => (
+                    <Button
+                      key={mode}
+                      className="h-6 px-1.5 text-[11px]"
+                      onClick={() => updateInterruptionMode(mode)}
+                      size="sm"
+                      type="button"
+                      variant={effectiveInterruptionMode === mode ? "secondary" : "ghost"}
+                    >
+                      {t(
+                        mode === "immediate"
+                          ? "turnControl.interruptionImmediate"
+                          : mode === "confirm"
+                            ? "turnControl.interruptionConfirm"
+                            : "turnControl.interruptionOff"
+                      )}
+                    </Button>
+                  ))}
+                </div>
+              )}
+            </div>
+
             <div className="flex items-center justify-center gap-3 border-t p-4">
               <MicSelector
                 onOpenChange={(isOpen) => {
@@ -1050,6 +1721,24 @@ export function LiveVoiceDialog({
                   </MicSelectorList>
                 </MicSelectorContent>
               </MicSelector>
+              {effectiveTurnMode === "push-to-talk" && controller && (
+                <Button
+                  className="h-9 gap-1.5 px-3"
+                  data-testid="live-voice-ptt-button"
+                  onPointerCancel={() => controllerRef.current?.endPushToTalk?.()}
+                  onPointerDown={() => controllerRef.current?.beginPushToTalk?.()}
+                  onPointerLeave={() => controllerRef.current?.endPushToTalk?.()}
+                  onPointerUp={() => controllerRef.current?.endPushToTalk?.()}
+                  size="sm"
+                  type="button"
+                  variant={state.pushToTalkActive ? "default" : "outline"}
+                >
+                  <HandIcon className="size-3.5" />
+                  {state.pushToTalkActive
+                    ? t("turnControl.releaseToSend")
+                    : t("turnControl.holdToTalk")}
+                </Button>
+              )}
               <Button
                 aria-label={state.muted ? t("unmute") : t("mute")}
                 disabled={!controller}

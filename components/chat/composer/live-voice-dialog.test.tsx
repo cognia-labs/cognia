@@ -13,11 +13,25 @@ const stopMock = jest.fn()
 const muteMock = jest.fn()
 const setDeviceMock = jest.fn()
 const retryMock = jest.fn()
+const setTurnModeMock = jest.fn()
+const beginPushToTalkMock = jest.fn()
+const endPushToTalkMock = jest.fn()
+const setInterruptionModeMock = jest.fn()
+const resumeInterruptedReplyMock = jest.fn()
+const dismissInterruptedReplyMock = jest.fn()
+const sendTextMessageMock = jest.fn()
+const resumeFromLifecycleMock = jest.fn()
 const waitUntilReadyMock = jest.fn()
 const waitUntilFirstAudioFrameMock = jest.fn()
 const resolveSessionMock = jest.fn()
 const preflightMicrophoneMock = jest.fn()
 const toastErrorMock = jest.fn()
+const toastSuccessMock = jest.fn()
+const submitVoiceDelegationMock = jest.fn()
+const cancelVoiceDelegationMock = jest.fn()
+const listSessionVoiceDelegationsMock = jest.fn()
+const loadQuotableSessionMessagesMock = jest.fn()
+const prepareLiveVoiceImageAttachmentMock = jest.fn()
 const screenLiveVoiceTextMock = jest.fn((text: string) =>
   text.includes("@") ? "Email me at [EMAIL_1]" : text
 )
@@ -94,8 +108,32 @@ jest.mock("@/lib/voice/live/controller", () => ({
     setMuted: muteMock,
     setDevice: setDeviceMock,
     retry: retryMock,
+    setTurnMode: setTurnModeMock,
+    beginPushToTalk: beginPushToTalkMock,
+    endPushToTalk: endPushToTalkMock,
+    setInterruptionMode: setInterruptionModeMock,
+    resumeInterruptedReply: resumeInterruptedReplyMock,
+    dismissInterruptedReply: dismissInterruptedReplyMock,
+    sendTextMessage: sendTextMessageMock,
+    resumeFromLifecycle: resumeFromLifecycleMock,
   })),
 }))
+
+jest.mock("@/lib/voice/live/delegation", () => ({
+  submitVoiceDelegation: (...args: unknown[]) => submitVoiceDelegationMock(...args),
+  cancelVoiceDelegation: (...args: unknown[]) => cancelVoiceDelegationMock(...args),
+  listSessionVoiceDelegations: (...args: unknown[]) => listSessionVoiceDelegationsMock(...args),
+}))
+
+jest.mock("@/lib/voice/live/mixed-input", () => {
+  const actual = jest.requireActual("@/lib/voice/live/mixed-input")
+  return {
+    ...actual,
+    loadQuotableSessionMessages: (...args: unknown[]) => loadQuotableSessionMessagesMock(...args),
+    prepareLiveVoiceImageAttachment: (...args: unknown[]) =>
+      prepareLiveVoiceImageAttachmentMock(...args),
+  }
+})
 
 // `LiveVoiceUnavailableError` must be the real class — the dialog branches on
 // `instanceof`, and a stub would silently take the generic error path.
@@ -202,7 +240,10 @@ jest.mock("next-intl", () => ({
 }))
 
 jest.mock("sonner", () => ({
-  toast: { error: (...args: unknown[]) => toastErrorMock(...args) },
+  toast: {
+    error: (...args: unknown[]) => toastErrorMock(...args),
+    success: (...args: unknown[]) => toastSuccessMock(...args),
+  },
 }))
 
 jest.mock("@/components/ai-elements/persona", () => ({
@@ -245,12 +286,34 @@ function renderDialog(props: { onUserTranscript?: (text: string) => void } = {})
 
 beforeEach(() => {
   jest.clearAllMocks()
+  window.localStorage.clear()
   __resetLiveVoiceFocusForTests()
   currentState = IDLE
   notify = undefined
   startMock.mockResolvedValue(undefined)
   stopMock.mockResolvedValue(undefined)
   setDeviceMock.mockResolvedValue(undefined)
+  sendTextMessageMock.mockReturnValue(true)
+  resumeInterruptedReplyMock.mockReturnValue(true)
+  listSessionVoiceDelegationsMock.mockResolvedValue([])
+  submitVoiceDelegationMock.mockResolvedValue({
+    runId: "execution:delegation:voice:chat-1:c1:deadbeef",
+    delegationId: "voice:chat-1:c1:deadbeef",
+    sessionId: "chat-1",
+    summary: "Run tests",
+    status: "running",
+    createdAt: 1000,
+    created: true,
+    dispatchedToChat: true,
+  })
+  cancelVoiceDelegationMock.mockResolvedValue(undefined)
+  loadQuotableSessionMessagesMock.mockResolvedValue([])
+  prepareLiveVoiceImageAttachmentMock.mockResolvedValue({
+    file: new File(["img"], "chart.png", { type: "image/png" }),
+    filename: "chart.png",
+    mimeType: "image/png",
+    extractedText: "Q4 revenue: $1.2M",
+  })
   resolveSessionMock.mockResolvedValue(RESOLVED)
   waitUntilReadyMock.mockResolvedValue(undefined)
   waitUntilFirstAudioFrameMock.mockResolvedValue(undefined)
@@ -1421,5 +1484,126 @@ describe("LiveVoiceDialog — audit regressions (LV1, LV2, AV12, AV18, AV21, AV2
     expect(resolveSessionMock).toHaveBeenCalledTimes(2)
     expect(startMock).toHaveBeenCalledTimes(1)
     expect(toastErrorMock).not.toHaveBeenCalledWith("errors.codes.devicePermission")
+    expect(screen.getByTestId("live-voice-fallback-notice")).toBeInTheDocument()
+  })
+
+  it("renders transparency badges, usage/latency pills, and lifecycle resume banner (PG4, PG5)", async () => {
+    const user = userEvent.setup()
+    renderDialog()
+
+    await user.click(screen.getByLabelText("startLive"))
+    await waitFor(() => expect(screen.getByTestId("live-voice-transparency")).toBeInTheDocument())
+
+    act(() => {
+      publish({
+        phase: "listening",
+        metrics: {
+          connectDurationMs: 90,
+          lastFirstAudioMs: 210,
+          lastAudibleFirstAudioMs: 245,
+          interruptionCount: 0,
+          falseInterruptionCount: 0,
+          reconnectCount: 0,
+        },
+        usage: {
+          inputTokens: 120,
+          outputTokens: 60,
+          cachedInputTokens: 0,
+          inputAudioTokens: 100,
+          outputAudioTokens: 50,
+          inputTextTokens: 20,
+          outputTextTokens: 10,
+          seconds: 0,
+          hasData: true,
+        },
+        audioLifecycle: { phase: "backgrounded", reason: "background", updatedAt: 1000 },
+      })
+    })
+
+    expect(screen.getByTestId("live-voice-transparency")).toHaveTextContent(
+      "transparency.firstAudioMs"
+    )
+    expect(screen.getByTestId("live-voice-transparency")).toHaveTextContent(
+      "transparency.audibleAudioMs"
+    )
+    expect(screen.getByTestId("live-voice-transparency")).toHaveTextContent(
+      "transparency.usageTokens"
+    )
+
+    const banner = screen.getByTestId("live-voice-lifecycle-banner")
+    expect(banner).toHaveTextContent("lifecycle.backgrounded")
+    await user.click(screen.getByRole("button", { name: "lifecycle.resume" }))
+    expect(resumeFromLifecycleMock).toHaveBeenCalledTimes(1)
+  })
+
+  it("supports mixed text + quoted message input, turn mode toggle, PTT, and interrupted reply recovery (PG1, PG3)", async () => {
+    loadQuotableSessionMessagesMock.mockResolvedValue([
+      {
+        id: "m1",
+        role: "user",
+        preview: "Deploy checklist for v2",
+        text: "Deploy checklist for v2",
+      },
+    ])
+    const user = userEvent.setup()
+    renderDialog()
+
+    await user.click(screen.getByLabelText("startLive"))
+    act(() => publish({ phase: "listening" }))
+
+    // Quote a recent chat message and type a follow-up mid-call
+    await user.click(screen.getByLabelText("mixedInput.quoteMessage"))
+    await user.click(await screen.findByText("Deploy checklist for v2"))
+    await user.type(screen.getByPlaceholderText("mixedInput.placeholder"), "Check step 3")
+    await user.click(screen.getByLabelText("mixedInput.send"))
+
+    expect(sendTextMessageMock).toHaveBeenCalledWith(
+      expect.stringContaining("Deploy checklist for v2")
+    )
+    expect(sendTextMessageMock).toHaveBeenCalledWith(expect.stringContaining("Check step 3"))
+
+    // Switch to push-to-talk and press/release hold button
+    await user.click(screen.getByRole("button", { name: "turnControl.pushToTalk" }))
+    expect(setTurnModeMock).toHaveBeenCalledWith("push-to-talk")
+    const ptt = screen.getByTestId("live-voice-ptt-button")
+    fireEvent.pointerDown(ptt)
+    expect(beginPushToTalkMock).toHaveBeenCalledTimes(1)
+    fireEvent.pointerUp(ptt)
+    expect(endPushToTalkMock).toHaveBeenCalledTimes(1)
+
+    // Interrupted reply recovery action
+    act(() => publish({ interruptedAssistantDraft: "The deployment steps are" }))
+    expect(screen.getByTestId("live-voice-interrupted-recovery")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "turnControl.resumeReply" }))
+    expect(resumeInterruptedReplyMock).toHaveBeenCalledTimes(1)
+  })
+
+  it("delegates a task durably and keeps Cancel Task separate from End Live Voice (PG2)", async () => {
+    const user = userEvent.setup()
+    renderDialog()
+
+    await user.click(screen.getByLabelText("startLive"))
+    act(() => publish({ phase: "listening" }))
+
+    await user.type(screen.getByPlaceholderText("mixedInput.placeholder"), "Run release audit")
+    await user.click(screen.getByLabelText("delegation.delegateAria"))
+
+    await waitFor(() => expect(submitVoiceDelegationMock).toHaveBeenCalledTimes(1))
+    expect(submitVoiceDelegationMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: "chat-1",
+        task: "Run release audit",
+      })
+    )
+    expect(await screen.findByTestId("live-voice-delegations")).toHaveTextContent("Run tests")
+
+    // Cancel task independently without ending Live Voice
+    await user.click(screen.getByRole("button", { name: "delegation.cancelTask" }))
+    await waitFor(() =>
+      expect(cancelVoiceDelegationMock).toHaveBeenCalledWith(
+        "execution:delegation:voice:chat-1:c1:deadbeef"
+      )
+    )
+    expect(stopMock).not.toHaveBeenCalled()
   })
 })

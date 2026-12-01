@@ -376,4 +376,51 @@ describe("module-contributed tools", () => {
     )
     expect(bindings.tools?.map((tool) => tool.name)).toEqual(["crate_list"])
   })
+
+  it("advertises and routes delegate_to_assistant when onDelegate is supplied (PG2)", async () => {
+    const onDelegate = jest.fn(async ({ task }: { task: string }) => ({
+      runId: "execution:delegation:voice:s1:c1:1234",
+      delegationId: "voice:s1:c1:1234",
+      sessionId: "s1",
+      summary: task,
+      status: "running" as const,
+      createdAt: 1000,
+      created: true,
+      dispatchedToChat: true,
+    }))
+    const bindings = await buildLiveVoiceRuntimeBindings(
+      options({
+        onDelegate,
+        deps: deps({
+          buildPluginToolsManifest: jest.fn(async () => []),
+        }),
+      })
+    )
+
+    expect(bindings.tools?.map((tool) => tool.name)).toEqual(["delegate_to_assistant"])
+    expect(bindings.toolExecution?.allowedToolNames.has("delegate_to_assistant")).toBe(true)
+    expect(bindings.toolExecution?.policy.toolAccess?.delegate_to_assistant).toBe("write")
+
+    const output = await bindings.toolExecution?.execute({
+      sessionId: "s1",
+      callId: "call-1",
+      name: "delegate_to_assistant",
+      args: { task: "Run full release check" },
+      signal: new AbortController().signal,
+    })
+
+    expect(onDelegate).toHaveBeenCalledWith(
+      expect.objectContaining({ task: "Run full release check", callId: "call-1" })
+    )
+    expect(output).toEqual({
+      result: {
+        runId: "execution:delegation:voice:s1:c1:1234",
+        sessionId: "s1",
+        status: "running",
+        created: true,
+        deduplicated: false,
+        dispatchedToChat: true,
+      },
+    })
+  })
 })
