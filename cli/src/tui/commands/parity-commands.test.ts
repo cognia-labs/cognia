@@ -128,4 +128,15 @@ describe("PARITY_COMMANDS", () => {
       runtime: { feature: "permissions", action: "remove", arg: "Bash" },
     })
   })
+
+  it("/rewind patch lists snapshots without args and targets a recovery id when supplied", () => {
+    const rewind = find("rewind")
+    const patch = rewind.subcommands?.find((s) => s.name === "patch")
+    expect(patch).toBeDefined()
+    expect(patch?.handler(ctx(""))).toEqual({ kind: "recoverPatch" })
+    expect(patch?.handler(ctx("  rec-123  "))).toEqual({
+      kind: "recoverPatch",
+      recoveryId: "rec-123",
+    })
+  })
 })

@@ -109,7 +109,7 @@ export const PARITY_COMMANDS: CommandDescriptor[] = [
     name: "rewind",
     description: "restore files and/or conversation to an earlier checkpoint",
     category: "session",
-    argumentHint: "[apply <seq> | files <seq> | conversation <seq>]",
+    argumentHint: "[apply <seq> | files <seq> | conversation <seq> | patch [id]]",
     handler: () => ({ kind: "rewindList" }),
     subcommands: [
       {
@@ -126,6 +126,15 @@ export const PARITY_COMMANDS: CommandDescriptor[] = [
         name: "conversation",
         description: "restore only the conversation",
         handler: (ctx) => rewindEffect(ctx, "conversation"),
+      },
+      {
+        name: "patch",
+        description: "restore unmodified files from a partial apply_patch failure",
+        argumentHint: "[recovery-id]",
+        handler: (ctx) => {
+          const id = ctx.args.trim()
+          return id ? { kind: "recoverPatch", recoveryId: id } : { kind: "recoverPatch" }
+        },
       },
     ],
   },

@@ -10,7 +10,7 @@ import os from "node:os"
 import path from "node:path"
 
 import { transport } from "@/lib/tauri"
-import { compactSession } from "@/lib/ai/agent/execution/sidecar-client"
+import { compactSession, sessionControl } from "@/lib/ai/agent/execution/sidecar-client"
 import {
   createAgentExecutionHandle,
   FrozenModelBindingError,
@@ -71,6 +71,26 @@ export type CreateSession = (params: {
   /** Ask the built-in sidecar for pre-mutation file snapshots (`/rewind`). */
   fileCheckpoints?: boolean
 }) => AgentSession
+
+/** Summary of one partial `apply_patch` recovery snapshot held by the sidecar. */
+export interface PatchPartialRecoverySummary {
+  recoveryId: string
+  written: Array<{
+    path: string
+    action: "create" | "modify" | "delete"
+    recoverable: boolean
+  }>
+  failed: { path: string; reason: string }
+  pending: Array<{ path: string; action: "create" | "modify" | "delete" }>
+}
+
+/** Result returned by the sidecar's version-checked partial-patch restore control. */
+export interface PatchPartialRestoreResult {
+  recoveryId: string
+  restored: string[]
+  conflicts: Array<{ path: string; reason: string }>
+  errors: Array<{ path: string; reason: string }>
+}
 
 /** What a `/rewind` restores: the conversation, the files touched since the
  * checkpoint, or both. */
@@ -170,6 +190,10 @@ export interface AgentSessionApi {
   }[]
   /** Restore a checkpoint by seq: files and/or conversation (`cells` = current). */
   rewind(seq: number, scope: RewindScope, cells: Cell[]): Promise<void>
+  /** List active version-checked partial `apply_patch` recovery snapshots for this session. */
+  listPatchRecoveries(): Promise<PatchPartialRecoverySummary[]>
+  /** Restore unmodified files from a partial `apply_patch` recovery snapshot by id. */
+  recoverPartialPatch(recoveryId: string): Promise<void>
   /** Truncate the conversation to the first `cellCount` cells (drop the rest),
    * re-minting the session under the same id. Drives edit-and-fork. Files are
    * not reverted. No-op without an active session. */
@@ -212,6 +236,7 @@ export function useAgentSession({
   createSession = createAgentSession,
   subscribeSidecar = (handler) => transport.subscribe(SIDECAR_EVENT, handler),
   requestCompact = compactSession,
+  controlSession = sessionControl,
   createHooks = () =>
     createHookRunner({
       home: resolveHome(process.env, os.homedir()),
@@ -246,6 +271,8 @@ export function useAgentSession({
   subscribeSidecar?: (handler: (payload: unknown) => void) => () => void
   /** Send the `agent_compact` control message (injected for tests). */
   requestCompact?: (sessionId: string, focus?: string) => Promise<void>
+  /** Send a `claude_session_control` request (injected for tests). */
+  controlSession?: typeof sessionControl
   /** Build the settings.json hook runner (injected for tests). */
   createHooks?: () => HookRunner
   /** Current committed cell count, read at each prompt boundary for `/rewind`. */
@@ -1495,6 +1522,69 @@ export function useAgentSession({
     [checkpoint, dispatch, forkConversationAt]
   )
 
+  const listPatchRecoveries = useCallback(async (): Promise<PatchPartialRecoverySummary[]> => {
+    const sid = sessionRef.current?.sessionId ?? sessionIdRef.current
+    if (!sid) return []
+    try {
+      const response = await controlSession<{ recoveries?: PatchPartialRecoverySummary[] }>(
+        sid,
+        "rewindFiles",
+        { patchRecovery: "list" }
+      )
+      return Array.isArray(response?.recoveries) ? response.recoveries : []
+    } catch {
+      return []
+    }
+  }, [controlSession])
+
+  const recoverPartialPatch = useCallback(
+    async (recoveryId: string): Promise<void> => {
+      const sid = sessionRef.current?.sessionId ?? sessionIdRef.current
+      if (!sid) {
+        dispatch({ type: "NOTICE", message: "No active session for partial patch recovery." })
+        return
+      }
+      try {
+        const result = await controlSession<PatchPartialRestoreResult>(sid, "rewindFiles", {
+          patchRecovery: "restore",
+          recoveryId,
+        })
+        const restored = Array.isArray(result?.restored) ? result.restored : []
+        const conflicts = Array.isArray(result?.conflicts) ? result.conflicts : []
+        const errors = Array.isArray(result?.errors) ? result.errors : []
+        if (restored.length > 0) {
+          dispatch({
+            type: "NOTICE",
+            message: `Restored ${restored.length} file${restored.length === 1 ? "" : "s"} from partial patch snapshot ${recoveryId}.`,
+          })
+        } else if (conflicts.length === 0 && errors.length === 0) {
+          dispatch({
+            type: "NOTICE",
+            message: `Partial patch snapshot ${recoveryId} had no files to restore.`,
+          })
+        }
+        const notRestored = [
+          ...conflicts.map((c) => `${c.path} (${c.reason})`),
+          ...errors.map((e) => `${e.path} (${e.reason})`),
+        ]
+        if (notRestored.length > 0) {
+          const t = createCliTranslator(configRef.current.locale, "cliUiCommon")
+          dispatch({
+            type: "NOTICE",
+            message: t("rewindNotRestored", { paths: notRestored.join(", ") }),
+          })
+        }
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err)
+        dispatch({
+          type: "NOTICE",
+          message: `Partial patch recovery failed (${recoveryId}): ${reason}`,
+        })
+      }
+    },
+    [controlSession, dispatch]
+  )
+
   const close = useCallback(async () => {
     closingRef.current = true
     abort()
@@ -1535,6 +1625,8 @@ export function useAgentSession({
     stopTask,
     listCheckpoints,
     rewind,
+    listPatchRecoveries,
+    recoverPartialPatch,
     forkConversationAt,
     enterCopilot,
     exitCopilot,

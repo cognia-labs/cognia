@@ -201,6 +201,8 @@ export type CommandEffect =
   | { kind: "rewindList" }
   /** Restore a checkpoint by seq — files and/or conversation. */
   | { kind: "rewind"; seq: number; scope: "conversation" | "files" | "both" }
+  /** List or restore a version-checked partial `apply_patch` recovery snapshot. */
+  | { kind: "recoverPatch"; recoveryId?: string }
   /** Open a file in the external editor (`/open`). App resolves the editor and
    * spawns it, reporting success/failure as a notice. */
   | { kind: "openFile"; file: string; line?: number; col?: number }

@@ -628,6 +628,40 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
         case "rewind":
           void agent.rewind(effect.seq, effect.scope, state.cells)
           break
+        case "recoverPatch": {
+          if (effect.recoveryId) {
+            void agent.recoverPartialPatch(effect.recoveryId)
+            break
+          }
+          void agent.listPatchRecoveries().then((recoveries) => {
+            if (recoveries.length === 0) {
+              dispatch({
+                type: "NOTICE",
+                message: "No partial patch recovery snapshots available for this session.",
+              })
+              return
+            }
+            dispatch({
+              type: "OVERLAY_OPEN",
+              overlay: {
+                kind: "select",
+                title: "Recover partial patch",
+                items: recoveries.map((r) => {
+                  const shortId = r.recoveryId.slice(0, 8)
+                  const count = r.written.length
+                  const failedName = nodePath.basename(r.failed.path)
+                  return {
+                    id: r.recoveryId,
+                    label: `${shortId} · ${count} file${count === 1 ? "" : "s"} written (failed at ${failedName})`,
+                  }
+                }),
+                index: 0,
+                onSelectCommand: "rewind patch",
+              },
+            })
+          })
+          break
+        }
         case "addDir": {
           const r = computeAddDir(effect.op, effect.arg, {
             config: state.config,

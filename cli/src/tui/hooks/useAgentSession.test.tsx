@@ -154,6 +154,7 @@ function harness(
     return () => void sidecarHandlers.delete(h)
   })
   const requestCompact = jest.fn(async () => undefined)
+  const controlSession = jest.fn(async () => ({}))
   // Inject a fake checkpoint capture so tests never touch the real on-disk store.
   const restore = jest.fn()
   const restoreVerified = jest.fn(() => ({ restored: [] as string[], conflicts: [], skipped: [] }))
@@ -180,6 +181,7 @@ function harness(
       flushPendingInput: opts.flushPendingInput,
       subscribeSidecar,
       requestCompact,
+      controlSession: controlSession as never,
       createCheckpoints,
       appendMcpLog,
       ...(opts.hooks ? { createHooks: () => opts.hooks as HookRunner } : {}),
@@ -197,6 +199,7 @@ function harness(
     create,
     subscribeSidecar,
     requestCompact,
+    controlSession,
     capture,
     restore,
     restoreVerified,
@@ -1727,6 +1730,55 @@ describe("useAgentSession", () => {
       type: "NOTICE",
       message:
         "Not restored: /w/user-edited.ts (file changed on disk after this checkpoint; refusing to overwrite subsequent edits).",
+    })
+  })
+
+  it("listPatchRecoveries and recoverPartialPatch drive Host partial-patch recovery and report conflicts", async () => {
+    const h = harness({ sessionId: "s-patch" })
+    h.controlSession.mockResolvedValueOnce({
+      recoveries: [
+        {
+          recoveryId: "rec-abc-1234",
+          written: [{ path: "/w/a.ts", action: "modify", recoverable: true }],
+          failed: { path: "/w/b.ts", reason: "EIO" },
+          pending: [],
+        },
+      ],
+    })
+    const listed = await h.api().listPatchRecoveries()
+    expect(h.controlSession).toHaveBeenCalledWith("s-patch", "rewindFiles", {
+      patchRecovery: "list",
+    })
+    expect(listed).toHaveLength(1)
+    expect(listed[0]?.recoveryId).toBe("rec-abc-1234")
+
+    h.controlSession.mockResolvedValueOnce({
+      recoveryId: "rec-abc-1234",
+      restored: ["/w/a.ts"],
+      conflicts: [
+        {
+          path: "/w/c.ts",
+          reason:
+            "file changed on disk after the partial patch commit; refusing to overwrite subsequent edits",
+        },
+      ],
+      errors: [],
+    })
+    await act(async () => {
+      await h.api().recoverPartialPatch("rec-abc-1234")
+    })
+    expect(h.controlSession).toHaveBeenCalledWith("s-patch", "rewindFiles", {
+      patchRecovery: "restore",
+      recoveryId: "rec-abc-1234",
+    })
+    expect(h.actions).toContainEqual({
+      type: "NOTICE",
+      message: "Restored 1 file from partial patch snapshot rec-abc-1234.",
+    })
+    expect(h.actions).toContainEqual({
+      type: "NOTICE",
+      message:
+        "Not restored: /w/c.ts (file changed on disk after the partial patch commit; refusing to overwrite subsequent edits).",
     })
   })
 

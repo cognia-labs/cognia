@@ -45,6 +45,8 @@ function buildDeps(over: Partial<ApplyEffectDeps> = {}): ApplyEffectDeps {
     clear: jest.fn(),
     listCheckpoints: jest.fn(() => []),
     rewind: jest.fn(),
+    listPatchRecoveries: jest.fn(async () => []),
+    recoverPartialPatch: jest.fn(async () => undefined),
     invalidate: jest.fn(),
     switchMode: jest.fn(),
     switchAgentMode: jest.fn(),
@@ -1174,4 +1176,62 @@ it("suspends the TUI and waits for a hooks source editor before prompting to rel
   expect(deps.dispatch).toHaveBeenCalledWith(
     expect.objectContaining({ type: "NOTICE", message: expect.stringContaining("Ctrl+R") })
   )
+})
+
+describe("recoverPatch effect", () => {
+  it("invokes agent.recoverPartialPatch directly when recoveryId is provided", async () => {
+    const deps = buildDeps()
+    const { result } = renderHook(() => useApplyEffect(deps))
+    await act(async () => {
+      result.current({ kind: "recoverPatch", recoveryId: "rec-12345678" })
+      await flush()
+    })
+    expect(deps.agent.recoverPartialPatch).toHaveBeenCalledWith("rec-12345678")
+  })
+
+  it("opens a one-click select overlay when listing active partial patch recoveries", async () => {
+    const deps = buildDeps()
+    ;(deps.agent.listPatchRecoveries as jest.Mock).mockResolvedValue([
+      {
+        recoveryId: "rec-12345678-aaaa",
+        written: [{ path: "/w/a.ts", action: "modify", recoverable: true }],
+        failed: { path: "/w/b.ts", reason: "ENOSPC" },
+        pending: [],
+      },
+    ])
+    const { result } = renderHook(() => useApplyEffect(deps))
+    await act(async () => {
+      result.current({ kind: "recoverPatch" })
+      await flush()
+    })
+    expect(deps.dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "OVERLAY_OPEN",
+        overlay: expect.objectContaining({
+          kind: "select",
+          title: "Recover partial patch",
+          onSelectCommand: "rewind patch",
+          items: [
+            {
+              id: "rec-12345678-aaaa",
+              label: "rec-1234 · 1 file written (failed at b.ts)",
+            },
+          ],
+        }),
+      })
+    )
+  })
+
+  it("notices when no partial patch recovery snapshots exist", async () => {
+    const deps = buildDeps()
+    const { result } = renderHook(() => useApplyEffect(deps))
+    await act(async () => {
+      result.current({ kind: "recoverPatch" })
+      await flush()
+    })
+    expect(deps.dispatch).toHaveBeenCalledWith({
+      type: "NOTICE",
+      message: "No partial patch recovery snapshots available for this session.",
+    })
+  })
 })
