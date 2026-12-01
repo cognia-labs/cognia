@@ -112,4 +112,27 @@ describe("RoutingIndicator", () => {
     const tooltip = await screen.findByRole("tooltip")
     expect(tooltip).toHaveTextContent("Proceeded over the per-request cost cap")
   })
+
+  it("renders a fallback chip and explains original→final switch even for manual sends", async () => {
+    const user = userEvent.setup()
+    render(
+      <RoutingIndicator
+        routing={routing({ mode: "manual" })}
+        fallback={{
+          fromProviderId: "openai",
+          fromModelId: "gpt-4o",
+          reason: "fallback-transient:rate-limit",
+          attempts: 1,
+        }}
+        providerId="anthropic"
+        modelId="claude-sonnet-4-6"
+      />
+    )
+    expect(screen.getByTestId("routing-indicator")).toHaveTextContent("Fallback")
+    await user.hover(screen.getByTestId("routing-indicator"))
+    const tooltip = await screen.findByRole("tooltip")
+    expect(tooltip).toHaveTextContent("Switched from gpt-4o to claude-sonnet-4-6")
+    expect(tooltip).toHaveTextContent("Transient-error fallback")
+    expect(tooltip).toHaveTextContent("Fallback attempts: 1")
+  })
 })

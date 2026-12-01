@@ -22,7 +22,7 @@
  * session link (`SessionLinkConsumer` switches workspace and activates it).
  */
 
-import { useCallback, useEffect, useMemo, useRef } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useRouter } from "next/navigation"
 import { useTimeZone } from "next-intl"
 import type {
@@ -58,6 +58,7 @@ import {
   type ConversationManagerTab,
 } from "@/lib/conversations/conversation-manager"
 import { listCharacters } from "@/lib/db/characters"
+import { getSession } from "@/lib/db/sessions"
 import { listSessionStates } from "@/lib/db/session-state"
 import { useConversationManagerStore } from "@/stores/conversations"
 import { useProjectStore } from "@/stores/project/project-store"
@@ -103,7 +104,7 @@ export function useConversationManager({ query }: { query: string }) {
     bulkUnarchive,
     assignToFolder,
     bulkAssignToFolder,
-  } = useSessions({ crossWorkspace: true })
+  } = useSessions({ crossWorkspace: true, listOnly: true })
   const characters = useClientLiveQuery<Character[]>(() => listCharacters(), [], EMPTY_CHARACTERS)
   const sessionStates = useClientLiveQuery(() => listSessionStates(), [], EMPTY_STATES)
   const { teams } = useOrderedTeams()
@@ -195,11 +196,31 @@ export function useConversationManager({ query }: { query: string }) {
   const unreadIds = useMemo(() => new Set(unreadCountById.keys()), [unreadCountById])
   const runningIds = useMemo(() => inFlightIdSet(runStatusById), [runStatusById])
 
+  const CONTENT_SEARCH_PAGE_STEP = 200
+  const searchScopeKey = `${tab}|${query.trim()}`
+  const [contentSearchLimitState, setContentSearchLimitState] = useState({
+    forKey: "",
+    limit: CONTENT_SEARCH_PAGE_STEP,
+  })
+  const contentSearchLimit =
+    contentSearchLimitState.forKey === searchScopeKey
+      ? contentSearchLimitState.limit
+      : CONTENT_SEARCH_PAGE_STEP
+  const loadMoreContentSearch = useCallback(() => {
+    setContentSearchLimitState((prev) => ({
+      forKey: searchScopeKey,
+      limit:
+        (prev.forKey === searchScopeKey ? prev.limit : CONTENT_SEARCH_PAGE_STEP) +
+        CONTENT_SEARCH_PAGE_STEP,
+    }))
+  }, [searchScopeKey])
+
   const contentSearch = useChatHistorySearch(query, {
     enabled: searchContent,
     includeArchived: tab === "archived",
+    archivedFilter: tab === "archived" ? "archived" : "active",
     collapseBySession: true,
-    limit: 200,
+    limit: contentSearchLimit,
   })
   const trimmed = query.trim()
   const contentMatchIds = useMemo<ReadonlySet<string> | undefined>(() => {
@@ -356,6 +377,22 @@ export function useConversationManager({ query }: { query: string }) {
     ]
   )
 
+  const [fullExportSession, setFullExportSession] = useState<ChatSession | null>(null)
+  useEffect(() => {
+    if (!exportSessionId) return
+    let cancelled = false
+    void getSession(exportSessionId)
+      .then((session) => {
+        if (!cancelled) setFullExportSession(session ?? null)
+      })
+      .catch(() => {
+        if (!cancelled) setFullExportSession(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [exportSessionId])
+
   return {
     tab,
     setTab,
@@ -379,6 +416,8 @@ export function useConversationManager({ query }: { query: string }) {
       failed: searchContent && contentSearch.error !== null && trimmed.length > 0,
       truncated:
         trimmed.length > 0 && (contentSearch.moreOlderHistory || contentSearch.indexIncomplete),
+      moreOlderHistory: searchContent && trimmed.length > 0 && contentSearch.moreOlderHistory,
+      loadMore: loadMoreContentSearch,
     },
     sessions,
     archivedSessions,
@@ -390,7 +429,11 @@ export function useConversationManager({ query }: { query: string }) {
     workspaceNameById,
     rowActions,
     extraActions,
-    exportSession: exportSessionId ? (sessionsById.get(exportSessionId) ?? null) : null,
+    exportSession: exportSessionId
+      ? fullExportSession?.id === exportSessionId
+        ? fullExportSession
+        : (sessionsById.get(exportSessionId) ?? null)
+      : null,
     closeExport,
     openConversation,
     contentHits,

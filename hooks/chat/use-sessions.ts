@@ -3,11 +3,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 import {
-  commitMessageDelta,
   countMessages,
   listMessages,
   listRecentMessages,
   persistMessages,
+  repairEndedTurnToolParts,
 } from "@/lib/db/messages"
 import {
   HISTORY_PREVIEW_MIN_TOTAL,
@@ -544,8 +544,10 @@ export function useSessions({
             console.warn("history preview read failed", error)
           })
       }
+      let cachedLocal: Awaited<ReturnType<typeof listMessages>> = []
       const loadMessages = async () => {
         const local = await listMessages(sessionId)
+        cachedLocal = local
         if (stale()) return local
         if (isTauri() || isCapacitor() || !hasWebCompanionTarget()) return local
         // The host renders its own conversations from bounded timeline pages,
@@ -596,16 +598,21 @@ export function useSessions({
           // A turn that ended without delivering its tool results (a timed-out
           // prompt, a runtime that died, a reload mid-turn) left those calls
           // open, and every reload would show them "running" again. Close the
-          // ones the transcript proves are over, and write the fix back so the
-          // repair happens once.
+          // ones the transcript proves are over via a live transactional check
+          // so stale snapshots can never overwrite settled results or resurrect
+          // deleted rows (F32).
           const busy = (() => {
             const status = useChatStore.getState().sessions[sessionId]?.status
             return status === "streaming" || status === "awaiting_approval"
           })()
           const repaired = closeEndedTurnToolParts(msgs, { trailingMayBeLive: busy })
-          if (repaired.changed.length > 0) {
-            void commitMessageDelta(sessionId, { upserts: repaired.changed }).catch(
-              (error: unknown) => console.warn("closing interrupted tool calls failed", error)
+          if (repaired.changed.length > 0 && typeof repairEndedTurnToolParts === "function") {
+            void repairEndedTurnToolParts(
+              sessionId,
+              repaired.changed.map((m) => m.id),
+              { trailingMayBeLive: busy }
+            ).catch((error: unknown) =>
+              console.warn("closing interrupted tool calls failed", error)
             )
           }
           publishMessages(repaired.messages)
@@ -617,9 +624,22 @@ export function useSessions({
           console.error("listMessages failed", err)
           fullSettled = true
           if (!stale()) {
-            // A tail is not the conversation: with the full read failed, show
-            // the error and retry rather than a partial history.
             clearHistoryPreview(sessionId)
+            const errCode =
+              err && typeof err === "object" ? (err as { code?: unknown }).code : undefined
+            // Paired Web cold-open offline (`cached-read` contract, F8): when
+            // Host negotiation fails but local Dexie already has cached rows
+            // (and this is not a target-scope switch), publish the cached rows
+            // read-only AND record the load error so the UI renders an explicit
+            // cached-coverage banner + Retry action instead of hiding the cache.
+            if (
+              !localHistory &&
+              cachedLocal.length > 0 &&
+              errCode !== "companion_target_scope_changed" &&
+              !liveMessagesChanged()
+            ) {
+              publishMessages(cachedLocal)
+            }
             const message = err instanceof Error ? err.message : String(err)
             if (useChatStore.getState().activeSessionId === sessionId) setMessagesLoadError(message)
             else useChatStore.getState().setSessionMessagesLoadError(sessionId, message)

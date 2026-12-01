@@ -26,18 +26,27 @@ import {
   deleteChatSearchTextForSession,
   getLastIndexDrainAt,
   listSessionIdsUpdatedSince,
+  reprojectMessages,
   reprojectSession,
   setLastIndexDrainAt,
   type ChatSearchTextRow,
 } from "@/lib/db/chat-search-text"
-import { peekResidentCorpus } from "./engine"
+import { captureDatabaseScope, onActiveDatabaseChange } from "@/lib/db/schema"
+import { invalidateResidentCorpus, peekResidentCorpus } from "./engine"
 import type { Corpus } from "./corpus"
 
 export interface SearchIndexerDeps {
   reproject: (sessionId: string) => Promise<{ written: ChatSearchTextRow[]; removed: string[] }>
+  reprojectMessages: (
+    ids: readonly string[]
+  ) => Promise<{ written: ChatSearchTextRow[]; removed: string[] }>
   deleteForSession: (sessionId: string) => Promise<void>
   deleteForMessages: (ids: readonly string[]) => Promise<void>
-  backfillStep: () => Promise<{ projected: number; complete: boolean }>
+  backfillStep: () => Promise<{
+    projected: number
+    complete: boolean
+    rows?: readonly ChatSearchTextRow[]
+  }>
   corpus: () => Corpus | null
   /** Defer work off the hot path. Tests pass a synchronous runner. */
   schedule: (run: () => void) => void
@@ -58,13 +67,62 @@ export interface DrainReport {
   backfillComplete: boolean
 }
 
+type SearchIndexProgressListener = (report: DrainReport) => void
+
+const progressListeners = new Set<SearchIndexProgressListener>()
+
+/** Subscribe to drain completion / backfill progress so mounted search surfaces refresh. */
+export function onSearchIndexProgress(listener: SearchIndexProgressListener): () => void {
+  progressListeners.add(listener)
+  return () => {
+    progressListeners.delete(listener)
+  }
+}
+
+function notifySearchIndexProgress(report: DrainReport): void {
+  for (const listener of progressListeners) {
+    try {
+      listener(report)
+    } catch {
+      // Progress listeners are advisory.
+    }
+  }
+}
+
 const dirtySessions = new Set<string>()
+const dirtyMessages = new Map<string, Set<string>>()
 const removedSessions = new Set<string>()
 const removedMessages = new Set<string>()
 let draining = false
 let scheduled = false
 let recovered = false
 let dirtyTimer: ReturnType<typeof setTimeout> | null = null
+/**
+ * Earliest drain start instant that failed and still has unrecovered dirty/removed
+ * work. Prevents a subsequent partially-successful drain from advancing `lastDrainAt`
+ * past an earlier failed mutation.
+ */
+let failedDrainWatermark: number | null = null
+let indexerGeneration = 0
+
+function resetForDatabaseSwitch(): void {
+  indexerGeneration += 1
+  dirtySessions.clear()
+  dirtyMessages.clear()
+  removedSessions.clear()
+  removedMessages.clear()
+  scheduled = false
+  recovered = false
+  failedDrainWatermark = null
+  if (dirtyTimer !== null) clearTimeout(dirtyTimer)
+  dirtyTimer = null
+}
+
+if (typeof onActiveDatabaseChange === "function") {
+  onActiveDatabaseChange(() => {
+    resetForDatabaseSwitch()
+  })
+}
 
 /**
  * Quiet period after the last dirty mark before a drain is requested.
@@ -87,6 +145,7 @@ function defaultSchedule(run: () => void): void {
 function defaultDeps(): SearchIndexerDeps {
   return {
     reproject: reprojectSession,
+    reprojectMessages,
     deleteForSession: deleteChatSearchTextForSession,
     deleteForMessages: deleteChatSearchTextForMessages,
     backfillStep: backfillChatSearchTextStep,
@@ -109,8 +168,31 @@ function defaultDeps(): SearchIndexerDeps {
  */
 export function markSessionDirty(sessionId: string): void {
   if (!sessionId) return
+  dirtyMessages.delete(sessionId)
   dirtySessions.add(sessionId)
   armDirtyDrain()
+}
+
+/**
+ * Queue specific mutated messages for incremental re-projection without
+ * re-reading the entire session transcript.
+ */
+export function markMessagesDirty(sessionId: string, messageIds: readonly string[]): void {
+  if (!sessionId || messageIds.length === 0) return
+  if (dirtySessions.has(sessionId)) {
+    armDirtyDrain()
+    return
+  }
+  let ids = dirtyMessages.get(sessionId)
+  for (const id of messageIds) {
+    if (!id) continue
+    if (!ids) {
+      ids = new Set()
+      dirtyMessages.set(sessionId, ids)
+    }
+    ids.add(id)
+  }
+  if (ids && ids.size > 0) armDirtyDrain()
 }
 
 function armDirtyDrain(): void {
@@ -129,6 +211,7 @@ function armDirtyDrain(): void {
 export function markSessionRemoved(sessionId: string): void {
   if (!sessionId) return
   dirtySessions.delete(sessionId)
+  dirtyMessages.delete(sessionId)
   removedSessions.add(sessionId)
 }
 
@@ -141,18 +224,31 @@ export function markSessionRemoved(sessionId: string): void {
  */
 export function markMessagesRemoved(ids: readonly string[]): void {
   for (const id of ids) {
-    if (id) removedMessages.add(id)
+    if (!id) continue
+    removedMessages.add(id)
+    for (const [sessionId, pending] of dirtyMessages) {
+      pending.delete(id)
+      if (pending.size === 0) dirtyMessages.delete(sessionId)
+    }
   }
 }
 
 /** True while anything is waiting to be indexed. Drives the coverage note. */
 export function hasPendingIndexWork(): boolean {
-  return dirtySessions.size > 0 || removedSessions.size > 0 || removedMessages.size > 0
+  return (
+    dirtySessions.size > 0 ||
+    dirtyMessages.size > 0 ||
+    removedSessions.size > 0 ||
+    removedMessages.size > 0
+  )
 }
 
 /** Sessions still waiting to be projected — the read-side fallback's scope. */
 export function pendingDirtySessionIds(): string[] {
-  return [...dirtySessions]
+  if (dirtyMessages.size === 0) return [...dirtySessions]
+  const combined = new Set(dirtySessions)
+  for (const sessionId of dirtyMessages.keys()) combined.add(sessionId)
+  return [...combined]
 }
 
 /**
@@ -198,6 +294,18 @@ export async function drainSearchIndex(
   { backfill = true }: DrainOptions = {}
 ): Promise<DrainReport> {
   const deps = { ...defaultDeps(), ...overrides }
+  const usesDefaultDb =
+    !overrides.reproject &&
+    !overrides.reprojectMessages &&
+    !overrides.deleteForSession &&
+    !overrides.deleteForMessages &&
+    !overrides.backfillStep &&
+    !overrides.recordDrainAt
+  const scope = usesDefaultDb ? captureDatabaseScope() : null
+  const generation = indexerGeneration
+  const stillSameScope = () =>
+    generation === indexerGeneration && (scope === null || scope.isActive())
+
   const empty: DrainReport = {
     sessions: 0,
     removedSessions: 0,
@@ -214,42 +322,117 @@ export async function drainSearchIndex(
   // Taken before any work, so a write that lands while this drain runs is newer
   // than the recorded instant and survives a reload.
   const startedAt = deps.now()
+
+  // Snapshots of taken work so any failure re-queues the failed item and every
+  // un-run item instead of silently dropping them.
+  const remainingRemovedSessions = new Set<string>()
+  const remainingRemovedMessages = new Set<string>()
+  const remainingDirtySessions = new Set<string>()
+  const remainingDirtyMessages = new Map<string, Set<string>>()
+
+  const requeueRemaining = () => {
+    if (!stillSameScope()) return
+    for (const sessionId of remainingRemovedSessions) {
+      dirtySessions.delete(sessionId)
+      dirtyMessages.delete(sessionId)
+      removedSessions.add(sessionId)
+    }
+    for (const id of remainingRemovedMessages) {
+      removedMessages.add(id)
+    }
+    for (const sessionId of remainingDirtySessions) {
+      if (!removedSessions.has(sessionId)) {
+        dirtyMessages.delete(sessionId)
+        dirtySessions.add(sessionId)
+      }
+    }
+    for (const [sessionId, ids] of remainingDirtyMessages) {
+      if (removedSessions.has(sessionId) || dirtySessions.has(sessionId)) continue
+      let target = dirtyMessages.get(sessionId)
+      for (const id of ids) {
+        if (removedMessages.has(id)) continue
+        if (!target) {
+          target = new Set()
+          dirtyMessages.set(sessionId, target)
+        }
+        target.add(id)
+      }
+    }
+  }
+
   try {
     if (!recovered) {
-      recovered = true
       await recoverLostQueue(deps)
+      if (!stillSameScope()) return empty
+      recovered = true
     }
 
-    // Removals first: a stale projection is a wrong answer, an un-projected
-    // message is only a late one.
+    // Take snapshots of all queues up front so newly arriving marks stay in the
+    // live sets, while failed items from this batch can be restored cleanly.
     const goneSessions = [...removedSessions]
     removedSessions.clear()
-    for (const sessionId of goneSessions) {
-      await deps.deleteForSession(sessionId)
-      report.removedSessions++
-    }
+    for (const id of goneSessions) remainingRemovedSessions.add(id)
 
     const goneMessages = [...removedMessages]
     removedMessages.clear()
-    if (goneMessages.length > 0) {
-      await deps.deleteForMessages(goneMessages)
-      deps.corpus()?.remove(goneMessages)
-      report.removedMessages = goneMessages.length
-    }
+    for (const id of goneMessages) remainingRemovedMessages.add(id)
 
     const sessionIds = [...dirtySessions]
     dirtySessions.clear()
-    // Accumulate across sessions and fold ONCE. `Corpus.fold` rebuilds every
-    // chunk (it concatenates up to ~12M characters), so folding per session
-    // turned a 500-session history import into 500 full corpus rebuilds.
+    for (const id of sessionIds) remainingDirtySessions.add(id)
+
+    const fullSessionSet = new Set(sessionIds)
+    const messageSessions = new Map<string, string[]>()
+    for (const [sessionId, ids] of dirtyMessages) {
+      if (!fullSessionSet.has(sessionId) && ids.size > 0) {
+        const list = [...ids]
+        messageSessions.set(sessionId, list)
+        remainingDirtyMessages.set(sessionId, new Set(list))
+      }
+    }
+    dirtyMessages.clear()
+
+    // Removals first: a stale projection is a wrong answer, an un-projected
+    // message is only a late one.
+    for (const sessionId of goneSessions) {
+      if (!stillSameScope()) return empty
+      await deps.deleteForSession(sessionId)
+      remainingRemovedSessions.delete(sessionId)
+      report.removedSessions++
+    }
+
+    if (goneMessages.length > 0) {
+      if (!stillSameScope()) return empty
+      await deps.deleteForMessages(goneMessages)
+      remainingRemovedMessages.clear()
+      if (stillSameScope()) {
+        deps.corpus()?.remove(goneMessages)
+      }
+      report.removedMessages = goneMessages.length
+    }
+
+    // Accumulate across sessions and fold ONCE.
     const foldRows: ChatSearchTextRow[] = []
     const foldRemoved: string[] = []
+    if (messageSessions.size > 0) {
+      const incrementalIds: string[] = []
+      for (const ids of messageSessions.values()) incrementalIds.push(...ids)
+      if (!stillSameScope()) return empty
+      const { written, removed } = await deps.reprojectMessages(incrementalIds)
+      remainingDirtyMessages.clear()
+      foldRows.push(...written)
+      foldRemoved.push(...removed)
+      report.sessions += messageSessions.size
+    }
     for (const sessionId of sessionIds) {
+      if (!stillSameScope()) return empty
       const { written, removed } = await deps.reproject(sessionId)
+      remainingDirtySessions.delete(sessionId)
       foldRows.push(...written)
       foldRemoved.push(...removed)
       report.sessions++
     }
+    if (!stillSameScope()) return empty
     const corpus = deps.corpus()
     if (corpus) {
       if (foldRemoved.length > 0) corpus.remove(foldRemoved)
@@ -259,25 +442,60 @@ export async function drainSearchIndex(
     }
 
     if (backfill) {
+      if (!stillSameScope()) return empty
       const step = await deps.backfillStep()
+      if (!stillSameScope()) return empty
       report.backfilled = step.projected
       report.backfillComplete = step.complete
+      if (step.rows && step.rows.length > 0) {
+        deps.corpus()?.fold(step.rows)
+      } else if (step.projected > 0 && overrides.backfillStep) {
+        const live = deps.corpus()
+        if (live && live === peekResidentCorpus()) {
+          invalidateResidentCorpus()
+        }
+      }
     }
 
-    // Only a drain that did something moves the clock. The read path drains on
-    // every debounced keystroke, and a state write per keystroke would be the
-    // cost this whole module exists to avoid.
-    if (report.sessions > 0 || report.removedSessions > 0 || report.removedMessages > 0) {
-      await deps.recordDrainAt(startedAt)
+    // Only advance the recovery watermark once every queued item in this drain
+    // succeeded AND no earlier failed item remains pending.
+    if (
+      stillSameScope() &&
+      (report.sessions > 0 || report.removedSessions > 0 || report.removedMessages > 0)
+    ) {
+      if (!hasPendingIndexWork()) {
+        failedDrainWatermark = null
+        await deps.recordDrainAt(startedAt)
+      } else if (failedDrainWatermark === null) {
+        await deps.recordDrainAt(startedAt)
+      }
     }
+  } catch (error) {
+    requeueRemaining()
+    if (stillSameScope()) {
+      failedDrainWatermark =
+        failedDrainWatermark === null ? startedAt : Math.min(failedDrainWatermark, startedAt)
+    }
+    throw error
   } finally {
     draining = false
+  }
+
+  if (
+    stillSameScope() &&
+    (report.backfilled > 0 ||
+      report.backfillComplete ||
+      report.sessions > 0 ||
+      report.removedSessions > 0 ||
+      report.removedMessages > 0)
+  ) {
+    notifySearchIndexProgress(report)
   }
 
   // More history, or work queued while we ran — come back at the next idle tick.
   // A skipped backfill leaves `backfillComplete` false, which is what re-arms
   // the idle drain that will actually take the step.
-  if (!report.backfillComplete || hasPendingIndexWork()) {
+  if (stillSameScope() && (!report.backfillComplete || hasPendingIndexWork())) {
     scheduleSearchIndexDrain(overrides)
   }
 
@@ -303,12 +521,15 @@ async function recoverLostQueue(deps: SearchIndexerDeps): Promise<void> {
 
 /** Test hook — clear the queues and the in-flight guard. */
 export function __resetSearchIndexerForTesting(): void {
+  indexerGeneration += 1
   dirtySessions.clear()
+  dirtyMessages.clear()
   removedSessions.clear()
   removedMessages.clear()
   draining = false
   scheduled = false
   recovered = false
+  failedDrainWatermark = null
   if (dirtyTimer !== null) clearTimeout(dirtyTimer)
   dirtyTimer = null
 }

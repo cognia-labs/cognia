@@ -11,10 +11,12 @@ import {
   deleteChatSearchTextForMessages,
   deleteChatSearchTextForSession,
   getChatSearchState,
+  listSessionIdsUpdatedSince,
   loadNewestChatSearchText,
   mentionAwareSearchText,
   projectMessageToSearchRow,
   putChatSearchText,
+  reprojectMessages,
   reprojectSession,
   scanOlderChatSearchText,
   setChatSearchState,
@@ -22,8 +24,19 @@ import {
 } from "./chat-search-text"
 import { getChatResultIndexState, loadNewestChatResults } from "./chat-result-index"
 import { countMentionLinksFor, getMentionLinkState } from "./mention-links"
-import { getDb } from "./schema"
+import {
+  activateAccountDatabase,
+  activeDatabaseName,
+  clearAccountDatabaseSelection,
+  getDb,
+} from "./schema"
+import {
+  AccountContentCipher,
+  activateAccountContentCipher,
+  lockAccountContentCipher,
+} from "@/lib/accounts/content-cipher"
 import { createDbTestFixture } from "./test-fixture"
+import { invalidateResidentCorpus, searchChatHistory } from "@/lib/chat/search/engine"
 
 // A cold open of the full schema chain crosses Jest's default 5s hook timeout
 // under coverage instrumentation. Mirrors the repo pattern for high-version
@@ -571,5 +584,182 @@ describe("the backlink index rides the same walk", () => {
     await reprojectSession("s-links")
     await deleteChatSearchTextForSession("s-links")
     expect(await countMentionLinksFor("entity", "memory:mem_1")).toBe(0)
+  })
+})
+
+describe("reprojectMessages (incremental)", () => {
+  const tool = (name: string, input: unknown, output: unknown) =>
+    ({
+      type: `tool-${name}`,
+      state: "output-available",
+      input,
+      output,
+    }) as never
+
+  it("projects only the specified message ids without scanning sibling messages", async () => {
+    await seedMessages([
+      message({
+        id: "m-old",
+        sessionId: "s-inc",
+        createdAt: 1,
+        parts: [{ type: "text", text: "untouched" }],
+      }),
+      message({
+        id: "m-new",
+        sessionId: "s-inc",
+        createdAt: 2,
+        parts: [{ type: "text", text: "fresh turn" }, tool("Read", { path: "/x" }, "out")],
+        metadata: { mentions: [{ kind: "entity", id: "memory:inc_1", label: "Note" }] },
+      }),
+    ])
+    const { written, removed } = await reprojectMessages(["m-new"])
+    expect(written.map((r) => r.messageId)).toEqual(["m-new"])
+    expect(removed).toEqual([])
+    expect(await getDb().chatSearchText.get("m-new")).toBeDefined()
+    expect(await getDb().chatSearchText.get("m-old")).toBeUndefined()
+    expect((await loadNewestChatResults(10)).map((r) => r.messageId)).toEqual(["m-new"])
+    expect(await countMentionLinksFor("entity", "memory:inc_1")).toBe(1)
+  })
+
+  it("removes stale search, result, and mention projections when a mutated message disappears or empties", async () => {
+    await seedMessages([
+      message({
+        id: "m-keep",
+        sessionId: "s-inc",
+        createdAt: 1,
+        parts: [{ type: "text", text: "stay" }],
+      }),
+      message({
+        id: "m-edit",
+        sessionId: "s-inc",
+        createdAt: 2,
+        parts: [{ type: "text", text: "before" }, tool("Bash", { command: "ls" }, "files")],
+        metadata: { mentions: [{ kind: "entity", id: "memory:inc_2", label: "Old" }] },
+      }),
+    ])
+    await reprojectSession("s-inc")
+    await getDb().messages.update("m-edit", { parts: [], metadata: {} })
+    const { written, removed } = await reprojectMessages(["m-edit", "m-missing"])
+    expect(written).toEqual([])
+    expect(removed.sort()).toEqual(["m-edit", "m-missing"])
+    expect(await getDb().chatSearchText.get("m-keep")).toBeDefined()
+    expect(await getDb().chatSearchText.get("m-edit")).toBeUndefined()
+    expect(await loadNewestChatResults(10)).toEqual([])
+    expect(await countMentionLinksFor("entity", "memory:inc_2")).toBe(0)
+  })
+
+  it("lists sessions updated after a timestamp via either updatedAt or lastMessageAt", async () => {
+    await getDb().sessions.bulkPut([
+      { id: "s-old", title: "Old", createdAt: 1, updatedAt: 10, lastMessageAt: 10 } as never,
+      { id: "s-upd", title: "Upd", createdAt: 1, updatedAt: 50, lastMessageAt: 10 } as never,
+      { id: "s-msg", title: "Msg", createdAt: 1, updatedAt: 10, lastMessageAt: 60 } as never,
+    ])
+    const ids = await listSessionIdsUpdatedSince(25)
+    expect(ids.sort()).toEqual(["s-msg", "s-upd"])
+  })
+
+  it("scans same-millisecond siblings below a composite (createdAt, messageId) boundary (F14)", async () => {
+    await putChatSearchText([
+      row({ messageId: "m-c", createdAt: 100, text: "needle c" }),
+      row({ messageId: "m-b", createdAt: 100, text: "needle b" }),
+      row({ messageId: "m-a", createdAt: 100, text: "needle a" }),
+      row({ messageId: "m-0", createdAt: 99, text: "needle 0" }),
+    ])
+    const visited: string[] = []
+    await scanOlderChatSearchText({ createdAt: 100, messageId: "m-c" }, (r) => {
+      visited.push(r.messageId)
+      return true
+    })
+    expect(visited).toEqual(["m-b", "m-a", "m-0"])
+  })
+
+  it("populates an empty resident corpus when backfill runs after an early search (F13)", async () => {
+    invalidateResidentCorpus()
+    await getDb().sessions.put({
+      id: "s-bf",
+      title: "Backfill chat",
+      createdAt: 10,
+      updatedAt: 20,
+    } as never)
+    await seedMessages([
+      message({
+        id: "m-bf",
+        sessionId: "s-bf",
+        createdAt: 15,
+        parts: [{ type: "text", text: "alpha backfill needle" }],
+      }),
+    ])
+
+    // Search before backfill populates chatSearchText: returns 0 and indexIncomplete = true.
+    const before = await searchChatHistory({ query: "alpha backfill needle" })
+    expect(before.results).toEqual([])
+    expect(before.indexIncomplete).toBe(true)
+
+    // Backfill completes; repeating the exact same search must find the row without manual invalidation.
+    const step = await backfillChatSearchTextStep()
+    expect(step).toEqual({ projected: 1, complete: true })
+
+    const after = await searchChatHistory({ query: "alpha backfill needle" })
+    expect(after.results.map((r) => r.messageId)).toEqual(["m-bf"])
+    expect(after.indexIncomplete).toBe(false)
+  })
+
+  it("invalidates resident search corpus across runtime-target database switches (F12)", async () => {
+    invalidateResidentCorpus()
+    try {
+      activateAccountDatabase("acct-f12", "target-a")
+      activateAccountContentCipher(
+        await AccountContentCipher.createForTesting("acct-f12", activeDatabaseName())
+      )
+      await getDb().sessions.put({
+        id: "shared-session",
+        title: "Target A session",
+        createdAt: 10,
+        updatedAt: 20,
+      } as never)
+      await putChatSearchText([
+        row({
+          messageId: "m-a",
+          sessionId: "shared-session",
+          createdAt: 20,
+          text: "only in target alpha",
+        }),
+      ])
+      await setChatSearchState({ complete: true })
+
+      const hitA = await searchChatHistory({ query: "only in target alpha" })
+      expect(hitA.results.map((r) => r.messageId)).toEqual(["m-a"])
+
+      activateAccountDatabase("acct-f12", "target-b")
+      activateAccountContentCipher(
+        await AccountContentCipher.createForTesting("acct-f12", activeDatabaseName())
+      )
+      await getDb().sessions.put({
+        id: "shared-session",
+        title: "Target B session",
+        createdAt: 10,
+        updatedAt: 30,
+      } as never)
+      await putChatSearchText([
+        row({
+          messageId: "m-b",
+          sessionId: "shared-session",
+          createdAt: 30,
+          text: "only in target beta",
+        }),
+      ])
+      await setChatSearchState({ complete: true })
+
+      // Switching target must not return target A hits or attach A's snippet to B's shared session id.
+      const staleFromA = await searchChatHistory({ query: "only in target alpha" })
+      expect(staleFromA.results).toEqual([])
+      const hitB = await searchChatHistory({ query: "only in target beta" })
+      expect(hitB.results.map((r) => r.messageId)).toEqual(["m-b"])
+      expect(hitB.results[0].sessionTitle).toBe("Target B session")
+    } finally {
+      lockAccountContentCipher()
+      clearAccountDatabaseSelection()
+      invalidateResidentCorpus()
+    }
   })
 })

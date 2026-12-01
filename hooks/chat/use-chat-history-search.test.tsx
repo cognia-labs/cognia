@@ -8,6 +8,9 @@ import type { UIMessage } from "ai"
 const searchChatHistory = jest.fn()
 const drainSearchIndex = jest.fn()
 const scheduleSearchIndexDrain = jest.fn()
+const progressListeners = new Set<
+  (report: { backfilled: number; backfillComplete: boolean }) => void
+>()
 
 jest.mock("@/lib/chat/search/engine", () => ({
   searchChatHistory: (...args: unknown[]) => searchChatHistory(...args),
@@ -16,6 +19,12 @@ jest.mock("@/lib/chat/search/engine", () => ({
 jest.mock("@/lib/chat/search/indexer", () => ({
   drainSearchIndex: (...args: unknown[]) => drainSearchIndex(...args),
   scheduleSearchIndexDrain: (...args: unknown[]) => scheduleSearchIndexDrain(...args),
+  onSearchIndexProgress: (
+    cb: (report: { backfilled: number; backfillComplete: boolean }) => void
+  ) => {
+    progressListeners.add(cb)
+    return () => progressListeners.delete(cb)
+  },
 }))
 
 const chatState: {

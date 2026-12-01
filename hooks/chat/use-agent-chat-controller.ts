@@ -1270,7 +1270,11 @@ export function useAgentChat() {
    * followed it (and anything after) and resends the original content.
    */
   const regenerate = useCallback(
-    async (targetSessionId?: string, resourceContext?: string) =>
+    async (
+      targetSessionId?: string,
+      resourceContext?: string,
+      options?: import("./agent-chat-edit-regenerate").RegenerateOptions
+    ) =>
       runRegenerate(
         {
           refuseCapturedTurn,
@@ -1282,7 +1286,8 @@ export function useAgentChat() {
           warnNotResent,
         },
         targetSessionId,
-        resourceContext
+        resourceContext,
+        options
       ),
     [send, registry, warnNotResent, refuseCapturedTurn]
   )

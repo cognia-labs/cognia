@@ -48,12 +48,15 @@ const countMessagesMock = jest.fn()
 const listRecentMessagesMock = jest.fn()
 const persistMessagesMock = jest.fn()
 const commitMessageDeltaMock = jest.fn().mockResolvedValue(undefined)
+const repairEndedTurnToolPartsMock = jest.fn().mockResolvedValue(0)
 jest.mock("@/lib/db/messages", () => ({
   listMessages: (id: string) => listMessagesMock(id),
   countMessages: (id: string) => countMessagesMock(id),
   listRecentMessages: (id: string, limit: number) => listRecentMessagesMock(id, limit),
   persistMessages: (id: string, msgs: unknown) => persistMessagesMock(id, msgs),
   commitMessageDelta: (id: string, delta: unknown) => commitMessageDeltaMock(id, delta),
+  repairEndedTurnToolParts: (id: string, candidateIds: readonly string[], options?: unknown) =>
+    repairEndedTurnToolPartsMock(id, candidateIds, options),
 }))
 
 const createSessionMock = jest.fn()
@@ -725,9 +728,10 @@ describe("useSessions", () => {
         { id: "a1", role: "assistant", parts: [closedTool] },
       ])
     )
-    expect(commitMessageDeltaMock).toHaveBeenCalledWith("s1", {
-      upserts: [{ id: "a1", role: "assistant", parts: [closedTool] }],
+    expect(repairEndedTurnToolPartsMock).toHaveBeenCalledWith("s1", ["a1"], {
+      trailingMayBeLive: false,
     })
+    expect(commitMessageDeltaMock).not.toHaveBeenCalled()
   })
 
   it("leaves a running trailing turn alone on hydration", async () => {
@@ -799,7 +803,7 @@ describe("useSessions", () => {
     expect(chatStoreState.messages.map((message) => message.id)).toEqual(["user-1", "assistant-1"])
   })
 
-  it("reports a failed history negotiation instead of falling back to the synced tail", async () => {
+  it("publishes cached local rows alongside the load error on paired offline negotiation failure (F8)", async () => {
     chatStoreState.activeSessionId = "s1"
     isTauriMock.mockReturnValue(false)
     hasWebCompanionTargetMock.mockReturnValue(true)
@@ -810,7 +814,7 @@ describe("useSessions", () => {
 
     await waitFor(() => expect(chatStoreState.setMessagesLoadError).toHaveBeenCalled())
     expect(hydrateSessionHistoryMock).toHaveBeenCalledWith(companionTransportMock, "s1")
-    expect(chatStoreState.setMessages).not.toHaveBeenCalledWith([{ id: "recent-tail" }])
+    expect(chatStoreState.setMessages).toHaveBeenCalledWith([{ id: "recent-tail" }])
   })
 
   it("retries history after transport replacement without a companion config event", async () => {

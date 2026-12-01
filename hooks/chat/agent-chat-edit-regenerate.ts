@@ -200,6 +200,11 @@ export async function runEditAndResend(
   })
 }
 
+export interface RegenerateOptions {
+  /** One-off provider/model override for this regeneration only. */
+  modelOverride?: { providerId?: string; modelId: string }
+}
+
 export async function runRegenerate(
   ctx: Pick<
     AgentChatEditRegenerateContext,
@@ -212,7 +217,8 @@ export async function runRegenerate(
     | "warnNotResent"
   >,
   targetSessionId?: string,
-  resourceContext?: string
+  resourceContext?: string,
+  options?: RegenerateOptions
 ) {
   const {
     refuseCapturedTurn,
@@ -290,6 +296,7 @@ export async function runRegenerate(
     // once the send has passed every gate that can refuse it.
     regenerateBranch: { anchorId: anchor.id },
     ...(turnRoute ? { turnRoute } : {}),
+    ...(options?.modelOverride ? { modelOverride: options.modelOverride } : {}),
   })
 }
 

@@ -99,6 +99,14 @@ function useClipped(ref: React.RefObject<HTMLElement | null>, enabled: boolean):
   return enabled && clipped
 }
 
+function countArtifactLines(content: string): number {
+  let lines = 1
+  for (let i = 0; i < content.length; i++) {
+    if (content.charCodeAt(i) === 10) lines += 1
+  }
+  return lines
+}
+
 export const ArtifactPart = memo(function ArtifactPart({ part, className }: ArtifactPartProps) {
   const t = useTranslations("chat.artifactPart")
   const tArtifacts = useTranslations("artifacts")
@@ -180,7 +188,7 @@ export const ArtifactPart = memo(function ArtifactPart({ part, className }: Arti
     artifact.type === "code" && artifact.language ? getLanguageDisplayName(artifact.language) : null
   const lineCount = NO_LINE_COUNT_TYPES.has(artifact.type)
     ? null
-    : artifact.content.split("\n").length
+    : countArtifactLines(artifact.content)
   const meta = [
     typeLabel,
     languageLabel,

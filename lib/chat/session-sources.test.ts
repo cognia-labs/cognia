@@ -1,6 +1,10 @@
 import type { UIMessage } from "ai"
 
-import { collectSessionSources, groupSessionSourcesByLabel } from "./session-sources"
+import {
+  collectSessionSources,
+  countSessionSources,
+  groupSessionSourcesByLabel,
+} from "./session-sources"
 
 const LABELS = { document: "Document", file: "File" }
 
@@ -126,5 +130,39 @@ describe("groupSessionSourcesByLabel", () => {
 
   it("returns an empty list for a conversation with no sources", () => {
     expect(groupSessionSourcesByLabel([])).toEqual([])
+  })
+})
+
+describe("countSessionSources & incremental message caching", () => {
+  it("matches collectSessionSources().length without rebuilding source descriptors", () => {
+    const msgs = [
+      message("m1", [
+        { type: "source-url", url: "https://example.com/a", title: "A" },
+        { type: "source-document", sourceId: "doc-1", filename: "spec.pdf" },
+      ]),
+      message("m2", [
+        { type: "source-url", url: "https://example.com/a", title: "A duplicate" },
+        { type: "file", url: "https://cdn.dev/a.csv", mediaType: "text/csv" },
+        { type: "tool-web_fetch", toolCallId: "t1", input: { url: "https://a.dev" } },
+      ]),
+    ]
+    expect(countSessionSources(msgs)).toBe(collectSessionSources(msgs, LABELS).length)
+    expect(countSessionSources(msgs)).toBe(4)
+  })
+
+  it("reuses cached prefix messages and reflects streaming tail updates", () => {
+    const stable = message("m1", [{ type: "source-url", url: "https://example.com/1" }])
+    const tailV1 = message("m2", [{ type: "text", text: "chunk 1" }])
+    expect(countSessionSources([stable, tailV1])).toBe(1)
+
+    const tailV2 = message("m2", [
+      { type: "text", text: "chunk 2" },
+      { type: "source-url", url: "https://example.com/2", title: "Two" },
+    ])
+    expect(countSessionSources([stable, tailV2])).toBe(2)
+    expect(collectSessionSources([stable, tailV2], LABELS).map((s) => s.id)).toEqual([
+      "web:https://example.com/1",
+      "web:https://example.com/2",
+    ])
   })
 })

@@ -255,7 +255,9 @@ interface ChatPaneProps {
   onSteerNow?: () => Promise<void> | void
   /** Replay the queued steer now without a turn boundary (errored/idle queue). */
   onSteerFlush?: () => Promise<void> | void
-  onRegenerate: () => Promise<void>
+  onRegenerate: (
+    options?: import("@/hooks/chat/agent-chat-edit-regenerate").RegenerateOptions
+  ) => Promise<void>
   /**
    * Continue a turn a crash or restart cut off and left parked for a person
    * (`runResumeInterrupted`). Omit where the host's controller cannot: the
@@ -641,10 +643,12 @@ function ChatPaneContent({
     [boundId]
   )
   const showHistoryWait = useDeferredLoading(historyWaits > 0, { key: boundId })
-  const handleRegenerate = useStableCallback(() => {
-    restoreIfArchived()
-    void afterFullHistory(() => onRegenerate())
-  })
+  const handleRegenerate = useStableCallback(
+    (options?: import("@/hooks/chat/agent-chat-edit-regenerate").RegenerateOptions) => {
+      restoreIfArchived()
+      void afterFullHistory(() => onRegenerate(options))
+    }
+  )
 
   const handleEditResend = useStableCallback((id: string, newText: string) => {
     restoreIfArchived()
@@ -1308,11 +1312,6 @@ function ChatPaneContent({
                     />
                   )}
                 </div>
-                {errorAndFooter}
-                {supportPanel}
-                {/* Composer is hidden while history is loading / failed — same as
-                the previous layout, where it only mounted with the welcome. */}
-                {!messagesLoadError && !showHistorySurface && composerEl}
               </motion.div>
             ) : (
               <motion.div
@@ -1327,6 +1326,18 @@ function ChatPaneContent({
                   data-computer-use-pip-host
                   {...{ [CHAT_SETTLE_TARGET_ATTRIBUTE]: "" }}
                 >
+                  {messagesLoadError && isWebCompanionPane && !usesCompanionTranscript && (
+                    <div
+                      role="status"
+                      data-testid="companion-cached-history-banner"
+                      className="flex items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-800 dark:text-amber-200"
+                    >
+                      <span>{tHistory("cachedOfflineNotice")}</span>
+                      <Button variant="outline" size="sm" onClick={handleRetryLoad}>
+                        {tHistory("retry")}
+                      </Button>
+                    </div>
+                  )}
                   <ChatMessages
                     sessionId={boundId}
                     messageDisplayOverride={activeSession?.messageDisplayOverride}
@@ -1342,58 +1353,52 @@ function ChatPaneContent({
                   />
                   {boundId && <ComputerUsePictureInPicture sessionId={boundId} />}
                 </div>
-                {errorAndFooter}
-                {/* The plan slot above the composer holds only what needs a
-                decision here. A plan awaiting approval is reviewed beside the
-                composer its decisions resume (folded to one line while the dock's
-                Tasks panel shows it); only the pane that owns this session's
-                decisions renders it. A running plan's progress lives in the
-                Tasks panel and the run panel's chip. */}
-                {boundId && ownsDecisions && directSession && (
-                  <ChatColumn>
-                    <PlanApprovalDock
-                      sessionId={boundId}
-                      session={activeSession}
-                      onResume={handleResumeAfterPlanApproval}
-                      onSendPlanFeedback={handleSendPlanFeedback}
-                    />
-                  </ChatColumn>
-                )}
-                {/* An in-session plan halted on a step waits on retry / skip /
-                mark done / cancel (statuses exclusive with awaiting_approval). */}
-                {boundId && (
-                  <ChatColumn>
-                    <PlanHaltDock sessionId={boundId} />
-                  </ChatColumn>
-                )}
-                {supportPanel}
-                {runStatusEl}
-                {boundId ? (
-                  <ChatScopeProvider
-                    sessionId={boundId}
-                    // Compacting and resetting rewrite the transcript, so they
-                    // wait for the full history like a send does.
-                    compact={async () => {
-                      await afterFullHistory(() =>
-                        onCompact ? onCompact() : runtime.compact(boundId)
-                      )
-                    }}
-                    setModel={onSetModel ?? ((model) => runtime.setModel(boundId, model))}
-                    resetRuntime={async () => {
-                      await afterFullHistory(() =>
-                        onResetRuntime ? onResetRuntime() : runtime.resetRuntime(boundId)
-                      )
-                    }}
-                  >
-                    {composerEl}
-                  </ChatScopeProvider>
-                ) : (
-                  composerEl
-                )}
               </motion.div>
             )}
           </AnimatePresence>
         </div>
+        {/* Docked outside AnimatePresence so the empty→chat transition on the
+            first archived turn (including Live Voice turns, AV13) never unmounts
+            the Composer or an active call dialog. */}
+        {errorAndFooter}
+        {hasHistory && !showHistorySurface && boundId && ownsDecisions && directSession && (
+          <ChatColumn>
+            <PlanApprovalDock
+              sessionId={boundId}
+              session={activeSession}
+              onResume={handleResumeAfterPlanApproval}
+              onSendPlanFeedback={handleSendPlanFeedback}
+            />
+          </ChatColumn>
+        )}
+        {hasHistory && !showHistorySurface && boundId && (
+          <ChatColumn>
+            <PlanHaltDock sessionId={boundId} />
+          </ChatColumn>
+        )}
+        {supportPanel}
+        {hasHistory && !showHistorySurface && runStatusEl}
+        {(hasHistory || (!messagesLoadError && !showHistorySurface)) &&
+          (boundId ? (
+            <ChatScopeProvider
+              sessionId={boundId}
+              // Compacting and resetting rewrite the transcript, so they
+              // wait for the full history like a send does.
+              compact={async () => {
+                await afterFullHistory(() => (onCompact ? onCompact() : runtime.compact(boundId)))
+              }}
+              setModel={onSetModel ?? ((model) => runtime.setModel(boundId, model))}
+              resetRuntime={async () => {
+                await afterFullHistory(() =>
+                  onResetRuntime ? onResetRuntime() : runtime.resetRuntime(boundId)
+                )
+              }}
+            >
+              {composerEl}
+            </ChatScopeProvider>
+          ) : (
+            composerEl
+          ))}
       </div>
     </ChatSurfaceTransition>
   )
@@ -1421,7 +1426,9 @@ function ChatMessages({
   directCharacter?: Character | null
   projectRoot?: string | null
   onCopy: () => void
-  onRegenerate?: () => void
+  onRegenerate?: (
+    options?: import("@/hooks/chat/agent-chat-edit-regenerate").RegenerateOptions
+  ) => void
   onEditResend?: (messageId: string, newText: string) => void
   onRewindFiles?: (
     sessionId: string,

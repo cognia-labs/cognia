@@ -65,7 +65,13 @@ jest.mock("@/lib/ai/agent/execution/sidecar-client", () => ({
 
 jest.mock("@/lib/db/schema", () => {
   const actual = jest.requireActual("@/lib/db/schema")
-  return { ...actual, getDb: jest.fn(actual.getDb) }
+  const getDbMock = jest.fn((...args: unknown[]) => actual.getDb(...args))
+  return new Proxy(actual, {
+    get(target, prop, receiver) {
+      if (prop === "getDb") return getDbMock
+      return Reflect.get(target, prop, receiver)
+    },
+  })
 })
 
 jest.mock("@/lib/db/sessions", () => ({
@@ -687,6 +693,7 @@ describe("prepareTranscriptRuntimeSend", () => {
     { transcriptInvalidationId: "different-generation" },
     { active: true },
     { featurePolicyKey: "changed-policy" },
+    { surfaceDigest: "surface-v1:changed" },
   ])("reconstructs instead of reusing incompatible runtime %j", async (mismatch) => {
     const status = await sessionControl("s1", "runtimeStatus")
     jest.mocked(sessionControl).mockResolvedValue({ ...(status as object), ...mismatch })
@@ -694,6 +701,21 @@ describe("prepareTranscriptRuntimeSend", () => {
     expect(listMessages).toHaveBeenCalledWith("s1")
     expect(prepared.initialConversation).toEqual([])
     expect(prepared.expectedRuntimeSessionId).toBeUndefined()
+  })
+
+  it("rehydrates history cleanly when toolPresentation changes to code instead of pinning stale runtime", async () => {
+    jest.mocked(listMessages).mockResolvedValue([
+      { id: "prior", role: "user", parts: [{ type: "text", text: "Prior standard turn" }] },
+      { id: "current", role: "user", parts: [{ type: "text", text: "Now use code mode" }] },
+    ])
+    const prepared = await prepareTranscriptRuntimeSend("s1", {
+      provider: "openai",
+      turnId: "current",
+      execution: { composition: { toolPresentation: "code" } } as never,
+    })
+    expect(prepared.expectedRuntimeSessionId).toBeUndefined()
+    expect(JSON.stringify(prepared.initialConversation)).toContain("Prior standard turn")
+    expect(JSON.stringify(prepared.initialConversation)).not.toContain("Now use code mode")
   })
 
   it.each(["openai", "anthropic"])(
@@ -1297,6 +1319,19 @@ describe("Claude chat send-option seam", () => {
         modelOverride: "member-model",
       })
       expect((session as { model: string }).model).toBe("session-model")
+    })
+
+    it("applies a one-off modelOverride onto the ephemeral turn session without mutating the row", async () => {
+      await buildSendOptions(session, "go", undefined, undefined, undefined, undefined, {
+        modelOverride: { providerId: "anthropic", modelId: "claude-opus-4-8" },
+      })
+      const options = lastOptions()
+      expect(options?.session).toMatchObject({
+        model: "claude-opus-4-8",
+        providerOverride: "anthropic",
+      })
+      expect((session as { model: string }).model).toBe("session-model")
+      expect((session as { providerOverride: string }).providerOverride).toBe("openai")
     })
   })
 

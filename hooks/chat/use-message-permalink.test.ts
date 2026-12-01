@@ -8,9 +8,13 @@ import { useChatViewportStore } from "@/stores/chat/chat-viewport-store"
 
 const mockLookup = jest.fn(async (id: string) => ({ id, title: id }))
 const mockReveal = jest.fn(async (..._args: unknown[]) => true)
+const mockGetSessionHistoryMode = jest.fn((_id: string): "timeline" | "local" | null => null)
 jest.mock("@/lib/db/sessions", () => ({ getSession: (id: string) => mockLookup(id) }))
 jest.mock("@/lib/slash-commands/actions/side-chat", () => ({
   revealSideChat: (...args: unknown[]) => mockReveal(...args),
+}))
+jest.mock("@/lib/sync/session-history", () => ({
+  getSessionHistoryMode: (id: string) => mockGetSessionHistoryMode(id),
 }))
 
 async function renderPermalinkHook<Result, Props>(
@@ -343,4 +347,28 @@ it("does not reopen a target after its metadata lookup timed out", async () => {
   await act(async () => resolve({ id: "late", title: "Late" }))
   expect(useChatStore.getState().activeSessionId).toBeNull()
   expect(onConsumed).toHaveBeenCalledTimes(1)
+})
+
+it("resolves a Host timeline permalink via sessionAsyncJumps without waiting for local messages (F6)", async () => {
+  mockGetSessionHistoryMode.mockReturnValue("timeline")
+  seedSession("ses_host", [], false)
+  const asyncJump = jest.fn(async () => true)
+  const unsub = useChatViewportStore.getState().registerSessionAsyncJump("ses_host", asyncJump)
+  const onConsumed = jest.fn()
+  const onUnresolved = jest.fn()
+  try {
+    await renderPermalinkHook(() =>
+      useMessagePermalink({
+        params: params("?session=ses_host&message=old-host-msg"),
+        onConsumed,
+        onUnresolved,
+      })
+    )
+    expect(asyncJump).toHaveBeenCalledWith("old-host-msg", { align: "center" })
+    expect(onConsumed).toHaveBeenCalledTimes(1)
+    expect(onUnresolved).not.toHaveBeenCalled()
+  } finally {
+    act(() => unsub())
+    mockGetSessionHistoryMode.mockReturnValue(null)
+  }
 })

@@ -1,12 +1,13 @@
 /**
  * @jest-environment jsdom
  */
-import { act, fireEvent, render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen, within } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { TooltipProvider } from "@/components/ui/tooltip"
 
 import { ModelSelect, groupByProvider, resolveOptionModelName } from "./model-select"
 import { useSettingsStore } from "@/stores/settings"
+import { useModelPickerPreferencesStore } from "@/stores/chat/model-picker-preferences-store"
 import { PROVIDERS } from "@cognia/provider-types/provider"
 import type { ModelOption } from "@/lib/ai/model-options"
 import enMessages from "@/i18n/messages/en.json"
@@ -27,6 +28,7 @@ jest.mock("@/hooks/ui/use-mobile", () => ({
 
 beforeEach(() => {
   useIsMobileMock.mockReset().mockReturnValue(false)
+  useModelPickerPreferencesStore.setState({ favoriteModels: [], recentModels: [] })
 })
 
 afterEach(() => act(() => primeModelsDevCatalogCache(null)))
@@ -675,5 +677,118 @@ describe("adaptProviderGroup", () => {
     const texts = itemTexts()
     expect(texts.some((text) => text.includes(OPENAI_NAME ?? OPENAI_MODEL))).toBe(true)
     expect(texts.some((text) => text.includes(ANTHROPIC_NAME ?? ANTHROPIC_MODEL))).toBe(true)
+  })
+})
+
+describe("ModelSelect discovery, filters, and availability", () => {
+  beforeEach(() => {
+    useSettingsStore.setState({
+      settings: {
+        providerSettings: {
+          anthropic: { enabled: true },
+          openai: {
+            enabled: true,
+            apiKey: "sk-ready",
+            discoveredModels: [
+              { id: "gpt-vision", name: "GPT Vision", supportsVision: true, supportsTools: true },
+              { id: "gpt-reason", name: "GPT Reason", supportsReasoning: true },
+              { id: "gpt-plain", name: "GPT Plain" },
+            ],
+          },
+          ollama: {
+            enabled: true,
+            discoveredModels: [{ id: "llama3.2", name: "Llama 3.2" }],
+          },
+        },
+        customProviders: [],
+      },
+    } as never)
+  })
+
+  it("distinguishes catalog-only providers from ready/local providers and invokes configure", () => {
+    const onConfigureProvider = jest.fn()
+    renderSelect({ onConfigureProvider })
+    fireEvent.click(screen.getByRole("button", { name: /switch model/i }))
+
+    expect(
+      screen.getByText(enMessages.chat.composer.modelPicker.availability.catalogOnly)
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(enMessages.chat.composer.modelPicker.availability.localProvider)
+    ).toBeInTheDocument()
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: enMessages.chat.composer.modelPicker.availability.configure,
+      })
+    )
+    expect(onConfigureProvider).toHaveBeenCalledWith("anthropic")
+  })
+
+  it("filters by availability and capabilities and lets the user clear empty filters", () => {
+    renderSelect()
+    fireEvent.click(screen.getByRole("button", { name: /switch model/i }))
+    const panel = screen.getByTestId("model-select-panel")
+
+    // Ready-only hides unconfigured Anthropic while keeping ready OpenAI + local Ollama.
+    fireEvent.click(
+      within(panel).getByRole("button", {
+        name: enMessages.chat.composer.modelPicker.filterReadyOnly,
+      })
+    )
+    expect(within(panel).queryByText(ANTHROPIC_NAME!)).not.toBeInTheDocument()
+    expect(within(panel).getByText("GPT Vision")).toBeInTheDocument()
+    expect(within(panel).getByText("Llama 3.2")).toBeInTheDocument()
+
+    // Combining Vision + Reasoning narrows to 0 matches and offers Clear filters.
+    fireEvent.click(
+      within(panel).getByRole("button", { name: enMessages.chat.composer.modelPicker.capVision })
+    )
+    expect(within(panel).getByText("GPT Vision")).toBeInTheDocument()
+    expect(within(panel).queryByText("GPT Reason")).not.toBeInTheDocument()
+
+    fireEvent.click(
+      within(panel).getByRole("button", { name: enMessages.chat.composer.modelPicker.capReasoning })
+    )
+    expect(
+      within(panel).getByText(enMessages.chat.composer.modelPicker.noMatchingModels)
+    ).toBeInTheDocument()
+
+    fireEvent.click(
+      within(panel).getByRole("button", { name: enMessages.chat.composer.modelPicker.clearFilters })
+    )
+    expect(within(panel).getByText("GPT Reason")).toBeInTheDocument()
+    expect(within(panel).getByText(ANTHROPIC_NAME!)).toBeInTheDocument()
+  })
+
+  it("stars a model without selecting it, promotes it to Favorites, and records Recent on select", () => {
+    const onSelect = jest.fn()
+    renderSelect({ onSelect })
+    fireEvent.click(screen.getByRole("button", { name: /switch model/i }))
+    const panel = screen.getByTestId("model-select-panel")
+
+    fireEvent.click(within(panel).getByRole("button", { name: "Favorite GPT Vision" }))
+    expect(onSelect).not.toHaveBeenCalled()
+    expect(
+      within(panel).getByRole("button", {
+        name: enMessages.chat.composer.modelPicker.filterFavorites,
+      })
+    ).toBeInTheDocument()
+    expect(panel.querySelector("[cmdk-group-heading]")?.textContent).toBe(
+      enMessages.chat.composer.modelPicker.favoritesGroup
+    )
+    // Promoted once to Favorites (never duplicated inside OpenAI).
+    expect(within(panel).getAllByText("GPT Vision")).toHaveLength(1)
+
+    // Selecting another model records it in Recent for the next open.
+    fireEvent.click(within(panel).getByText("GPT Reason"))
+    expect(onSelect).toHaveBeenCalledWith({ providerId: "openai", modelId: "gpt-reason" })
+
+    fireEvent.click(screen.getByRole("button", { name: /switch model/i }))
+    const reopened = screen.getByTestId("model-select-panel")
+    expect(
+      within(reopened).getByText(enMessages.chat.composer.modelPicker.recentGroup)
+    ).toBeInTheDocument()
+    expect(within(reopened).getAllByText("GPT Reason")).toHaveLength(1)
   })
 })

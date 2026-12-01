@@ -96,10 +96,13 @@ export function TitleBar() {
   const projected = useTitleBarProjectionState()
   const measuredRailPx = useShellColumnsStore((s) => s.widths.rail)
   const sidebarPx = useShellColumnsStore((s) => s.widths.sidebar)
-  const dockPx = useShellColumnsStore((s) => s.widths.dock)
+  // Subscribe to dock width only while the "end" outlet actually has a
+  // projected consumer; otherwise every dock divider drag pixel re-renders
+  // the entire TitleBar for a hidden outlet.
+  const dockPx = useShellColumnsStore((s) => (projected.end ? s.widths.dock : 0))
   const railTargetPx = useShellColumnsStore((s) => s.targets.rail)
   const sidebarTargetPx = useShellColumnsStore((s) => s.targets.sidebar)
-  const dockTargetPx = useShellColumnsStore((s) => s.targets.dock)
+  const dockTargetPx = useShellColumnsStore((s) => (projected.end ? s.targets.dock : null))
   // Outlets settle like the edge panels above them do: when a projector stands
   // down at the *end* of a collapse the outlet still holds a strip of bar, and
   // hiding it on the same frame popped that strip back to the centre zone in

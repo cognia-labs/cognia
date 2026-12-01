@@ -245,6 +245,22 @@ describe("pinned desktop controls", () => {
     await runRegenerate(ctx, "s1")
     expect(jest.mocked(ctx.send).mock.calls[0]![2]).not.toHaveProperty("desktopElements")
   })
+
+  it("forwards a one-off modelOverride on regenerate without mutating the session", async () => {
+    const ctx = context()
+    await runRegenerate(ctx, "s1", undefined, {
+      modelOverride: { providerId: "openai", modelId: "gpt-5" },
+    })
+    expect(ctx.send).toHaveBeenCalledWith(
+      expect.anything(),
+      undefined,
+      expect.objectContaining({
+        skipUserAppend: true,
+        regenerateBranch: { anchorId: "u1" },
+        modelOverride: { providerId: "openai", modelId: "gpt-5" },
+      })
+    )
+  })
 })
 
 describe("runResumeInterrupted", () => {

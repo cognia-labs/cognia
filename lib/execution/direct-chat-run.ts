@@ -4,6 +4,7 @@ import {
 } from "@/lib/ai/agent/execution/capture-types"
 import type { SDKMessage } from "@cognia/agent-config-types"
 import {
+  adoptExecutionRun,
   createExecutionRun,
   appendRunObservation,
   getExecutionRun,
@@ -52,6 +53,53 @@ interface ActiveDirectChatRun {
 
 const activeRuns = new Map<string, ActiveDirectChatRun>()
 const preparedRuns = new Map<string, string>()
+const sessionCancellers = new Map<string, () => void | Promise<void>>()
+/**
+ * One-shot session -> delegation parent latch so a turn dispatched via the
+ * composer (e.g. Live Voice PG2 delegation) is adopted by its parent
+ * `kind: "delegation"` ExecutionRun as soon as the turn admits or starts.
+ */
+const pendingDelegationParents = new Map<string, string>()
+
+/**
+ * Register a runtime cancellation callback for the active chat stream of
+ * `sessionId` (wired from the app-shell handle directory so kernel/modules can
+ * abort an active delegated turn without importing shell providers).
+ */
+export function registerDirectChatSessionCanceller(
+  sessionId: string,
+  cancel: () => void | Promise<void>
+): () => void {
+  sessionCancellers.set(sessionId, cancel)
+  return () => {
+    if (sessionCancellers.get(sessionId) === cancel) {
+      sessionCancellers.delete(sessionId)
+    }
+  }
+}
+
+/** Abort the active chat stream for `sessionId` if one is currently registered. */
+export async function cancelDirectChatSession(sessionId: string): Promise<boolean> {
+  const cancel = sessionCancellers.get(sessionId)
+  if (!cancel) return false
+  try {
+    await cancel()
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function registerPendingDelegationParent(sessionId: string, parentRunId: string): void {
+  if (!sessionId || !parentRunId) return
+  pendingDelegationParents.set(sessionId, parentRunId)
+}
+
+export function clearPendingDelegationParent(sessionId: string, parentRunId?: string): void {
+  if (!sessionId) return
+  if (parentRunId && pendingDelegationParents.get(sessionId) !== parentRunId) return
+  pendingDelegationParents.delete(sessionId)
+}
 
 /**
  * A run this renderer is preparing or running holds a Web Lock named for it,
@@ -117,7 +165,11 @@ export async function ensureDirectChatExecutionRun(input: StartDirectChatExecuti
   let run = await getExecutionRun(input.runId)
   let created = false
   const startedAt = input.startedAt ?? Date.now()
-  const parent = input.parentRunId ? await getExecutionRun(input.parentRunId) : undefined
+  const pendingParentId = !input.parentRunId
+    ? pendingDelegationParents.get(input.sessionId)
+    : undefined
+  const effectiveParentRunId = input.parentRunId ?? pendingParentId
+  const parent = effectiveParentRunId ? await getExecutionRun(effectiveParentRunId) : undefined
   if (!run) {
     try {
       run = await createExecutionRun({
@@ -151,9 +203,19 @@ export async function ensureDirectChatExecutionRun(input: StartDirectChatExecuti
         updatedAt: startedAt,
       })
       created = true
+      if (parent && pendingParentId === parent.id) {
+        pendingDelegationParents.delete(input.sessionId)
+      }
     } catch (error) {
       run = await getExecutionRun(input.runId)
       if (!run) throw error
+    }
+  }
+  if (!run.parentRunId && parent && pendingParentId === parent.id) {
+    const adopted = await adoptExecutionRun(run.id, parent.id).catch(() => false)
+    if (adopted) {
+      pendingDelegationParents.delete(input.sessionId)
+      run = (await getExecutionRun(run.id)) ?? { ...run, parentRunId: parent.id }
     }
   }
   if (run.status === "queued" && (created || input.ownsDispatch !== false)) {
@@ -261,6 +323,11 @@ export async function startDirectChatExecutionRun(
   })
   if (run.currentRevision === 0) {
     await producer.start(startedAt, { surface: "chat" })
+  }
+  if (run.parentRunId) {
+    void import("./delegation-bridge")
+      .then(({ syncDelegationChildren }) => syncDelegationChildren(run.parentRunId!))
+      .catch(() => undefined)
   }
 }
 
@@ -411,6 +478,11 @@ export async function finishDirectChatExecutionRun(
   const run = await getExecutionRun(active.runId)
   if (!run || isTerminalRunStatus(run.status)) return
   await active.producer.finish(status, ts, summary)
+  if (run.parentRunId) {
+    const { syncDelegationChildren, maybeSettleDelegation } = await import("./delegation-bridge")
+    await syncDelegationChildren(run.parentRunId).catch(() => undefined)
+    await maybeSettleDelegation(run.parentRunId).catch(() => undefined)
+  }
 }
 
 /**
@@ -465,6 +537,8 @@ export async function recoverStaleDirectChatExecutionRuns(
 export function __resetDirectChatExecutionRunsForTesting(): void {
   activeRuns.clear()
   preparedRuns.clear()
+  pendingDelegationParents.clear()
+  sessionCancellers.clear()
   for (const release of runLockReleases.values()) release()
   runLockReleases.clear()
   __resetChatCanonicalSinkForTesting()

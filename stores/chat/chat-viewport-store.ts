@@ -66,6 +66,9 @@ export interface ChatViewportState {
   sessionJumps: Readonly<Record<string, JumpToMessage>>
   /** Returns an owner-scoped cleanup; a stale unmount cannot remove a newer list. */
   registerSessionJump: (sessionId: string, jump: JumpToMessage) => () => void
+  /** Async jump handlers for Host-projected timeline surfaces that may page/expand before scrolling (F6). */
+  sessionAsyncJumps: Readonly<Record<string, AsyncJumpToMessage>>
+  registerSessionAsyncJump: (sessionId: string, jump: AsyncJumpToMessage) => () => void
 }
 
 export type JumpToMessage = (
@@ -74,10 +77,16 @@ export type JumpToMessage = (
   opts?: { align?: JumpAlign }
 ) => boolean
 
+export type AsyncJumpToMessage = (
+  messageId: string,
+  opts?: { align?: JumpAlign }
+) => Promise<boolean>
+
 export const useChatViewportStore = create<ChatViewportState>()((set, get) => ({
   activeTurnMessageIds: EMPTY_IDS,
   jumpToMessage: null,
   sessionJumps: {},
+  sessionAsyncJumps: {},
 
   registerSessionJump: (sessionId, jump) => {
     set((state) => ({ sessionJumps: { ...state.sessionJumps, [sessionId]: jump } }))
@@ -87,6 +96,18 @@ export const useChatViewportStore = create<ChatViewportState>()((set, get) => ({
         const sessionJumps = { ...state.sessionJumps }
         delete sessionJumps[sessionId]
         return { sessionJumps }
+      })
+    }
+  },
+
+  registerSessionAsyncJump: (sessionId, jump) => {
+    set((state) => ({ sessionAsyncJumps: { ...state.sessionAsyncJumps, [sessionId]: jump } }))
+    return () => {
+      if (get().sessionAsyncJumps[sessionId] !== jump) return
+      set((state) => {
+        const sessionAsyncJumps = { ...state.sessionAsyncJumps }
+        delete sessionAsyncJumps[sessionId]
+        return { sessionAsyncJumps }
       })
     }
   },

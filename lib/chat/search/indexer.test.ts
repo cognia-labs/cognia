@@ -5,6 +5,7 @@ import {
   __resetSearchIndexerForTesting,
   drainSearchIndex,
   hasPendingIndexWork,
+  markMessagesDirty,
   markMessagesRemoved,
   markSessionDirty,
   markSessionRemoved,
@@ -28,6 +29,7 @@ function row(text: string, over: Partial<ChatSearchTextRow> = {}): ChatSearchTex
 function deps(over: Partial<SearchIndexerDeps> = {}): Partial<SearchIndexerDeps> {
   return {
     reproject: async () => ({ written: [], removed: [] }),
+    reprojectMessages: async () => ({ written: [], removed: [] }),
     deleteForSession: async () => {},
     deleteForMessages: async () => {},
     backfillStep: async () => ({ projected: 0, complete: true }),
@@ -480,5 +482,96 @@ describe("draining after writes", () => {
     expect((globalThis as { window?: unknown }).window).toBeUndefined()
     markSessionDirty("s1")
     expect(jest.getTimerCount()).toBe(0)
+  })
+})
+
+describe("incremental message-level dirty queueing", () => {
+  it("drains message-dirty marks via reprojectMessages instead of full-session reproject", async () => {
+    const corpus = buildCorpus([])
+    const reproject = jest.fn(async () => ({ written: [], removed: [] }))
+    const reprojectMessages = jest.fn(async (ids: readonly string[]) => ({
+      written: ids.map((id) => row(`body ${id}`, { messageId: id })),
+      removed: [],
+    }))
+    const recordDrainAt = jest.fn(async () => {})
+
+    markMessagesDirty("s1", ["m1", "m2"])
+    markMessagesDirty("s1", ["m2", "m3"])
+    expect(hasPendingIndexWork()).toBe(true)
+    expect(pendingDirtySessionIds()).toEqual(["s1"])
+
+    const report = await drainSearchIndex(
+      deps({ reproject, reprojectMessages, corpus: () => corpus, recordDrainAt })
+    )
+    expect(reproject).not.toHaveBeenCalled()
+    expect(reprojectMessages).toHaveBeenCalledTimes(1)
+    expect(reprojectMessages.mock.calls[0][0].slice().sort()).toEqual(["m1", "m2", "m3"])
+    expect(report.sessions).toBe(1)
+    expect(recordDrainAt).toHaveBeenCalledTimes(1)
+    expect(corpus.search("body", 10)).toHaveLength(3)
+    expect(hasPendingIndexWork()).toBe(false)
+  })
+
+  it("supersedes per-message marks when the session is marked full-dirty or removed", async () => {
+    const reproject = jest.fn(async () => ({ written: [], removed: [] }))
+    const reprojectMessages = jest.fn(async () => ({ written: [], removed: [] }))
+    markMessagesDirty("s1", ["m1"])
+    markSessionDirty("s1")
+    markMessagesDirty("s2", ["m2"])
+    markSessionRemoved("s2")
+    markMessagesDirty("s3", ["m3"])
+    markMessagesRemoved(["m3"])
+
+    await drainSearchIndex(deps({ reproject, reprojectMessages }))
+    expect(reproject).toHaveBeenCalledWith("s1")
+    expect(reprojectMessages).not.toHaveBeenCalled()
+  })
+
+  it("re-queues failed dirty tasks and does not advance lastDrainAt until recovery succeeds (F15)", async () => {
+    let failFirst = true
+    const reproject = jest.fn(async (sessionId: string) => {
+      if (sessionId === "s-fail" && failFirst) {
+        failFirst = false
+        throw new Error("write failed")
+      }
+      return {
+        written: [row(`ok ${sessionId}`, { messageId: `m-${sessionId}`, sessionId })],
+        removed: [],
+      }
+    })
+    const recordDrainAt = jest.fn(async () => {})
+    let clock = 5_000
+
+    markSessionDirty("s-fail")
+    markSessionDirty("s-queued-after")
+    await expect(
+      drainSearchIndex(deps({ reproject, recordDrainAt, now: () => clock }))
+    ).rejects.toThrow("write failed")
+
+    // Both the failing session and any unrun session must remain queued, and watermark must not move.
+    expect(hasPendingIndexWork()).toBe(true)
+    expect(pendingDirtySessionIds().sort()).toEqual(["s-fail", "s-queued-after"])
+    expect(recordDrainAt).not.toHaveBeenCalled()
+
+    // Next drain processes the re-queued tasks along with new work and only then advances watermark.
+    clock = 6_000
+    markSessionDirty("s-new")
+    const report = await drainSearchIndex(deps({ reproject, recordDrainAt, now: () => clock }))
+    expect(report.sessions).toBe(3)
+    expect(hasPendingIndexWork()).toBe(false)
+    expect(recordDrainAt).toHaveBeenCalledWith(6_000)
+  })
+
+  it("folds rows returned by backfillStep into an active resident corpus (F13)", async () => {
+    const corpus = buildCorpus([])
+    const backfilledRow = row("backfilled needle", { messageId: "bf-1", createdAt: 100 })
+    const backfillStep = jest.fn(async () => ({
+      projected: 1,
+      complete: true,
+      rows: [backfilledRow],
+    }))
+
+    await drainSearchIndex(deps({ backfillStep, corpus: () => corpus }))
+    expect(corpus.search("backfilled", 10).map((h) => h.row.messageId)).toEqual(["bf-1"])
   })
 })

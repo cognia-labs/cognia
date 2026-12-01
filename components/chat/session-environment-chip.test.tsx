@@ -170,4 +170,39 @@ describe("SessionEnvironmentChip", () => {
 
     expect(screen.getByTestId("session-environment-chip").tagName).toBe("BUTTON")
   })
+
+  it("surfaces placement, isolation tier, and /devices link (D3.4)", async () => {
+    render(
+      <SessionEnvironmentChip
+        executionContext={{
+          location: "local",
+          projectId: "p",
+          projectRoot: "/repo",
+          taskWorkspace: { taskId: "task-1", workspaceKey: "workspace-1" },
+        }}
+        placement={{
+          kind: "lightweight-ssh",
+          hostLabel: "prod-bastion",
+          isolationTier: "no-sandbox-ssh",
+        }}
+        onManage={jest.fn()}
+      />
+    )
+
+    const trigger = screen.getByTestId("session-environment-chip")
+    expect(trigger).toHaveAttribute("data-placement", "lightweight-ssh")
+    expect(trigger).toHaveAttribute("data-isolation-tier", "no-sandbox-ssh")
+
+    fireEvent.focus(trigger)
+    expect(await screen.findByTestId("session-environment-placement")).toHaveTextContent(
+      "Lightweight SSH · prod-bastion"
+    )
+    expect(screen.getByTestId("session-environment-isolation-badge")).toHaveTextContent(
+      "No Sandbox · Shell-Equivalent"
+    )
+    expect(screen.getByTestId("session-environment-devices-link")).toHaveAttribute(
+      "href",
+      "/devices"
+    )
+  })
 })

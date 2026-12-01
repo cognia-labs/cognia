@@ -28,6 +28,7 @@ import {
   type SessionLinkLookup,
 } from "@/lib/chat/message-permalink"
 import { revealSideChat } from "@/lib/slash-commands/actions/side-chat"
+import { getSessionHistoryMode } from "@/lib/sync/session-history"
 import { useProjectStore } from "@/stores/project/project-store"
 import { useChatStore } from "@/stores/chat"
 import { useChatViewportStore } from "@/stores/chat/chat-viewport-store"
@@ -124,6 +125,8 @@ export function useMessagePermalink({
   }, [onConsumed, onUnresolved])
 
   const jumpToMessage = useChatViewportStore((s) => s.jumpToMessage)
+  const sessionAsyncJumps = useChatViewportStore((s) => s.sessionAsyncJumps)
+  const locatingKeyRef = useRef<string | null>(null)
   // Subscribed purely so the arrival of history re-runs the effect below; the
   // effect itself reads fresh values off the store.
   const messages = useChatStore((s) => s.messages)
@@ -132,6 +135,7 @@ export function useMessagePermalink({
 
   const disarm = useCallback((consumed: boolean) => {
     armedKeyRef.current = null
+    locatingKeyRef.current = null
     if (timerRef.current != null) {
       clearTimeout(timerRef.current)
       timerRef.current = null
@@ -198,10 +202,12 @@ export function useMessagePermalink({
     return () => disarm(false)
   }, [sessionId, messageId, target, disarm])
 
-  // Fire as soon as the linked message is actually on screen.
+  // Fire as soon as the linked message is actually on screen (or once a Host
+  // timeline surface mounts and can page/expand to it asynchronously, F6).
   useEffect(() => {
     if (!sessionId || !messageId) return
-    if (armedKeyRef.current !== `${sessionId}::${messageId}`) return
+    const key = `${sessionId}::${messageId}`
+    if (armedKeyRef.current !== key) return
     if (target?.navigation?.asideId) return
     // Read fresh: `activeSessionId` from the subscription above is a render
     // behind the `setActiveSession` the arm effect just performed, so trusting
@@ -213,6 +219,30 @@ export function useMessagePermalink({
       disarm(false)
       return
     }
+    const asyncJump = sessionAsyncJumps[sessionId]
+    const timelineMode = getSessionHistoryMode(sessionId) === "timeline"
+    if (asyncJump && (timelineMode || !state.messages.some((m) => m.id === messageId))) {
+      if (locatingKeyRef.current === key) return
+      locatingKeyRef.current = key
+      void asyncJump(messageId, { align: "center" }).then(
+        (landed) => {
+          if (armedKeyRef.current !== key) return
+          if (useChatStore.getState().activeSessionId !== sessionId) {
+            disarm(false)
+            return
+          }
+          disarm(true)
+          if (!landed) onUnresolvedRef.current?.()
+        },
+        () => {
+          if (armedKeyRef.current !== key) return
+          disarm(true)
+          onUnresolvedRef.current?.()
+        }
+      )
+      return
+    }
+    if (timelineMode) return
     if (state.messagesLoading || !jumpToMessage) return
     // Wait for the ROW, not merely for `messagesLoading` to clear: the list is
     // what owns the jump, and it can only reach a message it renders.
@@ -240,6 +270,7 @@ export function useMessagePermalink({
     messages,
     messagesLoading,
     jumpToMessage,
+    sessionAsyncJumps,
     disarm,
   ])
 

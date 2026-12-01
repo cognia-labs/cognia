@@ -1185,5 +1185,132 @@ describe("TranscriptController", () => {
       // The cache is cleared and the expanded turn reloads, as before.
       expect(turnMessages).toHaveBeenCalledWith(expect.objectContaining({ turnKey: "t1" }))
     })
+
+    it("does not drop an out-of-order notice for an older loaded turn after a newer turn splice (F17)", async () => {
+      const { controller, timeline, notify } = harness()
+      timeline
+        .mockResolvedValueOnce(
+          page({ revision: 1, items: [turn("t2", 20, 1, 1)], hasMore: true, nextCursor: "c1" })
+        )
+        .mockResolvedValueOnce(page({ revision: 1, items: [turn("t1", 10, 1, 1)], hasMore: false }))
+      await controller.loadInitial()
+      await controller.loadOlder()
+      timeline.mockClear()
+
+      // Out-of-order: rev 3 (newest turn t2) arrives first and splices newest page only.
+      timeline.mockResolvedValueOnce(
+        page({ revision: 3, items: [turn("t2", 20, 2, 3)], hasMore: true, nextCursor: "c1" })
+      )
+      notify(3, ["t2"])
+      await flushRequests()
+      expect(controller.getSnapshot().revision).toBe(3)
+
+      // Then out-of-order rev 2 for older turn t1 arrives: must trigger whole re-read and update t1.
+      timeline
+        .mockResolvedValueOnce(
+          page({ revision: 3, items: [turn("t2", 20, 2, 3)], hasMore: true, nextCursor: "c2" })
+        )
+        .mockResolvedValueOnce(
+          page({
+            revision: 3,
+            items: [turn("t1", 10, 99, 3), turn("t2", 20, 2, 3)],
+            hasMore: false,
+          })
+        )
+      notify(2, ["t1"])
+      await flushRequests()
+      const t1 = controller.getSnapshot().items.find((i) => i.itemKey === "t1")
+      expect(t1 && t1.kind === "completed-turn" ? t1.detailRevision : null).toBe(99)
+    })
+
+    it("rejects a late loadOlder page from an earlier revision so deleted turns cannot resurrect (F17)", async () => {
+      const { controller, timeline, notify } = harness()
+      const slowOlder = deferred<SessionTimelinePage>()
+      timeline.mockResolvedValueOnce(
+        page({ revision: 10, items: [turn("t3", 30, 1, 10)], hasMore: true, nextCursor: "c-older" })
+      )
+      await controller.loadInitial()
+
+      // Start loadOlder at rev 10, which returns slowly.
+      timeline.mockImplementationOnce(() => slowOlder.promise)
+      const olderPromise = controller.loadOlder()
+
+      // Meanwhile Host deletes t2 at rev 11 and notifies; newest splice advances snapshot.revision to 11.
+      timeline.mockResolvedValueOnce(
+        page({ revision: 11, items: [turn("t3", 30, 1, 11)], hasMore: true, nextCursor: "c-older" })
+      )
+      notify(11, ["t2"])
+      await flushRequests()
+      expect(controller.getSnapshot().revision).toBe(11)
+
+      // Now slowOlder resolves with rev-10 data containing deleted t2.
+      // Controller must reject it as stale and reload at rev 11 without t2.
+      timeline.mockResolvedValueOnce(
+        page({
+          revision: 11,
+          items: [turn("t1", 10, 1, 11), turn("t3", 30, 1, 11)],
+          hasMore: false,
+        })
+      )
+      slowOlder.resolve(
+        page({
+          revision: 10,
+          items: [turn("t1", 10, 1, 10), turn("t2", 20, 1, 10)],
+          hasMore: false,
+        })
+      )
+      await olderPromise
+      await flushRequests()
+      expect(controller.getSnapshot().items.map((item) => item.itemKey)).toEqual(["t1", "t3"])
+      expect(controller.getSnapshot().revision).toBe(11)
+    })
+
+    it("locates an older collapsed message by paging backward and expanding its turn (F6)", async () => {
+      const timeline = jest.fn()
+      const turnMessages = jest.fn()
+      const locateMessage = jest.fn(async () => ({
+        found: true,
+        revision: 3,
+        itemKey: "t-old",
+        turnKey: "t-old",
+        detailRevision: 5,
+        positionInTurn: 1,
+      }))
+      const source: PublicTranscriptSource = {
+        capabilities: jest.fn(async () => transcriptCapabilitiesV1()),
+        timeline,
+        turnMessages,
+        locateMessage,
+      }
+      const controller = new TranscriptController("s1", source)
+
+      // Initial page only holds newest turn t-new.
+      timeline.mockResolvedValueOnce(
+        page({ revision: 3, items: [turn("t-new", 30, 1, 3)], hasMore: true, nextCursor: "c1" })
+      )
+      // Older page delivers t-old.
+      timeline.mockResolvedValueOnce(
+        page({ revision: 3, items: [turn("t-old", 10, 5, 3)], hasMore: false })
+      )
+      // Expanding t-old returns intermediate target message "m-mid".
+      turnMessages.mockResolvedValueOnce({
+        messages: [
+          { id: "t-old", sessionId: "s1", role: "user", parts: [], createdAt: 10 },
+          { id: "m-mid", sessionId: "s1", role: "assistant", parts: [], createdAt: 11 },
+        ],
+        revision: 3,
+        detailRevision: 5,
+        total: 2,
+        approximateBytes: 120,
+        hasMore: false,
+      })
+
+      await controller.loadInitial()
+      const result = await controller.locateMessage("m-mid")
+      expect(result).toEqual({ found: true, itemKey: "t-old", turnKey: "t-old" })
+      expect(locateMessage).toHaveBeenCalledWith({ sessionId: "s1", messageId: "m-mid" })
+      expect(controller.getSnapshot().expandedTurnKeys.has("t-old")).toBe(true)
+      expect(controller.getDetail("t-old")?.messages.map((m) => m.id)).toContain("m-mid")
+    })
   })
 })

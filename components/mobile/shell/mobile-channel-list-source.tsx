@@ -176,6 +176,11 @@ export function MobileChannelListSourceProvider({
       ? undefined
       : (activeProjectId ?? undefined),
     includeArchived: searchOptions.includeArchived || view === "archived",
+    archivedFilter: searchOptions.includeArchived
+      ? "all"
+      : view === "archived"
+        ? "archived"
+        : "active",
     collapseBySession: true,
     limit: CONTENT_SEARCH_LIMIT,
   })

@@ -161,7 +161,7 @@ const render = (query = "") =>
 describe("useConversationManager", () => {
   it("lists every workspace's conversations, one flat list per tab", () => {
     const { result } = render()
-    expect(mockUseSessions).toHaveBeenCalledWith({ crossWorkspace: true })
+    expect(mockUseSessions).toHaveBeenCalledWith({ crossWorkspace: true, listOnly: true })
     // The page's own sort (recent), not the sidebar's (title); pinned rows
     // take no section of their own.
     expect(result.current.rows.map((row) => row.id)).toEqual(["alpha", "beta", "gamma"])

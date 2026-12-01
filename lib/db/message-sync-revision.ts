@@ -5,16 +5,72 @@ import Dexie, {
   type Transaction,
 } from "dexie"
 
+export type SyncRevisionClockId =
+  | "singleton"
+  | "sessionUsage"
+  | "sessions"
+  | "characters"
+  | "skills"
+  | "memories"
+  | "projects"
+  | "sessionFolders"
+  | "promptPresets"
+  | "promptOverrides"
+  | "chatTemplates"
+
 export interface MessageSyncClock {
-  /** `singleton` counts message changes; `sessionUsage` counts usage-row changes. */
-  id: "singleton" | "sessionUsage"
+  /** `singleton` counts message changes; other keys count per-table changes. */
+  id: SyncRevisionClockId
   revision: number
 }
 
 /** The clock each revision-stamped table claims its revisions from. */
-const CLOCK_OF: Record<string, MessageSyncClock["id"]> = {
+export const SYNC_REVISION_CLOCK_OF: Readonly<Record<string, SyncRevisionClockId>> = {
   messages: "singleton",
   sessionUsage: "sessionUsage",
+  sessions: "sessions",
+  characters: "characters",
+  skills: "skills",
+  memories: "memories",
+  projects: "projects",
+  sessionFolders: "sessionFolders",
+  promptPresets: "promptPresets",
+  promptOverrides: "promptOverrides",
+  chatTemplates: "chatTemplates",
+}
+
+const CLOCK_OF = SYNC_REVISION_CLOCK_OF
+
+/**
+ * Tables where `syncRevision` is indexed in IndexedDB for monotonic Companion
+ * cursors but kept non-enumerable on JS reads so domain row equality checks and
+ * JSON/backup serialization never observe an internal sync-bookkeeping field.
+ */
+const HIDDEN_SYNC_REVISION_TABLES: ReadonlySet<string> = new Set([
+  "sessions",
+  "characters",
+  "skills",
+  "memories",
+  "projects",
+  "sessionFolders",
+  "promptPresets",
+  "promptOverrides",
+  "chatTemplates",
+])
+
+function hideSyncRevision(value: unknown): unknown {
+  if (!value || typeof value !== "object") return value
+  const record = value as Record<string, unknown>
+  if (!Object.prototype.hasOwnProperty.call(record, "syncRevision")) return value
+  const rev = record.syncRevision
+  delete record.syncRevision
+  Object.defineProperty(record, "syncRevision", {
+    value: rev,
+    enumerable: false,
+    configurable: true,
+    writable: true,
+  })
+  return record
 }
 
 /**
@@ -79,8 +135,30 @@ export function createMessageSyncRevisionMiddleware(): Middleware<DBCore> {
           const clockId = CLOCK_OF[name]
           if (!clockId) return table
           const clock = down.table("messageSyncClock")
+          const hideOnRead = HIDDEN_SYNC_REVISION_TABLES.has(name)
           return {
             ...table,
+            ...(hideOnRead
+              ? {
+                  get(request) {
+                    return table.get(request).then(hideSyncRevision)
+                  },
+                  getMany(request) {
+                    return table
+                      .getMany(request)
+                      .then((rows) => rows.map((row) => hideSyncRevision(row)))
+                  },
+                  query(request) {
+                    return table.query(request).then((response) => ({
+                      ...response,
+                      result:
+                        request.values === false
+                          ? response.result
+                          : response.result.map((row) => hideSyncRevision(row)),
+                    }))
+                  },
+                }
+              : {}),
             mutate(request) {
               if ((request.type !== "put" && request.type !== "add") || request.values.length === 0)
                 return table.mutate(request)

@@ -347,6 +347,49 @@ describe("buildRoutingRunMetadata", () => {
     expect(meta).toMatchObject({ mode: "manual" })
     expect(meta).not.toHaveProperty("alias")
   })
+
+  it("preserves unplanned Auto fallback attribution even without a routingPlan", () => {
+    expect(
+      buildRoutingRunMetadata({
+        routingDecision: { strategy: "reliability", reason: "auto-no-candidates-fallback" },
+      })
+    ).toEqual({
+      mode: "auto",
+      strategy: "reliability",
+      reasonCodes: ["auto-no-candidates-fallback"],
+      candidateCount: 1,
+    })
+  })
+
+  it("retains requested model, reported model, and fallback attribution on completed metadata", () => {
+    const meta = buildCompletedRunMetadata({
+      providerId: "anthropic",
+      modelId: "claude-sonnet-4-6",
+      requestedProviderId: "openai",
+      requestedModelId: "gpt-4o",
+      reportedModelId: "claude-sonnet-4-6-20260101",
+      fallback: {
+        fromProviderId: "openai",
+        fromModelId: "gpt-4o",
+        reason: "fallback-transient:rate-limit",
+        attempts: 1,
+      },
+      completedAt: 100,
+    })
+    expect(meta).toMatchObject({
+      providerId: "anthropic",
+      modelId: "claude-sonnet-4-6",
+      requestedProviderId: "openai",
+      requestedModelId: "gpt-4o",
+      reportedModelId: "claude-sonnet-4-6-20260101",
+      fallback: {
+        fromProviderId: "openai",
+        fromModelId: "gpt-4o",
+        reason: "fallback-transient:rate-limit",
+        attempts: 1,
+      },
+    })
+  })
 })
 
 describe("attachUsageToLastAssistant", () => {

@@ -42,7 +42,10 @@ export interface ChatPaneGroupProps {
   steerNow: (sessionId: string) => Promise<void> | void
   /** Replay the queued steer now without a turn boundary (errored/idle queue). */
   steerFlush: (sessionId: string) => Promise<void> | void
-  regenerate: (sessionId: string) => Promise<void> | void
+  regenerate: (
+    sessionId: string,
+    options?: import("@/hooks/chat/agent-chat-edit-regenerate").RegenerateOptions
+  ) => Promise<void> | void
   /** Continue a turn a restart cut off and left parked (`ChatPane.onResumeInterrupted`). */
   resumeInterrupted?: (sessionId: string) => Promise<unknown> | unknown
   editResend: (messageId: string, content: SendContent, sessionId: string) => Promise<void> | void
@@ -182,7 +185,9 @@ export function ChatPaneGroup({
         onStop={() => Promise.resolve(sessionId ? stop(sessionId) : undefined)}
         onSteerNow={() => Promise.resolve(sessionId ? steerNow(sessionId) : undefined)}
         onSteerFlush={() => Promise.resolve(sessionId ? steerFlush(sessionId) : undefined)}
-        onRegenerate={() => Promise.resolve(sessionId ? regenerate(sessionId) : undefined)}
+        onRegenerate={(options) =>
+          Promise.resolve(sessionId ? regenerate(sessionId, options) : undefined)
+        }
         onResumeInterrupted={
           sessionId && resumeInterrupted
             ? async () => {

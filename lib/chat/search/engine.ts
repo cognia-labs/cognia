@@ -30,12 +30,19 @@ import { filterExposedSessions, withScopedAsides } from "@/lib/chat/session-expo
 import {
   getChatSearchState,
   loadNewestChatSearchText,
+  onChatSearchTextBackfilled,
   scanOlderChatSearchText,
+  type ChatSearchBoundary,
   type ChatSearchTextRow,
 } from "@/lib/db/chat-search-text"
-import { getDb } from "@/lib/db/schema"
-import { buildCorpus, RESIDENT_MESSAGE_CAP, type Corpus, type CorpusHit } from "./corpus"
-import { rankHits, type ScoreOptions } from "./score"
+import {
+  captureDatabaseScope,
+  getDb,
+  onActiveDatabaseChange,
+  type DatabaseScopeSnapshot,
+} from "@/lib/db/schema"
+import { buildCorpus, defaultResidentMessageCap, type Corpus, type CorpusHit } from "./corpus"
+import { rankHits, scoreHit, type ScoreOptions } from "./score"
 import { buildSnippet, type Snippet } from "./snippet"
 
 /** Default number of results a surface asks for. */
@@ -85,13 +92,24 @@ export interface ChatSearchOutcome {
   indexIncomplete: boolean
 }
 
+/** Maximum candidate hits kept per session while scanning a collapsed search. */
+const COLLAPSE_SESSION_CANDIDATE_CAP = 8
+
+export type ChatSearchArchiveFilter = "active" | "archived" | "all"
+
 export interface ChatSearchQuery {
   query: string
   limit?: number
   /** Restrict to one workspace. Omit to search every workspace. */
   projectId?: string
-  /** Include archived conversations. */
+  /** Include archived conversations (shorthand for `archivedFilter: "all"`). */
   includeArchived?: boolean
+  /**
+   * Explicit archive scope. When supplied, takes precedence over `includeArchived`:
+   * `"active"` keeps only non-archived sessions, `"archived"` keeps only archived
+   * sessions, and `"all"` searches both.
+   */
+  archivedFilter?: ChatSearchArchiveFilter
   /** Return only the highest-ranked message hit from each conversation. */
   collapseBySession?: boolean
   /** Keep only hits authored by one of these roles (`user`, `assistant`, …). */
@@ -106,7 +124,10 @@ export interface ChatSearchQuery {
 
 export interface ChatSearchDeps {
   loadCorpus: () => Promise<Corpus>
-  scanOlder: (before: number, visit: (row: ChatSearchTextRow) => boolean) => Promise<void>
+  scanOlder: (
+    before: number | ChatSearchBoundary,
+    visit: (row: ChatSearchTextRow) => boolean
+  ) => Promise<void>
   getSessions: (ids: readonly string[]) => Promise<Array<ChatSession | undefined>>
   /** Backfill completeness, for the coverage note. */
   isIndexComplete: () => Promise<boolean>
@@ -118,37 +139,120 @@ export interface ChatSearchDeps {
   pendingRows: () => readonly ChatSearchTextRow[]
 }
 
-/** Lazily-built resident corpus, shared by every caller in this renderer. */
+/** Lazily-built resident corpus, pinned to the active database scope. */
 let residentCorpus: Corpus | null = null
+let residentCorpusScope: DatabaseScopeSnapshot | null = null
+let residentCorpusDb: unknown = null
+let residentCorpusComplete = false
 let residentLoad: Promise<Corpus> | null = null
+let residentLoadScope: DatabaseScopeSnapshot | null = null
+let residentLoadDb: unknown = null
+
+if (typeof onActiveDatabaseChange === "function") {
+  onActiveDatabaseChange(() => {
+    invalidateResidentCorpus()
+  })
+}
+
+if (typeof onChatSearchTextBackfilled === "function") {
+  onChatSearchTextBackfilled((event) => {
+    if (
+      residentCorpusScope &&
+      residentCorpusScope.databaseName === event.databaseName &&
+      residentCorpusScope.databaseEpoch === event.databaseEpoch
+    ) {
+      if (residentCorpus && event.rows.length > 0) {
+        residentCorpus.fold(event.rows)
+      }
+      if (event.complete) {
+        residentCorpusComplete = true
+      }
+    }
+    // An in-flight load started before this backfill batch could miss newly written rows.
+    if (
+      residentLoadScope &&
+      residentLoadScope.databaseName === event.databaseName &&
+      residentLoadScope.databaseEpoch === event.databaseEpoch
+    ) {
+      residentLoad = null
+      residentLoadScope = null
+      residentLoadDb = null
+    }
+  })
+}
 
 async function defaultLoadCorpus(): Promise<Corpus> {
-  if (residentCorpus) return residentCorpus
-  if (!residentLoad) {
-    residentLoad = loadNewestChatSearchText(RESIDENT_MESSAGE_CAP).then((rows) => {
-      residentCorpus = buildCorpus(rows)
-      residentLoad = null
-      return residentCorpus
-    })
+  const scope = captureDatabaseScope()
+  const db = getDb()
+  if (
+    residentCorpus &&
+    residentCorpusScope?.isActive() &&
+    residentCorpusDb === db &&
+    (residentCorpus.size > 0 || residentCorpusComplete)
+  ) {
+    return residentCorpus
   }
-  return residentLoad
+  if (residentLoad && residentLoadScope?.isActive() && residentLoadDb === db) {
+    return residentLoad
+  }
+  const cap = defaultResidentMessageCap()
+  const loadPromise = Promise.all([loadNewestChatSearchText(cap), getChatSearchState()]).then(
+    ([rows, state]) => {
+      const built = buildCorpus(rows, { residentCap: cap })
+      if (scope.isActive() && getDb() === db) {
+        residentCorpus = built
+        residentCorpusScope = scope
+        residentCorpusDb = db
+        residentCorpusComplete = state.complete
+      }
+      if (residentLoad === loadPromise) {
+        residentLoad = null
+        residentLoadScope = null
+        residentLoadDb = null
+      }
+      return built
+    },
+    (error) => {
+      if (residentLoad === loadPromise) {
+        residentLoad = null
+        residentLoadScope = null
+        residentLoadDb = null
+      }
+      throw error
+    }
+  )
+  residentLoad = loadPromise
+  residentLoadScope = scope
+  residentLoadDb = db
+  return loadPromise
 }
 
 /**
- * The live corpus, or `null` when nothing has loaded it yet.
+ * The live corpus, or `null` when nothing has loaded it yet (or the active
+ * database changed since it was loaded).
  *
  * The indexer folds new projections in through this rather than invalidating:
  * re-reading 30k rows after every turn would make the corpus cost more than the
  * search it serves.
  */
 export function peekResidentCorpus(): Corpus | null {
+  if (!residentCorpus) return null
+  if (!residentCorpusScope?.isActive() || residentCorpusDb !== getDb()) {
+    invalidateResidentCorpus()
+    return null
+  }
   return residentCorpus
 }
 
 /** Drop the resident corpus. Call after a bulk history change (import, wipe). */
 export function invalidateResidentCorpus(): void {
   residentCorpus = null
+  residentCorpusScope = null
+  residentCorpusDb = null
+  residentCorpusComplete = false
   residentLoad = null
+  residentLoadScope = null
+  residentLoadDb = null
 }
 
 /**
@@ -314,6 +418,7 @@ export async function searchChatHistory(
     limit = DEFAULT_SEARCH_LIMIT,
     projectId,
     includeArchived = false,
+    archivedFilter,
     collapseBySession = false,
     roles,
     after,
@@ -329,92 +434,275 @@ export async function searchChatHistory(
   }
 
   const indexIncomplete = !(await deps.isIndexComplete())
-  // Role / date filters reject candidates after the corpus produced them, the
-  // same way exposure and archive do — so widen the over-fetch when one is on,
-  // or a page of assistant-only hits would starve a `from:user` query.
+  const effectiveArchivedFilter: ChatSearchArchiveFilter =
+    archivedFilter ?? (includeArchived ? "all" : "active")
   const roleSet = roles && roles.length > 0 ? new Set(roles) : null
-  const hasRowFilter = roleSet !== null || after !== undefined || before !== undefined
-  const want = limit * OVERFETCH * (hasRowFilter ? OVERFETCH : 1)
+  const targetQualified = Math.max(limit * OVERFETCH, limit)
 
-  const corpus = await deps.loadCorpus()
-  // Pending rows first: the message that just streamed in is the one a user is
-  // most likely searching for, and it is the one not yet in the corpus.
-  const seen = new Set<string>()
-  const hits: CorpusHit[] = []
-  for (const hit of [...pendingHits(deps.pendingRows(), needle), ...corpus.search(needle, want)]) {
-    if (seen.has(hit.row.messageId)) continue
-    seen.add(hit.row.messageId)
-    hits.push(hit)
+  const matchesRowFilters = (row: ChatSearchTextRow): boolean => {
+    if (roleSet && !roleSet.has(row.role)) return false
+    if (after !== undefined && row.createdAt < after) return false
+    if (before !== undefined && row.createdAt >= before) return false
+    return true
   }
 
-  // Older history only when the resident corpus could not fill the page.
+  const matchesArchiveScope = (session: ChatSession): boolean => {
+    if (effectiveArchivedFilter === "all") return true
+    if (effectiveArchivedFilter === "archived") return session.archivedAt != null
+    return session.archivedAt == null
+  }
+
+  const corpus = await deps.loadCorpus()
+  const seen = new Set<string>()
+  const sessions = new Map<string, ChatSession>()
+  const missingSessionIds = new Set<string>()
+  const eligibleSessionIds = new Set<string>()
+  const ineligibleSessionIds = new Set<string>()
+  const acceptedHits: CorpusHit[] = []
+  const collapsedBySession = new Map<string, Array<{ hit: CorpusHit; score: number }>>()
+
+  const qualifiedCount = () => (collapseBySession ? collapsedBySession.size : acceptedHits.length)
+
+  const keepHit = (hit: CorpusHit): void => {
+    if (!collapseBySession) {
+      acceptedHits.push(hit)
+      return
+    }
+    const sid = hit.row.sessionId
+    const relScore = scoreHit(
+      {
+        messageId: hit.row.messageId,
+        count: hit.count,
+        at: hit.at,
+        createdAt: hit.row.createdAt,
+        role: hit.row.role,
+        titleMatched: false,
+      },
+      overrides
+    ).score
+    const bucket = collapsedBySession.get(sid)
+    if (!bucket) {
+      collapsedBySession.set(sid, [{ hit, score: relScore }])
+      return
+    }
+    if (bucket.length < COLLAPSE_SESSION_CANDIDATE_CAP) {
+      bucket.push({ hit, score: relScore })
+      return
+    }
+    let minIdx = 0
+    for (let i = 1; i < bucket.length; i++) {
+      if (bucket[i].score < bucket[minIdx].score) minIdx = i
+    }
+    if (relScore > bucket[minIdx].score) {
+      bucket[minIdx] = { hit, score: relScore }
+    }
+  }
+
+  const evaluateBatch = async (batch: readonly CorpusHit[]): Promise<void> => {
+    if (batch.length === 0) return
+    const unknownIds: string[] = []
+    const unknownSet = new Set<string>()
+    for (const hit of batch) {
+      const sid = hit.row.sessionId
+      if (!sessions.has(sid) && !missingSessionIds.has(sid) && !unknownSet.has(sid)) {
+        unknownSet.add(sid)
+        unknownIds.push(sid)
+      }
+    }
+
+    if (unknownIds.length > 0) {
+      const fetched = await deps.getSessions(unknownIds)
+      const newlyLoaded: ChatSession[] = []
+      const fetchedIds = new Set<string>()
+      for (const row of fetched) {
+        if (row) {
+          sessions.set(row.id, row)
+          newlyLoaded.push(row)
+          fetchedIds.add(row.id)
+        }
+      }
+      for (const sid of unknownIds) {
+        if (!fetchedIds.has(sid)) {
+          missingSessionIds.add(sid)
+          ineligibleSessionIds.add(sid)
+        }
+      }
+
+      const parentLookupIds = new Set<string>()
+      const evalSessions = new Map<string, ChatSession>()
+      for (const row of newlyLoaded) {
+        evalSessions.set(row.id, row)
+        if (
+          includeScopedAsides &&
+          row.kind === "resource-workbench" &&
+          row.surfaceBinding?.kind === "session"
+        ) {
+          const parentId = row.surfaceBinding.sessionId
+          const cachedParent = sessions.get(parentId)
+          if (cachedParent) {
+            evalSessions.set(cachedParent.id, cachedParent)
+          } else if (!missingSessionIds.has(parentId)) {
+            parentLookupIds.add(parentId)
+          }
+        }
+      }
+      if (parentLookupIds.size > 0) {
+        const fetchedParents = await deps.getSessions([...parentLookupIds])
+        const loadedParents = new Set<string>()
+        for (const parent of fetchedParents) {
+          if (parent) {
+            sessions.set(parent.id, parent)
+            evalSessions.set(parent.id, parent)
+            loadedParents.add(parent.id)
+          }
+        }
+        for (const parentId of parentLookupIds) {
+          if (!loadedParents.has(parentId)) missingSessionIds.add(parentId)
+        }
+      }
+
+      const candidates = [...evalSessions.values()]
+      const exposed = filterExposedSessions(candidates, "global-search").filter(
+        (s) =>
+          matchesArchiveScope(s) && (projectId === undefined || (s.projectId ?? "") === projectId)
+      )
+      const asideParents = includeScopedAsides
+        ? await filterPersonalAsideParents(exposed, candidates)
+        : exposed
+      const batchEligible = new Set([
+        ...exposed.map((s) => s.id),
+        ...(includeScopedAsides ? withScopedAsides(asideParents, candidates).map((s) => s.id) : []),
+      ])
+      for (const row of newlyLoaded) {
+        if (batchEligible.has(row.id)) eligibleSessionIds.add(row.id)
+        else ineligibleSessionIds.add(row.id)
+      }
+    }
+
+    for (const hit of batch) {
+      if (eligibleSessionIds.has(hit.row.sessionId)) {
+        keepHit(hit)
+      }
+    }
+  }
+
+  // 1. Pending rows first: the message that just streamed in is the one a user
+  // is most likely searching for, and it is the one not yet in the corpus.
+  const initialPending: CorpusHit[] = []
+  for (const hit of pendingHits(deps.pendingRows(), needle)) {
+    if (seen.has(hit.row.messageId)) continue
+    seen.add(hit.row.messageId)
+    if (!matchesRowFilters(hit.row)) continue
+    initialPending.push(hit)
+  }
+  await evaluateBatch(initialPending)
+
+  // 2. Resident corpus, filtered and collapsed incrementally so ineligible
+  // sessions or one chatty conversation cannot crowd out older eligible hits.
+  let stoppedInCorpus = false
+  if (qualifiedCount() < targetQualified) {
+    if (typeof corpus.searchMatching === "function") {
+      let resume: { chunkIndex: number; offset: number } | undefined
+      while (qualifiedCount() < targetQualified) {
+        const batchBudget = Math.max(targetQualified - qualifiedCount(), 1)
+        const batch: CorpusHit[] = []
+        const scan = corpus.searchMatching(
+          needle,
+          (hit) => {
+            if (seen.has(hit.row.messageId)) return true
+            seen.add(hit.row.messageId)
+            if (!matchesRowFilters(hit.row)) return true
+            if (ineligibleSessionIds.has(hit.row.sessionId)) return true
+            batch.push(hit)
+            return batch.length < batchBudget
+          },
+          resume
+        )
+        await evaluateBatch(batch)
+        if (!scan.stoppedEarly || !scan.next) break
+        resume = scan.next
+        if (qualifiedCount() >= targetQualified) {
+          stoppedInCorpus = true
+          break
+        }
+      }
+    } else {
+      const batch: CorpusHit[] = []
+      for (const hit of corpus.search(needle, targetQualified)) {
+        if (seen.has(hit.row.messageId)) continue
+        seen.add(hit.row.messageId)
+        if (!matchesRowFilters(hit.row)) continue
+        batch.push(hit)
+      }
+      await evaluateBatch(batch)
+      if (qualifiedCount() >= targetQualified) stoppedInCorpus = true
+    }
+  }
+
+  // 3. Older history on disk only when the resident corpus could not fill the
+  // filtered, post-collapse budget.
   let moreOlderHistory = false
-  const boundary = corpus.oldestResidentAt
-  if (hits.length < want && boundary !== null) {
-    await deps.scanOlder(boundary, (row) => {
-      if (seen.has(row.messageId)) return true
-      const occurrences = findOccurrences(row.text.toLowerCase(), needle)
-      if (occurrences.length > 0) {
+  const boundary: ChatSearchBoundary | null =
+    corpus.oldestResidentCursor ??
+    (corpus.oldestResidentAt !== null
+      ? { createdAt: corpus.oldestResidentAt, messageId: "" }
+      : null)
+
+  if (qualifiedCount() < targetQualified && boundary !== null) {
+    let diskCursor: ChatSearchBoundary = boundary
+    let prevCursorKey = ""
+    while (qualifiedCount() < targetQualified) {
+      const batchBudget = Math.max(targetQualified - qualifiedCount(), 1)
+      const batch: CorpusHit[] = []
+      let pausedEarly = false
+      let lastVisited: ChatSearchBoundary | null = null
+      await deps.scanOlder(diskCursor, (row) => {
+        lastVisited = { createdAt: row.createdAt, messageId: row.messageId }
+        if (seen.has(row.messageId)) return true
         seen.add(row.messageId)
-        hits.push({ row, at: occurrences[0], count: occurrences.length })
-      }
-      if (hits.length >= want) {
+        if (!matchesRowFilters(row)) return true
+        if (ineligibleSessionIds.has(row.sessionId)) return true
+        const occurrences = findOccurrences(row.text.toLowerCase(), needle)
+        if (occurrences.length > 0) {
+          batch.push({ row, at: occurrences[0], count: occurrences.length })
+        }
+        if (batch.length >= batchBudget) {
+          pausedEarly = true
+          return false
+        }
+        return true
+      })
+      await evaluateBatch(batch)
+      if (!pausedEarly) break
+      if (qualifiedCount() >= targetQualified) {
         moreOlderHistory = true
-        return false
+        break
       }
-      return true
-    })
-  } else if (boundary !== null) {
+      if (!lastVisited) break
+      const nextBoundary: ChatSearchBoundary = lastVisited
+      const nextKey = `${nextBoundary.createdAt}:${nextBoundary.messageId}`
+      if (nextKey === prevCursorKey) break
+      prevCursorKey = nextKey
+      diskCursor = nextBoundary
+    }
+  } else if (boundary !== null && (stoppedInCorpus || qualifiedCount() >= targetQualified)) {
     // Filled the page from resident text alone, so older history is untouched.
     moreOlderHistory = true
   }
+
+  const hits: CorpusHit[] = collapseBySession
+    ? [...collapsedBySession.values()].flatMap((entries) => entries.map((e) => e.hit))
+    : acceptedHits
 
   if (hits.length === 0) {
     return { results: [], moreOlderHistory, indexIncomplete }
   }
 
-  const rows = await deps.getSessions([...new Set(hits.map((h) => h.row.sessionId))])
-  const sessions = new Map<string, ChatSession>()
-  for (const row of rows) {
-    if (row) sessions.set(row.id, row)
-  }
-
-  if (includeScopedAsides) {
-    const parentIds = new Set<string>()
-    for (const row of sessions.values()) {
-      if (row.kind === "resource-workbench" && row.surfaceBinding?.kind === "session") {
-        if (!sessions.has(row.surfaceBinding.sessionId)) parentIds.add(row.surfaceBinding.sessionId)
-      }
-    }
-    if (parentIds.size > 0) {
-      for (const parent of await deps.getSessions([...parentIds])) {
-        if (parent) sessions.set(parent.id, parent)
-      }
-    }
-  }
-  const exposed = filterExposedSessions([...sessions.values()], "global-search").filter(
-    (s) =>
-      (includeArchived || s.archivedAt == null) &&
-      (projectId === undefined || (s.projectId ?? "") === projectId)
-  )
-  const asideParents = includeScopedAsides
-    ? await filterPersonalAsideParents(exposed, [...sessions.values()])
-    : exposed
-  const eligible = new Set([
-    ...exposed.map((s) => s.id),
-    ...(includeScopedAsides
-      ? withScopedAsides(asideParents, [...sessions.values()]).map((s) => s.id)
-      : []),
-  ])
-
   const scorable = hits.flatMap((hit) => {
-    if (roleSet && !roleSet.has(hit.row.role)) return []
-    if (after !== undefined && hit.row.createdAt < after) return []
-    if (before !== undefined && hit.row.createdAt >= before) return []
     const session = sessions.get(hit.row.sessionId)
     // A hit whose session is gone is a stale projection, not a result.
     if (!session) return []
-    if (!eligible.has(session.id)) return []
+    if (!eligibleSessionIds.has(session.id)) return []
     const parent =
       session.kind === "resource-workbench" && session.surfaceBinding?.kind === "session"
         ? sessions.get(session.surfaceBinding.sessionId)

@@ -12,9 +12,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { UIMessage } from "ai"
 
-import { drainSearchIndex, scheduleSearchIndexDrain } from "@/lib/chat/search/indexer"
+import {
+  drainSearchIndex,
+  onSearchIndexProgress,
+  scheduleSearchIndexDrain,
+} from "@/lib/chat/search/indexer"
 import { projectSearchText } from "@/lib/chat/search/project-text"
-import type { ChatSearchTextRow } from "@/lib/db/chat-search-text"
+import { onChatSearchTextBackfilled, type ChatSearchTextRow } from "@/lib/db/chat-search-text"
+import { onActiveDatabaseChange } from "@/lib/db/schema"
 import { runGlobalSearch, runGlobalSearchSuggestions } from "@/lib/global-search/engine"
 import { registerBuiltinGlobalSearchProviders } from "@/lib/global-search/providers"
 import { registerModuleGlobalSearchProviders } from "@/lib/global-search/providers/module-providers"
@@ -119,6 +124,37 @@ export function useGlobalSearch({
     void registerModuleGlobalSearchProviders()
     scheduleSearchIndexDrain()
   }, [])
+
+  // Re-run the active search when the runtime target/database switches or
+  // background search-index backfill finishes while the palette is open.
+  useEffect(() => {
+    if (!enabled) return
+    const bump = () => setRefreshNonce((n) => n + 1)
+    const unsubDb =
+      typeof onActiveDatabaseChange === "function"
+        ? onActiveDatabaseChange(() => {
+            scheduleSearchIndexDrain()
+            bump()
+          })
+        : undefined
+    const unsubBackfill =
+      typeof onChatSearchTextBackfilled === "function"
+        ? onChatSearchTextBackfilled((event) => {
+            if (event.rows.length > 0 || event.complete) bump()
+          })
+        : undefined
+    const unsubProgress =
+      typeof onSearchIndexProgress === "function"
+        ? onSearchIndexProgress((report) => {
+            if (report.backfilled > 0 || report.backfillComplete) bump()
+          })
+        : undefined
+    return () => {
+      unsubDb?.()
+      unsubBackfill?.()
+      unsubProgress?.()
+    }
+  }, [enabled])
   const registryRevision = useSyncExternalStore(
     subscribeGlobalSearchProviders,
     getGlobalSearchRegistryRevision,

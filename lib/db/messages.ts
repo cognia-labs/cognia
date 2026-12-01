@@ -3,6 +3,7 @@ import { tombstoneAgentTurnOperations } from "./shared-run-journal"
 import { measureOperation } from "@/lib/perf/operation-performance"
 import type { UIMessage } from "ai"
 import { mergeChatTurnMetadata } from "@/lib/chat/continuation"
+import { closeEndedTurnToolParts } from "@/lib/chat/phantom-run"
 import Dexie from "dexie"
 import { loggers } from "@cognia/logging"
 import { refusedHostMessageOf } from "@/lib/chat/refused-host-message"
@@ -13,7 +14,25 @@ import {
   type ReactionChange,
   type StoredMessage,
 } from "@cognia/agent-config-types"
-import { markMessagesRemoved, markSessionDirty } from "@/lib/chat/search/indexer"
+import * as searchIndexer from "@/lib/chat/search/indexer"
+
+function markSessionDirtySafe(sessionId: string): void {
+  searchIndexer.markSessionDirty(sessionId)
+}
+
+function markMessagesDirtySafe(sessionId: string, messageIds: readonly string[]): void {
+  if (typeof searchIndexer.markMessagesDirty === "function") {
+    searchIndexer.markMessagesDirty(sessionId, messageIds)
+  } else {
+    searchIndexer.markSessionDirty(sessionId)
+  }
+}
+
+function markMessagesRemovedSafe(messageIds: readonly string[]): void {
+  if (typeof searchIndexer.markMessagesRemoved === "function") {
+    searchIndexer.markMessagesRemoved(messageIds)
+  }
+}
 import {
   revokeClaimsForDeletedMessages,
   revokeClaimsForDeletedSession,
@@ -92,11 +111,14 @@ function previewOf(parts: StoredMessage["parts"]): string {
  */
 export async function stampSessionLastMessage(
   sessionId: string,
-  message: Pick<StoredMessage, "parts" | "createdAt">
+  message: Pick<StoredMessage, "parts" | "createdAt">,
+  options?: { scope?: { assertActive(): void } }
 ): Promise<void> {
   try {
+    options?.scope?.assertActive()
     const db = getDb()
     await db.transaction("rw", db.sessions, async () => {
+      options?.scope?.assertActive()
       const session = await db.sessions.get(sessionId)
       if (!session) return
       if (typeof session.lastMessageAt === "number" && session.lastMessageAt > message.createdAt) {
@@ -109,6 +131,37 @@ export async function stampSessionLastMessage(
     })
   } catch {
     // Decoration on the session row; the transcript write already landed.
+  }
+}
+
+/**
+ * Recompute `session.lastMessagePreview` / `lastMessageAt` inside an open
+ * transaction after deleting or clearing messages, so the sidebar never keeps
+ * displaying deleted text.
+ */
+async function refreshSessionLastMessageInTransaction(
+  db: ReturnType<typeof getDb>,
+  sessionId: string
+): Promise<void> {
+  const session = await db.sessions.get(sessionId)
+  if (!session) return
+  const recent = await db.messages
+    .where("[sessionId+createdAt]")
+    .between([sessionId, 0], [sessionId, Number.MAX_SAFE_INTEGER])
+    .reverse()
+    .limit(32)
+    .toArray()
+  const previewRow = recent.find((candidate) => previewOf(candidate.parts).length > 0) ?? recent[0]
+  if (previewRow) {
+    await db.sessions.update(sessionId, {
+      lastMessagePreview: previewOf(previewRow.parts),
+      lastMessageAt: previewRow.createdAt,
+    })
+  } else {
+    await db.sessions.update(sessionId, {
+      lastMessagePreview: undefined,
+      lastMessageAt: undefined,
+    })
   }
 }
 
@@ -506,6 +559,8 @@ async function replaceSessionTranscriptNow(
   let publishedRevision: number | null = null
   let publishedTurnKeys: string[] | undefined
   let revokedMessageIds: string[] = []
+  let writtenMessageIds: string[] = []
+  let deletedMessageIds: string[] = []
 
   await withDbReopenRetry(() => {
     assertDatabaseScope(db.name)
@@ -515,6 +570,8 @@ async function replaceSessionTranscriptNow(
     clearSnapshot = false
     publishedRevision = null
     publishedTurnKeys = undefined
+    writtenMessageIds = []
+    deletedMessageIds = []
     return transactionDb.transaction(
       "rw",
       [
@@ -680,6 +737,8 @@ async function replaceSessionTranscriptNow(
                   )
                   .map((row) => row.id)
                 revokedMessageIds = [...new Set([...toDelete, ...editedExistingIds])]
+                deletedMessageIds = toDelete
+                writtenMessageIds = rows.map((row) => row.id)
                 if (toDelete.length > 0) await transactionDb.messages.bulkDelete(toDelete)
                 if (rows.length > 0) await transactionDb.messages.bulkPut(rows)
                 // Stamp while holding the message write transaction: a delayed
@@ -780,10 +839,11 @@ async function replaceSessionTranscriptNow(
     )
   }
 
-  // Derived search text trails persistence by design. Marking is O(1); the
-  // shared search hook drains and reconciles this session off the typing and
-  // streaming hot paths.
-  markSessionDirty(sessionId)
+  // Derived search text trails persistence by design. Queue only the exact
+  // mutated/deleted message ids so draining doesn't re-read and decrypt the
+  // entire conversation on every turn.
+  if (deletedMessageIds.length > 0) markMessagesRemovedSafe(deletedMessageIds)
+  if (writtenMessageIds.length > 0) markMessagesDirtySafe(sessionId, writtenMessageIds)
 }
 
 /**
@@ -799,6 +859,23 @@ export interface MessageDelta {
   upserts?: UIMessage[]
   /** Explicit deletions. IDs belonging to another session are ignored. */
   deleteIds?: string[]
+  /**
+   * When true, refuse to write orphan rows if the session row no longer exists
+   * (e.g., permanent deletion won the race against a late background writer).
+   */
+  requireSession?: boolean
+  /**
+   * Message IDs that were previously persisted and are being revised in place:
+   * if a row is absent inside the transaction, it was deleted and must not be
+   * resurrected.
+   */
+  updateOnlyIds?: readonly string[]
+  /**
+   * Account database partition + epoch captured when the caller started. Checked
+   * at enqueue, transaction, and finalization boundaries so account switch/lock
+   * never lets a late write land in another database.
+   */
+  scope?: { assertActive(): void }
 }
 
 const preparedDeltaScope = Symbol("prepared-message-delta")
@@ -829,24 +906,99 @@ export function commitMessageDelta(
   sessionId: string,
   delta: MessageDelta | PreparedMessageDelta
 ): Promise<void> {
+  delta.scope?.assertActive()
   return enqueueTranscriptWrite(sessionId, () => commitMessageDeltaNow(sessionId, delta))
+}
+
+/**
+ * Conditionally close dangling tool parts on ended turns inside a single Dexie
+ * transaction (F32).
+ *
+ * Re-reads live rows inside the transaction so a repair computed from an older
+ * snapshot can never overwrite a concurrently settled tool result back to an
+ * error or resurrect a concurrently deleted message.
+ */
+export async function repairEndedTurnToolParts(
+  sessionId: string,
+  candidateIds: readonly string[],
+  options: { trailingMayBeLive?: boolean } = {}
+): Promise<number> {
+  const targetIds = new Set(candidateIds.filter(Boolean))
+  if (targetIds.size === 0) return 0
+  return enqueueTranscriptWrite(sessionId, async () => {
+    const db = getDb()
+    let publishedRevision: number | null = null
+    let publishedTurnKeys: string[] | undefined
+    let repairedIds: string[] = []
+
+    await db.transaction("rw", [db.messages, db.sessions], async () => {
+      const currentSession = await db.sessions.get(sessionId)
+      if (!currentSession) return
+      assertSessionWritable(currentSession, "send-message")
+
+      const liveRows = (await db.messages
+        .where("[sessionId+createdAt]")
+        .between([sessionId, 0], [sessionId, Number.MAX_SAFE_INTEGER])
+        .toArray()) as StoredMessage[]
+      if (liveRows.length === 0) return
+
+      const liveById = new Map(liveRows.map((row) => [row.id, row]))
+      const liveUiMessages = liveRows.map(rowToUIMessage)
+      const repaired = closeEndedTurnToolParts(liveUiMessages, {
+        trailingMayBeLive: options.trailingMayBeLive,
+      })
+      if (repaired.changed.length === 0) return
+
+      const updates: StoredMessage[] = []
+      for (const patched of repaired.changed) {
+        if (!targetIds.has(patched.id)) continue
+        const live = liveById.get(patched.id)
+        if (!live) continue
+        if (JSON.stringify(live.parts ?? []) === JSON.stringify(patched.parts ?? [])) continue
+        updates.push({
+          ...live,
+          parts: patched.parts,
+        })
+      }
+      if (updates.length === 0) return
+
+      await db.messages.bulkPut(updates)
+      repairedIds = updates.map((row) => row.id)
+      publishedRevision = await bumpTranscriptRevision(db, sessionId)
+      publishedTurnKeys = transcriptTurnKeysOf(updates, [])
+    })
+
+    if (repairedIds.length > 0) {
+      invalidatePersistSnapshot(sessionId)
+      markMessagesDirtySafe(sessionId, repairedIds)
+      if (publishedRevision !== null) {
+        await publishTranscriptRevision(sessionId, publishedRevision, undefined, publishedTurnKeys)
+      }
+    }
+    return repairedIds.length
+  })
 }
 
 async function commitMessageDeltaNow(
   sessionId: string,
   delta: MessageDelta | PreparedMessageDelta
 ): Promise<void> {
+  delta.scope?.assertActive()
   let enclosingTransaction = Dexie.currentTransaction
   while (enclosingTransaction?.parent) enclosingTransaction = enclosingTransaction.parent
   const db = getDb()
-  const { upserts = [], deleteIds = [] } = delta
+  const { upserts = [], deleteIds = [], requireSession = false, updateOnlyIds } = delta
+  const updateOnlySet = updateOnlyIds?.length ? new Set(updateOnlyIds) : null
   const prepared = preparedDeltaScope in delta ? delta[preparedDeltaScope] : undefined
   if (prepared && (prepared.database !== db || prepared.sessionId !== sessionId)) {
     throw new Error("Prepared message delta scope changed")
   }
   const session = await db.sessions.get(sessionId)
+  delta.scope?.assertActive()
+  if (requireSession && !session) return
   assertSessionWritable(session, "send-message")
   const projectId = session?.projectId ?? (await resolveScopeProjectId())
+  delta.scope?.assertActive()
   const normalized = prepared
     ? upserts
     : await Promise.all(upserts.map((message) => prepareMessage(db.name, sessionId, message)))
@@ -856,12 +1008,14 @@ async function commitMessageDeltaNow(
   }
 
   assertDatabaseScope(db.name)
+  delta.scope?.assertActive()
   let newUserMessageIds: string[] = []
   const orphanCandidates = new Set<string>()
   let deletedMessageIds: string[] = []
   let publishedRevision: number | null = null
   let publishedTurnKeys: string[] | undefined
   let revokedMessageIds: string[] = []
+  let effectiveUpsertIds: string[] = []
 
   await db.transaction(
     "rw",
@@ -872,7 +1026,9 @@ async function commitMessageDeltaNow(
       ...(deleteIds.length ? [db.sharedRunJournals] : []),
     ],
     async () => {
+      delta.scope?.assertActive()
       const currentSession = await db.sessions.get(sessionId)
+      if (requireSession && !currentSession) return
       assertSessionWritable(currentSession, "send-message")
       const existingUpserts = await db.messages.bulkGet(upsertIds)
       const existingById = new Map(
@@ -887,8 +1043,12 @@ async function commitMessageDeltaNow(
       }
 
       const now = Date.now()
-      const rows = normalized.map((message, index): StoredMessage => {
+      const rows: StoredMessage[] = []
+      normalized.forEach((message, index) => {
         const id = upsertIds[index]!
+        // A previously persisted row that disappeared was explicitly deleted;
+        // revising it must not resurrect the deleted message.
+        if (updateOnlySet?.has(id) && !existingById.has(id)) return
         const meta = (message as { metadata?: Record<string, unknown> }).metadata
         const senderKindRaw = meta?.senderKind
         const senderKind =
@@ -917,8 +1077,9 @@ async function commitMessageDeltaNow(
         }
         // Mark bound rows below, while retaining the ordinary synchronous row map.
         preserveInboundRevision(row, existingById.get(id))
-        return row
+        rows.push(row)
       })
+      effectiveUpsertIds = rows.map((row) => row.id)
       for (const row of rows) {
         const markedMetadata = personalMessageMetadata(
           row.id,
@@ -933,7 +1094,9 @@ async function commitMessageDeltaNow(
           row.metadata = { ...row.metadata, personalMarkVersion: 1 }
       }
 
-      const requestedDeleteIds = [...new Set(deleteIds)].filter((id) => !upsertIds.includes(id))
+      const requestedDeleteIds = [...new Set(deleteIds)].filter(
+        (id) => !effectiveUpsertIds.includes(id)
+      )
       const existingDeletes = await db.messages.bulkGet(requestedDeleteIds)
       const effectiveDeleteIds = existingDeletes
         .filter((row): row is StoredMessage => row?.sessionId === sessionId)
@@ -948,7 +1111,7 @@ async function commitMessageDeltaNow(
         )
         .map((row) => row.id)
       revokedMessageIds = [...new Set([...effectiveDeleteIds, ...editedIds])]
-      const changedIds = [...effectiveDeleteIds, ...upsertIds]
+      const changedIds = [...effectiveDeleteIds, ...effectiveUpsertIds]
       if (changedIds.length === 0) return
 
       newUserMessageIds = rows
@@ -971,6 +1134,9 @@ async function commitMessageDeltaNow(
         await db.messages.bulkDelete(effectiveDeleteIds)
       }
       if (rows.length > 0) await db.messages.bulkPut(rows)
+      if (effectiveDeleteIds.length > 0) {
+        await refreshSessionLastMessageInTransaction(db, sessionId)
+      }
       await db.messageMediaRefs
         .where("messageId")
         .anyOf(changedIds)
@@ -990,6 +1156,7 @@ async function commitMessageDeltaNow(
 
   const finalize = async () => {
     assertDatabaseScope(db.name)
+    delta.scope?.assertActive()
     for (const messageId of deletedMessageIds)
       publishChatLifecycleEvent({ type: "message-deleted", sessionId, messageId })
     invalidatePersistSnapshot(sessionId)
@@ -1007,7 +1174,8 @@ async function commitMessageDeltaNow(
         () => {}
       )
     }
-    markSessionDirty(sessionId)
+    if (deletedMessageIds.length > 0) markMessagesRemovedSafe(deletedMessageIds)
+    if (effectiveUpsertIds.length > 0) markMessagesDirtySafe(sessionId, effectiveUpsertIds)
   }
   if (enclosingTransaction) {
     // A nested transaction resolving is not a durable commit. Publish and
@@ -1166,7 +1334,7 @@ async function persistStreamingMessagesNow(
   if (orphanHashes.length > 0) {
     await collectUnreferencedMessageMedia(orphanHashes)
   }
-  markSessionDirty(sessionId)
+  markMessagesDirtySafe(sessionId, [last.id])
 }
 
 /**
@@ -1271,6 +1439,7 @@ async function clearMessagesNow(sessionId: string): Promise<void> {
         .equals(sessionId)
         .filter(isMessageOwnedMediaRef)
         .delete()
+      await refreshSessionLastMessageInTransaction(db, sessionId)
       if (deleted > 0) revision = await bumpTranscriptRevision(db, sessionId)
     }
   )
@@ -1287,7 +1456,7 @@ async function clearMessagesNow(sessionId: string): Promise<void> {
   }
   publishChatLifecycleEvent({ type: "session-cleared", sessionId }, Dexie.currentTransaction)
   invalidatePersistSnapshot(sessionId)
-  markSessionDirty(sessionId)
+  markSessionDirtySafe(sessionId)
   // Every citation captured in this session now points at nothing. Session-level
   // rather than message-level because turn citations carry a `sessionId` and no
   // `messageId`, so an id sweep would leave them behind.
@@ -1346,6 +1515,7 @@ async function deleteStoredMessageNow(messageId: string, sessionId: string): Pro
         .equals(messageId)
         .filter(isMessageOwnedMediaRef)
         .delete()
+      await refreshSessionLastMessageInTransaction(db, row.sessionId)
       revision = await bumpTranscriptRevision(db, row.sessionId)
       turnKeys = transcriptTurnKeysOf([], [row])
     }
@@ -1356,7 +1526,7 @@ async function deleteStoredMessageNow(messageId: string, sessionId: string): Pro
       Dexie.currentTransaction
     )
   invalidatePersistSnapshot(sessionId)
-  markMessagesRemoved([messageId])
+  markMessagesRemovedSafe([messageId])
   await revokeClaimsForDeletedMessages([messageId])
   if (refs.length > 0) {
     await collectUnreferencedMessageMedia(refs.map((ref) => ref.hash))
@@ -1543,7 +1713,7 @@ async function truncateAfterNow(
   // The on-disk row set changed out-of-band from `persistMessages`; drop the
   // cache so the next persist re-derives existence/createdAt from Dexie.
   invalidatePersistSnapshot(sessionId)
-  markSessionDirty(sessionId)
+  markSessionDirtySafe(sessionId)
   // `markSessionDirty` above already covers the search index for a truncate;
   // only the memory leg needs the explicit id list.
   if (removedIds.length > 0) await revokeClaimsForDeletedMessages(removedIds)
@@ -1614,7 +1784,7 @@ export async function scrubDeletedMemorySourcesFromMessages(
     await enqueueTranscriptWrite(sessionId, async () => {
       let revision: number | null = null
       let turnKeys: string[] | undefined
-      let sessionChanged = false
+      let updatedIds: string[] = []
       await db.transaction("rw", db.messages, db.sessions, async () => {
         const currentRows = await db.messages.bulkGet(messageIds)
         const updatedRows: StoredMessage[] = []
@@ -1626,14 +1796,14 @@ export async function scrubDeletedMemorySourcesFromMessages(
         }
         if (updatedRows.length === 0) return
         await db.messages.bulkPut(updatedRows)
-        sessionChanged = true
+        updatedIds = updatedRows.map((row) => row.id)
         scrubbed += updatedRows.length
         revision = await bumpTranscriptRevision(db, sessionId)
         turnKeys = transcriptTurnKeysOf(updatedRows)
       })
-      if (sessionChanged) {
+      if (updatedIds.length > 0) {
         invalidatePersistSnapshot(sessionId)
-        markSessionDirty(sessionId)
+        markMessagesDirtySafe(sessionId, updatedIds)
         if (revision !== null) {
           await publishTranscriptRevision(sessionId, revision, undefined, turnKeys)
         }
@@ -1806,7 +1976,7 @@ async function appendImageEditVersionNow({
 
   if (appended) {
     invalidatePersistSnapshot(sessionId)
-    markSessionDirty(sessionId)
+    markMessagesDirtySafe(sessionId, [messageId])
     if (publishedRevision !== null) {
       await publishTranscriptRevision(sessionId, publishedRevision, undefined, publishedTurnKeys)
     }

@@ -1,5 +1,6 @@
 /** @jest-environment jsdom */
 import { EMPTY_CONVERSATION_FILTERS } from "@/lib/chat/conversation-filters"
+import { flushPendingPersistWrites } from "@/stores/persist-storage"
 import { act, renderHook } from "@testing-library/react"
 import { useMemberActivity, useMemberStatus, useUIStore, type SelectedGuild } from "./ui-store"
 import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
@@ -28,8 +29,10 @@ const RESET = {
 
 describe("useUIStore", () => {
   beforeEach(() => {
+    useUIStore.persist.clearStorage()
     window.localStorage.clear()
     useUIStore.setState(RESET)
+    flushPendingPersistWrites()
   })
 
   describe("selectedGuild", () => {
@@ -234,9 +237,11 @@ describe("useUIStore", () => {
   describe("persistence partialize", () => {
     it("restores the prediction setup hint opt-out after rehydration", async () => {
       useUIStore.getState().hidePredictionSetupHint()
+      flushPendingPersistWrites()
       const saved = window.localStorage.getItem("cognia-ui")!
       expect(JSON.parse(saved).state.predictionSetupHintHidden).toBe(true)
       useUIStore.setState({ predictionSetupHintHidden: false })
+      flushPendingPersistWrites()
       window.localStorage.setItem("cognia-ui", saved)
       await useUIStore.persist.rehydrate()
       expect(useUIStore.getState().predictionSetupHintHidden).toBe(true)
@@ -256,6 +261,7 @@ describe("useUIStore", () => {
         result.current.requestOpenSettings("data")
       })
 
+      flushPendingPersistWrites()
       const raw = window.localStorage.getItem("cognia-ui")
       expect(raw).not.toBeNull()
       const parsed = JSON.parse(raw as string) as { state: Record<string, unknown> }
@@ -381,6 +387,7 @@ describe("useUIStore", () => {
     it("is not persisted to localStorage", () => {
       const { result } = renderHook(() => useUIStore())
       act(() => result.current.openFind())
+      flushPendingPersistWrites()
       const raw = window.localStorage.getItem("cognia-ui")
       const parsed = JSON.parse(raw as string) as { state: Record<string, unknown> }
       expect(parsed.state.findOpen).toBeUndefined()
@@ -584,6 +591,7 @@ describe("useUIStore", () => {
     it("is not persisted across reloads", () => {
       const { result } = renderHook(() => useUIStore())
       act(() => result.current.requestCreate("workflow"))
+      flushPendingPersistWrites()
       const raw = window.localStorage.getItem("cognia-ui")
       expect(raw).not.toBeNull()
       const parsed = JSON.parse(raw as string) as { state: Record<string, unknown> }
@@ -594,8 +602,10 @@ describe("useUIStore", () => {
 
 describe("plugin event dispatch — onSidebarToggle", () => {
   beforeEach(() => {
+    useUIStore.persist.clearStorage()
     window.localStorage.clear()
     useUIStore.setState(RESET)
+    flushPendingPersistWrites()
   })
 
   it("toggleSidebar dispatches the negated visibility through getPluginEventHooks", () => {
@@ -633,8 +643,10 @@ describe("plugin event dispatch — onSidebarToggle", () => {
 
 describe("useMemberStatus selector", () => {
   beforeEach(() => {
+    useUIStore.persist.clearStorage()
     window.localStorage.clear()
     useUIStore.setState(RESET)
+    flushPendingPersistWrites()
   })
 
   it("returns 'idle' when teamSessionId is null", () => {
@@ -656,8 +668,10 @@ describe("useMemberStatus selector", () => {
 
 describe("member activity", () => {
   beforeEach(() => {
+    useUIStore.persist.clearStorage()
     window.localStorage.clear()
     useUIStore.setState(RESET)
+    flushPendingPersistWrites()
   })
 
   it("stores one string per member, drops it on null, and keeps identity on a repeat", () => {
@@ -690,11 +704,14 @@ describe("member activity", () => {
 
 describe("sidebar auto-fold (ADR-0214 D5)", () => {
   beforeEach(() => {
+    useUIStore.persist.clearStorage()
     window.localStorage.clear()
     useUIStore.setState(RESET)
+    flushPendingPersistWrites()
   })
 
   function persistedCollapsed(): unknown {
+    flushPendingPersistWrites()
     const raw = window.localStorage.getItem("cognia-ui")
     return raw
       ? (JSON.parse(raw) as { state: Record<string, unknown> }).state.sidebarCollapsed

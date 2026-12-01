@@ -242,4 +242,19 @@ describe("<ToolDecisionContent /> · external agent payloads", () => {
     )
     expect(screen.queryByTestId("approval-edit-preview")).not.toBeInTheDocument()
   })
+
+  it("displays MCP ToolAnnotations title and destructive warning badge when destructiveHint is true", () => {
+    render(
+      <ToolDecisionContent
+        approval={approval({
+          toolName: "mcp__db__drop_table",
+          input: { table: "users" },
+          toolAnnotations: { title: "Drop Table", destructiveHint: true },
+        })}
+      />
+    )
+    expect(screen.getByText("Drop Table")).toBeInTheDocument()
+    expect(screen.getByText("mcp__db__drop_table")).toBeInTheDocument()
+    expect(screen.getByTestId("approval-destructive-badge")).toHaveTextContent("destructiveHint")
+  })
 })

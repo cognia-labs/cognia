@@ -60,10 +60,49 @@ import {
   listSessionBoundAsides,
   retireAsideParentContext,
 } from "@/lib/db/resource-workbench-sessions"
+import { subscriptionAccountProviderFor } from "@/lib/ai/agent/execution/account-environment"
 
 export const HOST_STATE_META_ID = "singleton" as const
 export const HOST_STATE_LEASE_TTL_MS = 30_000
 export const HOST_STATE_LEASE_HEARTBEAT_MS = 10_000
+/** Tombstones retained in `session-index` snapshots before GC (prevents 512 KiB cliff). */
+export const HOST_STATE_INDEX_TOMBSTONE_TTL_MS = 30 * 24 * 60 * 60 * 1000
+export const HOST_STATE_MAX_INDEX_TOMBSTONES = 256
+/** Default retention for settled `hostStateActions` rows. */
+export const HOST_STATE_ACTION_RETENTION_MS = 7 * 24 * 60 * 60 * 1000
+export const HOST_STATE_MAX_SETTLED_ACTIONS = 1_000
+
+/**
+ * Keep every live session summary while bounding tombstoned summaries by TTL
+ * and recency cap so `session-index` never hits the 512 KiB snapshot limit.
+ */
+export function compactSessionIndexSummaries(
+  summaries: readonly HostStateSessionSummary[],
+  now: number = Date.now(),
+  maxTombstones: number = HOST_STATE_MAX_INDEX_TOMBSTONES,
+  tombstoneTtlMs: number = HOST_STATE_INDEX_TOMBSTONE_TTL_MS
+): HostStateSessionSummary[] {
+  const cutoff = now - tombstoneTtlMs
+  const live: HostStateSessionSummary[] = []
+  const tombstones: HostStateSessionSummary[] = []
+  for (const summary of summaries) {
+    if (!summary.tombstone) {
+      live.push(summary)
+      continue
+    }
+    if (summary.tombstone.deletedAt >= cutoff) {
+      tombstones.push(summary)
+    }
+  }
+  if (maxTombstones <= 0 || tombstones.length === 0) return live
+  if (tombstones.length <= maxTombstones) return [...live, ...tombstones]
+  tombstones.sort(
+    (a, b) =>
+      (b.tombstone?.deletedAt ?? 0) - (a.tombstone?.deletedAt ?? 0) ||
+      (b.tombstone?.hostSeq ?? 0) - (a.tombstone?.hostSeq ?? 0)
+  )
+  return [...live, ...tombstones.slice(0, maxTombstones)]
+}
 
 export interface HostStateChannelRow {
   channel: string
@@ -295,35 +334,36 @@ async function refreshHostStateGeneration(
           })
         }
       }
+      const rebuilt = Array.from(summaries.values(), (summary): HostStateSessionSummary => {
+        const channel = channels.get(`${row.channel}/${encodeURIComponent(summary.sessionId)}`)
+        const state = channel?.state
+        // A session channel carries the latest runtime state even if the
+        // previous owner stopped before publishing its index summary.
+        if (state?.kind === "session") {
+          return {
+            sessionId: state.sessionId,
+            ...(state.title !== undefined ? { title: state.title } : {}),
+            conversation: state.conversation,
+            turn: state.turn,
+            revision: state.revision,
+            transcriptRevision: state.transcriptRevision,
+            ...(state.tombstone ? { tombstone: state.tombstone } : {}),
+          }
+        }
+        if (summary.tombstone) return summary
+        const session = sessions.get(summary.sessionId)
+        return session
+          ? { ...summary, ...sessionProjectionMetadata(session) }
+          : {
+              ...summary,
+              conversation: "tombstoned",
+              turn: "idle",
+              tombstone: { deletedAt: now, hostSeq: 0 },
+            }
+      })
       row.state = {
         ...row.state,
-        sessions: Array.from(summaries.values(), (summary): HostStateSessionSummary => {
-          const channel = channels.get(`${row.channel}/${encodeURIComponent(summary.sessionId)}`)
-          const state = channel?.state
-          // A session channel carries the latest runtime state even if the
-          // previous owner stopped before publishing its index summary.
-          if (state?.kind === "session") {
-            return {
-              sessionId: state.sessionId,
-              ...(state.title !== undefined ? { title: state.title } : {}),
-              conversation: state.conversation,
-              turn: state.turn,
-              revision: state.revision,
-              transcriptRevision: state.transcriptRevision,
-              ...(state.tombstone ? { tombstone: state.tombstone } : {}),
-            }
-          }
-          if (summary.tombstone) return summary
-          const session = sessions.get(summary.sessionId)
-          return session
-            ? { ...summary, ...sessionProjectionMetadata(session) }
-            : {
-                ...summary,
-                conversation: "tombstoned",
-                turn: "idle",
-                tombstone: { deletedAt: now, hostSeq: 0 },
-              }
-        }),
+        sessions: compactSessionIndexSummaries(rebuilt, now),
       }
     }
     row.hostId = meta.hostId
@@ -333,6 +373,111 @@ async function refreshHostStateGeneration(
     row.updatedAt = now
   }
   await db.hostStateChannels.bulkPut(rows)
+}
+
+/**
+ * Incrementally reconcile live HostState channels (`session` & `session-index`)
+ * after Account Sync applies remote changes to `sessions`, preserving the
+ * active `hostGeneration` and `hostSeq`.
+ */
+export async function refreshHostStateFromRemoteSessions(
+  now: number = Date.now()
+): Promise<number> {
+  const db = getDb()
+  return db.transaction("rw", db.hostStateChannels, db.sessions, async () => {
+    const rows = await db.hostStateChannels.toArray()
+    if (rows.length === 0) return 0
+    const sessions = new Map((await db.sessions.toArray()).map((session) => [session.id, session]))
+    const channels = new Map(rows.map((row) => [row.channel, row]))
+    const dirty: HostStateChannelRow[] = []
+
+    for (const row of rows) {
+      if (row.state.kind !== "session") continue
+      const session = sessions.get(row.state.sessionId)
+      const beforeDigest = row.digest
+      if (session) {
+        const meta = sessionProjectionMetadata(session)
+        row.state = {
+          ...row.state,
+          ...meta,
+          ...(row.state.tombstone ? { tombstone: undefined } : {}),
+        }
+      } else if (!row.state.tombstone) {
+        row.state = reduceHostStateMutation(row.state, {
+          kind: "session.tombstoned",
+          deletedAt: now,
+          hostSeq: row.hostSeq,
+          revision: row.state.revision + 1,
+        })
+      }
+      const nextDigest = hostStateDigest(row.state)
+      if (nextDigest !== beforeDigest) {
+        row.revision = row.state.revision
+        row.digest = nextDigest
+        row.updatedAt = now
+        dirty.push(row)
+      }
+    }
+
+    for (const row of rows) {
+      if (row.state.kind !== "session-index") continue
+      const beforeDigest = row.digest
+      const summaries = new Map(row.state.sessions.map((summary) => [summary.sessionId, summary]))
+      for (const session of sessions.values()) {
+        if (!summaries.has(session.id)) {
+          summaries.set(session.id, {
+            sessionId: session.id,
+            ...sessionProjectionMetadata(session),
+            turn: "idle",
+            revision: 0,
+          })
+        }
+      }
+      const rebuilt = Array.from(summaries.values(), (summary): HostStateSessionSummary => {
+        const channel = channels.get(`${row.channel}/${encodeURIComponent(summary.sessionId)}`)
+        const state = channel?.state
+        if (state?.kind === "session") {
+          return {
+            sessionId: state.sessionId,
+            ...(state.title !== undefined ? { title: state.title } : {}),
+            conversation: state.conversation,
+            turn: state.turn,
+            revision: state.revision,
+            transcriptRevision: state.transcriptRevision,
+            ...(state.tombstone ? { tombstone: state.tombstone } : {}),
+          }
+        }
+        const session = sessions.get(summary.sessionId)
+        if (session) {
+          const { tombstone: _cleared, ...rest } = summary
+          return { ...rest, ...sessionProjectionMetadata(session) }
+        }
+        if (summary.tombstone) return summary
+        return {
+          ...summary,
+          conversation: "tombstoned",
+          turn: "idle",
+          tombstone: { deletedAt: now, hostSeq: row.hostSeq },
+        }
+      })
+      const compacted = compactSessionIndexSummaries(rebuilt, now)
+      row.state = {
+        ...row.state,
+        sessions: compacted,
+      }
+      const nextDigest = hostStateDigest(row.state)
+      if (nextDigest !== beforeDigest) {
+        row.state = { ...row.state, revision: row.state.revision + 1 }
+        row.revision = row.state.revision
+        row.digest = hostStateDigest(row.state)
+        row.updatedAt = now
+        dirty.push(row)
+      }
+    }
+
+    if (dirty.length > 0) await db.hostStateChannels.bulkPut(dirty)
+    return dirty.length
+  })
 }
 
 function sessionProjectionMetadata(session: ChatSession) {
@@ -823,7 +968,69 @@ export async function getHostStateMeta(): Promise<HostStateMetaRow> {
 }
 
 export async function listPendingHostStateActions(): Promise<HostStateActionRow[]> {
-  return getDb().hostStateActions.filter(hostStateActionHasPendingWork).sortBy("hostSeq")
+  const table = getDb().hostStateActions
+  const [dispatchRows, broadcastRows, summaryRows, retirementRows] = await Promise.all([
+    table.where("dispatchState").anyOf("pending", "failed").toArray(),
+    table.where("broadcastState").equals("pending").toArray(),
+    table.where("summaryState").equals("pending").toArray(),
+    table.where("asideContextRetirement.clearedAt").above(0).toArray(),
+  ])
+  const unique = new Map<string, HostStateActionRow>()
+  for (const group of [dispatchRows, broadcastRows, summaryRows, retirementRows]) {
+    for (const row of group) {
+      if (!hostStateActionHasPendingWork(row)) continue
+      unique.set(`${row.hostGeneration}:${row.actionId}`, row)
+    }
+  }
+  return [...unique.values()].sort((a, b) => a.hostSeq - b.hostSeq)
+}
+
+/**
+ * Prune settled `hostStateActions` rows older than `retentionMs` or beyond
+ * `maxRetained` (using the v267 `updatedAt` index). Never removes any action
+ * that still has pending dispatch, broadcast, summary, or aside-retirement work.
+ */
+export async function pruneSettledHostStateActions(
+  options: { retentionMs?: number; maxRetained?: number; now?: number } = {}
+): Promise<number> {
+  const retentionMs = options.retentionMs ?? HOST_STATE_ACTION_RETENTION_MS
+  const maxRetained = options.maxRetained ?? HOST_STATE_MAX_SETTLED_ACTIONS
+  const now = options.now ?? Date.now()
+  const cutoff = now - retentionMs
+  const table = getDb().hostStateActions
+
+  const deleteKeys: [number, string][] = []
+  const staleCandidates = await table.where("updatedAt").below(cutoff).toArray()
+  for (const row of staleCandidates) {
+    if (!hostStateActionHasPendingWork(row)) {
+      deleteKeys.push([row.hostGeneration, row.actionId])
+    }
+  }
+  if (deleteKeys.length > 0) {
+    await table.bulkDelete(deleteKeys)
+  }
+
+  let removed = deleteKeys.length
+  const remainingCount = await table.count()
+  if (remainingCount > maxRetained) {
+    const excess = remainingCount - maxRetained
+    const oldest = await table
+      .orderBy("updatedAt")
+      .limit(excess + 64)
+      .toArray()
+    const overflowKeys: [number, string][] = []
+    for (const row of oldest) {
+      if (overflowKeys.length >= excess) break
+      if (!hostStateActionHasPendingWork(row)) {
+        overflowKeys.push([row.hostGeneration, row.actionId])
+      }
+    }
+    if (overflowKeys.length > 0) {
+      await table.bulkDelete(overflowKeys)
+      removed += overflowKeys.length
+    }
+  }
+  return removed
 }
 
 export async function getHostStateAction(
@@ -1535,9 +1742,13 @@ async function persistBusinessProjection(
     // whose model changed.
     case "session.model": {
       assertSessionWritable(session, "metadata")
+      const prevFamily = subscriptionAccountProviderFor(session?.providerOverride ?? "anthropic")
+      const nextFamily = subscriptionAccountProviderFor(action.action.provider)
+      const clearStaleAccount = Boolean(session?.accountId && prevFamily !== nextFamily)
       await db.sessions.update(action.sessionId, {
         model: action.action.model,
         providerOverride: action.action.provider,
+        ...(clearStaleAccount ? { accountId: undefined } : {}),
         updatedAt: now,
       })
       return

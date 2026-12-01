@@ -379,6 +379,34 @@ it("admits an ordinary chat row before authority resolution without starting exe
   await finishDirectChatExecutionRun(input.sessionId, "completed")
 })
 
+it("adopts a direct-chat turn into a pending delegation parent and settles the parent on finish (PG2)", async () => {
+  await getDb().delete()
+  __resetDbForTesting()
+  const { acceptDelegation } = await import("./delegation")
+  const { registerPendingDelegationParent } = await import("./direct-chat-run")
+
+  const accepted = await acceptDelegation({
+    delegationId: "voice:sess-del:call-1:abcd",
+    title: "Generate draft report",
+    sessionId: "sess-del",
+  })
+  registerPendingDelegationParent("sess-del", accepted.runId)
+
+  await startDirectChatExecutionRun({
+    sessionId: "sess-del",
+    runId: "run:sess-del:child-1",
+    startedAt: 10,
+  })
+
+  const child = await getDb().executionRuns.get("run:sess-del:child-1")
+  expect(child?.parentRunId).toBe(accepted.runId)
+
+  await finishDirectChatExecutionRun("sess-del", "completed", 20, "Draft ready")
+
+  const parentAfter = await getDb().executionRuns.get(accepted.runId)
+  expect(parentAfter?.status).toBe("completed")
+})
+
 it("inherits a Host-captured coordinator parent before its first option resolution", async () => {
   await getDb().delete()
   __resetDbForTesting()

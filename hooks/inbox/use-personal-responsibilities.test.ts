@@ -140,4 +140,31 @@ describe("buildPersonalResponsibilities & usePersonalResponsibilities (F10)", ()
     expect(result.current.countsByKind.sla_overdue).toBe(1)
     expect(result.current.countsByKind.radar_suggestion).toBe(1)
   })
+
+  it("surfaces failed scheduled tasks through indexed status and failureCount reads", async () => {
+    const db = getDb()
+    const now = Date.now()
+    await db.scheduledTasks.bulkPut([
+      {
+        id: "t-healthy",
+        name: "Healthy",
+        status: "active",
+        failureCount: 0,
+        consecutiveFailures: 0,
+        updatedAt: now,
+      } as never,
+      {
+        id: "t-failed",
+        name: "Broken sync",
+        status: "active",
+        failureCount: 2,
+        consecutiveFailures: 1,
+        lastError: "timeout",
+        updatedAt: now,
+      } as never,
+    ])
+    const { result } = renderHook(() => usePersonalResponsibilities())
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.items.map((item) => item.id)).toEqual(["task:t-failed"])
+  })
 })

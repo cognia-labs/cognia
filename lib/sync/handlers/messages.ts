@@ -7,10 +7,11 @@ import type { SyncCursor, SyncOutcome } from "../types"
 import { runSyncHandler } from "./base"
 
 /**
- * Sync recent chat messages. The server caps the response at the last 200
- * messages per session so a freshly-paired phone doesn't pull every
- * historical line — older history is fetched on demand when the user
- * scrolls into a session.
+ * Sync recent chat messages. The server caps the initial pull at the 500 newest
+ * messages globally (`MESSAGES_PAGE_SIZE` in `lib/sync/desktop-sync-source.ts`)
+ * so a freshly paired client doesn't pull every historical line — older turns
+ * are paged on demand via `session_timeline` / `session_turn_messages`, and
+ * full-text search across older Host history uses `session_history_search` (F16).
  */
 export function syncMessages(transport: Transport, cursor: SyncCursor): Promise<SyncOutcome> {
   return runSyncHandler<StoredMessage>(

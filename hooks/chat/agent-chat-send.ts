@@ -1488,24 +1488,31 @@ export async function runChatSend(
           !callOptions?.sharedRequest &&
           (!callOptions?.skipUserAppend || Boolean(callOptions?.regenerateBranch)),
       },
-      isSessionAside
-        ? { runtimeRef: turnLane }
-        : routeLane
-          ? routeLane.member
-            ? (() => {
-                // Answered AS the member: its persona, and its own model
-                // when it has one — for this turn only.
-                const character = routeCharacter(routeLane.member)
-                return {
-                  runtimeRef: routeLane.runtimeRef,
-                  character,
-                  clearSessionModel: Boolean(character.model),
-                }
-              })()
-            : { runtimeRef: routeLane.runtimeRef }
-          : continuationSource
-            ? { runtimeRef: turnLane }
-            : undefined
+      (() => {
+        const baseOverride = isSessionAside
+          ? { runtimeRef: turnLane }
+          : routeLane
+            ? routeLane.member
+              ? (() => {
+                  // Answered AS the member: its persona, and its own model
+                  // when it has one — for this turn only.
+                  const character = routeCharacter(routeLane.member)
+                  return {
+                    runtimeRef: routeLane.runtimeRef,
+                    character,
+                    clearSessionModel: Boolean(character.model),
+                  }
+                })()
+              : { runtimeRef: routeLane.runtimeRef }
+            : continuationSource
+              ? { runtimeRef: turnLane }
+              : undefined
+        if (!callOptions?.modelOverride) return baseOverride
+        return {
+          ...baseOverride,
+          modelOverride: callOptions.modelOverride,
+        }
+      })()
     )
   let sendOptions: SendOptions
   try {

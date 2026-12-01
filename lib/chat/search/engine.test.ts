@@ -221,15 +221,18 @@ describe("searchChatHistory", () => {
     expect(outcome.results.map((r) => r.messageId).sort()).toEqual(["old", "resident"])
   })
 
-  it("passes the resident boundary as the scan cutoff so nothing is scanned twice", async () => {
+  it("passes the composite resident boundary as the scan cutoff so same-ms siblings are not skipped (F14)", async () => {
     const scanOlder = jest.fn(async () => {})
     await searchChatHistory(
       { query: "needle" },
-      deps([row("needle", { createdAt: 4_242 })], [session()], {
+      deps([row("needle", { messageId: "m1", createdAt: 4_242 })], [session()], {
         scanOlder: scanOlder as never,
       })
     )
-    expect(scanOlder).toHaveBeenCalledWith(4_242, expect.any(Function))
+    expect(scanOlder).toHaveBeenCalledWith(
+      { createdAt: 4_242, messageId: "m1" },
+      expect.any(Function)
+    )
   })
 
   it("does not scan older history when nothing is resident", async () => {
@@ -601,4 +604,66 @@ it("does not discover an aside of a personal-history-hidden parent", async () =>
       )
     ).results
   ).toEqual([])
+})
+
+describe("post-filter and post-collapse pagination (F7)", () => {
+  it("finds an older archived session even when 600 newer active hits precede it", async () => {
+    const activeRows = Array.from({ length: 600 }, (_, i) =>
+      row(`needle active ${i}`, {
+        messageId: `act-${i}`,
+        sessionId: "s-active",
+        createdAt: NOW - i,
+      })
+    )
+    const archivedRow = row("needle archived target", {
+      messageId: "arch-1",
+      sessionId: "s-archived",
+      createdAt: NOW - 10_000,
+    })
+    const sessions = [
+      session({ id: "s-active", title: "Active" }),
+      session({ id: "s-archived", title: "Archived", archivedAt: NOW - 5_000 }),
+    ]
+
+    // Archived-only filter never lets active hits exhaust the candidate budget.
+    const archivedOnly = await searchChatHistory(
+      { query: "needle", limit: 200, archivedFilter: "archived", collapseBySession: true },
+      deps([...activeRows, archivedRow], sessions)
+    )
+    expect(archivedOnly.results.map((r) => r.sessionId)).toEqual(["s-archived"])
+    expect(archivedOnly.moreOlderHistory).toBe(false)
+
+    // Even with includeArchived (all), 600 hits in one active session count as 1 collapsed session.
+    const collapsedAll = await searchChatHistory(
+      { query: "needle", limit: 200, includeArchived: true, collapseBySession: true },
+      deps([...activeRows, archivedRow], sessions)
+    )
+    expect(collapsedAll.results.map((r) => r.sessionId).sort()).toEqual(["s-active", "s-archived"])
+  })
+
+  it("finds older workspace hits even when another workspace fills initial raw candidates", async () => {
+    const otherWorkspaceRows = Array.from({ length: 40 }, (_, i) =>
+      row(`needle other ${i}`, {
+        messageId: `other-${i}`,
+        sessionId: `s-other-${i}`,
+        projectId: "p-other",
+        createdAt: NOW - i,
+      })
+    )
+    const targetRow = row("needle in p-target", {
+      messageId: "target-1",
+      sessionId: "s-target",
+      projectId: "p-target",
+      createdAt: NOW - 1_000,
+    })
+    const sessions = [
+      ...otherWorkspaceRows.map((r) => session({ id: r.sessionId, projectId: "p-other" })),
+      session({ id: "s-target", projectId: "p-target" }),
+    ]
+    const outcome = await searchChatHistory(
+      { query: "needle", limit: 5, projectId: "p-target" },
+      deps([...otherWorkspaceRows, targetRow], sessions)
+    )
+    expect(outcome.results.map((r) => r.messageId)).toEqual(["target-1"])
+  })
 })

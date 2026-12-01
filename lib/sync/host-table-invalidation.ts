@@ -37,7 +37,7 @@
  */
 
 import { SYNC_TABLE_SOURCES } from "@/lib/data-governance/table-catalog"
-import { getDb } from "@/lib/db/schema"
+import { getDb, onActiveDatabaseChange } from "@/lib/db/schema"
 import { loggers } from "@cognia/logging"
 import type { Table } from "dexie"
 
@@ -47,6 +47,14 @@ import { SYNCABLE_TABLE_NAMES, type SyncableTable } from "./types"
 const log = loggers.sync
 
 export { SYNC_TABLE_SOURCES } from "@/lib/data-governance/table-catalog"
+
+/**
+ * Marker for pure notification-only Dexie table hooks that neither read nor
+ * mutate rows inside the write transaction. Batch writers such as
+ * `lib/collab/shared-chat-sync.ts` can keep using `bulkPut` when only
+ * batch-safe subscribers are attached, while still firing every hook.
+ */
+export const BATCH_SAFE_DEXIE_HOOK = Symbol.for("cognia.dexie.batchSafeHook")
 
 /** The Dexie surface this module needs — narrowed so tests can hand it a stub. */
 interface HookableTable {
@@ -90,57 +98,79 @@ export function installHostTableInvalidation(deps: HostTableInvalidationDeps = {
     })
   const publish = deps.publish ?? publishSyncInvalidate
 
-  const teardowns: Array<() => void> = []
+  let teardowns: Array<() => void> = []
 
-  for (const table of SYNCABLE_TABLE_NAMES) {
-    const sourceName = SYNC_TABLE_SOURCES[table]
-    let source: HookableTable | undefined
-    try {
-      source = resolveTable(sourceName)
-    } catch (error) {
-      log.warn("host invalidation: table unavailable", {
-        table,
-        source: sourceName,
-        error: error instanceof Error ? error.message : String(error),
-      })
-      continue
-    }
-    if (!source || typeof source.hook !== "function") continue
+  const clearHooks = () => {
+    for (const teardown of teardowns) teardown()
+    teardowns = []
+  }
 
-    for (const event of HOOK_EVENTS) {
-      // One handler identity per (table, event) so the unsubscribe below can
-      // find it again — Dexie removes hooks by reference, not by name.
-      const handler = () => {
-        try {
-          publish(table)
-        } catch {
-          // A push failure must never fail the write that triggered it.
-        }
-      }
+  const attachHooks = () => {
+    clearHooks()
+    for (const table of SYNCABLE_TABLE_NAMES) {
+      const sourceName = SYNC_TABLE_SOURCES[table]
+      let source: HookableTable | undefined
       try {
-        source.hook(event, handler)
+        source = resolveTable(sourceName)
       } catch (error) {
-        log.warn("host invalidation: hook rejected", {
+        log.warn("host invalidation: table unavailable", {
           table,
-          event,
+          source: sourceName,
           error: error instanceof Error ? error.message : String(error),
         })
         continue
       }
-      teardowns.push(() => {
-        try {
-          ;(source as unknown as HookRegistry).hook(event).unsubscribe(handler)
-        } catch {
-          // Teardown is best-effort; a closed database has already forgotten it.
+      if (!source || typeof source.hook !== "function") continue
+
+      for (const event of HOOK_EVENTS) {
+        // One handler identity per (table, event) so the unsubscribe below can
+        // find it again — Dexie removes hooks by reference, not by name.
+        const handler = () => {
+          try {
+            publish(table)
+          } catch {
+            // A push failure must never fail the write that triggered it.
+          }
         }
-      })
+        ;(handler as unknown as Record<symbol, unknown>)[BATCH_SAFE_DEXIE_HOOK] = true
+        try {
+          source.hook(event, handler)
+        } catch (error) {
+          log.warn("host invalidation: hook rejected", {
+            table,
+            event,
+            error: error instanceof Error ? error.message : String(error),
+          })
+          continue
+        }
+        teardowns.push(() => {
+          try {
+            ;(source as unknown as HookRegistry).hook(event).unsubscribe(handler)
+          } catch {
+            // Teardown is best-effort; a closed database has already forgotten it.
+          }
+        })
+      }
     }
   }
+
+  attachHooks()
+  // Account / runtime-target switches close the active CogniaDB singleton and
+  // create a fresh instance on the next `getDb()`. Re-attach hooks so live
+  // companion push invalidations do not silently stop until app restart.
+  const unsubscribeDbChange =
+    !deps.getTable && typeof onActiveDatabaseChange === "function"
+      ? onActiveDatabaseChange(() => {
+          if (!installed) return
+          attachHooks()
+        })
+      : () => {}
 
   installed = true
   return () => {
     installed = false
-    for (const teardown of teardowns) teardown()
+    unsubscribeDbChange()
+    clearHooks()
   }
 }
 

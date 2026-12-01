@@ -4,10 +4,21 @@
 
 import "fake-indexeddb/auto"
 
-import { getDb, whenSeeded } from "@/lib/db/schema"
+import {
+  AccountContentCipher,
+  activateAccountContentCipher,
+  lockAccountContentCipher,
+} from "@/lib/accounts/content-cipher"
+import {
+  activateAccountDatabase,
+  clearAccountDatabaseSelection,
+  getDb,
+  whenSeeded,
+} from "@/lib/db/schema"
 
 import {
   __resetHostTableInvalidationForTests,
+  BATCH_SAFE_DEXIE_HOOK,
   installHostTableInvalidation,
   SYNC_TABLE_SOURCES,
 } from "./host-table-invalidation"
@@ -201,5 +212,41 @@ describe("installHostTableInvalidation", () => {
     // The hook runs inside the Dexie transaction that wrote the row; a throw
     // here would fail that write.
     expect(() => stubs[0].fire("creating")).not.toThrow()
+  })
+
+  it("tags handlers as batch-safe and re-attaches after an active database switch", async () => {
+    const published: SyncableTable[] = []
+    const teardown = installHostTableInvalidation({
+      publish: (table) => published.push(table),
+    })
+    try {
+      const initialSubscribers = getDb().messages.hook.creating.subscribers
+      expect(
+        initialSubscribers.some(
+          (fn) => (fn as unknown as Record<symbol, unknown>)[BATCH_SAFE_DEXIE_HOOK] === true
+        )
+      ).toBe(true)
+
+      activateAccountDatabase("invalidation-switch-acct")
+      const switchedDb = getDb()
+      activateAccountContentCipher(
+        await AccountContentCipher.createForTesting("invalidation-switch-acct", switchedDb.name)
+      )
+      await switchedDb.open()
+      await switchedDb.sessions.put({
+        id: "s-after-switch",
+        title: "Switched",
+        kind: "direct",
+        createdAt: 1,
+        updatedAt: 1,
+      } as never)
+      expect(published).toContain("sessions")
+    } finally {
+      teardown()
+      const switched = getDb()
+      lockAccountContentCipher()
+      await switched.delete().catch(() => undefined)
+      clearAccountDatabaseSelection()
+    }
   })
 })

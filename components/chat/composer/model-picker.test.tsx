@@ -62,14 +62,22 @@ jest.mock("@/lib/ai/agent/execution/sidecar-client", () => {
     closeSession: (...a: unknown[]) => mockCloseSession(...a),
   }
 })
-jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
+jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn(), info: jest.fn() } }))
 import { toast } from "sonner"
 
 // HostState routing. Default: no paired Host took the intent, so every
 // existing test sees the local write it saw before.
 const mockEnqueueHostStateIntent = jest.fn(async (..._a: unknown[]): Promise<unknown> => null)
+const mockAwaitHostStateIntentSettlement = jest.fn(
+  async (
+    ..._a: unknown[]
+  ): Promise<{ outcome: "applied" | "pending" | "rejected"; code?: string }> => ({
+    outcome: "applied",
+  })
+)
 jest.mock("@/lib/db/mobile-outbound-queue", () => ({
   enqueueHostStateIntentIfAvailable: (...a: unknown[]) => mockEnqueueHostStateIntent(...a),
+  awaitHostStateIntentSettlement: (...a: unknown[]) => mockAwaitHostStateIntentSettlement(...a),
 }))
 import {
   __resetRuntimeSnapshotForTesting,
@@ -2347,4 +2355,169 @@ it("names the Character's model and provider when the session inherits them", ()
   } finally {
     mockPickerCharacter = undefined
   }
+})
+
+it("inherits the Character's model when session.model is 'auto' and Auto routing is disabled", () => {
+  mockPickerCharacter = { model: "character-sonnet", providerId: "anthropic" } as never
+  useSettingsStore.setState({
+    settings: {
+      defaultModel: "app-default-model",
+      defaultProvider: "anthropic",
+      autoRouting: { ...DEFAULT_AUTO_ROUTING, enabled: false, defaultSelection: "auto" },
+    } as AppSettings,
+  })
+  try {
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <TooltipProvider>
+          <ModelPicker
+            session={{
+              id: "char-auto-off",
+              kind: "direct",
+              title: "Character",
+              model: "auto",
+              createdAt: 0,
+              updatedAt: 0,
+              characterId: "character",
+            }}
+          />
+        </TooltipProvider>
+      </NextIntlClientProvider>
+    )
+    expect(screen.getByRole("button", { name: /switch model/i })).toHaveTextContent(
+      "character-sonnet"
+    )
+  } finally {
+    mockPickerCharacter = undefined
+  }
+})
+
+it("reverts optimistic selection and reports error when paired Host rejects session.model", async () => {
+  mockEnqueueHostStateIntent.mockResolvedValueOnce({ id: "row-reject" })
+  mockAwaitHostStateIntentSettlement.mockResolvedValueOnce({
+    outcome: "rejected",
+    code: "model_not_allowed",
+  })
+  useSettingsStore.setState({
+    settings: {
+      defaultProvider: "anthropic",
+      defaultModel: PROVIDERS.anthropic.defaultModel,
+      providerSettings: {
+        anthropic: { enabled: true, apiKey: "k1" },
+        openai: { enabled: true, apiKey: "k2" },
+      },
+    } as unknown as AppSettings,
+  })
+  render(
+    <NextIntlClientProvider locale="en" messages={enMessages}>
+      <TooltipProvider>
+        <ModelPicker
+          session={{
+            id: "host-reject",
+            kind: "direct",
+            title: "Host",
+            model: PROVIDERS.anthropic.defaultModel,
+            providerOverride: "anthropic",
+            createdAt: 0,
+            updatedAt: 0,
+          }}
+        />
+      </TooltipProvider>
+    </NextIntlClientProvider>
+  )
+  fireEvent.click(screen.getByRole("button", { name: /switch model/i }))
+  const openaiModel = PROVIDERS.openai.models[0]
+  fireEvent.click(screen.getAllByText(openaiModel.name)[0])
+  await waitFor(() =>
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("model_not_allowed"))
+  )
+  await waitForModelSelection("host-reject")
+  expect(screen.getByRole("button", { name: /switch model/i })).not.toHaveTextContent(
+    openaiModel.name
+  )
+})
+
+it("clears stale accountId and notifies context handoff when switching across providers", async () => {
+  mockHostProfile.mockReturnValue("desktop")
+  mockEnqueueHostStateIntent.mockResolvedValue(null)
+  mockedUpdateSession.mockClear()
+  ;(toast.info as jest.Mock).mockClear()
+  useSettingsStore.setState({
+    settings: {
+      defaultProvider: "anthropic",
+      defaultModel: PROVIDERS.anthropic.defaultModel,
+      providerSettings: {
+        anthropic: { enabled: true, apiKey: "k1" },
+        openai: { enabled: true, apiKey: "k2" },
+      },
+    } as unknown as AppSettings,
+  })
+  render(
+    <NextIntlClientProvider locale="en" messages={enMessages}>
+      <TooltipProvider>
+        <ModelPicker
+          session={{
+            id: "cross-prov",
+            kind: "direct",
+            title: "Cross",
+            model: PROVIDERS.anthropic.defaultModel,
+            providerOverride: "anthropic",
+            accountId: "claude-acct-1",
+            sdkSessionId: "sdk-live-1",
+            createdAt: 0,
+            updatedAt: 0,
+          }}
+        />
+      </TooltipProvider>
+    </NextIntlClientProvider>
+  )
+  fireEvent.click(screen.getByRole("button", { name: /switch model/i }))
+  const openaiModel = PROVIDERS.openai.models[0]
+  fireEvent.click(screen.getAllByText(openaiModel.name)[0])
+  await waitForModelSelection("cross-prov")
+  expect(mockedUpdateSession).toHaveBeenCalledWith("cross-prov", {
+    model: openaiModel.id,
+    providerOverride: "openai",
+    accountId: undefined,
+  })
+  expect(toast.info).toHaveBeenCalledWith(expect.stringContaining("fresh runtime session"))
+})
+
+it("allows resetting a pinned session back to its inherited default", async () => {
+  mockEnqueueHostStateIntent.mockResolvedValue(null)
+  mockedUpdateSession.mockClear()
+  useSettingsStore.setState({
+    settings: {
+      defaultProvider: "anthropic",
+      defaultModel: PROVIDERS.anthropic.defaultModel,
+      providerSettings: {
+        anthropic: { enabled: true, apiKey: "k1" },
+        openai: { enabled: true, apiKey: "k2" },
+      },
+    } as unknown as AppSettings,
+  })
+  render(
+    <NextIntlClientProvider locale="en" messages={enMessages}>
+      <TooltipProvider>
+        <ModelPicker
+          session={{
+            id: "reset-inherit",
+            kind: "direct",
+            title: "Pinned",
+            model: PROVIDERS.openai.models[0].id,
+            providerOverride: "openai",
+            createdAt: 0,
+            updatedAt: 0,
+          }}
+        />
+      </TooltipProvider>
+    </NextIntlClientProvider>
+  )
+  fireEvent.click(screen.getByRole("button", { name: /switch model/i }))
+  fireEvent.click(screen.getByText("Use inherited default"))
+  await waitForModelSelection("reset-inherit")
+  expect(mockedUpdateSession).toHaveBeenCalledWith("reset-inherit", {
+    model: undefined,
+    providerOverride: undefined,
+  })
 })

@@ -10,6 +10,7 @@
  * slash line), the same rail the palette and tray use.
  */
 
+import { useSyncExternalStore } from "react"
 import { ZapIcon } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { Button } from "@/components/ui/button"
@@ -22,11 +23,33 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { usePluginQuickActions } from "@/hooks/plugins/use-plugin-quick-actions"
-import { runQuickAction } from "@/lib/plugin/registries/quick-action-registry"
+import {
+  getQuickActionSnapshot,
+  runQuickAction,
+  subscribeQuickActions,
+} from "@/lib/plugin/registries/quick-action-registry"
 import { resolvePluginLabel } from "@/lib/plugin/i18n/plugin-label"
 import { loggers } from "@cognia/logging"
 
+function hasComposerQuickActions(): boolean {
+  return getQuickActionSnapshot().some((action) => action.surfaces.includes("composer"))
+}
+
 export function PluginQuickActionsMenu({ disabled }: { disabled?: boolean }) {
+  // Gate `usePluginQuickActions` (and its `useTrayStateSnapshot` subscriptions:
+  // 60fps `useChatStore.sessions`, Dexie `useLiveQuery`, 3 Tauri listeners, and
+  // `useTrayUsage`) behind a zero-cost registry check so composers with zero
+  // contributed quick actions truly pay zero streaming overhead.
+  const hasActions = useSyncExternalStore(
+    subscribeQuickActions,
+    hasComposerQuickActions,
+    hasComposerQuickActions
+  )
+  if (!hasActions) return null
+  return <PluginQuickActionsMenuContent disabled={disabled} />
+}
+
+function PluginQuickActionsMenuContent({ disabled }: { disabled?: boolean }) {
   const t = useTranslations("chat.composer.toolbar")
   const pluginT = useTranslations()
   const actions = usePluginQuickActions("composer")

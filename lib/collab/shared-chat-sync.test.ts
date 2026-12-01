@@ -5,6 +5,7 @@ import { CollabError } from "./client"
 import {
   connectSharedSessionStream,
   listAndCacheSharedSessions,
+  sharedMessageLocalId,
   syncSharedSession,
 } from "./shared-chat-sync"
 import type { PlatformWebSocketHandlers } from "@/lib/network/platform-websocket"
@@ -273,6 +274,87 @@ describe("shared chat synchronization", () => {
     } finally {
       db.messages.hook("creating").unsubscribe(observe)
       db.messages.hook("updating").unsubscribe(observe)
+    }
+  })
+
+  it("keeps bulkPut batching active when only batch-safe host invalidation hooks are attached", async () => {
+    const { BATCH_SAFE_DEXIE_HOOK } = await import("@/lib/sync/host-table-invalidation")
+    const db = getDb()
+    const notify = jest.fn()
+    ;(notify as unknown as Record<symbol, unknown>)[BATCH_SAFE_DEXIE_HOOK] = true
+    db.messages.hook("creating", notify)
+    db.messages.hook("updating", notify)
+    const bulkPut = jest.spyOn(db.messages, "bulkPut")
+    const singlePut = jest.spyOn(db.messages, "put")
+    try {
+      await syncSharedSession(
+        readerFor(
+          messageEvent,
+          {
+            ...messageEvent,
+            id: "batch-2",
+            sequence: 2,
+            payload: { ...messageEvent.payload, messageId: "batch-2" },
+          },
+          {
+            ...messageEvent,
+            id: "batch-3",
+            sequence: 3,
+            payload: { ...messageEvent.payload, messageId: "batch-3" },
+          }
+        ),
+        session.orgId,
+        session.id
+      )
+      expect(bulkPut).toHaveBeenCalledTimes(1)
+      expect(singlePut).not.toHaveBeenCalled()
+      expect(notify).toHaveBeenCalledTimes(3)
+    } finally {
+      bulkPut.mockRestore()
+      singlePut.mockRestore()
+      db.messages.hook("creating").unsubscribe(notify)
+      db.messages.hook("updating").unsubscribe(notify)
+    }
+  })
+
+  it("uses targeted PK lookups instead of full session/message scans on incremental pulls", async () => {
+    const db = getDb()
+    await db.sessions.put({
+      id: "unrelated-session",
+      title: "Other",
+      kind: "direct",
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    const first = await syncSharedSession(readerFor(messageEvent), session.orgId, session.id)
+    const localSessionId = first.localSessionId
+    await db.messages.put({
+      id: "older-history-msg",
+      sessionId: localSessionId,
+      role: "user",
+      parts: [{ type: "text", text: "old history" }],
+      createdAt: 1,
+    })
+
+    const sessionsFilter = jest.spyOn(db.sessions, "filter")
+    const messagesWhere = jest.spyOn(db.messages, "where")
+    try {
+      await syncSharedSession(
+        readerFor({
+          ...messageEvent,
+          id: "inc-2",
+          sequence: 2,
+          payload: { ...messageEvent.payload, messageId: "inc-2" },
+        }),
+        session.orgId,
+        session.id
+      )
+      expect(sessionsFilter).not.toHaveBeenCalled()
+      expect(messagesWhere).not.toHaveBeenCalled()
+      expect(await db.messages.get(sharedMessageLocalId(localSessionId, "inc-2"))).toBeDefined()
+    } finally {
+      sessionsFilter.mockRestore()
+      messagesWhere.mockRestore()
     }
   })
 

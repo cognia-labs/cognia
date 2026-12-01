@@ -15,7 +15,7 @@
  * stored once — agent transcripts repeat frames constantly.
  */
 
-import { getDb } from "./schema"
+import { getDb, type CogniaDB } from "./schema"
 import type { MessageMediaRow } from "@cognia/plugin-contract/lib/db/message-media"
 export type { MessageMediaRow } from "@cognia/plugin-contract/lib/db/message-media"
 
@@ -46,8 +46,10 @@ export function isMediaRef(value: string | undefined | null): boolean {
  * earlier upload contributed and a later agent screenshot of the same frame
  * knows nothing about. Returns the reference either way.
  */
-export async function putMessageMedia(row: MessageMediaRow): Promise<string> {
-  const db = getDb()
+export async function putMessageMedia(
+  row: MessageMediaRow,
+  db: CogniaDB = getDb()
+): Promise<string> {
   await db.transaction("rw", db.messageMedia, async () => {
     const existing = await db.messageMedia.get(row.hash)
     if (existing) {

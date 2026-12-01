@@ -295,9 +295,8 @@ export function MessageShell({
     useSettingsStore((s) => s.settings?.autoRouting?.showRoutingIndicator) !== false
   const routingChip =
     isAssistant &&
-    run?.routing !== undefined &&
-    run.routing.mode !== "manual" &&
-    showRoutingIndicator
+    showRoutingIndicator &&
+    ((run?.routing !== undefined && run.routing.mode !== "manual") || Boolean(run?.fallback))
 
   // The same breathing-dot language every tool row leads with, lifted to the
   // turn's own row: a message IS the largest activity in the stream. Complete
@@ -423,7 +422,14 @@ export function MessageShell({
                   {item}
                 </Badge>
               ))}
-              {routingChip && run?.routing ? <RoutingIndicator routing={run.routing} /> : null}
+              {routingChip ? (
+                <RoutingIndicator
+                  routing={run?.routing}
+                  fallback={run?.fallback}
+                  providerId={run?.providerId}
+                  modelId={run?.modelId}
+                />
+              ) : null}
               {display.metadata.timestamp === "header" && createdAt !== undefined && (
                 <time dateTime={new Date(createdAt).toISOString()} className="tabular-nums">
                   {formatTimestamp(createdAt)}

@@ -5,9 +5,23 @@ import type {
   SendOptions,
 } from "@cognia/agent-config-types"
 
+export interface MessageRunFallbackAttribution {
+  fromProviderId?: string
+  fromModelId?: string
+  reason: string
+  attempts: number
+}
+
 export interface MessageRunMetadata {
   providerId?: string
   modelId?: string
+  /** Originally requested provider/model before any fallback switch. */
+  requestedProviderId?: string
+  requestedModelId?: string
+  /** Upstream-reported model id when the runtime reported one explicitly. */
+  reportedModelId?: string
+  /** Present when this reply was produced after a routing or retry fallback. */
+  fallback?: MessageRunFallbackAttribution
   startedAt?: number
   completedAt?: number
   durationMs?: number
@@ -124,6 +138,10 @@ export interface RouterFusionRunOutcomeInput {
 export interface CompletedRunMetadataInput {
   providerId?: string
   modelId?: string
+  requestedProviderId?: string
+  requestedModelId?: string
+  reportedModelId?: string
+  fallback?: MessageRunFallbackAttribution
   startedAt?: number
   completedAt: number
   reportedDurationMs?: number
@@ -176,13 +194,23 @@ export function buildRouterFusionRunMetadata(
  * provider:model send carries no routing story to tell.
  */
 export function buildRoutingRunMetadata(
-  options: Pick<SendOptions, "routingPlan" | "autoRouting" | "aliasResolution">
+  options: Pick<SendOptions, "routingPlan" | "autoRouting" | "aliasResolution" | "routingDecision">
 ): MessageRunMetadata["routing"] | undefined {
   const plan = options.routingPlan
-  // A plan without `requested` is malformed, not absent — but this helper runs
-  // inside the turn-seal path, where a metadata bug must never take the event
-  // handler down with it.
-  if (!plan?.requested) return undefined
+  // A plan without `requested` is malformed, not absent — fall back to an
+  // unplanned Auto decision stamp when present so fallback turns never lose
+  // their routing explanation.
+  if (!plan?.requested) {
+    if (options.routingDecision?.reason === "auto-no-candidates-fallback") {
+      return {
+        mode: "auto",
+        strategy: String(options.routingDecision.strategy),
+        reasonCodes: ["auto-no-candidates-fallback"],
+        candidateCount: 1,
+      }
+    }
+    return undefined
+  }
   const mode = plan.requested.kind
   const difficulty = plan.difficulty
   const tier = difficulty?.tier ?? options.autoRouting?.tier
@@ -205,6 +233,10 @@ export function buildRoutingRunMetadata(
 export function buildCompletedRunMetadata({
   providerId,
   modelId,
+  requestedProviderId,
+  requestedModelId,
+  reportedModelId,
+  fallback,
   startedAt,
   completedAt,
   reportedDurationMs,
@@ -218,6 +250,10 @@ export function buildCompletedRunMetadata({
   return {
     providerId,
     modelId,
+    ...(requestedProviderId ? { requestedProviderId } : {}),
+    ...(requestedModelId ? { requestedModelId } : {}),
+    ...(reportedModelId ? { reportedModelId } : {}),
+    ...(fallback ? { fallback } : {}),
     startedAt,
     completedAt,
     durationMs:

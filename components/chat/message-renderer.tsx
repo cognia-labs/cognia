@@ -139,8 +139,13 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import { collectModelOptions } from "@/lib/ai/model-options"
+import type { RegenerateOptions } from "@/hooks/chat/agent-chat-edit-regenerate"
 import { Textarea } from "@/components/ui/textarea"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { AnimatedActionIcon, CopyFeedbackIcon } from "@/components/shared/animated-action-icon"
@@ -290,7 +295,7 @@ interface Props {
    */
   directCharacter?: Character | null
   onCopy?: () => void
-  onRegenerate?: () => void | Promise<void>
+  onRegenerate?: (options?: RegenerateOptions) => void | Promise<void>
   onEditResend?: (messageId: string, newText: string) => void | Promise<void>
   onRewindFiles?: (
     sessionId: string,
@@ -1163,13 +1168,64 @@ function MessageRendererInner({
             {t("saveAsIssueLabel")}
           </DropdownMenuItem>
         )
-      case "regenerate":
-        return onRegenerate ? (
-          <DropdownMenuItem disabled={disabled} onSelect={() => void onRegenerate()}>
-            <RefreshCcwIcon className="size-4" />
-            {t("regenerateLabel")}
-          </DropdownMenuItem>
-        ) : null
+      case "regenerate": {
+        if (!onRegenerate) return null
+        const runMeta = runMetadataOf(message)
+        const originalModelId = runMeta?.modelId
+        const originalProviderId = runMeta?.providerId
+        const appSettings = useSettingsStore.getState().settings
+        const retryModels = collectModelOptions(
+          appSettings?.providerSettings,
+          appSettings?.customProviders
+        ).slice(0, 20)
+        return (
+          <Fragment key="regenerate">
+            <DropdownMenuItem disabled={disabled} onSelect={() => void onRegenerate()}>
+              <RefreshCcwIcon className="size-4" />
+              {t("regenerateLabel")}
+            </DropdownMenuItem>
+            {originalModelId ? (
+              <DropdownMenuItem
+                disabled={disabled}
+                onSelect={() =>
+                  void onRegenerate({
+                    modelOverride: {
+                      ...(originalProviderId ? { providerId: originalProviderId } : {}),
+                      modelId: originalModelId,
+                    },
+                  })
+                }
+              >
+                <Repeat2Icon className="size-4" />
+                {t("regenerateWithOriginalModel", { model: originalModelId })}
+              </DropdownMenuItem>
+            ) : null}
+            {retryModels.length > 0 ? (
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger disabled={disabled}>
+                  <RefreshCcwIcon className="size-4" />
+                  {t("regenerateWithModel")}
+                </DropdownMenuSubTrigger>
+                <DropdownMenuSubContent className="max-h-64 overflow-y-auto">
+                  {retryModels.map((opt) => (
+                    <DropdownMenuItem
+                      key={`${opt.providerId}:${opt.modelId}`}
+                      disabled={disabled}
+                      onSelect={() =>
+                        void onRegenerate({
+                          modelOverride: { providerId: opt.providerId, modelId: opt.modelId },
+                        })
+                      }
+                    >
+                      <span className="truncate">{opt.modelName || opt.modelId}</span>
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+            ) : null}
+          </Fragment>
+        )
+      }
       case "share":
         return (
           <DropdownMenuItem onSelect={() => void handleShare()}>

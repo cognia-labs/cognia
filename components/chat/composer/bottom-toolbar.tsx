@@ -444,6 +444,7 @@ function GenericBottomToolbar({
       session={session}
       disabled={isStreaming}
       compactLabel={!inMenu && glyphChips}
+      onConfigureProvider={onOpenProviderSettings ? () => onOpenProviderSettings() : undefined}
       className={cn(TOOLBAR_CHIP, !inMenu && tier >= 3 ? "max-w-[7rem]" : "max-w-[11rem]")}
     />
   )

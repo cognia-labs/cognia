@@ -30,21 +30,41 @@
  * a session-level prefilter. Nothing here has to change for that.
  */
 
-import type { ChatSearchTextRow } from "@/lib/db/chat-search-text"
+import type { ChatSearchBoundary, ChatSearchTextRow } from "@/lib/db/chat-search-text"
 import { findOccurrences } from "@/lib/chat/message-search"
+import { isCapacitor } from "@/lib/platform/detect"
 
 /**
- * Messages kept in memory.
+ * Messages kept in memory on desktop.
  *
  * CJK text is two bytes per character in V8, so this cap is the memory knob:
  * 30k messages averaging ~400 chars is ~12M chars ≈ 24MB, doubling for two-byte
- * strings. Desktop can afford it; mobile only ever syncs a few hundred messages,
- * so it never approaches the cap.
+ * strings.
  */
 export const RESIDENT_MESSAGE_CAP = 30_000
 
+/**
+ * Messages kept in memory on mobile WebViews (Capacitor).
+ *
+ * iOS WKWebView and Android WebView run under strict per-process memory limits;
+ * 3k messages keeps the resident haystack under ~2.4–4.8 MiB while older
+ * history remains searchable through `scanOlderChatSearchText`.
+ */
+export const MOBILE_RESIDENT_MESSAGE_CAP = 3_000
+
+/** Runtime-appropriate resident cap (3k on Capacitor mobile, 30k on desktop/web). */
+export function defaultResidentMessageCap(): number {
+  return isCapacitor() ? MOBILE_RESIDENT_MESSAGE_CAP : RESIDENT_MESSAGE_CAP
+}
+
 /** Target size of one concatenated haystack chunk. */
 export const CHUNK_TARGET_CHARS = 4_000_000
+
+/** Maximum head-chunk size before `fold` prepends a fresh chunk instead of rewriting chunk 0. */
+const HEAD_CHUNK_MAX_CHARS = 65_536
+
+/** Maximum chunk count before `fold` coalesces chunks back into target-sized haystacks. */
+const MAX_CHUNKS_BEFORE_COMPACT = 24
 
 /**
  * Row separator inside a chunk.
@@ -83,6 +103,8 @@ interface Chunk {
   /** `starts[i]` is where member `i`'s text begins in `haystack`. */
   starts: number[]
   rows: ChatSearchTextRow[]
+  /** Member indices within `rows` that were deleted or replaced. */
+  dead: Set<number>
 }
 
 /**
@@ -103,7 +125,7 @@ function buildChunk(rows: readonly ChatSearchTextRow[]): Chunk {
     parts.push(body)
     at += body.length + SEPARATOR.length
   }
-  return { haystack: parts.join(SEPARATOR), starts, rows: [...rows] }
+  return { haystack: parts.join(SEPARATOR), starts, rows: [...rows], dead: new Set() }
 }
 
 /** Index of the member owning `offset`. `starts` is ascending. */
@@ -145,59 +167,114 @@ function mergeNewestFirst(
 
 class ResidentCorpus {
   private chunks: Chunk[] = []
-  private tombstones = new Set<string>()
+  private idLocations = new Map<string, { chunk: Chunk; index: number }>()
+  private totalRows = 0
+  private totalDead = 0
+  private liveChars = 0
   private readonly residentCap: number
   private readonly chunkTargetChars: number
 
   constructor(rows: readonly ChatSearchTextRow[], options: BuildCorpusOptions = {}) {
-    this.residentCap = options.residentCap ?? RESIDENT_MESSAGE_CAP
+    this.residentCap = options.residentCap ?? defaultResidentMessageCap()
     this.chunkTargetChars = options.chunkTargetChars ?? CHUNK_TARGET_CHARS
     this.reset(rows.slice(0, this.residentCap))
   }
 
   private reset(rows: readonly ChatSearchTextRow[]): void {
     this.chunks = []
-    this.tombstones.clear()
+    this.idLocations.clear()
+    this.totalRows = 0
+    this.totalDead = 0
+    this.liveChars = 0
     let batch: ChatSearchTextRow[] = []
     let chars = 0
+    const pushBatch = (entries: readonly ChatSearchTextRow[]) => {
+      const chunk = buildChunk(entries)
+      this.chunks.push(chunk)
+      this.indexChunk(chunk)
+    }
     for (const row of rows) {
       batch.push(row)
       chars += row.text.length
       if (chars >= this.chunkTargetChars) {
-        this.chunks.push(buildChunk(batch))
+        pushBatch(batch)
         batch = []
         chars = 0
       }
     }
-    if (batch.length > 0) this.chunks.push(buildChunk(batch))
+    if (batch.length > 0) pushBatch(batch)
+  }
+
+  private indexChunk(chunk: Chunk): void {
+    this.totalRows += chunk.rows.length
+    for (let i = 0; i < chunk.rows.length; i++) {
+      const row = chunk.rows[i]
+      this.idLocations.set(row.messageId, { chunk, index: i })
+      this.liveChars += row.text.length
+    }
+  }
+
+  private tombstoneId(id: string): boolean {
+    const loc = this.idLocations.get(id)
+    if (!loc) return false
+    loc.chunk.dead.add(loc.index)
+    this.idLocations.delete(id)
+    this.totalDead += 1
+    this.liveChars -= loc.chunk.rows[loc.index].text.length
+    return true
+  }
+
+  private newestLiveRow(): ChatSearchTextRow | null {
+    for (const chunk of this.chunks) {
+      for (let i = 0; i < chunk.rows.length; i++) {
+        if (!chunk.dead.has(i)) return chunk.rows[i]
+      }
+    }
+    return null
+  }
+
+  private evictTailToCap(): void {
+    while (this.idLocations.size > this.residentCap && this.chunks.length > 0) {
+      const tail = this.chunks[this.chunks.length - 1]
+      let evicted = false
+      for (let j = tail.rows.length - 1; j >= 0; j--) {
+        if (tail.dead.has(j)) continue
+        const row = tail.rows[j]
+        tail.dead.add(j)
+        this.idLocations.delete(row.messageId)
+        this.totalDead += 1
+        this.liveChars -= row.text.length
+        evicted = true
+        if (this.idLocations.size <= this.residentCap) break
+      }
+      if (tail.dead.size === tail.rows.length) {
+        this.chunks.pop()
+        this.totalRows -= tail.rows.length
+        this.totalDead -= tail.dead.size
+      } else if (!evicted) {
+        break
+      }
+    }
   }
 
   /** Live rows, newest-first. */
   private liveRows(): ChatSearchTextRow[] {
     const out: ChatSearchTextRow[] = []
     for (const chunk of this.chunks) {
-      for (const row of chunk.rows) {
-        if (!this.tombstones.has(row.messageId)) out.push(row)
+      for (let i = 0; i < chunk.rows.length; i++) {
+        if (!chunk.dead.has(i)) out.push(chunk.rows[i])
       }
     }
     return out
   }
 
   get size(): number {
-    let n = 0
-    for (const chunk of this.chunks) n += chunk.rows.length
-    return n - this.tombstones.size
+    return this.idLocations.size
   }
 
   /** Characters of live text. Excludes bodies awaiting compaction. */
   get chars(): number {
-    let n = 0
-    for (const chunk of this.chunks) {
-      for (const row of chunk.rows) {
-        if (!this.tombstones.has(row.messageId)) n += row.text.length
-      }
-    }
-    return n
+    return this.liveChars
   }
 
   /**
@@ -213,18 +290,68 @@ class ResidentCorpus {
   }
 
   /**
-   * `createdAt` of the oldest resident row, or `null` when nothing is resident.
-   * Callers pass this to `scanOlderChatSearchText` as the cutoff, so the two
-   * halves of the query cover the corpus exactly once.
+   * Composite `(createdAt, messageId)` cursor of the oldest resident row, or
+   * `null` when nothing is resident. Callers pass this to `scanOlderChatSearchText`
+   * so same-millisecond rows evicted past `residentCap` are never skipped.
    */
-  get oldestResidentAt(): number | null {
+  get oldestResidentCursor(): ChatSearchBoundary | null {
     for (let i = this.chunks.length - 1; i >= 0; i--) {
-      const rows = this.chunks[i].rows
+      const chunk = this.chunks[i]
+      const rows = chunk.rows
       for (let j = rows.length - 1; j >= 0; j--) {
-        if (!this.tombstones.has(rows[j].messageId)) return rows[j].createdAt
+        if (!chunk.dead.has(j)) {
+          return { createdAt: rows[j].createdAt, messageId: rows[j].messageId }
+        }
       }
     }
     return null
+  }
+
+  /**
+   * `createdAt` of the oldest resident row, or `null` when nothing is resident.
+   */
+  get oldestResidentAt(): number | null {
+    return this.oldestResidentCursor?.createdAt ?? null
+  }
+
+  /**
+   * Walk matching rows newest-first, calling `visit` for each match until
+   * `visit` returns `false` or the resident corpus is exhausted.
+   *
+   * Returns `true` when `visit` stopped the scan early, `false` when the full
+   * resident corpus was traversed.
+   */
+  searchMatching(
+    needle: string,
+    visit: (hit: CorpusHit) => boolean,
+    resume?: { chunkIndex: number; offset: number }
+  ): { stoppedEarly: boolean; next?: { chunkIndex: number; offset: number } } {
+    const trimmed = needle.trim().replaceAll(SEPARATOR, "").toLowerCase()
+    if (!trimmed) return { stoppedEarly: false }
+
+    const startChunk = resume?.chunkIndex ?? 0
+    for (let ci = startChunk; ci < this.chunks.length; ci++) {
+      const chunk = this.chunks[ci]
+      if (chunk.dead.size === chunk.rows.length) continue
+      let from = ci === startChunk ? (resume?.offset ?? 0) : 0
+      for (;;) {
+        const found = chunk.haystack.indexOf(trimmed, from)
+        if (found === -1) break
+        const member = memberAt(chunk.starts, found)
+        const row = chunk.rows[member]
+        // Skip past this member either way: its occurrences are counted in one
+        // pass below, so re-entering it would double-count.
+        from = chunk.starts[member] + row.text.length + SEPARATOR.length
+        if (chunk.dead.has(member)) continue
+        const occurrences = findOccurrences(sanitize(row.text).toLowerCase(), trimmed)
+        // Zero is reachable: the raw hit may have straddled the separator.
+        if (occurrences.length === 0) continue
+        if (visit({ row, at: occurrences[0], count: occurrences.length }) === false) {
+          return { stoppedEarly: true, next: { chunkIndex: ci, offset: from } }
+        }
+      }
+    }
+    return { stoppedEarly: false }
   }
 
   /**
@@ -236,28 +363,11 @@ class ResidentCorpus {
    */
   search(needle: string, limit: number): CorpusHit[] {
     if (limit <= 0) return []
-    const trimmed = needle.trim().replaceAll(SEPARATOR, "").toLowerCase()
-    if (!trimmed) return []
-
     const hits: CorpusHit[] = []
-    for (const chunk of this.chunks) {
-      let from = 0
-      for (;;) {
-        const found = chunk.haystack.indexOf(trimmed, from)
-        if (found === -1) break
-        const member = memberAt(chunk.starts, found)
-        const row = chunk.rows[member]
-        // Skip past this member either way: its occurrences are counted in one
-        // pass below, so re-entering it would double-count.
-        from = chunk.starts[member] + row.text.length + SEPARATOR.length
-        if (this.tombstones.has(row.messageId)) continue
-        const occurrences = findOccurrences(sanitize(row.text).toLowerCase(), trimmed)
-        // Zero is reachable: the raw hit may have straddled the separator.
-        if (occurrences.length === 0) continue
-        hits.push({ row, at: occurrences[0], count: occurrences.length })
-        if (hits.length >= limit) return hits
-      }
-    }
+    this.searchMatching(needle, (hit) => {
+      hits.push(hit)
+      return hits.length < limit
+    })
     return hits
   }
 
@@ -268,21 +378,66 @@ class ResidentCorpus {
    * idempotent Dexie write — a message re-projected by a second WebView must not
    * appear twice in the result list.
    *
-   * The incoming rows are **merged by `createdAt`**, not prepended. They used to
-   * be prepended on the assumption that anything freshly indexed is newer than
-   * everything resident, which holds for a streaming turn and fails for every
-   * other producer: an external-agent history import (ADR-0062) writes years-old
-   * transcripts, and a connector backfill writes whatever the platform hands it.
-   * A prepended old row breaks the ordering invariant `oldestResidentAt` reads,
-   * so the cursor handed to `scanOlderChatSearchText` would name a *recent*
-   * instant and silently hide every older message from the query.
+   * Streaming/new-turn batches (where every incoming row is newer than the
+   * remaining head of the corpus) take an O(k) append-only head-chunk path so a
+   * single turn never re-concatenates a multi-megabyte resident corpus.
+   * Back-dated imports still merge by `createdAt` so `oldestResidentAt` stays
+   * exact for `scanOlderChatSearchText`.
    */
   fold(rows: readonly ChatSearchTextRow[]): void {
     if (rows.length === 0) return
-    const incoming = [...rows].sort(compareNewestFirst)
-    const replaced = new Set(incoming.map((r) => r.messageId))
-    const kept = this.liveRows().filter((r) => !replaced.has(r.messageId))
-    this.reset(mergeNewestFirst(incoming, kept).slice(0, this.residentCap))
+    const deduped = new Map<string, ChatSearchTextRow>()
+    for (const row of rows) deduped.set(row.messageId, row)
+    const incoming = [...deduped.values()].sort(compareNewestFirst)
+    if (incoming.length === 0) return
+
+    for (const row of incoming) {
+      this.tombstoneId(row.messageId)
+    }
+
+    const newestLive = this.newestLiveRow()
+    const oldestIncoming = incoming[incoming.length - 1]
+    const fitsAtHead = newestLive === null || compareNewestFirst(oldestIncoming, newestLive) <= 0
+
+    if (!fitsAtHead) {
+      this.reset(mergeNewestFirst(incoming, this.liveRows()).slice(0, this.residentCap))
+      return
+    }
+
+    if (this.chunks.length === 0) {
+      this.reset(incoming.slice(0, this.residentCap))
+      return
+    }
+
+    const head = this.chunks[0]
+    const headMaxChars = Math.min(HEAD_CHUNK_MAX_CHARS, this.chunkTargetChars)
+    const incomingChars = incoming.reduce((sum, r) => sum + r.text.length, 0)
+    if (head.haystack.length + incomingChars <= headMaxChars) {
+      const headLive: ChatSearchTextRow[] = []
+      for (let i = 0; i < head.rows.length; i++) {
+        if (!head.dead.has(i)) {
+          headLive.push(head.rows[i])
+          this.liveChars -= head.rows[i].text.length
+        }
+      }
+      this.totalRows -= head.rows.length
+      this.totalDead -= head.dead.size
+      const mergedHead = buildChunk(mergeNewestFirst(incoming, headLive))
+      this.chunks[0] = mergedHead
+      this.indexChunk(mergedHead)
+    } else {
+      const prepended = buildChunk(incoming)
+      this.chunks.unshift(prepended)
+      this.indexChunk(prepended)
+    }
+
+    this.evictTailToCap()
+    if (
+      this.chunks.length > MAX_CHUNKS_BEFORE_COMPACT ||
+      (this.totalRows > 0 && this.totalDead / this.totalRows >= COMPACT_THRESHOLD)
+    ) {
+      this.reset(this.liveRows().slice(0, this.residentCap))
+    }
   }
 
   /** Forget messages that were deleted or truncated away. */
@@ -290,15 +445,12 @@ class ResidentCorpus {
     if (ids.length === 0) return
     let changed = false
     for (const id of ids) {
-      if (this.tombstones.has(id)) continue
-      this.tombstones.add(id)
-      changed = true
+      if (this.tombstoneId(id)) changed = true
     }
     if (!changed) return
-    const total = this.chunks.reduce((n, chunk) => n + chunk.rows.length, 0)
     // Rebuild once the dead outweigh the living, so removed text stops being
     // scanned on every query.
-    if (total > 0 && this.tombstones.size / total >= COMPACT_THRESHOLD) {
+    if (this.totalRows > 0 && this.totalDead / this.totalRows >= COMPACT_THRESHOLD) {
       this.reset(this.liveRows())
     }
   }

@@ -16,8 +16,9 @@ import {
 import { __resetCommandRegistryForTesting } from "@/lib/plugin/commands/registry"
 import { defaultSnapshot } from "@/lib/tray/sync"
 
+const mockUseTrayStateSnapshot = jest.fn(() => defaultSnapshot())
 jest.mock("@/lib/tray/state-snapshot", () => ({
-  useTrayStateSnapshot: () => defaultSnapshot(),
+  useTrayStateSnapshot: () => mockUseTrayStateSnapshot(),
 }))
 
 const messages = {
@@ -42,9 +43,14 @@ const renderUI = (ui: Parameters<typeof render>[0]) =>
   render(<TooltipProvider>{ui}</TooltipProvider>)
 
 describe("PluginQuickActionsMenu", () => {
-  it("renders nothing when no plugin contributed composer actions", () => {
+  beforeEach(() => {
+    mockUseTrayStateSnapshot.mockClear()
+  })
+
+  it("renders nothing and skips tray state subscription when no plugin contributed composer actions", () => {
     const { container } = wrap(<PluginQuickActionsMenu />)
     expect(container).toBeEmptyDOMElement()
+    expect(mockUseTrayStateSnapshot).not.toHaveBeenCalled()
   })
 
   it("lists composer-surface actions and dispatches on select", async () => {

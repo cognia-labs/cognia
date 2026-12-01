@@ -27,6 +27,7 @@ import { type RemoteAttachmentsWithheld } from "@/lib/ai/agent/external/runtimes
 import {
   externalAgentProviderId,
   externalAgentRouteKey,
+  gatewayLinkParts,
   isGatewaySessionLink,
   rememberGatewaySession,
   resolveExternalAgentModelSelection,
@@ -678,9 +679,14 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
       ),
       { executionRunId, session }
     )
-    const externalHistoryMessages = externalPersonalHistory.messages.filter(
-      (message) => message.id !== userMsg.id
+    const currentTurnAnchorId = callOptions?.regenerateBranch?.anchorId ?? userMsg.id
+    const currentTurnAnchorIdx = externalPersonalHistory.messages.findIndex(
+      (message) => message.id === currentTurnAnchorId
     )
+    const externalHistoryMessages =
+      currentTurnAnchorIdx >= 0
+        ? externalPersonalHistory.messages.slice(0, currentTurnAnchorIdx)
+        : externalPersonalHistory.messages.filter((message) => message.id !== userMsg.id)
     const retainedExternalLink = [
       session?.externalAgentSession,
       ...(session?.externalAgentGatewaySessions ?? []),
@@ -815,14 +821,33 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
       // reach or delete it. Deleted here, best effort, where the local
       // manager owns it. A Host's tasks are the Host's to clean up.
       if (evicted.length > 0 && !hostSelection) {
-        void (async () => {
-          const { getExternalAgentManager } = await import("@/lib/ai/agent/external/manager")
-          for (const stale of evicted) {
-            await getExternalAgentManager()
-              .deleteSession(stale.agentId, stale.sessionId)
-              .catch((error: unknown) => console.warn("Retired gateway task cleanup failed", error))
-          }
-        })()
+        const retainedTaskKeys = new Set(
+          retained.map((entry) => {
+            const taskId = gatewayLinkParts(entry.sessionId)?.taskId
+            return taskId
+              ? `${entry.agentId}\u0000task:${taskId}`
+              : `${entry.agentId}\u0000${entry.sessionId}`
+          })
+        )
+        const toDelete = evicted.filter((stale) => {
+          const taskId = gatewayLinkParts(stale.sessionId)?.taskId
+          const key = taskId
+            ? `${stale.agentId}\u0000task:${taskId}`
+            : `${stale.agentId}\u0000${stale.sessionId}`
+          return !retainedTaskKeys.has(key)
+        })
+        if (toDelete.length > 0) {
+          void (async () => {
+            const { getExternalAgentManager } = await import("@/lib/ai/agent/external/manager")
+            for (const stale of toDelete) {
+              await getExternalAgentManager()
+                .deleteSession(stale.agentId, stale.sessionId)
+                .catch((error: unknown) =>
+                  console.warn("Retired gateway task cleanup failed", error)
+                )
+            }
+          })()
+        }
       }
     }
     let hostedServerNames: string[] = []
@@ -999,7 +1024,18 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
     // task bound to another model) must not be resumed into it.
     // A Host lane cannot rebind a task to another model, so there the
     // switch starts a new task and hands the transcript over instead.
+    const previousHostLink = hostSelection ? externalSessionLinkForSession(sessionId) : undefined
+    const switchingHostGatewayToNative = Boolean(
+      hostSelection &&
+      nativeRoute &&
+      ((previousHostLink?.host && isGatewaySessionLink(previousHostLink.sessionId)) ||
+        (session?.externalAgentSession?.agentId === extAgentId &&
+          isGatewaySessionLink(session.externalAgentSession.sessionId)))
+    )
+    const replacesExternalHistory = Boolean(callOptions?.branchTag || callOptions?.regenerateBranch)
     let resetExternalSession =
+      replacesExternalHistory ||
+      switchingHostGatewayToNative ||
       personalAsideRequiresRebuild ||
       externalVisibilityChanged ||
       // The manager/tool host can retain a native session after its row
@@ -1082,11 +1118,21 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
           entry = { host: createRendererToolHost(sessionId), agentId: extAgentId }
           externalToolHostsRef.current.set(sessionId, entry)
         }
+        const { deduplicateExternalBridgeBuiltins } =
+          await import("@/lib/ai/agent/external/capability/bridge-dedup")
+        const bridgedSendOptions = {
+          ...sendOptions,
+          builtinTools: deduplicateExternalBridgeBuiltins(
+            sendOptions.builtinTools,
+            profile,
+            appSettings?.externalAgentBridgeFullBuiltins === true
+          ),
+        }
         const hosted = await entry.host.start({
           agentId: extAgentId,
           // Session-scoped runtimes spawn after tools are prepared.
           deferSandbox: true,
-          sendOptions,
+          sendOptions: bridgedSendOptions,
           signal: gatewayController?.signal,
           // DSH publishes its own broker tool calls; duplicating them here
           // would render two calls for one execution.
@@ -1346,14 +1392,17 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
       }
     }
 
+    const currentHostLink = hostSelection ? externalSessionLinkForSession(sessionId) : undefined
+    const reusableHostNativeSessionId =
+      nativeRoute && currentHostLink?.host && !isGatewaySessionLink(currentHostLink.sessionId)
+        ? currentHostLink.sessionId
+        : undefined
     const retainedExecutionSessionId = resetExternalSession
       ? undefined
       : hostSelection
         ? modelSelection.gatewayLink && !modelSelection.rebind
           ? modelSelection.gatewayLink
-          : externalSessionLinkForSession(sessionId)?.host
-            ? externalSessionLinkForSession(sessionId)?.sessionId
-            : undefined
+          : reusableHostNativeSessionId
         : verifiedNativeResume && session?.importRuntimeBinding?.nativeSessionId
           ? session.importRuntimeBinding.nativeSessionId
           : (matchingHostedNativeSessionId ??
@@ -1390,12 +1439,13 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
               persistExternalSession(pendingRemoteSessionId)
             },
             workspaceCapture: { runId: chatRunId, assistantMessageId: assistantId },
-            // Only the gateway task the selection names. A native turn
-            // after a Cognia one must not hand the Host that task.
+            // Only the gateway task the selection names, or a non-gateway native
+            // Host session on a native turn. A native turn after a Cognia one
+            // must never hand the Host that gateway task id.
             ...(!resetExternalSession && modelSelection.gatewayLink && !modelSelection.rebind
               ? { externalSessionId: modelSelection.gatewayLink }
-              : !resetExternalSession && externalSessionLinkForSession(sessionId)?.host
-                ? { externalSessionId: externalSessionLinkForSession(sessionId)?.sessionId }
+              : !resetExternalSession && reusableHostNativeSessionId
+                ? { externalSessionId: reusableHostNativeSessionId }
                 : {}),
             newRunId: () => remoteRunId,
             ...externalModelAxes,

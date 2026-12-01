@@ -118,4 +118,44 @@ describe("useSessionResourceChanges", () => {
     expect(result.current.resources?.map((r) => r.path)).toEqual(["cached.ts"])
     expect(result.current.tracked).toBe(true)
   })
+
+  it("deduplicates event listeners and in-flight IPC fetches across concurrent mounts", async () => {
+    const unsubscribe = jest.fn()
+    jest.mocked(installTaskWorkspaceEventListener).mockResolvedValue(unsubscribe)
+    let resolveWorkspaces!: (rows: Array<{ taskId: string; sessionId: string }>) => void
+    jest.mocked(listTaskWorkspaces).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveWorkspaces = resolve as never
+        })
+    )
+    jest.mocked(listTaskResources).mockResolvedValue([change("shared.ts", 5, 1)])
+
+    const h1 = renderHook(() => useSessionResourceChanges("s-shared"))
+    const h2 = renderHook(() => useSessionResourceChanges("s-shared"))
+    const h3 = renderHook(() => useSessionResourceChanges("s-shared"))
+
+    expect(installTaskWorkspaceEventListener).toHaveBeenCalledTimes(1)
+    expect(listTaskWorkspaces).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      resolveWorkspaces([{ taskId: "t-shared", sessionId: "s-shared" }])
+    })
+    await waitFor(() => {
+      expect(h1.result.current.settled).toBe(true)
+      expect(h2.result.current.settled).toBe(true)
+      expect(h3.result.current.settled).toBe(true)
+    })
+
+    expect(listTaskResources).toHaveBeenCalledTimes(1)
+    expect(h1.result.current.totals.files).toBe(1)
+    expect(h2.result.current.totals.files).toBe(1)
+    expect(h3.result.current.totals.files).toBe(1)
+
+    h1.unmount()
+    h2.unmount()
+    expect(unsubscribe).not.toHaveBeenCalled()
+    h3.unmount()
+    await waitFor(() => expect(unsubscribe).toHaveBeenCalledTimes(1))
+  })
 })

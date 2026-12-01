@@ -20,6 +20,7 @@ import type { Character } from "@cognia/agent-config-types"
 import type { RewindFilesResult } from "@/lib/ai/agent/execution/sidecar-client"
 import type { MessageActionCommandId } from "@/lib/chat/message-action-commands"
 import type { ResolvedMessageDisplayOptions } from "@/lib/chat/message-display"
+import type { RegenerateOptions } from "@/hooks/chat/agent-chat-edit-regenerate"
 import type { MessageMotion } from "@/types/appearance"
 
 /**
@@ -33,7 +34,7 @@ export interface MessageActionSheetHostProps {
   /** The character that spoke (the read-aloud voice). */
   character?: Character | null
   messageMotion?: MessageMotion
-  onRegenerate?: () => void | Promise<void>
+  onRegenerate?: (options?: RegenerateOptions) => void | Promise<void>
   onEditResend?: (message: UIMessage, newText: string) => void | Promise<void>
   /** See {@link MessageRenderContextValue.allowedCommands}. */
   allowedCommands?: ReadonlySet<MessageActionCommandId>
@@ -48,7 +49,7 @@ export interface MessageRenderContextValue {
   /** The session's character in a 1:1 chat (the read-aloud voice). */
   directCharacter?: Character | null
   onCopy?: () => void
-  onRegenerate?: () => void | Promise<void>
+  onRegenerate?: (options?: RegenerateOptions) => void | Promise<void>
   onEditResend?: (messageId: string, newText: string) => void | Promise<void>
   onRewindFiles?: (
     sessionId: string,
@@ -116,7 +117,7 @@ export interface MessageRenderProps {
   characterById?: Map<string, Character>
   directCharacter?: Character | null
   onCopy?: () => void
-  onRegenerate?: () => void | Promise<void>
+  onRegenerate?: (options?: RegenerateOptions) => void | Promise<void>
   onEditResend?: (messageId: string, newText: string) => void | Promise<void>
   onRewindFiles?: MessageRenderContextValue["onRewindFiles"]
   projectRoot?: string | null

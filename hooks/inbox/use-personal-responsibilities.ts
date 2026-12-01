@@ -28,6 +28,7 @@ import type {
   ConversationOverrideRow,
 } from "@/lib/db/connector-types"
 import { getDb } from "@/lib/db/schema"
+import { readVerifiedSessionListRows } from "@/lib/db/session-list"
 import type { DBScheduledTask } from "@/lib/db/scheduled-task-types"
 import {
   listPendingRadarSuggestions,
@@ -278,25 +279,44 @@ async function queryResponsibilityDbSnapshot(): Promise<ResponsibilityDbSnapshot
   }
   try {
     const db = getDb()
-    const [sessions, overrides, recoveryJobs, goals, tasks, radarSuggestions] = await Promise.all([
-      db.sessions.filter((s) => s.platformBinding != null).toArray(),
-      db.conversationOverrides.toArray(),
-      db.connectorInboundJobs.filter((job) => job.status === "recovery_required").toArray(),
-      db.chatGoals.toArray(),
-      db.scheduledTasks.toArray(),
+    const [
+      listRows,
+      overdueCandidates,
+      recoveryJobs,
+      blockedGoals,
+      errorTasks,
+      failedCountTasks,
+      radarSuggestions,
+    ] = await Promise.all([
+      readVerifiedSessionListRows(db),
+      db.conversationOverrides.where("nextResponseDueAt").below(now).toArray(),
+      db.connectorInboundJobs.where("status").equals("recovery_required").toArray(),
+      db.chatGoals
+        .where("status")
+        .anyOf([...BLOCKED_GOAL_STATUSES])
+        .toArray(),
+      db.scheduledTasks.where("status").equals("error").toArray(),
+      db.scheduledTasks.where("failureCount").above(0).toArray(),
       listPendingRadarSuggestions(),
     ])
+    const sessions =
+      listRows !== undefined
+        ? listRows
+        : await db.sessions.filter((s) => s.platformBinding != null).toArray()
     const sessionTitles = new Map<string, string>()
     for (const s of sessions) {
       const ck = s.platformBinding?.conversationKey
       if (ck) sessionTitles.set(ck, s.title || ck)
     }
+    const candidateTasks = new Map<string, DBScheduledTask>()
+    for (const task of errorTasks) candidateTasks.set(task.id, task)
+    for (const task of failedCountTasks) candidateTasks.set(task.id, task)
     return {
       sessionTitles,
-      overdueOverrides: overrides.filter((row) => isOverdue(row, now)),
+      overdueOverrides: overdueCandidates.filter((row) => isOverdue(row, now)),
       recoveryJobs,
-      blockedGoals: goals.filter((goal) => BLOCKED_GOAL_STATUSES.has(goal.status)),
-      failedTasks: tasks.filter(
+      blockedGoals,
+      failedTasks: [...candidateTasks.values()].filter(
         (task) =>
           task.status === "error" ||
           (task.consecutiveFailures ?? 0) > 0 ||

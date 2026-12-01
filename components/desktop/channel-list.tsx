@@ -1363,9 +1363,14 @@ function ChannelListBodyImpl({
   const contentSearch = useChatHistorySearch(query, {
     enabled: searchOptions.content,
     projectId: scopeProjectId,
-    // The index is asked for both sides whenever the query may cross the
-    // archive split; the model still decides which of them survive.
+    // Restrict candidate collection to the view's archive partition unless the
+    // user explicitly widened search across both active and archived history.
     includeArchived: searchOptions.includeArchived || view === "archived",
+    archivedFilter: searchOptions.includeArchived
+      ? "all"
+      : view === "archived"
+        ? "archived"
+        : "active",
     collapseBySession: true,
     limit: 200,
   })

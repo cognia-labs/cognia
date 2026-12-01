@@ -27,6 +27,7 @@ export interface UseTranscriptControllerResult {
   expandTurn: TranscriptController["expandTurn"]
   collapseTurn: TranscriptController["collapseTurn"]
   pageTurn: TranscriptController["pageTurn"]
+  locateMessage: TranscriptController["locateMessage"]
   retry: TranscriptController["loadInitial"]
 }
 
@@ -60,6 +61,7 @@ export function useTranscriptController(
     expandTurn: controller?.expandTurn.bind(controller) ?? (async () => {}),
     collapseTurn: controller?.collapseTurn.bind(controller) ?? (() => {}),
     pageTurn: controller?.pageTurn.bind(controller) ?? (async () => {}),
+    locateMessage: controller?.locateMessage.bind(controller) ?? (async () => ({ found: false })),
     retry: controller?.loadInitial.bind(controller) ?? (async () => {}),
   }
 }

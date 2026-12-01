@@ -100,7 +100,7 @@ export async function runSyncHandler<TRow extends { id: string }>(
 ): Promise<SyncOutcome> {
   let since = cursor.since
   let nextCursor = cursor.cursor
-  let useCursor = PAGED_SYNC_TABLES.includes(opts.table)
+  let useCursor = PAGED_SYNC_TABLES.includes(opts.table) || nextCursor !== undefined
   let applied = 0
   const result = () => ({
     table: opts.table,

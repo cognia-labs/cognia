@@ -1258,6 +1258,7 @@ export async function handleEvent(
         suppressAlwaysAllowRule:
           evt.suppressAlwaysAllowRule || evt.requiresPerCallApproval || undefined,
         ...(evt.requiresPerCallApproval ? { requiresPerCallApproval: true } : {}),
+        ...(evt.toolAnnotations ? { toolAnnotations: evt.toolAnnotations } : {}),
         ...outboundFields,
       }
       pushInteractiveApproval(approval)
@@ -1578,12 +1579,53 @@ export async function handleEvent(
         if (withRetrieval !== nextMessages) nextMessages = withRetrieval
         const completedAt = Date.now()
         const startedAt = behaviorTurnStartedAt.get(sessionId)
-        const result = sdkResult as { duration_ms?: number; subtype?: string } | undefined
+        const result = sdkResult as
+          | {
+              duration_ms?: number
+              subtype?: string
+              servedBy?: { providerId?: string; modelId?: string }
+            }
+          | undefined
+        const finalProviderId = result?.servedBy?.providerId ?? last?.options.provider
+        const finalModelId = result?.servedBy?.modelId ?? last?.options.model
+        const reportedModelId = result?.servedBy?.modelId
+        const requestedProviderId =
+          last?.requestedProviderId ??
+          (result?.servedBy?.providerId && result.servedBy.providerId !== last?.options.provider
+            ? last?.options.provider
+            : undefined)
+        const requestedModelId =
+          last?.requestedModelId ??
+          (result?.servedBy?.modelId && result.servedBy.modelId !== last?.options.model
+            ? last?.options.model
+            : undefined)
+        const totalSpecialAttempts = Object.values(last?.specialAttempts ?? {}).reduce(
+          (sum, count) => sum + (count ?? 0),
+          0
+        )
+        const fallbackAttempts = (last?.attemptIndex ?? 0) + totalSpecialAttempts
+        const switchedFromRequested = Boolean(
+          last?.fallbackReason ||
+          (requestedModelId &&
+            (requestedModelId !== finalModelId || requestedProviderId !== finalProviderId))
+        )
+        const fallback = switchedFromRequested
+          ? {
+              ...(requestedProviderId ? { fromProviderId: requestedProviderId } : {}),
+              ...(requestedModelId ? { fromModelId: requestedModelId } : {}),
+              reason: last?.fallbackReason ?? "fallback-transient",
+              attempts: Math.max(1, fallbackAttempts),
+            }
+          : undefined
         nextMessages = attachRunMetadataToLastAssistant(
           nextMessages,
           buildCompletedRunMetadata({
-            providerId: last?.options.provider,
-            modelId: last?.options.model,
+            providerId: finalProviderId,
+            modelId: finalModelId,
+            ...(requestedProviderId ? { requestedProviderId } : {}),
+            ...(requestedModelId ? { requestedModelId } : {}),
+            ...(reportedModelId ? { reportedModelId } : {}),
+            ...(fallback ? { fallback } : {}),
             startedAt,
             completedAt,
             reportedDurationMs: result?.duration_ms,

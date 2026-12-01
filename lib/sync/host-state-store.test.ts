@@ -1960,4 +1960,121 @@ describe("HostState draft replacement and template bindings", () => {
       templateBinding,
     })
   })
+
+  it("compacts expired and excess session-index tombstones and prunes settled hostStateActions", async () => {
+    const {
+      compactSessionIndexSummaries,
+      pruneSettledHostStateActions,
+      refreshHostStateFromRemoteSessions,
+      listPendingHostStateActions,
+    } = await import("./host-state-store")
+    const now = 100 * 24 * 60 * 60 * 1000
+    const summaries = [
+      {
+        sessionId: "live-1",
+        title: "Live",
+        conversation: "present" as const,
+        turn: "idle" as const,
+        revision: 1,
+        transcriptRevision: 0,
+      },
+      ...Array.from({ length: 400 }, (_, index) => ({
+        sessionId: `dead-${index}`,
+        conversation: "tombstoned" as const,
+        turn: "idle" as const,
+        revision: 1,
+        transcriptRevision: 0,
+        tombstone: {
+          deletedAt: index < 100 ? now - 45 * 24 * 60 * 60 * 1000 : now - index * 1000,
+          hostSeq: index,
+        },
+      })),
+    ]
+    const compacted = compactSessionIndexSummaries(summaries, now, 64)
+    expect(compacted.filter((s) => !s.tombstone).map((s) => s.sessionId)).toEqual(["live-1"])
+    expect(compacted.filter((s) => Boolean(s.tombstone))).toHaveLength(64)
+
+    // Settled actions older than retention are pruned while pending actions stay intact.
+    const db = getDb()
+    await db.hostStateActions.bulkPut([
+      {
+        hostGeneration: 1,
+        actionId: "old-settled",
+        channel: "cognia://target/local/sessions",
+        hostSeq: 1,
+        outcome: "applied",
+        payloadDigest: "d1",
+        event: {} as never,
+        dispatchState: "completed",
+        broadcastState: "completed",
+        summaryState: "completed",
+        createdAt: now - 20 * 24 * 60 * 60 * 1000,
+        updatedAt: now - 20 * 24 * 60 * 60 * 1000,
+      },
+      {
+        hostGeneration: 1,
+        actionId: "old-pending",
+        channel: "cognia://target/local/sessions",
+        hostSeq: 2,
+        outcome: "applied",
+        payloadDigest: "d2",
+        event: {} as never,
+        dispatchState: "pending",
+        broadcastState: "completed",
+        summaryState: "completed",
+        createdAt: now - 20 * 24 * 60 * 60 * 1000,
+        updatedAt: now - 20 * 24 * 60 * 60 * 1000,
+      },
+    ])
+    const pendingBefore = await listPendingHostStateActions()
+    expect(pendingBefore.map((a) => a.actionId)).toEqual(["old-pending"])
+    const pruned = await pruneSettledHostStateActions({ now })
+    expect(pruned).toBe(1)
+    expect(await db.hostStateActions.get([1, "old-settled"])).toBeUndefined()
+    expect(await db.hostStateActions.get([1, "old-pending"])).toBeDefined()
+
+    // Live remote session refresh updates session-index when Account Sync adds/removes sessions.
+    await db.hostStateChannels.put({
+      channel: "cognia://target/local/sessions",
+      hostId: "host-1",
+      hostGeneration: 1,
+      hostSeq: 1,
+      revision: 1,
+      digest: "old",
+      state: {
+        kind: "session-index",
+        channel: "cognia://target/local/sessions",
+        revision: 1,
+        sessions: [
+          {
+            sessionId: "gone-remotely",
+            title: "Deleted on another device",
+            conversation: "present",
+            turn: "idle",
+            revision: 1,
+            transcriptRevision: 0,
+          },
+        ],
+      },
+      updatedAt: now - 1000,
+    })
+    await db.sessions.put({
+      id: "arrived-remotely",
+      title: "From Phone",
+      createdAt: now,
+      updatedAt: now,
+    })
+    const dirtyCount = await refreshHostStateFromRemoteSessions(now)
+    expect(dirtyCount).toBe(1)
+    const refreshed = await db.hostStateChannels.get("cognia://target/local/sessions")
+    expect(refreshed?.state.kind).toBe("session-index")
+    if (refreshed?.state.kind === "session-index") {
+      expect(refreshed.state.sessions.find((s) => s.sessionId === "arrived-remotely")?.title).toBe(
+        "From Phone"
+      )
+      expect(
+        refreshed.state.sessions.find((s) => s.sessionId === "gone-remotely")?.tombstone
+      ).toBeDefined()
+    }
+  })
 })

@@ -2163,4 +2163,25 @@ describe("ChatPane — feedback while history is on its way", () => {
     render(<>{mockComposerProps.at(-1)?.runStatus as React.ReactNode}</>)
     expect(screen.queryByTestId("history-wait-strip")).toBeNull()
   })
+
+  it("keeps the composer mounted when an empty existing session receives its first message (AV13)", () => {
+    storeState.messages = []
+    const props = makeProps()
+    const refNodes: Array<unknown> = []
+    const stableRef = (node: unknown) => {
+      refNodes.push(node)
+    }
+    const { rerender } = render(
+      <ChatPane {...props} sessionId="s1" composerRef={stableRef as never} />
+    )
+    expect(refNodes.filter((node) => node === null)).toHaveLength(0)
+
+    storeState.messages = [
+      { id: "voice-1", role: "user", parts: [{ type: "text", text: "hello voice" }] },
+    ]
+    rerender(<ChatPane {...props} sessionId="s1" composerRef={stableRef as never} />)
+
+    // The composer must never have been unmounted during the empty -> chat transition.
+    expect(refNodes.filter((node) => node === null)).toHaveLength(0)
+  })
 })

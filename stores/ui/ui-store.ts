@@ -2,7 +2,7 @@
 
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
-import { persistLocalStorage } from "@/stores/persist-storage"
+import { persistCoalescedLocalStorage } from "@/stores/persist-storage"
 import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
 import { nextNavEpoch } from "@/lib/ui/nav-epoch"
 import { runSidebarGesture } from "@/stores/ui/sidebar-gesture"
@@ -588,7 +588,7 @@ export const useUIStore = create<UIState>()(
     }),
     {
       name: "cognia-ui",
-      storage: persistLocalStorage(),
+      storage: persistCoalescedLocalStorage({ skipShallowEqual: true }),
       version: 3,
       merge: (persisted, current) => {
         const p = (persisted ?? {}) as Partial<UIState>

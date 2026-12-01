@@ -22,6 +22,7 @@ import Dexie from "dexie"
 import { useLiveQuery } from "dexie-react-hooks"
 import type { ChatSession } from "@cognia/agent-config-types"
 import { getDb } from "@/lib/db/schema"
+import { readVerifiedSessionListRows } from "@/lib/db/session-list"
 import type { ConversationOverrideRow } from "@/lib/db/connector-types"
 import type { SessionStateRow } from "@/lib/db/session-state"
 import { extractPlainText } from "@/lib/inbox/extract-plain-text"
@@ -109,12 +110,34 @@ export async function loadConversationRows(
   scope: ConversationRowsScope & { activeProjectId?: string | null }
 ): Promise<ConversationRowItem[]> {
   const db = getDb()
-  const [allSessions, overrides, states] = await Promise.all([
-    db.sessions.filter((session) => session.platformBinding != null).toArray(),
+  const [listRows, overrides] = await Promise.all([
+    readVerifiedSessionListRows(db, scope.activeProjectId ?? undefined),
     db.conversationOverrides.toArray(),
-    db.sessionState.toArray(),
   ])
-  const sessions = filterConversationSessions(allSessions, scope)
+  let sessions: ChatSession[]
+  if (listRows !== undefined) {
+    const matchedIds = filterConversationSessions(listRows as unknown as ChatSession[], scope).map(
+      (session) => session.id
+    )
+    if (matchedIds.length === 0) return []
+    const hydrated = await db.sessions.bulkGet(matchedIds)
+    sessions = filterConversationSessions(
+      hydrated.filter((session): session is ChatSession => session !== undefined),
+      scope
+    )
+  } else {
+    const allSessions = await db.sessions
+      .filter((session) => session.platformBinding != null)
+      .toArray()
+    sessions = filterConversationSessions(allSessions, scope)
+  }
+  const sessionIds = sessions.map((session) => session.id)
+  const states =
+    sessionIds.length > 0
+      ? (await db.sessionState.bulkGet(sessionIds)).filter(
+          (state): state is SessionStateRow => state !== undefined
+        )
+      : []
   const legacy = sessions.filter(needsPreviewFallback)
   const fallbackEntries = await Promise.all(
     legacy.map(async (session) => [session.id, await latestMessagePreview(session.id)] as const)

@@ -455,7 +455,10 @@ export function DesktopChatWorkspace() {
     [directChat, teamChat, isTeamSessionId]
   )
   const paneRegenerate = useCallback(
-    (sid: string) => (isTeamSessionId(sid) ? teamChat.regenerate(sid) : directChat.regenerate(sid)),
+    (sid: string, options?: import("@/hooks/chat/agent-chat-edit-regenerate").RegenerateOptions) =>
+      isTeamSessionId(sid)
+        ? teamChat.regenerate(sid)
+        : directChat.regenerate(sid, undefined, options),
     [directChat, teamChat, isTeamSessionId]
   )
   // Only a direct turn is accepted as a durable chat submission, so only a

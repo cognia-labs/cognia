@@ -48,7 +48,43 @@ import {
   reconcileSessionMentionLinks,
   setMentionLinkState,
 } from "./mention-links"
-import { getDb } from "./schema"
+import { captureDatabaseScope, getDb } from "./schema"
+import { readVerifiedSessionListRows } from "./session-list"
+
+/** Composite boundary key matching Dexie's `[createdAt+messageId]` index order. */
+export interface ChatSearchBoundary {
+  createdAt: number
+  messageId: string
+}
+
+export interface ChatSearchBackfillEvent {
+  rows: readonly ChatSearchTextRow[]
+  complete: boolean
+  databaseName: string
+  databaseEpoch: number
+}
+
+type ChatSearchBackfillListener = (event: ChatSearchBackfillEvent) => void
+
+const backfillListeners = new Set<ChatSearchBackfillListener>()
+
+/** Subscribe to lazy backfill writes so resident search corpora and active UIs stay fresh. */
+export function onChatSearchTextBackfilled(listener: ChatSearchBackfillListener): () => void {
+  backfillListeners.add(listener)
+  return () => {
+    backfillListeners.delete(listener)
+  }
+}
+
+function notifyChatSearchTextBackfilled(event: ChatSearchBackfillEvent): void {
+  for (const listener of backfillListeners) {
+    try {
+      listener(event)
+    } catch {
+      // Backfill listeners are advisory; never abort persistence on a subscriber error.
+    }
+  }
+}
 
 /** Lean, searchable projection of one message. */
 export interface ChatSearchTextRow {
@@ -244,6 +280,57 @@ export async function reprojectSession(sessionId: string): Promise<{
   return { written, removed }
 }
 
+/**
+ * Incrementally re-project a specific set of messages without reading the rest
+ * of their sessions.
+ *
+ * Used by normal send/stream/delta/edit paths where the mutated `messageIds`
+ * are known up front. Full-session reconciliation ({@link reprojectSession})
+ * remains for bulk operations (truncate, clear, reload recovery) where omitted
+ * messages need to be reconciled against disk.
+ */
+export async function reprojectMessages(messageIds: readonly string[]): Promise<{
+  written: ChatSearchTextRow[]
+  removed: string[]
+}> {
+  const uniqueIds = [...new Set(messageIds.filter(Boolean))]
+  if (uniqueIds.length === 0) return { written: [], removed: [] }
+
+  const db = getDb()
+  const fetched = (await db.messages.bulkGet(uniqueIds)) as Array<StoredMessage | undefined>
+
+  const present: StoredMessage[] = []
+  const written: ChatSearchTextRow[] = []
+  const removed: string[] = []
+  for (let i = 0; i < uniqueIds.length; i++) {
+    const id = uniqueIds[i]
+    const message = fetched[i]
+    if (!message) {
+      removed.push(id)
+      continue
+    }
+    present.push(message)
+    const projected = projectMessageToSearchRow(message)
+    if (projected) written.push(projected)
+    else removed.push(id)
+  }
+
+  if (removed.length > 0) await db.chatSearchText.bulkDelete(removed)
+  await putChatSearchText(written)
+
+  await deleteChatResultsForMessages(uniqueIds)
+  if (present.length > 0) {
+    await putChatResultRows(present.flatMap((message) => projectMessageResults(message)))
+  }
+
+  await deleteMentionLinksForMessages(uniqueIds)
+  if (present.length > 0) {
+    await putMentionLinks(present.flatMap((message) => projectMessageMentionLinks(message)))
+  }
+
+  return { written, removed }
+}
+
 export async function getChatSearchState(): Promise<ChatSearchStateRow> {
   const row = await getDb().chatSearchState.get("singleton")
   return row ?? DEFAULT_CHAT_SEARCH_STATE
@@ -281,8 +368,15 @@ export async function setLastIndexDrainAt(at: number): Promise<void> {
  * carry no `parts`, and this runs once per boot.
  */
 export async function listSessionIdsUpdatedSince(since: number): Promise<string[]> {
-  return (await getDb()
-    .sessions.filter((s) => {
+  const db = getDb()
+  const verified = await readVerifiedSessionListRows(db)
+  if (verified) {
+    return verified
+      .filter((row) => (row.updatedAt ?? 0) > since || (row.lastMessageAt ?? 0) > since)
+      .map((row) => row.id)
+  }
+  return (await db.sessions
+    .filter((s) => {
       const row = s as { updatedAt?: unknown; lastMessageAt?: unknown }
       const updated = typeof row.updatedAt === "number" ? row.updatedAt : 0
       const lastMessage = typeof row.lastMessageAt === "number" ? row.lastMessageAt : 0
@@ -305,6 +399,7 @@ export async function listSessionIdsUpdatedSince(since: number): Promise<string[
 export async function backfillChatSearchTextStep({
   batchSize = BACKFILL_BATCH_SIZE,
 }: { batchSize?: number } = {}): Promise<{ projected: number; complete: boolean }> {
+  const scope = captureDatabaseScope()
   const state = await getChatSearchState()
   if (state.complete) return { projected: 0, complete: true }
 
@@ -319,7 +414,14 @@ export async function backfillChatSearchTextStep({
   const batch = (await ordered.reverse().limit(batchSize).toArray()) as StoredMessage[]
 
   if (batch.length === 0) {
+    if (!scope.isActive()) return { projected: 0, complete: false }
     await setChatSearchState({ complete: true })
+    notifyChatSearchTextBackfilled({
+      rows: [],
+      complete: true,
+      databaseName: scope.databaseName,
+      databaseEpoch: scope.databaseEpoch,
+    })
     return { projected: 0, complete: true }
   }
 
@@ -332,12 +434,14 @@ export async function backfillChatSearchTextStep({
     results.push(...projectMessageResults(message))
     links.push(...projectMessageMentionLinks(message))
   }
+  if (!scope.isActive()) return { projected: 0, complete: false }
   await putChatSearchText(rows)
   await putChatResultRows(results)
   await putMentionLinks(links)
 
   const oldest = batch[batch.length - 1]
   const complete = batch.length < batchSize
+  if (!scope.isActive()) return { projected: 0, complete: false }
   await setChatSearchState({
     oldestProjectedAt: oldest.createdAt,
     oldestProjectedId: oldest.id,
@@ -357,6 +461,13 @@ export async function backfillChatSearchTextStep({
     complete,
   })
 
+  notifyChatSearchTextBackfilled({
+    rows,
+    complete,
+    databaseName: scope.databaseName,
+    databaseEpoch: scope.databaseEpoch,
+  })
+
   return { projected: rows.length, complete }
 }
 
@@ -370,17 +481,22 @@ export async function loadNewestChatSearchText(limit: number): Promise<ChatSearc
  * Walk projections older than `before`, newest-first, until `visit` returns
  * `false`.
  *
+ * Accepts either a composite `{ createdAt, messageId }` cursor (which never
+ * skips same-millisecond siblings at the resident/disk cutoff) or a bare
+ * millisecond timestamp (strictly older than `[before, ""]`).
+ *
  * This is the path for history that did not fit the resident corpus. Paged
  * explicitly rather than via `Collection.each`, because `each` cannot be stopped
  * — and stopping early is the whole point: a query that already has enough hits
  * must not read the rest of the account's history.
  */
 export async function scanOlderChatSearchText(
-  before: number,
+  before: number | ChatSearchBoundary,
   visit: (row: ChatSearchTextRow) => boolean
 ): Promise<void> {
   const db = getDb()
-  let cursor: [number, string] = [before, ""]
+  let cursor: [number, string] =
+    typeof before === "number" ? [before, ""] : [before.createdAt, before.messageId]
   for (;;) {
     const page = await db.chatSearchText
       .where("[createdAt+messageId]")

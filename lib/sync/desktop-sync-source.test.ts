@@ -4,6 +4,8 @@
 
 import "fake-indexeddb/auto"
 
+import Dexie from "dexie"
+
 import { getDb } from "@/lib/db/schema"
 import { invoke as tauriInvoke } from "@tauri-apps/api/core"
 import { listen as tauriListen } from "@tauri-apps/api/event"
@@ -2501,4 +2503,76 @@ it("withholds private bodies, titles and seeds for members in cold and increment
     const result = await readDexieDelta("sessions", 0, undefined, undefined, undefined, reader)
     expect(JSON.stringify(result)).not.toMatch(/secret member (title|preview|seed)/)
   }
+})
+
+it("delivers older-updatedAt session edits via monotonic syncRevision v2 cursor without mutating updatedAt", async () => {
+  const db = getDb()
+  await db.sessions.put({
+    id: "s-newer",
+    title: "Newer",
+    createdAt: 1000,
+    updatedAt: 2000,
+  })
+  const first = await readDexieDelta("sessions", 0, undefined, undefined, undefined, "owner")
+  expect(first.next_cursor).toBeDefined()
+  expect(JSON.parse(first.next_cursor!)).toMatchObject({ version: 2, table: "sessions" })
+
+  // Account Sync applies a remote edit carrying an older wall-clock updatedAt (500 < 2000).
+  await db.sessions.put({
+    id: "s-older-remote",
+    title: "Synced from older clock",
+    createdAt: 400,
+    updatedAt: 500,
+  })
+  const incremental = await readDexieDelta(
+    "sessions",
+    first.next_since,
+    undefined,
+    undefined,
+    first.next_cursor,
+    "owner"
+  )
+  expect(incremental.rows.map((row) => (row as { id: string }).id)).toEqual(["s-older-remote"])
+  expect((incremental.rows[0] as { updatedAt: number }).updatedAt).toBe(500)
+  // Internal syncRevision never leaks as an enumerable wire field.
+  expect(Object.keys(incremental.rows[0] as Record<string, unknown>)).not.toContain("syncRevision")
+})
+
+// The first pull read the rows, then the revision clock in a second read. A
+// session written between them carried a revision at or below the cursor the
+// pull returned, so neither that pull nor the next one sent it.
+it("sends a session written while a pull read its rows, in this pull or the next", async () => {
+  const db = getDb()
+  await db.sessions.put({ id: "s-before", title: "Before", createdAt: 1, updatedAt: 1 })
+  const clockGet = db.messageSyncClock.get.bind(db.messageSyncClock)
+  let wrote: Promise<unknown> | undefined
+  const spy = jest.spyOn(db.messageSyncClock, "get").mockImplementation(((key: unknown) => {
+    if (!wrote) {
+      // Land the write between the two reads wherever the reader allows one:
+      // inside a read transaction it queues behind it, outside it commits first.
+      wrote = Dexie.ignoreTransaction(() =>
+        db.sessions.put({ id: "s-during", title: "During", createdAt: 2, updatedAt: 2 })
+      )
+      if (!Dexie.currentTransaction) return wrote.then(() => clockGet(key as never))
+    }
+    return clockGet(key as never)
+  }) as typeof db.messageSyncClock.get)
+  let first
+  try {
+    first = await readDexieDelta("sessions", 0, undefined, undefined, undefined, "owner")
+  } finally {
+    spy.mockRestore()
+  }
+  await wrote
+  const next = await readDexieDelta(
+    "sessions",
+    first.next_since,
+    undefined,
+    undefined,
+    first.next_cursor,
+    "owner"
+  )
+  const sent = [...first.rows, ...next.rows].map((row) => (row as { id: string }).id)
+  expect(sent).toContain("s-before")
+  expect(sent).toContain("s-during")
 })

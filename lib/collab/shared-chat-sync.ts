@@ -72,20 +72,44 @@ function assertCurrent(db: ReturnType<typeof getDb>, signal?: AbortSignal): void
     throw new DOMException("Shared sync cancelled", "AbortError")
 }
 
+const BATCH_SAFE_DEXIE_HOOK = Symbol.for("cognia.dexie.batchSafeHook")
+
+function isBatchSensitiveHookSubscriber(subscriber: unknown): boolean {
+  return !(
+    typeof subscriber === "function" &&
+    (subscriber as unknown as Record<symbol, unknown>)[BATCH_SAFE_DEXIE_HOOK] === true
+  )
+}
+
+function matchesCollaborationBinding(
+  row: ChatSession | undefined,
+  sharedSessionId: string,
+  orgId?: string,
+  endpoint?: string
+): row is ChatSession {
+  const binding = row?.collaboration
+  return (
+    binding?.sessionId === sharedSessionId &&
+    (!orgId || binding.orgId === orgId) &&
+    (binding.endpoint ?? "") === (endpoint ?? "")
+  )
+}
+
 async function findLocalProjection(
   sharedSessionId: string,
   orgId?: string,
   endpoint?: string
 ): Promise<ChatSession | undefined> {
-  return getDb()
-    .sessions.filter((row) => {
-      const binding = row.collaboration
-      return (
-        binding?.sessionId === sharedSessionId &&
-        (!orgId || binding.orgId === orgId) &&
-        (binding.endpoint ?? "") === (endpoint ?? "")
-      )
-    })
+  const db = getDb()
+  if (orgId) {
+    // Fast O(1) lookup by the canonical deterministic projection id before
+    // falling back to a full encrypted scan for legacy projection rows.
+    const directId = `shared:${sharedChatCacheKey(orgId, sharedSessionId, endpoint)}`
+    const direct = await db.sessions.get(directId)
+    if (matchesCollaborationBinding(direct, sharedSessionId, orgId, endpoint)) return direct
+  }
+  return db.sessions
+    .filter((row) => matchesCollaborationBinding(row, sharedSessionId, orgId, endpoint))
     .first()
 }
 
@@ -218,27 +242,70 @@ async function projectEvents(
 
   await db.transaction("rw", db.sessions, db.messages, db.messageMediaRefs, async () => {
     const orderedEvents = [...events].sort((a, b) => a.sequence - b.sequence)
-    const changesMessages = orderedEvents.some(
-      (event) =>
-        event.sequence > cursor &&
-        (event.kind === "message.created" ||
-          event.kind === "message.corrected" ||
-          event.kind === "message.redacted" ||
-          event.kind === "run.completed" ||
-          event.kind === "run.failed")
-    )
-    const messages = new Map(
-      (changesMessages
-        ? await db.messages.where("sessionId").equals(localSession.id).toArray()
-        : []
-      ).map((message) => [message.collaboration?.remoteMessageId ?? message.id, message])
-    )
+    const pendingRemoteIds = new Set<string>()
+    let hasMutationTarget = false
+    for (const event of orderedEvents) {
+      if (event.sequence <= cursor) continue
+      const payload = eventPayload(event)
+      if (event.kind === "message.created") {
+        pendingRemoteIds.add(payloadString(payload, "messageId") ?? event.id)
+      } else if (event.kind === "message.corrected" || event.kind === "message.redacted") {
+        const targetId = payloadString(payload, "targetMessageId")
+        if (targetId) {
+          pendingRemoteIds.add(targetId)
+          hasMutationTarget = true
+        }
+      } else if (event.kind === "run.completed" || event.kind === "run.failed") {
+        const targetId = payloadString(payload, "messageId")
+        if (targetId) {
+          pendingRemoteIds.add(targetId)
+          hasMutationTarget = true
+        }
+      }
+    }
+
+    // Fetch only candidate existing messages referenced by incoming events
+    // (both the local-author id and the projected remote id) instead of
+    // decrypting the entire session transcript on every incremental pull.
+    const messages = new Map<string, StoredMessage>()
+    if (pendingRemoteIds.size > 0) {
+      const candidateKeys = new Set<string>()
+      for (const remoteId of pendingRemoteIds) {
+        candidateKeys.add(remoteId)
+        candidateKeys.add(sharedMessageLocalId(localSession.id, remoteId))
+      }
+      const existingRows = await db.messages.bulkGet([...candidateKeys])
+      for (const message of existingRows) {
+        if (!message || message.sessionId !== localSession.id) continue
+        messages.set(message.collaboration?.remoteMessageId ?? message.id, message)
+      }
+      // Fallback for rare legacy rows whose local primary key matches neither
+      // `remoteMessageId` nor `sharedMessageLocalId`.
+      if (hasMutationTarget) {
+        let missingTarget = false
+        for (const remoteId of pendingRemoteIds) {
+          if (!messages.has(remoteId)) {
+            missingTarget = true
+            break
+          }
+        }
+        if (missingTarget) {
+          const allSessionMessages = await db.messages
+            .where("sessionId")
+            .equals(localSession.id)
+            .toArray()
+          for (const message of allSessionMessages) {
+            messages.set(message.collaboration?.remoteMessageId ?? message.id, message)
+          }
+        }
+      }
+    }
     const changedMessages = new Map<string, StoredMessage>()
     const staleReferenceIds = new Set<string>()
     const pendingMessages = new Map<string, StoredMessage>()
     const hasMessageWriteHooks = () =>
-      db.messages.hook.creating.subscribers.length > 0 ||
-      db.messages.hook.updating.subscribers.length > 0
+      db.messages.hook.creating.subscribers.some(isBatchSensitiveHookSubscriber) ||
+      db.messages.hook.updating.subscribers.some(isBatchSensitiveHookSubscriber)
     const flushMessages = async () => {
       if (!pendingMessages.size) return
       if (hasMessageWriteHooks()) {

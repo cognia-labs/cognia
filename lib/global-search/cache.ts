@@ -8,7 +8,15 @@
  * data. Concurrent callers share one in-flight promise.
  */
 
+import { onActiveDatabaseChange } from "@/lib/db/schema"
+
 const registry = new Set<{ clear(): void }>()
+
+if (typeof onActiveDatabaseChange === "function") {
+  onActiveDatabaseChange(() => {
+    invalidateGlobalSearchCaches()
+  })
+}
 
 export interface SearchCache<T> {
   get(): Promise<T>

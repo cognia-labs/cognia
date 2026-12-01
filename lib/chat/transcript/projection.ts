@@ -2,6 +2,7 @@ import type { UIMessage } from "ai"
 import type {
   StoredMessage,
   TranscriptBranchGroupSummary,
+  TranscriptBranchSummary,
   TranscriptDirection,
   TranscriptErrorCode,
   TranscriptMediaReference,
@@ -37,6 +38,12 @@ interface ProjectTimelineOptions {
   messages: StoredMessage[]
   activeTurnKey?: string
   activeBranchByGroup?: Record<string, string>
+  /**
+   * Optional broader branch-context messages (e.g. from across timeline page
+   * boundaries) used to evaluate session-wide branch winners and `branchOwnerId`
+   * visibility so cross-turn edit branches stay consistent across pages (F18).
+   */
+  branchContextMessages?: readonly StoredMessage[]
 }
 
 /**
@@ -288,16 +295,29 @@ function completedTurn(
   turnKey: string,
   messages: StoredMessage[],
   revision: number,
-  activeBranchByGroup: Record<string, string> | undefined
-): TranscriptTimelineItem {
-  // The folded turn shows the thread the user selected: a regenerated reply
-  // or an edited question the selection hides is not its preview.
-  const visible = visibleThread(messages, activeBranchByGroup ?? {})
+  activeBranchByGroup: Record<string, string> | undefined,
+  visibleIds: ReadonlySet<string>,
+  globalBranchGroups: readonly TranscriptBranchGroupSummary[]
+): TranscriptTimelineItem | null {
+  // Use the session-wide visible set so cross-turn edit branches and their
+  // `branchOwnerId` follow-ups stay hidden rather than leaking into older turns (F18).
+  const visible = messages.filter((message) => visibleIds.has(message.id))
+  if (visible.length === 0) return null
   const userMessages = visible.filter((message) => message.role === "user")
   const finalResponseMessage = visible.filter((message) => message.role === "assistant").at(-1)
   const finalResponseIndex = finalResponseMessage ? messages.indexOf(finalResponseMessage) : -1
-  const mediaCount = messages.reduce((sum, message) => sum + collectMedia(message).length, 0)
-  const branches = branchSummary(messages, activeBranchByGroup)
+  const mediaCount = visible.reduce((sum, message) => sum + collectMedia(message).length, 0)
+  const visibleSet = new Set(visible.map((m) => m.id))
+  const localGroups = branchSummary(messages, activeBranchByGroup)?.groups ?? []
+  const mergedGroups = new Map<string, TranscriptBranchGroupSummary>()
+  for (const group of localGroups) {
+    if (visibleSet.has(group.selectedMessageId)) mergedGroups.set(group.groupId, group)
+  }
+  for (const group of globalBranchGroups) {
+    if (visibleSet.has(group.selectedMessageId)) mergedGroups.set(group.groupId, group)
+  }
+  const branches: TranscriptBranchSummary | undefined =
+    mergedGroups.size > 0 ? { groups: [...mergedGroups.values()] } : undefined
   const activity = turnActivity(visible.filter((message) => message.role === "assistant"))
   const item: TranscriptTimelineItem = {
     kind: "completed-turn",
@@ -305,7 +325,7 @@ function completedTurn(
     turnKey,
     revision,
     detailRevision: transcriptTurnVersion(messages),
-    status: messages.some((message) => message.metadata?.status === "failed")
+    status: visible.some((message) => message.metadata?.status === "failed")
       ? "failed"
       : "completed",
     userMessages: userMessages.map(preview),
@@ -318,16 +338,20 @@ function completedTurn(
             isToolPartType(part.type) && "state" in part && part.state === "output-available"
         ) ??
           false),
-      messageCount: messages.length,
+      messageCount: visible.length,
       trailingCount:
         finalResponseIndex >= 0 ? Math.max(0, messages.length - finalResponseIndex - 1) : 0,
       mediaCount,
     },
     ...(activity ? { activity } : {}),
     ...(branches ? { branchSummary: branches } : {}),
-    startedAt: messages[0]?.createdAt ?? 0,
-    completedAt: messages.at(-1)?.createdAt,
-    durationMs: Math.max(0, (messages.at(-1)?.createdAt ?? 0) - (messages[0]?.createdAt ?? 0)),
+    startedAt: visible[0]?.createdAt ?? messages[0]?.createdAt ?? 0,
+    completedAt: visible.at(-1)?.createdAt ?? messages.at(-1)?.createdAt,
+    durationMs: Math.max(
+      0,
+      (visible.at(-1)?.createdAt ?? messages.at(-1)?.createdAt ?? 0) -
+        (visible[0]?.createdAt ?? messages[0]?.createdAt ?? 0)
+    ),
   }
   const fitted = fitSummary(item)
   if (fitted.kind === "completed-turn") {
@@ -343,31 +367,66 @@ function completedTurn(
 export function projectTranscriptTimeline(
   options: ProjectTimelineOptions
 ): TranscriptTimelineItem[] {
-  const { messages, revision, activeTurnKey, activeBranchByGroup } = options
+  const { messages, revision, activeTurnKey, activeBranchByGroup, branchContextMessages } = options
+  // Evaluate branch visibility across the full span BEFORE partitioning into
+  // turns so cross-turn edit siblings (`edit::...`) and `branchOwnerId`
+  // follow-ups hide unselected branches cleanly (F18).
+  const contextPool = branchContextMessages
+    ? (() => {
+        const byId = new Map<string, StoredMessage>()
+        for (const msg of branchContextMessages) byId.set(msg.id, msg)
+        for (const msg of messages) byId.set(msg.id, msg)
+        return [...byId.values()].sort((a, b) =>
+          a.createdAt !== b.createdAt
+            ? a.createdAt - b.createdAt
+            : a.id < b.id
+              ? -1
+              : a.id > b.id
+                ? 1
+                : 0
+        )
+      })()
+    : messages
+  const visible = visibleThread(contextPool, activeBranchByGroup ?? {})
+  const visibleIds = new Set(visible.map((message) => message.id))
+  const globalBranchGroups = branchSummary(contextPool, activeBranchByGroup)?.groups ?? []
+
   const items: TranscriptTimelineItem[] = []
   let current: { turnKey: string; messages: StoredMessage[] } | null = null
 
   const flush = () => {
     if (!current) return
     if (current.turnKey === activeTurnKey) {
-      const first = current.messages[0]
-      items.push({
-        kind: "active-turn",
-        itemKey: current.turnKey,
-        turnKey: current.turnKey,
-        revision,
-        status: "active",
-        messages: current.messages.map(fullMessage),
-        startedAt: first?.createdAt ?? 0,
-      })
+      const visibleActive = current.messages.filter((message) => visibleIds.has(message.id))
+      if (visibleActive.length > 0) {
+        const first = visibleActive[0]
+        items.push({
+          kind: "active-turn",
+          itemKey: current.turnKey,
+          turnKey: current.turnKey,
+          revision,
+          status: "active",
+          messages: visibleActive.map(fullMessage),
+          startedAt: first?.createdAt ?? 0,
+        })
+      }
     } else {
-      items.push(completedTurn(current.turnKey, current.messages, revision, activeBranchByGroup))
+      const item = completedTurn(
+        current.turnKey,
+        current.messages,
+        revision,
+        activeBranchByGroup,
+        visibleIds,
+        globalBranchGroups
+      )
+      if (item) items.push(item)
     }
     current = null
   }
 
   for (const message of messages) {
     if (message.role === "system" && current === null && !message.turnKey) {
+      if (!visibleIds.has(message.id)) continue
       items.push({
         kind: "system",
         itemKey: `system:${message.id}`,

@@ -618,21 +618,29 @@ export function ConversationManager() {
           </div>
           <div className={cn("min-h-0 flex-1 overflow-auto", model.total === 0 && "flex")}>
             {body}
-            {!loading && rows.length > shown ? (
+            {!loading && (rows.length > shown || content.moreOlderHistory) ? (
               <div className="flex flex-col items-center gap-1 pt-2 pb-6">
                 <p className="text-[11px] text-muted-foreground tabular-nums">
-                  {t("shownOf", { shown, total: rows.length })}
+                  {t("shownOf", { shown: Math.min(shown, rows.length), total: rows.length })}
                 </p>
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() =>
-                    setLimit({ for: viewKey, count: shown + CONVERSATION_MANAGER_PAGE_SIZE })
-                  }
+                  disabled={content.pending}
+                  onClick={() => {
+                    const nextCount = shown + CONVERSATION_MANAGER_PAGE_SIZE
+                    setLimit({ for: viewKey, count: nextCount })
+                    if (content.moreOlderHistory && nextCount >= rows.length) {
+                      content.loadMore()
+                    }
+                  }}
                   data-testid="conversation-manager-show-more"
                 >
                   {t("showMore", {
-                    count: Math.min(CONVERSATION_MANAGER_PAGE_SIZE, rows.length - shown),
+                    count:
+                      rows.length > shown
+                        ? Math.min(CONVERSATION_MANAGER_PAGE_SIZE, rows.length - shown)
+                        : CONVERSATION_MANAGER_PAGE_SIZE,
                   })}
                 </Button>
               </div>

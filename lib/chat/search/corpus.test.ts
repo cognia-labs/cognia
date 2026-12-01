@@ -1,5 +1,11 @@
 import type { ChatSearchTextRow } from "@/lib/db/chat-search-text"
-import { CHUNK_TARGET_CHARS, RESIDENT_MESSAGE_CAP, buildCorpus } from "./corpus"
+import {
+  CHUNK_TARGET_CHARS,
+  MOBILE_RESIDENT_MESSAGE_CAP,
+  RESIDENT_MESSAGE_CAP,
+  buildCorpus,
+  defaultResidentMessageCap,
+} from "./corpus"
 
 let seq = 0
 function row(text: string, over: Partial<ChatSearchTextRow> = {}): ChatSearchTextRow {
@@ -289,5 +295,78 @@ describe("buildCorpus", () => {
     expect(corpus.size).toBe(9)
     expect(corpus.haystackChars).toBe(69)
     expect(corpus.search("needle", 20)).toHaveLength(9)
+  })
+
+  it("folds new turns append-only at the head without rebuilding large existing tail chunks", () => {
+    // Build a corpus with chunk 0 already larger than the head-merge threshold
+    // so new turns prepend a fresh head chunk instead of re-concatenating chunk 0.
+    const bigBody = "a".repeat(20_000)
+    const initial = [
+      row(bigBody, { messageId: "t1", createdAt: 40 }),
+      row(bigBody, { messageId: "t2", createdAt: 30 }),
+      row(bigBody, { messageId: "t3", createdAt: 20 }),
+      row(bigBody, { messageId: "t4", createdAt: 10 }),
+    ]
+    const corpus = buildCorpus(initial, { residentCap: 5 })
+    const initialHaystack = corpus.haystackChars
+    corpus.fold([row("fresh needle", { messageId: "t5", createdAt: 50 })])
+    expect(corpus.size).toBe(5)
+    expect(corpus.search("needle", 5).map((h) => h.row.messageId)).toEqual(["t5"])
+    expect(corpus.haystackChars).toBe(initialHaystack + "fresh needle".length)
+
+    // Folding one more newest turn evicts the oldest row past `residentCap = 5`.
+    corpus.fold([row("newest needle", { messageId: "t6", createdAt: 60 })])
+    expect(corpus.size).toBe(5)
+    expect(corpus.oldestResidentAt).toBe(20)
+    expect(corpus.oldestResidentCursor).toEqual({ createdAt: 20, messageId: "t3" })
+    expect(corpus.search("needle", 5).map((h) => h.row.messageId)).toEqual(["t6", "t5"])
+  })
+
+  it("exposes composite (createdAt, messageId) boundary cursor and supports resumable searchMatching", () => {
+    const corpus = buildCorpus(
+      [
+        row("needle b", { messageId: "b", createdAt: 100 }),
+        row("needle a", { messageId: "a", createdAt: 100 }),
+      ],
+      { residentCap: 1 }
+    )
+    expect(corpus.oldestResidentCursor).toEqual({ createdAt: 100, messageId: "b" })
+
+    const full = buildCorpus([
+      row("needle 3", { messageId: "m3", createdAt: 30 }),
+      row("needle 2", { messageId: "m2", createdAt: 20 }),
+      row("needle 1", { messageId: "m1", createdAt: 10 }),
+    ])
+    const seen: string[] = []
+    const first = full.searchMatching("needle", (hit) => {
+      seen.push(hit.row.messageId)
+      return seen.length < 2
+    })
+    expect(first.stoppedEarly).toBe(true)
+    expect(seen).toEqual(["m3", "m2"])
+    const second = full.searchMatching(
+      "needle",
+      (hit) => {
+        seen.push(hit.row.messageId)
+        return true
+      },
+      first.next
+    )
+    expect(second.stoppedEarly).toBe(false)
+    expect(seen).toEqual(["m3", "m2", "m1"])
+  })
+
+  it("uses the 3k mobile cap under Capacitor and 30k on desktop/web", () => {
+    expect(MOBILE_RESIDENT_MESSAGE_CAP).toBe(3_000)
+    expect(defaultResidentMessageCap()).toBe(RESIDENT_MESSAGE_CAP)
+    const g = globalThis as unknown as { window?: Record<string, unknown> }
+    const prevWindow = g.window
+    g.window = { Capacitor: { isNativePlatform: () => true } }
+    try {
+      expect(defaultResidentMessageCap()).toBe(MOBILE_RESIDENT_MESSAGE_CAP)
+    } finally {
+      if (prevWindow === undefined) delete g.window
+      else g.window = prevWindow
+    }
   })
 })

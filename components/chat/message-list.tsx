@@ -125,7 +125,9 @@ interface Props {
   /** Session-bound character in a 1:1 chat — drives read-aloud / auto-play voice. */
   directCharacter?: Character | null
   onCopy?: () => void
-  onRegenerate?: () => void | Promise<void>
+  onRegenerate?: (
+    options?: import("@/hooks/chat/agent-chat-edit-regenerate").RegenerateOptions
+  ) => void | Promise<void>
   onEditResend?: (messageId: string, newText: string) => void | Promise<void>
   onRewindFiles?: (
     sessionId: string,

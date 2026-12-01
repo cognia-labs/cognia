@@ -5505,6 +5505,61 @@ describe("useAgentChat — actions", () => {
       expect(options).not.toHaveProperty("rebind")
     })
 
+    it("does not pass a stale gateway sessionId when switching a paired Host from Cognia back to native", async () => {
+      useAgentRuntimeStore.setState({
+        runtimeRef: {
+          kind: "host",
+          configId: "eac_1",
+          revision: "eacr_1",
+          lifecycleGeneration: 2,
+          name: "Kimi",
+        },
+        sessionExternalLinks: {
+          "sess-1": {
+            agentId: "eac_1",
+            sessionId: linkFor("task-k", kimi),
+            host: { configId: "eac_1", revision: "eacr_1", lifecycleGeneration: 2 },
+          },
+        },
+      })
+      getSessionMock.mockResolvedValue({
+        id: "sess-1",
+        title: "Kimi",
+        externalAgentSession: { agentId: "eac_1", sessionId: linkFor("task-k", kimi) },
+        externalAgentModels: { eac_1: { kind: "native" } },
+      })
+      await sendOnce()
+      const [, options] = executeOnRemoteHostAgentMock.mock.calls[0]
+      expect(options).toMatchObject({ cogniaModel: null, resetExternalSession: true })
+      expect(options).not.toHaveProperty("externalSessionId")
+    })
+
+    it("resets the external session when regenerating or editing a branch so abandoned replies are not reused", async () => {
+      useAgentRuntimeStore.setState({
+        runtimeRef: { kind: "external", agentId: "kimi-1" },
+      })
+      chatState.messages = [
+        { id: "u-anchor", role: "user", parts: [{ type: "text", text: "question" }] },
+        { id: "a-old", role: "assistant", parts: [{ type: "text", text: "abandoned answer" }] },
+      ]
+      getSessionMock.mockResolvedValue({
+        id: "sess-1",
+        title: "Kimi",
+        externalAgentSession: { agentId: "kimi-1", sessionId: "native-1" },
+        externalAgentModels: { "kimi-1": { kind: "native" } },
+      })
+      const { result } = renderHook(() => useAgentChat())
+      await act(async () => {
+        await result.current.regenerate("sess-1")
+      })
+      expect(executeOnExternalAgentMock).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ resetExternalSession: true })
+      )
+      const [, options] = executeOnExternalAgentMock.mock.calls[0]
+      expect(options).not.toHaveProperty("sessionId")
+    })
+
     it("leaves a Host-owned agent on the Host's default when nothing was chosen", async () => {
       useAgentRuntimeStore.setState({
         runtimeRef: {

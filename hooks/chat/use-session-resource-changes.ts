@@ -13,6 +13,7 @@
  */
 
 import { useEffect, useMemo, useState } from "react"
+import { loggers } from "@cognia/logging"
 
 import { hasWorkspaceFsBackend } from "@/lib/files/workspace-backend"
 import {
@@ -67,6 +68,78 @@ export function summarizeResourceChanges(
   return { files: resources?.length ?? 0, insertions, deletions, linesKnown }
 }
 
+let sharedListenerRefs = 0
+let sharedListenerPromise: Promise<() => void> | null = null
+
+function acquireSharedListener(): Promise<() => void> {
+  sharedListenerRefs += 1
+  if (!sharedListenerPromise) {
+    sharedListenerPromise = installTaskWorkspaceEventListener().catch((error) => {
+      sharedListenerPromise = null
+      throw error
+    })
+  }
+  const active = sharedListenerPromise
+  let released = false
+  return active.then(
+    (unlisten) => () => {
+      if (released) return
+      released = true
+      sharedListenerRefs = Math.max(0, sharedListenerRefs - 1)
+      if (sharedListenerRefs === 0) {
+        if (sharedListenerPromise === active) sharedListenerPromise = null
+        unlisten()
+      }
+    },
+    (error) => {
+      if (!released) {
+        released = true
+        sharedListenerRefs = Math.max(0, sharedListenerRefs - 1)
+      }
+      throw error
+    }
+  )
+}
+
+interface SessionResourceFetchResult {
+  resources: ResourceChange[]
+  tracked: boolean
+}
+
+// Share in-flight fetches across concurrent callers (`SessionContextWorkbench`,
+// `SessionSummaryCard`, `DockNewTabPage`, `SessionResultsSection`) for the same
+// session/revision so one workspace event does not trigger N parallel IPC storms.
+const inFlightResourceFetches = new Map<string, Promise<SessionResourceFetchResult>>()
+
+function fetchSessionResourcesShared(
+  fetchKey: string,
+  sessionId: string,
+  taskId: string | undefined
+): Promise<SessionResourceFetchResult> {
+  const existing = inFlightResourceFetches.get(fetchKey)
+  if (existing) return existing
+
+  const promise = listTaskWorkspaces(sessionId)
+    .then(async (workspaces) => {
+      const ids = new Set(
+        workspaces
+          .filter((workspace) => workspace.sessionId === sessionId)
+          .map((workspace) => workspace.taskId)
+      )
+      if (taskId) ids.add(taskId)
+      const batches = await Promise.all([...ids].map((id) => listTaskResources(id)))
+      return { resources: batches.flat(), tracked: ids.size > 0 }
+    })
+    .finally(() => {
+      if (inFlightResourceFetches.get(fetchKey) === promise) {
+        inFlightResourceFetches.delete(fetchKey)
+      }
+    })
+
+  inFlightResourceFetches.set(fetchKey, promise)
+  return promise
+}
+
 /**
  * `sessionId` is null on a surface with no conversation (an empty dock): the
  * hook then lists nothing and reports no changes.
@@ -99,7 +172,7 @@ export function useSessionResourceChanges(sessionId: string | null): SessionReso
     if (!available) return
     let disposed = false
     let unlisten: (() => void) | undefined
-    void installTaskWorkspaceEventListener().then(
+    void acquireSharedListener().then(
       (stop) => {
         if (disposed) stop()
         else {
@@ -107,7 +180,10 @@ export function useSessionResourceChanges(sessionId: string | null): SessionReso
           setListenerFailed(false)
         }
       },
-      () => {
+      (error) => {
+        loggers.chat.warn("task-workspace.resource-listener.failed", {
+          error: error instanceof Error ? error.message : String(error),
+        })
         if (!disposed) setListenerFailed(true)
       }
     )
@@ -120,29 +196,23 @@ export function useSessionResourceChanges(sessionId: string | null): SessionReso
   useEffect(() => {
     if (!available || !sessionId) return
     let cancelled = false
-    void listTaskWorkspaces(sessionId)
-      .then(async (workspaces) => {
-        const ids = new Set(
-          workspaces
-            .filter((workspace) => workspace.sessionId === sessionId)
-            .map((workspace) => workspace.taskId)
-        )
-        if (taskId) ids.add(taskId)
-        const batches = await Promise.all([...ids].map((id) => listTaskResources(id)))
-        return { resources: batches.flat(), tracked: ids.size > 0 }
-      })
-      .then(
-        ({ resources, tracked }) => {
-          if (!cancelled) setLoaded({ key: requestKey, resources, tracked })
-        },
-        () => {
-          if (!cancelled) setLoaded({ key: requestKey, failed: true })
-        }
-      )
+    const fetchKey = `${requestKey}#${retryCount}`
+    void fetchSessionResourcesShared(fetchKey, sessionId, taskId).then(
+      ({ resources, tracked }) => {
+        if (!cancelled) setLoaded({ key: requestKey, resources, tracked })
+      },
+      (error) => {
+        loggers.chat.warn("task-workspace.resource-list.failed", {
+          sessionId,
+          error: error instanceof Error ? error.message : String(error),
+        })
+        if (!cancelled) setLoaded({ key: requestKey, failed: true })
+      }
+    )
     return () => {
       cancelled = true
     }
-  }, [sessionId, taskId, requestKey, retryCount, cached, available])
+  }, [sessionId, taskId, requestKey, retryCount, available])
 
   const current = loaded?.key === requestKey ? loaded : null
   const resources = current?.resources ?? cached

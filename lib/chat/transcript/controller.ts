@@ -14,6 +14,12 @@ export interface TranscriptTurnDetail extends SessionTurnMessagesPage {
   hasPrevious?: boolean
 }
 
+export interface LocateTranscriptMessageResult {
+  found: boolean
+  itemKey?: string
+  turnKey?: string
+}
+
 interface DetailWindow {
   index: number
   starts: Array<string | undefined>
@@ -95,6 +101,13 @@ export class TranscriptController {
   private started = false
   private generation = 0
   private readEpoch = 0
+  /**
+   * Highest revision reflected by a FULL window read (initial load or whole
+   * refresh). A newest-page splice does NOT advance this, so an out-of-order
+   * notice naming an older turn at a revision between `appliedFullRevision` and
+   * `snapshot.revision` is never dropped (F17).
+   */
+  private appliedFullRevision: number | null = null
   private requestedRevision = 0
   /**
    * What the notices since the last refresh started said changed: the turns
@@ -141,9 +154,25 @@ export class TranscriptController {
       this.sessionId,
       (revision, turnKeys) => {
         if (!Number.isSafeInteger(revision) || revision < 0) return
-        if (this.snapshot.revision !== null && revision <= this.snapshot.revision) return
-        if (turnKeys) for (const key of turnKeys) this.pendingTurnKeys.add(key)
-        else this.pendingFull = true
+        // Only drop notices at or below the last FULL window read. A partial
+        // newest-page splice can raise `snapshot.revision` while leaving older
+        // loaded turns untouched, so an out-of-order notice for an older turn
+        // with `appliedFullRevision < revision <= snapshot.revision` must still
+        // trigger a refresh (F17).
+        if (this.appliedFullRevision !== null && revision <= this.appliedFullRevision) return
+        if (
+          this.snapshot.revision !== null &&
+          revision <= this.snapshot.revision &&
+          (!turnKeys || turnKeys.length === 0) &&
+          this.appliedFullRevision === this.snapshot.revision
+        ) {
+          return
+        }
+        if (turnKeys && turnKeys.length > 0) {
+          for (const key of turnKeys) this.pendingTurnKeys.add(key)
+        } else {
+          this.pendingFull = true
+        }
         this.requestedRevision = Math.max(this.requestedRevision, revision)
         void this.scheduleRefresh()
       }
@@ -199,7 +228,9 @@ export class TranscriptController {
       if (
         this.snapshot.mode === "timeline" &&
         !this.snapshot.error &&
-        (this.pendingFull || this.requestedRevision > (this.snapshot.revision ?? 0))
+        (this.pendingFull ||
+          this.pendingTurnKeys.size > 0 ||
+          this.requestedRevision > (this.snapshot.revision ?? 0))
       )
         void this.scheduleRefresh()
     })
@@ -264,7 +295,10 @@ export class TranscriptController {
           this.detailWindows.delete(key)
           loadingTurnKeys.delete(key)
         }
-        if (!page.hasMore) this.nextCursor = undefined
+        if (!page.hasMore) {
+          this.nextCursor = undefined
+          this.appliedFullRevision = Math.max(this.appliedFullRevision ?? 0, page.revision)
+        }
         this.update({
           mode: "timeline",
           items,
@@ -358,6 +392,7 @@ export class TranscriptController {
         this.detailCache.clearSession(this.sessionId)
         this.detailWindows.clear()
         this.nextCursor = page.nextCursor
+        this.appliedFullRevision = page.revision
         const expandedTurnKeys = new Set(
           [...this.snapshot.expandedTurnKeys].filter((key) =>
             page.items.some((item) => item.kind === "completed-turn" && item.turnKey === key)
@@ -416,13 +451,17 @@ export class TranscriptController {
         cursor: this.nextCursor,
       })
       if (epoch !== this.readEpoch) return
-      // A Host that went backwards (a reset database) cannot extend this view.
-      if (revision !== null && page.revision < revision) throw staleTranscript()
-      // The Host refuses a cursor it can no longer honour (TRANSCRIPT_STALE,
-      // handled below), so an older page may come back at a newer session
-      // revision: keyset cursors outlive revision bumps. The snapshot keeps
-      // its own revision; the newer one is a change this view has not shown
-      // yet, so it gets a newest-page refresh even if its notice was lost.
+      // Compare against BOTH request-start revision AND the CURRENT snapshot
+      // revision (plus any higher requested revision). If a deletion or update
+      // advanced the timeline while this older page was in flight, committing
+      // the older page's pre-change rows would resurrect deleted turns (F17).
+      const currentRevision = this.snapshot.revision
+      if (
+        (revision !== null && page.revision < revision) ||
+        (currentRevision !== null && page.revision < currentRevision)
+      ) {
+        throw staleTranscript()
+      }
       this.nextCursor = page.nextCursor
       this.update({
         items: prependPage(page.items, this.snapshot.items),
@@ -632,6 +671,135 @@ export class TranscriptController {
     const loadingTurnKeys = new Set(this.snapshot.loadingTurnKeys)
     loadingTurnKeys.delete(turnKey)
     this.update({ expandedTurnKeys: expanded, loadingTurnKeys })
+  }
+
+  private itemContainsLoadedMessage(item: TranscriptTimelineItem, messageId: string): boolean {
+    if (item.kind === "system") return item.message.id === messageId
+    if (item.kind === "active-turn") return item.messages.some((m) => m.id === messageId)
+    if (
+      item.userMessages.some((m) => m.id === messageId) ||
+      item.finalResponse?.id === messageId ||
+      item.visibleResult?.id === messageId
+    ) {
+      return true
+    }
+    const detail = this.getDetail(item.turnKey)
+    return Boolean(detail?.messages.some((m) => m.id === messageId))
+  }
+
+  /**
+   * Ensure a target message is loaded in the timeline (and expand/page its turn
+   * if it sits inside collapsed detail) so permalinks and search hits land on
+   * the exact row on paired devices (F6).
+   */
+  async locateMessage(messageId: string): Promise<LocateTranscriptMessageResult> {
+    if (!messageId) return { found: false }
+    const generation = this.generation
+    if (this.refreshPromise) await this.refreshPromise
+    if (generation !== this.generation) return { found: false }
+    if (this.snapshot.mode !== "timeline" && !this.snapshot.error) {
+      await this.loadInitial()
+    }
+    if (generation !== this.generation || this.snapshot.mode !== "timeline") {
+      return { found: false }
+    }
+
+    const existing = this.snapshot.items.find((item) =>
+      this.itemContainsLoadedMessage(item, messageId)
+    )
+    if (existing) {
+      return {
+        found: true,
+        itemKey: existing.itemKey,
+        ...(existing.kind === "completed-turn" ? { turnKey: existing.turnKey } : {}),
+      }
+    }
+
+    let location: Awaited<ReturnType<NonNullable<TranscriptSource["locateMessage"]>>> | null = null
+    if (typeof this.source.locateMessage === "function") {
+      try {
+        location = await this.source.locateMessage({ sessionId: this.sessionId, messageId })
+      } catch {
+        location = null
+      }
+    }
+    if (generation !== this.generation) return { found: false }
+
+    if (location) {
+      if (!location.found) return { found: false }
+      const findTargetItem = () =>
+        this.snapshot.items.find(
+          (item) =>
+            (location.itemKey && item.itemKey === location.itemKey) ||
+            (location.turnKey && item.kind !== "system" && item.turnKey === location.turnKey)
+        )
+      let targetItem = findTargetItem()
+      let pagesLoaded = 0
+      while (!targetItem && this.snapshot.hasMore && pagesLoaded < 25) {
+        pagesLoaded += 1
+        await this.loadOlder()
+        if (generation !== this.generation) return { found: false }
+        targetItem = findTargetItem()
+      }
+      if (!targetItem && location.pageCursor) {
+        try {
+          const directPage = await this.source.timeline({
+            sessionId: this.sessionId,
+            direction: "backward",
+            cursor: location.pageCursor,
+            limit: 10,
+          })
+          if (generation !== this.generation) return { found: false }
+          const merged = prependPage(directPage.items, this.snapshot.items)
+          this.nextCursor = directPage.nextCursor
+          this.update({ items: merged, hasMore: directPage.hasMore })
+          targetItem = findTargetItem()
+        } catch {
+          return { found: false }
+        }
+      }
+      if (!targetItem) return { found: false }
+
+      if (
+        targetItem.kind === "completed-turn" &&
+        !this.itemContainsLoadedMessage(targetItem, messageId)
+      ) {
+        await this.expandTurn(targetItem.turnKey, targetItem.revision, targetItem.detailRevision)
+        if (generation !== this.generation) return { found: false }
+        let detailPages = 0
+        while (detailPages < 25) {
+          const detail = this.getDetail(targetItem.turnKey)
+          if (!detail || detail.messages.some((m) => m.id === messageId) || !detail.hasMore) break
+          detailPages += 1
+          await this.pageTurn(targetItem.turnKey, "next")
+          if (generation !== this.generation) return { found: false }
+        }
+      }
+      return {
+        found: true,
+        itemKey: targetItem.itemKey,
+        ...(targetItem.kind === "completed-turn" ? { turnKey: targetItem.turnKey } : {}),
+      }
+    }
+
+    // Fallback for older Hosts without `session_message_find`: scan up to 15 older pages.
+    let scanned = 0
+    while (this.snapshot.hasMore && scanned < 15) {
+      scanned += 1
+      await this.loadOlder()
+      if (generation !== this.generation) return { found: false }
+      const hit = this.snapshot.items.find((item) =>
+        this.itemContainsLoadedMessage(item, messageId)
+      )
+      if (hit) {
+        return {
+          found: true,
+          itemKey: hit.itemKey,
+          ...(hit.kind === "completed-turn" ? { turnKey: hit.turnKey } : {}),
+        }
+      }
+    }
+    return { found: false }
   }
 
   clear(): void {

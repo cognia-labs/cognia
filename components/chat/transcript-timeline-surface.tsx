@@ -23,11 +23,15 @@ import type {
 import { Loader2Icon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useStickToBottom } from "@/hooks/chat/use-stick-to-bottom"
+import { useJumpFlash } from "@/hooks/chat/use-jump-flash"
 import { useIsomorphicLayoutEffect } from "@/hooks/use-isomorphic-layout-effect"
 import { useSettingsStore } from "@/stores/settings"
+import { useChatViewportStore } from "@/stores/chat/chat-viewport-store"
+import type { JumpAlign } from "@/lib/chat/message-anchor"
 import { PerfBoundary } from "@/lib/perf"
 import type { TranscriptRenderStatus } from "./transcript-message-list"
 import { MessageRenderer } from "./message-renderer"
+import { JumpFlash } from "./jump-flash"
 import { MessageRenderProvider, useMessageRenderContext } from "./message-render-context"
 import type {
   MessageMutationKind,
@@ -64,6 +68,9 @@ export interface TranscriptTimelineSurfaceProps {
   onExpand: (turnKey: string, revision: number, detailRevision: number) => void
   onCollapse: (turnKey: string) => void
   onLoadOlder: () => void
+  onLocateMessage?: (
+    messageId: string
+  ) => Promise<{ found: boolean; itemKey?: string; turnKey?: string }>
   onRetry: () => void
   hasMore: boolean
   loading: boolean
@@ -163,22 +170,33 @@ function RegenerateScope({ allow, children }: { allow: boolean; children: ReactN
 /** A long press on a row, and whether that row may be regenerated from the sheet. */
 type RowLongPress = (message: UIMessage, options: { regenerate: boolean }) => void
 
+interface FlashState {
+  flashId: string | null
+  flashNonce: number
+  flashHoldMs: number
+}
+
 function renderMessages(
   messages: UIMessage[],
   streaming = false,
   allowRegenerate = false,
-  onLongPress?: RowLongPress
+  onLongPress?: RowLongPress,
+  flash?: FlashState
 ) {
   const lastAssistant = [...messages].reverse().find((message) => message.role === "assistant")?.id
   const rows = messages.map((message, index) => {
     const isStreaming = streaming && index === messages.length - 1 && message.role === "assistant"
     const row = (
-      <MessageRenderer
-        key={message.id}
-        message={message}
-        isStreaming={isStreaming}
-        isLastAssistant={message.id === lastAssistant}
-      />
+      <div key={message.id} data-msg-id={message.id} className="relative">
+        <MessageRenderer
+          message={message}
+          isStreaming={isStreaming}
+          isLastAssistant={message.id === lastAssistant}
+        />
+        {flash && message.id === flash.flashId ? (
+          <JumpFlash nonce={flash.flashNonce} holdMs={flash.flashHoldMs} />
+        ) : null}
+      </div>
     )
     if (!onLongPress) return row
     return (
@@ -235,6 +253,140 @@ export function TranscriptTimelineSurface(props: TranscriptTimelineSurfaceProps)
   )
   const scrollRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
+  const { flashId, flashNonce, holdMs: flashHoldMs, flash } = useJumpFlash()
+  const flashState = useMemo<FlashState>(
+    () => ({ flashId, flashNonce, flashHoldMs }),
+    [flashId, flashNonce, flashHoldMs]
+  )
+  const virtualizerScrollRef = useRef<
+    ((index: number, opts?: { align?: JumpAlign }) => void) | null
+  >(null)
+  const pendingJumpRef = useRef<{ messageId: string; itemKey?: string; align: JumpAlign } | null>(
+    null
+  )
+  const latestPropsRef = useRef(props)
+  useIsomorphicLayoutEffect(() => {
+    latestPropsRef.current = props
+  })
+
+  const findRowIndex = useCallback((messageId: string, preferredItemKey?: string): number => {
+    const current = latestPropsRef.current
+    if (current.liveMessages.some((m) => m.id === messageId)) {
+      return current.items.length
+    }
+    if (preferredItemKey) {
+      const byKey = current.items.findIndex((item) => item.itemKey === preferredItemKey)
+      if (byKey >= 0) return byKey
+    }
+    return current.items.findIndex((item) => {
+      if (item.kind === "system") return item.message.id === messageId
+      if (item.kind === "active-turn") return item.messages.some((m) => m.id === messageId)
+      if (
+        item.userMessages.some((m) => m.id === messageId) ||
+        item.finalResponse?.id === messageId ||
+        item.visibleResult?.id === messageId
+      ) {
+        return true
+      }
+      const detail = current.getDetail(item.turnKey)
+      return Boolean(detail?.messages.some((m) => m.id === messageId))
+    })
+  }, [])
+
+  const scrollAndFlash = useCallback(
+    (messageId: string, itemKey: string | undefined, align: JumpAlign): boolean => {
+      const index = findRowIndex(messageId, itemKey)
+      if (index < 0) return false
+      virtualizerScrollRef.current?.(index, { align })
+      const revealNode = () => {
+        const scroller = scrollRef.current
+        if (!scroller) return
+        const escaped =
+          typeof CSS !== "undefined" && typeof CSS.escape === "function"
+            ? CSS.escape(messageId)
+            : messageId.replace(/"/g, '\\"')
+        const target = scroller.querySelector<HTMLElement>(`[data-msg-id="${escaped}"]`)
+        if (target && typeof target.scrollIntoView === "function") {
+          target.scrollIntoView({ block: align === "start" ? "start" : "center" })
+        }
+      }
+      revealNode()
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(revealNode)
+      }
+      flash(messageId)
+      return true
+    },
+    [findRowIndex, flash]
+  )
+
+  // Flush a pending jump once `onLocateMessage` updates `items` or turn details.
+  useEffect(() => {
+    const pending = pendingJumpRef.current
+    if (!pending) return
+    if (scrollAndFlash(pending.messageId, pending.itemKey, pending.align)) {
+      pendingJumpRef.current = null
+    }
+  }, [
+    props.items,
+    props.liveMessages,
+    props.expandedTurnKeys,
+    props.loadingTurnKeys,
+    scrollAndFlash,
+  ])
+
+  const jumpAsync = useCallback(
+    async (messageId: string, opts?: { align?: JumpAlign }): Promise<boolean> => {
+      const align = opts?.align ?? "center"
+      if (scrollAndFlash(messageId, undefined, align)) return true
+      const locate = latestPropsRef.current.onLocateMessage
+      if (!locate) return false
+      const located = await locate(messageId)
+      if (!located.found) return false
+      pendingJumpRef.current = { messageId, itemKey: located.itemKey, align }
+      if (scrollAndFlash(messageId, located.itemKey, align)) {
+        pendingJumpRef.current = null
+      }
+      return true
+    },
+    [scrollAndFlash]
+  )
+
+  const jumpSync = useCallback(
+    (messageId: string, _index?: number, opts?: { align?: JumpAlign }): boolean => {
+      const align = opts?.align ?? "center"
+      if (scrollAndFlash(messageId, undefined, align)) return true
+      if (latestPropsRef.current.onLocateMessage) {
+        void jumpAsync(messageId, { align })
+        return true
+      }
+      return false
+    },
+    [scrollAndFlash, jumpAsync]
+  )
+
+  const registerJumpToMessage = useChatViewportStore((s) => s.registerJumpToMessage)
+  const registerSessionJump = useChatViewportStore((s) => s.registerSessionJump)
+  const registerSessionAsyncJump = useChatViewportStore((s) => s.registerSessionAsyncJump)
+  useEffect(() => {
+    registerJumpToMessage(jumpSync)
+    const unsubSession = registerSessionJump(props.sessionId, jumpSync)
+    const unsubAsync = registerSessionAsyncJump(props.sessionId, jumpAsync)
+    return () => {
+      unsubAsync()
+      unsubSession()
+      if (useChatViewportStore.getState().jumpToMessage === jumpSync) {
+        registerJumpToMessage(null)
+      }
+    }
+  }, [
+    props.sessionId,
+    jumpSync,
+    jumpAsync,
+    registerJumpToMessage,
+    registerSessionJump,
+    registerSessionAsyncJump,
+  ])
   useLayoutEffect(() => {
     const scroller = scrollRef.current
     const stage = scroller?.closest<HTMLElement>('[data-slot="chat-surface-stage"]')
@@ -288,7 +440,7 @@ export function TranscriptTimelineSurface(props: TranscriptTimelineSurfaceProps)
   // turns on its very first render (see `TimelineRows`).
   const ready = props.items.length > 0 || props.liveMessages.length > 0
   useIsomorphicLayoutEffect(() => {
-    if (ready) resetToBottom()
+    if (ready && !pendingJumpRef.current) resetToBottom()
   }, [ready, props.sessionId, resetToBottom])
 
   // Earlier turns load as the reader scrolls up to them — there is no button
@@ -362,8 +514,10 @@ export function TranscriptTimelineSurface(props: TranscriptTimelineSurfaceProps)
                   key={`${props.sessionId}:${ready ? "ready" : "empty"}`}
                   props={props}
                   scrollRef={scrollRef}
+                  virtualizerScrollRef={virtualizerScrollRef}
                   newestCompletedItemKey={newestCompletedItemKey}
                   onLongPress={render.actionSheet ? onLongPress : undefined}
+                  flash={flashState}
                 />
               </MessageRenderProvider>
             </div>
@@ -452,13 +606,17 @@ function TimelineActionSheet({
 function TimelineRows({
   props,
   scrollRef,
+  virtualizerScrollRef,
   newestCompletedItemKey,
   onLongPress,
+  flash,
 }: {
   props: TranscriptTimelineSurfaceProps
   scrollRef: RefObject<HTMLDivElement | null>
+  virtualizerScrollRef: RefObject<((index: number, opts?: { align?: JumpAlign }) => void) | null>
   newestCompletedItemKey: string | undefined
   onLongPress?: RowLongPress
+  flash: FlashState
 }) {
   const rowCount = props.items.length + (props.liveMessages.length > 0 ? 1 : 0)
   const getItemKey = useCallback(
@@ -478,6 +636,18 @@ function TimelineRows({
     // reading, corrected in the same render that adds the rows.
     anchorTo: "end",
   })
+  useIsomorphicLayoutEffect(() => {
+    virtualizerScrollRef.current = (index, opts) => {
+      if (typeof virtualizer.scrollToIndex === "function") {
+        virtualizer.scrollToIndex(index, {
+          align: opts?.align === "start" ? "start" : "center",
+        })
+      }
+    }
+    return () => {
+      virtualizerScrollRef.current = null
+    }
+  }, [virtualizer, virtualizerScrollRef])
   const { messageDisplay } = useMessageRenderContext()
   useEffect(() => {
     if (typeof virtualizer.measure === "function") virtualizer.measure()
@@ -501,7 +671,8 @@ function TimelineRows({
                 props.liveMessages,
                 props.liveStatus === "streaming",
                 true,
-                onLongPress
+                onLongPress,
+                flash
               )
             ) : item ? (
               <TranscriptTimelineRow
@@ -516,6 +687,7 @@ function TimelineRows({
                     : undefined
                 }
                 onLongPress={onLongPress}
+                flash={flash}
                 allowRegenerate={
                   item.itemKey === newestCompletedItemKey && props.liveMessages.length === 0
                 }
@@ -543,6 +715,7 @@ function TranscriptTimelineRow({
   expanded,
   detail,
   onLongPress,
+  flash,
   allowRegenerate,
   labels,
   onExpand,
@@ -555,6 +728,7 @@ function TranscriptTimelineRow({
   expanded: boolean
   detail?: TranscriptTurnDetail
   onLongPress?: RowLongPress
+  flash: FlashState
   allowRegenerate: boolean
   labels: TranscriptTimelineLabels
   onExpand: TranscriptTimelineSurfaceProps["onExpand"]
@@ -574,11 +748,11 @@ function TranscriptTimelineRow({
   }, [item, detail, sessionId])
 
   if (item.kind !== "completed-turn") {
-    return renderMessages(messages, item.kind === "active-turn", false, onLongPress)
+    return renderMessages(messages, item.kind === "active-turn", false, onLongPress, flash)
   }
   return (
     <div data-turn-key={item.turnKey}>
-      {renderMessages(messages, false, allowRegenerate, onLongPress)}
+      {renderMessages(messages, false, allowRegenerate, onLongPress, flash)}
       {expanded && !detail ? (
         <p className="py-2 text-xs text-muted-foreground">{labels.loading}</p>
       ) : null}

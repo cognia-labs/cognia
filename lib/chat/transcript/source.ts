@@ -23,10 +23,22 @@ import {
   type TranscriptLiveFrame,
 } from "./live-frames"
 
+export interface SessionMessageLocation {
+  found: boolean
+  revision: number
+  itemKey?: string
+  turnKey?: string
+  detailRevision?: number
+  positionInTurn?: number
+  pageCursor?: string
+}
+
 export interface TranscriptSource {
   capabilities(): Promise<TranscriptCapabilitiesV1>
   timeline(request: SessionTimelineRequest): Promise<SessionTimelinePage>
   turnMessages(request: SessionTurnMessagesRequest): Promise<SessionTurnMessagesPage>
+  /** Locate a specific message inside the Host's timeline projection (F6). */
+  locateMessage?(request: { sessionId: string; messageId: string }): Promise<SessionMessageLocation>
   /**
    * `turnKeys` names the turns the bump changed, when the Host could name
    * them; without it every loaded turn may have changed.
@@ -165,6 +177,12 @@ export function createRemoteTranscriptSource(
         ...(page.nextPageToken ? { nextCursor: page.nextPageToken } : {}),
         hasMore: Boolean(page.nextPageToken),
       }
+    },
+    async locateMessage(request) {
+      return current().call<SessionMessageLocation>("session_message_find", {
+        sessionId: request.sessionId,
+        messageId: request.messageId,
+      })
     },
   }
 }

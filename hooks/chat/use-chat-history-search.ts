@@ -2,14 +2,17 @@
 
 import { useEffect, useRef, useState } from "react"
 
-import {
-  searchChatHistory,
-  type ChatSearchOutcome,
-  type ChatSearchQuery,
-} from "@/lib/chat/search/engine"
+import { type ChatSearchOutcome, type ChatSearchQuery } from "@/lib/chat/search/engine"
+import { searchChatHistoryWithHost } from "@/lib/chat/search/host-history-search"
 import { pendingSearchRows } from "@/lib/chat/search/pending-rows"
-import { drainSearchIndex, scheduleSearchIndexDrain } from "@/lib/chat/search/indexer"
+import {
+  drainSearchIndex,
+  onSearchIndexProgress,
+  scheduleSearchIndexDrain,
+} from "@/lib/chat/search/indexer"
 import { CONTENT_SEARCH_MIN_QUERY } from "@/lib/chat/conversation-search-scope"
+import { onChatSearchTextBackfilled } from "@/lib/db/chat-search-text"
+import { onActiveDatabaseChange } from "@/lib/db/schema"
 
 const EMPTY_OUTCOME: ChatSearchOutcome = {
   results: [],
@@ -44,10 +47,13 @@ export function useChatHistorySearch(
     limit,
     projectId,
     includeArchived,
+    archivedFilter,
     collapseBySession,
   }: UseChatHistorySearchOptions = {}
 ): UseChatHistorySearchResult {
   const requestRef = useRef(0)
+  const lastQueryRef = useRef("")
+  const [refreshNonce, setRefreshNonce] = useState(0)
   const [state, setState] = useState<UseChatHistorySearchResult>({
     ...EMPTY_OUTCOME,
     loading: false,
@@ -60,6 +66,36 @@ export function useChatHistorySearch(
     scheduleSearchIndexDrain()
   }, [])
 
+  // Re-run active queries when the active database switches or when background
+  // backfill projects more rows / finishes so pre-backfill queries update automatically.
+  useEffect(() => {
+    const bump = () => setRefreshNonce((n) => n + 1)
+    const unsubDb =
+      typeof onActiveDatabaseChange === "function"
+        ? onActiveDatabaseChange(() => {
+            scheduleSearchIndexDrain()
+            bump()
+          })
+        : undefined
+    const unsubBackfill =
+      typeof onChatSearchTextBackfilled === "function"
+        ? onChatSearchTextBackfilled((event) => {
+            if (event.rows.length > 0 || event.complete) bump()
+          })
+        : undefined
+    const unsubProgress =
+      typeof onSearchIndexProgress === "function"
+        ? onSearchIndexProgress((report) => {
+            if (report.backfilled > 0 || report.backfillComplete) bump()
+          })
+        : undefined
+    return () => {
+      unsubDb?.()
+      unsubBackfill?.()
+      unsubProgress?.()
+    }
+  }, [])
+
   useEffect(() => {
     const trimmed = query.trim()
     const requestId = ++requestRef.current
@@ -69,9 +105,17 @@ export function useChatHistorySearch(
       return
     }
 
-    // Clear old offsets immediately: keeping prior snippets while a new query
-    // is loading would highlight positions computed for different text.
-    setState({ ...EMPTY_OUTCOME, loading: true, error: null })
+    // Clear old offsets immediately when the query changes: keeping prior
+    // snippets while a new query is loading would highlight positions computed
+    // for different text. Only preserve current rows across an in-place refresh
+    // (e.g. backfill progress) for the same trimmed query.
+    const sameQueryRefresh = lastQueryRef.current === trimmed
+    lastQueryRef.current = trimmed
+    setState((prev) => ({
+      ...(sameQueryRefresh && prev.results.length > 0 ? prev : EMPTY_OUTCOME),
+      loading: true,
+      error: null,
+    }))
 
     // `{ backfill: false }` — the query only needs the DIRTY sessions flushed
     // (so a just-sent message is findable). A backfill step reads 500 whole
@@ -81,12 +125,13 @@ export function useChatHistorySearch(
     void drainSearchIndex(undefined, { backfill: false })
       .catch(() => undefined)
       .then(() =>
-        searchChatHistory(
+        searchChatHistoryWithHost(
           {
             query: trimmed,
             limit,
             projectId,
             includeArchived,
+            archivedFilter,
             collapseBySession,
           },
           { pendingRows: pendingSearchRows }
@@ -101,7 +146,17 @@ export function useChatHistorySearch(
         const error = cause instanceof Error ? cause : new Error(String(cause))
         setState({ ...EMPTY_OUTCOME, loading: false, error })
       })
-  }, [query, enabled, minQueryLength, limit, projectId, includeArchived, collapseBySession])
+  }, [
+    query,
+    enabled,
+    minQueryLength,
+    limit,
+    projectId,
+    includeArchived,
+    archivedFilter,
+    collapseBySession,
+    refreshNonce,
+  ])
 
   return state
 }

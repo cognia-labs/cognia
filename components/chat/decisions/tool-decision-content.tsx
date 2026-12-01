@@ -28,6 +28,7 @@ import {
   isScheduleApprovalTool,
   ScheduledTaskApprovalPreview,
 } from "@/components/chat/decisions/scheduled-task-approval-preview"
+import { Badge } from "@/components/ui/badge"
 import { cn } from "@/lib/utils"
 import { shellCommandOf } from "@/lib/chat/shell-command"
 import type { PendingApproval } from "@cognia/agent-config-types"
@@ -252,9 +253,26 @@ export function ToolDecisionContent({
         </div>
         {/* Namespaced tool names (e.g. mcp__cognia-plugin-tools__…) have no
             spaces; `break-all` wraps them instead of overflowing. */}
-        <div className="break-all font-mono text-sm">
-          {approval.displayName ?? approval.toolName}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="break-all font-mono text-sm">
+            {approval.toolAnnotations?.title ?? approval.displayName ?? approval.toolName}
+          </span>
+          {approval.toolAnnotations?.destructiveHint === true && (
+            <Badge
+              variant="destructive"
+              className="h-4 px-1.5 text-[10px]"
+              data-testid="approval-destructive-badge"
+            >
+              {t("destructiveHint")}
+            </Badge>
+          )}
         </div>
+        {approval.toolAnnotations?.title &&
+          approval.toolAnnotations.title !== approval.toolName && (
+            <div className="mt-0.5 break-all font-mono text-xs text-muted-foreground">
+              {approval.toolName}
+            </div>
+          )}
       </div>
       {mode === "control" ? (
         <div className="min-w-0">

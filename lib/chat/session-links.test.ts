@@ -44,4 +44,29 @@ describe("collectSharedLinks", () => {
       collectSharedLinks([message("assistant", [{ type: "text", text: "https://a.dev/" }])])
     ).toEqual(["https://a.dev/"])
   })
+
+  it("reflects newly streamed links and files while reusing cached prefix messages", () => {
+    const prefix = message("assistant", [
+      { type: "text", text: "Stable link https://stable.dev/one" },
+      { type: "file", url: "https://out.dev/first.pdf", filename: "first.pdf" },
+    ])
+    const streamingV1 = message("assistant", [{ type: "text", text: "Working..." }])
+    expect(
+      collectSharedLinks([prefix, streamingV1], collectAssistantOutputFiles([prefix, streamingV1]))
+    ).toEqual(["https://stable.dev/one"])
+
+    const streamingV2 = message("assistant", [
+      { type: "text", text: "Added https://fresh.dev/two and https://out.dev/second.pdf" },
+      { type: "file", url: "https://out.dev/second.pdf", filename: "second.pdf" },
+    ])
+    const outputs = collectAssistantOutputFiles([prefix, streamingV2])
+    expect(outputs.map((f) => f.url)).toEqual([
+      "https://out.dev/first.pdf",
+      "https://out.dev/second.pdf",
+    ])
+    expect(collectSharedLinks([prefix, streamingV2], outputs)).toEqual([
+      "https://stable.dev/one",
+      "https://fresh.dev/two",
+    ])
+  })
 })

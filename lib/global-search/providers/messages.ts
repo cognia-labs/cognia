@@ -14,12 +14,12 @@
 import { MessageSquareTextIcon } from "lucide-react"
 
 import {
-  searchChatHistory,
   type ChatSearchDeps,
   type ChatSearchOutcome,
   type ChatSearchQuery,
   type ChatSearchResult,
 } from "@/lib/chat/search/engine"
+import { searchChatHistoryWithHost } from "@/lib/chat/search/host-history-search"
 import type { ChatSearchTextRow } from "@/lib/db/chat-search-text"
 import { normalizeMessageScore } from "../scoring"
 import type {
@@ -147,7 +147,10 @@ export function coverageOf(outcome: ChatSearchOutcome): GlobalSearchCoverage {
 }
 
 export function createMessagesProvider(deps: MessagesProviderDeps = {}): GlobalSearchProvider {
-  const search = deps.search ?? searchChatHistory
+  const search =
+    deps.search ??
+    ((query: ChatSearchQuery, overrides?: Partial<ChatSearchDeps>) =>
+      searchChatHistoryWithHost(query, { overrides }))
   return {
     id: MESSAGES_PROVIDER_ID,
     kind: "message",

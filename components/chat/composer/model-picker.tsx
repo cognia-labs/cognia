@@ -43,7 +43,8 @@ import type {
   ExternalAgentModelChoice,
 } from "@cognia/agent-config-types"
 import { collectModelOptions, resolveModelDisplayName } from "@/lib/ai/model-options"
-import { resolveAppDefaultModel } from "@/lib/ai/app-default-model"
+import { resolveEffectiveBuiltInModelSelection } from "@/lib/ai/app-default-model"
+import { subscriptionAccountProviderFor } from "@/lib/ai/agent/execution/account-environment"
 import {
   ModelSelect,
   groupByProvider,
@@ -72,7 +73,10 @@ import {
 import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
 import { usePersonAgents } from "@/hooks/chat/use-person-agents"
 import { personDefaultModel, personServedModels } from "@/lib/chat/person-agent-choice"
-import { enqueueHostStateIntentIfAvailable } from "@/lib/db/mobile-outbound-queue"
+import {
+  awaitHostStateIntentSettlement,
+  enqueueHostStateIntentIfAvailable,
+} from "@/lib/db/mobile-outbound-queue"
 import { getProviderDisplayName } from "@/lib/ai/icons"
 import { runtimeRefForSession, useAgentRuntimeStore } from "@/stores/agent/agent-runtime-store"
 import { useCharacter } from "@/lib/data-hooks/context"
@@ -88,6 +92,7 @@ export { EXTERNAL_AGENT_PROVIDER_ID } from "@/lib/ai/agent/external/session/sess
  * and none starts with two underscores and ends with two.
  */
 const AGENT_DEFAULT_MODEL_ID = "__agent-default__"
+const HOST_MODEL_SETTLEMENT_WAIT_MS = 5_000
 
 /** The i18n key for each reason the Cognia section is offered disabled. */
 const COGNIA_REASON_KEYS = {
@@ -108,9 +113,17 @@ interface ModelPickerProps {
   className?: string
   /** Short label, no chevron: see `ModelSelectProps.compactLabel`. */
   compactLabel?: boolean
+  /** Open provider settings when a listed provider needs credentials/setup. */
+  onConfigureProvider?: (providerId: string) => void
 }
 
-export function ModelPicker({ session, disabled, className, compactLabel }: ModelPickerProps) {
+export function ModelPicker({
+  session,
+  disabled,
+  className,
+  compactLabel,
+  onConfigureProvider,
+}: ModelPickerProps) {
   const scope = useOptionalChatScope()
   const character = useCharacter(session?.characterId)
   const t = useTranslations("chat.composer.modelPicker")
@@ -341,6 +354,8 @@ export function ModelPicker({ session, disabled, className, compactLabel }: Mode
   const [autoEnablePending, setAutoEnablePending] = useState(false)
   const selectionSaveRef = useRef<Promise<void> | null>(null)
   const [selectionPersisted, setSelectionPersisted] = useState(false)
+  const [hostModelPending, setHostModelPending] = useState(false)
+  const [hostPendingSource, setHostPendingSource] = useState(session)
   // Reset the optimistic overlay when the session or the lane changes
   // (render-time setState). A pick made for one lane says nothing about the
   // other: switching Kimi Code back to the built-in agent kept naming the Kimi
@@ -370,6 +385,7 @@ export function ModelPicker({ session, disabled, className, compactLabel }: Mode
     setExternalChoicePersisted(false)
     setAutoEnablePending(false)
     setSelectionPersisted(false)
+    setHostModelPending(false)
   }
   // Once the row acknowledges a persisted choice, later preset/settings edits
   // are authoritative even though the session ID stays the same.
@@ -381,6 +397,13 @@ export function ModelPicker({ session, disabled, className, compactLabel }: Mode
       ? session.providerOverride == null
       : session.providerOverride === optimisticProvider)
   ) {
+    setOptimisticModel(null)
+    setOptimisticProvider(null)
+  }
+  // When a paired Host intent timed out in `pending`, any subsequent
+  // authoritative session update from the Host reconciles the optimistic state.
+  if (hostModelPending && session !== hostPendingSource) {
+    setHostModelPending(false)
     setOptimisticModel(null)
     setOptimisticProvider(null)
   }
@@ -422,38 +445,37 @@ export function ModelPicker({ session, disabled, className, compactLabel }: Mode
 
   // --- Built-in lane -------------------------------------------------------
   //
-  // A row or app default stamped by an agent pick names that agent's model,
-  // which no provider offers. The send path skips it (`resolveSendOptions`),
-  // so the chip must too, or a conversation switched back from Kimi Code kept
-  // showing a Kimi model while the provider default ran.
-  const rowIsAgentPick = isExternalAgentProviderId(session?.providerOverride)
-  const appDefault = resolveAppDefaultModel({ defaultModel, defaultProvider })
+  // Shared precedence resolver (`resolveEffectiveBuiltInModelSelection`) keeps
+  // the picker and `resolveSendOptions` in lockstep:
+  //   session.model > character.model > global defaultSelection:"auto" > appDefault
+  const builtInSelection = resolveEffectiveBuiltInModelSelection({
+    session,
+    character,
+    appSettings: { defaultModel, defaultProvider, autoRouting },
+    optimisticModel,
+    optimisticProvider,
+    autoEnablePending,
+  })
+  const appDefault = builtInSelection.appDefault
   // Before a member's conversation exists, name what it will start on: the
   // same pick `startNewSession` seeds it with.
   const memberDefault =
     personAgents && memberLane && !session ? personDefaultModel(personAgents, {}, appDefault) : null
-  const selectedModel =
-    optimisticModel ?? (rowIsAgentPick ? undefined : session?.model) ?? character?.model
-  const effectiveModel =
-    selectedModel === "auto" && !autoEnabled && !autoEnablePending ? undefined : selectedModel
-  const inheritAuto = autoEnabled && autoRouting?.defaultSelection === "auto" && !selectedModel
   const activeModel = externalLane
     ? (cogniaBinding?.modelId ??
       (agentActiveModel || (hasNativeList ? agentActiveModel : AGENT_DEFAULT_MODEL_ID)))
-    : (effectiveModel ??
+    : (builtInSelection.sessionModel ??
       memberDefault?.model ??
-      (inheritAuto ? "auto" : appDefault.model) ??
+      builtInSelection.model ??
       ANTHROPIC_DEFAULT_MODEL)
   const activeProvider = externalLane
     ? cogniaBinding
       ? cogniaGatewayGroupId(cogniaBinding.providerId)
       : agentProviderMarker
     : (optimisticProvider ??
-      (rowIsAgentPick ? undefined : session?.providerOverride) ??
+      builtInSelection.sessionProviderOverride ??
       memberDefault?.providerOverride ??
-      character?.providerId ??
-      appDefault.provider ??
-      "anthropic")
+      builtInSelection.provider)
 
   /**
    * Record what this conversation runs the agent on.
@@ -596,17 +618,43 @@ export function ModelPicker({ session, disabled, className, compactLabel }: Mode
         return
       }
       // A conversation the paired Host runs takes the pick there, for its
-      // next turn: written here, the Host would never see it and the turn
-      // would run on (or be refused for) the old model.
+      // next turn: wait for Host settlement rather than treating enqueue as
+      // completion so a rejected pick reverts cleanly and the next send never
+      // reads a stale local mirror.
       const routed = await enqueueHostStateIntentIfAvailable({
         sessionId: session.id,
         action: { kind: "session.model", provider: providerId, model: modelId },
       })
       if (routed) {
-        if (selectionSaveRef.current === save) setSelectionPersisted(true)
+        if (typeof awaitHostStateIntentSettlement === "function") {
+          const settlement = await awaitHostStateIntentSettlement(routed.id, {
+            timeoutMs: HOST_MODEL_SETTLEMENT_WAIT_MS,
+          })
+          if (settlement.outcome === "rejected") {
+            throw new Error(settlement.code)
+          }
+          if (settlement.outcome === "pending") {
+            if (selectionSaveRef.current === save) {
+              setHostPendingSource(session)
+              setHostModelPending(true)
+            }
+            return
+          }
+        }
+        if (selectionSaveRef.current === save) {
+          setHostModelPending(false)
+          setSelectionPersisted(true)
+        }
         return
       }
-      await updateSession(session.id, { model: modelId, providerOverride: providerId })
+      const prevFamily = subscriptionAccountProviderFor(prevProvider)
+      const nextFamily = subscriptionAccountProviderFor(providerId)
+      const clearStaleAccount = Boolean(session.accountId && prevFamily !== nextFamily)
+      await updateSession(session.id, {
+        model: modelId,
+        providerOverride: providerId,
+        ...(clearStaleAccount ? { accountId: undefined } : {}),
+      })
       if (selectionSaveRef.current === save) setSelectionPersisted(true)
       if (!agentHostAvailable(resolveAgentExecutionEnvironment())) return
       if (providerId === prevProvider) {
@@ -623,6 +671,11 @@ export function ModelPicker({ session, disabled, className, compactLabel }: Mode
         }
       } else {
         await resetBuiltInRuntime(session.id)
+        if (selectionSaveRef.current === save && session.sdkSessionId) {
+          toast.info?.(
+            t("providerSwitchedContextNotice", { provider: getProviderDisplayName(providerId) })
+          )
+        }
       }
     })
   }
@@ -638,6 +691,7 @@ export function ModelPicker({ session, disabled, className, compactLabel }: Mode
 
   const saveBuiltInSelection = (operation: () => Promise<void>): Promise<void> => {
     setSelectionPersisted(false)
+    setHostModelPending(false)
     const save = persistModelSelection(session?.id ?? null, operation)
     selectionSaveRef.current = save
     void save.then(
@@ -654,6 +708,7 @@ export function ModelPicker({ session, disabled, className, compactLabel }: Mode
         if (selectionSaveRef.current !== save) return
         selectionSaveRef.current = null
         setSelectionPersisted(false)
+        setHostModelPending(false)
         setAutoEnablePending(false)
         setOptimisticModel(null)
         setOptimisticProvider(null)
@@ -709,6 +764,50 @@ export function ModelPicker({ session, disabled, className, compactLabel }: Mode
     })
   }
 
+  const inheritedSelection = resolveEffectiveBuiltInModelSelection({
+    session: null,
+    character,
+    appSettings: { defaultModel, defaultProvider, autoRouting },
+  })
+  const inheritedModelLabel = inheritedSelection.autoRequested
+    ? t("autoModel")
+    : (inheritedSelection.model ?? ANTHROPIC_DEFAULT_MODEL)
+  const canResetToInherited = Boolean(
+    session?.id &&
+    !externalLane &&
+    !memberLane &&
+    !isExternalAgentProviderId(session.providerOverride) &&
+    (session.model !== undefined || session.providerOverride !== undefined)
+  )
+  const handleResetToInherited = () => {
+    if (!session?.id) return
+    const prevProvider = activeProvider
+    const targetProvider = inheritedSelection.provider
+    setAutoEnablePending(false)
+    setOptimisticModel(null)
+    setOptimisticProvider(null)
+    const save: Promise<void> = saveBuiltInSelection(async () => {
+      const prevFamily = subscriptionAccountProviderFor(prevProvider)
+      const nextFamily = subscriptionAccountProviderFor(targetProvider)
+      const clearStaleAccount = Boolean(session.accountId && prevFamily !== nextFamily)
+      await updateSession(session.id, {
+        model: undefined,
+        providerOverride: undefined,
+        ...(clearStaleAccount ? { accountId: undefined } : {}),
+      })
+      if (selectionSaveRef.current === save) {
+        setSelectionPersisted(true)
+        toast.success?.(t("resetToInheritedDone"))
+      }
+      if (
+        agentHostAvailable(resolveAgentExecutionEnvironment()) &&
+        prevProvider !== targetProvider
+      ) {
+        await resetBuiltInRuntime(session.id)
+      }
+    })
+  }
+
   // Only where asking again can learn something: a paired Host's lane gets its
   // list with a turn, and a button that does nothing there is a dead control.
   const refreshAgentModelsButton = agentModels.canRefresh ? (
@@ -741,6 +840,8 @@ export function ModelPicker({ session, disabled, className, compactLabel }: Mode
       provider={activeProvider}
       onSelect={handleSelect}
       onSelectAuto={externalLane || memberLane ? undefined : handleSelectAuto}
+      onResetToInherited={canResetToInherited ? handleResetToInherited : undefined}
+      inheritedModelLabel={canResetToInherited ? inheritedModelLabel : undefined}
       hideProviderGroups={externalLane || memberLane}
       triggerLabel={externalLane ? agentTriggerLabel : undefined}
       triggerIcon={
@@ -764,6 +865,8 @@ export function ModelPicker({ session, disabled, className, compactLabel }: Mode
           </span>
         ) : memberServed?.length === 0 ? (
           <span aria-live="polite">{t("memberNoModels")}</span>
+        ) : hostModelPending ? (
+          <span aria-live="polite">{t("hostModelPendingNotice")}</span>
         ) : null
       }
       // The agent opens its session on the first turn, and nothing in any store
@@ -779,6 +882,7 @@ export function ModelPicker({ session, disabled, className, compactLabel }: Mode
           : undefined
       }
       autoEnabled={autoEnabled}
+      onConfigureProvider={onConfigureProvider}
       disabled={disabled}
       className={className}
       compactLabel={compactLabel}

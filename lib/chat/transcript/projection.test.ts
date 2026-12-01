@@ -618,4 +618,48 @@ describe("a completed turn's activity summary (protocol 2, D12)", () => {
       TRANSCRIPT_ACTIVITY_BYTE_LIMIT
     )
   })
+
+  it("hides unselected cross-turn edit branches and their branchOwnerId follow-ups (F18)", () => {
+    const items = projectTranscriptTimeline({
+      sessionId: "session-1",
+      revision: 3,
+      activeBranchByGroup: { "edit::u1": "u1-edit" },
+      messages: [
+        message("u1", "user", [{ type: "text", text: "old question" }], {
+          createdAt: 10,
+          metadata: { branchGroupId: "edit::u1", branchIndex: 0 } as never,
+        }),
+        message("a1", "assistant", [{ type: "text", text: "old answer" }], {
+          createdAt: 20,
+          metadata: { branchOwnerId: "u1" } as never,
+        }),
+        message("u2", "user", [{ type: "text", text: "old followup" }], {
+          createdAt: 30,
+          metadata: { branchOwnerId: "u1" } as never,
+        }),
+        message("a2", "assistant", [{ type: "text", text: "old followup reply" }], {
+          createdAt: 40,
+          metadata: { branchOwnerId: "u1" } as never,
+        }),
+        message("u1-edit", "user", [{ type: "text", text: "edited question" }], {
+          createdAt: 50,
+          metadata: { branchGroupId: "edit::u1", branchIndex: 1 } as never,
+        }),
+        message("a1-edit", "assistant", [{ type: "text", text: "new answer" }], {
+          createdAt: 60,
+          metadata: { branchOwnerId: "u1-edit" } as never,
+        }),
+      ],
+    })
+    expect(items).toHaveLength(1)
+    const only = items[0]!
+    expect(only.kind).toBe("completed-turn")
+    if (only.kind === "completed-turn") {
+      expect(only.userMessages.map((m) => m.text)).toEqual(["edited question"])
+      expect(only.finalResponse?.text).toBe("new answer")
+      expect(only.branchSummary?.groups).toEqual([
+        { groupId: "edit::u1", selectedMessageId: "u1-edit", messageIds: ["u1", "u1-edit"] },
+      ])
+    }
+  })
 })

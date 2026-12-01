@@ -1,6 +1,9 @@
 "use client"
 
-import { runtimeFeaturePolicyKey } from "@cognia/agent-contracts/session-operations"
+import {
+  runtimeFeaturePolicyKey,
+  runtimeSurfaceDigest,
+} from "@cognia/agent-contracts/session-operations"
 import { getGoalRuntime } from "@/lib/goal/runtime"
 import { getLoopRuntime } from "@/lib/loop/runtime"
 import type { AgentPlan } from "@/types/agent/plan"
@@ -56,6 +59,7 @@ import {
 import type { RuntimeSessionStatus } from "@cognia/agent-config-types"
 import { renderBranchSeed } from "@/lib/chat/branch-session"
 import { isExternalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
+import { estimateCJKTokenCount } from "@cognia/rag/cjk-tokenizer"
 import { preparePersonalHistory } from "@/lib/execution/personal-visibility"
 import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
 import {
@@ -328,7 +332,8 @@ export async function prepareTranscriptRuntimeSend(
       (personalHistory.withheldMessageIds.length === 0 ||
         runtime.personalVisibilityDigest === personalHistory.visibilityDigest) &&
       runtime.active === false &&
-      runtime.featurePolicyKey === runtimeFeaturePolicyKey(options)
+      runtime.featurePolicyKey === runtimeFeaturePolicyKey(options) &&
+      runtime.surfaceDigest === runtimeSurfaceDigest(options)
     ) {
       return {
         ...options,
@@ -406,7 +411,7 @@ export interface ChatTurnSkillIdentity {
  */
 export interface TurnSendOverrides {
   /** The lane the turn runs on, instead of the one the session names. */
-  runtimeRef: AgentRuntimeRef
+  runtimeRef?: AgentRuntimeRef
   /**
    * Answer as this character — a Squad member's persona, synthesized by
    * `teammateToCharacter`. It replaces the session's own character, and its
@@ -420,6 +425,8 @@ export interface TurnSendOverrides {
    * agent-mode model can shadow it either.
    */
   clearSessionModel?: boolean
+  /** One-off provider/model override for this turn only (never persisted). */
+  modelOverride?: { providerId?: string; modelId: string }
 }
 
 export function buildWorkingSetPostCompaction(
@@ -590,15 +597,24 @@ export async function buildSendOptions(
       ? ((await resolveCharacterById(session.characterId).catch(() => undefined)) ?? null)
       : null)
   // The session as THIS turn sees it. A persona turn drops the session's own
-  // system prompt (it outranks the character's in `resolveSendOptions`), and a
-  // member with its own model drops the session's model and provider pick.
+  // system prompt (it outranks the character's in `resolveSendOptions`), a
+  // member with its own model drops the session's model and provider pick, and
+  // a one-off retry modelOverride swaps only this turn's model/provider.
   // A copy: the row itself is never touched.
   const turnSession: ChatSession | null | undefined =
-    session && overrides?.character
+    session && (overrides?.character || overrides?.modelOverride)
       ? {
           ...session,
-          systemPrompt: undefined,
+          ...(overrides.character ? { systemPrompt: undefined } : {}),
           ...(overrides.clearSessionModel ? { model: undefined, providerOverride: undefined } : {}),
+          ...(overrides.modelOverride
+            ? {
+                model: overrides.modelOverride.modelId,
+                ...(overrides.modelOverride.providerId !== undefined
+                  ? { providerOverride: overrides.modelOverride.providerId }
+                  : {}),
+              }
+            : {}),
         }
       : session
 
@@ -798,6 +814,35 @@ export async function buildSendOptions(
       }
     }
   }
+  // External runtimes that cannot mount `RendererToolHost` (Host-routed lanes
+  // or external agents without native/equivalent MCP support) cannot call
+  // `load_skill` / `load_skill_resource`; degrade to bounded `"full"` rendering
+  // so no dangling progressive-loader catalog is injected.
+  let skillRenderMode: "hybrid" | "full" = "hybrid"
+  if (runtimeRef.kind === "host") {
+    skillRenderMode = "full"
+  } else if (runtimeRef.kind === "external") {
+    try {
+      const [{ getExternalAgentManager }, { buildDeclaredCapabilityProfile }] = await Promise.all([
+        import("@/lib/ai/agent/external/manager"),
+        import("@/lib/ai/agent/external/capability/capability-profile"),
+      ])
+      const manager = getExternalAgentManager()
+      const agentConfig = manager.getAgent(runtimeRef.agentId)?.config
+      const profile =
+        manager.getAgentCapabilityProfile(runtimeRef.agentId, session?.id) ??
+        (agentConfig
+          ? buildDeclaredCapabilityProfile({ protocol: agentConfig.protocol })
+          : undefined)
+      const mcpLevel = profile?.effective.mcp.level
+      if (mcpLevel !== "native" && mcpLevel !== "equivalent") {
+        skillRenderMode = "full"
+      }
+    } catch {
+      // Best-effort: if the external manager isn't loaded yet, keep hybrid.
+    }
+  }
+
   return resolveSendOptions({
     // Only a turn typed in this chat pane can answer a built-in skill's
     // approval dialog; see `dispatch.interactive`.
@@ -839,13 +884,25 @@ export async function buildSendOptions(
     // Router + Fusion must see it to refuse or skip a text-only cascade/panel.
     routingContextHint:
       userMessage || routingHints?.attachmentKinds?.length
-        ? {
-            ...(userMessage ? { promptText: userMessage } : {}),
-            ...(routingHints?.attachmentKinds?.length
-              ? { attachmentKinds: routingHints.attachmentKinds }
-              : {}),
-            messageCount: sessionMessages.length,
-          }
+        ? (() => {
+            const historyText = sessionMessages
+              .flatMap((message) =>
+                (message.parts ?? []).flatMap((part) =>
+                  part.type === "text" && typeof part.text === "string" ? [part.text] : []
+                )
+              )
+              .join("\n")
+            const estimatedHistoryTokens =
+              historyText.length > 0 ? estimateCJKTokenCount(historyText) : 0
+            return {
+              ...(userMessage ? { promptText: userMessage } : {}),
+              ...(routingHints?.attachmentKinds?.length
+                ? { attachmentKinds: routingHints.attachmentKinds }
+                : {}),
+              messageCount: sessionMessages.length,
+              ...(estimatedHistoryTokens > 0 ? { estimatedHistoryTokens } : {}),
+            }
+          })()
         : undefined,
     routingSurface: "chat",
     // Router + Fusion chat runs are ledgered in this desktop window's fusion
@@ -863,7 +920,7 @@ export async function buildSendOptions(
       onboardingRequest && onboardingRequest.state !== "succeeded"
         ? [onboardingRequest.skillId]
         : undefined,
-    skillRenderMode: "hybrid",
+    skillRenderMode,
     activeGoal,
     activePlan,
     activeLoop,

@@ -65,6 +65,7 @@ import {
   acquireHostStateLease,
   commitHostStateAction,
   commitHostStateRuntimeProjection,
+  compactSessionIndexSummaries,
   drainHostStateAsideContextRetirement,
   getHostStateAction,
   getHostStateMeta,
@@ -76,6 +77,8 @@ import {
   markHostStateBroadcast,
   markHostStateDispatch,
   markHostStateSummary,
+  pruneSettledHostStateActions,
+  refreshHostStateFromRemoteSessions,
   renewHostStateLease,
   ownedSessionSeed,
   validateHostStateBusinessAction,
@@ -83,6 +86,7 @@ import {
   type HostStateRuntimeTurnMemory,
   type HostStateRuntimeTurnMemoryChange,
 } from "./host-state-store"
+import { subscribeRemoteChanges } from "@/lib/account-sync/data/remote-changes"
 import { markSessionDirty } from "@/lib/chat/search/indexer"
 import { SessionHandoffLockedError } from "@/lib/chat/session-write-guard"
 import { pickReferenceMetadata } from "@/lib/chat/mentions/read"
@@ -1784,8 +1788,10 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
     ((observer: HostTurnObserver) => startHostTurnInFlightReporter({ observer }))
   let generation: number | null = null
   let heartbeat: ReturnType<typeof setInterval> | null = null
+  let heartbeatTicks = 0
   /** Stops the in-flight reporter this service started (ADR-0259 §7). */
   let stopInFlightReporter: (() => void) | null = null
+  let stopRemoteSyncListener: (() => void) | null = null
   let recovery: HostStateRecoveryStatus = "recovering"
   /** Actions whose dispatch is running now, so a sweep never sends one twice. */
   const inFlight = new Set<string>()
@@ -1835,18 +1841,33 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
       // the lease lives, and a lease that lapses mid-recovery hands the Host to
       // another owner while this one is still dispatching.
       if (startOptions.heartbeat !== false && !heartbeat) {
+        heartbeatTicks = 0
         heartbeat = setInterval(() => {
           if (generation === null) return
+          heartbeatTicks += 1
           void renewHostStateLease({
             ownerId: options.ownerId,
             hostGeneration: generation,
             now: now(),
           })
             .then(() => {
-              if (recovery !== "recovering") void sweepDue()
+              if (recovery !== "recovering") {
+                void sweepDue()
+                if (heartbeatTicks % 60 === 0) {
+                  void pruneSettledHostStateActions({ now: now() }).catch(() => undefined)
+                }
+              }
             })
             .catch(() => undefined)
         }, HOST_STATE_LEASE_HEARTBEAT_MS)
+      }
+      if (!stopRemoteSyncListener) {
+        stopRemoteSyncListener = subscribeRemoteChanges((tables) => {
+          if (generation === null) return
+          if (tables.has("sessions")) {
+            void refreshHostStateFromRemoteSessions(now()).catch(() => undefined)
+          }
+        })
       }
       // A turn that never settles is never reported; what the brain holds in
       // flight is, every few seconds, for as long as this service runs.
@@ -1862,6 +1883,7 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
           // the dead owner's turn and marked lost the moment it started.
           const unsettled = await settleOrphanedTurns()
           const redriven = await redrive(await listPendingHostStateActions(), { startup: true })
+          void pruneSettledHostStateActions({ now: now() }).catch(() => undefined)
           recovery = unsettled.failed + redriven.failedRows > 0 ? "degraded" : "ready"
           // After the ledger, so a retried turn is never read back as a
           // stranded action; in the background, so no device read waits on an
@@ -1892,6 +1914,8 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
       heartbeat = null
       stopInFlightReporter?.()
       stopInFlightReporter = null
+      stopRemoteSyncListener?.()
+      stopRemoteSyncListener = null
       generation = null
       recovery = "recovering"
     },
@@ -1899,8 +1923,41 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
     async snapshot(request) {
       assertClosedSnapshotRequest(request)
       assertRequestScope(request.accountId, request.runtimeTargetId)
-      const snapshot = await getHostStateSnapshot(request.channel)
-      const bytes = new TextEncoder().encode(canonicalHostStateJson(snapshot)).byteLength
+      let snapshot = await getHostStateSnapshot(request.channel)
+      const encoder = new TextEncoder()
+      let bytes = encoder.encode(canonicalHostStateJson(snapshot)).byteLength
+      if (bytes > maxSnapshotBytes && snapshot.state.kind === "session-index") {
+        // Bound tombstoned summaries first so accumulated deleted sessions
+        // never push `session-index` past the 512 KiB snapshot ceiling.
+        let sessionState = snapshot.state
+        for (const maxTombstones of [256, 64, 0]) {
+          const compactedSessions = compactSessionIndexSummaries(
+            sessionState.sessions,
+            now(),
+            maxTombstones
+          )
+          sessionState = { ...sessionState, sessions: compactedSessions }
+          const nextSnapshot: HostStateSnapshot = {
+            ...snapshot,
+            state: sessionState,
+            digest: hostStateDigest(sessionState),
+          }
+          const nextBytes = encoder.encode(canonicalHostStateJson(nextSnapshot)).byteLength
+          snapshot = nextSnapshot
+          bytes = nextBytes
+          if (bytes <= maxSnapshotBytes) break
+        }
+        if (bytes > maxSnapshotBytes) {
+          const trimmedSessions = sessionState.sessions.map((summary) =>
+            summary.title && summary.title.length > 96
+              ? { ...summary, title: summary.title.slice(0, 96) }
+              : summary
+          )
+          sessionState = { ...sessionState, sessions: trimmedSessions }
+          snapshot = { ...snapshot, state: sessionState, digest: hostStateDigest(sessionState) }
+          bytes = encoder.encode(canonicalHostStateJson(snapshot)).byteLength
+        }
+      }
       if (bytes > maxSnapshotBytes) throw new Error("host_state_snapshot_too_large")
       return snapshot
     },

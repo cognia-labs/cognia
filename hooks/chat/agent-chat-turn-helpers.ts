@@ -726,6 +726,12 @@ export interface AgentChatSendCallOptions {
   /** Explicit user choice after a failed interactive setup. Scheduled
    * runs never expose or honor this bypass. */
   bypassEnvironmentSetup?: boolean
+  /**
+   * One-off provider/model override for this turn only (e.g. "Retry with
+   * original model" or "Retry with model…"). Never mutates the session row
+   * or app default.
+   */
+  modelOverride?: { providerId?: string; modelId: string }
   /** Stamp the optimistic USER message into a branch group.
    *
    *  Set by `editAndResend`, which keeps the original question as a

@@ -20,6 +20,7 @@ import {
   countMessages,
   persistMessages,
   persistStreamingMessages,
+  repairEndedTurnToolParts,
   replaceSessionTranscript,
   setMessageReaction,
   stampSessionLastMessage,
@@ -2439,5 +2440,58 @@ it("scrubs deleted memory citation titles and excerpts from stored assistant sou
         origin: "cognia-web",
       },
     ],
+  })
+})
+
+describe("repairEndedTurnToolParts (F32)", () => {
+  it("never overwrites a concurrently settled tool result and never resurrects a deleted message", async () => {
+    const db = getDb()
+    await putSession("s-f32")
+    await db.messages.bulkPut([
+      {
+        id: "u1",
+        sessionId: "s-f32",
+        role: "user",
+        parts: [{ type: "text", text: "first" }],
+        createdAt: 1,
+      },
+      {
+        id: "a1",
+        sessionId: "s-f32",
+        role: "assistant",
+        parts: [{ type: "tool-Bash", toolCallId: "t1", state: "input-available", input: {} }],
+        createdAt: 2,
+      },
+      {
+        id: "a-del",
+        sessionId: "s-f32",
+        role: "assistant",
+        parts: [{ type: "tool-Bash", toolCallId: "t2", state: "input-available", input: {} }],
+        createdAt: 3,
+      },
+      {
+        id: "u2",
+        sessionId: "s-f32",
+        role: "user",
+        parts: [{ type: "text", text: "second" }],
+        createdAt: 4,
+      },
+    ] as never[])
+
+    // Simulate concurrent completion of a1's tool call and deletion of a-del before repair runs.
+    await db.messages.update("a1", {
+      parts: [
+        { type: "tool-Bash", toolCallId: "t1", state: "output-available", input: {}, output: "ok" },
+      ],
+    } as never)
+    await db.messages.delete("a-del")
+
+    const repairedCount = await repairEndedTurnToolParts("s-f32", ["a1", "a-del"])
+    expect(repairedCount).toBe(0)
+    expect((await db.messages.get("a1"))?.parts[0]).toMatchObject({
+      state: "output-available",
+      output: "ok",
+    })
+    expect(await db.messages.get("a-del")).toBeUndefined()
   })
 })

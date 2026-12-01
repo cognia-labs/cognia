@@ -49,7 +49,9 @@ export interface CompanionTranscriptMessagesProps {
   directCharacter?: Character | null
   projectRoot?: string | null
   onCopy: () => void
-  onRegenerate?: () => void | Promise<void>
+  onRegenerate?: (
+    options?: import("@/hooks/chat/agent-chat-edit-regenerate").RegenerateOptions
+  ) => void | Promise<void>
   onEditResend?: (messageId: string, newText: string) => void | Promise<void>
   onRewindFiles?: (
     sessionId: string,
@@ -148,6 +150,7 @@ export function CompanionTranscriptMessages({
           }}
           onCollapse={transcript.collapseTurn}
           onLoadOlder={() => void transcript.loadOlder()}
+          onLocateMessage={transcript.locateMessage}
           onRetry={() => void transcript.retry()}
           hasMore={transcript.snapshot.hasMore}
           loading={transcript.snapshot.loading}
