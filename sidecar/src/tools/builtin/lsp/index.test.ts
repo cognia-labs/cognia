@@ -155,3 +155,31 @@ test("formatSymbols renders an indented tree", () => {
   assert.equal(out, "class Foo (L1)\n  method bar (L2)")
   assert.equal(formatSymbols([]), "No symbols.")
 })
+
+test("formatSymbols preserves start-end ranges and distinct selectionRange lines", () => {
+  const out = formatSymbols([
+    {
+      name: "Widget",
+      kind: 5,
+      range: { start: { line: 9, character: 0 }, end: { line: 49, character: 1 } },
+      selectionRange: { start: { line: 11, character: 6 }, end: { line: 11, character: 12 } },
+      children: [
+        {
+          name: "render",
+          kind: 6,
+          range: { start: { line: 14, character: 2 }, end: { line: 28, character: 3 } },
+          selectionRange: { start: { line: 14, character: 2 }, end: { line: 14, character: 8 } },
+        },
+      ],
+    },
+  ])
+  assert.equal(out, "class Widget (L10-L50 @L12)\n  method render (L15-L29)")
+})
+
+test("formatLocations preserves end line and column for multi-line target ranges", () => {
+  const out = formatLocations({
+    targetUri: "file:///proj/big.ts",
+    targetRange: { start: { line: 19, character: 0 }, end: { line: 44, character: 1 } },
+  })
+  assert.match(out, /big\.ts:20:1-45:2$/)
+})

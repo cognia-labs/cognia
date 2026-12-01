@@ -25,6 +25,7 @@ interface LspPosition {
 
 interface LspRange {
   start?: LspPosition
+  end?: LspPosition
 }
 
 /** A Location or a LocationLink: `uri`/`range`, or `targetUri`/`targetRange`. */
@@ -41,6 +42,7 @@ interface LspSymbolLike {
   name: string
   kind: number
   range?: LspRange
+  selectionRange?: LspRange
   location?: { range?: LspRange }
   children?: LspSymbolLike[]
 }
@@ -58,11 +60,16 @@ export function formatLocations(result: unknown): string {
     const range = loc.range ?? loc.targetRange ?? loc.targetSelectionRange
     const line = (range?.start?.line ?? 0) + 1
     const col = (range?.start?.character ?? 0) + 1
+    const endLine = range?.end?.line !== undefined ? range.end.line + 1 : undefined
+    const endCol = range?.end?.character !== undefined ? range.end.character + 1 : undefined
     let display = uri
     try {
       if (typeof uri === "string" && uri.startsWith("file:")) display = fileURLToPath(uri)
     } catch {
       /* keep raw uri */
+    }
+    if (endLine !== undefined && endLine > line) {
+      return `${display}:${line}:${col}-${endLine}:${endCol ?? 1}`
     }
     return `${display}:${line}:${col}`
   })
@@ -98,8 +105,15 @@ export function formatSymbols(result: unknown): string {
   const walk = (nodes: LspSymbolLike[], depth: number) => {
     for (const n of nodes) {
       const kind = SYMBOL_KIND[n.kind] ?? "symbol"
-      const line = (n.range?.start?.line ?? n.location?.range?.start?.line ?? 0) + 1
-      out.push(`${"  ".repeat(depth)}${kind} ${n.name} (L${line})`)
+      const range = n.range ?? n.location?.range
+      const startLine = (range?.start?.line ?? 0) + 1
+      const endLine = range?.end?.line !== undefined ? range.end.line + 1 : undefined
+      const span =
+        endLine !== undefined && endLine > startLine ? `L${startLine}-L${endLine}` : `L${startLine}`
+      const selLine =
+        n.selectionRange?.start?.line !== undefined ? n.selectionRange.start.line + 1 : undefined
+      const selection = selLine !== undefined && selLine !== startLine ? ` @L${selLine}` : ""
+      out.push(`${"  ".repeat(depth)}${kind} ${n.name} (${span}${selection})`)
       if (Array.isArray(n.children)) walk(n.children, depth + 1)
     }
   }
