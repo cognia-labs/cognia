@@ -30,11 +30,13 @@
 //! named version with `Range` support and `x-cognia-sha256` /
 //! `x-cognia-byte-length`, so a client can resume and verify.
 
+use std::collections::HashMap;
+
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use cognia_tenant_auth::membership::{resolve_workspace_access, EffectiveWorkspaceAccess};
 use cognia_tenant_auth::WorkspaceCapability;
@@ -49,12 +51,19 @@ use crate::object_layer::{
 };
 use crate::store::StoreError;
 use crate::team_files::{
-    generate_token, is_token, new_id, normalize_path, normalize_prefix, token_hash, ListCursor,
-    PathError, PinHolderKind, Precondition, Retention, TeamFileEntry, TeamFileSettingsRow,
-    TeamFileToken, TeamFileVersion, TeamFileView, TokenScope, UploadMethod, DEFAULT_LIST_LIMIT,
-    DEFAULT_MAX_QUOTA_BYTES, DEFAULT_PIN_TTL_MS, DEFAULT_QUOTA_BYTES, DEFAULT_TOKEN_TTL_MS,
-    MAX_LIST_LIMIT, MAX_PIN_TTL_MS, MAX_SOURCE_ID_CHARS, MAX_TOKEN_NAME_CHARS, MAX_TOKEN_TTL_MS,
-    MIN_PIN_TTL_MS, MIN_TOKEN_TTL_MS,
+    ancestor_keys, generate_token, is_token, new_id, normalize_path, normalize_prefix, token_hash,
+    AccessRequestStatus, ListCursor, PathError, PinHolderKind, Precondition, Retention,
+    TeamFileAccessLevel, TeamFileAccessRequest, TeamFileActorContext, TeamFileEntry,
+    TeamFileFolder, TeamFileGrant, TeamFileGrantPermission, TeamFileResourceKind,
+    TeamFileSearchPage, TeamFileSettingsRow, TeamFileSharedPage, TeamFileToken, TeamFileVersion,
+    TeamFileView, TokenScope, UploadMethod, DEFAULT_LIST_LIMIT, DEFAULT_MAX_QUOTA_BYTES,
+    DEFAULT_PIN_TTL_MS, DEFAULT_QUOTA_BYTES, DEFAULT_TOKEN_TTL_MS, MAX_LIST_LIMIT, MAX_PIN_TTL_MS,
+    MAX_SOURCE_ID_CHARS, MAX_TOKEN_NAME_CHARS, MAX_TOKEN_TTL_MS, MIN_PIN_TTL_MS, MIN_TOKEN_TTL_MS,
+};
+use crate::team_files_acl::{
+    CreateAccessRequest, CreateFolder, FolderPurged, FolderRestored, PurgeFolder, RestoreFolder,
+    ReviewAccessRequest, ReviewedAccessRequest, SearchOrgQuery, SearchWorkspaceQuery,
+    TrashFolderById, UpdateFolder, UpsertGrant,
 };
 use crate::team_files_store::{
     AuditContext, CommitAuth, CommitUpload, FolderTrashed, ListQuery, MoveEntry, MoveFolder,
@@ -122,7 +131,17 @@ pub fn routes() -> Router<AppState> {
     let at = |suffix: &str| format!("{BASE}{suffix}");
     Router::new()
         .route("/v1/orgs/{org_id}/team-files/token", get(token_self))
+        .route("/v1/orgs/{org_id}/team-files/search", get(search_org))
+        .route(
+            "/v1/orgs/{org_id}/team-files/shared-with-me",
+            get(shared_with_me),
+        )
+        .route(
+            "/v1/orgs/{org_id}/team-files/recipients",
+            get(list_recipients),
+        )
         .route(&at(""), get(list))
+        .route(&at("/search"), get(search_workspace))
         .route(&at("/lookup"), get(lookup))
         .route(&at("/content"), get(download_by_path))
         .route(&at("/entries/{entry_id}"), get(get_entry).delete(purge))
@@ -135,8 +154,31 @@ pub fn routes() -> Router<AppState> {
             &at("/entries/{entry_id}/versions/{version_id}/promote"),
             post(promote),
         )
+        .route(&at("/folders"), post(create_folder))
+        .route(
+            &at("/folders/{folder_id}"),
+            get(get_folder).patch(update_folder).delete(purge_folder),
+        )
+        .route(
+            &at("/folders/{folder_id}/trash"),
+            post(trash_folder_by_id),
+        )
+        .route(
+            &at("/folders/{folder_id}/restore"),
+            post(restore_folder),
+        )
         .route(&at("/folders/move"), post(move_folder))
         .route(&at("/folders/trash"), post(trash_folder))
+        .route(&at("/grants"), get(list_grants).post(upsert_grant))
+        .route(&at("/grants/{grant_id}"), delete(revoke_grant))
+        .route(
+            &at("/access-requests"),
+            get(list_access_requests).post(create_access_request),
+        )
+        .route(
+            &at("/access-requests/{request_id}/review"),
+            post(review_access_request),
+        )
         .route(&at("/uploads"), post(reserve))
         .route(
             &at("/uploads/{upload_id}"),
@@ -168,6 +210,11 @@ pub fn routes() -> Router<AppState> {
 pub(crate) enum TeamFailure {
     Unauthorized,
     Forbidden(Option<&'static str>),
+    ResourceDenied {
+        reason: &'static str,
+        resource_kind: TeamFileResourceKind,
+        resource_id: String,
+    },
     Hidden,
     BadRequest(String),
     TooLarge(i64),
@@ -218,6 +265,20 @@ impl IntoResponse for TeamFailure {
             Self::Forbidden(reason) => (
                 StatusCode::FORBIDDEN,
                 serde_json::json!({"error": "forbidden", "reason": reason}),
+            ),
+            Self::ResourceDenied {
+                reason,
+                resource_kind,
+                resource_id,
+            } => (
+                StatusCode::FORBIDDEN,
+                serde_json::json!({
+                    "error": "forbidden",
+                    "reason": reason,
+                    "resourceKind": resource_kind.as_str(),
+                    "resourceId": resource_id,
+                    "canRequestAccess": true,
+                }),
             ),
             Self::Hidden | Self::Store(StoreError::NotFound) => (
                 StatusCode::NOT_FOUND,
@@ -327,16 +388,6 @@ impl Principal {
     fn allows(&self, required: WorkspaceCapability) -> bool {
         self.capability.permits(required)
     }
-
-    fn upload_method(&self, declared_agent: bool) -> UploadMethod {
-        if self.token_id.is_some() {
-            UploadMethod::Token
-        } else if declared_agent {
-            UploadMethod::Agent
-        } else {
-            UploadMethod::Person
-        }
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -422,6 +473,347 @@ async fn principal(
     })
 }
 
+#[derive(Debug, Clone)]
+struct ResolvedActor {
+    user_id: String,
+    workspace_capability: Option<WorkspaceCapability>,
+    token_id: Option<String>,
+    token_scope: Option<TokenScope>,
+    grant_id: Option<String>,
+    now: i64,
+}
+
+impl ResolvedActor {
+    fn context(&self) -> TeamFileActorContext {
+        TeamFileActorContext {
+            user_id: self.user_id.clone(),
+            workspace_capability: self.workspace_capability,
+            token_scope: self.token_scope,
+            now: self.now,
+        }
+    }
+
+    fn upload_method(&self, declared_agent: bool) -> UploadMethod {
+        if self.token_id.is_some() {
+            UploadMethod::Token
+        } else if declared_agent {
+            UploadMethod::Agent
+        } else {
+            UploadMethod::Person
+        }
+    }
+
+    fn audit(&self, state: &AppState, headers: &HeaderMap) -> AuditContext {
+        let request_id = headers
+            .get("x-request-id")
+            .and_then(|value| value.to_str().ok())
+            .filter(|value| !value.is_empty())
+            .map_or_else(
+                || format!("req_{}", uuid::Uuid::new_v4().simple()),
+                str::to_owned,
+            );
+        AuditContext {
+            actor_user_id: self.user_id.clone(),
+            request_id,
+            grant_id: self.grant_id.clone(),
+            now: (state.now)(),
+        }
+    }
+
+    fn is_maintainer(&self) -> bool {
+        self.token_id.is_none() && self.workspace_capability == Some(WorkspaceCapability::Manage)
+    }
+
+    fn as_principal_for_log(&self) -> Principal {
+        Principal {
+            user_id: self.user_id.clone(),
+            capability: self.workspace_capability.unwrap_or(WorkspaceCapability::Read),
+            token_id: self.token_id.clone(),
+            access: None,
+            grant_id: self.grant_id.clone(),
+        }
+    }
+}
+
+/// Authenticate a caller for a workspace resource, allowing BOTH workspace
+/// members and org members who may hold an explicit resource grant (F11b).
+async fn resolve_actor(
+    state: &AppState,
+    headers: &HeaderMap,
+    org_id: &str,
+    workspace_id: &str,
+    bearer: Bearer,
+) -> Result<ResolvedActor> {
+    let header = authorization(headers);
+    let secret = bearer_token(header).map_err(|_| TeamFailure::Unauthorized)?;
+    let now = (state.now)();
+    if is_token(secret) {
+        if bearer == Bearer::PersonOnly {
+            return Err(TeamFailure::Forbidden(Some("person_required")));
+        }
+        let token = state
+            .team_file_store
+            .token_by_hash(org_id, &token_hash(secret))
+            .await?
+            .filter(|token| token.workspace_id == workspace_id && token.usable(now))
+            .ok_or(TeamFailure::Unauthorized)?;
+        let standing = state
+            .store
+            .membership(org_id, &token.issued_by_user_id, Some(workspace_id))
+            .await?;
+        let issuer = resolve_workspace_access(standing.org_role, standing.workspace_role);
+        let effective_ws = token
+            .scope
+            .effective(issuer.as_ref())
+            .ok_or(TeamFailure::Unauthorized)?;
+        let _ = effective_ws;
+        if let Err(error) = state
+            .team_file_store
+            .touch_token(org_id, &token.id, now)
+            .await
+        {
+            tracing::warn!(%error, token_id = %token.id, "team files: could not note a token's use");
+        }
+        return Ok(ResolvedActor {
+            user_id: token.issued_by_user_id,
+            workspace_capability: issuer.map(|a| a.capability),
+            token_id: Some(token.id),
+            token_scope: Some(token.scope),
+            grant_id: None,
+            now,
+        });
+    }
+    let claims = verify_grant(&state.signer, header, org_id)
+        .await
+        .map_err(|_| TeamFailure::Unauthorized)?;
+    let standing = state
+        .store
+        .membership(org_id, claims.user_id.as_str(), Some(workspace_id))
+        .await?;
+    let ws_access = resolve_workspace_access(standing.org_role, standing.workspace_role);
+    if ws_access.is_none() && standing.org_role.is_none() {
+        return Err(TeamFailure::Hidden);
+    }
+    Ok(ResolvedActor {
+        user_id: claims.user_id.to_string(),
+        workspace_capability: ws_access.map(|a| a.capability),
+        token_id: None,
+        token_scope: None,
+        grant_id: Some(claims.grant_id.to_string()),
+        now,
+    })
+}
+
+/// Authenticate a person belonging to `org_id` for org-wide Team Files routes
+/// (`search`, `shared-with-me`, `recipients`).
+async fn require_org_person(
+    state: &AppState,
+    headers: &HeaderMap,
+    org_id: &str,
+) -> Result<(String, Option<String>, Option<cognia_tenant_auth::OrgRole>)> {
+    let header = authorization(headers);
+    let secret = bearer_token(header).map_err(|_| TeamFailure::Unauthorized)?;
+    if is_token(secret) {
+        return Err(TeamFailure::Forbidden(Some("person_required")));
+    }
+    let claims = verify_grant(&state.signer, header, org_id)
+        .await
+        .map_err(|_| TeamFailure::Unauthorized)?;
+    let standing = state
+        .store
+        .membership(org_id, claims.user_id.as_str(), None)
+        .await?;
+    if standing.org_role.is_none() && standing.workspace_role.is_none() {
+        // Also allow guests who belong to at least one workspace in the org.
+        let ws = state
+            .store
+            .list_workspace_memberships(org_id, claims.user_id.as_str())
+            .await?;
+        if ws.is_empty() {
+            return Err(TeamFailure::Hidden);
+        }
+    }
+    Ok((
+        claims.user_id.to_string(),
+        Some(claims.grant_id.to_string()),
+        standing.org_role,
+    ))
+}
+
+async fn find_deepest_restricted_folder(
+    state: &AppState,
+    org_id: &str,
+    workspace_id: &str,
+    target_key: &str,
+    include_self: bool,
+) -> Result<Option<TeamFileFolder>> {
+    let mut keys = ancestor_keys(target_key);
+    if include_self && !target_key.is_empty() {
+        keys.push(target_key.to_owned());
+    }
+    for key in keys.into_iter().rev() {
+        if let Some(folder) = state
+            .team_file_store
+            .folder_at(org_id, workspace_id, &key)
+            .await?
+        {
+            if folder.restricted {
+                return Ok(Some(folder));
+            }
+        }
+    }
+    Ok(None)
+}
+
+async fn deny_access_for_path(
+    state: &AppState,
+    org_id: &str,
+    workspace_id: &str,
+    target_key: &str,
+    include_self_as_folder: bool,
+    actor: &ResolvedActor,
+    got: TeamFileAccessLevel,
+    needed: TeamFileAccessLevel,
+) -> TeamFailure {
+    if actor.workspace_capability.is_none() && got == TeamFileAccessLevel::None {
+        return TeamFailure::Hidden;
+    }
+    if actor.token_scope == Some(TokenScope::Read) && needed.can_write() {
+        return TeamFailure::Forbidden(Some("token_scope"));
+    }
+    if let Ok(Some(restricted)) =
+        find_deepest_restricted_folder(state, org_id, workspace_id, target_key, include_self_as_folder)
+            .await
+    {
+        return TeamFailure::ResourceDenied {
+            reason: "restricted_folder",
+            resource_kind: TeamFileResourceKind::Folder,
+            resource_id: restricted.id,
+        };
+    }
+    TeamFailure::Forbidden(None)
+}
+
+async fn require_path_access(
+    state: &AppState,
+    org_id: &str,
+    workspace_id: &str,
+    target_key: &str,
+    include_self_as_folder: bool,
+    actor: &ResolvedActor,
+    needed: TeamFileAccessLevel,
+) -> Result<TeamFileAccessLevel> {
+    let level = state
+        .team_file_store
+        .effective_access_for_path(
+            org_id,
+            workspace_id,
+            target_key,
+            include_self_as_folder,
+            &actor.context(),
+        )
+        .await?;
+    if level < needed {
+        return Err(deny_access_for_path(
+            state,
+            org_id,
+            workspace_id,
+            target_key,
+            include_self_as_folder,
+            actor,
+            level,
+            needed,
+        )
+        .await);
+    }
+    Ok(level)
+}
+
+async fn require_entry_access(
+    state: &AppState,
+    org_id: &str,
+    workspace_id: &str,
+    entry_id: &str,
+    actor: &ResolvedActor,
+    needed: TeamFileAccessLevel,
+) -> Result<TeamFileAccessLevel> {
+    let Some(level) = state
+        .team_file_store
+        .effective_access_for_entry(org_id, workspace_id, entry_id, &actor.context())
+        .await?
+    else {
+        return Err(TeamFailure::Hidden);
+    };
+    if level < needed {
+        if actor.workspace_capability.is_none() && level == TeamFileAccessLevel::None {
+            return Err(TeamFailure::Hidden);
+        }
+        if actor.token_scope == Some(TokenScope::Read) && needed.can_write() {
+            return Err(TeamFailure::Forbidden(Some("token_scope")));
+        }
+        if let Ok(entry) = state.team_file_store.entry(org_id, workspace_id, entry_id).await {
+            if let Ok(Some(restricted)) =
+                find_deepest_restricted_folder(state, org_id, workspace_id, &entry.path_key, false)
+                    .await
+            {
+                return Err(TeamFailure::ResourceDenied {
+                    reason: "restricted_folder",
+                    resource_kind: TeamFileResourceKind::Folder,
+                    resource_id: restricted.id,
+                });
+            }
+        }
+        if actor.workspace_capability.is_none() {
+            return Err(TeamFailure::ResourceDenied {
+                reason: "access_denied",
+                resource_kind: TeamFileResourceKind::Entry,
+                resource_id: entry_id.to_owned(),
+            });
+        }
+        return Err(TeamFailure::Forbidden(None));
+    }
+    Ok(level)
+}
+
+async fn require_folder_access(
+    state: &AppState,
+    org_id: &str,
+    workspace_id: &str,
+    folder_id: &str,
+    actor: &ResolvedActor,
+    needed: TeamFileAccessLevel,
+) -> Result<TeamFileAccessLevel> {
+    let Some(level) = state
+        .team_file_store
+        .effective_access_for_folder(org_id, workspace_id, folder_id, &actor.context())
+        .await?
+    else {
+        return Err(TeamFailure::Hidden);
+    };
+    if level < needed {
+        if actor.workspace_capability.is_none() && level == TeamFileAccessLevel::None {
+            return Err(TeamFailure::Hidden);
+        }
+        if actor.token_scope == Some(TokenScope::Read) && needed.can_write() {
+            return Err(TeamFailure::Forbidden(Some("token_scope")));
+        }
+        if let Ok(Some(folder)) = state.team_file_store.folder(org_id, workspace_id, folder_id).await {
+            if let Ok(Some(restricted)) =
+                find_deepest_restricted_folder(state, org_id, workspace_id, &folder.path_key, true)
+                    .await
+            {
+                return Err(TeamFailure::ResourceDenied {
+                    reason: "restricted_folder",
+                    resource_kind: TeamFileResourceKind::Folder,
+                    resource_id: restricted.id,
+                });
+            }
+        }
+        return Err(TeamFailure::Forbidden(None));
+    }
+    Ok(level)
+}
+
 /// The org's file-sharing policy, as it governs team files.
 async fn org_policy(state: &AppState, org_id: &str) -> Result<FileSharingSettings> {
     Ok(effective_policy(state.file_sharing_store.as_ref(), org_id)
@@ -501,16 +893,22 @@ async fn list(
     Query(params): Query<ListParams>,
     headers: HeaderMap,
 ) -> Result<Json<crate::team_files::TeamFileListPage>> {
-    let caller = principal(
-        &state,
-        &headers,
-        &org_id,
-        &workspace_id,
-        WorkspaceCapability::Read,
-        Bearer::Either,
-    )
-    .await?;
+    let caller = resolve_actor(&state, &headers, &org_id, &workspace_id, Bearer::Either).await?;
     let prefix = normalize_prefix(params.prefix.as_deref().unwrap_or(""))?;
+    if let Some(pref) = &prefix {
+        require_path_access(
+            &state,
+            &org_id,
+            &workspace_id,
+            &pref.key,
+            true,
+            &caller,
+            TeamFileAccessLevel::Read,
+        )
+        .await?;
+    } else if caller.workspace_capability.is_none() {
+        return Err(TeamFailure::Hidden);
+    }
     let cursor = params
         .cursor
         .as_deref()
@@ -520,6 +918,7 @@ async fn list(
         .limit
         .unwrap_or(DEFAULT_LIST_LIMIT)
         .clamp(1, MAX_LIST_LIMIT);
+    let actor_ctx = caller.context();
     Ok(Json(
         state
             .team_file_store
@@ -531,6 +930,7 @@ async fn list(
                 folders_only: params.folders_only,
                 view: params.view,
                 user_id: caller.user_id,
+                actor: Some(actor_ctx),
                 cursor,
                 since_seq: params.since_seq,
                 limit,
@@ -552,16 +952,18 @@ async fn lookup(
     Query(params): Query<PathParams>,
     headers: HeaderMap,
 ) -> Result<Json<TeamFileEntry>> {
-    principal(
+    let caller = resolve_actor(&state, &headers, &org_id, &workspace_id, Bearer::Either).await?;
+    let path = normalize_path(&params.path)?;
+    require_path_access(
         &state,
-        &headers,
         &org_id,
         &workspace_id,
-        WorkspaceCapability::Read,
-        Bearer::Either,
+        &path.key,
+        false,
+        &caller,
+        TeamFileAccessLevel::Read,
     )
     .await?;
-    let path = normalize_path(&params.path)?;
     Ok(Json(
         state
             .team_file_store
@@ -575,13 +977,14 @@ async fn get_entry(
     Path((org_id, workspace_id, entry_id)): Path<(String, String, String)>,
     headers: HeaderMap,
 ) -> Result<Json<TeamFileEntry>> {
-    principal(
+    let caller = resolve_actor(&state, &headers, &org_id, &workspace_id, Bearer::Either).await?;
+    require_entry_access(
         &state,
-        &headers,
         &org_id,
         &workspace_id,
-        WorkspaceCapability::Read,
-        Bearer::Either,
+        &entry_id,
+        &caller,
+        TeamFileAccessLevel::Read,
     )
     .await?;
     Ok(Json(
@@ -605,13 +1008,14 @@ async fn versions(
     Query(params): Query<VersionsParams>,
     headers: HeaderMap,
 ) -> Result<Json<VersionsPage>> {
-    principal(
+    let caller = resolve_actor(&state, &headers, &org_id, &workspace_id, Bearer::Either).await?;
+    require_entry_access(
         &state,
-        &headers,
         &org_id,
         &workspace_id,
-        WorkspaceCapability::Read,
-        Bearer::Either,
+        &entry_id,
+        &caller,
+        TeamFileAccessLevel::Read,
     )
     .await?;
     let cursor = params
@@ -645,13 +1049,14 @@ async fn download_entry(
     Query(params): Query<VersionParam>,
     headers: HeaderMap,
 ) -> Result<Response> {
-    principal(
+    let caller = resolve_actor(&state, &headers, &org_id, &workspace_id, Bearer::Either).await?;
+    require_entry_access(
         &state,
-        &headers,
         &org_id,
         &workspace_id,
-        WorkspaceCapability::Read,
-        Bearer::Either,
+        &entry_id,
+        &caller,
+        TeamFileAccessLevel::Read,
     )
     .await?;
     let entry = state
@@ -675,16 +1080,18 @@ async fn download_by_path(
     Query(params): Query<PathParams>,
     headers: HeaderMap,
 ) -> Result<Response> {
-    principal(
+    let caller = resolve_actor(&state, &headers, &org_id, &workspace_id, Bearer::Either).await?;
+    let path = normalize_path(&params.path)?;
+    require_path_access(
         &state,
-        &headers,
         &org_id,
         &workspace_id,
-        WorkspaceCapability::Read,
-        Bearer::Either,
+        &path.key,
+        false,
+        &caller,
+        TeamFileAccessLevel::Read,
     )
     .await?;
-    let path = normalize_path(&params.path)?;
     let entry = state
         .team_file_store
         .entry_at(&org_id, &workspace_id, &path.key)
@@ -899,13 +1306,16 @@ async fn reserve(
     headers: HeaderMap,
     Json(body): Json<ReserveBody>,
 ) -> Result<(StatusCode, Json<UploadView>)> {
-    let caller = principal(
+    let caller = resolve_actor(&state, &headers, &org_id, &workspace_id, Bearer::Either).await?;
+    let path = normalize_path(&body.path)?;
+    require_path_access(
         &state,
-        &headers,
         &org_id,
         &workspace_id,
-        WorkspaceCapability::Write,
-        Bearer::Either,
+        &path.key,
+        false,
+        &caller,
+        TeamFileAccessLevel::Write,
     )
     .await?;
     let policy = require_enabled(&state, &org_id).await?;
@@ -918,7 +1328,6 @@ async fn reserve(
     if body.byte_length > cap {
         return Err(TeamFailure::TooLarge(cap));
     }
-    let path = normalize_path(&body.path)?;
     let precondition =
         Precondition::from_fields(body.base_version_id, body.must_not_exist, body.force)
             .map_err(TeamFailure::BadRequest)?;
@@ -1041,7 +1450,7 @@ async fn reserve(
 /// The upload, if this caller started it in this workspace.
 async fn own_upload(
     state: &AppState,
-    caller: &Principal,
+    user_id: &str,
     org_id: &str,
     workspace_id: &str,
     upload_id: &str,
@@ -1050,7 +1459,7 @@ async fn own_upload(
         .team_file_store
         .upload_intent(org_id, upload_id)
         .await?;
-    if intent.workspace_id != workspace_id || intent.created_by_user_id != caller.user_id {
+    if intent.workspace_id != workspace_id || intent.created_by_user_id != user_id {
         return Err(TeamFailure::Hidden);
     }
     let upload = state
@@ -1067,16 +1476,19 @@ async fn get_upload(
     Path((org_id, workspace_id, upload_id)): Path<(String, String, String)>,
     headers: HeaderMap,
 ) -> Result<Json<UploadView>> {
-    let caller = principal(
+    let caller = resolve_actor(&state, &headers, &org_id, &workspace_id, Bearer::Either).await?;
+    let (upload, intent) =
+        own_upload(&state, &caller.user_id, &org_id, &workspace_id, &upload_id).await?;
+    require_path_access(
         &state,
-        &headers,
         &org_id,
         &workspace_id,
-        WorkspaceCapability::Write,
-        Bearer::Either,
+        &intent.path.key,
+        false,
+        &caller,
+        TeamFileAccessLevel::Write,
     )
     .await?;
-    let (upload, intent) = own_upload(&state, &caller, &org_id, &workspace_id, &upload_id).await?;
     let parts = state.objects.records().parts(&org_id, &upload_id).await?;
     Ok(Json(UploadView::new(upload, parts, &intent)))
 }
@@ -1087,13 +1499,17 @@ async fn put_part(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<UploadPart>> {
-    let caller = principal(
+    let caller = resolve_actor(&state, &headers, &org_id, &workspace_id, Bearer::Either).await?;
+    let (_, intent) =
+        own_upload(&state, &caller.user_id, &org_id, &workspace_id, &upload_id).await?;
+    require_path_access(
         &state,
-        &headers,
         &org_id,
         &workspace_id,
-        WorkspaceCapability::Write,
-        Bearer::Either,
+        &intent.path.key,
+        false,
+        &caller,
+        TeamFileAccessLevel::Write,
     )
     .await?;
     require_enabled(&state, &org_id).await?;
@@ -1103,7 +1519,6 @@ async fn put_part(
         .team_file_store
         .check_admission(&org_id, &workspace_id, false)
         .await?;
-    own_upload(&state, &caller, &org_id, &workspace_id, &upload_id).await?;
     let sha256 = headers
         .get("x-cognia-sha256")
         .and_then(|value| value.to_str().ok())
@@ -1142,19 +1557,23 @@ async fn complete_upload(
     headers: HeaderMap,
     body: Option<Json<CompleteBody>>,
 ) -> Result<Json<crate::team_files_store::Committed>> {
-    let caller = principal(
-        &state,
-        &headers,
-        &org_id,
-        &workspace_id,
-        WorkspaceCapability::Write,
-        Bearer::Either,
-    )
-    .await?;
+    let caller = resolve_actor(&state, &headers, &org_id, &workspace_id, Bearer::Either).await?;
     require_enabled(&state, &org_id).await?;
     let Json(body) = body.unwrap_or_default();
-    let (_, intent) = own_upload(&state, &caller, &org_id, &workspace_id, &upload_id).await?;
+    let (_, intent) =
+        own_upload(&state, &caller.user_id, &org_id, &workspace_id, &upload_id).await?;
     let path = body.path.as_deref().map(normalize_path).transpose()?;
+    let effective_path = path.as_ref().unwrap_or(&intent.path);
+    require_path_access(
+        &state,
+        &org_id,
+        &workspace_id,
+        &effective_path.key,
+        false,
+        &caller,
+        TeamFileAccessLevel::Write,
+    )
+    .await?;
     let precondition = if body.base_version_id.is_some() || body.must_not_exist || body.force {
         Some(
             Precondition::from_fields(body.base_version_id, body.must_not_exist, body.force)
@@ -1167,7 +1586,6 @@ async fn complete_upload(
     if intent.committed_version_id.is_none() {
         // A18: reject rollout-killed or paused new-file uploads BEFORE
         // assembling and hashing up to 2 GiB of object bytes.
-        let effective_path = path.as_ref().unwrap_or(&intent.path);
         let new_entry = match state
             .team_file_store
             .entry_at(&org_id, &workspace_id, &effective_path.key)
@@ -1215,7 +1633,7 @@ async fn complete_upload(
             }),
         })
         .await?;
-    note_token_write(&caller, "upload", &committed.entry.id);
+    note_token_write(&caller.as_principal_for_log(), "upload", &committed.entry.id);
     Ok(Json(committed))
 }
 
@@ -1224,16 +1642,8 @@ async fn abort_upload(
     Path((org_id, workspace_id, upload_id)): Path<(String, String, String)>,
     headers: HeaderMap,
 ) -> Result<StatusCode> {
-    let caller = principal(
-        &state,
-        &headers,
-        &org_id,
-        &workspace_id,
-        WorkspaceCapability::Write,
-        Bearer::Either,
-    )
-    .await?;
-    own_upload(&state, &caller, &org_id, &workspace_id, &upload_id).await?;
+    let caller = resolve_actor(&state, &headers, &org_id, &workspace_id, Bearer::Either).await?;
+    own_upload(&state, &caller.user_id, &org_id, &workspace_id, &upload_id).await?;
     state
         .objects
         .abort(&org_id, &upload_id, (state.now)())
@@ -1272,17 +1682,28 @@ async fn move_entry(
     headers: HeaderMap,
     Json(body): Json<MoveBody>,
 ) -> Result<Json<TeamFileEntry>> {
-    let caller = principal(
+    let caller = resolve_actor(&state, &headers, &org_id, &workspace_id, Bearer::Either).await?;
+    require_entry_access(
         &state,
-        &headers,
         &org_id,
         &workspace_id,
-        WorkspaceCapability::Write,
-        Bearer::Either,
+        &entry_id,
+        &caller,
+        TeamFileAccessLevel::Write,
     )
     .await?;
     require_enabled(&state, &org_id).await?;
     let to = normalize_path(&body.path)?;
+    require_path_access(
+        &state,
+        &org_id,
+        &workspace_id,
+        &to.key,
+        false,
+        &caller,
+        TeamFileAccessLevel::Write,
+    )
+    .await?;
     let base = base_revision(body.base_revision, body.force)?;
     let entry = state
         .team_file_store
@@ -1296,7 +1717,7 @@ async fn move_entry(
             now: (state.now)(),
         })
         .await?;
-    note_token_write(&caller, "move", &entry.id);
+    note_token_write(&caller.as_principal_for_log(), "move", &entry.id);
     Ok(Json(entry))
 }
 
@@ -1314,18 +1735,30 @@ async fn move_folder(
     headers: HeaderMap,
     Json(body): Json<MoveFolderBody>,
 ) -> Result<Json<crate::team_files_store::FolderMoved>> {
-    let caller = principal(
-        &state,
-        &headers,
-        &org_id,
-        &workspace_id,
-        WorkspaceCapability::Write,
-        Bearer::Either,
-    )
-    .await?;
+    let caller = resolve_actor(&state, &headers, &org_id, &workspace_id, Bearer::Either).await?;
     require_enabled(&state, &org_id).await?;
     let from = normalize_path(&body.from)?;
     let to = normalize_path(&body.to)?;
+    require_path_access(
+        &state,
+        &org_id,
+        &workspace_id,
+        &from.key,
+        true,
+        &caller,
+        TeamFileAccessLevel::Write,
+    )
+    .await?;
+    require_path_access(
+        &state,
+        &org_id,
+        &workspace_id,
+        &to.key,
+        true,
+        &caller,
+        TeamFileAccessLevel::Write,
+    )
+    .await?;
     let moved = state
         .team_file_store
         .move_folder(MoveFolder {
@@ -1338,7 +1771,7 @@ async fn move_folder(
             now: (state.now)(),
         })
         .await?;
-    note_token_write(&caller, "move_folder", &from.path);
+    note_token_write(&caller.as_principal_for_log(), "move_folder", &from.path);
     Ok(Json(moved))
 }
 
@@ -1356,13 +1789,14 @@ async fn trash_entry(
     headers: HeaderMap,
     Json(body): Json<TrashBody>,
 ) -> Result<Json<TeamFileEntry>> {
-    let caller = principal(
+    let caller = resolve_actor(&state, &headers, &org_id, &workspace_id, Bearer::Either).await?;
+    require_entry_access(
         &state,
-        &headers,
         &org_id,
         &workspace_id,
-        WorkspaceCapability::Write,
-        Bearer::Either,
+        &entry_id,
+        &caller,
+        TeamFileAccessLevel::Write,
     )
     .await?;
     let base = base_revision(body.base_revision, body.force)?;
@@ -1377,7 +1811,7 @@ async fn trash_entry(
             (state.now)(),
         )
         .await?;
-    note_token_write(&caller, "trash", &entry.id);
+    note_token_write(&caller.as_principal_for_log(), "trash", &entry.id);
     Ok(Json(entry))
 }
 
@@ -1394,16 +1828,18 @@ async fn trash_folder(
     headers: HeaderMap,
     Json(body): Json<FolderBody>,
 ) -> Result<Json<FolderTrashed>> {
-    let caller = principal(
+    let caller = resolve_actor(&state, &headers, &org_id, &workspace_id, Bearer::Either).await?;
+    let folder = normalize_path(&body.path)?;
+    require_path_access(
         &state,
-        &headers,
         &org_id,
         &workspace_id,
-        WorkspaceCapability::Write,
-        Bearer::Either,
+        &folder.key,
+        true,
+        &caller,
+        TeamFileAccessLevel::Write,
     )
     .await?;
-    let folder = normalize_path(&body.path)?;
     let trashed = state
         .team_file_store
         .trash_folder(
@@ -1415,7 +1851,7 @@ async fn trash_folder(
             (state.now)(),
         )
         .await?;
-    note_token_write(&caller, "trash_folder", &folder.path);
+    note_token_write(&caller.as_principal_for_log(), "trash_folder", &folder.path);
     Ok(Json(trashed))
 }
 
@@ -1432,18 +1868,31 @@ async fn restore(
     headers: HeaderMap,
     body: Option<Json<RestoreBody>>,
 ) -> Result<Json<TeamFileEntry>> {
-    let caller = principal(
+    let caller = resolve_actor(&state, &headers, &org_id, &workspace_id, Bearer::Either).await?;
+    require_entry_access(
         &state,
-        &headers,
         &org_id,
         &workspace_id,
-        WorkspaceCapability::Write,
-        Bearer::Either,
+        &entry_id,
+        &caller,
+        TeamFileAccessLevel::Write,
     )
     .await?;
     require_enabled(&state, &org_id).await?;
     let Json(body) = body.unwrap_or_default();
     let to = body.path.as_deref().map(normalize_path).transpose()?;
+    if let Some(target) = &to {
+        require_path_access(
+            &state,
+            &org_id,
+            &workspace_id,
+            &target.key,
+            false,
+            &caller,
+            TeamFileAccessLevel::Write,
+        )
+        .await?;
+    }
     let entry = state
         .team_file_store
         .restore(
@@ -1455,7 +1904,7 @@ async fn restore(
             (state.now)(),
         )
         .await?;
-    note_token_write(&caller, "restore", &entry.id);
+    note_token_write(&caller.as_principal_for_log(), "restore", &entry.id);
     Ok(Json(entry))
 }
 
@@ -1473,13 +1922,14 @@ async fn promote(
     headers: HeaderMap,
     Json(body): Json<PromoteBody>,
 ) -> Result<Json<crate::team_files_store::Committed>> {
-    let caller = principal(
+    let caller = resolve_actor(&state, &headers, &org_id, &workspace_id, Bearer::Either).await?;
+    require_entry_access(
         &state,
-        &headers,
         &org_id,
         &workspace_id,
-        WorkspaceCapability::Write,
-        Bearer::Either,
+        &entry_id,
+        &caller,
+        TeamFileAccessLevel::Write,
     )
     .await?;
     require_enabled(&state, &org_id).await?;
@@ -1502,7 +1952,7 @@ async fn promote(
             now: (state.now)(),
         })
         .await?;
-    note_token_write(&caller, "promote", &committed.entry.id);
+    note_token_write(&caller.as_principal_for_log(), "promote", &committed.entry.id);
     Ok(Json(committed))
 }
 
@@ -1994,16 +2444,21 @@ async fn pin(
     headers: HeaderMap,
     Json(body): Json<PinBody>,
 ) -> Result<(StatusCode, Json<crate::team_files::TeamFilePin>)> {
-    let caller = principal(
+    let caller = resolve_actor(&state, &headers, &org_id, &workspace_id, Bearer::Either).await?;
+    require_enabled(&state, &org_id).await?;
+    let version = state
+        .team_file_store
+        .version(&org_id, &workspace_id, &version_id)
+        .await?;
+    require_entry_access(
         &state,
-        &headers,
         &org_id,
         &workspace_id,
-        WorkspaceCapability::Read,
-        Bearer::Either,
+        &version.entry_id,
+        &caller,
+        TeamFileAccessLevel::Read,
     )
     .await?;
-    require_enabled(&state, &org_id).await?;
     holder_id_ok(&body.holder_id)?;
     let ttl = pin_ttl(body.ttl_ms)?;
     let now = (state.now)();
@@ -2035,22 +2490,785 @@ async fn unpin(
     headers: HeaderMap,
 ) -> Result<StatusCode> {
     // Anyone who may pin removes their own pin; someone else's takes Manage.
-    let caller = principal(
-        &state,
-        &headers,
-        &org_id,
-        &workspace_id,
-        WorkspaceCapability::Read,
-        Bearer::Either,
-    )
-    .await?;
+    let caller = resolve_actor(&state, &headers, &org_id, &workspace_id, Bearer::Either).await?;
     let kind = PinHolderKind::parse(&holder_kind).ok_or(TeamFailure::Hidden)?;
-    let only = (!caller.allows(WorkspaceCapability::Manage)).then_some(caller.user_id.as_str());
+    let only = (!caller.is_maintainer()).then_some(caller.user_id.as_str());
     state
         .team_file_store
         .unpin(&org_id, &workspace_id, &version_id, kind, &holder_id, only)
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+// ── Persistent Folders (F09) ─────────────────────────────────────────────────
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CreateFolderBody {
+    path: String,
+    #[serde(default)]
+    restricted: bool,
+}
+
+async fn create_folder(
+    State(state): State<AppState>,
+    Path((org_id, workspace_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<CreateFolderBody>,
+) -> Result<(StatusCode, Json<TeamFileFolder>)> {
+    let caller = resolve_actor(&state, &headers, &org_id, &workspace_id, Bearer::Either).await?;
+    if body.restricted && !caller.is_maintainer() {
+        return Err(TeamFailure::Forbidden(Some("maintainer_required")));
+    }
+    require_enabled(&state, &org_id).await?;
+    let path = normalize_path(&body.path)?;
+    require_path_access(
+        &state,
+        &org_id,
+        &workspace_id,
+        &path.key,
+        true,
+        &caller,
+        TeamFileAccessLevel::Write,
+    )
+    .await?;
+    let audit = body.restricted.then(|| caller.audit(&state, &headers));
+    let folder = state
+        .team_file_store
+        .create_folder(CreateFolder {
+            org_id,
+            workspace_id,
+            path,
+            restricted: body.restricted,
+            actor_user_id: caller.user_id.clone(),
+            now: (state.now)(),
+            audit,
+        })
+        .await?;
+    Ok((StatusCode::CREATED, Json(folder)))
+}
+
+async fn get_folder(
+    State(state): State<AppState>,
+    Path((org_id, workspace_id, folder_id)): Path<(String, String, String)>,
+    headers: HeaderMap,
+) -> Result<Json<TeamFileFolder>> {
+    let caller = resolve_actor(&state, &headers, &org_id, &workspace_id, Bearer::Either).await?;
+    require_folder_access(
+        &state,
+        &org_id,
+        &workspace_id,
+        &folder_id,
+        &caller,
+        TeamFileAccessLevel::Read,
+    )
+    .await?;
+    let folder = state
+        .team_file_store
+        .folder(&org_id, &workspace_id, &folder_id)
+        .await?
+        .ok_or(TeamFailure::Hidden)?;
+    Ok(Json(folder))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct UpdateFolderBody {
+    path: Option<String>,
+    restricted: Option<bool>,
+    base_revision: Option<i64>,
+}
+
+async fn update_folder(
+    State(state): State<AppState>,
+    Path((org_id, workspace_id, folder_id)): Path<(String, String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<UpdateFolderBody>,
+) -> Result<Json<TeamFileFolder>> {
+    let caller = resolve_actor(&state, &headers, &org_id, &workspace_id, Bearer::Either).await?;
+    if body.restricted.is_some() && !caller.is_maintainer() {
+        return Err(TeamFailure::Forbidden(Some("maintainer_required")));
+    }
+    require_folder_access(
+        &state,
+        &org_id,
+        &workspace_id,
+        &folder_id,
+        &caller,
+        TeamFileAccessLevel::Write,
+    )
+    .await?;
+    require_enabled(&state, &org_id).await?;
+    let target_path = body.path.as_deref().map(normalize_path).transpose()?;
+    if let Some(target) = &target_path {
+        require_path_access(
+            &state,
+            &org_id,
+            &workspace_id,
+            &target.key,
+            true,
+            &caller,
+            TeamFileAccessLevel::Write,
+        )
+        .await?;
+    }
+    let audit = body.restricted.map(|_| caller.audit(&state, &headers));
+    let updated = state
+        .team_file_store
+        .update_folder(UpdateFolder {
+            org_id,
+            workspace_id,
+            folder_id,
+            target_path,
+            restricted: body.restricted,
+            base_revision: body.base_revision,
+            actor_user_id: caller.user_id.clone(),
+            now: (state.now)(),
+            audit,
+        })
+        .await?;
+    Ok(Json(updated))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TrashFolderByIdBody {
+    base_revision: Option<i64>,
+    base_seq: Option<i64>,
+}
+
+async fn trash_folder_by_id(
+    State(state): State<AppState>,
+    Path((org_id, workspace_id, folder_id)): Path<(String, String, String)>,
+    headers: HeaderMap,
+    body: Option<Json<TrashFolderByIdBody>>,
+) -> Result<Json<FolderTrashed>> {
+    let caller = resolve_actor(&state, &headers, &org_id, &workspace_id, Bearer::Either).await?;
+    require_folder_access(
+        &state,
+        &org_id,
+        &workspace_id,
+        &folder_id,
+        &caller,
+        TeamFileAccessLevel::Write,
+    )
+    .await?;
+    let Json(body) = body.unwrap_or_default();
+    let trashed = state
+        .team_file_store
+        .trash_folder_by_id(TrashFolderById {
+            org_id,
+            workspace_id,
+            folder_id,
+            base_revision: body.base_revision,
+            base_seq: body.base_seq,
+            actor_user_id: caller.user_id.clone(),
+            now: (state.now)(),
+        })
+        .await?;
+    Ok(Json(trashed))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RestoreFolderBody {
+    path: Option<String>,
+    base_revision: Option<i64>,
+}
+
+async fn restore_folder(
+    State(state): State<AppState>,
+    Path((org_id, workspace_id, folder_id)): Path<(String, String, String)>,
+    headers: HeaderMap,
+    body: Option<Json<RestoreFolderBody>>,
+) -> Result<Json<FolderRestored>> {
+    let caller = resolve_actor(&state, &headers, &org_id, &workspace_id, Bearer::Either).await?;
+    require_folder_access(
+        &state,
+        &org_id,
+        &workspace_id,
+        &folder_id,
+        &caller,
+        TeamFileAccessLevel::Write,
+    )
+    .await?;
+    require_enabled(&state, &org_id).await?;
+    let Json(body) = body.unwrap_or_default();
+    let target_path = body.path.as_deref().map(normalize_path).transpose()?;
+    if let Some(target) = &target_path {
+        require_path_access(
+            &state,
+            &org_id,
+            &workspace_id,
+            &target.key,
+            true,
+            &caller,
+            TeamFileAccessLevel::Write,
+        )
+        .await?;
+    }
+    let restored = state
+        .team_file_store
+        .restore_folder(RestoreFolder {
+            org_id,
+            workspace_id,
+            folder_id,
+            target_path,
+            base_revision: body.base_revision,
+            actor_user_id: caller.user_id.clone(),
+            now: (state.now)(),
+        })
+        .await?;
+    Ok(Json(restored))
+}
+
+async fn purge_folder(
+    State(state): State<AppState>,
+    Path((org_id, workspace_id, folder_id)): Path<(String, String, String)>,
+    Query(params): Query<PurgeParams>,
+    headers: HeaderMap,
+) -> Result<Json<FolderPurged>> {
+    let caller = principal(
+        &state,
+        &headers,
+        &org_id,
+        &workspace_id,
+        WorkspaceCapability::Manage,
+        Bearer::PersonOnly,
+    )
+    .await?;
+    let audit = audit_context(&state, &headers, &caller);
+    let purged = state
+        .team_file_store
+        .purge_folder(PurgeFolder {
+            org_id,
+            workspace_id,
+            folder_id,
+            base_revision: params.base_revision,
+            audit: Some(audit),
+        })
+        .await?;
+    Ok(Json(purged))
+}
+
+// ── Grants & Direct Recipient Sharing (F11b) ─────────────────────────────────
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ListGrantsParams {
+    resource_kind: Option<TeamFileResourceKind>,
+    resource_id: Option<String>,
+}
+
+async fn list_grants(
+    State(state): State<AppState>,
+    Path((org_id, workspace_id)): Path<(String, String)>,
+    Query(params): Query<ListGrantsParams>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<TeamFileGrant>>> {
+    let caller = resolve_actor(&state, &headers, &org_id, &workspace_id, Bearer::PersonOnly).await?;
+    let resource = match (params.resource_kind, params.resource_id.as_deref()) {
+        (Some(kind), Some(rid)) if !rid.trim().is_empty() => {
+            match kind {
+                TeamFileResourceKind::Entry => {
+                    require_entry_access(
+                        &state,
+                        &org_id,
+                        &workspace_id,
+                        rid,
+                        &caller,
+                        TeamFileAccessLevel::Read,
+                    )
+                    .await?;
+                }
+                TeamFileResourceKind::Folder => {
+                    require_folder_access(
+                        &state,
+                        &org_id,
+                        &workspace_id,
+                        rid,
+                        &caller,
+                        TeamFileAccessLevel::Read,
+                    )
+                    .await?;
+                }
+            }
+            Some((kind, rid))
+        }
+        (None, None) => {
+            if !caller.is_maintainer() {
+                return Err(TeamFailure::Forbidden(Some("maintainer_required")));
+            }
+            None
+        }
+        _ => {
+            return Err(TeamFailure::BadRequest(
+                "provide both resourceKind and resourceId, or neither".into(),
+            ));
+        }
+    };
+    let grants = state
+        .team_file_store
+        .list_grants(&org_id, &workspace_id, resource, (state.now)())
+        .await?;
+    Ok(Json(grants))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct UpsertGrantBody {
+    resource_kind: TeamFileResourceKind,
+    resource_id: String,
+    grantee_user_id: String,
+    permission: TeamFileGrantPermission,
+    expires_at: Option<i64>,
+}
+
+async fn upsert_grant(
+    State(state): State<AppState>,
+    Path((org_id, workspace_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<UpsertGrantBody>,
+) -> Result<(StatusCode, Json<TeamFileGrant>)> {
+    let caller = resolve_actor(&state, &headers, &org_id, &workspace_id, Bearer::PersonOnly).await?;
+    require_enabled(&state, &org_id).await?;
+    let now = (state.now)();
+    if let Some(exp) = body.expires_at {
+        if exp <= now {
+            return Err(TeamFailure::BadRequest(
+                "expiresAt must be in the future".into(),
+            ));
+        }
+    }
+    // Verify grantee belongs to this organization (never share across orgs).
+    let grantee_standing = state
+        .store
+        .membership(&org_id, &body.grantee_user_id, None)
+        .await?;
+    if grantee_standing.org_role.is_none() {
+        let ws = state
+            .store
+            .list_workspace_memberships(&org_id, &body.grantee_user_id)
+            .await?;
+        if ws.is_empty() {
+            return Err(TeamFailure::BadRequest(
+                "grantee must belong to this organization".into(),
+            ));
+        }
+    }
+    // Restricted folder grants require Maintainer; non-restricted resources
+    // may be shared by anyone with Write access (Member or Maintainer).
+    match body.resource_kind {
+        TeamFileResourceKind::Folder => {
+            let folder = state
+                .team_file_store
+                .folder(&org_id, &workspace_id, &body.resource_id)
+                .await?
+                .ok_or(TeamFailure::Hidden)?;
+            let is_under_restricted = find_deepest_restricted_folder(
+                &state,
+                &org_id,
+                &workspace_id,
+                &folder.path_key,
+                true,
+            )
+            .await?
+            .is_some();
+            if is_under_restricted {
+                if !caller.is_maintainer() {
+                    return Err(TeamFailure::Forbidden(Some("maintainer_required")));
+                }
+            } else {
+                require_folder_access(
+                    &state,
+                    &org_id,
+                    &workspace_id,
+                    &body.resource_id,
+                    &caller,
+                    TeamFileAccessLevel::Write,
+                )
+                .await?;
+            }
+        }
+        TeamFileResourceKind::Entry => {
+            let entry = state
+                .team_file_store
+                .entry(&org_id, &workspace_id, &body.resource_id)
+                .await?;
+            let is_under_restricted = find_deepest_restricted_folder(
+                &state,
+                &org_id,
+                &workspace_id,
+                &entry.path_key,
+                false,
+            )
+            .await?
+            .is_some();
+            if is_under_restricted {
+                if !caller.is_maintainer() {
+                    return Err(TeamFailure::Forbidden(Some("maintainer_required")));
+                }
+            } else {
+                require_entry_access(
+                    &state,
+                    &org_id,
+                    &workspace_id,
+                    &body.resource_id,
+                    &caller,
+                    TeamFileAccessLevel::Write,
+                )
+                .await?;
+            }
+        }
+    }
+    let audit = caller.audit(&state, &headers);
+    let grant = state
+        .team_file_store
+        .upsert_grant(UpsertGrant {
+            org_id,
+            workspace_id,
+            resource_kind: body.resource_kind,
+            resource_id: body.resource_id,
+            grantee_user_id: body.grantee_user_id,
+            permission: body.permission,
+            expires_at: body.expires_at,
+            actor_user_id: caller.user_id,
+            now,
+            audit: Some(audit),
+        })
+        .await?;
+    Ok((StatusCode::CREATED, Json(grant)))
+}
+
+async fn revoke_grant(
+    State(state): State<AppState>,
+    Path((org_id, workspace_id, grant_id)): Path<(String, String, String)>,
+    headers: HeaderMap,
+) -> Result<Json<TeamFileGrant>> {
+    let caller = resolve_actor(&state, &headers, &org_id, &workspace_id, Bearer::PersonOnly).await?;
+    let all = state
+        .team_file_store
+        .list_grants(&org_id, &workspace_id, None, 0)
+        .await?;
+    let target = all
+        .into_iter()
+        .find(|g| g.id == grant_id)
+        .ok_or(TeamFailure::Hidden)?;
+    if !caller.is_maintainer() && target.granted_by_user_id.as_deref() != Some(caller.user_id.as_str()) {
+        return Err(TeamFailure::Forbidden(Some("maintainer_required")));
+    }
+    let audit = caller.audit(&state, &headers);
+    let revoked = state
+        .team_file_store
+        .revoke_grant(
+            &org_id,
+            &workspace_id,
+            &grant_id,
+            &caller.user_id,
+            (state.now)(),
+            Some(audit),
+        )
+        .await?;
+    Ok(Json(revoked))
+}
+
+// ── Access Requests (F11b) ───────────────────────────────────────────────────
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ListAccessRequestsParams {
+    status: Option<AccessRequestStatus>,
+}
+
+async fn list_access_requests(
+    State(state): State<AppState>,
+    Path((org_id, workspace_id)): Path<(String, String)>,
+    Query(params): Query<ListAccessRequestsParams>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<TeamFileAccessRequest>>> {
+    let caller = resolve_actor(&state, &headers, &org_id, &workspace_id, Bearer::PersonOnly).await?;
+    let requester_only = (!caller.is_maintainer()).then_some(caller.user_id.as_str());
+    let requests = state
+        .team_file_store
+        .list_access_requests(&org_id, &workspace_id, requester_only, params.status)
+        .await?;
+    Ok(Json(requests))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CreateAccessRequestBody {
+    resource_kind: TeamFileResourceKind,
+    resource_id: String,
+    #[serde(default = "default_read_perm")]
+    requested_permission: TeamFileGrantPermission,
+    #[serde(default)]
+    reason: String,
+}
+
+fn default_read_perm() -> TeamFileGrantPermission {
+    TeamFileGrantPermission::Read
+}
+
+async fn create_access_request(
+    State(state): State<AppState>,
+    Path((org_id, workspace_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<CreateAccessRequestBody>,
+) -> Result<(StatusCode, Json<TeamFileAccessRequest>)> {
+    let caller = resolve_actor(&state, &headers, &org_id, &workspace_id, Bearer::PersonOnly).await?;
+    if body.reason.chars().count() > 500 {
+        return Err(TeamFailure::BadRequest(
+            "reason must be at most 500 characters".into(),
+        ));
+    }
+    let audit = caller.audit(&state, &headers);
+    let req = state
+        .team_file_store
+        .create_access_request(CreateAccessRequest {
+            org_id,
+            workspace_id,
+            resource_kind: body.resource_kind,
+            resource_id: body.resource_id,
+            requester_user_id: caller.user_id,
+            requested_permission: body.requested_permission,
+            reason: body.reason.trim().to_owned(),
+            now: (state.now)(),
+            audit: Some(audit),
+        })
+        .await?;
+    Ok((StatusCode::CREATED, Json(req)))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReviewAccessRequestBody {
+    decision: String,
+    permission: Option<TeamFileGrantPermission>,
+    expires_at: Option<i64>,
+    note: Option<String>,
+}
+
+async fn review_access_request(
+    State(state): State<AppState>,
+    Path((org_id, workspace_id, request_id)): Path<(String, String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<ReviewAccessRequestBody>,
+) -> Result<Json<ReviewedAccessRequest>> {
+    let caller = principal(
+        &state,
+        &headers,
+        &org_id,
+        &workspace_id,
+        WorkspaceCapability::Manage,
+        Bearer::PersonOnly,
+    )
+    .await?;
+    let approve = match body.decision.as_str() {
+        "approve" => true,
+        "deny" => false,
+        other => {
+            return Err(TeamFailure::BadRequest(format!(
+                "decision {other:?} must be approve or deny"
+            )));
+        }
+    };
+    let now = (state.now)();
+    if approve {
+        if let Some(exp) = body.expires_at {
+            if exp <= now {
+                return Err(TeamFailure::BadRequest(
+                    "expiresAt must be in the future".into(),
+                ));
+            }
+        }
+    }
+    if body.note.as_ref().is_some_and(|n| n.chars().count() > 500) {
+        return Err(TeamFailure::BadRequest(
+            "note must be at most 500 characters".into(),
+        ));
+    }
+    let audit = audit_context(&state, &headers, &caller);
+    let reviewed = state
+        .team_file_store
+        .review_access_request(ReviewAccessRequest {
+            org_id,
+            workspace_id,
+            request_id,
+            approve,
+            permission: body.permission,
+            expires_at: body.expires_at,
+            note: body.note,
+            reviewer_user_id: caller.user_id,
+            now,
+            audit: Some(audit),
+        })
+        .await?;
+    Ok(Json(reviewed))
+}
+
+// ── Cross-Folder & Org-Wide Search (F10a) + Shared-with-me (F10b) ───────────
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SearchParams {
+    q: String,
+    folder_id: Option<String>,
+    cursor: Option<String>,
+    limit: Option<usize>,
+}
+
+async fn search_workspace(
+    State(state): State<AppState>,
+    Path((org_id, workspace_id)): Path<(String, String)>,
+    Query(params): Query<SearchParams>,
+    headers: HeaderMap,
+) -> Result<Json<TeamFileSearchPage>> {
+    let caller = resolve_actor(&state, &headers, &org_id, &workspace_id, Bearer::Either).await?;
+    if caller.workspace_capability.is_none() && params.folder_id.is_none() {
+        // Non-workspace members may search only inside a granted folder or via org search.
+        let grants = state
+            .team_file_store
+            .list_grants(&org_id, &workspace_id, None, caller.now)
+            .await?;
+        let has_any = grants.iter().any(|g| g.grantee_user_id == caller.user_id);
+        if !has_any {
+            return Err(TeamFailure::Hidden);
+        }
+    }
+    let ws_name = state
+        .store
+        .list_workspaces(&org_id, None)
+        .await?
+        .into_iter()
+        .find(|w| w.id == workspace_id)
+        .map(|w| w.name);
+    let limit = params.limit.unwrap_or(50).clamp(1, 200);
+    let page = state
+        .team_file_store
+        .search_workspace(SearchWorkspaceQuery {
+            org_id,
+            workspace_id,
+            workspace_name: ws_name,
+            query: params.q,
+            folder_id: params.folder_id,
+            actor: caller.context(),
+            cursor: params.cursor,
+            limit,
+        })
+        .await?;
+    Ok(Json(page))
+}
+
+async fn search_org(
+    State(state): State<AppState>,
+    Path(org_id): Path<String>,
+    Query(params): Query<SearchParams>,
+    headers: HeaderMap,
+) -> Result<Json<TeamFileSearchPage>> {
+    let (user_id, _, org_role) = require_org_person(&state, &headers, &org_id).await?;
+    let workspaces = state.store.list_workspaces(&org_id, None).await?;
+    let memberships = state.store.list_workspace_memberships(&org_id, &user_id).await?;
+    let roles_by_ws: HashMap<String, cognia_tenant_auth::WorkspaceRole> = memberships
+        .into_iter()
+        .map(|m| (m.workspace_id, m.role))
+        .collect();
+    let mut workspace_caps = HashMap::new();
+    let mut workspace_names = HashMap::new();
+    for ws in workspaces {
+        workspace_names.insert(ws.id.clone(), ws.name.clone());
+        let ws_role = roles_by_ws.get(&ws.id).copied();
+        if let Some(access) = resolve_workspace_access(org_role, ws_role) {
+            workspace_caps.insert(ws.id, (ws.name, access.capability));
+        }
+    }
+    let limit = params.limit.unwrap_or(50).clamp(1, 200);
+    let page = state
+        .team_file_store
+        .search_org(SearchOrgQuery {
+            org_id,
+            query: params.q,
+            actor_user_id: user_id,
+            workspace_caps,
+            workspace_names,
+            now: (state.now)(),
+            cursor: params.cursor,
+            limit,
+        })
+        .await?;
+    Ok(Json(page))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SharedParams {
+    cursor: Option<String>,
+    limit: Option<usize>,
+}
+
+async fn shared_with_me(
+    State(state): State<AppState>,
+    Path(org_id): Path<String>,
+    Query(params): Query<SharedParams>,
+    headers: HeaderMap,
+) -> Result<Json<TeamFileSharedPage>> {
+    let (user_id, _, _) = require_org_person(&state, &headers, &org_id).await?;
+    let limit = params.limit.unwrap_or(100).clamp(1, 200);
+    let page = state
+        .team_file_store
+        .shared_with_me(
+            &org_id,
+            &user_id,
+            (state.now)(),
+            params.cursor.as_deref(),
+            limit,
+        )
+        .await?;
+    Ok(Json(page))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RecipientsParams {
+    q: Option<String>,
+    limit: Option<usize>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RecipientView {
+    user_id: String,
+    display_name: String,
+}
+
+async fn list_recipients(
+    State(state): State<AppState>,
+    Path(org_id): Path<String>,
+    Query(params): Query<RecipientsParams>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<RecipientView>>> {
+    let _ = require_org_person(&state, &headers, &org_id).await?;
+    let people = state.store.org_member_names(&org_id, 500).await?;
+    let needle = params
+        .q
+        .as_deref()
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
+    let limit = params.limit.unwrap_or(50).clamp(1, 200);
+    let matched: Vec<RecipientView> = people
+        .into_iter()
+        .filter(|p| {
+            needle.as_ref().is_none_or(|n| {
+                p.display_name.to_lowercase().contains(n) || p.user_id.to_lowercase().contains(n)
+            })
+        })
+        .take(limit)
+        .map(|p| RecipientView {
+            user_id: p.user_id,
+            display_name: p.display_name,
+        })
+        .collect();
+    Ok(Json(matched))
 }
 
 #[cfg(test)]
@@ -5222,5 +6440,434 @@ mod tests {
         assert_eq!(enriched[0]["id"], WS);
         assert_eq!(enriched[0]["workspaceRole"], "member");
         assert_eq!(enriched[0]["teamFilesFeatureState"], "available");
+    }
+
+    #[tokio::test]
+    async fn f09_persistent_folders_crud_and_whole_folder_restore() {
+        let f = Fixture::new();
+        let owner = f.grant(OWNER);
+        let member = f.grant(MEMBER);
+
+        // Create an empty persistent folder; it immediately shows in listing with id & revision.
+        let (status, folder) = f
+            .call(
+                "POST",
+                "/folders",
+                &member,
+                json!({"path": "Specs/Q1"}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{folder}");
+        let folder_id = folder["id"].as_str().unwrap().to_owned();
+        assert_eq!(folder["path"], "Specs/Q1");
+        assert_eq!(folder["revision"], 1);
+        assert_eq!(folder["restricted"], false);
+
+        let (status, root_list) = f.call("GET", "", &member, Value::Null).await;
+        assert_eq!(status, StatusCode::OK);
+        let specs = root_list["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["kind"] == "folder" && i["path"] == "Specs")
+            .expect("empty parent folder must appear in root listing");
+        assert!(specs["id"].as_str().is_some());
+
+        // Upload a file inside, rename the folder via PATCH with baseRevision, verify stale revision rejects.
+        let uploaded = f.put("Specs/Q1/plan.md", b"v1").await;
+        let entry_id = uploaded["entry"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(uploaded["entry"]["folderId"], folder_id);
+
+        let (status, renamed) = f
+            .call(
+                "PATCH",
+                &format!("/folders/{folder_id}"),
+                &member,
+                json!({"path": "Specs/Q2", "baseRevision": 1}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{renamed}");
+        assert_eq!(renamed["path"], "Specs/Q2");
+        assert_eq!(renamed["revision"], 2);
+
+        let (status, stale) = f
+            .call(
+                "PATCH",
+                &format!("/folders/{folder_id}"),
+                &member,
+                json!({"path": "Specs/Q3", "baseRevision": 1}),
+            )
+            .await;
+        assert_eq!(
+            (status, stale["reason"].as_str()),
+            (StatusCode::CONFLICT, Some("revision_mismatch"))
+        );
+
+        // Trash folder by id -> appears in trash alongside entry -> whole-folder restore recovers both.
+        let (status, trashed) = f
+            .call(
+                "POST",
+                &format!("/folders/{folder_id}/trash"),
+                &member,
+                json!({"baseRevision": 2}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{trashed}");
+        assert_eq!(trashed["trashed"], 1);
+        assert_eq!(trashed["folderId"], folder_id);
+
+        let (status, trash_page) = f.call("GET", "/trash", &member, Value::Null).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(trash_page["folders"].as_array().unwrap().len(), 1);
+        assert_eq!(trash_page["folders"][0]["id"], folder_id);
+
+        let (status, restored) = f
+            .call(
+                "POST",
+                &format!("/folders/{folder_id}/restore"),
+                &member,
+                json!({}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{restored}");
+        assert_eq!(restored["restoredEntries"], 1);
+        assert_eq!(restored["folder"]["path"], "Specs/Q2");
+        let (status, entry_after) = f
+            .call("GET", &format!("/entries/{entry_id}"), &member, Value::Null)
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(entry_after["trashedAt"].is_null());
+        assert_eq!(entry_after["path"], "Specs/Q2/plan.md");
+
+        // Trash again and purge folder forever as Maintainer.
+        let (status, _) = f
+            .call("POST", &format!("/folders/{folder_id}/trash"), &member, json!({}))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, purged) = f
+            .call("DELETE", &format!("/folders/{folder_id}"), &owner, Value::Null)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{purged}");
+        assert_eq!(purged["purgedEntries"], 1);
+    }
+
+    #[tokio::test]
+    async fn f11b_restricted_folder_enforces_acl_and_unlocks_via_access_request() {
+        let f = Fixture::new();
+        let owner = f.grant(OWNER);
+        let member = f.grant(MEMBER);
+
+        // Maintainer creates a restricted folder and uploads a confidential file into it.
+        let (status, sec) = f
+            .call(
+                "POST",
+                "/folders",
+                &owner,
+                json!({"path": "Finance", "restricted": true}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{sec}");
+        let sec_id = sec["id"].as_str().unwrap().to_owned();
+
+        // Non-maintainer cannot create or toggle restricted folders.
+        let (status, _) = f
+            .call(
+                "POST",
+                "/folders",
+                &member,
+                json!({"path": "Private", "restricted": true}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        // Owner uploads Finance/payroll.csv.
+        let bytes = b"alice,100\n";
+        let (status, res) = f
+            .call(
+                "POST",
+                "/uploads",
+                &owner,
+                json!({
+                    "path": "Finance/payroll.csv",
+                    "mustNotExist": true,
+                    "byteLength": bytes.len(),
+                    "sha256": sha(bytes),
+                    "mediaType": "text/csv",
+                    "idempotencyKey": "owner-payroll"
+                }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{res}");
+        let uid = res["upload"]["id"].as_str().unwrap();
+        let req = Request::builder()
+            .method("PUT")
+            .uri(format!(
+                "/v1/orgs/{ORG}/workspaces/{WS}/team-files/uploads/{uid}/parts/1"
+            ))
+            .header("authorization", &owner)
+            .header("x-cognia-sha256", sha(bytes))
+            .body(Body::from(bytes.to_vec()))
+            .unwrap();
+        assert_eq!(
+            crate::router(f.state.clone())
+                .oneshot(req)
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        let (status, committed) = f
+            .call("POST", &format!("/uploads/{uid}/complete"), &owner, json!({}))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{committed}");
+        let entry_id = committed["entry"]["id"].as_str().unwrap().to_owned();
+
+        // Member sees restricted stub in root listing with canAccess=false,
+        // and gets 403 restricted_folder + canRequestAccess=true when opening/downloading/uploading.
+        let (status, root) = f.call("GET", "", &member, Value::Null).await;
+        assert_eq!(status, StatusCode::OK);
+        let stub = root["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["path"] == "Finance")
+            .unwrap();
+        assert_eq!(stub["restricted"], true);
+        assert_eq!(stub["canAccess"], false);
+
+        let (status, denied_list) = f
+            .call("GET", "?prefix=Finance", &member, Value::Null)
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(denied_list["reason"], "restricted_folder");
+        assert_eq!(denied_list["resourceKind"], "folder");
+        assert_eq!(denied_list["resourceId"], sec_id);
+        assert_eq!(denied_list["canRequestAccess"], true);
+
+        let (status, denied_entry) = f
+            .call("GET", &format!("/entries/{entry_id}"), &member, Value::Null)
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(denied_entry["reason"], "restricted_folder");
+
+        // Member submits access request; Maintainer approves -> Member immediately gains read access.
+        let (status, req_row) = f
+            .call(
+                "POST",
+                "/access-requests",
+                &member,
+                json!({
+                    "resourceKind": "folder",
+                    "resourceId": sec_id,
+                    "requestedPermission": "read",
+                    "reason": "Need Q1 audit"
+                }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{req_row}");
+        let req_id = req_row["id"].as_str().unwrap().to_owned();
+
+        let (status, pending) = f
+            .call("GET", "/access-requests?status=pending", &owner, Value::Null)
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(pending.as_array().unwrap().len(), 1);
+        assert_eq!(pending[0]["id"], req_id);
+
+        let (status, reviewed) = f
+            .call(
+                "POST",
+                &format!("/access-requests/{req_id}/review"),
+                &owner,
+                json!({"decision": "approve", "note": "Approved for Q1"}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{reviewed}");
+        assert_eq!(reviewed["request"]["status"], "approved");
+        assert!(reviewed["grant"]["id"].as_str().is_some());
+
+        let (status, ok_entry) = f
+            .call("GET", &format!("/entries/{entry_id}"), &member, Value::Null)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{ok_entry}");
+        assert_eq!(ok_entry["path"], "Finance/payroll.csv");
+
+        // Workspace Maintainer (non-org-admin) can inspect workspace-scoped Team Files audit events (F11a).
+        let resp = crate::router(f.state.clone())
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/v1/orgs/{ORG}/audit-events?workspaceId={WS}&actionPrefix=workspace.teamFiles."
+                    ))
+                    .header("authorization", &owner)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let events: Value =
+            serde_json::from_slice(&to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
+        let actions: Vec<&str> = events
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["action"].as_str().unwrap())
+            .collect();
+        assert!(actions.contains(&"workspace.teamFiles.folder.restrict"));
+        assert!(actions.contains(&"workspace.teamFiles.accessRequest.approve"));
+    }
+
+    #[tokio::test]
+    async fn f11b_f10b_f10a_direct_share_shared_with_me_and_acl_filtered_search() {
+        let f = Fixture::new();
+        let owner = f.grant(OWNER);
+        let member = f.grant(MEMBER);
+        let outsider = f.grant(OUTSIDER);
+
+        let shared_file = f.put("Reports/q1-public.md", b"q1").await;
+        let shared_id = shared_file["entry"]["id"].as_str().unwrap().to_owned();
+        let sibling_file = f.put("Reports/q1-sibling.md", b"sibling").await;
+        let sibling_id = sibling_file["entry"]["id"].as_str().unwrap().to_owned();
+
+        // Also create a restricted folder with a matching filename.
+        let (status, _) = f
+            .call(
+                "POST",
+                "/folders",
+                &owner,
+                json!({"path": "Secret", "restricted": true}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let secret_bytes = b"top-secret";
+        let (_, res) = f
+            .call(
+                "POST",
+                "/uploads",
+                &owner,
+                json!({
+                    "path": "Secret/q1-hidden.md",
+                    "mustNotExist": true,
+                    "byteLength": secret_bytes.len(),
+                    "sha256": sha(secret_bytes),
+                    "mediaType": "text/markdown",
+                    "idempotencyKey": "owner-secret-q1"
+                }),
+            )
+            .await;
+        let uid = res["upload"]["id"].as_str().unwrap();
+        let _ = crate::router(f.state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!(
+                        "/v1/orgs/{ORG}/workspaces/{WS}/team-files/uploads/{uid}/parts/1"
+                    ))
+                    .header("authorization", &owner)
+                    .header("x-cognia-sha256", sha(secret_bytes))
+                    .body(Body::from(secret_bytes.to_vec()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let (status, _) = f
+            .call("POST", &format!("/uploads/{uid}/complete"), &owner, json!({}))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+
+        // Member shares q1-public.md directly with OUTSIDER (non-workspace org member).
+        let (status, grant) = f
+            .call(
+                "POST",
+                "/grants",
+                &member,
+                json!({
+                    "resourceKind": "entry",
+                    "resourceId": shared_id,
+                    "granteeUserId": OUTSIDER,
+                    "permission": "read"
+                }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{grant}");
+        let grant_id = grant["id"].as_str().unwrap().to_owned();
+
+        // OUTSIDER sees it in /shared-with-me and can read the shared file, but NOT sibling or workspace root.
+        let resp = crate::router(f.state.clone())
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/v1/orgs/{ORG}/team-files/shared-with-me"))
+                    .header("authorization", &outsider)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let inbox: Value =
+            serde_json::from_slice(&to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(inbox["items"].as_array().unwrap().len(), 1);
+        assert_eq!(inbox["items"][0]["entry"]["id"], shared_id);
+
+        let (status, got) = f
+            .call("GET", &format!("/entries/{shared_id}"), &outsider, Value::Null)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{got}");
+        let (status, _) = f
+            .call("GET", &format!("/entries/{sibling_id}"), &outsider, Value::Null)
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = f.call("GET", "", &outsider, Value::Null).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // Org search (F10a):
+        // - OUTSIDER sees ONLY q1-public.md
+        // - MEMBER sees q1-public.md & q1-sibling.md, NOT Secret/q1-hidden.md
+        // - OWNER sees all 3
+        for (tok, expected_paths) in [
+            (&outsider, vec!["Reports/q1-public.md"]),
+            (&member, vec!["Reports/q1-public.md", "Reports/q1-sibling.md"]),
+            (
+                &owner,
+                vec![
+                    "Reports/q1-public.md",
+                    "Reports/q1-sibling.md",
+                    "Secret/q1-hidden.md",
+                ],
+            ),
+        ] {
+            let resp = crate::router(f.state.clone())
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/v1/orgs/{ORG}/team-files/search?q=q1"))
+                        .header("authorization", tok)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let page: Value =
+                serde_json::from_slice(&to_bytes(resp.into_body(), usize::MAX).await.unwrap())
+                    .unwrap();
+            let got_paths: Vec<&str> = page["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|h| h["entry"]["path"].as_str())
+                .collect();
+            assert_eq!(got_paths, expected_paths);
+        }
+
+        // Revoking the grant immediately removes OUTSIDER's access and clears inbox.
+        let (status, _) = f
+            .call("DELETE", &format!("/grants/{grant_id}"), &member, Value::Null)
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = f
+            .call("GET", &format!("/entries/{shared_id}"), &outsider, Value::Null)
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
     }
 }

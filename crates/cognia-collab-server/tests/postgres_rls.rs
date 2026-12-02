@@ -4171,6 +4171,12 @@ async fn team_files_hold_their_rules_under_concurrency_and_rls_in_postgres() {
         .batch_execute(include_str!("../migrations/0024_team_files_hardening.sql"))
         .await
         .expect("migration 0024 must apply twice");
+    admin
+        .batch_execute(include_str!(
+            "../migrations/0025_team_file_folders_and_grants.sql"
+        ))
+        .await
+        .expect("migration 0025 must apply twice");
 
     let store = Arc::new(
         PgStore::connect_with_options(

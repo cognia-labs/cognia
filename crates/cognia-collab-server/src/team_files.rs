@@ -312,6 +312,8 @@ pub struct TeamFileEntry {
     #[serde(skip_serializing)]
     pub org_id: String,
     pub workspace_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<String>,
     pub path: String,
     #[serde(skip_serializing)]
     pub path_key: String,
@@ -324,6 +326,32 @@ pub struct TeamFileEntry {
     pub created_at: i64,
     pub updated_at: i64,
     pub current_version: TeamFileVersion,
+}
+
+/// A persistent folder entity in a workspace (ADR-0262 §2 amendment, F09/F11b).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamFileFolder {
+    pub id: String,
+    #[serde(skip_serializing)]
+    pub org_id: String,
+    pub workspace_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_folder_id: Option<String>,
+    pub name: String,
+    pub path: String,
+    #[serde(skip_serializing)]
+    pub path_key: String,
+    pub revision: i64,
+    pub restricted: bool,
+    pub trashed_at: Option<i64>,
+    pub trashed_by_user_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trash_batch_id: Option<String>,
+    pub created_by_user_id: Option<String>,
+    pub updated_by_user_id: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
 }
 
 /// A version and the holders keeping it from retention.
@@ -370,7 +398,7 @@ pub struct TeamFilePin {
     pub expires_at: i64,
 }
 
-/// One line of a listing: a file, or a folder derived from the paths below it.
+/// One line of a listing: a file, or a persistent folder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum TeamFileListItem {
@@ -379,6 +407,16 @@ pub enum TeamFileListItem {
     Folder {
         name: String,
         path: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        parent_folder_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        revision: Option<i64>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        restricted: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        can_access: Option<bool>,
     },
 }
 
@@ -532,6 +570,280 @@ pub mod conflict {
     pub const FOLDER_CHANGED: &str = "folder_changed";
     /// A token issuance idempotency key already minted a token (A19).
     pub const TOKEN_ALREADY_ISSUED: &str = "token_already_issued";
+    /// A pending access request for this resource by the caller already exists (F11b).
+    pub const ACCESS_REQUEST_EXISTS: &str = "access_request_exists";
+}
+
+// ── Grants, Access Requests, Search & Shared-with-me (F10/F11b) ─────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TeamFileResourceKind {
+    Folder,
+    Entry,
+}
+
+impl TeamFileResourceKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Folder => "folder",
+            Self::Entry => "entry",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "folder" => Some(Self::Folder),
+            "entry" => Some(Self::Entry),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TeamFileGrantPermission {
+    Read,
+    Write,
+}
+
+impl TeamFileGrantPermission {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Write => "write",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "read" => Some(Self::Read),
+            "write" => Some(Self::Write),
+            _ => None,
+        }
+    }
+}
+
+/// An explicit recipient grant on a single file or persistent folder (F11b/F10b).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamFileGrant {
+    pub id: String,
+    #[serde(skip_serializing)]
+    pub org_id: String,
+    pub workspace_id: String,
+    pub resource_kind: TeamFileResourceKind,
+    pub resource_id: String,
+    pub grantee_user_id: String,
+    pub permission: TeamFileGrantPermission,
+    pub granted_by_user_id: Option<String>,
+    pub granted_at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revoked_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revoked_by_user_id: Option<String>,
+}
+
+impl TeamFileGrant {
+    pub fn active_at(&self, now: i64) -> bool {
+        self.revoked_at.is_none() && self.expires_at.map_or(true, |exp| exp > now)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccessRequestStatus {
+    Pending,
+    Approved,
+    Denied,
+}
+
+impl AccessRequestStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Approved => "approved",
+            Self::Denied => "denied",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "pending" => Some(Self::Pending),
+            "approved" => Some(Self::Approved),
+            "denied" => Some(Self::Denied),
+            _ => None,
+        }
+    }
+}
+
+/// An organization member's request for access to a restricted folder or resource (F11b).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamFileAccessRequest {
+    pub id: String,
+    #[serde(skip_serializing)]
+    pub org_id: String,
+    pub workspace_id: String,
+    pub resource_kind: TeamFileResourceKind,
+    pub resource_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resource_path: Option<String>,
+    pub requester_user_id: String,
+    pub requested_permission: TeamFileGrantPermission,
+    pub reason: String,
+    pub status: AccessRequestStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reviewed_by_user_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reviewed_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_note: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grant_id: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// A cross-folder or cross-workspace search hit (F10a).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamFileSearchHit {
+    pub workspace_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace_name: Option<String>,
+    pub kind: TeamFileResourceKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entry: Option<Box<TeamFileEntry>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<TeamFileFolder>,
+    pub match_field: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamFileSearchPage {
+    pub items: Vec<TeamFileSearchHit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+/// One item in the grant-backed "Shared with me" inbox (F10b).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamFileSharedItem {
+    pub workspace_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace_name: Option<String>,
+    pub grant: TeamFileGrant,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entry: Option<Box<TeamFileEntry>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<TeamFileFolder>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamFileSharedPage {
+    pub items: Vec<TeamFileSharedItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+/// Effective permission level resolved for one actor against one resource.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TeamFileAccessLevel {
+    None,
+    Read,
+    Write,
+    Manage,
+}
+
+impl TeamFileAccessLevel {
+    pub fn can_read(self) -> bool {
+        self >= Self::Read
+    }
+
+    pub fn can_write(self) -> bool {
+        self >= Self::Write
+    }
+
+    pub fn can_manage(self) -> bool {
+        self >= Self::Manage
+    }
+}
+
+/// Caller identity & workspace standing used by [`resolve_effective_access`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TeamFileActorContext {
+    pub user_id: String,
+    pub workspace_capability: Option<WorkspaceCapability>,
+    pub token_scope: Option<TokenScope>,
+    pub now: i64,
+}
+
+/// Single-source-of-truth authorization check combining workspace roles,
+/// restricted folder inheritance breaks, explicit resource grants, and token
+/// scope ceilings (ADR-0262 §3 amendment, F11b).
+///
+/// `folder_chain` MUST be ordered outermost-to-innermost live ancestor folders
+/// (for a folder resource, include the folder itself as the last element).
+pub fn resolve_effective_access(
+    actor: &TeamFileActorContext,
+    folder_chain: &[&TeamFileFolder],
+    entry_id: Option<&str>,
+    grants: &[&TeamFileGrant],
+) -> TeamFileAccessLevel {
+    let raw_level = if actor.workspace_capability == Some(WorkspaceCapability::Manage) {
+        TeamFileAccessLevel::Manage
+    } else {
+        let deepest_restricted = folder_chain.iter().rposition(|folder| folder.restricted);
+        let baseline = if deepest_restricted.is_some() {
+            TeamFileAccessLevel::None
+        } else {
+            match actor.workspace_capability {
+                Some(WorkspaceCapability::Manage) => TeamFileAccessLevel::Manage,
+                Some(WorkspaceCapability::Write) => TeamFileAccessLevel::Write,
+                Some(WorkspaceCapability::Read) => TeamFileAccessLevel::Read,
+                None => TeamFileAccessLevel::None,
+            }
+        };
+
+        let mut grant_level = TeamFileAccessLevel::None;
+        for grant in grants {
+            if grant.grantee_user_id != actor.user_id || !grant.active_at(actor.now) {
+                continue;
+            }
+            let applies = match grant.resource_kind {
+                TeamFileResourceKind::Entry => entry_id == Some(grant.resource_id.as_str()),
+                TeamFileResourceKind::Folder => folder_chain
+                    .iter()
+                    .enumerate()
+                    .any(|(idx, folder)| {
+                        folder.id == grant.resource_id
+                            && deepest_restricted.map_or(true, |r| idx >= r)
+                    }),
+            };
+            if applies {
+                let perm = match grant.permission {
+                    TeamFileGrantPermission::Read => TeamFileAccessLevel::Read,
+                    TeamFileGrantPermission::Write => TeamFileAccessLevel::Write,
+                };
+                if perm > grant_level {
+                    grant_level = perm;
+                }
+            }
+        }
+        baseline.max(grant_level)
+    };
+
+    match actor.token_scope {
+        Some(TokenScope::Read) => raw_level.min(TeamFileAccessLevel::Read),
+        Some(TokenScope::ReadWrite) => raw_level.min(TeamFileAccessLevel::Write),
+        None => raw_level,
+    }
 }
 
 /// The 409 body carried by [`crate::store::StoreError::Conflict`].
@@ -999,5 +1311,157 @@ mod tests {
         assert_eq!(secret.len(), TOKEN_PREFIX.len() + 43);
         assert_eq!(token_hash(&secret), hash);
         assert_ne!(generate_token().0, secret);
+    }
+
+    #[test]
+    fn effective_access_enforces_restricted_folders_grants_and_token_caps() {
+        let mk_folder = |id: &str, path: &str, restricted: bool| TeamFileFolder {
+            id: id.into(),
+            org_id: "org_1".into(),
+            workspace_id: "ws_1".into(),
+            parent_folder_id: None,
+            name: path.rsplit('/').next().unwrap_or(path).into(),
+            path: path.into(),
+            path_key: path_key(path),
+            revision: 1,
+            restricted,
+            trashed_at: None,
+            trashed_by_user_id: None,
+            trash_batch_id: None,
+            created_by_user_id: None,
+            updated_by_user_id: None,
+            created_at: 1,
+            updated_at: 1,
+        };
+        let mk_grant = |kind: TeamFileResourceKind,
+                        rid: &str,
+                        user: &str,
+                        perm: TeamFileGrantPermission,
+                        expires_at: Option<i64>| TeamFileGrant {
+            id: format!("g_{rid}_{user}"),
+            org_id: "org_1".into(),
+            workspace_id: "ws_1".into(),
+            resource_kind: kind,
+            resource_id: rid.into(),
+            grantee_user_id: user.into(),
+            permission: perm,
+            granted_by_user_id: Some("admin".into()),
+            granted_at: 1,
+            expires_at,
+            revoked_at: None,
+            revoked_by_user_id: None,
+        };
+
+        let root_open = mk_folder("f_open", "Docs", false);
+        let secret = mk_folder("f_sec", "Docs/Secret", true);
+        let deeper_secret = mk_folder("f_deep", "Docs/Secret/TopSecret", true);
+
+        let member = TeamFileActorContext {
+            user_id: "u_member".into(),
+            workspace_capability: Some(WorkspaceCapability::Write),
+            token_scope: None,
+            now: 100,
+        };
+        let outsider = TeamFileActorContext {
+            user_id: "u_out".into(),
+            workspace_capability: None,
+            token_scope: None,
+            now: 100,
+        };
+        let maintainer = TeamFileActorContext {
+            user_id: "u_maint".into(),
+            workspace_capability: Some(WorkspaceCapability::Manage),
+            token_scope: None,
+            now: 100,
+        };
+
+        // Unrestricted folder inherits workspace role; restricted breaks it.
+        assert_eq!(
+            resolve_effective_access(&member, &[&root_open], Some("e1"), &[]),
+            TeamFileAccessLevel::Write
+        );
+        assert_eq!(
+            resolve_effective_access(&member, &[&root_open, &secret], Some("e1"), &[]),
+            TeamFileAccessLevel::None
+        );
+        assert_eq!(
+            resolve_effective_access(&maintainer, &[&root_open, &secret], Some("e1"), &[]),
+            TeamFileAccessLevel::Manage
+        );
+
+        // Grant on parent above restricted folder must NOT pierce restricted folder.
+        let grant_above = mk_grant(
+            TeamFileResourceKind::Folder,
+            "f_open",
+            "u_member",
+            TeamFileGrantPermission::Write,
+            None,
+        );
+        assert_eq!(
+            resolve_effective_access(&member, &[&root_open, &secret], Some("e1"), &[&grant_above]),
+            TeamFileAccessLevel::None
+        );
+
+        // Grant on restricted folder grants access inside it, but NOT a deeper restricted subfolder.
+        let grant_sec = mk_grant(
+            TeamFileResourceKind::Folder,
+            "f_sec",
+            "u_member",
+            TeamFileGrantPermission::Read,
+            Some(200),
+        );
+        assert_eq!(
+            resolve_effective_access(&member, &[&root_open, &secret], Some("e1"), &[&grant_sec]),
+            TeamFileAccessLevel::Read
+        );
+        assert_eq!(
+            resolve_effective_access(
+                &member,
+                &[&root_open, &secret, &deeper_secret],
+                Some("e1"),
+                &[&grant_sec]
+            ),
+            TeamFileAccessLevel::None
+        );
+
+        // Expired grant gives no access.
+        let expired = mk_grant(
+            TeamFileResourceKind::Entry,
+            "e1",
+            "u_out",
+            TeamFileGrantPermission::Read,
+            Some(50),
+        );
+        assert_eq!(
+            resolve_effective_access(&outsider, &[&root_open], Some("e1"), &[&expired]),
+            TeamFileAccessLevel::None
+        );
+
+        // Direct entry grant unlocks exact file for org outsider without unlocking sibling.
+        let direct = mk_grant(
+            TeamFileResourceKind::Entry,
+            "e1",
+            "u_out",
+            TeamFileGrantPermission::Write,
+            None,
+        );
+        assert_eq!(
+            resolve_effective_access(&outsider, &[&root_open], Some("e1"), &[&direct]),
+            TeamFileAccessLevel::Write
+        );
+        assert_eq!(
+            resolve_effective_access(&outsider, &[&root_open], Some("e2"), &[&direct]),
+            TeamFileAccessLevel::None
+        );
+
+        // Scoped token caps Maintainer / Write grants cleanly.
+        let read_token = TeamFileActorContext {
+            token_scope: Some(TokenScope::Read),
+            ..maintainer.clone()
+        };
+        assert_eq!(
+            resolve_effective_access(&read_token, &[&root_open, &secret], Some("e1"), &[]),
+            TeamFileAccessLevel::Read
+        );
     }
 }

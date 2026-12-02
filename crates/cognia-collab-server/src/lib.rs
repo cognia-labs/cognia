@@ -82,6 +82,7 @@ pub mod store;
 pub mod standing_audit;
 pub mod standing;
 pub mod team_files;
+pub mod team_files_acl;
 pub mod team_files_api;
 pub mod team_files_store;
 

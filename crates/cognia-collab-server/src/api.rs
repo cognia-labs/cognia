@@ -1130,6 +1130,13 @@ pub struct SetWorkspaceMemberBody {
 pub struct AuditEventsParams {
     #[serde(default = "default_audit_limit")]
     pub limit: usize,
+    /// Optional workspace scope; allows workspace Maintainers to inspect their
+    /// own workspace's Team Files activity audit trail (F11a).
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    /// Optional action prefix filter (e.g. `team_files.`).
+    #[serde(default)]
+    pub action_prefix: Option<String>,
 }
 
 fn default_audit_limit() -> usize {
@@ -2220,11 +2227,48 @@ async fn list_audit_events(
     Query(params): Query<AuditEventsParams>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<AuthorizationAuditEvent>>, Failure> {
-    authorize_org_management(&state, &org_id, &headers).await?;
+    let workspace_id = params
+        .workspace_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let mut action_prefix = params
+        .action_prefix
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(ws) = workspace_id {
+        if authorize_org_management(&state, &org_id, &headers)
+            .await
+            .is_err()
+        {
+            let claims = verify_grant(&state.signer, authorization(&headers), &org_id).await?;
+            authorize_workspace(
+                state.store.as_ref(),
+                &claims,
+                ws,
+                WorkspaceCapability::Manage,
+            )
+            .await?;
+            // Workspace Maintainers (non-org-admins) are scoped to workspace.teamFiles.* activity.
+            let allowed_prefix = match action_prefix {
+                Some(p) if p.starts_with("workspace.teamFiles.") => p,
+                _ => "workspace.teamFiles.",
+            };
+            action_prefix = Some(allowed_prefix);
+        }
+    } else {
+        authorize_org_management(&state, &org_id, &headers).await?;
+    }
     Ok(Json(
         state
             .store
-            .list_authorization_audit(&org_id, params.limit.clamp(1, 500))
+            .list_authorization_audit_filtered(
+                &org_id,
+                workspace_id,
+                action_prefix,
+                params.limit.clamp(1, 500),
+            )
             .await?,
     ))
 }

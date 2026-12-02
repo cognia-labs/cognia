@@ -44,10 +44,17 @@ use crate::store::{
 };
 use crate::team_files::{
     ancestor_keys, conflict, conflict_body, is_inside, like_prefix, new_id, path_key, prunable,
-    ListCursor, PinHolderKind, Precondition, Retention, TeamFileEntry, TeamFileListItem,
-    TeamFileListPage, TeamFilePin, TeamFileSettingsRow, TeamFileToken, TeamFileVersion,
+    AccessRequestStatus, ListCursor, PinHolderKind, Precondition, Retention, TeamFileAccessLevel,
+    TeamFileAccessRequest, TeamFileActorContext, TeamFileEntry, TeamFileFolder, TeamFileGrant,
+    TeamFileListItem, TeamFileListPage, TeamFilePin, TeamFileResourceKind, TeamFileSearchPage,
+    TeamFileSettingsRow, TeamFileSharedPage, TeamFileToken, TeamFileVersion,
     TeamFileVersionWithPins, TeamFileView, TeamPath, TokenScope, UploadMethod,
     DEFAULT_RETENTION_VERSIONS, TOKEN_TOUCH_INTERVAL_MS, TRASH_RETENTION_MS,
+};
+use crate::team_files_acl::{
+    self, CreateAccessRequest, CreateFolder, FolderPurged, FolderRestored, PurgeFolder,
+    RestoreFolder, ReviewAccessRequest, ReviewedAccessRequest, SearchOrgQuery,
+    SearchWorkspaceQuery, TrashFolderById, UpdateFolder, UpsertGrant,
 };
 
 const CONTRACT: i32 = admission::COLLAB_PROTOCOL_VERSION as i32;
@@ -115,7 +122,7 @@ pub struct AuditContext {
     pub now: i64,
 }
 
-fn make_audit_event(
+pub(crate) fn make_audit_event(
     ctx: &AuditContext,
     org_id: &str,
     workspace_id: &str,
@@ -230,6 +237,10 @@ pub struct FolderMoved {
 pub struct FolderTrashed {
     pub trashed: u64,
     pub entry_ids: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trash_batch_id: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -242,6 +253,8 @@ pub struct ListQuery {
     pub folders_only: bool,
     pub view: TeamFileView,
     pub user_id: String,
+    /// When set, applies restricted-folder & direct-grant ACL filtering (F11b).
+    pub actor: Option<TeamFileActorContext>,
     pub cursor: Option<ListCursor>,
     /// When set on page 1 and equal to the workspace's current `change_seq`,
     /// return an empty `unchanged: true` page without scanning (F04/A13).
@@ -261,6 +274,8 @@ pub struct VersionsPage {
 #[serde(rename_all = "camelCase")]
 pub struct TrashPage {
     pub items: Vec<TeamFileEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<TeamFileFolder>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
 }
@@ -491,6 +506,100 @@ pub trait TeamFileStore: Send + Sync {
     /// past their workspace's retention, never a pinned version nor an
     /// entry's current one.
     async fn sweep(&self, now: i64, limit: i64) -> Result<TeamFileSweep, StoreError>;
+
+    // ── Persistent Folders, ACL Grants, Access Requests, Search & Shared-with-me ──
+
+    async fn create_folder(&self, input: CreateFolder) -> Result<TeamFileFolder, StoreError>;
+    async fn folder(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        folder_id: &str,
+    ) -> Result<Option<TeamFileFolder>, StoreError>;
+    async fn folder_at(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        path_key: &str,
+    ) -> Result<Option<TeamFileFolder>, StoreError>;
+    async fn update_folder(&self, input: UpdateFolder) -> Result<TeamFileFolder, StoreError>;
+    async fn trash_folder_by_id(
+        &self,
+        input: TrashFolderById,
+    ) -> Result<FolderTrashed, StoreError>;
+    async fn restore_folder(&self, input: RestoreFolder) -> Result<FolderRestored, StoreError>;
+    async fn purge_folder(&self, input: PurgeFolder) -> Result<FolderPurged, StoreError>;
+
+    async fn effective_access_for_entry(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        entry_id: &str,
+        actor: &TeamFileActorContext,
+    ) -> Result<Option<TeamFileAccessLevel>, StoreError>;
+    async fn effective_access_for_folder(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        folder_id: &str,
+        actor: &TeamFileActorContext,
+    ) -> Result<Option<TeamFileAccessLevel>, StoreError>;
+    async fn effective_access_for_path(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        path_key: &str,
+        include_self_as_folder: bool,
+        actor: &TeamFileActorContext,
+    ) -> Result<TeamFileAccessLevel, StoreError>;
+
+    async fn list_grants(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        resource: Option<(TeamFileResourceKind, &str)>,
+        now: i64,
+    ) -> Result<Vec<TeamFileGrant>, StoreError>;
+    async fn upsert_grant(&self, input: UpsertGrant) -> Result<TeamFileGrant, StoreError>;
+    async fn revoke_grant(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        grant_id: &str,
+        actor_user_id: &str,
+        now: i64,
+        audit: Option<AuditContext>,
+    ) -> Result<TeamFileGrant, StoreError>;
+
+    async fn list_access_requests(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        requester_only: Option<&str>,
+        status: Option<AccessRequestStatus>,
+    ) -> Result<Vec<TeamFileAccessRequest>, StoreError>;
+    async fn create_access_request(
+        &self,
+        input: CreateAccessRequest,
+    ) -> Result<TeamFileAccessRequest, StoreError>;
+    async fn review_access_request(
+        &self,
+        input: ReviewAccessRequest,
+    ) -> Result<ReviewedAccessRequest, StoreError>;
+
+    async fn search_workspace(
+        &self,
+        query: SearchWorkspaceQuery,
+    ) -> Result<TeamFileSearchPage, StoreError>;
+    async fn search_org(&self, query: SearchOrgQuery) -> Result<TeamFileSearchPage, StoreError>;
+    async fn shared_with_me(
+        &self,
+        org_id: &str,
+        user_id: &str,
+        now: i64,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<TeamFileSharedPage, StoreError>;
 }
 
 fn conflict_error(reason: &str, current: Option<&TeamFileEntry>) -> StoreError {
@@ -636,21 +745,23 @@ fn canonicalize_and_check_merge<'a>(
 // ── In-memory ────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone)]
-struct EntryRow {
-    id: String,
-    org_id: String,
-    workspace_id: String,
-    path: String,
-    path_key: String,
-    current_version_id: String,
-    revision: i64,
-    change_seq: i64,
-    trashed_at: Option<i64>,
-    trashed_by_user_id: Option<String>,
-    created_by_user_id: Option<String>,
-    updated_by_user_id: Option<String>,
-    created_at: i64,
-    updated_at: i64,
+pub(crate) struct EntryRow {
+    pub(crate) id: String,
+    pub(crate) org_id: String,
+    pub(crate) workspace_id: String,
+    pub(crate) folder_id: Option<String>,
+    pub(crate) path: String,
+    pub(crate) path_key: String,
+    pub(crate) current_version_id: String,
+    pub(crate) revision: i64,
+    pub(crate) change_seq: i64,
+    pub(crate) trashed_at: Option<i64>,
+    pub(crate) trashed_by_user_id: Option<String>,
+    pub(crate) trash_batch_id: Option<String>,
+    pub(crate) created_by_user_id: Option<String>,
+    pub(crate) updated_by_user_id: Option<String>,
+    pub(crate) created_at: i64,
+    pub(crate) updated_at: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -660,11 +771,14 @@ struct PinRow {
     pin: TeamFilePin,
 }
 
-/// What migration 0022's tables hold, for the in-memory store. Every caller
-/// holds the shared tables' write lock, which is its transaction.
+/// What migrations 0022–0025's tables hold, for the in-memory store. Every
+/// caller holds the shared tables' write lock, which is its transaction.
 #[derive(Default)]
 pub(crate) struct MemoryTeamFiles {
-    entries: HashMap<String, EntryRow>,
+    pub(crate) entries: HashMap<String, EntryRow>,
+    pub(crate) folders: HashMap<String, TeamFileFolder>,
+    pub(crate) grants: HashMap<String, TeamFileGrant>,
+    pub(crate) access_requests: HashMap<String, TeamFileAccessRequest>,
     versions: HashMap<String, TeamFileVersion>,
     /// `(version, holder kind, holder) -> pin`
     pins: BTreeMap<(String, &'static str, String), PinRow>,
@@ -678,14 +792,14 @@ pub(crate) struct MemoryTeamFiles {
 }
 
 impl MemoryTeamFiles {
-    fn current_seq(&self, org_id: &str, workspace_id: &str) -> i64 {
+    pub(crate) fn current_seq(&self, org_id: &str, workspace_id: &str) -> i64 {
         self.change_seq
             .get(&(org_id.to_owned(), workspace_id.to_owned()))
             .copied()
             .unwrap_or(0)
     }
 
-    fn bump_seq(&mut self, org_id: &str, workspace_id: &str) -> i64 {
+    pub(crate) fn bump_seq(&mut self, org_id: &str, workspace_id: &str) -> i64 {
         let entry = self
             .change_seq
             .entry((org_id.to_owned(), workspace_id.to_owned()))
@@ -693,7 +807,22 @@ impl MemoryTeamFiles {
         *entry += 1;
         *entry
     }
-    fn assemble(&self, row: &EntryRow) -> Result<TeamFileEntry, StoreError> {
+
+    pub(crate) fn live_folder_at(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        key: &str,
+    ) -> Option<&TeamFileFolder> {
+        self.folders.values().find(|f| {
+            f.org_id == org_id
+                && f.workspace_id == workspace_id
+                && f.trashed_at.is_none()
+                && f.path_key == key
+        })
+    }
+
+    pub(crate) fn assemble(&self, row: &EntryRow) -> Result<TeamFileEntry, StoreError> {
         let version = self
             .versions
             .get(&row.current_version_id)
@@ -705,6 +834,7 @@ impl MemoryTeamFiles {
             id: row.id.clone(),
             org_id: row.org_id.clone(),
             workspace_id: row.workspace_id.clone(),
+            folder_id: row.folder_id.clone(),
             name: row.path.rsplit('/').next().unwrap_or(&row.path).to_owned(),
             path: row.path.clone(),
             path_key: row.path_key.clone(),
@@ -719,7 +849,7 @@ impl MemoryTeamFiles {
         })
     }
 
-    fn live<'a, 'b>(
+    pub(crate) fn live<'a, 'b>(
         &'a self,
         org_id: &'b str,
         workspace_id: &'b str,
@@ -781,7 +911,7 @@ impl MemoryTeamFiles {
         path.clone()
     }
 
-    fn entry_pinned(&self, entry_id: &str) -> bool {
+    pub(crate) fn entry_pinned(&self, entry_id: &str) -> bool {
         self.pins.values().any(|pin| {
             self.versions
                 .get(&pin.pin.version_id)
@@ -811,8 +941,12 @@ fn delete_version(tables: &mut Tables, version_id: &str, now: i64) {
     }
 }
 
-fn purge_entry(tables: &mut Tables, entry_id: &str, now: i64) {
+pub(crate) fn purge_entry(tables: &mut Tables, entry_id: &str, now: i64) {
     tables.team_files.entries.remove(entry_id);
+    tables
+        .team_files
+        .grants
+        .retain(|_, g| !(g.resource_kind == TeamFileResourceKind::Entry && g.resource_id == entry_id));
     let doomed: Vec<String> = tables
         .team_files
         .versions
@@ -847,6 +981,25 @@ impl InMemoryTeamFileStore {
 }
 
 fn list_page(files: &MemoryTeamFiles, query: &ListQuery) -> Result<TeamFileListPage, StoreError> {
+    if let (Some(actor), Some(prefix)) = (&query.actor, &query.prefix) {
+        if !team_files_acl::effective_access_for_path_memory(
+            files,
+            &query.org_id,
+            &query.workspace_id,
+            &prefix.key,
+            None,
+            true,
+            actor,
+        )
+        .can_read()
+        {
+            return Err(StoreError::Forbidden);
+        }
+    } else if let Some(actor) = &query.actor {
+        if query.prefix.is_none() && actor.workspace_capability.is_none() {
+            return Err(StoreError::Forbidden);
+        }
+    }
     let snapshot_seq = files.current_seq(&query.org_id, &query.workspace_id);
     if query.cursor.is_none() && query.since_seq == Some(snapshot_seq) {
         return Ok(TeamFileListPage {
@@ -859,6 +1012,73 @@ fn list_page(files: &MemoryTeamFiles, query: &ListQuery) -> Result<TeamFileListP
     }
     let depth = query.prefix.as_ref().map_or(0, TeamPath::depth);
     let mut items: BTreeMap<String, (TeamFileListItem, i64)> = BTreeMap::new();
+
+    // Include persistent folders (even empty ones) when browsing non-recursively
+    // under the All view (F09/F11b).
+    if !query.recursive && query.view == TeamFileView::All {
+        let target_parent_id = match &query.prefix {
+            Some(prefix) => files
+                .live_folder_at(&query.org_id, &query.workspace_id, &prefix.key)
+                .map(|f| f.id.clone()),
+            None => None,
+        };
+        for folder in files.folders.values() {
+            if folder.org_id != query.org_id
+                || folder.workspace_id != query.workspace_id
+                || folder.trashed_at.is_some()
+            {
+                continue;
+            }
+            let is_direct_child = match &query.prefix {
+                Some(prefix) => {
+                    target_parent_id.as_deref() == folder.parent_folder_id.as_deref()
+                        && is_inside(&folder.path_key, &prefix.key)
+                        && folder.path_key.split('/').count() == depth + 1
+                }
+                None => folder.parent_folder_id.is_none() && !folder.path_key.contains('/'),
+            };
+            if !is_direct_child {
+                continue;
+            }
+            let can_access = query.actor.as_ref().map(|actor| {
+                team_files_acl::effective_access_for_path_memory(
+                    files,
+                    &query.org_id,
+                    &query.workspace_id,
+                    &folder.path_key,
+                    None,
+                    true,
+                    actor,
+                )
+                .can_read()
+            });
+            // Non-workspace outsiders do not see ungranted restricted sibling stubs.
+            if can_access == Some(false)
+                && query
+                    .actor
+                    .as_ref()
+                    .is_some_and(|a| a.workspace_capability.is_none())
+            {
+                continue;
+            }
+            items.insert(
+                folder.path_key.clone(),
+                (
+                    TeamFileListItem::Folder {
+                        name: folder.name.clone(),
+                        path: folder.path.clone(),
+                        id: Some(folder.id.clone()),
+                        parent_folder_id: folder.parent_folder_id.clone(),
+                        revision: Some(folder.revision),
+                        restricted: folder.restricted,
+                        can_access,
+                    },
+                    snapshot_seq,
+                ),
+            );
+        }
+    }
+
     for row in files.live(&query.org_id, &query.workspace_id) {
         if let Some(prefix) = &query.prefix {
             if !is_inside(&row.path_key, &prefix.key) {
@@ -874,6 +1094,21 @@ fn list_page(files: &MemoryTeamFiles, query: &ListQuery) -> Result<TeamFileListP
             if query.folders_only && !query.recursive {
                 continue;
             }
+            if let Some(actor) = &query.actor {
+                if !team_files_acl::effective_access_for_path_memory(
+                    files,
+                    &query.org_id,
+                    &query.workspace_id,
+                    &row.path_key,
+                    Some(&row.id),
+                    false,
+                    actor,
+                )
+                .can_read()
+                {
+                    continue;
+                }
+            }
             items.insert(
                 row.path_key.clone(),
                 (TeamFileListItem::File(Box::new(entry)), row.change_seq),
@@ -881,14 +1116,44 @@ fn list_page(files: &MemoryTeamFiles, query: &ListQuery) -> Result<TeamFileListP
         } else {
             let keys: Vec<&str> = row.path_key.split('/').collect();
             let folder_key = keys[..=depth].join("/");
+            let folder_meta = files.live_folder_at(&query.org_id, &query.workspace_id, &folder_key);
+            let can_access = query.actor.as_ref().map(|actor| {
+                team_files_acl::effective_access_for_path_memory(
+                    files,
+                    &query.org_id,
+                    &query.workspace_id,
+                    &folder_key,
+                    None,
+                    true,
+                    actor,
+                )
+                .can_read()
+            });
+            if can_access == Some(false)
+                && query
+                    .actor
+                    .as_ref()
+                    .is_some_and(|a| a.workspace_capability.is_none())
+            {
+                continue;
+            }
             items
                 .entry(folder_key)
                 .and_modify(|(_, seq)| *seq = (*seq).max(row.change_seq))
                 .or_insert_with(|| {
                     (
                         TeamFileListItem::Folder {
-                            name: segments[depth].to_owned(),
-                            path: segments[..=depth].join("/"),
+                            name: folder_meta
+                                .map(|f| f.name.clone())
+                                .unwrap_or_else(|| segments[depth].to_owned()),
+                            path: folder_meta
+                                .map(|f| f.path.clone())
+                                .unwrap_or_else(|| segments[..=depth].join("/")),
+                            id: folder_meta.map(|f| f.id.clone()),
+                            parent_folder_id: folder_meta.and_then(|f| f.parent_folder_id.clone()),
+                            revision: folder_meta.map(|f| f.revision),
+                            restricted: folder_meta.is_some_and(|f| f.restricted),
+                            can_access,
                         },
                         row.change_seq,
                     )
@@ -941,6 +1206,8 @@ fn verify_commit_auth_memory(
     org_id: &str,
     workspace_id: &str,
     auth: &CommitAuth,
+    target_key: &str,
+    live_entry_id: Option<&str>,
     now: i64,
 ) -> Result<i64, StoreError> {
     let org_role = tables
@@ -955,8 +1222,11 @@ fn verify_commit_auth_memory(
             auth.actor_user_id.clone(),
         ))
         .copied();
-    let access = resolve_workspace_access(org_role, ws_role).ok_or(StoreError::NotFound)?;
-    if let Some(token_id) = &auth.token_id {
+    let access = resolve_workspace_access(org_role, ws_role);
+    if access.is_none() && org_role.is_none() {
+        return Err(StoreError::NotFound);
+    }
+    let token_scope = if let Some(token_id) = &auth.token_id {
         let token = tables
             .team_files
             .tokens
@@ -964,14 +1234,34 @@ fn verify_commit_auth_memory(
             .filter(|t| t.org_id == org_id && t.workspace_id == workspace_id)
             .filter(|t| t.usable(now))
             .ok_or_else(|| StoreError::Policy("unauthorized".into()))?;
+        let access_ref = access.as_ref().ok_or(StoreError::NotFound)?;
         let cap = token
             .scope
-            .effective(Some(&access))
+            .effective(Some(access_ref))
             .ok_or(StoreError::NotFound)?;
         if !cap.permits(WorkspaceCapability::Write) {
             return Err(StoreError::Forbidden);
         }
-    } else if !access.allows(WorkspaceCapability::Write) {
+        Some(token.scope)
+    } else {
+        None
+    };
+    let actor = TeamFileActorContext {
+        user_id: auth.actor_user_id.clone(),
+        workspace_capability: access.as_ref().map(|a| a.capability),
+        token_scope,
+        now,
+    };
+    let effective = team_files_acl::effective_access_for_path_memory(
+        &tables.team_files,
+        org_id,
+        workspace_id,
+        target_key,
+        live_entry_id,
+        false,
+        &actor,
+    );
+    if !effective.can_write() {
         return Err(StoreError::Forbidden);
     }
     let quota = tables
@@ -1126,7 +1416,20 @@ impl TeamFileStore for InMemoryTeamFileStore {
         let (items, next_cursor) = page(items, limit, |entry| {
             format!("{}:{}", entry.trashed_at.unwrap_or_default(), entry.id)
         });
-        Ok(TrashPage { items, next_cursor })
+        let mut folders: Vec<TeamFileFolder> = files
+            .folders
+            .values()
+            .filter(|f| {
+                f.org_id == org_id && f.workspace_id == workspace_id && f.trashed_at.is_some()
+            })
+            .cloned()
+            .collect();
+        folders.sort_by(|a, b| b.trashed_at.cmp(&a.trashed_at).then(b.id.cmp(&a.id)));
+        Ok(TrashPage {
+            items,
+            folders,
+            next_cursor,
+        })
     }
 
     async fn check_admission(
@@ -1249,18 +1552,26 @@ impl TeamFileStore for InMemoryTeamFileStore {
                 version,
             });
         }
-        // Re-check membership/role, token validity, and fresh workspace quota
-        // atomically at commit time (A03).
-        let quota_bytes = match &commit.auth {
-            Some(auth) => verify_commit_auth_memory(tables, org, ws, auth, commit.now)?,
-            None => commit.quota_bytes,
-        };
         // Keep `intent.path` and `intent.precondition` as the original
         // reservation declaration (A07); apply any override only to this commit.
         let target_path = commit.path.as_ref().unwrap_or(&intent.path);
         let effective_precondition = commit.precondition.as_ref().unwrap_or(&intent.precondition);
+        let live = tables.team_files.live_at(org, ws, &target_path.key).cloned();
+        // Re-check membership/role, restricted-folder/direct-grant ACL, token
+        // validity, and fresh workspace quota atomically at commit time (A03/F11b).
+        let quota_bytes = match &commit.auth {
+            Some(auth) => verify_commit_auth_memory(
+                tables,
+                org,
+                ws,
+                auth,
+                &target_path.key,
+                live.as_ref().map(|r| r.id.as_str()),
+                commit.now,
+            )?,
+            None => commit.quota_bytes,
+        };
         let files = &tables.team_files;
-        let live = files.live_at(org, ws, &target_path.key).cloned();
         let live_entry = live.as_ref().map(|row| files.assemble(row)).transpose()?;
         check_precondition(effective_precondition, live_entry.as_ref())?;
         let path = match &live {
@@ -1269,6 +1580,9 @@ impl TeamFileStore for InMemoryTeamFileStore {
                 key: row.path_key.clone(),
             },
             None => {
+                if files.live_folder_at(org, ws, &target_path.key).is_some() {
+                    return Err(conflict_error(conflict::FOLDER_CLASH, None));
+                }
                 if let Some(occupant) = files.clash_with(org, ws, &target_path.key, &HashSet::new())
                 {
                     return Err(conflict_error(
@@ -1347,10 +1661,19 @@ impl TeamFileStore for InMemoryTeamFileStore {
             created_at: commit.now,
         };
         let files = &mut tables.team_files;
+        let folder_id = team_files_acl::ensure_folder_chain_memory(
+            files,
+            org,
+            ws,
+            &path,
+            Some(&intent.created_by_user_id),
+            commit.now,
+        );
         let seq = files.bump_seq(org, ws);
         match live {
             Some(row) => {
                 let stored = files.entries.get_mut(&row.id).ok_or(StoreError::NotFound)?;
+                stored.folder_id = folder_id;
                 stored.current_version_id = version.id.clone();
                 stored.revision += 1;
                 stored.change_seq = seq;
@@ -1364,6 +1687,7 @@ impl TeamFileStore for InMemoryTeamFileStore {
                         id: version.entry_id.clone(),
                         org_id: org.to_owned(),
                         workspace_id: ws.to_owned(),
+                        folder_id,
                         path: path.path.clone(),
                         path_key: path.key.clone(),
                         current_version_id: version.id.clone(),
@@ -1371,6 +1695,7 @@ impl TeamFileStore for InMemoryTeamFileStore {
                         change_seq: seq,
                         trashed_at: None,
                         trashed_by_user_id: None,
+                        trash_batch_id: None,
                         created_by_user_id: Some(intent.created_by_user_id.clone()),
                         updated_by_user_id: Some(intent.created_by_user_id.clone()),
                         created_at: commit.now,
@@ -1467,6 +1792,9 @@ impl TeamFileStore for InMemoryTeamFileStore {
                     Some(&files.assemble(occupant)?),
                 ));
             }
+            if files.live_folder_at(org, ws, &input.to.key).is_some() {
+                return Err(conflict_error(conflict::FOLDER_CLASH, None));
+            }
             if let Some(occupant) = files.clash_with(org, ws, &input.to.key, &exclude) {
                 return Err(conflict_error(
                     conflict::FOLDER_CLASH,
@@ -1487,11 +1815,20 @@ impl TeamFileStore for InMemoryTeamFileStore {
             Requirement::Write,
         )?;
         let files = &mut tables.team_files;
+        let folder_id = team_files_acl::ensure_folder_chain_memory(
+            files,
+            org,
+            ws,
+            &to,
+            Some(&input.actor_user_id),
+            input.now,
+        );
         let seq = files.bump_seq(org, ws);
         let stored = files
             .entries
             .get_mut(&entry.id)
             .ok_or(StoreError::NotFound)?;
+        stored.folder_id = folder_id;
         stored.path = to.path;
         stored.path_key = to.key;
         stored.revision += 1;
@@ -1527,7 +1864,8 @@ impl TeamFileStore for InMemoryTeamFileStore {
             })
             .collect();
         moved_rows.sort_by(|a, b| a.1.key.cmp(&b.1.key));
-        if moved_rows.is_empty() {
+        let source_folder = files.live_folder_at(org, ws, &input.from.key).cloned();
+        if moved_rows.is_empty() && source_folder.is_none() {
             return Err(StoreError::NotFound);
         }
         if let Some(base_seq) = input.base_seq {
@@ -1577,8 +1915,87 @@ impl TeamFileStore for InMemoryTeamFileStore {
         )?;
         let files = &mut tables.team_files;
         let seq = files.bump_seq(org, ws);
+        // Move or merge persistent folder rows under `from` to `to`, keeping
+        // folder ids intact when not merging into an already-existing folder.
+        let moving_folders: Vec<TeamFileFolder> = files
+            .folders
+            .values()
+            .filter(|f| {
+                f.org_id == org
+                    && f.workspace_id == ws
+                    && f.trashed_at.is_none()
+                    && (f.path_key == input.from.key || is_inside(&f.path_key, &input.from.key))
+            })
+            .cloned()
+            .collect();
+        let target_parent_id = team_files_acl::ensure_folder_chain_memory(
+            files,
+            org,
+            ws,
+            &to,
+            Some(&input.actor_user_id),
+            input.now,
+        );
+        let mut sorted_moving = moving_folders;
+        sorted_moving.sort_by_key(|f| f.path_key.len());
+        for mf in sorted_moving {
+            let new_tp = if mf.path_key == input.from.key {
+                to.clone()
+            } else {
+                TeamPath {
+                    path: mf.path.clone(),
+                    key: mf.path_key.clone(),
+                }
+                .rebased(&input.from, &to)
+                .map_err(|_| StoreError::Policy(PATH_INVALID.into()))?
+            };
+            let existing_target_id = files
+                .live_folder_at(org, ws, &new_tp.key)
+                .filter(|f| f.id != mf.id)
+                .map(|f| f.id.clone());
+            if let Some(existing_id) = existing_target_id {
+                // Merge into existing folder: remove moved duplicate row and reparent children.
+                files.folders.remove(&mf.id);
+                for child in files.folders.values_mut() {
+                    if child.parent_folder_id.as_deref() == Some(mf.id.as_str()) {
+                        child.parent_folder_id = Some(existing_id.clone());
+                    }
+                }
+            } else {
+                let new_parent = if mf.path_key == input.from.key {
+                    target_parent_id.clone()
+                } else {
+                    team_files_acl::ensure_folder_chain_memory(
+                        files,
+                        org,
+                        ws,
+                        &new_tp,
+                        Some(&input.actor_user_id),
+                        input.now,
+                    )
+                };
+                if let Some(f) = files.folders.get_mut(&mf.id) {
+                    f.parent_folder_id = new_parent;
+                    f.name = new_tp.name().to_owned();
+                    f.path = new_tp.path;
+                    f.path_key = new_tp.key;
+                    f.revision += 1;
+                    f.updated_by_user_id = Some(input.actor_user_id.clone());
+                    f.updated_at = input.now;
+                }
+            }
+        }
         for (id, new) in &rebased {
+            let folder_id = team_files_acl::ensure_folder_chain_memory(
+                files,
+                org,
+                ws,
+                new,
+                Some(&input.actor_user_id),
+                input.now,
+            );
             if let Some(row) = files.entries.get_mut(id) {
+                row.folder_id = folder_id;
                 row.path = new.path.clone();
                 row.path_key = new.key.clone();
                 row.revision += 1;
@@ -1636,6 +2053,24 @@ impl TeamFileStore for InMemoryTeamFileStore {
         now: i64,
     ) -> Result<FolderTrashed, StoreError> {
         let mut tables = self.tables.write();
+        if let Some(fid) = tables
+            .team_files
+            .live_folder_at(org_id, workspace_id, &folder.key)
+            .map(|f| f.id.clone())
+        {
+            return team_files_acl::mem_trash_folder_by_id(
+                &mut tables,
+                TrashFolderById {
+                    org_id: org_id.to_owned(),
+                    workspace_id: workspace_id.to_owned(),
+                    folder_id: fid,
+                    base_revision: None,
+                    base_seq,
+                    actor_user_id: actor_user_id.to_owned(),
+                    now,
+                },
+            );
+        }
         let files = &mut tables.team_files;
         let mut ids: Vec<(String, String, i64)> = files
             .entries
@@ -1673,6 +2108,8 @@ impl TeamFileStore for InMemoryTeamFileStore {
         Ok(FolderTrashed {
             trashed: entry_ids.len() as u64,
             entry_ids,
+            folder_id: None,
+            trash_batch_id: None,
         })
     }
 
@@ -1705,6 +2142,9 @@ impl TeamFileStore for InMemoryTeamFileStore {
                 Some(&files.assemble(occupant)?),
             ));
         }
+        if files.live_folder_at(org_id, workspace_id, &target.key).is_some() {
+            return Err(conflict_error(conflict::FOLDER_CLASH, None));
+        }
         if let Some(occupant) = files.clash_with(org_id, workspace_id, &target.key, &HashSet::new())
         {
             return Err(conflict_error(
@@ -1728,13 +2168,23 @@ impl TeamFileStore for InMemoryTeamFileStore {
             Requirement::Write,
         )?;
         let files = &mut tables.team_files;
+        let folder_id = team_files_acl::ensure_folder_chain_memory(
+            files,
+            org_id,
+            workspace_id,
+            &target,
+            Some(actor_user_id),
+            now,
+        );
         let seq = files.bump_seq(org_id, workspace_id);
         let stored = files
             .entries
             .get_mut(entry_id)
             .ok_or(StoreError::NotFound)?;
+        stored.folder_id = folder_id;
         stored.trashed_at = None;
         stored.trashed_by_user_id = None;
+        stored.trash_batch_id = None;
         stored.path = target.path;
         stored.path_key = target.key;
         stored.revision += 1;
@@ -1806,7 +2256,32 @@ impl TeamFileStore for InMemoryTeamFileStore {
         for id in &doomed {
             purge_entry(tables, id, i64::MIN);
         }
-        if !doomed.is_empty() {
+        // Purge trashed folders that have no remaining pinned descendant entries.
+        let doomed_folders: Vec<String> = tables
+            .team_files
+            .folders
+            .values()
+            .filter(|f| {
+                f.org_id == org_id && f.workspace_id == workspace_id && f.trashed_at.is_some()
+            })
+            .filter(|f| {
+                !tables.team_files.entries.values().any(|e| {
+                    e.org_id == org_id
+                        && e.workspace_id == workspace_id
+                        && e.trashed_at.is_some()
+                        && (e.folder_id.as_deref() == Some(f.id.as_str())
+                            || is_inside(&e.path_key, &f.path_key))
+                })
+            })
+            .map(|f| f.id.clone())
+            .collect();
+        for fid in &doomed_folders {
+            tables.team_files.folders.remove(fid);
+            tables.team_files.grants.retain(|_, g| {
+                !(g.resource_kind == TeamFileResourceKind::Folder && g.resource_id == *fid)
+            });
+        }
+        if !doomed.is_empty() || !doomed_folders.is_empty() {
             tables.team_files.bump_seq(org_id, workspace_id);
         }
         let emptied = EmptiedTrash {
@@ -2207,24 +2682,278 @@ impl TeamFileStore for InMemoryTeamFileStore {
             delete_version(tables, &id, now);
             counts.pruned_versions += 1;
         }
+        // Sweep expired trashed folders that have no remaining trashed entries.
+        let expired_folders: Vec<String> = tables
+            .team_files
+            .folders
+            .values()
+            .filter(|f| f.trashed_at.is_some_and(|at| at <= now - TRASH_RETENTION_MS))
+            .filter(|f| {
+                !tables.team_files.entries.values().any(|e| {
+                    e.org_id == f.org_id
+                        && e.workspace_id == f.workspace_id
+                        && e.trashed_at.is_some()
+                        && (e.folder_id.as_deref() == Some(f.id.as_str())
+                            || is_inside(&e.path_key, &f.path_key))
+                })
+            })
+            .take(limit)
+            .map(|f| f.id.clone())
+            .collect();
+        for fid in expired_folders {
+            tables.team_files.folders.remove(&fid);
+            tables.team_files.grants.retain(|_, g| {
+                !(g.resource_kind == TeamFileResourceKind::Folder && g.resource_id == fid)
+            });
+        }
         Ok(counts)
+    }
+
+    async fn create_folder(&self, input: CreateFolder) -> Result<TeamFileFolder, StoreError> {
+        team_files_acl::mem_create_folder(&mut self.tables.write(), input)
+    }
+
+    async fn folder(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        folder_id: &str,
+    ) -> Result<Option<TeamFileFolder>, StoreError> {
+        Ok(self
+            .tables
+            .read()
+            .team_files
+            .folders
+            .get(folder_id)
+            .filter(|f| f.org_id == org_id && f.workspace_id == workspace_id)
+            .cloned())
+    }
+
+    async fn folder_at(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        target_key: &str,
+    ) -> Result<Option<TeamFileFolder>, StoreError> {
+        Ok(self
+            .tables
+            .read()
+            .team_files
+            .live_folder_at(org_id, workspace_id, target_key)
+            .cloned())
+    }
+
+    async fn update_folder(&self, input: UpdateFolder) -> Result<TeamFileFolder, StoreError> {
+        team_files_acl::mem_update_folder(&mut self.tables.write(), input)
+    }
+
+    async fn trash_folder_by_id(
+        &self,
+        input: TrashFolderById,
+    ) -> Result<FolderTrashed, StoreError> {
+        team_files_acl::mem_trash_folder_by_id(&mut self.tables.write(), input)
+    }
+
+    async fn restore_folder(&self, input: RestoreFolder) -> Result<FolderRestored, StoreError> {
+        team_files_acl::mem_restore_folder(&mut self.tables.write(), input)
+    }
+
+    async fn purge_folder(&self, input: PurgeFolder) -> Result<FolderPurged, StoreError> {
+        team_files_acl::mem_purge_folder(&mut self.tables.write(), input)
+    }
+
+    async fn effective_access_for_entry(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        entry_id: &str,
+        actor: &TeamFileActorContext,
+    ) -> Result<Option<TeamFileAccessLevel>, StoreError> {
+        let tables = self.tables.read();
+        let files = &tables.team_files;
+        let Some(row) = files.row_in(org_id, workspace_id, entry_id) else {
+            return Ok(None);
+        };
+        Ok(Some(team_files_acl::effective_access_for_path_memory(
+            files,
+            org_id,
+            workspace_id,
+            &row.path_key,
+            Some(&row.id),
+            false,
+            actor,
+        )))
+    }
+
+    async fn effective_access_for_folder(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        folder_id: &str,
+        actor: &TeamFileActorContext,
+    ) -> Result<Option<TeamFileAccessLevel>, StoreError> {
+        let tables = self.tables.read();
+        let files = &tables.team_files;
+        let Some(folder) = files
+            .folders
+            .get(folder_id)
+            .filter(|f| f.org_id == org_id && f.workspace_id == workspace_id)
+        else {
+            return Ok(None);
+        };
+        Ok(Some(team_files_acl::effective_access_for_path_memory(
+            files,
+            org_id,
+            workspace_id,
+            &folder.path_key,
+            None,
+            true,
+            actor,
+        )))
+    }
+
+    async fn effective_access_for_path(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        target_key: &str,
+        include_self_as_folder: bool,
+        actor: &TeamFileActorContext,
+    ) -> Result<TeamFileAccessLevel, StoreError> {
+        let tables = self.tables.read();
+        let files = &tables.team_files;
+        let live_id = files
+            .live_at(org_id, workspace_id, target_key)
+            .map(|r| r.id.as_str());
+        Ok(team_files_acl::effective_access_for_path_memory(
+            files,
+            org_id,
+            workspace_id,
+            target_key,
+            live_id,
+            include_self_as_folder,
+            actor,
+        ))
+    }
+
+    async fn list_grants(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        resource: Option<(TeamFileResourceKind, &str)>,
+        now: i64,
+    ) -> Result<Vec<TeamFileGrant>, StoreError> {
+        Ok(team_files_acl::mem_list_grants(
+            &self.tables.read().team_files,
+            org_id,
+            workspace_id,
+            resource,
+            now,
+        ))
+    }
+
+    async fn upsert_grant(&self, input: UpsertGrant) -> Result<TeamFileGrant, StoreError> {
+        team_files_acl::mem_upsert_grant(&mut self.tables.write(), input)
+    }
+
+    async fn revoke_grant(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        grant_id: &str,
+        actor_user_id: &str,
+        now: i64,
+        audit: Option<AuditContext>,
+    ) -> Result<TeamFileGrant, StoreError> {
+        team_files_acl::mem_revoke_grant(
+            &mut self.tables.write(),
+            org_id,
+            workspace_id,
+            grant_id,
+            actor_user_id,
+            now,
+            audit,
+        )
+    }
+
+    async fn list_access_requests(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        requester_only: Option<&str>,
+        status: Option<AccessRequestStatus>,
+    ) -> Result<Vec<TeamFileAccessRequest>, StoreError> {
+        Ok(team_files_acl::mem_list_access_requests(
+            &self.tables.read().team_files,
+            org_id,
+            workspace_id,
+            requester_only,
+            status,
+        ))
+    }
+
+    async fn create_access_request(
+        &self,
+        input: CreateAccessRequest,
+    ) -> Result<TeamFileAccessRequest, StoreError> {
+        team_files_acl::mem_create_access_request(&mut self.tables.write(), input)
+    }
+
+    async fn review_access_request(
+        &self,
+        input: ReviewAccessRequest,
+    ) -> Result<ReviewedAccessRequest, StoreError> {
+        team_files_acl::mem_review_access_request(&mut self.tables.write(), input)
+    }
+
+    async fn search_workspace(
+        &self,
+        query: SearchWorkspaceQuery,
+    ) -> Result<TeamFileSearchPage, StoreError> {
+        team_files_acl::mem_search_workspace(&self.tables.read().team_files, &query)
+    }
+
+    async fn search_org(&self, query: SearchOrgQuery) -> Result<TeamFileSearchPage, StoreError> {
+        team_files_acl::mem_search_org(&self.tables.read().team_files, &query)
+    }
+
+    async fn shared_with_me(
+        &self,
+        org_id: &str,
+        user_id: &str,
+        now: i64,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<TeamFileSharedPage, StoreError> {
+        team_files_acl::mem_shared_with_me(
+            &self.tables.read(),
+            org_id,
+            user_id,
+            now,
+            cursor,
+            limit,
+        )
     }
 }
 
 // ── PostgreSQL ───────────────────────────────────────────────────────────────
 
-const ENTRY: &str = "e.id AS e_id, e.org_id AS e_org_id, e.workspace_id AS e_workspace_id, e.path AS e_path, \
+pub(crate) const PG_ENTRY_COLS: &str = "e.id AS e_id, e.org_id AS e_org_id, e.workspace_id AS e_workspace_id, \
+     e.folder_id AS e_folder_id, e.path AS e_path, \
      e.path_key AS e_path_key, e.revision AS e_revision, e.trashed_at AS e_trashed_at, \
      e.trashed_by_user_id AS e_trashed_by_user_id, e.created_by_user_id AS e_created_by_user_id, \
      e.updated_by_user_id AS e_updated_by_user_id, e.created_at AS e_created_at, e.updated_at AS e_updated_at";
-const VERSION: &str = "v.id AS v_id, v.entry_id AS v_entry_id, v.entry_revision AS v_entry_revision, v.org_id AS v_org_id, \
+pub(crate) const PG_VERSION_COLS: &str = "v.id AS v_id, v.entry_id AS v_entry_id, v.entry_revision AS v_entry_revision, v.org_id AS v_org_id, \
      v.workspace_id AS v_workspace_id, v.object_id AS v_object_id, v.byte_length AS v_byte_length, \
      v.sha256 AS v_sha256, v.media_type AS v_media_type, v.uploaded_by_user_id AS v_uploaded_by_user_id, \
      v.upload_method AS v_upload_method, v.token_id AS v_token_id, v.source_host_id AS v_source_host_id, \
      v.source_session_id AS v_source_session_id, v.source_run_id AS v_source_run_id, \
      v.promoted_from_version_id AS v_promoted_from_version_id, v.created_at AS v_created_at";
-const FROM_ENTRY: &str =
+pub(crate) const PG_FROM_ENTRY: &str =
     "team_file_entries e JOIN team_file_versions v ON v.id = e.current_version_id";
+const ENTRY: &str = PG_ENTRY_COLS;
+const VERSION: &str = PG_VERSION_COLS;
+const FROM_ENTRY: &str = PG_FROM_ENTRY;
 const INTENT: &str = "upload_id, org_id, workspace_id, path, path_key, base_version_id, must_not_exist, force, \
      upload_method, token_id, source_host_id, source_session_id, source_run_id, created_by_user_id, \
      committed_version_id, committed_path, created_at, updated_at";
@@ -2282,12 +3011,17 @@ fn version_from_row(row: &Row) -> Result<TeamFileVersion, StoreError> {
     })
 }
 
+pub(crate) fn pg_entry_from_row(row: &Row) -> Result<TeamFileEntry, StoreError> {
+    entry_from_row(row)
+}
+
 fn entry_from_row(row: &Row) -> Result<TeamFileEntry, StoreError> {
     let path: String = row.get("e_path");
     Ok(TeamFileEntry {
         id: row.get("e_id"),
         org_id: row.get("e_org_id"),
         workspace_id: row.get("e_workspace_id"),
+        folder_id: row.get("e_folder_id"),
         name: path.rsplit('/').next().unwrap_or(&path).to_owned(),
         path,
         path_key: row.get("e_path_key"),
@@ -2380,7 +3114,12 @@ type Tx<'a> = tokio_postgres::Transaction<'a>;
 
 impl PgStore {
     /// Serialize path decisions in one workspace.
-    async fn team_files_lock(&self, tx: &Tx<'_>, org: &str, ws: &str) -> Result<(), StoreError> {
+    pub(crate) async fn team_files_lock(
+        &self,
+        tx: &Tx<'_>,
+        org: &str,
+        ws: &str,
+    ) -> Result<(), StoreError> {
         tx.execute(
             "SELECT pg_advisory_xact_lock(hashtextextended('cognia.team_files:' || $1 || ':' || $2, 0))",
             &[&org, &ws],
@@ -2506,7 +3245,7 @@ impl PgStore {
             .get(0))
     }
 
-    async fn team_admit(
+    pub(crate) async fn team_admit(
         &self,
         tx: &Tx<'_>,
         org: &str,
@@ -2583,7 +3322,12 @@ impl PgStore {
             .get(0))
     }
 
-    async fn team_bump_seq(&self, tx: &Tx<'_>, org: &str, ws: &str) -> Result<i64, StoreError> {
+    pub(crate) async fn team_bump_seq(
+        &self,
+        tx: &Tx<'_>,
+        org: &str,
+        ws: &str,
+    ) -> Result<i64, StoreError> {
         Ok(tx
             .query_one(
                 "INSERT INTO workspace_team_file_seq (org_id, workspace_id, seq) VALUES ($1, $2, 1) \
@@ -2596,14 +3340,17 @@ impl PgStore {
             .get(0))
     }
 
-    /// Atomically re-check caller standing, token validity/revocation, org
-    /// file-sharing policy, and fresh workspace quota inside `commit_upload` (A03).
+    /// Atomically re-check caller standing, restricted-folder/direct-grant ACL,
+    /// token validity/revocation, org file-sharing policy, and fresh workspace
+    /// quota inside `commit_upload` (A03/F11b).
     async fn team_verify_commit_auth(
         &self,
         tx: &Tx<'_>,
         org: &str,
         ws: &str,
         auth: &CommitAuth,
+        target_key: &str,
+        live_entry_id: Option<&str>,
         byte_length: i64,
         now: i64,
     ) -> Result<i64, StoreError> {
@@ -2631,8 +3378,11 @@ impl PgStore {
                     .map_err(|e| StoreError::Corrupt(e.to_string()))
             })
             .transpose()?;
-        let access = resolve_workspace_access(org_role, ws_role).ok_or(StoreError::NotFound)?;
-        if let Some(token_id) = &auth.token_id {
+        let access = resolve_workspace_access(org_role, ws_role);
+        if access.is_none() && org_role.is_none() {
+            return Err(StoreError::NotFound);
+        }
+        let token_scope = if let Some(token_id) = &auth.token_id {
             let row = tx
                 .query_opt(
                     &format!("SELECT {TOKEN} FROM team_file_tokens WHERE org_id = $1 AND workspace_id = $2 AND id = $3"),
@@ -2645,14 +3395,28 @@ impl PgStore {
             if !token.usable(now) {
                 return Err(StoreError::Policy("unauthorized".into()));
             }
+            let access_ref = access.as_ref().ok_or(StoreError::NotFound)?;
             let cap = token
                 .scope
-                .effective(Some(&access))
+                .effective(Some(access_ref))
                 .ok_or(StoreError::NotFound)?;
             if !cap.permits(WorkspaceCapability::Write) {
                 return Err(StoreError::Forbidden);
             }
-        } else if !access.allows(WorkspaceCapability::Write) {
+            Some(token.scope)
+        } else {
+            None
+        };
+        let actor = TeamFileActorContext {
+            user_id: auth.actor_user_id.clone(),
+            workspace_capability: access.as_ref().map(|a| a.capability),
+            token_scope,
+            now,
+        };
+        let effective = self
+            .pg_effective_access_in_tx(tx, org, ws, target_key, live_entry_id, false, &actor)
+            .await?;
+        if !effective.can_write() {
             return Err(StoreError::Forbidden);
         }
         let policy_row = tx
@@ -2692,6 +3456,26 @@ impl TeamFileStore for PgStore {
     async fn list(&self, query: ListQuery) -> Result<TeamFileListPage, StoreError> {
         let mut client = self.client().await?;
         let tx = self.scoped_snapshot(&mut client, &query.org_id).await?;
+        if let (Some(actor), Some(prefix)) = (&query.actor, &query.prefix) {
+            let level = self
+                .pg_effective_access_in_tx(
+                    &tx,
+                    &query.org_id,
+                    &query.workspace_id,
+                    &prefix.key,
+                    None,
+                    true,
+                    actor,
+                )
+                .await?;
+            if !level.can_read() {
+                return Err(StoreError::Forbidden);
+            }
+        } else if let Some(actor) = &query.actor {
+            if query.prefix.is_none() && actor.workspace_capability.is_none() {
+                return Err(StoreError::Forbidden);
+            }
+        }
         let snapshot_seq = self
             .team_current_seq(&tx, &query.org_id, &query.workspace_id)
             .await?;
@@ -2719,13 +3503,75 @@ impl TeamFileStore for PgStore {
             .as_ref()
             .map_or_else(String::new, |prefix| format!("{}/", prefix.key));
 
+        // Load persistent direct child folders for enrichment and empty-folder visibility (F09/F11b).
+        let folder_map: HashMap<String, TeamFileFolder> = if !query.recursive {
+            let parent_id: Option<String> = match &query.prefix {
+                Some(prefix) => tx
+                    .query_opt(
+                        "SELECT id FROM team_file_folders \
+                         WHERE org_id = $1 AND workspace_id = $2 AND path_key = $3 AND trashed_at IS NULL",
+                        &[&query.org_id, &query.workspace_id, &prefix.key],
+                    )
+                    .await
+                    .map_err(db)?
+                    .map(|r| r.get("id")),
+                None => None,
+            };
+            let frows = match (&query.prefix, &parent_id) {
+                (None, _) => tx
+                    .query(
+                        &format!(
+                            "SELECT {} FROM team_file_folders \
+                             WHERE org_id = $1 AND workspace_id = $2 AND trashed_at IS NULL \
+                               AND parent_folder_id IS NULL",
+                            team_files_acl::FOLDER_COLUMNS
+                        ),
+                        &[&query.org_id, &query.workspace_id],
+                    )
+                    .await
+                    .map_err(db)?,
+                (Some(_), Some(pid)) => tx
+                    .query(
+                        &format!(
+                            "SELECT {} FROM team_file_folders \
+                             WHERE org_id = $1 AND workspace_id = $2 AND trashed_at IS NULL \
+                               AND parent_folder_id = $3",
+                            team_files_acl::FOLDER_COLUMNS
+                        ),
+                        &[&query.org_id, &query.workspace_id, pid],
+                    )
+                    .await
+                    .map_err(db)?,
+                (Some(_), None) => Vec::new(),
+            };
+            frows
+                .iter()
+                .map(|r| {
+                    let f = team_files_acl::folder_from_row(r);
+                    (f.path_key.clone(), f)
+                })
+                .collect()
+        } else {
+            HashMap::new()
+        };
+
         let parse_items = |rows: &[Row]| -> Result<Vec<TeamFileListItem>, StoreError> {
             rows.iter()
                 .map(|row| {
                     if !query.recursive && row.get::<_, bool>("is_folder") {
                         let name: String = row.get("child_name");
                         let path: String = row.get("child_path");
-                        Ok(TeamFileListItem::Folder { name, path })
+                        let key = path_key(&path);
+                        let meta = folder_map.get(&key);
+                        Ok(TeamFileListItem::Folder {
+                            name: meta.map(|f| f.name.clone()).unwrap_or(name),
+                            path: meta.map(|f| f.path.clone()).unwrap_or(path),
+                            id: meta.map(|f| f.id.clone()),
+                            parent_folder_id: meta.and_then(|f| f.parent_folder_id.clone()),
+                            revision: meta.map(|f| f.revision),
+                            restricted: meta.is_some_and(|f| f.restricted),
+                            can_access: None,
+                        })
                     } else {
                         entry_from_row(row).map(|entry| TeamFileListItem::File(Box::new(entry)))
                     }
@@ -2757,13 +3603,11 @@ impl TeamFileStore for PgStore {
             .await
             .map_err(db)?
         } else if query.view == TeamFileView::All {
-            // Defer `team_file_versions` join until after folder deduplication
-            // and LIMIT, so deep directories do not join version rows for
-            // nested descendants (F04, A15).
             tx.query(
                 &format!(
                     "WITH children AS ( \
                        SELECT e.id AS e_id, e.org_id AS e_org_id, e.workspace_id AS e_workspace_id, \
+                              e.folder_id AS e_folder_id, \
                               e.path AS e_path, e.path_key AS e_path_key, e.revision AS e_revision, \
                               e.trashed_at AS e_trashed_at, e.trashed_by_user_id AS e_trashed_by_user_id, \
                               e.created_by_user_id AS e_created_by_user_id, e.updated_by_user_id AS e_updated_by_user_id, \
@@ -2782,7 +3626,7 @@ impl TeamFileStore for PgStore {
                        WHERE ($4::text IS NULL OR child_key COLLATE \"C\" > $4::text COLLATE \"C\") \
                        ORDER BY child_key COLLATE \"C\", is_folder, e_path_key COLLATE \"C\" \
                        LIMIT $5) \
-                     SELECT d.e_id, d.e_org_id, d.e_workspace_id, d.e_path, d.e_path_key, d.e_revision, \
+                     SELECT d.e_id, d.e_org_id, d.e_workspace_id, d.e_folder_id, d.e_path, d.e_path_key, d.e_revision, \
                             d.e_trashed_at, d.e_trashed_by_user_id, d.e_created_by_user_id, \
                             d.e_updated_by_user_id, d.e_created_at, d.e_updated_at, \
                             d.child_key, d.child_name, d.child_path, d.is_folder, {VERSION} \
@@ -2907,8 +3751,148 @@ impl TeamFileStore for PgStore {
                 changed_before_cursor = parse_items(&reconciled_rows)?;
             }
         }
+
+        // Merge any empty persistent direct child folders (All view, non-recursive).
+        let mut merged_map: BTreeMap<String, TeamFileListItem> = BTreeMap::new();
+        for item in parse_items(&rows)? {
+            merged_map.insert(item.sort_key(), item);
+        }
+        if !query.recursive && query.view == TeamFileView::All {
+            for (fkey, f) in &folder_map {
+                if cursor_key.is_some_and(|c| fkey.as_str() <= c) {
+                    continue;
+                }
+                merged_map.entry(fkey.clone()).or_insert_with(|| TeamFileListItem::Folder {
+                    name: f.name.clone(),
+                    path: f.path.clone(),
+                    id: Some(f.id.clone()),
+                    parent_folder_id: f.parent_folder_id.clone(),
+                    revision: Some(f.revision),
+                    restricted: f.restricted,
+                    can_access: None,
+                });
+            }
+        }
+
+        // Apply ACL filtering & `can_access` annotation inside the same snapshot tx (F11b).
+        let mut items: Vec<TeamFileListItem> = Vec::with_capacity(merged_map.len());
+        for (_, item) in merged_map {
+            if let Some(actor) = &query.actor {
+                match item {
+                    TeamFileListItem::File(entry) => {
+                        let level = self
+                            .pg_effective_access_in_tx(
+                                &tx,
+                                &query.org_id,
+                                &query.workspace_id,
+                                &entry.path_key,
+                                Some(&entry.id),
+                                false,
+                                actor,
+                            )
+                            .await?;
+                        if level.can_read() {
+                            items.push(TeamFileListItem::File(entry));
+                        }
+                    }
+                    TeamFileListItem::Folder {
+                        name,
+                        path,
+                        id,
+                        parent_folder_id,
+                        revision,
+                        restricted,
+                        ..
+                    } => {
+                        let level = self
+                            .pg_effective_access_in_tx(
+                                &tx,
+                                &query.org_id,
+                                &query.workspace_id,
+                                &path_key(&path),
+                                None,
+                                true,
+                                actor,
+                            )
+                            .await?;
+                        let can_access = level.can_read();
+                        if !can_access && actor.workspace_capability.is_none() {
+                            continue;
+                        }
+                        items.push(TeamFileListItem::Folder {
+                            name,
+                            path,
+                            id,
+                            parent_folder_id,
+                            revision,
+                            restricted,
+                            can_access: Some(can_access),
+                        });
+                    }
+                }
+            } else {
+                items.push(item);
+            }
+        }
+        if let Some(actor) = &query.actor {
+            let mut filtered_changed = Vec::with_capacity(changed_before_cursor.len());
+            for item in changed_before_cursor {
+                match item {
+                    TeamFileListItem::File(entry) => {
+                        if self
+                            .pg_effective_access_in_tx(
+                                &tx,
+                                &query.org_id,
+                                &query.workspace_id,
+                                &entry.path_key,
+                                Some(&entry.id),
+                                false,
+                                actor,
+                            )
+                            .await?
+                            .can_read()
+                        {
+                            filtered_changed.push(TeamFileListItem::File(entry));
+                        }
+                    }
+                    TeamFileListItem::Folder {
+                        name,
+                        path,
+                        id,
+                        parent_folder_id,
+                        revision,
+                        restricted,
+                        ..
+                    } => {
+                        let can_access = self
+                            .pg_effective_access_in_tx(
+                                &tx,
+                                &query.org_id,
+                                &query.workspace_id,
+                                &path_key(&path),
+                                None,
+                                true,
+                                actor,
+                            )
+                            .await?
+                            .can_read();
+                        if can_access || actor.workspace_capability.is_some() {
+                            filtered_changed.push(TeamFileListItem::Folder {
+                                name,
+                                path,
+                                id,
+                                parent_folder_id,
+                                revision,
+                                restricted,
+                                can_access: Some(can_access),
+                            });
+                        }
+                    }
+                }
+            }
+            changed_before_cursor = filtered_changed;
+        }
         tx.commit().await.map_err(db)?;
-        let items = parse_items(&rows)?;
         let (items, next_cursor) = page(items, query.limit, |item| {
             ListCursor {
                 snapshot_seq: cursor_seq,
@@ -3099,6 +4083,18 @@ impl TeamFileStore for PgStore {
             )
             .await
             .map_err(db)?;
+        let folder_rows = tx
+            .query(
+                &format!(
+                    "SELECT {} FROM team_file_folders \
+                     WHERE org_id = $1 AND workspace_id = $2 AND trashed_at IS NOT NULL \
+                     ORDER BY trashed_at DESC, id COLLATE \"C\" DESC",
+                    team_files_acl::FOLDER_COLUMNS
+                ),
+                &[&org_id, &workspace_id],
+            )
+            .await
+            .map_err(db)?;
         tx.commit().await.map_err(db)?;
         let items = rows
             .iter()
@@ -3107,7 +4103,15 @@ impl TeamFileStore for PgStore {
         let (items, next_cursor) = page(items, limit, |entry| {
             format!("{}:{}", entry.trashed_at.unwrap_or_default(), entry.id)
         });
-        Ok(TrashPage { items, next_cursor })
+        let folders = folder_rows
+            .iter()
+            .map(team_files_acl::folder_from_row)
+            .collect();
+        Ok(TrashPage {
+            items,
+            folders,
+            next_cursor,
+        })
     }
 
     async fn check_admission(
@@ -3271,8 +4275,14 @@ impl TeamFileStore for PgStore {
             tx.commit().await.map_err(db)?;
             return Ok(Committed { entry, version });
         }
-        // Re-check caller standing, token revocation/expiry, org policy, and
-        // fresh workspace quota inside the commit transaction (A03).
+        let target_path = commit.path.as_ref().unwrap_or(&intent.path);
+        let effective_precondition = commit.precondition.as_ref().unwrap_or(&intent.precondition);
+        self.team_files_lock(&tx, org, ws).await?;
+        let live = self
+            .team_live_at(&tx, org, ws, &target_path.key, true)
+            .await?;
+        // Re-check caller standing, restricted-folder/direct-grant ACL, token
+        // revocation/expiry, org policy, and fresh workspace quota inside commit (A03/F11b).
         let quota_bytes = match &commit.auth {
             Some(auth) => {
                 self.team_verify_commit_auth(
@@ -3280,6 +4290,8 @@ impl TeamFileStore for PgStore {
                     org,
                     ws,
                     auth,
+                    &target_path.key,
+                    live.as_ref().map(|e| e.id.as_str()),
                     commit.object.byte_length,
                     commit.now,
                 )
@@ -3287,12 +4299,6 @@ impl TeamFileStore for PgStore {
             }
             None => commit.quota_bytes,
         };
-        let target_path = commit.path.as_ref().unwrap_or(&intent.path);
-        let effective_precondition = commit.precondition.as_ref().unwrap_or(&intent.precondition);
-        self.team_files_lock(&tx, org, ws).await?;
-        let live = self
-            .team_live_at(&tx, org, ws, &target_path.key, true)
-            .await?;
         check_precondition(effective_precondition, live.as_ref())?;
         let path = match &live {
             Some(entry) => TeamPath {
@@ -3300,6 +4306,17 @@ impl TeamFileStore for PgStore {
                 key: entry.path_key.clone(),
             },
             None => {
+                let folder_occ = tx
+                    .query_opt(
+                        "SELECT id FROM team_file_folders \
+                         WHERE org_id = $1 AND workspace_id = $2 AND path_key = $3 AND trashed_at IS NULL",
+                        &[&org, &ws, &target_path.key],
+                    )
+                    .await
+                    .map_err(db)?;
+                if folder_occ.is_some() {
+                    return Err(conflict_error(conflict::FOLDER_CLASH, None));
+                }
                 if let Some(occupant) = self.team_clash(&tx, org, ws, &target_path.key, &[]).await?
                 {
                     return Err(conflict_error(conflict::FOLDER_CLASH, Some(&occupant)));
@@ -3368,6 +4385,9 @@ impl TeamFileStore for PgStore {
             promoted_from_version_id: None,
             created_at: commit.now,
         };
+        let folder_id = self
+            .pg_ensure_folder_chain(&tx, org, ws, &path, Some(&intent.created_by_user_id), commit.now)
+            .await?;
         let seq = self.team_bump_seq(&tx, org, ws).await?;
         if live.is_some() {
             self.team_set_current(
@@ -3382,9 +4402,9 @@ impl TeamFileStore for PgStore {
             .await?;
         } else {
             tx.execute(
-                "INSERT INTO team_file_entries (id, org_id, workspace_id, path, path_key, current_version_id, \
+                "INSERT INTO team_file_entries (id, org_id, workspace_id, folder_id, path, path_key, current_version_id, \
                    revision, change_seq, created_by_user_id, updated_by_user_id, created_at, updated_at) \
-                 VALUES ($1,$2,$3,$4,$5,$6,1,$7,$8,$8,$9,$9)",
+                 VALUES ($1,$2,$3,$10,$4,$5,$6,1,$7,$8,$8,$9,$9)",
                 &[
                     &entry_id,
                     &org,
@@ -3395,6 +4415,7 @@ impl TeamFileStore for PgStore {
                     &seq,
                     &intent.created_by_user_id,
                     &commit.now,
+                    &folder_id,
                 ],
             )
             .await
@@ -3498,6 +4519,17 @@ impl TeamFileStore for PgStore {
             {
                 return Err(conflict_error(conflict::PATH_OCCUPIED, Some(&occupant)));
             }
+            let folder_occ = tx
+                .query_opt(
+                    "SELECT id FROM team_file_folders \
+                     WHERE org_id = $1 AND workspace_id = $2 AND path_key = $3 AND trashed_at IS NULL",
+                    &[&org, &ws, &input.to.key],
+                )
+                .await
+                .map_err(db)?;
+            if folder_occ.is_some() {
+                return Err(conflict_error(conflict::FOLDER_CLASH, None));
+            }
             if let Some(occupant) = self
                 .team_clash(&tx, org, ws, &input.to.key, &exclude)
                 .await?
@@ -3513,9 +4545,12 @@ impl TeamFileStore for PgStore {
             return Ok(entry);
         }
         self.team_admit(&tx, org, ws, Requirement::Write).await?;
+        let folder_id = self
+            .pg_ensure_folder_chain(&tx, org, ws, &to, Some(&input.actor_user_id), input.now)
+            .await?;
         let seq = self.team_bump_seq(&tx, org, ws).await?;
         tx.execute(
-            "UPDATE team_file_entries SET path = $3, path_key = $4, revision = revision + 1, \
+            "UPDATE team_file_entries SET folder_id = $8, path = $3, path_key = $4, revision = revision + 1, \
                change_seq = $7, updated_by_user_id = $5, updated_at = $6 WHERE org_id = $1 AND id = $2",
             &[
                 &org,
@@ -3525,6 +4560,7 @@ impl TeamFileStore for PgStore {
                 &input.actor_user_id,
                 &input.now,
                 &seq,
+                &folder_id,
             ],
         )
         .await
@@ -3569,7 +4605,20 @@ impl TeamFileStore for PgStore {
                 )
             })
             .collect();
-        if moved_rows.is_empty() {
+        let source_folder = tx
+            .query_opt(
+                &format!(
+                    "SELECT {} FROM team_file_folders \
+                     WHERE org_id = $1 AND workspace_id = $2 AND path_key = $3 AND trashed_at IS NULL FOR UPDATE",
+                    team_files_acl::FOLDER_COLUMNS
+                ),
+                &[&org, &ws, &input.from.key],
+            )
+            .await
+            .map_err(db)?
+            .as_ref()
+            .map(team_files_acl::folder_from_row);
+        if moved_rows.is_empty() && source_folder.is_none() {
             return Err(StoreError::NotFound);
         }
         if let Some(base_seq) = input.base_seq {
@@ -3628,27 +4677,134 @@ impl TeamFileStore for PgStore {
         }
         self.team_admit(&tx, org, ws, Requirement::Write).await?;
         let seq = self.team_bump_seq(&tx, org, ws).await?;
-        // The live-path index is checked row by row, so a move whose new
-        // paths overlap its old ones would trip it halfway: park every key on
-        // a placeholder first.
-        tx.execute(
-            "UPDATE team_file_entries SET path_key = '#moving/' || id WHERE org_id = $1 AND id = ANY($2)",
-            &[&org, &exclude],
-        )
-        .await
-        .map_err(db)?;
-        let ids: Vec<&str> = rebased.iter().map(|(id, _)| id.as_str()).collect();
-        let paths: Vec<&str> = rebased.iter().map(|(_, path)| path.path.as_str()).collect();
-        let keys: Vec<&str> = rebased.iter().map(|(_, path)| path.key.as_str()).collect();
-        tx.execute(
-            "UPDATE team_file_entries e SET path = n.path, path_key = n.key, revision = e.revision + 1, \
-               change_seq = $7, updated_by_user_id = $5, updated_at = $6 \
-             FROM unnest($2::text[], $3::text[], $4::text[]) AS n(id, path, key) \
-             WHERE e.org_id = $1 AND e.id = n.id",
-            &[&org, &ids, &paths, &keys, &input.actor_user_id, &input.now, &seq],
-        )
-        .await
-        .map_err(db)?;
+        if !exclude.is_empty() {
+            // The live-path index is checked row by row, so a move whose new
+            // paths overlap its old ones would trip it halfway: park every key on
+            // a placeholder first.
+            tx.execute(
+                "UPDATE team_file_entries SET path_key = '#moving/' || id WHERE org_id = $1 AND id = ANY($2)",
+                &[&org, &exclude],
+            )
+            .await
+            .map_err(db)?;
+            let ids: Vec<&str> = rebased.iter().map(|(id, _)| id.as_str()).collect();
+            let paths: Vec<&str> = rebased.iter().map(|(_, path)| path.path.as_str()).collect();
+            let keys: Vec<&str> = rebased.iter().map(|(_, path)| path.key.as_str()).collect();
+            tx.execute(
+                "UPDATE team_file_entries e SET path = n.path, path_key = n.key, revision = e.revision + 1, \
+                   change_seq = $7, updated_by_user_id = $5, updated_at = $6 \
+                 FROM unnest($2::text[], $3::text[], $4::text[]) AS n(id, path, key) \
+                 WHERE e.org_id = $1 AND e.id = n.id",
+                &[&org, &ids, &paths, &keys, &input.actor_user_id, &input.now, &seq],
+            )
+            .await
+            .map_err(db)?;
+        }
+        // Keep persistent folder rows synced with the folder move/merge (F09).
+        let moving_folders: Vec<TeamFileFolder> = tx
+            .query(
+                &format!(
+                    "SELECT {} FROM team_file_folders \
+                     WHERE org_id = $1 AND workspace_id = $2 AND trashed_at IS NULL \
+                       AND (path_key = $3 OR path_key LIKE $4) \
+                     ORDER BY octet_length(path_key) ASC FOR UPDATE",
+                    team_files_acl::FOLDER_COLUMNS
+                ),
+                &[&org, &ws, &input.from.key, &like_prefix(&input.from.key)],
+            )
+            .await
+            .map_err(db)?
+            .iter()
+            .map(team_files_acl::folder_from_row)
+            .collect();
+        if !moving_folders.is_empty() {
+            let mf_ids: Vec<&str> = moving_folders.iter().map(|f| f.id.as_str()).collect();
+            tx.execute(
+                "UPDATE team_file_folders SET path_key = '#moving/' || id WHERE org_id = $1 AND id = ANY($2)",
+                &[&org, &mf_ids],
+            )
+            .await
+            .map_err(db)?;
+            let target_parent = self
+                .pg_ensure_folder_chain(&tx, org, ws, &to, Some(&input.actor_user_id), input.now)
+                .await?;
+            for mf in &moving_folders {
+                let new_tp = if mf.path_key == input.from.key {
+                    to.clone()
+                } else {
+                    TeamPath {
+                        path: mf.path.clone(),
+                        key: mf.path_key.clone(),
+                    }
+                    .rebased(&input.from, &to)
+                    .map_err(|_| StoreError::Policy(PATH_INVALID.into()))?
+                };
+                let existing_id: Option<String> = tx
+                    .query_opt(
+                        "SELECT id FROM team_file_folders \
+                         WHERE org_id = $1 AND workspace_id = $2 AND path_key = $3 \
+                           AND trashed_at IS NULL AND id <> $4",
+                        &[&org, &ws, &new_tp.key, &mf.id],
+                    )
+                    .await
+                    .map_err(db)?
+                    .map(|r| r.get("id"));
+                if let Some(target_id) = existing_id {
+                    tx.execute(
+                        "UPDATE team_file_folders SET parent_folder_id = $3 \
+                         WHERE org_id = $1 AND parent_folder_id = $2",
+                        &[&org, &mf.id, &target_id],
+                    )
+                    .await
+                    .map_err(db)?;
+                    tx.execute(
+                        "UPDATE team_file_entries SET folder_id = $3 \
+                         WHERE org_id = $1 AND folder_id = $2",
+                        &[&org, &mf.id, &target_id],
+                    )
+                    .await
+                    .map_err(db)?;
+                    tx.execute(
+                        "DELETE FROM team_file_folders WHERE org_id = $1 AND id = $2",
+                        &[&org, &mf.id],
+                    )
+                    .await
+                    .map_err(db)?;
+                } else {
+                    let parent_id = if mf.path_key == input.from.key {
+                        target_parent.clone()
+                    } else {
+                        self.pg_ensure_folder_chain(
+                            &tx,
+                            org,
+                            ws,
+                            &new_tp,
+                            Some(&input.actor_user_id),
+                            input.now,
+                        )
+                        .await?
+                    };
+                    let new_name = new_tp.name().to_owned();
+                    tx.execute(
+                        "UPDATE team_file_folders SET parent_folder_id = $3, name = $4, path = $5, path_key = $6, \
+                           revision = revision + 1, updated_by_user_id = $7, updated_at = $8 \
+                         WHERE org_id = $1 AND id = $2",
+                        &[
+                            &org,
+                            &mf.id,
+                            &parent_id,
+                            &new_name,
+                            &new_tp.path,
+                            &new_tp.key,
+                            &input.actor_user_id,
+                            &input.now,
+                        ],
+                    )
+                    .await
+                    .map_err(db)?;
+                }
+            }
+        }
         tx.commit().await.map_err(db)?;
         Ok(FolderMoved {
             path: to.path,
@@ -3701,6 +4857,19 @@ impl TeamFileStore for PgStore {
         actor_user_id: &str,
         now: i64,
     ) -> Result<FolderTrashed, StoreError> {
+        if let Some(existing) = self.pg_folder_at(org_id, workspace_id, &folder.key).await? {
+            return self
+                .pg_trash_folder_by_id(TrashFolderById {
+                    org_id: org_id.to_owned(),
+                    workspace_id: workspace_id.to_owned(),
+                    folder_id: existing.id,
+                    base_revision: None,
+                    base_seq,
+                    actor_user_id: actor_user_id.to_owned(),
+                    now,
+                })
+                .await;
+        }
         let mut client = self.client().await?;
         let tx = self.scoped(&mut client, org_id).await?;
         self.team_files_lock(&tx, org_id, workspace_id).await?;
@@ -3738,6 +4907,8 @@ impl TeamFileStore for PgStore {
         Ok(FolderTrashed {
             trashed: entry_ids.len() as u64,
             entry_ids,
+            folder_id: None,
+            trash_batch_id: None,
         })
     }
 
@@ -3771,6 +4942,17 @@ impl TeamFileStore for PgStore {
         {
             return Err(conflict_error(conflict::PATH_OCCUPIED, Some(&occupant)));
         }
+        let folder_occ = tx
+            .query_opt(
+                "SELECT id FROM team_file_folders \
+                 WHERE org_id = $1 AND workspace_id = $2 AND path_key = $3 AND trashed_at IS NULL",
+                &[&org_id, &workspace_id, &target.key],
+            )
+            .await
+            .map_err(db)?;
+        if folder_occ.is_some() {
+            return Err(conflict_error(conflict::FOLDER_CLASH, None));
+        }
         if let Some(occupant) = self
             .team_clash(&tx, org_id, workspace_id, &target.key, &[])
             .await?
@@ -3782,9 +4964,13 @@ impl TeamFileStore for PgStore {
             .await?;
         self.team_admit(&tx, org_id, workspace_id, Requirement::Write)
             .await?;
+        let folder_id = self
+            .pg_ensure_folder_chain(&tx, org_id, workspace_id, &target, Some(actor_user_id), now)
+            .await?;
         let seq = self.team_bump_seq(&tx, org_id, workspace_id).await?;
         tx.execute(
-            "UPDATE team_file_entries SET trashed_at = NULL, trashed_by_user_id = NULL, path = $3, path_key = $4, \
+            "UPDATE team_file_entries SET folder_id = $8, trashed_at = NULL, trashed_by_user_id = NULL, \
+               trash_batch_id = NULL, path = $3, path_key = $4, \
                revision = revision + 1, change_seq = $7, updated_by_user_id = $5, updated_at = $6 \
              WHERE org_id = $1 AND id = $2",
             &[
@@ -3795,6 +4981,7 @@ impl TeamFileStore for PgStore {
                 &actor_user_id,
                 &now,
                 &seq,
+                &folder_id,
             ],
         )
         .await
@@ -3894,7 +5081,19 @@ impl TeamFileStore for PgStore {
             )
             .await
             .map_err(db)?;
-        if purged > 0 {
+        let purged_folders = tx
+            .execute(
+                "DELETE FROM team_file_folders f \
+                 WHERE f.org_id = $1 AND f.workspace_id = $2 AND f.trashed_at IS NOT NULL \
+                   AND NOT EXISTS (SELECT 1 FROM team_file_entries e \
+                     WHERE e.org_id = f.org_id AND e.workspace_id = f.workspace_id \
+                       AND e.trashed_at IS NOT NULL \
+                       AND (e.folder_id = f.id OR e.path_key LIKE replace(replace(f.path_key, '%', '\\%'), '_', '\\_') || '/%'))",
+                &[&org_id, &workspace_id],
+            )
+            .await
+            .map_err(db)?;
+        if purged > 0 || purged_folders > 0 {
             self.team_bump_seq(&tx, org_id, workspace_id).await?;
         }
         let emptied = EmptiedTrash {
@@ -4391,12 +5590,243 @@ impl TeamFileStore for PgStore {
             )
             .await
             .map_err(db)?;
+        tx.execute(
+            "WITH doomed AS ( \
+               SELECT f.id FROM team_file_folders f \
+               WHERE f.trashed_at IS NOT NULL AND f.trashed_at <= $1 \
+                 AND NOT EXISTS (SELECT 1 FROM team_file_entries e \
+                   WHERE e.org_id = f.org_id AND e.workspace_id = f.workspace_id \
+                     AND e.trashed_at IS NOT NULL \
+                     AND (e.folder_id = f.id OR e.path_key LIKE replace(replace(f.path_key, '%', '\\%'), '_', '\\_') || '/%')) \
+               ORDER BY f.trashed_at LIMIT $2 FOR UPDATE OF f SKIP LOCKED) \
+             DELETE FROM team_file_folders f USING doomed \
+             WHERE f.id = doomed.id AND f.trashed_at IS NOT NULL AND f.trashed_at <= $1",
+            &[&(now - TRASH_RETENTION_MS), &limit],
+        )
+        .await
+        .map_err(db)?;
         tx.commit().await.map_err(db)?;
         Ok(TeamFileSweep {
             purged_entries,
             pruned_versions,
             expired_pins,
         })
+    }
+
+    async fn create_folder(&self, input: CreateFolder) -> Result<TeamFileFolder, StoreError> {
+        self.pg_create_folder(input).await
+    }
+
+    async fn folder(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        folder_id: &str,
+    ) -> Result<Option<TeamFileFolder>, StoreError> {
+        self.pg_folder(org_id, workspace_id, folder_id).await
+    }
+
+    async fn folder_at(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        target_key: &str,
+    ) -> Result<Option<TeamFileFolder>, StoreError> {
+        self.pg_folder_at(org_id, workspace_id, target_key).await
+    }
+
+    async fn update_folder(&self, input: UpdateFolder) -> Result<TeamFileFolder, StoreError> {
+        self.pg_update_folder(input).await
+    }
+
+    async fn trash_folder_by_id(
+        &self,
+        input: TrashFolderById,
+    ) -> Result<FolderTrashed, StoreError> {
+        self.pg_trash_folder_by_id(input).await
+    }
+
+    async fn restore_folder(&self, input: RestoreFolder) -> Result<FolderRestored, StoreError> {
+        self.pg_restore_folder(input).await
+    }
+
+    async fn purge_folder(&self, input: PurgeFolder) -> Result<FolderPurged, StoreError> {
+        self.pg_purge_folder(input).await
+    }
+
+    async fn effective_access_for_entry(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        entry_id: &str,
+        actor: &TeamFileActorContext,
+    ) -> Result<Option<TeamFileAccessLevel>, StoreError> {
+        let mut client = self.client().await?;
+        let tx = self.scoped_snapshot(&mut client, org_id).await?;
+        let Some(entry) = self
+            .team_entry_in(&tx, org_id, workspace_id, entry_id, false)
+            .await?
+        else {
+            tx.commit().await.map_err(db)?;
+            return Ok(None);
+        };
+        let level = self
+            .pg_effective_access_in_tx(
+                &tx,
+                org_id,
+                workspace_id,
+                &entry.path_key,
+                Some(&entry.id),
+                false,
+                actor,
+            )
+            .await?;
+        tx.commit().await.map_err(db)?;
+        Ok(Some(level))
+    }
+
+    async fn effective_access_for_folder(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        folder_id: &str,
+        actor: &TeamFileActorContext,
+    ) -> Result<Option<TeamFileAccessLevel>, StoreError> {
+        let mut client = self.client().await?;
+        let tx = self.scoped_snapshot(&mut client, org_id).await?;
+        let row = tx
+            .query_opt(
+                &format!(
+                    "SELECT {} FROM team_file_folders WHERE org_id = $1 AND workspace_id = $2 AND id = $3",
+                    team_files_acl::FOLDER_COLUMNS
+                ),
+                &[&org_id, &workspace_id, &folder_id],
+            )
+            .await
+            .map_err(db)?;
+        let Some(row) = row else {
+            tx.commit().await.map_err(db)?;
+            return Ok(None);
+        };
+        let folder = team_files_acl::folder_from_row(&row);
+        let level = self
+            .pg_effective_access_in_tx(
+                &tx,
+                org_id,
+                workspace_id,
+                &folder.path_key,
+                None,
+                true,
+                actor,
+            )
+            .await?;
+        tx.commit().await.map_err(db)?;
+        Ok(Some(level))
+    }
+
+    async fn effective_access_for_path(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        target_key: &str,
+        include_self_as_folder: bool,
+        actor: &TeamFileActorContext,
+    ) -> Result<TeamFileAccessLevel, StoreError> {
+        let mut client = self.client().await?;
+        let tx = self.scoped_snapshot(&mut client, org_id).await?;
+        let live_id = self
+            .team_live_at(&tx, org_id, workspace_id, target_key, false)
+            .await?
+            .map(|e| e.id);
+        let level = self
+            .pg_effective_access_in_tx(
+                &tx,
+                org_id,
+                workspace_id,
+                target_key,
+                live_id.as_deref(),
+                include_self_as_folder,
+                actor,
+            )
+            .await?;
+        tx.commit().await.map_err(db)?;
+        Ok(level)
+    }
+
+    async fn list_grants(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        resource: Option<(TeamFileResourceKind, &str)>,
+        now: i64,
+    ) -> Result<Vec<TeamFileGrant>, StoreError> {
+        self.pg_list_grants(org_id, workspace_id, resource, now)
+            .await
+    }
+
+    async fn upsert_grant(&self, input: UpsertGrant) -> Result<TeamFileGrant, StoreError> {
+        self.pg_upsert_grant(input).await
+    }
+
+    async fn revoke_grant(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        grant_id: &str,
+        actor_user_id: &str,
+        now: i64,
+        audit: Option<AuditContext>,
+    ) -> Result<TeamFileGrant, StoreError> {
+        self.pg_revoke_grant(org_id, workspace_id, grant_id, actor_user_id, now, audit)
+            .await
+    }
+
+    async fn list_access_requests(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        requester_only: Option<&str>,
+        status: Option<AccessRequestStatus>,
+    ) -> Result<Vec<TeamFileAccessRequest>, StoreError> {
+        self.pg_list_access_requests(org_id, workspace_id, requester_only, status)
+            .await
+    }
+
+    async fn create_access_request(
+        &self,
+        input: CreateAccessRequest,
+    ) -> Result<TeamFileAccessRequest, StoreError> {
+        self.pg_create_access_request(input).await
+    }
+
+    async fn review_access_request(
+        &self,
+        input: ReviewAccessRequest,
+    ) -> Result<ReviewedAccessRequest, StoreError> {
+        self.pg_review_access_request(input).await
+    }
+
+    async fn search_workspace(
+        &self,
+        query: SearchWorkspaceQuery,
+    ) -> Result<TeamFileSearchPage, StoreError> {
+        self.pg_search_workspace(query).await
+    }
+
+    async fn search_org(&self, query: SearchOrgQuery) -> Result<TeamFileSearchPage, StoreError> {
+        self.pg_search_org(query).await
+    }
+
+    async fn shared_with_me(
+        &self,
+        org_id: &str,
+        user_id: &str,
+        now: i64,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<TeamFileSharedPage, StoreError> {
+        self.pg_shared_with_me(org_id, user_id, now, cursor, limit)
+            .await
     }
 }
 
@@ -4583,6 +6013,7 @@ mod tests {
                     folders_only: false,
                     view: TeamFileView::All,
                     user_id: USER.into(),
+                    actor: None,
                     cursor: None,
                     since_seq: None,
                     limit: 100,

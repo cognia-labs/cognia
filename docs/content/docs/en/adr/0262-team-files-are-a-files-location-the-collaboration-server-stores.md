@@ -37,23 +37,31 @@ What exists today:
 
 Each organization workspace has one set of team files. Files lists **Team files · ‹workspace›** in its location sidebar. Selecting it mounts a collaboration backend behind the same `FilesBackend` contract. The verbs, the transfer center, the preview, version history and the trash UI are shared, but the server holds the authority.
 
-Views stay inside the location, as ADR-0223 combines any location with any view. In team files, *Mine* means files I uploaded, *Shared with me* means files others uploaded, and *AI generated* means files an agent tool uploaded. *All*, *Recent* and ⌘K search keep showing only this device's library in the first release. Desktop and web are read-write. The phone is read-only.
+Views stay inside the location, as ADR-0223 combines any location with any view. In team files, *Mine* means files I uploaded, *Shared with me* lists files and folders explicitly granted to me across the organization (amended 2026-12-02; workspace-internal filtering by other uploaders remains available separately), and *AI generated* means files an agent tool uploaded. Cross-folder server-side search covers the active workspace or all accessible team spaces and plugs into ⌘K global search (amended 2026-12-02). Desktop and web are read-write. The phone is read-only.
 
-### 2. Paths with immutable versions
+### 2. Persistent folders and paths with immutable versions
 
-A team file is an entry at a path in a workspace. Each upload to that path creates a new immutable version. The server owns the version's id, byte length, SHA-256 and media type, and records the uploader and the source Host, session and run. Renaming or moving an entry changes metadata only, and its versions go with it.
+A team file is an entry at a path in a workspace, linked to its parent persistent folder (`team_file_folders`, amended 2026-12-02). Folders have stable ids, revisions, case-insensitive uniqueness, trash batches (allowing whole-folder restore), and optional restriction flags, while normalized paths remain the wire-compatible address for CLI `team:<workspace>/<path>` and path-based APIs. Each upload to that path creates a new immutable version. The server owns the version's id, byte length, SHA-256 and media type, and records the uploader and the source Host, session and run. Renaming or moving an entry or folder changes metadata only, and its versions and resource grants stay attached to its id.
 
-Every write states the version it was based on. If the current version differs, the server answers with a conflict. Creating an entry at a path that already exists is also a conflict. `--force` in the CLI, or *Save as new version* on the desktop, overrides a conflict. Deleting an entry moves it to the trash for 30 days, after which it is purged.
+Every write states the version it was based on. If the current version differs, the server answers with a conflict. Creating an entry at a path that already exists is also a conflict — both *Save to team files* and regular/drag-drop uploads prompt on conflict (upload as new version with `baseVersionId`, keep both, or skip, with batch apply; amended 2026-12-02). `--force` in the CLI overrides a conflict. Deleting an entry or folder moves it to the trash for 30 days, after which it is purged.
 
 Each workspace sets its own retention: keep the last N versions, keep versions for N days, or keep all. The default keeps the last 20. Automatic pruning never removes a pinned version, meaning one that a run input still names.
 
-### 3. Permissions follow workspace roles
+### 3. Permissions follow workspace roles, with restricted folders and explicit grants
 
-- **Viewer:** reads.
-- **Member:** uploads, renames, moves, trashes and restores.
-- **Maintainer:** purges, empties the trash, and sets quota and retention.
+Workspace roles remain the baseline:
 
-There are no per-folder permissions. The organization's file-sharing policy (`org_file_sharing_policies`) also governs team files: whether they are enabled, and their size cap. Every request re-checks the caller's standing.
+- **Viewer:** reads non-restricted folders and entries.
+- **Member:** uploads, renames, moves, trashes, restores, and directly shares non-restricted resources they can write.
+- **Maintainer:** manages workspace settings (quota, retention, tokens, activity audit), purges, empties the trash, toggles folder restriction, manages grants on restricted folders, and reviews access requests.
+
+Amended 2026-12-02:
+- **Restricted folders (`team_file_folders.restricted`):** A Maintainer may mark a persistent folder as restricted. Inside a restricted folder subtree, workspace Viewer/Member inheritance stops; only Workspace Maintainers and people with an active explicit grant (`team_file_grants`) at or below the deepest restricted ancestor may list, search, read, download, upload, or pin under it (including through Agent tools, run inputs, and scoped access tokens).
+- **Direct recipient grants (`team_file_grants`):** A file or folder may be shared directly with an organization member (`read` or `write`, with optional expiry), even outside workspace membership, surfacing in their *Shared with me* inbox.
+- **Access requests (`team_file_access_requests`):** An organization member lacking access to a restricted folder or resource may submit a request with a reason; a Maintainer approves or denies it with atomic grant creation and audit logging.
+- **Settings & audit surface:** Workspace quota, retention, access tokens, and workspace-scoped file activity audit live in the dedicated Team Files Settings section, with direct navigation from each Team Files workspace header.
+
+The organization's file-sharing policy (`org_file_sharing_policies`) also governs team files: whether they are enabled, and their size cap. Every request re-checks the caller's standing, including inside commit transactions.
 
 ### 4. One object layer in the collaboration server
 

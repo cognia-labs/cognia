@@ -1017,6 +1017,14 @@ pub trait Store: Send + Sync {
         limit: usize,
     ) -> Result<Vec<AuthorizationAuditEvent>, StoreError>;
 
+    async fn list_authorization_audit_filtered(
+        &self,
+        org_id: &str,
+        workspace_id: Option<&str>,
+        action_prefix: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<AuthorizationAuditEvent>, StoreError>;
+
     async fn list_issues(&self, org_id: &str, query: IssueQuery) -> Result<Vec<Issue>, StoreError>;
 
     async fn get_issue(&self, org_id: &str, id: &str) -> Result<Option<Issue>, StoreError>;
@@ -1164,7 +1172,7 @@ pub(crate) struct Tables {
     /// `(org_id, provider, tenant, subject) -> user_id`
     external_identities: HashMap<(String, String, String, String), String>,
     /// `(org_id, workspace_id) -> Workspace`
-    workspaces: HashMap<(String, String), Workspace>,
+    pub(crate) workspaces: HashMap<(String, String), Workspace>,
     /// `user_id -> display name`, so a roster can be assembled without a
     /// second table the test double does not have.
     users: HashMap<String, String>,
@@ -2213,12 +2221,27 @@ impl Store for InMemoryStore {
         org_id: &str,
         limit: usize,
     ) -> Result<Vec<AuthorizationAuditEvent>, StoreError> {
+        self.list_authorization_audit_filtered(org_id, None, None, limit)
+            .await
+    }
+
+    async fn list_authorization_audit_filtered(
+        &self,
+        org_id: &str,
+        workspace_id: Option<&str>,
+        action_prefix: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<AuthorizationAuditEvent>, StoreError> {
         let mut rows: Vec<_> = self
             .tables
             .read()
             .authorization_audit
             .iter()
-            .filter(|event| event.org_id == org_id)
+            .filter(|event| {
+                event.org_id == org_id
+                    && workspace_id.map_or(true, |ws| event.workspace_id.as_deref() == Some(ws))
+                    && action_prefix.map_or(true, |prefix| event.action.starts_with(prefix))
+            })
             .cloned()
             .collect();
         rows.sort_by(|left, right| {
@@ -2993,6 +3016,11 @@ impl PgStore {
         transaction
             .batch_execute(include_str!(
                 "../migrations/0024_team_files_hardening.sql"
+            ))
+            .await?;
+        transaction
+            .batch_execute(include_str!(
+                "../migrations/0025_team_file_folders_and_grants.sql"
             ))
             .await?;
         if let Some((role, password)) = app_role {
@@ -4907,16 +4935,37 @@ impl Store for PgStore {
         org_id: &str,
         limit: usize,
     ) -> Result<Vec<AuthorizationAuditEvent>, StoreError> {
+        self.list_authorization_audit_filtered(org_id, None, None, limit)
+            .await
+    }
+
+    async fn list_authorization_audit_filtered(
+        &self,
+        org_id: &str,
+        workspace_id: Option<&str>,
+        action_prefix: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<AuthorizationAuditEvent>, StoreError> {
         let mut client = self.client().await?;
         let transaction = self.scoped(&mut client, org_id).await?;
         let limit = i64::try_from(limit.min(500)).unwrap_or(500);
+        let prefix_like = action_prefix.map(|prefix| {
+            let escaped = prefix
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_");
+            format!("{escaped}%")
+        });
         let rows = transaction
             .query(
                 "SELECT id, org_id, workspace_id, actor_user_id, target_user_id, invitation_id, \
                         action, old_role, new_role, reason, request_id, grant_id, source, created_at \
-                 FROM authorization_audit_events WHERE org_id = $1 \
-                 ORDER BY created_at DESC, id DESC LIMIT $2",
-                &[&org_id, &limit],
+                 FROM authorization_audit_events \
+                 WHERE org_id = $1 \
+                   AND ($2::text IS NULL OR workspace_id = $2) \
+                   AND ($3::text IS NULL OR action LIKE $3 ESCAPE '\\') \
+                 ORDER BY created_at DESC, id DESC LIMIT $4",
+                &[&org_id, &workspace_id, &prefix_like, &limit],
             )
             .await
             .map_err(|error| StoreError::Database(error.to_string()))?;
