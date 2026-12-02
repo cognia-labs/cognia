@@ -211,6 +211,10 @@ pub struct ObjectUpload {
     pub part_size: i64,
     pub status: UploadStatus,
     pub object_id: Option<String>,
+    /// Monotonic fencing token incremented on each completion attempt, stale
+    /// takeover, or terminal transition (A11).
+    #[serde(skip_serializing)]
+    pub completion_attempt: i64,
     pub expires_at: i64,
     pub created_at: i64,
     pub updated_at: i64,
@@ -338,23 +342,35 @@ pub trait ObjectRecordStore: Send + Sync {
     /// Record a part of an open upload, replacing an earlier copy.
     async fn put_part(&self, part: UploadPart) -> Result<UploadPart, StoreError>;
     async fn parts(&self, org_id: &str, upload_id: &str) -> Result<Vec<UploadPart>, StoreError>;
-    /// `open` → `completing`, or the finished object if it already completed.
+    /// `open` → `completing`, bumping `completion_attempt`, or the finished
+    /// object if it already completed.
     async fn begin_completion(&self, org_id: &str, upload_id: &str, now: i64) -> Result<Completion, StoreError>;
-    /// `completing` → `open`, after a completion that can be retried failed.
-    async fn reopen_upload(&self, org_id: &str, upload_id: &str, now: i64) -> Result<(), StoreError>;
-    /// `completing` → `completed`, inserting the verified object.
-    async fn finish_completion(&self, upload_id: &str, object: ObjectRecord) -> Result<ObjectRecord, StoreError>;
+    /// `completing` → `open`, after a completion that can be retried failed,
+    /// fenced to `attempt`.
+    async fn reopen_upload(&self, org_id: &str, upload_id: &str, attempt: i64, now: i64) -> Result<(), StoreError>;
+    /// `completing` → `completed`, inserting the verified object, fenced to
+    /// `attempt`.
+    async fn finish_completion(&self, upload_id: &str, attempt: i64, object: ObjectRecord) -> Result<ObjectRecord, StoreError>;
     /// An open (or completing) upload ends without an object. Its backend
     /// upload is queued for abort and, when `discard_key`, its key for
-    /// deletion (an assembled object that failed verification).
+    /// deletion. When `expected_attempt` is set, only ends a `completing`
+    /// upload still holding that attempt token.
     async fn end_upload(
         &self,
         org_id: &str,
         upload_id: &str,
         status: UploadStatus,
         discard_key: bool,
+        expected_attempt: Option<i64>,
         now: i64,
     ) -> Result<ObjectUpload, StoreError>;
+    /// Durably queue a storage key or backend upload for reclamation.
+    async fn queue_reclaim(
+        &self,
+        storage_key: &str,
+        storage_upload_id: Option<&str>,
+        not_before: i64,
+    ) -> Result<(), StoreError>;
     async fn usage(&self, org_id: &str, workspace_id: &str) -> Result<WorkspaceUsage, StoreError>;
 
     /// One reaper pass over every organization: expire abandoned uploads,
@@ -747,6 +763,9 @@ impl ObjectRecordStore for InMemoryObjectRecords {
             }
             UploadStatus::Open if upload.expires_at > now => {
                 memory::set_upload_status(&mut tables.objects, upload_id, UploadStatus::Completing, now);
+                if let Some(entry) = tables.objects.uploads.get_mut(upload_id) {
+                    entry.completion_attempt += 1;
+                }
                 let upload = tables.objects.uploads[upload_id].clone();
                 let parts = tables
                     .objects
@@ -760,20 +779,29 @@ impl ObjectRecordStore for InMemoryObjectRecords {
         }
     }
 
-    async fn reopen_upload(&self, org_id: &str, upload_id: &str, now: i64) -> Result<(), StoreError> {
+    async fn reopen_upload(&self, org_id: &str, upload_id: &str, attempt: i64, now: i64) -> Result<(), StoreError> {
         let mut tables = self.tables.write();
         if tables
             .objects
             .uploads
             .get(upload_id)
-            .is_some_and(|upload| upload.org_id == org_id && upload.status == UploadStatus::Completing)
+            .is_some_and(|upload| {
+                upload.org_id == org_id
+                    && upload.status == UploadStatus::Completing
+                    && upload.completion_attempt == attempt
+            })
         {
             memory::set_upload_status(&mut tables.objects, upload_id, UploadStatus::Open, now);
         }
         Ok(())
     }
 
-    async fn finish_completion(&self, upload_id: &str, object: ObjectRecord) -> Result<ObjectRecord, StoreError> {
+    async fn finish_completion(
+        &self,
+        upload_id: &str,
+        attempt: i64,
+        object: ObjectRecord,
+    ) -> Result<ObjectRecord, StoreError> {
         let mut tables = self.tables.write();
         let upload = tables
             .objects
@@ -782,7 +810,7 @@ impl ObjectRecordStore for InMemoryObjectRecords {
             .filter(|upload| upload.org_id == object.org_id)
             .cloned()
             .ok_or(StoreError::NotFound)?;
-        if upload.status != UploadStatus::Completing {
+        if upload.status != UploadStatus::Completing || upload.completion_attempt != attempt {
             return Err(conflict(&upload));
         }
         let now = object.created_at;
@@ -801,6 +829,7 @@ impl ObjectRecordStore for InMemoryObjectRecords {
         upload_id: &str,
         status: UploadStatus,
         discard_key: bool,
+        expected_attempt: Option<i64>,
         now: i64,
     ) -> Result<ObjectUpload, StoreError> {
         let mut tables = self.tables.write();
@@ -814,14 +843,33 @@ impl ObjectRecordStore for InMemoryObjectRecords {
         if !upload.status.unfinished() {
             return Err(conflict(&upload));
         }
+        if let Some(expected) = expected_attempt {
+            if upload.status != UploadStatus::Completing || upload.completion_attempt != expected {
+                return Err(conflict(&upload));
+            }
+        }
         let objects = &mut tables.objects;
         memory::set_upload_status(objects, upload_id, status, now);
+        if let Some(entry) = objects.uploads.get_mut(upload_id) {
+            entry.completion_attempt += 1;
+        }
         memory::queue_reclaim(objects, &upload.storage_key, Some(&upload.storage_upload_id), now);
         if discard_key {
             memory::queue_reclaim(objects, &upload.storage_key, None, now);
         }
         objects.parts.retain(|(id, _), _| id != upload_id);
         Ok(objects.uploads[upload_id].clone())
+    }
+
+    async fn queue_reclaim(
+        &self,
+        storage_key: &str,
+        storage_upload_id: Option<&str>,
+        not_before: i64,
+    ) -> Result<(), StoreError> {
+        let mut tables = self.tables.write();
+        memory::queue_reclaim(&mut tables.objects, storage_key, storage_upload_id, not_before);
+        Ok(())
     }
 
     async fn usage(&self, org_id: &str, workspace_id: &str) -> Result<WorkspaceUsage, StoreError> {
@@ -866,6 +914,9 @@ impl ObjectRecordStore for InMemoryObjectRecords {
             .collect();
         for id in stale {
             memory::set_upload_status(&mut tables.objects, &id, UploadStatus::Open, now);
+            if let Some(entry) = tables.objects.uploads.get_mut(&id) {
+                entry.completion_attempt += 1;
+            }
             counts.released_completions += 1;
         }
         let collect: Vec<String> = tables
@@ -934,7 +985,7 @@ pub(crate) const OBJECT_COLUMNS: &str = "id, org_id, workspace_id, purpose, stor
      media_type, status, created_by_user_id, expires_at, created_at, updated_at";
 const UPLOAD_COLUMNS: &str = "id, org_id, workspace_id, purpose, created_by_user_id, idempotency_key, \
      storage_key, storage_upload_id, byte_length, sha256, media_type, part_size, status, object_id, \
-     expires_at, created_at, updated_at";
+     completion_attempt, expires_at, created_at, updated_at";
 const PART_COLUMNS: &str = "upload_id, org_id, part_number, byte_length, sha256, storage_part_id, created_at";
 
 fn db(error: tokio_postgres::Error) -> StoreError {
@@ -975,6 +1026,7 @@ fn upload_from_row(row: &Row) -> Result<ObjectUpload, StoreError> {
         part_size: row.get("part_size"),
         status: UploadStatus::parse(row.get("status"))?,
         object_id: row.get("object_id"),
+        completion_attempt: row.get("completion_attempt"),
         expires_at: row.get("expires_at"),
         created_at: row.get("created_at"),
         updated_at: row.get("updated_at"),
@@ -1195,7 +1247,7 @@ impl ObjectRecordStore for PgStore {
             .query_one(
                 &format!(
                     "INSERT INTO object_uploads ({UPLOAD_COLUMNS}) \
-                     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING {UPLOAD_COLUMNS}"
+                     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING {UPLOAD_COLUMNS}"
                 ),
                 &[
                     &upload.id,
@@ -1212,6 +1264,7 @@ impl ObjectRecordStore for PgStore {
                     &upload.part_size,
                     &upload.status.as_str(),
                     &upload.object_id,
+                    &upload.completion_attempt,
                     &upload.expires_at,
                     &upload.created_at,
                     &upload.updated_at,
@@ -1343,7 +1396,7 @@ impl ObjectRecordStore for PgStore {
                 let row = tx
                     .query_one(
                         &format!(
-                            "UPDATE object_uploads SET status = 'completing', updated_at = $3 \
+                            "UPDATE object_uploads SET status = 'completing', completion_attempt = completion_attempt + 1, updated_at = $3 \
                              WHERE org_id = $1 AND id = $2 RETURNING {UPLOAD_COLUMNS}"
                         ),
                         &[&org_id, &upload_id, &now],
@@ -1367,13 +1420,13 @@ impl ObjectRecordStore for PgStore {
         }
     }
 
-    async fn reopen_upload(&self, org_id: &str, upload_id: &str, now: i64) -> Result<(), StoreError> {
+    async fn reopen_upload(&self, org_id: &str, upload_id: &str, attempt: i64, now: i64) -> Result<(), StoreError> {
         let mut client = self.client().await?;
         let tx = self.scoped(&mut client, org_id).await?;
         tx.execute(
-            "UPDATE object_uploads SET status = 'open', updated_at = $3 \
-             WHERE org_id = $1 AND id = $2 AND status = 'completing'",
-            &[&org_id, &upload_id, &now],
+            "UPDATE object_uploads SET status = 'open', updated_at = $4 \
+             WHERE org_id = $1 AND id = $2 AND status = 'completing' AND completion_attempt = $3",
+            &[&org_id, &upload_id, &attempt, &now],
         )
         .await
         .map_err(db)?;
@@ -1381,7 +1434,12 @@ impl ObjectRecordStore for PgStore {
         Ok(())
     }
 
-    async fn finish_completion(&self, upload_id: &str, object: ObjectRecord) -> Result<ObjectRecord, StoreError> {
+    async fn finish_completion(
+        &self,
+        upload_id: &str,
+        attempt: i64,
+        object: ObjectRecord,
+    ) -> Result<ObjectRecord, StoreError> {
         let mut client = self.client().await?;
         let tx = self.scoped(&mut client, &object.org_id).await?;
         let row = tx
@@ -1393,7 +1451,7 @@ impl ObjectRecordStore for PgStore {
             .map_err(db)?
             .ok_or(StoreError::NotFound)?;
         let upload = upload_from_row(&row)?;
-        if upload.status != UploadStatus::Completing {
+        if upload.status != UploadStatus::Completing || upload.completion_attempt != attempt {
             return Err(conflict(&upload));
         }
         let object = pg_insert_object(&tx, &object).await?;
@@ -1420,6 +1478,7 @@ impl ObjectRecordStore for PgStore {
         upload_id: &str,
         status: UploadStatus,
         discard_key: bool,
+        expected_attempt: Option<i64>,
         now: i64,
     ) -> Result<ObjectUpload, StoreError> {
         let mut client = self.client().await?;
@@ -1436,10 +1495,15 @@ impl ObjectRecordStore for PgStore {
         if !upload.status.unfinished() {
             return Err(conflict(&upload));
         }
+        if let Some(expected) = expected_attempt {
+            if upload.status != UploadStatus::Completing || upload.completion_attempt != expected {
+                return Err(conflict(&upload));
+            }
+        }
         let row = tx
             .query_one(
                 &format!(
-                    "UPDATE object_uploads SET status = $3, updated_at = $4 \
+                    "UPDATE object_uploads SET status = $3, completion_attempt = completion_attempt + 1, updated_at = $4 \
                      WHERE org_id = $1 AND id = $2 RETURNING {UPLOAD_COLUMNS}"
                 ),
                 &[&org_id, &upload_id, &status.as_str(), &now],
@@ -1468,6 +1532,23 @@ impl ObjectRecordStore for PgStore {
         .map_err(db)?;
         tx.commit().await.map_err(db)?;
         upload_from_row(&row)
+    }
+
+    async fn queue_reclaim(
+        &self,
+        storage_key: &str,
+        storage_upload_id: Option<&str>,
+        not_before: i64,
+    ) -> Result<(), StoreError> {
+        let client = self.client().await?;
+        client
+            .execute(
+                "SELECT object_queue_reclaim($1, $2, $3)",
+                &[&storage_key, &storage_upload_id, &not_before],
+            )
+            .await
+            .map_err(db)?;
+        Ok(())
     }
 
     async fn usage(&self, org_id: &str, workspace_id: &str) -> Result<WorkspaceUsage, StoreError> {
@@ -1520,7 +1601,7 @@ impl ObjectRecordStore for PgStore {
         }
         let released = tx
             .execute(
-                "UPDATE object_uploads SET status = 'open', updated_at = $1 \
+                "UPDATE object_uploads SET status = 'open', completion_attempt = completion_attempt + 1, updated_at = $1 \
                  WHERE id IN (SELECT id FROM object_uploads WHERE status = 'completing' AND updated_at <= $2 \
                               LIMIT $3 FOR UPDATE SKIP LOCKED)",
                 &[&now, &(now - COMPLETION_STALE_MS), &limit],
@@ -1992,6 +2073,7 @@ impl ObjectLayer {
             part_size: self.limits.part_size,
             status: UploadStatus::Open,
             object_id: None,
+            completion_attempt: 0,
             expires_at: now + UPLOAD_TTL_MS,
             created_at: now,
             updated_at: now,
@@ -2003,11 +2085,21 @@ impl ObjectLayer {
         {
             Ok(UploadCreated::Created(upload)) => Ok(upload),
             Ok(UploadCreated::Existing(existing)) => {
-                let _ = self.storage.abort_parts(&storage_key, &storage_upload_id).await;
+                if self.storage.abort_parts(&storage_key, &storage_upload_id).await.is_err() {
+                    let _ = self
+                        .records
+                        .queue_reclaim(&storage_key, Some(&storage_upload_id), now)
+                        .await;
+                }
                 same_or_conflict(existing)
             }
             Err(error) => {
-                let _ = self.storage.abort_parts(&storage_key, &storage_upload_id).await;
+                if self.storage.abort_parts(&storage_key, &storage_upload_id).await.is_err() {
+                    let _ = self
+                        .records
+                        .queue_reclaim(&storage_key, Some(&storage_upload_id), now)
+                        .await;
+                }
                 Err(error.into())
             }
         }
@@ -2067,12 +2159,13 @@ impl ObjectLayer {
             Completion::Done(object) => return Ok(object),
             Completion::Ready(upload, parts) => (upload, parts),
         };
+        let attempt = upload.completion_attempt;
         let count = upload.part_count();
         let missing: Vec<i64> = (1..=count)
             .filter(|number| !parts.iter().any(|part| i64::from(part.part_number) == *number))
             .collect();
         if !missing.is_empty() || parts.len() as i64 != count {
-            self.records.reopen_upload(org_id, upload_id, now).await?;
+            self.records.reopen_upload(org_id, upload_id, attempt, now).await?;
             return Err(ObjectError::BadRequest(format!("upload is missing parts {missing:?}")));
         }
         let ids = parts.iter().map(|part| part.storage_part_id.clone()).collect();
@@ -2080,27 +2173,45 @@ impl ObjectLayer {
             .storage
             .complete_parts(&upload.storage_key, &upload.storage_upload_id, ids)
             .await;
-        let verified = self.verify(&upload.storage_key, upload.byte_length, &upload.sha256).await;
+        let verified = match &assembled {
+            Ok(Some((actual_len, actual_sha))) => {
+                if *actual_len != upload.byte_length {
+                    Err(ObjectError::Mismatch(format!(
+                        "assembled {actual_len} bytes, declared {}",
+                        upload.byte_length
+                    )))
+                } else if actual_sha != &upload.sha256 {
+                    Err(ObjectError::Mismatch("assembled bytes do not match declared SHA-256".into()))
+                } else {
+                    Ok(())
+                }
+            }
+            Ok(None) | Err(_) => self.verify(&upload.storage_key, upload.byte_length, &upload.sha256).await,
+        };
         match (assembled, verified) {
             (_, Ok(())) => {}
-            // The parts were assembled into the wrong bytes: this upload is
-            // over, and the bytes go.
-            (Ok(()), Err(ObjectError::Mismatch(reason))) => {
+            // The assembled object does not match the declaration (whether
+            // assembled just now or left behind by an earlier crashed attempt):
+            // end this upload and delete the bytes, fenced to our attempt.
+            (_, Err(ObjectError::Mismatch(reason))) => {
                 self.records
-                    .end_upload(org_id, upload_id, UploadStatus::Aborted, true, now)
+                    .end_upload(org_id, upload_id, UploadStatus::Aborted, true, Some(attempt), now)
                     .await?;
+                self.reclaim_now(&upload.storage_key, Some(&upload.storage_upload_id)).await;
+                self.reclaim_now(&upload.storage_key, None).await;
                 return Err(ObjectError::Mismatch(reason));
             }
             // Retryable: the backend failed to assemble, or to read back.
             (Err(error), _) => {
-                self.records.reopen_upload(org_id, upload_id, now).await?;
+                self.records.reopen_upload(org_id, upload_id, attempt, now).await?;
                 return Err(ObjectError::Storage(anyhow::Error::new(error)));
             }
-            (Ok(()), Err(error)) => {
-                self.records.reopen_upload(org_id, upload_id, now).await?;
+            (Ok(_), Err(error)) => {
+                self.records.reopen_upload(org_id, upload_id, attempt, now).await?;
                 return Err(error);
             }
         }
+        let storage_key = upload.storage_key.clone();
         let object_id = upload
             .storage_key
             .rsplit('/')
@@ -2108,10 +2219,11 @@ impl ObjectLayer {
             .filter(|id| id.starts_with("obj_"))
             .map(str::to_owned)
             .unwrap_or_else(|| new_id("obj_"));
-        Ok(self
+        match self
             .records
             .finish_completion(
                 upload_id,
+                attempt,
                 ObjectRecord {
                     id: object_id,
                     org_id: upload.org_id,
@@ -2128,16 +2240,41 @@ impl ObjectLayer {
                     updated_at: now,
                 },
             )
-            .await?)
+            .await
+        {
+            Ok(object) => Ok(object),
+            Err(StoreError::Conflict(detail)) => {
+                // If an abort or expiry won while we were assembling, make sure
+                // the freshly assembled object bytes at `storage_key` are
+                // reclaimed (A10). Never touch `storage_key` if another attempt
+                // completed or still owns the upload (A11).
+                if let Ok(Some(current)) = self.records.upload(org_id, upload_id).await {
+                    if current.status == UploadStatus::Completed {
+                        if let Some(id) = current.object_id.as_deref() {
+                            if let Ok(Some(existing)) = self.records.object(org_id, id).await {
+                                return Ok(existing);
+                            }
+                        }
+                    } else if matches!(current.status, UploadStatus::Aborted | UploadStatus::Expired) {
+                        let _ = self.records.queue_reclaim(&storage_key, None, now).await;
+                        self.reclaim_now(&storage_key, None).await;
+                    }
+                }
+                Err(ObjectError::Store(StoreError::Conflict(detail)))
+            }
+            Err(error) => Err(error.into()),
+        }
     }
 
-    /// Give up an open upload. Its parts go.
+    /// Give up an open (or completing) upload. Both its parts and any
+    /// assembled bytes at its storage key go (A10).
     pub async fn abort(&self, org_id: &str, upload_id: &str, now: i64) -> Result<ObjectUpload, ObjectError> {
         let upload = self
             .records
-            .end_upload(org_id, upload_id, UploadStatus::Aborted, false, now)
+            .end_upload(org_id, upload_id, UploadStatus::Aborted, true, None, now)
             .await?;
         self.reclaim_now(&upload.storage_key, Some(&upload.storage_upload_id)).await;
+        self.reclaim_now(&upload.storage_key, None).await;
         Ok(upload)
     }
 
@@ -2686,5 +2823,181 @@ mod tests {
         assert_eq!(parse_byte_range(Some("items=0-1"), 10), Ok(None));
         assert_eq!(parse_byte_range(Some("bytes=5-2"), 10), Ok(None));
         assert_eq!(parse_byte_range(Some("bytes=a-b"), 10), Ok(None));
+    }
+
+    #[tokio::test]
+    async fn abort_after_assembly_deletes_assembled_bytes_and_leaves_nothing_untracked() {
+        for (name, layer, records, _guard) in layers() {
+            let body = content(PART as usize + 5, 11);
+            let upload = layer.reserve(reservation("abort_assembled", &body), 10).await.unwrap();
+            for (index, part) in parts_of(&body).into_iter().enumerate() {
+                layer
+                    .put_part(ORG, &upload.id, index as i32 + 1, &sha(&part), part, 11)
+                    .await
+                    .unwrap();
+            }
+            let Completion::Ready(completing, parts) = records.begin_completion(ORG, &upload.id, 12).await.unwrap() else {
+                panic!("{name}: expected ready completion");
+            };
+            layer
+                .storage
+                .complete_parts(
+                    &completing.storage_key,
+                    &completing.storage_upload_id,
+                    parts.into_iter().map(|p| p.storage_part_id).collect(),
+                )
+                .await
+                .unwrap();
+            let aborted = layer.abort(ORG, &upload.id, 13).await.unwrap();
+            assert_eq!(aborted.status, UploadStatus::Aborted, "{name}");
+            // Assembled bytes must be deleted (either immediately or on reap).
+            layer.reap(13 + 2 * 24 * 60 * 60 * 1000).await.unwrap();
+            assert!(
+                matches!(layer.read_key(&upload.storage_key, None).await, Err(ObjectError::NotFound)),
+                "{name}: assembled bytes survived abort"
+            );
+            assert_eq!(records.usage(ORG, WS).await.unwrap().object_count, 0, "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn completing_after_crashed_bad_assembly_aborts_and_deletes_bad_bytes() {
+        for (name, layer, records, _guard) in layers() {
+            let declared = content(PART as usize + 5, 12);
+            let bad = content(PART as usize + 5, 13);
+            let upload = layer.reserve(reservation("crash_bad", &declared), 10).await.unwrap();
+            let mut ids = Vec::new();
+            for (index, part) in parts_of(&bad).into_iter().enumerate() {
+                ids.push(
+                    layer
+                        .put_part(ORG, &upload.id, index as i32 + 1, &sha(&part), part, 11)
+                        .await
+                        .unwrap()
+                        .storage_part_id,
+                );
+            }
+            // Simulate a previous attempt crashing right after storage assembly.
+            layer
+                .storage
+                .complete_parts(&upload.storage_key, &upload.storage_upload_id, ids)
+                .await
+                .unwrap();
+            assert!(
+                matches!(layer.complete(ORG, &upload.id, 12).await, Err(ObjectError::Mismatch(_))),
+                "{name}: retry after bad assembly must return Mismatch, not Storage error"
+            );
+            let ended = records.upload(ORG, &upload.id).await.unwrap().unwrap();
+            assert_eq!(ended.status, UploadStatus::Aborted, "{name}");
+            layer.reap(13).await.unwrap();
+            assert!(
+                matches!(layer.read_key(&upload.storage_key, None).await, Err(ObjectError::NotFound)),
+                "{name}: mismatched assembled bytes must be reclaimed"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn stale_completion_attempt_is_fenced_out_after_timeout_takeover() {
+        for (name, layer, records, _guard) in layers() {
+            let body = content(PART as usize + 5, 14);
+            let upload = layer.reserve(reservation("fence_takeover", &body), 10).await.unwrap();
+            for (index, part) in parts_of(&body).into_iter().enumerate() {
+                layer
+                    .put_part(ORG, &upload.id, index as i32 + 1, &sha(&part), part, 11)
+                    .await
+                    .unwrap();
+            }
+            // Attempt 1 begins completion and stalls past COMPLETION_STALE_MS.
+            let Completion::Ready(attempt1, _) = records.begin_completion(ORG, &upload.id, 100).await.unwrap() else {
+                panic!("{name}: expected ready attempt 1");
+            };
+            let swept = records.sweep(100 + COMPLETION_STALE_MS + 1, 100).await.unwrap();
+            assert_eq!(swept.released_completions, 1, "{name}");
+
+            // Attempt 2 takes over completion.
+            let Completion::Ready(attempt2, _) = records
+                .begin_completion(ORG, &upload.id, 100 + COMPLETION_STALE_MS + 2)
+                .await
+                .unwrap()
+            else {
+                panic!("{name}: expected ready attempt 2");
+            };
+            assert!(attempt2.completion_attempt > attempt1.completion_attempt, "{name}");
+
+            // Stale attempt 1 cannot reopen, abort, or finish attempt 2's upload.
+            records
+                .reopen_upload(ORG, &upload.id, attempt1.completion_attempt, 100 + COMPLETION_STALE_MS + 3)
+                .await
+                .unwrap();
+            assert_eq!(
+                records.upload(ORG, &upload.id).await.unwrap().unwrap().status,
+                UploadStatus::Completing,
+                "{name}: stale reopen must not unlock attempt 2"
+            );
+            assert!(
+                records
+                    .end_upload(
+                        ORG,
+                        &upload.id,
+                        UploadStatus::Aborted,
+                        true,
+                        Some(attempt1.completion_attempt),
+                        100 + COMPLETION_STALE_MS + 4
+                    )
+                    .await
+                    .is_err(),
+                "{name}: stale mismatch end_upload must fail"
+            );
+            assert!(
+                records
+                    .finish_completion(
+                        &upload.id,
+                        attempt1.completion_attempt,
+                        ObjectRecord {
+                            id: new_id("obj_"),
+                            org_id: ORG.into(),
+                            workspace_id: WS.into(),
+                            purpose: ObjectPurpose::TeamFile,
+                            storage_key: attempt1.storage_key.clone(),
+                            byte_length: attempt1.byte_length,
+                            sha256: attempt1.sha256.clone(),
+                            media_type: attempt1.media_type.clone(),
+                            status: ObjectStatus::Stored,
+                            created_by_user_id: Some(attempt1.created_by_user_id.clone()),
+                            expires_at: None,
+                            created_at: 100 + COMPLETION_STALE_MS + 5,
+                            updated_at: 100 + COMPLETION_STALE_MS + 5,
+                        }
+                    )
+                    .await
+                    .is_err(),
+                "{name}: stale finish_completion must fail"
+            );
+
+            // Attempt 2 completes cleanly.
+            let finished = records
+                .finish_completion(
+                    &upload.id,
+                    attempt2.completion_attempt,
+                    ObjectRecord {
+                        id: new_id("obj_"),
+                        org_id: ORG.into(),
+                        workspace_id: WS.into(),
+                        purpose: ObjectPurpose::TeamFile,
+                        storage_key: attempt2.storage_key.clone(),
+                        byte_length: attempt2.byte_length,
+                        sha256: attempt2.sha256.clone(),
+                        media_type: attempt2.media_type.clone(),
+                        status: ObjectStatus::Stored,
+                        created_by_user_id: Some(attempt2.created_by_user_id.clone()),
+                        expires_at: None,
+                        created_at: 100 + COMPLETION_STALE_MS + 6,
+                        updated_at: 100 + COMPLETION_STALE_MS + 6,
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(finished.storage_key, upload.storage_key, "{name}");
+        }
     }
 }

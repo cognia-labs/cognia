@@ -91,10 +91,19 @@ fn project_features(
     state: &AppState, policies: Result<&[FeaturePolicy], &StoreError>,
     org_id: &str, workspace_id: Option<&str>, client_contract: Option<u32>,
 ) -> Vec<FeatureDecision> {
-    FeatureKey::ALL.into_iter().map(|key| match &policies {
+    FeatureKey::ALL.into_iter().map(|key| {
+        evaluate_feature_for_policies(state, policies, key, org_id, workspace_id, client_contract)
+    }).collect()
+}
+
+pub(crate) fn evaluate_feature_for_policies(
+    state: &AppState, policies: Result<&[FeaturePolicy], &StoreError>, key: FeatureKey,
+    org_id: &str, workspace_id: Option<&str>, client_contract: Option<u32>,
+) -> FeatureDecision {
+    match policies {
         Ok(policies) => evaluate_feature(state, policies, key, org_id, workspace_id, client_contract, &[]),
         Err(_) => FeatureDecision { key, state: FeatureState::ExistingOnly, reason: Some(FeatureReason::PolicyUnavailable), policy_revision: 0 },
-    }).collect()
+    }
 }
 
 fn evaluate_feature(

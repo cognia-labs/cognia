@@ -2229,6 +2229,26 @@ async fn list_audit_events(
     ))
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ListWorkspacesParams {
+    /// Optional comma-separated projections. `teamFiles` adds `workspaceRole`
+    /// and `teamFilesFeatureState` per workspace using one policy read, avoiding
+    /// N+1 `/capabilities` round-trips during space discovery (F05).
+    include: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WorkspaceListItem {
+    #[serde(flatten)]
+    workspace: Workspace,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workspace_role: Option<WorkspaceRole>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    team_files_feature_state: Option<crate::rollout::FeatureState>,
+}
+
 /// Workspaces this caller can see — ADR-0149 §6.
 ///
 /// Narrowed by `readable_scope`, the same resolver the issue listing uses, so
@@ -2238,15 +2258,90 @@ async fn list_audit_events(
 async fn list_workspaces(
     State(state): State<AppState>,
     Path(org_id): Path<String>,
+    Query(params): Query<ListWorkspacesParams>,
     headers: HeaderMap,
-) -> Result<Json<Vec<Workspace>>, Failure> {
-    let claims = verify_grant(&state.signer, authorization(&headers), &org_id).await?;
+) -> Response {
+    match list_workspaces_inner(&state, org_id, params, &headers).await {
+        Ok((items, private_no_store)) => {
+            if private_no_store {
+                crate::capabilities_api::no_store(Json(items))
+            } else {
+                Json(items).into_response()
+            }
+        }
+        Err(failure) => failure.into_response(),
+    }
+}
+
+async fn list_workspaces_inner(
+    state: &AppState,
+    org_id: String,
+    params: ListWorkspacesParams,
+    headers: &HeaderMap,
+) -> Result<(Vec<WorkspaceListItem>, bool), Failure> {
+    let claims = verify_grant(&state.signer, authorization(headers), &org_id).await?;
     let scope = readable_scope(state.store.as_ref(), &claims).await?;
     let workspaces = match &scope {
         WorkspaceScope::All => state.store.list_workspaces(&org_id, None).await?,
         WorkspaceScope::Only(ids) => state.store.list_workspaces(&org_id, Some(ids)).await?,
     };
-    Ok(Json(workspaces))
+    let include_team_files = params
+        .include
+        .as_deref()
+        .is_some_and(|raw| raw.split(',').any(|part| part.trim() == "teamFiles"));
+    if !include_team_files {
+        return Ok((
+            workspaces
+                .into_iter()
+                .map(|workspace| WorkspaceListItem {
+                    workspace,
+                    workspace_role: None,
+                    team_files_feature_state: None,
+                })
+                .collect(),
+            false,
+        ));
+    }
+    let membership = state
+        .store
+        .membership(&org_id, claims.user_id.as_str(), None)
+        .await?;
+    let ws_memberships: std::collections::HashMap<String, WorkspaceRole> = state
+        .store
+        .list_workspace_memberships(&org_id, claims.user_id.as_str())
+        .await?
+        .into_iter()
+        .map(|entry| (entry.workspace_id, entry.role))
+        .collect();
+    let policies = state.store.feature_policies().await;
+    let client_contract = headers
+        .get("x-cognia-collab-protocol")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse().ok());
+    let items = workspaces
+        .into_iter()
+        .map(|workspace| {
+            let role = resolve_workspace_access(
+                membership.org_role,
+                ws_memberships.get(&workspace.id).copied(),
+            )
+            .map(|access| access.role);
+            let decision = crate::capabilities_api::evaluate_feature_for_policies(
+                state,
+                policies.as_deref(),
+                crate::rollout::FeatureKey::TeamFiles,
+                &org_id,
+                Some(&workspace.id),
+                client_contract,
+            );
+            WorkspaceListItem {
+                workspace,
+                workspace_role: role,
+                team_files_feature_state: Some(decision.state),
+            }
+        })
+        .collect();
+    Ok((items, true))
 }
 
 /// Everyone in one workspace.

@@ -392,6 +392,43 @@ impl TeamFileListItem {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListCursor {
+    /// Workspace change sequence when the listing started (A14).
+    pub snapshot_seq: i64,
+    /// Lowercase normalized `path_key` of the last returned item on the previous page.
+    pub key: String,
+}
+
+impl ListCursor {
+    pub fn encode(&self) -> String {
+        format!("v1:{}:{}", self.snapshot_seq, self.key)
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, &'static str> {
+        let rest = raw
+            .strip_prefix("v1:")
+            .ok_or("cursor must be a token returned by the server")?;
+        let (seq_raw, key_raw) = rest
+            .split_once(':')
+            .ok_or("cursor must be a token returned by the server")?;
+        let snapshot_seq: i64 = seq_raw
+            .parse()
+            .map_err(|_| "cursor sequence must be a non-negative integer")?;
+        if snapshot_seq < 0 {
+            return Err("cursor sequence must be a non-negative integer");
+        }
+        let normalized = normalize_path(key_raw).map_err(|_| "cursor key is invalid")?;
+        if normalized.key != key_raw {
+            return Err("cursor key must be normalized lowercase");
+        }
+        Ok(Self {
+            snapshot_seq,
+            key: normalized.key,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamFileListPage {
@@ -399,6 +436,15 @@ pub struct TeamFileListPage {
     /// Pass back as `cursor` for the next page; absent on the last.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
+    /// Workspace monotonic change sequence observed for this listing (A14/F04/F09).
+    pub snapshot_seq: i64,
+    /// Items at or before the previous cursor whose `change_seq > cursor.snapshot_seq`
+    /// (e.g. files renamed or created earlier in sort order while paging, A14).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed_before_cursor: Vec<TeamFileListItem>,
+    /// True when `sinceSeq` matched `snapshotSeq` and items were omitted (F04/A13).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unchanged: bool,
 }
 
 /// ADR-0223's views inside the team-files location, decided on each entry's
@@ -480,6 +526,12 @@ pub mod conflict {
     pub const PINNED: &str = "pinned";
     /// The idempotency key already names a different upload.
     pub const UPLOAD_MISMATCH: &str = "upload_mismatch";
+    /// Permanent delete targeted an entry that is live (not in the Trash, A04).
+    pub const NOT_TRASHED: &str = "not_trashed";
+    /// A folder operation's confirmation snapshot was overtaken by a new or modified file (F09).
+    pub const FOLDER_CHANGED: &str = "folder_changed";
+    /// A token issuance idempotency key already minted a token (A19).
+    pub const TOKEN_ALREADY_ISSUED: &str = "token_already_issued";
 }
 
 /// The 409 body carried by [`crate::store::StoreError::Conflict`].

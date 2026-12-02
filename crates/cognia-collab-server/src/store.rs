@@ -2990,6 +2990,11 @@ impl PgStore {
                 "../migrations/0023_team_file_pin_leases.sql"
             ))
             .await?;
+        transaction
+            .batch_execute(include_str!(
+                "../migrations/0024_team_files_hardening.sql"
+            ))
+            .await?;
         if let Some((role, password)) = app_role {
             // PostgreSQL quotes both the identifier and password literal; no
             // operator-supplied text is interpolated as SQL syntax.
@@ -3151,6 +3156,28 @@ impl PgStore {
     ) -> Result<deadpool_postgres::Transaction<'a>, StoreError> {
         let transaction = client
             .transaction()
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?;
+        transaction
+            .execute(SET_TENANT_SQL, &[&org_id])
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?;
+        Ok(transaction)
+    }
+
+    /// Open a `REPEATABLE READ READ ONLY` transaction with `app.tenant_id` bound
+    /// so multi-query reads (version history, paginated listings) see one
+    /// consistent snapshot (A14, A17).
+    pub(crate) async fn scoped_snapshot<'a>(
+        &self,
+        client: &'a mut deadpool_postgres::Client,
+        org_id: &str,
+    ) -> Result<deadpool_postgres::Transaction<'a>, StoreError> {
+        let transaction = client
+            .build_transaction()
+            .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+            .read_only(true)
+            .start()
             .await
             .map_err(|error| StoreError::Database(error.to_string()))?;
         transaction

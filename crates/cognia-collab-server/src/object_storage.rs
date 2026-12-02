@@ -29,7 +29,8 @@ use object_store::local::LocalFileSystem;
 use object_store::multipart::{MultipartStore, PartId};
 use object_store::path::Path;
 use object_store::{GetOptions, GetRange, ObjectStore, ObjectStoreExt, PutPayload, WriteMultipart};
-use tokio::io::AsyncWriteExt;
+use sha2::{Digest, Sha256};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::object_store_config::ObjectStoreSettings;
 
@@ -228,19 +229,24 @@ impl ObjectStorage {
     }
 
     /// Assemble the parts, in the order given, into the object at `key`.
+    ///
+    /// Returns `Some((byte_length, sha256))` when the backend streamed and
+    /// hashed the assembled bytes itself (local disk), avoiding a redundant
+    /// full-file readback; remote backends return `None` so the object layer
+    /// reads back and verifies.
     pub async fn complete_parts(
         &self,
         key: &str,
         upload: &str,
         parts: Vec<String>,
-    ) -> Result<(), StorageError> {
+    ) -> Result<Option<(i64, String)>, StorageError> {
         match &self.parts {
             Parts::Multipart(store) => {
                 let parts = parts.into_iter().map(|content_id| PartId { content_id }).collect();
                 store
                     .complete_multipart(&self.path(key), &upload.to_owned(), parts)
                     .await?;
-                Ok(())
+                Ok(None)
             }
             Parts::Local { root, fs } => {
                 let staging = local_staging(root, upload)?;
@@ -252,35 +258,51 @@ impl ObjectStorage {
                     .parent()
                     .ok_or_else(|| backend(anyhow::anyhow!("object path has no parent")))?;
                 tokio::fs::create_dir_all(parent).await.map_err(backend)?;
-                let assembled = parent.join(format!(
-                    ".{}.{}.assembling",
-                    target.file_name().and_then(|name| name.to_str()).unwrap_or("object"),
-                    uuid::Uuid::new_v4().simple()
-                ));
-                let written = async {
+                // Stage the assembled file inside `staging` (same filesystem
+                // under `root`), so a crash before rename never leaves an
+                // untracked temp file in `parent` and `abort_parts` cleans it.
+                let assembled = staging.join("assembled.tmp");
+                let written: std::io::Result<(i64, String)> = async {
                     let mut out = tokio::fs::File::create(&assembled).await?;
+                    let mut hasher = Sha256::new();
+                    let mut total: i64 = 0;
+                    let mut buf = vec![0u8; 64 * 1024];
                     for part in &parts {
                         let index: usize = part.parse().map_err(|_| {
                             std::io::Error::new(std::io::ErrorKind::InvalidInput, "unknown part id")
                         })?;
                         let mut input =
                             tokio::fs::File::open(staging.join(format!("{index:05}.part"))).await?;
-                        tokio::io::copy(&mut input, &mut out).await?;
+                        loop {
+                            let read = input.read(&mut buf).await?;
+                            if read == 0 {
+                                break;
+                            }
+                            hasher.update(&buf[..read]);
+                            out.write_all(&buf[..read]).await?;
+                            total = total.checked_add(read as i64).ok_or_else(|| {
+                                std::io::Error::new(std::io::ErrorKind::InvalidData, "object too large")
+                            })?;
+                        }
                     }
                     out.sync_all().await?;
-                    tokio::fs::rename(&assembled, &target).await
+                    tokio::fs::rename(&assembled, &target).await?;
+                    Ok((total, hex::encode(hasher.finalize())))
                 }
                 .await;
-                if let Err(error) = written {
-                    let _ = tokio::fs::remove_file(&assembled).await;
-                    return Err(if error.kind() == std::io::ErrorKind::NotFound {
-                        StorageError::NotFound
-                    } else {
-                        backend(error)
-                    });
-                }
+                let digest = match written {
+                    Ok(digest) => digest,
+                    Err(error) => {
+                        let _ = tokio::fs::remove_file(&assembled).await;
+                        return Err(if error.kind() == std::io::ErrorKind::NotFound {
+                            StorageError::NotFound
+                        } else {
+                            backend(error)
+                        });
+                    }
+                };
                 let _ = tokio::fs::remove_dir_all(&staging).await;
-                Ok(())
+                Ok(Some(digest))
             }
         }
     }

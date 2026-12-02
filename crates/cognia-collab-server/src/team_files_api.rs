@@ -47,18 +47,19 @@ use crate::object_layer::{
     parse_byte_range, ObjectError, ObjectPurpose, ObjectUpload, Reservation, UploadPart,
     WorkspaceUsage, DEFAULT_PART_SIZE,
 };
-use crate::store::{AuthorizationAuditEvent, StoreError};
+use crate::store::StoreError;
 use crate::team_files::{
-    generate_token, is_token, new_id, normalize_path, normalize_prefix, token_hash, PathError,
-    PinHolderKind, Precondition, Retention, TeamFileEntry, TeamFileSettingsRow, TeamFileToken,
-    TeamFileVersion, TeamFileView, TokenScope, UploadMethod, DEFAULT_LIST_LIMIT,
-    DEFAULT_MAX_QUOTA_BYTES, DEFAULT_QUOTA_BYTES, DEFAULT_TOKEN_TTL_MS, MAX_LIST_LIMIT,
-    MAX_SOURCE_ID_CHARS, MAX_TOKEN_NAME_CHARS, MAX_TOKEN_TTL_MS, MIN_TOKEN_TTL_MS,
-    DEFAULT_PIN_TTL_MS, MAX_PIN_TTL_MS, MIN_PIN_TTL_MS,
+    generate_token, is_token, new_id, normalize_path, normalize_prefix, token_hash, ListCursor,
+    PathError, PinHolderKind, Precondition, Retention, TeamFileEntry, TeamFileSettingsRow,
+    TeamFileToken, TeamFileVersion, TeamFileView, TokenScope, UploadMethod, DEFAULT_LIST_LIMIT,
+    DEFAULT_MAX_QUOTA_BYTES, DEFAULT_PIN_TTL_MS, DEFAULT_QUOTA_BYTES, DEFAULT_TOKEN_TTL_MS,
+    MAX_LIST_LIMIT, MAX_PIN_TTL_MS, MAX_SOURCE_ID_CHARS, MAX_TOKEN_NAME_CHARS, MAX_TOKEN_TTL_MS,
+    MIN_PIN_TTL_MS, MIN_TOKEN_TTL_MS,
 };
 use crate::team_files_store::{
-    CommitUpload, ListQuery, MoveEntry, MoveFolder, NewPin, NewToken, PromoteVersion, PutSettings,
-    UploadIntent, UploadSource, PATH_INVALID,
+    AuditContext, CommitAuth, CommitUpload, FolderTrashed, ListQuery, MoveEntry, MoveFolder,
+    NewPin, NewToken, PromoteVersion, PutSettings, UploadIntent, UploadSource, VersionsPage,
+    PATH_INVALID,
 };
 
 /// JSON bodies are small; parts carry their own limit.
@@ -260,16 +261,35 @@ impl IntoResponse for TeamFailure {
                 return crate::admission::response(decision)
             }
             Self::Store(StoreError::Policy(reason)) => {
-                let status = match reason.as_str() {
-                    "too_many_uploads" => StatusCode::TOO_MANY_REQUESTS,
-                    PATH_INVALID => StatusCode::UNPROCESSABLE_ENTITY,
-                    _ => StatusCode::FORBIDDEN,
-                };
-                (
-                    status,
-                    serde_json::json!({"error": "forbidden", "reason": reason}),
-                )
+                if reason == "unauthorized" {
+                    (
+                        StatusCode::UNAUTHORIZED,
+                        serde_json::json!({"error": "unauthorized"}),
+                    )
+                } else if let Some(cap) = reason
+                    .strip_prefix("too_large:")
+                    .and_then(|value| value.parse::<i64>().ok())
+                {
+                    (
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        serde_json::json!({"error": "too_large", "maxBytes": cap}),
+                    )
+                } else {
+                    let status = match reason.as_str() {
+                        "too_many_uploads" => StatusCode::TOO_MANY_REQUESTS,
+                        PATH_INVALID => StatusCode::UNPROCESSABLE_ENTITY,
+                        _ => StatusCode::FORBIDDEN,
+                    };
+                    (
+                        status,
+                        serde_json::json!({"error": "forbidden", "reason": reason}),
+                    )
+                }
             }
+            Self::Store(StoreError::OrgSuspended) => (
+                StatusCode::FORBIDDEN,
+                serde_json::json!({"error": "org_suspended"}),
+            ),
             Self::Store(error) => {
                 tracing::error!(error = %error, "team files: storage failure");
                 (
@@ -440,36 +460,15 @@ fn request_id(headers: &HeaderMap) -> String {
         .unwrap_or_else(|| format!("req_{}", uuid::Uuid::new_v4().simple()))
 }
 
-/// Record a Maintainer or token action in the org's authorization audit.
-async fn audit(
-    state: &AppState,
-    headers: &HeaderMap,
-    org_id: &str,
-    workspace_id: &str,
-    actor: &Principal,
-    action: &str,
-    source: serde_json::Value,
-) -> Result<()> {
-    state
-        .store
-        .append_authorization_audit(AuthorizationAuditEvent {
-            id: format!("aud_{}", uuid::Uuid::new_v4().simple()),
-            org_id: org_id.to_owned(),
-            workspace_id: Some(workspace_id.to_owned()),
-            actor_user_id: actor.user_id.clone(),
-            target_user_id: None,
-            invitation_id: None,
-            action: action.to_owned(),
-            old_role: None,
-            new_role: None,
-            reason: "team_files".into(),
-            request_id: request_id(headers),
-            grant_id: actor.grant_id.clone(),
-            source,
-            created_at: (state.now)(),
-        })
-        .await?;
-    Ok(())
+/// Request context passed into transactional store mutations so the
+/// authorization audit row commits atomically with the state change (A19).
+fn audit_context(state: &AppState, headers: &HeaderMap, actor: &Principal) -> AuditContext {
+    AuditContext {
+        actor_user_id: actor.user_id.clone(),
+        request_id: request_id(headers),
+        grant_id: actor.grant_id.clone(),
+        now: (state.now)(),
+    }
 }
 
 /// A write made with a token is logged under its issuer.
@@ -488,8 +487,11 @@ struct ListParams {
     #[serde(default)]
     recursive: bool,
     #[serde(default)]
+    folders_only: bool,
+    #[serde(default)]
     view: TeamFileView,
     cursor: Option<String>,
+    since_seq: Option<i64>,
     limit: Option<usize>,
 }
 
@@ -509,6 +511,11 @@ async fn list(
     )
     .await?;
     let prefix = normalize_prefix(params.prefix.as_deref().unwrap_or(""))?;
+    let cursor = params
+        .cursor
+        .as_deref()
+        .map(|raw| ListCursor::parse(raw).map_err(|msg| TeamFailure::BadRequest(msg.into())))
+        .transpose()?;
     let limit = params
         .limit
         .unwrap_or(DEFAULT_LIST_LIMIT)
@@ -521,9 +528,11 @@ async fn list(
                 workspace_id,
                 prefix,
                 recursive: params.recursive,
+                folders_only: params.folders_only,
                 view: params.view,
                 user_id: caller.user_id,
-                cursor: params.cursor,
+                cursor,
+                since_seq: params.since_seq,
                 limit,
             })
             .await?,
@@ -583,17 +592,19 @@ async fn get_entry(
     ))
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct VersionsResponse {
-    versions: Vec<crate::team_files::TeamFileVersionWithPins>,
+struct VersionsParams {
+    cursor: Option<String>,
+    limit: Option<usize>,
 }
 
 async fn versions(
     State(state): State<AppState>,
     Path((org_id, workspace_id, entry_id)): Path<(String, String, String)>,
+    Query(params): Query<VersionsParams>,
     headers: HeaderMap,
-) -> Result<Json<VersionsResponse>> {
+) -> Result<Json<VersionsPage>> {
     principal(
         &state,
         &headers,
@@ -603,12 +614,23 @@ async fn versions(
         Bearer::Either,
     )
     .await?;
-    Ok(Json(VersionsResponse {
-        versions: state
+    let cursor = params
+        .cursor
+        .as_deref()
+        .map(|raw| {
+            raw.parse::<i64>()
+                .ok()
+                .filter(|rev| *rev >= 1)
+                .ok_or_else(|| TeamFailure::BadRequest("cursor must be a version revision".into()))
+        })
+        .transpose()?;
+    let limit = params.limit.map(|l| l.clamp(1, MAX_LIST_LIMIT));
+    Ok(Json(
+        state
             .team_file_store
-            .versions(&org_id, &workspace_id, &entry_id)
+            .versions(&org_id, &workspace_id, &entry_id, cursor, limit)
             .await?,
-    }))
+    ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -862,7 +884,10 @@ impl UploadView {
             part_count: upload.part_count(),
             upload,
             parts,
-            path: intent.path.path.clone(),
+            path: intent
+                .committed_path
+                .clone()
+                .unwrap_or_else(|| intent.path.path.clone()),
             committed_version_id: intent.committed_version_id.clone(),
         }
     }
@@ -904,6 +929,58 @@ async fn reserve(
             "idempotencyKey must be 1..=197 bytes".into(),
         ));
     }
+    let prefixed_key = format!("{IDEMPOTENCY_PREFIX}{key}");
+    let media_type = body.media_type.trim();
+    let method = caller.upload_method(agent);
+    let now = (state.now)();
+
+    // A07: check idempotency replay BEFORE path/version `check_upload`, so
+    // replaying an already-reserved or already-committed reservation returns
+    // the original upload (and `committedVersionId`) rather than `409 exists`.
+    if let Some(existing) = state
+        .objects
+        .records()
+        .upload_by_idempotency_key(&org_id, &caller.user_id, &prefixed_key)
+        .await?
+    {
+        if existing.workspace_id != workspace_id
+            || existing.purpose != ObjectPurpose::TeamFile
+            || existing.byte_length != body.byte_length
+            || existing.sha256 != body.sha256
+            || existing.media_type != media_type
+        {
+            return Err(TeamFailure::Store(StoreError::Conflict(
+                serde_json::json!({
+                    "reason": crate::team_files::conflict::UPLOAD_MISMATCH
+                }),
+            )));
+        }
+        let requested_intent = UploadIntent {
+            upload_id: existing.id.clone(),
+            org_id: org_id.clone(),
+            workspace_id: workspace_id.clone(),
+            path,
+            precondition,
+            method,
+            token_id: caller.token_id.clone(),
+            source,
+            created_by_user_id: caller.user_id.clone(),
+            committed_version_id: None,
+            committed_path: None,
+            created_at: now,
+            updated_at: now,
+        };
+        let intent = state
+            .team_file_store
+            .record_upload(requested_intent)
+            .await?;
+        let parts = state.objects.records().parts(&org_id, &existing.id).await?;
+        return Ok((
+            StatusCode::CREATED,
+            Json(UploadView::new(existing, parts, &intent)),
+        ));
+    }
+
     state
         .team_file_store
         .check_upload(&org_id, &workspace_id, &path, &precondition)
@@ -912,7 +989,6 @@ async fn reserve(
         .team_file_store
         .settings(&org_id, &workspace_id)
         .await?;
-    let now = (state.now)();
     let upload = state
         .objects
         .reserve(
@@ -921,7 +997,7 @@ async fn reserve(
                 workspace_id: workspace_id.clone(),
                 purpose: ObjectPurpose::TeamFile,
                 created_by_user_id: caller.user_id.clone(),
-                idempotency_key: format!("{IDEMPOTENCY_PREFIX}{key}"),
+                idempotency_key: prefixed_key,
                 byte_length: body.byte_length,
                 sha256: body.sha256,
                 media_type: body.media_type,
@@ -945,11 +1021,12 @@ async fn reserve(
             workspace_id: workspace_id.clone(),
             path,
             precondition,
-            method: caller.upload_method(agent),
+            method,
             token_id: caller.token_id.clone(),
             source,
             created_by_user_id: caller.user_id.clone(),
             committed_version_id: None,
+            committed_path: None,
             created_at: now,
             updated_at: now,
         })
@@ -1020,6 +1097,12 @@ async fn put_part(
     )
     .await?;
     require_enabled(&state, &org_id).await?;
+    // A18: an emergency rollout stop blocks new parts on already-reserved
+    // uploads while keeping reads and aborts available.
+    state
+        .team_file_store
+        .check_admission(&org_id, &workspace_id, false)
+        .await?;
     own_upload(&state, &caller, &org_id, &workspace_id, &upload_id).await?;
     let sha256 = headers
         .get("x-cognia-sha256")
@@ -1068,7 +1151,7 @@ async fn complete_upload(
         Bearer::Either,
     )
     .await?;
-    let policy = require_enabled(&state, &org_id).await?;
+    require_enabled(&state, &org_id).await?;
     let Json(body) = body.unwrap_or_default();
     let (_, intent) = own_upload(&state, &caller, &org_id, &workspace_id, &upload_id).await?;
     let path = body.path.as_deref().map(normalize_path).transpose()?;
@@ -1081,9 +1164,30 @@ async fn complete_upload(
         None
     };
     let now = (state.now)();
+    if intent.committed_version_id.is_none() {
+        // A18: reject rollout-killed or paused new-file uploads BEFORE
+        // assembling and hashing up to 2 GiB of object bytes.
+        let effective_path = path.as_ref().unwrap_or(&intent.path);
+        let new_entry = match state
+            .team_file_store
+            .entry_at(&org_id, &workspace_id, &effective_path.key)
+            .await
+        {
+            Ok(_) => false,
+            Err(StoreError::NotFound) => true,
+            Err(error) => return Err(error.into()),
+        };
+        state
+            .team_file_store
+            .check_admission(&org_id, &workspace_id, new_entry)
+            .await?;
+    }
     let object = state.objects.complete(&org_id, &upload_id, now).await?;
     if intent.committed_version_id.is_none() {
-        let cap = max_file_bytes(&state, &policy);
+        // A03: re-check org file-sharing policy & size cap AFTER assembly so a
+        // policy change during the long assembly window still blocks publish.
+        let fresh_policy = require_enabled(&state, &org_id).await?;
+        let cap = max_file_bytes(&state, &fresh_policy);
         if object.byte_length > cap {
             return Err(TeamFailure::TooLarge(cap));
         }
@@ -1102,7 +1206,13 @@ async fn complete_upload(
             path,
             precondition,
             quota_bytes: quota_of(&state, &settings),
-            now,
+            now: (state.now)(),
+            auth: Some(CommitAuth {
+                actor_user_id: caller.user_id.clone(),
+                token_id: caller.token_id.clone(),
+                deployment_max_file_bytes: state.team_files.max_file_bytes,
+                default_quota_bytes: state.team_files.default_quota_bytes,
+            }),
         })
         .await?;
     note_token_write(&caller, "upload", &committed.entry.id);
@@ -1195,6 +1305,7 @@ async fn move_entry(
 struct MoveFolderBody {
     from: String,
     to: String,
+    base_seq: Option<i64>,
 }
 
 async fn move_folder(
@@ -1222,6 +1333,7 @@ async fn move_folder(
             workspace_id,
             from: from.clone(),
             to,
+            base_seq: body.base_seq,
             actor_user_id: caller.user_id.clone(),
             now: (state.now)(),
         })
@@ -1273,12 +1385,7 @@ async fn trash_entry(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct FolderBody {
     path: String,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct FolderTrashed {
-    trashed: u64,
+    base_seq: Option<i64>,
 }
 
 async fn trash_folder(
@@ -1303,12 +1410,13 @@ async fn trash_folder(
             &org_id,
             &workspace_id,
             &folder,
+            body.base_seq,
             &caller.user_id,
             (state.now)(),
         )
         .await?;
     note_token_write(&caller, "trash_folder", &folder.path);
-    Ok(Json(FolderTrashed { trashed }))
+    Ok(Json(trashed))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1398,9 +1506,16 @@ async fn promote(
     Ok(Json(committed))
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PurgeParams {
+    base_revision: Option<i64>,
+}
+
 async fn purge(
     State(state): State<AppState>,
     Path((org_id, workspace_id, entry_id)): Path<(String, String, String)>,
+    Query(params): Query<PurgeParams>,
     headers: HeaderMap,
 ) -> Result<StatusCode> {
     let caller = principal(
@@ -1412,24 +1527,17 @@ async fn purge(
         Bearer::PersonOnly,
     )
     .await?;
-    let entry = state
-        .team_file_store
-        .entry(&org_id, &workspace_id, &entry_id)
-        .await?;
+    let audit = audit_context(&state, &headers, &caller);
     state
         .team_file_store
-        .purge(&org_id, &workspace_id, &entry_id)
+        .purge(
+            &org_id,
+            &workspace_id,
+            &entry_id,
+            params.base_revision,
+            Some(audit),
+        )
         .await?;
-    audit(
-        &state,
-        &headers,
-        &org_id,
-        &workspace_id,
-        &caller,
-        "workspace.teamFiles.purge",
-        serde_json::json!({"resourceType": "team_file", "resourceId": entry.id, "path": entry.path}),
-    )
-    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1491,20 +1599,11 @@ async fn empty_trash(
         Bearer::PersonOnly,
     )
     .await?;
+    let audit = audit_context(&state, &headers, &caller);
     let emptied = state
         .team_file_store
-        .empty_trash(&org_id, &workspace_id)
+        .empty_trash(&org_id, &workspace_id, Some(audit))
         .await?;
-    audit(
-        &state,
-        &headers,
-        &org_id,
-        &workspace_id,
-        &caller,
-        "workspace.teamFiles.emptyTrash",
-        serde_json::json!({"resourceType": "team_file_trash", "purged": emptied.purged, "skippedPinned": emptied.skipped_pinned}),
-    )
-    .await?;
     Ok(Json(emptied))
 }
 
@@ -1617,10 +1716,7 @@ async fn put_settings(
     }
     let retention = Retention::parse(&body.retention_mode, body.retention_value)
         .map_err(TeamFailure::BadRequest)?;
-    let before = state
-        .team_file_store
-        .settings(&org_id, &workspace_id)
-        .await?;
+    let audit = audit_context(&state, &headers, &caller);
     let saved = state
         .team_file_store
         .put_settings(PutSettings {
@@ -1631,23 +1727,9 @@ async fn put_settings(
             base_revision: body.base_revision,
             actor_user_id: caller.user_id.clone(),
             now: (state.now)(),
+            audit: Some(audit),
         })
         .await?;
-    audit(
-        &state,
-        &headers,
-        &org_id,
-        &workspace_id,
-        &caller,
-        "workspace.teamFiles.settings.update",
-        serde_json::json!({
-            "resourceType": "team_file_settings",
-            "revision": saved.revision,
-            "before": {"quotaBytes": before.quota_bytes, "retentionMode": before.retention.mode(), "retentionValue": before.retention.value()},
-            "after": {"quotaBytes": saved.quota_bytes, "retentionMode": saved.retention.mode(), "retentionValue": saved.retention.value()},
-        }),
-    )
-    .await?;
     Ok(Json(
         settings_view(&state, &org_id, &workspace_id, saved).await?,
     ))
@@ -1662,6 +1744,9 @@ struct IssueTokenBody {
     scope: TokenScope,
     /// Epoch milliseconds; at most a year away. Default: 90 days.
     expires_at: Option<i64>,
+    /// Optional idempotency key so a retried issue request never mints a
+    /// duplicate active token (A19).
+    idempotency_key: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1710,7 +1795,20 @@ async fn issue_token(
             "expiresAt must be between an hour and a year from now".into(),
         ));
     }
+    let idempotency_key = match body.idempotency_key {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || trimmed.len() > 200 {
+                return Err(TeamFailure::BadRequest(
+                    "idempotencyKey must be 1..=200 bytes".into(),
+                ));
+            }
+            Some(trimmed.to_owned())
+        }
+        None => None,
+    };
     let (secret, hash) = generate_token();
+    let audit = audit_context(&state, &headers, &caller);
     let token = state
         .team_file_store
         .issue_token(NewToken {
@@ -1721,20 +1819,12 @@ async fn issue_token(
             name: name.to_owned(),
             scope: body.scope,
             token_hash: hash,
+            idempotency_key,
             expires_at,
             now,
+            audit: Some(audit),
         })
         .await?;
-    audit(
-        &state,
-        &headers,
-        &org_id,
-        &workspace_id,
-        &caller,
-        "workspace.teamFiles.token.issue",
-        serde_json::json!({"resourceType": "team_file_token", "resourceId": token.id, "scope": token.scope, "expiresAt": token.expires_at}),
-    )
-    .await?;
     Ok((StatusCode::CREATED, Json(IssuedToken { token, secret })))
 }
 
@@ -1846,6 +1936,7 @@ async fn revoke_token(
     )
     .await?;
     let only = (!caller.allows(WorkspaceCapability::Manage)).then_some(caller.user_id.as_str());
+    let audit = audit_context(&state, &headers, &caller);
     let token = state
         .team_file_store
         .revoke_token(
@@ -1855,18 +1946,9 @@ async fn revoke_token(
             &caller.user_id,
             only,
             (state.now)(),
+            Some(audit),
         )
         .await?;
-    audit(
-        &state,
-        &headers,
-        &org_id,
-        &workspace_id,
-        &caller,
-        "workspace.teamFiles.token.revoke",
-        serde_json::json!({"resourceType": "team_file_token", "resourceId": token.id, "issuedBy": token.issued_by_user_id}),
-    )
-    .await?;
     Ok(Json(token))
 }
 
@@ -3239,13 +3321,37 @@ mod tests {
             f.call("GET", "", "Bearer cgtf_forged", Value::Null).await.0,
             StatusCode::UNAUTHORIZED
         );
-        // A Member cannot purge or empty the trash; a Maintainer can.
+        // A Member cannot purge or empty the trash; a Maintainer can purge a trashed entry.
         let member = f.grant(MEMBER);
         assert_eq!(
             f.call("DELETE", &format!("/entries/{id}"), &member, Value::Null)
                 .await
                 .0,
             StatusCode::FORBIDDEN
+        );
+        // Live entries cannot be purged directly (A04).
+        let (status, live_err) = f
+            .call(
+                "DELETE",
+                &format!("/entries/{id}"),
+                &f.grant(OWNER),
+                Value::Null,
+            )
+            .await;
+        assert_eq!(
+            (status, live_err["reason"].as_str()),
+            (StatusCode::CONFLICT, Some("not_trashed"))
+        );
+        assert_eq!(
+            f.call(
+                "POST",
+                &format!("/entries/{id}/trash"),
+                &member,
+                json!({"force": true}),
+            )
+            .await
+            .0,
+            StatusCode::OK
         );
         assert_eq!(
             f.call(
@@ -3324,13 +3430,6 @@ mod tests {
             )
             .await;
         assert_eq!(versions["versions"][0]["pins"].as_array().unwrap().len(), 1);
-        let (status, body) = f
-            .call("DELETE", &format!("/entries/{entry}"), &owner, Value::Null)
-            .await;
-        assert_eq!(
-            (status, body["reason"].as_str()),
-            (StatusCode::CONFLICT, Some("pinned"))
-        );
         let loose = f.put("loose.txt", b"x").await;
         for id in [&entry, loose["entry"]["id"].as_str().unwrap()] {
             f.call(
@@ -3341,6 +3440,13 @@ mod tests {
             )
             .await;
         }
+        let (status, body) = f
+            .call("DELETE", &format!("/entries/{entry}"), &owner, Value::Null)
+            .await;
+        assert_eq!(
+            (status, body["reason"].as_str()),
+            (StatusCode::CONFLICT, Some("pinned"))
+        );
         let (status, emptied) = f.call("DELETE", "/trash", &owner, Value::Null).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(emptied, json!({"purged": 1, "skippedPinned": 1}));
@@ -3478,7 +3584,18 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::NO_CONTENT);
 
-        // A lapsed pin holds nothing back once the sweeper has been by.
+        // A lapsed pin holds nothing back once the entry is trashed and the sweeper has been by.
+        assert_eq!(
+            f.call(
+                "POST",
+                &format!("/entries/{entry}/trash"),
+                &member,
+                json!({"force": true}),
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
         let (status, body) = f
             .call("DELETE", &format!("/entries/{entry}"), &owner, Value::Null)
             .await;
@@ -4446,5 +4563,664 @@ mod tests {
             .validate(crate::object_layer::DEFAULT_MAX_OBJECT_BYTES)
             .unwrap()
             .contains("DEFAULT_QUOTA"));
+    }
+
+    // ── Audit hardening regression tests (A03, A04, A07, A14, A15, A17, A18, A19, F05, F09) ──
+
+    #[tokio::test]
+    async fn a04_purge_refuses_restored_live_entry_and_stale_revision() {
+        let f = Fixture::new();
+        let member = f.grant(MEMBER);
+        let owner = f.grant(OWNER);
+        let entry = f.put("spec.md", b"v1").await;
+        let id = entry["entry"]["id"].as_str().unwrap().to_owned();
+
+        // Trash, then restore — entry is live again at revision 3.
+        let (status, trashed) = f
+            .call(
+                "POST",
+                &format!("/entries/{id}/trash"),
+                &member,
+                json!({"force": true}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let trashed_rev = trashed["revision"].as_i64().unwrap();
+        let (status, _) = f
+            .call("POST", &format!("/entries/{id}/restore"), &member, json!({}))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+
+        // Stale Trash-view purge (even without baseRevision) MUST fail because entry is live.
+        let (status, err) = f
+            .call("DELETE", &format!("/entries/{id}"), &owner, Value::Null)
+            .await;
+        assert_eq!(
+            (status, err["reason"].as_str()),
+            (StatusCode::CONFLICT, Some("not_trashed"))
+        );
+
+        // Trash again -> revision advances past trashed_rev.
+        let (status, trashed_again) = f
+            .call(
+                "POST",
+                &format!("/entries/{id}/trash"),
+                &member,
+                json!({"force": true}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let current_rev = trashed_again["revision"].as_i64().unwrap();
+        assert!(current_rev > trashed_rev);
+
+        // Stale baseRevision fails with revision_mismatch; current baseRevision succeeds.
+        let (status, err) = f
+            .call(
+                "DELETE",
+                &format!("/entries/{id}?baseRevision={trashed_rev}"),
+                &owner,
+                Value::Null,
+            )
+            .await;
+        assert_eq!(
+            (status, err["reason"].as_str()),
+            (StatusCode::CONFLICT, Some("revision_mismatch"))
+        );
+        let (status, _) = f
+            .call(
+                "DELETE",
+                &format!("/entries/{id}?baseRevision={current_rev}"),
+                &owner,
+                Value::Null,
+            )
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+
+    #[tokio::test]
+    async fn a07_replaying_reserve_after_commit_returns_original_upload() {
+        let f = Fixture::new();
+        let member = f.grant(MEMBER);
+        let (status, reserved) = f
+            .reserve(
+                &member,
+                "report.md",
+                b"v1-body",
+                json!({"mustNotExist": true}),
+                "idem-a07",
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let upload_id = reserved["upload"]["id"].as_str().unwrap().to_owned();
+        f.send_parts(&member, &reserved, b"v1-body").await;
+        let (status, committed) = f
+            .call(
+                "POST",
+                &format!("/uploads/{upload_id}/complete"),
+                &member,
+                json!({"path": "report-renamed.md", "force": true}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{committed}");
+        let committed_ver = committed["version"]["id"].as_str().unwrap().to_owned();
+
+        // Also create an entry at the original reserved path to prove check_upload
+        // doesn't reject idempotent replay with 409 exists.
+        f.put("report.md", b"other").await;
+
+        let (status, replayed) = f
+            .reserve(
+                &member,
+                "report.md",
+                b"v1-body",
+                json!({"mustNotExist": true}),
+                "idem-a07",
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{replayed}");
+        assert_eq!(replayed["upload"]["id"], upload_id);
+        assert_eq!(replayed["committedVersionId"], committed_ver);
+        assert_eq!(replayed["path"], "report-renamed.md");
+    }
+
+    #[tokio::test]
+    async fn a03_commit_rechecks_membership_token_org_policy_and_quota() {
+        let f = Fixture::new();
+        let member = f.grant(MEMBER);
+        // Helper: reserve, send parts, assemble via objects.complete directly, then
+        // mutate authorization/policy before invoking commit_upload (simulating revocation
+        // during long assembly).
+        let assemble = |path: &str, body: &[u8], key: &str, auth: &str| {
+            let f = &f;
+            let path = path.to_owned();
+            let body = body.to_vec();
+            let key = key.to_owned();
+            let auth = auth.to_owned();
+            async move {
+                let (status, reserved) = f
+                    .reserve(&auth, &path, &body, json!({"mustNotExist": true}), &key)
+                    .await;
+                assert_eq!(status, StatusCode::CREATED, "{reserved}");
+                f.send_parts(&auth, &reserved, &body).await;
+                let id = reserved["upload"]["id"].as_str().unwrap().to_owned();
+                let obj = f
+                    .state
+                    .objects
+                    .complete(ORG, &id, (f.state.now)())
+                    .await
+                    .unwrap();
+                (id, obj)
+            }
+        };
+
+        // 1. Demoted to Viewer between assembly and commit.
+        let (upload_id, object) = assemble("demoted.txt", b"hello", "a03-1", &member).await;
+        f.store
+            .add_workspace_member(ORG, WS, MEMBER, WorkspaceRole::Viewer);
+        let err = f
+            .state
+            .team_file_store
+            .commit_upload(CommitUpload {
+                org_id: ORG.into(),
+                workspace_id: WS.into(),
+                upload_id,
+                object,
+                path: None,
+                precondition: None,
+                quota_bytes: f.state.team_files.default_quota_bytes,
+                now: (f.state.now)(),
+                auth: Some(CommitAuth {
+                    actor_user_id: MEMBER.into(),
+                    token_id: None,
+                    deployment_max_file_bytes: f.state.team_files.max_file_bytes,
+                    default_quota_bytes: f.state.team_files.default_quota_bytes,
+                }),
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(err, StoreError::Forbidden), "got {err:?}");
+        // Restore Member role for remaining checks.
+        f.store
+            .add_workspace_member(ORG, WS, MEMBER, WorkspaceRole::Member);
+
+        // 2. Token revoked between assembly and commit.
+        let (tok_auth, tok_id) = f.token(MEMBER, "read_write").await;
+        let (upload_id, object) = assemble("tok.txt", b"hello", "a03-2", &tok_auth).await;
+        let (status, _) = f
+            .call(
+                "DELETE",
+                &format!("/tokens/{tok_id}"),
+                &member,
+                Value::Null,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let err = f
+            .state
+            .team_file_store
+            .commit_upload(CommitUpload {
+                org_id: ORG.into(),
+                workspace_id: WS.into(),
+                upload_id,
+                object,
+                path: None,
+                precondition: None,
+                quota_bytes: f.state.team_files.default_quota_bytes,
+                now: (f.state.now)(),
+                auth: Some(CommitAuth {
+                    actor_user_id: MEMBER.into(),
+                    token_id: Some(tok_id),
+                    deployment_max_file_bytes: f.state.team_files.max_file_bytes,
+                    default_quota_bytes: f.state.team_files.default_quota_bytes,
+                }),
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, StoreError::Policy(ref msg) if msg == "unauthorized"),
+            "got {err:?}"
+        );
+
+        // 3. Lowering workspace quota after assembly blocks commit_upload even when
+        //    the caller passed an older quota_bytes value.
+        let (upload_id, object) = assemble("overquota.txt", b"0123456789", "a03-3", &member).await;
+        let (status, _) = f
+            .call(
+                "PUT",
+                "/settings",
+                &f.grant(OWNER),
+                json!({"quotaBytes": 5, "retentionMode": "all", "baseRevision": 0}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let err = f
+            .state
+            .team_file_store
+            .commit_upload(CommitUpload {
+                org_id: ORG.into(),
+                workspace_id: WS.into(),
+                upload_id,
+                object,
+                path: None,
+                precondition: None,
+                quota_bytes: f.state.team_files.default_quota_bytes,
+                now: (f.state.now)(),
+                auth: Some(CommitAuth {
+                    actor_user_id: MEMBER.into(),
+                    token_id: None,
+                    deployment_max_file_bytes: f.state.team_files.max_file_bytes,
+                    default_quota_bytes: f.state.team_files.default_quota_bytes,
+                }),
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, StoreError::Policy(ref msg) if msg == crate::object_layer::QUOTA_EXCEEDED),
+            "got {err:?}"
+        );
+        // Restore default quota before testing org size-cap reduction.
+        let (status, _) = f
+            .call(
+                "PUT",
+                "/settings",
+                &f.grant(OWNER),
+                json!({"quotaBytes": null, "retentionMode": "all", "baseRevision": 1}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+
+        // 4. Org policy lowering max_team_file_bytes after reserve blocks complete_upload with 413.
+        let (status, reserved) = f
+            .reserve(
+                &member,
+                "capped.txt",
+                b"0123456789",
+                json!({"mustNotExist": true}),
+                "a03-4",
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED);
+        f.send_parts(&member, &reserved, b"0123456789").await;
+        let cap_upload_id = reserved["upload"]["id"].as_str().unwrap().to_owned();
+        f.state
+            .file_sharing_store
+            .put_file_sharing_policy(
+                ORG,
+                FileSharingSettings {
+                    allow_team_files: true,
+                    max_team_file_bytes: Some(5),
+                    ..Default::default()
+                },
+                0,
+                OWNER,
+                (f.state.now)(),
+            )
+            .await
+            .unwrap();
+        let (status, cap_err) = f
+            .call(
+                "POST",
+                &format!("/uploads/{cap_upload_id}/complete"),
+                &member,
+                json!({}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{cap_err}");
+    }
+
+    #[tokio::test]
+    async fn a14_a15_cursor_reconciles_cross_page_rename_and_folders_only_omits_files() {
+        let f = Fixture::new();
+        let member = f.grant(MEMBER);
+        f.put("alpha/one.txt", b"1").await;
+        let b = f.put("bravo.txt", b"2").await;
+        let c = f.put("charlie.txt", b"3").await;
+        let b_id = b["entry"]["id"].as_str().unwrap().to_owned();
+        let c_id = c["entry"]["id"].as_str().unwrap().to_owned();
+
+        // A15: foldersOnly returns only folder rows.
+        let (status, folders_page) = f
+            .call("GET", "?foldersOnly=true", &member, Value::Null)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{folders_page}");
+        assert_eq!(paths(&folders_page), vec!["folder:alpha"]);
+
+        // sinceSeq short-circuits when unchanged.
+        let seq = folders_page["snapshotSeq"].as_i64().unwrap();
+        let (status, unchanged) = f
+            .call("GET", &format!("?sinceSeq={seq}"), &member, Value::Null)
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(unchanged["unchanged"], true);
+        assert!(unchanged["items"].as_array().unwrap().is_empty());
+
+        // A14: paginate with limit=2 (gets folder:alpha, file:bravo.txt).
+        let (status, page1) = f.call("GET", "?limit=2", &member, Value::Null).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(paths(&page1), vec!["folder:alpha", "file:bravo.txt"]);
+        let cursor = page1["nextCursor"].as_str().unwrap().to_owned();
+        assert!(cursor.starts_with("v1:"));
+
+        // Rename charlie.txt -> a-charlie.txt (moves before cursor) and bravo.txt -> z-bravo.txt.
+        assert_eq!(
+            f.call(
+                "POST",
+                &format!("/entries/{c_id}/move"),
+                &member,
+                json!({"path": "a-charlie.txt", "force": true})
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            f.call(
+                "POST",
+                &format!("/entries/{b_id}/move"),
+                &member,
+                json!({"path": "z-bravo.txt", "force": true})
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+
+        let (status, page2) = f
+            .call("GET", &format!("?limit=2&cursor={cursor}"), &member, Value::Null)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{page2}");
+        assert_eq!(paths(&page2), vec!["file:z-bravo.txt"]);
+        let reconciled: Vec<&str> = page2["changedBeforeCursor"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["path"].as_str().unwrap())
+            .collect();
+        assert!(
+            reconciled.contains(&"a-charlie.txt"),
+            "moved-before-cursor entry must appear in changedBeforeCursor: {page2}"
+        );
+
+        // Invalid cursor is rejected with 422.
+        let (status, _) = f
+            .call("GET", "?cursor=not-a-valid-cursor", &member, Value::Null)
+            .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    #[tokio::test]
+    async fn a17_versions_supports_pagination_with_pins() {
+        let f = Fixture::new();
+        let member = f.grant(MEMBER);
+        let v1 = f.put("notes.md", b"v1").await;
+        let entry_id = v1["entry"]["id"].as_str().unwrap().to_owned();
+        let v1_id = v1["version"]["id"].as_str().unwrap().to_owned();
+        f.put("notes.md", b"v2").await;
+        let v3 = f.put("notes.md", b"v3").await;
+        let v3_id = v3["version"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(
+            f.call(
+                "POST",
+                &format!("/versions/{v1_id}/pins"),
+                &member,
+                json!({"holderKind": "run", "holderId": "r1"}),
+            )
+            .await
+            .0,
+            StatusCode::CREATED
+        );
+
+        let (status, p1) = f
+            .call(
+                "GET",
+                &format!("/entries/{entry_id}/versions?limit=2"),
+                &member,
+                Value::Null,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{p1}");
+        assert_eq!(p1["versions"].as_array().unwrap().len(), 2);
+        assert_eq!(p1["versions"][0]["id"], v3_id);
+        let cursor = p1["nextCursor"].as_str().unwrap();
+
+        let (status, p2) = f
+            .call(
+                "GET",
+                &format!("/entries/{entry_id}/versions?limit=2&cursor={cursor}"),
+                &member,
+                Value::Null,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{p2}");
+        assert_eq!(p2["versions"].as_array().unwrap().len(), 1);
+        assert_eq!(p2["versions"][0]["id"], v1_id);
+        assert_eq!(p2["versions"][0]["pins"].as_array().unwrap().len(), 1);
+        assert!(p2["nextCursor"].is_null());
+    }
+
+    #[tokio::test]
+    async fn a18_emergency_kill_stops_parts_and_complete_before_assembly_but_allows_abort_and_reads()
+    {
+        let f = Fixture::new();
+        let member = f.grant(MEMBER);
+        let existing = f.put("existing.txt", b"ok").await;
+        let entry_id = existing["entry"]["id"].as_str().unwrap().to_owned();
+
+        let (status, reserved) = f
+            .reserve(
+                &member,
+                "inflight.bin",
+                b"payload",
+                json!({"mustNotExist": true}),
+                "a18-key",
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let upload_id = reserved["upload"]["id"].as_str().unwrap().to_owned();
+
+        // Trigger emergency kill.
+        f.policy(FeatureKey::TeamFiles, rollout::Phase::General, true)
+            .await;
+
+        // Sending a new part and attempting complete are both refused with 403 feature_unavailable.
+        let (status, part_err) = f.put_part(&member, &upload_id, 1, b"payload").await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{part_err}");
+        assert_eq!(part_err["error"], "feature_unavailable");
+
+        let (status, complete_err) = f
+            .call(
+                "POST",
+                &format!("/uploads/{upload_id}/complete"),
+                &member,
+                json!({}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{complete_err}");
+        assert_eq!(complete_err["error"], "feature_unavailable");
+
+        // Reads and upload abort stay available.
+        assert_eq!(
+            f.call("GET", "", &member, Value::Null).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            f.download(&format!("/entries/{entry_id}/content"), &member, None)
+                .await
+                .0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            f.call(
+                "DELETE",
+                &format!("/uploads/{upload_id}"),
+                &member,
+                Value::Null,
+            )
+            .await
+            .0,
+            StatusCode::NO_CONTENT
+        );
+    }
+
+    #[tokio::test]
+    async fn a19_token_issue_is_idempotent_and_duplicate_revoke_audits_once() {
+        let f = Fixture::new();
+        let member = f.grant(MEMBER);
+        let (status, first) = f
+            .call(
+                "POST",
+                "/tokens",
+                &member,
+                json!({"name": "ci-bot", "scope": "read", "idempotencyKey": "tok-key-1"}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{first}");
+        let tok_id = first["token"]["id"].as_str().unwrap().to_owned();
+
+        // Retry with the same idempotencyKey returns 409 token_already_issued + original token metadata, without minting a second token.
+        let (status, second) = f
+            .call(
+                "POST",
+                "/tokens",
+                &member,
+                json!({"name": "ci-bot", "scope": "read", "idempotencyKey": "tok-key-1"}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{second}");
+        assert_eq!(second["reason"], "token_already_issued");
+        assert_eq!(second["token"]["id"], tok_id);
+        assert!(second.get("secret").is_none());
+
+        let (_, listed) = f.call("GET", "/tokens", &member, Value::Null).await;
+        assert_eq!(listed["tokens"].as_array().unwrap().len(), 1);
+
+        // Revoking twice writes only one revoke audit event.
+        assert_eq!(
+            f.call("DELETE", &format!("/tokens/{tok_id}"), &member, Value::Null)
+                .await
+                .0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            f.call("DELETE", &format!("/tokens/{tok_id}"), &member, Value::Null)
+                .await
+                .0,
+            StatusCode::OK
+        );
+        let audit = f.store.list_authorization_audit(ORG, 50).await.unwrap();
+        let revoke_events = audit
+            .iter()
+            .filter(|event| event.action == "workspace.teamFiles.token.revoke")
+            .count();
+        assert_eq!(revoke_events, 1);
+    }
+
+    #[tokio::test]
+    async fn f09_folder_trash_and_move_check_base_seq_and_return_trashed_ids() {
+        let f = Fixture::new();
+        let member = f.grant(MEMBER);
+        let a = f.put("docs/a.md", b"a").await;
+        let a_id = a["entry"]["id"].as_str().unwrap().to_owned();
+        let (_, listed) = f.call("GET", "?prefix=docs", &member, Value::Null).await;
+        let base_seq = listed["snapshotSeq"].as_i64().unwrap();
+
+        // A teammate uploads a new file into docs/ after the user opened the confirm dialog.
+        f.put("docs/new.md", b"new").await;
+
+        let (status, err) = f
+            .call(
+                "POST",
+                "/folders/trash",
+                &member,
+                json!({"path": "docs", "baseSeq": base_seq}),
+            )
+            .await;
+        assert_eq!(
+            (status, err["reason"].as_str()),
+            (StatusCode::CONFLICT, Some("folder_changed"))
+        );
+
+        let (status, err) = f
+            .call(
+                "POST",
+                "/folders/move",
+                &member,
+                json!({"from": "docs", "to": "archive", "baseSeq": base_seq}),
+            )
+            .await;
+        assert_eq!(
+            (status, err["reason"].as_str()),
+            (StatusCode::CONFLICT, Some("folder_changed"))
+        );
+
+        // Refreshing baseSeq allows trash and returns every trashed entry ID.
+        let (_, fresh) = f.call("GET", "?prefix=docs", &member, Value::Null).await;
+        let fresh_seq = fresh["snapshotSeq"].as_i64().unwrap();
+        let (status, trashed) = f
+            .call(
+                "POST",
+                "/folders/trash",
+                &member,
+                json!({"path": "docs", "baseSeq": fresh_seq}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{trashed}");
+        assert_eq!(trashed["trashed"], 2);
+        let ids: Vec<&str> = trashed["entryIds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(ids.len(), 2);
+        assert!(ids.contains(&a_id.as_str()));
+    }
+
+    #[tokio::test]
+    async fn f05_list_workspaces_include_team_files_returns_roles_and_feature_state_in_one_call() {
+        let f = Fixture::new();
+        let member = f.grant(MEMBER);
+
+        // Bare route omits teamFiles projection fields.
+        let resp = crate::router(f.state.clone())
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/v1/orgs/{ORG}/workspaces"))
+                    .header("authorization", &member)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bare: Value =
+            serde_json::from_slice(&to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(bare.as_array().unwrap().len(), 1);
+        assert!(bare[0].get("workspaceRole").is_none());
+        assert!(bare[0].get("teamFilesFeatureState").is_none());
+
+        // ?include=teamFiles returns workspaceRole and teamFilesFeatureState with private, no-store.
+        let resp = crate::router(f.state.clone())
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/v1/orgs/{ORG}/workspaces?include=teamFiles"))
+                    .header("authorization", &member)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("private, no-store")
+        );
+        let enriched: Value =
+            serde_json::from_slice(&to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(enriched[0]["id"], WS);
+        assert_eq!(enriched[0]["workspaceRole"], "member");
+        assert_eq!(enriched[0]["teamFilesFeatureState"], "available");
     }
 }
