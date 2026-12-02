@@ -78,6 +78,7 @@
     "run": "运行",
     "runHistory": "运行历史",
     "save": "保存",
+    "saveConflict": "该工作流已在其他位置被保存，请重新加载最新版本。",
     "saveFailed": "保存失败。",
     "saved": "已保存。",
     "savedBadge": "已保存",

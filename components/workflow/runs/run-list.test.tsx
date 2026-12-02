@@ -348,4 +348,61 @@ describe("RunList", () => {
     await u.click(await screen.findByText("Export as CSV"))
     expect(downloadRunsCsvMock).toHaveBeenCalledTimes(1)
   })
+
+  it("keeps active runs intact when clearing history (R02-01)", async () => {
+    await seedRun("r_live", { status: "running", startedAt: 2000 })
+    await seedRun("r_done", { status: "succeeded", startedAt: 1000, completedAt: 1100 })
+    wrap()
+    await screen.findByTestId("runs-clear-history")
+    const u = user()
+    await u.click(screen.getByTestId("runs-clear-history"))
+    await u.click(await screen.findByTestId("runs-confirm-delete"))
+    await waitFor(() => expect(screen.queryByTestId("runs-actions-r_done")).not.toBeInTheDocument())
+    expect(await getDb().workflowRuns.get("r_live")).toBeDefined()
+    expect(await getDb().workflowRunEvents.where("runId").equals("r_live").count()).toBe(1)
+    expect(screen.getByTestId("runs-select-r_live")).toBeDisabled()
+  })
+
+  it("closes the clear-history dialog and never deletes workflow B when workflowId switches (ADV-08)", async () => {
+    await getDb().workflowRuns.bulkPut([
+      {
+        id: "a1",
+        workflowId: "wfA",
+        status: "succeeded",
+        triggerKind: "trigger.manual" as never,
+        triggerPayload: {},
+        startedAt: 1000,
+        completedAt: 1100,
+        workflowSnapshot: { ...snapshot, id: "wfA", name: "Flow A" },
+      },
+      {
+        id: "b1",
+        workflowId: "wfB",
+        status: "succeeded",
+        triggerKind: "trigger.manual" as never,
+        triggerPayload: {},
+        startedAt: 1000,
+        completedAt: 1100,
+        workflowSnapshot: { ...snapshot, id: "wfB", name: "Flow B" },
+      },
+    ])
+    const { rerender } = render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <RunList workflowId="wfA" />
+      </NextIntlClientProvider>
+    )
+    await screen.findByTestId("runs-clear-history")
+    await user().click(screen.getByTestId("runs-clear-history"))
+    expect(await screen.findByTestId("runs-confirm-delete")).toBeInTheDocument()
+
+    // Switch workflow while dialog is open -> dialog must close and B stays intact.
+    rerender(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <RunList workflowId="wfB" />
+      </NextIntlClientProvider>
+    )
+    await waitFor(() => expect(screen.queryByTestId("runs-confirm-delete")).not.toBeInTheDocument())
+    expect(await getDb().workflowRuns.get("a1")).toBeDefined()
+    expect(await getDb().workflowRuns.get("b1")).toBeDefined()
+  })
 })

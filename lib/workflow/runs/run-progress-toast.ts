@@ -39,3 +39,32 @@ export function decideRunToast(prev: RunStatus | undefined, next: RunStatus): Ru
 export function isTerminalRunStatus(status: RunStatus): boolean {
   return TERMINAL.has(status)
 }
+
+export type RunResultFeedbackTone = "success" | "info" | "message" | "error"
+export type RunResultFeedbackKey =
+  "completed" | "waitingForHuman" | "runInProgress" | "runCancelled" | "runFailed"
+
+/**
+ * Classify a run execution result for user-facing toast feedback (R02-03).
+ * Ensures `waiting` (approval / human input), active statuses, and `cancelled`
+ * are never misreported as failures.
+ */
+export function classifyRunResultFeedback(status: RunStatus): {
+  tone: RunResultFeedbackTone
+  key: RunResultFeedbackKey
+} {
+  switch (status) {
+    case "succeeded":
+      return { tone: "success", key: "completed" }
+    case "waiting":
+      return { tone: "info", key: "waitingForHuman" }
+    case "pending":
+    case "running":
+    case "paused":
+      return { tone: "info", key: "runInProgress" }
+    case "cancelled":
+      return { tone: "message", key: "runCancelled" }
+    case "failed":
+      return { tone: "error", key: "runFailed" }
+  }
+}

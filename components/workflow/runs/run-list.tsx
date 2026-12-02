@@ -13,9 +13,10 @@
  * where the work actually went.
  */
 
-import { useMemo, useState } from "react"
+import { useState } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 import Link from "next/link"
+import { useRouter } from "next/navigation"
 import {
   ArrowLeftIcon,
   ChevronRightIcon,
@@ -29,9 +30,18 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 import { useTranslations } from "next-intl"
-import { getDb } from "@/lib/db/schema"
-import { deleteAllRunsForWorkflow, deleteWorkflowRun, deleteWorkflowRuns } from "@/lib/db/workflows"
+import {
+  ActiveWorkflowRunDeleteError,
+  clearTerminalRunsForWorkflow,
+  deleteTerminalWorkflowRuns,
+  deleteWorkflowRun,
+  listFilteredWorkflowRuns,
+  queryWorkflowRunListPage,
+} from "@/lib/db/workflows"
 import { retryWorkflowRun } from "@/lib/workflow/runtime/execution-authority"
+import { isActiveWorkflowRunStatus } from "@/lib/workflow/runtime/run-admission"
+import { workflowRunHref } from "@/lib/workflow/runs/run-href"
+import { classifyRunResultFeedback } from "@/lib/workflow/runs/run-progress-toast"
 import type { RunStatus, WorkflowRunRow } from "@/types/workflow/visual"
 import { WorkflowHandoffPanel } from "./handoff-panel"
 import { Button } from "@/components/ui/button"
@@ -70,16 +80,14 @@ import { RunStatusPill } from "./run-status-pill"
 import { formatRunDuration, formatRunStartedAt, formatDurationMs } from "./format"
 import {
   DEFAULT_RUN_FILTERS,
-  distinctTriggerKinds,
-  filterRuns,
   isRunFilterActive,
-  summarizeRuns,
   type RunListFilters,
   type RunTimeWindow,
 } from "@/lib/workflow/runs/run-list-filter"
 import { downloadRunsCsv, downloadRunsJson } from "@/lib/workflow/runs/run-export"
 
 const PAGE_SIZE = 50
+const EMPTY_SELECTION: ReadonlySet<string> = new Set()
 const STATUS_OPTIONS: RunStatus[] = [
   "running",
   "succeeded",
@@ -92,22 +100,16 @@ const STATUS_OPTIONS: RunStatus[] = [
 const WINDOW_OPTIONS: RunTimeWindow[] = ["all", "24h", "7d", "30d"]
 
 type PendingDelete =
-  { kind: "single"; runId: string } | { kind: "bulk"; runIds: string[] } | { kind: "all" } | null
+  | { kind: "single"; workflowId: string; runId: string }
+  | { kind: "bulk"; workflowId: string; runIds: string[] }
+  | { kind: "all"; workflowId: string }
+  | null
 
 export function RunList({ workflowId }: { workflowId: string }) {
   const t = useTranslations("workflows.runs.list")
   const tStatus = useTranslations("workflows.runs.status")
   const tToast = useTranslations("workflows.canvasToast")
-
-  const runs = useLiveQuery(
-    async () =>
-      getDb()
-        .workflowRuns.where("[workflowId+startedAt]")
-        .between([workflowId, 0], [workflowId, Number.MAX_SAFE_INTEGER])
-        .reverse()
-        .toArray(),
-    [workflowId]
-  )
+  const router = useRouter()
 
   const [filters, setFilters] = useState<RunListFilters>(DEFAULT_RUN_FILTERS)
   const [searchText, setSearchText] = useState("")
@@ -115,29 +117,62 @@ export function RunList({ workflowId }: { workflowId: string }) {
     (value: string) => setFilters((f) => ({ ...f, query: value })),
     200
   )
-  const [selected, setSelected] = useState<Set<string>>(new Set())
-  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE)
+  // Scope selection, paging, and confirmation dialogs to the workflow they were
+  // opened for so switching `workflowId` immediately clears them without a
+  // post-render effect window (ADV-08).
+  const [selectedState, setSelectedState] = useState<{ workflowId: string; ids: Set<string> }>({
+    workflowId,
+    ids: new Set(),
+  })
+  const [visibleState, setVisibleState] = useState<{ workflowId: string; count: number }>({
+    workflowId,
+    count: PAGE_SIZE,
+  })
   const [busy, setBusy] = useState(false)
   const [pendingDelete, setPendingDelete] = useState<PendingDelete>(null)
+
+  const selected = selectedState.workflowId === workflowId ? selectedState.ids : EMPTY_SELECTION
+  const visibleCount = visibleState.workflowId === workflowId ? visibleState.count : PAGE_SIZE
+  const activePendingDelete = pendingDelete?.workflowId === workflowId ? pendingDelete : null
+
+  const updateSelected = (updater: (prev: ReadonlySet<string>) => Set<string>) => {
+    setSelectedState((prev) => ({
+      workflowId,
+      ids: updater(prev.workflowId === workflowId ? prev.ids : EMPTY_SELECTION),
+    }))
+  }
 
   // Pin "now" at mount so the date-window boundary is stable across renders
   // (avoids an impure Date.now() in render and needless recompute churn).
   const [now] = useState(() => Date.now())
-  const triggerKinds = useMemo(() => distinctTriggerKinds(runs ?? []), [runs])
-  const filtered = useMemo(() => filterRuns(runs ?? [], filters, now), [runs, filters, now])
-  const summary = useMemo(() => summarizeRuns(filtered), [filtered])
-  const visible = filtered.slice(0, visibleCount)
-  // Optional-chain the snapshot too: run rows from older schema versions
-  // (and imported histories) can lack `workflowSnapshot` entirely, and an
-  // unguarded read crashed the whole run-history route for them.
-  const workflowName = runs?.[0]?.workflowSnapshot?.name ?? workflowId
+
+  const page = useLiveQuery(
+    () => queryWorkflowRunListPage({ workflowId, filters, now, limit: visibleCount }),
+    [workflowId, filters, now, visibleCount]
+  )
+
+  const visible = page?.visible ?? []
+  const totalForWorkflow = page?.totalForWorkflow ?? 0
+  const matchedTotal = page?.matchedTotal ?? 0
+  const triggerKinds = page?.triggerKinds ?? []
+  const summary = page?.summary ?? {
+    total: 0,
+    succeeded: 0,
+    failed: 0,
+    running: 0,
+    successRate: null,
+    avgDurationMs: null,
+  }
+  const workflowName = page?.workflowName ?? workflowId
   const filterActive = isRunFilterActive(filters)
 
-  const allVisibleSelected = visible.length > 0 && visible.every((r) => selected.has(r.id))
+  const deletableVisible = visible.filter((r) => !isActiveWorkflowRunStatus(r.status))
+  const allVisibleSelected =
+    deletableVisible.length > 0 && deletableVisible.every((r) => selected.has(r.id))
   const someSelected = selected.size > 0
 
   const toggleRow = (id: string) => {
-    setSelected((prev) => {
+    updateSelected((prev) => {
       const next = new Set(prev)
       if (next.has(id)) next.delete(id)
       else next.add(id)
@@ -145,10 +180,10 @@ export function RunList({ workflowId }: { workflowId: string }) {
     })
   }
   const toggleAllVisible = () => {
-    setSelected((prev) => {
+    updateSelected((prev) => {
       const next = new Set(prev)
-      if (allVisibleSelected) visible.forEach((r) => next.delete(r.id))
-      else visible.forEach((r) => next.add(r.id))
+      if (allVisibleSelected) deletableVisible.forEach((r) => next.delete(r.id))
+      else deletableVisible.forEach((r) => next.add(r.id))
       return next
     })
   }
@@ -164,6 +199,18 @@ export function RunList({ workflowId }: { workflowId: string }) {
   // every run, so an over-specific query does not read as "no history".
   const activeQuery = filters.query.trim()
 
+  const handleExport = (format: "json" | "csv") => {
+    const runExport = (rows: readonly WorkflowRunRow[]) => {
+      if (format === "json") downloadRunsJson(rows, workflowName)
+      else downloadRunsCsv(rows, workflowName)
+    }
+    if (visible.length >= matchedTotal) {
+      runExport(visible)
+      return
+    }
+    void listFilteredWorkflowRuns({ workflowId, filters, now }).then(runExport)
+  }
+
   const handleReRun = async (run: WorkflowRunRow) => {
     if (busy) return
     setBusy(true)
@@ -174,13 +221,29 @@ export function RunList({ workflowId }: { workflowId: string }) {
         mode: "current-deployment",
         operatedBy: "workflow-run-history",
       })
-      if (execution.result.status === "succeeded")
-        toast.success(tToast("completed"), { id: toastId })
-      else
+      const feedback = classifyRunResultFeedback(execution.result.status)
+      const openAction = execution.runId
+        ? {
+            label: tToast("openRun"),
+            onClick: () => router.push(workflowRunHref(run.workflowId, execution.runId)),
+          }
+        : undefined
+      if (feedback.tone === "success") {
+        toast.success(tToast(feedback.key), { id: toastId, action: openAction })
+      } else if (feedback.tone === "info") {
+        const detail = execution.result.error?.message
+        toast.info(detail ? `${tToast(feedback.key)}: ${detail}` : tToast(feedback.key), {
+          id: toastId,
+          action: openAction,
+        })
+      } else if (feedback.tone === "message") {
+        toast.message(tToast(feedback.key), { id: toastId, action: openAction })
+      } else {
         toast.error(
           `${tToast("runFailed")}: ${execution.result.error?.message ?? "unknown error"}`,
-          { id: toastId }
+          { id: toastId, action: openAction }
         )
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : tToast("runFailed"), { id: toastId })
     } finally {
@@ -189,38 +252,56 @@ export function RunList({ workflowId }: { workflowId: string }) {
   }
 
   const confirmDelete = async () => {
-    const target = pendingDelete
+    const target = activePendingDelete
     setPendingDelete(null)
-    if (!target) return
+    if (!target || target.workflowId !== workflowId) return
     try {
       if (target.kind === "single") {
         await deleteWorkflowRun(target.runId)
-        setSelected((prev) => {
+        updateSelected((prev) => {
           const next = new Set(prev)
           next.delete(target.runId)
           return next
         })
+        toast.success(t("deleteSuccess"))
       } else if (target.kind === "bulk") {
-        await deleteWorkflowRuns(target.runIds)
-        setSelected(new Set())
+        const outcome = await deleteTerminalWorkflowRuns(target.runIds)
+        updateSelected(() => new Set())
+        if (outcome.deletedIds.length === 0 && outcome.skippedActiveIds.length > 0) {
+          toast.error(t("activeRunDeleteBlocked"))
+        } else if (outcome.skippedActiveIds.length > 0) {
+          toast.success(t("activeRunsKept", { count: outcome.skippedActiveIds.length }))
+        } else {
+          toast.success(t("deleteSuccess"))
+        }
       } else {
-        await deleteAllRunsForWorkflow(workflowId)
-        setSelected(new Set())
+        const outcome = await clearTerminalRunsForWorkflow(target.workflowId)
+        updateSelected(() => new Set())
+        if (outcome.deletedCount === 0 && outcome.skippedActiveCount > 0) {
+          toast.error(t("activeRunDeleteBlocked"))
+        } else if (outcome.skippedActiveCount > 0) {
+          toast.success(t("activeRunsKept", { count: outcome.skippedActiveCount }))
+        } else {
+          toast.success(t("deleteSuccess"))
+        }
       }
-      toast.success(t("deleteSuccess"))
-    } catch {
-      toast.error(t("deleteFailed"))
+    } catch (err) {
+      toast.error(
+        err instanceof ActiveWorkflowRunDeleteError
+          ? t("activeRunDeleteBlocked")
+          : t("deleteFailed")
+      )
     }
   }
 
   const deleteDialogCopy = (): { title: string; description: string } => {
-    if (pendingDelete?.kind === "all") {
+    if (activePendingDelete?.kind === "all") {
       return { title: t("clearHistory.title"), description: t("clearHistory.description") }
     }
-    if (pendingDelete?.kind === "bulk") {
+    if (activePendingDelete?.kind === "bulk") {
       return {
         title: t("bulk.deleteTitle"),
-        description: t("bulk.deleteDescription", { count: pendingDelete.runIds.length }),
+        description: t("bulk.deleteDescription", { count: activePendingDelete.runIds.length }),
       }
     }
     return { title: t("row.deleteTitle"), description: t("row.deleteDescription") }
@@ -242,7 +323,7 @@ export function RunList({ workflowId }: { workflowId: string }) {
           <h1 className="text-xl font-semibold leading-tight">{t("title")}</h1>
           <p className="text-sm text-muted-foreground">{t("description")}</p>
         </div>
-        {runs && runs.length > 0 ? (
+        {totalForWorkflow > 0 ? (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button variant="outline" size="sm" data-testid="runs-export">
@@ -251,20 +332,20 @@ export function RunList({ workflowId }: { workflowId: string }) {
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              <DropdownMenuItem onSelect={() => downloadRunsJson(filtered, workflowName)}>
+              <DropdownMenuItem onSelect={() => handleExport("json")}>
                 {t("export.json")}
               </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => downloadRunsCsv(filtered, workflowName)}>
+              <DropdownMenuItem onSelect={() => handleExport("csv")}>
                 {t("export.csv")}
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         ) : null}
-        {runs && runs.length > 0 ? (
+        {totalForWorkflow > 0 ? (
           <Button
             variant="outline"
             size="sm"
-            onClick={() => setPendingDelete({ kind: "all" })}
+            onClick={() => setPendingDelete({ kind: "all", workflowId })}
             data-testid="runs-clear-history"
           >
             <Trash2Icon className="size-4 sm:mr-1.5" />
@@ -275,7 +356,7 @@ export function RunList({ workflowId }: { workflowId: string }) {
 
       <WorkflowHandoffPanel workflowId={workflowId} />
 
-      {runs && runs.length > 0 ? (
+      {totalForWorkflow > 0 ? (
         <>
           <div
             className="grid grid-cols-2 gap-px border-b bg-border @sm/run-list:grid-cols-4"
@@ -376,13 +457,15 @@ export function RunList({ workflowId }: { workflowId: string }) {
               <Button
                 variant="destructive"
                 size="sm"
-                onClick={() => setPendingDelete({ kind: "bulk", runIds: [...selected] })}
+                onClick={() =>
+                  setPendingDelete({ kind: "bulk", workflowId, runIds: [...selected] })
+                }
                 data-testid="runs-bulk-delete"
               >
                 <Trash2Icon className="size-4 mr-1.5" />
                 {t("bulk.delete")}
               </Button>
-              <Button variant="ghost" size="sm" onClick={() => setSelected(new Set())}>
+              <Button variant="ghost" size="sm" onClick={() => updateSelected(() => new Set())}>
                 {t("bulk.clear")}
               </Button>
             </div>
@@ -391,13 +474,13 @@ export function RunList({ workflowId }: { workflowId: string }) {
       ) : null}
 
       <div className="flex-1 overflow-y-auto px-6 py-4">
-        {runs === undefined ? (
+        {page === undefined ? (
           <div className="space-y-2">
             {Array.from({ length: 4 }).map((_, i) => (
               <Skeleton key={i} className="h-12 w-full" />
             ))}
           </div>
-        ) : runs.length === 0 ? (
+        ) : totalForWorkflow === 0 ? (
           <Empty className="mx-auto max-w-md py-12">
             <EmptyHeader>
               <EmptyMedia>
@@ -458,82 +541,95 @@ export function RunList({ workflowId }: { workflowId: string }) {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {visible.map((run) => (
-                    <TableRow
-                      key={run.id}
-                      data-state={selected.has(run.id) ? "selected" : undefined}
-                    >
-                      <TableCell>
-                        <Checkbox
-                          checked={selected.has(run.id)}
-                          onCheckedChange={() => toggleRow(run.id)}
-                          aria-label={t("selectRow", { id: run.id })}
-                          data-testid={`runs-select-${run.id}`}
-                        />
-                      </TableCell>
-                      <TableCell>
-                        <RunStatusPill status={run.status} />
-                      </TableCell>
-                      <TableCell className="text-xs text-muted-foreground font-mono">
-                        {run.triggerKind}
-                      </TableCell>
-                      <TableCell className="text-sm text-muted-foreground">
-                        {formatRunStartedAt(run.startedAt)}
-                      </TableCell>
-                      <TableCell className="text-sm text-muted-foreground tabular-nums">
-                        {formatRunDuration(run)}
-                      </TableCell>
-                      <TableCell>
-                        <DropdownMenu>
-                          <DropdownMenuTrigger asChild>
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              className="size-8"
-                              aria-label={t("row.actions", { id: run.id })}
-                              data-testid={`runs-actions-${run.id}`}
-                            >
-                              <MoreHorizontalIcon className="size-4" />
-                            </Button>
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end">
-                            <DropdownMenuItem asChild>
-                              <Link
-                                href={`/workflows/run?id=${encodeURIComponent(workflowId)}&runId=${encodeURIComponent(run.id)}`}
+                  {visible.map((run) => {
+                    const isActive = isActiveWorkflowRunStatus(run.status)
+                    return (
+                      <TableRow
+                        key={run.id}
+                        data-state={selected.has(run.id) ? "selected" : undefined}
+                      >
+                        <TableCell>
+                          <Checkbox
+                            checked={selected.has(run.id)}
+                            disabled={isActive}
+                            onCheckedChange={() => toggleRow(run.id)}
+                            aria-label={t("selectRow", { id: run.id })}
+                            data-testid={`runs-select-${run.id}`}
+                          />
+                        </TableCell>
+                        <TableCell>
+                          <RunStatusPill status={run.status} />
+                        </TableCell>
+                        <TableCell className="text-xs text-muted-foreground font-mono">
+                          {run.triggerKind}
+                        </TableCell>
+                        <TableCell className="text-sm text-muted-foreground">
+                          {formatRunStartedAt(run.startedAt)}
+                        </TableCell>
+                        <TableCell className="text-sm text-muted-foreground tabular-nums">
+                          {formatRunDuration(run)}
+                        </TableCell>
+                        <TableCell>
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="size-8"
+                                aria-label={t("row.actions", { id: run.id })}
+                                data-testid={`runs-actions-${run.id}`}
                               >
-                                <ChevronRightIcon className="size-4" />
-                                {t("row.open")}
-                              </Link>
-                            </DropdownMenuItem>
-                            <DropdownMenuItem disabled={busy} onSelect={() => handleReRun(run)}>
-                              <RotateCcwIcon className="size-4" />
-                              {t("row.rerun")}
-                            </DropdownMenuItem>
-                            <DropdownMenuSeparator />
-                            <DropdownMenuItem
-                              variant="destructive"
-                              onSelect={() => setPendingDelete({ kind: "single", runId: run.id })}
-                            >
-                              <Trash2Icon className="size-4" />
-                              {t("row.delete")}
-                            </DropdownMenuItem>
-                          </DropdownMenuContent>
-                        </DropdownMenu>
-                      </TableCell>
-                    </TableRow>
-                  ))}
+                                <MoreHorizontalIcon className="size-4" />
+                              </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end">
+                              <DropdownMenuItem asChild>
+                                <Link
+                                  href={`/workflows/run?id=${encodeURIComponent(workflowId)}&runId=${encodeURIComponent(run.id)}`}
+                                >
+                                  <ChevronRightIcon className="size-4" />
+                                  {t("row.open")}
+                                </Link>
+                              </DropdownMenuItem>
+                              <DropdownMenuItem disabled={busy} onSelect={() => handleReRun(run)}>
+                                <RotateCcwIcon className="size-4" />
+                                {t("row.rerun")}
+                              </DropdownMenuItem>
+                              <DropdownMenuSeparator />
+                              <DropdownMenuItem
+                                variant="destructive"
+                                disabled={isActive}
+                                title={isActive ? t("activeRunDeleteBlocked") : undefined}
+                                onSelect={() =>
+                                  setPendingDelete({ kind: "single", workflowId, runId: run.id })
+                                }
+                              >
+                                <Trash2Icon className="size-4" />
+                                {t("row.delete")}
+                              </DropdownMenuItem>
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        </TableCell>
+                      </TableRow>
+                    )
+                  })}
                 </TableBody>
               </Table>
             </div>
-            {filtered.length > visible.length ? (
+            {matchedTotal > visible.length ? (
               <div className="mt-3 flex justify-center">
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() => setVisibleCount((c) => c + PAGE_SIZE)}
+                  onClick={() =>
+                    setVisibleState((prev) => ({
+                      workflowId,
+                      count: (prev.workflowId === workflowId ? prev.count : PAGE_SIZE) + PAGE_SIZE,
+                    }))
+                  }
                   data-testid="runs-load-more"
                 >
-                  {t("loadMore", { count: filtered.length - visible.length })}
+                  {t("loadMore", { count: matchedTotal - visible.length })}
                 </Button>
               </div>
             ) : null}
@@ -542,7 +638,7 @@ export function RunList({ workflowId }: { workflowId: string }) {
       </div>
 
       <AlertDialog
-        open={pendingDelete !== null}
+        open={activePendingDelete !== null}
         onOpenChange={(open) => {
           if (!open) setPendingDelete(null)
         }}

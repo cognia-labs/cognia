@@ -134,15 +134,36 @@ describe("<MobileRunsList />", () => {
     expect(toastSuccessMock).not.toHaveBeenCalled()
   })
 
-  it("clears run history after confirmation", async () => {
+  it("clears run history after confirmation while preserving active runs (R02-01)", async () => {
     await seed([
       { id: "r1", workflowId: "wf1", status: "succeeded", startedAt: 100 },
       { id: "r2", workflowId: "wf1", status: "failed", startedAt: 300 },
+      { id: "r_live", workflowId: "wf1", status: "running", startedAt: 400 },
     ])
     render(<MobileRunsList workflowId="wf1" />)
     await waitFor(() => expect(screen.getByTestId("run-r1")).toBeInTheDocument())
     fireEvent.click(screen.getByTestId("mobile-runs-clear"))
     fireEvent.click(await screen.findByTestId("mobile-runs-confirm-clear"))
-    await waitFor(async () => expect(await getDb().workflowRuns.count()).toBe(0))
+    await waitFor(async () => expect(await getDb().workflowRuns.get("r1")).toBeUndefined())
+    expect(await getDb().workflowRuns.get("r2")).toBeUndefined()
+    expect(await getDb().workflowRuns.get("r_live")).toBeDefined()
+  })
+
+  it("closes clear-history confirmation when workflowId changes so another workflow is never cleared (ADV-08)", async () => {
+    await seed([
+      { id: "a1", workflowId: "wfA", status: "succeeded", startedAt: 100 },
+      { id: "b1", workflowId: "wfB", status: "succeeded", startedAt: 200 },
+    ])
+    const { rerender } = render(<MobileRunsList workflowId="wfA" />)
+    await waitFor(() => expect(screen.getByTestId("run-a1")).toBeInTheDocument())
+    fireEvent.click(screen.getByTestId("mobile-runs-clear"))
+    expect(await screen.findByTestId("mobile-runs-confirm-clear")).toBeInTheDocument()
+
+    rerender(<MobileRunsList workflowId="wfB" />)
+    await waitFor(() =>
+      expect(screen.queryByTestId("mobile-runs-confirm-clear")).not.toBeInTheDocument()
+    )
+    expect(await getDb().workflowRuns.get("a1")).toBeDefined()
+    expect(await getDb().workflowRuns.get("b1")).toBeDefined()
   })
 })

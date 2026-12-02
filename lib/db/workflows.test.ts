@@ -6,9 +6,14 @@ import {
   addTagToWorkflows,
   createWorkflow,
   deleteWorkflow,
+  ActiveWorkflowRunDeleteError,
+  clearTerminalRunsForWorkflow,
   deleteWorkflowRun,
   deleteWorkflowRuns,
   deleteAllRunsForWorkflow,
+  listChildWorkflowRuns,
+  queryWorkflowRunListPage,
+  WorkflowSaveConflictError,
   duplicateWorkflow,
   acknowledgeRun,
   getLastRunStatuses,
@@ -957,7 +962,8 @@ describe("schemaVersion 2 funnel", () => {
       expect(await getDb().workflowRuns.get("r1")).toBeDefined()
     })
 
-    it("deleteWorkflowRuns removes many runs and their events", async () => {
+    it("deleteWorkflowRuns removes many runs and their events and records sync tombstones (R02-04)", async () => {
+      await getDb().syncTombstones.clear()
       await seedRun("r1")
       await seedRun("r2")
       await seedRun("r3")
@@ -966,6 +972,109 @@ describe("schemaVersion 2 funnel", () => {
       await deleteWorkflowRuns(["r1", "r2", ""])
       expect((await getDb().workflowRuns.toArray()).map((r) => r.id)).toEqual(["r3"])
       expect(await getDb().workflowRunEvents.count()).toBe(0)
+      const tombIds = (await getDb().syncTombstones.where("table").equals("workflowRuns").toArray())
+        .map((t) => t.id)
+        .sort()
+      expect(tombIds).toEqual(["r1", "r2"])
+    })
+
+    it.each(["pending", "running", "waiting", "paused"] as const)(
+      "refuses to delete active (%s) runs across single, bulk, and clear-history paths (R02-01)",
+      async (activeStatus) => {
+        await getDb().syncTombstones.clear()
+        await seedRun("r_active", "wf_a", { status: activeStatus })
+        await seedRun("r_done", "wf_a", { status: "succeeded" })
+        await seedEvent("e_active", "r_active")
+        await seedEvent("e_done", "r_done")
+
+        // Single delete rejects active run without touching row or events.
+        await expect(deleteWorkflowRun("r_active")).rejects.toBeInstanceOf(
+          ActiveWorkflowRunDeleteError
+        )
+        expect(await getDb().workflowRuns.get("r_active")).toBeDefined()
+        expect(await getDb().workflowRunEvents.where("runId").equals("r_active").count()).toBe(1)
+
+        // Bulk delete targeting only active run rejects; mixed bulk keeps active and deletes terminal.
+        await expect(deleteWorkflowRuns(["r_active"])).rejects.toBeInstanceOf(
+          ActiveWorkflowRunDeleteError
+        )
+        await deleteWorkflowRuns(["r_active", "r_done"])
+        expect(await getDb().workflowRuns.get("r_active")).toBeDefined()
+        expect(await getDb().workflowRuns.get("r_done")).toBeUndefined()
+        expect(await getDb().workflowRunEvents.where("runId").equals("r_active").count()).toBe(1)
+
+        // Clear history keeps active run & its events intact and deletes only finished runs.
+        await seedRun("r_done2", "wf_a", { status: "cancelled" })
+        const cleared = await clearTerminalRunsForWorkflow("wf_a")
+        expect(cleared).toEqual({ deletedCount: 1, skippedActiveCount: 1 })
+        expect(await getDb().workflowRuns.get("r_active")).toBeDefined()
+        expect(await getDb().workflowRunEvents.where("runId").equals("r_active").count()).toBe(1)
+      }
+    )
+
+    it("queryWorkflowRunListPage bounds reads to the requested page while computing exact counts (R02-06)", async () => {
+      for (let i = 0; i < 12; i += 1) {
+        await seedRun(`r_${i}`, "wf_page", {
+          status: i % 3 === 0 ? "failed" : "succeeded",
+          startedAt: 1_000 + i * 10,
+          completedAt: 1_005 + i * 10,
+        })
+      }
+      const page = await queryWorkflowRunListPage({
+        workflowId: "wf_page",
+        filters: { status: "all", triggerKind: "all", window: "all", query: "" },
+        now: 10_000,
+        limit: 5,
+      })
+      expect(page.visible).toHaveLength(5)
+      expect(page.visible[0].id).toBe("r_11")
+      expect(page.totalForWorkflow).toBe(12)
+      expect(page.matchedTotal).toBe(12)
+      expect(page.summary.total).toBe(12)
+      expect(page.summary.failed).toBe(4)
+      expect(page.summary.succeeded).toBe(8)
+    })
+
+    it("listChildWorkflowRuns avoids scanning the full workflowRuns table (R02-08)", async () => {
+      await seedRun("parent_1", "wf_parent", { startedAt: 5_000, completedAt: 6_000 })
+      await seedRun("child_1", "wf_child", {
+        startedAt: 5_100,
+        completedAt: 5_500,
+        lineage: { rootRunId: "parent_1", parentRunId: "parent_1", parentStepId: "sub" },
+      })
+      await seedRun("unrelated_old", "wf_other", { startedAt: 100, completedAt: 200 })
+
+      const toArraySpy = jest.spyOn(getDb().workflowRuns, "toArray")
+      try {
+        const parent = (await getDb().workflowRuns.get("parent_1"))!
+        const children = await listChildWorkflowRuns(parent)
+        expect(children.map((c) => c.id)).toEqual(["child_1"])
+        expect(toArraySpy).not.toHaveBeenCalled()
+      } finally {
+        toArraySpy.mockRestore()
+      }
+    })
+
+    it("rejects stale concurrent replaceWorkflow writes via optimistic expectedUpdatedAt (ADV-06)", async () => {
+      const created = await createWorkflow({ name: "Original", nodes: [], edges: [] })
+      // Editor A saves from the initial revision.
+      const savedByA = await replaceWorkflow(
+        { ...created, name: "Renamed by A" },
+        { expectedUpdatedAt: created.updatedAt }
+      )
+      expect(savedByA.workflow.updatedAt).toBeGreaterThan(created.updatedAt)
+
+      // Editor B attempts to save from the stale initial revision -> rejected, A's rename preserved.
+      await expect(
+        replaceWorkflow(
+          { ...created, name: "Original", description: "Stale B edit" },
+          { expectedUpdatedAt: created.updatedAt }
+        )
+      ).rejects.toBeInstanceOf(WorkflowSaveConflictError)
+
+      const persisted = await getWorkflow(created.id)
+      expect(persisted?.name).toBe("Renamed by A")
+      expect(persisted?.description).toBeUndefined()
     })
 
     it("deleteWorkflowRuns is a no-op for an empty list", async () => {

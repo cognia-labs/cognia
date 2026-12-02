@@ -29,6 +29,13 @@
       "parent": "Parent run",
       "retryOf": "Original run"
     },
+    "logStatus": {
+      "loadMore": "Load more events",
+      "offlineSnapshot": "Showing cached snapshot — desktop is unreachable and step logs may be incomplete.",
+      "partialLoading": "Loading remaining step logs from host… Exports now will be partial.",
+      "truncated": "Showing first {shown} of {total} step events.",
+      "truncatedHost": "Showing first {shown} step events; more events remain on the host."
+    },
     "notFound": {
       "description": "This run may have been deleted, or the URL is incorrect.",
       "title": "Run not found"
@@ -80,6 +87,8 @@
     "title": "Handoffs"
   },
   "list": {
+    "activeRunDeleteBlocked": "Cancel or wait for active runs to finish before deleting.",
+    "activeRunsKept": "Run history updated ({count} active run(s) kept)",
     "backToEditor": "Back to editor",
     "bulk": {
       "clear": "Clear selection",

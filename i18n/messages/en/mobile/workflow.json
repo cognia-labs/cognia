@@ -78,6 +78,7 @@
     "run": "Run",
     "runHistory": "Run history",
     "save": "Save",
+    "saveConflict": "This workflow was saved elsewhere. Reload to get the latest version.",
     "saveFailed": "Save failed.",
     "saved": "Saved.",
     "savedBadge": "Saved",

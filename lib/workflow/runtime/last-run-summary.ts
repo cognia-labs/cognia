@@ -15,6 +15,7 @@
 
 "use client"
 
+import Dexie from "dexie"
 import { useLiveQuery } from "dexie-react-hooks"
 import { getDb } from "@/lib/db/schema"
 import { aggregateRunUsage } from "@/lib/workflow/runs/usage-aggregate"
@@ -53,50 +54,59 @@ function extractErrorMessage(payload: unknown): string | undefined {
   return undefined
 }
 
+function extractExecutionScope(payload: unknown): string {
+  if (!payload || typeof payload !== "object") return ""
+  const obj = payload as Record<string, unknown>
+  if (typeof obj.iteration === "number" || typeof obj.iteration === "string") {
+    return `iter:${String(obj.iteration)}`
+  }
+  if (typeof obj.stepKey === "string" && obj.stepKey.length > 0) {
+    return `key:${obj.stepKey}`
+  }
+  return ""
+}
+
 /**
  * Derive per-step summaries from a chronological sequence of events.
  * Called by tests with a hand-built array; the hook below feeds it
  * Dexie-fetched rows.
  *
  * Algorithm:
- *   1. Sort by ts.
- *   2. Track per-stepId: latest start ts + retry count within its run (the
- *      count restarts when a step starts under a different runId).
- *   3. On terminal event: emit a summary keyed by stepId. Subsequent
- *      terminal events overwrite (so the *latest* run wins).
+ *   1. Sort stably by `(ts, sequence)`.
+ *   2. Isolate start timestamps, attempt counts, and handled-failure trackers
+ *      per `(runId, stepId, iteration/scope)` so concurrent runs executing the
+ *      same step never cross-contaminate errors or durations (ADV-10).
+ *   3. On terminal event: emit a summary keyed by stepId (latest terminal wins).
  */
 export function deriveLastRunSummary(
   events: ReadonlyArray<WorkflowRunEventRow>
 ): Record<string, LastRunSummary> {
-  const sorted = [...events].sort((a, b) => a.ts - b.ts)
-  const startedAt: Record<string, number> = {}
-  const attempts: Record<string, number> = {}
-  const attemptRun: Record<string, string> = {}
-  // Failure message seen since the step's last start — a step_completed
-  // arriving while this is set (no new attempt in between) means the
-  // orchestrator's per-node error handling substituted an output.
-  const failedSinceStart: Record<string, string | undefined> = {}
+  const sorted = [...events].sort((a, b) => a.ts - b.ts || (a.sequence ?? 0) - (b.sequence ?? 0))
+  const startedAt = new Map<string, number>()
+  const attempts = new Map<string, number>()
+  // Failure message seen since the step's last start within the SAME
+  // (runId, stepId, executionScope) — a step_completed arriving while this is
+  // set means per-node error handling substituted an output for THIS execution.
+  const failedSinceStart = new Map<string, string | undefined>()
   const out: Record<string, LastRunSummary> = {}
   for (const ev of sorted) {
     if (!ev.stepId) continue
+    const scope = extractExecutionScope(ev.payload)
+    const runStepKey = `${ev.runId}\0${ev.stepId}`
+    const execKey = scope ? `${runStepKey}\0${scope}` : runStepKey
     if (ev.type === "step_started") {
-      startedAt[ev.stepId] = ev.ts
-      if (attemptRun[ev.stepId] !== ev.runId) {
-        attemptRun[ev.stepId] = ev.runId
-        attempts[ev.stepId] = 0
-      }
-      attempts[ev.stepId] = (attempts[ev.stepId] ?? 0) + 1
-      delete failedSinceStart[ev.stepId]
+      startedAt.set(execKey, ev.ts)
+      attempts.set(runStepKey, (attempts.get(runStepKey) ?? 0) + 1)
+      failedSinceStart.delete(execKey)
       continue
     }
     const status = statusFromType(ev.type)
     if (!status) continue
     if (status === "failed") {
-      failedSinceStart[ev.stepId] = extractErrorMessage(ev.payload)
+      failedSinceStart.set(execKey, extractErrorMessage(ev.payload))
     }
-    const handled = status === "succeeded" && ev.stepId in failedSinceStart
-    const start = startedAt[ev.stepId] ?? 0
-    const sameRun = attemptRun[ev.stepId] === ev.runId
+    const handled = status === "succeeded" && failedSinceStart.has(execKey)
+    const start = startedAt.get(execKey) ?? 0
     out[ev.stepId] = {
       status,
       runId: ev.runId,
@@ -107,15 +117,15 @@ export function deriveLastRunSummary(
         status === "failed"
           ? extractErrorMessage(ev.payload)
           : handled
-            ? failedSinceStart[ev.stepId]
+            ? failedSinceStart.get(execKey)
             : undefined,
-      attempt: sameRun ? (attempts[ev.stepId] ?? 1) : 1,
+      attempt: attempts.get(runStepKey) ?? 1,
       ...(handled ? { handled: true } : {}),
     }
-    // Reset only the start tracker so a re-attempt (which fires another
-    // `step_started`) measures duration correctly. `attempts` keeps counting
-    // within the run so the summary shows that run's attempts for this step.
-    delete startedAt[ev.stepId]
+    // Reset only this execution's start tracker so a re-attempt (which fires
+    // another `step_started`) measures duration correctly without affecting
+    // any concurrent run executing the same node.
+    startedAt.delete(execKey)
   }
   return out
 }
@@ -125,18 +135,41 @@ export function deriveLastRunSummary(
  * derivation stays testable without the aggregate, and so a step with no usage
  * carries no `usage` key at all rather than a row of zeros. A summary that
  * names its run only takes usage that run reported.
+ *
+ * Groups `step_usage` events by `runId` in a single O(E) pass instead of
+ * re-filtering the full event array once per run (ADV-12).
  */
 export function withStepUsage(
   summaries: Record<string, LastRunSummary>,
   events: ReadonlyArray<WorkflowRunEventRow>
 ): Record<string, LastRunSummary> {
-  const { perStep } = aggregateRunUsage([...events])
+  const usageByRun = new Map<string, WorkflowRunEventRow[]>()
+  let needsGlobal = false
+  for (const summary of Object.values(summaries)) {
+    if (summary.runId === undefined) {
+      needsGlobal = true
+      break
+    }
+  }
+  const allUsage: WorkflowRunEventRow[] = []
+  for (const ev of events) {
+    if (ev.type !== "step_usage") continue
+    if (needsGlobal) allUsage.push(ev)
+    let bucket = usageByRun.get(ev.runId)
+    if (!bucket) {
+      bucket = []
+      usageByRun.set(ev.runId, bucket)
+    }
+    bucket.push(ev)
+  }
+  const globalPerStep = needsGlobal ? aggregateRunUsage(allUsage).perStep : undefined
   const perRun = new Map<string, Record<string, StepUsage>>()
   const usageFor = (stepId: string, runId: string | undefined) => {
-    if (runId === undefined) return perStep[stepId]
+    if (runId === undefined) return globalPerStep?.[stepId]
     let steps = perRun.get(runId)
     if (!steps) {
-      steps = aggregateRunUsage(events.filter((e) => e.runId === runId)).perStep
+      const runEvents = usageByRun.get(runId)
+      steps = runEvents ? aggregateRunUsage(runEvents).perStep : {}
       perRun.set(runId, steps)
     }
     return steps[stepId]
@@ -160,9 +193,11 @@ export function withStepUsage(
   return out
 }
 
+const RECENT_SUMMARY_RUN_LIMIT = 50
+
 /**
  * Live hook that aggregates `step_completed/failed/skipped` events across
- * **every run** of a workflow and returns the latest summary per stepId.
+ * recent runs of a workflow and returns the latest summary per stepId.
  * Returns an empty object until the first row settles.
  */
 export function useLastRunSummaryByStep(
@@ -179,25 +214,30 @@ export function useLastRunSummaryByStep(
 /**
  * The query behind {@link useLastRunSummaryByStep}, for hosts without React
  * (the CLI copilot mirrors it into its editor store through Dexie `liveQuery`).
+ *
+ * Uses key-only indexed lookup on `[workflowId+startedAt]` (no full snapshot
+ * deserialization) + a single batched `runId` `anyOf` event query instead of
+ * N+1 serial per-run queries (ADV-12).
  */
 export async function loadLastRunSummaryByStep(
   workflowId: string
 ): Promise<Record<string, LastRunSummary>> {
   const db = getDb()
-  const runs = await db.workflowRuns.where("workflowId").equals(workflowId).toArray()
-  // Pull events for every run in chronological order — older runs first
-  // so newer events overwrite. This matches `deriveLastRunSummary`'s
-  // "latest wins" behaviour without any per-event sort overhead.
-  runs.sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0))
-  const all: WorkflowRunEventRow[] = []
-  for (const run of runs) {
-    const events = await db.workflowRunEvents
-      .where("[runId+ts]")
-      .between([run.id, 0], [run.id, Number.MAX_SAFE_INTEGER])
-      .toArray()
-    all.push(...events)
+  let runIds = (await db.workflowRuns
+    .where("[workflowId+startedAt]")
+    .between([workflowId, Dexie.minKey], [workflowId, Dexie.maxKey], true, true)
+    .reverse()
+    .limit(RECENT_SUMMARY_RUN_LIMIT)
+    .primaryKeys()) as string[]
+  if (runIds.length === 0) {
+    // Legacy rows missing `startedAt` are absent from the compound index.
+    runIds = (await db.workflowRuns
+      .where("workflowId")
+      .equals(workflowId)
+      .limit(RECENT_SUMMARY_RUN_LIMIT)
+      .primaryKeys()) as string[]
   }
-  // Same event list, one more pass: `step_usage` rows are already in `all`
-  // and `aggregateRunUsage` is the function the Runs UI reads.
+  if (runIds.length === 0) return {}
+  const all = await db.workflowRunEvents.where("runId").anyOf(runIds).toArray()
   return withStepUsage(deriveLastRunSummary(all), all)
 }

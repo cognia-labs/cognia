@@ -1,4 +1,8 @@
-import { decideRunToast, isTerminalRunStatus } from "./run-progress-toast"
+import {
+  classifyRunResultFeedback,
+  decideRunToast,
+  isTerminalRunStatus,
+} from "./run-progress-toast"
 
 describe("decideRunToast", () => {
   it("starts a toast for a freshly-observed active run", () => {
@@ -36,5 +40,23 @@ describe("isTerminalRunStatus", () => {
     expect(isTerminalRunStatus("cancelled")).toBe(true)
     expect(isTerminalRunStatus("running")).toBe(false)
     expect(isTerminalRunStatus("pending")).toBe(false)
+  })
+})
+
+describe("classifyRunResultFeedback (R02-03)", () => {
+  it("never classifies waiting, active, or cancelled runs as errors", () => {
+    expect(classifyRunResultFeedback("succeeded")).toEqual({ tone: "success", key: "completed" })
+    expect(classifyRunResultFeedback("waiting")).toEqual({
+      tone: "info",
+      key: "waitingForHuman",
+    })
+    expect(classifyRunResultFeedback("running")).toEqual({ tone: "info", key: "runInProgress" })
+    expect(classifyRunResultFeedback("pending")).toEqual({ tone: "info", key: "runInProgress" })
+    expect(classifyRunResultFeedback("paused")).toEqual({ tone: "info", key: "runInProgress" })
+    expect(classifyRunResultFeedback("cancelled")).toEqual({
+      tone: "message",
+      key: "runCancelled",
+    })
+    expect(classifyRunResultFeedback("failed")).toEqual({ tone: "error", key: "runFailed" })
   })
 })

@@ -146,6 +146,39 @@ describe("deriveLastRunSummary", () => {
     const out = deriveLastRunSummary([ev(30, "step_completed", "n1"), ev(10, "step_started", "n1")])
     expect(out["n1"].durationMs).toBe(20)
   })
+
+  it("isolates concurrent runs so a failed run never corrupts another run's duration or error (ADV-10)", () => {
+    const row = (
+      runId: string,
+      ts: number,
+      type: WorkflowRunEventRow["type"],
+      payload?: unknown
+    ): WorkflowRunEventRow => ({
+      id: `${runId}_${ts}_${type}`,
+      runId,
+      ts,
+      type,
+      stepId: "n1",
+      payload,
+    })
+
+    const out = deriveLastRunSummary([
+      row("run_a", 0, "step_started"),
+      row("run_b", 10, "step_started"),
+      row("run_a", 50, "step_failed", { message: "run A blew up" }),
+      row("run_b", 100, "step_completed", { output: "ok" }),
+    ])
+
+    expect(out["n1"]).toEqual({
+      status: "succeeded",
+      runId: "run_b",
+      startedAt: 10,
+      finishedAt: 100,
+      durationMs: 90,
+      errorMessage: undefined,
+      attempt: 1,
+    })
+  })
 })
 
 describe("withStepUsage", () => {
@@ -255,5 +288,44 @@ describe("loadLastRunSummaryByStep", () => {
 
   it("is empty for a workflow that never ran", async () => {
     await expect(loadLastRunSummaryByStep("nope")).resolves.toEqual({})
+  })
+
+  it("batches event loading in O(1) queries without reading full workflowRuns rows (ADV-12)", async () => {
+    const db = getDb()
+    for (let i = 1; i <= 12; i += 1) {
+      await db.workflowRuns.put({
+        id: `run_${i}`,
+        workflowId: "wf_batch",
+        status: "succeeded",
+        startedAt: i * 100,
+      } as never)
+      await db.workflowRunEvents.bulkPut([
+        { id: `e_${i}_s`, runId: `run_${i}`, ts: i * 100 + 1, type: "step_started", stepId: "s1" },
+        {
+          id: `e_${i}_c`,
+          runId: `run_${i}`,
+          ts: i * 100 + 15,
+          type: "step_completed",
+          stepId: "s1",
+        },
+      ] as never)
+    }
+
+    const runsWhereSpy = jest.spyOn(db.workflowRuns, "where")
+    const eventsWhereSpy = jest.spyOn(db.workflowRunEvents, "where")
+    try {
+      const summary = await loadLastRunSummaryByStep("wf_batch")
+      expect(summary.s1).toMatchObject({
+        status: "succeeded",
+        runId: "run_12",
+        durationMs: 14,
+      })
+      // 1 indexed key lookup for runs + 1 batched anyOf query for events (never 12 serial queries).
+      expect(runsWhereSpy).toHaveBeenCalledTimes(1)
+      expect(eventsWhereSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      runsWhereSpy.mockRestore()
+      eventsWhereSpy.mockRestore()
+    }
   })
 })

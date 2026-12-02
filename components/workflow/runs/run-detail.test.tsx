@@ -421,4 +421,58 @@ describe("RunDetail", () => {
     expect(await screen.findByTestId("run-detail-export")).toBeInTheDocument()
     expect(screen.queryByTestId("run-detail-interactive-page")).not.toBeInTheDocument()
   })
+
+  it("shows not-found even with a stale local mirror when the paired Host explicitly returns null (ADV-11)", async () => {
+    mockAuthority = "host"
+    await seedFinishedRun()
+    hostCall.mockResolvedValue({ run: null, events: [], nextSequence: 0, terminal: true })
+    wrap()
+    expect(await screen.findByTestId("run-detail-not-found")).toBeInTheDocument()
+    expect(screen.queryByTestId("run-detail-export")).not.toBeInTheDocument()
+  })
+
+  it("flags an offline cached snapshot banner when the paired Host is unreachable (ADV-11)", async () => {
+    mockAuthority = "host"
+    await seedFinishedRun()
+    hostCall.mockRejectedValue(new Error("desktop offline"))
+    wrap()
+    expect(await screen.findByTestId("run-detail-log-banner")).toHaveTextContent(/cached snapshot/i)
+  })
+
+  it("navigates to the new run without reporting an error when retry enters waiting (R02-03)", async () => {
+    await getDb().workflowRuns.put({
+      id: "run1",
+      workflowId: "wf1",
+      status: "failed",
+      triggerKind: "trigger.manual",
+      triggerPayload: {},
+      startedAt: 100,
+      completedAt: 200,
+      workflowSnapshot: snapshot,
+      versionId: "version_1",
+      deploymentId: "deployment_1",
+      deploymentRevision: 1,
+      executionBinding: {
+        versionId: "version_1",
+        deploymentId: "deployment_1",
+        deploymentRevision: 1,
+        entrypoint: "desktop",
+        caller: "ui",
+      },
+    })
+    retryWorkflowRunMock.mockResolvedValueOnce({
+      runId: "run_waiting_2",
+      result: {
+        runId: "run_waiting_2",
+        status: "waiting" as const,
+        error: { message: "Needs human approval", nodeId: "n1", code: "needs_human" },
+      } as never,
+    })
+
+    wrap()
+    fireEvent.click(await screen.findByTestId("run-detail-rerun-current"))
+    await waitFor(() =>
+      expect(routerPush).toHaveBeenCalledWith(expect.stringContaining("run_waiting_2"))
+    )
+  })
 })

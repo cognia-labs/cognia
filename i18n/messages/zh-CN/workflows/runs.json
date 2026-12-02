@@ -29,6 +29,13 @@
       "parent": "父运行",
       "retryOf": "原始运行"
     },
+    "logStatus": {
+      "loadMore": "加载更多事件",
+      "offlineSnapshot": "当前显示本地缓存快照——桌面端不可达，步骤日志可能不完整。",
+      "partialLoading": "正在从主机分页加载步骤日志…现在导出将只包含部分日志。",
+      "truncated": "当前显示前 {shown} / {total} 条步骤事件。",
+      "truncatedHost": "当前显示前 {shown} 条步骤事件，主机上仍有更多日志。"
+    },
     "notFound": {
       "description": "该运行可能已被删除，或链接不正确。",
       "title": "未找到运行记录"
@@ -80,6 +87,8 @@
     "title": "跨主机移交"
   },
   "list": {
+    "activeRunDeleteBlocked": "请先取消或等待活动运行结束后再删除。",
+    "activeRunsKept": "运行历史已更新（已保留 {count} 条活动运行）",
     "backToEditor": "返回编辑器",
     "bulk": {
       "clear": "清除选择",

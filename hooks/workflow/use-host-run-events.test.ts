@@ -43,7 +43,15 @@ describe("useHostRunEvents", () => {
     const fetchPage = jest.fn()
     const { result } = renderHook(() => useHostRunEvents("run_1", false, { fetchPage }))
     expect(fetchPage).not.toHaveBeenCalled()
-    expect(result.current).toEqual({ run: undefined, events: [], error: null })
+    expect(result.current).toEqual({
+      run: undefined,
+      events: [],
+      error: null,
+      authoritativeMissing: false,
+      complete: false,
+      truncated: false,
+      loading: false,
+    })
   })
 
   it("pages through a full log at once, then polls a live run until it ends", async () => {
@@ -100,6 +108,23 @@ describe("useHostRunEvents", () => {
     reconnect()
     await waitFor(() => expect(result.current.run?.status).toBe("succeeded"))
     expect(result.current.error).toBeNull()
+    expect(result.current.complete).toBe(true)
     expect(result.current.events.map((e) => e.sequence)).toEqual([1, 2])
+  })
+
+  it("caps accumulated events at maxEvents and reports truncated=true (R02-08)", async () => {
+    const fetchPage = jest
+      .fn<Promise<HostRunEventsPage>, [{ runId: string; afterSequence: number; limit: number }]>()
+      .mockResolvedValueOnce(page([event(1), event(2)], "succeeded", false))
+      .mockResolvedValueOnce(page([event(3)], "succeeded", false))
+    const { result } = renderHook(() =>
+      useHostRunEvents("run_1", true, { fetchPage, pageSize: 2, maxEvents: 3, pollMs: 5 })
+    )
+
+    await waitFor(() => expect(result.current.truncated).toBe(true))
+    expect(result.current.events.map((e) => e.sequence)).toEqual([1, 2, 3])
+    expect(result.current.complete).toBe(false)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(fetchPage).toHaveBeenCalledTimes(2)
   })
 })

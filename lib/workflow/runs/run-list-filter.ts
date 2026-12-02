@@ -45,6 +45,29 @@ export function isRunFilterActive(filters: RunListFilters): boolean {
   )
 }
 
+/** Lower timestamp bound for a rolling window filter (`-Infinity` for `"all"`). */
+export function runWindowCutoff(window: RunTimeWindow, now: number): number {
+  return window === "all" ? Number.NEGATIVE_INFINITY : now - WINDOW_MS[window]
+}
+
+/** Match one run row against the active filter facets. */
+export function matchesRunFilters(
+  run: Pick<WorkflowRunRow, "id" | "status" | "triggerKind" | "startedAt">,
+  filters: RunListFilters,
+  now: number,
+  normalizedQuery = filters.query.trim().toLowerCase(),
+  cutoff = runWindowCutoff(filters.window, now)
+): boolean {
+  if (filters.status !== "all" && run.status !== filters.status) return false
+  if (filters.triggerKind !== "all" && run.triggerKind !== filters.triggerKind) return false
+  if (run.startedAt < cutoff) return false
+  if (normalizedQuery) {
+    const hay = `${run.id} ${run.triggerKind}`.toLowerCase()
+    if (!hay.includes(normalizedQuery)) return false
+  }
+  return true
+}
+
 /**
  * Apply the status / trigger / window / text facets. `now` is injected so the
  * function stays pure and testable (no `Date.now()` inside).
@@ -55,18 +78,8 @@ export function filterRuns(
   now: number
 ): WorkflowRunRow[] {
   const q = filters.query.trim().toLowerCase()
-  const cutoff =
-    filters.window === "all" ? Number.NEGATIVE_INFINITY : now - WINDOW_MS[filters.window]
-  return runs.filter((run) => {
-    if (filters.status !== "all" && run.status !== filters.status) return false
-    if (filters.triggerKind !== "all" && run.triggerKind !== filters.triggerKind) return false
-    if (run.startedAt < cutoff) return false
-    if (q) {
-      const hay = `${run.id} ${run.triggerKind}`.toLowerCase()
-      if (!hay.includes(q)) return false
-    }
-    return true
-  })
+  const cutoff = runWindowCutoff(filters.window, now)
+  return runs.filter((run) => matchesRunFilters(run, filters, now, q, cutoff))
 }
 
 /** Distinct trigger kinds present in a run set, sorted, for the facet dropdown. */

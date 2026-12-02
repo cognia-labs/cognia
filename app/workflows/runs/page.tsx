@@ -18,7 +18,7 @@ function WorkflowRunsInner() {
   if (!id) {
     notFound()
   }
-  return <RouteBody workflowId={id} />
+  return <RouteBody key={id} workflowId={id} />
 }
 
 export default function WorkflowRunsPage() {

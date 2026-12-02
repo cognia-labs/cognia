@@ -42,4 +42,20 @@ describe("workflow run admission", () => {
       await expect(assertWorkflowRunCapacity("workflow", 1)).resolves.toBeUndefined()
     }
   )
+
+  it("queries the [workflowId+status] index instead of scanning full history (R02-07)", async () => {
+    const db = getDb()
+    await db.workflowRuns.put(await row("done", "workflow", "succeeded"))
+    await db.workflowRuns.put(await row("live", "workflow", "running"))
+    const whereSpy = jest.spyOn(db.workflowRuns, "where")
+    try {
+      await expect(assertWorkflowRunCapacity("workflow", 1)).rejects.toBeInstanceOf(
+        WorkflowRunCapacityError
+      )
+      expect(whereSpy).toHaveBeenCalledWith("[workflowId+status]")
+      expect(whereSpy).not.toHaveBeenCalledWith("workflowId")
+    } finally {
+      whereSpy.mockRestore()
+    }
+  })
 })

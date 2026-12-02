@@ -73,16 +73,29 @@ export function downloadRunsJson(runs: readonly WorkflowRunRow[], workflowName: 
   )
 }
 
+export type RunExportCompleteness = "complete" | "partial" | "truncated" | "offline-snapshot"
+
+export interface RunExportMetadata {
+  completeness: RunExportCompleteness
+  source: "local" | "host" | "local-cache"
+  exportedEventCount: number
+  totalEventCount?: number
+}
+
 /**
- * Download a single run's full envelope (run row + complete event log) as JSON.
- * Powers the run-detail "Export" action.
+ * Download a single run's full envelope (run row + event log) as JSON,
+ * optionally carrying log completeness metadata when exported from a paired
+ * or bounded view (ADV-11, R02-08).
  */
 export function downloadRunExport(
   run: WorkflowRunRow,
   events: readonly WorkflowRunEventRow[],
-  workflowName: string
+  workflowName: string,
+  meta?: RunExportMetadata
 ): void {
-  const payload = { version: 1 as const, run, events }
+  const payload = meta
+    ? { version: 1 as const, run, events, exportMetadata: meta }
+    : { version: 1 as const, run, events }
   triggerDownload(
     JSON.stringify(payload, null, 2),
     `${safeFileName(workflowName)}-run-${safeFileName(run.id)}.json`,
