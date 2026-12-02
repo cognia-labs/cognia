@@ -231,6 +231,7 @@
     "reviewFilePositionLabel": "File {index} of {total}",
     "reviewNextFile": "Next file (Alt+↓)",
     "reviewPrevFile": "Previous file (Alt+↑)",
+    "reviewTargetMissing": "{path} has no changes in this review. Pick another file from the list.",
     "reviewWithCount": "Review, {count, plural, one {# changed file} other {# changed files}}",
     "scopeLabel": "Workspace scope",
     "surfaceLabel": "Workspace view",

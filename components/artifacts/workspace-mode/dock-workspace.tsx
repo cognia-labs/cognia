@@ -19,6 +19,8 @@ import {
   ProjectEditorFileWorkbench,
   useProjectEditorWorkbench,
 } from "@/components/editor/project/project-editor-workbench"
+import { buildDiffContextSelection } from "@/components/editor/project/file-chat-context"
+import type { DiffChatPayload } from "@/components/source-control/hunk-actions"
 import { useChatStore } from "@/stores/chat"
 import { useClientLiveQuery } from "@/hooks/data/use-client-live-query"
 import { useGitActions } from "@/hooks/git/use-git-actions"
@@ -50,6 +52,30 @@ import { usePort } from "@/hooks/modules/use-port"
 interface DockWorkspaceProps {
   activeSessionId: string | null
   layout?: "desktop" | "mobile"
+}
+
+/**
+ * Every root a remembered review of this conversation may name: where it runs,
+ * each root its execution binding leases (a multi-repository task leases one
+ * per repository), and each root of its workspace. A destination outside them
+ * (another account's checkout, a worktree since removed) is refused; one on a
+ * secondary repository is as much this conversation's as its execution root.
+ */
+function sessionReviewRoots(
+  session: Pick<ChatSession, "executionContext"> | undefined,
+  project: Pick<Project, "roots"> | null | undefined,
+  executionRoot: string | null | undefined
+): ReadonlySet<string> {
+  const roots = new Set<string>()
+  if (!session) return roots
+  if (executionRoot) roots.add(executionRoot)
+  for (const lease of session.executionContext?.execution?.roots ?? []) {
+    if (lease.aliasPath) roots.add(lease.aliasPath)
+  }
+  for (const root of project?.roots ?? []) {
+    if (root.path) roots.add(root.path)
+  }
+  return roots
 }
 
 function WorkspaceEmpty({
@@ -109,8 +135,9 @@ export function DockWorkspace({ activeSessionId, layout = "desktop" }: DockWorks
   )
   const projects = useProjectStore((state) => state.projects)
   const { project, root: followedRoot } = resolveSessionExecutionRoot(resolvedSession, projects)
+  const reviewRoots = sessionReviewRoots(resolvedSession, project, followedRoot)
   const restoredReview =
-    reviewDestination?.sessionId === targetSessionId && reviewDestination.rootPath === followedRoot
+    reviewDestination?.sessionId === targetSessionId && reviewRoots.has(reviewDestination.rootPath)
       ? reviewDestination
       : null
 
@@ -124,14 +151,18 @@ export function DockWorkspace({ activeSessionId, layout = "desktop" }: DockWorks
     )
   }
 
-  // Explicit reveals may name a root directly. A cold restore must wait for
-  // the session row and match its current execution root before using it.
+  // Explicit reveals may name a root directly. A retained context next to a
+  // remembered review must wait for the session row and name one of its roots
+  // before it is used. A remembered review on another of the conversation's
+  // roots (a secondary repository's turn) reopens on that root: the session's
+  // own editor below only lists the execution root's repository.
   const revealContext =
     (request?.sessionId === targetSessionId ? request : null) ??
     (workspaceContext?.sessionId === targetSessionId &&
-    (!reviewDestination || (resolvedSession && workspaceContext.rootPath === followedRoot))
+    (!reviewDestination || reviewRoots.has(workspaceContext.rootPath))
       ? workspaceContext
-      : null)
+      : null) ??
+    (restoredReview && restoredReview.rootPath !== followedRoot ? restoredReview : null)
   if (revealContext) {
     return (
       <WorkspaceEditorBody
@@ -558,15 +589,9 @@ function WorkspaceEditorBody({
   // hand. Staged as a chip rather than sent outright so the user still writes
   // the message that goes with it.
   const sendDiffToChat = useCallback(
-    ({ path, diffText }: { path: string; diffText: string }) =>
-      addContextSelection({
-        kind: "file",
-        relPath: path,
-        title: path.split("/").pop() ?? path,
-        snapshot: diffText,
-        comment: "",
-      }),
-    [addContextSelection]
+    (payload: DiffChatPayload) =>
+      addContextSelection(buildDiffContextSelection(payload), sessionId),
+    [addContextSelection, sessionId]
   )
 
   const touch = layout === "mobile"

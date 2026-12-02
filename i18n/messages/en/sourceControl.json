@@ -330,6 +330,7 @@
     "originals": "Original checkouts"
   },
   "sendDiffToChat": "Add to chat",
+  "sendHunkToChat": "Add this change to chat",
   "sequencer": {
     "abort": "Abort",
     "cherryPick": "Cherry-pick this commit",

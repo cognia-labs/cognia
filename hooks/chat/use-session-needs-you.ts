@@ -11,6 +11,7 @@
  */
 
 import { useMemo } from "react"
+import { isToolUIPart, type UIMessage } from "ai"
 
 import { useAskUserStore } from "@/stores/agent/ask-user-store"
 import { useExternalElicitationStore } from "@/stores/agent/external-elicitation-store"
@@ -23,19 +24,51 @@ export interface NeedsYouItem {
   id: string
   /** What to show: the tool's display name, the question, or the agent's message. */
   label: string
+  /**
+   * The transcript message holding the tool call this request belongs to, or
+   * null when the request names no tool call or that call is not in the loaded
+   * history. Never a guess: an unrelated newer message is not this request.
+   */
+  messageId: string | null
 }
 
 export interface SessionNeedsYou {
   items: NeedsYouItem[]
   /**
-   * Where the dialogs for these items sit in the transcript. Approvals carry
-   * no message id, so this is the latest assistant message — the turn that is
-   * waiting. Null for a session with no assistant message yet.
+   * Where the first item that has one was made in the transcript (see
+   * {@link NeedsYouItem.messageId}). Null when no waiting request can be
+   * placed — a caller then has nothing to jump to and must say so.
    */
   jumpMessageId: string | null
 }
 
 const NO_ELICITATIONS: never[] = []
+
+interface PendingRequest {
+  kind: NeedsYouKind
+  id: string
+  label: string
+  toolCallId: string | null
+}
+
+/** Message id per tool call id, for the calls in `wanted`. Newest message wins. */
+export function messagesForToolCalls(
+  messages: readonly UIMessage[],
+  wanted: ReadonlySet<string>
+): Map<string, string> {
+  const found = new Map<string, string>()
+  if (wanted.size === 0) return found
+  for (let index = messages.length - 1; index >= 0 && found.size < wanted.size; index -= 1) {
+    const message = messages[index]
+    for (const part of message.parts ?? []) {
+      if (!isToolUIPart(part)) continue
+      if (wanted.has(part.toolCallId) && !found.has(part.toolCallId)) {
+        found.set(part.toolCallId, message.id)
+      }
+    }
+  }
+  return found
+}
 
 export function useSessionNeedsYou(sessionId: string): SessionNeedsYou {
   const approvals = useSessionPendingApprovals(sessionId)
@@ -46,8 +79,8 @@ export function useSessionNeedsYou(sessionId: string): SessionNeedsYou {
   const queuedAsks = useAskUserStore((state) => state.queue)
   const messages = useSessionMessages(sessionId)
 
-  const items = useMemo<NeedsYouItem[]>(() => {
-    const list: NeedsYouItem[] = []
+  const pending = useMemo<PendingRequest[]>(() => {
+    const list: PendingRequest[] = []
     for (const approval of approvals) {
       // An interrupted approval was already denied; its dialog only explains why.
       if (approval.status === "interrupted") continue
@@ -55,28 +88,43 @@ export function useSessionNeedsYou(sessionId: string): SessionNeedsYou {
         kind: "approval",
         id: approval.requestId,
         label: approval.title ?? approval.displayName ?? approval.toolName,
+        toolCallId: approval.toolUseID || null,
       })
     }
     for (const ask of [activeAsk, ...queuedAsks]) {
       if (!ask || ask.sessionId !== sessionId) continue
-      list.push({ kind: "question", id: ask.id, label: ask.request.question })
+      list.push({
+        kind: "question",
+        id: ask.id,
+        label: ask.request.question,
+        toolCallId: ask.toolUseId ?? null,
+      })
     }
     for (const elicitation of elicitations) {
       list.push({
         kind: "elicitation",
         id: elicitation.request.id,
         label: elicitation.request.message,
+        toolCallId: elicitation.request.toolCallId ?? null,
       })
     }
     return list
   }, [approvals, activeAsk, queuedAsks, elicitations, sessionId])
 
-  const jumpMessageId = useMemo(() => {
-    for (let index = messages.length - 1; index >= 0; index -= 1) {
-      if (messages[index].role === "assistant") return messages[index].id
+  return useMemo(() => {
+    const wanted = new Set(
+      pending.flatMap((request) => (request.toolCallId ? [request.toolCallId] : []))
+    )
+    const located = messagesForToolCalls(messages, wanted)
+    const items = pending.map<NeedsYouItem>(({ kind, id, label, toolCallId }) => ({
+      kind,
+      id,
+      label,
+      messageId: toolCallId ? (located.get(toolCallId) ?? null) : null,
+    }))
+    return {
+      items,
+      jumpMessageId: items.find((item) => item.messageId !== null)?.messageId ?? null,
     }
-    return null
-  }, [messages])
-
-  return { items, jumpMessageId }
+  }, [messages, pending])
 }

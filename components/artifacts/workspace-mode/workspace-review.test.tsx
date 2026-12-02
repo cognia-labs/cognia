@@ -632,3 +632,142 @@ describe("WorkspaceReview scopes", () => {
     )
   })
 })
+
+// A02: a file a reveal named is the review's target. It wins over the shared
+// git selection, follows its own file across sides, and is never swapped for a
+// neighbour without saying so.
+describe("WorkspaceReview named target", () => {
+  const a = { path: "a.ts", staged: false }
+  const b = { path: "b.ts", staged: false }
+
+  function targetView(
+    props: {
+      gitStatus?: GitStatus | null
+      selected?: { path: string; staged: boolean } | null
+      focus?: { id: string; file: { path: string; staged: boolean } } | null
+      layout?: "desktop" | "mobile"
+      onSelect?: jest.Mock
+    } = {}
+  ) {
+    return (
+      <WorkspaceReview
+        rootPath="/repo"
+        status={props.gitStatus === undefined ? status(["a.ts", "b.ts"]) : props.gitStatus}
+        actions={actions}
+        committing={false}
+        selected={props.selected === undefined ? b : props.selected}
+        onSelect={props.onSelect ?? jest.fn()}
+        layout={props.layout ?? "mobile"}
+        focus={props.focus === undefined ? { id: "named", file: a } : props.focus}
+      />
+    )
+  }
+
+  it("shows a restored target over a different shared selection, and moves the selection to it", () => {
+    const onSelect = jest.fn()
+    render(targetView({ onSelect }))
+    expect(screen.getByTestId("diff")).toHaveAttribute("data-path", "a.ts")
+    expect(onSelect).toHaveBeenCalledWith(a)
+    expect(onSelect).not.toHaveBeenCalledWith(b)
+  })
+
+  it("says a target that left the list is gone instead of handing over (stacked)", () => {
+    const onSelect = jest.fn()
+    const { rerender } = render(targetView({ selected: a, onSelect }))
+    expect(screen.getByTestId("diff")).toHaveAttribute("data-path", "a.ts")
+
+    act(() => rerender(targetView({ selected: a, onSelect, gitStatus: status(["b.ts"]) })))
+
+    expect(onSelect).not.toHaveBeenCalledWith(b)
+    expect(screen.queryByTestId("diff")).toBeNull()
+    expect(screen.getByTestId("workspace-review-target-missing")).toHaveTextContent(
+      "a.ts has no changes in this review"
+    )
+    // The list to pick another file from is right there.
+    expect(screen.getByTestId("changes")).toHaveAttribute("data-paths", "b.ts")
+  })
+
+  it("says a target that left the list is gone in the wide layout, and picks nothing for it", () => {
+    mockWidth = 1000
+    const onSelect = jest.fn()
+    const { rerender } = render(targetView({ selected: a, onSelect, layout: "desktop" }))
+    act(() =>
+      rerender(
+        targetView({ selected: a, onSelect, layout: "desktop", gitStatus: status(["b.ts"]) })
+      )
+    )
+    expect(onSelect).not.toHaveBeenCalled()
+    expect(screen.getByTestId("workspace-review-target-missing")).toBeInTheDocument()
+    expect(screen.getByTestId("changes")).toBeInTheDocument()
+  })
+
+  it("never opens the first file over a named target that is not listed", () => {
+    mockWidth = 1000
+    const onSelect = jest.fn()
+    render(
+      targetView({
+        selected: null,
+        onSelect,
+        layout: "desktop",
+        focus: { id: "named", file: { path: "gone.ts", staged: false } },
+      })
+    )
+    expect(onSelect).not.toHaveBeenCalled()
+    expect(screen.getByTestId("workspace-review-target-missing")).toHaveTextContent("gone.ts")
+  })
+
+  it("follows the target to its staged side rather than to a neighbour", () => {
+    const onSelect = jest.fn()
+    const { rerender } = render(targetView({ selected: a, onSelect }))
+    act(() =>
+      rerender(targetView({ selected: a, onSelect, gitStatus: status(["b.ts"], ["a.ts"]) }))
+    )
+    expect(onSelect).toHaveBeenLastCalledWith({ path: "a.ts", staged: true })
+    expect(screen.getByTestId("diff")).toHaveAttribute("data-staged", "true")
+  })
+
+  it("shows a target named before git status loads", () => {
+    render(targetView({ gitStatus: null, selected: null }))
+    expect(screen.getByTestId("diff")).toHaveAttribute("data-path", "a.ts")
+    expect(screen.queryByTestId("workspace-review-target-missing")).toBeNull()
+  })
+
+  it("lets the reader move on: a picked file is handed over like any other", () => {
+    const onSelect = jest.fn()
+    const { rerender } = render(targetView({ selected: a, onSelect }))
+    fireEvent.click(screen.getByTestId("workspace-review-back"))
+    fireEvent.click(screen.getByTestId("pick-b"))
+    expect(onSelect).toHaveBeenLastCalledWith(b)
+    rerender(targetView({ selected: b, onSelect }))
+    expect(screen.getByTestId("diff")).toHaveAttribute("data-path", "b.ts")
+
+    // No longer a target: leaving the list hands over again (wide).
+    mockWidth = 1000
+    rerender(
+      targetView({
+        selected: b,
+        onSelect,
+        layout: "desktop",
+        gitStatus: status(["a.ts", "b.ts", "c.ts"]),
+      })
+    )
+    act(() =>
+      rerender(
+        targetView({
+          selected: b,
+          onSelect,
+          layout: "desktop",
+          gitStatus: status(["a.ts", "c.ts"]),
+        })
+      )
+    )
+    expect(onSelect).toHaveBeenLastCalledWith({ path: "c.ts", staged: false })
+  })
+
+  it("lets the shared selection moving elsewhere release the target", () => {
+    const onSelect = jest.fn()
+    const { rerender } = render(targetView({ selected: a, onSelect }))
+    rerender(targetView({ selected: b, onSelect }))
+    expect(screen.getByTestId("diff")).toHaveAttribute("data-path", "b.ts")
+  })
+})

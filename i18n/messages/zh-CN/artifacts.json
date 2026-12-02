@@ -231,6 +231,7 @@
     "reviewFilePositionLabel": "第 {index} 个文件，共 {total} 个",
     "reviewNextFile": "下一个文件（Alt+↓）",
     "reviewPrevFile": "上一个文件（Alt+↑）",
+    "reviewTargetMissing": "{path} 在此审阅中已没有改动，请从列表中选择其他文件。",
     "reviewWithCount": "审阅，{count} 个已更改文件",
     "scopeLabel": "工作区范围",
     "surfaceLabel": "工作区视图",

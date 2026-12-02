@@ -1,4 +1,5 @@
 import {
+  buildDiffContextSelection,
   buildFileContextSelection,
   buildFolderContextSelection,
   buildProblemContextSelection,
@@ -204,5 +205,43 @@ describe("buildProblemsContextSelection", () => {
     expect(sel.snapshot).toContain("… and 3 more")
     // The cap is real — marker #21's message never makes the snapshot.
     expect(sel.snapshot).not.toContain(`m${PROBLEM_LIST_MAX_MARKERS}`)
+  })
+})
+
+describe("buildDiffContextSelection", () => {
+  it("stages a file's whole diff under the file's name", () => {
+    expect(buildDiffContextSelection({ path: "src/a.ts", diffText: "@@ -1 +1 @@" })).toEqual({
+      kind: "file",
+      relPath: "src/a.ts",
+      title: "a.ts",
+      snapshot: "@@ -1 +1 @@",
+      comment: "",
+    })
+  })
+
+  it("names the lines one change covers", () => {
+    expect(
+      buildDiffContextSelection({
+        path: "src/a.ts",
+        diffText: "@@ -3 +3,2 @@",
+        range: { startLine: 3, endLine: 4 },
+      })
+    ).toMatchObject({ title: "a.ts:3-4", range: { startLine: 3, endLine: 4 } })
+    expect(
+      buildDiffContextSelection({
+        path: "src/a.ts",
+        diffText: "@@ -9 +9 @@",
+        range: { startLine: 9, endLine: 9 },
+      })
+    ).toMatchObject({ title: "a.ts:9" })
+  })
+
+  it("caps a large patch like any chip", () => {
+    const chip = buildDiffContextSelection({
+      path: "big.txt",
+      diffText: "x".repeat(FILE_SNAPSHOT_MAX_BYTES + 10),
+    })
+    expect(chip.snapshot.length).toBe(FILE_SNAPSHOT_MAX_BYTES + 2)
+    expect(chip.snapshot.endsWith("\n…")).toBe(true)
   })
 })

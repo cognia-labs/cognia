@@ -9,8 +9,35 @@ import { ExternalLink } from "@/components/shared/external-link"
 import { FilePartPreview } from "@/components/chat/message-parts/file-part-preview"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
-import { useSessionResourceChanges } from "@/hooks/chat/use-session-resource-changes"
+import {
+  useSessionResourceChanges,
+  type SessionResourceChange,
+} from "@/hooks/chat/use-session-resource-changes"
 import { collectAssistantOutputFiles, collectSharedLinks } from "@/lib/chat/session-links"
+import { basenameOf } from "@/lib/files/file-type-icon"
+import { useArtifactDockLayoutStore } from "@/stores/artifact/artifact-dock-layout-store"
+
+/** How many changed files the overview lists; the workspace has the rest. */
+const LISTED_CHANGES = 5
+
+/**
+ * Open the review of the one run that made this change, in the repository it
+ * changed, on the changed file. The review is the turn's own snapshot, so what
+ * the reader sees is what that run did, whatever the working tree holds now;
+ * the feedback they hand back from it goes to this conversation.
+ */
+function reviewChange(sessionId: string, resource: SessionResourceChange) {
+  useArtifactDockLayoutStore.getState().revealWorkspaceReview({
+    sessionId,
+    rootPath: resource.workspaceRoot,
+    scope: {
+      scope: "lastTurn",
+      runId: resource.runId,
+      ...(resource.workspaceOrigin ? { origin: resource.workspaceOrigin } : {}),
+    },
+    relPath: resource.path,
+  })
+}
 
 export interface SessionResultsSectionProps {
   session: ChatSession
@@ -34,6 +61,12 @@ export function SessionResultsSection({
   const { resources, tracked } = changes
   const outputs = useMemo(() => collectAssistantOutputFiles(messages), [messages])
   const sharedLinks = useMemo(() => collectSharedLinks(messages, outputs), [messages, outputs])
+  // Two workspaces can change files of one name; the row then says which.
+  const multiRoot = useMemo(
+    () => new Set((resources ?? []).map((resource) => resource.workspaceRoot)).size > 1,
+    [resources]
+  )
+  const hiddenChanges = Math.max(0, (resources?.length ?? 0) - LISTED_CHANGES)
 
   return (
     <section aria-label={t("title")} className="space-y-4 border-t pt-4">
@@ -58,7 +91,11 @@ export function SessionResultsSection({
             ) : null}
             {changes.failed ? (
               <div role="alert" className="text-xs">
-                <p>{t("failed")}</p>
+                <p>
+                  {changes.unreadWorkspaces > 0
+                    ? t("partialFailed", { count: changes.unreadWorkspaces })
+                    : t("failed")}
+                </p>
                 <Button variant="ghost" size="sm" onClick={changes.retry}>
                   {t("retry")}
                 </Button>
@@ -70,21 +107,46 @@ export function SessionResultsSection({
             {resources && resources.length > 0 ? (
               <>
                 <p className="text-xs text-muted-foreground">
-                  {t("fileCount", { count: resources.length })}
+                  {t("fileCount", {
+                    files: changes.totals.files,
+                    changes: changes.totals.changes,
+                  })}
                 </p>
-                <ul className="space-y-1">
-                  {resources.slice(0, 5).map((resource) => (
-                    <li
-                      key={`${resource.runId}:${resource.path}`}
-                      className="flex min-w-0 items-center gap-2 text-xs"
-                    >
-                      <span className="min-w-0 flex-1 truncate" title={resource.path}>
-                        {resource.path}
-                      </span>
-                      <Badge variant="outline">{tResources(resource.kind)}</Badge>
-                    </li>
-                  ))}
+                <ul className="space-y-0.5">
+                  {resources.slice(0, LISTED_CHANGES).map((resource) => {
+                    const root = multiRoot
+                      ? basenameOf(resource.workspaceRoot) || resource.workspaceRoot
+                      : null
+                    const label = root
+                      ? t("reviewFileInRoot", { path: resource.path, root })
+                      : t("reviewFile", { path: resource.path })
+                    return (
+                      <li key={`${resource.taskId}:${resource.runId}:${resource.path}`}>
+                        <button
+                          type="button"
+                          className="flex w-full min-w-0 items-center gap-2 rounded-sm px-1 py-0.5 text-left text-xs hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                          aria-label={label}
+                          title={`${resource.workspaceRoot}/${resource.path}`}
+                          data-testid="session-results-file"
+                          onClick={() => reviewChange(session.id, resource)}
+                        >
+                          <span className="min-w-0 flex-1 truncate">
+                            {root ? (
+                              <span className="mr-1 text-muted-foreground">{root}/</span>
+                            ) : null}
+                            {resource.path}
+                          </span>
+                          <Badge variant="outline">{tResources(resource.kind)}</Badge>
+                        </button>
+                      </li>
+                    )
+                  })}
                 </ul>
+                {hiddenChanges > 0 ? (
+                  <p className="text-xs text-muted-foreground">
+                    {t("moreChanges", { count: hiddenChanges })}
+                  </p>
+                ) : null}
               </>
             ) : null}
             {tracked ? (

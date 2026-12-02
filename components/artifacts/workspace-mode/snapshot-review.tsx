@@ -11,18 +11,33 @@
  * it is opened (`loadReviewScopeDiff`).
  *
  * Layout follows `WorkspaceReview`: side by side when wide, one pane at a time
- * when stacked, with Back and previous / next file in the diff toolbar.
+ * when stacked, with Back and previous / next file in the diff toolbar — also
+ * over a file whose diff cannot be shown, so a stacked reader is never left on
+ * a message with no way back to the list.
+ *
+ * A reveal that named a file opens on that file, in the repository the reveal
+ * named when a turn spans several. When the scope does not list it, the review
+ * says so rather than opening some other file in its place.
  */
 
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
-import { ArrowLeftIcon, ChevronLeftIcon, ChevronRightIcon } from "lucide-react"
+import {
+  ArrowLeftIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  MessageSquarePlusIcon,
+} from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable"
 import { Spinner } from "@/components/ui/spinner"
 import { FileTypeIcon } from "@/components/shared/file-type-icon"
-import { DiffViewer } from "@/components/source-control/diff-viewer"
+import { DiffToolbar, DiffViewer } from "@/components/source-control/diff-viewer"
+import {
+  sendHunkToChatAction,
+  type DiffChatPayload,
+} from "@/components/source-control/hunk-actions"
 import { splitPath, statusDecoration } from "@/components/source-control/status-decoration"
 import { useResizableLayout } from "@/hooks/ui/use-resizable-layout"
 import {
@@ -59,6 +74,12 @@ export interface SnapshotReviewProps {
   touch: boolean
   /** The scope bar, drawn above the list. */
   header: ReactNode
+  /**
+   * Hand a file's diff, or one change of it with its lines, to the
+   * conversation the review belongs to. Absent where there is no conversation
+   * to hand it to; the controls are then absent too.
+   */
+  onSendToChat?: (payload: DiffChatPayload) => void
 }
 
 type Listing =
@@ -79,6 +100,23 @@ function selectionKey(rootPath: string, selection: SnapshotSelection): string {
   return JSON.stringify([rootPath, selection])
 }
 
+/**
+ * The listed file a reveal named. A turn that spans several repositories can
+ * list the same relative path once per repository; the one in the reveal's own
+ * root is the one it meant.
+ */
+function findFocused(
+  files: readonly ReviewScopeFileRef[],
+  focusPath: string | null,
+  rootPath: string
+): ReviewScopeFileRef | undefined {
+  if (!focusPath) return undefined
+  return (
+    files.find((file) => file.path === focusPath && file.repositoryRoot === rootPath) ??
+    files.find((file) => file.path === focusPath)
+  )
+}
+
 export function SnapshotReview({
   rootPath,
   selection,
@@ -86,8 +124,10 @@ export function SnapshotReview({
   stacked,
   touch,
   header,
+  onSendToChat,
 }: SnapshotReviewProps) {
   const t = useTranslations("artifacts.workspace")
+  const tSourceControl = useTranslations("sourceControl")
   const splitLayout = useResizableLayout("cognia-dock-review-split")
   const key = selectionKey(rootPath, selection)
   const request = useMemo<ReviewScopeRequest>(
@@ -130,8 +170,12 @@ export function SnapshotReview({
       .then(({ files, unavailable }) => {
         if (cancelled) return
         setListing({ key, value: { state: "ready", files, unavailable } })
-        const focused = focusPath ? files.find((file) => file.path === focusPath) : undefined
-        setSelected(focused ? fileKey(focused) : stacked || !files[0] ? null : fileKey(files[0]))
+        const focused = findFocused(files, focusPath, rootPath)
+        // A named file that is not listed opens nothing in its place: the
+        // review says it is missing and the list is where to pick another.
+        setSelected(
+          focused ? fileKey(focused) : focusPath || stacked || !files[0] ? null : fileKey(files[0])
+        )
       })
       .catch((error: unknown) => {
         if (cancelled) return
@@ -156,6 +200,12 @@ export function SnapshotReview({
   )
   const files = useMemo(() => (current.state === "ready" ? current.files : []), [current])
   const selectedRef = files.find((file) => fileKey(file) === selected) ?? null
+  // Until the reader picks a file, a named one the listing lacks is reported.
+  const focusMissing =
+    Boolean(focusPath) &&
+    current.state === "ready" &&
+    selected === null &&
+    !findFocused(files, focusPath, rootPath)
 
   useEffect(() => {
     if (!selectedRef || (selectedRef.availability && selectedRef.availability !== "available"))
@@ -253,6 +303,45 @@ export function SnapshotReview({
     </div>
   )
 
+  // A picked file whose diff is not shown keeps the diff's toolbar: Back to the
+  // list when stacked, previous / next, and the file's name, since there is no
+  // diff header to say which file the message is about.
+  const fileMessage = (file: ReviewScopeFileRef, text: string, testId: string) => (
+    <div className="flex h-full min-h-0 flex-col" data-testid="snapshot-review-file-message">
+      <DiffToolbar
+        touch={touch}
+        start={
+          <>
+            {leading}
+            <span
+              className="min-w-0 truncate text-xs text-muted-foreground"
+              title={`${file.repositoryRoot}/${file.path}`}
+            >
+              {file.path}
+            </span>
+          </>
+        }
+      />
+      {message(text, testId)}
+    </div>
+  )
+
+  const focusMissingNotice =
+    focusMissing && focusPath ? (
+      <p
+        role="status"
+        className={cn(
+          "text-sm text-muted-foreground",
+          stacked
+            ? "shrink-0 border-b bg-muted/30 px-2 py-1.5 text-xs"
+            : "flex h-full items-center justify-center p-4 text-center"
+        )}
+        data-testid="snapshot-review-focus-missing"
+      >
+        {t("reviewTargetMissing", { path: focusPath })}
+      </p>
+    ) : null
+
   const listBody =
     current.state === "loading" ? (
       <div
@@ -323,6 +412,7 @@ export function SnapshotReview({
   const list = (
     <div className="flex h-full min-h-0 flex-col" data-testid="snapshot-review-list">
       {header}
+      {stacked ? focusMissingNotice : null}
       {current.state === "ready" &&
         files.length > 0 &&
         current.unavailable.map((root) => (
@@ -340,22 +430,59 @@ export function SnapshotReview({
 
   const currentDiff =
     diff && selectedRef && diff.key === key && diff.path === fileKey(selectedRef) ? diff : null
+  const readyDiff = currentDiff?.state === "ready" ? currentDiff.diff : null
+  // A turn that already happened has nothing to stage or discard; what a
+  // reader can still do with it is tell the conversation what is wrong, about
+  // the whole file or about one change and its lines.
+  const sendable =
+    onSendToChat && selectedRef && readyDiff && !readyDiff.isBinary && readyDiff.hunks.length > 0
+      ? { path: selectedRef.path, diff: readyDiff, send: onSendToChat }
+      : null
+  const sendHunk = sendable
+    ? sendHunkToChatAction(tSourceControl("sendHunkToChat"), sendable.path, sendable.send)
+    : null
+  const sendFile = sendable ? (
+    <Button
+      type="button"
+      size="xs"
+      variant="ghost"
+      className={cn(touch && "min-h-11 px-3")}
+      data-testid="snapshot-review-send-to-chat"
+      aria-label={tSourceControl("sendDiffToChat")}
+      title={tSourceControl("sendDiffToChat")}
+      onClick={() =>
+        sendable.send({
+          path: sendable.path,
+          diffText: sendable.diff.hunks.map((hunk) => hunk.patch).join("\n"),
+        })
+      }
+    >
+      <MessageSquarePlusIcon className="size-3.5" />
+    </Button>
+  ) : null
   const detail = !selectedRef ? (
-    message(t("reviewEmpty"), "snapshot-review-no-selection")
+    (focusMissingNotice ?? message(t("reviewEmpty"), "snapshot-review-no-selection"))
   ) : selectedRef.availability && selectedRef.availability !== "available" ? (
-    message(
+    fileMessage(
+      selectedRef,
       t(`snapshot.diffUnavailable.${selectedRef.availability}`),
       "snapshot-review-diff-unavailable"
     )
   ) : currentDiff?.state === "error" ? (
-    message(t("snapshot.diffFailed", { error: currentDiff.message }), "snapshot-review-diff-error")
+    fileMessage(
+      selectedRef,
+      t("snapshot.diffFailed", { error: currentDiff.message }),
+      "snapshot-review-diff-error"
+    )
   ) : (
     <DiffViewer
-      diff={currentDiff?.state === "ready" ? currentDiff.diff : null}
+      diff={readyDiff}
       staged={false}
       readOnly
       density={touch ? "touch" : "compact"}
       toolbarStart={leading}
+      hunkActions={sendHunk ? [sendHunk] : undefined}
+      toolbarEnd={sendFile}
     />
   )
 

@@ -12,11 +12,20 @@ jest.mock("@/stores/chat", () => ({
   useSessionMessages: jest.fn(() => []),
 }))
 
-const question = (id: string, sessionId: string | undefined, text: string) => ({
+const question = (id: string, sessionId: string | undefined, text: string, toolUseId?: string) => ({
   id,
   sessionId,
+  ...(toolUseId ? { toolUseId } : {}),
   request: { question: text, options: [], multiSelect: false, allowText: true },
   resolve: jest.fn(),
+})
+
+const toolCall = (toolCallId: string) => ({
+  type: "dynamic-tool",
+  toolName: "ask_user",
+  toolCallId,
+  state: "input-available",
+  input: {},
 })
 
 beforeEach(() => {
@@ -43,10 +52,10 @@ it("lists approvals, this session's questions and elicitations in that order", (
   const { result } = renderHook(() => useSessionNeedsYou("s1"))
 
   expect(result.current.items).toEqual([
-    { kind: "approval", id: "a1", label: "Run command" },
-    { kind: "approval", id: "a3", label: "Edit app.ts" },
-    { kind: "question", id: "q2", label: "Which branch?" },
-    { kind: "elicitation", id: "e1", label: "Sign in to continue" },
+    { kind: "approval", id: "a1", label: "Run command", messageId: null },
+    { kind: "approval", id: "a3", label: "Edit app.ts", messageId: null },
+    { kind: "question", id: "q2", label: "Which branch?", messageId: null },
+    { kind: "elicitation", id: "e1", label: "Sign in to continue", messageId: null },
   ])
 })
 
@@ -58,14 +67,61 @@ it("falls back to the tool name when an approval has no title", () => {
   expect(result.current.items[0].label).toBe("Bash")
 })
 
-it("points the jump at the latest assistant message", () => {
+// A12: the jump follows the request's own tool call, not the newest message.
+it("points the jump at the message holding the waiting request's tool call", () => {
+  jest
+    .mocked(useSessionPendingApprovals)
+    .mockReturnValue([
+      { requestId: "a1", toolUseID: "call-approval", toolName: "Bash", status: "pending" },
+    ] as never)
   jest.mocked(useSessionMessages).mockReturnValue([
-    { id: "u1", role: "user", parts: [] },
-    { id: "a1", role: "assistant", parts: [] },
-    { id: "u2", role: "user", parts: [] },
+    { id: "waiting-turn", role: "assistant", parts: [toolCall("call-approval")] },
+    { id: "unrelated-update", role: "assistant", parts: [] },
   ] as never)
   const { result } = renderHook(() => useSessionNeedsYou("s1"))
-  expect(result.current.jumpMessageId).toBe("a1")
+  expect(result.current.items[0].messageId).toBe("waiting-turn")
+  expect(result.current.jumpMessageId).toBe("waiting-turn")
+})
+
+it("places a question and an elicitation by the tool call they name", () => {
+  useAskUserStore.setState({ active: question("q1", "s1", "Which env?", "call-ask") })
+  useExternalElicitationStore.setState({
+    bySession: { s1: [{ request: { id: "e1", message: "Sign in", toolCallId: "call-mcp" } }] },
+  } as never)
+  jest.mocked(useSessionMessages).mockReturnValue([
+    { id: "asked", role: "assistant", parts: [toolCall("call-ask")] },
+    { id: "elicited", role: "assistant", parts: [toolCall("call-mcp")] },
+  ] as never)
+  const { result } = renderHook(() => useSessionNeedsYou("s1"))
+  expect(result.current.items.map((item) => item.messageId)).toEqual(["asked", "elicited"])
+  expect(result.current.jumpMessageId).toBe("asked")
+})
+
+it("never guesses: a request whose call is not in the history has no target", () => {
+  useAskUserStore.setState({ active: question("q1", "s1", "Which env?", "call-missing") })
+  jest
+    .mocked(useSessionMessages)
+    .mockReturnValue([
+      { id: "unrelated-update", role: "assistant", parts: [toolCall("someone-else")] },
+    ] as never)
+  const { result } = renderHook(() => useSessionNeedsYou("s1"))
+  expect(result.current.items[0].messageId).toBeNull()
+  expect(result.current.jumpMessageId).toBeNull()
+})
+
+it("skips an unplaceable request and jumps to the next one that has a message", () => {
+  jest
+    .mocked(useSessionPendingApprovals)
+    .mockReturnValue([
+      { requestId: "a1", toolUseID: "", toolName: "Bash", status: "pending" },
+    ] as never)
+  useAskUserStore.setState({ active: question("q1", "s1", "Which env?", "call-ask") })
+  jest
+    .mocked(useSessionMessages)
+    .mockReturnValue([{ id: "asked", role: "assistant", parts: [toolCall("call-ask")] }] as never)
+  const { result } = renderHook(() => useSessionNeedsYou("s1"))
+  expect(result.current.items.map((item) => item.messageId)).toEqual([null, "asked"])
+  expect(result.current.jumpMessageId).toBe("asked")
 })
 
 it("has no jump target before the assistant has replied", () => {
@@ -77,5 +133,7 @@ it("updates when a question for the session is queued", () => {
   const { result } = renderHook(() => useSessionNeedsYou("s1"))
   expect(result.current.items).toEqual([])
   act(() => useAskUserStore.setState({ active: question("q1", "s1", "Proceed?") }))
-  expect(result.current.items).toEqual([{ kind: "question", id: "q1", label: "Proceed?" }])
+  expect(result.current.items).toEqual([
+    { kind: "question", id: "q1", label: "Proceed?", messageId: null },
+  ])
 })

@@ -1220,7 +1220,9 @@ describe("handlePluginToolExec — ask_user elicitation", () => {
 
     expect(runAskUser).toHaveBeenCalledWith(
       { question: "Pick", options: [{ value: "a", label: "Apple" }] },
-      { sessionId: "sess-A", signal: controller.signal }
+      // The tool call id travels with the prompt so the summary card can find
+      // the turn that asked (A12).
+      { sessionId: "sess-A", toolUseId: "use-A", signal: controller.signal }
     )
     expect(response.result).toBe("Selected: Apple")
     expect(response.error).toBeUndefined()

@@ -5,6 +5,7 @@ import type { UIMessage } from "ai"
 import type { ChatSession } from "@cognia/agent-config-types"
 import { SessionResultsSection } from "./session-results-section"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
+import { useArtifactDockLayoutStore } from "@/stores/artifact/artifact-dock-layout-store"
 import { useTaskWorkspaceStore } from "@/stores/task-workspace-store"
 import {
   installTaskWorkspaceEventListener,
@@ -15,8 +16,14 @@ import type { ResourceChange } from "@/lib/task-workspace/types"
 
 jest.mock("@/lib/files/workspace-backend", () => ({ hasWorkspaceFsBackend: jest.fn(() => true) }))
 jest.mock("next-intl", () => ({
-  useTranslations: () => (key: string, args?: { count?: number }) =>
-    args?.count === undefined ? key : `${key}:${args.count}`,
+  useTranslations: () => (key: string, args?: Record<string, unknown>) =>
+    args === undefined
+      ? key
+      : args.count !== undefined
+        ? `${key}:${args.count}`
+        : `${key}:${Object.entries(args)
+            .map(([name, value]) => `${name}=${String(value)}`)
+            .join(",")}`,
 }))
 jest.mock("@/lib/task-workspace/client", () => ({
   installTaskWorkspaceEventListener: jest.fn(),
@@ -170,9 +177,9 @@ it("includes only safe typed assistant output files, deduplicating links", async
 
 it("restores all session workspaces after reload without activating a run", async () => {
   jest.mocked(listTaskWorkspaces).mockResolvedValue([
-    { taskId: "older", sessionId: "s1" },
-    { taskId: "newer", sessionId: "s1" },
-    { taskId: "foreign", sessionId: "other" },
+    { taskId: "older", sessionId: "s1", workspaceRoot: "/repo" },
+    { taskId: "newer", sessionId: "s1", workspaceRoot: "/repo" },
+    { taskId: "foreign", sessionId: "other", workspaceRoot: "/repo" },
   ] as never)
   load.mockImplementation(async (id) => [{ ...row, path: `${id}.ts` }])
   render(<SessionResultsSection session={session} messages={[]} onNavigate={jest.fn()} />)
@@ -289,4 +296,98 @@ it("keeps unsupported browser tracking unavailable without futile requests", () 
   expect(screen.queryByRole("alert")).not.toBeInTheDocument()
   expect(listTaskWorkspaces).not.toHaveBeenCalled()
   expect(installTaskWorkspaceEventListener).not.toHaveBeenCalled()
+})
+
+// A11: a second task workspace that cannot be listed used to blank the list.
+it("keeps what loaded and names the unreadable workspaces when one listing fails", async () => {
+  jest.mocked(listTaskWorkspaces).mockResolvedValue([
+    { taskId: "readable", sessionId: "s1", workspaceRoot: "/repo" },
+    { taskId: "unavailable", sessionId: "s1", workspaceRoot: "/repo" },
+  ] as never)
+  load.mockImplementation(async (taskId) => {
+    if (taskId === "unavailable") throw new Error("Workspace listing unavailable")
+    return [row]
+  })
+  render(<SessionResultsSection session={session} messages={[]} onNavigate={jest.fn()} />)
+  expect(await screen.findByText(row.path)).toBeVisible()
+  expect(screen.getByRole("alert")).toHaveTextContent("partialFailed:1")
+  fireEvent.click(screen.getByRole("button", { name: "retry" }))
+  load.mockResolvedValue([row])
+  await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument())
+})
+
+// A11: the count names files and change records separately.
+it("counts a file two runs changed as one file with two recorded changes", async () => {
+  activate()
+  load.mockResolvedValue([
+    { ...row, runId: "run1" },
+    { ...row, runId: "run2" },
+  ])
+  render(<SessionResultsSection session={session} messages={[]} onNavigate={jest.fn()} />)
+  expect(await screen.findByText("fileCount:files=1,changes=2")).toBeVisible()
+})
+
+// Gap P1: every listed change opens the review of the run that made it, in the
+// repository it changed, on that file — not the workspace in general.
+it("opens one change's review at its own repository, run and file", async () => {
+  jest.mocked(listTaskWorkspaces).mockResolvedValue([
+    { taskId: "t-app", sessionId: "s1", workspaceRoot: "/repos/app" },
+    { taskId: "t-lib", sessionId: "s1", workspaceRoot: "/repos/lib/" },
+  ] as never)
+  load.mockImplementation(async (taskId) => [
+    { ...row, path: "src/index.ts", runId: `run-${taskId}` },
+  ])
+  render(<SessionResultsSection session={session} messages={[]} onNavigate={jest.fn()} />)
+  // Two workspaces changed a file of one name: each row says which repository.
+  const libRow = await screen.findByRole("button", {
+    name: "reviewFileInRoot:path=src/index.ts,root=lib",
+  })
+  expect(
+    screen.getByRole("button", { name: "reviewFileInRoot:path=src/index.ts,root=app" })
+  ).toBeVisible()
+  fireEvent.click(libRow)
+  const { workspaceRevealRequest, revealIntent } = useArtifactDockLayoutStore.getState()
+  expect(revealIntent).toMatchObject({ panelId: "workspace" })
+  expect(workspaceRevealRequest).toMatchObject({
+    kind: "review",
+    sessionId: "s1",
+    rootPath: "/repos/lib/",
+    relPath: "src/index.ts",
+    scope: { scope: "lastTurn", runId: "run-t-lib" },
+  })
+  expect(workspaceRevealRequest).not.toHaveProperty("scope.origin")
+})
+
+it("carries the active run's Host to the review it opens", async () => {
+  useTaskWorkspaceStore.getState().activate({
+    sessionId: "s1",
+    taskId: "task-remote",
+    runId: "run-remote",
+    workspaceRoot: "/srv/repo",
+    executionRoot: "/srv/repo",
+    state: "running",
+    origin: { kind: "remote", hostId: "host-1" },
+  })
+  load.mockResolvedValue([{ ...row, runId: "run-remote" }])
+  render(<SessionResultsSection session={session} messages={[]} onNavigate={jest.fn()} />)
+  fireEvent.click(await screen.findByRole("button", { name: `reviewFile:path=${row.path}` }))
+  expect(useArtifactDockLayoutStore.getState().workspaceRevealRequest).toMatchObject({
+    rootPath: "/srv/repo",
+    relPath: row.path,
+    scope: {
+      scope: "lastTurn",
+      runId: "run-remote",
+      origin: { kind: "remote", hostId: "host-1" },
+    },
+  })
+})
+
+it("says how many changes the overview does not list", async () => {
+  activate()
+  load.mockResolvedValue(
+    Array.from({ length: 7 }, (_, index) => ({ ...row, path: `file-${index}.ts` }))
+  )
+  render(<SessionResultsSection session={session} messages={[]} onNavigate={jest.fn()} />)
+  expect(await screen.findByText("moreChanges:2")).toBeVisible()
+  expect(screen.getAllByTestId("session-results-file")).toHaveLength(5)
 })

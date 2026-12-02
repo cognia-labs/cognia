@@ -19,6 +19,13 @@
  * staged, discarded) hands over to the one after it, Alt+↑ / Alt+↓ step
  * between files, and "Open in editor" lands on the file surface at the change.
  *
+ * A file a reveal named is the review's *target* until the reader moves on
+ * (picks a file, steps, changes scope, or the shared selection moves to
+ * another file). While it is, the diff shown is that file whatever the shared
+ * git selection says — a cold restore finds whatever the Source Control page
+ * last selected there — and it never hands over to a neighbour: when it leaves
+ * the list the review says so instead of silently showing another file.
+ *
  * The scope picker (`ReviewScopePicker`) says which diff is on screen. The
  * working-tree scopes stay here, with staging: Uncommitted, its Unstaged and
  * Staged halves, and This conversation, which narrows the list to the files
@@ -39,6 +46,7 @@ import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/componen
 import { ChangesView } from "@/components/source-control/changes-view"
 import { CommitBox } from "@/components/source-control/commit-box"
 import { DiffPane } from "@/components/source-control/diff-pane"
+import type { DiffChatPayload } from "@/components/source-control/hunk-actions"
 import { ReviewScopePicker } from "@/components/source-control/review-scope-picker"
 import { isSnapshotSelection, SnapshotReview } from "./snapshot-review"
 import { useElementWidth } from "@/hooks/use-element-width"
@@ -96,7 +104,7 @@ export interface WorkspaceReviewProps {
   selected: ReviewFileRef | null
   onSelect: (file: ReviewFileRef | null) => void
   layout: "desktop" | "mobile"
-  onSendToChat?: (payload: { path: string; diffText: string }) => void
+  onSendToChat?: (payload: DiffChatPayload) => void
   /** Open a file on the workspace's file surface, at a line when known. */
   onOpenInEditor?: (path: string, line?: number) => void
   /**
@@ -113,6 +121,11 @@ export interface WorkspaceReviewProps {
   scopeRequest?: { id: string; choice: ReviewScopeChoice; relPath?: string } | null
   /** Keep the host's cold-remount destination in sync with the scope picker. */
   onScopeChange?: (choice: ReviewScopeChoice) => void
+}
+
+function sameFile(left: ReviewFileRef | null, right: ReviewFileRef | null): boolean {
+  if (!left || !right) return left === right
+  return left.path === right.path && left.staged === right.staged
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -188,10 +201,20 @@ export function WorkspaceReview({
       : 0
 
   const files = useMemo(() => orderedReviewFiles(scopedStatus), [scopedStatus])
-  const { index, prev, next } = useMemo(
-    () => reviewFileNeighbours(files, selected),
-    [files, selected]
-  )
+
+  // ── Target: the file a reveal named, until the reader moves on ──
+  // Seeded from `focus` on mount too: a cold restore hands its remembered file
+  // in as the initial focus, and the shared git selection it finds may be a
+  // different file the Source Control page picked since.
+  const [target, setTarget] = useState(focus)
+  // The shared selection moving to another file is the reader moving on (the
+  // Source Control page, or this review's own list on a remount). Checked
+  // before the focus below, so a new reveal in the same render still wins.
+  const [seenSelected, setSeenSelected] = useState(selected)
+  if (!sameFile(selected, seenSelected)) {
+    setSeenSelected(selected)
+    if (target && selected && selected.path !== target.file.path) setTarget(null)
+  }
 
   // Stacked layouts show one pane. A reveal naming a file opens its diff,
   // exactly like a tap in the list.
@@ -199,6 +222,7 @@ export function WorkspaceReview({
   const [seenFocus, setSeenFocus] = useState(focus?.id ?? null)
   if (focus && focus.id !== seenFocus) {
     setSeenFocus(focus.id)
+    setTarget(focus)
     setPane("detail")
     // A reveal must land on its file: widen a list that hides it, and leave a
     // snapshot (a file reveal is about the working tree). Not when the same
@@ -222,8 +246,47 @@ export function WorkspaceReview({
     )
   }
 
+  // The target as the list has it: the same side when listed, else the same
+  // path on the other side (staging the named file keeps it the target).
+  const targetEntry = useMemo(() => {
+    if (!target) return null
+    return (
+      files.find((file) => sameFile(file, target.file)) ??
+      files.find((file) => file.path === target.file.path) ??
+      null
+    )
+  }, [files, target])
+  // Only judged once the list it would be in has loaded: before git status
+  // hydrates, or while this conversation's paths are still being looked up,
+  // "not listed" means "not known yet".
+  const targetMissing =
+    target !== null &&
+    targetEntry === null &&
+    !snapshot &&
+    scopedStatus !== null &&
+    (workingScope !== "conversation" || conversation.ready)
+  /**
+   * The file whose diff the review shows. A target not judged yet is shown as
+   * named: the diff pane reads it itself, so it need not wait for the list.
+   */
+  const viewed = target ? (targetEntry ?? (targetMissing ? null : target.file)) : selected
+  const { index, prev, next } = useMemo(() => reviewFileNeighbours(files, viewed), [files, viewed])
+
+  // Bring the shared selection to the target once per target file, so the
+  // list highlight, the Source Control page and a later remount agree with
+  // what is on screen. Not on every selection change: one that moves to
+  // another file releases the target (above) rather than being undone here.
+  const targetKey = targetEntry ? JSON.stringify([targetEntry.path, targetEntry.staged]) : null
+  useEffect(() => {
+    if (!targetEntry || sameFile(selected, targetEntry)) return
+    onSelect(targetEntry)
+    // Keyed on the target's identity only; see above.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [targetKey])
+
   const open = useCallback(
     (file: ReviewFileRef) => {
+      setTarget(null)
       onSelect(file)
       setPane("detail")
     },
@@ -231,16 +294,18 @@ export function WorkspaceReview({
   )
 
   // A wide review with nothing picked opens on the first file instead of an
-  // empty half. Stacked layouts start on the list, which is the overview.
+  // empty half. Stacked layouts start on the list, which is the overview. A
+  // named target is not "nothing picked": it is shown, or said to be gone.
   useEffect(() => {
-    if (stacked || selected || files.length === 0) return
+    if (stacked || selected || target || files.length === 0) return
     onSelect(files[0])
-  }, [stacked, selected, files, onSelect])
+  }, [stacked, selected, target, files, onSelect])
 
   // When the reviewed file leaves the list (its last hunk staged, discarded,
   // committed elsewhere), hand over to the file that took its place. Only
   // while its diff is on screen: a file staged from the stacked LIST must not
-  // throw the reader into the next file's diff.
+  // throw the reader into the next file's diff. Never for a named target:
+  // that file is what was asked for, so its absence is reported instead.
   const lastIndex = useRef(-1)
   const diffVisible = !stacked || pane === "detail"
   useEffect(() => {
@@ -248,6 +313,7 @@ export function WorkspaceReview({
       lastIndex.current = index
       return
     }
+    if (target) return
     if (!diffVisible || !selected || !status || lastIndex.current === -1) return
     const at = lastIndex.current
     lastIndex.current = -1
@@ -256,7 +322,7 @@ export function WorkspaceReview({
       return
     }
     onSelect(files[Math.min(at, files.length - 1)])
-  }, [index, diffVisible, selected, status, files, onSelect])
+  }, [index, target, diffVisible, selected, status, files, onSelect])
 
   const onKeyDown = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {
@@ -342,6 +408,24 @@ export function WorkspaceReview({
     </div>
   )
 
+  // The named file is gone from the list: say so where its diff would be,
+  // beside (wide) or above (stacked) the list the reader picks another from.
+  const targetMissingNotice =
+    targetMissing && target ? (
+      <p
+        role="status"
+        className={cn(
+          "text-sm text-muted-foreground",
+          stacked
+            ? "shrink-0 border-b bg-muted/30 px-2 py-1.5 text-xs"
+            : "flex h-full items-center justify-center p-4 text-center"
+        )}
+        data-testid="workspace-review-target-missing"
+      >
+        {t("reviewTargetMissing", { path: target.file.path })}
+      </p>
+    ) : null
+
   const scopeBar = (
     <div className="shrink-0 space-y-1 border-b px-1.5 py-1" data-testid="workspace-review-scope">
       <ReviewScopePicker
@@ -349,6 +433,7 @@ export function WorkspaceReview({
         onChange={(next) => {
           setChoice(next)
           setSnapshotFocus(null)
+          setTarget(null)
           onScopeChange?.(next)
         }}
         rootDir={rootPath}
@@ -413,6 +498,7 @@ export function WorkspaceReview({
   const list = scopedStatus ? (
     <div className="flex h-full min-h-0 flex-col" data-testid="workspace-review-list-pane">
       {scopeBar}
+      {stacked ? targetMissingNotice : null}
       {scopedEmpty ?? (
         <div className="min-h-0 flex-1">
           <ChangesView
@@ -421,7 +507,7 @@ export function WorkspaceReview({
             actions={actions}
             status={scopedStatus}
             committing={committing}
-            selectedPath={selected?.path ?? null}
+            selectedPath={viewed?.path ?? null}
             onSelectFile={(path, staged) => open({ path, staged })}
             density={touch ? "touch" : "compact"}
           />
@@ -433,13 +519,13 @@ export function WorkspaceReview({
     empty
   )
 
-  const detail = selected ? (
+  const detail = viewed ? (
     <DiffPane
       // A remount per file would rebuild Monaco on every step; DiffPane keeps
       // one viewer and swaps its diff instead.
       rootDir={rootPath}
-      path={selected.path}
-      staged={selected.staged}
+      path={viewed.path}
+      staged={viewed.staged}
       actions={actions}
       density={touch ? "touch" : "compact"}
       onSendToChat={onSendToChat}
@@ -448,7 +534,7 @@ export function WorkspaceReview({
       reviewDefaultCollapsed={stacked}
     />
   ) : (
-    empty
+    (targetMissingNotice ?? empty)
   )
 
   if (snapshot) {
@@ -468,6 +554,7 @@ export function WorkspaceReview({
           stacked={stacked}
           touch={touch}
           header={scopeBar}
+          onSendToChat={onSendToChat}
         />
       </div>
     )
@@ -483,7 +570,7 @@ export function WorkspaceReview({
       onKeyDown={onKeyDown}
     >
       {stacked ? (
-        pane === "detail" && selected ? (
+        pane === "detail" && viewed ? (
           <div className="h-full min-h-0" data-testid="workspace-review-detail">
             {detail}
           </div>

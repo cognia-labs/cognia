@@ -29,6 +29,16 @@ describe("useAskUserStore", () => {
     expect(useAskUserStore.getState().active?.request.question).toBe("q2")
   })
 
+  // A12: the prompt keeps the tool call that asked, so a surface can find that
+  // turn instead of guessing the newest message.
+  it("records the asking tool call alongside the session", () => {
+    void runAskUser({ question: "Which branch?" }, { sessionId: "s1", toolUseId: "call-1" })
+    expect(useAskUserStore.getState().active).toMatchObject({
+      sessionId: "s1",
+      toolUseId: "call-1",
+    })
+  })
+
   it("resolveActive is a no-op when nothing is pending", () => {
     expect(() =>
       useAskUserStore.getState().resolveActive({ selected: [], text: "", cancelled: false })

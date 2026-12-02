@@ -1,5 +1,6 @@
 /** @jest-environment jsdom */
-import { act, fireEvent, render, screen, within } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { toast } from "sonner"
 import type { ChatSession } from "@cognia/agent-config-types"
 
 import { SessionSummaryCard } from "./session-summary-card"
@@ -40,10 +41,17 @@ jest.mock("@/lib/artifacts/reveal", () => ({
 jest.mock("@/lib/chat/cross-session-jump", () => ({
   jumpToSessionMessage: jest.fn(() => Promise.resolve(true)),
 }))
+const mockSetActiveSession = jest.fn()
+const mockChatState = {
+  activeSessionId: "s1" as string | null,
+  setActiveSession: mockSetActiveSession,
+}
 jest.mock("@/stores/chat", () => ({
   useSessionMessages: jest.fn(() => []),
   useSessionStatus: jest.fn(() => "idle"),
+  useChatStore: { getState: () => mockChatState },
 }))
+jest.mock("sonner", () => ({ toast: { info: jest.fn(), error: jest.fn() } }))
 let sharedChatEnabled = false
 jest.mock("@/hooks/collab/use-shared-chat-enabled", () => ({
   useSharedChatEnabled: () => sharedChatEnabled,
@@ -69,9 +77,21 @@ const session = {
   createdAt: 1,
 } as unknown as ChatSession
 
-function changes(rows: Array<[string, number | null, number | null]>, available = true) {
+function changes(
+  rows: Array<[string, number | null, number | null]>,
+  available = true,
+  unreadWorkspaces = 0
+) {
   const resources = rows.map(
-    ([path, insertions, deletions]) => ({ path, insertions, deletions }) as ResourceChange
+    ([path, insertions, deletions], index) =>
+      ({
+        path,
+        insertions,
+        deletions,
+        runId: `run-${index}`,
+        taskId: "t1",
+        workspaceRoot: "/repo",
+      }) as ResourceChange & { taskId: string; workspaceRoot: string }
   )
   return {
     available,
@@ -79,7 +99,8 @@ function changes(rows: Array<[string, number | null, number | null]>, available 
     tracked: true,
     loading: false,
     settled: true,
-    failed: false,
+    failed: unreadWorkspaces > 0,
+    unreadWorkspaces,
     totals: summarizeResourceChanges(resources),
     retry: jest.fn(),
   }
@@ -104,6 +125,7 @@ function renderCard() {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockChatState.activeSessionId = "s1"
   sharedChatEnabled = false
   jest.mocked(useSessionSummaryCardPrefs).mockReturnValue({
     rows: { ...DEFAULT_SUMMARY_CARD_ROWS },
@@ -244,9 +266,9 @@ it("hides the row once the list is finished", () => {
   expect(screen.queryByTestId("summary-row-progress")).not.toBeInTheDocument()
 })
 
-it("jumps to the waiting turn when something needs the user", () => {
+it("jumps to the waiting turn when something needs the user", async () => {
   jest.mocked(useSessionNeedsYou).mockReturnValue({
-    items: [{ kind: "approval", id: "a1", label: "Run tests" }],
+    items: [{ kind: "approval", id: "a1", label: "Run tests", messageId: "m9" }],
     jumpMessageId: "m9",
   })
   renderCard()
@@ -255,6 +277,37 @@ it("jumps to the waiting turn when something needs the user", () => {
   expect(row).toHaveTextContent("Run tests")
   fireEvent.click(row)
   expect(jumpToSessionMessage).toHaveBeenCalledWith("s1", "m9")
+  await waitFor(() => expect(onNavigated).toHaveBeenCalledTimes(1))
+  expect(toast.info).not.toHaveBeenCalled()
+})
+
+// A12: with nothing to land on, the card used to fold away and do nothing.
+it("stays open and says so when the waiting request has no message to land on", async () => {
+  mockChatState.activeSessionId = "other"
+  jest.mocked(useSessionNeedsYou).mockReturnValue({
+    items: [{ kind: "question", id: "q1", label: "Which env?", messageId: null }],
+    jumpMessageId: null,
+  })
+  renderCard()
+  fireEvent.click(screen.getByTestId("summary-row-needs-you"))
+  await waitFor(() => expect(toast.info).toHaveBeenCalledWith("summaryCard.needsYouNoMessage"))
+  expect(jumpToSessionMessage).not.toHaveBeenCalled()
+  // The conversation comes forward so the request's own prompt shows.
+  expect(mockSetActiveSession).toHaveBeenCalledWith("s1")
+  expect(onNavigated).not.toHaveBeenCalled()
+})
+
+it("stays open when the jump to the waiting turn does not land", async () => {
+  jest.mocked(jumpToSessionMessage).mockResolvedValueOnce(false)
+  jest.mocked(useSessionNeedsYou).mockReturnValue({
+    items: [{ kind: "approval", id: "a1", label: "Run tests", messageId: "m9" }],
+    jumpMessageId: "m9",
+  })
+  renderCard()
+  fireEvent.click(screen.getByTestId("summary-row-needs-you"))
+  await waitFor(() => expect(toast.info).toHaveBeenCalledWith("summaryCard.needsYouNoMessage"))
+  expect(onNavigated).not.toHaveBeenCalled()
+  expect(mockSetActiveSession).not.toHaveBeenCalled()
 })
 
 it("totals line changes and opens the workspace", () => {
@@ -271,6 +324,29 @@ it("totals line changes and opens the workspace", () => {
   expect(row).toHaveTextContent('linesAdded{"count":392}, summaryCard.linesRemoved{"count":168}')
   fireEvent.click(row)
   expect(revealSessionPanel).toHaveBeenCalledWith("s1", "workspace")
+})
+
+// A11: the row names files and change records apart.
+it("counts a file two runs changed once, with both change records in its summary", () => {
+  jest.mocked(useSessionResourceChanges).mockReturnValue(
+    changes([
+      ["same.ts", 4, 2],
+      ["same.ts", 3, 1],
+    ])
+  )
+  renderCard()
+  const row = screen.getByTestId("summary-row-changes")
+  expect(row).toHaveTextContent('changesFiles{"count":1}')
+  expect(row).toHaveTextContent('changesSummary{"files":1,"changes":2}')
+  expect(row).toHaveTextContent("+7")
+})
+
+it("marks the totals incomplete when some workspaces could not be read", () => {
+  jest.mocked(useSessionResourceChanges).mockReturnValue(changes([["a.ts", 1, 0]], true, 1))
+  renderCard()
+  expect(screen.getByTestId("summary-changes-partial")).toHaveTextContent(
+    'changesPartial{"count":1}'
+  )
 })
 
 it("falls back to a file count when some line counts are missing", () => {

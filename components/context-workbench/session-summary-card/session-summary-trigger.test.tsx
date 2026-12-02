@@ -187,7 +187,7 @@ it("uses the popover on a host without a stage", async () => {
 
 it("flags pending requests on the button while the card is out of sight", () => {
   jest.mocked(useSessionNeedsYou).mockReturnValue({
-    items: [{ kind: "approval", id: "a", label: "Run" }],
+    items: [{ kind: "approval", id: "a", label: "Run", messageId: "m1" }],
     jumpMessageId: "m1",
   })
   renderWorkspace(900)

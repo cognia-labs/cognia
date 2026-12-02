@@ -955,6 +955,7 @@
         "components/source-control/commit-box.tsx",
         "components/source-control/diff-pane.tsx",
         "components/source-control/diff-viewer.tsx",
+        "components/source-control/hunk-actions.ts",
         "components/source-control/review-scope-picker.tsx",
         "components/source-control/root-switcher.tsx",
         "components/source-control/status-decoration.ts"

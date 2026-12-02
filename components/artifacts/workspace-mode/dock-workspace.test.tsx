@@ -719,6 +719,132 @@ describe("DockWorkspace", () => {
     first.rerender(<DockWorkspace activeSessionId="session-1" />)
     expect(await screen.findByTestId("snapshot-review")).toHaveAttribute("data-scope", "commit")
   })
+
+  // A01: a multi-repository task's history review names the secondary root.
+  // It used to be consumed on that root and then snapped back to the primary
+  // root's editor, because a remembered review had to equal the execution root.
+  describe("a review on another of the conversation's roots", () => {
+    const secondaryTurn = {
+      scope: "lastTurn" as const,
+      runId: "secondary-run",
+      origin: { kind: "local" as const },
+    }
+
+    beforeEach(() => {
+      projects[0].roots.push({ id: "root-2", path: "/secondary" })
+      editorRootKey = "/secondary"
+      editorRootPath = "/secondary"
+      editorRoots = [{ key: "/secondary", label: "secondary", path: "/secondary", isMain: true }]
+      gitState = { ...gitState, rootDir: "/secondary" }
+    })
+
+    it("stays on the secondary root's turn review after the reveal is consumed", async () => {
+      act(() =>
+        useArtifactDockLayoutStore.getState().revealWorkspaceReview({
+          sessionId: "session-1",
+          rootPath: "/secondary",
+          relPath: "src/secondary.ts",
+          scope: secondaryTurn,
+        })
+      )
+      render(<DockWorkspace activeSessionId="session-1" />)
+      await waitFor(() =>
+        expect(useArtifactDockLayoutStore.getState().workspaceRevealRequest).toBeNull()
+      )
+
+      expect(useDockTabsStore.getState().bySession["session-1"].reviewDestination).toMatchObject({
+        rootPath: "/secondary",
+        relPath: "src/secondary.ts",
+        scope: { scope: "lastTurn", runId: "secondary-run" },
+      })
+      expect(mockUseProjectEditor).toHaveBeenLastCalledWith(
+        expect.objectContaining({ workingDir: "/secondary" })
+      )
+      expect(mockUseProjectEditor).not.toHaveBeenCalledWith(
+        expect.objectContaining({ workingDir: "/repo" })
+      )
+      expect(await screen.findByTestId("snapshot-review")).toHaveAttribute("data-scope", "lastTurn")
+      expect(listReviewScopeFiles).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          repositoryRoots: ["/secondary"],
+          defaults: { lastTurnRunId: "secondary-run", origin: { kind: "local" } },
+        })
+      )
+    })
+
+    it("reopens a remembered secondary-root review after a cold remount", async () => {
+      useDockTabsStore.getState().setReviewDestination("session-1", {
+        id: "secondary-review",
+        kind: "review",
+        sessionId: "session-1",
+        rootPath: "/secondary",
+        relPath: "src/secondary.ts",
+        scope: secondaryTurn,
+      })
+      render(<DockWorkspace activeSessionId="session-1" />)
+
+      expect(mockUseProjectEditor).toHaveBeenCalledWith(
+        expect.objectContaining({ scopeKey: "session:session-1", workingDir: "/secondary" })
+      )
+      expect(await screen.findByTestId("snapshot-review")).toHaveAttribute("data-scope", "lastTurn")
+    })
+
+    it("accepts a root the conversation's execution binding leases", async () => {
+      session = {
+        id: "session-1",
+        projectId: "project-1",
+        executionContext: {
+          execution: {
+            roots: [
+              { logicalRootId: "root-1", role: "primary", aliasPath: "/wt/main" },
+              { logicalRootId: "root-3", role: "secondary", aliasPath: "/wt/leased" },
+            ],
+          },
+        },
+      }
+      editorRootKey = "/wt/leased"
+      editorRootPath = "/wt/leased"
+      editorRoots = [{ key: "/wt/leased", label: "leased", path: "/wt/leased", isMain: true }]
+      gitState = { ...gitState, rootDir: "/wt/leased" }
+      useDockTabsStore.getState().setReviewDestination("session-1", {
+        id: "leased-review",
+        kind: "review",
+        sessionId: "session-1",
+        rootPath: "/wt/leased",
+        scope: { scope: "commit", commitSha: "leased" },
+      })
+      render(<DockWorkspace activeSessionId="session-1" />)
+
+      expect(mockUseProjectEditor).toHaveBeenCalledWith(
+        expect.objectContaining({ workingDir: "/wt/leased" })
+      )
+      expect(await screen.findByTestId("snapshot-review")).toHaveAttribute("data-scope", "commit")
+    })
+  })
+
+  // A02: a cold restore finds whatever the Source Control page last selected
+  // in the shared git store; the remembered file is what the review shows.
+  it("restores the remembered file's diff over a different shared git selection", async () => {
+    gitState = {
+      ...gitState,
+      selectedPath: "b.ts",
+      status: { staged: [], merge: [], changes: [{ path: "a.ts" }, { path: "b.ts" }] },
+    }
+    useDockTabsStore.getState().setReviewDestination("session-1", {
+      id: "remembered-file-review",
+      kind: "review",
+      sessionId: "session-1",
+      rootPath: "/repo",
+      relPath: "a.ts",
+      focus: { path: "a.ts", staged: false },
+    })
+
+    render(<DockWorkspace activeSessionId="session-1" layout="mobile" />)
+
+    expect(await screen.findByTestId("review-diff")).toHaveAttribute("data-path", "a.ts")
+    expect(gitState.selectFile).toHaveBeenCalledWith("a.ts", false)
+  })
+
   it("shows an explicit unavailable empty state without a filesystem backend", () => {
     backendAvailable = false
     render(<DockWorkspace activeSessionId="session-1" />)

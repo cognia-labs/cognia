@@ -330,6 +330,7 @@
     "originals": "原始工作目录"
   },
   "sendDiffToChat": "加入对话",
+  "sendHunkToChat": "将此处改动加入对话",
   "sequencer": {
     "abort": "中止",
     "cherryPick": "拣选此提交",

@@ -21,6 +21,7 @@ jest.mock("@/components/ui/resizable", () => ({
 }))
 jest.mock("@/components/shared/file-type-icon", () => ({ FileTypeIcon: () => null }))
 jest.mock("@/components/source-control/diff-viewer", () => ({
+  DiffToolbar: ({ start }: { start?: ReactNode }) => <div data-testid="diff-toolbar">{start}</div>,
   DiffViewer: ({
     diff,
     readOnly,
@@ -230,5 +231,84 @@ describe("SnapshotReview", () => {
       expect.objectContaining({ scope: "commit", defaults: { commitSha: "abc" } }),
       expect.objectContaining({ path: "src/a.ts" })
     )
+  })
+  // A02: a named file the scope does not list is reported, never replaced.
+  describe("a named file the scope does not list", () => {
+    it("says so beside the list instead of opening the first file", async () => {
+      renderSnapshot({ focusPath: "requested.ts" })
+      await settle()
+      expect(screen.queryByTestId("diff")).toBeNull()
+      expect(loadReviewScopeDiff).not.toHaveBeenCalled()
+      expect(screen.getByTestId("snapshot-review-focus-missing")).toHaveTextContent(
+        'reviewTargetMissing:{"path":"requested.ts"}'
+      )
+      expect(screen.getByTestId("snapshot-review-files")).toBeInTheDocument()
+    })
+
+    it("says so above the stacked list, and opens what the reader picks", async () => {
+      renderSnapshot({ focusPath: "requested.ts", stacked: true })
+      await settle()
+      expect(screen.getByTestId("snapshot-review-focus-missing")).toBeInTheDocument()
+      expect(screen.getByTestId("snapshot-review-files")).toBeInTheDocument()
+      fireEvent.click(screen.getByTestId("snapshot-review-file-b.ts"))
+      await settle()
+      expect(screen.getByTestId("diff")).toHaveAttribute("data-path", "b.ts")
+      fireEvent.click(screen.getByTestId("snapshot-review-back"))
+      expect(screen.queryByTestId("snapshot-review-focus-missing")).toBeNull()
+    })
+
+    it("opens the named file in the reveal's own repository when a turn spans several", async () => {
+      listReviewScopeFiles.mockResolvedValue({
+        files: [{ ...ref("a.ts"), repositoryRoot: "/other" }, ref("a.ts")],
+        unavailable: [],
+      })
+      renderSnapshot({
+        focusPath: "a.ts",
+        selection: {
+          scope: "lastTurn",
+          runId: "A",
+          runs: [
+            { runId: "B", workspaceRoot: "/other" },
+            { runId: "A", workspaceRoot: "/repo" },
+          ],
+        },
+      })
+      await settle()
+      expect(loadReviewScopeDiff).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ repositoryRoot: "/repo", path: "a.ts" })
+      )
+    })
+  })
+
+  // A06: a stacked reader on a file whose diff cannot be shown keeps the way
+  // back to the list and the scope bar above it.
+  describe("a picked file without a diff", () => {
+    it.each([
+      ["binary", "snapshot-review-diff-unavailable", "snapshot.diffUnavailable.binary"],
+      ["read failure", "snapshot-review-diff-error", "no diff"],
+    ])("keeps Back and the file navigation on a stacked %s", async (kind, testId, text) => {
+      if (kind === "binary") {
+        listReviewScopeFiles.mockResolvedValue({
+          files: [{ ...ref("sample.png"), availability: "binary" }, ref("src/a.ts")],
+          unavailable: [],
+        })
+      } else {
+        listReviewScopeFiles.mockResolvedValue({
+          files: [ref("sample.png"), ref("src/a.ts")],
+          unavailable: [],
+        })
+        loadReviewScopeDiff.mockRejectedValue(new Error("no diff"))
+      }
+      renderSnapshot({ focusPath: "sample.png", stacked: true, touch: true })
+      await settle()
+
+      expect(screen.getByTestId(testId)).toHaveTextContent(text)
+      expect(screen.getByTestId("snapshot-review-file-message")).toHaveTextContent("sample.png")
+      expect(screen.getByTestId("snapshot-review-next-file")).not.toBeDisabled()
+      fireEvent.click(screen.getByRole("button", { name: "reviewBack" }))
+      expect(screen.getByTestId("snapshot-review-files")).toBeInTheDocument()
+      expect(screen.getByTestId("header")).toBeInTheDocument()
+    })
   })
 })

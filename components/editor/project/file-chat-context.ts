@@ -95,6 +95,33 @@ export async function buildFileContextSelection(
 }
 
 /**
+ * Stage a diff — a file's whole diff, or one change of it — as a chat context
+ * chip. The snapshot is the patch itself, capped like any chip. A change keeps
+ * the new-side lines it covers, so the reply can be about those lines and two
+ * changes of one file stay two chips instead of one replacing the other.
+ */
+export function buildDiffContextSelection(opts: {
+  path: string
+  diffText: string
+  range?: { startLine: number; endLine: number }
+}): FileSelectionRef {
+  const { range } = opts
+  const lines = range
+    ? range.endLine > range.startLine
+      ? `${range.startLine}-${range.endLine}`
+      : `${range.startLine}`
+    : null
+  return {
+    kind: "file",
+    relPath: opts.path,
+    title: lines ? `${basename(opts.path)}:${lines}` : basename(opts.path),
+    snapshot: truncate(opts.diffText),
+    comment: "",
+    ...(range ? { range } : {}),
+  }
+}
+
+/**
  * Stage a folder as a chat context chip. The body is its direct-child listing
  * (`name/` marks directories) — enough for the agent to know the layout
  * without us inlining every descendant file.

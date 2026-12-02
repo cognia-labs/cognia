@@ -58,6 +58,7 @@ import {
   type DiffViewerHandle,
   type HunkAction,
 } from "./diff-viewer"
+import { sendHunkToChatAction, type DiffChatPayload } from "./hunk-actions"
 import { HunkReviewList } from "./hunk-review-list"
 import { AiExplainPopover } from "./ai-explain-popover"
 import { ReadError } from "./read-error"
@@ -80,7 +81,7 @@ interface DiffPaneProps {
    * absent there rather than present-and-inert. Distinct from the Explain
    * popover beside it, which answers in place and never reaches the chat.
    */
-  onSendToChat?: (payload: { path: string; diffText: string }) => void
+  onSendToChat?: (payload: DiffChatPayload) => void
   /**
    * Open the file in the host's editor at a modified-side line — wired to the
    * viewer's "open at this change" and to the line gutter of its lightweight
@@ -204,7 +205,7 @@ export function DiffPane({
     [invalidateDiff, path, staged]
   )
 
-  const hunkActions: HunkAction[] = staged
+  const gitHunkActions: HunkAction[] = staged
     ? can("git_unstage")
       ? [
           {
@@ -234,6 +235,11 @@ export function DiffPane({
             ]
           : []),
       ]
+  // One change, with its lines, is the narrowest thing the chat can be told
+  // about; the whole-file send stays in the toolbar.
+  const hunkActions: HunkAction[] = onSendToChat
+    ? [...gitHunkActions, sendHunkToChatAction(t("sendHunkToChat"), path, onSendToChat)]
+    : gitHunkActions
 
   const loadedDiff: GitDiff | null = cachedDiff ?? read.data ?? null
   // A hunks-only diff whose full texts were rebuilt on request ("Load whole

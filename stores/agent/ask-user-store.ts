@@ -17,6 +17,12 @@ interface PendingAsk {
   id: string
   request: AskUserRequest
   sessionId?: string
+  /**
+   * The `ask_user` tool call this prompt answers, when the caller knows it. It
+   * is what lets the summary card's "waiting for you" row land on the turn
+   * that asked rather than on whatever message happens to be newest.
+   */
+  toolUseId?: string
   resolve: (answer: AskUserAnswer) => void
 }
 
@@ -27,7 +33,9 @@ interface AskUserState {
   enqueue: (
     request: AskUserRequest,
     sessionId?: string,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    /** The tool call asking; see {@link PendingAsk.toolUseId}. */
+    toolUseId?: string
   ) => Promise<AskUserAnswer>
   /** Resolve the active prompt and promote the next queued one. */
   resolveActive: (answer: AskUserAnswer) => void
@@ -36,7 +44,7 @@ interface AskUserState {
 export const useAskUserStore = create<AskUserState>((set, get) => ({
   active: null,
   queue: [],
-  enqueue: (request, sessionId, signal) =>
+  enqueue: (request, sessionId, signal, toolUseId) =>
     new Promise<AskUserAnswer>((resolve) => {
       const cancelled = { selected: [], text: "", cancelled: true }
       if (signal?.aborted) {
@@ -47,6 +55,7 @@ export const useAskUserStore = create<AskUserState>((set, get) => ({
         id: crypto.randomUUID(),
         request,
         sessionId,
+        ...(toolUseId ? { toolUseId } : {}),
         resolve: (answer) => {
           signal?.removeEventListener("abort", onAbort)
           resolve(answer)
@@ -80,9 +89,11 @@ export const useAskUserStore = create<AskUserState>((set, get) => ({
  */
 export async function runAskUser(
   args: Record<string, unknown>,
-  ctx: { sessionId?: string; signal?: AbortSignal } = {}
+  ctx: { sessionId?: string; signal?: AbortSignal; toolUseId?: string } = {}
 ): Promise<string> {
   const request = parseAskUserArgs(args)
-  const answer = await useAskUserStore.getState().enqueue(request, ctx.sessionId, ctx.signal)
+  const answer = await useAskUserStore
+    .getState()
+    .enqueue(request, ctx.sessionId, ctx.signal, ctx.toolUseId)
   return formatAskUserAnswer(request, answer)
 }

@@ -681,6 +681,7 @@ async function runPluginToolExec(
       const { runAskUser } = await import("@/stores/agent/ask-user-store")
       const result = await runAskUser(request.args, {
         sessionId: request.sessionId,
+        ...(request.toolUseId ? { toolUseId: request.toolUseId } : {}),
         ...(request.abortSignal ? { signal: request.abortSignal } : {}),
       })
       return { ...baseResponse, result: assertSafePluginToolResult(result) }

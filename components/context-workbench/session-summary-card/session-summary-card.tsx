@@ -2,7 +2,9 @@
 
 import { useMemo, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
+import { toast } from "sonner"
 import {
+  AlertTriangleIcon,
   BoxIcon,
   FileDiffIcon,
   FolderIcon,
@@ -34,7 +36,7 @@ import { collectSessionSources, groupSessionSourcesByLabel } from "@/lib/chat/se
 import { cn } from "@/lib/utils"
 import { resolveSessionExecutionRoot } from "@/lib/workspace/session-root"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
-import { useSessionMessages, useSessionStatus } from "@/stores/chat"
+import { useChatStore, useSessionMessages, useSessionStatus } from "@/stores/chat"
 import { useGitStore } from "@/stores/git/git-store"
 import { useProjectStore } from "@/stores/project/project-store"
 import { isSummaryCardRowShown } from "@/types/shell/session-summary-card"
@@ -122,9 +124,19 @@ export function SessionSummaryCard({
       onNavigated()
     } else navigate(SESSION_ARTIFACT_LIST_PANEL_ID)
   }
-  const jumpToWaiting = () => {
-    if (needsYou.jumpMessageId) void jumpToSessionMessage(session.id, needsYou.jumpMessageId)
-    onNavigated()
+  // Lands on the turn that made the waiting request. Only a jump that landed
+  // closes the card: with nothing to land on (a request with no tool call in
+  // the loaded history) the conversation is brought forward so its own prompt
+  // shows, and the card stays open and says so.
+  const jumpToWaiting = async () => {
+    const messageId = needsYou.jumpMessageId
+    if (messageId && (await jumpToSessionMessage(session.id, messageId))) {
+      onNavigated()
+      return
+    }
+    const chat = useChatStore.getState()
+    if (chat.activeSessionId !== session.id) chat.setActiveSession(session.id)
+    toast.info(t("needsYouNoMessage"))
   }
 
   const running = status === "streaming"
@@ -211,7 +223,7 @@ export function SessionSummaryCard({
 
         {showNeedsYou ? (
           <Row
-            onClick={jumpToWaiting}
+            onClick={() => void jumpToWaiting()}
             icon={HandIcon}
             iconClassName="text-warning"
             tone={needsYou.items.length > 0 ? "warning" : undefined}
@@ -460,16 +472,44 @@ function ChangesValue({ changes }: { changes: ReturnType<typeof useSessionResour
   if (!changes.available) {
     return <span className="text-muted-foreground">{t("changesUnavailable")}</span>
   }
-  if (totals.files === 0) return <span className="text-muted-foreground">{t("changesNone")}</span>
+  // Some workspaces failed to list while others loaded: the totals below are
+  // only what loaded, so they say so rather than reading as complete.
+  const partial =
+    changes.unreadWorkspaces > 0 ? (
+      <span
+        className="flex shrink-0 items-center text-warning"
+        title={t("changesPartial", { count: changes.unreadWorkspaces })}
+        data-testid="summary-changes-partial"
+      >
+        <AlertTriangleIcon className="size-3" aria-hidden />
+        <span className="sr-only">{t("changesPartial", { count: changes.unreadWorkspaces })}</span>
+      </span>
+    ) : null
+  if (totals.files === 0) {
+    return (
+      <span className="flex items-center gap-1.5 text-muted-foreground">
+        {partial}
+        {t("changesNone")}
+      </span>
+    )
+  }
+  // Files and change records are different counts once a later run touches a
+  // file an earlier one did; the line totals add up every record.
+  const summary = t("changesSummary", { files: totals.files, changes: totals.changes })
   if (!totals.linesKnown) {
     return (
-      <span className="text-muted-foreground" title={t("linesUnknown")}>
+      <span className="flex items-center gap-1.5 text-muted-foreground" title={t("linesUnknown")}>
+        {partial}
         {t("changesFiles", { count: totals.files })}
       </span>
     )
   }
   return (
-    <span className="flex items-center gap-1.5 font-mono tabular-nums">
+    <span className="flex items-center gap-1.5 font-mono tabular-nums" title={summary}>
+      {partial}
+      <span className="font-sans text-muted-foreground" aria-hidden>
+        {t("changesFiles", { count: totals.files })}
+      </span>
       <span className="text-success" aria-hidden>
         +{totals.insertions.toLocaleString()}
       </span>
@@ -477,7 +517,7 @@ function ChangesValue({ changes }: { changes: ReturnType<typeof useSessionResour
         −{totals.deletions.toLocaleString()}
       </span>
       <span className="sr-only">
-        {t("linesAdded", { count: totals.insertions })},{" "}
+        {summary}. {t("linesAdded", { count: totals.insertions })},{" "}
         {t("linesRemoved", { count: totals.deletions })}
       </span>
     </span>
