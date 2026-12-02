@@ -1,6 +1,8 @@
 import {
   CONTEXT_WORKBENCH_LAYOUT_MAX_AGE_MS,
+  NAMED_WORKBENCH_LAYOUT_LIMIT,
   createContextWorkbenchStoreForTesting,
+  normalizeNamedLayouts,
   pruneByLastUsed,
   pruneContextWorkbenchLayouts,
   useContextWorkbenchStore,
@@ -705,6 +707,348 @@ describe("browser tab navigation preferences", () => {
     expect(store.getState().layouts.a.activatedPanelIds).toEqual(["one"])
     store.getState().closePanelTab("a", "one")
     expect(store.getState().layouts.a.activePanelId).toBeNull()
+  })
+})
+
+describe("restoring a layout an outage displaced (F1)", () => {
+  const key = "window-a::project:p:r:a.ts"
+  const all = ["outline", "plugin.panel", "comments"]
+
+  function arranged() {
+    const store = createContextWorkbenchStoreForTesting()
+    const state = store.getState()
+    state.reconcilePanels(key, all, "outline")
+    state.navigatePanel(key, "plugin.panel", "wide")
+    state.setUserPinned(key, true)
+    expect(state.activateSplit(key, "comments")).toBe(true)
+    return store
+  }
+
+  const view = (store: ReturnType<typeof arranged>) => {
+    const layout = store.getState().layouts[key]!
+    return {
+      mode: layout.mode,
+      active: layout.activePanelId,
+      split: layout.splitPanelId,
+      pinned: layout.userPinned,
+    }
+  }
+
+  it("shows the fallback while the panels are gone and puts the arrangement back after", () => {
+    const store = arranged()
+    store.getState().reconcilePanels(key, ["outline"], "outline")
+    expect(view(store)).toEqual({ mode: "wide", active: "outline", split: null, pinned: false })
+
+    store.getState().reconcilePanels(key, all, "outline")
+    expect(view(store)).toEqual({
+      mode: "wide",
+      active: "plugin.panel",
+      split: "comments",
+      pinned: true,
+    })
+    expect(store.getState().layouts[key]?.displacedIntent).toBeNull()
+  })
+
+  it("brings each part back as its own panel returns", () => {
+    const store = arranged()
+    store.getState().reconcilePanels(key, ["outline"], "outline")
+    store.getState().reconcilePanels(key, ["outline", "plugin.panel"], "outline")
+    expect(view(store)).toEqual({ mode: "wide", active: "plugin.panel", split: null, pinned: true })
+
+    store.getState().reconcilePanels(key, all, "outline")
+    expect(view(store)).toEqual({
+      mode: "wide",
+      active: "plugin.panel",
+      split: "comments",
+      pinned: true,
+    })
+  })
+
+  it("restores a second pane that went away on its own", () => {
+    const store = arranged()
+    store.getState().reconcilePanels(key, ["outline", "plugin.panel"], "outline")
+    expect(view(store)).toMatchObject({ active: "plugin.panel", split: null, pinned: true })
+
+    store.getState().reconcilePanels(key, all, "outline")
+    expect(view(store)).toMatchObject({ active: "plugin.panel", split: "comments" })
+  })
+
+  it("lets the user's own navigation during the outage win", () => {
+    const store = arranged()
+    store.getState().reconcilePanels(key, ["outline", "review"], "outline")
+    store.getState().navigatePanel(key, "review", "wide")
+
+    store.getState().reconcilePanels(key, [...all, "review"], "outline")
+    expect(view(store)).toEqual({ mode: "wide", active: "review", split: null, pinned: false })
+  })
+
+  it.each([
+    ["closing the split", (s: ReturnType<typeof arranged>) => s.getState().closeSplit(key)],
+    ["pinning", (s: ReturnType<typeof arranged>) => s.getState().setUserPinned(key, true)],
+    ["closing a tab", (s: ReturnType<typeof arranged>) => s.getState().closePanelTab(key, "x")],
+  ])("forgets the displaced arrangement after %s", (_label, act) => {
+    const store = arranged()
+    store.getState().reconcilePanels(key, ["outline"], "outline")
+    act(store)
+
+    store.getState().reconcilePanels(key, all, "outline")
+    expect(store.getState().layouts[key]).toMatchObject({
+      activePanelId: "outline",
+      splitPanelId: null,
+      displacedIntent: null,
+    })
+  })
+
+  it("does not take a re-navigation to the fallback in front for a new choice", () => {
+    // The renderer records a first-time front panel by navigating to it.
+    const store = arranged()
+    store.getState().reconcilePanels(key, ["outline"], "outline")
+    store.getState().navigatePanel(key, "outline", "wide")
+
+    store.getState().reconcilePanels(key, all, "outline")
+    expect(view(store)).toMatchObject({ active: "plugin.panel", split: "comments", pinned: true })
+  })
+
+  it("queues what an automatic reveal put in front once the pin is back", () => {
+    const store = arranged()
+    store.getState().reconcilePanels(key, ["outline", "review"], "outline")
+    expect(store.getState().smartReveal(key, "review", "wide")).toBe(true)
+
+    store.getState().reconcilePanels(key, [...all, "review"], "outline")
+    expect(store.getState().layouts[key]).toMatchObject({
+      activePanelId: "plugin.panel",
+      userPinned: true,
+      pendingPanelIds: ["review"],
+    })
+  })
+
+  it("lets an automatic reveal replace an unpinned displaced panel", () => {
+    const store = createContextWorkbenchStoreForTesting()
+    store.getState().reconcilePanels(key, all, "outline")
+    store.getState().navigatePanel(key, "plugin.panel", "wide")
+    store.getState().reconcilePanels(key, ["outline", "review"], "outline")
+    store.getState().smartReveal(key, "review", "wide")
+
+    store.getState().reconcilePanels(key, [...all, "review"], "outline")
+    expect(store.getState().layouts[key]?.activePanelId).toBe("review")
+  })
+
+  it("survives a persist round trip", () => {
+    const store = arranged()
+    store.getState().reconcilePanels(key, ["outline"], "outline")
+    const written = useContextWorkbenchStore.persist.getOptions().partialize?.({
+      ...useContextWorkbenchStore.getState(),
+      layouts: store.getState().layouts,
+    }) as { layouts: Record<string, ContextWorkbenchLayout> }
+    const merged = useContextWorkbenchStore.persist
+      .getOptions()
+      .merge?.(JSON.parse(JSON.stringify(written)), useContextWorkbenchStore.getState()) as {
+      layouts: Record<string, ContextWorkbenchLayout>
+    }
+    expect(merged.layouts[key]?.displacedIntent).toEqual({
+      activePanelId: "plugin.panel",
+      splitPanelId: "comments",
+      userPinned: true,
+      substitutePanelId: "outline",
+    })
+  })
+
+  it("drops a malformed or already-restored displaced arrangement on read", () => {
+    const base = pruneContextWorkbenchLayouts({ [key]: { ...arranged().getState().layouts[key]! } })
+    const restored = pruneContextWorkbenchLayouts({
+      [key]: {
+        ...base[key]!,
+        activePanelId: "plugin.panel",
+        splitPanelId: null,
+        displacedIntent: {
+          activePanelId: "plugin.panel",
+          splitPanelId: null,
+          userPinned: true,
+          substitutePanelId: "outline",
+        },
+      },
+    })
+    expect(restored[key]?.displacedIntent).toBeNull()
+    const malformed = pruneContextWorkbenchLayouts({
+      [key]: { ...base[key]!, displacedIntent: "nope" as never },
+    })
+    expect(malformed[key]?.displacedIntent).toBeNull()
+  })
+})
+
+describe("focus survives navigation (A08)", () => {
+  it("keeps the takeover when a panel with a narrow or wide preference comes forward", () => {
+    const store = createContextWorkbenchStoreForTesting()
+    const key = "window-a::session:s1"
+    store.getState().navigatePanel(key, "metadata", "focus")
+    store.getState().navigatePanel(key, "metadata", "narrow")
+    expect(store.getState().layouts[key]?.mode).toBe("focus")
+    store.getState().navigatePanel(key, "browser", "wide")
+    expect(store.getState().layouts[key]).toMatchObject({ mode: "focus", activePanelId: "browser" })
+    store.getState().smartReveal(key, "review", "narrow")
+    expect(store.getState().layouts[key]).toMatchObject({ mode: "focus", activePanelId: "review" })
+  })
+
+  it("still leaves focus through an explicit mode change", () => {
+    const store = createContextWorkbenchStoreForTesting()
+    const key = "window-a::session:s1"
+    store.getState().navigatePanel(key, "metadata", "focus")
+    store.getState().setMode(key, "wide")
+    expect(store.getState().layouts[key]?.mode).toBe("wide")
+  })
+})
+
+describe("named layouts (gap P3)", () => {
+  const key = "window-a::project:p:r:a.ts"
+  const all = ["outline", "comments", "review"]
+
+  function arranged() {
+    const store = createContextWorkbenchStoreForTesting()
+    store.getState().reconcilePanels(key, all, "outline")
+    store.getState().navigatePanel(key, "review", "wide")
+    store.getState().activateSplit(key, "comments")
+    store.getState().setSplitRatio(key, 62)
+    return store
+  }
+
+  it("saves the arrangement in front under a name, per resource kind", () => {
+    const store = arranged()
+    const saved = store.getState().saveNamedLayout(key, "project-file", "  Review  ")
+    expect(saved).toMatchObject({
+      name: "Review",
+      resourceKind: "project-file",
+      mode: "wide",
+      activePanelId: "review",
+      splitPanelId: "comments",
+      splitRatio: 62,
+    })
+    expect(store.getState().namedLayouts).toHaveLength(1)
+  })
+
+  it("replaces a layout of the same name for the same kind only", () => {
+    const store = arranged()
+    store.getState().saveNamedLayout(key, "project-file", "Review")
+    store.getState().saveNamedLayout(key, "canvas-document", "review")
+    store.getState().closeSplit(key)
+    store.getState().saveNamedLayout(key, "project-file", "REVIEW")
+    const project = store.getState().namedLayouts.filter((e) => e.resourceKind === "project-file")
+    expect(project).toHaveLength(1)
+    expect(project[0]).toMatchObject({ name: "REVIEW", splitPanelId: null })
+    expect(store.getState().namedLayouts).toHaveLength(2)
+  })
+
+  it("saves nothing without a name or a panel in front, and focus as wide", () => {
+    const store = createContextWorkbenchStoreForTesting()
+    expect(store.getState().saveNamedLayout(key, "project-file", "Empty")).toBeNull()
+    store.getState().navigatePanel(key, "outline", "focus")
+    expect(store.getState().saveNamedLayout(key, "project-file", "   ")).toBeNull()
+    expect(store.getState().saveNamedLayout(key, "project-file", "Deep")?.mode).toBe("wide")
+  })
+
+  it("applies a layout explicitly — through a pin — and keeps open tabs", () => {
+    const store = arranged()
+    const saved = store.getState().saveNamedLayout(key, "project-file", "Review")!
+    store.getState().closeSplit(key)
+    store.getState().navigatePanel(key, "outline", "narrow")
+    store.getState().setUserPinned(key, true)
+
+    expect(store.getState().applyNamedLayout(key, saved.id, all)).toEqual({
+      applied: true,
+      missingPanelIds: [],
+    })
+    expect(store.getState().layouts[key]).toMatchObject({
+      mode: "wide",
+      activePanelId: "review",
+      splitPanelId: "comments",
+      splitRatio: 62,
+    })
+    expect(store.getState().layouts[key]?.activatedPanelIds).toEqual(
+      expect.arrayContaining(["outline", "review", "comments"])
+    )
+  })
+
+  it("applies what it can and reports what this resource cannot draw", () => {
+    const store = arranged()
+    const saved = store.getState().saveNamedLayout(key, "project-file", "Review")!
+    store.getState().closeSplit(key)
+    store.getState().navigatePanel(key, "outline", "narrow")
+
+    expect(store.getState().applyNamedLayout(key, saved.id, ["outline", "review"])).toEqual({
+      applied: true,
+      missingPanelIds: ["comments"],
+    })
+    expect(store.getState().layouts[key]).toMatchObject({
+      activePanelId: "review",
+      splitPanelId: null,
+      mode: "wide",
+    })
+  })
+
+  it("does not apply to a scope with nothing in front when its front panel is missing", () => {
+    const store = arranged()
+    const saved = store.getState().saveNamedLayout(key, "project-file", "Review")!
+    const fresh = "window-b::project:p:r:b.ts"
+    expect(store.getState().applyNamedLayout(fresh, saved.id, ["outline"])).toEqual({
+      applied: false,
+      missingPanelIds: ["review", "comments"],
+    })
+    expect(store.getState().applyNamedLayout(key, "missing", all).applied).toBe(false)
+  })
+
+  it("closes a split the layout does not have", () => {
+    const store = createContextWorkbenchStoreForTesting()
+    store.getState().reconcilePanels(key, all, "outline")
+    store.getState().navigatePanel(key, "review", "narrow")
+    const narrow = store.getState().saveNamedLayout(key, "project-file", "Narrow")!
+    store.getState().navigatePanel(key, "outline", "wide")
+    store.getState().activateSplit(key, "comments")
+
+    store.getState().applyNamedLayout(key, narrow.id, all)
+    expect(store.getState().layouts[key]).toMatchObject({
+      activePanelId: "review",
+      splitPanelId: null,
+      mode: "narrow",
+    })
+  })
+
+  it("deletes a layout", () => {
+    const store = arranged()
+    const saved = store.getState().saveNamedLayout(key, "project-file", "Review")!
+    store.getState().deleteNamedLayout(saved.id)
+    expect(store.getState().namedLayouts).toEqual([])
+  })
+
+  it("keeps the newest layouts per kind and drops malformed ones on read", () => {
+    const entries = Array.from({ length: NAMED_WORKBENCH_LAYOUT_LIMIT + 2 }, (_, i) => ({
+      id: `l-${i}`,
+      name: `Layout ${i}`,
+      resourceKind: "session",
+      mode: "wide" as const,
+      activePanelId: "workspace",
+      splitPanelId: "workspace",
+      splitRatio: 500,
+      savedAt: i,
+    }))
+    const normalized = normalizeNamedLayouts([...entries, { id: "bad" }, null, "x"])
+    expect(normalized).toHaveLength(NAMED_WORKBENCH_LAYOUT_LIMIT)
+    expect(normalized[0]?.id).toBe("l-2")
+    expect(normalized[0]).toMatchObject({ splitPanelId: null, splitRatio: 80 })
+    expect(normalizeNamedLayouts("nope")).toEqual([])
+  })
+
+  it("persists across a reload", () => {
+    const store = arranged()
+    store.getState().saveNamedLayout(key, "project-file", "Review")
+    const written = useContextWorkbenchStore.persist.getOptions().partialize?.({
+      ...useContextWorkbenchStore.getState(),
+      namedLayouts: store.getState().namedLayouts,
+    }) as { namedLayouts: unknown }
+    const merged = useContextWorkbenchStore.persist
+      .getOptions()
+      .merge?.(JSON.parse(JSON.stringify(written)), useContextWorkbenchStore.getState()) as {
+      namedLayouts: { name: string }[]
+    }
+    expect(merged.namedLayouts.map((entry) => entry.name)).toEqual(["Review"])
   })
 })
 

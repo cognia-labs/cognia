@@ -349,6 +349,26 @@ describe("revealing a panel by id or activity", () => {
     expect(revealActiveWorkbenchActivity("preview-run")).toBe(false)
   })
 
+  it("navigates through a pin: the user named the panel (A10)", () => {
+    setActiveContextForHost("dock", SESSION, { panels: PANELS })
+    useContextWorkbenchStore.getState().navigatePanel("dock", "preview")
+    useContextWorkbenchStore.getState().setUserPinned("dock", true)
+
+    expect(revealActiveWorkbenchActivity("workspace")).toBe(true)
+    expect(useContextWorkbenchStore.getState().layouts.dock).toMatchObject({
+      activePanelId: "workspace",
+      pendingPanelIds: [],
+      mode: "wide",
+    })
+  })
+
+  it("registers with its panels so a re-registration is never blind (A09)", () => {
+    const unregister = setActiveContextForHost("dock", SESSION, { panels: PANELS })
+    unregister()
+    setActiveContextForHost("dock", { ...SESSION }, { panels: PANELS })
+    expect(getActiveWorkbenchPanels().map((panel) => panel.id)).toEqual(["preview", "workspace"])
+  })
+
   it("returns false for a panel the workbench does not offer", () => {
     setActiveContextForHost("dock", SESSION)
     publishActiveContextPanels("dock", PANELS)

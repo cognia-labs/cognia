@@ -66,6 +66,73 @@ export interface ContextWorkbenchLayout {
    * left it.
    */
   splitRatio: number
+  /**
+   * The arrangement the user had before a panel they were looking at stopped
+   * resolving, kept so it can come back when the panel does.
+   *
+   * `reconcilePanels` has to show *something* when the panel in front (or in
+   * the second pane) disappears — a plugin restarting, a Host dropping off, a
+   * capability flipping — and that fallback is a projection of what can be
+   * drawn right now, not a new choice. Writing it over `activePanelId`,
+   * `splitPanelId` and `userPinned` used to make every momentary outage
+   * permanent: the panel came back and the workbench stayed on the fallback,
+   * unpinned and unsplit.
+   *
+   * Null when nothing is displaced. Cleared by any explicit arrangement the
+   * user makes meanwhile (navigating elsewhere, opening or closing a split,
+   * pinning, closing a tab): their newer choice wins over the remembered one.
+   *
+   * Optional only for layouts written before it existed; `normalizeLayout`
+   * fills it on every read.
+   */
+  displacedIntent?: DisplacedLayoutIntent | null
+}
+
+/** See {@link ContextWorkbenchLayout.displacedIntent}. */
+export interface DisplacedLayoutIntent {
+  /** The panel that was in front, when it is the one that went away. */
+  activePanelId: string | null
+  /** The second pane that was open, when it went away (on its own or with the first). */
+  splitPanelId: string | null
+  /** Whether the displaced front panel was pinned; restored with it. */
+  userPinned: boolean
+  /**
+   * The panel the reconcile put in front in the displaced one's place. Anything
+   * else in front at restore time arrived by an automatic reveal that the pin
+   * would have queued, so it is queued then.
+   */
+  substitutePanelId: string | null
+}
+
+/**
+ * A workbench arrangement the user saved under a name, to switch back to in one
+ * step: what is in front, what sits below it, and how wide the surface is.
+ *
+ * Saved per resource kind, because panel ids only mean something on the host
+ * that drew them (the chat dock's `sidechat` is not a Project panel). Applying
+ * one is an explicit navigation, and it only adds: tabs already open stay open,
+ * and a panel this resource cannot draw right now is reported, not invented.
+ */
+export interface NamedWorkbenchLayout {
+  id: string
+  name: string
+  resourceKind: string
+  /** A resting width. Focus is a takeover and is saved as Wide. */
+  mode: "narrow" | "wide"
+  activePanelId: string
+  splitPanelId: string | null
+  splitRatio: number
+  savedAt: number
+}
+
+export const NAMED_WORKBENCH_LAYOUT_LIMIT = 20
+export const NAMED_WORKBENCH_LAYOUT_NAME_MAX = 60
+
+/** What applying a saved layout could not do, for the caller to say so. */
+export interface NamedLayoutApplyResult {
+  applied: boolean
+  /** Panel ids the layout names that this resource cannot draw right now. */
+  missingPanelIds: string[]
 }
 
 export interface ContextWorkbenchState {
@@ -133,6 +200,29 @@ export interface ContextWorkbenchState {
   setSplitRatio: (scopeKey: string, ratio: number) => void
   removeScope: (scopeKey: string) => void
   setSessionOverride: (resourceKey: string, sessionId: string | null) => void
+  /** Saved arrangements, newest last; see {@link NamedWorkbenchLayout}. */
+  namedLayouts: NamedWorkbenchLayout[]
+  /**
+   * Save how `scopeKey` is arranged now under `name`. A layout of the same
+   * name (case-insensitive) for the same resource kind is replaced. Returns
+   * null when there is nothing to save (no panel in front) or no usable name.
+   */
+  saveNamedLayout: (
+    scopeKey: string,
+    resourceKind: string,
+    name: string
+  ) => NamedWorkbenchLayout | null
+  deleteNamedLayout: (id: string) => void
+  /**
+   * Arrange `scopeKey` as the saved layout `id` says, using only the panels in
+   * `availablePanelIds`. Explicit, like any user navigation: it goes through
+   * a pin and replaces an outage's remembered arrangement.
+   */
+  applyNamedLayout: (
+    scopeKey: string,
+    id: string,
+    availablePanelIds: readonly string[]
+  ) => NamedLayoutApplyResult
 }
 
 export const CONTEXT_WORKBENCH_DEFAULT_WIDTH = 360
@@ -201,7 +291,42 @@ function defaultLayout(now = Date.now()): ContextWorkbenchLayout {
     lastUsedAt: now,
     splitPanelId: null,
     splitRatio: CONTEXT_WORKBENCH_SPLIT_DEFAULT_RATIO,
+    displacedIntent: null,
   }
+}
+
+function normalizeDisplacedIntent(
+  intent: unknown,
+  activePanelId: string | null
+): DisplacedLayoutIntent | null {
+  if (!intent || typeof intent !== "object") return null
+  const candidate = intent as Partial<DisplacedLayoutIntent>
+  const id = (value: unknown) => (typeof value === "string" && value.length > 0 ? value : null)
+  // A displaced front panel that is in front again has been restored already.
+  const displacedActive = id(candidate.activePanelId)
+  const active = displacedActive === activePanelId ? null : displacedActive
+  const split = id(candidate.splitPanelId)
+  if (!active && !split) return null
+  return {
+    activePanelId: active,
+    splitPanelId: split,
+    userPinned: active ? candidate.userPinned === true : false,
+    substitutePanelId: active ? id(candidate.substitutePanelId) : null,
+  }
+}
+
+function sameDisplacedIntent(
+  left: DisplacedLayoutIntent | null,
+  right: DisplacedLayoutIntent | null
+): boolean {
+  if (left === right) return true
+  if (!left || !right) return false
+  return (
+    left.activePanelId === right.activePanelId &&
+    left.splitPanelId === right.splitPanelId &&
+    left.userPinned === right.userPinned &&
+    left.substitutePanelId === right.substitutePanelId
+  )
 }
 
 function clampWidth(width: number): number {
@@ -256,6 +381,7 @@ function normalizeLayout(
         ? layout.splitPanelId
         : null,
     splitRatio: normalizeSplitRatio(layout?.splitRatio),
+    displacedIntent: normalizeDisplacedIntent(layout?.displacedIntent, activePanelId),
   }
 }
 
@@ -376,9 +502,37 @@ function stateCreator(
         // could never be observed. `preferredMode` is a preference, not an
         // instruction; an explicit `setMode("narrow")` still closes the split.
         const keepSplitMode = layout.splitPanelId !== null && preferredMode === "narrow"
+        // Focus is a takeover the user entered and leaves on purpose (its own
+        // button, Escape). A panel's preferred width is not a way out of it:
+        // switching tabs, re-selecting the tab in front, or a reveal from
+        // outside used to drop the whole takeover back to the panel's
+        // narrow/wide preference. Only a reveal that asks for focus itself
+        // still writes the mode.
+        const keepFocusMode = layout.mode === "focus" && preferredMode !== "focus"
+        const changesArrangement = layout.activePanelId !== panelId
+        // A user's own navigation is a newer choice than the arrangement an
+        // outage displaced, so it drops the remembered one. An automatic reveal
+        // only does when nothing was pinned: under a pin it would have been
+        // queued, and the restore queues it then (see `reconcilePanels`).
+        const explicit = force || userPinned
+        const displacedIntent = !changesArrangement
+          ? (layout.displacedIntent ?? null)
+          : explicit
+            ? null
+            : layout.displacedIntent?.userPinned
+              ? (layout.displacedIntent ?? null)
+              : layout.displacedIntent?.splitPanelId
+                ? {
+                    ...layout.displacedIntent,
+                    activePanelId: null,
+                    userPinned: false,
+                    substitutePanelId: null,
+                  }
+                : null
         return {
           ...layout,
-          mode: keepSplitMode ? layout.mode : preferredMode,
+          displacedIntent,
+          mode: keepSplitMode || keepFocusMode ? layout.mode : preferredMode,
           // Restoring the width here — rather than in the renderer — is what
           // makes every route free. `preferredMode` still decides
           // narrow-vs-wide; this only decides how many pixels "narrow" means
@@ -416,6 +570,8 @@ function stateCreator(
               : layout.activePanelId
           return {
             ...layout,
+            // Closing a tab is the user arranging the workbench themselves.
+            displacedIntent: null,
             activatedPanelIds: remaining,
             pendingPanelIds: layout.pendingPanelIds.filter((id) => id !== panelId),
             activePanelId: nextPanelId,
@@ -440,34 +596,88 @@ function stateCreator(
         const availableUnchanged = sameIds(state.availablePanelIds[scopeKey], availablePanelIds)
         const existingLayout = state.layouts[scopeKey]
         const available = new Set(availablePanelIds)
+        // Two layers: the arrangement the user asked for (`intended*`, which an
+        // earlier outage may have parked in `displacedIntent`), and what can be
+        // drawn from it now. Only the second is written over the live fields;
+        // whatever of the first cannot be drawn is kept aside, not forgotten.
         const computeNext = (layout: ContextWorkbenchLayout) => {
+          const displaced = layout.displacedIntent
+          const intendedActive = displaced?.activePanelId ?? layout.activePanelId
+          const intendedSplit = displaced?.splitPanelId ?? layout.splitPanelId
+          const intendedPinned = displaced?.activePanelId ? displaced.userPinned : layout.userPinned
           const activePanelId =
-            layout.activePanelId && available.has(layout.activePanelId)
-              ? layout.activePanelId
-              : fallbackPanelId && available.has(fallbackPanelId)
-                ? fallbackPanelId
-                : (availablePanelIds[0] ?? null)
+            intendedActive && available.has(intendedActive)
+              ? intendedActive
+              : layout.activePanelId && available.has(layout.activePanelId)
+                ? layout.activePanelId
+                : fallbackPanelId && available.has(fallbackPanelId)
+                  ? fallbackPanelId
+                  : (availablePanelIds[0] ?? null)
           const activeChanged = activePanelId !== layout.activePanelId
-          const pendingPanelIds = layout.pendingPanelIds.filter(
-            (panelId) => available.has(panelId) && panelId !== activePanelId
-          )
+          const restoringActive =
+            displaced?.activePanelId != null && activePanelId === displaced.activePanelId
+          // What an automatic reveal put in front during the outage. With the
+          // pin back it would have been queued, so it is queued now.
+          const revealedMeanwhile =
+            restoringActive &&
+            intendedPinned &&
+            layout.activePanelId !== null &&
+            layout.activePanelId !== displaced?.substitutePanelId &&
+            layout.activePanelId !== activePanelId &&
+            available.has(layout.activePanelId)
+              ? layout.activePanelId
+              : null
+          const pendingPanelIds = [
+            ...layout.pendingPanelIds,
+            ...(revealedMeanwhile && !layout.pendingPanelIds.includes(revealedMeanwhile)
+              ? [revealedMeanwhile]
+              : []),
+          ].filter((panelId) => available.has(panelId) && panelId !== activePanelId)
+          // Narrow has no room for a second pane; a split cannot come back into it.
           const splitPanelId =
-            layout.splitPanelId &&
-            available.has(layout.splitPanelId) &&
-            layout.splitPanelId !== activePanelId
-              ? layout.splitPanelId
+            intendedSplit &&
+            available.has(intendedSplit) &&
+            intendedSplit !== activePanelId &&
+            layout.mode !== "narrow"
+              ? intendedSplit
               : null
           const width =
             activeChanged && activePanelId
               ? (layout.panelWidths[activePanelId] ?? layout.width)
               : layout.width
-          const userPinned = activeChanged ? false : layout.userPinned
+          const userPinned = restoringActive
+            ? intendedPinned
+            : activeChanged
+              ? false
+              : layout.userPinned
+          const displacedActive =
+            intendedActive && intendedActive !== activePanelId && !available.has(intendedActive)
+              ? intendedActive
+              : null
+          const displacedSplit =
+            intendedSplit && splitPanelId !== intendedSplit && layout.mode !== "narrow"
+              ? intendedSplit
+              : null
+          const displacedIntent: DisplacedLayoutIntent | null =
+            displacedActive || displacedSplit
+              ? {
+                  activePanelId: displacedActive,
+                  splitPanelId: displacedSplit,
+                  userPinned: displacedActive ? intendedPinned : false,
+                  substitutePanelId: displacedActive
+                    ? activeChanged || !displaced?.activePanelId
+                      ? activePanelId
+                      : (displaced?.substitutePanelId ?? null)
+                    : null,
+                }
+              : null
           return {
             activePanelId,
             pendingPanelIds,
             splitPanelId,
             width,
             userPinned,
+            displacedIntent,
           }
         }
 
@@ -480,7 +690,8 @@ function stateCreator(
             next.width === existingLayout.width &&
             next.userPinned === existingLayout.userPinned &&
             next.splitPanelId === existingLayout.splitPanelId &&
-            sameIds(existingLayout.pendingPanelIds, next.pendingPanelIds)
+            sameIds(existingLayout.pendingPanelIds, next.pendingPanelIds) &&
+            sameDisplacedIntent(existingLayout.displacedIntent ?? null, next.displacedIntent)
           if (layoutUnchanged && availableUnchanged) return state
           if (layoutUnchanged) {
             return {
@@ -556,7 +767,13 @@ function stateCreator(
       }),
     setUserPinned: (scopeKey, userPinned) =>
       set((state) => ({
-        layouts: updateLayout(state.layouts, scopeKey, (layout) => ({ ...layout, userPinned })),
+        // Pinning or unpinning now decides the pin; a remembered one from
+        // before an outage no longer applies.
+        layouts: updateLayout(state.layouts, scopeKey, (layout) => ({
+          ...layout,
+          userPinned,
+          displacedIntent: null,
+        })),
       })),
     activateSplit: (scopeKey, panelId) => {
       const layout = get().layouts[scopeKey]
@@ -572,6 +789,7 @@ function stateCreator(
         layouts: updateLayout(state.layouts, scopeKey, (current) => ({
           ...current,
           splitPanelId: panelId,
+          displacedIntent: null,
           // `|| 50` was wrong in both directions: it rewrote a legitimate 0 and
           // let a hand-written 150 through. Normalizing handles both.
           splitRatio: normalizeSplitRatio(current.splitRatio),
@@ -591,6 +809,7 @@ function stateCreator(
         layouts: updateLayout(state.layouts, scopeKey, (layout) => ({
           ...layout,
           splitPanelId: null,
+          displacedIntent: null,
         })),
       })),
     setSplitRatio: (scopeKey, ratio) =>
@@ -608,6 +827,86 @@ function stateCreator(
         delete layouts[scopeKey]
         return { layouts }
       }),
+    namedLayouts: [],
+    saveNamedLayout: (scopeKey, resourceKind, name) => {
+      const trimmed = name.trim().slice(0, NAMED_WORKBENCH_LAYOUT_NAME_MAX)
+      const layout = get().layouts[scopeKey]
+      if (!trimmed || !layout?.activePanelId) return null
+      const saved: NamedWorkbenchLayout = {
+        id: newNamedLayoutId(),
+        name: trimmed,
+        resourceKind,
+        // `wide` and `focus` save as wide, `narrow` and `collapsed` as narrow —
+        // unless a split is open, which needs room for two panes.
+        mode:
+          layout.mode === "wide" || layout.mode === "focus" || layout.splitPanelId
+            ? "wide"
+            : "narrow",
+        activePanelId: layout.activePanelId,
+        splitPanelId: layout.splitPanelId,
+        splitRatio: layout.splitRatio,
+        savedAt: Date.now(),
+      }
+      set((state) => ({
+        namedLayouts: normalizeNamedLayouts([
+          ...state.namedLayouts.filter(
+            (entry) =>
+              !(
+                entry.resourceKind === resourceKind &&
+                entry.name.toLocaleLowerCase() === trimmed.toLocaleLowerCase()
+              )
+          ),
+          saved,
+        ]),
+      }))
+      return saved
+    },
+    deleteNamedLayout: (id) =>
+      set((state) =>
+        state.namedLayouts.some((entry) => entry.id === id)
+          ? { namedLayouts: state.namedLayouts.filter((entry) => entry.id !== id) }
+          : state
+      ),
+    applyNamedLayout: (scopeKey, id, availablePanelIds) => {
+      const saved = get().namedLayouts.find((entry) => entry.id === id)
+      if (!saved) return { applied: false, missingPanelIds: [] }
+      const available = new Set(availablePanelIds)
+      const missingPanelIds = [saved.activePanelId, saved.splitPanelId].filter(
+        (panelId): panelId is string => panelId !== null && !available.has(panelId)
+      )
+      const current = get().layouts[scopeKey]
+      const frontAvailable = available.has(saved.activePanelId)
+      if (frontAvailable) {
+        reveal(scopeKey, saved.activePanelId, saved.mode, false, true)
+      } else if (!current?.activePanelId) {
+        return { applied: false, missingPanelIds }
+      }
+      // The width is part of the arrangement even when the panel in front
+      // could not be restored.
+      set((state) => ({
+        layouts: updateLayout(state.layouts, scopeKey, (layout) => ({
+          ...layout,
+          mode: saved.mode,
+          displacedIntent: null,
+          splitPanelId: saved.mode === "narrow" ? null : layout.splitPanelId,
+        })),
+      }))
+      const front = get().layouts[scopeKey]?.activePanelId
+      if (
+        saved.splitPanelId &&
+        available.has(saved.splitPanelId) &&
+        saved.splitPanelId !== front &&
+        saved.mode === "wide"
+      ) {
+        get().activateSplit(scopeKey, saved.splitPanelId)
+        get().setSplitRatio(scopeKey, saved.splitRatio)
+      } else {
+        // No second pane in the layout, or one this resource cannot draw: a
+        // different panel left below would not be the layout either.
+        get().closeSplit(scopeKey)
+      }
+      return { applied: true, missingPanelIds }
+    },
     setSessionOverride: (resourceKey, sessionId) =>
       set((state) => {
         const sessionOverrides = { ...state.sessionOverrides }
@@ -616,6 +915,52 @@ function stateCreator(
         return { sessionOverrides }
       }),
   }
+}
+
+let namedLayoutCounter = 0
+function newNamedLayoutId(): string {
+  namedLayoutCounter += 1
+  return `layout-${Date.now().toString(36)}-${namedLayoutCounter.toString(36)}`
+}
+
+/**
+ * Keep the saved layouts well-formed and bounded: drop malformed entries (a
+ * hand-edited or partially written store), and keep the newest
+ * {@link NAMED_WORKBENCH_LAYOUT_LIMIT} per resource kind.
+ */
+export function normalizeNamedLayouts(entries: unknown): NamedWorkbenchLayout[] {
+  if (!Array.isArray(entries)) return []
+  const valid = entries.filter(
+    (entry): entry is NamedWorkbenchLayout =>
+      !!entry &&
+      typeof entry === "object" &&
+      typeof entry.id === "string" &&
+      typeof entry.name === "string" &&
+      entry.name.trim().length > 0 &&
+      typeof entry.resourceKind === "string" &&
+      (entry.mode === "narrow" || entry.mode === "wide") &&
+      typeof entry.activePanelId === "string" &&
+      entry.activePanelId.length > 0 &&
+      (entry.splitPanelId === null || typeof entry.splitPanelId === "string") &&
+      typeof entry.savedAt === "number"
+  )
+  const perKind = new Map<string, number>()
+  const kept: NamedWorkbenchLayout[] = []
+  for (const entry of [...valid].reverse()) {
+    const count = perKind.get(entry.resourceKind) ?? 0
+    if (count >= NAMED_WORKBENCH_LAYOUT_LIMIT) continue
+    perKind.set(entry.resourceKind, count + 1)
+    kept.push({
+      ...entry,
+      name: entry.name.trim().slice(0, NAMED_WORKBENCH_LAYOUT_NAME_MAX),
+      splitPanelId:
+        entry.splitPanelId && entry.splitPanelId !== entry.activePanelId
+          ? entry.splitPanelId
+          : null,
+      splitRatio: normalizeSplitRatio(entry.splitRatio),
+    })
+  }
+  return kept.reverse()
 }
 
 function sameIds(left: readonly string[] | undefined, right: readonly string[]): boolean {
@@ -640,6 +985,7 @@ export const useContextWorkbenchStore = create<ContextWorkbenchState>()(
       layouts: withoutTakeoverModes(state.layouts),
       sessionOverrides: state.sessionOverrides,
       navigationStyle: state.navigationStyle,
+      namedLayouts: state.namedLayouts,
     }),
     merge: (persisted, current) => {
       const persistedState = persisted as Partial<ContextWorkbenchState>
@@ -649,6 +995,7 @@ export const useContextWorkbenchStore = create<ContextWorkbenchState>()(
         navigationStyle: persistedState.navigationStyle === "rail" ? "rail" : "tabs",
         layouts: withoutTakeoverModes(pruneContextWorkbenchLayouts(persistedState.layouts ?? {})),
         sessionOverrides: persistedState.sessionOverrides ?? {},
+        namedLayouts: normalizeNamedLayouts(persistedState.namedLayouts),
       }
     },
   })

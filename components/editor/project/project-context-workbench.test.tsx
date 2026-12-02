@@ -423,3 +423,72 @@ describe("project comment anchor production", () => {
     window.removeEventListener(PROJECT_EDITOR_GOTO_EVENT, goto)
   })
 })
+
+describe("unsent comments across editor changes (A03)", () => {
+  beforeEach(() => {
+    mockAddComment.mockClear()
+    mockComments.splice(0)
+    useContextWorkbenchStore.setState({ layouts: {}, navigationStyle: "rail" })
+  })
+
+  it("keeps the draft when the same file's selection or buffer changes", async () => {
+    const first = { kind: "text" as const, start: 0, end: 5 }
+    const next = { kind: "text" as const, start: 6, end: 11 }
+    const { props, rerender } = renderWorkbench({ selection: first })
+    fireEvent.click(screen.getByRole("button", { name: "projectEditor.workbench.comments" }))
+    const draft = screen.getByRole("textbox", { name: "placeholder" })
+    fireEvent.change(draft, { target: { value: "Unsent review for this file" } })
+
+    await act(async () => rerender(<ProjectContextWorkbench {...props} selection={next} />))
+    expect(screen.getByRole("textbox", { name: "placeholder" })).toBe(draft)
+    expect(draft).toHaveValue("Unsent review for this file")
+
+    await act(async () =>
+      rerender(
+        <ProjectContextWorkbench
+          {...props}
+          selection={next}
+          file={file({ draftContent: "const value = 12", draftVersion: 2 })}
+        />
+      )
+    )
+    expect(screen.getByRole("textbox", { name: "placeholder" })).toHaveValue(
+      "Unsent review for this file"
+    )
+  })
+
+  it("starts a fresh draft for another file", async () => {
+    const { props, rerender } = renderWorkbench()
+    fireEvent.click(screen.getByRole("button", { name: "projectEditor.workbench.comments" }))
+    fireEvent.change(screen.getByRole("textbox", { name: "placeholder" }), {
+      target: { value: "About index.ts" },
+    })
+
+    await act(async () =>
+      rerender(
+        <ProjectContextWorkbench
+          {...props}
+          file={file({ relPath: "src/other.ts", absolutePath: "/repo/src/other.ts" })}
+        />
+      )
+    )
+    expect(screen.getByRole("textbox", { name: "placeholder" })).toHaveValue("")
+  })
+
+  it("keeps the AI panel mounted while the draft changes", async () => {
+    const { props, rerender } = renderWorkbench()
+    fireEvent.click(screen.getByRole("button", { name: "projectEditor.workbench.ai" }))
+    const panel = screen.getByText("resource-chat-panel:const value = 1")
+
+    await act(async () =>
+      rerender(
+        <ProjectContextWorkbench
+          {...props}
+          file={file({ draftContent: "const value = 2", draftVersion: 2 })}
+        />
+      )
+    )
+    // Same element: re-rendered with the new buffer, not remounted.
+    expect(panel).toBeInTheDocument()
+  })
+})

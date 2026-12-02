@@ -1,4 +1,6 @@
 import {
+  getActiveWorkbenchPanels,
+  revealActiveWorkbenchActivity,
   revealActiveWorkbenchPanel,
   isPluginContextPanelVisible,
   setActiveWorkbenchMode,
@@ -3494,5 +3496,208 @@ describe("ContextWorkbench — panels a host keeps without drawing (C06)", () =>
     )
     expect(screen.getByTestId("ephemeral-surface")).toBeInTheDocument()
     expect(mounted).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe("workbench gap audit regressions", () => {
+  const auditPanels: ContextPanelDefinition[] = [
+    {
+      id: "comments",
+      activity: "comments",
+      labelKey: "contextWorkbench.panels.comments",
+      order: 1,
+      appliesTo: () => true,
+      retention: "stateful",
+      renderer: () => <div>Audit Comments</div>,
+    },
+    {
+      id: "ai",
+      activity: "ai",
+      labelKey: "contextWorkbench.panels.ai",
+      order: 2,
+      appliesTo: () => true,
+      retention: "stateful",
+      requiresChatScope: true,
+      renderer: () => <div>Audit Chat Composer</div>,
+    },
+  ]
+  const scopeKey = "audit::canvas:doc-1"
+
+  function auditWorkbench(value: ContextResource = resource) {
+    return (
+      <NextIntlClientProvider locale="en" messages={messages}>
+        <ContextWorkbench workbenchInstanceId="audit" resource={value} panels={auditPanels} />
+      </NextIntlClientProvider>
+    )
+  }
+
+  function openSplit() {
+    act(() => {
+      const state = useContextWorkbenchStore.getState()
+      state.navigatePanel(scopeKey, "comments", "wide")
+      expect(state.activateSplit(scopeKey, "ai")).toBe(true)
+    })
+  }
+
+  beforeEach(() => {
+    useContextWorkbenchStore.setState({
+      layouts: {},
+      availablePanelIds: {},
+      navigationStyle: "rail",
+    })
+    useSettingsStore.setState({ settings: {} as never })
+    mockResourceSession = null
+    mockUseResourceWorkbenchSession.mockClear()
+  })
+
+  it("prepares the resource conversation for a chat opened in the second pane (A07)", () => {
+    render(auditWorkbench())
+    openSplit()
+
+    expect(mockUseResourceWorkbenchSession).toHaveBeenLastCalledWith(resource, true, "audit")
+  })
+
+  it("leaves focus by Escape the way its own button does, keeping the split (A08)", () => {
+    render(auditWorkbench())
+    openSplit()
+
+    fireEvent.click(screen.getByRole("button", { name: "Focus mode" }))
+    expect(useContextWorkbenchStore.getState().layouts[scopeKey]?.mode).toBe("focus")
+    fireEvent.keyDown(window, { key: "Escape" })
+
+    expect(useContextWorkbenchStore.getState().layouts[scopeKey]).toMatchObject({
+      mode: "wide",
+      splitPanelId: "ai",
+    })
+    expect(screen.getByTestId("context-workbench-split-bar")).toBeInTheDocument()
+  })
+
+  it("keeps the palette's panel list across a same-scope resource update (A09)", () => {
+    const view = render(auditWorkbench())
+    expect(getActiveWorkbenchPanels().map((panel) => panel.id)).toEqual(["comments", "ai"])
+
+    view.rerender(auditWorkbench({ ...resource, revision: "2" }))
+
+    expect(getActiveWorkbenchPanels().map((panel) => panel.id)).toEqual(["comments", "ai"])
+    expect(revealActiveWorkbenchActivity("comments")).toBe(true)
+  })
+
+  it("lets a direct activity request through a pin (A10)", () => {
+    render(auditWorkbench())
+    act(() => useContextWorkbenchStore.getState().setUserPinned(scopeKey, true))
+
+    act(() => {
+      expect(revealActiveWorkbenchActivity("ai")).toBe(true)
+    })
+
+    expect(useContextWorkbenchStore.getState().layouts[scopeKey]).toMatchObject({
+      activePanelId: "ai",
+      pendingPanelIds: [],
+    })
+  })
+
+  it("labels the panel in front by the tab that selected it (F3)", () => {
+    useContextWorkbenchStore.setState({ navigationStyle: "tabs" })
+    render(auditWorkbench())
+    act(() => useContextWorkbenchStore.getState().navigatePanel(scopeKey, "ai"))
+
+    const tab = screen.getByRole("tab", { selected: true })
+    const panel = document.getElementById(tab.getAttribute("aria-controls")!)
+    expect(panel).toHaveAttribute("role", "tabpanel")
+    expect(panel).toHaveAttribute("aria-labelledby", tab.id)
+    expect(screen.getByRole("tabpanel", { name: tab.textContent ?? "" })).toBe(panel)
+  })
+
+  it("names an external strip's selected tab and the pane it controls (F3)", () => {
+    function Strip() {
+      const { tabAssociation } = useContextWorkbench()
+      return (
+        <div role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected
+            id={tabAssociation.selectedTabId}
+            aria-controls={tabAssociation.panelId ?? undefined}
+          >
+            External AI
+          </button>
+        </div>
+      )
+    }
+    render(
+      <NextIntlClientProvider locale="en" messages={messages}>
+        <ContextWorkbench
+          workbenchInstanceId="audit"
+          resource={resource}
+          panels={auditPanels}
+          tabStrip="external"
+          headerLeading={<Strip />}
+        />
+      </NextIntlClientProvider>
+    )
+    act(() => useContextWorkbenchStore.getState().navigatePanel(scopeKey, "ai"))
+
+    const tab = screen.getByRole("tab", { name: "External AI" })
+    expect(tab.getAttribute("aria-controls")).toBe("context-workbench-panel-ai")
+    expect(document.getElementById("context-workbench-panel-ai")).toHaveAttribute(
+      "aria-labelledby",
+      tab.id
+    )
+    expect(screen.getByRole("tabpanel", { name: "External AI" })).toBeInTheDocument()
+  })
+
+  it("applies a saved layout from the layout menu and tells the host the width (P3)", () => {
+    const onModeWidthHint = jest.fn()
+    useContextWorkbenchStore.setState({
+      namedLayouts: [
+        {
+          id: "l-review",
+          name: "Review",
+          resourceKind: "canvas-document",
+          mode: "wide",
+          activePanelId: "comments",
+          splitPanelId: "ai",
+          splitRatio: 60,
+          savedAt: 1,
+        },
+        {
+          id: "l-other-host",
+          name: "Elsewhere",
+          resourceKind: "session",
+          mode: "narrow",
+          activePanelId: "sidechat",
+          splitPanelId: null,
+          splitRatio: 50,
+          savedAt: 2,
+        },
+      ],
+    })
+    render(
+      <NextIntlClientProvider locale="en" messages={messages}>
+        <ContextWorkbench
+          workbenchInstanceId="audit"
+          resource={resource}
+          panels={auditPanels}
+          onModeWidthHint={onModeWidthHint}
+        />
+      </NextIntlClientProvider>
+    )
+    act(() => useContextWorkbenchStore.getState().navigatePanel(scopeKey, "ai", "narrow"))
+
+    fireEvent.keyDown(screen.getByTestId("context-workbench-layout-menu"), { key: "Enter" })
+    fireEvent.click(screen.getByTestId("context-workbench-named-layouts-menu"))
+    // Only this host's layouts are offered.
+    expect(screen.queryByTestId("context-workbench-named-layout-l-other-host")).toBeNull()
+    fireEvent.click(screen.getByTestId("context-workbench-named-layout-l-review"))
+
+    expect(useContextWorkbenchStore.getState().layouts[scopeKey]).toMatchObject({
+      mode: "wide",
+      activePanelId: "comments",
+      splitPanelId: "ai",
+      splitRatio: 60,
+    })
+    expect(onModeWidthHint).toHaveBeenCalledWith("wide")
+    useContextWorkbenchStore.setState({ namedLayouts: [] })
   })
 })

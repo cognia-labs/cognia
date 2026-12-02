@@ -81,6 +81,17 @@ export interface ActiveContextHostOptions {
   collapse?: () => void
   isVisible?: () => boolean
   visiblePanelIds?: () => string[]
+  /**
+   * The panels the host resolves right now, published with the registration.
+   *
+   * A registration is torn down and made again whenever the host's resource
+   * changes — a Project selection, a Canvas revision — while the panel set
+   * usually does not, so the separate {@link publishActiveContextPanels} call
+   * (keyed on the set) never re-runs. The teardown deletes the host entry, so
+   * the new one started with no panels and the command palette and activity
+   * shortcuts went blind until something else changed the set.
+   */
+  panels?: ActiveContextPanel[]
 }
 
 const hosts = new Map<string, ActiveContextHost>()
@@ -150,10 +161,7 @@ export function setActiveContextForHost(
     scopeKey,
     resource: cloneResource(resource),
     touchedAt: Date.now(),
-    // Carried over: the panel list is published by a separate effect that may
-    // have run before this one on a resource change, and dropping it here would
-    // blank the palette until the next registry mutation.
-    panels: hosts.get(scopeKey)?.panels ?? [],
+    panels: (options.panels ?? hosts.get(scopeKey)?.panels ?? []).map((panel) => ({ ...panel })),
     ensureVisible: options.ensureVisible,
     collapse: options.collapse,
     isVisible: options.isVisible,
@@ -222,6 +230,12 @@ export function getActiveWorkbenchPanels(): ActiveContextPanel[] {
  * Unlike {@link revealPluginContextPanel} there is no ownership check: the
  * callers are first-party surfaces acting on a direct user request (the command
  * palette, the activity shortcuts), not a contributor reaching across.
+ *
+ * And for the same reason it navigates rather than reveals: a pin protects the
+ * panel in front from *automatic* reveals, and the user picking a panel by name
+ * is the explicit navigation that pin is meant to yield to (the workbench
+ * guide's pinning contract). Routing it through `smartReveal` turned a pinned
+ * workbench's quick switch into a pending dot while reporting success.
  */
 export function revealActiveWorkbenchPanel(panelId: string, mode?: ContextPanelMode): boolean {
   const active = activeHost()
@@ -231,7 +245,7 @@ export function revealActiveWorkbenchPanel(panelId: string, mode?: ContextPanelM
   active.ensureVisible?.()
   useContextWorkbenchStore
     .getState()
-    .smartReveal(active.scopeKey, panel.id, mode ?? panel.preferredMode ?? "narrow")
+    .navigatePanel(active.scopeKey, panel.id, mode ?? panel.preferredMode ?? "narrow")
   return true
 }
 

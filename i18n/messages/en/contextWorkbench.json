@@ -604,5 +604,26 @@
       "errors": "· {count} failed ({pct}%)",
       "other": "Other"
     }
+  },
+  "namedLayouts": {
+    "menu": "Saved layouts",
+    "empty": "No saved layouts yet",
+    "manage": "Save or manage layouts…",
+    "summary": "{front}{split, select, yes { · {below} below} other {}} · {mode, select, wide {Wide} other {Narrow}}",
+    "dialogTitle": "Saved layouts",
+    "dialogDescription": "Save how this workbench is arranged — the view in front, the one below it and the width — and switch back to it from the layout menu in one step. Applying a layout keeps the tabs you have open.",
+    "nameLabel": "Layout name",
+    "namePlaceholder": "For example: Review",
+    "save": "Save",
+    "replace": "Replace",
+    "replaceHint": "Saving replaces the layout named “{name}”.",
+    "savedList": "Saved layouts",
+    "delete": "Delete layout {name}",
+    "done": "Done",
+    "saved": "Saved layout “{name}”",
+    "deleted": "Deleted layout “{name}”",
+    "nothingToSave": "Open a view first, then save the layout.",
+    "partial": "Applied “{name}”, but {panels} isn't available here.",
+    "unavailable": "Couldn't apply “{name}”: {panels} isn't available here."
   }
 }

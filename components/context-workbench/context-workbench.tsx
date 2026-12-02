@@ -9,6 +9,7 @@ import {
   useContext,
   useMemo,
   useEffect,
+  useId,
   useRef,
   useState,
   useSyncExternalStore,
@@ -19,7 +20,9 @@ import {
   type ReactNode,
 } from "react"
 import { useTranslations } from "next-intl"
+import { toast } from "sonner"
 import {
+  BookmarkIcon,
   PlusIcon,
   PanelsTopLeftIcon,
   PanelLeftIcon,
@@ -60,6 +63,7 @@ import {
   DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
@@ -104,6 +108,7 @@ import {
   isSplitEligibleMode,
   useContextWorkbenchStore,
   type ContextWorkbenchLayout,
+  type NamedWorkbenchLayout,
 } from "@/stores/context-workbench/context-workbench-store"
 import { useElementWidthFits } from "@/hooks/use-element-width-fits"
 import { useSettingsStore } from "@/stores/settings/settings-store"
@@ -130,12 +135,21 @@ import { WORKBENCH_RAIL_WIDTH_PX } from "@/types/shell/workbench-rail"
 import { PANEL_SNAP_MAGNET_PX, snapPanelSize } from "@/lib/ui/panel-snap"
 import { ShellLayoutDialog } from "@/components/shell/shell-layout-dialog"
 import { measureWorkbenchHeaderMinimumWidth } from "./header-minimum-width"
+import { NamedLayoutsDialog } from "./named-layouts-dialog"
 
 interface ContextWorkbenchValue {
   workbenchInstanceId: string
   resource: ContextResource
   scopeKey: string
   layout: ContextWorkbenchLayout
+  /**
+   * The DOM ids that tie a host-drawn tab strip (`tabStrip="external"`) to the
+   * pane in front, per the W3C tabs pattern: the strip's selected tab takes
+   * `selectedTabId` and points `aria-controls` at `panelId`, and that pane is
+   * labelled by the tab. The strip lives in the host, so this is the only way
+   * the two halves can name each other.
+   */
+  tabAssociation: { selectedTabId: string; panelId: string | null }
 }
 
 const ContextWorkbenchContext = createContext<ContextWorkbenchValue | null>(null)
@@ -901,24 +915,6 @@ function ContextWorkbenchView({
     collapseRef.current = onCollapse
     bodyHiddenRef.current = bodyHidden
   }, [bodyHidden, onCollapse, onEnsureVisible])
-  useEffect(
-    () =>
-      concealed
-        ? undefined
-        : setActiveContextForHost(scopeKey, resource, {
-            ensureVisible: () => ensureVisibleRef.current?.(),
-            // Only hosts that own a container advertise a collapse; the rest let
-            // `setActiveWorkbenchMode` fall through to the per-scope mode.
-            collapse: onCollapse ? () => collapseRef.current?.() : undefined,
-            isVisible: () => !bodyHiddenRef.current,
-            visiblePanelIds: () => visiblePanelIdsRef.current,
-          }),
-    // `onCollapse` by identity only decides whether the capability exists at
-    // all — the call itself goes through the ref, so an inline arrow does not
-    // churn the registration.
-    [resource, scopeKey, Boolean(onCollapse), concealed] // eslint-disable-line react-hooks/exhaustive-deps
-  )
-
   // Visibility is read through a ref, so a flip has to be announced explicitly.
   // A narrow notify rather than a re-registration: see the note on
   // `notifyActiveContextHostVisibility`.
@@ -993,16 +989,21 @@ function ContextWorkbenchView({
     }
   }, [storedLayout.mode, onExitFocus])
 
+  // Escape leaves the takeover exactly as its own button does (A08). It used
+  // to force narrow, which has no room for a second pane, so dismissing focus
+  // by key threw away a split that the button kept. Read through a ref: the
+  // exit target is derived further down, and only a mode change re-subscribes.
+  const exitFocusRef = useRef<() => void>(() => undefined)
   useEffect(() => {
     if (storedLayout.mode !== "focus") return
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return
       event.preventDefault()
-      setMode(scopeKey, "narrow")
+      exitFocusRef.current()
     }
     window.addEventListener("keydown", handleKeyDown)
     return () => window.removeEventListener("keydown", handleKeyDown)
-  }, [storedLayout.mode, scopeKey, setMode])
+  }, [storedLayout.mode])
 
   const registeredPanels = contextPanelRegistry.resolve(resource)
   const resolvedPanels = useMemo(
@@ -1193,9 +1194,12 @@ function ContextWorkbenchView({
     visiblePanelIdsRef.current = JSON.parse(visiblePanelsKey) as string[]
     notifyActiveContextHostVisibility(scopeKey)
   }, [scopeKey, visiblePanelsKey])
+  // Prepared for whichever pane needs it, not only the one in front: a resource
+  // chat opened straight into the second pane otherwise waited on a session
+  // nothing ever asked for, until it was promoted to the first (A07).
   const resourceSession = useResourceWorkbenchSession(
     resource,
-    Boolean(activePanel?.requiresChatScope),
+    visiblePanels.some((panel) => panel.requiresChatScope),
     workbenchInstanceId
   )
   const resolvedPanelKey = resolvedPanels.map((panel) => panel.id).join("\u0000")
@@ -1205,18 +1209,12 @@ function ContextWorkbenchView({
     reconcilePanels(scopeKey, [...panelIds, ...retained], panelIds[0])
   }, [reconcilePanels, resolvedPanelKey, retainedKey, scopeKey])
 
-  // Publish the resolved set so surfaces outside the workbench can name a panel
-  // — the command palette and the activity shortcuts both need it, and native
-  // panels are declared inline by each host rather than in a registry they could
-  // read. Keyed on the panel ids: activity and label are fixed per id, so a
-  // re-publish is only warranted when the set itself changes — or when the
-  // host comes out of concealment: a concealed host is not registered, its
-  // publish was dropped, and the registration it makes on reveal (the effect
-  // above, which runs first) starts from an empty list.
-  useEffect(() => {
-    if (concealed) return
-    publishActiveContextPanels(
-      scopeKey,
+  // The resolved set as surfaces outside the workbench see it — the command
+  // palette and the activity shortcuts both need to name a panel, and native
+  // panels are declared inline by each host rather than in a registry they
+  // could read. Keyed on the panel ids: activity and label are fixed per id.
+  const publishedPanels = useMemo(
+    () =>
       resolvedPanels.map((panel) => ({
         id: panel.id,
         activity: panel.activity,
@@ -1224,12 +1222,43 @@ function ContextWorkbenchView({
         label: panel.label,
         pluginId: panel.pluginId,
         preferredMode: panel.preferredMode,
-      }))
-    )
+      })),
     // `resolvedPanels` is derived from `resolvedPanelKey`; depending on the
-    // array itself would republish on every render that re-memoises it.
+    // array itself would rebuild this on every render that re-memoises it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resolvedPanelKey, scopeKey, concealed])
+    [resolvedPanelKey]
+  )
+  // Registered keyed on the resource's identity, which changes far more often
+  // than the panel set (a Project selection, a Canvas revision). Each
+  // re-registration tears the host entry down first, so it carries the panels
+  // with it: the publish below only re-runs when the *set* changes, and a
+  // registration that started empty left the palette and the activity
+  // shortcuts with nothing to reach until it did (A09).
+  useEffect(
+    () =>
+      concealed
+        ? undefined
+        : setActiveContextForHost(scopeKey, resource, {
+            ensureVisible: () => ensureVisibleRef.current?.(),
+            // Only hosts that own a container advertise a collapse; the rest let
+            // `setActiveWorkbenchMode` fall through to the per-scope mode.
+            collapse: onCollapse ? () => collapseRef.current?.() : undefined,
+            isVisible: () => !bodyHiddenRef.current,
+            visiblePanelIds: () => visiblePanelIdsRef.current,
+            panels: publishedPanels,
+          }),
+    // `onCollapse` by identity only decides whether the capability exists at
+    // all — the call itself goes through the ref, so an inline arrow does not
+    // churn the registration. `publishedPanels` is read, not depended on: a
+    // set change is the publish effect's to announce, without restamping this
+    // host as the active one.
+    [resource, scopeKey, Boolean(onCollapse), concealed] // eslint-disable-line react-hooks/exhaustive-deps
+  )
+  // A set change on a registered host.
+  useEffect(() => {
+    if (concealed) return
+    publishActiveContextPanels(scopeKey, publishedPanels)
+  }, [publishedPanels, scopeKey, concealed])
 
   const invokePanelLifecycle = useCallback(
     (panel: ContextPanelDefinition, phase: "first" | "restore") => {
@@ -1474,6 +1503,61 @@ function ContextWorkbenchView({
     invokePanelLifecycle(panel, phase)
   }
 
+  // --- Named layouts (audit gap P3) ---
+  const [namedLayoutsOpen, setNamedLayoutsOpen] = useState(false)
+  const allNamedLayouts = useContextWorkbenchStore((state) => state.namedLayouts)
+  const namedLayouts = useMemo(
+    () => allNamedLayouts.filter((entry) => entry.resourceKind === resource.kind),
+    [allNamedLayouts, resource.kind]
+  )
+  const panelLabelById = (panelId: string) => {
+    const panel = resolvedPanels.find((candidate) => candidate.id === panelId)
+    return panel ? getPanelLabel(panel) : panelId
+  }
+  const describeNamedLayout = (entry: NamedWorkbenchLayout) =>
+    t("contextWorkbench.namedLayouts.summary", {
+      front: panelLabelById(entry.activePanelId),
+      below: entry.splitPanelId ? panelLabelById(entry.splitPanelId) : "",
+      split: entry.splitPanelId ? "yes" : "no",
+      mode: entry.mode,
+    })
+  const applyNamedLayout = (entry: NamedWorkbenchLayout) => {
+    touchActiveContextHost(scopeKey)
+    const result = useContextWorkbenchStore.getState().applyNamedLayout(
+      scopeKey,
+      entry.id,
+      resolvedPanels.map((panel) => panel.id)
+    )
+    if (!result.applied) {
+      toast.error(
+        t("contextWorkbench.namedLayouts.unavailable", {
+          name: entry.name,
+          panels: result.missingPanelIds.map(panelLabelById).join(", "),
+        })
+      )
+      return
+    }
+    // The host owns the width; tell it, as the width buttons do.
+    onModeWidthHint?.(entry.mode)
+    if (result.missingPanelIds.length > 0) {
+      toast.warning(
+        t("contextWorkbench.namedLayouts.partial", {
+          name: entry.name,
+          panels: result.missingPanelIds.map(panelLabelById).join(", "),
+        })
+      )
+    }
+  }
+  const saveNamedLayout = (name: string) => {
+    const saved = useContextWorkbenchStore.getState().saveNamedLayout(scopeKey, resource.kind, name)
+    if (!saved) {
+      toast.error(t("contextWorkbench.namedLayouts.nothingToSave"))
+      return false
+    }
+    toast.success(t("contextWorkbench.namedLayouts.saved", { name: saved.name }))
+    return true
+  }
+
   const selectMode = (mode: ContextPanelMode) => {
     setMode(scopeKey, mode)
     onModeWidthHint?.(mode)
@@ -1657,9 +1741,21 @@ function ContextWorkbenchView({
     tabs[nextIndex]?.click()
   }
 
+  // `useId` is unique per mounted workbench, so two surfaces (the chat dock
+  // keeps its session surface mounted behind an artifact's) never share a tab id.
+  const tabDomIdPrefix = `context-workbench-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`
+  const externalSelectedTabId = `${tabDomIdPrefix}-selected-tab`
+  const internalTabId = (panelId: string) => `${tabDomIdPrefix}-tab-${panelId}`
+  const tabAssociation = useMemo(
+    () => ({
+      selectedTabId: externalSelectedTabId,
+      panelId: layout.activePanelId ? `context-workbench-panel-${layout.activePanelId}` : null,
+    }),
+    [externalSelectedTabId, layout.activePanelId]
+  )
   const value = useMemo(
-    () => ({ workbenchInstanceId, resource, scopeKey, layout }),
-    [layout, resource, scopeKey, workbenchInstanceId]
+    () => ({ workbenchInstanceId, resource, scopeKey, layout, tabAssociation }),
+    [layout, resource, scopeKey, tabAssociation, workbenchInstanceId]
   )
 
   // Focus is a takeover rather than a width, so it always wins the highlight —
@@ -1675,6 +1771,9 @@ function ContextWorkbenchView({
   // No `resolvedMode === "focus"` arm: per the invariant `widthMode` above
   // relies on, a host's `resolvedMode` only ever speaks for narrow vs wide.
   const exitFocusMode: ContextPanelMode = layout.splitPanelId ? "wide" : (resolvedMode ?? "narrow")
+  useEffect(() => {
+    exitFocusRef.current = () => selectMode(exitFocusMode)
+  })
   const focusExiting = useFocusExitAnimation(isFocus)
   // The takeover owns the viewport for the entrance, the whole time it is held,
   // and now the exit too.
@@ -1732,6 +1831,13 @@ function ContextWorkbenchView({
       return leftLead - rightLead
     })
   }
+  /** Whether this header draws a tab element for `panelId` (see the two tab rows below). */
+  const panelHasTab = (panelId: string) =>
+    useTabs
+      ? !externalTabs && openPanels.some((panel) => panel.id === panelId)
+      : activeGroup.length > 1 &&
+        !headerLeading &&
+        activeGroup.some((panel) => panel.id === panelId)
   const dismissPanel = (panel: ContextPanelDefinition) => {
     if (openPanels.length <= 1) {
       handleCollapse()
@@ -1823,6 +1929,7 @@ function ContextWorkbenchView({
                     aria-pressed={
                       splitActive ? selected || secondaryPanelId === panel.id : undefined
                     }
+                    id={internalTabId(panel.id)}
                     aria-controls={`context-workbench-panel-${panel.id}`}
                     data-workbench-group-tab
                     className="flex min-w-0 items-center gap-1.5 py-2 pl-2 text-xs outline-offset-[-2px]"
@@ -1993,6 +2100,7 @@ function ContextWorkbenchView({
                   ? layout.activePanelId === panel.id || secondaryPanelId === panel.id
                   : undefined
               }
+              id={internalTabId(panel.id)}
               aria-controls={`context-workbench-panel-${panel.id}`}
               className={cn(
                 "min-w-0 overflow-hidden",
@@ -2167,6 +2275,41 @@ function ContextWorkbenchView({
                     {t("contextWorkbench.actions.splitNeedsWide")}
                   </DropdownMenuItem>
                 )}
+                <DropdownMenuSub>
+                  <DropdownMenuSubTrigger data-testid="context-workbench-named-layouts-menu">
+                    <BookmarkIcon className="size-4" />
+                    {t("contextWorkbench.namedLayouts.menu")}
+                  </DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent aria-label={t("contextWorkbench.namedLayouts.menu")}>
+                    {namedLayouts.length > 0 ? (
+                      namedLayouts.map((entry) => (
+                        <DropdownMenuItem
+                          key={entry.id}
+                          data-testid={`context-workbench-named-layout-${entry.id}`}
+                          onSelect={() => applyNamedLayout(entry)}
+                        >
+                          <span className="flex min-w-0 flex-col">
+                            <span className="truncate">{entry.name}</span>
+                            <span className="truncate text-xs text-muted-foreground">
+                              {describeNamedLayout(entry)}
+                            </span>
+                          </span>
+                        </DropdownMenuItem>
+                      ))
+                    ) : (
+                      <DropdownMenuItem disabled onSelect={(event) => event.preventDefault()}>
+                        {t("contextWorkbench.namedLayouts.empty")}
+                      </DropdownMenuItem>
+                    )}
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      data-testid="context-workbench-named-layouts-manage"
+                      onSelect={() => setNamedLayoutsOpen(true)}
+                    >
+                      {t("contextWorkbench.namedLayouts.manage")}
+                    </DropdownMenuItem>
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
                 {onResetLayout ? (
                   <DropdownMenuItem
                     data-testid="context-workbench-reset-layout"
@@ -2560,12 +2703,24 @@ function ContextWorkbenchView({
                     // the primary has no visible title of its own and takes a
                     // label directly.
                     role={splitActive ? "region" : "tabpanel"}
+                    // Single pane: labelled by the tab that selected it — the
+                    // host's own strip (`tabStrip="external"`) or this header's
+                    // tab — with the panel's name as the fallback when no tab
+                    // element names it (a rail with no group tabs).
                     aria-labelledby={
-                      splitActive && isSecondary
-                        ? `context-workbench-split-title-${panel.id}`
-                        : undefined
+                      splitActive
+                        ? isSecondary
+                          ? `context-workbench-split-title-${panel.id}`
+                          : undefined
+                        : isPrimary
+                          ? externalTabs
+                            ? externalSelectedTabId
+                            : panelHasTab(panel.id)
+                              ? internalTabId(panel.id)
+                              : undefined
+                          : undefined
                     }
-                    aria-label={splitActive && isPrimary ? getPanelLabel(panel) : undefined}
+                    aria-label={isPrimary ? getPanelLabel(panel) : undefined}
                     className={cn(
                       "h-full",
                       !active && "pointer-events-none",
@@ -2700,6 +2855,19 @@ function ContextWorkbenchView({
         onOpenChange={setCustomizeRailOpen}
         surface="workbench"
       />
+      {namedLayoutsOpen ? (
+        <NamedLayoutsDialog
+          open
+          onOpenChange={setNamedLayoutsOpen}
+          layouts={namedLayouts}
+          onSave={saveNamedLayout}
+          onDelete={(entry) => {
+            useContextWorkbenchStore.getState().deleteNamedLayout(entry.id)
+            toast.success(t("contextWorkbench.namedLayouts.deleted", { name: entry.name }))
+          }}
+          describe={describeNamedLayout}
+        />
+      ) : null}
     </ContextWorkbenchContext.Provider>
   )
 }

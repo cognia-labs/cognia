@@ -604,5 +604,26 @@
       "errors": "· {count} 次失败（{pct}%）",
       "other": "其他"
     }
+  },
+  "namedLayouts": {
+    "menu": "已保存的布局",
+    "empty": "还没有保存的布局",
+    "manage": "保存或管理布局…",
+    "summary": "{front}{split, select, yes { · 下方：{below}} other {}} · {mode, select, wide {宽} other {窄}}",
+    "dialogTitle": "已保存的布局",
+    "dialogDescription": "保存工作台当前的安排：前台视图、下方视图和宽度，之后可在布局菜单中一步切换回来。应用布局会保留已打开的标签。",
+    "nameLabel": "布局名称",
+    "namePlaceholder": "例如：审阅",
+    "save": "保存",
+    "replace": "替换",
+    "replaceHint": "保存后将替换名为“{name}”的布局。",
+    "savedList": "已保存的布局",
+    "delete": "删除布局 {name}",
+    "done": "完成",
+    "saved": "已保存布局“{name}”",
+    "deleted": "已删除布局“{name}”",
+    "nothingToSave": "请先打开一个视图，再保存布局。",
+    "partial": "已应用“{name}”，但此处无法使用 {panels}。",
+    "unavailable": "无法应用“{name}”：此处无法使用 {panels}。"
   }
 }

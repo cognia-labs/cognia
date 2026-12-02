@@ -42,6 +42,11 @@ import {
 import { useContextWorkbenchStore } from "@/stores/context-workbench/context-workbench-store"
 import { useContextWorkbenchInstanceId } from "@/hooks/context-workbench/use-context-workbench-instance-id"
 import {
+  usePanelInput,
+  usePanelInputs,
+  type PanelInputs,
+} from "@/hooks/context-workbench/use-panel-inputs"
+import {
   isProjectFilePreviewable,
   resolveContextCapabilities,
 } from "@/lib/context-workbench/capabilities"
@@ -290,7 +295,6 @@ function ProjectContextWorkbenchHost({
   selection?: TextSelectionCoordinates
 }) {
   const workbenchInstanceId = useContextWorkbenchInstanceId(`project:${scopeKey}`)
-  const t = useTranslations("projectEditor.workbench")
   const relPath = file?.relPath ?? ""
   const dirty = file ? file.draftContent !== file.savedContent : false
   const hash = contentToken(file?.draftContent)
@@ -403,92 +407,65 @@ function ProjectContextWorkbenchHost({
     [projectViews]
   )
 
-  const filePanels = useMemo<ContextPanelDefinition[]>(() => {
-    if (!file) {
-      const noFile = () => <NoFilePanel message={t("noFile")} />
-      return Object.values(FILE_PANELS).map((panel) => ({
-        ...panel,
-        appliesTo: appliesToProjectFile,
-        renderer: noFile,
-      }))
-    }
-    return [
+  // The file panels' renderers are created once and read the open file, its
+  // selection and its state through this store. Built as closures over those
+  // facts instead, every keystroke and every selection change handed the
+  // workbench a new component type per panel, and React remounted it: an
+  // unsent comment vanished when the user selected another range of the same
+  // file, and the AI panel restarted on each edit (A03).
+  const fileInputs = usePanelInputs<ProjectFilePanelInputs>({
+    file,
+    selection,
+    resourceKey,
+    scopeKey,
+    rootPath,
+    dirty,
+    hash,
+  })
+  const fileRenderers = useMemo(
+    () => ({
+      ai: () => <ProjectFileAiRenderer inputs={fileInputs} />,
+      comments: () => <ProjectFileCommentsRenderer inputs={fileInputs} />,
+      inspect: () => <ProjectFileInspectRenderer inputs={fileInputs} />,
+      outline: () => <ProjectFileOutlineRenderer inputs={fileInputs} />,
+      review: () => <ProjectFileReviewRenderer inputs={fileInputs} />,
+    }),
+    [fileInputs]
+  )
+  const filePanels = useMemo<ContextPanelDefinition[]>(
+    () => [
       {
         ...FILE_PANELS.ai,
         appliesTo: appliesToProjectFile,
-        requiresChatScope: true,
-        renderer: () => (
-          <ResourceWorkbenchChatPanel getResourceContext={() => file.draftContent ?? ""} />
-        ),
+        requiresChatScope: hasFile,
+        renderer: fileRenderers.ai,
       },
       {
         ...FILE_PANELS.comments,
         appliesTo: appliesToProjectFile,
-        getBadge: () => unresolvedCommentCount,
-        renderer: () => (
-          <ProjectFileCommentsPanel
-            resourceKey={resourceKey}
-            scopeKey={scopeKey}
-            file={file}
-            selection={selection}
-          />
-        ),
+        getBadge: hasFile ? () => unresolvedCommentCount : undefined,
+        renderer: fileRenderers.comments,
       },
       {
         ...FILE_PANELS.inspect,
         appliesTo: appliesToProjectFile,
-        renderer: () => (
-          <div className="workbench-scroll h-full overflow-auto">
-            <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-2 p-4 text-xs">
-              <dt className="text-muted-foreground">{t("path")}</dt>
-              <dd className="break-all">{file.relPath}</dd>
-              <dt className="text-muted-foreground">{t("language")}</dt>
-              <dd>{file.language}</dd>
-              <dt className="text-muted-foreground">{t("state")}</dt>
-              <dd>{dirty ? t("dirty") : t("saved")}</dd>
-              <dt className="text-muted-foreground">{t("contentHash")}</dt>
-              <dd className="font-mono">{hash}</dd>
-            </dl>
-            <ProjectResourceSessionRelinker
-              resourceKey={resourceKey}
-              projectId={scopeKey}
-              rootId={rootPath}
-              relPath={file.relPath}
-            />
-          </div>
-        ),
+        renderer: fileRenderers.inspect,
       },
       {
         ...FILE_PANELS.outline,
         appliesTo: appliesToProjectFile,
-        renderer: () => (
-          <ProjectFileOutlinePanel
-            relPath={file.relPath}
-            language={file.language}
-            content={file.draftContent ?? ""}
-          />
-        ),
+        renderer: fileRenderers.outline,
       },
       {
         ...FILE_PANELS["proposal-review"],
         appliesTo: appliesToProjectFile,
         preferredMode: "wide",
-        getBadge: () => (proposal ? 1 : 0),
-        renderer: () => <ProjectFileReviewPanel resourceKey={resourceKey} />,
+        getBadge: hasFile ? () => (proposal ? 1 : 0) : undefined,
+        renderer: fileRenderers.review,
       },
-    ]
-  }, [
-    dirty,
-    file,
-    hash,
-    proposal,
-    resourceKey,
-    rootPath,
-    scopeKey,
-    selection,
-    t,
-    unresolvedCommentCount,
-  ])
+    ],
+    [fileRenderers, hasFile, proposal, unresolvedCommentCount]
+  )
   const panels = useMemo(() => [...projectPanels, ...filePanels], [filePanels, projectPanels])
 
   // With no file open the resource is the project root (`relPath: ""`); the
@@ -538,6 +515,104 @@ function ProjectContextWorkbenchHost({
       className="w-full border-l-0"
     />
   )
+}
+
+/** What the file panels read; see `fileInputs` in `ProjectContextWorkbenchHost`. */
+interface ProjectFilePanelInputs {
+  file: OpenFile | null
+  selection: TextSelectionCoordinates | undefined
+  resourceKey: string
+  scopeKey: string
+  rootPath: string
+  dirty: boolean
+  hash: string
+}
+
+type ProjectFileRendererProps = { inputs: PanelInputs<ProjectFilePanelInputs> }
+
+/** The file panels' shared body when there is no file to act on. */
+function ProjectNoFile() {
+  const t = useTranslations("projectEditor.workbench")
+  return <NoFilePanel message={t("noFile")} />
+}
+
+function ProjectFileAiRenderer({ inputs }: ProjectFileRendererProps) {
+  const hasFile = usePanelInput(inputs, (input) => input.file !== null)
+  const getResourceContext = useCallback(() => inputs.getState().file?.draftContent ?? "", [inputs])
+  return hasFile ? (
+    <ResourceWorkbenchChatPanel getResourceContext={getResourceContext} />
+  ) : (
+    <ProjectNoFile />
+  )
+}
+
+function ProjectFileCommentsRenderer({ inputs }: ProjectFileRendererProps) {
+  const file = usePanelInput(inputs, (input) => input.file)
+  const selection = usePanelInput(inputs, (input) => input.selection)
+  const resourceKey = usePanelInput(inputs, (input) => input.resourceKey)
+  const scopeKey = usePanelInput(inputs, (input) => input.scopeKey)
+  if (!file) return <ProjectNoFile />
+  // Keyed by the resource: a draft written about one file must not be
+  // submitted against the next one, while a new selection in the same file
+  // keeps it.
+  return (
+    <ProjectFileCommentsPanel
+      key={resourceKey}
+      resourceKey={resourceKey}
+      scopeKey={scopeKey}
+      file={file}
+      selection={selection}
+    />
+  )
+}
+
+function ProjectFileInspectRenderer({ inputs }: ProjectFileRendererProps) {
+  const t = useTranslations("projectEditor.workbench")
+  const file = usePanelInput(inputs, (input) => input.file)
+  const dirty = usePanelInput(inputs, (input) => input.dirty)
+  const hash = usePanelInput(inputs, (input) => input.hash)
+  const resourceKey = usePanelInput(inputs, (input) => input.resourceKey)
+  const scopeKey = usePanelInput(inputs, (input) => input.scopeKey)
+  const rootPath = usePanelInput(inputs, (input) => input.rootPath)
+  if (!file) return <ProjectNoFile />
+  return (
+    <div className="workbench-scroll h-full overflow-auto">
+      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-2 p-4 text-xs">
+        <dt className="text-muted-foreground">{t("path")}</dt>
+        <dd className="break-all">{file.relPath}</dd>
+        <dt className="text-muted-foreground">{t("language")}</dt>
+        <dd>{file.language}</dd>
+        <dt className="text-muted-foreground">{t("state")}</dt>
+        <dd>{dirty ? t("dirty") : t("saved")}</dd>
+        <dt className="text-muted-foreground">{t("contentHash")}</dt>
+        <dd className="font-mono">{hash}</dd>
+      </dl>
+      <ProjectResourceSessionRelinker
+        resourceKey={resourceKey}
+        projectId={scopeKey}
+        rootId={rootPath}
+        relPath={file.relPath}
+      />
+    </div>
+  )
+}
+
+function ProjectFileOutlineRenderer({ inputs }: ProjectFileRendererProps) {
+  const file = usePanelInput(inputs, (input) => input.file)
+  if (!file) return <ProjectNoFile />
+  return (
+    <ProjectFileOutlinePanel
+      relPath={file.relPath}
+      language={file.language}
+      content={file.draftContent ?? ""}
+    />
+  )
+}
+
+function ProjectFileReviewRenderer({ inputs }: ProjectFileRendererProps) {
+  const hasFile = usePanelInput(inputs, (input) => input.file !== null)
+  const resourceKey = usePanelInput(inputs, (input) => input.resourceKey)
+  return hasFile ? <ProjectFileReviewPanel resourceKey={resourceKey} /> : <ProjectNoFile />
 }
 
 /** Owns asynchronous hashes without delaying the editor or the Canvas path. */
