@@ -73,13 +73,16 @@ export function downloadRunsJson(runs: readonly WorkflowRunRow[], workflowName: 
   )
 }
 
-export type RunExportCompleteness = "complete" | "partial" | "truncated" | "offline-snapshot"
+export type RunExportCompleteness =
+  "complete" | "partial" | "truncated" | "offline-snapshot" | "pruned"
 
 export interface RunExportMetadata {
   completeness: RunExportCompleteness
   source: "local" | "host" | "local-cache"
   exportedEventCount: number
   totalEventCount?: number
+  prunedAt?: number
+  prunedEventCount?: number
 }
 
 /**

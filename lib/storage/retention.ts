@@ -29,6 +29,7 @@ import { pruneTombstones } from "@/lib/db/tombstones"
 import { getSettings, DEFAULTS } from "@/lib/db/settings"
 import { centralRetentionExecutorIds, policyForTable } from "@/lib/data-governance/table-catalog"
 import { pruneExpiredWorkflowAppData } from "@/lib/workflow/apps/retention-service"
+import { pruneWorkflowRunHistoryTiered } from "@/lib/workflow/runs/run-retention"
 import { pruneOnlineEvalData } from "@/lib/db/eval-online"
 import { pruneMemoryGovernanceData } from "@/lib/db/memory-governance"
 import { pruneRetrievalControlData } from "@/lib/db/retrieval-control"
@@ -358,15 +359,10 @@ export async function pruneRuntimeEventTables(now: number = Date.now()): Promise
     .below(cutoffFor("executionRunEvents", 60))
     .delete()
 
-  // 2. workflowRunEvents (pruned via completed parent workflowRuns `completedAt` index)
-  const completedWorkflowRunIds = (await db.workflowRuns
-    .where("completedAt")
-    .below(cutoffFor("workflowRunEvents", 60))
-    .primaryKeys()) as string[]
-  for (let i = 0; i < completedWorkflowRunIds.length; i += RUNTIME_EVENTS_CHUNK) {
-    const chunk = completedWorkflowRunIds.slice(i, i + RUNTIME_EVENTS_CHUNK)
-    removed += await db.workflowRunEvents.where("runId").anyOf(chunk).delete()
-  }
+  // 2. workflowRunEvents (tiered per-outcome retention, Gap 4: spares active
+  //    runs and pending waitpoints, stamps `prunedAt` on preserved summaries)
+  const tieredWorkflowPrune = await pruneWorkflowRunHistoryTiered(now)
+  removed += tieredWorkflowPrune.removedEvents
 
   // 3. agentTeamTrajectory (indexed `createdAt`)
   removed += await db.agentTeamTrajectory

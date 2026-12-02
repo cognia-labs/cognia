@@ -33,6 +33,7 @@
       "loadMore": "加载更多事件",
       "offlineSnapshot": "当前显示本地缓存快照——桌面端不可达，步骤日志可能不完整。",
       "partialLoading": "正在从主机分页加载步骤日志…现在导出将只包含部分日志。",
+      "pruned": "详细步骤日志（{count} 条事件）已于 {date} 按留存策略裁剪，运行摘要已保留。",
       "truncated": "当前显示前 {shown} / {total} 条步骤事件。",
       "truncatedHost": "当前显示前 {shown} 条步骤事件，主机上仍有更多日志。"
     },
@@ -49,6 +50,14 @@
       "trigger": "触发源 {value}",
       "version": "版本 {value}"
     },
+    "receipt": {
+      "cancelQueued": "取消排队",
+      "host": "执行主机：{host}",
+      "queuedCancelled": "已从队列移除",
+      "state": "受理回执：{state}",
+      "version": "版本：{version}"
+    },
+    "reproduceInEditor": "在编辑器中复现",
     "rerun": "重跑",
     "rerunFromStep": "从此步重跑",
     "rerunFromStepHint": "在时间线中选择一个步骤以从该步重跑",
@@ -143,10 +152,14 @@
     "rerunning": "重新运行中…",
     "row": {
       "actions": "运行 {id} 操作",
+      "cancelQueued": "取消排队",
       "delete": "删除",
       "deleteDescription": "这将永久删除该运行记录及其步骤日志，且无法撤销。",
       "deleteTitle": "删除此运行？",
       "open": "打开",
+      "prunedBadge": "已裁剪",
+      "queuedBadge": "排队中",
+      "queuedCancelled": "已从队列移除",
       "rerun": "重新运行"
     },
     "search": {
@@ -180,6 +193,21 @@
     "searchPlaceholder": "搜索日志…",
     "stackToggleHide": "隐藏调用栈",
     "stackToggleShow": "显示调用栈"
+  },
+  "repro": {
+    "autoRedactToggle": "自动脱敏敏感字段",
+    "cancel": "取消",
+    "confirmRedaction": "我已核对以下载荷并确认敏感字段已脱敏，可安全用于草稿隔离试跑。",
+    "description": "从运行 {runId}（{version}）选取触发输入和已完成步骤输出，带入编辑器 Pin 隔离试跑。",
+    "draftDiffNotice": "当前草稿与该运行快照存在差异：新增 {added}、修改 {modified}、移除 {removed} 个节点。",
+    "draftVersion": "草稿",
+    "empty": "该运行没有可选取的触发输入或已完成步骤输出。",
+    "fieldRedactedBadge": "已脱敏 {count} 处",
+    "openInEditor": "带入编辑器（{count}）",
+    "redactedSummary": "已自动脱敏 {count} 处敏感字段",
+    "roleStep": "步骤",
+    "roleTrigger": "触发器",
+    "title": "在编辑器中隔离复现"
   },
   "runToast": {
     "failed": "工作流「{name}」运行失败",

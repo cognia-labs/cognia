@@ -39,6 +39,7 @@ import { resumeAdmittedRun } from "./execution-authority"
 import { ackRunCompleted, hasNativeWorkflowPlane, reloadInFlightRuns } from "./tauri-bridge"
 import { getExecutorId } from "./run-lease"
 import { isRunLive } from "./run-cancel-registry"
+import { drainWorkflowRunQueue, isQueuedWorkflowRun } from "./run-queue"
 import type {
   InFlightRunRow,
   RunStatus,
@@ -186,6 +187,7 @@ export async function resumeInFlightRuns(options: ResumeOptions = {}): Promise<R
   const db = getDb()
 
   const replays: Promise<RunStatus>[] = []
+  const queuedWorkflowIds = new Set<string>()
   const result: Omit<ResumeResult, "settled"> = {
     attempted: candidates.size,
     started: 0,
@@ -216,6 +218,13 @@ export async function resumeInFlightRuns(options: ResumeOptions = {}): Promise<R
       result.skipped += 1
       continue
     }
+    if (isQueuedWorkflowRun(row)) {
+      // Queued runs must wait for FIFO slot promotion so concurrency limits
+      // remain enforced across restarts (Gap 3).
+      queuedWorkflowIds.add(row.workflowId)
+      result.deferred += 1
+      continue
+    }
     if (isRunLive(runId)) {
       // Already driven by this process (admitted while the scan ran).
       result.skipped += 1
@@ -228,6 +237,10 @@ export async function resumeInFlightRuns(options: ResumeOptions = {}): Promise<R
     }
     result.started += 1
     replays.push(replay(row))
+  }
+
+  for (const workflowId of queuedWorkflowIds) {
+    void drainWorkflowRunQueue(workflowId).catch(() => undefined)
   }
 
   return { ...result, settled: settle(replays) }

@@ -1,5 +1,5 @@
 import { getDb } from "@/lib/db/schema"
-import type { RunStatus } from "@/types/workflow/visual"
+import type { RunStatus, WorkflowOverflowPolicy } from "@/types/workflow/visual"
 
 /** Non-terminal statuses that still hold concurrency capacity and recovery state. */
 export const ACTIVE_WORKFLOW_RUN_STATUSES: readonly RunStatus[] = [
@@ -9,7 +9,11 @@ export const ACTIVE_WORKFLOW_RUN_STATUSES: readonly RunStatus[] = [
   "paused",
 ]
 
+const SLOT_ONLY_STATUSES: readonly RunStatus[] = ["running", "waiting", "paused"]
+
 const ACTIVE_WORKFLOW_RUN_STATUS_SET: ReadonlySet<string> = new Set(ACTIVE_WORKFLOW_RUN_STATUSES)
+
+export const DEFAULT_MAX_QUEUE_DEPTH = 20
 
 export function isActiveWorkflowRunStatus(status: RunStatus | string): boolean {
   return ACTIVE_WORKFLOW_RUN_STATUS_SET.has(status)
@@ -29,6 +33,79 @@ export class WorkflowRunCapacityError extends Error {
   }
 }
 
+export class WorkflowRunQueueFullError extends Error {
+  readonly code = "workflow_queue_full"
+
+  constructor(
+    readonly workflowId: string,
+    readonly limit: number,
+    readonly maxQueueDepth: number
+  ) {
+    super(
+      `Workflow ${workflowId} concurrency limit (${limit}) and queue depth (${maxQueueDepth}) are full.`
+    )
+    this.name = "WorkflowRunQueueFullError"
+  }
+}
+
+export type WorkflowCapacityDecision =
+  | { outcome: "admit"; active: number; queued: number }
+  | { outcome: "queue"; active: number; queued: number; queuePosition: number }
+
+/**
+ * Count slot-holding active runs and queued pending runs for one workflow via
+ * the `[workflowId+status]` compound index (R02-07). Finished history rows are
+ * never read.
+ */
+export async function countWorkflowRunCapacity(
+  workflowId: string
+): Promise<{ active: number; queued: number }> {
+  const table = getDb().workflowRuns
+  const [slotCounts, pendingRows] = await Promise.all([
+    Promise.all(
+      SLOT_ONLY_STATUSES.map((status) =>
+        table.where("[workflowId+status]").equals([workflowId, status]).count()
+      )
+    ),
+    table.where("[workflowId+status]").equals([workflowId, "pending"]).toArray(),
+  ])
+  let activePending = 0
+  let queued = 0
+  for (const row of pendingRows) {
+    if (row.queuedAt !== undefined) queued += 1
+    else activePending += 1
+  }
+  const active = slotCounts.reduce((sum, count) => sum + count, 0) + activePending
+  return { active, queued }
+}
+
+/**
+ * Evaluate admission capacity inside the caller's `workflowRuns` write
+ * transaction, honoring per-workflow overflow policy (`reject` vs `queue`).
+ */
+export async function evaluateWorkflowCapacity(
+  workflowId: string,
+  limit: number,
+  overflow?: WorkflowOverflowPolicy
+): Promise<WorkflowCapacityDecision> {
+  const { active, queued } = await countWorkflowRunCapacity(workflowId)
+  const cap = Math.max(1, limit)
+  if (active < cap) {
+    return { outcome: "admit", active, queued }
+  }
+  if (overflow?.mode !== "queue") {
+    throw new WorkflowRunCapacityError(workflowId, cap)
+  }
+  const maxQueueDepth = Math.max(
+    1,
+    Math.min(100, overflow.maxQueueDepth ?? DEFAULT_MAX_QUEUE_DEPTH)
+  )
+  if (queued >= maxQueueDepth) {
+    throw new WorkflowRunQueueFullError(workflowId, cap, maxQueueDepth)
+  }
+  return { outcome: "queue", active, queued, queuePosition: queued + 1 }
+}
+
 /**
  * Must run in the same workflowRuns write transaction as the new row insert.
  * The durable rows arbitrate across editor, published, and resumed processes;
@@ -38,13 +115,5 @@ export class WorkflowRunCapacityError extends Error {
  * admission stays O(log N) regardless of finished run history depth.
  */
 export async function assertWorkflowRunCapacity(workflowId: string, limit: number): Promise<void> {
-  const table = getDb().workflowRuns
-  const counts = await Promise.all(
-    ACTIVE_WORKFLOW_RUN_STATUSES.map((status) =>
-      table.where("[workflowId+status]").equals([workflowId, status]).count()
-    )
-  )
-  const active = counts.reduce((sum, count) => sum + count, 0)
-  const cap = Math.max(1, limit)
-  if (active >= cap) throw new WorkflowRunCapacityError(workflowId, cap)
+  await evaluateWorkflowCapacity(workflowId, limit, { mode: "reject" })
 }

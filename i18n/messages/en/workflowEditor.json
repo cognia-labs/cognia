@@ -164,6 +164,14 @@
       },
       "title": "Failure handling"
     },
+    "overflow": {
+      "hint": "What happens when all concurrency slots are busy.",
+      "label": "When full",
+      "maxQueueDepth": "Max queue depth",
+      "maxQueueDepthHint": "Up to 100 queued runs waiting FIFO.",
+      "queue": "Queue (FIFO)",
+      "reject": "Reject new runs"
+    },
     "plugins": {
       "contributedBy": "Provided by {plugin}",
       "empty": "No plugin-contributed workflow capabilities installed.",
@@ -216,7 +224,37 @@
       "blockedByProblems": "Publishing is blocked by {count, plural, one {# problem} other {# problems}} in this workflow. Fix them in the Problems panel, then publish again.",
       "changedWhileSaving": "The workflow changed while it was being saved, so nothing was published. Save again, then publish.",
       "notPublished": "Not published. Earlier versions stay available below.",
-      "publishVersion": "Publish this version"
+      "preflight": {
+        "credentials": "Credentials",
+        "eval": "Eval",
+        "graph": "Graph",
+        "host": "Host",
+        "status": {
+          "fail": "Blocked",
+          "pass": "Ready",
+          "skipped": "N/A",
+          "warn": "Warning"
+        },
+        "title": "Pre-promotion checks"
+      },
+      "promoteToProduction": "Promote to production",
+      "promotionBlocked": "Promotion blocked: {reasons}",
+      "promotionGate": {
+        "requireCredentialsReady": "Require credentials resolved",
+        "requireEval": "Require passing Eval on candidate version",
+        "requireHostReady": "Require target Host ready",
+        "title": "Production promotion gates"
+      },
+      "publishStaging": "Publish to staging",
+      "publishVersion": "Publish this version",
+      "stagingBadge": "Staging",
+      "stagingSummary": "Staging v{sequence} · revision {revision}"
+    },
+    "retention": {
+      "failureDetailDays": "Failed log retention (days)",
+      "failureDetailHint": "Detailed step logs for failed/cancelled runs (default 90d).",
+      "successSummaryDays": "Succeeded log retention (days)",
+      "successSummaryHint": "Detailed step logs before pruning to summary (default 30d)."
     },
     "retry": {
       "attempts": "Attempts",

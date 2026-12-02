@@ -18,6 +18,7 @@ import Link from "next/link"
 import {
   ArrowLeftIcon,
   DownloadIcon,
+  FlaskConicalIcon,
   LayoutDashboardIcon,
   RotateCcwIcon,
   StepForwardIcon,
@@ -32,6 +33,8 @@ import { ScrollArea } from "@/components/ui/scroll-area"
 import { getDb } from "@/lib/db/schema"
 import { listChildWorkflowRuns } from "@/lib/db/workflows"
 import { retryWorkflowRun } from "@/lib/workflow/runtime/execution-authority"
+import { cancelWorkflowRun } from "@/lib/workflow/runtime/cancel-run"
+import { buildWorkflowRunReceipt, isQueuedWorkflowRun } from "@/lib/workflow/runtime/run-queue"
 import type {
   WorkflowRetryMode,
   WorkflowRunEventRow,
@@ -43,6 +46,7 @@ import { RunStepDetail } from "./run-step-detail"
 import { RunStepBreakdown } from "./run-step-breakdown"
 import { RunDurationSparkline } from "./run-duration-sparkline"
 import { RunBudgetLine } from "./run-budget-line"
+import { RunReproDialog } from "./run-repro-dialog"
 import { formatDurationMs, formatRunStartedAt } from "./format"
 import { aggregateRunUsage, formatCostUsd } from "@/lib/workflow/runs/usage-aggregate"
 import { formatTokens } from "@/types/system/usage"
@@ -189,12 +193,21 @@ export function RunDetail({ workflowId, runId }: { workflowId: string; runId: st
               source: "host",
               exportedEventCount: events.length,
             }
-    : {
-        completeness: localTruncated ? "truncated" : "complete",
-        source: "local",
-        exportedEventCount: events.length,
-        totalEventCount: localTotalCount,
-      }
+    : run.prunedAt !== undefined
+      ? {
+          completeness: "pruned",
+          source: "local",
+          exportedEventCount: events.length,
+          totalEventCount: localTotalCount,
+          prunedAt: run.prunedAt,
+          ...(run.prunedEventCount !== undefined ? { prunedEventCount: run.prunedEventCount } : {}),
+        }
+      : {
+          completeness: localTruncated ? "truncated" : "complete",
+          source: "local",
+          exportedEventCount: events.length,
+          totalEventCount: localTotalCount,
+        }
 
   const canLoadMoreEvents = onHost ? hostRun.truncated : localTruncated
   const handleLoadMoreEvents = () => {
@@ -260,6 +273,7 @@ function RunDetailInner({
   const interactivePage = usePort("interactive-page")
   const tToast = useTranslations("workflows.canvasToast")
   const router = useRouter()
+  const [reproOpen, setReproOpen] = useState(false)
   const totalDuration = useMemo(
     () => (run.completedAt ? formatDurationMs(run.completedAt - run.startedAt) : t("running")),
     [run.startedAt, run.completedAt, t]
@@ -270,6 +284,28 @@ function RunDetailInner({
     async () => (onHost ? [] : listChildWorkflowRuns(run)),
     [run.id, run.startedAt, run.completedAt, onHost]
   )
+  const invocation = useLiveQuery(
+    async () =>
+      !onHost && run.executionBinding?.invocationId
+        ? getDb().workflowInvocations.get(run.executionBinding.invocationId)
+        : undefined,
+    [onHost, run.executionBinding?.invocationId]
+  )
+  const receipt = useMemo(() => buildWorkflowRunReceipt(run, invocation), [run, invocation])
+  const queued = isQueuedWorkflowRun(run)
+
+  const handleCancelQueued = async () => {
+    if (busy || onHost || !queued) return
+    setBusy(true)
+    try {
+      await cancelWorkflowRun(run.id, "Cancelled from queue")
+      toast.success(t("receipt.queuedCancelled"))
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : tToast("runFailed"))
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const retryUnavailableReason = onHost
     ? t("retryOnHostOnly")
@@ -354,6 +390,26 @@ function RunDetailInner({
         <div className="hidden sm:block">
           <RunDurationSparkline workflowId={run.workflowId} />
         </div>
+        {queued && !onHost ? (
+          <Button
+            variant="destructive"
+            size="sm"
+            onClick={() => void handleCancelQueued()}
+            disabled={busy}
+            data-testid="run-detail-cancel-queued"
+          >
+            {t("receipt.cancelQueued")}
+          </Button>
+        ) : null}
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => setReproOpen(true)}
+          data-testid="run-detail-reproduce"
+        >
+          <FlaskConicalIcon className="size-4 mr-1.5" />
+          {t("reproduceInEditor")}
+        </Button>
         <Button
           variant="outline"
           size="sm"
@@ -457,22 +513,44 @@ function RunDetailInner({
             <span>{` · ${t("lineage.children", { count: childRuns?.length ?? 0 })}`}</span>
           ) : null}
         </div>
+        <div
+          className="basis-full flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-border/60 bg-muted/30 px-3 py-1.5 text-xs text-muted-foreground"
+          data-testid="run-detail-receipt"
+        >
+          <span>{t("receipt.state", { state: receipt.state })}</span>
+          <span>{t("receipt.host", { host: receipt.host })}</span>
+          {receipt.versionId ? (
+            <span className="font-mono">
+              {t("receipt.version", { version: receipt.versionId })}
+            </span>
+          ) : null}
+          {receipt.refusalReason ? (
+            <span className="text-destructive">{receipt.refusalReason}</span>
+          ) : null}
+        </div>
         {exportMeta.completeness !== "complete" ? (
           <div
             className="basis-full flex items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground"
             data-testid="run-detail-log-banner"
           >
             <span>
-              {exportMeta.completeness === "offline-snapshot"
-                ? t("logStatus.offlineSnapshot")
-                : exportMeta.completeness === "partial"
-                  ? t("logStatus.partialLoading")
-                  : exportMeta.totalEventCount !== undefined
-                    ? t("logStatus.truncated", {
-                        shown: events.length,
-                        total: exportMeta.totalEventCount,
-                      })
-                    : t("logStatus.truncatedHost", { shown: events.length })}
+              {exportMeta.completeness === "pruned"
+                ? t("logStatus.pruned", {
+                    count: exportMeta.prunedEventCount ?? 0,
+                    date: exportMeta.prunedAt
+                      ? new Date(exportMeta.prunedAt).toLocaleDateString()
+                      : "",
+                  })
+                : exportMeta.completeness === "offline-snapshot"
+                  ? t("logStatus.offlineSnapshot")
+                  : exportMeta.completeness === "partial"
+                    ? t("logStatus.partialLoading")
+                    : exportMeta.totalEventCount !== undefined
+                      ? t("logStatus.truncated", {
+                          shown: events.length,
+                          total: exportMeta.totalEventCount,
+                        })
+                      : t("logStatus.truncatedHost", { shown: events.length })}
             </span>
             {canLoadMoreEvents ? (
               <Button
@@ -523,6 +601,7 @@ function RunDetailInner({
           <RunStepDetail workflow={run.workflowSnapshot} events={events} stepId={selectedStepId} />
         </aside>
       </div>
+      <RunReproDialog open={reproOpen} onOpenChange={setReproOpen} run={run} events={events} />
     </div>
   )
 }

@@ -81,7 +81,12 @@ import {
 import { createConcurrencyController } from "./concurrency-controller"
 import { recordWorkflowBranchGovernance } from "@/lib/governance/producers/workflow"
 import { reportGovernanceProjectionFailure } from "@/lib/db/governance-ledger"
-import { assertWorkflowRunCapacity, WorkflowRunCapacityError } from "./run-admission"
+import {
+  evaluateWorkflowCapacity,
+  WorkflowRunCapacityError,
+  WorkflowRunQueueFullError,
+} from "./run-admission"
+import { drainWorkflowRunQueue } from "./run-queue"
 import type {
   RunWorkflowInput,
   RunWorkflowResult,
@@ -112,7 +117,11 @@ async function releaseRunBudget(runId: string): Promise<void> {
  * families registered (`./run-resources`), regardless of how the run ended.
  * Cleanup failures are swallowed: they must never mask the run's result.
  */
-async function releaseRunResources(runId: string, leaseFence?: WorkflowRunLease): Promise<void> {
+async function releaseRunResources(
+  runId: string,
+  leaseFence?: WorkflowRunLease,
+  drainWorkflowId?: string
+): Promise<void> {
   try {
     const { defaultMcpRuntimeGateway } = await import("@/lib/mcp/runtime-gateway")
     await defaultMcpRuntimeGateway.closeScope(`run:${runId}`)
@@ -142,6 +151,9 @@ async function releaseRunResources(runId: string, leaseFence?: WorkflowRunLease)
     }
   }
   unregisterRun(runId)
+  if (drainWorkflowId) {
+    void drainWorkflowRunQueue(drainWorkflowId).catch(() => undefined)
+  }
 }
 
 /** Terminal run statuses — never re-enter execution for these. */
@@ -318,6 +330,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   let blockedAdmission: WorkflowRunRow | undefined
   // This admission wrote the run's end: a cancel landed before it started.
   let cancelledAtAdmission = false
+  let queuedAtAdmission = false
   try {
     const db = getDb()
     blockedAdmission = await Dexie.ignoreTransaction(() =>
@@ -340,13 +353,29 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
               current.lease.ownerId !== getExecutorId()))
         )
           return current
-        if (!current) await assertWorkflowRunCapacity(workflow.id, validated.settings.concurrency)
+        if (!current) {
+          const capacity = await evaluateWorkflowCapacity(
+            workflow.id,
+            validated.settings.concurrency,
+            validated.settings.overflow
+          )
+          if (capacity.outcome === "queue") {
+            queuedAtAdmission = true
+            await db.workflowRuns.put({ ...runRow, queuedAt: startedAt })
+            return undefined
+          }
+        }
         await db.workflowRuns.put(runRow)
         return undefined
       })
     )
   } catch (error) {
-    if (!(error instanceof WorkflowRunCapacityError)) throw error
+    if (
+      !(error instanceof WorkflowRunCapacityError) &&
+      !(error instanceof WorkflowRunQueueFullError)
+    ) {
+      throw error
+    }
     const detail = { code: error.code, message: error.message }
     await getDb().workflowRuns.put({
       ...runRow,
@@ -364,6 +393,10 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
       hookRun("native", "failed")
     )
     return { runId, status: "failed", error: detail }
+  }
+  if (queuedAtAdmission) {
+    input.onPersisted?.(runId)
+    return { runId, status: "pending" }
   }
   if (blockedAdmission) {
     if (cancelledAtAdmission)
@@ -432,7 +465,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
       )
     await persistMirror({ runId, workflowId: workflow.id, status: row.status })
     await ackRunCompleted(runId)
-    await releaseRunResources(runId, leaseFenceRef.current)
+    await releaseRunResources(runId, leaseFenceRef.current, workflow.id)
     return { runId, status: row.status, error: row.error, output: row.output }
   }
   const commitOutcome = async (
@@ -555,7 +588,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
       hookRun("native", "failed")
     )
     emitCompletionFanout("failed", { error: { message, nodeId, code } })
-    await releaseRunResources(runId, leaseFence)
+    await releaseRunResources(runId, leaseFence, workflow.id)
     return { runId, status: "failed", error: { message, nodeId, code } }
   }
 
@@ -680,7 +713,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     )
     emitCompletionFanout("failed", { error: { message } })
     if (timeoutHandle) clearTimeout(timeoutHandle)
-    await releaseRunResources(runId, leaseFence)
+    await releaseRunResources(runId, leaseFence, workflow.id)
     return { runId, status: "failed", error: { message } }
   }
 
@@ -1461,7 +1494,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     }
 
     emitCompletionFanout("failed", { error: { message, nodeId: stepId, code: errorCode } })
-    await releaseRunResources(runId, leaseFence)
+    await releaseRunResources(runId, leaseFence, workflow.id)
     return { runId, status: "failed", error: { message, nodeId: stepId, code: errorCode } }
   }
 
@@ -1500,7 +1533,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   )
   emitCompletionFanout("succeeded", { output: finalOutput })
 
-  await releaseRunResources(runId, leaseFence)
+  await releaseRunResources(runId, leaseFence, workflow.id)
   return { runId, status: "succeeded", output: finalOutput }
 }
 

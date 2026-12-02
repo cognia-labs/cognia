@@ -164,6 +164,14 @@
       },
       "title": "失败处理"
     },
+    "overflow": {
+      "hint": "并发槽满载时如何处理新触发的运行。",
+      "label": "满载策略",
+      "maxQueueDepth": "最大排队深度",
+      "maxQueueDepthHint": "按 FIFO 最多排队 100 条等待运行。",
+      "queue": "排队等待（FIFO）",
+      "reject": "直接拒绝新运行"
+    },
     "plugins": {
       "contributedBy": "由 {plugin} 提供",
       "empty": "尚未安装插件贡献的工作流能力。",
@@ -216,7 +224,37 @@
       "blockedByProblems": "工作流中有 {count} 个问题阻止发布。请在「问题」面板中修复后再发布。",
       "changedWhileSaving": "保存期间工作流又有改动，本次未发布。请再次保存后再发布。",
       "notPublished": "未发布。以下仍可查看历史版本。",
-      "publishVersion": "发布此版本"
+      "preflight": {
+        "credentials": "凭据",
+        "eval": "评测 Eval",
+        "graph": "图校验",
+        "host": "目标主机",
+        "status": {
+          "fail": "阻断",
+          "pass": "通过",
+          "skipped": "未配置",
+          "warn": "提醒"
+        },
+        "title": "发布前预检"
+      },
+      "promoteToProduction": "晋升到生产",
+      "promotionBlocked": "晋升被阻断：{reasons}",
+      "promotionGate": {
+        "requireCredentialsReady": "要求凭据引用全部就绪",
+        "requireEval": "要求候选版本通过 Eval 评测",
+        "requireHostReady": "要求目标主机在线兼容",
+        "title": "生产晋升门禁"
+      },
+      "publishStaging": "发布到 Staging",
+      "publishVersion": "发布此版本",
+      "stagingBadge": "Staging",
+      "stagingSummary": "Staging 版本 v{sequence} · 修订 {revision}"
+    },
+    "retention": {
+      "failureDetailDays": "失败日志留存（天）",
+      "failureDetailHint": "失败/取消运行的详细步骤日志保留天数（默认 90 天）。",
+      "successSummaryDays": "成功日志留存（天）",
+      "successSummaryHint": "成功运行裁剪为摘要前的详细日志保留天数（默认 30 天）。"
     },
     "retry": {
       "attempts": "次数",

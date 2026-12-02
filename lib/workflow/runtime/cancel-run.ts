@@ -17,6 +17,7 @@ import { trackEvent } from "@/lib/telemetry/events/track-event"
 import { requestCancelRun } from "./run-cancel-registry"
 import { getExecutorId } from "./run-lease"
 import { notifyCompanionsOfRunState } from "./companion-run-events"
+import { drainWorkflowRunQueue } from "./run-queue"
 
 const TERMINAL_RUN_STATUSES: ReadonlySet<string> = new Set(["succeeded", "failed", "cancelled"])
 
@@ -51,6 +52,9 @@ export async function cancelWorkflowRun(runId: string, reason: string): Promise<
   if (!selected) return { cancelled: false, live: false, mode: "noop" }
   const live = requestCancelRun(runId, reason)
   void trackEvent("workflow.run.cancelled", { runId })
+  if (!selected.foreignLease) {
+    void drainWorkflowRunQueue(selected.row.workflowId).catch(() => undefined)
+  }
   if (live) return { cancelled: true, live: true, mode: "aborted" }
   if (selected.foreignLease) return { cancelled: true, live: false, mode: "lease-signalled" }
   void notifyCompanionsOfRunState({

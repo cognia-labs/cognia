@@ -33,6 +33,7 @@
       "loadMore": "Load more events",
       "offlineSnapshot": "Showing cached snapshot — desktop is unreachable and step logs may be incomplete.",
       "partialLoading": "Loading remaining step logs from host… Exports now will be partial.",
+      "pruned": "Detailed step logs ({count} events) were pruned by the retention policy on {date}; run summary is preserved.",
       "truncated": "Showing first {shown} of {total} step events.",
       "truncatedHost": "Showing first {shown} step events; more events remain on the host."
     },
@@ -49,6 +50,14 @@
       "trigger": "trigger {value}",
       "version": "version {value}"
     },
+    "receipt": {
+      "cancelQueued": "Cancel queued",
+      "host": "Host: {host}",
+      "queuedCancelled": "Removed from queue",
+      "state": "Receipt: {state}",
+      "version": "Version: {version}"
+    },
+    "reproduceInEditor": "Reproduce in editor",
     "rerun": "Re-run",
     "rerunFromStep": "Re-run from step",
     "rerunFromStepHint": "Select a step in the timeline to re-run from it",
@@ -143,10 +152,14 @@
     "rerunning": "Re-running…",
     "row": {
       "actions": "Run {id} actions",
+      "cancelQueued": "Cancel queued",
       "delete": "Delete",
       "deleteDescription": "This permanently deletes the run and its step logs. This cannot be undone.",
       "deleteTitle": "Delete this run?",
       "open": "Open",
+      "prunedBadge": "Pruned",
+      "queuedBadge": "Queued",
+      "queuedCancelled": "Removed from queue",
       "rerun": "Re-run"
     },
     "search": {
@@ -180,6 +193,21 @@
     "searchPlaceholder": "Search logs…",
     "stackToggleHide": "Hide stack trace",
     "stackToggleShow": "Show stack trace"
+  },
+  "repro": {
+    "autoRedactToggle": "Auto-redact sensitive fields",
+    "cancel": "Cancel",
+    "confirmRedaction": "I have reviewed these payloads and confirmed sensitive fields are safely redacted for draft testing.",
+    "description": "Pick trigger inputs and completed step outputs from run {runId} ({version}) to pin in an isolated draft preview.",
+    "draftDiffNotice": "Current draft differs from the run's snapshot: +{added} added, ~{modified} modified, -{removed} removed.",
+    "draftVersion": "draft",
+    "empty": "No trigger inputs or completed step outputs are available for this run.",
+    "fieldRedactedBadge": "{count} redacted",
+    "openInEditor": "Open in editor ({count})",
+    "redactedSummary": "{count} sensitive field(s) redacted",
+    "roleStep": "Step",
+    "roleTrigger": "Trigger",
+    "title": "Reproduce run in editor"
   },
   "runToast": {
     "failed": "Workflow “{name}” failed",

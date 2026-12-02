@@ -27,6 +27,11 @@ import { Switch } from "@/components/ui/switch"
 import type { EditorState, EditorStore } from "@/lib/workflow/editor/store"
 import { persistEditorWorkflow } from "@/lib/workflow/editor/persist-workflow"
 import { DEFAULT_MAX_CONCURRENCY } from "@/types/workflow/visual"
+import { DEFAULT_MAX_QUEUE_DEPTH } from "@/lib/workflow/runtime/run-admission"
+import {
+  DEFAULT_FAILURE_DETAIL_RETENTION_DAYS,
+  DEFAULT_SUCCESS_SUMMARY_RETENTION_DAYS,
+} from "@/lib/workflow/runs/run-retention"
 import { Field, FieldGroup, FieldRow } from "../inspector/forms/shared"
 import { DurationField } from "../inspector/forms/shared/duration-field"
 import { TimezoneSelect } from "@/components/scheduler/timezone-select"
@@ -275,6 +280,123 @@ export function SettingsTab({ useStore }: { useStore: EditorStore }) {
                 />
               </Field>
             </FieldRow>
+            <FieldRow className="gap-2">
+              <Field
+                label={t("overflow.label")}
+                htmlFor="wf-overflow-mode"
+                hint={t("overflow.hint")}
+              >
+                <Select
+                  value={settings.overflow?.mode ?? "reject"}
+                  onValueChange={(mode) =>
+                    setSettings({
+                      overflow:
+                        mode === "queue"
+                          ? {
+                              mode: "queue",
+                              maxQueueDepth:
+                                settings.overflow?.maxQueueDepth ?? DEFAULT_MAX_QUEUE_DEPTH,
+                            }
+                          : { mode: "reject" },
+                    })
+                  }
+                >
+                  <SelectTrigger id="wf-overflow-mode" data-testid="wf-overflow-mode">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="reject">{t("overflow.reject")}</SelectItem>
+                    <SelectItem value="queue">{t("overflow.queue")}</SelectItem>
+                  </SelectContent>
+                </Select>
+              </Field>
+              {settings.overflow?.mode === "queue" ? (
+                <Field
+                  label={t("overflow.maxQueueDepth")}
+                  htmlFor="wf-max-queue-depth"
+                  hint={t("overflow.maxQueueDepthHint")}
+                >
+                  <Input
+                    id="wf-max-queue-depth"
+                    type="number"
+                    min={1}
+                    max={100}
+                    value={settings.overflow.maxQueueDepth ?? DEFAULT_MAX_QUEUE_DEPTH}
+                    onChange={(e) =>
+                      setSettings({
+                        overflow: {
+                          mode: "queue",
+                          maxQueueDepth: Math.max(
+                            1,
+                            Math.min(100, num(e.target.value, DEFAULT_MAX_QUEUE_DEPTH))
+                          ),
+                        },
+                      })
+                    }
+                    data-testid="wf-max-queue-depth"
+                  />
+                </Field>
+              ) : null}
+            </FieldRow>
+            <FieldRow className="gap-2">
+              <Field
+                label={t("retention.successSummaryDays")}
+                htmlFor="wf-retention-success"
+                hint={t("retention.successSummaryHint")}
+              >
+                <Input
+                  id="wf-retention-success"
+                  type="number"
+                  min={1}
+                  max={3650}
+                  value={
+                    settings.retention?.successSummaryDays ?? DEFAULT_SUCCESS_SUMMARY_RETENTION_DAYS
+                  }
+                  onChange={(e) =>
+                    setSettings({
+                      retention: {
+                        ...settings.retention,
+                        successSummaryDays: Math.max(
+                          1,
+                          Math.min(
+                            3650,
+                            num(e.target.value, DEFAULT_SUCCESS_SUMMARY_RETENTION_DAYS)
+                          )
+                        ),
+                      },
+                    })
+                  }
+                  data-testid="wf-retention-success"
+                />
+              </Field>
+              <Field
+                label={t("retention.failureDetailDays")}
+                htmlFor="wf-retention-failure"
+                hint={t("retention.failureDetailHint")}
+              >
+                <Input
+                  id="wf-retention-failure"
+                  type="number"
+                  min={1}
+                  max={3650}
+                  value={
+                    settings.retention?.failureDetailDays ?? DEFAULT_FAILURE_DETAIL_RETENTION_DAYS
+                  }
+                  onChange={(e) =>
+                    setSettings({
+                      retention: {
+                        ...settings.retention,
+                        failureDetailDays: Math.max(
+                          1,
+                          Math.min(3650, num(e.target.value, DEFAULT_FAILURE_DETAIL_RETENTION_DAYS))
+                        ),
+                      },
+                    })
+                  }
+                  data-testid="wf-retention-failure"
+                />
+              </Field>
+            </FieldRow>
           </FieldGroup>
         </section>
 
@@ -438,6 +560,8 @@ export function SettingsTab({ useStore }: { useStore: EditorStore }) {
             workflowId={workflowId}
             published={published}
             dirty={dirty}
+            promotionGate={settings.promotionGate}
+            onPromotionGateChange={(promotionGate) => setSettings({ promotionGate })}
             saveDraft={() => persistEditorWorkflow(useStore)}
             onPublicationChange={syncPublication}
             onDraftRestored={(workflow) => applyRestoredDraft(workflow)}

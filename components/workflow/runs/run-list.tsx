@@ -39,6 +39,8 @@ import {
   queryWorkflowRunListPage,
 } from "@/lib/db/workflows"
 import { retryWorkflowRun } from "@/lib/workflow/runtime/execution-authority"
+import { cancelWorkflowRun } from "@/lib/workflow/runtime/cancel-run"
+import { isQueuedWorkflowRun } from "@/lib/workflow/runtime/run-queue"
 import { isActiveWorkflowRunStatus } from "@/lib/workflow/runtime/run-admission"
 import { workflowRunHref } from "@/lib/workflow/runs/run-href"
 import { classifyRunResultFeedback } from "@/lib/workflow/runs/run-progress-toast"
@@ -558,7 +560,25 @@ export function RunList({ workflowId }: { workflowId: string }) {
                           />
                         </TableCell>
                         <TableCell>
-                          <RunStatusPill status={run.status} />
+                          <div className="flex items-center gap-1.5">
+                            <RunStatusPill status={run.status} />
+                            {isQueuedWorkflowRun(run) ? (
+                              <span
+                                className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300"
+                                data-testid={`runs-queued-${run.id}`}
+                              >
+                                {t("row.queuedBadge")}
+                              </span>
+                            ) : null}
+                            {run.prunedAt !== undefined ? (
+                              <span
+                                className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground"
+                                data-testid={`runs-pruned-${run.id}`}
+                              >
+                                {t("row.prunedBadge")}
+                              </span>
+                            ) : null}
+                          </div>
                         </TableCell>
                         <TableCell className="text-xs text-muted-foreground font-mono">
                           {run.triggerKind}
@@ -595,6 +615,19 @@ export function RunList({ workflowId }: { workflowId: string }) {
                                 <RotateCcwIcon className="size-4" />
                                 {t("row.rerun")}
                               </DropdownMenuItem>
+                              {isQueuedWorkflowRun(run) ? (
+                                <DropdownMenuItem
+                                  disabled={busy}
+                                  onSelect={() => {
+                                    void cancelWorkflowRun(run.id, "Cancelled from queue").then(
+                                      () => toast.success(t("row.queuedCancelled"))
+                                    )
+                                  }}
+                                  data-testid={`runs-cancel-queued-${run.id}`}
+                                >
+                                  {t("row.cancelQueued")}
+                                </DropdownMenuItem>
+                              ) : null}
                               <DropdownMenuSeparator />
                               <DropdownMenuItem
                                 variant="destructive"

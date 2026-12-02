@@ -37,7 +37,11 @@ import { isWorkflowDeploymentControlPlaneEnabled } from "./feature-flags"
 import { resolveTeamWorkflowKnowledgeBaseIds } from "../nodes/teams/team-runtime-port"
 import { deriveExternalSessionPermission } from "@/lib/ai/agent/external/policy/permission-cascade"
 import type { WorkflowCompletedPayload } from "./workflow-completion-fanout"
-import { assertWorkflowRunCapacity, WorkflowRunCapacityError } from "./run-admission"
+import {
+  evaluateWorkflowCapacity,
+  WorkflowRunCapacityError,
+  WorkflowRunQueueFullError,
+} from "./run-admission"
 
 /**
  * Wait while the triggering conversation's automation is paused; `false` when
@@ -460,10 +464,11 @@ export async function executeDeployedWorkflow(
     lineage,
     securityContext,
   }
-  let admission: { invocation: WorkflowInvocation; reused: boolean }
+  let admission: { invocation: WorkflowInvocation; reused: boolean; queued: boolean }
   let admissionCheckError: unknown
   try {
     const db = getDb()
+    let queuedOnAdmission = false
     await Dexie.ignoreTransaction(() =>
       db.transaction(
         "rw",
@@ -500,12 +505,15 @@ export async function executeDeployedWorkflow(
             }
           }
           // The admission ledger and its externally visible pending run are one
-          // durability unit. A process crash can no longer leave an invocation
-          // that points at a run id absent from status/events APIs.
-          await assertWorkflowRunCapacity(
+          // durability unit. When overflow.mode === "queue", full slots park the
+          // row durably with `queuedAt` so FIFO draining starts it when a slot frees.
+          const capacity = await evaluateWorkflowCapacity(
             resolved.workflow.id,
-            resolved.workflow.settings.concurrency
+            resolved.workflow.settings.concurrency,
+            resolved.workflow.settings.overflow
           )
+          queuedOnAdmission = capacity.outcome === "queue"
+          if (queuedOnAdmission) pendingRun.queuedAt = now
           await Promise.all([
             db.workflowInvocations.add(invocation),
             db.workflowRuns.add(pendingRun),
@@ -513,7 +521,7 @@ export async function executeDeployedWorkflow(
         }
       )
     )
-    admission = { invocation, reused: false }
+    admission = { invocation, reused: false, queued: queuedOnAdmission }
   } catch (error) {
     if (admissionCheckError !== undefined) throw admissionCheckError
     // Idempotent requests use a deterministic primary key. A concurrent
@@ -527,15 +535,33 @@ export async function executeDeployedWorkflow(
           limit: error.limit,
         })
       }
+      if (error instanceof WorkflowRunQueueFullError) {
+        throw new WorkflowAdmissionError("workflow-queue-full", error.message, {
+          workflowId: error.workflowId,
+          limit: error.limit,
+          maxQueueDepth: error.maxQueueDepth,
+        })
+      }
       const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
       throw new Error(`Workflow admission transaction failed: ${detail}`, { cause: error })
     }
-    admission = { invocation: existing, reused: true }
+    admission = { invocation: existing, reused: true, queued: false }
   }
 
   const runId = admission.invocation.runId!
   if (admission.reused) {
     return reuseInvocation(admission.invocation, input.onAdmitted, input.signal)
+  }
+  if (admission.queued) {
+    await input.onAdmitted?.(runId)
+    return {
+      invocationId: admission.invocation.id,
+      runId,
+      reused: false,
+      version: resolved.version,
+      executionBinding,
+      result: { runId, status: "pending" },
+    }
   }
   // Reserve the in-process driver before any asynchronous admission hook waits.
   const driving = Promise.resolve().then(async () => {
