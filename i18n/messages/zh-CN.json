@@ -21766,12 +21766,14 @@
       "duplicate": "创建副本",
       "editTags": "编辑标签…",
       "favorite": "加入收藏",
+      "manageAccess": "共享与访问权限…",
       "moveToFolder": "移到文件夹…",
       "open": "打开",
       "preview": "预览",
       "removeFromFolder": "移出文件夹",
       "rename": "重命名…",
       "restore": "恢复",
+      "saveAs": "另存为…",
       "saveAsTemplate": "另存为模板…",
       "saveToTeam": "保存到团队文件…",
       "share": "分享…",
@@ -21984,6 +21986,7 @@
       "session_asset_scope_changed": "保存文件时账户发生了切换。",
       "session_asset_session_missing": "该对话已不存在。",
       "session_asset_too_large": "文件超过 500 MB。",
+      "team_files_access_request_exists": "你已提交过该项目的访问申请，请等待审批。",
       "team_files_bad_name": "这个名称不能使用：不要包含斜杠，且不超过 255 字节。",
       "team_files_conflict": "这个文件已被他人修改，请重试。",
       "team_files_disabled": "你的组织已关闭团队文件。",
@@ -22005,6 +22008,7 @@
       "team_files_pinned": "仍有运行在使用这个文件，无法永久删除。",
       "team_files_quota": "工作区空间已满。请删除文件，或请维护者扩容。",
       "team_files_rate_limited": "同时上传的文件太多，请等部分完成后再试。",
+      "team_files_restricted_folder": "此文件夹受限，请向工作区维护者申请访问权限。",
       "team_files_signed_out": "登录组织账户后可查看团队文件。",
       "team_files_source_changed": "上传过程中文件发生了变化，请重试。",
       "team_files_too_large": "文件超过了这个工作区允许的大小。",
@@ -22086,6 +22090,7 @@
       "open": "打开文件夹「{name}」",
       "pendingHint": "放入文件后才会保存",
       "rename": "重命名文件夹",
+      "restrictedBadge": "受限",
       "root": "全部文件夹",
       "subfolders": "子文件夹"
     },
@@ -22330,9 +22335,14 @@
       "deleteFolderDescription": "这个文件夹和其中的全部文件会移到工作区的回收站，30 天内可以恢复。",
       "description": "工作区里所有人都能看到的文件，每个版本都会保留。",
       "groupLabel": "团队文件",
+      "manageSettings": "工作区设置",
       "newFolderHint": "团队文件夹只有在里面有文件时才存在。这个文件夹会先留在本页，放入文件后才会保存。",
       "previewTooLarge": "文件过大，无法预览，请下载后打开。",
       "readOnlyPreview": "这是预览。如需修改，请上传新版本。",
+      "searchScopeAria": "团队文件搜索范围",
+      "searchScopeOrg": "全部团队空间",
+      "searchScopeWorkspace": "当前工作区",
+      "sharedWithMeTitle": "与我共享",
       "trashTitle": "回收站 · {workspace}",
       "unavailable": "此处无法使用团队文件，已回到“全部”。"
     },
@@ -22355,6 +22365,7 @@
       "collectionSaved": "已保存智能集合「{name}」。",
       "collectionUpdated": "已更新智能集合「{name}」。",
       "deletedForever": "已永久删除 {count} 项。",
+      "downloaded": "已保存「{title}」。",
       "dropTruncated": "只上传了拖入文件夹中的前 {count} 个文件。",
       "duplicated": "已为「{title}」创建副本。",
       "emptyTrashSkippedPinned": "已保留 {count} 个正在被任务使用的固定项。",
@@ -22363,6 +22374,8 @@
       "favorited": "已收藏「{title}」。",
       "favoritedMany": "已将 {count} 项加入收藏。",
       "folderMoved": "已移动文件夹。",
+      "folderPurged": "已永久删除文件夹「{name}」。",
+      "folderRestored": "已恢复文件夹「{name}」（含 {count} 个文件）。",
       "foldersCreated": "已创建 {count} 个文件夹。",
       "moved": "已移动 {count} 项。",
       "referenced": "「{title}」已作为引用加入下一条消息。",
@@ -22370,6 +22383,7 @@
       "restored": "已恢复 {count} 项。",
       "retiredHint": "{count} 项仍保留在所在对话或画布中。",
       "retryFailed": "重试失败项",
+      "showInFolder": "在文件夹中显示",
       "tagsSaved": "已更新「{title}」的标签。",
       "tagsSavedMany": "已更新 {count} 项的标签。",
       "templateDeleted": "已删除模板「{name}」。",
@@ -22415,7 +22429,10 @@
       "summaryFailed": "{count} 个传输任务失败"
     },
     "trash": {
-      "empty": "清空回收站"
+      "deleteFolderForever": "永久删除文件夹",
+      "empty": "清空回收站",
+      "restoreFolder": "恢复文件夹",
+      "trashedFolders": "已删除的文件夹"
     },
     "trashDialog": {
       "cancel": "取消",
@@ -22435,6 +22452,14 @@
       "workspace-file": "未命名文件"
     },
     "untitledDocument": "未命名文档",
+    "uploadConflict": {
+      "applyToAll": "应用于其余 {count} 个冲突",
+      "description": "请选择如何处理 {path}。",
+      "keepBoth": "保留两者",
+      "newVersion": "上传为新版本",
+      "skip": "跳过",
+      "title": "「{name}」已存在"
+    },
     "versions": {
       "current": "当前",
       "download": "下载这个版本",
@@ -23151,6 +23176,7 @@
       "skill": "技能",
       "squad": "小队",
       "team": "团队",
+      "team-file": "团队文件",
       "template": "模板",
       "workbench-panel": "工作台面板",
       "workflow": "工作流",
@@ -66631,6 +66657,44 @@
     "buttonLabel": "调用 Rust greet()"
   },
   "teamFiles": {
+    "access": {
+      "addPersonLabel": "向同事授予访问权限",
+      "approve": "批准",
+      "deny": "拒绝",
+      "description": "管理谁可以访问 {path}。",
+      "expiry": {
+        "days": "{days} 天",
+        "never": "永不过期"
+      },
+      "grantButton": "授予权限",
+      "grantRevoked": "已撤销访问权限。",
+      "grantSaved": "已授予访问权限。",
+      "noGrants": "暂无定向授权。",
+      "noRequests": "暂无待审批的访问申请。",
+      "permissions": {
+        "read": "只读",
+        "write": "可写"
+      },
+      "recipientPlaceholder": "搜索同事或输入用户 ID…",
+      "requestAccessButton": "申请访问",
+      "requestApproved": "已批准访问申请。",
+      "requestDenied": "已拒绝访问申请。",
+      "requestPendingNotice": "访问申请已发送给工作区维护者，请等待审批。",
+      "requestReasonPlaceholder": "可选：填写申请说明…",
+      "requestSubmitted": "已提交访问申请。",
+      "restrictedBannerDescription": "「{path}」仅对工作区维护者及明确授权的成员开放。",
+      "restrictedBannerTitle": "此文件夹受限",
+      "restrictedDisabled": "已取消文件夹受限状态。",
+      "restrictedEnabled": "已将文件夹设为受限。",
+      "restrictedHint": "仅工作区维护者和被明确授权的人员可以打开此文件夹。",
+      "restrictedTitle": "设为受限文件夹",
+      "revokeButton": "撤销权限",
+      "tabs": {
+        "people": "已授权人员",
+        "requests": "访问申请"
+      },
+      "title": "共享与访问权限 · {name}"
+    },
     "inputs": {
       "confirm": "{count, plural, =0 {添加到消息} other {添加 # 个文件到消息}}",
       "description": "选择要随下一条消息带上的文件。Agent 会在工作文件夹里拿到每个文件当前版本的副本。",
@@ -66660,6 +66724,7 @@
       "none": "没有已开启团队文件的工作区。",
       "readOnly": "只读",
       "retry": "重试",
+      "sharedWithMe": "与我共享",
       "signIn": "登录",
       "signedOut": "登录组织账户后可查看团队文件。",
       "trash": "回收站"
@@ -66685,6 +66750,67 @@
       "saving": "正在把 {name} 保存到 {workspace}…",
       "title": "保存到团队文件",
       "workspace": "工作区"
+    },
+    "settings": {
+      "activity": {
+        "description": "此工作区近期的配额、保留期、访问令牌、受限目录与共享审计记录。",
+        "empty": "暂无团队文件活动记录。"
+      },
+      "invalidQuota": "请输入允许范围内的有效配额。",
+      "invalidRetention": "请输入大于 0 的保留数量。",
+      "maintainerOnly": "仅工作区维护者可修改配额与保留策略。",
+      "orgPolicyLink": "组织文件共享策略",
+      "retention": {
+        "daysLabel": "版本保留天数",
+        "modeLabel": "版本保留策略",
+        "modes": {
+          "all": "保留全部版本",
+          "days": "按天数保留",
+          "versions": "按最近版本数保留"
+        },
+        "versionsLabel": "保留版本数"
+      },
+      "save": "保存更改",
+      "saved": "已保存团队文件设置。",
+      "storage": {
+        "customQuotaGib": "自定义配额（GiB）",
+        "maxFileSize": "单文件上限：{size}",
+        "objectCount": "共 {count} 个存储文件",
+        "policyDisabled": "已被组织策略关闭",
+        "policyEnabled": "组织策略已启用",
+        "usageTitle": "工作区存储用量",
+        "useDefaultQuota": "使用服务器默认配额（{size}）"
+      },
+      "tabs": {
+        "activity": "文件活动",
+        "retention": "版本保留",
+        "storage": "存储与配额",
+        "tokens": "访问令牌"
+      },
+      "tokens": {
+        "copied": "令牌密钥已复制到剪贴板。",
+        "copy": "复制",
+        "copyOnceHint": "请立即复制此密钥，关闭后将无法再次查看。",
+        "create": "创建令牌",
+        "empty": "暂未签发任何访问令牌。",
+        "expiresAt": "到期时间：{date}",
+        "issued": "已创建访问令牌。",
+        "nameLabel": "令牌名称",
+        "namePlaceholder": "例如：CI 构建流水线",
+        "revoke": "吊销",
+        "revoked": "已吊销访问令牌。",
+        "revokedBadge": "已吊销",
+        "scopeLabel": "权限范围",
+        "scopes": {
+          "read": "只读",
+          "read_write": "读写"
+        }
+      },
+      "workspaceLabel": "团队工作区"
+    },
+    "settingsSection": {
+      "description": "管理工作区存储配额、版本保留策略、访问令牌与文件活动审计。",
+      "label": "团队文件"
     }
   },
   "templateStudio": {

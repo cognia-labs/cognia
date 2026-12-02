@@ -21766,12 +21766,14 @@
       "duplicate": "Duplicate",
       "editTags": "Edit tags…",
       "favorite": "Add to favorites",
+      "manageAccess": "Share & access…",
       "moveToFolder": "Move to folder…",
       "open": "Open",
       "preview": "Preview",
       "removeFromFolder": "Take out of folder",
       "rename": "Rename…",
       "restore": "Restore",
+      "saveAs": "Save as…",
       "saveAsTemplate": "Save as template…",
       "saveToTeam": "Save to team files…",
       "share": "Share…",
@@ -21984,6 +21986,7 @@
       "session_asset_scope_changed": "The account changed while the file was being saved.",
       "session_asset_session_missing": "The conversation no longer exists.",
       "session_asset_too_large": "The file is larger than 500 MB.",
+      "team_files_access_request_exists": "You already have a pending access request for this item.",
       "team_files_bad_name": "That name cannot be used. Avoid slashes and keep it under 255 bytes.",
       "team_files_conflict": "Someone changed this file in the meantime. Try again.",
       "team_files_disabled": "Your organization has turned team files off.",
@@ -22005,6 +22008,7 @@
       "team_files_pinned": "A run is still using this file, so it cannot be deleted for good.",
       "team_files_quota": "The workspace is out of space. Delete files or ask a Maintainer for more.",
       "team_files_rate_limited": "Too many uploads at once. Wait for some to finish.",
+      "team_files_restricted_folder": "This folder is restricted. Request access from a workspace maintainer.",
       "team_files_signed_out": "Sign in to your organization’s account to see team files.",
       "team_files_source_changed": "The file changed while it was being uploaded. Try again.",
       "team_files_too_large": "The file is larger than this workspace accepts.",
@@ -22086,6 +22090,7 @@
       "open": "Open folder {name}",
       "pendingHint": "Kept once a file is in it",
       "rename": "Rename folder",
+      "restrictedBadge": "Restricted",
       "root": "All folders",
       "subfolders": "Subfolders"
     },
@@ -22330,9 +22335,14 @@
       "deleteFolderDescription": "The folder and every file in it go to the workspace’s Trash, where they can be restored for 30 days.",
       "description": "Files everyone in this workspace can see, kept with every version.",
       "groupLabel": "Team files",
+      "manageSettings": "Workspace settings",
       "newFolderHint": "A team folder exists only while it holds a file. This one stays on this page until you put something in it.",
       "previewTooLarge": "Too large to preview. Download it to open.",
       "readOnlyPreview": "A preview. To change it, upload a new version.",
+      "searchScopeAria": "Team files search scope",
+      "searchScopeOrg": "All team spaces",
+      "searchScopeWorkspace": "This workspace",
+      "sharedWithMeTitle": "Shared with me",
       "trashTitle": "Trash · {workspace}",
       "unavailable": "Team files are not available here, so Files went back to All."
     },
@@ -22355,6 +22365,7 @@
       "collectionSaved": "Saved collection “{name}”.",
       "collectionUpdated": "Updated collection “{name}”.",
       "deletedForever": "Deleted {count, plural, one {# item} other {# items}} forever.",
+      "downloaded": "Saved “{title}”.",
       "dropTruncated": "Only the first {count} files of the dropped folders were uploaded.",
       "duplicated": "Duplicated “{title}”.",
       "emptyTrashSkippedPinned": "{count, plural, one {# pinned item was kept.} other {# pinned items were kept.}}",
@@ -22363,6 +22374,8 @@
       "favorited": "Added “{title}” to favorites.",
       "favoritedMany": "Added {count, plural, one {# item} other {# items}} to favorites.",
       "folderMoved": "Moved the folder.",
+      "folderPurged": "Deleted folder “{name}” forever.",
+      "folderRestored": "Restored folder “{name}” ({count, plural, one {# file} other {# files}}).",
       "foldersCreated": "Created {count, plural, one {# folder} other {# folders}}.",
       "moved": "Moved {count, plural, one {# item} other {# items}}.",
       "referenced": "“{title}” is referenced in your next message.",
@@ -22370,6 +22383,7 @@
       "restored": "Restored {count, plural, one {# item} other {# items}}.",
       "retiredHint": "{count, plural, one {# item stays in its conversation or on the canvas.} other {# items stay in their conversations or on the canvas.}}",
       "retryFailed": "Retry failed",
+      "showInFolder": "Show in folder",
       "tagsSaved": "Updated tags for “{title}”.",
       "tagsSavedMany": "Updated tags on {count, plural, one {# item} other {# items}}.",
       "templateDeleted": "Deleted the template “{name}”.",
@@ -22415,7 +22429,10 @@
       "summaryFailed": "{count, plural, one {# transfer failed} other {# transfers failed}}"
     },
     "trash": {
-      "empty": "Empty Trash"
+      "deleteFolderForever": "Delete folder forever",
+      "empty": "Empty Trash",
+      "restoreFolder": "Restore folder",
+      "trashedFolders": "Trashed folders"
     },
     "trashDialog": {
       "cancel": "Cancel",
@@ -22435,6 +22452,14 @@
       "workspace-file": "Untitled file"
     },
     "untitledDocument": "Untitled document",
+    "uploadConflict": {
+      "applyToAll": "Apply to all {count} remaining conflicts",
+      "description": "Choose what to do with {path}.",
+      "keepBoth": "Keep both",
+      "newVersion": "Upload as new version",
+      "skip": "Skip",
+      "title": "“{name}” already exists"
+    },
     "versions": {
       "current": "Current",
       "download": "Download this version",
@@ -23151,6 +23176,7 @@
       "skill": "Skills",
       "squad": "Squad",
       "team": "Teams",
+      "team-file": "Team files",
       "template": "Templates",
       "workbench-panel": "Workbench panels",
       "workflow": "Workflows",
@@ -66631,6 +66657,44 @@
     "buttonLabel": "Call Rust greet()"
   },
   "teamFiles": {
+    "access": {
+      "addPersonLabel": "Grant access to a colleague",
+      "approve": "Approve",
+      "deny": "Deny",
+      "description": "Manage who can access {path}.",
+      "expiry": {
+        "days": "{days} days",
+        "never": "No expiration"
+      },
+      "grantButton": "Grant access",
+      "grantRevoked": "Access revoked.",
+      "grantSaved": "Access granted.",
+      "noGrants": "No direct grants yet.",
+      "noRequests": "No pending access requests.",
+      "permissions": {
+        "read": "Read",
+        "write": "Write"
+      },
+      "recipientPlaceholder": "Search colleague or enter user ID…",
+      "requestAccessButton": "Request access",
+      "requestApproved": "Access request approved.",
+      "requestDenied": "Access request denied.",
+      "requestPendingNotice": "Your access request has been sent to workspace maintainers.",
+      "requestReasonPlaceholder": "Optional note for maintainers…",
+      "requestSubmitted": "Access request sent.",
+      "restrictedBannerDescription": "“{path}” is restricted to workspace maintainers and explicitly granted members.",
+      "restrictedBannerTitle": "This folder is restricted",
+      "restrictedDisabled": "Folder restriction removed.",
+      "restrictedEnabled": "Folder is now restricted.",
+      "restrictedHint": "Only workspace maintainers and explicitly granted people can open this folder.",
+      "restrictedTitle": "Restrict folder access",
+      "revokeButton": "Revoke access",
+      "tabs": {
+        "people": "People",
+        "requests": "Access requests"
+      },
+      "title": "Share & access · {name}"
+    },
     "inputs": {
       "confirm": "{count, plural, =0 {Add to message} one {Add # file to message} other {Add # files to message}}",
       "description": "Pick files to bring into your next message. The agent gets a copy of each file's current version in its working folder.",
@@ -66660,6 +66724,7 @@
       "none": "No workspace has team files on.",
       "readOnly": "Read-only",
       "retry": "Retry",
+      "sharedWithMe": "Shared with me",
       "signIn": "Sign in",
       "signedOut": "Sign in to your organization’s account to see team files.",
       "trash": "Trash"
@@ -66685,6 +66750,67 @@
       "saving": "Saving {name} to {workspace}…",
       "title": "Save to team files",
       "workspace": "Workspace"
+    },
+    "settings": {
+      "activity": {
+        "description": "Recent quota, retention, token, folder, and sharing audit events for this workspace.",
+        "empty": "No team file activity recorded yet."
+      },
+      "invalidQuota": "Enter a valid quota within the allowed limit.",
+      "invalidRetention": "Enter a positive retention count.",
+      "maintainerOnly": "Only workspace maintainers can change quota and retention settings.",
+      "orgPolicyLink": "Organization file-sharing policy",
+      "retention": {
+        "daysLabel": "Keep versions for (days)",
+        "modeLabel": "Retention policy",
+        "modes": {
+          "all": "Keep all versions",
+          "days": "Keep by age (days)",
+          "versions": "Keep recent versions"
+        },
+        "versionsLabel": "Versions to keep"
+      },
+      "save": "Save changes",
+      "saved": "Team files settings saved.",
+      "storage": {
+        "customQuotaGib": "Custom quota (GiB)",
+        "maxFileSize": "Max file size: {size}",
+        "objectCount": "{count, plural, one {# stored file} other {# stored files}}",
+        "policyDisabled": "Disabled by org policy",
+        "policyEnabled": "Enabled by org policy",
+        "usageTitle": "Workspace storage usage",
+        "useDefaultQuota": "Use server default ({size})"
+      },
+      "tabs": {
+        "activity": "File activity",
+        "retention": "Retention",
+        "storage": "Storage & quota",
+        "tokens": "Access tokens"
+      },
+      "tokens": {
+        "copied": "Token copied to clipboard.",
+        "copy": "Copy",
+        "copyOnceHint": "Copy this secret now — it will not be shown again.",
+        "create": "Create token",
+        "empty": "No access tokens issued yet.",
+        "expiresAt": "Expires {date}",
+        "issued": "Access token created.",
+        "nameLabel": "Token name",
+        "namePlaceholder": "e.g. CI pipeline",
+        "revoke": "Revoke",
+        "revoked": "Access token revoked.",
+        "revokedBadge": "Revoked",
+        "scopeLabel": "Scope",
+        "scopes": {
+          "read": "Read only",
+          "read_write": "Read & write"
+        }
+      },
+      "workspaceLabel": "Team workspace"
+    },
+    "settingsSection": {
+      "description": "Manage workspace storage quota, version retention, access tokens, and file activity.",
+      "label": "Team files"
     }
   },
   "templateStudio": {
