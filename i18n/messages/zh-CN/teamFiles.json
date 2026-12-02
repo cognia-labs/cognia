@@ -28,6 +28,7 @@
     "none": "没有已开启团队文件的工作区。",
     "readOnly": "只读",
     "retry": "重试",
+    "sharedWithMe": "与我共享",
     "signIn": "登录",
     "signedOut": "登录组织账户后可查看团队文件。",
     "trash": "回收站"

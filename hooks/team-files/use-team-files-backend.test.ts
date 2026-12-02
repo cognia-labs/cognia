@@ -5,8 +5,10 @@ import { act, renderHook, waitFor } from "@testing-library/react"
 import type { OrgCapabilities, OrgCapabilitiesResult } from "@/lib/collab/capabilities"
 import { teamFolderId } from "@/lib/files-library/team-section"
 import type { FilesLens, FilesTeamSection } from "@/lib/files-library/types"
+import { TeamFilesClient } from "@/lib/team-files/client"
 import { TEAM_FILES_HELD_BACK } from "@/lib/team-files/files-entries"
 import { FakeTeamFilesServer } from "@/lib/team-files/testing/fake-team-files-server"
+import { useFilesLibraryStore } from "@/stores/files-library"
 
 import {
   TEAM_FILES_PAGE_MAX_BYTES,
@@ -334,5 +336,68 @@ describe("useTeamFilesBackend", () => {
       result.current.ops.deleteFolder(teamFolderId(WS, "Docs"), "cascade")
     ).rejects.toThrow("team_files_folder_changed")
     expect(server.live(WS, "Docs/new.txt")).not.toBeNull()
+  })
+
+  it("lists grant-backed shared files and folders in the Shared with me view (F10b)", async () => {
+    const { server, deps } = setup()
+    const client = new TeamFilesClient({ transport: server.personTransport(), orgId: ORG })
+    const entry = server.seed(WS, "Reports/q4.pdf", bytes("pdf"), "application/pdf")
+    const folder = await client.createFolder(WS, { path: "SharedDeck" })
+    await client.upsertGrant(WS, {
+      resourceKind: "entry",
+      resourceId: entry.id,
+      granteeUserId: server.userId,
+      permission: "read",
+    })
+    await client.upsertGrant(WS, {
+      resourceKind: "folder",
+      resourceId: folder.id,
+      granteeUserId: server.userId,
+      permission: "write",
+    })
+
+    const { result } = renderHook(() =>
+      useTeamFilesBackend(
+        { kind: "team", workspaceId: "", path: "", sharedWithMe: true },
+        "suggested",
+        deps
+      )
+    )
+    await waitFor(() => expect(result.current.source.entries).toHaveLength(1))
+    expect(result.current.source.entries![0]).toMatchObject({
+      title: "q4.pdf",
+      sharedWithMe: true,
+      team: expect.objectContaining({
+        sharedGrant: expect.objectContaining({ permission: "read", workspaceName: "Design" }),
+      }),
+    })
+    expect(
+      result.current.source.folders.some(
+        (f) => f.id === teamFolderId(WS, "SharedDeck") && f.name.includes("SharedDeck")
+      )
+    ).toBe(true)
+  })
+
+  it("searches across nested subfolders via server searchWorkspace and toggles to searchOrg (F10a)", async () => {
+    const { server, deps } = setup()
+    server.seed(WS, "Deep/Nested/budget-2026.xlsx", bytes("x"))
+    useFilesLibraryStore.setState({ search: "budget", teamSearchScope: "workspace" })
+    try {
+      const { result } = renderHook(() =>
+        useTeamFilesBackend(place(""), "suggested", { ...deps, searchDebounceMs: 0 })
+      )
+      await waitFor(() =>
+        expect(
+          result.current.source.entries?.some((entry) => entry.title === "budget-2026.xlsx")
+        ).toBe(true)
+      )
+      const hit = result.current.source.entries!.find((e) => e.title === "budget-2026.xlsx")!
+      expect(result.current.source.contentMatches?.has(hit.key)).toBe(true)
+      expect(result.current.source.searchSnippets?.get(hit.key)).toBe("Deep/Nested")
+    } finally {
+      act(() => {
+        useFilesLibraryStore.setState({ search: "", teamSearchScope: "workspace" })
+      })
+    }
   })
 })

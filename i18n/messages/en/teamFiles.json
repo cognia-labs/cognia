@@ -28,6 +28,7 @@
     "none": "No workspace has team files on.",
     "readOnly": "Read-only",
     "retry": "Retry",
+    "sharedWithMe": "Shared with me",
     "signIn": "Sign in",
     "signedOut": "Sign in to your organization’s account to see team files.",
     "trash": "Trash"

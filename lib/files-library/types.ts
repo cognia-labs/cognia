@@ -35,6 +35,8 @@ export interface FilesTeamSection {
   workspaceId: string
   path: string
   trash?: boolean
+  /** Grant-backed org-wide "Shared with me" inbox (F10b). */
+  sharedWithMe?: boolean
 }
 
 /** A Trash place: this library's own, or a team workspace's. */
@@ -195,6 +197,14 @@ export interface FilesTeamFile {
   revision: number
   /** The current version: what Download, the preview and a new upload build on. */
   version: { id: string; byteLength: number; sha256: string; mediaType: string }
+  /** Present when listed from the grant-backed "Shared with me" inbox (F10b). */
+  sharedGrant?: {
+    grantId: string
+    permission: "read" | "write"
+    workspaceName?: string
+    grantedByUserId: string | null
+    expiresAt?: number
+  }
 }
 
 /** What a generated video's job recorded about it. */

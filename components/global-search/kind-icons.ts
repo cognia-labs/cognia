@@ -17,6 +17,7 @@ import {
   BrainIcon,
   CalendarClockIcon,
   CircleDotIcon,
+  CloudIcon,
   CommandIcon,
   CompassIcon,
   ContactIcon,
@@ -86,6 +87,7 @@ export const KIND_ICONS: Readonly<Record<GlobalSearchKind, LucideIcon>> = {
   artifact: ShapesIcon,
   "canvas-document": PenLineIcon,
   "library-file": FileIcon,
+  "team-file": CloudIcon,
 }
 
 export function kindIcon(kind: GlobalSearchKind): LucideIcon {

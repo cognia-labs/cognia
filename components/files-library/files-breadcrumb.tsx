@@ -82,6 +82,7 @@ export function placeTitle(
         t("places.collections")
       )
     case "team": {
+      if (section.sharedWithMe === true) return t("team.sharedWithMeTitle")
       const workspace = teamWorkspaceName(section, folders, t)
       if (section.trash === true) return t("team.trashTitle", { workspace })
       return section.path ? (section.path.split("/").at(-1) ?? workspace) : workspace

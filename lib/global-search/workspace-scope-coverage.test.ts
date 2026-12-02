@@ -134,6 +134,10 @@ const EXPECTED: Record<string, { scoping: Scoping; why: string }> = {
     scoping: "filter",
     why: "An upload belongs to the workspace of its conversation, or the one active when it was uploaded to Files; rows with neither are shared.",
   },
+  "builtin.team-files": {
+    scoping: "global",
+    why: "Team Files live in org-level collaboration spaces (not local projectIds); the server's org-wide search filters results by the caller's workspace memberships and direct grants.",
+  },
 }
 
 describe("workspace scoping is decided for every provider", () => {

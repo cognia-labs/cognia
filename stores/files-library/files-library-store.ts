@@ -73,6 +73,8 @@ interface FilesLibraryState {
   section: FilesSection
   lens: FilesLens
   search: string
+  /** Scope when searching inside a Team Files workspace (F10a). */
+  teamSearchScope: "workspace" | "org"
   filters: FilesViewFilters
   /** Entry key shown in the preview pane. */
   selectedKey: string | null
@@ -109,6 +111,7 @@ interface FilesLibraryState {
   setSection: (section: FilesSection) => void
   setLens: (lens: FilesLens) => void
   setSearch: (search: string) => void
+  setTeamSearchScope: (scope: "workspace" | "org") => void
   setFilters: (patch: Partial<FilesViewFilters>) => void
   resetFilters: () => void
   select: (key: string | null) => void
@@ -161,6 +164,7 @@ export const useFilesLibraryStore = create<FilesLibraryState>()(
       section: DEFAULT_FILES_SECTION,
       lens: DEFAULT_FILES_LENS,
       search: "",
+      teamSearchScope: "workspace",
       filters: DEFAULT_FILES_VIEW_FILTERS,
       selectedKey: null,
       moveTarget: null,
@@ -203,6 +207,7 @@ export const useFilesLibraryStore = create<FilesLibraryState>()(
       setLens: (lens) =>
         set((state) => (state.section.kind === "team" && lens === "favorites" ? {} : { lens })),
       setSearch: (search) => set({ search }),
+      setTeamSearchScope: (teamSearchScope) => set({ teamSearchScope }),
       setFilters: (patch) => set((state) => ({ filters: { ...state.filters, ...patch } })),
       resetFilters: () => set({ filters: DEFAULT_FILES_VIEW_FILTERS, search: "" }),
       select: (selectedKey) => set({ selectedKey }),

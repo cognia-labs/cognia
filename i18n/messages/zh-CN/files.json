@@ -575,6 +575,10 @@
     "newFolderHint": "团队文件夹只有在里面有文件时才存在。这个文件夹会先留在本页，放入文件后才会保存。",
     "previewTooLarge": "文件过大，无法预览，请下载后打开。",
     "readOnlyPreview": "这是预览。如需修改，请上传新版本。",
+    "searchScopeAria": "团队文件搜索范围",
+    "searchScopeOrg": "全部团队空间",
+    "searchScopeWorkspace": "当前工作区",
+    "sharedWithMeTitle": "与我共享",
     "trashTitle": "回收站 · {workspace}",
     "unavailable": "此处无法使用团队文件，已回到“全部”。"
   },

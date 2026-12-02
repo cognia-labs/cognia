@@ -26,6 +26,7 @@ export default defineHostModule({
     { port: "team-files", load: () => import("./ports/team-files") },
     { port: "team-file-run-inputs", load: () => import("./ports/run-inputs") },
   ],
+  searchProviders: () => import("./search-provider"),
   // The agent's tools (S6, `./agent-tools`). Writes reach everyone in the
   // workspace, so they are outbound (ADR-0239) and ask before each call;
   // a download writes only into the run's own working directory.

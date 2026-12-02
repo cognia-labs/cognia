@@ -10,7 +10,7 @@
 
 import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
-import { CloudIcon, LogInIcon, RotateCwIcon, Trash2Icon } from "lucide-react"
+import { CloudIcon, LogInIcon, RotateCwIcon, Share2Icon, Trash2Icon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -69,61 +69,88 @@ export function TeamFilesPlaces({ section, select, touch }: TeamFilesPlacesProps
             <RotateCwIcon className="size-3.5" aria-hidden />
           </Button>
         </div>
-      ) : view.workspaces.length === 0 ? (
-        <p
-          className="px-2 py-1 text-xs text-muted-foreground"
-          data-testid="team-files-places-empty"
-        >
-          {t("places.none")}
-        </p>
       ) : (
         <ul className="flex flex-col" aria-label={t("places.label")}>
-          {view.workspaces.map((workspace) => {
-            const inWorkspace = section.kind === "team" && section.workspaceId === workspace.id
-            const atFolder = inWorkspace && section.kind === "team" && section.trash !== true
-            const atTrash = inWorkspace && section.kind === "team" && section.trash === true
-            return (
-              <li key={workspace.id} className="flex flex-col">
-                <button
-                  type="button"
-                  onClick={() => select({ kind: "team", workspaceId: workspace.id, path: "" })}
-                  aria-current={atFolder ? "page" : undefined}
-                  className={cn(
-                    "flex w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-sm outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60",
-                    rowHeight(touch),
-                    atFolder && "bg-accent font-medium"
-                  )}
-                  data-testid={`team-files-place-${workspace.id}`}
-                >
-                  <CloudIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-                  <span className="truncate">{workspace.name}</span>
-                  {workspace.featureState === "read-only" ? (
-                    <span className="ml-auto shrink-0 text-xs text-muted-foreground">
-                      {t("places.readOnly")}
-                    </span>
-                  ) : null}
-                </button>
-                {inWorkspace ? (
+          <li>
+            <button
+              type="button"
+              onClick={() =>
+                select({ kind: "team", workspaceId: "", path: "", sharedWithMe: true })
+              }
+              aria-current={
+                section.kind === "team" && section.sharedWithMe === true ? "page" : undefined
+              }
+              className={cn(
+                "flex w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-sm outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60",
+                rowHeight(touch),
+                section.kind === "team" && section.sharedWithMe === true && "bg-accent font-medium"
+              )}
+              data-testid="team-files-place-shared-with-me"
+            >
+              <Share2Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+              <span className="truncate">{t("places.sharedWithMe")}</span>
+            </button>
+          </li>
+          {view.workspaces.length === 0 ? (
+            <li>
+              <p
+                className="px-2 py-1 text-xs text-muted-foreground"
+                data-testid="team-files-places-empty"
+              >
+                {t("places.none")}
+              </p>
+            </li>
+          ) : (
+            view.workspaces.map((workspace) => {
+              const inWorkspace =
+                section.kind === "team" &&
+                section.sharedWithMe !== true &&
+                section.workspaceId === workspace.id
+              const atFolder = inWorkspace && section.kind === "team" && section.trash !== true
+              const atTrash = inWorkspace && section.kind === "team" && section.trash === true
+              return (
+                <li key={workspace.id} className="flex flex-col">
                   <button
                     type="button"
-                    onClick={() =>
-                      select({ kind: "team", workspaceId: workspace.id, path: "", trash: true })
-                    }
-                    aria-current={atTrash ? "page" : undefined}
+                    onClick={() => select({ kind: "team", workspaceId: workspace.id, path: "" })}
+                    aria-current={atFolder ? "page" : undefined}
                     className={cn(
-                      "flex w-full min-w-0 items-center gap-2 rounded-md pr-2 pl-8 text-left text-sm outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60",
+                      "flex w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-sm outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60",
                       rowHeight(touch),
-                      atTrash && "bg-accent font-medium"
+                      atFolder && "bg-accent font-medium"
                     )}
-                    data-testid={`team-files-place-trash-${workspace.id}`}
+                    data-testid={`team-files-place-${workspace.id}`}
                   >
-                    <Trash2Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-                    <span className="truncate">{t("places.trash")}</span>
+                    <CloudIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                    <span className="truncate">{workspace.name}</span>
+                    {workspace.featureState === "read-only" ? (
+                      <span className="ml-auto shrink-0 text-xs text-muted-foreground">
+                        {t("places.readOnly")}
+                      </span>
+                    ) : null}
                   </button>
-                ) : null}
-              </li>
-            )
-          })}
+                  {inWorkspace ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        select({ kind: "team", workspaceId: workspace.id, path: "", trash: true })
+                      }
+                      aria-current={atTrash ? "page" : undefined}
+                      className={cn(
+                        "flex w-full min-w-0 items-center gap-2 rounded-md pr-2 pl-8 text-left text-sm outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60",
+                        rowHeight(touch),
+                        atTrash && "bg-accent font-medium"
+                      )}
+                      data-testid={`team-files-place-trash-${workspace.id}`}
+                    >
+                      <Trash2Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                      <span className="truncate">{t("places.trash")}</span>
+                    </button>
+                  ) : null}
+                </li>
+              )
+            })
+          )}
         </ul>
       )}
     </div>

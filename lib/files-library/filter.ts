@@ -227,9 +227,10 @@ export function matchesSection(
   }
 }
 
-/** A team place shows its workspace's files in that folder (or its Trash); nothing else does. */
+/** A team place shows its workspace's files in that folder (or its Trash / Shared inbox); nothing else does. */
 function matchesTeamSection(entry: FilesEntry, section: FilesSection): boolean {
   if (section.kind !== "team" || !entry.team) return false
+  if (section.sharedWithMe === true) return entry.trashedAt === undefined
   if (entry.team.workspaceId !== section.workspaceId) return false
   if (section.trash === true) return entry.trashedAt !== undefined
   if (entry.trashedAt !== undefined) return false
@@ -243,19 +244,26 @@ export function filterFilesEntries(
 ): FilesEntry[] {
   const { filters } = query
   const formats = filters.formats.length > 0 ? new Set(filters.formats) : null
-  return entries.filter(
-    (entry) =>
-      matchesSection(entry, query.section, query.lens) &&
+  const trimmedSearch = query.search.trim()
+  const teamServerSearch =
+    query.section.kind === "team" && query.section.trash !== true && trimmedSearch.length > 0
+  return entries.filter((entry) => {
+    const serverHit = teamServerSearch && query.contentMatches?.has(entry.key) === true
+    return (
+      (serverHit
+        ? entry.team !== undefined && entry.trashedAt === undefined
+        : matchesSection(entry, query.section, query.lens)) &&
       (isTrashSection(query.section) || matchesLens(entry, query.lens)) &&
       (formats === null || formats.has(filesFormatOf(entry))) &&
       matchesTags(entry, filters.tags) &&
       matchesModified(entry, filters.modified, query.now) &&
       matchesSize(entry, filters.size) &&
       matchesProject(entry, filters.projectScope, query.activeProjectId) &&
-      (query.search.trim().length === 0 ||
+      (trimmedSearch.length === 0 ||
         matchesSearch(entry, query.search) ||
         query.contentMatches?.has(entry.key) === true)
-  )
+    )
+  })
 }
 
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" })

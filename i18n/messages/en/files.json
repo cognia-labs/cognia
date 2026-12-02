@@ -575,6 +575,10 @@
     "newFolderHint": "A team folder exists only while it holds a file. This one stays on this page until you put something in it.",
     "previewTooLarge": "Too large to preview. Download it to open.",
     "readOnlyPreview": "A preview. To change it, upload a new version.",
+    "searchScopeAria": "Team files search scope",
+    "searchScopeOrg": "All team spaces",
+    "searchScopeWorkspace": "This workspace",
+    "sharedWithMeTitle": "Shared with me",
     "trashTitle": "Trash · {workspace}",
     "unavailable": "Team files are not available here, so Files went back to All."
   },

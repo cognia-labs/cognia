@@ -129,9 +129,45 @@ export function FilesToolbar({
   const t = useTranslations("files")
   const viewMode = useFilesLibraryStore((s) => s.viewMode)
   const setViewMode = useFilesLibraryStore((s) => s.setViewMode)
+  const section = useFilesLibraryStore((s) => s.section)
+  const search = useFilesLibraryStore((s) => s.search)
+  const teamSearchScope = useFilesLibraryStore((s) => s.teamSearchScope)
+  const setTeamSearchScope = useFilesLibraryStore((s) => s.setTeamSearchScope)
+  const showTeamSearchScope =
+    section.kind === "team" &&
+    section.trash !== true &&
+    section.sharedWithMe !== true &&
+    search.trim().length > 0
 
   return (
     <div className="flex items-center gap-2" data-testid="files-toolbar">
+      {showTeamSearchScope ? (
+        <ToggleGroup
+          type="single"
+          size="sm"
+          value={teamSearchScope}
+          onValueChange={(value) => {
+            if (value === "workspace" || value === "org") setTeamSearchScope(value)
+          }}
+          aria-label={t("team.searchScopeAria")}
+          data-testid="files-team-search-scope"
+        >
+          <ToggleGroupItem
+            value="workspace"
+            className="px-2 text-xs"
+            data-testid="files-team-search-scope-workspace"
+          >
+            {t("team.searchScopeWorkspace")}
+          </ToggleGroupItem>
+          <ToggleGroupItem
+            value="org"
+            className="px-2 text-xs"
+            data-testid="files-team-search-scope-org"
+          >
+            {t("team.searchScopeOrg")}
+          </ToggleGroupItem>
+        </ToggleGroup>
+      ) : null}
       <FilesSortMenu />
       <FilesFilterPopover availableTags={availableTags} />
 

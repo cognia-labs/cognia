@@ -159,6 +159,9 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
     }
   }
 
+  const entryWorkspaceId = (team: NonNullable<FilesEntry["team"]>): string =>
+    workspaceId || team.workspaceId
+
   const download = async (
     entry: FilesEntry,
     version: { id: string; byteLength: number; sha256: string; mediaType: string },
@@ -176,12 +179,13 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
       throw new FilesBackendError("team_files_page_too_large")
     }
     const team = teamOf(entry)
+    const wsId = entryWorkspaceId(team)
     const sink = blobByteSink()
     await inFilesTerms(() =>
       transfer(() =>
         downloadTeamFile({
           client: api(),
-          workspaceId,
+          workspaceId: wsId,
           entryId: team.entryId,
           version,
           sink,
@@ -249,9 +253,10 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
         heldBackError(capabilities.useInChat)
       }
       const team = teamOf(entry)
+      const wsId = entryWorkspaceId(team)
       const input: TeamFileRunInput = {
-        workspaceId,
-        workspaceName: deps.workspaceName,
+        workspaceId: wsId,
+        workspaceName: team.sharedGrant?.workspaceName ?? (deps.workspaceName || wsId),
         entryId: team.entryId,
         versionId: team.version.id,
         path: team.path,
@@ -553,7 +558,9 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
 
     listVersions: async (entry) => {
       const team = teamOf(entry)
-      const versions = await inFilesTerms(() => api().versions(workspaceId, team.entryId))
+      const versions = await inFilesTerms(() =>
+        api().versions(entryWorkspaceId(team), team.entryId)
+      )
       return sortVersionsNewestFirst(versions.map(teamVersionToFilesVersion))
     },
 
@@ -567,7 +574,7 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
         transfer(() =>
           streamDownloadTeamFile({
             client: api(),
-            workspaceId,
+            workspaceId: entryWorkspaceId(team),
             entryId: team.entryId,
             version,
             filename,
@@ -587,7 +594,9 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
       write()
       const team = teamOf(entry)
       await inFilesTerms(() =>
-        api().promote(workspaceId, team.entryId, version.id, { baseVersionId: team.version.id })
+        api().promote(entryWorkspaceId(team), team.entryId, version.id, {
+          baseVersionId: team.version.id,
+        })
       )
       deps.onChanged()
     },

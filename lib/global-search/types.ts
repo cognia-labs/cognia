@@ -67,6 +67,8 @@ export type GlobalSearchKind =
   | "canvas-document"
   /** An uploaded file or named image on the Files page. */
   | "library-file"
+  /** A team file or folder on the collaboration server (ADR-0262). */
+  | "team-file"
 
 /** The scope tabs across the top of the dialog. */
 export type GlobalSearchScope =
@@ -123,6 +125,7 @@ export const KIND_SCOPES: Readonly<Record<GlobalSearchKind, readonly GlobalSearc
   artifact: ["library"],
   "canvas-document": ["library"],
   "library-file": ["library"],
+  "team-file": ["library"],
 }
 
 /**
@@ -172,6 +175,7 @@ export const KIND_PRIORITY: Readonly<Record<GlobalSearchKind, number>> = {
   artifact: 27,
   "canvas-document": 28,
   "library-file": 29,
+  "team-file": 30,
 }
 
 /** What the dialog does when an item is chosen. */

@@ -43,6 +43,7 @@ export function serializeFilesSection(section: FilesSection): string {
     case "collection":
       return `collection:${section.collectionId}`
     case "team":
+      if (section.sharedWithMe === true) return "team-shared"
       return section.trash === true
         ? `team-trash:${encodeURIComponent(section.workspaceId)}`
         : `team:${encodeURIComponent(section.workspaceId)}:${encodeURIComponent(section.path)}`
@@ -73,6 +74,9 @@ export function parseFilesSection(value: string | null | undefined): FilesSectio
   if (value.startsWith("collection:")) {
     const collectionId = value.slice("collection:".length)
     return collectionId ? { kind: "collection", collectionId } : undefined
+  }
+  if (value === "team-shared") {
+    return { kind: "team", workspaceId: "", path: "", sharedWithMe: true }
   }
   if (value.startsWith("team-trash:")) {
     const workspaceId = decoded(value.slice("team-trash:".length))

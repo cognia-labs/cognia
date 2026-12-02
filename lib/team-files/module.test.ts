@@ -53,6 +53,12 @@ describe("the team-files manifest", () => {
     )
   })
 
+  it("contributes the org-wide team files global search provider (F10a)", async () => {
+    expect(teamFilesModule.searchProviders).toEqual(expect.any(Function))
+    const { searchProviders } = await teamFilesModule.searchProviders!()
+    expect(searchProviders.map((provider) => provider.id)).toEqual(["builtin.team-files"])
+  })
+
   it("is beta, with no runtime, settings or navigation yet", () => {
     expect(teamFilesModule.stage).toBe("beta")
     for (const field of ["runtimes", "settings", "nav", "settingsSections"]) {
