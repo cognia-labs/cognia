@@ -1019,3 +1019,36 @@ describe("startAgentEngine", () => {
     expect(executeAgentMock).not.toHaveBeenCalled()
   })
 })
+
+describe("launchChildRun external taskPause (F10)", () => {
+  it("projects A2A input-required/auth-required as waiting with a durable interrupt instead of completed", async () => {
+    externalExecuteMock.mockResolvedValueOnce({
+      success: true,
+      finalResponse: "Need approval token",
+      taskPause: {
+        reason: "auth-required",
+        taskId: "a2a-task-7",
+        contextId: "a2a-ctx-7",
+        message: "Need approval token",
+      },
+    })
+    const launched = started(
+      await launchChildRun({
+        target: { kind: "external", agentId: "a2a-remote", prompt: "deploy" },
+        title: "remote deploy",
+        childId: "a2a_wait_1",
+      })
+    )
+    const outcome = await launched.outcome
+    expect(outcome).toMatchObject({
+      status: "waiting",
+      waiting: {
+        reason: "auth-required",
+        taskId: "a2a-task-7",
+        contextId: "a2a-ctx-7",
+      },
+    })
+    const run = await getExecutionRun(launched.executionRunId)
+    expect(run?.status).toBe("waiting")
+  })
+})

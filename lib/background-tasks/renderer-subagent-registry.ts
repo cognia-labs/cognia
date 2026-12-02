@@ -12,6 +12,7 @@ import {
   createDexieBackgroundTaskJournal,
   getBackgroundTaskRecord,
   interruptBackgroundTasksOnBoot,
+  type BackgroundTaskJournalRow,
 } from "@/lib/db/background-tasks"
 import type {
   PluginDispatchErrorEnvelope,
@@ -168,6 +169,22 @@ export function hasRendererBackgroundRun(runId: string): boolean {
   return registry.has(runId)
 }
 
+/** Non-consuming metadata peek for execution-tree ownership checks (F01/F02). */
+export function getRendererBackgroundRunMeta(runId: string): BackgroundTaskStartMeta | undefined {
+  return registry.peekMeta(runId)
+}
+
+export interface CollectRendererBackgroundOptions {
+  /**
+   * Optional ownership gate checked BEFORE consuming a live entry or marking a
+   * journal record collected. Returning `false` leaves state untouched.
+   */
+  authorize?: (target: {
+    meta?: BackgroundTaskStartMeta
+    record?: BackgroundTaskJournalRow
+  }) => boolean | Promise<boolean>
+}
+
 /**
  * Collect a background run's result. IDEMPOTENT: after the live entry is
  * consumed, every later collect answers from the journal (results stay
@@ -175,17 +192,27 @@ export function hasRendererBackgroundRun(runId: string): boolean {
  * completion notice, always gets the result instead of "not found".
  */
 export async function collectRendererBackgroundResult(
-  runId: string
+  runId: string,
+  options?: CollectRendererBackgroundOptions
 ): Promise<PluginSubagentDispatchResult | undefined> {
-  try {
-    const live = await registry.collect(runId)
-    if (live) {
-      markCollected(runId)
-      return live
+  const liveMeta = registry.peekMeta(runId)
+  if (liveMeta) {
+    if (options?.authorize && !(await options.authorize({ meta: liveMeta }))) {
+      return undefined
     }
-  } catch (err) {
-    markCollected(runId)
-    return errorResult(runId, errorMessage(err), { code: "unknown", retryable: false })
+    try {
+      const live = await registry.collect(
+        runId,
+        options?.authorize ? { authorize: (meta) => options.authorize!({ meta }) } : undefined
+      )
+      if (live) {
+        markCollected(runId)
+        return live
+      }
+    } catch (err) {
+      markCollected(runId)
+      return errorResult(runId, errorMessage(err), { code: "unknown", retryable: false })
+    }
   }
 
   let record: Awaited<ReturnType<typeof getBackgroundTaskRecord>>
@@ -197,6 +224,7 @@ export async function collectRendererBackgroundResult(
   // Only subagent rows are collectable through dispatch_agent — plugin-agent /
   // team-delegation journal rows share the table but are never model-facing.
   if (!record || record.host !== "renderer" || record.kind !== "subagent") return undefined
+  if (options?.authorize && !(await options.authorize({ record }))) return undefined
   if (record.status === "done") {
     markCollected(runId)
     const usage = pluginUsage(record.usage)

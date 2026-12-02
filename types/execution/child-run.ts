@@ -8,7 +8,14 @@
  * journal, which is projected to phones and IM cards.
  */
 
-export type ChildRunOutcomeStatus = "completed" | "failed" | "cancelled"
+export type ChildRunOutcomeStatus = "completed" | "failed" | "cancelled" | "waiting"
+
+export interface ChildRunWaitingState {
+  reason: "input-required" | "auth-required"
+  taskId?: string
+  contextId?: string
+  message?: string
+}
 
 export interface ChildRunOutcome {
   status: ChildRunOutcomeStatus
@@ -18,6 +25,10 @@ export interface ChildRunOutcome {
   error?: string
   /** The engine's own deadline ended it, not a person or the parent. */
   timedOut?: boolean
+  /** Structured remote pause metadata when `status === "waiting"` (F10). */
+  waiting?: ChildRunWaitingState
+  /** True when the run finished but its report could not be read due to transient storage error (A12). */
+  reportUnavailable?: boolean
 }
 
 /** A started engine: its settlement, and how to stop it early. */

@@ -2774,6 +2774,18 @@ export interface ExternalAgentErrorEvent extends ExternalAgentEventBase {
 }
 
 /**
+ * Structured pause metadata when a remote/external protocol (e.g. A2A
+ * `input-required` / `auth-required`) pauses a task awaiting user input or
+ * credentials rather than reaching terminal task completion (F10).
+ */
+export interface ExternalAgentTaskPause {
+  reason: "input-required" | "auth-required"
+  taskId?: string
+  contextId?: string
+  message?: string
+}
+
+/**
  * Done event
  */
 export interface ExternalAgentDoneEvent extends ExternalAgentEventBase {
@@ -2787,6 +2799,8 @@ export interface ExternalAgentDoneEvent extends ExternalAgentEventBase {
    */
   durationMs?: number
   stopReason?: AcpStopReason
+  /** Present when the turn ended because the underlying remote task paused. */
+  taskPause?: ExternalAgentTaskPause
 }
 
 /**
@@ -2922,6 +2936,8 @@ export interface ExternalAgentResult {
   errorCode?: string
   /** Terminal stop reason when reported by the protocol */
   stopReason?: AcpStopReason
+  /** Present when the underlying remote task paused awaiting input/auth (F10). */
+  taskPause?: ExternalAgentTaskPause
 }
 
 /**

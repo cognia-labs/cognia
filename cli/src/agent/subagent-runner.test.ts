@@ -1124,3 +1124,66 @@ describe("runCliSubagent Prompt Center overrides (ADR-0236)", () => {
     expect(seen?.promptWorkspaceId).toBe("ws-9")
   })
 })
+
+describe("runCliSubagent external preset enforcement (F06)", () => {
+  it("routes externalPresetId to external execution instead of inheriting parent builtin capture", async () => {
+    const capture = jest.fn(async () => captureResult())
+    const executeExternal = jest.fn(async () => ({ text: "from-codex" }))
+
+    const result = await runCliSubagent(
+      def({ externalPresetId: "codex", tools: ["Read"], disallowedTools: ["Bash"], maxTurns: 3 }),
+      "audit repo",
+      "parent",
+      {
+        config: cfg({ agentBackend: "builtin", permissionMode: "plan" }),
+        home: "/h",
+        cwd: "/work",
+        gate: createPermissionGate({ yes: true }),
+        mcpServers: [],
+        approvedTools: new Set(),
+        disabledMcpTools: new Set(),
+        capture: capture as unknown as RunCliSubagentDeps["capture"],
+        executeExternal,
+        closeSession: jest.fn(async () => undefined),
+      }
+    )
+
+    expect(result.text).toBe("from-codex")
+    expect(capture).not.toHaveBeenCalled()
+    expect(executeExternal).toHaveBeenCalledWith(
+      expect.objectContaining({
+        presetId: "codex",
+        prompt: "audit repo",
+        maxTurnsCeiling: 3,
+        permissionCeiling: expect.objectContaining({
+          permissionMode: "plan",
+          allowedTools: ["Read"],
+          disallowedTools: ["Bash"],
+        }),
+      })
+    )
+  })
+
+  it("refuses unknown externalPresetId and desktop externalAgentConfigId without falling back to capture", async () => {
+    const capture = jest.fn(async () => captureResult())
+    const baseDeps: RunCliSubagentDeps = {
+      config: cfg({ agentBackend: "builtin" }),
+      home: "/h",
+      cwd: "/work",
+      gate: createPermissionGate({ yes: true }),
+      mcpServers: [],
+      approvedTools: new Set(),
+      disabledMcpTools: new Set(),
+      capture: capture as unknown as RunCliSubagentDeps["capture"],
+      closeSession: jest.fn(async () => undefined),
+    }
+
+    await expect(
+      runCliSubagent(def({ externalPresetId: "nonexistent-preset" }), "go", "parent", baseDeps)
+    ).rejects.toThrow(/unknown external preset/)
+    await expect(
+      runCliSubagent(def({ externalAgentConfigId: "desktop-cfg-1" }), "go", "parent", baseDeps)
+    ).rejects.toThrow(/desktop external agent config/)
+    expect(capture).not.toHaveBeenCalled()
+  })
+})

@@ -154,3 +154,27 @@ it("keeps projected-only denies for broker visibility withholding", () => {
   )
   expect(result?.permissionCeiling?.disallowedTools).toEqual(deny)
 })
+
+it("enforces maxTurnsCeiling on countable protocols and refuses uncountable protocols (F05)", () => {
+  const ok = enforceExternalPermissionCeiling({ maxSteps: 10, maxTurnsCeiling: 3 }, "acp", {
+    permissionModes: ["default"],
+  })
+  expect(ok?.inheritedRunAuthority?.maxTurns).toBe(3)
+  expect(ok?.maxSteps).toBe(3)
+
+  expect(() => enforceExternalPermissionCeiling({ maxTurnsCeiling: 3 }, "a2a", undefined)).toThrow(
+    "unsupported_authority: a2a: maxTurns"
+  )
+})
+
+it("enforces deny-all allowedTools:[] without an explicit mode on pi-rpc and refuses acp (F04)", () => {
+  const ok = enforceExternalPermissionCeiling(
+    { permissionCeiling: { allowedTools: [] } },
+    "pi-rpc",
+    undefined
+  )
+  expect(ok?.nativePolicy?.tools?.allow).toEqual([])
+  expect(() =>
+    enforceExternalPermissionCeiling({ permissionCeiling: { allowedTools: [] } }, "acp", undefined)
+  ).toThrow("unsupported_authority: acp: tools.native")
+})

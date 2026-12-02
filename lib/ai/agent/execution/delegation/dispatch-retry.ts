@@ -10,6 +10,33 @@
 
 import type { PluginDispatchErrorEnvelope } from "@/types/plugin/plugin-agent-sdk"
 
+export interface DispatchSideEffectInputs {
+  externalPresetId?: string
+  toolsEnabled: boolean
+  tools?: readonly string[]
+  hasNativeLifecycleEffects: boolean
+  enabledHookPluginCount: number
+  /** True when the subagent definition was not resolved locally (raw id string). */
+  unresolvedTarget?: boolean
+}
+
+/**
+ * Classify whether re-running a failed dispatch attempt could duplicate
+ * external side effects (F03). Applies identically to foreground and background
+ * attempts: unknown outcome after tool/hook/external capability is never safe
+ * to replay blindly.
+ */
+export function classifyDispatchSideEffect(
+  input: DispatchSideEffectInputs
+): "none" | "non-idempotent" {
+  if (input.externalPresetId) return "non-idempotent"
+  if (input.hasNativeLifecycleEffects) return "non-idempotent"
+  if (input.enabledHookPluginCount > 0) return "non-idempotent"
+  if (input.unresolvedTarget && input.toolsEnabled) return "non-idempotent"
+  if (input.toolsEnabled && input.tools?.length !== 0) return "non-idempotent"
+  return "none"
+}
+
 export interface DispatchRetryPolicy {
   /** Retries AFTER the first attempt. 0 disables retrying entirely. */
   maxRetries: number

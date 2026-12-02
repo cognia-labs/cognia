@@ -344,6 +344,13 @@ function startExternalEngine(
           ...(timedOut ? { timedOut: true } : {}),
         }
       }
+      if (result.taskPause) {
+        return {
+          status: "waiting",
+          text: result.finalResponse ?? "",
+          waiting: result.taskPause,
+        }
+      }
       return { status: "completed", text: result.finalResponse ?? "" }
     } catch (error) {
       if (stopped()) return { status: "cancelled", error: errorText(error) }
@@ -667,18 +674,52 @@ export async function launchChildRun(input: LaunchChildRunInput): Promise<Launch
       unregisterStop()
       detachCaller()
       detachBackground()
-      if (backgroundSignal) {
-        const { getBackgroundAgentManager } =
-          await import("@/lib/ai/agent/background-agent-manager")
-        getBackgroundAgentManager().finishAgent(childId, {
-          text: settled.text ?? "",
-          ...(settled.status === "completed" ? {} : { error: settled.error ?? settled.status }),
-        })
+      if (settled.status === "waiting") {
+        // External agent paused awaiting user input or authorization (F10):
+        // persist a durable interrupt so the run enters `waiting` rather than
+        // falsely settling as `completed`.
+        const now = Date.now()
+        const waitReason = settled.waiting?.reason ?? "input-required"
+        const waitTaskKey = settled.waiting?.taskId ?? String(now)
+        try {
+          const { createRunInterrupt } = await import("@/lib/execution/run-control")
+          await createRunInterrupt({
+            id: `external-pause:${childId}:${waitTaskKey}`,
+            runId: executionRunId,
+            type: waitReason === "auth-required" ? "tool_approval" : "ask_user",
+            status: "pending",
+            title:
+              settled.waiting?.message ||
+              (waitReason === "auth-required"
+                ? "External agent requires authorization"
+                : "External agent requires additional input"),
+            subject: {
+              externalTaskPause: settled.waiting ?? { reason: waitReason },
+            },
+            createdAt: now,
+            expiresAt: now + 30 * 60_000,
+          })
+        } catch {
+          // Best-effort interrupt projection when executionRuns isn't mounted.
+        }
+      } else {
+        if (backgroundSignal) {
+          const { getBackgroundAgentManager } =
+            await import("@/lib/ai/agent/background-agent-manager")
+          getBackgroundAgentManager().finishAgent(childId, {
+            text: settled.text ?? "",
+            ...(settled.status === "completed" ? {} : { error: settled.error ?? settled.status }),
+          })
+        }
+        await finishToolExecutionRun(
+          executionRunId,
+          settled.status === "completed"
+            ? false
+            : settled.status === "cancelled"
+              ? "cancelled"
+              : true
+        ).catch(() => undefined)
       }
-      await finishToolExecutionRun(
-        executionRunId,
-        settled.status === "completed" ? false : settled.status === "cancelled" ? "cancelled" : true
-      ).catch(() => undefined)
       releaseOwnership()
       emitDispatchSpan({
         target,

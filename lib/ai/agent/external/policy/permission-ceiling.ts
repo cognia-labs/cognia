@@ -19,6 +19,8 @@ import { adaptPermissionMode, PROTOCOL_PERMISSION_MODE_SUPPORT } from "./permiss
 /** A hard policy is distinct from the manager's best-effort mode override. */
 export interface PermissionBoundExternalExecutionOptions extends ExternalAgentExecutionOptions {
   permissionCeiling?: AgentPermissionCeiling
+  /** Hard turn-count ceiling enforced via externalAuthorityOptions + step guard (F05). */
+  maxTurnsCeiling?: number
   inheritedRunAuthority?: import("@/types/execution/run").RunAuthorityV1
   /**
    * ADR-0243: this execution's own dollar share of its run tree's ledger (a
@@ -101,13 +103,22 @@ export function enforceExternalPermissionCeiling(
   profile?: ExternalAgentCapabilityProfileV1
 ): PermissionBoundExternalExecutionOptions | undefined {
   let ceiling = options?.permissionCeiling
-  if (!ceiling) return options
-  if (ceiling.sandboxPolicy)
+  const maxTurnsCeiling = options?.maxTurnsCeiling
+  if (!ceiling && maxTurnsCeiling === undefined) return options
+  if (ceiling?.sandboxPolicy)
     throw new RunAuthorityError("unsupported_authority", `${protocol}: sandboxPolicy`)
+  const hasCeilingRules = Boolean(
+    ceiling &&
+    (ceiling.permissionMode !== undefined ||
+      ceiling.allowedTools !== undefined ||
+      ceiling.disallowedTools?.length ||
+      ceiling.mcpServers !== undefined)
+  )
   if (
-    ceiling.allowedTools !== undefined ||
-    ceiling.disallowedTools?.length ||
-    ceiling.mcpServers !== undefined
+    ceiling?.allowedTools !== undefined ||
+    ceiling?.disallowedTools?.length ||
+    ceiling?.mcpServers !== undefined ||
+    maxTurnsCeiling !== undefined
   ) {
     // The inherited authority is in Host ids; its already translated native
     // policy supplies the name mapping for this engine. Meet in ids, then
@@ -122,15 +133,18 @@ export function enforceExternalPermissionCeiling(
     )
     const authority = {
       schemaVersion: 1 as const,
-      ...(ceiling.permissionMode ? { permissionMode: ceiling.permissionMode } : {}),
-      tools: { allow: ceiling.allowedTools, deny: ceiling.disallowedTools },
-      ...(ceiling.mcpServers
+      ...(ceiling?.permissionMode ? { permissionMode: ceiling.permissionMode } : {}),
+      ...(ceiling?.allowedTools !== undefined || ceiling?.disallowedTools?.length
+        ? { tools: { allow: ceiling.allowedTools, deny: ceiling.disallowedTools } }
+        : {}),
+      ...(ceiling?.mcpServers
         ? {
             mcpServers: {
               only: ceiling.mcpServers.map((server) => serverIdsByName[server.name] ?? server.name),
             },
           }
         : {}),
+      ...(maxTurnsCeiling !== undefined ? { maxTurns: maxTurnsCeiling } : {}),
     }
     options = externalAuthorityOptions(
       options?.inheritedRunAuthority
@@ -138,19 +152,22 @@ export function enforceExternalPermissionCeiling(
         : authority,
       {
         ...options,
-        permissionCeiling: ceiling.permissionMode
+        permissionCeiling: ceiling?.permissionMode
           ? { permissionMode: ceiling.permissionMode }
           : undefined,
       },
       { protocol },
       serverNamesById
     )
-    const projectedDenies = ceiling.disallowedTools?.filter((name) => isCogniaProjectedTool(name))
+    const projectedDenies = ceiling?.disallowedTools?.filter((name) => isCogniaProjectedTool(name))
     if (projectedDenies?.length)
       options.permissionCeiling = { ...options.permissionCeiling, disallowedTools: projectedDenies }
     ceiling = options.permissionCeiling ?? {}
   }
-  const merged = deriveExternalSessionPermission(ceiling, {
+  if (!hasCeilingRules && !options?.permissionMode) {
+    return options
+  }
+  const merged = deriveExternalSessionPermission(ceiling ?? {}, {
     permissionMode: options?.permissionMode ?? configuredMode,
   })
   if (!merged.permissionMode) throw new Error("External agent permission ceiling has no mode")

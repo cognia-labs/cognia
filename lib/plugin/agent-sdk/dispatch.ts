@@ -183,10 +183,14 @@ export async function dispatchSubagent(
       message: `Dispatch refused — subagent "${thisId}" is disabled.`,
     })
   }
-  if (!(await isDispatchAllowedByPolicy(thisId))) {
+  const policyCheck = await isDispatchAllowedByPolicy(thisId)
+  if (!policyCheck.allowed) {
     return rejectionResult(runId, {
       reason: "policy",
-      message: `Dispatch refused — subagent "${thisId}" is denied by the dispatch policy.`,
+      message:
+        policyCheck.reason === "unavailable"
+          ? `Dispatch refused — dispatch policy settings could not be loaded for subagent "${thisId}" (${policyCheck.error ?? "settings unavailable"}).`
+          : `Dispatch refused — subagent "${thisId}" is denied by the dispatch policy.`,
     })
   }
 
@@ -441,11 +445,16 @@ export async function dispatchSubagent(
 }
 
 /**
- * Settings-level dispatch policy over the projected subagent id. Best-effort
- * read (unreadable settings ⇒ allow — the pre-existing behavior); the verdict
- * itself is fail-closed for explicit denials.
+ * Settings-level dispatch policy over the projected subagent id (F07).
+ * Fail-closed: an unreadable settings store refuses dispatch rather than
+ * bypassing configured deny rules. An existing store with no `subagentRules`
+ * configured remains allowed.
  */
-async function isDispatchAllowedByPolicy(subagentId: string): Promise<boolean> {
+async function isDispatchAllowedByPolicy(
+  subagentId: string
+): Promise<
+  { allowed: true } | { allowed: false; reason: "denied" | "unavailable"; error?: string }
+> {
   try {
     const [{ getSettings }, { isSubagentDispatchAllowed }] = await Promise.all([
       import("@/lib/db/settings"),
@@ -453,8 +462,14 @@ async function isDispatchAllowedByPolicy(subagentId: string): Promise<boolean> {
     ])
     const settings = await getSettings()
     return isSubagentDispatchAllowed(settings?.agentPermissions?.subagentRules, subagentId)
-  } catch {
-    return true
+      ? { allowed: true }
+      : { allowed: false, reason: "denied" }
+  } catch (err) {
+    return {
+      allowed: false,
+      reason: "unavailable",
+      error: err instanceof Error ? err.message : String(err),
+    }
   }
 }
 
@@ -515,25 +530,44 @@ async function runExternalSubagent(
     agentId = config.id
   }
 
-  // Clamp the child's tool surface against the dispatching agent's permission
-  // ceiling (fail-closed) and derive the external permission mode from it.
-  const { deriveExternalSessionPermission } =
-    await import("@/lib/ai/agent/external/policy/permission-cascade")
-  const merged = deriveExternalSessionPermission(
-    options._permissionCeiling ?? {},
-    def.tools !== undefined ? { allowedTools: def.tools } : {}
-  )
-
-  // Forward the subagent's declared MCP servers into the external agent's ACP
-  // session (`session/new` mcpServers) so it can call the same tools a built-in
-  // teammate would (the external CLI keeps its own MCP config in addition). Only
-  // the explicitly-listed enabled servers are forwarded — never "all".
+  // Clamp the child's tool surface, denied tools, and MCP servers against the
+  // dispatching agent's permission ceiling (fail-closed, F04/F05). Per-call
+  // `toolsEnabled: false` or an empty `def.tools: []` turns into a hard
+  // deny-all ceiling (`allowedTools: []`, `mcpServers: []`) enforced at the
+  // engine edge via `enforceExternalPermissionCeiling`.
+  const toolsDisabled = options.toolsEnabled === false || def.tools?.length === 0
   let mcpServers: import("@/types/agent/external-agent").AcpMcpServerConfig[] = []
-  if (def.mcpServerIds && def.mcpServerIds.length > 0) {
+  if (!toolsDisabled && def.mcpServerIds && def.mcpServerIds.length > 0) {
     const { resolveAcpMcpServers } =
       await import("@/lib/ai/agent/external/runtimes/acp/resolve-acp-mcp-servers")
     mcpServers = await resolveAcpMcpServers(def.mcpServerIds)
   }
+
+  const { deriveExternalSessionPermission } =
+    await import("@/lib/ai/agent/external/policy/permission-cascade")
+  const childAllowedTools = options.toolsEnabled === false ? [] : def.tools
+  const ceilingMcpServers: NonNullable<
+    import("@/types/agent/permission-ceiling").AgentPermissionCeiling["mcpServers"]
+  > = mcpServers.map((server) => ({ ...server }))
+  const childCeiling: import("@/types/agent/permission-ceiling").AgentPermissionCeiling = {
+    ...(childAllowedTools !== undefined ? { allowedTools: childAllowedTools } : {}),
+    ...(def.disallowedTools?.length ? { disallowedTools: def.disallowedTools } : {}),
+    ...(toolsDisabled
+      ? { mcpServers: [] }
+      : def.mcpServerIds !== undefined
+        ? { mcpServers: ceilingMcpServers }
+        : {}),
+  }
+  const merged = deriveExternalSessionPermission(options._permissionCeiling ?? {}, childCeiling)
+  if (merged.mcpServers !== undefined) {
+    const allowedMcpNames = new Set(merged.mcpServers.map((server) => server.name))
+    mcpServers = mcpServers.filter((server) => allowedMcpNames.has(server.name))
+  }
+  const hasPermissionCeiling = Object.keys(merged).length > 0
+  const remainingTimeoutMs =
+    typeof options._deadlineMs === "number"
+      ? Math.max(1, options._deadlineMs - Date.now())
+      : undefined
 
   // Live progress: translate the external protocol stream into the same
   // CaptureStreamEvent shape the subagent runtime store already renders, so an
@@ -572,7 +606,13 @@ async function runExternalSubagent(
         // path already threads `def.model`). Best-effort per the manager.
         ...(def.model ? { model: def.model } : {}),
         ...(merged.permissionMode ? { permissionMode: merged.permissionMode } : {}),
-        ...(merged.allowedTools ? { allowedTools: merged.allowedTools } : {}),
+        ...(merged.allowedTools !== undefined ? { allowedTools: merged.allowedTools } : {}),
+        ...(hasPermissionCeiling ? { permissionCeiling: merged } : {}),
+        ...(typeof def.maxTurns === "number"
+          ? { maxSteps: def.maxTurns, maxTurnsCeiling: def.maxTurns }
+          : {}),
+        ...(def.effort ? { reasoningEffort: def.effort } : {}),
+        ...(remainingTimeoutMs !== undefined ? { timeout: remainingTimeoutMs } : {}),
         ...(mcpServers.length > 0 ? { context: { custom: { mcpServers } } } : {}),
         ...(options.cwd ? { workingDirectory: options.cwd } : {}),
         ...(options.abortSignal ? { signal: options.abortSignal } : {}),
@@ -620,10 +660,33 @@ async function runExternalSubagent(
     )
   }
 
+  const effectiveToolsAvailable = !toolsDisabled && merged.allowedTools?.length !== 0
+  if (result.taskPause) {
+    const pauseNote =
+      result.finalResponse ||
+      result.taskPause.message ||
+      `External agent "${presetId}" paused awaiting ${result.taskPause.reason}.`
+    return {
+      text: pauseNote,
+      channel: "external",
+      toolsAvailable: effectiveToolsAvailable,
+      finishReason: "waiting",
+      ...(result.tokenUsage
+        ? {
+            usage: {
+              inputTokens: result.tokenUsage.promptTokens,
+              outputTokens: result.tokenUsage.completionTokens,
+              totalTokens: result.tokenUsage.totalTokens,
+            },
+          }
+        : {}),
+    }
+  }
+
   return {
     text: result.finalResponse ?? "",
     channel: "external",
-    toolsAvailable: true,
+    toolsAvailable: effectiveToolsAvailable,
     ...(result.tokenUsage
       ? {
           usage: {

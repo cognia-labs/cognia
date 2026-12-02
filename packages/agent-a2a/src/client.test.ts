@@ -190,13 +190,18 @@ describe("mapA2aResult", () => {
     }
   })
 
-  it("treats auth-required as a resumable end-of-turn done, not an error", () => {
+  it("treats auth-required as a resumable end-of-turn done with taskPause metadata (F10)", () => {
     const { events, done } = mapA2aResult(
       { kind: "status-update", taskId: "t", status: { state: "auth-required" } },
       { contextId: "c" }
     )
     expect(done).toBe(true)
-    expect(events.at(-1)).toMatchObject({ type: "done", success: true, stopReason: "end_turn" })
+    expect(events.at(-1)).toMatchObject({
+      type: "done",
+      success: true,
+      stopReason: "end_turn",
+      taskPause: { reason: "auth-required", taskId: "t", contextId: "c" },
+    })
     expect(events.some((e) => e.type === "error")).toBe(false)
   })
 
@@ -239,13 +244,17 @@ describe("mapA2aResult", () => {
     expect(events.at(-1)).toMatchObject({ type: "done", success: false })
   })
 
-  it("treats input-required as an end-of-turn done", () => {
+  it("treats input-required as an end-of-turn done with taskPause metadata (F10)", () => {
     const { events, done } = mapA2aResult(
       { kind: "status-update", taskId: "t", status: { state: "input-required" } },
       { contextId: "c" }
     )
     expect(done).toBe(true)
-    expect(events.at(-1)).toMatchObject({ type: "done", success: true })
+    expect(events.at(-1)).toMatchObject({
+      type: "done",
+      success: true,
+      taskPause: { reason: "input-required", taskId: "t", contextId: "c" },
+    })
   })
 
   it("emits artifact-update text without ending the turn", () => {

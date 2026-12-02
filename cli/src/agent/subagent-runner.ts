@@ -123,6 +123,18 @@ export interface RunCliSubagentDeps {
   loadPluginRuntime?: CliContextAssemblerParams["loadPluginRuntime"]
   capture?: typeof defaultCapture
   closeSession?: (sessionId: string) => Promise<void>
+  /** Optional seam for executing external-preset subagents in tests (F06). */
+  executeExternal?: (input: {
+    presetId: string
+    def: PluginSubagentDef
+    prompt: string
+    cwd: string
+    signal?: AbortSignal
+    permissionCeiling?: import("@/types/agent/permission-ceiling").AgentPermissionCeiling
+    maxTurnsCeiling?: number
+    model?: string
+    systemPrompt: string
+  }) => Promise<CliSubagentResult>
   now?: () => number
   /** Mint the child session id suffix (defaults to a short random token). */
   mintId?: () => string
@@ -219,6 +231,138 @@ function buildChildConfig(config: ResolvedConfig, def: PluginSubagentDef): Resol
  * @param prompt           the task prompt handed to the subagent
  * @param parentSessionId  the dispatching session (child ids are namespaced under it)
  */
+async function runCliExternalSubagent(
+  def: PluginSubagentDef,
+  prompt: string,
+  deps: RunCliSubagentDeps,
+  systemPrompt: string
+): Promise<CliSubagentResult> {
+  if (def.externalAgentConfigId) {
+    throw new Error(
+      `Subagent "${def.id}" is pinned to desktop external agent config "${def.externalAgentConfigId}", which cannot be resolved in the CLI runtime.`
+    )
+  }
+  const presetId = def.externalPresetId
+  if (!presetId) {
+    throw new Error(`Subagent "${def.id}" has no external preset id.`)
+  }
+
+  const [{ deriveExternalSessionPermission }, { createAgentFromPreset }] = await Promise.all([
+    import("@/lib/ai/agent/external/policy/permission-cascade"),
+    import("@/lib/ai/agent/external/config/presets"),
+  ])
+
+  const presetConfig = createAgentFromPreset(presetId)
+  if (!presetConfig) {
+    throw new Error(
+      `Subagent "${def.id}" requests unknown external preset "${presetId}" — refusing to fall back to the parent "${deps.config.agentBackend ?? "builtin"}" backend.`
+    )
+  }
+
+  const parentMode = deps.config.permissionMode as
+    import("@/types/agent/external-agent").AcpPermissionMode | undefined
+  const childCeiling = deriveExternalSessionPermission(
+    parentMode ? { permissionMode: parentMode } : {},
+    {
+      ...(def.tools !== undefined ? { allowedTools: [...def.tools] } : {}),
+      ...(def.disallowedTools?.length ? { disallowedTools: [...def.disallowedTools] } : {}),
+    }
+  )
+  const hasCeiling = Object.keys(childCeiling).length > 0
+  const maxTurnsCeiling = typeof def.maxTurns === "number" ? def.maxTurns : undefined
+
+  if (deps.executeExternal) {
+    return deps.executeExternal({
+      presetId,
+      def,
+      prompt,
+      cwd: deps.cwd,
+      ...(deps.signal ? { signal: deps.signal } : {}),
+      ...(hasCeiling ? { permissionCeiling: childCeiling } : {}),
+      ...(maxTurnsCeiling !== undefined ? { maxTurnsCeiling } : {}),
+      ...(def.model ? { model: def.model } : {}),
+      systemPrompt,
+    })
+  }
+
+  const [{ getExternalAgentManager }, { pipeExternalEventsToCapture }] = await Promise.all([
+    import("@/lib/ai/agent/external/manager"),
+    import("@/lib/ai/agent/external/session/external-event-progress"),
+  ])
+  const manager = getExternalAgentManager()
+  const existing = manager
+    .getAllAgents()
+    .find((agent) => agent.config.id === presetId || agent.config.id === presetConfig.id)
+  let agentId: string
+  if (existing) {
+    agentId = existing.config.id
+  } else {
+    const backendOverride = deps.config.agentBackends?.[presetId]
+    const configured = {
+      ...presetConfig,
+      ...(backendOverride?.model ? { model: backendOverride.model } : {}),
+    }
+    await manager.addAgent(configured, { connect: true })
+    agentId = configured.id
+  }
+
+  const onEvent = deps.onEvent ? pipeExternalEventsToCapture(deps.onEvent) : undefined
+  const result = await manager.execute(agentId, prompt, {
+    systemPrompt,
+    workingDirectory: deps.cwd,
+    ...(def.model ? { model: def.model } : {}),
+    ...(childCeiling.permissionMode ? { permissionMode: childCeiling.permissionMode } : {}),
+    ...(childCeiling.allowedTools !== undefined ? { allowedTools: childCeiling.allowedTools } : {}),
+    ...(hasCeiling ? { permissionCeiling: childCeiling } : {}),
+    ...(maxTurnsCeiling !== undefined ? { maxSteps: maxTurnsCeiling, maxTurnsCeiling } : {}),
+    ...(deps.signal ? { signal: deps.signal } : {}),
+    ...(onEvent ? { onEvent } : {}),
+    onPermissionRequest: async (request) => {
+      const toolName = request.toolInfo?.name ?? request.title ?? "unknown"
+      const decision = await deps.gate({
+        type: "permission_request",
+        sessionId: request.sessionId ?? "",
+        requestId: request.requestId ?? request.id,
+        toolUseID: request.toolCallId ?? request.id,
+        toolName,
+        input: request.rawInput ?? {},
+      })
+      const granted = decision.decision === "allow"
+      const selected = request.options?.find((option) =>
+        granted
+          ? option.kind === "allow_once" || option.kind === "allow_always"
+          : option.kind === "reject_once" || option.kind === "reject_always"
+      )
+      return {
+        requestId: request.requestId ?? request.id,
+        granted,
+        ...(selected ? { optionId: selected.optionId } : {}),
+        ...(decision.decision === "deny" ? { reason: decision.message } : {}),
+        scope: "once" as const,
+      }
+    },
+  })
+
+  if (!result.success) {
+    throw new Error(
+      result.error || `CLI external subagent "${def.id}" (${presetId}) returned a failure.`
+    )
+  }
+
+  return {
+    text: result.finalResponse ?? "",
+    ...(result.tokenUsage
+      ? {
+          usage: {
+            inputTokens: result.tokenUsage.promptTokens,
+            outputTokens: result.tokenUsage.completionTokens,
+          },
+        }
+      : {}),
+    ...(result.taskPause ? { finishReason: "waiting" } : {}),
+  }
+}
+
 export async function runCliSubagent(
   def: PluginSubagentDef,
   prompt: string,
@@ -226,14 +370,27 @@ export async function runCliSubagent(
   deps: RunCliSubagentDeps
 ): Promise<CliSubagentResult> {
   deps.signal?.throwIfAborted()
+  const now = deps.now ?? Date.now
+  const turnNow = now()
+
+  // F06: never silently run an external-preset or desktop-config-pinned subagent
+  // on the parent's built-in/other backend.
+  if (def.externalAgentConfigId || def.externalPresetId) {
+    const externalSystemPrompt = composeSubagentSystemPrompt(def.prompt, {
+      cwd: deps.cwd,
+      platform: process.platform,
+      now: turnNow,
+      canDelegate: false,
+    })
+    return runCliExternalSubagent(def, prompt, deps, externalSystemPrompt)
+  }
+
   const resolveOptions = deps.resolveOptions ?? defaultResolveSendOptions
   const capture = deps.capture ?? defaultCapture
   const closeSession = deps.closeSession ?? defaultCloseSession
-  const now = deps.now ?? Date.now
   const mintId = deps.mintId ?? defaultMintId
 
   const childSessionId = `${parentSessionId}::sub-${mintId()}`
-  const turnNow = now()
   const childConfig = {
     ...buildChildConfig(deps.config, def),
     cwd: deps.cwd,

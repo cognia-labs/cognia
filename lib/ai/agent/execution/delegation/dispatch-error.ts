@@ -144,6 +144,7 @@ export function renderDispatchOutcomeForModel(
  */
 export function dispatchResultOutcome(result: PluginSubagentDispatchResult): ChildRunOutcome {
   if (result.finishReason === "cancelled") return { status: "cancelled", error: result.text }
+  if (result.finishReason === "waiting") return { status: "waiting", text: result.text }
   if (result.errorEnvelope || result.rejection || result.finishReason === "error") {
     return { status: "failed", error: result.errorEnvelope?.message ?? result.text }
   }

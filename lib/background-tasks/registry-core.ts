@@ -112,6 +112,8 @@ export interface BackgroundTaskJournalRecord {
    * must still surface its approvals in the session the user looks at.
    */
   rootSessionId?: string
+  /** Owning parent execution run id when launched under a run tree (F01/F02). */
+  parentExecutionRunId?: string
   host: BackgroundTaskHost
   /**
    * For a renderer entry this is a read model: the entry stores no status, its
@@ -487,13 +489,22 @@ export class BackgroundTaskRegistry<T> {
     return this.runs.has(runId)
   }
 
-  async collect(runId: string): Promise<T | undefined> {
+  /** Inspect live run metadata without consuming or mutating the entry. */
+  peekMeta(runId: string): BackgroundTaskStartMeta | undefined {
+    return this.runs.get(runId)?.meta
+  }
+
+  async collect(
+    runId: string,
+    options?: { authorize?: (meta: BackgroundTaskStartMeta) => boolean | Promise<boolean> }
+  ): Promise<T | undefined> {
     const entry = this.runs.get(runId)
     if (!entry) return undefined
+    if (options?.authorize && !(await options.authorize(entry.meta))) return undefined
     try {
       return await entry.promise
     } finally {
-      this.runs.delete(runId)
+      if (this.runs.get(runId) === entry) this.runs.delete(runId)
     }
   }
 

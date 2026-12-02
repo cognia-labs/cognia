@@ -792,4 +792,111 @@ describe("runDispatchAgentTool, cancel / multi-collect / model / width", () => {
     expect(peak).toBe(1)
     expect(out).toContain("R:three")
   })
+
+  it("refuses cross-session cancel and collect without touching the owning run (F01, F02)", async () => {
+    let resolveRun!: (r: PluginSubagentDispatchResult) => void
+    let aborted = false
+    mockDispatch.mockImplementationOnce(
+      (_id, _prompt, opts) =>
+        new Promise((resolve) => {
+          opts?.abortSignal?.addEventListener("abort", () => {
+            aborted = true
+          })
+          resolveRun = resolve
+        })
+    )
+
+    const started = await runDispatchAgentTool({
+      sessionId: "session-owner",
+      args: { subagentId: "coder", prompt: "secret task", background: true },
+    })
+    const runId = started.match(/runId: ([^\s)]+)/)![1]
+    await waitFor(() => resolveRun)
+
+    // Unrelated session cannot cancel
+    const deniedCancel = await runDispatchAgentTool({
+      sessionId: "session-other",
+      args: { cancel: runId },
+    })
+    expect(deniedCancel).toContain("Could not cancel")
+    expect(aborted).toBe(false)
+
+    // Resolve the run, then verify unrelated session cannot collect or consume it
+    resolveRun(ok("owner-only-result"))
+    const deniedCollect = await runDispatchAgentTool({
+      sessionId: "session-other",
+      args: { collect: runId },
+    })
+    expect(deniedCollect).toContain(`No background run "${runId}" found.`)
+
+    // Owner still collects its live result intact
+    const ownerCollect = await runDispatchAgentTool({
+      sessionId: "session-owner",
+      args: { collect: runId },
+    })
+    expect(ownerCollect).toContain("owner-only-result")
+  })
+
+  it("allows same-tree nested child to cancel/collect while refusing unrelated execution root (F01, F02)", async () => {
+    const mockGetRun = getExecutionRun as jest.MockedFunction<typeof getExecutionRun>
+    mockGetRun.mockImplementation(async (id) => {
+      if (id === "root-A") return { id: "root-A", sessionId: "chat-A" } as never
+      if (id === "execution:job:child-A1")
+        return { id: "execution:job:child-A1", parentRunId: "root-A", sessionId: "sub-A1" } as never
+      if (id === "execution:job:grandchild-A2")
+        return {
+          id: "execution:job:grandchild-A2",
+          parentRunId: "execution:job:child-A1",
+          sessionId: "sub-A1",
+        } as never
+      if (id === "root-B") return { id: "root-B", sessionId: "chat-B" } as never
+      return undefined
+    })
+
+    let resolveGrandchild!: (r: PluginSubagentDispatchResult) => void
+    mockDispatch.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveGrandchild = resolve
+        })
+    )
+    registerDispatchContext("sub-A1", {
+      depth: 1,
+      maxDepth: 3,
+      parentChain: ["root-agent"],
+      selfRunId: "child-A1",
+    })
+    const started = await runDispatchAgentTool({
+      sessionId: "sub-A1",
+      executionRunId: "execution:job:child-A1",
+      args: { subagentId: "coder", prompt: "nested work", background: true },
+    })
+    const runId = started.match(/runId: ([^\s)]+)/)![1]
+    await waitFor(() => resolveGrandchild)
+    resolveGrandchild(ok("nested-output"))
+
+    // Unrelated root-B cannot collect
+    const denied = await runDispatchAgentTool({
+      sessionId: "chat-B",
+      executionRunId: "root-B",
+      args: { collect: runId },
+    })
+    expect(denied).toContain(`No background run "${runId}" found.`)
+
+    // Empty unverified executionRunId fails closed
+    const emptyDenied = await runDispatchAgentTool({
+      sessionId: "chat-A",
+      executionRunId: "",
+      args: { collect: runId },
+    })
+    expect(emptyDenied).toContain(`No background run "${runId}" found.`)
+
+    // Root-A (same execution tree) can collect
+    const allowed = await runDispatchAgentTool({
+      sessionId: "chat-A",
+      executionRunId: "root-A",
+      args: { collect: runId },
+    })
+    expect(allowed).toContain("nested-output")
+  })
 })

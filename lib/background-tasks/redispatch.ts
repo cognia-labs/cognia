@@ -16,6 +16,7 @@
 
 import type { BackgroundTaskJournalRecord, BackgroundDispatchRecovery } from "./registry-core"
 import type { ResolvedCaller } from "@/lib/ai/agent/execution/delegation/dispatch-run"
+import { classifyDispatchSideEffect } from "@/lib/ai/agent/execution/delegation/dispatch-retry"
 import type { PluginSubagentDef } from "@/types/plugin/plugin-subagent"
 import { computeStableDigest } from "@/lib/ai/agent/execution/fingerprint"
 import { getDb } from "@/lib/db/schema"
@@ -100,11 +101,13 @@ export async function captureBackgroundDispatchRecovery(input: {
     (!Array.isArray(nativeLifecycleHooks) || nativeLifecycleHooks.length > 0)
   const { deadlineMs: _deadlineMs, ...callerIdentity } = input.caller
   // Finite subtree consumption lives in memory; its loss cannot reset a budget.
-  const noEffects =
-    !input.target.externalPresetId &&
-    !hasNativeLifecycleEffects &&
-    enabledHookPlugins.length === 0 &&
-    (!input.toolsEnabled || input.target.tools?.length === 0)
+  const sideEffect = classifyDispatchSideEffect({
+    externalPresetId: input.target.externalPresetId,
+    toolsEnabled: input.toolsEnabled,
+    tools: input.target.tools,
+    hasNativeLifecycleEffects,
+    enabledHookPluginCount: enabledHookPlugins.length,
+  })
   return {
     version: 1,
     phase: "accepted",
@@ -113,7 +116,7 @@ export async function captureBackgroundDispatchRecovery(input: {
     executionSessionId: input.executionSessionId,
     caller: structuredClone(input.caller),
     target: structuredClone(input.target),
-    sideEffect: noEffects ? "none" : "non-idempotent",
+    sideEffect,
     contextFingerprint: computeStableDigest("background-dispatch-v1", {
       namespaceId: db.name,
       hostId,

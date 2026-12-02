@@ -22,14 +22,24 @@ import {
   renderCollectPending,
 } from "./dispatch-agent-tool"
 import { runDispatchFanout } from "./dispatch-core"
-import { clearResolvedPermissionCeiling } from "./dispatch-context-registry"
-import { collectRendererBackgroundResult } from "@/lib/background-tasks/renderer-subagent-registry"
+import { clearResolvedPermissionCeiling, getDispatchContext } from "./dispatch-context-registry"
+import {
+  collectRendererBackgroundResult,
+  getRendererBackgroundRunMeta,
+} from "@/lib/background-tasks/renderer-subagent-registry"
+import type { BackgroundTaskStartMeta } from "@/lib/background-tasks/registry-core"
 import { cancelSubagentRun } from "./cancel-subagent"
+import { getSubagentCancellationOwner } from "./subagent-cancel-registry"
 import { renderDispatchOutcomeForModel } from "./dispatch-error"
 import { resolveCaller, startDispatchRun, DEFAULT_NESTING_MAX_DEPTH } from "./dispatch-run"
 import { forgetContextSessionState } from "@/lib/ai/agent/execution/contributions/context-session-state"
 import { preparePersonalDerivedHistory } from "@/lib/execution/personal-visibility"
 import { childJobExecutionRunId } from "@/lib/execution/launch-child-run"
+import { resolveRootSessionId } from "@/lib/ai/agent/team/root-session"
+import { activeDirectChatExecutionRunId } from "@/lib/execution/direct-chat-run"
+import { activeToolExecutionRunId } from "@/lib/execution/acting-authority"
+import { getExecutionRun } from "@/lib/db/execution-runs"
+import type { ExecutionRun } from "@/types/execution/run"
 
 export { DEFAULT_NESTING_MAX_DEPTH }
 
@@ -52,18 +62,169 @@ async function visibleDispatchText(
   return history.messages[0].content
 }
 
+const MAX_OWNERSHIP_WALK = 64
+
+async function resolveExecutionTreeRoot(
+  execRunId: string
+): Promise<{ rootRunId: string; rootSessionId?: string; persisted: boolean }> {
+  let current: ExecutionRun | undefined
+  try {
+    current = await getExecutionRun(execRunId)
+  } catch {
+    current = undefined
+  }
+  if (!current) return { rootRunId: execRunId, persisted: false }
+  if (current.actingIdentity?.rootRunId) {
+    const rootId = current.actingIdentity.rootRunId
+    if (rootId === current.id) {
+      return {
+        rootRunId: rootId,
+        ...(current.sessionId ? { rootSessionId: resolveRootSessionId(current.sessionId) } : {}),
+        persisted: true,
+      }
+    }
+    const rootRow = await getExecutionRun(rootId).catch(() => undefined)
+    const sess = rootRow?.sessionId ?? current.sessionId
+    return {
+      rootRunId: rootId,
+      ...(sess ? { rootSessionId: resolveRootSessionId(sess) } : {}),
+      persisted: true,
+    }
+  }
+  const seen = new Set<string>([current.id])
+  let top = current
+  let parentId = current.parentRunId
+  while (parentId && !seen.has(parentId) && seen.size < MAX_OWNERSHIP_WALK) {
+    seen.add(parentId)
+    const parent = await getExecutionRun(parentId).catch(() => undefined)
+    if (!parent) break
+    top = parent
+    if (parent.actingIdentity?.rootRunId) {
+      const rootId = parent.actingIdentity.rootRunId
+      const rootRow =
+        rootId === parent.id ? parent : await getExecutionRun(rootId).catch(() => undefined)
+      const sess = rootRow?.sessionId ?? parent.sessionId ?? current.sessionId
+      return {
+        rootRunId: rootId,
+        ...(sess ? { rootSessionId: resolveRootSessionId(sess) } : {}),
+        persisted: true,
+      }
+    }
+    parentId = parent.parentRunId
+  }
+  const sess = top.sessionId ?? current.sessionId
+  return {
+    rootRunId: top.id,
+    ...(sess ? { rootSessionId: resolveRootSessionId(sess) } : {}),
+    persisted: true,
+  }
+}
+
+/**
+ * Execution-tree & root-session ownership fence for model-facing `dispatch_agent`
+ * `cancel`, `collect`, and `resume` calls (F01/F02).
+ *
+ * Mirrors the CLI's root-session owner fence while anchoring to Host-held
+ * `executionRuns` roots whenever persisted rows exist so an unrelated session
+ * or execution tree cannot cancel, consume, or resume another tree's subagents.
+ */
+async function isDispatchRunOwnedByCaller(
+  req: Pick<DispatchAgentToolRequest, "sessionId" | "executionRunId">,
+  runId: string,
+  hint?: {
+    meta?: BackgroundTaskStartMeta
+    record?: import("@/lib/db/background-tasks").BackgroundTaskJournalRow
+  }
+): Promise<boolean> {
+  // Explicit empty string means an unverified correlated IPC request: fail closed.
+  if (req.executionRunId === "") return false
+
+  const callerCtx = getDispatchContext(req.sessionId)
+  const fallbackCallerRootSession = resolveRootSessionId(req.sessionId)
+  const callerExecRunId =
+    req.executionRunId ??
+    (callerCtx?.selfRunId ? childJobExecutionRunId(callerCtx.selfRunId) : undefined) ??
+    activeDirectChatExecutionRunId(req.sessionId) ??
+    activeToolExecutionRunId(req.sessionId)
+  const callerTree = callerExecRunId ? await resolveExecutionTreeRoot(callerExecRunId) : undefined
+  const callerRootSessionId = callerTree?.rootSessionId ?? fallbackCallerRootSession
+
+  const targetExecRun = await getExecutionRun(childJobExecutionRunId(runId)).catch(() => undefined)
+  const meta = hint?.meta ?? getRendererBackgroundRunMeta(runId)
+  const cancelOwner = getSubagentCancellationOwner(runId)
+  let record = hint?.record
+  if (!record && !meta && !cancelOwner && !targetExecRun) {
+    try {
+      const { getBackgroundTaskRecord } = await import("@/lib/db/background-tasks")
+      record = await getBackgroundTaskRecord(runId)
+    } catch {
+      record = undefined
+    }
+  }
+
+  const targetParentExecRunId =
+    meta?.parentExecutionRunId ??
+    cancelOwner?.parentExecutionRunId ??
+    record?.parentExecutionRunId ??
+    (record?.recovery as { parentExecutionRunId?: string } | undefined)?.parentExecutionRunId
+
+  const targetTree = targetExecRun
+    ? await resolveExecutionTreeRoot(targetExecRun.id)
+    : targetParentExecRunId
+      ? await resolveExecutionTreeRoot(targetParentExecRunId)
+      : undefined
+
+  const rawTargetSession =
+    targetTree?.rootSessionId ??
+    targetExecRun?.sessionId ??
+    meta?.rootSessionId ??
+    meta?.sessionId ??
+    cancelOwner?.rootSessionId ??
+    cancelOwner?.sessionId ??
+    record?.rootSessionId ??
+    record?.sessionId
+  const targetRootSessionId = rawTargetSession ? resolveRootSessionId(rawTargetSession) : undefined
+
+  if (!targetTree && !targetRootSessionId) return false
+
+  // Same execution tree (including nested parent/child/grandchild): allowed.
+  if (callerTree && targetTree && callerTree.rootRunId === targetTree.rootRunId) return true
+
+  // Different persisted execution trees with no shared session ownership: refused.
+  if (!targetRootSessionId) return false
+  if (callerRootSessionId !== targetRootSessionId) return false
+
+  // If both sides carry distinct persisted roots whose sessionIds don't match
+  // (or target's persisted tree has no sessionId), reject.
+  if (
+    callerTree?.persisted &&
+    targetTree?.persisted &&
+    (!callerTree.rootSessionId || !targetTree.rootSessionId)
+  ) {
+    return false
+  }
+  return true
+}
+
 /**
  * Await one or more background runs, optionally bounded by a wait window.
  * Runs are awaited concurrently and reported in the order the model listed
  * them. A run that is still in flight when the window closes is reported as
  * pending rather than blocking the rest.
  */
-async function collectDispatchRuns(runIds: string[], timeoutMs: number | undefined) {
+async function collectDispatchRuns(
+  req: Pick<DispatchAgentToolRequest, "sessionId" | "executionRunId">,
+  runIds: string[],
+  timeoutMs: number | undefined
+) {
   const startedAt = Date.now()
   const parts = await Promise.all(
     runIds.map(async (runId) => {
       const outcome = await collectWithTimeout(
-        () => collectRendererBackgroundResult(runId),
+        () =>
+          collectRendererBackgroundResult(runId, {
+            authorize: (target) => isDispatchRunOwnedByCaller(req, runId, target),
+          }),
         timeoutMs
       )
       if (!outcome.settled) return renderCollectPending(runId, Date.now() - startedAt)
@@ -74,10 +235,17 @@ async function collectDispatchRuns(runIds: string[], timeoutMs: number | undefin
   return parts.join("\n\n---\n\n")
 }
 
-/** Stop running background runs. A run that is not live reads as such. */
-async function cancelDispatchRuns(runIds: string[]): Promise<string> {
+/** Stop running background runs owned by this caller. */
+async function cancelDispatchRuns(
+  req: Pick<DispatchAgentToolRequest, "sessionId" | "executionRunId">,
+  runIds: string[]
+): Promise<string> {
   const results = await Promise.all(
     runIds.map(async (runId) => {
+      const owned = await isDispatchRunOwnedByCaller(req, runId)
+      if (!owned) {
+        return `Could not cancel background run "${runId}" (not running, or cancellation could not be persisted).`
+      }
       const cancelled = await cancelSubagentRun(runId, {
         backgrounded: true,
         reason: "Cancelled by the dispatching agent.",
@@ -94,12 +262,12 @@ export async function runDispatchAgentTool(req: DispatchAgentToolRequest): Promi
   const parsed = parseDispatchAgentArgs(req.args)
   if (parsed.mode === "error") return parsed.message
 
-  if (parsed.mode === "cancel") return cancelDispatchRuns(parsed.runIds)
+  if (parsed.mode === "cancel") return cancelDispatchRuns(req, parsed.runIds)
 
   if (parsed.mode === "collect")
     return visibleDispatchText(
       req,
-      await collectDispatchRuns(parsed.runIds, parsed.timeoutMs),
+      await collectDispatchRuns(req, parsed.runIds, parsed.timeoutMs),
       parsed.runIds
     )
 
@@ -171,6 +339,9 @@ async function resumeDispatchRun(
     record = undefined
   }
   if (!record || record.host !== "renderer" || record.kind !== "subagent") {
+    return `No background run "${parsed.runId}" found.`
+  }
+  if (!(await isDispatchRunOwnedByCaller(req, parsed.runId, { record }))) {
     return `No background run "${parsed.runId}" found.`
   }
   if (record.status === "running") {

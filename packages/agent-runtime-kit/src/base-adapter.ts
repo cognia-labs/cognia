@@ -340,6 +340,9 @@ export abstract class BaseProtocolAdapter
     let success = true
     let error: string | undefined
     let errorCode: string | undefined
+    let stopReason: import("@cognia/agent-contracts/external-agent").AcpStopReason | undefined
+    let taskPause:
+      import("@cognia/agent-contracts/external-agent").ExternalAgentTaskPause | undefined
     // Reading only `done` (which is what this used to do) meant every adapter
     // that reports usage mid-stream and settles without repeating it —
     // OpenCode, and any ACP agent that sends `usage_update` — returned a
@@ -426,6 +429,8 @@ export abstract class BaseProtocolAdapter
             break
 
           case "done":
+            if (event.stopReason) stopReason = event.stopReason
+            if (event.taskPause) taskPause = event.taskPause
             // A `done` frame cannot un-say a refusal the agent already
             // reported and never answered. Pi settles EVERY turn with
             // `agent_settled` -> `done{success: true}`, including one whose
@@ -475,6 +480,8 @@ export abstract class BaseProtocolAdapter
         tokenUsage: usage.current(),
         error,
         ...(errorCode ? { errorCode } : {}),
+        ...(stopReason ? { stopReason } : {}),
+        ...(taskPause ? { taskPause } : {}),
       }
     } catch (err) {
       // A turn that throws mid-stream has still spent what it reported.

@@ -352,13 +352,28 @@ export function mapA2aResult(
       events.push({ type: "progress", timestamp: now, progress: 0, message: state })
       return { events, done: false }
     case "input-required":
-    case "auth-required":
+    case "auth-required": {
       // The agent paused for more input or for credentials — both are
-      // *interrupted* (resumable) states per the spec, not failures. Treat as
-      // an end-of-turn done so the caller surfaces the prompt and can re-drive
-      // the same contextId (with credentials, for auth-required) to continue.
-      events.push({ type: "done", timestamp: now, success: true, stopReason: "end_turn" })
+      // *interrupted* (resumable) states per the spec, not terminal completion.
+      // Preserve `taskPause` (reason + taskId/contextId + prompt message) so
+      // durable child runs and delegations project a waiting interrupt instead
+      // of marking the work completed (F10), while interactive chat turns can
+      // still display the prompt and continue on the live contextId.
+      const pauseMessage = status?.message ? textOfParts(status.message.parts) : ""
+      events.push({
+        type: "done",
+        timestamp: now,
+        success: true,
+        stopReason: "end_turn",
+        taskPause: {
+          reason: state,
+          ...(ctx.taskId ? { taskId: ctx.taskId } : {}),
+          ...(ctx.contextId ? { contextId: ctx.contextId } : {}),
+          ...(pauseMessage ? { message: pauseMessage } : {}),
+        },
+      })
       return { events, done: true }
+    }
     case "completed":
       events.push({ type: "done", timestamp: now, success: true })
       return { events, done: true }

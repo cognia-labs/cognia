@@ -76,6 +76,7 @@ import {
 } from "./dispatch-error"
 import {
   DEFAULT_DISPATCH_RETRY,
+  classifyDispatchSideEffect,
   retryDelayMs,
   shouldRetryDispatch,
   waitForRetry,
@@ -370,7 +371,12 @@ export async function startDispatchRun(p: StartDispatchRunParams): Promise<Dispa
       cancellation = undefined
       throw error
     }))
-  if (!p.background) registerSubagentRun(childRunId, abort)
+  const runOwnerMeta = {
+    sessionId: p.parentSessionId,
+    rootSessionId,
+    ...(parentExecutionRunId ? { parentExecutionRunId } : {}),
+  }
+  if (!p.background) registerSubagentRun(childRunId, abort, runOwnerMeta)
 
   const [{ dispatchSubagent }, { getDispatchableSubagentDef }, nesting] = await Promise.all([
     import("@/lib/plugin/agent-sdk/dispatch"),
@@ -526,7 +532,61 @@ export async function startDispatchRun(p: StartDispatchRunParams): Promise<Dispa
     errorEnvelope: { ...envelope, code: "aborted", retryable: false },
   })
 
+  const inspectForegroundSideEffect = async (): Promise<"none" | "non-idempotent"> => {
+    const defTarget = typeof target === "string" ? undefined : target
+    // Fast-path fail-closed for tool-capable or external targets without extra I/O.
+    const quick = classifyDispatchSideEffect({
+      externalPresetId: defTarget?.externalPresetId,
+      toolsEnabled: p.toolsEnabled,
+      tools: defTarget?.tools,
+      hasNativeLifecycleEffects: false,
+      enabledHookPluginCount: 0,
+      unresolvedTarget: defTarget === undefined,
+    })
+    if (quick !== "none") return quick
+    try {
+      const [{ isTauri }, { resolveAgentExecutionEnvironment }, { listEnabledHookPlugins }] =
+        await Promise.all([
+          import("@/lib/tauri"),
+          import("@/lib/ai/agent/execution/host-environment"),
+          import("@/lib/plugin/registries/hook-registry"),
+        ])
+      const environment = resolveAgentExecutionEnvironment()
+      let nativeLifecycleHooks: unknown =
+        environment.pairedHost || environment.isHeadlessHost ? "uninspected-host" : null
+      if (isTauri()) {
+        try {
+          const { readClaudeEffectiveSettings } =
+            await import("@/lib/ai/agent/execution/claude-settings")
+          const native = await readClaudeEffectiveSettings(effectiveCaller.cwd)
+          nativeLifecycleHooks = [native.user, native.project, native.local]
+            .flatMap((layer) => Object.values(layer?.hooks ?? {}))
+            .filter((groups) => (Array.isArray(groups) ? groups.length > 0 : Boolean(groups)))
+        } catch {
+          nativeLifecycleHooks = "unreadable"
+        }
+      }
+      const enabledHookPlugins = listEnabledHookPlugins()
+      const hasNativeLifecycleEffects =
+        nativeLifecycleHooks !== null &&
+        (!Array.isArray(nativeLifecycleHooks) || nativeLifecycleHooks.length > 0)
+      return classifyDispatchSideEffect({
+        externalPresetId: defTarget?.externalPresetId,
+        toolsEnabled: p.toolsEnabled,
+        tools: defTarget?.tools,
+        hasNativeLifecycleEffects,
+        enabledHookPluginCount: enabledHookPlugins.length,
+        unresolvedTarget: defTarget === undefined,
+      })
+    } catch {
+      // Unreadable hook/host inspection is uncertainty, never no-effect proof.
+      return "non-idempotent"
+    }
+  }
+
+  let foregroundSideEffect: "none" | "non-idempotent" | undefined
   const runWithRetriesCore = async (): Promise<PluginSubagentDispatchResult> => {
+    if (!p.background) foregroundSideEffect = await inspectForegroundSideEffect()
     let attempt = 0
     for (;;) {
       attempt += 1
@@ -536,9 +596,11 @@ export async function startDispatchRun(p: StartDispatchRunParams): Promise<Dispa
         if (envelope) envelope.attempts = attempt
         return finalize(r)
       }
-      // Re-running a tool-capable background attempt cannot be justified by a
-      // transient transport error: the host may have died after the effect.
-      if (p.background && recovery?.sideEffect !== "none") {
+      // Re-running any side-effect-capable attempt (foreground or background)
+      // after a transient transport error or observed tool activity risks
+      // duplicating external effects when the acknowledgment was lost (F03).
+      const effectiveSideEffect = p.background ? recovery?.sideEffect : foregroundSideEffect
+      if (effectiveSideEffect !== "none" || tracker.hasToolActivity()) {
         envelope.attempts = attempt
         return finalize(r)
       }
@@ -696,7 +758,7 @@ export async function startDispatchRun(p: StartDispatchRunParams): Promise<Dispa
         p.recovery?.phase
       )
       persistCancellation = admission.requestCancel
-      registerSubagentCancellation(childRunId, requestCancellation)
+      registerSubagentCancellation(childRunId, requestCancellation, runOwnerMeta)
       // Persist the dispatch boundary before invoking the runtime. A crash after
       // this write is ambiguous unless the frozen run provably has no tools.
       const promise = (async () => {

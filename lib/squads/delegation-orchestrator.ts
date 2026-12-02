@@ -335,6 +335,7 @@ function delegationStatusFor(
   outcome: ChildRunOutcome
 ): "completed" | "failed" | "cancelled" | "timeout" {
   if (outcome.status === "failed" && outcome.timedOut) return "timeout"
+  if (outcome.status === "waiting") return "failed"
   return outcome.status
 }
 
@@ -430,6 +431,11 @@ async function runDelegation(
     linkChildRun(delegationId, launched.executionRunId, parentRunId, lineage)
     const outcome = await launched.outcome
     if (cancelled()) return current()
+    if (outcome.status === "waiting") {
+      // External agent paused for input/auth (F10): child run stays `waiting`
+      // with its durable interrupt — do not mark the delegation completed.
+      return current()
+    }
     return settleTeamDelegation(
       delegationId,
       delegationStatusFor(outcome),

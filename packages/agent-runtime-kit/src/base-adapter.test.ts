@@ -240,6 +240,27 @@ describe("BaseProtocolAdapter.execute", () => {
       },
     ])
   })
+
+  it("preserves stopReason and taskPause from done events (F10)", async () => {
+    const adapter = new TestAdapter()
+    const timestamp = new Date()
+    adapter.events = [
+      {
+        type: "done",
+        timestamp,
+        success: true,
+        stopReason: "end_turn",
+        taskPause: { reason: "input-required", taskId: "task-9", contextId: "ctx-9" },
+      },
+    ]
+    const result = await adapter.execute("s", { id: "m", role: "user", content: [], timestamp })
+    expect(result.stopReason).toBe("end_turn")
+    expect(result.taskPause).toEqual({
+      reason: "input-required",
+      taskId: "task-9",
+      contextId: "ctx-9",
+    })
+  })
   it("collects message_delta into finalResponse and emits onEvent callbacks", async () => {
     const a = new TestAdapter()
     await a.connect({ id: "x" } as ExternalAgentConfig)

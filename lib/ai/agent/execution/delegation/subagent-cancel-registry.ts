@@ -20,21 +20,46 @@
 
 export type SubagentCancellationHandler = (reason?: string) => void | Promise<void>
 
-const subagentCancellations = new Map<string, SubagentCancellationHandler>()
+export interface SubagentRunOwnerMeta {
+  sessionId?: string
+  rootSessionId?: string
+  parentExecutionRunId?: string
+}
+
+interface SubagentCancellationEntry {
+  handler: SubagentCancellationHandler
+  owner?: SubagentRunOwnerMeta
+}
+
+const subagentCancellations = new Map<string, SubagentCancellationEntry>()
 
 /** Register a live run's runtime-specific cancellation adapter. */
 export function registerSubagentCancellation(
   runId: string,
-  handler: SubagentCancellationHandler
+  handler: SubagentCancellationHandler,
+  owner?: SubagentRunOwnerMeta
 ): void {
-  subagentCancellations.set(runId, handler)
+  subagentCancellations.set(runId, { handler, ...(owner ? { owner } : {}) })
 }
 
 /** Register a live subagent run's abort controller. */
-export function registerSubagentRun(runId: string, controller: AbortController): void {
-  registerSubagentCancellation(runId, (reason) => {
-    controller.abort(new Error(reason ?? "Subagent run cancelled by request"))
-  })
+export function registerSubagentRun(
+  runId: string,
+  controller: AbortController,
+  owner?: SubagentRunOwnerMeta
+): void {
+  registerSubagentCancellation(
+    runId,
+    (reason) => {
+      controller.abort(new Error(reason ?? "Subagent run cancelled by request"))
+    },
+    owner
+  )
+}
+
+/** Inspect owner metadata of a live pre-launch/foreground subagent run. */
+export function getSubagentCancellationOwner(runId: string): SubagentRunOwnerMeta | undefined {
+  return subagentCancellations.get(runId)?.owner
 }
 
 /** Drop a subagent run from the registry. Called on every terminal path. */
@@ -48,11 +73,11 @@ export function unregisterSubagentRun(runId: string): void {
  * in this runtime.
  */
 export function requestCancelSubagentRun(runId: string, reason?: string): boolean {
-  const cancel = subagentCancellations.get(runId)
-  if (!cancel) return false
+  const entry = subagentCancellations.get(runId)
+  if (!entry) return false
   subagentCancellations.delete(runId)
   try {
-    void Promise.resolve(cancel(reason)).catch(() => undefined)
+    void Promise.resolve(entry.handler(reason)).catch(() => undefined)
   } catch {
     // The request still reached the registered runtime. Its terminal event or
     // diagnostics owns surfacing a synchronous adapter failure.
@@ -65,11 +90,11 @@ export async function requestCancelSubagentRunAndWait(
   runId: string,
   reason?: string
 ): Promise<boolean> {
-  const cancel = subagentCancellations.get(runId)
-  if (!cancel) return false
+  const entry = subagentCancellations.get(runId)
+  if (!entry) return false
   subagentCancellations.delete(runId)
   try {
-    await cancel(reason)
+    await entry.handler(reason)
     return true
   } catch {
     return false

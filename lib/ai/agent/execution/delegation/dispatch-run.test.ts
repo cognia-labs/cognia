@@ -506,7 +506,7 @@ describe("startDispatchRun — retry loop", () => {
     const pending = startDispatchRun({
       subagentId: "coder",
       prompt: "p",
-      toolsEnabled: true,
+      toolsEnabled: false,
       background: false,
       parentSessionId: "chat-1",
       caller: caller(),
@@ -520,6 +520,32 @@ describe("startDispatchRun — retry loop", () => {
       expect.objectContaining({ status: "completed", retryCount: 1, name: "coder" }),
     ])
     expect(runs()[0].logs.some((l) => l.message.includes("Retrying after rate-limit"))).toBe(true)
+  })
+
+  it("does not retry tool-capable foreground runs after a transient transport error (F03)", async () => {
+    nesting({ dispatchMaxRetries: 2 })
+    let sideEffects = 0
+    mockDispatch.mockImplementation(async (_target, _prompt, opts) => {
+      sideEffects += 1
+      opts?._onEvent?.({ type: "tool-call", toolName: "Write", input: { path: "a.txt" } })
+      throw new Error("fetch failed: ECONNRESET")
+    })
+
+    const pending = startDispatchRun({
+      subagentId: "coder",
+      prompt: "write file",
+      toolsEnabled: true,
+      background: false,
+      parentSessionId: "chat-1",
+      caller: caller(),
+    })
+    await jest.advanceTimersByTimeAsync(60_000)
+    const handle = await pending
+
+    expect(sideEffects).toBe(1)
+    expect(mockDispatch).toHaveBeenCalledTimes(1)
+    expect(handle.text).toContain("terminated early")
+    expect(runs()[0]).toMatchObject({ status: "failed", retryCount: 0 })
   })
 
   it("does not retry permanent errors", async () => {
@@ -559,7 +585,7 @@ describe("startDispatchRun — retry loop", () => {
     const pending = startDispatchRun({
       subagentId: "coder",
       prompt: "p",
-      toolsEnabled: true,
+      toolsEnabled: false,
       background: false,
       parentSessionId: "chat-1",
       caller: caller(),
@@ -608,7 +634,7 @@ describe("startDispatchRun — retry loop", () => {
     const pending = startDispatchRun({
       subagentId: "coder",
       prompt: "p",
-      toolsEnabled: true,
+      toolsEnabled: false,
       background: false,
       parentSessionId: "chat-1",
       caller: caller(),
@@ -634,7 +660,7 @@ describe("startDispatchRun — retry loop", () => {
     const handle = await startDispatchRun({
       subagentId: "coder",
       prompt: "p",
-      toolsEnabled: true,
+      toolsEnabled: false,
       background: false,
       parentSessionId: "chat-1",
       caller: caller({ deadlineMs: Date.now() + 50 }),
@@ -653,7 +679,7 @@ describe("startDispatchRun — retry loop", () => {
     await startDispatchRun({
       subagentId: "coder",
       prompt: "p",
-      toolsEnabled: true,
+      toolsEnabled: false,
       background: false,
       parentSessionId: "chat-1",
       caller: caller(),

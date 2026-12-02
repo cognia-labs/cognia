@@ -189,7 +189,12 @@ export function externalAuthorityStepGuard(
   options: PermissionBoundExternalExecutionOptions | undefined,
   cancel: (reason: string) => Promise<void>
 ) {
-  const limit = options?.inheritedRunAuthority?.maxTurns
+  const inheritedLimit = options?.inheritedRunAuthority?.maxTurns
+  const ceilingLimit = options?.maxTurnsCeiling
+  const limit =
+    inheritedLimit !== undefined && ceilingLimit !== undefined
+      ? Math.min(inheritedLimit, ceilingLimit)
+      : (inheritedLimit ?? ceilingLimit)
   let steps = 0
   let cancellation: Promise<void> | undefined
   const ids = new Set<string>()

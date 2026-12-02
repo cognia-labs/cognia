@@ -1,3 +1,8 @@
+const mockGetSettings = jest.fn(async () => ({ agentPermissions: {} }))
+jest.mock("@/lib/db/settings", () => ({
+  __esModule: true,
+  getSettings: (...a: unknown[]) => mockGetSettings(...(a as [])),
+}))
 jest.mock("@/lib/execution/acting-authority", () => ({
   snapshotActingAuthority: jest.fn(async () => undefined),
   observeActingAuthority: jest.fn(async () => ({ ok: true })),
@@ -132,6 +137,7 @@ const subagent: PluginSubagentDef = {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockGetSettings.mockResolvedValue({ agentPermissions: {} })
   mockRendererTurn.mockImplementation((...a: unknown[]) =>
     jest
       .requireActual("@/lib/ai/agent/execution/agent-execution-service")
@@ -768,13 +774,90 @@ describe("dispatchSubagent — external backing (A2)", () => {
     externalCreatePreset.mockReturnValue({ id: "ext-deny", metadata: { preset: "claude-code" } })
     externalExecute.mockResolvedValue({ success: true, finalResponse: "ok" })
 
-    await dispatchSubagent({ ...externalDef, tools: [] }, "build it")
+    const res = await dispatchSubagent({ ...externalDef, tools: [] }, "build it")
 
     expect(externalExecute).toHaveBeenCalledWith(
       "ext-deny",
       "build it",
-      expect.objectContaining({ allowedTools: [] })
+      expect.objectContaining({
+        allowedTools: [],
+        permissionCeiling: expect.objectContaining({ allowedTools: [], mcpServers: [] }),
+      })
     )
+    expect(res.toolsAvailable).toBe(false)
+  })
+
+  it("enforces toolsEnabled:false, disallowedTools, tools ceiling, and maxTurns on external agents (F04, F05)", async () => {
+    externalCreatePreset.mockReturnValue({ id: "ext-strict", metadata: { preset: "pi" } })
+    externalExecute.mockResolvedValue({ success: true, finalResponse: "strict ok" })
+
+    const noTools = await dispatchSubagent(
+      { ...externalDef, mcpServerIds: ["github"], disallowedTools: ["Bash"], maxTurns: 3 },
+      "answer only",
+      { toolsEnabled: false }
+    )
+    expect(externalResolveMcp).not.toHaveBeenCalled()
+    expect(noTools.toolsAvailable).toBe(false)
+    expect(externalExecute).toHaveBeenLastCalledWith(
+      "ext-strict",
+      "answer only",
+      expect.objectContaining({
+        allowedTools: [],
+        permissionCeiling: expect.objectContaining({
+          allowedTools: [],
+          disallowedTools: ["Bash"],
+          mcpServers: [],
+        }),
+        maxSteps: 3,
+        maxTurnsCeiling: 3,
+      })
+    )
+
+    const withTools = await dispatchSubagent(
+      { ...externalDef, tools: ["Read"], disallowedTools: ["Write"], maxTurns: 5 },
+      "inspect"
+    )
+    expect(withTools.toolsAvailable).toBe(true)
+    expect(externalExecute).toHaveBeenLastCalledWith(
+      "ext-strict",
+      "inspect",
+      expect.objectContaining({
+        allowedTools: ["Read"],
+        permissionCeiling: expect.objectContaining({
+          allowedTools: ["Read"],
+          disallowedTools: ["Write"],
+        }),
+        maxSteps: 5,
+        maxTurnsCeiling: 5,
+      })
+    )
+  })
+
+  it("fails closed when settings cannot be read for dispatch policy (F07)", async () => {
+    mockGetSettings.mockRejectedValueOnce(new Error("IndexedDB unavailable"))
+    const res = await dispatchSubagent(subagent, "blocked")
+    expect(res).toMatchObject({
+      finishReason: "rejected",
+      rejection: { reason: "policy" },
+    })
+    expect(mockExecute).not.toHaveBeenCalled()
+  })
+
+  it("projects external A2A taskPause as waiting rather than completed (F10)", async () => {
+    externalCreatePreset.mockReturnValue({ id: "ext-a2a", metadata: { preset: "a2a" } })
+    externalExecute.mockResolvedValue({
+      success: true,
+      finalResponse: "Please provide API key",
+      taskPause: {
+        reason: "auth-required",
+        taskId: "task-1",
+        contextId: "ctx-1",
+        message: "Please provide API key",
+      },
+    })
+    const res = await dispatchSubagent(externalDef, "deploy")
+    expect(res.finishReason).toBe("waiting")
+    expect(res.text).toContain("Please provide API key")
   })
 
   it("forwards declared MCP servers into the external session", async () => {

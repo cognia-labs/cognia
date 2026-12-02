@@ -182,6 +182,8 @@ export interface DispatchRunTracker {
   partialText: () => string
   /** Cumulative live token usage, when any usage event arrived. */
   liveUsage: () => SubAgentTokenUsage | undefined
+  /** Whether any tool invocation/result was observed during this attempt. */
+  hasToolActivity: () => boolean
 }
 
 /**
@@ -196,6 +198,7 @@ export interface DispatchRunTracker {
  */
 export function createDispatchRunTracker(id: string): DispatchRunTracker {
   let toolCalls = 0
+  let sawToolActivity = false
   // When the SDK omits a tool_use id, synthesize one and pair the next
   // result by tool name (best-effort) so the inline tool list still resolves.
   let synthSeq = 0
@@ -212,6 +215,7 @@ export function createDispatchRunTracker(id: string): DispatchRunTracker {
     const store = useSubagentRuntimeStore.getState()
     if (event.type === "tool-call") {
       toolCalls += 1
+      sawToolActivity = true
       const callId = event.id ?? `tc-${id}-${(synthSeq += 1)}`
       lastIdByName.set(event.toolName, callId)
       // One batched store write (log + toolUses + toolStart) per tool-call —
@@ -223,6 +227,7 @@ export function createDispatchRunTracker(id: string): DispatchRunTracker {
         toolStart: { id: callId, name: event.toolName, input: event.input },
       })
     } else if (event.type === "tool-result") {
+      sawToolActivity = true
       const callId = event.id ?? lastIdByName.get(event.toolName)
       store.applyRunEvent(id, {
         log: {
@@ -259,6 +264,7 @@ export function createDispatchRunTracker(id: string): DispatchRunTracker {
     sink,
     partialText: () => textBuffer,
     liveUsage: currentUsage,
+    hasToolActivity: () => sawToolActivity,
   }
 }
 
