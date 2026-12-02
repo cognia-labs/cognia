@@ -92,7 +92,12 @@ export interface TeamSendOptions {
   turnRoute?: TurnRoute | null
 }
 
-type TeamSendFn = (content: SendContent, opts?: TeamSendOptions) => Promise<void>
+/**
+ * Resolves `false` when the turn was refused before it reached the room (no
+ * conversation, a runtime route, a host or runner that turned it away), so a
+ * composer can give the user their draft back; `true` once the room took it.
+ */
+type TeamSendFn = (content: SendContent, opts?: TeamSendOptions) => Promise<boolean>
 
 /**
  * A companion's `room_send` (a send, a regenerate or an edit) failed: the room
@@ -152,12 +157,15 @@ export function useTeamChat() {
   /**
    * Companion send: show the message straight away, hand the turn to the
    * host. The host persists the row and the sync mirror brings it back, so
-   * this append is store-only on purpose.
+   * this append is store-only on purpose — and is taken back when the host
+   * does not take the turn, since the caller then restores the draft and a
+   * retry would otherwise leave a second bubble behind the first.
    */
   const sendViaHost = useCallback(
     async (sessionId: string, content: SendContent, opts?: TeamSendOptions) => {
       const projector = engine.projector
       if (!projector) return false
+      let optimisticId: string | null = null
       if (!opts?.skipPersistUserTurn && !opts?.steerDrain) {
         const optimistic = withMetadata(
           makeUserMessage(content, undefined, opts?.attachmentManifest),
@@ -174,6 +182,7 @@ export function useTeamChat() {
               : {}),
           }
         )
+        optimisticId = optimistic.id
         const before = useChatStore.getState().sessions[sessionId]?.messages ?? []
         useChatStore.getState().replaceSessionMessages(sessionId, [...before, optimistic])
       }
@@ -197,6 +206,16 @@ export function useTeamChat() {
         if (!result.accepted) throw new Error("room_send was not accepted")
         return true
       } catch (err) {
+        if (optimisticId) {
+          const id = optimisticId
+          const current = useChatStore.getState().sessions[sessionId]?.messages ?? []
+          if (current.some((message) => message.id === id)) {
+            useChatStore.getState().replaceSessionMessages(
+              sessionId,
+              current.filter((message) => message.id !== id)
+            )
+          }
+        }
         reportRoomSendFailure(sessionId, err)
         return false
       }
@@ -208,14 +227,14 @@ export function useTeamChat() {
    * Send a user prompt to a team session (the active one by default, or
    * `opts.sessionId` for a background pane). Returns once every member has
    * either replied or errored on a host, or once the host accepted the turn
-   * on a companion.
+   * on a companion. `false` means the turn never reached the room.
    */
   const send = useCallback<TeamSendFn>(
     async (content, opts) => {
       const sessionId = opts?.sessionId ?? useChatStore.getState().activeSessionId
       if (!sessionId) {
         useChatStore.getState().setError(tInlineErr("noSession"))
-        return
+        return false
       }
       if (opts?.turnRoute) {
         // Same code and reason the direct controller uses for a route into a
@@ -230,14 +249,32 @@ export function useTeamChat() {
             },
           })
         )
-        return
+        return false
       }
       const { turnRoute: _route, ...roomOpts } = opts ?? {}
-      if (engine.projector) {
-        await sendViaHost(sessionId, content, roomOpts)
-        return
+      if (engine.projector) return sendViaHost(sessionId, content, roomOpts)
+      // The runner resolves when the turn is over, refused or not: a refusal
+      // (the concurrency cap, a session that is no local team room, a missing
+      // team) only writes a diagnostic. Its admission callback is the one word
+      // on whether the room took the turn — the same signal `room_send`
+      // answers a companion with.
+      let accepted = false
+      try {
+        await engine.runner.send(content, {
+          ...roomOpts,
+          sessionId,
+          onAccepted: () => {
+            accepted = true
+          },
+        })
+      } catch (err) {
+        // Before admission nothing reached the room and the caller hears why.
+        // After it the user's turn is in the room, and the runner has already
+        // put the failure on the room as a diagnostic.
+        if (!accepted) throw err
+        console.error("team turn failed after admission", err)
       }
-      await engine.runner.send(content, { ...roomOpts, sessionId })
+      return accepted
     },
     [engine, sendViaHost, tInlineErr]
   )

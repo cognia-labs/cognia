@@ -98,6 +98,15 @@ const teamSend = jest.fn().mockResolvedValue(undefined)
 let activeSessionId: string | null = null
 let mockFullActiveSession: ChatSession | null | undefined
 const mockPaneSession = { current: null as ChatSession | null }
+/** The send callbacks the shell handed the pane on its latest render. */
+type PaneSendStub = (
+  content: unknown,
+  manifest?: readonly unknown[],
+  templateRun?: unknown,
+  turnMetadata?: unknown
+) => Promise<boolean | void>
+const paneSendRef: { current: PaneSendStub | undefined } = { current: undefined }
+const heroSendRef: { current: PaneSendStub | undefined } = { current: undefined }
 const mockSessionOptions = jest.fn()
 jest.mock("@/hooks/chat", () => ({
   useSessions: (options: unknown) => {
@@ -144,6 +153,10 @@ jest.mock("@/hooks/chat", () => ({
 const errorMessageRef: { current: string | null } = { current: null }
 const setPermissionMode = jest.fn()
 const clearActiveSession = jest.fn()
+const setChatError = jest.fn()
+// What `useChatStore.getState().activeSessionId` reads at call time, apart
+// from the render-time pointer `useSessions` hands the shell.
+const storeActiveSessionIdRef: { current: string | null } = { current: null }
 jest.mock("@/stores/chat", () => ({
   useChatStore: Object.assign(
     <T,>(
@@ -162,7 +175,13 @@ jest.mock("@/stores/chat", () => ({
         activeSessionEpoch: 0,
         clearActiveSession,
       }),
-    { getState: () => ({ setPermissionMode }) }
+    {
+      getState: () => ({
+        setPermissionMode,
+        setError: setChatError,
+        activeSessionId: storeActiveSessionIdRef.current,
+      }),
+    }
   ),
 }))
 
@@ -326,6 +345,7 @@ jest.mock("@/components/chat/chat-view", () => ({
     activeSession,
     showHeader,
     onSend,
+    onHeroSend,
     onResumeAfterPlanApproval,
     welcomeExtras,
     composerDisabled,
@@ -340,15 +360,13 @@ jest.mock("@/components/chat/chat-view", () => ({
     runtimeNotice?: React.ReactNode
     showHeader?: boolean
     welcomeExtras?: typeof welcomeExtrasRef.current
-    onSend?: (
-      content: unknown,
-      manifest?: readonly [{ filename: string; mediaType: string; kind: "document" }],
-      templateRun?: unknown,
-      turnMetadata?: unknown
-    ) => Promise<void>
+    onSend?: PaneSendStub
+    onHeroSend?: PaneSendStub
     onResumeAfterPlanApproval?: (prompt: string, mode: string) => void | Promise<void>
   }) => {
     mockPaneSession.current = activeSession ?? null
+    paneSendRef.current = onSend
+    heroSendRef.current = onHeroSend
     welcomeExtrasRef.current = welcomeExtras ?? null
     recentSessionsRef.current = recentSessions
     return (
@@ -645,6 +663,10 @@ beforeEach(() => {
   rename.mockReset()
   directSend.mockReset().mockResolvedValue(undefined)
   teamSend.mockReset().mockResolvedValue(undefined)
+  paneSendRef.current = undefined
+  heroSendRef.current = undefined
+  storeActiveSessionIdRef.current = null
+  setChatError.mockReset()
   setPermissionMode.mockReset()
   updateSession.mockReset().mockResolvedValue(undefined)
   hapterImpact.mockReset()
@@ -1780,6 +1802,7 @@ describe("<AppShellMobile />", () => {
     await user.click(screen.getByTestId("chat-send-stub"))
     await waitFor(() =>
       expect(directSend).toHaveBeenCalledWith("hi", undefined, {
+        sessionId: "s-1",
         attachmentManifest: [{ filename: "report.txt", mediaType: "text/plain", kind: "document" }],
       })
     )
@@ -1804,6 +1827,7 @@ describe("<AppShellMobile />", () => {
     await user.click(screen.getByTestId("chat-send-stub"))
     await waitFor(() =>
       expect(teamSend).toHaveBeenCalledWith("hi", {
+        sessionId: "team-session",
         attachmentManifest: [{ filename: "report.txt", mediaType: "text/plain", kind: "document" }],
       })
     )
@@ -1826,6 +1850,7 @@ describe("<AppShellMobile />", () => {
     await user.click(screen.getByTestId("chat-send-web-stub"))
     await waitFor(() =>
       expect(directSend).toHaveBeenCalledWith("web", undefined, {
+        sessionId: "s-web",
         attachmentManifest: undefined,
         templateRun: null,
         webSearchContext: {
@@ -1942,6 +1967,7 @@ it("normalizes an explicitly absent template before the mobile team send", async
     expect(teamSend).toHaveBeenCalledWith(
       "web",
       expect.objectContaining({
+        sessionId: "team-session",
         templateRun: undefined,
         webSearchContext: {
           provider: "tavily",
@@ -1968,4 +1994,150 @@ it("does not pass a projected active row to the mobile pane while hydration is p
   mockFullActiveSession = null
   render(<AppShellMobile />)
   expect(mockPaneSession.current).toBeNull()
+})
+
+describe("send binding and outcome (F12, F13)", () => {
+  function chat(id: string, kind: "direct" | "team" = "direct"): ChatSession {
+    return {
+      id,
+      title: id,
+      kind,
+      ...(kind === "team" ? { teamId: `team-of-${id}` } : {}),
+      createdAt: 0,
+      updatedAt: 0,
+    } as unknown as ChatSession
+  }
+
+  function paneSend(): PaneSendStub {
+    const send = paneSendRef.current
+    if (!send) throw new Error("ChatPane rendered without onSend")
+    return send
+  }
+
+  it("delivers a send into the conversation its composer was rendered for, though another opened meanwhile", async () => {
+    // The composer awaits attachment preparation and then calls the callback
+    // it started with; the conversation opened in between must not get it.
+    sessionsRef.current = [chat("chat-A"), chat("chat-B")]
+    activeSessionId = "chat-A"
+    storeActiveSessionIdRef.current = "chat-A"
+    const view = render(<AppShellMobile />)
+    const sendFromA = paneSend()
+    activeSessionId = "chat-B"
+    storeActiveSessionIdRef.current = "chat-B"
+    view.rerender(<AppShellMobile />)
+    expect(mockPaneSession.current?.id).toBe("chat-B")
+    await act(async () => {
+      await expect(sendFromA("written in A")).resolves.toBe(true)
+    })
+    expect(directSend).toHaveBeenCalledTimes(1)
+    expect(directSend).toHaveBeenCalledWith(
+      "written in A",
+      undefined,
+      expect.objectContaining({ sessionId: "chat-A" })
+    )
+  })
+
+  it("keeps the room route of the conversation it was rendered for when a direct chat opens meanwhile", async () => {
+    sessionsRef.current = [chat("room-A", "team"), chat("chat-B")]
+    activeSessionId = "room-A"
+    const view = render(<AppShellMobile />)
+    const sendFromA = paneSend()
+    activeSessionId = "chat-B"
+    view.rerender(<AppShellMobile />)
+    await act(async () => {
+      await sendFromA("for the room")
+    })
+    expect(teamSend).toHaveBeenCalledWith(
+      "for the room",
+      expect.objectContaining({ sessionId: "room-A" })
+    )
+    expect(directSend).not.toHaveBeenCalled()
+  })
+
+  it("routes a room by its list row while the switch is still reading the full row", async () => {
+    // No hydrated row yet: the list still says the conversation is a room.
+    sessionsRef.current = [chat("room-A", "team")]
+    activeSessionId = "room-A"
+    mockFullActiveSession = null
+    render(<AppShellMobile />)
+    await act(async () => {
+      await paneSend()("hello room")
+    })
+    expect(teamSend).toHaveBeenCalledWith(
+      "hello room",
+      expect.objectContaining({ sessionId: "room-A" })
+    )
+    expect(directSend).not.toHaveBeenCalled()
+  })
+
+  it("reports a refused direct send as a refusal, with the error haptic and no success haptic", async () => {
+    sessionsRef.current = [chat("chat-A")]
+    activeSessionId = "chat-A"
+    directSend.mockResolvedValueOnce(false)
+    render(<AppShellMobile />)
+    await act(async () => {
+      await expect(paneSend()("keep this draft")).resolves.toBe(false)
+    })
+    expect(hapterImpact).not.toHaveBeenCalled()
+    expect(hapterNotify).toHaveBeenCalledWith("error")
+  })
+
+  it("reports a refused room send as a refusal too", async () => {
+    sessionsRef.current = [chat("room-A", "team")]
+    activeSessionId = "room-A"
+    teamSend.mockResolvedValueOnce(false)
+    render(<AppShellMobile />)
+    await act(async () => {
+      await expect(paneSend()("keep this draft")).resolves.toBe(false)
+    })
+    expect(hapterImpact).not.toHaveBeenCalled()
+    expect(hapterNotify).toHaveBeenCalledWith("error")
+  })
+
+  it("refuses a pane send with no conversation instead of letting the controller pick one", async () => {
+    render(<AppShellMobile />)
+    await act(async () => {
+      await expect(paneSend()("nowhere to go")).resolves.toBe(false)
+    })
+    expect(directSend).not.toHaveBeenCalled()
+    expect(teamSend).not.toHaveBeenCalled()
+    expect(setChatError).toHaveBeenCalledWith("noSession")
+    expect(hapterNotify).toHaveBeenCalledWith("error")
+  })
+
+  it("creates the first conversation from the welcome composer and pins the send to it", async () => {
+    create.mockResolvedValue({ id: "new-1", kind: "direct" })
+    directSend.mockResolvedValueOnce(false)
+    render(<AppShellMobile />)
+    const heroSend = heroSendRef.current
+    if (!heroSend) throw new Error("ChatPane rendered without onHeroSend")
+    await act(async () => {
+      await expect(heroSend("first message")).resolves.toBe(false)
+    })
+    expect(select).toHaveBeenCalledWith("new-1")
+    expect(directSend).toHaveBeenCalledWith(
+      "first message",
+      undefined,
+      expect.objectContaining({ sessionId: "new-1" })
+    )
+    expect(hapterImpact).not.toHaveBeenCalled()
+    expect(hapterNotify).toHaveBeenCalledWith("error")
+  })
+
+  it("sends a welcome turn into the conversation that became active meanwhile, by id and kind", async () => {
+    sessionsRef.current = [chat("room-A", "team")]
+    render(<AppShellMobile />)
+    const heroSend = heroSendRef.current
+    if (!heroSend) throw new Error("ChatPane rendered without onHeroSend")
+    storeActiveSessionIdRef.current = "room-A"
+    await act(async () => {
+      await expect(heroSend("into the room")).resolves.toBe(true)
+    })
+    expect(create).not.toHaveBeenCalled()
+    expect(teamSend).toHaveBeenCalledWith(
+      "into the room",
+      expect.objectContaining({ sessionId: "room-A" })
+    )
+    expect(hapterImpact).toHaveBeenCalledWith("light")
+  })
 })

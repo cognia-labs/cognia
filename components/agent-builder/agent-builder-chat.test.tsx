@@ -40,7 +40,7 @@ jest.mock("@/components/chat/chat-scope-provider", () => ({
 interface PaneProps {
   activeSession: ChatSession
   sessionId: string
-  onSend: (...args: unknown[]) => Promise<void>
+  onSend: (...args: unknown[]) => Promise<boolean | void>
   onStop: () => void
   onRegenerate: () => void
   onEditResend: (messageId: string, content: string) => void
@@ -79,7 +79,7 @@ const store = useChatStore.getState() as unknown as {
 }
 
 const claude = {
-  send: jest.fn((..._args: unknown[]) => Promise.resolve()),
+  send: jest.fn((..._args: unknown[]): Promise<boolean | void> => Promise.resolve()),
   stop: jest.fn(),
   regenerate: jest.fn(),
   editAndResend: jest.fn(),
@@ -220,11 +220,35 @@ describe("AgentBuilderChat", () => {
   it.each([
     ["an Error", new Error("no provider"), "no provider"],
     ["a non-Error", "nope", "nope"],
-  ])("toasts a send that fails with %s", async (_n, err, message) => {
-    claude.send.mockImplementation(() => Promise.reject(err))
+  ])(
+    "toasts a send that fails with %s, and tells the composer it did not go out",
+    async (_n, err, message) => {
+      claude.send.mockImplementation(() => Promise.reject(err))
+      render(<AgentBuilderChat session={session} />)
+      let outcome: boolean | void = undefined
+      await act(async () => {
+        outcome = await paneProps.onSend("hello")
+      })
+      expect(toastError).toHaveBeenCalledWith(message)
+      expect(outcome).toBe(false)
+    }
+  )
+
+  it.each([
+    ["refused before delivery", false, false],
+    ["delivered", undefined, true],
+    ["delivered and confirmed", true, true],
+  ] as const)("reports a send that was %s to the composer", async (_n, sent, expected) => {
+    // Only `false` from the runtime is a refusal; the composer keeps the draft
+    // for that one and clears it for the rest.
+    claude.send.mockImplementation(() => Promise.resolve(sent))
     render(<AgentBuilderChat session={session} />)
-    await act(() => paneProps.onSend("hello"))
-    expect(toastError).toHaveBeenCalledWith(message)
+    let outcome: boolean | void = undefined
+    await act(async () => {
+      outcome = await paneProps.onSend("hello")
+    })
+    expect(outcome).toBe(expected)
+    expect(toastError).not.toHaveBeenCalled()
   })
 
   it("sends a starter's prompt as a message", async () => {

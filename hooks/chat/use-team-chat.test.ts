@@ -627,7 +627,7 @@ describe("useTeamChat — actions", () => {
 
     const { result } = renderHook(() => useTeamChat())
     await flush()
-    let sendPromise: Promise<void> | undefined
+    let sendPromise: Promise<boolean> | undefined
     act(() => {
       sendPromise = result.current.send("hello")
     })
@@ -3309,7 +3309,7 @@ describe("useTeamChat — direct-chat parity (steer / lease / per-session)", () 
 
     const { result } = renderHook(() => useTeamChat())
     await flush()
-    let sendDone: Promise<void> | undefined
+    let sendDone: Promise<boolean> | undefined
     await act(async () => {
       sendDone = result.current.send("long turn")
       await new Promise<void>((r) => setTimeout(r, 10))
@@ -3368,7 +3368,7 @@ describe("useTeamChat — direct-chat parity (steer / lease / per-session)", () 
 
     const { result } = renderHook(() => useTeamChat())
     await flush()
-    let sendDone: Promise<void> | undefined
+    let sendDone: Promise<boolean> | undefined
     await act(async () => {
       sendDone = result.current.send("hang")
       await new Promise<void>((r) => setTimeout(r, 10))
@@ -3418,7 +3418,7 @@ describe("useTeamChat — direct-chat parity (steer / lease / per-session)", () 
 
     const { result } = renderHook(() => useTeamChat())
     await flush()
-    let sendDone: Promise<void> | undefined
+    let sendDone: Promise<boolean> | undefined
     await act(async () => {
       sendDone = result.current.send("long turn")
       await new Promise<void>((r) => setTimeout(r, 10))
@@ -3702,4 +3702,183 @@ describe("companion steer admission", () => {
       }
     }
   )
+})
+
+/**
+ * What `send` resolves to is what a composer reads to decide whether the draft
+ * went out: `false` gives it back, anything else clears it. Every refusal
+ * before the room took the turn must say `false`.
+ */
+describe("useTeamChat — send outcome", () => {
+  it("resolves false when no conversation is open", async () => {
+    chatState.activeSessionId = null
+    const { result } = renderHook(() => useTeamChat())
+    await flush()
+    let outcome: boolean | undefined
+    await act(async () => {
+      outcome = await result.current.send("hi")
+    })
+    expect(outcome).toBe(false)
+  })
+
+  it("resolves false for a runtime route the room cannot take", async () => {
+    const { result } = renderHook(() => useTeamChat())
+    await flush()
+    let outcome: boolean | undefined
+    await act(async () => {
+      outcome = await result.current.send("@codex fix it", {
+        turnRoute: {
+          target: { kind: "runtime", runtime: "codex" },
+          handle: "codex",
+          label: "codex",
+        },
+      })
+    })
+    expect(outcome).toBe(false)
+  })
+
+  it("resolves false when the host runner refuses the turn before admission", async () => {
+    getSessionMock.mockResolvedValueOnce({ id: "team-1", kind: "direct" })
+    const { result } = renderHook(() => useTeamChat())
+    await flush()
+    let outcome: boolean | undefined
+    await act(async () => {
+      outcome = await result.current.send("hi")
+    })
+    expect(outcome).toBe(false)
+    expect(persistMessagesMock).not.toHaveBeenCalled()
+  })
+
+  it("resolves false at the concurrency cap, where the runner only logs", async () => {
+    isAtCapacityMock.mockReturnValue(true)
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      const { result } = renderHook(() => useTeamChat())
+      await flush()
+      let outcome: boolean | undefined
+      await act(async () => {
+        outcome = await result.current.send("over cap")
+      })
+      expect(outcome).toBe(false)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it("resolves true once the host runner admitted the turn", async () => {
+    makeLinearTeam([])
+    const { result } = renderHook(() => useTeamChat())
+    await flush()
+    let outcome: boolean | undefined
+    await act(async () => {
+      outcome = await result.current.send("hi")
+    })
+    expect(outcome).toBe(true)
+    expect(persistMessagesMock).toHaveBeenCalledWith("team-1", expect.any(Array))
+  })
+
+  it("does not report a turn that failed after admission as an undelivered send", async () => {
+    // The user's turn is already in the room; the runner puts the failure on
+    // it. A rejection here would make the composer restore a draft whose
+    // message is already sent.
+    getSessionMock.mockResolvedValueOnce({ id: "team-1", kind: "team", teamId: "t-1", title: "T" })
+    getTeamMock.mockResolvedValueOnce({
+      id: "t-1",
+      orchestration: "round_robin",
+      members: [{ characterId: "alice" }],
+      supervisorCharacterId: null,
+    })
+    listCharactersByIdsMock.mockResolvedValueOnce([{ id: "alice", name: "Alice" }])
+    routeTurnMock.mockImplementationOnce(() => {
+      throw new Error("router exploded")
+    })
+    const consoleError = jest.spyOn(console, "error").mockImplementation(() => {})
+    try {
+      const { result } = renderHook(() => useTeamChat())
+      await flush()
+      let outcome: boolean | undefined
+      await act(async () => {
+        outcome = await result.current.send("hello")
+      })
+      expect(outcome).toBe(true)
+      expect(persistMessagesMock).toHaveBeenCalledWith("team-1", expect.any(Array))
+      expect(chatState.setSessionDiagnostic).toHaveBeenCalledWith(
+        "team-1",
+        expect.objectContaining({ source: "agent-team" })
+      )
+    } finally {
+      consoleError.mockRestore()
+    }
+  })
+
+  describe("on a companion", () => {
+    function companion() {
+      isTauriMock.mockReturnValue(false)
+      const pairing = jest.requireMock("@/lib/platform/web-companion")
+        .hasWebCompanionTarget as jest.Mock
+      pairing.mockReturnValue(true)
+      const earlier = { id: "earlier", role: "user", parts: [{ type: "text", text: "before" }] }
+      chatState.messages = [earlier]
+      chatState.replaceMessages.mockImplementation((messages: unknown[]) => {
+        chatState.messages = messages
+      })
+      return {
+        earlier,
+        sendRoomTurn: jest.requireMock("@/lib/companion/room-send-client")
+          .sendRoomTurn as jest.Mock,
+        restore: () => {
+          pairing.mockReturnValue(false)
+          chatState.replaceMessages.mockReset()
+          chatState.messages = []
+        },
+      }
+    }
+
+    it.each([
+      ["not accepted", (mock: jest.Mock) => mock.mockResolvedValue({ accepted: false })],
+      ["rejected", (mock: jest.Mock) => mock.mockRejectedValue(new Error("offline"))],
+    ])(
+      "resolves false and takes back the optimistic bubble when room_send is %s",
+      async (_label, arrange) => {
+        const env = companion()
+        arrange(env.sendRoomTurn)
+        try {
+          const { result, unmount } = renderHook(() => useTeamChat())
+          let outcome: boolean | undefined
+          await act(async () => {
+            outcome = await result.current.send("retry me", { sessionId: "team-1" })
+          })
+          expect(outcome).toBe(false)
+          // It was shown while the host was asked, then taken back: a retry
+          // from the restored draft must not leave a second bubble.
+          expect(chatState.replaceSessionMessages).toHaveBeenCalledWith("team-1", [
+            env.earlier,
+            expect.objectContaining({ id: "u1" }),
+          ])
+          expect(chatState.messages).toEqual([env.earlier])
+          expect(chatState.setSessionDiagnostic).toHaveBeenCalledWith("team-1", expect.anything())
+          unmount()
+        } finally {
+          env.restore()
+        }
+      }
+    )
+
+    it("resolves true and keeps the optimistic bubble once the host took the turn", async () => {
+      const env = companion()
+      env.sendRoomTurn.mockResolvedValue({ accepted: true })
+      try {
+        const { result, unmount } = renderHook(() => useTeamChat())
+        let outcome: boolean | undefined
+        await act(async () => {
+          outcome = await result.current.send("hello host", { sessionId: "team-1" })
+        })
+        expect(outcome).toBe(true)
+        expect(chatState.messages).toEqual([env.earlier, expect.objectContaining({ id: "u1" })])
+        unmount()
+      } finally {
+        env.restore()
+      }
+    })
+  })
 })

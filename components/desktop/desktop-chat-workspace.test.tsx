@@ -1040,6 +1040,69 @@ test.each([false, true, undefined])(
   }
 )
 
+// A room's refusal is `false` from `useTeamChat().send` too: the pane and the
+// hero hand it to the composer unchanged, so the draft comes back.
+test.each([false, true])("workspace and hero preserve team send outcome: %s", async (outcome) => {
+  sessionsRef.current = [
+    {
+      id: "t-1",
+      title: "Team",
+      kind: "team",
+      teamId: "team-x",
+      createdAt: 0,
+      updatedAt: 0,
+    } as unknown as ChatSession,
+  ]
+  activeSessionId = "t-1"
+  selectedGuild = { kind: "team", teamId: "team-x" }
+  teamChatMock.send.mockImplementation(async () => outcome)
+  try {
+    await act(async () => {
+      render(<DesktopChatWorkspace />)
+    })
+    const props = paneGroupPropsLog.at(-1) as {
+      send: (content: string, sessionId: string) => Promise<boolean | void>
+      onHeroSend: (content: string) => Promise<boolean | void>
+    }
+    await act(async () => {
+      await expect(props.send("question", "t-1")).resolves.toBe(outcome)
+      await expect(props.onHeroSend("question")).resolves.toBe(outcome)
+    })
+    expect(teamChatMock.send).toHaveBeenCalledWith(
+      "question",
+      expect.objectContaining({ sessionId: "t-1" })
+    )
+    expect(directChatMock.send).not.toHaveBeenCalled()
+  } finally {
+    teamChatMock.send.mockReset()
+  }
+})
+
+test.each([false, true])("new-room hero preserves team send outcome: %s", async (outcome) => {
+  sessionsRef.current = []
+  activeSessionId = null
+  selectedGuild = { kind: "team", teamId: "team-x" }
+  create.mockResolvedValue({ id: "new-t" } as ChatSession)
+  teamChatMock.send.mockImplementation(async () => outcome)
+  try {
+    await act(async () => {
+      render(<DesktopChatWorkspace />)
+    })
+    const props = paneGroupPropsLog.at(-1) as {
+      onHeroSend: (content: string) => Promise<boolean | void>
+    }
+    await act(async () => {
+      await expect(props.onHeroSend("question")).resolves.toBe(outcome)
+    })
+    expect(teamChatMock.send).toHaveBeenCalledWith(
+      "question",
+      expect.objectContaining({ sessionId: "new-t" })
+    )
+  } finally {
+    teamChatMock.send.mockReset()
+  }
+})
+
 test("welcome starter card starts a team conversation when a team guild is selected", async () => {
   sessionsRef.current = []
   activeSessionId = null

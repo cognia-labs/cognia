@@ -81,22 +81,27 @@ export function AgentBuilderChat({
     }
   }, [sessionId, reloadNonce])
 
+  // The outcome goes back to the composer: `false` (admission refused the turn
+  // before delivery) or a throw is a send that did not happen, and the
+  // composer gives the draft back instead of clearing it as if it went out.
   const handleSend = useCallback(
     async (
       content: SendContent,
       manifest?: readonly AttachmentManifestEntry[],
       templateRun?: ChatTemplateRun | null,
       turnMetadata?: ComposerTurnMetadata
-    ) => {
+    ): Promise<boolean> => {
       try {
-        await claude.send(content, undefined, {
+        const outcome = await claude.send(content, undefined, {
           sessionId,
           attachmentManifest: manifest,
           ...(templateRun ? { templateRun } : {}),
           ...turnMetadataSendOptions(turnMetadata),
         })
+        return outcome !== false
       } catch (err) {
         toast.error(err instanceof Error ? err.message : String(err))
+        return false
       }
     },
     [claude, sessionId]

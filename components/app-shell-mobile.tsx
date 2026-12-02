@@ -188,6 +188,7 @@ export function AppShellMobile() {
   const tChatRuntime = useTranslations("desktop.chatRuntime")
   const tRail = useTranslations("desktop.guildRail")
   const tSharedChat = useTranslations("chatCollaboration")
+  const tInlineErr = useTranslations("chat.inlineError")
   const router = useRouter()
   // Same reach contract as the desktop sidebar: grouping by workspace, or a
   // search told to reach every workspace, loads the cross-workspace list.
@@ -460,37 +461,85 @@ export function AppShellMobile() {
   const headerSubject = isTeamSession ? (activeTeam ?? null) : activeCharacter
 
   const stop = isTeamSession ? teamChat.stop : directChat.stop
+
+  // Kind lookup for an explicit session id, as the desktop workspace does it:
+  // the resolved active row first, else the list row. While a switch is still
+  // reading the new row there is no active row, and the list is what still
+  // knows a team room is one.
+  const isTeamSessionId = useCallback(
+    (sid: string) => {
+      const s =
+        (activeSession?.id === sid ? activeSession : null) ?? sessions.find((x) => x.id === sid)
+      return s?.kind === "team" && Boolean(s.teamId)
+    },
+    [activeSession, sessions]
+  )
+
+  // Every send this shell makes, addressed to one conversation by id — never
+  // to whichever is active when the send finally runs. Resolves `false` when
+  // the turn was refused before delivery (admission, a busy or unknown room,
+  // no conversation), which is what tells the composer to give the draft back.
+  //
   // Tactile confirmation for the primary chat action: a light impact once the
-  // turn dispatches, an error notification if it throws. Both no-op off-mobile
-  // (the haptics wrapper resolves `unsupported`), so wrapping is harmless.
-  const handleSend = useCallback(
+  // turn is really delivered, an error notification for a refusal or a throw.
+  // Both no-op off-mobile (the haptics wrapper resolves `unsupported`).
+  const sendTo = useCallback(
     async (
+      target: { sessionId: string; team: boolean } | null,
       content: SendContent,
       manifest?: readonly AttachmentManifestEntry[],
       templateRun?: ChatTemplateRun | null,
       turnMetadata?: ComposerTurnMetadata
-    ) => {
+    ): Promise<boolean> => {
+      let delivered = false
       try {
-        if (isTeamSession) {
-          await teamChat.send(content, {
-            templateRun: templateRun ?? undefined,
-            attachmentManifest: manifest,
-            ...turnMetadataSendOptions(turnMetadata),
-          })
-        } else {
-          await directChat.send(content, undefined, {
-            attachmentManifest: manifest,
-            templateRun,
-            ...turnMetadataSendOptions(turnMetadata),
-          })
+        if (!target) {
+          useChatStore.getState().setError(tInlineErr("noSession"))
+          return false
         }
-        void impact("light")
-      } catch (err) {
-        void notify("error")
-        throw err
+        const outcome = target.team
+          ? await teamChat.send(content, {
+              templateRun: templateRun ?? undefined,
+              sessionId: target.sessionId,
+              attachmentManifest: manifest,
+              ...turnMetadataSendOptions(turnMetadata),
+            })
+          : await directChat.send(content, undefined, {
+              sessionId: target.sessionId,
+              attachmentManifest: manifest,
+              templateRun,
+              ...turnMetadataSendOptions(turnMetadata),
+            })
+        delivered = outcome !== false
+        return delivered
+      } finally {
+        void (delivered ? impact("light") : notify("error"))
       }
     },
-    [directChat, isTeamSession, teamChat]
+    [directChat, teamChat, tInlineErr]
+  )
+
+  // The pane's send, bound to the conversation the pane's composer is rendered
+  // for. The composer awaits attachment and reference preparation before it
+  // calls this, and keeps the callback it started with: a switch to B
+  // meanwhile must not deliver A's message into B. The desktop binds each pane
+  // the same way (`paneSend`).
+  const paneTeam = activeSessionId ? isTeamSessionId(activeSessionId) : false
+  const handleSend = useCallback(
+    (
+      content: SendContent,
+      manifest?: readonly AttachmentManifestEntry[],
+      templateRun?: ChatTemplateRun | null,
+      turnMetadata?: ComposerTurnMetadata
+    ) =>
+      sendTo(
+        activeSessionId ? { sessionId: activeSessionId, team: paneTeam } : null,
+        content,
+        manifest,
+        templateRun,
+        turnMetadata
+      ),
+    [activeSessionId, paneTeam, sendTo]
   )
   // Where a new conversation runs: the local checkout, or an isolated worktree.
   // Mobile created every session with a bare `create({ kind: "direct" })`, so
@@ -502,10 +551,11 @@ export function AppShellMobile() {
     rootDir: newChatExecutionRoot,
   } = useNewChatExecution()
 
-  // First turn from the welcome screen's hero composer. `handleSend` above
-  // targets whatever session is active, and on the welcome screen there is
-  // none — `send` would drop the message. Create one first, then send into it
-  // explicitly (the store pointer has not reached this closure yet).
+  // First turn from the welcome screen's hero composer. `handleSend` above is
+  // bound to the pane's conversation, and on the welcome screen there is none.
+  // Resolve the destination once — the conversation that became active
+  // meanwhile, or a new one — and pin the send to it, as the desktop's
+  // `handleFirstTurn` does (the store pointer has not reached this closure).
   //
   // A bare `create()` auto-applies the default preset, so typing a first
   // message does not force a character pick the way the "+" button does.
@@ -516,9 +566,15 @@ export function AppShellMobile() {
       templateRun?: ChatTemplateRun | null,
       turnMetadata?: ComposerTurnMetadata
     ) => {
-      if (useChatStore.getState().activeSessionId) {
-        await handleSend(content, manifest, templateRun, turnMetadata)
-        return
+      const active = useChatStore.getState().activeSessionId
+      if (active) {
+        return sendTo(
+          { sessionId: active, team: isTeamSessionId(active) },
+          content,
+          manifest,
+          templateRun,
+          turnMetadata
+        )
       }
       const s = await create({
         kind: "direct",
@@ -527,15 +583,9 @@ export function AppShellMobile() {
       })
       select(s.id)
       setSelectedGuild({ kind: "dm" })
-      await directChat.send(content, undefined, {
-        sessionId: s.id,
-        attachmentManifest: manifest,
-        templateRun,
-        ...turnMetadataSendOptions(turnMetadata),
-      })
-      void impact("light")
+      return sendTo({ sessionId: s.id, team: false }, content, manifest, templateRun, turnMetadata)
     },
-    [create, select, setSelectedGuild, directChat, handleSend, newChatExecution]
+    [create, select, setSelectedGuild, sendTo, isTeamSessionId, newChatExecution]
   )
 
   const openSettings = (tab?: string, params?: Readonly<Record<string, string>>) => {

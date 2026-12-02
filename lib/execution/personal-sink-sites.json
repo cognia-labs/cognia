@@ -69,7 +69,6 @@
   "components/app-shell-mobile.tsx | AppShellMobile | notify | 1",
   "components/app-shell-mobile.tsx | AppShellMobile | send | 1",
   "components/app-shell-mobile.tsx | AppShellMobile | send | 2",
-  "components/app-shell-mobile.tsx | AppShellMobile | send | 3",
   "components/artifacts/artifact-annotations.tsx | ArtifactAnnotations | send | 1",
   "components/artifacts/artifact-preview.tsx | ArtifactPreview | send | 1",
   "components/artifacts/artifact-preview.tsx | handleMessage | send | 1",
