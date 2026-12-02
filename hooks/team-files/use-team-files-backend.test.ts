@@ -81,6 +81,13 @@ describe("teamPlaceCapabilities", () => {
     expect(TEAM_FILES_PAGE_MAX_BYTES).toBe(2 * 1024 * 1024 * 1024)
   })
 
+  it("lifts the 2 GiB transfer ceiling and enables Save As when streaming is supported (F03)", () => {
+    const caps = teamPlaceCapabilities(workspace("member"), false, true)
+    expect(caps.maxTransferBytes).toBeUndefined()
+    expect(caps.saveAs).toBe(true)
+    expect(caps.maxPreviewBytes).toBe(TEAM_FILES_PREVIEW_MAX_BYTES)
+  })
+
   it("leaves ending files for good to a Maintainer", () => {
     expect(teamPlaceCapabilities(workspace("member"), false)).toMatchObject({
       write: true,

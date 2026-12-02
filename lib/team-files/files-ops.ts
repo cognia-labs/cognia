@@ -42,6 +42,7 @@ import {
   teamVersionToFilesVersion,
 } from "./files-entries"
 import { joinTeamPath, normalizeTeamPath, teamPathName } from "./location"
+import { streamDownloadTeamFile, type NativeDownloadDeps } from "./native-download"
 import { teamSavePath } from "./save"
 import { blobByteSource, TeamFileSourceChangedError, uploadTeamFile } from "./upload"
 
@@ -72,6 +73,8 @@ export interface TeamFilesOpsDeps {
   resolveChatTarget?: (newTitle: string) => Promise<{ session: Pick<ChatSession, "id"> }>
   /** Stage team files for a conversation's next message; returns how many did not fit. */
   stageInChat?: (sessionId: string, inputs: TeamFileRunInput[]) => number
+  /** Override native/web streaming download runtime hooks (tests). */
+  downloadDeps?: NativeDownloadDeps
 }
 
 interface UploadTaskAttemptState {
@@ -453,6 +456,30 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
     },
 
     downloadVersion: (entry, version, options) => download(entry, version, options),
+
+    downloadToDevice: async (entry, options = {}) => {
+      const team = teamOf(entry)
+      const version = options.version ?? team.version
+      const filename = entry.title || teamPathName(team.path)
+      return inFilesTerms(() =>
+        transfer(() =>
+          streamDownloadTeamFile({
+            client: api(),
+            workspaceId,
+            entryId: team.entryId,
+            version,
+            filename,
+            ...(options.saveAs ? { saveAs: true } : {}),
+            ...(capabilities.maxTransferBytes !== undefined
+              ? { maxBlobBytes: capabilities.maxTransferBytes }
+              : {}),
+            ...(options.signal ? { signal: options.signal } : {}),
+            ...(options.onProgress ? { onProgress: options.onProgress } : {}),
+            ...(deps.downloadDeps ? { deps: deps.downloadDeps } : {}),
+          })
+        )
+      )
+    },
 
     promoteVersion: async (entry, version) => {
       write()

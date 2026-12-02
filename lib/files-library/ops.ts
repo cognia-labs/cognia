@@ -167,7 +167,21 @@ export interface FilesCapabilities {
    * agent tools read pinned versions (ADR-0262 S6).
    */
   useInChat?: true | FilesHeldBack
+  /** Direct "Save as…" streaming download to a user-chosen destination (F03). */
+  saveAs?: boolean
 }
+
+/** Result of streaming a file directly to the user's device (F03). */
+export type FilesSavedDownload =
+  | {
+      kind: "saved"
+      filename: string
+      savedPath?: string
+      /** Reveals the saved file in the OS file manager when supported (Tauri desktop). */
+      reveal?: () => Promise<void>
+    }
+  | { kind: "blob"; filename: string; blob: Blob }
+  | { kind: "cancelled" }
 
 /** One version of a file, newest first in a listing (team files, ADR-0262). */
 export interface FilesVersion {
@@ -291,6 +305,15 @@ export interface FilesOps {
     version: FilesVersion,
     options?: FilesTransferOptions
   ): Promise<FilesDownloadPayload>
+  /**
+   * Stream a file (or one of its historical versions) directly to disk on
+   * runtimes that support it (Tauri desktop / Web File System Access API),
+   * falling back to a verified Blob elsewhere (F03).
+   */
+  downloadToDevice?(
+    entry: FilesEntry,
+    options?: FilesTransferOptions & { saveAs?: boolean; version?: FilesVersion }
+  ): Promise<FilesSavedDownload>
   /** Make an older version current again, as a new version (team files). */
   promoteVersion?(entry: FilesEntry, version: FilesVersion): Promise<void>
 }

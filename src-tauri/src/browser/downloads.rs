@@ -1009,6 +1009,117 @@ pub(crate) mod native_dialog {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Streaming Team Files downloads (F03) — delegates to cognia_files::streaming_download
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn team_files_download_open(
+    app: AppHandle,
+    webview: Webview,
+    filename: String,
+    expected_bytes: u64,
+    expected_sha256: String,
+    save_as: bool,
+) -> Result<Option<cognia_files::streaming_download::OpenedDownload>, String> {
+    require_main_window(webview.label())?;
+    let start_dir = {
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || current_downloads_dir(&app))
+            .await
+            .map_err(|error| error.to_string())?
+    };
+    let clean = cognia_files::streaming_download::sanitize_download_filename(&filename);
+    if save_as {
+        let builder = {
+            use tauri_plugin_dialog::DialogExt;
+            app.dialog()
+                .file()
+                .set_file_name(clean)
+                .set_directory(start_dir)
+        };
+        let Some(target) = native_dialog::save_file(builder).await else {
+            return Ok(None);
+        };
+        let opened = tauri::async_runtime::spawn_blocking(move || {
+            cognia_files::streaming_download::global_registry().open_at_path(
+                &target,
+                expected_bytes,
+                &expected_sha256,
+            )
+        })
+        .await
+        .map_err(|error| error.to_string())??;
+        return Ok(Some(opened));
+    }
+    let opened = tauri::async_runtime::spawn_blocking(move || {
+        cognia_files::streaming_download::global_registry().open_in_dir(
+            &start_dir,
+            &clean,
+            expected_bytes,
+            &expected_sha256,
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    Ok(Some(opened))
+}
+
+#[tauri::command]
+pub async fn team_files_download_write_chunk(
+    webview: Webview,
+    handle_id: String,
+    chunk_base64: String,
+) -> Result<u64, String> {
+    require_main_window(webview.label())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        cognia_files::streaming_download::global_registry()
+            .write_chunk_base64(&handle_id, &chunk_base64)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn team_files_download_reset(
+    webview: Webview,
+    handle_id: String,
+) -> Result<(), String> {
+    require_main_window(webview.label())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        cognia_files::streaming_download::global_registry().reset(&handle_id)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn team_files_download_commit(
+    app: AppHandle,
+    webview: Webview,
+    handle_id: String,
+) -> Result<cognia_files::streaming_download::CommittedDownload, String> {
+    require_main_window(webview.label())?;
+    let committed = tauri::async_runtime::spawn_blocking(move || {
+        cognia_files::streaming_download::global_registry().commit(&handle_id)
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    remember_reported_download(&app, Path::new(&committed.saved_path));
+    Ok(committed)
+}
+
+#[tauri::command]
+pub async fn team_files_download_abort(webview: Webview, handle_id: String) -> Result<(), String> {
+    require_main_window(webview.label())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        cognia_files::streaming_download::global_registry().abort(&handle_id);
+    })
+    .await
+    .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

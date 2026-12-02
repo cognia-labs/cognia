@@ -1045,6 +1045,37 @@ describe("in a team files place (ADR-0262 S5)", () => {
     )
   })
 
+  it("streams directly to disk via downloadToDevice and offers Show in folder", async () => {
+    const reveal = jest.fn(async () => undefined)
+    const downloadToDevice = jest.fn(async () => ({
+      kind: "saved" as const,
+      filename: "huge.iso",
+      savedPath: "/Downloads/huge.iso",
+      reveal,
+    }))
+    const ops = teamOps({
+      capabilities: {
+        ...teamOps().capabilities,
+        maxTransferBytes: undefined,
+        saveAs: true,
+      },
+      downloadToDevice,
+    })
+    await teamHook(ops).download(entry({ ...teamFile(), byteSize: 3 * GIB }), { saveAs: true })
+    expect(downloadToDevice).toHaveBeenCalledWith(
+      expect.objectContaining({ key: teamFile().key }),
+      expect.objectContaining({ saveAs: true })
+    )
+    expect(downloadBlob).not.toHaveBeenCalled()
+    expect(useFilesTransferStore.getState().tasks[0]?.status).toBe("completed")
+    expect(success).toHaveBeenCalledWith(
+      "Saved “huge.iso”.",
+      expect.objectContaining({
+        action: expect.objectContaining({ label: "Show in folder" }),
+      })
+    )
+  })
+
   it("uploads into a team folder as team-upload tasks", async () => {
     const ops = teamOps()
     await teamHook(ops).upload([new File(["x"], "a.txt")], "team-folder:ws_a:Docs")

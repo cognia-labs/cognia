@@ -213,6 +213,17 @@ export function useFilesItemMenu(entry: FilesEntry, actions: FilesActions): File
       icon: DownloadIcon,
       onSelect: () => void actions.download(entry),
     },
+    ...(capabilities.saveAs
+      ? [
+          {
+            type: "item",
+            id: "save-as",
+            label: t("actions.saveAs"),
+            icon: DownloadIcon,
+            onSelect: () => void actions.download(entry, { saveAs: true }),
+          } satisfies FilesMenuNode,
+        ]
+      : []),
     ...(teamFiles && !entry.team
       ? [
           {

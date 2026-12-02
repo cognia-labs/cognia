@@ -45,7 +45,10 @@ export function FilesVersionSection({
   ops,
 }: {
   entry: FilesEntry
-  ops: Pick<FilesOps, "listVersions" | "downloadVersion" | "promoteVersion" | "capabilities">
+  ops: Pick<
+    FilesOps,
+    "listVersions" | "downloadVersion" | "downloadToDevice" | "promoteVersion" | "capabilities"
+  >
 }) {
   const t = useTranslations("files")
   const format = useFormatter()
@@ -87,8 +90,9 @@ export function FilesVersionSection({
 
   const download = useCallback(
     async (version: FilesVersion) => {
-      if (!ops.downloadVersion) return
-      // F03: enforce the same page transfer size cap on historical versions as current versions.
+      if (!ops.downloadToDevice && !ops.downloadVersion) return
+      // F03: enforce the same page transfer size cap on historical versions as current versions
+      // when streaming to disk is unavailable.
       const maxBytes = ops.capabilities.maxTransferBytes
       if (maxBytes !== undefined && version.byteLength > maxBytes) {
         toast.error(message("team_files_page_too_large"))
@@ -110,11 +114,43 @@ export function FilesVersionSection({
           })
         if (existing) store.markRunning(existing, controller)
         try {
-          const payload = await ops.downloadVersion!(entry, version, {
+          const transferOptions = {
             signal: controller.signal,
-            onProgress: ({ loadedBytes, totalBytes }) =>
-              useFilesTransferStore.getState().updateProgress(taskId, loadedBytes, totalBytes),
-          })
+            onProgress: ({
+              loadedBytes,
+              totalBytes,
+            }: {
+              loadedBytes: number
+              totalBytes: number
+            }) => useFilesTransferStore.getState().updateProgress(taskId, loadedBytes, totalBytes),
+          }
+          if (ops.downloadToDevice) {
+            const saved = await ops.downloadToDevice(entry, { ...transferOptions, version })
+            if (saved.kind === "cancelled") {
+              useFilesTransferStore.getState().cancelTask(taskId)
+              return
+            }
+            if (saved.kind === "saved") {
+              useFilesTransferStore.getState().markCompleted(taskId)
+              const reveal = saved.reveal
+              toast.success(
+                t("toasts.downloaded", { title: saved.filename }),
+                reveal
+                  ? {
+                      action: {
+                        label: t("toasts.showInFolder"),
+                        onClick: () => void reveal(),
+                      },
+                    }
+                  : undefined
+              )
+              return
+            }
+            downloadBlob(saved.blob, saved.filename)
+            useFilesTransferStore.getState().markCompleted(taskId)
+            return
+          }
+          const payload = await ops.downloadVersion!(entry, version, transferOptions)
           downloadBlob(payload.blob, payload.filename)
           useFilesTransferStore.getState().markCompleted(taskId)
         } catch (error) {

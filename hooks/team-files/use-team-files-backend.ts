@@ -39,6 +39,7 @@ import {
 } from "@/lib/team-files/files-entries"
 import { createTeamFilesOps, type TeamPendingFolders } from "@/lib/team-files/files-ops"
 import { teamPathKey } from "@/lib/team-files/location"
+import { supportsStreamingDownload } from "@/lib/team-files/native-download"
 import type { TeamWorkspace } from "@/lib/team-files/session"
 import type { TeamFileEntry, TeamFileListPage } from "@/types/team-files"
 
@@ -171,7 +172,8 @@ async function readPage(
 /** What this person may do in the workspace, with the reasons for what they may not. */
 export function teamPlaceCapabilities(
   workspace: TeamWorkspace | undefined,
-  phone: boolean
+  phone: boolean,
+  streaming = !phone && supportsStreamingDownload()
 ): FilesCapabilities {
   const write = teamWriteHeldBack({
     phone,
@@ -185,7 +187,8 @@ export function teamPlaceCapabilities(
     share: TEAM_FILES_HELD_BACK.share,
     // A team file has no surface of its own: Open previews it here.
     open: "preview",
-    maxTransferBytes: TEAM_FILES_PAGE_MAX_BYTES,
+    // F03: Tauri desktop & File System Access browsers stream to disk without a 2 GiB Blob cap.
+    ...(streaming ? { saveAs: true } : { maxTransferBytes: TEAM_FILES_PAGE_MAX_BYTES }),
     maxPreviewBytes: TEAM_FILES_PREVIEW_MAX_BYTES,
     workspaceFiles: true,
     write: write ?? true,

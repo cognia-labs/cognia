@@ -102,7 +102,7 @@ export interface FilesActions {
   emptyTrash: (entries: readonly FilesEntry[]) => Promise<void>
   rename: (entry: FilesEntry, name: string) => Promise<boolean>
   duplicate: (entry: FilesEntry) => Promise<void>
-  download: (entry: FilesEntry) => Promise<void>
+  download: (entry: FilesEntry, options?: { saveAs?: boolean }) => Promise<void>
   /**
    * Zip the entries. When some cannot be included, `confirmPartial` asks
    * whether to export the rest, and nothing is downloaded on a no.
@@ -490,7 +490,7 @@ export function useFilesActions(ops: FilesOps = DEFAULT_OPS): FilesActions {
    * cancellable, retryable task in the transfer center (ADR-0262 S5).
    */
   const trackedTeamDownload = useCallback(
-    async (entry: FilesEntry) => {
+    async (entry: FilesEntry, options: { saveAs?: boolean } = {}) => {
       const name = displayTitle(entry, t)
       async function attempt(existingTaskId?: string): Promise<void> {
         const controller = new AbortController()
@@ -506,11 +506,46 @@ export function useFilesActions(ops: FilesOps = DEFAULT_OPS): FilesActions {
           })
         if (existingTaskId) useFilesTransferStore.getState().markRunning(existingTaskId, controller)
         try {
-          const payload = await ops.payloadFor(entry, {
+          const transferOptions = {
             signal: controller.signal,
-            onProgress: ({ loadedBytes, totalBytes }) =>
-              useFilesTransferStore.getState().updateProgress(taskId, loadedBytes, totalBytes),
-          })
+            onProgress: ({
+              loadedBytes,
+              totalBytes,
+            }: {
+              loadedBytes: number
+              totalBytes: number
+            }) => useFilesTransferStore.getState().updateProgress(taskId, loadedBytes, totalBytes),
+          }
+          if (ops.downloadToDevice) {
+            const saved = await ops.downloadToDevice(entry, {
+              ...transferOptions,
+              ...(options.saveAs ? { saveAs: true } : {}),
+            })
+            if (saved.kind === "cancelled") {
+              useFilesTransferStore.getState().cancelTask(taskId)
+              return
+            }
+            if (saved.kind === "saved") {
+              useFilesTransferStore.getState().markCompleted(taskId)
+              const reveal = saved.reveal
+              toast.success(
+                t("toasts.downloaded", { title: saved.filename }),
+                reveal
+                  ? {
+                      action: {
+                        label: t("toasts.showInFolder"),
+                        onClick: () => void reveal(),
+                      },
+                    }
+                  : undefined
+              )
+              return
+            }
+            downloadBlob(saved.blob, saved.filename)
+            useFilesTransferStore.getState().markCompleted(taskId)
+            return
+          }
+          const payload = await ops.payloadFor(entry, transferOptions)
           if (!payload) {
             useFilesTransferStore.getState().markFailed(taskId, t("errors.files_source_missing"))
             toast.error(t("errors.files_source_missing"))
@@ -533,7 +568,7 @@ export function useFilesActions(ops: FilesOps = DEFAULT_OPS): FilesActions {
   )
 
   const download = useCallback(
-    async (entry: FilesEntry) => {
+    async (entry: FilesEntry, options: { saveAs?: boolean } = {}) => {
       try {
         if (maxBytes !== undefined && (entry.byteSize ?? 0) > maxBytes) {
           toast.error(
@@ -546,7 +581,7 @@ export function useFilesActions(ops: FilesOps = DEFAULT_OPS): FilesActions {
           return
         }
         if (ops.mode === "team") {
-          await trackedTeamDownload(entry)
+          await trackedTeamDownload(entry, options)
           return
         }
         const payload = await ops.payloadFor(entry)

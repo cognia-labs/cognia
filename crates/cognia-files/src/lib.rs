@@ -22,3 +22,4 @@
 //! The two `*_impl` helpers with no outside caller stay `pub(crate)`.
 
 pub mod files;
+pub mod streaming_download;
