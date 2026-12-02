@@ -1,4 +1,5 @@
 import { contextPanelRegistry } from "@/lib/context-workbench/panel-registry"
+import type { ContextPanelUnavailability } from "@/lib/context-workbench/panel-availability"
 import {
   useContextWorkbenchStore,
   visibleContextPanelIds,
@@ -28,6 +29,12 @@ export interface ActiveContextPanel {
   label?: string
   pluginId?: string
   preferredMode?: ContextPanelMode
+  /**
+   * Why the panel cannot work here, as the host panel declared it — so Quick
+   * Switch and the New Tab page say so before the click, and can offer the
+   * recovery step. Plain data, like the rest of this projection.
+   */
+  unavailable?: ContextPanelUnavailability
 }
 
 interface ActiveContextHost {

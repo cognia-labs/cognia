@@ -23,6 +23,42 @@
     "unpin": "取消固定面板",
     "wide": "宽栏模式"
   },
+  "availability": {
+    "reasons": {
+      "host-not-paired": {
+        "short": "需要连接 Host",
+        "title": "未连接 Host",
+        "description": "此工具需要访问 Host 上的文件。请在桌面应用中打开，或将此浏览器与 Host 配对。"
+      },
+      "host-offline": {
+        "short": "Host 已离线",
+        "title": "Host 已离线",
+        "description": "暂时无法连接已配对的 Host，重新连接后即可使用此工具。"
+      },
+      "no-session": {
+        "short": "未选择会话",
+        "title": "未选择会话",
+        "description": "选择一个会话以打开其项目工作区。"
+      },
+      "no-project": {
+        "short": "会话未关联项目",
+        "title": "未关联项目",
+        "description": "将此会话移入一个工作区后即可处理其文件。"
+      },
+      "no-project-root": {
+        "short": "项目没有文件夹",
+        "title": "项目没有文件夹",
+        "description": "为此工作区添加文件夹后即可打开其文件。"
+      }
+    },
+    "recovery": {
+      "pair": "连接 Host",
+      "reconnect": "重新连接 Host",
+      "configureProject": "配置项目",
+      "linkProject": "移入工作区"
+    },
+    "unavailableGroup": "此处不可用"
+  },
   "activities": {
     "ai": "AI",
     "comments": "评论",

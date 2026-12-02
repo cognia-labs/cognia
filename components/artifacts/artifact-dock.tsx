@@ -30,6 +30,7 @@ import type { ArtifactPanelMode } from "./artifact-panel-content"
 import { ArtifactTabStrip, useOpenArtifactTabs } from "./artifact-tab-strip"
 import { DockTabStrip, isKnownDockPanel } from "./dock-tab-strip"
 import { useArtifactSurfacePanels, useSessionSurfacePanels } from "./chat-dock-panels"
+import { useWorkspacePanelAvailability } from "@/hooks/context-workbench/use-workspace-panel-availability"
 import { NEW_TAB_PANEL_ID } from "./dock-panel-meta"
 import {
   ContextWorkbench,
@@ -291,11 +292,10 @@ export function ArtifactContextWorkbench({
   const pendingReview = useArtifactStore((state) => state.pendingReviews[artifactId] ?? null)
   const hadPendingReview = useRef(false)
   const activeSessionId = useChatStore((state) => state.activeSessionId)
-  const sessionProjectId = useSessionStore((state) =>
-    activeSessionId
-      ? state.sessions.find((session) => session.id === activeSessionId)?.projectId
-      : undefined
+  const sessionRow = useSessionStore((state) =>
+    activeSessionId ? state.sessions.find((session) => session.id === activeSessionId) : undefined
   )
+  const sessionProjectId = sessionRow?.projectId
   const sessionProject = useProjectStore((state) =>
     sessionProjectId ? state.projects.find((project) => project.id === sessionProjectId) : undefined
   )
@@ -326,6 +326,7 @@ export function ArtifactContextWorkbench({
     [artifactId, selectionState]
   )
   const workspaceAvailable = hasWorkspaceFsBackend()
+  const workspaceAvailability = useWorkspacePanelAvailability(activeSessionId, sessionRow)
   const dockWidthHint = useDockWidthHint()
   const resolvedDockMode = useResolvedDockMode()
   const resetDockLayout = useArtifactDockLayoutStore((state) => state.resetLayout)
@@ -383,7 +384,7 @@ export function ArtifactContextWorkbench({
     sessionProject,
     hostLayout,
     workspaceLayout,
-    workspaceAvailable,
+    workspaceAvailability,
     pendingReview,
     unresolvedCommentCount,
     pendingRunLearningCount,
@@ -567,6 +568,7 @@ export function SessionContextWorkbench({
   const setMobileSnapPoint = useArtifactDockLayoutStore((state) => state.setMobileSnapPoint)
   const unreadArtifact = useArtifactDockLayoutStore((state) => state.unreadArtifact)
   const workspaceAvailable = hasWorkspaceFsBackend()
+  const workspaceAvailability = useWorkspacePanelAvailability(activeSessionId, session)
   const workspaceLayout = mobile?.panelMode === "mobile" ? "mobile" : "desktop"
   const dockWidthHint = useDockWidthHint()
   const resolvedDockMode = useResolvedDockMode()
@@ -605,7 +607,7 @@ export function SessionContextWorkbench({
     session,
     sessionProject,
     workspaceLayout,
-    workspaceAvailable,
+    workspaceAvailability,
     unresolvedCommentCount,
     sourceCount,
     uncommittedChangeCount,

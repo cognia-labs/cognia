@@ -136,11 +136,14 @@ interface ToolEntry {
   id: string
   label: string
   icon: React.ComponentType<{ className?: string }>
+  /** Why the tool cannot work here, said on the tile before it is picked. */
+  unavailableReason?: string
 }
 
 /** The session surface's panels as the workbench published them. */
 function useAvailablePanels(): ToolEntry[] {
   const t = useTranslations()
+  const tAvailability = useTranslations("contextWorkbench.availability")
   const revision = useSyncExternalStore(
     subscribeActiveContext,
     getActiveContextRevision,
@@ -161,8 +164,11 @@ function useAvailablePanels(): ToolEntry[] {
           DOCK_SESSION_PANEL_META[panel.id]?.icon ??
           contextPanelRegistry.get(panel.id)?.icon ??
           PuzzleIcon,
+        ...(panel.unavailable
+          ? { unavailableReason: tAvailability(`reasons.${panel.unavailable.reason}.short`) }
+          : {}),
       }))
-  }, [revision, t])
+  }, [revision, t, tAvailability])
 }
 
 function toTime(value: unknown): number {
@@ -282,6 +288,7 @@ export function DockNewTabPage({
                   key={tool.id}
                   icon={FileDiffIcon}
                   label={t("changes")}
+                  unavailableReason={tool.unavailableReason}
                   detail={
                     changes.totals.files > 0
                       ? changes.totals.linesKnown
@@ -297,6 +304,7 @@ export function DockNewTabPage({
                   key={tool.id}
                   icon={tool.icon}
                   label={tool.label}
+                  unavailableReason={tool.unavailableReason}
                   onClick={() => onOpenPanel(tool.id)}
                   testId={`dock-new-tab-tool-${tool.id}`}
                 />
@@ -333,9 +341,22 @@ export function DockNewTabPage({
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="start" className="max-h-80 overflow-y-auto">
                   {moreTools.map((tool) => (
-                    <DropdownMenuItem key={tool.id} onSelect={() => onOpenPanel(tool.id)}>
-                      <tool.icon className="size-4" />
-                      {tool.label}
+                    <DropdownMenuItem
+                      key={tool.id}
+                      data-unavailable={tool.unavailableReason ? true : undefined}
+                      onSelect={() => onOpenPanel(tool.id)}
+                    >
+                      <tool.icon className={cn("size-4", tool.unavailableReason && "opacity-60")} />
+                      {tool.unavailableReason ? (
+                        <span className="flex min-w-0 flex-col">
+                          <span className="truncate">{tool.label}</span>
+                          <span className="truncate text-xs text-muted-foreground">
+                            {tool.unavailableReason}
+                          </span>
+                        </span>
+                      ) : (
+                        tool.label
+                      )}
                     </DropdownMenuItem>
                   ))}
                 </DropdownMenuContent>
@@ -472,6 +493,7 @@ function Tile({
   icon: Icon,
   label,
   detail,
+  unavailableReason,
   pressed,
   onClick,
   testId,
@@ -479,6 +501,11 @@ function Tile({
   icon: React.ComponentType<{ className?: string }>
   label: string
   detail?: string
+  /**
+   * Why the tool cannot work here. The tile stays clickable — the panel it
+   * opens explains the reason and carries the step that fixes it.
+   */
+  unavailableReason?: string
   pressed?: boolean
   onClick: () => void
   testId: string
@@ -490,10 +517,20 @@ function Tile({
       aria-pressed={pressed}
       onClick={onClick}
       data-testid={testId}
+      data-unavailable={unavailableReason ? true : undefined}
     >
-      <Icon className="size-4 shrink-0 text-muted-foreground" />
-      <span className="min-w-0 flex-1 truncate text-left">{label}</span>
-      {detail ? (
+      <Icon
+        className={cn("size-4 shrink-0 text-muted-foreground", unavailableReason && "opacity-60")}
+      />
+      {unavailableReason ? (
+        <span className="flex min-w-0 flex-1 flex-col text-left">
+          <span className="truncate">{label}</span>
+          <span className="truncate text-xs text-muted-foreground">{unavailableReason}</span>
+        </span>
+      ) : (
+        <span className="min-w-0 flex-1 truncate text-left">{label}</span>
+      )}
+      {!unavailableReason && detail ? (
         <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
           {detail}
         </span>

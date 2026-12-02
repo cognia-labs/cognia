@@ -1,8 +1,10 @@
 /** @jest-environment jsdom */
 
 import {
+  hasWorkspaceDialogHost,
   onWorkspaceDialogRequest,
   requestWorkspaceDialog,
+  subscribeWorkspaceDialogHost,
   type WorkspaceDialogKind,
 } from "./workspace-dialog-request"
 
@@ -49,5 +51,26 @@ describe("workspace dialog request", () => {
     window.dispatchEvent(new CustomEvent("cognia:workspace-dialog:request"))
     stop()
     expect(handler).not.toHaveBeenCalled()
+  })
+
+  /**
+   * The compact shell mounts no dialog host, so a recovery step that asks for
+   * an editor there would be a dead click. Surfaces read the presence first.
+   */
+  it("reports whether a host is listening, and notifies on change", () => {
+    const changed = jest.fn()
+    const stopWatching = subscribeWorkspaceDialogHost(changed)
+    expect(hasWorkspaceDialogHost()).toBe(false)
+    const stopFirst = onWorkspaceDialogRequest(() => undefined)
+    const stopSecond = onWorkspaceDialogRequest(() => undefined)
+    expect(hasWorkspaceDialogHost()).toBe(true)
+    stopFirst()
+    // A second unsubscribe of the same host must not count twice.
+    stopFirst()
+    expect(hasWorkspaceDialogHost()).toBe(true)
+    stopSecond()
+    expect(hasWorkspaceDialogHost()).toBe(false)
+    expect(changed).toHaveBeenCalledTimes(4)
+    stopWatching()
   })
 })

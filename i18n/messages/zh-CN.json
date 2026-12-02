@@ -14342,6 +14342,42 @@
       "switchAria": "切换旁支",
       "unsupportedReadOnlyLane": "此侧聊暂无可安全使用的智能体。请在设置中配置内置模型，然后重试。"
     },
+    "availability": {
+      "reasons": {
+        "host-not-paired": {
+          "description": "此工具需要访问 Host 上的文件。请在桌面应用中打开，或将此浏览器与 Host 配对。",
+          "short": "需要连接 Host",
+          "title": "未连接 Host"
+        },
+        "host-offline": {
+          "description": "暂时无法连接已配对的 Host，重新连接后即可使用此工具。",
+          "short": "Host 已离线",
+          "title": "Host 已离线"
+        },
+        "no-project": {
+          "description": "将此会话移入一个工作区后即可处理其文件。",
+          "short": "会话未关联项目",
+          "title": "未关联项目"
+        },
+        "no-project-root": {
+          "description": "为此工作区添加文件夹后即可打开其文件。",
+          "short": "项目没有文件夹",
+          "title": "项目没有文件夹"
+        },
+        "no-session": {
+          "description": "选择一个会话以打开其项目工作区。",
+          "short": "未选择会话",
+          "title": "未选择会话"
+        }
+      },
+      "recovery": {
+        "configureProject": "配置项目",
+        "linkProject": "移入工作区",
+        "pair": "连接 Host",
+        "reconnect": "重新连接 Host"
+      },
+      "unavailableGroup": "此处不可用"
+    },
     "comments": "评论",
     "commentsPanel": {
       "add": "添加评论",

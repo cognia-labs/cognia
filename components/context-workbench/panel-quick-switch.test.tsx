@@ -17,6 +17,9 @@ jest.mock("@/lib/context-workbench/active-context", () => ({
   getActiveContextRevision: () => mockGetActiveContextRevision(),
 }))
 
+const mockRouterPush = jest.fn()
+jest.mock("next/navigation", () => ({ useRouter: () => ({ push: mockRouterPush }) }))
+
 jest.mock("@/hooks/shortcuts/use-app-shortcut", () => ({
   useAppShortcut: (id: string, handler: () => void) => {
     // Store handler for manual invocation in tests
@@ -210,5 +213,96 @@ describe("PanelQuickSwitch", () => {
     expect(templatesPos).toBeGreaterThan(-1)
     expect(previewPos).toBeLessThan(aiPos)
     expect(aiPos).toBeLessThan(templatesPos)
+  })
+
+  describe("unavailable panels", () => {
+    const pairHost = {
+      reason: "host-not-paired" as const,
+      recovery: {
+        kind: "connect-host" as const,
+        intent: "pair" as const,
+        destination: { kind: "route" as const, href: "/pair?mode=add" },
+      },
+    }
+
+    function openWith(panels: unknown[]) {
+      mockGetActiveWorkbenchPanels.mockReturnValue(panels)
+      renderWithProviders(<PanelQuickSwitch />)
+      const handler = (globalThis as Record<string, unknown>).__quickSwitchHandler as () => void
+      act(() => handler())
+    }
+
+    it("lists an unavailable panel with its reason, and still opens its explanation", () => {
+      openWith([
+        {
+          id: "workspace",
+          activity: "workspace",
+          labelKey: "workspace",
+          label: "Workspace",
+          unavailable: pairHost,
+        },
+      ])
+      const item = screen.getByTestId("panel-quick-switch-item-workspace")
+      expect(item).toHaveAttribute("data-unavailable", "host-not-paired")
+      expect(item).toHaveTextContent("Needs a connected Host")
+      fireEvent.click(item)
+      expect(mockRevealActiveWorkbenchPanel).toHaveBeenCalledWith("workspace")
+    })
+
+    it("offers the recovery right under the panel and runs it", () => {
+      openWith([
+        {
+          id: "workspace",
+          activity: "workspace",
+          labelKey: "workspace",
+          label: "Workspace",
+          unavailable: pairHost,
+        },
+      ])
+      const recovery = screen.getByTestId("panel-quick-switch-recovery-workspace")
+      expect(recovery).toHaveTextContent("Connect a Host")
+      fireEvent.click(recovery)
+      expect(mockRouterPush).toHaveBeenCalledWith("/pair?mode=add")
+      expect(mockRevealActiveWorkbenchPanel).not.toHaveBeenCalled()
+      // The palette closes, as it does for a panel.
+      expect(screen.queryByTestId("panel-quick-switch-input")).not.toBeInTheDocument()
+    })
+
+    it("offers no recovery row where the fix needs a choice made in the panel", () => {
+      openWith([
+        {
+          id: "workspace",
+          activity: "workspace",
+          labelKey: "workspace",
+          label: "Workspace",
+          unavailable: {
+            reason: "no-project",
+            recovery: { kind: "link-project", sessionId: "s1" },
+          },
+        },
+      ])
+      expect(screen.getByTestId("panel-quick-switch-item-workspace")).toHaveTextContent(
+        "Conversation has no project"
+      )
+      expect(screen.queryByTestId("panel-quick-switch-recovery-workspace")).toBeNull()
+    })
+
+    it("finds an unavailable panel by its reason", () => {
+      openWith([
+        {
+          id: "workspace",
+          activity: "workspace",
+          labelKey: "workspace",
+          label: "Workspace",
+          unavailable: { reason: "host-offline" },
+        },
+        { id: "comments", activity: "comments", labelKey: "comments", label: "Comments" },
+      ])
+      fireEvent.change(screen.getByTestId("panel-quick-switch-input"), {
+        target: { value: "offline" },
+      })
+      expect(screen.getByTestId("panel-quick-switch-item-workspace")).toBeInTheDocument()
+      expect(screen.queryByTestId("panel-quick-switch-item-comments")).toBeNull()
+    })
   })
 })

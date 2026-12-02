@@ -14342,6 +14342,42 @@
       "switchAria": "Switch aside",
       "unsupportedReadOnlyLane": "No safe agent is available for this side chat. Configure a built-in model in Settings, then retry."
     },
+    "availability": {
+      "reasons": {
+        "host-not-paired": {
+          "description": "This tool works on a Host's files. Open it in the desktop app, or pair this browser with a Host.",
+          "short": "Needs a connected Host",
+          "title": "No Host connected"
+        },
+        "host-offline": {
+          "description": "The paired Host can't be reached right now. Reconnect to it to use this tool.",
+          "short": "Host is offline",
+          "title": "Host is offline"
+        },
+        "no-project": {
+          "description": "Move this conversation into a workspace to work on its files.",
+          "short": "Conversation has no project",
+          "title": "No project linked"
+        },
+        "no-project-root": {
+          "description": "Add a folder to this workspace to open its files.",
+          "short": "Project has no folder",
+          "title": "Project has no folder"
+        },
+        "no-session": {
+          "description": "Select a conversation to open its project workspace.",
+          "short": "No conversation selected",
+          "title": "No conversation selected"
+        }
+      },
+      "recovery": {
+        "configureProject": "Configure project",
+        "linkProject": "Move to workspace",
+        "pair": "Connect a Host",
+        "reconnect": "Reconnect to Host"
+      },
+      "unavailableGroup": "Not available here"
+    },
     "comments": "Comments",
     "commentsPanel": {
       "add": "Add comment",

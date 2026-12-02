@@ -12,9 +12,13 @@
  * underlying `revealActiveWorkbenchPanel` resolves against whichever workbench
  * is in front, so a single instance serves the chat dock, Canvas, the workflow
  * editor, and the project editor.
+ *
+ * A panel that cannot work here is still listed — reaching its explanation is
+ * how a user learns what to fix — but it says why on the row, and the step
+ * that fixes it (connect a Host, configure the project) sits right under it.
  */
 
-import { useCallback, useState, useSyncExternalStore } from "react"
+import { Fragment, useCallback, useState, useSyncExternalStore } from "react"
 import { useTranslations } from "next-intl"
 import {
   CommandDialog,
@@ -33,8 +37,17 @@ import {
 } from "@/lib/context-workbench/active-context"
 import type { ActiveContextPanel } from "@/lib/context-workbench/active-context"
 import { resolveWorkbenchPanelLabel } from "@/lib/context-workbench/panel-label"
+import {
+  isDirectRecovery,
+  type DirectContextPanelRecovery,
+} from "@/lib/context-workbench/panel-availability"
+import {
+  contextPanelRecoveryLabelKey,
+  useContextPanelRecovery,
+} from "@/components/context-workbench/context-panel-unavailable"
 import type { ContextActivity } from "@/types/context-workbench"
 import { CANONICAL_CONTEXT_ACTIVITIES, contextActivityRailIndex } from "@/types/context-workbench"
+import { cn } from "@/lib/utils"
 
 /** Groups panels by activity, ordered by the canonical rail order. */
 function groupByActivity(
@@ -60,6 +73,8 @@ export function PanelQuickSwitch() {
   const t = useTranslations()
   const tContextWorkbench = useTranslations("contextWorkbench")
   const tQuickSwitch = useTranslations("contextWorkbench.quickSwitch")
+  const tAvailability = useTranslations("contextWorkbench.availability")
+  const runRecovery = useContextPanelRecovery()
   const [open, setOpen] = useState(false)
 
   // Subscribe to the active-context bus so the panel list updates when the
@@ -79,6 +94,14 @@ export function PanelQuickSwitch() {
     setOpen(false)
     revealActiveWorkbenchPanel(panelId)
   }, [])
+
+  const handleRecovery = useCallback(
+    (recovery: DirectContextPanelRecovery) => {
+      setOpen(false)
+      runRecovery(recovery)
+    },
+    [runRecovery]
+  )
 
   const panelLabel = useCallback(
     (panel: ActiveContextPanel) => resolveWorkbenchPanelLabel(t, panel, panel.id),
@@ -115,21 +138,53 @@ export function PanelQuickSwitch() {
         <CommandEmpty>{tQuickSwitch("empty")}</CommandEmpty>
         {groups.map(({ activity, panels: groupPanels }) => (
           <CommandGroup key={activity} heading={groupHeading(activity, groupPanels)}>
-            {groupPanels.map((panel) => (
-              <CommandItem
-                key={panel.id}
-                value={`${panelLabel(panel)} ${activity} ${panel.id}`}
-                onSelect={() => handleSelect(panel.id)}
-                data-testid={`panel-quick-switch-item-${panel.id}`}
-              >
-                <span className="truncate">{panelLabel(panel)}</span>
-                {panel.pluginId && (
-                  <span className="ml-auto truncate text-xs text-muted-foreground">
-                    {panel.pluginId}
-                  </span>
-                )}
-              </CommandItem>
-            ))}
+            {groupPanels.map((panel) => {
+              const unavailable = panel.unavailable
+              const recovery = isDirectRecovery(unavailable?.recovery) ? unavailable.recovery : null
+              const reason = unavailable
+                ? tAvailability(`reasons.${unavailable.reason}.short`)
+                : null
+              return (
+                <Fragment key={panel.id}>
+                  <CommandItem
+                    // The reason is searchable too: "offline" finds what the
+                    // Host being away has stopped.
+                    value={`${panelLabel(panel)} ${activity} ${panel.id}${reason ? ` ${reason}` : ""}`}
+                    onSelect={() => handleSelect(panel.id)}
+                    data-testid={`panel-quick-switch-item-${panel.id}`}
+                    data-unavailable={unavailable ? unavailable.reason : undefined}
+                  >
+                    <span className={cn("truncate", unavailable && "text-muted-foreground")}>
+                      {panelLabel(panel)}
+                    </span>
+                    {reason ? (
+                      <span className="ml-auto truncate text-xs text-muted-foreground">
+                        {reason}
+                      </span>
+                    ) : panel.pluginId ? (
+                      <span className="ml-auto truncate text-xs text-muted-foreground">
+                        {panel.pluginId}
+                      </span>
+                    ) : null}
+                  </CommandItem>
+                  {recovery ? (
+                    <CommandItem
+                      value={`${tAvailability(`recovery.${contextPanelRecoveryLabelKey(recovery)}`)} ${panelLabel(panel)} ${panel.id} recovery`}
+                      onSelect={() => handleRecovery(recovery)}
+                      data-testid={`panel-quick-switch-recovery-${panel.id}`}
+                      className="pl-6"
+                    >
+                      <span className="truncate">
+                        {tAvailability(`recovery.${contextPanelRecoveryLabelKey(recovery)}`)}
+                      </span>
+                      <span className="ml-auto truncate text-xs text-muted-foreground">
+                        {panelLabel(panel)}
+                      </span>
+                    </CommandItem>
+                  ) : null}
+                </Fragment>
+              )
+            })}
           </CommandGroup>
         ))}
       </CommandList>

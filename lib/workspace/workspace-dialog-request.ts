@@ -53,6 +53,32 @@ export function requestWorkspaceDialog(
   )
 }
 
+/**
+ * How many hosts are listening. A request with no listener is a dead click —
+ * the compact shell mounts no dialog host — so a surface that offers an editor
+ * as a recovery step asks {@link hasWorkspaceDialogHost} first.
+ */
+let listeningHosts = 0
+const hostPresenceListeners = new Set<() => void>()
+
+function setListeningHosts(next: number): void {
+  listeningHosts = next
+  for (const listener of hostPresenceListeners) listener()
+}
+
+/** Whether a request would reach a dialog host right now. */
+export function hasWorkspaceDialogHost(): boolean {
+  return listeningHosts > 0
+}
+
+/** `useSyncExternalStore` subscription for {@link hasWorkspaceDialogHost}. */
+export function subscribeWorkspaceDialogHost(listener: () => void): () => void {
+  hostPresenceListeners.add(listener)
+  return () => {
+    hostPresenceListeners.delete(listener)
+  }
+}
+
 /** Subscribe the host. Returns the unsubscribe. */
 export function onWorkspaceDialogRequest(
   handler: (detail: WorkspaceDialogRequestDetail) => void
@@ -63,5 +89,12 @@ export function onWorkspaceDialogRequest(
     if (detail && typeof detail === "object" && detail.kind) handler(detail)
   }
   window.addEventListener(WORKSPACE_DIALOG_REQUEST_EVENT, listener)
-  return () => window.removeEventListener(WORKSPACE_DIALOG_REQUEST_EVENT, listener)
+  setListeningHosts(listeningHosts + 1)
+  let subscribed = true
+  return () => {
+    if (!subscribed) return
+    subscribed = false
+    window.removeEventListener(WORKSPACE_DIALOG_REQUEST_EVENT, listener)
+    setListeningHosts(listeningHosts - 1)
+  }
 }

@@ -79,7 +79,6 @@ import {
 } from "@/components/context-workbench/session-usage/session-usage-panel"
 import { ContextMetadataPanel } from "@/components/context-workbench/context-metadata-panel"
 import { ContextCommentsPanel } from "@/components/context-workbench/context-comments-panel"
-import { ContextCapabilityUnavailable } from "@/components/context-workbench/context-capability-unavailable"
 import { SessionSourcesPanel } from "@/components/context-workbench/session-sources-panel"
 import { BrowserPreviewPane } from "@/components/browser/browser-preview-pane"
 import { DockDocumentPanel } from "./dock-document/document-panel"
@@ -125,11 +124,12 @@ import { RoomSettingsPanel } from "@/components/context-workbench/panels/room-se
 import { roomKindOf } from "@/lib/chat/room/kind"
 import { RunContextPanel } from "@/components/context-workbench/panels/run-context-panel"
 import type {
-  ContextPanelDefinition,
   ContextPanelMode,
   ContextPanelRenderProps,
   TextSelectionCoordinates,
 } from "@/types/context-workbench"
+import type { HostContextPanelDefinition } from "@/lib/context-workbench/panel-availability"
+import type { WorkspacePanelAvailability } from "@/hooks/context-workbench/use-workspace-panel-availability"
 import type { Artifact, CanvasPendingReview } from "@/types/artifact/artifact"
 import type { Project, Session } from "@/types/plugin/_compat"
 
@@ -152,7 +152,8 @@ export interface ArtifactSurfacePanelsInput {
   sessionProject: Project | undefined
   hostLayout: ArtifactPanelMode
   workspaceLayout: ChatDockWorkspaceLayout
-  workspaceAvailable: boolean
+  /** Why the workspace panels cannot work here, declared on their definitions. */
+  workspaceAvailability: WorkspacePanelAvailability
   pendingReview: CanvasPendingReview | null
   unresolvedCommentCount: number
   /** Session-level proposals remain visible while an artifact is active. */
@@ -170,7 +171,6 @@ interface DockPanelInputs {
   activeSessionId: string | null
   sessionProject: Project | undefined
   workspaceLayout: ChatDockWorkspaceLayout
-  workspaceAvailable: boolean
   scopeKey: string
   onWidthHint: (mode: ContextPanelMode, panelId?: string) => void
 }
@@ -334,15 +334,15 @@ function DockProjectOverviewPanel<T extends DockPanelInputs>({ inputs }: Inputs<
   )
 }
 
+/**
+ * Drawn only while the panel declares itself available: its `unavailable`
+ * reason (no Host, Host offline, no project…) is the workbench's to show, with
+ * the step that clears it.
+ */
 function DockWorkspacePanel<T extends DockPanelInputs>({ inputs }: Inputs<T>) {
   const activeSessionId = usePanelInput(inputs, (input) => input.activeSessionId)
-  const workspaceAvailable = usePanelInput(inputs, (input) => input.workspaceAvailable)
   const workspaceLayout = usePanelInput(inputs, (input) => input.workspaceLayout)
-  return workspaceAvailable ? (
-    <DockWorkspace activeSessionId={activeSessionId} layout={workspaceLayout} />
-  ) : (
-    <ContextCapabilityUnavailable capability="workspace" />
-  )
+  return <DockWorkspace activeSessionId={activeSessionId} layout={workspaceLayout} />
 }
 
 function DockRunContextPanel<T extends DockPanelInputs>({ inputs }: Inputs<T>) {
@@ -458,7 +458,7 @@ export function useArtifactSurfacePanels({
   sessionProject,
   hostLayout,
   workspaceLayout,
-  workspaceAvailable,
+  workspaceAvailability,
   pendingReview,
   unresolvedCommentCount,
   pendingRunLearningCount = 0,
@@ -467,7 +467,7 @@ export function useArtifactSurfacePanels({
   onPendingSelectionComment,
   scopeKey,
   onWidthHint,
-}: ArtifactSurfacePanelsInput): ContextPanelDefinition[] {
+}: ArtifactSurfacePanelsInput): HostContextPanelDefinition[] {
   const inputs = usePanelInputs<ArtifactPanelInputs>({
     artifactId,
     artifact,
@@ -475,7 +475,6 @@ export function useArtifactSurfacePanels({
     sessionProject,
     hostLayout,
     workspaceLayout,
-    workspaceAvailable,
     textSelection,
     pendingSelectionComment,
     onPendingSelectionComment,
@@ -506,8 +505,9 @@ export function useArtifactSurfacePanels({
 
   const hasProjectRoots = Boolean(sessionProject?.roots.length)
   const hasPendingReview = Boolean(pendingReview)
+  const workspaceUnavailable = workspaceAvailability.workspace
 
-  return useMemo<ContextPanelDefinition[]>(
+  return useMemo<HostContextPanelDefinition[]>(
     () => [
       {
         id: "resource-chat",
@@ -646,6 +646,7 @@ export function useArtifactSurfacePanels({
         icon: SearchCodeIcon,
         order: 40,
         appliesTo: (resource) => resource.kind === "artifact",
+        unavailable: () => workspaceUnavailable,
         retention: "stateful",
         // Same as the browser: the file tree, the open Monaco buffers and the
         // git diff belong to the conversation's project, not to one artifact.
@@ -654,7 +655,14 @@ export function useArtifactSurfacePanels({
         renderer: renderers.workspace,
       },
     ],
-    [hasPendingReview, hasProjectRoots, pendingRunLearningCount, renderers, unresolvedCommentCount]
+    [
+      hasPendingReview,
+      hasProjectRoots,
+      pendingRunLearningCount,
+      renderers,
+      unresolvedCommentCount,
+      workspaceUnavailable,
+    ]
   )
 }
 
@@ -663,7 +671,8 @@ export interface SessionSurfacePanelsInput {
   session: Session | null
   sessionProject: Project | undefined
   workspaceLayout: ChatDockWorkspaceLayout
-  workspaceAvailable: boolean
+  /** Why the workspace panels cannot work here, declared on their definitions. */
+  workspaceAvailability: WorkspacePanelAvailability
   unresolvedCommentCount: number
   /** Number of unique sources referenced in session messages. */
   sourceCount?: number
@@ -726,13 +735,9 @@ function SessionSidechatRenderer({ inputs }: Inputs<SessionPanelInputs>) {
   )
 }
 
-function SessionSourceControlRenderer({ inputs }: Inputs<SessionPanelInputs>) {
-  const workspaceAvailable = usePanelInput(inputs, (input) => input.workspaceAvailable)
-  return workspaceAvailable ? (
-    <SourceControlWorkbenchPanel />
-  ) : (
-    <ContextCapabilityUnavailable capability="workspace" />
-  )
+/** Drawn only while a Host is reachable; see the panel's `unavailable`. */
+function SessionSourceControlRenderer() {
+  return <SourceControlWorkbenchPanel />
 }
 
 function SessionCommentsRenderer({ inputs }: Inputs<SessionPanelInputs>) {
@@ -851,7 +856,7 @@ export function useSessionSurfacePanels({
   session,
   sessionProject,
   workspaceLayout,
-  workspaceAvailable,
+  workspaceAvailability,
   unresolvedCommentCount,
   sourceCount = 0,
   uncommittedChangeCount = 0,
@@ -859,7 +864,7 @@ export function useSessionSurfacePanels({
   scopeKey,
   onWidthHint,
   newTab = false,
-}: SessionSurfacePanelsInput): ContextPanelDefinition[] {
+}: SessionSurfacePanelsInput): HostContextPanelDefinition[] {
   const sandboxDesktop = useSessionSandboxDesktop(activeSessionId)
   const hasSandboxDesktop = Boolean(sandboxDesktop)
   const inputs = usePanelInputs<SessionPanelInputs>({
@@ -867,7 +872,6 @@ export function useSessionSurfacePanels({
     session,
     sessionProject,
     workspaceLayout,
-    workspaceAvailable,
     scopeKey,
     onWidthHint,
   })
@@ -891,7 +895,7 @@ export function useSessionSurfacePanels({
       projectOverview: () => <DockProjectOverviewPanel key={key} inputs={inputs} />,
       workspace: () => <DockWorkspacePanel key={key} inputs={inputs} />,
       sandboxDesktop: () => <SessionSandboxDesktopRenderer key={key} inputs={inputs} />,
-      sourceControl: () => <SessionSourceControlRenderer key={key} inputs={inputs} />,
+      sourceControl: () => <SessionSourceControlRenderer key={key} />,
       bestOfN: () => <DockBestOfNPanel key={key} inputs={inputs} />,
       comments: () => <SessionCommentsRenderer key={key} inputs={inputs} />,
       runContext: () => <DockRunContextPanel key={key} inputs={inputs} />,
@@ -909,8 +913,10 @@ export function useSessionSurfacePanels({
   const isTeamSession = session?.kind === "team"
   const roomKind = roomKindOf(session)
   const hasActiveSession = Boolean(activeSessionId)
+  const workspaceUnavailable = workspaceAvailability.workspace
+  const hostUnavailable = workspaceAvailability.host
 
-  return useMemo<ContextPanelDefinition[]>(
+  return useMemo<HostContextPanelDefinition[]>(
     () => [
       {
         // The dock's start page (D7). Lowest-ordered, so a conversation whose
@@ -1032,6 +1038,7 @@ export function useSessionSurfacePanels({
         icon: SearchCodeIcon,
         order: 30,
         appliesTo: (resource) => resource.kind === "session",
+        unavailable: () => workspaceUnavailable,
         retention: "stateful",
         scope: "session",
         preferredMode: "wide",
@@ -1057,6 +1064,9 @@ export function useSessionSurfacePanels({
         icon: GitBranchIcon,
         order: 35,
         appliesTo: (resource) => resource.kind === "session",
+        // Needs the Host's filesystem only: it follows the git store's
+        // repository, and says so itself when there is none.
+        unavailable: () => hostUnavailable,
         retention: "stateful",
         scope: "session",
         // No badge: the rail sums a group's badges, and this panel shares the
@@ -1191,6 +1201,7 @@ export function useSessionSurfacePanels({
       activeSessionId,
       hasSandboxDesktop,
       hasProjectRoots,
+      hostUnavailable,
       isTeamSession,
       roomKind,
       newTab,
@@ -1200,6 +1211,7 @@ export function useSessionSurfacePanels({
       sourceCount,
       uncommittedChangeCount,
       unresolvedCommentCount,
+      workspaceUnavailable,
     ]
   )
 }

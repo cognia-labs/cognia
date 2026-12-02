@@ -4,6 +4,7 @@ import {
   Activity,
   Component,
   createContext,
+  Fragment,
   memo,
   useCallback,
   useContext,
@@ -136,6 +137,18 @@ import { PANEL_SNAP_MAGNET_PX, snapPanelSize } from "@/lib/ui/panel-snap"
 import { ShellLayoutDialog } from "@/components/shell/shell-layout-dialog"
 import { measureWorkbenchHeaderMinimumWidth } from "./header-minimum-width"
 import { NamedLayoutsDialog } from "./named-layouts-dialog"
+import {
+  ContextPanelUnavailable,
+  contextPanelRecoveryLabelKey,
+  useContextPanelRecovery,
+} from "./context-panel-unavailable"
+import {
+  isDirectRecovery,
+  panelUnavailability,
+  unavailabilityKey,
+  type ContextPanelUnavailability,
+  type HostContextPanelDefinition,
+} from "@/lib/context-workbench/panel-availability"
 
 interface ContextWorkbenchValue {
   workbenchInstanceId: string
@@ -251,7 +264,13 @@ class PanelErrorBoundary extends Component<PanelErrorBoundaryProps, { failed: bo
 export interface ContextWorkbenchProps {
   workbenchInstanceId: string
   resource: ContextResource
-  panels?: ContextPanelDefinition[]
+  /**
+   * The host's own panels. A host panel may declare why it cannot work here
+   * (`HostContextPanelDefinition.unavailable`); the workbench then keeps it
+   * listed, says why wherever it is offered, and draws the reason and its
+   * recovery in place of the renderer.
+   */
+  panels?: HostContextPanelDefinition[]
   placement?: ContextWorkbenchPlacement
   className?: string
   manageOwnWidth?: boolean
@@ -645,6 +664,8 @@ interface SortableActivityButtonProps {
   touchTarget?: boolean
   onActivate: (panel: ContextPanelDefinition, source: "rail") => void
   getPanelLabel: (panel: ContextPanelDefinition) => string
+  /** The panel's declared reason it cannot work here, or `null`. */
+  unavailabilityOf: (panelId: string) => ContextPanelUnavailability | null
 }
 
 function SortableActivityButton({
@@ -659,7 +680,9 @@ function SortableActivityButton({
   touchTarget,
   onActivate,
   getPanelLabel,
+  unavailabilityOf,
 }: SortableActivityButtonProps) {
+  const t = useTranslations("contextWorkbench.availability")
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: activity,
   })
@@ -676,6 +699,13 @@ function SortableActivityButton({
     group.filter((candidate) => pendingPanelIds.includes(candidate.id)).length
   const label = getPanelLabel(panel)
   const isActive = activeActivity === activity
+  // Said before the click: the rail used to open a panel that only then
+  // explained it could not work here.
+  const unavailable = unavailabilityOf(panel.id)
+  const reasonId = `workbench-activity-${scopeKey}-${activity}-reason`.replace(
+    /[^a-zA-Z0-9_-]/g,
+    "-"
+  )
 
   return (
     <Tooltip>
@@ -687,8 +717,10 @@ function SortableActivityButton({
           variant="ghost"
           {...attributes}
           aria-label={label}
+          aria-describedby={unavailable ? reasonId : undefined}
           aria-pressed={isActive}
           data-workbench-activity-button
+          data-unavailable={unavailable ? unavailable.reason : undefined}
           data-testid={`workbench-activity-${activity}`}
           onClick={() => onActivate(panel, "rail")}
           className={cn(
@@ -704,9 +736,19 @@ function SortableActivityButton({
             active={isActive}
             className="absolute inset-0 rounded-md bg-secondary"
           />
-          <span className="relative flex items-center justify-center">
+          <span
+            className={cn(
+              "relative flex items-center justify-center",
+              unavailable && "text-muted-foreground opacity-60"
+            )}
+          >
             {Icon ? <Icon className="size-4" /> : <Rows3Icon className="size-4" />}
           </span>
+          {unavailable ? (
+            <span id={reasonId} className="sr-only">
+              {t(`reasons.${unavailable.reason}.short`)}
+            </span>
+          ) : null}
           {badge > 0 ? (
             <Badge className="absolute -right-1 -top-1 z-10 h-4 min-w-4 px-1 text-[9px]">
               {badge > 99 ? "99+" : badge}
@@ -720,7 +762,16 @@ function SortableActivityButton({
           ) : null}
         </Button>
       </TooltipTrigger>
-      <TooltipContent side="left">{label}</TooltipContent>
+      <TooltipContent side="left">
+        {unavailable ? (
+          <span className="flex flex-col gap-0.5" data-testid="workbench-activity-reason">
+            <span>{label}</span>
+            <span className="opacity-80">{t(`reasons.${unavailable.reason}.short`)}</span>
+          </span>
+        ) : (
+          label
+        )}
+      </TooltipContent>
     </Tooltip>
   )
 }
@@ -1022,6 +1073,32 @@ function ContextWorkbenchView({
       ),
     [panels, registeredPanels, resource]
   )
+  // Each panel's declared reason it cannot work here. The panel stays resolved
+  // — listed, reachable, published — and every surface that offers it says why.
+  const unavailabilityById = useMemo(
+    () =>
+      new Map(
+        resolvedPanels.map((panel) => [panel.id, panelUnavailability(panel, resource)] as const)
+      ),
+    [resolvedPanels, resource]
+  )
+  const unavailabilityOf = useCallback(
+    (panelId: string) => unavailabilityById.get(panelId) ?? null,
+    [unavailabilityById]
+  )
+  const availabilityKey = resolvedPanels
+    .map((panel) => `${panel.id}\u0001${unavailabilityKey(unavailabilityOf(panel.id))}`)
+    .join("\u0000")
+  const unavailablePanels = resolvedPanels.filter((panel) => unavailabilityOf(panel.id))
+  /** The panel's name, with why it cannot work here when it cannot. */
+  const describePanel = (panel: ContextPanelDefinition) => {
+    const unavailable = unavailabilityOf(panel.id)
+    const label = getPanelLabel(panel)
+    return unavailable
+      ? `${label} — ${t(`contextWorkbench.availability.reasons.${unavailable.reason}.short`)}`
+      : label
+  }
+  const runRecovery = useContextPanelRecovery()
   const retainedKey = (retainedPanelIds ?? []).join("\u0000")
   // What this render shows in front. A retained panel this host cannot draw is
   // projected onto the host's first panel — a projection, like the split and
@@ -1222,11 +1299,14 @@ function ContextWorkbenchView({
         label: panel.label,
         pluginId: panel.pluginId,
         preferredMode: panel.preferredMode,
+        // Availability changes without the set changing (a Host going offline),
+        // so it is part of the key below.
+        ...(unavailabilityOf(panel.id) ? { unavailable: unavailabilityOf(panel.id)! } : {}),
       })),
     // `resolvedPanels` is derived from `resolvedPanelKey`; depending on the
     // array itself would rebuild this on every render that re-memoises it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [resolvedPanelKey]
+    [resolvedPanelKey, availabilityKey]
   )
   // Registered keyed on the resource's identity, which changes far more often
   // than the panel set (a Project selection, a Canvas revision). Each
@@ -1886,17 +1966,37 @@ function ContextWorkbenchView({
       ) : null}
       {headerLeading}
       {externalTabs ? (
-        <Button
-          type="button"
-          size="icon-sm"
-          variant="ghost"
-          className="shrink-0"
-          aria-label={t("contextWorkbench.actions.collapse")}
-          onClick={handleCollapse}
-          data-testid="context-workbench-external-collapse"
-        >
-          <XIcon className="size-4" />
-        </Button>
+        <>
+          {/* The host's strip has no pin of its own, and with the rail
+              hidden this was the one header with no way to keep the view in
+              front against automatic reveals. */}
+          <Button
+            type="button"
+            size="icon-sm"
+            variant={layout.userPinned ? "secondary" : "ghost"}
+            className="shrink-0"
+            aria-label={t(
+              layout.userPinned ? "contextWorkbench.actions.unpin" : "contextWorkbench.actions.pin"
+            )}
+            title={t("contextWorkbench.actions.pinHint")}
+            aria-pressed={layout.userPinned}
+            onClick={() => setUserPinned(scopeKey, !layout.userPinned)}
+            data-testid="context-workbench-external-pin"
+          >
+            <PinIcon className={cn("size-4", layout.userPinned && "fill-current")} />
+          </Button>
+          <Button
+            type="button"
+            size="icon-sm"
+            variant="ghost"
+            className="shrink-0"
+            aria-label={t("contextWorkbench.actions.collapse")}
+            onClick={handleCollapse}
+            data-testid="context-workbench-external-collapse"
+          >
+            <XIcon className="size-4" />
+          </Button>
+        </>
       ) : useTabs ? (
         <>
           <div
@@ -1937,7 +2037,7 @@ function ContextWorkbenchView({
                     onAuxClick={(event) => {
                       if (event.button === 1) dismissPanel(panel)
                     }}
-                    title={getPanelLabel(panel)}
+                    title={describePanel(panel)}
                   >
                     <Icon className="size-3.5 shrink-0" />
                     <span className="max-w-36 truncate">{getPanelLabel(panel)}</span>
@@ -1976,10 +2076,24 @@ function ContextWorkbenchView({
             <DropdownMenuContent align="end" className="max-h-80 overflow-y-auto">
               {resolvedPanels.map((panel) => {
                 const Icon = panel.icon ?? PanelRightIcon
+                const unavailable = unavailabilityOf(panel.id)
                 return (
-                  <DropdownMenuItem key={panel.id} onSelect={() => handleActivate(panel)}>
-                    <Icon className="size-4" />
-                    {getPanelLabel(panel)}
+                  <DropdownMenuItem
+                    key={panel.id}
+                    data-unavailable={unavailable ? unavailable.reason : undefined}
+                    onSelect={() => handleActivate(panel)}
+                  >
+                    <Icon className={cn("size-4", unavailable && "opacity-60")} />
+                    {unavailable ? (
+                      <span className="flex min-w-0 flex-col">
+                        <span className="truncate">{getPanelLabel(panel)}</span>
+                        <span className="truncate text-xs text-muted-foreground">
+                          {t(`contextWorkbench.availability.reasons.${unavailable.reason}.short`)}
+                        </span>
+                      </span>
+                    ) : (
+                      getPanelLabel(panel)
+                    )}
                   </DropdownMenuItem>
                 )
               })}
@@ -2320,6 +2434,55 @@ function ContextWorkbenchView({
                   </DropdownMenuItem>
                 ) : null}
               </DropdownMenuGroup>
+              {unavailablePanels.length > 0 ? (
+                // The tools that cannot work here, why, and the one step that
+                // fixes it where there is one. Picking the tool itself opens
+                // its explanation, which carries the same step.
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuGroup data-testid="context-workbench-unavailable-group">
+                    <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
+                      {t("contextWorkbench.availability.unavailableGroup")}
+                    </DropdownMenuLabel>
+                    {unavailablePanels.map((panel) => {
+                      const unavailable = unavailabilityOf(panel.id)!
+                      const Icon = panel.icon ?? PanelRightIcon
+                      const recovery = isDirectRecovery(unavailable.recovery)
+                        ? unavailable.recovery
+                        : null
+                      return (
+                        <Fragment key={panel.id}>
+                          <DropdownMenuItem
+                            data-testid={`context-workbench-unavailable-${panel.id}`}
+                            onSelect={() => handleActivate(panel)}
+                          >
+                            <Icon className="size-4 opacity-60" />
+                            <span className="flex min-w-0 flex-col">
+                              <span className="truncate">{getPanelLabel(panel)}</span>
+                              <span className="truncate text-xs text-muted-foreground">
+                                {t(
+                                  `contextWorkbench.availability.reasons.${unavailable.reason}.short`
+                                )}
+                              </span>
+                            </span>
+                          </DropdownMenuItem>
+                          {recovery ? (
+                            <DropdownMenuItem
+                              className="pl-8"
+                              data-testid={`context-workbench-recovery-${panel.id}`}
+                              onSelect={() => runRecovery(recovery)}
+                            >
+                              {t(
+                                `contextWorkbench.availability.recovery.${contextPanelRecoveryLabelKey(recovery)}`
+                              )}
+                            </DropdownMenuItem>
+                          ) : null}
+                        </Fragment>
+                      )
+                    })}
+                  </DropdownMenuGroup>
+                </>
+              ) : null}
             </DropdownMenuContent>
           </DropdownMenu>
         </>
@@ -2473,6 +2636,7 @@ function ContextWorkbenchView({
                       touchTarget={railIsHorizontal}
                       onActivate={handleActivate}
                       getPanelLabel={getPanelLabel}
+                      unavailabilityOf={unavailabilityOf}
                     />
                   ))}
                 </SortableContext>
@@ -2652,8 +2816,13 @@ function ContextWorkbenchView({
                 // panel" effect that raced the reconcile.
                 if (!active && !activatedIn.includes(panel.id)) return null
                 const Renderer = panel.renderer
+                const unavailable = unavailabilityOf(panel.id)
                 const waitingForChatScope = panel.requiresChatScope && !resourceSession
-                const rendererContent = waitingForChatScope ? (
+                const rendererContent = unavailable ? (
+                  // The panel said it cannot work here: its reason and the step
+                  // that clears it, not a renderer that would only discover it.
+                  <ContextPanelUnavailable unavailability={unavailable} />
+                ) : waitingForChatScope ? (
                   <div className="flex h-full items-center justify-center p-6 text-sm text-muted-foreground">
                     {t("contextWorkbench.aiLoading")}
                   </div>

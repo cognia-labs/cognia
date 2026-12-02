@@ -214,6 +214,40 @@ describe("DockNewTabPage tools", () => {
     expect(onOpenPanel).toHaveBeenCalledWith("session-sidechat")
   })
 
+  /** P2b: a tool that cannot work here says so before it is picked. */
+  it("says why a tool cannot work here, on its tile and under More tools", async () => {
+    changedFiles = { files: 2, insertions: 12, deletions: 3, linesKnown: true }
+    jest.mocked(getActiveWorkbenchPanels).mockReturnValue([
+      {
+        id: "workspace",
+        activity: "workspace",
+        labelKey: "artifacts.dock.workspaceMode",
+        unavailable: { reason: "host-not-paired" },
+      },
+      {
+        id: "memory",
+        activity: "inspect",
+        labelKey: "contextWorkbench.memoryPanel.title",
+        unavailable: { reason: "no-session" },
+      },
+    ])
+    const user = userEvent.setup()
+    renderPage()
+    const tile = within(screen.getByRole("region", { name: "tools" })).getByTestId(
+      "dock-new-tab-tool-workspace"
+    )
+    expect(tile).toHaveAttribute("data-unavailable", "true")
+    expect(tile).toHaveTextContent("reasons.host-not-paired.short")
+    // The reason replaces the change totals: there is no workspace to count.
+    expect(tile).not.toHaveTextContent("+12")
+    // Still opens: the panel explains and carries the step that fixes it.
+    fireEvent.click(tile)
+    expect(onOpenPanel).toHaveBeenCalledWith("workspace")
+
+    await user.click(screen.getByTestId("dock-new-tab-more-tools"))
+    expect(screen.getByRole("menuitem")).toHaveTextContent("reasons.no-session.short")
+  })
+
   it("lists the remaining tools, but never itself, under More tools", async () => {
     const user = userEvent.setup()
     renderPage()

@@ -23,6 +23,42 @@
     "unpin": "Unpin panel",
     "wide": "Wide mode"
   },
+  "availability": {
+    "reasons": {
+      "host-not-paired": {
+        "short": "Needs a connected Host",
+        "title": "No Host connected",
+        "description": "This tool works on a Host's files. Open it in the desktop app, or pair this browser with a Host."
+      },
+      "host-offline": {
+        "short": "Host is offline",
+        "title": "Host is offline",
+        "description": "The paired Host can't be reached right now. Reconnect to it to use this tool."
+      },
+      "no-session": {
+        "short": "No conversation selected",
+        "title": "No conversation selected",
+        "description": "Select a conversation to open its project workspace."
+      },
+      "no-project": {
+        "short": "Conversation has no project",
+        "title": "No project linked",
+        "description": "Move this conversation into a workspace to work on its files."
+      },
+      "no-project-root": {
+        "short": "Project has no folder",
+        "title": "Project has no folder",
+        "description": "Add a folder to this workspace to open its files."
+      }
+    },
+    "recovery": {
+      "pair": "Connect a Host",
+      "reconnect": "Reconnect to Host",
+      "configureProject": "Configure project",
+      "linkProject": "Move to workspace"
+    },
+    "unavailableGroup": "Not available here"
+  },
   "activities": {
     "ai": "AI",
     "comments": "Comments",

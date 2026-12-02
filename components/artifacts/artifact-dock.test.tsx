@@ -587,6 +587,12 @@ describe("ArtifactDock — converged workbench shell", () => {
       "aria-selected",
       "true"
     )
+    // The panel's declared reason, with the step that clears it.
+    expect(screen.getByTestId("context-panel-unavailable")).toHaveAttribute(
+      "data-reason",
+      "host-not-paired"
+    )
+    expect(screen.getByTestId("context-panel-recovery")).toBeInTheDocument()
   })
 
   it("feeds the artifact body to its embedded AI panel and clears a consumed prompt", () => {

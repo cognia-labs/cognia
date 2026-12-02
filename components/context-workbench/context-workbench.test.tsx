@@ -11,6 +11,10 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react"
 import { Activity, useEffect, useState } from "react"
 import { NextIntlClientProvider } from "next-intl"
 import type { ContextPanelDefinition, ContextResource } from "@/types/context-workbench"
+import type {
+  ContextPanelUnavailability,
+  HostContextPanelDefinition,
+} from "@/lib/context-workbench/panel-availability"
 import { CONTEXT_WORKBENCH_DRAWER_DEFAULT_SNAP } from "@/types/context-workbench"
 import { RadarIcon } from "lucide-react"
 import { contextPanelRegistry } from "@/lib/context-workbench/panel-registry"
@@ -27,6 +31,13 @@ import {
   clearAllMockExtensions,
   registerMockExtension,
 } from "@/components/plugins/test-utils/register-mock-extension"
+
+const mockRouterPush = jest.fn()
+jest.mock("next/navigation", () => ({
+  useRouter: () => ({ push: mockRouterPush }),
+  usePathname: () => "/",
+  useSearchParams: () => new URLSearchParams(),
+}))
 
 let mockResourceSession: { id: string } | null = null
 const mockUseResourceWorkbenchSession = jest.fn(
@@ -3699,5 +3710,238 @@ describe("workbench gap audit regressions", () => {
     })
     expect(onModeWidthHint).toHaveBeenCalledWith("wide")
     useContextWorkbenchStore.setState({ namedLayouts: [] })
+  })
+})
+
+/**
+ * Gap P2b: a tool that cannot work here says why before it is chosen, and the
+ * step that fixes it is one click from where it is offered.
+ */
+describe("unavailable panels", () => {
+  const scopeKey = "avail::canvas:doc-1"
+  const pairHost: ContextPanelUnavailability = {
+    reason: "host-not-paired",
+    recovery: {
+      kind: "connect-host",
+      intent: "pair",
+      destination: { kind: "route", href: "/pair?mode=add" },
+    },
+  }
+  const noSession: ContextPanelUnavailability = { reason: "no-session" }
+  const workspaceRenderer = jest.fn(() => <div>workspace-renderer</div>)
+
+  function availabilityPanels(
+    workspace: ContextPanelUnavailability | null,
+    sourceControl: ContextPanelUnavailability | null = null
+  ): HostContextPanelDefinition[] {
+    return [
+      {
+        id: "comments",
+        activity: "comments",
+        labelKey: "contextWorkbench.comments",
+        order: 1,
+        appliesTo: () => true,
+        renderer: () => <div>comments-panel</div>,
+      },
+      {
+        id: "workspace",
+        activity: "workspace",
+        labelKey: "artifacts.dock.workspaceMode",
+        order: 2,
+        appliesTo: () => true,
+        unavailable: () => workspace,
+        renderer: workspaceRenderer,
+      },
+      {
+        id: "source-control",
+        activity: "workspace",
+        labelKey: "contextWorkbench.sourceControlPanel.title",
+        order: 3,
+        appliesTo: () => true,
+        unavailable: () => sourceControl,
+        renderer: () => <div>source-control-panel</div>,
+      },
+    ]
+  }
+
+  function renderAvailability(
+    panels: HostContextPanelDefinition[],
+    props: Partial<React.ComponentProps<typeof ContextWorkbench>> = {}
+  ) {
+    return render(
+      <NextIntlClientProvider locale="en" messages={messages}>
+        <ContextWorkbench
+          workbenchInstanceId="avail"
+          resource={resource}
+          panels={panels}
+          {...props}
+        />
+      </NextIntlClientProvider>
+    )
+  }
+
+  beforeEach(() => {
+    useContextWorkbenchStore.setState({ layouts: {}, navigationStyle: "rail" })
+    useSettingsStore.setState({ settings: {} as never })
+    workspaceRenderer.mockClear()
+    mockRouterPush.mockReset()
+  })
+
+  it("names the reason on the rail button before it is chosen", () => {
+    renderAvailability(availabilityPanels(pairHost))
+    const button = screen.getByTestId("workbench-activity-workspace")
+    expect(button).toHaveAttribute("data-unavailable", "host-not-paired")
+    expect(button).toHaveAccessibleDescription("Needs a connected Host")
+    // An available activity carries no reason.
+    expect(screen.getByTestId("workbench-activity-comments")).not.toHaveAttribute(
+      "data-unavailable"
+    )
+  })
+
+  it("draws the reason and its recovery instead of the renderer", () => {
+    renderAvailability(availabilityPanels(pairHost))
+    act(() => useContextWorkbenchStore.getState().navigatePanel(scopeKey, "workspace"))
+    expect(screen.getByTestId("context-panel-unavailable")).toHaveAttribute(
+      "data-reason",
+      "host-not-paired"
+    )
+    expect(workspaceRenderer).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole("button", { name: "Connect a Host" }))
+    expect(mockRouterPush).toHaveBeenCalledWith("/pair?mode=add")
+  })
+
+  it("draws the renderer again once the panel can work", () => {
+    const { rerender } = renderAvailability(availabilityPanels(pairHost))
+    act(() => useContextWorkbenchStore.getState().navigatePanel(scopeKey, "workspace"))
+    rerender(
+      <NextIntlClientProvider locale="en" messages={messages}>
+        <ContextWorkbench
+          workbenchInstanceId="avail"
+          resource={resource}
+          panels={availabilityPanels(null)}
+        />
+      </NextIntlClientProvider>
+    )
+    expect(screen.queryByTestId("context-panel-unavailable")).toBeNull()
+    expect(screen.getByText("workspace-renderer")).toBeInTheDocument()
+  })
+
+  it("lists unavailable tools in the layout menu, with the recovery one click away", () => {
+    renderAvailability(availabilityPanels(pairHost, noSession))
+    fireEvent.keyDown(screen.getByTestId("context-workbench-layout-menu"), { key: "Enter" })
+    const group = screen.getByTestId("context-workbench-unavailable-group")
+    expect(within(group).getByTestId("context-workbench-unavailable-workspace")).toHaveTextContent(
+      "Needs a connected Host"
+    )
+    // A reason with nothing to run offers no recovery row.
+    expect(
+      within(group).getByTestId("context-workbench-unavailable-source-control")
+    ).toHaveTextContent("No conversation selected")
+    expect(within(group).queryByTestId("context-workbench-recovery-source-control")).toBeNull()
+
+    fireEvent.click(within(group).getByTestId("context-workbench-recovery-workspace"))
+    expect(mockRouterPush).toHaveBeenCalledWith("/pair?mode=add")
+  })
+
+  it("opens an unavailable tool's explanation from the layout menu", () => {
+    renderAvailability(availabilityPanels(pairHost))
+    fireEvent.keyDown(screen.getByTestId("context-workbench-layout-menu"), { key: "Enter" })
+    fireEvent.click(screen.getByTestId("context-workbench-unavailable-workspace"))
+    expect(useContextWorkbenchStore.getState().layouts[scopeKey]?.activePanelId).toBe("workspace")
+    expect(screen.getByTestId("context-panel-unavailable")).toBeInTheDocument()
+  })
+
+  it("draws no unavailable group when every tool works", () => {
+    renderAvailability(availabilityPanels(null))
+    fireEvent.keyDown(screen.getByTestId("context-workbench-layout-menu"), { key: "Enter" })
+    expect(screen.queryByTestId("context-workbench-unavailable-group")).toBeNull()
+  })
+
+  it("names the reason in the tab strip's panel menu", () => {
+    useContextWorkbenchStore.setState({ navigationStyle: "tabs" })
+    renderAvailability(availabilityPanels(pairHost))
+    fireEvent.keyDown(screen.getByRole("button", { name: "Open panel" }), { key: "Enter" })
+    const items = screen.getAllByRole("menuitem")
+    const workspaceItem = items.find((item) => item.getAttribute("data-unavailable"))
+    expect(workspaceItem).toHaveTextContent("Workspace")
+    expect(workspaceItem).toHaveTextContent("Needs a connected Host")
+  })
+
+  it("publishes the reason with the panel, and republishes when it changes", () => {
+    const { rerender } = renderAvailability(availabilityPanels(pairHost))
+    expect(getActiveWorkbenchPanels().find((panel) => panel.id === "workspace")).toMatchObject({
+      unavailable: pairHost,
+    })
+    expect(getActiveWorkbenchPanels().find((panel) => panel.id === "comments")).not.toHaveProperty(
+      "unavailable"
+    )
+
+    rerender(
+      <NextIntlClientProvider locale="en" messages={messages}>
+        <ContextWorkbench
+          workbenchInstanceId="avail"
+          resource={resource}
+          panels={availabilityPanels(null)}
+        />
+      </NextIntlClientProvider>
+    )
+    expect(getActiveWorkbenchPanels().find((panel) => panel.id === "workspace")).not.toHaveProperty(
+      "unavailable"
+    )
+  })
+})
+
+describe("external tab header pin", () => {
+  const scopeKey = "pin-external::canvas:doc-1"
+
+  beforeEach(() => {
+    useContextWorkbenchStore.setState({ layouts: {}, navigationStyle: "rail" })
+    useSettingsStore.setState({ settings: {} as never })
+  })
+
+  function renderExternalPin() {
+    return render(
+      <NextIntlClientProvider locale="en" messages={messages}>
+        <ContextWorkbench
+          workbenchInstanceId="pin-external"
+          resource={resource}
+          panels={[
+            {
+              id: "comments",
+              activity: "comments",
+              labelKey: "contextWorkbench.comments",
+              appliesTo: () => true,
+              renderer: () => <div>comments-panel</div>,
+            },
+          ]}
+          tabStrip="external"
+          headerLeading={<div data-testid="host-strip">host strip</div>}
+        />
+      </NextIntlClientProvider>
+    )
+  }
+
+  it("pins and unpins the shown view from the header the host's strip sits in", () => {
+    renderExternalPin()
+    const pin = screen.getByTestId("context-workbench-external-pin")
+    expect(pin).toHaveAttribute("aria-pressed", "false")
+    expect(pin).toHaveAccessibleName("Pin panel")
+
+    fireEvent.click(pin)
+    expect(useContextWorkbenchStore.getState().layouts[scopeKey]?.userPinned).toBe(true)
+    expect(pin).toHaveAttribute("aria-pressed", "true")
+    expect(pin).toHaveAccessibleName("Unpin panel")
+
+    fireEvent.click(pin)
+    expect(useContextWorkbenchStore.getState().layouts[scopeKey]?.userPinned).toBe(false)
+  })
+
+  it("holds the view in front against an automatic reveal once pinned", () => {
+    renderExternalPin()
+    fireEvent.click(screen.getByTestId("context-workbench-external-pin"))
+    const store = useContextWorkbenchStore.getState()
+    // `smartReveal` declines while pinned and queues a badge instead.
+    expect(store.smartReveal(scopeKey, "other-panel")).toBe(false)
+    expect(useContextWorkbenchStore.getState().layouts[scopeKey]?.activePanelId).toBe("comments")
   })
 })

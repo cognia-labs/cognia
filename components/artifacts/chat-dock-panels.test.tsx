@@ -16,6 +16,11 @@ import {
   type SessionSurfacePanelsInput,
 } from "./chat-dock-panels"
 import type { ContextPanelDefinition, ContextResource } from "@/types/context-workbench"
+import type {
+  ContextPanelUnavailability,
+  HostContextPanelDefinition,
+} from "@/lib/context-workbench/panel-availability"
+import type { WorkspacePanelAvailability } from "@/hooks/context-workbench/use-workspace-panel-availability"
 import { DOCK_SESSION_PANEL_META } from "./dock-panel-meta"
 import { useDockTabsStore } from "@/stores/artifact/dock-tabs-store"
 import type { Artifact } from "@/types/artifact/artifact"
@@ -192,12 +197,6 @@ jest.mock("@/components/context-workbench/session-overview-panel", () => ({
   SessionOverviewPanelHost: () => <div data-testid="overview" />,
 }))
 
-jest.mock("@/components/context-workbench/context-capability-unavailable", () => ({
-  ContextCapabilityUnavailable: ({ capability }: { capability: string }) => (
-    <div data-testid="unavailable" data-capability={capability} />
-  ),
-}))
-
 jest.mock("@/components/context-workbench/session-sources-panel", () => ({
   SessionSourcesPanel: ({ messages }: { messages: unknown[] }) => (
     <div data-testid="sources" data-count={messages.length} />
@@ -365,6 +364,20 @@ const project = { id: "p1", name: "Repo", roots: [{ path: "/repo" }] } as unknow
 
 const onWidthHint = jest.fn()
 
+const AVAILABLE: WorkspacePanelAvailability = { host: null, workspace: null }
+const HOST_NOT_PAIRED: ContextPanelUnavailability = {
+  reason: "host-not-paired",
+  recovery: {
+    kind: "connect-host",
+    intent: "pair",
+    destination: { kind: "route", href: "/pair?mode=add" },
+  },
+}
+const NO_PROJECT_ROOT: ContextPanelUnavailability = {
+  reason: "no-project-root",
+  recovery: { kind: "configure-project", projectId: "p1" },
+}
+
 function artifactInput(
   overrides: Partial<ArtifactSurfacePanelsInput> = {}
 ): ArtifactSurfacePanelsInput {
@@ -375,7 +388,7 @@ function artifactInput(
     sessionProject: project,
     hostLayout: "desktop",
     workspaceLayout: "desktop",
-    workspaceAvailable: true,
+    workspaceAvailability: AVAILABLE,
     pendingReview: null,
     unresolvedCommentCount: 2,
     pendingRunLearningCount: 4,
@@ -410,7 +423,7 @@ function sessionInput(
     session,
     sessionProject: project,
     workspaceLayout: "desktop",
-    workspaceAvailable: true,
+    workspaceAvailability: AVAILABLE,
     unresolvedCommentCount: 5,
     pendingRunLearningCount: 3,
     scopeKey: "scope::session:s1",
@@ -579,10 +592,29 @@ describe("useArtifactSurfacePanels", () => {
     expect(screen.getByTestId("workspace")).toHaveAttribute("data-layout", "mobile")
   })
 
-  it("says so when there is no workspace backend instead of rendering an empty tree", () => {
-    const panels = collect(useArtifactSurfacePanels, artifactInput({ workspaceAvailable: false }))
-    renderPanel(panelById(panels, WORKSPACE_PANEL_ID), ARTIFACT_RESOURCE)
-    expect(screen.getByTestId("unavailable")).toHaveAttribute("data-capability", "workspace")
+  /**
+   * The reason is declared on the definition, so the rail, the menus and Quick
+   * Switch can say it before the click; the workbench draws it in the body.
+   */
+  it("declares why the workspace cannot work here instead of drawing it itself", () => {
+    const available = collect(useArtifactSurfacePanels, artifactInput())
+    expect(
+      (panelById(available, WORKSPACE_PANEL_ID) as HostContextPanelDefinition).unavailable?.(
+        ARTIFACT_RESOURCE
+      )
+    ).toBeNull()
+
+    const panels = collect(
+      useArtifactSurfacePanels,
+      artifactInput({
+        workspaceAvailability: { host: HOST_NOT_PAIRED, workspace: HOST_NOT_PAIRED },
+      })
+    )
+    expect(
+      (panelById(panels, WORKSPACE_PANEL_ID) as HostContextPanelDefinition).unavailable?.(
+        ARTIFACT_RESOURCE
+      )
+    ).toEqual(HOST_NOT_PAIRED)
   })
 
   it("hides the project overview until the conversation has a project with roots", () => {
@@ -1123,10 +1155,27 @@ describe("useSessionSurfacePanels", () => {
     ).toBeEmptyDOMElement()
   })
 
-  it("says so when there is no workspace backend", () => {
-    const panels = collect(useSessionSurfacePanels, sessionInput({ workspaceAvailable: false }))
-    renderPanel(panelById(panels, WORKSPACE_PANEL_ID), SESSION_RESOURCE)
-    expect(screen.getByTestId("unavailable")).toHaveAttribute("data-capability", "workspace")
+  it("declares the workspace's reason on the workspace and the Host's on source control", () => {
+    const panels = collect(
+      useSessionSurfacePanels,
+      sessionInput({ workspaceAvailability: { host: null, workspace: NO_PROJECT_ROOT } })
+    )
+    const declared = (id: string) =>
+      (panelById(panels, id) as HostContextPanelDefinition).unavailable?.(SESSION_RESOURCE) ?? null
+    expect(declared(WORKSPACE_PANEL_ID)).toEqual(NO_PROJECT_ROOT)
+    // Source control follows the git store's repository, not the conversation's
+    // workspace: a missing project folder is not its reason.
+    expect(declared("source-control")).toBeNull()
+
+    const offline = collect(
+      useSessionSurfacePanels,
+      sessionInput({ workspaceAvailability: { host: HOST_NOT_PAIRED, workspace: HOST_NOT_PAIRED } })
+    )
+    expect(
+      (panelById(offline, "source-control") as HostContextPanelDefinition).unavailable?.(
+        SESSION_RESOURCE
+      )
+    ).toEqual(HOST_NOT_PAIRED)
   })
 
   it("passes the host's density to the workspace", () => {
