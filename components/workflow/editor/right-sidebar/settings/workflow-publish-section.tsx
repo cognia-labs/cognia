@@ -26,6 +26,16 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog"
+import {
   publishWorkflow,
   rollbackWorkflow,
   unpublishWorkflow,
@@ -144,11 +154,21 @@ export function WorkflowPublishSection({
     }
   }
 
-  const onRestore = async (versionId: string) => {
+  const [pendingRestore, setPendingRestore] = useState<{
+    workflowId: string
+    versionId: string
+    label: string
+  } | null>(null)
+  const activePendingRestore = pendingRestore?.workflowId === workflowId ? pendingRestore : null
+
+  const confirmRestore = async () => {
+    const target = activePendingRestore
+    setPendingRestore(null)
+    if (!target || target.workflowId !== workflowId) return
     setBusy(true)
     setError(null)
     try {
-      const restored = await restoreWorkflowVersionToDraft(workflowId, versionId)
+      const restored = await restoreWorkflowVersionToDraft(workflowId, target.versionId)
       onDraftRestored?.(restored)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -332,7 +352,15 @@ export function WorkflowPublishSection({
                     variant="ghost"
                     className="h-6 px-2 text-[11px]"
                     disabled={busy}
-                    onClick={() => void onRestore(version.id)}
+                    onClick={() =>
+                      setPendingRestore({
+                        workflowId,
+                        versionId: version.id,
+                        label:
+                          version.versionName ||
+                          t("unnamedVersion", { sequence: version.sequence }),
+                      })
+                    }
                   >
                     {t("restoreDraft")}
                   </Button>
@@ -408,6 +436,34 @@ export function WorkflowPublishSection({
         </div>
       ) : null}
       {error ? <p className="text-[11px] text-destructive">{error}</p> : null}
+      <AlertDialog
+        open={activePendingRestore !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingRestore(null)
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("restoreConfirm.title")}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {activePendingRestore
+                ? dirty
+                  ? t("restoreConfirm.dirtyDescription", { version: activePendingRestore.label })
+                  : t("restoreConfirm.description", { version: activePendingRestore.label })
+                : null}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("restoreConfirm.cancel")}</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => void confirmRestore()}
+              data-testid="workflow-confirm-restore-draft"
+            >
+              {t("restoreConfirm.confirm")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   )
 }

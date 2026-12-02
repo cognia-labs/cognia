@@ -407,6 +407,32 @@ export interface WorkflowMutationResult {
   publicationInvalidated: boolean
 }
 
+export class WorkflowSaveConflictError extends Error {
+  readonly code = "workflow_save_conflict"
+
+  constructor(
+    readonly workflowId: string,
+    readonly expectedUpdatedAt: number,
+    readonly actualUpdatedAt: number,
+    readonly currentWorkflow: VisualWorkflow
+  ) {
+    super(
+      `Workflow ${workflowId} was modified elsewhere since it was loaded (expected revision ${expectedUpdatedAt}, current is ${actualUpdatedAt}).`
+    )
+    this.name = "WorkflowSaveConflictError"
+  }
+}
+
+export interface WorkflowMutationOptions {
+  /**
+   * Optimistic concurrency guard (ADV-06): when provided, refuse to write if
+   * the stored row's `updatedAt` no longer matches this revision.
+   */
+  expectedUpdatedAt?: number
+  /** Guarantee the committed `updatedAt` strictly advances past `existing.updatedAt`. */
+  monotonic?: boolean
+}
+
 /**
  * Apply an ordinary workflow edit while keeping an existing publication and
  * its generated Skill consistent in the same Dexie transaction.
@@ -414,7 +440,8 @@ export interface WorkflowMutationResult {
 export async function updateWorkflowWithPublication(
   id: string,
   patch: Partial<VisualWorkflow>,
-  updatedAt: number
+  updatedAt: number,
+  options?: WorkflowMutationOptions
 ): Promise<WorkflowMutationResult | undefined> {
   const db = getDb()
   return db.transaction("rw", db.workflows, db.skills, async () => {
@@ -422,6 +449,17 @@ export async function updateWorkflowWithPublication(
     if (!existing) return undefined
 
     assertWorkflowWritable(existing)
+    if (
+      options?.expectedUpdatedAt !== undefined &&
+      existing.updatedAt !== options.expectedUpdatedAt
+    ) {
+      throw new WorkflowSaveConflictError(
+        id,
+        options.expectedUpdatedAt,
+        existing.updatedAt,
+        existing
+      )
+    }
     const {
       id: _ignoredId,
       createdAt: _ignoredCreatedAt,
@@ -440,13 +478,16 @@ export async function updateWorkflowWithPublication(
       readOnly: _ignoredReadOnly,
       ...ordinaryPatch
     } = patch
+    const nextUpdatedAt = options?.monotonic
+      ? Math.max(updatedAt, existing.updatedAt + 1)
+      : updatedAt
     const workflow: VisualWorkflow = {
       ...existing,
       ...ordinaryPatch,
       id: existing.id,
       createdAt: existing.createdAt,
       schemaVersion: 2,
-      updatedAt,
+      updatedAt: nextUpdatedAt,
     }
     // Publication is a projection of an immutable WorkflowVersion. Ordinary
     // draft edits must never mutate, rename, or invalidate the deployed
@@ -463,9 +504,10 @@ export async function updateWorkflowWithPublication(
 /** Replace a full editor snapshot without trusting its publication envelope. */
 export function replaceWorkflowWithPublication(
   workflow: VisualWorkflow,
-  updatedAt: number
+  updatedAt: number,
+  options?: WorkflowMutationOptions
 ): Promise<WorkflowMutationResult | undefined> {
-  return updateWorkflowWithPublication(workflow.id, workflow, updatedAt)
+  return updateWorkflowWithPublication(workflow.id, workflow, updatedAt, options)
 }
 
 /** Atomically remove a workflow definition and its generated Skill row. */

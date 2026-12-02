@@ -10,6 +10,7 @@
  */
 
 import type { RFWorkflowEdge, RFWorkflowNode } from "./react-flow-converter"
+import type { EditorStore } from "./store"
 import type { AutoLayoutDirection } from "@cognia/plugin-contract/lib/workflow/editor/auto-layout"
 import { ELK_DIRECTIONS } from "@cognia/plugin-contract/lib/workflow/editor/auto-layout"
 export { ELK_DIRECTIONS } from "@cognia/plugin-contract/lib/workflow/editor/auto-layout"
@@ -112,10 +113,54 @@ export async function autoLayout(
 /** Apply a position map returned by `autoLayout` to a node array. */
 export function applyAutoLayoutPositions(
   nodes: RFWorkflowNode[],
-  positions: Record<string, { x: number; y: number }>
+  positions: Record<string, { x: number; y: number }>,
+  unmovedSince?: ReadonlyMap<string, { x: number; y: number }>
 ): RFWorkflowNode[] {
   return nodes.map((n) => {
     const next = positions[n.id]
-    return next ? { ...n, position: { x: next.x, y: next.y } } : n
+    if (!next) return n
+    if (unmovedSince) {
+      const prior = unmovedSince.get(n.id)
+      // Preserve nodes added or manually dragged while layout was running (R02-02).
+      if (!prior || prior.x !== n.position.x || prior.y !== n.position.y) return n
+    }
+    return { ...n, position: { x: next.x, y: next.y } }
   })
+}
+
+const layoutSeqByStore = new WeakMap<EditorStore, number>()
+
+export type AutoLayoutStoreOutcome = "applied" | "unavailable" | "stale"
+
+/**
+ * Compute and apply ELK auto-layout against the latest store state without
+ * overwriting edits made while layout was in flight (R02-02).
+ *
+ * - Overlapping requests on the same store discard superseded results.
+ * - Switching workflows mid-layout discards the stale result.
+ * - Nodes added, deleted, renamed, or manually moved while computing are
+ *   preserved against `store.getState().nodes`.
+ */
+export async function runAutoLayoutForStore(
+  store: EditorStore,
+  options: AutoLayoutOptions = {},
+  layoutFn: typeof autoLayout = autoLayout
+): Promise<AutoLayoutStoreOutcome> {
+  const before = store.getState()
+  const workflowId = before.baseWorkflow.id
+  const seq = (layoutSeqByStore.get(store) ?? 0) + 1
+  layoutSeqByStore.set(store, seq)
+  const beforePositions = new Map(
+    before.nodes.map((n) => [n.id, { x: n.position.x, y: n.position.y }] as const)
+  )
+
+  const positions = await layoutFn(before.nodes, before.edges, options)
+  if (Object.keys(positions).length === 0) return "unavailable"
+
+  const current = store.getState()
+  if (layoutSeqByStore.get(store) !== seq || current.baseWorkflow.id !== workflowId) {
+    return "stale"
+  }
+  current.setNodes(applyAutoLayoutPositions(current.nodes, positions, beforePositions))
+  return "applied"
 }

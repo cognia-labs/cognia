@@ -268,10 +268,15 @@ export const EditorToolbar = memo(function EditorToolbar({
           <SaveIcon className="size-4 mr-1.5" />
           {saving ? t("saving") : t("save")}
         </Button>
-        <Button size="sm" onClick={onRun} disabled={!onRun} data-testid="workflow-run">
-          <PlayIcon className="size-4 mr-1.5" />
-          {t("run")}
-        </Button>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button size="sm" onClick={onRun} disabled={!onRun} data-testid="workflow-run">
+              <PlayIcon className="size-4 mr-1.5" />
+              {t("run")}
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="bottom">{t("tooltip.runDraft")}</TooltipContent>
+        </Tooltip>
         {onToggleRightPanel ? (
           <Tooltip>
             <TooltipTrigger asChild>

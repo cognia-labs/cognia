@@ -74,7 +74,9 @@ export async function getWorkflowVersionDetails(
   const [versions, deployments, appReleases, invocations, runs, conversations] = await Promise.all([
     db.workflowVersions.where("workflowId").equals(workflowId).toArray(),
     db.workflowDeployments.where("workflowId").equals(workflowId).toArray(),
-    db.workflowAppReleases.where("workflowId").equals(workflowId).toArray(),
+    // Scan all account app releases so a parent Workflow App release locking
+    // this sub-workflow version (directly or transitively) blocks deletion (ADV-04).
+    db.workflowAppReleases.where("accountId").equals(accountId).toArray(),
     db.workflowInvocations.toArray(),
     db.workflowRuns.toArray(),
     db.workflowConversations.where("accountId").equals(accountId).toArray(),
@@ -88,7 +90,9 @@ export async function getWorkflowVersionDetails(
     appReleases.filter((row) => dependencyLockContainsVersion(row.dependencyLock, versionId)).length
   const references: WorkflowVersionReferences = {
     deployments: deployments.filter((row) => row.versionId === versionId).length,
-    appReleases: appReleases.filter((row) => row.versionId === versionId).length,
+    appReleases: appReleases.filter(
+      (row) => row.workflowId === workflowId && row.versionId === versionId
+    ).length,
     invocations: directInvocations,
     runs: directRuns,
     conversations: conversations.filter((row) => row.versionId === versionId).length,

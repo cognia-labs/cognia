@@ -527,6 +527,13 @@ export interface EditorState extends EditorStateSnapshot {
   loadWorkflow: (wf: VisualWorkflow, options?: { dirty?: boolean }) => void
   /** Apply a same-workflow external merge in one undoable editor transaction. */
   applyWorkflowTransaction: (wf: VisualWorkflow) => boolean
+  /**
+   * Apply a historical version restored into the draft WITHOUT clearing the
+   * undo stack (ADV-13): pushes the prior draft onto undo history, adopts the
+   * restored persisted baseline (`dirty: false`, `savedAt`), and lets Ctrl/Cmd+Z
+   * revert right back to the pre-restore draft with `dirty: true`.
+   */
+  applyRestoredDraft: (wf: VisualWorkflow) => void
   /** Snapshot back into a `VisualWorkflow` for `replaceWorkflow(wf)`. */
   toWorkflow: () => VisualWorkflow
   /**
@@ -785,8 +792,45 @@ function trackEditRevision(creator: StateCreator<EditorState>): StateCreator<Edi
   }
 }
 
+/**
+ * Canonical digest of the editable workflow content (nodes, edges, and draft
+ * settings/metadata — excluding persistence timestamps and publication
+ * projections). Used to keep `dirty` accurate across zundo undo/redo after
+ * saves (ADV-07) without allocating on drag frames.
+ */
+function editableWorkflowContentKey(wf: VisualWorkflow): string {
+  return JSON.stringify({
+    name: wf.name,
+    description: wf.description ?? null,
+    icon: wf.icon ?? null,
+    tags: wf.tags ?? [],
+    nodes: wf.nodes,
+    edges: wf.edges,
+    settings: wf.settings,
+    credentials: wf.credentials ?? null,
+    variables: wf.variables ?? null,
+    pinData: wf.pinData ?? null,
+    staticData: wf.staticData ?? null,
+  })
+}
+
 export function createEditorStore(initial: VisualWorkflow): EditorStore {
   const converted = workflowToReactFlow(initial)
+  // Saved content baseline + latest persistence envelope so undo/redo after a
+  // save accurately restores `dirty` without rewinding `updatedAt` / publication
+  // metadata (ADV-07, ADV-06).
+  let savedContentKey: string | null = editableWorkflowContentKey(
+    reactFlowToWorkflow(initial, converted.nodes, converted.edges, converted.viewport)
+  )
+  let persistedEnvelope: Pick<
+    VisualWorkflow,
+    "schemaVersion" | "interface" | "published" | "updatedAt"
+  > = {
+    schemaVersion: initial.schemaVersion,
+    interface: initial.interface,
+    published: initial.published,
+    updatedAt: initial.updatedAt,
+  }
   // Pre-drag snapshot held across begin/commit. A factory-closure ref (not
   // store state) so it never triggers a re-render and stays per-editor.
   let dragHistorySnapshot: Pick<EditorState, "baseWorkflow" | "nodes" | "edges"> | null = null
@@ -1422,9 +1466,29 @@ export function createEditorStore(initial: VisualWorkflow): EditorStore {
           }),
 
         loadWorkflow: (wf, options) => {
-          const c = workflowToReactFlow(wf)
+          const prev = get()
+          const sameWorkflowDirty = Boolean(options?.dirty && wf.id === prev.baseWorkflow.id)
+          const nextWf: VisualWorkflow = sameWorkflowDirty
+            ? {
+                ...wf,
+                createdAt: prev.baseWorkflow.createdAt,
+                updatedAt: prev.baseWorkflow.updatedAt,
+                published: prev.baseWorkflow.published,
+                interface: prev.baseWorkflow.interface,
+              }
+            : wf
+          const c = workflowToReactFlow(nextWf)
+          persistedEnvelope = {
+            schemaVersion: nextWf.schemaVersion,
+            interface: nextWf.interface,
+            published: nextWf.published,
+            updatedAt: nextWf.updatedAt,
+          }
+          savedContentKey = options?.dirty
+            ? null
+            : editableWorkflowContentKey(reactFlowToWorkflow(nextWf, c.nodes, c.edges, c.viewport))
           set({
-            baseWorkflow: wf,
+            baseWorkflow: nextWf,
             nodes: c.nodes,
             edges: c.edges,
             validationByStepId: validateAllNodes(c.nodes),
@@ -1432,7 +1496,11 @@ export function createEditorStore(initial: VisualWorkflow): EditorStore {
             selectedNodeIds: [],
             selectedEdgeIds: [],
             dirty: options?.dirty ?? false,
-            savedAt: wf.updatedAt > 0 ? wf.updatedAt : null,
+            savedAt: sameWorkflowDirty
+              ? prev.savedAt
+              : nextWf.updatedAt > 0
+                ? nextWf.updatedAt
+                : null,
           })
           // Reset history so the freshly loaded graph doesn't show "undo"
           // back to a prior workflow.
@@ -1456,6 +1524,34 @@ export function createEditorStore(initial: VisualWorkflow): EditorStore {
           return true
         },
 
+        applyRestoredDraft: (wf) => {
+          const current = get()
+          const nextWorkflow = { ...structuredClone(wf), viewport: current.viewport }
+          const c = workflowToReactFlow(nextWorkflow)
+          persistedEnvelope = {
+            schemaVersion: nextWorkflow.schemaVersion,
+            interface: nextWorkflow.interface,
+            published: nextWorkflow.published,
+            updatedAt: nextWorkflow.updatedAt,
+          }
+          savedContentKey = editableWorkflowContentKey(
+            reactFlowToWorkflow(nextWorkflow, c.nodes, c.edges, c.viewport)
+          )
+          // Deliberately do NOT clear `temporal`: zundo pushes the previous
+          // draft onto `pastStates` so Ctrl/Cmd+Z recovers it cleanly (ADV-13).
+          set({
+            baseWorkflow: nextWorkflow,
+            nodes: c.nodes,
+            edges: c.edges,
+            validationByStepId: validateAllNodes(c.nodes),
+            selectedNodeIds: [],
+            selectedEdgeIds: [],
+            dirty: false,
+            savedAt: nextWorkflow.updatedAt > 0 ? nextWorkflow.updatedAt : null,
+            editRevision: current.editRevision + 1,
+          })
+        },
+
         toWorkflow: () => {
           const s = get()
           return reactFlowToWorkflow(s.baseWorkflow, s.nodes, s.edges, s.viewport)
@@ -1464,13 +1560,8 @@ export function createEditorStore(initial: VisualWorkflow): EditorStore {
         markSaved: (workflow, options) => {
           const temporalState = (useStore as EditorStore).temporal.getState()
           temporalState.pause()
-          set((state) => ({
-            // An edit since the snapshot means the write did not carry what
-            // the editor now holds: keep the unsaved marker.
-            ...(options?.revision !== undefined && state.editRevision !== options.revision
-              ? {}
-              : { dirty: false }),
-            baseWorkflow: workflow
+          set((state) => {
+            const nextBase = workflow
               ? {
                   ...state.baseWorkflow,
                   schemaVersion: workflow.schemaVersion,
@@ -1478,21 +1569,49 @@ export function createEditorStore(initial: VisualWorkflow): EditorStore {
                   published: workflow.published,
                   updatedAt: workflow.updatedAt,
                 }
-              : state.baseWorkflow,
-            savedAt: workflow?.updatedAt ?? Date.now(),
-          }))
+              : state.baseWorkflow
+            persistedEnvelope = {
+              schemaVersion: nextBase.schemaVersion,
+              interface: nextBase.interface,
+              published: nextBase.published,
+              updatedAt: nextBase.updatedAt,
+            }
+            const unchangedSinceSnapshot =
+              options?.revision === undefined || state.editRevision === options.revision
+            if (workflow) {
+              savedContentKey = editableWorkflowContentKey(workflow)
+            } else if (unchangedSinceSnapshot) {
+              savedContentKey = editableWorkflowContentKey(
+                reactFlowToWorkflow(nextBase, state.nodes, state.edges, state.viewport)
+              )
+            }
+            return {
+              // An edit since the snapshot means the write did not carry what
+              // the editor now holds: keep the unsaved marker.
+              ...(unchangedSinceSnapshot ? { dirty: false } : {}),
+              baseWorkflow: nextBase,
+              savedAt: workflow?.updatedAt ?? Date.now(),
+            }
+          })
           temporalState.resume()
         },
         syncPublication: (published, workflowInterface) => {
           const temporalState = (useStore as EditorStore).temporal.getState()
           temporalState.pause()
-          set((state) => ({
-            baseWorkflow: {
-              ...state.baseWorkflow,
+          set((state) => {
+            persistedEnvelope = {
+              ...persistedEnvelope,
               published,
               interface: workflowInterface,
-            },
-          }))
+            }
+            return {
+              baseWorkflow: {
+                ...state.baseWorkflow,
+                published,
+                interface: workflowInterface,
+              },
+            }
+          })
           temporalState.resume()
         },
         resetDirty: () => set({ dirty: false }),
@@ -1974,6 +2093,48 @@ export function createEditorStore(initial: VisualWorkflow): EditorStore {
       }
     )
   ) as EditorStore
+
+  // Reconcile `dirty`, `editRevision`, and persisted envelope whenever zundo
+  // executes `undo` or `redo` (ADV-07): zundo only restores `{ baseWorkflow,
+  // nodes, edges }`, so undoing after a save used to leave `dirty: false`
+  // (disabling Save while the canvas differed from the database) and rewind
+  // `baseWorkflow.updatedAt` to a stale pre-save timestamp.
+  const temporalApi = useStore.temporal
+  const rawTemporal = temporalApi.getState()
+  const reconcileAfterHistoryStep = () => {
+    const after = useStore.getState()
+    const syncedBase: VisualWorkflow = {
+      ...after.baseWorkflow,
+      schemaVersion: persistedEnvelope.schemaVersion,
+      interface: persistedEnvelope.interface,
+      published: persistedEnvelope.published,
+      updatedAt: persistedEnvelope.updatedAt,
+    }
+    const currentKey = editableWorkflowContentKey(
+      reactFlowToWorkflow(syncedBase, after.nodes, after.edges, after.viewport)
+    )
+    const nextDirty = savedContentKey === null || currentKey !== savedContentKey
+    setOutsideHistory({
+      baseWorkflow: syncedBase,
+      dirty: nextDirty,
+      editRevision: after.editRevision + 1,
+      validationByStepId: validateAllNodes(after.nodes),
+    })
+  }
+  const origUndo = rawTemporal.undo
+  const origRedo = rawTemporal.redo
+  temporalApi.setState({
+    undo: (steps?: number) => {
+      if (temporalApi.getState().pastStates.length === 0) return
+      origUndo(steps)
+      reconcileAfterHistoryStep()
+    },
+    redo: (steps?: number) => {
+      if (temporalApi.getState().futureStates.length === 0) return
+      origRedo(steps)
+      reconcileAfterHistoryStep()
+    },
+  })
 
   // Single recompute driver: whenever the graph shape (nodes/edges identity)
   // changes — via any mutator OR a React Flow change — schedule a debounced

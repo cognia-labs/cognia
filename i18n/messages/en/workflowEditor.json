@@ -193,6 +193,13 @@
       "releaseNotes": "Release notes",
       "releaseNotesPlaceholder": "Describe behavior changes and review evidence",
       "republish": "Re-publish",
+      "restoreConfirm": {
+        "cancel": "Cancel",
+        "confirm": "Restore version",
+        "description": "Replace the current draft with {version}? Your production deployment stays unchanged, and you can undo with Ctrl/Cmd+Z.",
+        "dirtyDescription": "You have unsaved changes in this draft. Restoring {version} will replace them in the editor and saved draft (you can undo with Ctrl/Cmd+Z). Your production deployment stays unchanged.",
+        "title": "Restore version to draft?"
+      },
       "restoreDraft": "Restore to draft",
       "rollback": "Roll back",
       "title": "Publish",

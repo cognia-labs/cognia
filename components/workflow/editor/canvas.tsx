@@ -18,11 +18,11 @@ import { useShallow } from "zustand/react/shallow"
 import { toast } from "sonner"
 import { useTranslations } from "next-intl"
 import type { VisualWorkflow, WorkflowNodeKind } from "@/types/workflow/visual"
-import { getWorkflow, regenerateNodeIds } from "@/lib/db/workflows"
+import { getWorkflow, regenerateNodeIds, WorkflowSaveConflictError } from "@/lib/db/workflows"
 import { createAuthoredWorkflow } from "@/lib/workflow/remote/host-writes"
 import { reactFlowToWorkflow } from "@/lib/workflow/editor/react-flow-converter"
 import { planExtraction } from "@/lib/workflow/editor/extract-subworkflow"
-import { autoLayout, applyAutoLayoutPositions } from "@/lib/workflow/editor/auto-layout"
+import { runAutoLayoutForStore } from "@/lib/workflow/editor/auto-layout"
 import { createEditorStore, type EditorStore, type EditorState } from "@/lib/workflow/editor/store"
 import { persistEditorWorkflow } from "@/lib/workflow/editor/persist-workflow"
 import { downloadWorkflowJson, parseWorkflowImport } from "@/lib/workflow/editor/workflow-json"
@@ -31,6 +31,7 @@ import { runWorkflow } from "@/lib/workflow/runtime/orchestrator"
 import { runSingleNode } from "@/lib/workflow/runtime/run-single-node"
 import { useRunStatusBridge } from "@/lib/workflow/runtime/run-status-bridge"
 import { useLastRunSummaryByStep } from "@/lib/workflow/runtime/last-run-summary"
+import { classifyRunResultFeedback } from "@/lib/workflow/runs/run-progress-toast"
 import {
   buildClipboardEnvelope,
   parseClipboard,
@@ -358,7 +359,6 @@ function CanvasInner({ store, onRequestRun }: CanvasInnerProps) {
   const requestedContextMenu = useStore((s) => s.requestedContextMenu)
   useEffect(() => {
     if (!requestedContextMenu) return
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- sync requestedContextMenu (Zustand external state) into local UI state; intentional cascade.
     setCtxMenu({
       open: true,
       position: requestedContextMenu.screenAnchor,
@@ -420,7 +420,6 @@ function CanvasInner({ store, onRequestRun }: CanvasInnerProps) {
   const pendingConnectFrom = useStore((s) => s.pendingConnectFrom)
   useEffect(() => {
     if (!pendingConnectFrom) return
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- bridge from the Zustand pendingConnectFrom signal into the local palette state.
     setPaletteOpen(true)
   }, [pendingConnectFrom])
   const handlePaletteOpenChange = useCallback(
@@ -532,7 +531,18 @@ function CanvasInner({ store, onRequestRun }: CanvasInnerProps) {
         toast.success(t("savedOk"))
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : t("saveFailed"))
+      if (err instanceof WorkflowSaveConflictError) {
+        toast.error(t("saveConflict"), {
+          action: {
+            label: t("reloadLatest"),
+            onClick: () => {
+              useStore.getState().loadWorkflow(err.currentWorkflow)
+            },
+          },
+        })
+      } else {
+        toast.error(err instanceof Error ? err.message : t("saveFailed"))
+      }
     } finally {
       setSaving(false)
     }
@@ -584,8 +594,14 @@ function CanvasInner({ store, onRequestRun }: CanvasInnerProps) {
           // production triggers.
           honorPinData: true,
         })
-        if (result.status === "succeeded") {
-          toast.success(t("completed"), { id: toastId })
+        const feedback = classifyRunResultFeedback(result.status)
+        if (feedback.tone === "success") {
+          toast.success(t(feedback.key), { id: toastId })
+        } else if (feedback.tone === "info") {
+          const detail = result.error?.message
+          toast.info(detail ? `${t(feedback.key)}: ${detail}` : t(feedback.key), { id: toastId })
+        } else if (feedback.tone === "message") {
+          toast.message(t(feedback.key), { id: toastId })
         } else {
           toast.error(`${t("runFailed")}: ${result.error?.message ?? "unknown error"}`, {
             id: toastId,
@@ -747,7 +763,6 @@ function CanvasInner({ store, onRequestRun }: CanvasInnerProps) {
     if (!requestedRunFromStepId) return
     const stepId = requestedRunFromStepId
     useStore.getState().clearRequestedRunFromStep()
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- handleRun sets state internally; this is the intentional bridge from Zustand requestedRunFromStep into the local runner.
     void handleRun({ startStepId: stepId })
   }, [requestedRunFromStepId, useStore, handleRun])
 
@@ -781,8 +796,14 @@ function CanvasInner({ store, onRequestRun }: CanvasInnerProps) {
         const wf = toWorkflow()
         toastId = toast.loading(`${t("running")} ${wf.name}`)
         const result = await runSingleNode({ workflow: wf, nodeId })
-        if (result.status === "succeeded") {
-          toast.success(t("completed"), { id: toastId })
+        const feedback = classifyRunResultFeedback(result.status)
+        if (feedback.tone === "success") {
+          toast.success(t(feedback.key), { id: toastId })
+        } else if (feedback.tone === "info") {
+          const detail = result.error?.message
+          toast.info(detail ? `${t(feedback.key)}: ${detail}` : t(feedback.key), { id: toastId })
+        } else if (feedback.tone === "message") {
+          toast.message(t(feedback.key), { id: toastId })
         } else {
           toast.error(`${t("runFailed")}: ${result.error?.message ?? "unknown error"}`, {
             id: toastId,
@@ -803,19 +824,18 @@ function CanvasInner({ store, onRequestRun }: CanvasInnerProps) {
     if (!requestedRunSingleStepId) return
     const stepId = requestedRunSingleStepId
     useStore.getState().clearRequestedRunSingleStep()
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- handleRunSingleStep sets state internally; intentional bridge from Zustand into the local runner.
     void handleRunSingleStep(stepId)
   }, [requestedRunSingleStepId, useStore, handleRunSingleStep])
 
   const handleAutoLayout = useCallback(async () => {
-    const s = useStore.getState()
-    const positions = await autoLayout(s.nodes, s.edges)
-    if (Object.keys(positions).length === 0) {
+    const outcome = await runAutoLayoutForStore(useStore)
+    if (outcome === "unavailable") {
       toast.error(t("layoutUnavailable"))
       return
     }
-    s.setNodes(applyAutoLayoutPositions(s.nodes, positions))
-    requestAnimationFrame(() => reactFlowInstance?.fitView({ duration: 250, padding: 0.2 }))
+    if (outcome === "applied") {
+      requestAnimationFrame(() => reactFlowInstance?.fitView({ duration: 250, padding: 0.2 }))
+    }
   }, [useStore, reactFlowInstance, t])
 
   // ── JSON export / import ──────────────────────────────────────────────────
@@ -857,14 +877,18 @@ function CanvasInner({ store, onRequestRun }: CanvasInnerProps) {
     (jsonText: string) => {
       try {
         const parsed = parseWorkflowImport(jsonText)
+        const current = useStore.getState()
         useStore.getState().loadWorkflow(
           {
-            ...useStore.getState().toWorkflow(),
+            ...current.toWorkflow(),
             ...parsed,
-            // Preserve current id so we don't accidentally overwrite a different
-            // workflow on save. If the user wants a fresh row, they should
-            // duplicate from the library afterwards.
-            id: useStore.getState().baseWorkflow.id,
+            // Preserve current identity and persistence envelope so we don't
+            // overwrite another workflow or break optimistic concurrency on save.
+            id: current.baseWorkflow.id,
+            createdAt: current.baseWorkflow.createdAt,
+            updatedAt: current.baseWorkflow.updatedAt,
+            published: current.baseWorkflow.published,
+            interface: current.baseWorkflow.interface,
           } as VisualWorkflow,
           { dirty: true }
         )

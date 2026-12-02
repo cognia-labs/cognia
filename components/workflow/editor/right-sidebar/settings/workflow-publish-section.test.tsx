@@ -285,6 +285,7 @@ describe("WorkflowPublishSection", () => {
     fireEvent.click(screen.getByText("Details"))
     expect(await screen.findByTestId("version-details")).toHaveTextContent("Approved")
     fireEvent.click(screen.getByText("Restore to draft"))
+    fireEvent.click(await screen.findByTestId("workflow-confirm-restore-draft"))
     await waitFor(() => expect(onDraftRestored).toHaveBeenCalledWith(restored))
   })
   it("saves unsaved edits before publishing the saved graph", async () => {
@@ -414,6 +415,7 @@ describe("WorkflowPublishSection", () => {
     fireEvent.click(screen.getByText("Export"))
     await waitFor(() => expect(exportWorkflowVersion).toHaveBeenCalledWith("wf1", "version_1"))
     fireEvent.click(screen.getByText("Restore to draft"))
+    fireEvent.click(await screen.findByTestId("workflow-confirm-restore-draft"))
     await waitFor(() => expect(onDraftRestored).toHaveBeenCalledWith({ id: "wf1" }))
 
     // Putting it back into production is its own, explicitly named action.
@@ -421,5 +423,26 @@ describe("WorkflowPublishSection", () => {
     await waitFor(() =>
       expect(rollbackWorkflow).toHaveBeenCalledWith("wf1", "version_1", expect.any(Number))
     )
+  })
+
+  it("warns about unsaved changes before restoring a historical version and aborts on cancel (ADV-13)", async () => {
+    listWorkflowVersions.mockResolvedValue([
+      { id: "version_1", workflowId: "wf1", sequence: 1, createdAt: 1, versionName: "v1-safe" },
+    ])
+    const onDraftRestored = jest.fn()
+    wrap(
+      <WorkflowPublishSection
+        workflowId="wf1"
+        dirty
+        onPublicationChange={() => undefined}
+        onDraftRestored={onDraftRestored}
+      />
+    )
+    expect(await screen.findByText("v1-safe")).toBeInTheDocument()
+    fireEvent.click(screen.getByText("Restore to draft"))
+    expect(await screen.findByText(/unsaved changes/i)).toBeInTheDocument()
+    fireEvent.click(screen.getByText("Cancel"))
+    expect(restoreWorkflowVersionToDraft).not.toHaveBeenCalled()
+    expect(onDraftRestored).not.toHaveBeenCalled()
   })
 })

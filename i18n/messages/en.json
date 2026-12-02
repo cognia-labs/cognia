@@ -32941,6 +32941,7 @@
         "run": "Run",
         "runHistory": "Run history",
         "save": "Save",
+        "saveConflict": "This workflow was saved elsewhere. Reload to get the latest version.",
         "saveFailed": "Save failed.",
         "saved": "Saved.",
         "savedBadge": "Saved",
@@ -69549,6 +69550,13 @@
         "releaseNotes": "Release notes",
         "releaseNotesPlaceholder": "Describe behavior changes and review evidence",
         "republish": "Re-publish",
+        "restoreConfirm": {
+          "cancel": "Cancel",
+          "confirm": "Restore version",
+          "description": "Replace the current draft with {version}? Your production deployment stays unchanged, and you can undo with Ctrl/Cmd+Z.",
+          "dirtyDescription": "You have unsaved changes in this draft. Restoring {version} will replace them in the editor and saved draft (you can undo with Ctrl/Cmd+Z). Your production deployment stays unchanged.",
+          "title": "Restore version to draft?"
+        },
         "restoreDraft": "Restore to draft",
         "rollback": "Roll back",
         "title": "Publish",
@@ -69695,13 +69703,19 @@
       "importFailed": "Failed to import workflow JSON",
       "imported": "Workflow imported",
       "layoutUnavailable": "Auto-layout unavailable",
+      "openRun": "Open run",
       "publicationInvalidated": "Workflow saved and unpublished because its callable interface changed. Publish it again to expose the new contract.",
+      "reloadLatest": "Reload latest",
+      "runCancelled": "Workflow run cancelled",
       "runFailed": "Run failed",
+      "runInProgress": "Workflow run is in progress",
       "running": "Running…",
+      "saveConflict": "This workflow was saved in another editor. Reload the latest version to avoid overwriting changes.",
       "saveFailed": "Failed to save workflow",
       "savedOk": "Workflow saved",
       "startFailed": "Failed to start run",
-      "triggerRegistrationFailed": "Workflow saved, but trigger registration failed. It will be retried at startup."
+      "triggerRegistrationFailed": "Workflow saved, but trigger registration failed. It will be retried at startup.",
+      "waitingForHuman": "Waiting for approval or input"
     },
     "capabilities": {
       "names": {
@@ -69756,6 +69770,7 @@
       "moveTo": "Move to…",
       "node": "{count, plural, one {# node} other {# nodes}}",
       "open": "Open",
+      "openRun": "Open run",
       "pin": "Pin",
       "pinned": "Pinned",
       "playbook": "Playbook",
@@ -69775,11 +69790,16 @@
         "description": "Start this workflow now. Optionally pass a JSON payload as the trigger input.",
         "invalidJson": "Payload must be valid JSON.",
         "missing": "This workflow no longer exists.",
+        "modeDraft": "Not published — runs the saved draft locally on this device.",
+        "modePublished": "Runs the published production version ({version}) using its configured host placement.",
         "payloadLabel": "Trigger payload (optional)",
         "payloadPlaceholder": "'{ \"key\": \"value\" }'",
         "runButton": "Run workflow",
+        "runDraftButton": "Run draft",
+        "runPublishedButton": "Run published",
         "title": "Run “{name}”"
       },
+      "runHandedOff": "Run handed off to host ({target})",
       "runStarted": "Workflow run started",
       "saveAsTemplate": "Save as template",
       "saveAsTemplateFailed": "Couldn’t save as template",
@@ -73986,7 +74006,8 @@
         "button": "Import",
         "empty": "No valid workflows found",
         "failed": "Couldn’t import {count} file(s)",
-        "success": "Imported {count} workflow(s)"
+        "success": "Imported {count} workflow(s)",
+        "unresolvedReferences": "{count} external sub-workflow reference(s) were not found in this workspace."
       },
       "move": {
         "cancel": "Cancel",
@@ -76376,6 +76397,13 @@
           "parent": "Parent run",
           "retryOf": "Original run"
         },
+        "logStatus": {
+          "loadMore": "Load more events",
+          "offlineSnapshot": "Showing cached snapshot — desktop is unreachable and step logs may be incomplete.",
+          "partialLoading": "Loading remaining step logs from host… Exports now will be partial.",
+          "truncated": "Showing first {shown} of {total} step events.",
+          "truncatedHost": "Showing first {shown} step events; more events remain on the host."
+        },
         "notFound": {
           "description": "This run may have been deleted, or the URL is incorrect.",
           "title": "Run not found"
@@ -76439,6 +76467,8 @@
         "title": "Handoffs"
       },
       "list": {
+        "activeRunDeleteBlocked": "Cancel or wait for active runs to finish before deleting.",
+        "activeRunsKept": "Run history updated ({count} active run(s) kept)",
         "backToEditor": "Back to editor",
         "bulk": {
           "clear": "Clear selection",
@@ -76702,7 +76732,7 @@
       "revertConfirmDescription": "Discard all unsaved changes and restore the last saved version of this workflow? This can't be undone.",
       "revertConfirmTitle": "Revert unsaved changes?",
       "reverted": "Reverted to the last saved version",
-      "run": "Run",
+      "run": "Test draft",
       "save": "Save",
       "saved": "Saved",
       "saving": "Saving…",
@@ -76715,6 +76745,7 @@
         "importJson": "Import workflow JSON",
         "more": "More",
         "redo": "Redo (Ctrl+Shift+Z)",
+        "runDraft": "Run current draft locally using pinned test data",
         "shortcuts": "Keyboard shortcuts (Ctrl+/)",
         "togglePalette": "Toggle node palette (Ctrl+B)",
         "toggleSidebar": "Toggle sidebar (Ctrl+J)",

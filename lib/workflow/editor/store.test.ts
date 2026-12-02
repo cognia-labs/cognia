@@ -2091,3 +2091,75 @@ describe("lock keeps React Flow's draggable in step", () => {
     expect(node.data.label).toBe("renamed")
   })
 })
+
+describe("undo/redo dirty tracking (ADV-07) and undoable version restore (ADV-13)", () => {
+  function sampleDraft(): VisualWorkflow {
+    return {
+      id: "wf_undo_dirty",
+      schemaVersion: 2,
+      name: "Initial Title",
+      createdAt: 1,
+      updatedAt: 1,
+      nodes: [
+        {
+          id: "n1",
+          type: "trigger.manual",
+          typeVersion: 1,
+          position: { x: 0, y: 0 },
+          data: { label: "Start", params: {} },
+        },
+      ],
+      edges: [],
+      settings: {
+        errorPolicy: "stop",
+        timeoutMs: 60_000,
+        concurrency: 1,
+        retryDefaults: { attempts: 1, backoff: "fixed", baseMs: 0 },
+      },
+    }
+  }
+
+  it("marks dirty=true on undo after save, preserves saved updatedAt, and clears dirty on redo back to saved state", () => {
+    const store = createEditorStore(sampleDraft())
+    const initialCount = store.getState().nodes.length
+    store.getState().setName("Saved Title")
+    expect(store.getState().dirty).toBe(true)
+
+    const savedSnapshot = { ...store.getState().toWorkflow(), updatedAt: 5_000 }
+    store.getState().markSaved(savedSnapshot, { revision: store.getState().editRevision })
+    expect(store.getState().dirty).toBe(false)
+    expect(store.getState().baseWorkflow.updatedAt).toBe(5_000)
+
+    // Undo after save: canvas changes -> MUST mark dirty=true without rewinding updatedAt.
+    store.temporal.getState().undo()
+    expect(store.getState().baseWorkflow.name).not.toBe("Saved Title")
+    expect(store.getState().dirty).toBe(true)
+    expect(store.getState().baseWorkflow.updatedAt).toBe(5_000)
+    expect(store.getState().nodes).toHaveLength(initialCount)
+
+    // Redo back to the exact saved state -> dirty returns to false.
+    store.temporal.getState().redo()
+    expect(store.getState().baseWorkflow.name).toBe("Saved Title")
+    expect(store.getState().dirty).toBe(false)
+    expect(store.getState().baseWorkflow.updatedAt).toBe(5_000)
+  })
+
+  it("applyRestoredDraft keeps the prior draft on the undo stack so Ctrl+Z recovers it (ADV-13)", () => {
+    const initial = sampleDraft()
+    const store = createEditorStore(initial)
+    store.getState().setName("Unsaved work")
+    expect(store.getState().dirty).toBe(true)
+
+    const historical = { ...initial, name: "Version 1", updatedAt: 9_000 }
+    store.getState().applyRestoredDraft(historical)
+    expect(store.getState().baseWorkflow.name).toBe("Version 1")
+    expect(store.getState().dirty).toBe(false)
+    expect(store.temporal.getState().pastStates.length).toBeGreaterThan(0)
+
+    // Undo recovers the pre-restore unsaved draft and marks dirty so it can be saved.
+    store.temporal.getState().undo()
+    expect(store.getState().baseWorkflow.name).toBe("Unsaved work")
+    expect(store.getState().dirty).toBe(true)
+    expect(store.getState().baseWorkflow.updatedAt).toBe(9_000)
+  })
+})

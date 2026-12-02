@@ -32941,6 +32941,7 @@
         "run": "运行",
         "runHistory": "运行历史",
         "save": "保存",
+        "saveConflict": "该工作流已在其他位置被保存，请重新加载最新版本。",
         "saveFailed": "保存失败。",
         "saved": "已保存。",
         "savedBadge": "已保存",
@@ -69549,6 +69550,13 @@
         "releaseNotes": "发布说明",
         "releaseNotesPlaceholder": "说明行为变化和评审证据",
         "republish": "重新发布",
+        "restoreConfirm": {
+          "cancel": "取消",
+          "confirm": "恢复此版本",
+          "description": "将当前草稿替换为 {version}？生产部署指针不会变化，恢复后仍可通过撤销回到原草稿。",
+          "dirtyDescription": "当前草稿存在未保存的编辑。恢复 {version} 会替换编辑器与已保存草稿内容（可通过撤销回到恢复前草稿），生产部署指针不会变化。",
+          "title": "恢复历史版本到草稿？"
+        },
         "restoreDraft": "恢复到草稿",
         "rollback": "回滚",
         "title": "发布",
@@ -69695,13 +69703,19 @@
       "importFailed": "导入工作流 JSON 失败",
       "imported": "已导入工作流",
       "layoutUnavailable": "当前环境不支持自动布局",
+      "openRun": "查看运行",
       "publicationInvalidated": "工作流已保存，但因可调用接口发生变化而自动下架。请重新发布以开放新契约。",
+      "reloadLatest": "重新加载最新版",
+      "runCancelled": "工作流运行已取消",
       "runFailed": "运行失败",
+      "runInProgress": "工作流正在运行",
       "running": "运行中…",
+      "saveConflict": "该工作流已在其他编辑器中被保存。请先重新加载最新版本，避免覆盖他人改动。",
       "saveFailed": "保存工作流失败",
       "savedOk": "工作流已保存",
       "startFailed": "启动运行失败",
-      "triggerRegistrationFailed": "工作流已保存，但触发器注册失败。启动时将重新尝试注册。"
+      "triggerRegistrationFailed": "工作流已保存，但触发器注册失败。启动时将重新尝试注册。",
+      "waitingForHuman": "正在等待审批或人工输入"
     },
     "capabilities": {
       "names": {
@@ -69756,6 +69770,7 @@
       "moveTo": "移动到…",
       "node": "{count, plural, other {# 个节点}}",
       "open": "打开",
+      "openRun": "查看运行",
       "pin": "收藏",
       "pinned": "已收藏",
       "playbook": "流程",
@@ -69775,11 +69790,16 @@
         "description": "立即运行该工作流。可选择以 JSON 形式传入触发输入。",
         "invalidJson": "载荷必须是合法的 JSON。",
         "missing": "该工作流已不存在。",
+        "modeDraft": "尚未发布——将在本机运行已保存的草稿。",
+        "modePublished": "将按已配置的主机策略运行已发布的生产版本（{version}）。",
         "payloadLabel": "触发载荷（可选）",
         "payloadPlaceholder": "'{ \"key\": \"value\" }'",
         "runButton": "运行工作流",
+        "runDraftButton": "运行草稿",
+        "runPublishedButton": "运行已发布版本",
         "title": "运行「{name}」"
       },
+      "runHandedOff": "运行已移交到主机（{target}）",
       "runStarted": "工作流运行已开始",
       "saveAsTemplate": "另存为模板",
       "saveAsTemplateFailed": "另存为模板失败",
@@ -73986,7 +74006,8 @@
         "button": "导入",
         "empty": "未找到有效的工作流",
         "failed": "{count} 个文件导入失败",
-        "success": "已导入 {count} 个工作流"
+        "success": "已导入 {count} 个工作流",
+        "unresolvedReferences": "有 {count} 个外部子工作流引用在当前账户中未找到。"
       },
       "move": {
         "cancel": "取消",
@@ -76376,6 +76397,13 @@
           "parent": "父运行",
           "retryOf": "原始运行"
         },
+        "logStatus": {
+          "loadMore": "加载更多事件",
+          "offlineSnapshot": "当前显示本地缓存快照——桌面端不可达，步骤日志可能不完整。",
+          "partialLoading": "正在从主机分页加载步骤日志…现在导出将只包含部分日志。",
+          "truncated": "当前显示前 {shown} / {total} 条步骤事件。",
+          "truncatedHost": "当前显示前 {shown} 条步骤事件，主机上仍有更多日志。"
+        },
         "notFound": {
           "description": "该运行可能已被删除，或链接不正确。",
           "title": "未找到运行记录"
@@ -76439,6 +76467,8 @@
         "title": "跨主机移交"
       },
       "list": {
+        "activeRunDeleteBlocked": "请先取消或等待活动运行结束后再删除。",
+        "activeRunsKept": "运行历史已更新（已保留 {count} 条活动运行）",
         "backToEditor": "返回编辑器",
         "bulk": {
           "clear": "清除选择",
@@ -76702,7 +76732,7 @@
       "revertConfirmDescription": "放弃所有未保存的更改并恢复到该工作流上次保存的版本？此操作无法撤销。",
       "revertConfirmTitle": "还原未保存的更改？",
       "reverted": "已还原到上次保存的版本",
-      "run": "运行",
+      "run": "试跑草稿",
       "save": "保存",
       "saved": "已保存",
       "saving": "保存中…",
@@ -76715,6 +76745,7 @@
         "importJson": "导入 JSON",
         "more": "更多",
         "redo": "重做（Ctrl+Shift+Z）",
+        "runDraft": "在本地试跑当前草稿（使用已固定的测试数据）",
         "shortcuts": "键盘快捷键（Ctrl+/）",
         "togglePalette": "切换节点面板（Ctrl+B）",
         "toggleSidebar": "切换侧栏（Ctrl+J）",

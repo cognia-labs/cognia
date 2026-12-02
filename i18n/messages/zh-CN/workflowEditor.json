@@ -193,6 +193,13 @@
       "releaseNotes": "发布说明",
       "releaseNotesPlaceholder": "说明行为变化和评审证据",
       "republish": "重新发布",
+      "restoreConfirm": {
+        "cancel": "取消",
+        "confirm": "恢复此版本",
+        "description": "将当前草稿替换为 {version}？生产部署指针不会变化，恢复后仍可通过撤销回到原草稿。",
+        "dirtyDescription": "当前草稿存在未保存的编辑。恢复 {version} 会替换编辑器与已保存草稿内容（可通过撤销回到恢复前草稿），生产部署指针不会变化。",
+        "title": "恢复历史版本到草稿？"
+      },
       "restoreDraft": "恢复到草稿",
       "rollback": "回滚",
       "title": "发布",

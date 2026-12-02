@@ -54,7 +54,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { cn } from "@/lib/utils"
-import { autoLayout, applyAutoLayoutPositions } from "@/lib/workflow/editor/auto-layout"
+import { WorkflowSaveConflictError } from "@/lib/db/workflows"
+import { runAutoLayoutForStore } from "@/lib/workflow/editor/auto-layout"
 import { persistEditorWorkflow } from "@/lib/workflow/editor/persist-workflow"
 import type { MobileCanvasMode } from "./mobile-canvas"
 import { downloadWorkflowJson, parseWorkflowImport } from "@/lib/workflow/editor/workflow-json"
@@ -151,7 +152,11 @@ export function MobileEditorTopbar({
         toast.success(hostWrite ? t("savedQueuedForHost") : t("saved"))
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : t("saveFailed"))
+      if (err instanceof WorkflowSaveConflictError) {
+        toast.error(t("saveConflict"))
+      } else {
+        toast.error(err instanceof Error ? err.message : t("saveFailed"))
+      }
     } finally {
       setSaving(false)
     }
@@ -169,14 +174,14 @@ export function MobileEditorTopbar({
   )
 
   const handleAutoLayout = useCallback(async () => {
-    const { nodes, edges } = store.getState()
-    const positions = await autoLayout(nodes, edges)
-    if (Object.keys(positions).length === 0) {
+    const outcome = await runAutoLayoutForStore(store)
+    if (outcome === "unavailable") {
       toast.error(t("autoLayoutFailed"))
       return
     }
-    store.getState().setNodes(applyAutoLayoutPositions(store.getState().nodes, positions))
-    requestAnimationFrame(() => reactFlowInstance?.fitView({ duration: 240, padding: 0.2 }))
+    if (outcome === "applied") {
+      requestAnimationFrame(() => reactFlowInstance?.fitView({ duration: 240, padding: 0.2 }))
+    }
   }, [store, reactFlowInstance, t])
 
   const handleExport = useCallback(() => {
@@ -195,11 +200,16 @@ export function MobileEditorTopbar({
         try {
           const text = typeof reader.result === "string" ? reader.result : ""
           const parsed = parseWorkflowImport(text)
+          const current = store.getState()
           store.getState().loadWorkflow(
             {
-              ...store.getState().toWorkflow(),
+              ...current.toWorkflow(),
               ...parsed,
-              id: store.getState().baseWorkflow.id,
+              id: current.baseWorkflow.id,
+              createdAt: current.baseWorkflow.createdAt,
+              updatedAt: current.baseWorkflow.updatedAt,
+              published: current.baseWorkflow.published,
+              interface: current.baseWorkflow.interface,
             } as VisualWorkflow,
             { dirty: true }
           )

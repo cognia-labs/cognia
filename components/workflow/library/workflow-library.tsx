@@ -19,6 +19,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton"
 import { FeaturePageHeader } from "@/components/feature-shell/feature-page-header"
 import { BootReplayPausedNotice } from "@/components/feature-shell/boot-replay-paused-notice"
+import { getDb } from "@/lib/db/schema"
 import { listChildFolders, getFolderPath } from "@/lib/db/workflow-folders"
 import {
   getLastRunStatuses,
@@ -26,8 +27,12 @@ import {
   getRunCounts,
   listWorkflowsInFolder,
   moveWorkflowsToFolder,
+  newWorkflowId,
 } from "@/lib/db/workflows"
-import { parseWorkflowsImport } from "@/lib/workflow/editor/workflow-json"
+import {
+  parseWorkflowsImport,
+  prepareImportedWorkflowsForCreation,
+} from "@/lib/workflow/editor/workflow-json"
 import { createAuthoredWorkflow } from "@/lib/workflow/remote/host-writes"
 import { ROOT_FOLDER_ID } from "@/types/workflow/folder"
 import {
@@ -158,30 +163,48 @@ export function WorkflowLibrary() {
   )
 
   // Import one or more workflow JSON files (single workflow or a `{ workflows }`
-  // bundle) into the current folder. Each valid workflow becomes a fresh row.
+  // bundle) into the current folder. In-bundle parent→child workflow references
+  // are remapped to the freshly allocated ids so imported workflows never point
+  // at stale or source-account workflow ids (ADV-09).
   const handleImportFiles = async (files: FileList) => {
     let imported = 0
     let failed = 0
+    const allParsed: ReturnType<typeof parseWorkflowsImport> = []
     for (const file of Array.from(files)) {
       try {
         const text = await readFileText(file)
-        const parsed = parseWorkflowsImport(text)
-        for (const wf of parsed) {
-          await createAuthoredWorkflow({
-            ...wf,
-            name: wf.name ?? "Imported workflow",
+        allParsed.push(...parseWorkflowsImport(text))
+      } catch {
+        failed += 1
+      }
+    }
+    const plan = prepareImportedWorkflowsForCreation(allParsed, newWorkflowId)
+    for (const entry of plan.entries) {
+      try {
+        await createAuthoredWorkflow(
+          {
+            ...entry.draft,
+            name: entry.draft.name ?? "Imported workflow",
             folderId: currentFolderId,
             // A publication belongs to the exported workflow id/tool name.
             // Import the callable interface, then require an explicit publish
             // for the fresh row to avoid two definitions claiming one tool.
-          })
-          imported += 1
-        }
+          },
+          { id: entry.id }
+        )
+        imported += 1
       } catch {
         failed += 1
       }
     }
     if (imported > 0) toast.success(t("import.success", { count: imported }))
+    if (plan.externalReferences.length > 0 && imported > 0) {
+      const existing = await getDb().workflows.bulkGet(plan.externalReferences)
+      const missingCount = existing.filter((row) => !row).length
+      if (missingCount > 0) {
+        toast.warning(t("import.unresolvedReferences", { count: missingCount }))
+      }
+    }
     if (failed > 0) toast.error(t("import.failed", { count: failed }))
     if (imported === 0 && failed === 0) toast.message(t("import.empty"))
   }

@@ -6,6 +6,7 @@ import {
   downloadWorkflowsBundle,
   parseWorkflowImport,
   parseWorkflowsImport,
+  prepareImportedWorkflowsForCreation,
 } from "./workflow-json"
 import type { VisualWorkflow } from "@/types/workflow/visual"
 
@@ -150,6 +151,81 @@ describe("workflow-json", () => {
       expect(revokeObjectURL).toHaveBeenCalledWith("blob:x")
       expect(downloadName).toBe("My_Flow_.json")
       spy.mockRestore()
+    })
+  })
+
+  describe("prepareImportedWorkflowsForCreation (ADV-09)", () => {
+    it("remaps in-bundle parent→child workflow references to fresh ids and orders children first", () => {
+      let counter = 0
+      const allocate = () => `wf_new_${++counter}`
+      const parent: Partial<VisualWorkflow> = {
+        id: "wf_old_parent",
+        name: "Parent",
+        nodes: [
+          {
+            id: "sub",
+            type: "flow.subworkflow",
+            typeVersion: 1,
+            position: { x: 0, y: 0 },
+            data: { label: "Sub", params: { workflowId: "wf_old_child" } },
+          },
+          {
+            id: "ens",
+            type: "ai.ensemble",
+            typeVersion: 1,
+            position: { x: 100, y: 0 },
+            data: {
+              label: "Ensemble",
+              params: { target: { kind: "subworkflow", workflowId: "wf_old_child" } },
+            },
+          },
+          {
+            id: "trig",
+            type: "trigger.workflow.completed",
+            typeVersion: 1,
+            position: { x: 200, y: 0 },
+            data: { label: "On done", params: { workflowId: "wf_old_child" } },
+          },
+          {
+            id: "ext",
+            type: "flow.subworkflow",
+            typeVersion: 1,
+            position: { x: 300, y: 0 },
+            data: { label: "External", params: { workflowId: "wf_external_only" } },
+          },
+        ],
+        edges: [],
+      }
+      const child: Partial<VisualWorkflow> = {
+        id: "wf_old_child",
+        name: "Child",
+        nodes: [],
+        edges: [],
+      }
+
+      const plan = prepareImportedWorkflowsForCreation([parent, child], allocate)
+
+      // Child is ordered before parent.
+      expect(plan.entries.map((e) => e.draft.name)).toEqual(["Child", "Parent"])
+      const childEntry = plan.entries[0]!
+      const parentEntry = plan.entries[1]!
+      expect(childEntry.id).not.toBe("wf_old_child")
+      expect(parentEntry.id).not.toBe("wf_old_parent")
+
+      // All three in-bundle references point to the new child id, never wf_old_child.
+      const subNode = parentEntry.draft.nodes!.find((n) => n.id === "sub")!
+      const ensNode = parentEntry.draft.nodes!.find((n) => n.id === "ens")!
+      const trigNode = parentEntry.draft.nodes!.find((n) => n.id === "trig")!
+      expect((subNode.data.params as Record<string, unknown>).workflowId).toBe(childEntry.id)
+      expect(
+        ((ensNode.data.params as Record<string, unknown>).target as Record<string, unknown>)
+          .workflowId
+      ).toBe(childEntry.id)
+      expect((trigNode.data.params as Record<string, unknown>).workflowId).toBe(childEntry.id)
+
+      // Out-of-bundle reference is left intact and surfaced in externalReferences.
+      expect(plan.remappedReferences).toBe(3)
+      expect(plan.externalReferences).toEqual(["wf_external_only"])
     })
   })
 })

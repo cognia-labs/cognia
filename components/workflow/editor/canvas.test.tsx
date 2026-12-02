@@ -319,7 +319,7 @@ describe("WorkflowEditorCanvas", () => {
 
   it("marks imported JSON dirty and persists it under the current workflow id", async () => {
     const wf = await createWorkflow({ name: "Current" })
-    const sample: VisualWorkflow = { ...buildSample(), id: wf.id }
+    const sample: VisualWorkflow = { ...buildSample(), id: wf.id, updatedAt: wf.updatedAt }
     renderWithProviders(<WorkflowEditorCanvas workflow={sample} />)
     const imported = {
       name: "Imported graph",
@@ -580,6 +580,7 @@ describe("WorkflowEditorCanvas — run gate", () => {
     const sample: VisualWorkflow = {
       ...buildSample(),
       id: wf.id,
+      updatedAt: wf.updatedAt,
       nodes: [
         buildSample().nodes[0],
         {
@@ -614,12 +615,18 @@ describe("WorkflowEditorCanvas — save toast", () => {
       jest.mocked(toast.error).mockClear()
       const { getEditorStore } = await import("@/lib/workflow/editor/store-registry")
       const wf = await createWorkflow({ name: "Autosave registration" })
-      const sample = { ...buildSample(), id: wf.id, nodes: [buildSample().nodes[0]], edges: [] }
+      const sample = {
+        ...buildSample(),
+        id: wf.id,
+        updatedAt: wf.updatedAt,
+        nodes: [buildSample().nodes[0]],
+        edges: [],
+      }
       renderWithProviders(<WorkflowEditorCanvas workflow={sample} />)
       const store = getEditorStore(wf.id)!
       act(() => store.getState().setName("Saved autosave registration"))
       jest.mocked(unsyncWorkflowTriggers).mockRejectedValueOnce(new Error("native unavailable"))
-      if (mode === "run") fireEvent.click(screen.getByRole("button", { name: "Run" }))
+      if (mode === "run") fireEvent.click(screen.getByRole("button", { name: "Test draft" }))
       else act(() => store.getState().requestRunSingleStep(sample.nodes[0].id))
       await waitFor(() =>
         expect(toast.error).toHaveBeenCalledWith(canvasToastMessages.triggerRegistrationFailed)
@@ -632,7 +639,7 @@ describe("WorkflowEditorCanvas — save toast", () => {
 
   it("shows a localized registration error while preserving the successful save", async () => {
     const wf = await createWorkflow({ name: "registration toast" })
-    const sample = { ...buildSample(), id: wf.id }
+    const sample = { ...buildSample(), id: wf.id, updatedAt: wf.updatedAt }
     renderWithProviders(<WorkflowEditorCanvas workflow={sample} />)
     const { getEditorStore } = await import("@/lib/workflow/editor/store-registry")
     act(() => getEditorStore(wf.id)!.getState().setName("Edited registration toast"))
@@ -649,7 +656,7 @@ describe("WorkflowEditorCanvas — save toast", () => {
     const { getEditorStore } = await import("@/lib/workflow/editor/store-registry")
     const wf = await createWorkflow({ name: "toast clean" })
     // n_b (ai.prompt) starts with no userPrompt → one param issue.
-    const sample: VisualWorkflow = { ...buildSample(), id: wf.id }
+    const sample: VisualWorkflow = { ...buildSample(), id: wf.id, updatedAt: wf.updatedAt }
     renderWithProviders(<WorkflowEditorCanvas workflow={sample} />)
     const store = getEditorStore(wf.id)!
     act(() => {
@@ -675,6 +682,7 @@ describe("WorkflowEditorCanvas — save toast", () => {
     const sample: VisualWorkflow = {
       ...buildSample(),
       id: wf.id,
+      updatedAt: wf.updatedAt,
       nodes: [
         buildSample().nodes[0],
         {
@@ -703,6 +711,33 @@ describe("WorkflowEditorCanvas — save toast", () => {
     )
     expect(toast.success).not.toHaveBeenCalled()
     expect(store.getState().validationByStepId.n_b?.hasErrors).toBe(true)
+  })
+
+  it("refuses to overwrite a newer saved revision and offers reload on save conflict (ADV-06)", async () => {
+    jest.mocked(toast.error).mockClear()
+    const { getEditorStore } = await import("@/lib/workflow/editor/store-registry")
+    const wf = await createWorkflow({ name: "Original" })
+    const sample: VisualWorkflow = { ...buildSample(), id: wf.id, updatedAt: wf.updatedAt }
+    renderWithProviders(<WorkflowEditorCanvas workflow={sample} />)
+    const store = getEditorStore(wf.id)!
+
+    // Another tab saves a newer revision first.
+    await getDb().workflows.update(wf.id, { name: "Saved by Tab A", updatedAt: wf.updatedAt + 50 })
+
+    // This stale editor attempts to save its local change.
+    act(() => store.getState().setName("Stale Tab B"))
+    fireEvent.click(screen.getByTestId("workflow-save"))
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        canvasToastMessages.saveConflict,
+        expect.objectContaining({
+          action: expect.objectContaining({ label: canvasToastMessages.reloadLatest }),
+        })
+      )
+    )
+    expect((await getWorkflow(wf.id))?.name).toBe("Saved by Tab A")
+    expect(store.getState().dirty).toBe(true)
   })
 })
 

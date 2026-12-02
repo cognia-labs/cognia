@@ -87,7 +87,8 @@
     "button": "导入",
     "empty": "未找到有效的工作流",
     "failed": "{count} 个文件导入失败",
-    "success": "已导入 {count} 个工作流"
+    "success": "已导入 {count} 个工作流",
+    "unresolvedReferences": "有 {count} 个外部子工作流引用在当前账户中未找到。"
   },
   "move": {
     "cancel": "取消",

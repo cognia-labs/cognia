@@ -7,11 +7,17 @@
   "importFailed": "Failed to import workflow JSON",
   "imported": "Workflow imported",
   "layoutUnavailable": "Auto-layout unavailable",
+  "openRun": "Open run",
   "publicationInvalidated": "Workflow saved and unpublished because its callable interface changed. Publish it again to expose the new contract.",
+  "reloadLatest": "Reload latest",
+  "runCancelled": "Workflow run cancelled",
   "runFailed": "Run failed",
+  "runInProgress": "Workflow run is in progress",
   "running": "Running…",
+  "saveConflict": "This workflow was saved in another editor. Reload the latest version to avoid overwriting changes.",
   "saveFailed": "Failed to save workflow",
   "savedOk": "Workflow saved",
   "startFailed": "Failed to start run",
-  "triggerRegistrationFailed": "Workflow saved, but trigger registration failed. It will be retried at startup."
+  "triggerRegistrationFailed": "Workflow saved, but trigger registration failed. It will be retried at startup.",
+  "waitingForHuman": "Waiting for approval or input"
 }

@@ -7,11 +7,17 @@
   "importFailed": "导入工作流 JSON 失败",
   "imported": "已导入工作流",
   "layoutUnavailable": "当前环境不支持自动布局",
+  "openRun": "查看运行",
   "publicationInvalidated": "工作流已保存，但因可调用接口发生变化而自动下架。请重新发布以开放新契约。",
+  "reloadLatest": "重新加载最新版",
+  "runCancelled": "工作流运行已取消",
   "runFailed": "运行失败",
+  "runInProgress": "工作流正在运行",
   "running": "运行中…",
+  "saveConflict": "该工作流已在其他编辑器中被保存。请先重新加载最新版本，避免覆盖他人改动。",
   "saveFailed": "保存工作流失败",
   "savedOk": "工作流已保存",
   "startFailed": "启动运行失败",
-  "triggerRegistrationFailed": "工作流已保存，但触发器注册失败。启动时将重新尝试注册。"
+  "triggerRegistrationFailed": "工作流已保存，但触发器注册失败。启动时将重新尝试注册。",
+  "waitingForHuman": "正在等待审批或人工输入"
 }

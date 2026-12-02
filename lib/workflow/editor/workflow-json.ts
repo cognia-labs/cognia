@@ -126,3 +126,148 @@ export function downloadWorkflowsBundle(workflows: VisualWorkflow[]): void {
   document.body.removeChild(a)
   URL.revokeObjectURL(url)
 }
+
+export interface PreparedImportedWorkflow {
+  /** Fresh workflow id allocated for this imported record. */
+  id: string
+  /** Original workflow id from the import JSON, if present. */
+  sourceId?: string
+  /** Sanitized workflow draft with in-bundle references rewritten to fresh ids. */
+  draft: Partial<VisualWorkflow>
+}
+
+export interface PreparedWorkflowImportPlan {
+  /** Ordered child-before-parent when acyclic so referenced children exist first. */
+  entries: PreparedImportedWorkflow[]
+  /** Number of node workflow references rewritten to freshly allocated bundle ids. */
+  remappedReferences: number
+  /** Distinct workflow ids referenced by nodes that were NOT part of the imported batch. */
+  externalReferences: string[]
+}
+
+function defaultAllocateImportWorkflowId(): string {
+  return "wf_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8)
+}
+
+/**
+ * Prepare a batch of parsed imported workflows for persistence (ADV-09):
+ *   1. Allocate fresh workflow ids for every entry and map `oldId → newId`.
+ *   2. Rewrite in-bundle references (`flow.subworkflow`, `ai.ensemble`
+ *      subworkflow target, and `trigger.workflow.completed`) to the fresh ids.
+ *   3. Strip stale `published` envelopes so fresh copies require explicit publish.
+ *   4. Order children before parents (cycle-safe) and report unresolved
+ *      external workflow references so the caller can warn the user.
+ */
+export function prepareImportedWorkflowsForCreation(
+  workflows: ReadonlyArray<Partial<VisualWorkflow>>,
+  allocateId: () => string = defaultAllocateImportWorkflowId
+): PreparedWorkflowImportPlan {
+  const idMap = new Map<string, string>()
+  const allocated: Array<{ id: string; sourceId?: string; raw: Partial<VisualWorkflow> }> = []
+  const usedIds = new Set<string>()
+  for (const wf of workflows) {
+    let nextId = allocateId()
+    while (usedIds.has(nextId)) nextId = allocateId()
+    usedIds.add(nextId)
+    const sourceId = typeof wf.id === "string" && wf.id.trim().length > 0 ? wf.id.trim() : undefined
+    if (sourceId && !idMap.has(sourceId)) idMap.set(sourceId, nextId)
+    allocated.push({ id: nextId, sourceId, raw: wf })
+  }
+
+  let remappedReferences = 0
+  const externalRefSet = new Set<string>()
+  const depsByEntryId = new Map<string, Set<string>>()
+
+  const rewriteRef = (
+    ownerId: string,
+    rawTarget: unknown
+  ): { next: string; changed: boolean } | undefined => {
+    if (typeof rawTarget !== "string") return undefined
+    const trimmed = rawTarget.trim()
+    if (!trimmed) return undefined
+    const mapped = idMap.get(trimmed)
+    if (mapped) {
+      remappedReferences += 1
+      if (mapped !== ownerId) {
+        let deps = depsByEntryId.get(ownerId)
+        if (!deps) {
+          deps = new Set()
+          depsByEntryId.set(ownerId, deps)
+        }
+        deps.add(mapped)
+      }
+      return { next: mapped, changed: mapped !== rawTarget }
+    }
+    externalRefSet.add(trimmed)
+    return undefined
+  }
+
+  const byId = new Map<string, PreparedImportedWorkflow>()
+  for (const item of allocated) {
+    const cloned = structuredClone(item.raw)
+    delete cloned.id
+    delete cloned.published
+    if (Array.isArray(cloned.nodes)) {
+      cloned.nodes = cloned.nodes.map((node) => {
+        const params = (node.data?.params ?? {}) as Record<string, unknown>
+        if (node.type === "flow.subworkflow" || node.type === "trigger.workflow.completed") {
+          const rewritten = rewriteRef(item.id, params.workflowId)
+          if (rewritten?.changed) {
+            return {
+              ...node,
+              data: { ...node.data, params: { ...params, workflowId: rewritten.next } },
+            }
+          }
+          return node
+        }
+        if (node.type === "ai.ensemble") {
+          const target =
+            params.target && typeof params.target === "object"
+              ? (params.target as Record<string, unknown>)
+              : undefined
+          if (target?.kind === "subworkflow") {
+            const rewritten = rewriteRef(item.id, target.workflowId)
+            if (rewritten?.changed) {
+              return {
+                ...node,
+                data: {
+                  ...node.data,
+                  params: { ...params, target: { ...target, workflowId: rewritten.next } },
+                },
+              }
+            }
+          }
+        }
+        return node
+      })
+    }
+    byId.set(item.id, {
+      id: item.id,
+      ...(item.sourceId ? { sourceId: item.sourceId } : {}),
+      draft: cloned,
+    })
+  }
+
+  // Order dependencies (children) before dependents (parents) when acyclic.
+  const ordered: PreparedImportedWorkflow[] = []
+  const visited = new Set<string>()
+  const visiting = new Set<string>()
+  const visit = (id: string) => {
+    if (visited.has(id) || visiting.has(id)) return
+    visiting.add(id)
+    for (const dep of depsByEntryId.get(id) ?? []) {
+      visit(dep)
+    }
+    visiting.delete(id)
+    visited.add(id)
+    const entry = byId.get(id)
+    if (entry) ordered.push(entry)
+  }
+  for (const item of allocated) visit(item.id)
+
+  return {
+    entries: ordered,
+    remappedReferences,
+    externalReferences: [...externalRefSet],
+  }
+}

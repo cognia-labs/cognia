@@ -136,4 +136,53 @@ describe("workflow version workbench", () => {
     await expect(deleteWorkflowVersion(child.id, childFirst.versionId)).resolves.toBeUndefined()
     expect(await getDb().workflowVersions.get(childFirst.versionId)).toBeUndefined()
   })
+
+  it("refuses to delete a sub-workflow version still pinned by another workflow's production App release (ADV-04)", async () => {
+    const child = await createWorkflow({ name: "Child", nodes: [], edges: [] })
+    const childV1 = await publishWorkflow(child.id, 10)
+    await updateWorkflow(child.id, { name: "Child v2" })
+    await publishWorkflow(child.id, 20)
+
+    const parent = await createWorkflow({ name: "Parent", nodes: [], edges: [] })
+    const parentV1 = await publishWorkflow(parent.id, 30)
+    await getDb().workflowAppReleases.put({
+      id: "parent_release_1",
+      appId: "parent_app_1",
+      accountId: "local_acct_a",
+      workflowId: parent.id,
+      appKind: "workflow",
+      sequence: 1,
+      appDraftRevision: 1,
+      versionId: parentV1.versionId,
+      versionDigest: "wfv1:parent",
+      deploymentId: parentV1.deploymentId,
+      deploymentRevision: 1,
+      workflowInterface: {},
+      dependencyLock: {
+        workflows: {
+          sub_step: {
+            workflowId: child.id,
+            versionId: childV1.versionId,
+            deploymentId: childV1.deploymentId,
+            deploymentRevision: 1,
+          },
+        },
+        indexes: {},
+      },
+      snapshot: {
+        ...defaultWorkflowAppDraft("workflow"),
+        localized: { en: { title: "Parent App" }, "zh-CN": { title: "父应用" } },
+      },
+      createdAt: 30,
+    })
+
+    const details = await getWorkflowVersionDetails(child.id, childV1.versionId)
+    expect(details.deletable).toBe(false)
+    expect(details.references.dependencyLocks).toBe(1)
+    expect(details.deleteBlockers).toContain("dependency lock")
+    await expect(deleteWorkflowVersion(child.id, childV1.versionId)).rejects.toThrow(
+      /dependency lock/
+    )
+    expect(await getDb().workflowVersions.get(childV1.versionId)).toBeDefined()
+  })
 })

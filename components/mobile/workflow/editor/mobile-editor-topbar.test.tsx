@@ -46,10 +46,17 @@ jest.mock("@/lib/workflow/editor/workflow-json", () => ({
   parseWorkflowImport: (t: string) => JSON.parse(t),
 }))
 
-jest.mock("@/lib/workflow/editor/auto-layout", () => ({
-  autoLayout: jest.fn(async () => ({})),
-  applyAutoLayoutPositions: (nodes: unknown) => nodes,
-}))
+const autoLayoutMock = jest.fn(async () => ({}))
+jest.mock("@/lib/workflow/editor/auto-layout", () => {
+  const actual = jest.requireActual("@/lib/workflow/editor/auto-layout")
+  return {
+    ...actual,
+    autoLayout: (...args: unknown[]) => autoLayoutMock(...(args as [])),
+    runAutoLayoutForStore: jest.fn((store, options) =>
+      actual.runAutoLayoutForStore(store, options, autoLayoutMock)
+    ),
+  }
+})
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, vars?: Record<string, unknown>) =>

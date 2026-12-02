@@ -118,10 +118,39 @@ describe("WorkflowRunDialog", () => {
     await waitFor(() =>
       expect(dispatchTrigger).toHaveBeenCalledWith(
         expect.objectContaining({ workflowId: "wf-1", kind: "trigger.manual" }),
-        { triggeredBy: { source: "desktop" } }
+        expect.objectContaining({
+          triggeredBy: { source: "desktop" },
+          onAdmitted: expect.any(Function),
+        })
       )
     )
+    expect(screen.getByTestId("workflow-run-mode-banner")).toHaveTextContent(
+      "runDialog.modePublished"
+    )
+    expect(screen.getByTestId("workflow-run-submit")).toHaveTextContent(
+      "runDialog.runPublishedButton"
+    )
     expect(runWorkflow).not.toHaveBeenCalled()
+  })
+
+  it("surfaces handoff target and run link distinctly when admission reports a receipt (R02-05)", async () => {
+    const published = {
+      ...workflow,
+      published: { deploymentId: "deployment-1", versionId: "version-1" },
+    } as WorkflowRow
+    loadFreshWorkflow.mockImplementation(async () => ({
+      status: "ready",
+      workflow: published,
+      dormant: [],
+    }))
+    dispatchTrigger.mockImplementationOnce(async (_event, opts) => {
+      opts?.onAdmitted?.({ kind: "handoff", dispatchId: "d1", targetRef: "studio-mac" })
+    })
+    render(<WorkflowRunDialog workflow={published} open onOpenChange={() => {}} />)
+    fireEvent.click(screen.getByTestId("workflow-run-submit"))
+    await waitFor(() =>
+      expect(toastSuccess).toHaveBeenCalledWith('runHandedOff:{"target":"studio-mac"}')
+    )
   })
 
   it("runs the graph a playbook compiles to now, not the stale library row", async () => {

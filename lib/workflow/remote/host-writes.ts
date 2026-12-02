@@ -22,7 +22,7 @@
 import { getDb } from "@/lib/db/schema"
 import { enqueueOnChannel } from "@/lib/db/mobile-outbound-queue"
 import type { MobileOutboundJobRow, MobileOutboundStatus } from "@/lib/db/mobile-outbound-types"
-import { createWorkflow, type WorkflowDraft } from "@/lib/db/workflows"
+import { createWorkflow, type CreateWorkflowOptions, type WorkflowDraft } from "@/lib/db/workflows"
 import { getActiveRuntimeTargetContext } from "@/lib/runtime/runtime-target-context"
 import type { VisualWorkflow, WorkflowRow } from "@/types/workflow/visual"
 
@@ -120,8 +120,11 @@ export async function queueWorkflowCreateOnHost(
  * Host. If the queue will not take it, the mirror row is removed again: a
  * workflow the Host never hears of would accept saves that all fail.
  */
-export async function createAuthoredWorkflow(draft: WorkflowDraft): Promise<WorkflowRow> {
-  const row = await createWorkflow(draft)
+export async function createAuthoredWorkflow(
+  draft: WorkflowDraft,
+  options?: CreateWorkflowOptions
+): Promise<WorkflowRow> {
+  const row = await createWorkflow(draft, options)
   if (workflowWriteAuthority() !== "host") return row
   try {
     await queueWorkflowCreateOnHost(row, row.name)

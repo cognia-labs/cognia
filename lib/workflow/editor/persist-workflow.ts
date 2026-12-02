@@ -46,14 +46,25 @@ export interface PersistEditorWorkflowResult {
   hostWrite: boolean
 }
 
+export interface PersistEditorWorkflowOptions {
+  /** Skip optimistic concurrency check and overwrite the persisted row. */
+  force?: boolean
+}
+
 export async function persistEditorWorkflow(
-  store: EditorStore
+  store: EditorStore,
+  options: PersistEditorWorkflowOptions = {}
 ): Promise<PersistEditorWorkflowResult> {
   // Fold any keystroke still inside the Inspector's revalidation window into
   // the live cache before snapshotting, so badges and the toast converge.
   store.getState().flushPendingRevalidation()
-  const revision = store.getState().editRevision
-  const wf = store.getState().toWorkflow()
+  const state = store.getState()
+  const revision = state.editRevision
+  const expectedUpdatedAt = options.force
+    ? undefined
+    : (state.savedAt ??
+      (state.baseWorkflow.updatedAt > 0 ? state.baseWorkflow.updatedAt : undefined))
+  const wf = state.toWorkflow()
   const savedIssues = validateAllNodes(
     wf.nodes.map((node) => ({
       id: node.id,
@@ -64,7 +75,10 @@ export async function persistEditorWorkflow(
       },
     }))
   )
-  const persisted = await replaceWorkflow(wf)
+  const persisted = await replaceWorkflow(
+    wf,
+    expectedUpdatedAt !== undefined ? { expectedUpdatedAt } : undefined
+  )
   // On a paired client the row just written is a mirror; the Host owns the
   // workflow. Queue the same definition to it before reporting the save, so
   // a queue failure leaves the editor dirty instead of "saved" on the phone
