@@ -2,6 +2,7 @@ import { projectRemoteDocumentData } from "@/lib/chat/attachments/remote-documen
 import Dexie from "dexie"
 import { loggers } from "@cognia/logging"
 import { archiveSessionScratchWorkspace } from "@/lib/task-workspace/managed-workspace"
+import { deviceLocalDraftFields, rejoinDraftAttachments } from "@/lib/db/chat-draft-projection"
 import { messageMediaRefRows } from "@/lib/db/message-media-refs"
 import { resolveCanonicalRefs, withLocalFileRefs } from "@/lib/db/message-media-versions"
 import { canonicalTurnToHandoffMessage } from "@/lib/chat/import-handoff-session"
@@ -1767,10 +1768,13 @@ async function persistBusinessProjection(
     }
     case "draft.replace": {
       // `put` replaces the whole row and the wire format carries text and
-      // attachments only, so the `{{parameter}}` values held on this device
-      // have to be read back and re-attached — otherwise a remote draft edit
-      // silently empties a half-filled template.
+      // attachment metadata only, so what only this device holds — staged
+      // bytes, template values, folded link targets, pasted bodies, staged
+      // chips — has to be read back and re-attached; otherwise a remote draft
+      // edit silently empties them (F21). Files rejoin their own bytes one for
+      // one (F20).
       const existing = await db.chatDrafts.get(action.sessionId)
+      const attachments = rejoinDraftAttachments(action.action.attachments, existing?.attachments)
       await db.chatDrafts.put({
         sessionId: action.sessionId,
         text: action.action.text,
@@ -1779,8 +1783,8 @@ async function persistBusinessProjection(
           event.mutation?.kind === "draft.replaced" ? event.mutation.draftRevision : undefined,
         originClientId: action.clientId,
         attachmentRefs: action.action.attachments,
-        ...(action.action.attachments.length > 0 ? { attachments: action.action.attachments } : {}),
-        ...(existing?.templateBinding ? { templateBinding: existing.templateBinding } : {}),
+        ...(attachments.length > 0 ? { attachments } : {}),
+        ...deviceLocalDraftFields(existing, action.action.text),
       })
       return
     }

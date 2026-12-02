@@ -58,6 +58,7 @@ import type { AgentEventEnvelope } from "@cognia/agent-config-types/agent-execut
 import { isCanonicalSession } from "@cognia/agent-config-types/canonical-session"
 import type { SendContent, StoredMessage } from "@cognia/agent-config-types"
 import type { SubmittedFile } from "@/lib/chat/attachments/dispatch"
+import { deviceLocalDraftFields, rejoinDraftAttachments } from "@/lib/db/chat-draft-projection"
 import { getDb } from "@/lib/db/schema"
 
 import {
@@ -1453,15 +1454,11 @@ async function persistConfirmedState(
   const optimisticState = await projectPendingHostStateActions(state, db)
   const existingDraft = await db.chatDrafts.get(state.sessionId)
   assertCurrent()
-  const attachments = optimisticState.draft.attachments.map((reference) => {
-    const local = existingDraft?.attachments?.find(
-      (candidate) =>
-        candidate.name === reference.name &&
-        candidate.mediaType === reference.mediaType &&
-        candidate.size === reference.size
-    )
-    return local ? { ...reference, ...local } : reference
-  })
+  // Each file rejoins its own local bytes, one for one (F20).
+  const attachments = rejoinDraftAttachments(
+    optimisticState.draft.attachments,
+    existingDraft?.attachments
+  )
   await Promise.all([
     db.sessions.update(state.sessionId, {
       ...(optimisticState.title ? { title: optimisticState.title } : {}),
@@ -1477,10 +1474,9 @@ async function persistConfirmedState(
       ...(attachments.length > 0 ? { attachments } : {}),
       // `put` replaces the whole row, and the wire format carries text and
       // attachments only — so without this the arriving snapshot would silently
-      // erase the `{{parameter}}` values held on THIS device. Preserving is
-      // also the right merge: an orphaned value is pruned when its token is
-      // gone from the text, so keeping one can never resurrect a stale answer.
-      ...(existingDraft?.templateBinding ? { templateBinding: existingDraft.templateBinding } : {}),
+      // erase what only THIS device holds: template values, folded link
+      // targets, pasted bodies and staged chips (F21).
+      ...deviceLocalDraftFields(existingDraft, optimisticState.draft.text),
     }),
   ])
   assertCurrent()

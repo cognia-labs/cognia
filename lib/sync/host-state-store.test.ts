@@ -54,6 +54,7 @@ import {
 } from "./host-state-store"
 import { SessionHandoffLockedError } from "@/lib/chat/session-write-guard"
 import { mediaRef } from "@/lib/db/message-media"
+import type { ContextSelectionRef } from "@/types/artifact/artifact"
 import { getExecutionBroker } from "@/lib/execution/broker"
 
 const scope = { accountId: "acct-host-state", targetId: "desktop-a", hostId: "host-opaque-a" }
@@ -1959,6 +1960,46 @@ describe("HostState draft replacement and template bindings", () => {
       text: "review {{module}} today",
       templateBinding,
     })
+  })
+
+  it("keeps this device's bytes, links, pastes and chips when a remote draft edit lands (F20, F21)", async () => {
+    const file = { name: "report.pdf", mediaType: "application/pdf", size: 4 }
+    const selection = {
+      kind: "file-excerpt",
+      path: "/repo/a.ts",
+      startLine: 1,
+      endLine: 2,
+      snapshot: "const a = 1",
+    } as unknown as ContextSelectionRef
+    await getDb().chatDrafts.put({
+      sessionId: "session-1",
+      text: "see svenstaro/genact and [Pasted 6 lines #1] and [Pasted 3 lines #2]",
+      updatedAt: 1,
+      attachments: [
+        { ...file, hash: "aaa", bytes: new Uint8Array([1, 1, 1, 1]) },
+        { ...file, hash: "bbb", bytes: new Uint8Array([2, 2, 2, 2]) },
+      ],
+      foldedLinks: { "svenstaro/genact": "https://github.com/svenstaro/genact" },
+      pastedBlocks: { "[Pasted 6 lines #1]": "six", "[Pasted 3 lines #2]": "three" },
+      contextSelections: [selection],
+    })
+
+    // The remote edit removed the second paste and kept only the second file.
+    const text = "see svenstaro/genact and [Pasted 6 lines #1]"
+    const attachments = [{ ...file, hash: "bbb" }]
+    await acquireWritableLease()
+    const result = await commitHostStateAction({
+      action: draftAction({ action: { kind: "draft.replace", text, attachments } }),
+      mutation: { kind: "draft.replaced", text, attachments, draftRevision: 1, revision: 1 },
+      now: 1,
+    })
+    expect(result.event.outcome).toBe("applied")
+
+    const row = await getDb().chatDrafts.get("session-1")
+    expect(row?.attachments?.map((entry) => [entry.hash, entry.bytes?.[0]])).toEqual([["bbb", 2]])
+    expect(row?.foldedLinks).toEqual({ "svenstaro/genact": "https://github.com/svenstaro/genact" })
+    expect(row?.pastedBlocks).toEqual({ "[Pasted 6 lines #1]": "six" })
+    expect(row?.contextSelections).toEqual([selection])
   })
 
   it("compacts expired and excess session-index tombstones and prunes settled hostStateActions", async () => {

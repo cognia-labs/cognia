@@ -82,6 +82,7 @@ import { useChatStore } from "@/stores/chat/chat-store"
 import { SessionHandoffLockedError } from "@/lib/chat/session-write-guard"
 import type { Transport } from "@/lib/tauri/transport-types"
 import type { MobileOutboundJobRow } from "@/lib/db/mobile-outbound-types"
+import type { ContextSelectionRef } from "@/types/artifact/artifact"
 import type { AgentEventEnvelope } from "@cognia/agent-config-types/agent-execution"
 import { computeSequenceDigest } from "@cognia/agent-config-types/canonical-session"
 import {
@@ -4062,6 +4063,72 @@ describe("HostStateService", () => {
       text: "review {{module}} today",
       templateBinding,
     })
+    sync.stop()
+  })
+
+  it("keeps folded links, pasted bodies and chips, and rejoins each file to its own bytes (F20, F21)", async () => {
+    // Two different files that share a name, type and size: before, both
+    // references took the first file's bytes, hash and upload.
+    const first = { name: "report.pdf", mediaType: "application/pdf", size: 4 }
+    const selection = {
+      kind: "file-excerpt",
+      path: "/repo/a.ts",
+      startLine: 1,
+      endLine: 2,
+      snapshot: "const a = 1",
+    } as unknown as ContextSelectionRef
+    await getDb().chatDrafts.put({
+      sessionId: "session-1",
+      text: "see svenstaro/genact and [Pasted 6 lines #1]",
+      updatedAt: 1,
+      attachments: [
+        { ...first, hash: "aaa", uploadId: "up-a", bytes: new Uint8Array([1, 1, 1, 1]) },
+        { ...first, hash: "bbb", uploadId: "up-b", bytes: new Uint8Array([2, 2, 2, 2]) },
+      ],
+      foldedLinks: { "svenstaro/genact": "https://github.com/svenstaro/genact" },
+      pastedBlocks: { "[Pasted 6 lines #1]": "1\n2\n3\n4\n5\n6" },
+      contextSelections: [selection],
+    })
+
+    const initial = createEmptyHostStateSession(channel, "session-1")
+    // The Host lists them in the other order: matching is by content, not position.
+    const draft = {
+      ...initial.draft,
+      text: "see svenstaro/genact and [Pasted 6 lines #1]",
+      attachments: [
+        { ...first, hash: "bbb" },
+        { ...first, hash: "aaa" },
+      ],
+    }
+    const snapshot: HostStateSnapshot = {
+      channel,
+      hostId,
+      hostGeneration: 4,
+      cutHostSeq: 8,
+      revision: 0,
+      digest: hostStateDigest({ ...initial, draft }),
+      state: { ...initial, draft },
+    }
+    const transport: Transport = {
+      subscribe: () => () => undefined,
+      call: async (command) =>
+        (command === "host_state_status" ? writableStatus : snapshot) as never,
+    }
+
+    const sync = await installHostStateSync({
+      transport,
+      ...scope,
+      channels: async () => [channel],
+    })
+
+    const row = await getDb().chatDrafts.get("session-1")
+    expect(row?.attachments?.map((file) => [file.hash, file.uploadId, file.bytes?.[0]])).toEqual([
+      ["bbb", "up-b", 2],
+      ["aaa", "up-a", 1],
+    ])
+    expect(row?.foldedLinks).toEqual({ "svenstaro/genact": "https://github.com/svenstaro/genact" })
+    expect(row?.pastedBlocks).toEqual({ "[Pasted 6 lines #1]": "1\n2\n3\n4\n5\n6" })
+    expect(row?.contextSelections).toEqual([selection])
     sync.stop()
   })
 
