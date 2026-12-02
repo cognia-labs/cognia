@@ -26,6 +26,7 @@ import type {
   TeamFileEmptiedTrash,
   TeamFileEntry,
   TeamFileFolderMoved,
+  TeamFileFolderTrashed,
   TeamFileIssuedToken,
   TeamFileListPage,
   TeamFilePin,
@@ -39,6 +40,7 @@ import type {
   TeamFileUploadPart,
   TeamFileUploadSource,
   TeamFileUploadView,
+  TeamFileVersionsPage,
   TeamFileVersionWithPins,
   TeamFileView,
 } from "@/types/team-files"
@@ -111,6 +113,40 @@ export function grantTransport(
   }
 }
 
+/** Combine two optional AbortSignals without leaking listeners when both exist. */
+function combineSignals(
+  a?: AbortSignal | null,
+  b?: AbortSignal | null
+): { signal?: AbortSignal; dispose: () => void } {
+  if (!a && !b) return { dispose: () => {} }
+  if (!a) return { signal: b ?? undefined, dispose: () => {} }
+  if (!b || a === b) return { signal: a, dispose: () => {} }
+  if (typeof AbortSignal !== "undefined" && typeof AbortSignal.any === "function") {
+    return { signal: AbortSignal.any([a, b]), dispose: () => {} }
+  }
+  const controller = new AbortController()
+  const onAbort = (source: AbortSignal) => () => controller.abort(source.reason)
+  if (a.aborted) {
+    controller.abort(a.reason)
+    return { signal: controller.signal, dispose: () => {} }
+  }
+  if (b.aborted) {
+    controller.abort(b.reason)
+    return { signal: controller.signal, dispose: () => {} }
+  }
+  const onA = onAbort(a)
+  const onB = onAbort(b)
+  a.addEventListener("abort", onA, { once: true })
+  b.addEventListener("abort", onB, { once: true })
+  return {
+    signal: controller.signal,
+    dispose: () => {
+      a.removeEventListener("abort", onA)
+      b.removeEventListener("abort", onB)
+    },
+  }
+}
+
 /** A transport whose requests are retried through transient failures. */
 export function retryingTransport(
   transport: TeamFilesTransport,
@@ -119,11 +155,18 @@ export function retryingTransport(
   return {
     baseUrl: transport.baseUrl,
     kind: transport.kind,
-    request: (path, init = {}) =>
-      withHttpRetry(() => transport.request(path, init), {
-        ...options,
-        signal: (init.signal as AbortSignal | undefined) ?? options.signal,
-      }),
+    request: async (path, init = {}) => {
+      const merged = combineSignals(options.signal, init.signal)
+      const nextInit = merged.signal ? { ...init, signal: merged.signal } : init
+      try {
+        return await withHttpRetry(() => transport.request(path, nextInit), {
+          ...options,
+          signal: merged.signal,
+        })
+      } finally {
+        merged.dispose()
+      }
+    },
   }
 }
 
@@ -163,9 +206,14 @@ export interface ListOptions {
   prefix?: string
   /** Every file below the prefix instead of one level of files and folders. */
   recursive?: boolean
+  /** Return only folder items, skipping file rows (A15). */
+  foldersOnly?: boolean
+  /** Short-circuit with `unchanged: true` when workspace seq matches (F04/A13). */
+  sinceSeq?: number
   view?: TeamFileView
   cursor?: string
   limit?: number
+  signal?: AbortSignal
 }
 
 export interface ReserveInput {
@@ -200,6 +248,8 @@ export interface IssueTokenInput {
   scope: TeamFileTokenScope
   /** Epoch milliseconds; at most a year away. Absent: the server's default (90 days). */
   expiresAt?: number
+  /** Stable per issuance attempt so retries never mint duplicate tokens (A19). */
+  idempotencyKey?: string
 }
 
 export interface DownloadOptions {
@@ -260,11 +310,12 @@ export class TeamFilesClient {
     return (await response.json()) as T
   }
 
-  private post<T>(path: string, body: unknown, method = "POST"): Promise<T> {
+  private post<T>(path: string, body: unknown, method = "POST", signal?: AbortSignal): Promise<T> {
     return this.json<T>(path, {
       method,
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
+      ...(signal ? { signal } : {}),
     })
   }
 
@@ -275,10 +326,13 @@ export class TeamFilesClient {
       `${this.base(workspaceId)}${query({
         prefix: options.prefix,
         recursive: options.recursive,
+        foldersOnly: options.foldersOnly,
+        sinceSeq: options.sinceSeq,
         view: options.view && options.view !== "all" ? options.view : undefined,
         cursor: options.cursor,
         limit: options.limit,
-      })}`
+      })}`,
+      options.signal ? { signal: options.signal } : {}
     )
   }
 
@@ -296,9 +350,16 @@ export class TeamFilesClient {
   }
 
   /** The live entry at a path (any case), or `null` when nothing lives there. */
-  async lookup(workspaceId: string, path: string): Promise<TeamFileEntry | null> {
+  async lookup(
+    workspaceId: string,
+    path: string,
+    options: { signal?: AbortSignal } = {}
+  ): Promise<TeamFileEntry | null> {
     try {
-      return await this.json<TeamFileEntry>(`${this.base(workspaceId)}/lookup${query({ path })}`)
+      return await this.json<TeamFileEntry>(
+        `${this.base(workspaceId)}/lookup${query({ path })}`,
+        options.signal ? { signal: options.signal } : {}
+      )
     } catch (error) {
       if (error instanceof TeamFilesError && error.kind === "not_found") return null
       throw error
@@ -306,15 +367,38 @@ export class TeamFilesClient {
   }
 
   /** One entry, live or trashed. */
-  entry(workspaceId: string, entryId: string): Promise<TeamFileEntry> {
-    return this.json(`${this.base(workspaceId)}/entries/${seg(entryId)}`)
+  entry(
+    workspaceId: string,
+    entryId: string,
+    options: { signal?: AbortSignal } = {}
+  ): Promise<TeamFileEntry> {
+    return this.json(
+      `${this.base(workspaceId)}/entries/${seg(entryId)}`,
+      options.signal ? { signal: options.signal } : {}
+    )
   }
 
-  async versions(workspaceId: string, entryId: string): Promise<TeamFileVersionWithPins[]> {
-    const body = await this.json<{ versions: TeamFileVersionWithPins[] }>(
-      `${this.base(workspaceId)}/entries/${seg(entryId)}/versions`
+  async versions(
+    workspaceId: string,
+    entryId: string,
+    options: { cursor?: string; limit?: number; signal?: AbortSignal } = {}
+  ): Promise<TeamFileVersionWithPins[]> {
+    const page = await this.versionsPage(workspaceId, entryId, options)
+    return page.versions
+  }
+
+  versionsPage(
+    workspaceId: string,
+    entryId: string,
+    options: { cursor?: string; limit?: number; signal?: AbortSignal } = {}
+  ): Promise<TeamFileVersionsPage> {
+    return this.json<TeamFileVersionsPage>(
+      `${this.base(workspaceId)}/entries/${seg(entryId)}/versions${query({
+        cursor: options.cursor,
+        limit: options.limit,
+      })}`,
+      options.signal ? { signal: options.signal } : {}
     )
-    return body.versions
   }
 
   /**
@@ -335,20 +419,36 @@ export class TeamFilesClient {
   // ── Uploading ────────────────────────────────────────────────────────────
 
   /** Reserve an upload, or get back the one this idempotency key already reserved. */
-  reserve(workspaceId: string, input: ReserveInput): Promise<TeamFileUploadView> {
-    return this.post(`${this.base(workspaceId)}/uploads`, {
-      path: input.path,
-      byteLength: input.byteLength,
-      sha256: input.sha256,
-      mediaType: input.mediaType,
-      idempotencyKey: input.idempotencyKey,
-      ...preconditionFields(input.precondition),
-      ...(input.source ? { source: input.source } : {}),
-    })
+  reserve(
+    workspaceId: string,
+    input: ReserveInput,
+    options: { signal?: AbortSignal } = {}
+  ): Promise<TeamFileUploadView> {
+    return this.post(
+      `${this.base(workspaceId)}/uploads`,
+      {
+        path: input.path,
+        byteLength: input.byteLength,
+        sha256: input.sha256,
+        mediaType: input.mediaType,
+        idempotencyKey: input.idempotencyKey,
+        ...preconditionFields(input.precondition),
+        ...(input.source ? { source: input.source } : {}),
+      },
+      "POST",
+      options.signal
+    )
   }
 
-  upload(workspaceId: string, uploadId: string): Promise<TeamFileUploadView> {
-    return this.json(`${this.base(workspaceId)}/uploads/${seg(uploadId)}`)
+  upload(
+    workspaceId: string,
+    uploadId: string,
+    options: { signal?: AbortSignal } = {}
+  ): Promise<TeamFileUploadView> {
+    return this.json(
+      `${this.base(workspaceId)}/uploads/${seg(uploadId)}`,
+      options.signal ? { signal: options.signal } : {}
+    )
   }
 
   putPart(
@@ -371,16 +471,29 @@ export class TeamFilesClient {
   complete(
     workspaceId: string,
     uploadId: string,
-    override: CompleteOverride = {}
+    override: CompleteOverride = {},
+    options: { signal?: AbortSignal } = {}
   ): Promise<TeamFileCommitted> {
-    return this.post(`${this.base(workspaceId)}/uploads/${seg(uploadId)}/complete`, {
-      ...(override.path ? { path: override.path } : {}),
-      ...(override.precondition ? preconditionFields(override.precondition) : {}),
-    })
+    return this.post(
+      `${this.base(workspaceId)}/uploads/${seg(uploadId)}/complete`,
+      {
+        ...(override.path ? { path: override.path } : {}),
+        ...(override.precondition ? preconditionFields(override.precondition) : {}),
+      },
+      "POST",
+      options.signal
+    )
   }
 
-  async abortUpload(workspaceId: string, uploadId: string): Promise<void> {
-    await this.send(`${this.base(workspaceId)}/uploads/${seg(uploadId)}`, { method: "DELETE" })
+  async abortUpload(
+    workspaceId: string,
+    uploadId: string,
+    options: { signal?: AbortSignal } = {}
+  ): Promise<void> {
+    await this.send(`${this.base(workspaceId)}/uploads/${seg(uploadId)}`, {
+      method: "DELETE",
+      ...(options.signal ? { signal: options.signal } : {}),
+    })
   }
 
   // ── Changing entries ─────────────────────────────────────────────────────
@@ -394,19 +507,41 @@ export class TeamFilesClient {
     return this.post(`${this.base(workspaceId)}/entries/${seg(entryId)}/move`, { path, ...base })
   }
 
-  moveFolder(workspaceId: string, from: string, to: string): Promise<TeamFileFolderMoved> {
-    return this.post(`${this.base(workspaceId)}/folders/move`, { from, to })
+  moveFolder(
+    workspaceId: string,
+    from: string,
+    to: string,
+    options: { baseSeq?: number } = {}
+  ): Promise<TeamFileFolderMoved> {
+    return this.post(`${this.base(workspaceId)}/folders/move`, {
+      from,
+      to,
+      ...(options.baseSeq !== undefined ? { baseSeq: options.baseSeq } : {}),
+    })
   }
 
   trash(workspaceId: string, entryId: string, base: RevisionBase): Promise<TeamFileEntry> {
     return this.post(`${this.base(workspaceId)}/entries/${seg(entryId)}/trash`, base)
   }
 
-  async trashFolder(workspaceId: string, path: string): Promise<number> {
-    const body = await this.post<{ trashed: number }>(`${this.base(workspaceId)}/folders/trash`, {
-      path,
-    })
+  async trashFolder(
+    workspaceId: string,
+    path: string,
+    options: { baseSeq?: number } = {}
+  ): Promise<number> {
+    const body = await this.trashFolderResult(workspaceId, path, options)
     return body.trashed
+  }
+
+  trashFolderResult(
+    workspaceId: string,
+    path: string,
+    options: { baseSeq?: number } = {}
+  ): Promise<TeamFileFolderTrashed> {
+    return this.post<TeamFileFolderTrashed>(`${this.base(workspaceId)}/folders/trash`, {
+      path,
+      ...(options.baseSeq !== undefined ? { baseSeq: options.baseSeq } : {}),
+    })
   }
 
   /** Restore to the entry's own path, or to `path`; an occupied target is a conflict. */
@@ -417,9 +552,18 @@ export class TeamFilesClient {
     )
   }
 
-  /** Delete an entry and all its versions now (Maintainers; refused while pinned). */
-  async purge(workspaceId: string, entryId: string): Promise<void> {
-    await this.send(`${this.base(workspaceId)}/entries/${seg(entryId)}`, { method: "DELETE" })
+  /** Delete a trashed entry and all its versions now (Maintainers; refused while live or pinned). */
+  async purge(
+    workspaceId: string,
+    entryId: string,
+    options: { baseRevision?: number } = {}
+  ): Promise<void> {
+    await this.send(
+      `${this.base(workspaceId)}/entries/${seg(entryId)}${query({
+        baseRevision: options.baseRevision,
+      })}`,
+      { method: "DELETE" }
+    )
   }
 
   /** Make an older version current again, as a new version. */
@@ -439,9 +583,15 @@ export class TeamFilesClient {
 
   trashList(
     workspaceId: string,
-    options: { cursor?: string; limit?: number } = {}
+    options: { cursor?: string; limit?: number; signal?: AbortSignal } = {}
   ): Promise<TeamFileTrashPage> {
-    return this.json(`${this.base(workspaceId)}/trash${query(options)}`)
+    return this.json(
+      `${this.base(workspaceId)}/trash${query({
+        cursor: options.cursor,
+        limit: options.limit,
+      })}`,
+      options.signal ? { signal: options.signal } : {}
+    )
   }
 
   emptyTrash(workspaceId: string): Promise<TeamFileEmptiedTrash> {
@@ -489,19 +639,29 @@ export class TeamFilesClient {
     workspaceId: string,
     versionId: string,
     holderId: string,
-    options: { ttlMs?: number } = {}
+    options: { ttlMs?: number; signal?: AbortSignal } = {}
   ): Promise<TeamFilePin> {
-    return this.post(`${this.base(workspaceId)}/versions/${seg(versionId)}/pins`, {
-      holderKind: "run",
-      holderId,
-      ...(options.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
-    })
+    return this.post(
+      `${this.base(workspaceId)}/versions/${seg(versionId)}/pins`,
+      {
+        holderKind: "run",
+        holderId,
+        ...(options.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
+      },
+      "POST",
+      options.signal
+    )
   }
 
-  async unpin(workspaceId: string, versionId: string, holderId: string): Promise<void> {
+  async unpin(
+    workspaceId: string,
+    versionId: string,
+    holderId: string,
+    options: { signal?: AbortSignal } = {}
+  ): Promise<void> {
     await this.send(
       `${this.base(workspaceId)}/versions/${seg(versionId)}/pins/run/${seg(holderId)}`,
-      { method: "DELETE" }
+      { method: "DELETE", ...(options.signal ? { signal: options.signal } : {}) }
     )
   }
 }

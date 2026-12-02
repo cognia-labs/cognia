@@ -24,6 +24,7 @@
  */
 
 import { normalizeServiceUrl } from "@/lib/diagnostic-service/client"
+import { notifyCollabScopeChanged } from "@/lib/collab/scope-events"
 
 const CONNECTION_KEY_PREFIX = "cognia.collab.connection"
 const CONNECTION_CHANGED_EVENT = "cognia:collab-connection-changed"
@@ -111,8 +112,11 @@ export function saveCollabConnection(
     ...(webOrigin ? { webOrigin } : {}),
   }
   store(deps)?.setItem(connectionKey(localAccountId), JSON.stringify(normalized))
-  if (!deps.local && typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
-    window.dispatchEvent(new Event(CONNECTION_CHANGED_EVENT))
+  if (!deps.local) {
+    if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
+      window.dispatchEvent(new Event(CONNECTION_CHANGED_EVENT))
+    }
+    notifyCollabScopeChanged()
   }
   return normalized
 }
@@ -130,8 +134,11 @@ export function forgetCollabConnection(
   deps: CollabConnectionDeps = {}
 ): void {
   store(deps)?.removeItem(connectionKey(localAccountId))
-  if (!deps.local && typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
-    window.dispatchEvent(new Event(CONNECTION_CHANGED_EVENT))
+  if (!deps.local) {
+    if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
+      window.dispatchEvent(new Event(CONNECTION_CHANGED_EVENT))
+    }
+    notifyCollabScopeChanged()
   }
 }
 

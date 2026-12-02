@@ -79,35 +79,64 @@ export function useRemoteFilesBackend(
     listRevision: 0,
   })
   const generation = useRef(0)
+  const inflight = useRef<{ limit: number; promise: Promise<void> } | null>(null)
+  const mounted = useRef(true)
+
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      generation.current += 1
+      inflight.current = null
+    }
+  }, [])
 
   useEffect(() => {
     imageLimitRef.current = imageLimit
   }, [imageLimit])
 
-  const refresh = useCallback(async () => {
-    const run = ++generation.current
-    try {
-      const [library, folders, collections] = await Promise.all([
-        client.list(imageLimitRef.current),
-        client.folders(),
-        client.collections
-          ? client.collections().catch(() => NO_COLLECTIONS)
-          : Promise.resolve(NO_COLLECTIONS),
-      ])
-      if (run !== generation.current) return
-      setState((previous) => ({
-        entries: library.entries,
-        imagesTruncated: library.imagesTruncated,
-        folders,
-        collections,
-        listRevision: previous.listRevision + 1,
-      }))
-    } catch (error) {
-      if (run !== generation.current) return
-      // Keep what was shown: a failed refresh is a notice, not an empty page.
-      setState((previous) => ({ ...previous, error: codeOf(error) }))
-    }
-  }, [client])
+  const runRefresh = useCallback(
+    (force: boolean): Promise<void> => {
+      const limit = imageLimitRef.current
+      if (!force && inflight.current && inflight.current.limit === limit) {
+        return inflight.current.promise
+      }
+      const run = ++generation.current
+      const promise = (async () => {
+        try {
+          const [library, folders, collections] = await Promise.all([
+            client.list(limit),
+            client.folders(),
+            client.collections
+              ? client.collections().catch(() => NO_COLLECTIONS)
+              : Promise.resolve(NO_COLLECTIONS),
+          ])
+          if (!mounted.current || run !== generation.current) return
+          setState((previous) => ({
+            entries: library.entries,
+            imagesTruncated: library.imagesTruncated,
+            folders,
+            collections,
+            listRevision: previous.listRevision + 1,
+          }))
+        } catch (error) {
+          if (!mounted.current || run !== generation.current) return
+          // Keep what was shown: a failed refresh is a notice, not an empty page.
+          setState((previous) => ({ ...previous, error: codeOf(error) }))
+        }
+      })().finally(() => {
+        if (inflight.current?.promise === promise) {
+          inflight.current = null
+        }
+      })
+      inflight.current = { limit, promise }
+      return promise
+    },
+    [client]
+  )
+
+  const refresh = useCallback(() => runRefresh(false), [runRefresh])
+  const forceRefresh = useCallback(() => runRefresh(true), [runRefresh])
 
   useEffect(() => {
     void refresh()
@@ -205,9 +234,9 @@ export function useRemoteFilesBackend(
       createRemoteFilesOps({
         client,
         imageLimit: () => imageLimitRef.current,
-        onChanged: () => void refresh(),
+        onChanged: () => void forceRefresh(),
       }),
-    [client, refresh]
+    [client, forceRefresh]
   )
   const mediaLoaderFor = useCallback(
     (entry: FilesEntry) => createRemoteMediaLoader(client, entry),
@@ -227,7 +256,7 @@ export function useRemoteFilesBackend(
         loadMoreImages,
         folders: state.folders,
         collections: state.collections,
-        refresh,
+        refresh: forceRefresh,
         retrySearch,
         ...(contentMatches ? { contentMatches } : {}),
         ...(searchSnippets ? { searchSnippets } : {}),
@@ -241,7 +270,7 @@ export function useRemoteFilesBackend(
     [
       state,
       loadMoreImages,
-      refresh,
+      forceRefresh,
       retrySearch,
       contentMatches,
       searchSnippets,

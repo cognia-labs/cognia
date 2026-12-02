@@ -11,21 +11,15 @@
  * refresh, which reads the binding afresh.
  */
 
-const listeners = new Set<() => void>()
+import {
+  notifyAccountScopeChanged,
+  subscribeAccountScopeChanged,
+} from "@/lib/accounts/active-account-id"
 
 export function notifyCollabScopeChanged(): void {
-  for (const listener of [...listeners]) {
-    try {
-      listener()
-    } catch {
-      // One broken subscriber must not keep the others on the old scope.
-    }
-  }
+  notifyAccountScopeChanged()
 }
 
 export function subscribeCollabScopeChanged(listener: () => void): () => void {
-  listeners.add(listener)
-  return () => {
-    listeners.delete(listener)
-  }
+  return subscribeAccountScopeChanged(listener)
 }

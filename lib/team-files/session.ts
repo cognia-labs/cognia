@@ -22,6 +22,7 @@ import {
 } from "@/lib/collab/capabilities"
 import type { CollabClient, CollabWorkspace } from "@/lib/collab/client"
 import { resolveCurrentCollabContext, type CurrentCollabContext } from "@/lib/collab/runtime-client"
+import { subscribeCollabScopeChanged } from "@/lib/collab/scope-events"
 import type { WorkspaceRole } from "@/types/identity"
 
 import { grantTransport, TeamFilesClient } from "./client"
@@ -87,15 +88,27 @@ interface Loaded {
 
 const cache = new Map<string, Loaded>()
 const inflight = new Map<string, Promise<TeamWorkspace[]>>()
+/** Bumped on every invalidation so late responses never repopulate stale data (A02). */
+let cacheEpoch = 0
 
 /** Forget every cached list (a scope change; tests). */
 export function forgetTeamWorkspaces(): void {
+  cacheEpoch += 1
   cache.clear()
   inflight.clear()
 }
 
+// Keep memory cache in lockstep with any scope transition outside React (A01/A02).
+subscribeCollabScopeChanged(forgetTeamWorkspaces)
+
 function scopeKey(context: CurrentCollabContext): string {
   return [context.client.baseUrl, context.localAccountId, context.orgId, context.userId].join("|")
+}
+
+interface DescribedWorkspace {
+  workspace: TeamWorkspace | null
+  /** True when capabilities failed to load and we returned a degraded placeholder. */
+  degraded: boolean
 }
 
 /** One workspace with its rollout state and role, or null when the feature is off or it is hidden. */
@@ -103,7 +116,7 @@ async function describe(
   context: CurrentCollabContext,
   workspace: CollabWorkspace,
   fetchCapabilities: NonNullable<TeamWorkspacesDeps["fetchCapabilities"]>
-): Promise<TeamWorkspace | null> {
+): Promise<DescribedWorkspace> {
   let result: OrgCapabilitiesResult
   try {
     result = await fetchCapabilities(context.client, {
@@ -111,16 +124,22 @@ async function describe(
       workspaceId: workspace.id,
     })
   } catch {
-    return { id: workspace.id, name: workspace.name, role: null, featureState: null }
+    return {
+      workspace: { id: workspace.id, name: workspace.name, role: null, featureState: null },
+      degraded: true,
+    }
   }
-  if (result.status === "hidden") return null
+  if (result.status === "hidden") return { workspace: null, degraded: false }
   const state = result.capabilities.features["team-files"].state
-  if (state === "off") return null
+  if (state === "off") return { workspace: null, degraded: false }
   return {
-    id: workspace.id,
-    name: workspace.name,
-    role: result.capabilities.standing.workspaceRole,
-    featureState: state,
+    workspace: {
+      id: workspace.id,
+      name: workspace.name,
+      role: result.capabilities.standing.workspaceRole,
+      featureState: state,
+    },
+    degraded: false,
   }
 }
 
@@ -135,18 +154,53 @@ export async function loadTeamWorkspaces(
   if (cached && now - cached.at < TEAM_WORKSPACES_FRESH_MS) return cached.workspaces
   const running = inflight.get(key)
   if (running) return running
-  const fetchCapabilities = deps.fetchCapabilities ?? fetchOrgCapabilities
+  const myEpoch = cacheEpoch
+  const customFetchCapabilities = deps.fetchCapabilities
+  const fetchCapabilities = customFetchCapabilities ?? fetchOrgCapabilities
   const promise = (async () => {
-    const workspaces = await context.client.listWorkspaces(context.orgId)
+    // Request workspace roles & team-files rollout state in one round-trip (F05),
+    // falling back to per-workspace /capabilities on older servers or custom test stubs.
+    const workspaces = await context.client.listWorkspaces(context.orgId, {
+      includeTeamFiles: true,
+    })
     const described = await Promise.all(
-      workspaces.map((workspace) => describe(context, workspace, fetchCapabilities))
+      workspaces.map(async (workspace): Promise<DescribedWorkspace> => {
+        if (
+          !customFetchCapabilities &&
+          workspace.teamFilesFeatureState !== undefined &&
+          workspace.teamFilesFeatureState !== null
+        ) {
+          if (workspace.teamFilesFeatureState === "off") {
+            return { workspace: null, degraded: false }
+          }
+          return {
+            workspace: {
+              id: workspace.id,
+              name: workspace.name,
+              role: workspace.workspaceRole ?? null,
+              featureState: workspace.teamFilesFeatureState,
+            },
+            degraded: false,
+          }
+        }
+        return describe(context, workspace, fetchCapabilities)
+      })
     )
     const listed = described
+      .map((entry) => entry.workspace)
       .filter((workspace): workspace is TeamWorkspace => workspace !== null)
       .sort((a, b) => a.name.localeCompare(b.name))
-    cache.set(key, { at: (deps.now ?? Date.now)(), workspaces: listed })
+    // Only commit to cache if no invalidation occurred while in flight (A02).
+    if (myEpoch === cacheEpoch) {
+      cache.set(key, { at: (deps.now ?? Date.now)(), workspaces: listed })
+    }
     return listed
-  })().finally(() => inflight.delete(key))
-  inflight.set(key, promise)
-  return promise
+  })()
+  const tracked = promise.finally(() => {
+    if (inflight.get(key) === tracked) {
+      inflight.delete(key)
+    }
+  })
+  inflight.set(key, tracked)
+  return tracked
 }

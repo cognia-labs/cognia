@@ -154,4 +154,22 @@ describe("TeamFolderPicker", () => {
     fireEvent.click(screen.getByTestId("team-folder-picker-folder-Docs"))
     expect(await screen.findByTestId("team-folder-picker-file-Docs/plan.txt")).toBeInTheDocument()
   })
+
+  it("asks the server for foldersOnly in folder-only mode instead of fetching files (A15)", async () => {
+    const { server, client } = setup()
+    server.seed(WS, "only-file.txt", new TextEncoder().encode("f"))
+    server.seed(WS, "Design/spec.md", new TextEncoder().encode("s"))
+    render(
+      <TeamFolderPicker
+        client={client}
+        workspaceId={WS}
+        workspaceName="Design"
+        path=""
+        onPathChange={() => {}}
+      />
+    )
+    expect(await screen.findByTestId("team-folder-picker-folder-Design")).toBeInTheDocument()
+    expect(server.requests.some((req) => req.includes("foldersOnly=true"))).toBe(true)
+    expect(screen.queryByTestId("team-folder-picker-file-only-file.txt")).toBeNull()
+  })
 })

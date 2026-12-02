@@ -127,7 +127,7 @@ describe("FakeTeamFilesServer", () => {
       workspaceName: "Design",
       effectiveScope: "read",
     })
-    expect(await client.list(WS)).toEqual({ items: [] })
+    expect(await client.list(WS)).toMatchObject({ items: [] })
     await expect(client.list("ws_ops")).rejects.toMatchObject({ kind: "unauthorized" })
     await expect(client.trashFolder(WS, "x")).rejects.toMatchObject({ reason: "token_scope" })
     await expect(client.tokens(WS)).rejects.toMatchObject({ kind: "forbidden" })
@@ -158,6 +158,8 @@ describe("FakeTeamFilesServer", () => {
     await expect(person.pin(WS, version, "run_2", { ttlMs: 10 })).rejects.toMatchObject({
       kind: "invalid",
     })
+    await expect(person.purge(WS, seeded.id)).rejects.toMatchObject({ reason: "not_trashed" })
+    await person.trash(WS, seeded.id, { force: true })
     await expect(person.purge(WS, seeded.id)).rejects.toMatchObject({ reason: "pinned" })
     expect((await person.versions(WS, seeded.id))[0]!.pins).toHaveLength(1)
     // A lapsed lease no longer holds anything.
@@ -240,6 +242,8 @@ describe("FakeTeamFilesServer", () => {
     })
     expect(promoted.version.promotedFromVersionId).toBe(first.currentVersion.id)
     expect([...server.read(WS, "a.txt")!]).toEqual([1])
+    await expect(client.purge(WS, first.id)).rejects.toMatchObject({ reason: "not_trashed" })
+    await client.trash(WS, first.id, { force: true })
     await client.purge(WS, first.id)
     expect(server.live(WS, "a.txt")).toBeNull()
   })
@@ -297,7 +301,7 @@ describe("FakeTeamFilesServer", () => {
   it("fails injected requests, matching ones only when asked", async () => {
     const { server, client } = setup()
     server.failNext(1, 503, /settings/)
-    await expect(client.list(WS)).resolves.toEqual({ items: [] })
+    await expect(client.list(WS)).resolves.toMatchObject({ items: [] })
     server.failNext(1, 500)
     await expect(client.list(WS)).rejects.toMatchObject({ kind: "unavailable" })
   })

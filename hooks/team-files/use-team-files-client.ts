@@ -15,6 +15,8 @@ import { teamFilesSessionFor, type TeamFilesSession } from "@/lib/team-files/ses
 
 export interface TeamFilesSessionDeps {
   resolveContext?: () => Promise<CurrentCollabContext | null>
+  /** When false, defer resolving until the caller opens (e.g. closed dialogs, A15). */
+  enabled?: boolean
 }
 
 export function useTeamFilesSession(
@@ -22,9 +24,10 @@ export function useTeamFilesSession(
 ): TeamFilesSession | null | undefined {
   const [session, setSession] = useState<TeamFilesSession | null | undefined>(undefined)
   const [generation, setGeneration] = useState(0)
-  const { resolveContext } = deps
+  const { resolveContext, enabled = true } = deps
 
   useEffect(() => {
+    if (!enabled) return
     let cancelled = false
     ;(resolveContext ?? resolveCurrentCollabContext)()
       .then((context) => {
@@ -36,9 +39,18 @@ export function useTeamFilesSession(
     return () => {
       cancelled = true
     }
-  }, [resolveContext, generation])
+  }, [enabled, resolveContext, generation])
 
-  useEffect(() => subscribeCollabScopeChanged(() => setGeneration((value) => value + 1)), [])
+  useEffect(
+    () =>
+      subscribeCollabScopeChanged(() => {
+        // Clear immediately so downstream consumers stop accepting late answers
+        // from the departing scope while the new session resolves (A01).
+        setSession(undefined)
+        setGeneration((value) => value + 1)
+      }),
+    []
+  )
 
   return session
 }

@@ -43,16 +43,23 @@ interface UploadRecord {
 
 interface EntryRecord {
   entry: Omit<TeamFileEntry, "currentVersion"> & { currentVersionId: string }
+  changeSeq: number
 }
 
 interface TokenRecord {
   token: TeamFileToken
   secret: string
+  idempotencyKey?: string
 }
 
 export interface FakeTeamFilesServerOptions {
   orgId: string
-  workspaces: { id: string; name: string }[]
+  workspaces: {
+    id: string
+    name: string
+    role?: "viewer" | "member" | "maintainer"
+    featureState?: "available" | "existing-only" | "read-only" | "off"
+  }[]
   /** The person every grant speaks for. */
   userId?: string
   partSize?: number
@@ -95,7 +102,7 @@ async function bodyBytes(init: RequestInit): Promise<Uint8Array> {
 
 export class FakeTeamFilesServer {
   readonly orgId: string
-  readonly workspaces: { id: string; name: string }[]
+  readonly workspaces: FakeTeamFilesServerOptions["workspaces"]
   readonly userId: string
   partSize: number
   readonly uploads = new Map<string, UploadRecord>()
@@ -109,6 +116,7 @@ export class FakeTeamFilesServer {
   readonly requests: string[] = []
   private readonly now: () => number
   private sequence = 0
+  private readonly workspaceSeq = new Map<string, number>()
   private failures: { status: number; match?: RegExp }[] = []
 
   constructor(options: FakeTeamFilesServerOptions) {
@@ -118,6 +126,16 @@ export class FakeTeamFilesServer {
     this.partSize = options.partSize ?? 16 * 1024 * 1024
     let clock = 1_000_000
     this.now = options.now ?? (() => (clock += 1))
+  }
+
+  currentSeq(workspaceId: string): number {
+    return this.workspaceSeq.get(workspaceId) ?? 0
+  }
+
+  private nextSeq(workspaceId: string): number {
+    const seq = this.currentSeq(workspaceId) + 1
+    this.workspaceSeq.set(workspaceId, seq)
+    return seq
   }
 
   /** The next `count` requests (matching `match`, when given) answer `status`. */
@@ -174,12 +192,22 @@ export class FakeTeamFilesServer {
     }
     if (method === "GET" && parsed.pathname === `/v1/orgs/${this.orgId}/workspaces`) {
       this.requests.push(`${method} ${parsed.pathname}`)
+      const includeTeamFiles = (parsed.searchParams.get("include") ?? "")
+        .split(",")
+        .some((part) => part.trim() === "teamFiles")
       return json(
         this.workspaces.map((workspace) => ({
-          ...workspace,
+          id: workspace.id,
+          name: workspace.name,
           orgId: this.orgId,
           createdAt: 0,
           updatedAt: 0,
+          ...(includeTeamFiles && workspace.featureState !== undefined
+            ? {
+                workspaceRole: workspace.role ?? "member",
+                teamFilesFeatureState: workspace.featureState,
+              }
+            : {}),
         }))
       )
     }
@@ -300,12 +328,15 @@ export class FakeTeamFilesServer {
     }
     this.versions.set(version.id, version)
     this.blobs.set(version.id, bytes)
+    const seq = this.nextSeq(workspaceId)
     if (record) {
       record.entry.currentVersionId = version.id
       record.entry.revision = revision
       record.entry.updatedAt = now
+      record.changeSeq = seq
     } else {
       this.entries.set(entryId, {
+        changeSeq: seq,
         entry: {
           id: entryId,
           workspaceId,
@@ -348,6 +379,9 @@ export class FakeTeamFilesServer {
   }
 
   private async handle(path: string, init: RequestInit, bearer: string | null): Promise<Response> {
+    if (init.signal?.aborted) {
+      throw init.signal.reason ?? new DOMException("The operation was aborted.", "AbortError")
+    }
     const method = (init.method ?? "GET").toUpperCase()
     this.requests.push(`${method} ${path}`)
     const failure = this.failures.findIndex((f) => !f.match || f.match.test(`${method} ${path}`))
@@ -409,32 +443,112 @@ export class FakeTeamFilesServer {
       return this.pinRoute(workspaceId, parts[1], parts.slice(3), method, body)
     }
     if (rest === "/folders/move" && method === "POST") {
-      const { from, to } = (await body()) as { from: string; to: string }
-      const fromKey = teamPathKey(normalizeTeamPath(from))
-      const target = normalizeTeamPath(to)
-      let moved = 0
+      const fields = (await body()) as { from: string; to: string; baseSeq?: number }
+      const fromNorm = normalizeTeamPath(fields.from)
+      const fromKey = teamPathKey(fromNorm)
+      const target = normalizeTeamPath(fields.to)
+      const targetKey = teamPathKey(target)
+      const moving: EntryRecord[] = []
+      let maxSeq = 0
       for (const record of this.entries.values()) {
-        const key = teamPathKey(record.entry.path)
         if (record.entry.workspaceId !== workspaceId || record.entry.trashedAt !== null) continue
+        const key = teamPathKey(record.entry.path)
         if (!key.startsWith(`${fromKey}/`)) continue
-        record.entry.path = `${target}${record.entry.path.slice(fromKey.length)}`
+        moving.push(record)
+        maxSeq = Math.max(maxSeq, record.changeSeq)
+      }
+      if (typeof fields.baseSeq === "number" && maxSeq > fields.baseSeq) {
+        return conflict("folder_changed")
+      }
+      // Canonicalize nested folder spelling from staying entries first (A20).
+      const folderSpellings = new Map<string, string>()
+      for (const record of this.entries.values()) {
+        if (record.entry.workspaceId !== workspaceId || record.entry.trashedAt !== null) continue
+        if (moving.includes(record)) continue
+        const parts = record.entry.path.split("/")
+        for (let depth = 1; depth < parts.length; depth++) {
+          const prefixPath = parts.slice(0, depth).join("/")
+          const prefixKey = teamPathKey(prefixPath)
+          if (!folderSpellings.has(prefixKey)) folderSpellings.set(prefixKey, parts[depth - 1]!)
+        }
+      }
+      const fromSegments = fromNorm.split("/").length
+      const targetParts = target.split("/")
+      const targetPrefix = folderSpellings.get(targetKey)
+      const canonicalTargetParts = targetParts.map((seg, idx) => {
+        const key = teamPathKey(targetParts.slice(0, idx + 1).join("/"))
+        return folderSpellings.get(key) ?? seg
+      })
+      const canonicalTarget = targetPrefix
+        ? [...canonicalTargetParts.slice(0, -1), targetPrefix].join("/")
+        : canonicalTargetParts.join("/")
+      const seq = this.nextSeq(workspaceId)
+      for (const record of moving) {
+        const tailParts = record.entry.path.split("/").slice(fromSegments)
+        const rebuilt: string[] = [...canonicalTarget.split("/")]
+        for (let i = 0; i < tailParts.length - 1; i++) {
+          const folderKey = teamPathKey([...rebuilt, tailParts[i]!].join("/"))
+          const existingSpelling = folderSpellings.get(folderKey)
+          const chosen = existingSpelling ?? tailParts[i]!
+          if (!existingSpelling) folderSpellings.set(folderKey, chosen)
+          rebuilt.push(chosen)
+        }
+        rebuilt.push(tailParts[tailParts.length - 1]!)
+        record.entry.path = rebuilt.join("/")
         record.entry.name = teamPathName(record.entry.path)
         record.entry.revision += 1
-        moved += 1
+        record.changeSeq = seq
       }
-      return moved ? json({ path: target, moved }) : json({ error: "not found" }, 404)
+      return moving.length
+        ? json({ path: canonicalTarget, moved: moving.length })
+        : json({ error: "not found" }, 404)
     }
     if (rest === "/folders/trash" && method === "POST") {
-      const folder = teamPathKey(normalizeTeamPath(String((await body()).path)))
-      let trashed = 0
+      const fields = (await body()) as { path: string; baseSeq?: number }
+      const folder = teamPathKey(normalizeTeamPath(String(fields.path)))
+      const matched: EntryRecord[] = []
+      let maxSeq = 0
       for (const record of this.entries.values()) {
         if (record.entry.workspaceId !== workspaceId || record.entry.trashedAt !== null) continue
         if (!teamPathKey(record.entry.path).startsWith(`${folder}/`)) continue
-        record.entry.trashedAt = this.now()
-        record.entry.revision += 1
-        trashed += 1
+        matched.push(record)
+        maxSeq = Math.max(maxSeq, record.changeSeq)
       }
-      return json({ trashed })
+      if (typeof fields.baseSeq === "number" && maxSeq > fields.baseSeq) {
+        return conflict("folder_changed")
+      }
+      const seq = this.nextSeq(workspaceId)
+      const entryIds: string[] = []
+      for (const record of matched) {
+        record.entry.trashedAt = this.now()
+        record.entry.trashedByUserId = this.userId
+        record.entry.revision += 1
+        record.changeSeq = seq
+        entryIds.push(record.entry.id)
+      }
+      return json({ trashed: entryIds.length, entryIds })
+    }
+    if (rest === "/trash" && method === "DELETE") {
+      let purged = 0
+      let skippedPinned = 0
+      const seq = this.nextSeq(workspaceId)
+      for (const [id, record] of [...this.entries.entries()]) {
+        if (record.entry.workspaceId !== workspaceId || record.entry.trashedAt === null) continue
+        const pinned = [...this.versions.values()].some(
+          (version) => version.entryId === id && this.livePins(version.id).length > 0
+        )
+        if (pinned) {
+          skippedPinned += 1
+        } else {
+          this.entries.delete(id)
+          purged += 1
+        }
+      }
+      if (purged === 0) {
+        // Keep sequence untouched if nothing actually changed.
+        this.workspaceSeq.set(workspaceId, Math.max(0, seq - 1))
+      }
+      return json({ purged, skippedPinned })
     }
     if (rest === "/trash" && method === "GET") {
       const trashed = [...this.entries.values()]
@@ -459,8 +573,27 @@ export class FakeTeamFilesServer {
             .reverse(),
         })
       }
-      const { name, scope } = (await body()) as { name: string; scope: TeamFileTokenScope }
+      const { name, scope, idempotencyKey } = (await body()) as {
+        name: string
+        scope: TeamFileTokenScope
+        idempotencyKey?: string
+      }
+      if (idempotencyKey) {
+        const existing = [...this.tokens.values()].find(
+          (t) =>
+            t.token.workspaceId === workspaceId &&
+            t.token.issuedByUserId === this.userId &&
+            t.idempotencyKey === idempotencyKey
+        )
+        if (existing) {
+          return json(
+            { error: "conflict", reason: "token_already_issued", token: existing.token },
+            409
+          )
+        }
+      }
       const issued = this.issueToken(workspaceId, scope, name)
+      if (idempotencyKey) issued.idempotencyKey = idempotencyKey
       return json({ token: issued.token, secret: issued.secret }, 201)
     }
     if (parts[0] === "tokens" && parts[1] && method === "DELETE") {
@@ -524,11 +657,29 @@ export class FakeTeamFilesServer {
   }
 
   private list(workspaceId: string, params: URLSearchParams): Response {
+    const snapshotSeq = this.currentSeq(workspaceId)
+    const rawCursor = params.get("cursor")
+    const sinceSeqParam = params.get("sinceSeq")
+    if (!rawCursor && sinceSeqParam !== null && Number(sinceSeqParam) === snapshotSeq) {
+      return json({ items: [], snapshotSeq, unchanged: true })
+    }
+    let cursorKey: string | null = null
+    let cursorSeq = snapshotSeq
+    if (rawCursor) {
+      const parsed = /^v1:(\d+):(.+)$/.exec(rawCursor)
+      if (parsed) {
+        cursorSeq = Number(parsed[1])
+        cursorKey = parsed[2]!
+      } else {
+        return json({ error: "invalid cursor" }, 422)
+      }
+    }
     const prefix = normalizeTeamFolder(params.get("prefix") ?? "")
     const prefixKey = prefix ? `${teamPathKey(prefix)}/` : ""
     const recursive = params.get("recursive") === "true"
+    const foldersOnly = params.get("foldersOnly") === "true"
     const view = params.get("view") ?? "all"
-    const items = new Map<string, TeamFileListItem>()
+    const items = new Map<string, { item: TeamFileListItem; seq: number }>()
     for (const record of this.entries.values()) {
       const { entry } = record
       if (entry.workspaceId !== workspaceId || entry.trashedAt !== null) continue
@@ -543,21 +694,36 @@ export class FakeTeamFilesServer {
       if (!key.startsWith(prefixKey)) continue
       const below = entry.path.slice(prefixKey.length)
       if (recursive || !below.includes("/")) {
-        items.set(key, { kind: "file", ...this.assemble(record) })
+        if (foldersOnly) continue
+        items.set(key, { item: { kind: "file", ...this.assemble(record) }, seq: record.changeSeq })
       } else {
         const name = below.slice(0, below.indexOf("/"))
         const folderPath = prefix ? `${prefix}/${name}` : name
-        items.set(teamPathKey(folderPath), { kind: "folder", name, path: folderPath })
+        const folderKey = teamPathKey(folderPath)
+        const existing = items.get(folderKey)
+        const maxSeq = Math.max(existing?.seq ?? 0, record.changeSeq)
+        items.set(folderKey, {
+          item: existing?.item ?? { kind: "folder", name, path: folderPath },
+          seq: maxSeq,
+        })
       }
     }
     const sorted = [...items.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    const cursor = params.get("cursor")
     const limit = Number(params.get("limit") ?? 200)
-    const after = cursor ? sorted.filter(([key]) => key > cursor) : sorted
+    const after = cursorKey ? sorted.filter(([key]) => key > cursorKey!) : sorted
+    const changedBeforeCursor = cursorKey
+      ? sorted
+          .filter(([key, value]) => key <= cursorKey! && value.seq > cursorSeq)
+          .map(([, value]) => value.item)
+      : []
     const page = after.slice(0, limit)
     return json({
-      items: page.map(([, item]) => item),
-      ...(after.length > limit ? { nextCursor: page[page.length - 1][0] } : {}),
+      items: page.map(([, value]) => value.item),
+      snapshotSeq,
+      ...(after.length > limit
+        ? { nextCursor: `v1:${cursorSeq}:${page[page.length - 1]![0]}` }
+        : {}),
+      ...(changedBeforeCursor.length > 0 ? { changedBeforeCursor } : {}),
     })
   }
 
@@ -700,11 +866,25 @@ export class FakeTeamFilesServer {
     const entry = record.entry
     if (rest.length === 0 && method === "GET") return json(this.assemble(record))
     if (rest.length === 0 && method === "DELETE") {
+      if (entry.trashedAt === null) {
+        return conflict("not_trashed", this.assemble(record))
+      }
+      const baseRevisionParam = url.searchParams.get("baseRevision")
+      if (baseRevisionParam !== null) {
+        const baseRevision = Number(baseRevisionParam)
+        if (!Number.isInteger(baseRevision) || baseRevision < 0) {
+          return json({ error: "invalid baseRevision" }, 422)
+        }
+        if (entry.revision !== baseRevision) {
+          return conflict("revision_mismatch", this.assemble(record))
+        }
+      }
       const pinned = [...this.versions.values()].some(
         (version) => version.entryId === entry.id && this.livePins(version.id).length > 0
       )
       if (pinned) return conflict("pinned", this.assemble(record))
       this.entries.delete(entry.id)
+      this.nextSeq(workspaceId)
       return json(null, 204)
     }
     if (rest[0] === "versions" && rest[2] === "promote" && method === "POST") {
@@ -786,6 +966,7 @@ export class FakeTeamFilesServer {
       entry.path = target
       entry.name = teamPathName(target)
       entry.revision += 1
+      record.changeSeq = this.nextSeq(workspaceId)
       return json(this.assemble(record))
     }
     if (rest[0] === "trash" && method === "POST") {
@@ -794,6 +975,7 @@ export class FakeTeamFilesServer {
       entry.trashedAt = this.now()
       entry.trashedByUserId = this.userId
       entry.revision += 1
+      record.changeSeq = this.nextSeq(workspaceId)
       return json(this.assemble(record))
     }
     if (rest[0] === "restore" && method === "POST") {
@@ -806,6 +988,7 @@ export class FakeTeamFilesServer {
       entry.trashedAt = null
       entry.trashedByUserId = null
       entry.revision += 1
+      record.changeSeq = this.nextSeq(workspaceId)
       return json(this.assemble(record))
     }
     return json({ error: "not found" }, 404)

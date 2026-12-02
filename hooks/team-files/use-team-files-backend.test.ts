@@ -15,6 +15,7 @@ import {
   useTeamFilesBackend,
 } from "./use-team-files-backend"
 import { forgetTeamWorkspaces } from "@/lib/team-files/session"
+import { notifyCollabScopeChanged } from "@/lib/collab/scope-events"
 
 const ORG = "org_acme00000000000000000"
 const WS = "ws_design"
@@ -219,5 +220,106 @@ describe("useTeamFilesBackend", () => {
     await waitFor(() =>
       expect(result.current.ops.capabilities.write).toBe(TEAM_FILES_HELD_BACK.viewer)
     )
+  })
+
+  it("clears stale entries and pending folders immediately when a refresh returns 403 (F01)", async () => {
+    const { server, deps } = setup()
+    server.seed(WS, "secret.txt", bytes("s"))
+    const { result } = renderHook(() => useTeamFilesBackend(place(), "suggested", deps))
+    await waitFor(() => expect(result.current.source.entries).toHaveLength(1))
+
+    server.failNext(1, 403, /team-files/)
+    await act(() => result.current.source.refresh!())
+    expect(result.current.source.error).toBe("team_files_forbidden")
+    expect(result.current.source.entries).toBeUndefined()
+  })
+
+  it("drops late responses and clears listing immediately on collab scope change (A01)", async () => {
+    const { server, deps } = setup()
+    server.seed(WS, "old-org.txt", bytes("old"))
+    let switching = false
+    const resolvers: Array<(value: null) => void> = []
+    const firstContext = await deps.resolveContext()
+    const switchingDeps = {
+      ...deps,
+      resolveContext: async () => {
+        if (!switching) return firstContext
+        return new Promise<null>((resolve) => {
+          resolvers.push(resolve)
+        })
+      },
+    }
+    const { result } = renderHook(() => useTeamFilesBackend(place(), "suggested", switchingDeps))
+    await waitFor(() => expect(result.current.source.entries).toHaveLength(1))
+
+    // Trigger scope transition (e.g. org switch / sign-out) before new session resolves.
+    switching = true
+    act(() => notifyCollabScopeChanged())
+    await waitFor(() => expect(result.current.source.entries).toBeUndefined())
+
+    await act(async () => {
+      for (const resolve of resolvers) resolve(null)
+    })
+    await waitFor(() => expect(result.current.source.error).toBe("team_files_signed_out"))
+    expect(result.current.source.entries).toBeUndefined()
+  })
+
+  it("paints page 1 immediately, loads more on demand with reconciliation, and coalesces idle refreshes (F04/A13/A14)", async () => {
+    const { server, deps } = setup()
+    server.seed(WS, "a.txt", bytes("1"))
+    server.seed(WS, "b.txt", bytes("2"))
+    server.seed(WS, "c.txt", bytes("3"))
+    const { result } = renderHook(() =>
+      useTeamFilesBackend(place(), "suggested", { ...deps, pageLimit: 2 })
+    )
+    await waitFor(() => expect(result.current.source.entries).toHaveLength(2))
+    expect(result.current.source.hasMoreEntries).toBe(true)
+
+    // Page 1 painted with just 1 listing request (did not wait for tail pages).
+    const listRequestsAfterPage1 = server.requests.filter((r) =>
+      r.startsWith(`GET /v1/orgs/${ORG}/workspaces/${WS}/team-files`)
+    ).length
+    expect(listRequestsAfterPage1).toBe(1)
+
+    // Rename c.txt -> aa.txt before loading page 2 so reconciliation must surface it.
+    const cId = server.live(WS, "c.txt")!.id
+    server.entries.get(cId)!.entry.path = "aa.txt"
+    server.entries.get(cId)!.entry.name = "aa.txt"
+    server.entries.get(cId)!.changeSeq = server.currentSeq(WS) + 1
+
+    await act(() => result.current.source.loadMoreEntries!())
+    expect(result.current.source.hasMoreEntries).toBe(false)
+    expect(result.current.source.entries!.map((e) => e.title).sort()).toEqual([
+      "a.txt",
+      "aa.txt",
+      "b.txt",
+    ])
+
+    // Idle focus refresh uses sinceSeq and coalesces duplicate events.
+    const beforeFocus = server.requests.length
+    act(() => {
+      window.dispatchEvent(new Event("focus"))
+      window.dispatchEvent(new Event("focus"))
+    })
+    await waitFor(() => expect(server.requests.length).toBeGreaterThan(beforeFocus))
+    const focusListCalls = server.requests.slice(beforeFocus).filter((r) => r.includes("sinceSeq="))
+    expect(focusListCalls).toHaveLength(1)
+  })
+
+  it("rejects folder delete when a file was added after the listing snapshot (F09)", async () => {
+    const { server, deps } = setup()
+    server.seed(WS, "Docs/a.txt", bytes("a"))
+    const { result } = renderHook(() => useTeamFilesBackend(place(), "suggested", deps))
+    await waitFor(() =>
+      expect(result.current.source.folders.some((f) => f.id === teamFolderId(WS, "Docs"))).toBe(
+        true
+      )
+    )
+    // Teammate uploads Docs/new.txt after our snapshot.
+    server.seed(WS, "Docs/new.txt", bytes("new"))
+    await expect(
+      result.current.ops.deleteFolder(teamFolderId(WS, "Docs"), "cascade")
+    ).rejects.toThrow("team_files_folder_changed")
+    expect(server.live(WS, "Docs/new.txt")).not.toBeNull()
   })
 })

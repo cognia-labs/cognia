@@ -49,6 +49,31 @@ export function getActiveAccountId(): string {
   )
 }
 
+/**
+ * In-process broadcast for active account / cloud identity / org scope changes
+ * (A01). Owned by the kernel `account` layer so kernel auth/profile transitions
+ * publish without depending upward on `collab`, while `lib/collab/scope-events`
+ * subscribes to and re-exports the same channel.
+ */
+const scopeListeners = new Set<() => void>()
+
+export function notifyAccountScopeChanged(): void {
+  for (const listener of [...scopeListeners]) {
+    try {
+      listener()
+    } catch {
+      // One broken subscriber must not keep the others on the old scope.
+    }
+  }
+}
+
+export function subscribeAccountScopeChanged(listener: () => void): () => void {
+  scopeListeners.add(listener)
+  return () => {
+    scopeListeners.delete(listener)
+  }
+}
+
 /** Capture one open profile lifetime, including lock/reopen of the same account. */
 export function captureAccountScope(localAccountId = getActiveAccountId()): () => void {
   const database = getDb()

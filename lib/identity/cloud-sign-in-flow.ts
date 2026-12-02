@@ -45,7 +45,11 @@ import {
 } from "@/lib/collab/client"
 import { saveCollabConnection } from "@/lib/collab/connection"
 import { refreshCollabPlaneQuietly } from "@/lib/collab/refresh"
-import { getActiveAccountId, getOpenAccountDatabaseId } from "@/lib/accounts/active-account-id"
+import {
+  getActiveAccountId,
+  getOpenAccountDatabaseId,
+  notifyAccountScopeChanged,
+} from "@/lib/accounts/active-account-id"
 import {
   ORGANIZATIONS_SCOPE,
   refreshLogtoToken,
@@ -427,6 +431,7 @@ export async function adoptOrganization(
     }
   )
 
+  notifyAccountScopeChanged()
   await (deps.refreshPlane ?? ((id: string) => refreshCollabPlaneQuietly({ localAccountId: id })))(
     localAccountId
   )

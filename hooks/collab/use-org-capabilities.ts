@@ -60,12 +60,20 @@ interface CacheEntry {
 
 const cache = new Map<string, CacheEntry>()
 const inflight = new Map<string, Promise<OrgCapabilitiesResult>>()
+let cacheEpoch = 0
 
 /** Test seam: forget every cached answer. */
 export function __resetOrgCapabilitiesCacheForTesting(): void {
+  cacheEpoch += 1
   cache.clear()
   inflight.clear()
 }
+
+subscribeCollabScopeChanged(() => {
+  cacheEpoch += 1
+  cache.clear()
+  inflight.clear()
+})
 
 function scopeKey(context: CurrentCollabContext, workspaceId: string | null): string {
   return [
@@ -107,7 +115,14 @@ export function useOrgCapabilities(
 
   const refresh = useCallback(() => setTick((value) => value + 1), [])
 
-  useEffect(() => subscribeCollabScopeChanged(() => setScopeVersion((value) => value + 1)), [])
+  useEffect(
+    () =>
+      subscribeCollabScopeChanged(() => {
+        setView({ status: "loading" })
+        setScopeVersion((value) => value + 1)
+      }),
+    []
+  )
 
   useEffect(() => {
     const interval = depsRef.current.refreshIntervalMs ?? ORG_CAPABILITIES_REFRESH_MS
@@ -151,21 +166,25 @@ export function useOrgCapabilities(
         apply(viewOf(cached.result))
         if (!forced && now() - cached.at < ORG_CAPABILITIES_FRESH_MS) return
       }
+      const myEpoch = cacheEpoch
       let pending = inflight.get(key)
       if (!pending) {
-        pending = (d.fetch ?? fetchOrgCapabilities)(context.client, {
+        const created = (d.fetch ?? fetchOrgCapabilities)(context.client, {
           orgId: context.orgId,
           workspaceId: workspace,
         })
-        inflight.set(key, pending)
-        void pending.then(
-          () => inflight.delete(key),
-          () => inflight.delete(key)
-        )
+        pending = created
+        inflight.set(key, created)
+        const cleanup = () => {
+          if (inflight.get(key) === created) inflight.delete(key)
+        }
+        void created.then(cleanup, cleanup)
       }
       try {
         const result = await pending
-        cache.set(key, { at: now(), result })
+        if (myEpoch === cacheEpoch) {
+          cache.set(key, { at: now(), result })
+        }
         apply(viewOf(result))
       } catch (cause) {
         // A refresh that fails keeps a cached answer on screen rather than

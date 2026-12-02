@@ -29,6 +29,8 @@ import {
 
 export interface TeamWorkspacesDeps extends LoadTeamWorkspacesDeps {
   resolveContext?: () => Promise<CurrentCollabContext | null>
+  /** When false, defer loading until the caller opens (e.g. closed dialogs, A15). */
+  enabled?: boolean
 }
 
 export type TeamWorkspacesView =
@@ -43,9 +45,10 @@ export function useTeamWorkspaces(deps: TeamWorkspacesDeps = {}): {
 } {
   const [view, setView] = useState<TeamWorkspacesView>({ status: "loading" })
   const [generation, setGeneration] = useState(0)
-  const { resolveContext, fetchCapabilities, now } = deps
+  const { resolveContext, fetchCapabilities, now, enabled = true } = deps
 
   useEffect(() => {
+    if (!enabled) return
     let cancelled = false
     const run = async () => {
       try {
@@ -73,12 +76,13 @@ export function useTeamWorkspaces(deps: TeamWorkspacesDeps = {}): {
     return () => {
       cancelled = true
     }
-  }, [generation, resolveContext, fetchCapabilities, now])
+  }, [enabled, generation, resolveContext, fetchCapabilities, now])
 
   useEffect(
     () =>
       subscribeCollabScopeChanged(() => {
         forgetTeamWorkspaces()
+        setView({ status: "loading" })
         setGeneration((value) => value + 1)
       }),
     []

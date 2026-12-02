@@ -177,4 +177,33 @@ describe("useOrgCapabilities", () => {
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
     expect(result.current.status).toBe("ready")
   })
+
+  it("does not repopulate cache with a late stale response after scope invalidation (A02 sibling)", async () => {
+    let releaseFirst!: (value: OrgCapabilitiesResult) => void
+    let call = 0
+    const fetch = jest.fn(() => {
+      call += 1
+      if (call === 1) {
+        return new Promise<OrgCapabilitiesResult>((resolve) => {
+          releaseFirst = resolve
+        })
+      }
+      return Promise.resolve(ready("org_a", "ws_1"))
+    })
+    const deps: UseOrgCapabilitiesDeps = {
+      resolveContext: async () => contextFor("org_a"),
+      fetch,
+    }
+    const { result } = renderHook(() => useOrgCapabilities("ws_1", deps))
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1))
+
+    act(() => notifyCollabScopeChanged())
+    await waitFor(() => expect(result.current.status).toBe("ready"))
+    // Late stale response resolves after scope change and must not clobber cache.
+    const stale = ready("org_stale", "ws_1")
+    await act(async () => releaseFirst(stale))
+    const { result: second } = renderHook(() => useOrgCapabilities("ws_1", deps))
+    await waitFor(() => expect(second.current.status).toBe("ready"))
+    expect(second.current.status === "ready" && second.current.capabilities.orgId).toBe("org_a")
+  })
 })

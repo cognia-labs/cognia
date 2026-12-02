@@ -16,7 +16,7 @@
  * there is logged and does not undo a sign-in the user just completed.
  */
 
-import { getActiveAccountId } from "@/lib/accounts/active-account-id"
+import { getActiveAccountId, notifyAccountScopeChanged } from "@/lib/accounts/active-account-id"
 
 import { identityProjection } from "./identity-projection"
 import { bindHostPerson, unbindHostPerson, type HostPersonDeps } from "./host-person"
@@ -90,6 +90,7 @@ export async function completeSignIn(
     reportHostFailure(deps, error)
   }
   deps.assertCurrent?.()
+  notifyAccountScopeChanged()
 
   return identity
 }
@@ -137,6 +138,7 @@ export async function completeSignOut(deps: CompleteSignInDeps = {}): Promise<vo
     reportHostFailure(deps, error)
   }
   deps.assertCurrent?.()
+  notifyAccountScopeChanged()
 }
 
 /** Who is signed into this profile, or `null`. */

@@ -79,6 +79,23 @@ export interface TeamFileListPage {
   items: TeamFileListItem[]
   /** Pass back as `cursor` for the next page; absent on the last. */
   nextCursor?: string
+  /** Workspace-wide monotonic change sequence observed when reading this page. */
+  snapshotSeq?: number
+  /** Entries changed since `cursor`'s snapshot that now sort at or before `cursor` (A14). */
+  changedBeforeCursor?: TeamFileListItem[]
+  /** True when `sinceSeq` matched the workspace's current sequence and no rows were returned. */
+  unchanged?: boolean
+}
+
+export interface TeamFileVersionsPage {
+  versions: TeamFileVersionWithPins[]
+  nextCursor?: string
+}
+
+export interface TeamFileFolderTrashed {
+  trashed: number
+  /** IDs of the entries moved into Trash by this call (for undo). */
+  entryIds?: string[]
 }
 
 /** ADR-0223's views inside the location, decided on each current version. */

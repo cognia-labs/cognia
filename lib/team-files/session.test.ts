@@ -113,4 +113,53 @@ describe("loadTeamWorkspaces", () => {
     })
     expect(listed.map((workspace) => workspace.id)).toEqual(["ws_x"])
   })
+
+  it("ignores stale in-flight workspace loads after forgetTeamWorkspaces (A02)", async () => {
+    const server = new FakeTeamFilesServer({
+      orgId: ORG,
+      workspaces: [{ id: WS, name: "Design" }],
+    })
+    const context = server.collabContext()
+    let releaseFirst!: (result: OrgCapabilitiesResult) => void
+    const firstFetch = jest.fn(
+      () =>
+        new Promise<OrgCapabilitiesResult>((resolve) => {
+          releaseFirst = resolve
+        })
+    )
+    const secondFetch = jest.fn(async () => ready("available", "viewer"))
+
+    const p1 = loadTeamWorkspaces(context, { fetchCapabilities: firstFetch })
+    await Promise.resolve()
+    forgetTeamWorkspaces()
+    const fresh = await loadTeamWorkspaces(context, { fetchCapabilities: secondFetch })
+    expect(fresh[0]?.role).toBe("viewer")
+
+    releaseFirst(ready("available", "member"))
+    await p1
+    // Cache must retain the fresh viewer role instead of being overwritten by stale member.
+    const cached = await loadTeamWorkspaces(context, {
+      fetchCapabilities: jest.fn(async () => ready("available", "maintainer")),
+    })
+    expect(cached[0]?.role).toBe("viewer")
+  })
+
+  it("discovers workspaces in one request without N+1 capabilities when server projects teamFiles (F05)", async () => {
+    const server = new FakeTeamFilesServer({
+      orgId: ORG,
+      workspaces: [
+        { id: "ws_a", name: "Alpha", role: "maintainer", featureState: "available" },
+        { id: "ws_b", name: "Beta", role: "viewer", featureState: "read-only" },
+        { id: "ws_c", name: "Gamma", role: "member", featureState: "off" },
+      ],
+    })
+    const context = server.collabContext()
+    const listed = await loadTeamWorkspaces(context)
+    expect(listed).toEqual([
+      { id: "ws_a", name: "Alpha", role: "maintainer", featureState: "available" },
+      { id: "ws_b", name: "Beta", role: "viewer", featureState: "read-only" },
+    ])
+    expect(server.requests.filter((r) => r.includes("/capabilities"))).toHaveLength(0)
+    expect(server.requests.filter((r) => r.endsWith("/workspaces"))).toHaveLength(1)
+  })
 })

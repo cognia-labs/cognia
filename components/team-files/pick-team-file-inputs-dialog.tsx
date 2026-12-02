@@ -76,8 +76,8 @@ export function PickTeamFileInputsDialog({
 }: PickTeamFileInputsDialogProps) {
   const t = useTranslations("teamFiles")
   const router = useRouter()
-  const session = useTeamFilesSession()
-  const { view, retry } = useTeamWorkspaces()
+  const session = useTeamFilesSession({ enabled: open })
+  const { view, retry } = useTeamWorkspaces({ enabled: open })
   const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT)
 
   const workspaces = view.status === "ready" ? view.workspaces : []

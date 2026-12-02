@@ -104,7 +104,8 @@ export function FilesMobileLibrary() {
   // clears the selection on a place or lens change, and the mode ends with it.
   const place = `${serializeFilesSection(section)}|${lens}`
   const [selectingIn, setSelectingIn] = useState<string | null>(null)
-  const selecting = selectingIn === place || selection.selected.size > 0
+  // Drop selection mode immediately when the listing is unavailable (e.g. 403/signed-out, F01).
+  const selecting = visible !== undefined && (selectingIn === place || selection.selected.size > 0)
   const { clear, handleClick, isSelected, selectAll } = selection
   // Entering the mode drops the preview: the drawer would otherwise come
   // back for that item the moment the mode ends.

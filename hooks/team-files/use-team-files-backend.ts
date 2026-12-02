@@ -22,6 +22,7 @@ import type { LibraryFolder } from "@/lib/db/files-library-types"
 import type { FilesCapabilities } from "@/lib/files-library/ops"
 import {
   parseTeamFolderId,
+  teamFolderId,
   teamParentPath,
   teamViewForLens,
 } from "@/lib/files-library/team-section"
@@ -37,8 +38,9 @@ import {
   teamWriteHeldBack,
 } from "@/lib/team-files/files-entries"
 import { createTeamFilesOps, type TeamPendingFolders } from "@/lib/team-files/files-ops"
+import { teamPathKey } from "@/lib/team-files/location"
 import type { TeamWorkspace } from "@/lib/team-files/session"
-import type { TeamFileEntry } from "@/types/team-files"
+import type { TeamFileEntry, TeamFileListPage } from "@/types/team-files"
 
 import { useTeamFilesSession, type TeamFilesSessionDeps } from "./use-team-files-client"
 import { useTeamWorkspaces, type TeamWorkspacesDeps } from "./use-team-workspaces"
@@ -49,54 +51,121 @@ export const TEAM_FILES_REFRESH_MS = 30_000
 export const TEAM_FILES_PAGE_MAX_BYTES = 2 * 1024 * 1024 * 1024
 /** The largest team file the preview reads. */
 export const TEAM_FILES_PREVIEW_MAX_BYTES = 50 * 1024 * 1024
-/** Items asked for per page of a listing. */
-const PAGE_LIMIT = 500
+/** Items asked for per page of a listing (F04: first page paints immediately). */
+export const TEAM_FILES_PAGE_LIMIT = 200
+
+const EMPTY_PENDING: ReadonlySet<string> = new Set()
+const EMPTY_FILES: TeamFileEntry[] = []
+const EMPTY_FOLDERS: { name: string; path: string }[] = []
+
+/**
+ * Authoritative access/scope refusals: stale directory metadata MUST be cleared
+ * immediately rather than left visible alongside the error banner (F01).
+ */
+const AUTHORITATIVE_DENIAL_CODES = new Set([
+  "team_files_forbidden",
+  "team_files_unauthorized",
+  "team_files_disabled",
+  "team_files_feature_unavailable",
+  "team_files_not_found",
+  "team_files_signed_out",
+])
 
 interface Listing {
   /** The read this answers, so a stale one is never shown for another place. */
   for: string
   files: TeamFileEntry[]
   folders: { name: string; path: string }[]
+  nextCursor?: string
+  snapshotSeq?: number
 }
 
 export interface TeamFilesBackendDeps extends TeamFilesSessionDeps, TeamWorkspacesDeps {
   /** A phone reads team files only; tests pass it. */
   phone?: boolean
   refreshIntervalMs?: number
+  /** Override items per server page (tests). */
+  pageLimit?: number
 }
 
-/** Every page of the folder (or the Trash) under one view. */
-async function readPlace(
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === "AbortError"
+}
+
+function mergeListPage(
+  base: { files: TeamFileEntry[]; folders: { name: string; path: string }[] },
+  page: TeamFileListPage
+): Pick<Listing, "files" | "folders" | "nextCursor" | "snapshotSeq"> {
+  const fileById = new Map(base.files.map((file) => [file.id, file]))
+  const folderByKey = new Map(base.folders.map((folder) => [teamPathKey(folder.path), folder]))
+  const applyItems = (items: TeamFileListPage["items"] | undefined) => {
+    for (const item of items ?? []) {
+      if (item.kind === "folder") {
+        folderByKey.set(teamPathKey(item.path), { name: item.name, path: item.path })
+      } else {
+        const { kind: _kind, ...entry } = item
+        fileById.set(entry.id, entry)
+      }
+    }
+  }
+  applyItems(page.changedBeforeCursor)
+  applyItems(page.items)
+  return {
+    files: [...fileById.values()],
+    folders: [...folderByKey.values()],
+    ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+    ...(page.snapshotSeq !== undefined ? { snapshotSeq: page.snapshotSeq } : {}),
+  }
+}
+
+/** Read one server page of the folder (or the Trash) under one view. */
+async function readPage(
   client: TeamFilesClient,
   section: FilesTeamSection,
-  view: "all" | "mine" | "others" | "agent"
-): Promise<Omit<Listing, "for">> {
-  const files: TeamFileEntry[] = []
-  const folders: { name: string; path: string }[] = []
-  let cursor: string | undefined
-  do {
-    if (section.trash === true) {
-      const page = await client.trashList(section.workspaceId, {
-        limit: PAGE_LIMIT,
-        ...(cursor ? { cursor } : {}),
-      })
-      files.push(...page.items)
-      cursor = page.nextCursor
-    } else {
-      const page = await client.list(section.workspaceId, {
-        ...(section.path ? { prefix: section.path } : {}),
-        view,
-        limit: PAGE_LIMIT,
-        ...(cursor ? { cursor } : {}),
-      })
-      for (const item of page.items) {
-        if (item.kind === "folder") folders.push({ name: item.name, path: item.path })
-        else files.push(item)
-      }
-      cursor = page.nextCursor
+  view: "all" | "mine" | "others" | "agent",
+  options: {
+    limit: number
+    cursor?: string
+    sinceSeq?: number
+    signal?: AbortSignal
+  }
+): Promise<
+  | { unchanged: true; snapshotSeq?: number }
+  | {
+      unchanged: false
+      page: TeamFileListPage
+      files?: TeamFileEntry[]
+      nextCursor?: string
     }
-  } while (cursor)
-  return { files, folders }
+> {
+  if (section.trash === true) {
+    const page = await client.trashList(section.workspaceId, {
+      limit: options.limit,
+      ...(options.cursor ? { cursor: options.cursor } : {}),
+      ...(options.signal ? { signal: options.signal } : {}),
+    })
+    return {
+      unchanged: false,
+      page: { items: [], ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) },
+      files: page.items,
+      ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+    }
+  }
+  const page = await client.list(section.workspaceId, {
+    ...(section.path ? { prefix: section.path } : {}),
+    view,
+    limit: options.limit,
+    ...(options.cursor ? { cursor: options.cursor } : {}),
+    ...(options.sinceSeq !== undefined ? { sinceSeq: options.sinceSeq } : {}),
+    ...(options.signal ? { signal: options.signal } : {}),
+  })
+  if (page.unchanged) {
+    return {
+      unchanged: true,
+      ...(page.snapshotSeq !== undefined ? { snapshotSeq: page.snapshotSeq } : {}),
+    }
+  }
+  return { unchanged: false, page }
 }
 
 /** What this person may do in the workspace, with the reasons for what they may not. */
@@ -147,11 +216,13 @@ export function useTeamFilesBackend(
       : undefined
   const phone = deps.phone ?? isCapacitor()
   const refreshMs = deps.refreshIntervalMs ?? TEAM_FILES_REFRESH_MS
+  const pageLimit = deps.pageLimit ?? TEAM_FILES_PAGE_LIMIT
 
   const view = teamViewForLens(lens)
+  const sessionKey = session === undefined ? "resolving" : session === null ? "none" : session.scope
   const readKey = JSON.stringify([
     // Resolving, no session and a session are three different reads.
-    session === undefined ? "resolving" : session === null ? "none" : session.scope,
+    sessionKey,
     section.workspaceId,
     section.path,
     section.trash === true,
@@ -159,32 +230,225 @@ export function useTeamFilesBackend(
   ])
 
   const [listing, setListing] = useState<Listing | null>(null)
+  const [loadingMoreState, setLoadingMoreState] = useState<{ for: string; loading: boolean }>({
+    for: "",
+    loading: false,
+  })
   const [error, setError] = useState<{ for: string; code: string } | null>(null)
-  const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set())
+  const scopeWorkspaceKey = `${sessionKey}|${section.workspaceId}`
+  const [pendingState, setPendingState] = useState<{
+    for: string
+    ids: ReadonlySet<string>
+  }>({ for: "", ids: EMPTY_PENDING })
+  const pending = pendingState.for === scopeWorkspaceKey ? pendingState.ids : EMPTY_PENDING
+  const setPending = useCallback(
+    (updater: ReadonlySet<string> | ((current: ReadonlySet<string>) => ReadonlySet<string>)) => {
+      setPendingState((prev) => {
+        const base = prev.for === scopeWorkspaceKey ? prev.ids : EMPTY_PENDING
+        const next = typeof updater === "function" ? updater(base) : updater
+        return { for: scopeWorkspaceKey, ids: next }
+      })
+    },
+    [scopeWorkspaceKey]
+  )
+  const loadingMore = loadingMoreState.for === readKey && loadingMoreState.loading
   const generation = useRef(0)
+  const listingRef = useRef<Listing | null>(null)
+  const abortRef = useRef<AbortController | null>(null)
+  const inflightRef = useRef<{ for: string; promise: Promise<void> } | null>(null)
+  const loadMoreInflightRef = useRef<{ for: string; promise: Promise<void> } | null>(null)
+
+  useEffect(() => {
+    listingRef.current = listing
+  }, [listing])
 
   // Without a session, and under a held-back lens, there is nothing to read:
   // both are derived below, so a read only ever sets state once it answers.
-  const read = useCallback((): Promise<void> => {
-    if (!session || typeof view !== "string") return Promise.resolve()
-    const run = ++generation.current
-    return readPlace(session.client, section, view).then(
-      (place) => {
-        if (run !== generation.current) return
-        setListing({ for: readKey, ...place })
-        setError(null)
-      },
-      (caught: unknown) => {
-        if (run !== generation.current) return
-        setError({ for: readKey, code: teamFilesErrorCode(caught) })
+  const read = useCallback(
+    (options: { force?: boolean } = {}): Promise<void> => {
+      const force = options.force === true
+      if (!session || typeof view !== "string") {
+        // Bump generation and abort any departing read even when session is
+        // resolving or signed out so late responses cannot paint into the page (A01).
+        generation.current += 1
+        abortRef.current?.abort()
+        abortRef.current = null
+        inflightRef.current = null
+        loadMoreInflightRef.current = null
+        return Promise.resolve()
       }
-    )
+      if (!force && inflightRef.current && inflightRef.current.for === readKey) {
+        return inflightRef.current.promise
+      }
+      if (force) {
+        abortRef.current?.abort()
+        loadMoreInflightRef.current = null
+      }
+      const run = ++generation.current
+      const controller = new AbortController()
+      abortRef.current = controller
+      const currentListing = listingRef.current
+      const sinceSeq =
+        !force &&
+        section.trash !== true &&
+        currentListing?.for === readKey &&
+        currentListing.snapshotSeq !== undefined
+          ? currentListing.snapshotSeq
+          : undefined
+      const promise = readPage(session.client, section, view, {
+        limit: pageLimit,
+        ...(sinceSeq !== undefined ? { sinceSeq } : {}),
+        signal: controller.signal,
+      })
+        .then(
+          (result) => {
+            if (run !== generation.current || controller.signal.aborted) return
+            if (result.unchanged) {
+              setError(null)
+              return
+            }
+            const nextListing: Listing =
+              section.trash === true
+                ? {
+                    for: readKey,
+                    files: result.files ?? [],
+                    folders: [],
+                    ...(result.nextCursor ? { nextCursor: result.nextCursor } : {}),
+                  }
+                : {
+                    for: readKey,
+                    ...mergeListPage({ files: [], folders: [] }, result.page),
+                  }
+            setListing(nextListing)
+            setError(null)
+            // Settle any pending folder that now exists on the server (case-insensitive, F09).
+            if (nextListing.folders.length > 0) {
+              const returnedKeys = new Set(
+                nextListing.folders.map((folder) => teamPathKey(folder.path))
+              )
+              setPending((current) => {
+                if (current.size === 0) return current
+                let changed = false
+                const next = new Set<string>()
+                for (const id of current) {
+                  const parsed = parseTeamFolderId(id)
+                  if (
+                    parsed &&
+                    parsed.workspaceId === section.workspaceId &&
+                    returnedKeys.has(teamPathKey(parsed.path))
+                  ) {
+                    changed = true
+                    continue
+                  }
+                  next.add(id)
+                }
+                return changed ? next : current
+              })
+            }
+          },
+          (caught: unknown) => {
+            if (run !== generation.current || controller.signal.aborted || isAbortError(caught)) {
+              return
+            }
+            const code = teamFilesErrorCode(caught)
+            setError({ for: readKey, code })
+            if (AUTHORITATIVE_DENIAL_CODES.has(code)) {
+              // F01: never keep stale file metadata on screen after 403/401/404.
+              setListing((prev) => (prev?.for === readKey ? null : prev))
+              setPending(new Set())
+            }
+          }
+        )
+        .finally(() => {
+          if (inflightRef.current?.promise === promise) {
+            inflightRef.current = null
+          }
+        })
+      inflightRef.current = { for: readKey, promise }
+      return promise
+    },
     // `readKey` captures the session, the place and the view.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [readKey])
+    [readKey, pageLimit]
+  )
+
+  const loadMoreEntries = useCallback((): Promise<void> => {
+    if (!session || typeof view !== "string") return Promise.resolve()
+    const currentListing = listingRef.current
+    if (!currentListing || currentListing.for !== readKey || !currentListing.nextCursor) {
+      return Promise.resolve()
+    }
+    if (loadMoreInflightRef.current && loadMoreInflightRef.current.for === readKey) {
+      return loadMoreInflightRef.current.promise
+    }
+    const cursor = currentListing.nextCursor
+    const run = generation.current
+    const controller = abortRef.current ?? new AbortController()
+    abortRef.current = controller
+    setLoadingMoreState({ for: readKey, loading: true })
+    const promise = readPage(session.client, section, view, {
+      limit: pageLimit,
+      cursor,
+      signal: controller.signal,
+    })
+      .then(
+        (result) => {
+          if (run !== generation.current || controller.signal.aborted || result.unchanged) return
+          setListing((prev) => {
+            if (!prev || prev.for !== readKey) return prev
+            if (section.trash === true) {
+              const fileById = new Map(prev.files.map((file) => [file.id, file]))
+              for (const file of result.files ?? []) fileById.set(file.id, file)
+              return {
+                for: readKey,
+                files: [...fileById.values()],
+                folders: prev.folders,
+                ...(result.nextCursor ? { nextCursor: result.nextCursor } : {}),
+              }
+            }
+            return {
+              for: readKey,
+              ...mergeListPage(prev, result.page),
+            }
+          })
+          setError(null)
+        },
+        (caught: unknown) => {
+          if (run !== generation.current || controller.signal.aborted || isAbortError(caught)) {
+            return
+          }
+          const code = teamFilesErrorCode(caught)
+          setError({ for: readKey, code })
+          if (AUTHORITATIVE_DENIAL_CODES.has(code)) {
+            setListing((prev) => (prev?.for === readKey ? null : prev))
+            setPending(new Set())
+          }
+        }
+      )
+      .finally(() => {
+        if (loadMoreInflightRef.current?.promise === promise) {
+          loadMoreInflightRef.current = null
+        }
+        setLoadingMoreState((prev) =>
+          prev.for === readKey ? { for: readKey, loading: false } : prev
+        )
+      })
+    loadMoreInflightRef.current = { for: readKey, promise }
+    return promise
+    // `readKey` captures the session, the place and the view.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [readKey, pageLimit])
 
   useEffect(() => {
     void read()
+    return () => {
+      // Abort in-flight page reads when leaving the folder, switching scope, or unmounting (A01/A13).
+      generation.current += 1
+      abortRef.current?.abort()
+      abortRef.current = null
+      inflightRef.current = null
+      loadMoreInflightRef.current = null
+    }
   }, [read])
 
   useEffect(() => {
@@ -203,34 +467,93 @@ export function useTeamFilesBackend(
 
   const pendingApi = useMemo<TeamPendingFolders>(
     () => ({
-      has: (id) => pending.has(id),
+      has: (id) => {
+        const target = parseTeamFolderId(id)
+        if (!target) return pending.has(id)
+        const targetKey = teamPathKey(target.path)
+        for (const existing of pending) {
+          const parsed = parseTeamFolderId(existing)
+          if (
+            parsed &&
+            parsed.workspaceId === target.workspaceId &&
+            teamPathKey(parsed.path) === targetKey
+          ) {
+            return true
+          }
+        }
+        return false
+      },
       add: (id) => setPending((current) => new Set(current).add(id)),
       remove: (id) =>
         setPending((current) => {
-          const next = new Set(current)
-          next.delete(id)
+          const target = parseTeamFolderId(id)
+          const targetKey = target ? teamPathKey(target.path) : null
+          const next = new Set<string>()
+          for (const existing of current) {
+            if (existing === id) continue
+            const parsed = parseTeamFolderId(existing)
+            if (
+              target &&
+              parsed &&
+              parsed.workspaceId === target.workspaceId &&
+              (teamPathKey(parsed.path) === targetKey ||
+                teamPathKey(parsed.path).startsWith(`${targetKey}/`))
+            ) {
+              continue
+            }
+            next.add(existing)
+          }
+          return next
+        }),
+      renamePrefix: (fromPath, toPath) =>
+        setPending((current) => {
+          const fromKey = teamPathKey(fromPath)
+          const next = new Set<string>()
+          for (const existing of current) {
+            const parsed = parseTeamFolderId(existing)
+            if (!parsed || parsed.workspaceId !== section.workspaceId) {
+              next.add(existing)
+              continue
+            }
+            const parsedKey = teamPathKey(parsed.path)
+            if (parsedKey === fromKey) {
+              next.add(teamFolderId(section.workspaceId, toPath))
+            } else if (parsedKey.startsWith(`${fromKey}/`)) {
+              const tail = parsed.path.slice(fromPath.length)
+              next.add(teamFolderId(section.workspaceId, `${toPath}${tail}`))
+            } else {
+              next.add(existing)
+            }
+          }
           return next
         }),
       settle: (path) =>
         setPending((current) => {
-          // A file at `path` makes every folder on its way real.
+          // A file at `path` makes every folder on its way real (case-insensitive, F09).
+          const pathKey = teamPathKey(path)
           const next = new Set<string>()
           for (const id of current) {
             const folder = parseTeamFolderId(id)
+            const folderKey = folder ? teamPathKey(folder.path) : null
             const real =
               folder !== null &&
               folder.workspaceId === section.workspaceId &&
-              (path === folder.path || path.startsWith(`${folder.path}/`))
+              folderKey !== null &&
+              (pathKey === folderKey || pathKey.startsWith(`${folderKey}/`))
             if (!real) next.add(id)
           }
           return next
         }),
     }),
-    [pending, section.workspaceId]
+    [pending, section.workspaceId, setPending]
   )
 
   const capabilities = useMemo(() => teamPlaceCapabilities(workspace, phone), [workspace, phone])
   const workspaceName = workspace?.name ?? section.workspaceId
+  const getFolderSnapshotSeq = useCallback(
+    () => (listingRef.current?.for === readKey ? listingRef.current.snapshotSeq : undefined),
+    [readKey]
+  )
 
   const ops = useMemo(
     () =>
@@ -247,26 +570,30 @@ export function useTeamFilesBackend(
               deleteForever: TEAM_FILES_HELD_BACK.readOnly,
             },
         pending: pendingApi,
-        onChanged: () => void read(),
+        getFolderSnapshotSeq,
+        onChanged: () => void read({ force: true }),
       }),
-    [session, section.workspaceId, workspaceName, capabilities, pendingApi, read]
+    [
+      session,
+      section.workspaceId,
+      workspaceName,
+      capabilities,
+      pendingApi,
+      getFolderSnapshotSeq,
+      read,
+    ]
   )
 
   // A held-back lens lists nothing (the store never lands on one here).
   const heldBackLens = typeof view !== "string"
-  const current = useMemo<Listing | null>(
-    () =>
-      heldBackLens
-        ? { for: readKey, files: [], folders: [] }
-        : listing && listing.for === readKey
-          ? listing
-          : null,
-    [heldBackLens, listing, readKey]
-  )
+  const activeListing = listing && listing.for === readKey ? listing : null
+  const currentFiles = heldBackLens ? EMPTY_FILES : activeListing?.files
+  const currentFolders = heldBackLens ? EMPTY_FOLDERS : (activeListing?.folders ?? EMPTY_FOLDERS)
+  const hasCurrent = heldBackLens || activeListing !== null
   const userId = session?.userId ?? ""
   const entries = useMemo<FilesEntry[] | undefined>(
-    () => current?.files.map((file) => teamFileToFilesEntry(file, { userId })),
-    [current, userId]
+    () => currentFiles?.map((file) => teamFileToFilesEntry(file, { userId })),
+    [currentFiles, userId]
   )
 
   const folders = useMemo<LibraryFolder[]>(() => {
@@ -279,51 +606,68 @@ export function useTeamFilesBackend(
       section.trash === true ? "" : section.path,
       0
     )
-    const seen = new Set(rows.map((row) => row.id))
-    for (const folder of current?.folders ?? []) {
+    const seen = new Set(rows.map((row) => row.id.toLowerCase()))
+    for (const folder of currentFolders) {
       const row = teamFolderRow(section.workspaceId, folder.path, folder.name, 0)
-      if (!seen.has(row.id)) {
-        seen.add(row.id)
+      if (!seen.has(row.id.toLowerCase())) {
+        seen.add(row.id.toLowerCase())
         rows.push(row)
       }
     }
     for (const id of pending) {
       const folder = parseTeamFolderId(id)
-      if (!folder || folder.workspaceId !== section.workspaceId || seen.has(id)) continue
+      if (!folder || folder.workspaceId !== section.workspaceId || seen.has(id.toLowerCase())) {
+        continue
+      }
       // Pending folders show where they were made: under the folder in view.
-      if (teamParentPath(folder.path) !== section.path) continue
-      seen.add(id)
+      if (teamPathKey(teamParentPath(folder.path)) !== teamPathKey(section.path)) continue
+      seen.add(id.toLowerCase())
       rows.push(teamFolderRow(section.workspaceId, folder.path, folder.path.split("/").at(-1)!, 0))
     }
     return rows
-  }, [current, pending, section.workspaceId, section.path, section.trash, workspace?.name])
+  }, [currentFolders, pending, section.workspaceId, section.path, section.trash, workspace?.name])
 
   const visiblePending = useMemo(
     () => new Set([...pending].filter((id) => folders.some((folder) => folder.id === id))),
     [pending, folders]
   )
 
-  const refresh = useCallback(() => read(), [read])
+  const refresh = useCallback(() => read({ force: true }), [read])
   const currentError =
     session === null
       ? "team_files_signed_out"
       : error && error.for === readKey
         ? error.code
         : undefined
+  const hasMoreEntries = Boolean(activeListing?.nextCursor)
 
   return useMemo<FilesBackend>(
     () => ({
       source: {
-        entries: currentError && !current ? undefined : entries,
+        entries: currentError && !hasCurrent ? undefined : entries,
         imagesTruncated: false,
         loadMoreImages: () => undefined,
         folders,
         refresh,
+        hasMoreEntries,
+        loadMoreEntries,
+        loadingMoreEntries: loadingMore,
         ...(currentError ? { error: currentError } : {}),
         pendingFolderIds: visiblePending,
       },
       ops,
     }),
-    [entries, current, currentError, folders, refresh, visiblePending, ops]
+    [
+      entries,
+      hasCurrent,
+      currentError,
+      folders,
+      refresh,
+      hasMoreEntries,
+      loadMoreEntries,
+      loadingMore,
+      visiblePending,
+      ops,
+    ]
   )
 }

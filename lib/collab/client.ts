@@ -100,6 +100,10 @@ export interface CollabWorkspace {
   name: string
   createdAt: number
   updatedAt: number
+  /** Included when requested with `?include=teamFiles` (F05). */
+  workspaceRole?: WorkspaceRole | null
+  /** Included when requested with `?include=teamFiles` (F05). */
+  teamFilesFeatureState?: "available" | "existing-only" | "read-only" | "off" | null
 }
 
 /**
@@ -873,8 +877,16 @@ export class CollabClient {
   }
 
   /** Workspaces this person can see in `orgId`, narrowed by the server. */
-  async listWorkspaces(orgId: string): Promise<CollabWorkspace[]> {
-    return this.json<CollabWorkspace[]>(orgId, `/v1/orgs/${encodeURIComponent(orgId)}/workspaces`)
+  async listWorkspaces(
+    orgId: string,
+    options?: { includeTeamFiles?: boolean; signal?: AbortSignal }
+  ): Promise<CollabWorkspace[]> {
+    const query = options?.includeTeamFiles ? "?include=teamFiles" : ""
+    return this.json<CollabWorkspace[]>(
+      orgId,
+      `/v1/orgs/${encodeURIComponent(orgId)}/workspaces${query}`,
+      options?.signal ? { signal: options.signal } : {}
+    )
   }
 
   /** Everyone in one workspace. Requires read access to it, not just its id. */
@@ -2122,13 +2134,19 @@ export class CollabClient {
    * Exchange the access token for a grant, reusing a cached one until it is
    * close to expiry.
    */
-  private async grantFor(orgId: string): Promise<string> {
+  private async grantFor(orgId: string, signal?: AbortSignal | null): Promise<string> {
+    if (signal?.aborted) {
+      throw signal.reason ?? new DOMException("The operation was aborted.", "AbortError")
+    }
     const cached = this.grants.get(orgId)
     if (cached && cached.expiresAt * 1000 - GRANT_REFRESH_MARGIN_MS > this.now()) {
       return cached.grant
     }
 
     const token = await this.accessToken()
+    if (signal?.aborted) {
+      throw signal.reason ?? new DOMException("The operation was aborted.", "AbortError")
+    }
     if (!token) {
       // Not an error state: a profile nobody has signed in on simply has no
       // collaboration plane, and the board shows its local issues.
@@ -2141,6 +2159,7 @@ export class CollabClient {
         method: "POST",
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
         body: "{}",
+        ...(signal ? { signal } : {}),
       }
     )
     const minted = await readJson<MintedGrant>(response)
@@ -2181,13 +2200,13 @@ export class CollabClient {
         },
       })
 
-    let response = await attempt(await this.grantFor(orgId))
+    let response = await attempt(await this.grantFor(orgId, init.signal))
     if (response.status === 401) {
       // The cached grant expired against the server's clock rather than ours —
       // clock skew, or a restart that rotated the signing key. One retry with a
       // fresh grant, then the error stands.
       this.grants.delete(orgId)
-      response = await attempt(await this.grantFor(orgId))
+      response = await attempt(await this.grantFor(orgId, init.signal))
     }
     return response
   }

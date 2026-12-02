@@ -61,6 +61,12 @@ export interface FilesSource {
   retrySearch?: () => void
   /** Read the library again (pull to refresh, Retry). Absent where it is live. */
   refresh?: () => Promise<void>
+  /** More server pages exist beyond the entries fetched so far (F04). */
+  hasMoreEntries?: boolean
+  /** Fetch the next server page of entries and append it (F04). */
+  loadMoreEntries?: () => Promise<void>
+  /** True while a server page fetch is in flight. */
+  loadingMoreEntries?: boolean
   /** The last read failed; the page offers Retry. */
   error?: string
   /**

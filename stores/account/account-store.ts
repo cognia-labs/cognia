@@ -1,4 +1,5 @@
 import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
+import { notifyAccountScopeChanged } from "@/lib/accounts/active-account-id"
 import Dexie from "dexie"
 import { create, type UseBoundStore, type StoreApi } from "zustand"
 
@@ -516,6 +517,7 @@ export function createAccountStore(
       assertCurrent?.()
       const previousUnlockedAccountId = get().unlockedAccountId
       if (previousUnlockedAccountId && previousUnlockedAccountId !== localAccountId) {
+        notifyAccountScopeChanged()
         await settlePendingAccountWrites()
         assertCurrent?.()
         await dependencies.teardownPluginRuntime(previousUnlockedAccountId)
@@ -525,6 +527,7 @@ export function createAccountStore(
         dependencies.clearAccountLocalState()
       }
       await dependencies.registry.setActiveAccountId(localAccountId)
+      notifyAccountScopeChanged()
       assertCurrent?.()
       let target: RuntimeTargetRecord | null = null
       if (shouldUseBrowserVault()) {
@@ -2063,6 +2066,7 @@ export function createAccountStore(
           if (unlockedAccountId) {
             bumpPerformanceSecurityGeneration(unlockedAccountId, "account-locked")
           }
+          notifyAccountScopeChanged()
           const attempt = async (step: () => void | Promise<void>) => {
             try {
               await step()

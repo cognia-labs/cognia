@@ -25,6 +25,7 @@
 
 import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
 import { forgetProfileAuthSecrets } from "@/lib/plugin/auth/connection-manager"
+import { notifyAccountScopeChanged } from "@/lib/accounts/active-account-id"
 import { forgetCollabConnection } from "@/lib/collab/connection"
 import {
   signOutFromLogto,
@@ -164,5 +165,6 @@ export async function forgetProfileCloudIdentity(
     }
   }
 
+  notifyAccountScopeChanged()
   return { localAccountId, steps, failures, tokensMayRemainLive }
 }

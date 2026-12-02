@@ -32,7 +32,7 @@
  */
 
 import { createPlatformFetch } from "@/lib/network/platform-fetch"
-import { getActiveAccountId } from "@/lib/accounts/active-account-id"
+import { getActiveAccountId, notifyAccountScopeChanged } from "@/lib/accounts/active-account-id"
 import { withLogtoSessionLock } from "./session-lock"
 
 import { discoverLogtoEndpoints } from "./discovery"
@@ -613,6 +613,9 @@ export async function signOutFromLogto(
     await deps.afterClear?.(context)
     return current
   })
+  // Immediately invalidate collaboration caches and live views as soon as local
+  // credentials are cleared, before issuer revocation round-trips finish (A01).
+  notifyAccountScopeChanged()
   let refreshTokenRevocation: LogtoRevocationOutcome | null = null
   let accessTokenRevocation: LogtoRevocationOutcome | null = null
   let endSessionUrl: string | null = null

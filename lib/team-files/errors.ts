@@ -4,7 +4,7 @@
  * location (S5) to its own message.
  */
 
-import type { TeamFileEntry } from "@/types/team-files"
+import type { TeamFileEntry, TeamFileToken } from "@/types/team-files"
 
 export type TeamFilesErrorKind =
   /** No usable credential: signed out, a grant the server no longer takes, a dead token. */
@@ -39,6 +39,8 @@ export interface TeamFilesErrorDetail {
   reason?: string
   /** For a conflict: what lives at the path now, when the server said. */
   current?: TeamFileEntry
+  /** For `token_already_issued`: the token already minted for this idempotency key (A19). */
+  token?: TeamFileToken
   /** For `too_large`: the largest file accepted. */
   maxBytes?: number
   /** For `feature_unavailable`: the rollout's state and reason. */
@@ -50,6 +52,7 @@ export class TeamFilesError extends Error {
   readonly kind: TeamFilesErrorKind
   readonly reason?: string
   readonly current?: TeamFileEntry
+  readonly token?: TeamFileToken
   readonly maxBytes?: number
   readonly feature?: { state?: string; reason?: string }
 
@@ -60,6 +63,7 @@ export class TeamFilesError extends Error {
     this.kind = detail.kind
     if (detail.reason !== undefined) this.reason = detail.reason
     if (detail.current !== undefined) this.current = detail.current
+    if (detail.token !== undefined) this.token = detail.token
     if (detail.maxBytes !== undefined) this.maxBytes = detail.maxBytes
     if (detail.feature !== undefined) this.feature = detail.feature
   }
@@ -118,6 +122,10 @@ export async function teamFilesErrorFrom(response: Response): Promise<TeamFilesE
   const current = body.current
   if (kind === "conflict" && current && typeof current === "object" && "id" in current) {
     detail.current = current as TeamFileEntry
+  }
+  const token = body.token
+  if (kind === "conflict" && token && typeof token === "object" && "id" in token) {
+    detail.token = token as TeamFileToken
   }
   if (typeof body.maxBytes === "number") detail.maxBytes = body.maxBytes
   if (kind === "feature_unavailable") {

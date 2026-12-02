@@ -166,9 +166,22 @@ function useFilesPageOver(backend: FilesBackend, home: FilesBackend): FilesPage 
   const projectScope = useFilesLibraryStore((s) => s.projectScope)
   const search = useFilesLibraryStore((s) => s.search)
   const selectedKey = useFilesLibraryStore((s) => s.selectedKey)
+  const select = useFilesLibraryStore((s) => s.select)
+  const setEmptyTrashOpen = useFilesLibraryStore((s) => s.setEmptyTrashOpen)
   const applyCollection = useFilesLibraryStore((s) => s.applyCollection)
   const activeProjectId = useProjectStore((s) => s.activeProjectId)
   const appliedCollectionRef = useRef<string | null>(null)
+
+  // Clear preview, selection, and trash dialogs if the listing is cleared on an
+  // authoritative error (403/401/404/signed-out) so stale item state cannot linger (F01/A01).
+  const clearSelection = selection.clear
+  useEffect(() => {
+    if (entries === undefined && source.error) {
+      select(null)
+      clearSelection()
+      setEmptyTrashOpen(false)
+    }
+  }, [entries, source.error, select, clearSelection, setEmptyTrashOpen])
 
   useEffect(() => {
     if (section.kind !== "collection") {
@@ -189,10 +202,15 @@ function useFilesPageOver(backend: FilesBackend, home: FilesBackend): FilesPage 
   const [limit, setLimit] = useState({ for: "", count: FILES_PAGE_SIZE })
   const shown = limit.for === viewKey ? limit.count : FILES_PAGE_SIZE
   const page = useMemo(() => (visible ?? []).slice(0, shown), [visible, shown])
-  const showMore = useCallback(
-    () => setLimit({ for: viewKey, count: shown + FILES_PAGE_SIZE }),
-    [viewKey, shown]
-  )
+  const hasMoreServer = source.hasMoreEntries === true
+  const loadMoreServer = source.loadMoreEntries
+  const showMore = useCallback(() => {
+    const nextShown = shown + FILES_PAGE_SIZE
+    setLimit({ for: viewKey, count: nextShown })
+    if (hasMoreServer && loadMoreServer && (!visible || visible.length <= nextShown)) {
+      void loadMoreServer()
+    }
+  }, [viewKey, shown, hasMoreServer, loadMoreServer, visible])
   const ensureRendered = useCallback(
     (key: string) => {
       if (!visible) return
@@ -246,7 +264,7 @@ function useFilesPageOver(backend: FilesBackend, home: FilesBackend): FilesPage 
     section.kind === "all" ||
     section.kind === "recent" ||
     (section.kind === "group" && section.group === "images")
-  const hasMore = visible !== undefined && visible.length > shown
+  const hasMore = (visible !== undefined && visible.length > shown) || hasMoreServer
 
   return {
     entries,

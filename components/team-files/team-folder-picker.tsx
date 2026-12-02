@@ -12,7 +12,7 @@
  * only with `onCreate`.
  */
 
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import {
   CheckIcon,
@@ -29,38 +29,49 @@ import { Input } from "@/components/ui/input"
 import { teamParentPath } from "@/lib/files-library/team-section"
 import type { TeamFilesClient } from "@/lib/team-files/client"
 import { teamFilesErrorCode } from "@/lib/team-files/files-entries"
+import { teamPathKey } from "@/lib/team-files/location"
 import { teamSavePath } from "@/lib/team-files/save"
 import { cn } from "@/lib/utils"
-import type { TeamFileEntry } from "@/types/team-files"
+import type { TeamFileEntry, TeamFileListPage } from "@/types/team-files"
+
+/** Items fetched per page in the picker (A15). */
+const PICKER_PAGE_LIMIT = 200
 
 interface Listed {
   folders: { name: string; path: string }[]
   files: TeamFileEntry[]
+  nextCursor?: string
 }
 
 type FoldersState =
   | { for: string; status: "loading" }
-  | ({ for: string; status: "ready" } & Listed)
+  | ({ for: string; status: "ready"; loadingMore?: boolean } & Listed)
   | { for: string; status: "failed"; code: string }
 
-/** Every subfolder and file of `path`, across pages. */
-async function listFolder(
-  client: TeamFilesClient,
-  workspaceId: string,
-  path: string
-): Promise<Listed> {
-  const listed: Listed = { folders: [], files: [] }
-  for await (const item of client.listAll(workspaceId, {
-    ...(path ? { prefix: path } : {}),
-    limit: 500,
-  })) {
-    if (item.kind === "folder") listed.folders.push({ name: item.name, path: item.path })
-    else {
-      const { kind: _kind, ...entry } = item
-      listed.files.push(entry)
+function mergePickerPage(base: Listed, page: TeamFileListPage, includeFiles: boolean): Listed {
+  const folderByKey = new Map(base.folders.map((folder) => [teamPathKey(folder.path), folder]))
+  const fileById = new Map(base.files.map((entry) => [entry.id, entry]))
+  const applyItems = (items: TeamFileListPage["items"] | undefined) => {
+    for (const item of items ?? []) {
+      if (item.kind === "folder") {
+        folderByKey.set(teamPathKey(item.path), { name: item.name, path: item.path })
+      } else if (includeFiles) {
+        const { kind: _kind, ...entry } = item
+        fileById.set(entry.id, entry)
+      }
     }
   }
-  return listed
+  applyItems(page.changedBeforeCursor)
+  applyItems(page.items)
+  return {
+    folders: [...folderByKey.values()].sort((a, b) => a.name.localeCompare(b.name)),
+    files: [...fileById.values()].sort((a, b) => a.name.localeCompare(b.name)),
+    ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+  }
+}
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === "AbortError"
 }
 
 export interface TeamFolderPickerProps {
@@ -94,32 +105,84 @@ export function TeamFolderPicker({
 }: TeamFolderPickerProps) {
   const t = useTranslations("teamFiles.picker")
   const tFiles = useTranslations("files")
-  const readKey = `${workspaceId}\u0000${path}`
+  const includeFiles = Boolean(files)
+  const readKey = `${workspaceId}\u0000${path}\u0000${includeFiles ? "files" : "folders"}`
   const [state, setState] = useState<FoldersState>({ for: readKey, status: "loading" })
   const [reload, setReload] = useState(0)
   const [draft, setDraft] = useState<string | null>(null)
   const [draftError, setDraftError] = useState<string | null>(null)
+  const abortRef = useRef<AbortController | null>(null)
 
   // A folder made here holds nothing yet, so the server has nothing to list in it.
   const madeHere = created.includes(path)
 
   useEffect(() => {
+    abortRef.current?.abort()
+    abortRef.current = null
     if (madeHere) return
-    let cancelled = false
-    listFolder(client, workspaceId, path)
-      .then((listed) => {
-        if (!cancelled) setState({ for: readKey, status: "ready", ...listed })
+    const controller = new AbortController()
+    abortRef.current = controller
+    client
+      .list(workspaceId, {
+        ...(path ? { prefix: path } : {}),
+        ...(includeFiles ? {} : { foldersOnly: true }),
+        limit: PICKER_PAGE_LIMIT,
+        signal: controller.signal,
+      })
+      .then((page) => {
+        if (controller.signal.aborted) return
+        const listed = mergePickerPage({ folders: [], files: [] }, page, includeFiles)
+        setState({ for: readKey, status: "ready", ...listed })
       })
       .catch((error: unknown) => {
-        if (!cancelled)
-          setState({ for: readKey, status: "failed", code: teamFilesErrorCode(error) })
+        if (controller.signal.aborted || isAbortError(error)) return
+        setState({ for: readKey, status: "failed", code: teamFilesErrorCode(error) })
       })
     return () => {
-      cancelled = true
+      controller.abort()
     }
-    // `readKey` captures the workspace and the folder.
+    // `readKey` captures the workspace, folder and files/folders mode.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [readKey, client, reload, madeHere])
+
+  const loadMore = useCallback(() => {
+    if (
+      state.for !== readKey ||
+      state.status !== "ready" ||
+      !state.nextCursor ||
+      state.loadingMore
+    ) {
+      return
+    }
+    const cursor = state.nextCursor
+    const controller = abortRef.current ?? new AbortController()
+    abortRef.current = controller
+    setState((prev) =>
+      prev.for === readKey && prev.status === "ready" ? { ...prev, loadingMore: true } : prev
+    )
+    client
+      .list(workspaceId, {
+        ...(path ? { prefix: path } : {}),
+        ...(includeFiles ? {} : { foldersOnly: true }),
+        cursor,
+        limit: PICKER_PAGE_LIMIT,
+        signal: controller.signal,
+      })
+      .then((page) => {
+        if (controller.signal.aborted) return
+        setState((prev) => {
+          if (prev.for !== readKey || prev.status !== "ready") return prev
+          const merged = mergePickerPage(prev, page, includeFiles)
+          return { for: readKey, status: "ready", ...merged }
+        })
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted || isAbortError(error)) return
+        setState((prev) =>
+          prev.for === readKey && prev.status === "ready" ? { ...prev, loadingMore: false } : prev
+        )
+      })
+  }, [client, includeFiles, path, readKey, state, workspaceId])
 
   const current: FoldersState = madeHere
     ? { for: readKey, status: "ready", folders: [], files: [] }
@@ -273,6 +336,21 @@ export function TeamFolderPicker({
                 </li>
               )
             })}
+            {current.status === "ready" && current.nextCursor ? (
+              <li className="pt-1">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 w-full text-xs"
+                  disabled={current.loadingMore}
+                  onClick={loadMore}
+                  data-testid="team-folder-picker-load-more"
+                >
+                  {current.loadingMore ? t("loading") : t("loadMore")}
+                </Button>
+              </li>
+            ) : null}
           </ul>
         )}
       </div>
