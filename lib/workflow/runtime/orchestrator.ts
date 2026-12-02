@@ -41,6 +41,7 @@ import type {
   VisualWorkflow,
   WorkflowEdge,
   WorkflowRunDraftScope,
+  WorkflowRunLease,
   WorkflowRunRow,
   WorkflowRunLineage,
   WorkflowRunSecurityContext,
@@ -69,11 +70,13 @@ import { recordMirrorPersistFailure } from "./trigger-registration-health"
 import { ackRunCompleted, persistRunState } from "./tauri-bridge"
 import { registerRun, unregisterRun, WorkflowRunCancelledError } from "./run-cancel-registry"
 import {
-  claimRunLease,
+  claimRunLeaseFence,
   getExecutorId,
+  matchesLeaseFence,
   releaseRunLease,
   startLeaseHeartbeat,
   stopLeaseHeartbeat,
+  WorkflowLeaseLostError,
 } from "./run-lease"
 import { createConcurrencyController } from "./concurrency-controller"
 import { recordWorkflowBranchGovernance } from "@/lib/governance/producers/workflow"
@@ -109,7 +112,7 @@ async function releaseRunBudget(runId: string): Promise<void> {
  * families registered (`./run-resources`), regardless of how the run ended.
  * Cleanup failures are swallowed: they must never mask the run's result.
  */
-async function releaseRunResources(runId: string): Promise<void> {
+async function releaseRunResources(runId: string, leaseFence?: WorkflowRunLease): Promise<void> {
   try {
     const { defaultMcpRuntimeGateway } = await import("@/lib/mcp/runtime-gateway")
     await defaultMcpRuntimeGateway.closeScope(`run:${runId}`)
@@ -128,12 +131,15 @@ async function releaseRunResources(runId: string): Promise<void> {
   }
   await releaseRunBudget(runId)
   // Lease teardown (ADR 0061 P4) — stop renewing, then free the claim so a
-  // resume/replay elsewhere isn't blocked for a full TTL.
+  // resume/replay elsewhere isn't blocked for a full TTL. Pass the lease fence
+  // when held so a superseded executor can never drop a newer owner's claim.
   stopLeaseHeartbeat(runId)
-  try {
-    await releaseRunLease(runId)
-  } catch {
-    // best-effort — an unreleased lease simply expires
+  if (leaseFence) {
+    try {
+      await releaseRunLease(runId, leaseFence.ownerId, leaseFence.claimedAt)
+    } catch {
+      // best-effort — an unreleased lease simply expires
+    }
   }
   unregisterRun(runId)
 }
@@ -406,6 +412,14 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   // This executor's own commit turned the run's end into a cancellation; a
   // terminal state another writer recorded reports nothing here.
   let cancelledHere = false
+  const leaseFenceRef: { current?: WorkflowRunLease } = {}
+  let leaseLost = false
+  const finishLeaseLost = async (): Promise<RunWorkflowResult> => {
+    if (timeoutHandle) clearTimeout(timeoutHandle)
+    if (input.signal) input.signal.removeEventListener("abort", externalAbort)
+    await releaseRunResources(runId, leaseFenceRef.current)
+    return { runId, status: "running" }
+  }
   const finishExistingTerminal = async (row: WorkflowRunRow): Promise<RunWorkflowResult> => {
     if (timeoutHandle) clearTimeout(timeoutHandle)
     if (input.signal) input.signal.removeEventListener("abort", externalAbort)
@@ -418,28 +432,61 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
       )
     await persistMirror({ runId, workflowId: workflow.id, status: row.status })
     await ackRunCompleted(runId)
-    await releaseRunResources(runId)
+    await releaseRunResources(runId, leaseFenceRef.current)
     return { runId, status: row.status, error: row.error, output: row.output }
   }
-  const commitOutcome = async (candidate: WorkflowRunRow): Promise<WorkflowRunRow> => {
+  const commitOutcome = async (
+    candidate: WorkflowRunRow
+  ): Promise<{ fenced: true } | { fenced: false; row: WorkflowRunRow }> => {
     const db = getDb()
     return db.transaction("rw", db.workflowRuns, async () => {
       const current = await db.workflowRuns.get(runId)
-      if (current && TERMINAL_RUN_STATUSES.has(current.status)) return current
-      const outcome =
-        current?.cancelRequestedAt !== undefined ||
+      if (!current) {
+        leaseLost = true
+        return { fenced: true as const }
+      }
+      if (TERMINAL_RUN_STATUSES.has(current.status)) {
+        return { fenced: false as const, row: current }
+      }
+      // Atomic lease fence (ADV-01): verify this executor still holds the exact
+      // lease generation inside the commit transaction so a stale executor
+      // finishing before its next heartbeat cannot commit a terminal status or
+      // overwrite the new owner's lease.
+      const leaseFence = leaseFenceRef.current
+      if (leaseFence && !matchesLeaseFence(current.lease, leaseFence)) {
+        leaseLost = true
+        return { fenced: true as const }
+      }
+      const isCancelled =
+        current.cancelRequestedAt !== undefined ||
         ac.signal.reason instanceof WorkflowRunCancelledError
-          ? {
-              ...candidate,
-              status: "cancelled" as const,
-              completedAt: Date.now(),
-              output: undefined,
-              error: undefined,
-            }
-          : candidate
+      const outcome: WorkflowRunRow = isCancelled
+        ? {
+            ...current,
+            ...(candidate.lastCompletedStepId !== undefined
+              ? { lastCompletedStepId: candidate.lastCompletedStepId }
+              : {}),
+            status: "cancelled" as const,
+            completedAt: Date.now(),
+            output: undefined,
+            error: undefined,
+          }
+        : {
+            ...current,
+            ...(candidate.lastCompletedStepId !== undefined
+              ? { lastCompletedStepId: candidate.lastCompletedStepId }
+              : {}),
+            status: candidate.status,
+            completedAt: candidate.completedAt,
+            output: candidate.output,
+            error: candidate.error,
+          }
+      if (TERMINAL_RUN_STATUSES.has(outcome.status)) {
+        delete outcome.lease
+      }
       await db.workflowRuns.put(outcome)
       if (outcome.status === "cancelled") cancelledHere = true
-      return outcome
+      return { fenced: false as const, row: outcome }
     })
   }
   const admitted = await getDb().workflowRuns.get(runId)
@@ -453,12 +500,14 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   // between the read above and this claim) backs off exactly like the
   // pre-put guard. Renewed by the heartbeat below, released with the run's
   // resources on every terminal path.
-  const claim = await claimRunLease(runId)
-  if (claim !== "claimed") {
+  const claim = await claimRunLeaseFence(runId)
+  if (claim.outcome !== "claimed") {
     if (input.signal) input.signal.removeEventListener("abort", externalAbort)
     unregisterRun(runId)
     return { runId, status: "running" }
   }
+  const leaseFence = claim.lease
+  leaseFenceRef.current = leaseFence
 
   await persistMirror({
     runId,
@@ -487,15 +536,16 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     const message = formatPreflightFailures(preflightFailures)
     const code = CAPABILITY_MISSING_CODE_PREFIX + preflightFailures[0].missing[0]
     const nodeId = preflightFailures[0].nodeId
-    await logger.runFailed({ message, nodeId, code })
-    runRow = {
+    const committed = await commitOutcome({
       ...runRow,
       status: "failed",
       completedAt: Date.now(),
       error: { message, nodeId, code },
-    }
-    runRow = await commitOutcome(runRow)
+    })
+    if (committed.fenced) return finishLeaseLost()
+    runRow = committed.row
     if (runRow.status !== "failed") return finishExistingTerminal(runRow)
+    await logger.runFailed({ message, nodeId, code })
     await persistMirror({ runId, workflowId: workflow.id, status: "failed" })
     getPluginEventHooks().dispatchWorkflowError(workflow.id, new Error(message), hookRun())
     getPluginEventHooks().dispatchWorkflowComplete(
@@ -505,7 +555,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
       hookRun("native", "failed")
     )
     emitCompletionFanout("failed", { error: { message, nodeId, code } })
-    await releaseRunResources(runId)
+    await releaseRunResources(runId, leaseFence)
     return { runId, status: "failed", error: { message, nodeId, code } }
   }
 
@@ -515,13 +565,14 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   // surface whose local abort couldn't reach this process).
   // A lost lease means another executor took the run over (this one stalled
   // past the TTL): stop driving it at once and leave its row to the new owner.
-  let leaseLost = false
   startLeaseHeartbeat(runId, {
+    ownerId: leaseFence.ownerId,
+    claimedAt: leaseFence.claimedAt,
     onCancelRequested: () =>
       ac.abort(new WorkflowRunCancelledError("Workflow run cancelled by another device")),
     onLeaseLost: () => {
       leaseLost = true
-      ac.abort(new Error("Workflow run lease was taken over by another executor"))
+      ac.abort(new WorkflowLeaseLostError("Workflow run lease was taken over by another executor"))
     },
   })
   // Wall-clock timeout for the whole run. Step-level timeouts already exist;
@@ -607,10 +658,16 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     backEdgeIds = new Set(sortResult.backEdges.map((e) => e.id))
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
-    await logger.runFailed({ message })
-    runRow = { ...runRow, status: "failed", completedAt: Date.now(), error: { message } }
-    runRow = await commitOutcome(runRow)
+    const committed = await commitOutcome({
+      ...runRow,
+      status: "failed",
+      completedAt: Date.now(),
+      error: { message },
+    })
+    if (committed.fenced) return finishLeaseLost()
+    runRow = committed.row
     if (runRow.status !== "failed") return finishExistingTerminal(runRow)
+    await logger.runFailed({ message })
     await persistMirror({ runId, workflowId: workflow.id, status: "failed" })
     // Plugin host hook: cycle / sort failure during run preparation.
     const sortError = err instanceof Error ? err : new Error(message)
@@ -623,7 +680,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     )
     emitCompletionFanout("failed", { error: { message } })
     if (timeoutHandle) clearTimeout(timeoutHandle)
-    await releaseRunResources(runId)
+    await releaseRunResources(runId, leaseFence)
     return { runId, status: "failed", error: { message } }
   }
 
@@ -709,10 +766,16 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   if (scope.startStepId) {
     if (!workflowGraph.nodeById.has(scope.startStepId)) {
       const message = `startStepId ${scope.startStepId} not present in workflow`
-      await logger.runFailed({ message })
-      runRow = { ...runRow, status: "failed", completedAt: Date.now(), error: { message } }
-      runRow = await commitOutcome(runRow)
+      const committed = await commitOutcome({
+        ...runRow,
+        status: "failed",
+        completedAt: Date.now(),
+        error: { message },
+      })
+      if (committed.fenced) return finishLeaseLost()
+      runRow = committed.row
       if (runRow.status !== "failed") return finishExistingTerminal(runRow)
+      await logger.runFailed({ message })
       await persistMirror({ runId, workflowId: workflow.id, status: "failed" })
       getPluginEventHooks().dispatchWorkflowError(workflow.id, new Error(message), hookRun())
       getPluginEventHooks().dispatchWorkflowComplete(
@@ -722,7 +785,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
         hookRun("native", "failed")
       )
       if (timeoutHandle) clearTimeout(timeoutHandle)
-      await releaseRunResources(runId)
+      await releaseRunResources(runId, leaseFence)
       return { runId, status: "failed", error: { message } }
     }
     const reachable = new Set<string>([scope.startStepId])
@@ -1282,16 +1345,17 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   // would overwrite its progress, so release only this process's resources
   // and report the run as still running (elsewhere).
   if (leaseLost) {
-    if (timeoutHandle) clearTimeout(timeoutHandle)
-    if (input.signal) input.signal.removeEventListener("abort", externalAbort)
-    await releaseRunResources(runId)
-    return { runId, status: "running" }
+    return finishLeaseLost()
   }
 
   if (ac.signal.reason instanceof WorkflowRunCancelledError && !wallClockExpired) {
-    return finishExistingTerminal(
-      await commitOutcome({ ...runRow, status: "cancelled", completedAt: Date.now() })
-    )
+    const committed = await commitOutcome({
+      ...runRow,
+      status: "cancelled",
+      completedAt: Date.now(),
+    })
+    if (committed.fenced) return finishLeaseLost()
+    return finishExistingTerminal(committed.row)
   }
 
   // The ledger refused the run's own declaration, or a step it stopped
@@ -1311,7 +1375,9 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     const { stepId, err, code } = firstFailure
     if (err instanceof Error && "needsHuman" in err && err.needsHuman === true) {
       const error = { message: err.message, nodeId: stepId, code: "needs_human" }
-      runRow = await commitOutcome({ ...runRow, status: "waiting", error })
+      const committed = await commitOutcome({ ...runRow, status: "waiting", error })
+      if (committed.fenced) return finishLeaseLost()
+      runRow = committed.row
       if (runRow.status !== "waiting") return finishExistingTerminal(runRow)
       await logger.log("warn", "Workflow run requires input", error, stepId)
       await persistRunState({
@@ -1321,7 +1387,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
         lastStepId: stepId,
       })
       if (input.signal) input.signal.removeEventListener("abort", externalAbort)
-      await releaseRunResources(runId)
+      await releaseRunResources(runId, leaseFence)
       return { runId, status: "waiting", error }
     }
     const baseMessage = err instanceof Error ? err.message : String(err)
@@ -1334,15 +1400,16 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     // surface the wall-clock expiry through `error.code` so consumers can
     // discriminate without parsing the message string.
     const errorCode = timedOut ? "timeout" : code
-    await logger.runFailed({ message, nodeId: stepId, code: errorCode })
-    runRow = {
+    const committed = await commitOutcome({
       ...runRow,
       status: "failed",
       completedAt: Date.now(),
       error: { message, nodeId: stepId, code: errorCode },
-    }
-    runRow = await commitOutcome(runRow)
+    })
+    if (committed.fenced) return finishLeaseLost()
+    runRow = committed.row
     if (runRow.status !== "failed") return finishExistingTerminal(runRow)
+    await logger.runFailed({ message, nodeId: stepId, code: errorCode })
     // Small-model "work content" title for this run — fire-and-forget. A failed
     // run still describes real work, so it gets a title too.
     void generateWorkflowRunTitle(runId)
@@ -1394,7 +1461,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     }
 
     emitCompletionFanout("failed", { error: { message, nodeId: stepId, code: errorCode } })
-    await releaseRunResources(runId)
+    await releaseRunResources(runId, leaseFence)
     return { runId, status: "failed", error: { message, nodeId: stepId, code: errorCode } }
   }
 
@@ -1410,13 +1477,14 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   const finalOutput =
     Object.keys(terminalOutputs).length === 1 ? Object.values(terminalOutputs)[0] : terminalOutputs
 
-  runRow = {
+  const committedSuccess = await commitOutcome({
     ...runRow,
     status: "succeeded",
     completedAt: Date.now(),
     output: finalOutput,
-  }
-  runRow = await commitOutcome(runRow)
+  })
+  if (committedSuccess.fenced) return finishLeaseLost()
+  runRow = committedSuccess.row
   if (runRow.status !== "succeeded") return finishExistingTerminal(runRow)
   await logger.runCompleted(finalOutput)
   await persistMirror({ runId, workflowId: workflow.id, status: "succeeded" })
@@ -1432,7 +1500,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   )
   emitCompletionFanout("succeeded", { output: finalOutput })
 
-  await releaseRunResources(runId)
+  await releaseRunResources(runId, leaseFence)
   return { runId, status: "succeeded", output: finalOutput }
 }
 

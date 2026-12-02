@@ -335,10 +335,77 @@ describe("reconcileWorkflowCronTriggers (cold start / downtime)", () => {
     expect(outcomes[0]).toMatchObject({ action: "up-to-date", missedCount: 0 })
     expect(dispatch).not.toHaveBeenCalled()
   })
+
+  it("preserves un-dispatched slots when a catch-up dispatch fails transiently (ADV-03)", async () => {
+    const params = {
+      cron: "0 * * * *",
+      timezone: "UTC",
+      missedRunPolicy: "bounded-all",
+      maxMissedRuns: 5,
+    }
+    const mark = new Date("2026-06-01T08:00:00Z").getTime()
+    const now = new Date("2026-06-01T11:30:00Z")
+    const slot09 = new Date("2026-06-01T09:00:00Z").getTime()
+    const slot10 = new Date("2026-06-01T10:00:00Z").getTime()
+    const slot11 = new Date("2026-06-01T11:00:00Z").getTime()
+    const wf = makeCronWorkflow("wf_failed_boot", params, {
+      triggerCronState: {
+        trg_cron: { watermarkAt: mark, scheduleKey: workflowCronScheduleKey(params) },
+      },
+    })
+    await seedPublishedWorkflow(wf)
+
+    // First slot fails -> watermark stays at mark, nothing dropped.
+    const dispatchFailFirst = jest
+      .fn()
+      .mockRejectedValueOnce(new Error("transient admission failure"))
+    await expect(
+      reconcileWorkflowCronTriggers(wf, wf, {
+        now,
+        dispatch: dispatchFailFirst,
+        isBootReplayAllowed: () => true,
+      })
+    ).rejects.toThrow("transient admission failure")
+    expect(dispatchFailFirst).toHaveBeenCalledTimes(1)
+    const afterFirstFailure = (await getDb().workflows.get(wf.id))!
+    expect(afterFirstFailure.triggerCronState?.trg_cron?.watermarkAt).toBe(mark)
+    expect(afterFirstFailure.triggerCronState?.trg_cron?.lastMissed).toBeUndefined()
+
+    // Second attempt: slot 09:00 succeeds, slot 10:00 fails -> watermark advances only to 09:00.
+    const dispatchFailSecond = jest
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("capacity busy"))
+    await expect(
+      reconcileWorkflowCronTriggers(afterFirstFailure, wf, {
+        now,
+        dispatch: dispatchFailSecond,
+        isBootReplayAllowed: () => true,
+      })
+    ).rejects.toThrow("capacity busy")
+    expect(dispatchFailSecond.mock.calls.map((c) => c[0].originAt)).toEqual([slot09, slot10])
+    const afterSecondFailure = (await getDb().workflows.get(wf.id))!
+    expect(afterSecondFailure.triggerCronState?.trg_cron?.watermarkAt).toBe(slot09)
+
+    // Third attempt recovers only remaining slots 10:00 and 11:00, then seals watermark to now.
+    const recovered = jest.fn().mockResolvedValue(undefined)
+    const finalOutcomes = await reconcileWorkflowCronTriggers(afterSecondFailure, wf, {
+      now,
+      dispatch: recovered,
+      isBootReplayAllowed: () => true,
+    })
+    expect(recovered.mock.calls.map((c) => c[0].originAt)).toEqual([slot10, slot11])
+    expect(finalOutcomes[0]).toMatchObject({
+      action: "replayed",
+      replayedSlots: [slot10, slot11],
+    })
+    const finalSaved = (await getDb().workflows.get(wf.id))!
+    expect(finalSaved.triggerCronState?.trg_cron?.watermarkAt).toBe(now.getTime())
+  })
 })
 
 describe("reconcileLiveWorkflowCronEvent (OS sleep / late wake)", () => {
-  it("passes through on-time fires and advances the durable watermark", async () => {
+  it("passes through on-time fires and advances the durable watermark only after dispatch (ADV-03)", async () => {
     const wf = makeCronWorkflow("wf_live_ok", {
       cron: "0 * * * *",
       timezone: "UTC",
@@ -355,7 +422,13 @@ describe("reconcileLiveWorkflowCronEvent (OS sleep / late wake)", () => {
     }
 
     const decision = await reconcileLiveWorkflowCronEvent(event)
-    expect(decision).toEqual({ kind: "dispatch", events: [event] })
+    expect(decision).toMatchObject({ kind: "dispatch", events: [event] })
+    // Watermark must not advance before dispatch is confirmed.
+    expect((await getDb().workflows.get("wf_live_ok"))?.triggerCronState?.trg_cron).toBeUndefined()
+    if (decision.kind === "dispatch") {
+      await decision.onSlotDispatched?.(event)
+      await decision.onComplete?.()
+    }
     const saved = await getDb().workflows.get("wf_live_ok")
     expect(saved?.triggerCronState?.trg_cron?.watermarkAt).toBe(slot09)
     expect(saved?.triggerCronState?.trg_cron?.lastTriggeredSlotAt).toBe(slot09)

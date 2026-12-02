@@ -25,6 +25,7 @@ import type { RunLogger, StepEventMeta } from "./event-log"
 import { describeStepError, recordStepInputs } from "./step-event-payload"
 import type { SecretResolver } from "./secret-resolver"
 import { createStreamSink } from "./stream-sink"
+import { isLeaseLostError } from "./run-lease"
 import { assertCircuitClosed, recordCircuitFailure, recordCircuitSuccess } from "./circuit-breaker"
 import { validateNodeParams } from "@/lib/workflow/nodes/validate-params"
 import { nodeCatalogEntry } from "@/lib/workflow/nodes/catalog"
@@ -506,6 +507,11 @@ export async function runStep(input: RunStepInput): Promise<StepExecution> {
           })
         }
       }
+      if (isLeaseLostError(err)) {
+        // Another executor owns this run now; never pollute its event log or
+        // trip the circuit breaker from a fenced-off process.
+        throw err
+      }
       const message = err instanceof Error ? err.message : String(err)
       const retryable = reg.retryable !== false && isRetryableError(err)
       const lastAttempt = attempt >= retryPolicy.attempts
@@ -590,8 +596,10 @@ async function runWithTimeout<T>(
       else reject(outcome.error instanceof Error ? outcome.error : new Error(String(outcome.error)))
     }
     const onAbort = () => {
-      const err = new Error("Workflow run aborted")
-      err.name = "AbortError"
+      const reason = outer.reason
+      const err = isLeaseLostError(reason)
+        ? reason
+        : Object.assign(new Error("Workflow run aborted"), { name: "AbortError" })
       ac.abort(err)
       settle({ error: err })
     }

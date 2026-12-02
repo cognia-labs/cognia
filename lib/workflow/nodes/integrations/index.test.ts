@@ -33,6 +33,13 @@ jest.mock("@/lib/db/skills", () => ({
   listSkillsByIds: jest.fn(async () => []),
   recordSkillUsage: jest.fn(async () => undefined),
 }))
+jest.mock("@/lib/db/twin-sources", () => ({
+  createTwinSource: jest.fn(async () => ({ id: "ts_1" })),
+  deleteTwinSource: jest.fn(async () => undefined),
+}))
+jest.mock("@/lib/db/twin-jobs", () => ({
+  createTwinJob: jest.fn(async () => ({ id: "tj_1" })),
+}))
 import "."
 import { listSkillsByIds } from "@/lib/db/skills"
 import { __resetSkillsForTesting, registerSkill } from "@/lib/plugin/registries/skill-registry"
@@ -194,5 +201,62 @@ describe("action.skill.invoke", () => {
   it("returns an empty body when no ids are given", async () => {
     await expect(invoke(" , ")).resolves.toEqual({ output: { skills: [], markdown: "" } })
     expect(listSkillsByIds).not.toHaveBeenCalled()
+  })
+})
+
+describe("action.twin.ingest cancellation (ADV-05)", () => {
+  beforeEach(async () => {
+    const { createTwinSource, deleteTwinSource } = await import("@/lib/db/twin-sources")
+    const { createTwinJob } = await import("@/lib/db/twin-jobs")
+    jest
+      .mocked(createTwinSource)
+      .mockReset()
+      .mockResolvedValue({ id: "ts_1" } as never)
+    jest.mocked(deleteTwinSource).mockReset().mockResolvedValue(undefined)
+    jest
+      .mocked(createTwinJob)
+      .mockReset()
+      .mockResolvedValue({ id: "tj_1" } as never)
+  })
+
+  it("refuses to create source or job when already aborted in paste mode", async () => {
+    const { createTwinSource } = await import("@/lib/db/twin-sources")
+    const { createTwinJob } = await import("@/lib/db/twin-jobs")
+    const ac = new AbortController()
+    ac.abort(Object.assign(new Error("cancelled"), { name: "AbortError" }))
+
+    await expect(
+      getExecutor("action.twin.ingest", 1)!.execute({
+        runId: "run_1",
+        stepId: "ingest",
+        params: { twinId: "twin_1", sourceMode: "paste", content: "secret draft" },
+        signal: ac.signal,
+      } as never)
+    ).rejects.toThrow(/cancelled|aborted/i)
+
+    expect(createTwinSource).not.toHaveBeenCalled()
+    expect(createTwinJob).not.toHaveBeenCalled()
+  })
+
+  it("cleans up the created source and skips job creation when aborted mid-write", async () => {
+    const { createTwinSource, deleteTwinSource } = await import("@/lib/db/twin-sources")
+    const { createTwinJob } = await import("@/lib/db/twin-jobs")
+    const ac = new AbortController()
+    jest.mocked(createTwinSource).mockImplementation(async () => {
+      ac.abort(Object.assign(new Error("cancelled mid-write"), { name: "AbortError" }))
+      return { id: "ts_orphan" } as never
+    })
+
+    await expect(
+      getExecutor("action.twin.ingest", 1)!.execute({
+        runId: "run_2",
+        stepId: "ingest",
+        params: { twinId: "twin_1", sourceMode: "paste", content: "payload" },
+        signal: ac.signal,
+      } as never)
+    ).rejects.toThrow(/cancelled/i)
+
+    expect(deleteTwinSource).toHaveBeenCalledWith("ts_orphan")
+    expect(createTwinJob).not.toHaveBeenCalled()
   })
 })

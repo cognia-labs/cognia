@@ -649,3 +649,79 @@ describe("dispatchTrigger webhook admission receipts (WF-08)", () => {
     expect(respond).not.toHaveBeenCalled()
   })
 })
+
+describe("dispatchTrigger live cron catchup durability (ADV-03)", () => {
+  it("keeps the durable cron watermark un-advanced when live dispatch fails transiently", async () => {
+    const wf = await createWorkflow({
+      name: "Live cron catchup",
+      nodes: [
+        {
+          id: "trg_cron",
+          type: "trigger.cron",
+          typeVersion: 1,
+          position: { x: 0, y: 0 },
+          data: {
+            label: "Cron",
+            params: {
+              cron: "0 * * * *",
+              timezone: "UTC",
+              missedRunPolicy: "bounded-all",
+              maxMissedRuns: 5,
+            },
+          },
+        },
+      ],
+      edges: [],
+    })
+    await publishWorkflow(wf.id, Date.now())
+
+    const slot08 = new Date("2027-06-01T08:00:00Z").getTime()
+    const slot09 = new Date("2027-06-01T09:00:00Z").getTime()
+    const slot10 = new Date("2027-06-01T10:00:00Z").getTime()
+    const slot11 = new Date("2027-06-01T11:00:00Z").getTime()
+    const wake1130 = new Date("2027-06-01T11:30:00Z").getTime()
+    await getDb().workflows.update(wf.id, {
+      triggerCronState: {
+        trg_cron: {
+          watermarkAt: slot08,
+          scheduleKey: "0 * * * *\0UTC",
+        },
+      },
+    })
+    const liveEvent: TriggerEvent = {
+      workflowId: wf.id,
+      kind: "trigger.cron",
+      triggerId: "trg_cron",
+      originAt: slot09,
+      payload: { triggerId: "trg_cron", scheduledFor: slot09, firedAt: wake1130 },
+    }
+
+    const failFirst = jest
+      .fn()
+      .mockResolvedValueOnce({ kind: "local", runId: "r_09" })
+      .mockRejectedValueOnce(new Error("temporary admission refusal"))
+
+    await expect(
+      dispatchTrigger(liveEvent, undefined, { dispatchPlaced: failFirst as never })
+    ).rejects.toThrow("temporary admission refusal")
+
+    // Only slot 09:00 succeeded -> watermark stopped at 09:00, never jumped to 11:30.
+    const mid = (await getDb().workflows.get(wf.id))!
+    expect(mid.triggerCronState?.trg_cron?.watermarkAt).toBe(slot09)
+
+    // Next wake replays only 10:00 and 11:00 and then seals watermark to 11:30.
+    const okDispatch = jest.fn().mockResolvedValue({ kind: "local", runId: "r_ok" })
+    await dispatchTrigger(
+      {
+        ...liveEvent,
+        originAt: slot10,
+        payload: { triggerId: "trg_cron", scheduledFor: slot10, firedAt: wake1130 },
+      },
+      undefined,
+      { dispatchPlaced: okDispatch as never }
+    )
+    expect(okDispatch.mock.calls.map((c) => c[0].event.originAt)).toEqual([slot10, slot11])
+    const done = (await getDb().workflows.get(wf.id))!
+    expect(done.triggerCronState?.trg_cron?.watermarkAt).toBe(wake1130)
+  })
+})

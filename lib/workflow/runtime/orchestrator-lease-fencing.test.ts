@@ -21,8 +21,22 @@ const mockEmitCompletionFanout = jest.fn(async (..._args: unknown[]) => undefine
 jest.mock("./workflow-completion-fanout", () => ({
   emitWorkflowCompletedFanout: (...args: unknown[]) => mockEmitCompletionFanout(...args),
 }))
+let mockStepBoundary: (() => Promise<void>) | undefined
+jest.mock("./step-executor", () => {
+  const actual = jest.requireActual<typeof import("./step-executor")>("./step-executor")
+  return {
+    ...actual,
+    runStep: async (input: import("./step-executor").RunStepInput) => {
+      if (input.node.id === "wait" && mockStepBoundary) await mockStepBoundary()
+      return actual.runStep(input)
+    },
+  }
+})
 
 import { runWorkflow } from "./orchestrator"
+import { claimRunLease } from "./run-lease"
+import { approvalId } from "./approval-registry"
+import { decideWorkflowWaitpoint, getWorkflowWaitpoint } from "@/lib/db/workflow-waitpoints"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import type { VisualWorkflow } from "@/types/workflow/visual"
@@ -35,6 +49,7 @@ beforeEach(async () => {
   await dbFixture.restore()
   await getDb().workflowRuns.clear()
   capturedLeaseLost = undefined
+  mockStepBoundary = undefined
   mockEmitCompletionFanout.mockClear()
 })
 afterAll(dbFixture.dispose)
@@ -94,5 +109,108 @@ describe("runWorkflow lease fencing", () => {
     expect(row?.status).toBe("running")
     expect(row?.lease?.ownerId).toBe("exec-other")
     expect(mockEmitCompletionFanout).not.toHaveBeenCalled()
+  })
+
+  it("refuses to commit terminal state or clear the new lease when lease transfers before next heartbeat (ADV-01)", async () => {
+    const wf = waitingWorkflow()
+    wf.nodes[1].data.params = { mode: "duration", durationMs: 1 }
+    let unblock!: () => void
+    const released = new Promise<void>((resolve) => {
+      unblock = resolve
+    })
+    let notify!: () => void
+    const reached = new Promise<void>((resolve) => {
+      notify = resolve
+    })
+    mockStepBoundary = async () => {
+      notify()
+      await released
+    }
+
+    const pending = runWorkflow({
+      workflow: wf,
+      trigger: { workflowId: wf.id, kind: "trigger.manual", payload: {}, originAt: 1 },
+      runId: "stale-owner",
+    })
+    try {
+      await reached
+      const first = await getDb().workflowRuns.get("stale-owner")
+      expect(first?.lease).toBeDefined()
+      expect(
+        await claimRunLease("stale-owner", {
+          ownerId: "second-executor",
+          nowMs: first!.lease!.expiresAt + 1,
+        })
+      ).toBe("claimed")
+      expect((await getDb().workflowRuns.get("stale-owner"))?.lease?.ownerId).toBe(
+        "second-executor"
+      )
+    } finally {
+      unblock()
+    }
+
+    await expect(pending).resolves.toEqual({ runId: "stale-owner", status: "running" })
+    const row = await getDb().workflowRuns.get("stale-owner")
+    expect(row?.status).toBe("running")
+    expect(row?.lease?.ownerId).toBe("second-executor")
+    expect(mockEmitCompletionFanout).not.toHaveBeenCalled()
+  })
+
+  it("keeps pending approvals intact when an old executor loses its lease (ADV-02)", async () => {
+    const wf = waitingWorkflow()
+    wf.nodes[1] = {
+      id: "gate",
+      type: "action.approval.request",
+      typeVersion: 1,
+      position: { x: 0, y: 100 },
+      data: { label: "Handoff check", params: { title: "Synthetic approval" } },
+    }
+    wf.edges[0].target = "gate"
+    const runId = "lease-approval"
+    const approvalKey = approvalId(runId, "gate")
+    const watchdog = new AbortController()
+    const timeout = setTimeout(() => watchdog.abort(), 5_000)
+
+    const pending = runWorkflow({
+      workflow: wf,
+      runId,
+      trigger: { workflowId: wf.id, kind: "trigger.manual", payload: {}, originAt: 1 },
+      signal: watchdog.signal,
+    })
+    try {
+      for (
+        let i = 0;
+        i < 80 && (await getWorkflowWaitpoint(approvalKey))?.status !== "pending";
+        i++
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+      expect((await getWorkflowWaitpoint(approvalKey))?.status).toBe("pending")
+      const first = await getDb().workflowRuns.get(runId)
+      expect(
+        await claimRunLease(runId, {
+          ownerId: "second-executor",
+          nowMs: first!.lease!.expiresAt + 1,
+        })
+      ).toBe("claimed")
+      capturedLeaseLost!()
+
+      await expect(pending).resolves.toEqual({ runId, status: "running" })
+      const row = await getDb().workflowRuns.get(runId)
+      expect(row).toMatchObject({ status: "running", lease: { ownerId: "second-executor" } })
+      expect(row?.cancelRequestedAt).toBeUndefined()
+      expect((await getWorkflowWaitpoint(approvalKey))?.status).toBe("pending")
+      await expect(
+        decideWorkflowWaitpoint(approvalKey, {
+          outcome: "approved",
+          respondedBy: "reviewer",
+          resolvedAt: Date.now(),
+        })
+      ).resolves.toMatchObject({ ok: true, waitpoint: { status: "resolved" } })
+    } finally {
+      clearTimeout(timeout)
+      watchdog.abort()
+      await pending
+    }
   })
 })

@@ -36,8 +36,85 @@ export function getExecutorId(): string {
 
 export type ClaimOutcome = "claimed" | "held" | "not-found"
 
+export type ClaimFenceResult =
+  { outcome: "claimed"; lease: WorkflowRunLease } | { outcome: "held" | "not-found" }
+
+/**
+ * Thrown (and used as an AbortSignal reason) when another executor takes over
+ * a run's execution lease. Waitpoints distinguish this from a run cancellation
+ * so the old executor detaches without cancelling approvals still needed by
+ * the new owner (ADV-02).
+ */
+export class WorkflowLeaseLostError extends Error {
+  readonly retryable = false
+
+  constructor(message = "Workflow run lease was taken over by another executor") {
+    super(message)
+    this.name = "WorkflowLeaseLostError"
+  }
+}
+
+export function isLeaseLostError(value: unknown): value is WorkflowLeaseLostError {
+  return (
+    value instanceof WorkflowLeaseLostError ||
+    (value instanceof Error && value.name === "WorkflowLeaseLostError")
+  )
+}
+
+export function matchesLeaseFence(
+  lease: WorkflowRunLease | undefined,
+  expected: { ownerId: string; claimedAt?: number }
+): boolean {
+  return Boolean(
+    lease &&
+    lease.ownerId === expected.ownerId &&
+    (expected.claimedAt === undefined || lease.claimedAt === expected.claimedAt)
+  )
+}
+
 function isLive(lease: WorkflowRunLease | undefined, nowMs: number): lease is WorkflowRunLease {
   return Boolean(lease && lease.expiresAt > nowMs)
+}
+
+/**
+ * Claim (or re-claim) the run's lease and return the exact lease fence stamped
+ * on the row. Taking over an unleased or expired row always advances
+ * `claimedAt` monotonically so stale executors cannot match a newer claim even
+ * within the same millisecond or same process.
+ */
+export async function claimRunLeaseFence(
+  runId: string,
+  opts: { ownerId?: string; ttlMs?: number; nowMs?: number } = {}
+): Promise<ClaimFenceResult> {
+  const ownerId = opts.ownerId ?? getExecutorId()
+  const ttlMs = opts.ttlMs ?? DEFAULT_LEASE_TTL_MS
+  return withDbReopenRetry(() => {
+    const db = getDb()
+    return db.transaction("rw", db.workflowRuns, () =>
+      db.workflowRuns.get(runId).then((row) => {
+        if (!row) return { outcome: "not-found" as const }
+        const now = opts.nowMs ?? Date.now()
+        const existingLease = row.lease
+        const live = isLive(existingLease, now)
+        if (live && existingLease && existingLease.ownerId !== ownerId) {
+          return { outcome: "held" as const }
+        }
+        const claimedAt =
+          live && existingLease && existingLease.ownerId === ownerId
+            ? existingLease.claimedAt
+            : Math.max(now, (existingLease?.claimedAt ?? 0) + 1)
+        const lease: WorkflowRunLease = {
+          ownerId,
+          claimedAt,
+          expiresAt: now + ttlMs,
+        }
+        return db.workflowRuns.update(runId, { lease }).then(() => ({
+          outcome: "claimed" as const,
+          lease,
+        }))
+      })
+    )
+  })
 }
 
 /**
@@ -48,30 +125,14 @@ export async function claimRunLease(
   runId: string,
   opts: { ownerId?: string; ttlMs?: number; nowMs?: number } = {}
 ): Promise<ClaimOutcome> {
-  const ownerId = opts.ownerId ?? getExecutorId()
-  const ttlMs = opts.ttlMs ?? DEFAULT_LEASE_TTL_MS
-  return withDbReopenRetry(() => {
-    const db = getDb()
-    return db.transaction("rw", db.workflowRuns, () =>
-      db.workflowRuns.get(runId).then((row) => {
-        if (!row) return "not-found" as const
-        const now = opts.nowMs ?? Date.now()
-        if (isLive(row.lease, now) && row.lease.ownerId !== ownerId) return "held" as const
-        const lease: WorkflowRunLease = {
-          ownerId,
-          claimedAt: row.lease?.ownerId === ownerId ? row.lease.claimedAt : now,
-          expiresAt: now + ttlMs,
-        }
-        return db.workflowRuns.update(runId, { lease }).then(() => "claimed" as const)
-      })
-    )
-  })
+  const result = await claimRunLeaseFence(runId, opts)
+  return result.outcome
 }
 
-/** Renew if (and only if) this owner still holds the lease. */
+/** Renew if (and only if) this owner/fence still holds the lease. */
 export async function renewRunLease(
   runId: string,
-  opts: { ownerId?: string; ttlMs?: number; nowMs?: number } = {}
+  opts: { ownerId?: string; claimedAt?: number; ttlMs?: number; nowMs?: number } = {}
 ): Promise<boolean> {
   const ownerId = opts.ownerId ?? getExecutorId()
   const ttlMs = opts.ttlMs ?? DEFAULT_LEASE_TTL_MS
@@ -79,11 +140,11 @@ export async function renewRunLease(
     const db = getDb()
     return db.transaction("rw", db.workflowRuns, () =>
       db.workflowRuns.get(runId).then((row) => {
-        if (!row?.lease || row.lease.ownerId !== ownerId) return false
+        if (!matchesLeaseFence(row?.lease, { ownerId, claimedAt: opts.claimedAt })) return false
         const now = opts.nowMs ?? Date.now()
         return db.workflowRuns
           .update(runId, {
-            lease: { ...row.lease, expiresAt: now + ttlMs },
+            lease: { ...row!.lease!, expiresAt: now + ttlMs },
           })
           .then(() => true)
       })
@@ -91,22 +152,25 @@ export async function renewRunLease(
   })
 }
 
-/** Drop the lease if this owner holds it. Idempotent. */
+/** Drop the lease if this owner (and optional fence generation) holds it. Idempotent. */
 export async function releaseRunLease(
   runId: string,
-  ownerId: string = getExecutorId()
+  ownerId: string = getExecutorId(),
+  claimedAt?: number
 ): Promise<void> {
   await withDbReopenRetry(() => {
     const db = getDb()
     return db.transaction("rw", db.workflowRuns, () =>
       db.workflowRuns.get(runId).then((row) => {
-        if (!row?.lease || row.lease.ownerId !== ownerId) return
+        if (!matchesLeaseFence(row?.lease, { ownerId, claimedAt })) return
         // Dexie `update` silently ignores `undefined` — use `modify` to delete.
         return db.workflowRuns
           .where("id")
           .equals(runId)
           .modify((candidate) => {
-            delete candidate.lease
+            if (matchesLeaseFence(candidate.lease, { ownerId, claimedAt })) {
+              delete candidate.lease
+            }
           })
           .then(() => undefined)
       })
@@ -137,6 +201,7 @@ export function startLeaseHeartbeat(
   runId: string,
   opts: {
     ownerId?: string
+    claimedAt?: number
     ttlMs?: number
     onCancelRequested?: () => void
     /**
@@ -148,20 +213,22 @@ export function startLeaseHeartbeat(
   } = {}
 ): () => void {
   const ownerId = opts.ownerId ?? getExecutorId()
+  const claimedAt = opts.claimedAt
   const ttlMs = opts.ttlMs ?? DEFAULT_LEASE_TTL_MS
   stopLeaseHeartbeat(runId)
   const handle = setInterval(
     () => {
       void (async () => {
         try {
-          const row = await getDb().workflowRuns.get(runId)
-          if (row?.cancelRequestedAt !== undefined) {
-            opts.onCancelRequested?.()
-          }
-          const renewed = await renewRunLease(runId, { ownerId, ttlMs })
+          const renewed = await renewRunLease(runId, { ownerId, claimedAt, ttlMs })
           if (!renewed && heartbeats.get(runId) === handle) {
             stopLeaseHeartbeat(runId)
             opts.onLeaseLost?.()
+            return
+          }
+          const row = await getDb().workflowRuns.get(runId)
+          if (row?.cancelRequestedAt !== undefined) {
+            opts.onCancelRequested?.()
           }
         } catch {
           // Best-effort — a missed beat (I/O error) just shortens the lease;

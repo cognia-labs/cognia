@@ -4,6 +4,7 @@ import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { createWorkflowWaitpoint, decideWorkflowWaitpoint } from "@/lib/db/workflow-waitpoints"
 import { waitForWorkflowWaitpoint } from "./waitpoint-repository"
+import { WorkflowLeaseLostError } from "./run-lease"
 
 const dbFixture = createDbTestFixture()
 
@@ -128,6 +129,23 @@ describe("waitForWorkflowWaitpoint", () => {
     await expect(waiting).resolves.toMatchObject({
       status: "cancelled",
       resolution: { outcome: "cancelled", respondedBy: "run-cancelled" },
+    })
+  })
+
+  it("detaches without cancelling the durable checkpoint when aborted by lease loss (ADV-02)", async () => {
+    await createPending("wp_lease_lost")
+    const controller = new AbortController()
+    const waiting = waitForWorkflowWaitpoint("wp_lease_lost", {
+      signal: controller.signal,
+      cancelOnAbort: true,
+      pollIntervalMs: 10,
+    })
+
+    controller.abort(new WorkflowLeaseLostError())
+
+    await expect(waiting).rejects.toBeInstanceOf(WorkflowLeaseLostError)
+    await expect(getDb().workflowWaitpoints.get("wp_lease_lost")).resolves.toMatchObject({
+      status: "pending",
     })
   })
 

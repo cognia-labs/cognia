@@ -66,7 +66,15 @@ export interface WorkflowCronReconcileOutcome {
 }
 
 export type LiveWorkflowCronDecision =
-  { kind: "passthrough" } | { kind: "dispatch"; events: TriggerEvent[] }
+  | { kind: "passthrough" }
+  | {
+      kind: "dispatch"
+      events: TriggerEvent[]
+      /** Advance durable watermark after a planned slot is admitted (ADV-03). */
+      onSlotDispatched?: (slotEvent: TriggerEvent) => Promise<void>
+      /** Finalize watermark & missed summary once all planned slots succeed. */
+      onComplete?: () => Promise<void>
+    }
 
 function isMissedRunPolicy(value: unknown): value is TaskMissedRunPolicy {
   return value === "skip" || value === "latest" || value === "bounded-all"
@@ -386,18 +394,14 @@ export async function reconcileWorkflowCronTriggers(
       continue
     }
 
-    const lastMissed = buildMissedSummary(config, plan, missedCount, nowMs)
-    const lastReplayed =
-      plan.dueSlots.length > 0 ? plan.dueSlots[plan.dueSlots.length - 1].getTime() : undefined
-
-    await writeWorkflowCronState(deployed.id, node.id, (prev) => ({
-      watermarkAt: Math.max(prev?.watermarkAt ?? 0, nowMs),
-      scheduleKey,
-      lastTriggeredSlotAt: lastReplayed ?? prev?.lastTriggeredSlotAt,
-      lastMissed,
-    }))
-
     if (plan.dueSlots.length === 0) {
+      const lastMissed = buildMissedSummary(config, plan, missedCount, nowMs)
+      await writeWorkflowCronState(deployed.id, node.id, (prev) => ({
+        watermarkAt: Math.max(prev?.watermarkAt ?? 0, nowMs),
+        scheduleKey,
+        lastTriggeredSlotAt: prev?.lastTriggeredSlotAt,
+        lastMissed,
+      }))
       outcomes.push({
         workflowId: deployed.id,
         triggerId: node.id,
@@ -408,23 +412,47 @@ export async function reconcileWorkflowCronTriggers(
       continue
     }
 
+    // Advance the watermark only AFTER each slot is durably dispatched so a
+    // transient admission failure, abort, or crash leaves un-dispatched slots
+    // recoverable on the next reconciliation (ADV-03).
     const dispatch = options.dispatch ?? (await import("./trigger-bridge")).dispatchTrigger
     const replayedSlots: number[] = []
+    let aborted = false
     for (const slot of plan.dueSlots) {
-      if (options.signal?.aborted) break
+      if (options.signal?.aborted) {
+        aborted = true
+        break
+      }
+      const slotMs = slot.getTime()
       await dispatch({
         workflowId: deployed.id,
         kind: "trigger.cron",
         triggerId: node.id,
-        originAt: slot.getTime(),
+        originAt: slotMs,
         payload: {
           triggerId: node.id,
           firedAt: nowMs,
-          scheduledFor: slot.getTime(),
+          scheduledFor: slotMs,
           catchUp: true,
         },
       })
-      replayedSlots.push(slot.getTime())
+      replayedSlots.push(slotMs)
+      await writeWorkflowCronState(deployed.id, node.id, (prev) => ({
+        ...prev,
+        watermarkAt: Math.max(prev?.watermarkAt ?? 0, slotMs),
+        scheduleKey,
+        lastTriggeredSlotAt: slotMs,
+      }))
+    }
+    if (!aborted) {
+      const lastMissed = buildMissedSummary(config, plan, missedCount, nowMs)
+      const lastReplayed = replayedSlots[replayedSlots.length - 1]
+      await writeWorkflowCronState(deployed.id, node.id, (prev) => ({
+        watermarkAt: Math.max(prev?.watermarkAt ?? 0, nowMs),
+        scheduleKey,
+        lastTriggeredSlotAt: lastReplayed ?? prev?.lastTriggeredSlotAt,
+        lastMissed,
+      }))
     }
     outcomes.push({
       workflowId: deployed.id,
@@ -536,15 +564,21 @@ export async function reconcileLiveWorkflowCronEvent(
     }
   }
 
-  // Normal on-time fire: dispatch as-is and advance watermark.
+  // Normal on-time fire: defer watermark advance until dispatch succeeds (ADV-03).
+  const triggerId = event.triggerId
   if (!missedMoreSlots && !outsideWindow && !gapBeforeScheduled) {
-    await writeWorkflowCronState(event.workflowId, event.triggerId, (prev) => ({
-      ...prev,
-      watermarkAt: Math.max(prev?.watermarkAt ?? 0, scheduledForMs),
-      scheduleKey,
-      lastTriggeredSlotAt: scheduledForMs,
-    }))
-    return { kind: "dispatch", events: [event] }
+    return {
+      kind: "dispatch",
+      events: [event],
+      onSlotDispatched: async () => {
+        await writeWorkflowCronState(event.workflowId, triggerId, (prev) => ({
+          ...prev,
+          watermarkAt: Math.max(prev?.watermarkAt ?? 0, scheduledForMs),
+          scheduleKey,
+          lastTriggeredSlotAt: scheduledForMs,
+        }))
+      },
+    }
   }
 
   const missedCount = countMissedSlots(config, firstMissed, firedAtDate)
@@ -553,26 +587,49 @@ export async function reconcileLiveWorkflowCronEvent(
   const lastReplayed =
     plan.dueSlots.length > 0 ? plan.dueSlots[plan.dueSlots.length - 1].getTime() : undefined
 
-  await writeWorkflowCronState(event.workflowId, event.triggerId, (prev) => ({
-    watermarkAt: Math.max(prev?.watermarkAt ?? 0, firedAtMs),
-    scheduleKey,
-    lastTriggeredSlotAt: lastReplayed ?? prev?.lastTriggeredSlotAt,
-    lastMissed,
-  }))
+  if (plan.dueSlots.length === 0) {
+    await writeWorkflowCronState(event.workflowId, triggerId, (prev) => ({
+      watermarkAt: Math.max(prev?.watermarkAt ?? 0, firedAtMs),
+      scheduleKey,
+      lastTriggeredSlotAt: prev?.lastTriggeredSlotAt,
+      lastMissed,
+    }))
+    return { kind: "dispatch", events: [] }
+  }
 
   const events: TriggerEvent[] = plan.dueSlots.map((slot) => ({
     ...event,
     originAt: slot.getTime(),
     payload: {
       ...rawPayload,
-      triggerId: event.triggerId,
+      triggerId,
       firedAt: firedAtMs,
       scheduledFor: slot.getTime(),
       catchUp: true,
     },
   }))
 
-  return { kind: "dispatch", events }
+  return {
+    kind: "dispatch",
+    events,
+    onSlotDispatched: async (slotEvent) => {
+      const slotMs = slotEvent.originAt
+      await writeWorkflowCronState(event.workflowId, triggerId, (prev) => ({
+        ...prev,
+        watermarkAt: Math.max(prev?.watermarkAt ?? 0, slotMs),
+        scheduleKey,
+        lastTriggeredSlotAt: slotMs,
+      }))
+    },
+    onComplete: async () => {
+      await writeWorkflowCronState(event.workflowId, triggerId, (prev) => ({
+        watermarkAt: Math.max(prev?.watermarkAt ?? 0, firedAtMs),
+        scheduleKey,
+        lastTriggeredSlotAt: lastReplayed ?? prev?.lastTriggeredSlotAt,
+        lastMissed,
+      }))
+    },
+  }
 }
 
 /** Reset held-reconciliation tracking in unit tests. */

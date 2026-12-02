@@ -13,7 +13,7 @@ import type { TriggerEvent, WorkflowTriggeredFrom } from "@/types/workflow/visua
 import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
 import { WorkflowAdmissionError } from "./execution-authority"
 import { reconcileLiveWorkflowCronEvent } from "./cron-catchup"
-import { dispatchPlacedWorkflowTrigger } from "./placed-trigger"
+import { dispatchPlacedWorkflowTrigger, type WorkflowAdmissionReceipt } from "./placed-trigger"
 import { deterministicTriggerIdempotencyKey } from "./trigger-idempotency"
 import { ackFileWatch, listenTriggerEvents } from "./tauri-bridge"
 import { webhookAdmissionAck } from "./webhook-admission"
@@ -92,6 +92,8 @@ export async function dispatchTrigger(
      * occurrence forwarded to another Host failed closed as `"api"`.
      */
     triggeredBy?: WorkflowTriggeredFrom
+    /** Invoked as soon as admission reserves a local run or remote handoff (R02-05). */
+    onAdmitted?: (receipt: WorkflowAdmissionReceipt) => void
   },
   deps: TriggerBridgeDeps = defaultTriggerBridgeDeps
 ): Promise<void> {
@@ -106,7 +108,9 @@ export async function dispatchTrigger(
     if (decision.kind === "dispatch") {
       for (const slotEvent of decision.events) {
         await dispatchSingleTrigger(slotEvent, opts, deps)
+        await decision.onSlotDispatched?.(slotEvent)
       }
+      await decision.onComplete?.()
       return
     }
   }
@@ -116,7 +120,12 @@ export async function dispatchTrigger(
 
 async function dispatchSingleTrigger(
   normalizedEvent: TriggerEvent,
-  opts: { triggeredBy?: WorkflowTriggeredFrom } | undefined,
+  opts:
+    | {
+        triggeredBy?: WorkflowTriggeredFrom
+        onAdmitted?: (receipt: WorkflowAdmissionReceipt) => void
+      }
+    | undefined,
   deps: TriggerBridgeDeps
 ): Promise<void> {
   // Single canonical fan-in for every trigger path (cron / webhook / connector
@@ -136,6 +145,7 @@ async function dispatchSingleTrigger(
   // its 2xx must name a durably reserved run (or handoff), and a refusal
   // must reach the sender instead of a success it never earned (WF-08).
   const ack = (deps.admissionAck ?? webhookAdmissionAck)(normalizedEvent)
+  let notifiedCaller = false
   try {
     const placed = await deps.dispatchPlaced({
       event: normalizedEvent,
@@ -147,16 +157,24 @@ async function dispatchSingleTrigger(
           normalizedEvent.kind,
           normalizedEvent.payload
         )
+        if (!notifiedCaller) {
+          notifiedCaller = true
+          opts?.onAdmitted?.(receipt)
+        }
         await ack?.admitted(receipt)
       },
     })
     // Every admission path reports through `onAdmitted`; this only covers a
     // placement that returned without it, and is a no-op otherwise.
-    await ack?.admitted(
+    const fallbackReceipt: WorkflowAdmissionReceipt =
       placed.kind === "local"
         ? { kind: "run", runId: placed.runId }
         : { kind: "handoff", dispatchId: placed.dispatchId, targetRef: placed.targetRef }
-    )
+    if (!notifiedCaller) {
+      notifiedCaller = true
+      opts?.onAdmitted?.(fallbackReceipt)
+    }
+    await ack?.admitted(fallbackReceipt)
   } catch (error) {
     await ack?.rejected(error)
     if (error instanceof WorkflowAdmissionError && error.code === "deployment-not-found") {

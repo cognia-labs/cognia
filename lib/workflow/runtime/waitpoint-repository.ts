@@ -3,6 +3,7 @@ import {
   createDexieWorkflowWaitpointRepository,
   subscribeWorkflowWaitpointChanges,
 } from "@/lib/db/workflow-waitpoints"
+import { isLeaseLostError } from "./run-lease"
 
 const defaultRepository = createDexieWorkflowWaitpointRepository()
 
@@ -96,8 +97,12 @@ export async function waitForWorkflowWaitpoint(
       }
     }
     const onAbort = () => {
-      if (!options.cancelOnAbort) {
-        fail(new Error("workflow waitpoint: aborted"))
+      const reason = options.signal?.reason
+      // A lost execution lease means another executor now owns the still-active
+      // run: detach this waiter locally without cancelling the durable waitpoint
+      // so the human decision remains valid for the new owner (ADV-02).
+      if (!options.cancelOnAbort || isLeaseLostError(reason)) {
+        fail(reason instanceof Error ? reason : new Error("workflow waitpoint: aborted"))
         return
       }
       void repository

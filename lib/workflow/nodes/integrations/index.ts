@@ -15,6 +15,14 @@ import { guardWorkflowEgress } from "@/lib/workflow/runtime/egress-guard"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
 import { nonRetryable, sha256Hex } from "../shared/executor-support"
 
+function throwIfAborted(signal: AbortSignal): void {
+  if (!signal.aborted) return
+  if (signal.reason instanceof Error) throw signal.reason
+  const err = new Error("Workflow run aborted")
+  err.name = "AbortError"
+  throw err
+}
+
 // ── action.skill.invoke ───────────────────────────────────────────────────
 // Resolves a comma-separated list of skill ids into a single concatenated
 // markdown body, ready for downstream AI prompts to splice into their
@@ -79,6 +87,7 @@ registerNodeExecutor({
     if (params.skillId?.trim()) {
       const id = params.skillId.trim()
       const existing = await getSkill(id)
+      throwIfAborted(ctx.signal)
       if (!existing) {
         throw nonRetryable(`action.skill.upsert: skill ${id} not found`)
       }
@@ -95,6 +104,7 @@ registerNodeExecutor({
         "action.skill.upsert: when 'skillId' is absent, 'name' and 'content' are required"
       )
     }
+    throwIfAborted(ctx.signal)
     const skill = await createSkill({
       name: params.name.trim(),
       content: params.content,
@@ -153,15 +163,18 @@ registerNodeExecutor({
       content = await res.text()
     }
     if (!content) throw nonRetryable("twin.ingest requires non-empty content")
+    throwIfAborted(ctx.signal)
 
-    const [{ createTwinSource }, { createTwinJob }] = await Promise.all([
+    const [{ createTwinSource, deleteTwinSource }, { createTwinJob }] = await Promise.all([
       import("@/lib/db/twin-sources"),
       import("@/lib/db/twin-jobs"),
     ])
+    throwIfAborted(ctx.signal)
 
     // Compute the required source metadata that TwinSourceDraft mandates.
     const bytes = new TextEncoder().encode(content).length
     const fingerprint = await sha256Hex(content)
+    throwIfAborted(ctx.signal)
     const source = await createTwinSource({
       twinId,
       kind: format === "code" ? "code" : format === "chat" ? "chat" : "doc",
@@ -172,6 +185,12 @@ registerNodeExecutor({
       fingerprint,
       status: "pending",
     } as unknown as Parameters<typeof createTwinSource>[0])
+    if (ctx.signal.aborted) {
+      // Cancellation landed while creating the source: clean it up so no
+      // orphan source or queued job survives a confirmed cancel (ADV-05).
+      await deleteTwinSource(source.id).catch(() => undefined)
+      throwIfAborted(ctx.signal)
+    }
     const job = await createTwinJob({
       twinId,
       kind: "ingest",
