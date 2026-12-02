@@ -107,4 +107,36 @@ describe("teamFilesErrorFrom", () => {
     const error = await teamFilesErrorFrom(response(404, { error: "not found", current: entry }))
     expect(error.current).toBeUndefined()
   })
+
+  it("reads restricted-folder metadata and access-request conflict payloads", async () => {
+    const restricted = await teamFilesErrorFrom(
+      response(403, {
+        error: "forbidden",
+        reason: "restricted_folder",
+        resourceKind: "folder",
+        resourceId: "tff_1",
+        canRequestAccess: true,
+      })
+    )
+    expect(restricted).toMatchObject({
+      kind: "forbidden",
+      reason: "restricted_folder",
+      resourceKind: "folder",
+      resourceId: "tff_1",
+      canRequestAccess: true,
+    })
+
+    const dup = await teamFilesErrorFrom(
+      response(409, {
+        error: "conflict",
+        reason: "access_request_exists",
+        request: { id: "tfr_1", status: "pending" },
+      })
+    )
+    expect(dup).toMatchObject({
+      kind: "conflict",
+      reason: "access_request_exists",
+      request: { id: "tfr_1", status: "pending" },
+    })
+  })
 })

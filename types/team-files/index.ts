@@ -35,6 +35,8 @@ export interface TeamFileVersion {
 export interface TeamFileEntry {
   id: string
   workspaceId: string
+  /** Immediate persistent parent folder id, when not at workspace root (F09). */
+  folderId?: string
   /** NFC, in the case it was first given (folders keep theirs). */
   path: string
   name: string
@@ -47,6 +49,24 @@ export interface TeamFileEntry {
   createdAt: number
   updatedAt: number
   currentVersion: TeamFileVersion
+}
+
+/** A persistent folder entity in a workspace (ADR-0262 §2 amendment, F09/F11b). */
+export interface TeamFileFolder {
+  id: string
+  workspaceId: string
+  parentFolderId?: string
+  name: string
+  path: string
+  revision: number
+  restricted: boolean
+  trashedAt: number | null
+  trashedByUserId: string | null
+  trashBatchId?: string
+  createdByUserId: string | null
+  updatedByUserId: string | null
+  createdAt: number
+  updatedAt: number
 }
 
 export type TeamFilePinHolderKind = "run"
@@ -71,9 +91,19 @@ export interface TeamFileVersionWithPins extends TeamFileVersion {
   pins: TeamFilePin[]
 }
 
-/** One line of a listing: a file, or a folder derived from the paths below it. */
+/** One line of a listing: a file, or a persistent folder. */
 export type TeamFileListItem =
-  ({ kind: "file" } & TeamFileEntry) | { kind: "folder"; name: string; path: string }
+  | ({ kind: "file" } & TeamFileEntry)
+  | {
+      kind: "folder"
+      name: string
+      path: string
+      id?: string
+      parentFolderId?: string
+      revision?: number
+      restricted?: boolean
+      canAccess?: boolean
+    }
 
 export interface TeamFileListPage {
   items: TeamFileListItem[]
@@ -96,6 +126,19 @@ export interface TeamFileFolderTrashed {
   trashed: number
   /** IDs of the entries moved into Trash by this call (for undo). */
   entryIds?: string[]
+  folderId?: string
+  trashBatchId?: string
+}
+
+export interface TeamFileFolderRestored {
+  folder: TeamFileFolder
+  restoredEntries: number
+  entryIds: string[]
+}
+
+export interface TeamFileFolderPurged {
+  folder: TeamFileFolder
+  purgedEntries: number
 }
 
 /** ADR-0223's views inside the location, decided on each current version. */
@@ -151,6 +194,7 @@ export interface TeamFileFolderMoved {
 
 export interface TeamFileTrashPage {
   items: TeamFileEntry[]
+  folders?: TeamFileFolder[]
   nextCursor?: string
 }
 
@@ -252,4 +296,81 @@ export interface TeamFileRunInput {
   /** Lowercase hex SHA-256 of the version. */
   sha256: string
   mediaType: string
+}
+
+// ── Grants, Access Requests, Search & Shared-with-me (F10/F11b) ─────────────
+
+export type TeamFileResourceKind = "folder" | "entry"
+
+export type TeamFileGrantPermission = "read" | "write"
+
+export interface TeamFileGrant {
+  id: string
+  workspaceId: string
+  resourceKind: TeamFileResourceKind
+  resourceId: string
+  granteeUserId: string
+  permission: TeamFileGrantPermission
+  grantedByUserId: string | null
+  grantedAt: number
+  expiresAt?: number
+  revokedAt?: number
+  revokedByUserId?: string
+}
+
+export type TeamFileAccessRequestStatus = "pending" | "approved" | "denied"
+
+export interface TeamFileAccessRequest {
+  id: string
+  workspaceId: string
+  resourceKind: TeamFileResourceKind
+  resourceId: string
+  resourcePath?: string
+  requesterUserId: string
+  requestedPermission: TeamFileGrantPermission
+  reason: string
+  status: TeamFileAccessRequestStatus
+  reviewedByUserId?: string
+  reviewedAt?: number
+  reviewNote?: string
+  grantId?: string
+  createdAt: number
+  updatedAt: number
+}
+
+export interface TeamFileReviewedAccessRequest {
+  request: TeamFileAccessRequest
+  grant?: TeamFileGrant
+}
+
+export interface TeamFileSearchHit {
+  workspaceId: string
+  workspaceName?: string
+  kind: TeamFileResourceKind
+  entry?: TeamFileEntry
+  folder?: TeamFileFolder
+  matchField: "name" | "path"
+}
+
+export interface TeamFileSearchPage {
+  items: TeamFileSearchHit[]
+  nextCursor?: string
+}
+
+export interface TeamFileSharedItem {
+  workspaceId: string
+  workspaceName?: string
+  grant: TeamFileGrant
+  entry?: TeamFileEntry
+  folder?: TeamFileFolder
+}
+
+export interface TeamFileSharedPage {
+  items: TeamFileSharedItem[]
+  nextCursor?: string
+}
+
+export interface TeamFileRecipient {
+  userId: string
+  displayName: string
 }

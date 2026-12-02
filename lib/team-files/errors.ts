@@ -4,7 +4,13 @@
  * location (S5) to its own message.
  */
 
-import type { TeamFileEntry, TeamFileToken } from "@/types/team-files"
+import type {
+  TeamFileAccessRequest,
+  TeamFileEntry,
+  TeamFileFolder,
+  TeamFileResourceKind,
+  TeamFileToken,
+} from "@/types/team-files"
 
 export type TeamFilesErrorKind =
   /** No usable credential: signed out, a grant the server no longer takes, a dead token. */
@@ -39,12 +45,20 @@ export interface TeamFilesErrorDetail {
   reason?: string
   /** For a conflict: what lives at the path now, when the server said. */
   current?: TeamFileEntry
+  /** For a folder conflict: the server's current folder row, when given. */
+  folder?: TeamFileFolder
+  /** For `access_request_exists`: the already-pending request. */
+  request?: TeamFileAccessRequest
   /** For `token_already_issued`: the token already minted for this idempotency key (A19). */
   token?: TeamFileToken
   /** For `too_large`: the largest file accepted. */
   maxBytes?: number
   /** For `feature_unavailable`: the rollout's state and reason. */
   feature?: { state?: string; reason?: string }
+  /** For `restricted_folder` / `access_denied`: resource details so the UI can offer Request access (F11b). */
+  resourceKind?: TeamFileResourceKind
+  resourceId?: string
+  canRequestAccess?: boolean
 }
 
 export class TeamFilesError extends Error {
@@ -52,9 +66,14 @@ export class TeamFilesError extends Error {
   readonly kind: TeamFilesErrorKind
   readonly reason?: string
   readonly current?: TeamFileEntry
+  readonly folder?: TeamFileFolder
+  readonly request?: TeamFileAccessRequest
   readonly token?: TeamFileToken
   readonly maxBytes?: number
   readonly feature?: { state?: string; reason?: string }
+  readonly resourceKind?: TeamFileResourceKind
+  readonly resourceId?: string
+  readonly canRequestAccess?: boolean
 
   constructor(message: string, detail: TeamFilesErrorDetail) {
     super(message)
@@ -63,9 +82,14 @@ export class TeamFilesError extends Error {
     this.kind = detail.kind
     if (detail.reason !== undefined) this.reason = detail.reason
     if (detail.current !== undefined) this.current = detail.current
+    if (detail.folder !== undefined) this.folder = detail.folder
+    if (detail.request !== undefined) this.request = detail.request
     if (detail.token !== undefined) this.token = detail.token
     if (detail.maxBytes !== undefined) this.maxBytes = detail.maxBytes
     if (detail.feature !== undefined) this.feature = detail.feature
+    if (detail.resourceKind !== undefined) this.resourceKind = detail.resourceKind
+    if (detail.resourceId !== undefined) this.resourceId = detail.resourceId
+    if (detail.canRequestAccess !== undefined) this.canRequestAccess = detail.canRequestAccess
   }
 }
 
@@ -123,11 +147,25 @@ export async function teamFilesErrorFrom(response: Response): Promise<TeamFilesE
   if (kind === "conflict" && current && typeof current === "object" && "id" in current) {
     detail.current = current as TeamFileEntry
   }
+  const folder = body.folder
+  if (kind === "conflict" && folder && typeof folder === "object" && "id" in folder) {
+    detail.folder = folder as TeamFileFolder
+  }
+  const request = body.request
+  if (kind === "conflict" && request && typeof request === "object" && "id" in request) {
+    detail.request = request as TeamFileAccessRequest
+  }
   const token = body.token
   if (kind === "conflict" && token && typeof token === "object" && "id" in token) {
     detail.token = token as TeamFileToken
   }
   if (typeof body.maxBytes === "number") detail.maxBytes = body.maxBytes
+  if (body.resourceKind === "folder" || body.resourceKind === "entry") {
+    detail.resourceKind = body.resourceKind
+  }
+  const resourceId = text(body.resourceId)
+  if (resourceId) detail.resourceId = resourceId
+  if (typeof body.canRequestAccess === "boolean") detail.canRequestAccess = body.canRequestAccess
   if (kind === "feature_unavailable") {
     detail.feature = {}
     const state = text(body.state)

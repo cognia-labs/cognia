@@ -305,4 +305,72 @@ describe("FakeTeamFilesServer", () => {
     server.failNext(1, 500)
     await expect(client.list(WS)).rejects.toMatchObject({ kind: "unavailable" })
   })
+
+  it("supports persistent folders CRUD, whole-folder restore, restricted ACL, grants, search & shared-with-me", async () => {
+    const { server, client } = setup()
+    server.recipients.push({ userId: "usr_alice", displayName: "Alice" })
+
+    const created = await client.createFolder(WS, { path: "Docs/Specs" })
+    expect(created.path).toBe("Docs/Specs")
+    const listedRoot = await client.list(WS)
+    expect(listedRoot.items).toContainEqual(
+      expect.objectContaining({ kind: "folder", path: "Docs", canAccess: true })
+    )
+
+    server.seed(WS, "Docs/Specs/plan.md", new Uint8Array([1, 2, 3]))
+    const trashed = await client.trashFolderById(WS, created.id, {
+      baseRevision: created.revision,
+    })
+    expect(trashed.trashed).toBe(1)
+    expect(trashed.folderId).toBe(created.id)
+    const trash = await client.trashList(WS)
+    expect(trash.folders?.map((f) => f.id)).toContain(created.id)
+
+    const restored = await client.restoreFolder(WS, created.id)
+    expect(restored.restoredEntries).toBe(1)
+    expect(server.live(WS, "Docs/Specs/plan.md")).not.toBeNull()
+
+    const secret = await client.createFolder(WS, { path: "Restricted", restricted: true })
+    server.seed(WS, "Restricted/salary.csv", new Uint8Array([9]))
+    await expect(client.list(WS, { prefix: "Restricted" })).rejects.toMatchObject({
+      kind: "forbidden",
+      reason: "restricted_folder",
+      resourceKind: "folder",
+      resourceId: secret.id,
+      canRequestAccess: true,
+    })
+    expect((await client.searchWorkspace(WS, { q: "salary" })).items).toHaveLength(0)
+
+    const req = await client.createAccessRequest(WS, {
+      resourceKind: "folder",
+      resourceId: secret.id,
+      requestedPermission: "read",
+      reason: "Need budget review",
+    })
+    const reviewed = await client.reviewAccessRequest(WS, req.id, { decision: "approve" })
+    expect(reviewed.request.status).toBe("approved")
+    expect(reviewed.grant?.resourceId).toBe(secret.id)
+
+    expect((await client.list(WS, { prefix: "Restricted" })).items).toHaveLength(1)
+    expect((await client.searchOrg({ q: "salary" })).items).toHaveLength(1)
+    const shared = await client.sharedWithMe()
+    expect(shared.items.map((i) => i.folder?.id)).toContain(secret.id)
+    expect(await client.listRecipients({ q: "ali" })).toEqual([
+      { userId: "usr_alice", displayName: "Alice" },
+    ])
+
+    const updatedSettings = await client.putSettings(WS, {
+      quotaBytes: 1024 * 1024,
+      retentionMode: "days",
+      retentionValue: 30,
+      baseRevision: 1,
+    })
+    expect(updatedSettings.revision).toBe(2)
+    const ctx = server.collabContext()
+    const events = await ctx.client.listAuthorizationAudit(ORG, 20, {
+      workspaceId: WS,
+      actionPrefix: "workspace.teamFiles.",
+    })
+    expect(events.some((e) => e.action === "workspace.teamFiles.settings.update")).toBe(true)
+  })
 })

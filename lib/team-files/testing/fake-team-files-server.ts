@@ -18,9 +18,19 @@ import { CollabClient } from "@/lib/collab/client"
 import type { CurrentCollabContext } from "@/lib/collab/runtime-client"
 
 import type {
+  TeamFileAccessRequest,
   TeamFileEntry,
+  TeamFileFolder,
+  TeamFileGrant,
+  TeamFileGrantPermission,
   TeamFileListItem,
   TeamFilePin,
+  TeamFileRecipient,
+  TeamFileResourceKind,
+  TeamFileRetentionMode,
+  TeamFileSearchHit,
+  TeamFileSettings,
+  TeamFileSharedItem,
   TeamFileToken,
   TeamFileTokenScope,
   TeamFileUpload,
@@ -107,6 +117,27 @@ export class FakeTeamFilesServer {
   partSize: number
   readonly uploads = new Map<string, UploadRecord>()
   readonly entries = new Map<string, EntryRecord>()
+  readonly folders = new Map<string, TeamFileFolder>()
+  readonly grants = new Map<string, TeamFileGrant>()
+  readonly accessRequests = new Map<string, TeamFileAccessRequest>()
+  readonly workspaceSettings = new Map<string, TeamFileSettings>()
+  readonly auditEvents: Array<{
+    id: string
+    orgId: string
+    workspaceId: string | null
+    actorUserId: string
+    targetUserId: string | null
+    invitationId: string | null
+    action: string
+    oldRole: string | null
+    newRole: string | null
+    reason: string
+    requestId: string
+    grantId: string | null
+    source: Record<string, unknown>
+    createdAt: number
+  }> = []
+  readonly recipients: TeamFileRecipient[] = []
   readonly versions = new Map<string, TeamFileVersion>()
   readonly blobs = new Map<string, Uint8Array>()
   readonly tokens = new Map<string, TokenRecord>()
@@ -211,6 +242,17 @@ export class FakeTeamFilesServer {
         }))
       )
     }
+    if (method === "GET" && parsed.pathname === `/v1/orgs/${this.orgId}/audit-events`) {
+      this.requests.push(`${method} ${parsed.pathname}${parsed.search}`)
+      const ws = parsed.searchParams.get("workspaceId")
+      const prefix = parsed.searchParams.get("actionPrefix")
+      const limit = Number(parsed.searchParams.get("limit") ?? 100)
+      const filtered = this.auditEvents
+        .filter((e) => (!ws || e.workspaceId === ws) && (!prefix || e.action.startsWith(prefix)))
+        .sort((a, b) => b.createdAt - a.createdAt)
+        .slice(0, limit)
+      return json(filtered)
+    }
     return this.fetch(url, init)
   }
 
@@ -301,6 +343,174 @@ export class FakeTeamFilesServer {
     return { ...entry, currentVersion: this.versions.get(currentVersionId)! }
   }
 
+  /** The live persistent folder at a path, if any. */
+  liveFolder(workspaceId: string, path: string): TeamFileFolder | null {
+    const key = teamPathKey(path)
+    for (const folder of this.folders.values()) {
+      if (
+        folder.workspaceId === workspaceId &&
+        folder.trashedAt === null &&
+        teamPathKey(folder.path) === key
+      ) {
+        return folder
+      }
+    }
+    return null
+  }
+
+  /** Ensure persistent ancestor folders exist for `path`; return immediate parent folderId. */
+  ensureFolderChain(workspaceId: string, path: string): string | undefined {
+    const segs = path.split("/")
+    if (segs.length <= 1) return undefined
+    let parentId: string | undefined
+    let cur = ""
+    const now = this.now()
+    for (const seg of segs.slice(0, -1)) {
+      cur = cur ? `${cur}/${seg}` : seg
+      const existing = this.liveFolder(workspaceId, cur)
+      if (existing) {
+        cur = existing.path
+        parentId = existing.id
+      } else {
+        const id = this.id("tff_")
+        const folder: TeamFileFolder = {
+          id,
+          workspaceId,
+          ...(parentId ? { parentFolderId: parentId } : {}),
+          name: seg,
+          path: cur,
+          revision: 1,
+          restricted: false,
+          trashedAt: null,
+          trashedByUserId: null,
+          createdByUserId: this.userId,
+          updatedByUserId: this.userId,
+          createdAt: now,
+          updatedAt: now,
+        }
+        this.folders.set(id, folder)
+        parentId = id
+      }
+    }
+    return parentId
+  }
+
+  /** Create a persistent folder in test setup. */
+  seedFolder(
+    workspaceId: string,
+    path: string,
+    options: { restricted?: boolean } = {}
+  ): TeamFileFolder {
+    const norm = normalizeTeamPath(path)
+    const parentId = this.ensureFolderChain(workspaceId, norm)
+    const now = this.now()
+    const folder: TeamFileFolder = {
+      id: this.id("tff_"),
+      workspaceId,
+      ...(parentId ? { parentFolderId: parentId } : {}),
+      name: teamPathName(norm),
+      path: norm,
+      revision: 1,
+      restricted: options.restricted ?? false,
+      trashedAt: null,
+      trashedByUserId: null,
+      createdByUserId: this.userId,
+      updatedByUserId: this.userId,
+      createdAt: now,
+      updatedAt: now,
+    }
+    this.folders.set(folder.id, folder)
+    this.nextSeq(workspaceId)
+    return folder
+  }
+
+  private isFolderRestrictedForCurrentUser(
+    workspaceId: string,
+    targetPath: string
+  ): TeamFileFolder | null {
+    const ws = this.workspaces.find((w) => w.id === workspaceId)
+    if (ws?.role === "maintainer") return null
+    const segs = targetPath.split("/")
+    let deepestRestricted: TeamFileFolder | null = null
+    let deepestIdx = -1
+    const chain: TeamFileFolder[] = []
+    let cur = ""
+    for (let i = 0; i < segs.length; i++) {
+      cur = cur ? `${cur}/${segs[i]}` : segs[i]!
+      const f = this.liveFolder(workspaceId, cur)
+      if (f) {
+        chain.push(f)
+        if (f.restricted) {
+          deepestRestricted = f
+          deepestIdx = chain.length - 1
+        }
+      }
+    }
+    if (!deepestRestricted) return null
+    const now = this.now()
+    const granted = [...this.grants.values()].some(
+      (g) =>
+        g.workspaceId === workspaceId &&
+        g.granteeUserId === this.userId &&
+        !g.revokedAt &&
+        (!g.expiresAt || g.expiresAt > now) &&
+        g.resourceKind === "folder" &&
+        chain.some((f, idx) => idx >= deepestIdx && f.id === g.resourceId)
+    )
+    return granted ? null : deepestRestricted
+  }
+
+  private defaultSettings(workspaceId: string): TeamFileSettings {
+    let s = this.workspaceSettings.get(workspaceId)
+    if (!s) {
+      let byteCount = 0
+      let objectCount = 0
+      for (const rec of this.entries.values()) {
+        if (rec.entry.workspaceId !== workspaceId) continue
+        const ver = this.versions.get(rec.entry.currentVersionId)
+        if (ver) {
+          byteCount += ver.byteLength
+          objectCount += 1
+        }
+      }
+      s = {
+        quotaBytes: null,
+        effectiveQuotaBytes: 50 * 1024 * 1024 * 1024,
+        defaultQuotaBytes: 50 * 1024 * 1024 * 1024,
+        maxQuotaBytes: 1024 * 1024 * 1024 * 1024,
+        retentionMode: "versions",
+        retentionValue: 20,
+        revision: 1,
+        updatedByUserId: null,
+        updatedAt: null,
+        usage: { byteCount, objectCount, reservedBytes: 0 },
+        maxFileBytes: 2 * 1024 * 1024 * 1024,
+        enabled: true,
+      }
+      this.workspaceSettings.set(workspaceId, s)
+    }
+    return s
+  }
+
+  private recordAudit(workspaceId: string, action: string, source: Record<string, unknown>): void {
+    this.auditEvents.push({
+      id: this.id("aud_"),
+      orgId: this.orgId,
+      workspaceId,
+      actorUserId: this.userId,
+      targetUserId: null,
+      invitationId: null,
+      action,
+      oldRole: null,
+      newRole: null,
+      reason: "team_files",
+      requestId: this.id("req_"),
+      grantId: null,
+      source,
+      createdAt: this.now(),
+    })
+  }
+
   private commit(
     workspaceId: string,
     path: string,
@@ -310,6 +520,7 @@ export class FakeTeamFilesServer {
     tokenId?: string
   ): { entry: TeamFileEntry; version: TeamFileVersion } {
     const now = this.now()
+    const folderId = this.ensureFolderChain(workspaceId, path)
     const existing = this.live(workspaceId, path)
     const record = existing ? this.entries.get(existing.id)! : undefined
     const entryId = record?.entry.id ?? this.id("tfe_")
@@ -330,6 +541,7 @@ export class FakeTeamFilesServer {
     this.blobs.set(version.id, bytes)
     const seq = this.nextSeq(workspaceId)
     if (record) {
+      if (folderId) record.entry.folderId = folderId
       record.entry.currentVersionId = version.id
       record.entry.revision = revision
       record.entry.updatedAt = now
@@ -340,6 +552,7 @@ export class FakeTeamFilesServer {
         entry: {
           id: entryId,
           workspaceId,
+          ...(folderId ? { folderId } : {}),
           path,
           name: teamPathName(path),
           revision,
@@ -404,6 +617,25 @@ export class FakeTeamFilesServer {
         effectiveScope: token.token.scope,
       })
     }
+    if (url.pathname === `/v1/orgs/${this.orgId}/team-files/search` && method === "GET") {
+      if (token) return json({ error: "forbidden", reason: "person_required" }, 403)
+      return this.search(null, url.searchParams)
+    }
+    if (url.pathname === `/v1/orgs/${this.orgId}/team-files/shared-with-me` && method === "GET") {
+      if (token) return json({ error: "forbidden", reason: "person_required" }, 403)
+      return this.sharedWithMeRoute(url.searchParams)
+    }
+    if (url.pathname === `/v1/orgs/${this.orgId}/team-files/recipients` && method === "GET") {
+      if (token) return json({ error: "forbidden", reason: "person_required" }, 403)
+      const q = (url.searchParams.get("q") ?? "").trim().toLowerCase()
+      const limit = Number(url.searchParams.get("limit") ?? 50)
+      const list = this.recipients
+        .filter(
+          (r) => !q || r.displayName.toLowerCase().includes(q) || r.userId.toLowerCase().includes(q)
+        )
+        .slice(0, limit)
+      return json(list)
+    }
     const match = url.pathname.match(
       new RegExp(`^/v1/orgs/${this.orgId}/workspaces/([^/]+)/team-files(/.*)?$`)
     )
@@ -427,8 +659,12 @@ export class FakeTeamFilesServer {
     const parts = rest.split("/").filter(Boolean).map(decodeURIComponent)
 
     if (rest === "" && method === "GET") return this.list(workspaceId, url.searchParams)
+    if (rest === "/search" && method === "GET") return this.search(workspaceId, url.searchParams)
     if (rest === "/lookup" && method === "GET") {
-      const entry = this.live(workspaceId, normalizeTeamPath(url.searchParams.get("path") ?? ""))
+      const pathNorm = normalizeTeamPath(url.searchParams.get("path") ?? "")
+      const blocked = this.isFolderRestrictedForCurrentUser(workspaceId, pathNorm)
+      if (blocked) return this.restrictedError(blocked)
+      const entry = this.live(workspaceId, pathNorm)
       return entry ? json(entry) : json({ error: "not found" }, 404)
     }
     if (parts[0] === "uploads")
@@ -441,6 +677,54 @@ export class FakeTeamFilesServer {
     }
     if (parts[0] === "versions" && parts[1] && parts[2] === "pins") {
       return this.pinRoute(workspaceId, parts[1], parts.slice(3), method, body)
+    }
+    if (parts[0] === "folders" && rest !== "/folders/move" && rest !== "/folders/trash") {
+      return this.folderRoute(workspaceId, parts.slice(1), method, url, body)
+    }
+    if (parts[0] === "grants") {
+      if (token) return json({ error: "forbidden", reason: "person_required" }, 403)
+      return this.grantRoute(workspaceId, parts.slice(1), method, url, body)
+    }
+    if (parts[0] === "access-requests") {
+      if (token) return json({ error: "forbidden", reason: "person_required" }, 403)
+      return this.accessRequestRoute(workspaceId, parts.slice(1), method, url, body)
+    }
+    if (rest === "/settings") {
+      if (method === "GET") return json(this.defaultSettings(workspaceId))
+      if (method === "PUT") {
+        if (token) return json({ error: "forbidden", reason: "person_required" }, 403)
+        const fields = (await body()) as {
+          quotaBytes?: number | null
+          retentionMode?: TeamFileRetentionMode
+          retentionValue?: number | null
+          baseRevision?: number
+        }
+        const current = this.defaultSettings(workspaceId)
+        if (typeof fields.baseRevision === "number" && fields.baseRevision !== current.revision) {
+          return conflict("revision_mismatch")
+        }
+        const next: TeamFileSettings = {
+          ...current,
+          quotaBytes: fields.quotaBytes === undefined ? current.quotaBytes : fields.quotaBytes,
+          effectiveQuotaBytes:
+            fields.quotaBytes === undefined
+              ? current.effectiveQuotaBytes
+              : (fields.quotaBytes ?? current.defaultQuotaBytes),
+          retentionMode: fields.retentionMode ?? current.retentionMode,
+          retentionValue:
+            fields.retentionValue === undefined ? current.retentionValue : fields.retentionValue,
+          revision: current.revision + 1,
+          updatedByUserId: this.userId,
+          updatedAt: this.now(),
+        }
+        this.workspaceSettings.set(workspaceId, next)
+        this.recordAudit(workspaceId, "workspace.teamFiles.settings.update", {
+          quotaBytes: next.quotaBytes,
+          retentionMode: next.retentionMode,
+          retentionValue: next.retentionValue,
+        })
+        return json(next)
+      }
     }
     if (rest === "/folders/move" && method === "POST") {
       const fields = (await body()) as { from: string; to: string; baseSeq?: number }
@@ -555,11 +839,15 @@ export class FakeTeamFilesServer {
         .filter((r) => r.entry.workspaceId === workspaceId && r.entry.trashedAt !== null)
         .map((r) => this.assemble(r))
         .sort((a, b) => (b.trashedAt ?? 0) - (a.trashedAt ?? 0))
+      const trashedFolders = [...this.folders.values()]
+        .filter((f) => f.workspaceId === workspaceId && f.trashedAt !== null)
+        .sort((a, b) => (b.trashedAt ?? 0) - (a.trashedAt ?? 0))
       const offset = Number(url.searchParams.get("cursor") ?? 0)
       const limit = Number(url.searchParams.get("limit") ?? 100)
       const next = offset + limit < trashed.length ? String(offset + limit) : undefined
       return json({
         items: trashed.slice(offset, offset + limit),
+        ...(trashedFolders.length > 0 ? { folders: trashedFolders } : {}),
         ...(next ? { nextCursor: next } : {}),
       })
     }
@@ -656,6 +944,37 @@ export class FakeTeamFilesServer {
     return json({ error: "not found" }, 404)
   }
 
+  private restrictedError(folder: TeamFileFolder): Response {
+    return json(
+      {
+        error: "forbidden",
+        reason: "restricted_folder",
+        resourceKind: "folder",
+        resourceId: folder.id,
+        canRequestAccess: true,
+      },
+      403
+    )
+  }
+
+  private folderListItem(workspaceId: string, name: string, folderPath: string): TeamFileListItem {
+    const persisted = this.liveFolder(workspaceId, folderPath)
+    if (!persisted) {
+      return { kind: "folder", name, path: folderPath }
+    }
+    const blocked = this.isFolderRestrictedForCurrentUser(workspaceId, persisted.path)
+    return {
+      kind: "folder",
+      name: persisted.name,
+      path: persisted.path,
+      id: persisted.id,
+      ...(persisted.parentFolderId ? { parentFolderId: persisted.parentFolderId } : {}),
+      revision: persisted.revision,
+      restricted: persisted.restricted,
+      canAccess: !blocked,
+    }
+  }
+
   private list(workspaceId: string, params: URLSearchParams): Response {
     const snapshotSeq = this.currentSeq(workspaceId)
     const rawCursor = params.get("cursor")
@@ -675,6 +994,10 @@ export class FakeTeamFilesServer {
       }
     }
     const prefix = normalizeTeamFolder(params.get("prefix") ?? "")
+    if (prefix) {
+      const blocked = this.isFolderRestrictedForCurrentUser(workspaceId, prefix)
+      if (blocked) return this.restrictedError(blocked)
+    }
     const prefixKey = prefix ? `${teamPathKey(prefix)}/` : ""
     const recursive = params.get("recursive") === "true"
     const foldersOnly = params.get("foldersOnly") === "true"
@@ -695,6 +1018,7 @@ export class FakeTeamFilesServer {
       const below = entry.path.slice(prefixKey.length)
       if (recursive || !below.includes("/")) {
         if (foldersOnly) continue
+        if (recursive && this.isFolderRestrictedForCurrentUser(workspaceId, entry.path)) continue
         items.set(key, { item: { kind: "file", ...this.assemble(record) }, seq: record.changeSeq })
       } else {
         const name = below.slice(0, below.indexOf("/"))
@@ -703,9 +1027,24 @@ export class FakeTeamFilesServer {
         const existing = items.get(folderKey)
         const maxSeq = Math.max(existing?.seq ?? 0, record.changeSeq)
         items.set(folderKey, {
-          item: existing?.item ?? { kind: "folder", name, path: folderPath },
+          item: existing?.item ?? this.folderListItem(workspaceId, name, folderPath),
           seq: maxSeq,
         })
+      }
+    }
+    if (!recursive && (view === "all" || foldersOnly)) {
+      for (const folder of this.folders.values()) {
+        if (folder.workspaceId !== workspaceId || folder.trashedAt !== null) continue
+        const key = teamPathKey(folder.path)
+        if (!key.startsWith(prefixKey)) continue
+        const below = folder.path.slice(prefixKey.length)
+        if (!below || below.includes("/")) continue
+        if (!items.has(key)) {
+          items.set(key, {
+            item: this.folderListItem(workspaceId, folder.name, folder.path),
+            seq: snapshotSeq,
+          })
+        }
       }
     }
     const sorted = [...items.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
@@ -725,6 +1064,539 @@ export class FakeTeamFilesServer {
         : {}),
       ...(changedBeforeCursor.length > 0 ? { changedBeforeCursor } : {}),
     })
+  }
+
+  private async folderRoute(
+    workspaceId: string,
+    rest: string[],
+    method: string,
+    url: URL,
+    body: () => Promise<Record<string, unknown>>
+  ): Promise<Response> {
+    if (rest.length === 0 && method === "POST") {
+      const fields = (await body()) as { path?: string; restricted?: boolean }
+      const norm = normalizeTeamPath(String(fields.path ?? ""))
+      if (this.liveFolder(workspaceId, norm) || this.live(workspaceId, norm)) {
+        return conflict("exists")
+      }
+      const parentId = this.ensureFolderChain(workspaceId, norm)
+      const now = this.now()
+      const folder: TeamFileFolder = {
+        id: this.id("tff_"),
+        workspaceId,
+        ...(parentId ? { parentFolderId: parentId } : {}),
+        name: teamPathName(norm),
+        path: norm,
+        revision: 1,
+        restricted: Boolean(fields.restricted),
+        trashedAt: null,
+        trashedByUserId: null,
+        createdByUserId: this.userId,
+        updatedByUserId: this.userId,
+        createdAt: now,
+        updatedAt: now,
+      }
+      this.folders.set(folder.id, folder)
+      this.nextSeq(workspaceId)
+      if (folder.restricted) {
+        this.recordAudit(workspaceId, "workspace.teamFiles.folder.restrict", {
+          folderId: folder.id,
+          restricted: true,
+        })
+      }
+      return json(folder, 201)
+    }
+    const folderId = rest[0]
+    if (!folderId) return json({ error: "not found" }, 404)
+    const folder = this.folders.get(folderId)
+    if (!folder || folder.workspaceId !== workspaceId) return json({ error: "not found" }, 404)
+
+    if (rest.length === 1 && method === "GET") {
+      const blocked = this.isFolderRestrictedForCurrentUser(workspaceId, folder.path)
+      if (blocked) return this.restrictedError(blocked)
+      return json(folder)
+    }
+
+    if (rest.length === 1 && method === "PATCH") {
+      const fields = (await body()) as {
+        path?: string
+        restricted?: boolean
+        baseRevision?: number
+      }
+      if (typeof fields.baseRevision === "number" && fields.baseRevision !== folder.revision) {
+        return json({ error: "conflict", reason: "revision_mismatch", folder }, 409)
+      }
+      if (typeof fields.path === "string") {
+        const target = normalizeTeamPath(fields.path)
+        const oldKey = teamPathKey(folder.path)
+        const newKey = teamPathKey(target)
+        if (newKey === oldKey || newKey.startsWith(`${oldKey}/`)) {
+          if (newKey.startsWith(`${oldKey}/`)) return conflict("into_itself")
+        } else {
+          const clashFolder = this.liveFolder(workspaceId, target)
+          if (clashFolder && clashFolder.id !== folder.id) return conflict("exists")
+          if (this.live(workspaceId, target)) return conflict("exists")
+        }
+        const parentId = this.ensureFolderChain(workspaceId, target)
+        const oldPrefix = folder.path
+        folder.path = target
+        folder.name = teamPathName(target)
+        if (parentId) folder.parentFolderId = parentId
+        else delete folder.parentFolderId
+        for (const sub of this.folders.values()) {
+          if (sub.workspaceId !== workspaceId || sub.id === folder.id || sub.trashedAt !== null) {
+            continue
+          }
+          if (teamPathKey(sub.path).startsWith(`${oldKey}/`)) {
+            sub.path = `${target}${sub.path.slice(oldPrefix.length)}`
+            sub.name = teamPathName(sub.path)
+            sub.revision += 1
+          }
+        }
+        const seq = this.nextSeq(workspaceId)
+        for (const rec of this.entries.values()) {
+          if (rec.entry.workspaceId !== workspaceId || rec.entry.trashedAt !== null) continue
+          if (teamPathKey(rec.entry.path).startsWith(`${oldKey}/`)) {
+            rec.entry.path = `${target}${rec.entry.path.slice(oldPrefix.length)}`
+            rec.entry.name = teamPathName(rec.entry.path)
+            rec.entry.revision += 1
+            rec.changeSeq = seq
+          }
+        }
+      }
+      if (typeof fields.restricted === "boolean" && fields.restricted !== folder.restricted) {
+        folder.restricted = fields.restricted
+        this.recordAudit(workspaceId, "workspace.teamFiles.folder.restrict", {
+          folderId: folder.id,
+          restricted: folder.restricted,
+        })
+      }
+      folder.revision += 1
+      folder.updatedByUserId = this.userId
+      folder.updatedAt = this.now()
+      this.nextSeq(workspaceId)
+      return json(folder)
+    }
+
+    if (rest[1] === "trash" && method === "POST") {
+      const fields = (await body()) as { baseRevision?: number; baseSeq?: number }
+      if (typeof fields.baseRevision === "number" && fields.baseRevision !== folder.revision) {
+        return json({ error: "conflict", reason: "revision_mismatch", folder }, 409)
+      }
+      const key = teamPathKey(folder.path)
+      const matched: EntryRecord[] = []
+      let maxSeq = 0
+      for (const rec of this.entries.values()) {
+        if (rec.entry.workspaceId !== workspaceId || rec.entry.trashedAt !== null) continue
+        if (!teamPathKey(rec.entry.path).startsWith(`${key}/`)) continue
+        matched.push(rec)
+        maxSeq = Math.max(maxSeq, rec.changeSeq)
+      }
+      if (typeof fields.baseSeq === "number" && maxSeq > fields.baseSeq) {
+        return conflict("folder_changed")
+      }
+      const now = this.now()
+      const batchId = this.id("trb_")
+      const seq = this.nextSeq(workspaceId)
+      folder.trashedAt = now
+      folder.trashedByUserId = this.userId
+      folder.trashBatchId = batchId
+      folder.revision += 1
+      for (const sub of this.folders.values()) {
+        if (sub.workspaceId !== workspaceId || sub.id === folder.id || sub.trashedAt !== null) {
+          continue
+        }
+        if (teamPathKey(sub.path).startsWith(`${key}/`)) {
+          sub.trashedAt = now
+          sub.trashedByUserId = this.userId
+          sub.trashBatchId = batchId
+          sub.revision += 1
+        }
+      }
+      const entryIds: string[] = []
+      for (const rec of matched) {
+        rec.entry.trashedAt = now
+        rec.entry.trashedByUserId = this.userId
+        rec.entry.revision += 1
+        rec.changeSeq = seq
+        entryIds.push(rec.entry.id)
+      }
+      return json({
+        trashed: entryIds.length,
+        entryIds,
+        folderId: folder.id,
+        trashBatchId: batchId,
+      })
+    }
+
+    if (rest[1] === "restore" && method === "POST") {
+      if (folder.trashedAt === null) {
+        return json({ error: "conflict", reason: "not_trashed", folder }, 409)
+      }
+      const fields = (await body()) as { path?: string; baseRevision?: number }
+      if (typeof fields.baseRevision === "number" && fields.baseRevision !== folder.revision) {
+        return json({ error: "conflict", reason: "revision_mismatch", folder }, 409)
+      }
+      const target = fields.path ? normalizeTeamPath(fields.path) : folder.path
+      if (this.liveFolder(workspaceId, target) || this.live(workspaceId, target)) {
+        return conflict("path_occupied")
+      }
+      const oldPrefix = folder.path
+      const oldKey = teamPathKey(oldPrefix)
+      const batchId = folder.trashBatchId
+      const parentId = this.ensureFolderChain(workspaceId, target)
+      folder.path = target
+      folder.name = teamPathName(target)
+      if (parentId) folder.parentFolderId = parentId
+      else delete folder.parentFolderId
+      folder.trashedAt = null
+      folder.trashedByUserId = null
+      delete folder.trashBatchId
+      folder.revision += 1
+      folder.updatedAt = this.now()
+      for (const sub of this.folders.values()) {
+        if (sub.workspaceId !== workspaceId || sub.id === folder.id || sub.trashedAt === null) {
+          continue
+        }
+        if (
+          teamPathKey(sub.path).startsWith(`${oldKey}/`) &&
+          (!batchId || sub.trashBatchId === batchId)
+        ) {
+          sub.path = `${target}${sub.path.slice(oldPrefix.length)}`
+          sub.name = teamPathName(sub.path)
+          sub.trashedAt = null
+          sub.trashedByUserId = null
+          delete sub.trashBatchId
+          sub.revision += 1
+        }
+      }
+      const seq = this.nextSeq(workspaceId)
+      const entryIds: string[] = []
+      for (const rec of this.entries.values()) {
+        if (rec.entry.workspaceId !== workspaceId || rec.entry.trashedAt === null) continue
+        if (!teamPathKey(rec.entry.path).startsWith(`${oldKey}/`)) continue
+        const nextPath = `${target}${rec.entry.path.slice(oldPrefix.length)}`
+        if (this.live(workspaceId, nextPath)) return conflict("path_occupied")
+        rec.entry.path = nextPath
+        rec.entry.name = teamPathName(nextPath)
+        rec.entry.trashedAt = null
+        rec.entry.trashedByUserId = null
+        rec.entry.revision += 1
+        rec.changeSeq = seq
+        entryIds.push(rec.entry.id)
+      }
+      return json({
+        folder,
+        restoredEntries: entryIds.length,
+        entryIds,
+      })
+    }
+
+    if (rest.length === 1 && method === "DELETE") {
+      if (folder.trashedAt === null) {
+        return json({ error: "conflict", reason: "not_trashed", folder }, 409)
+      }
+      const baseRev = url.searchParams.get("baseRevision")
+      if (baseRev !== null && Number(baseRev) !== folder.revision) {
+        return json({ error: "conflict", reason: "revision_mismatch", folder }, 409)
+      }
+      const key = teamPathKey(folder.path)
+      let purgedEntries = 0
+      for (const [id, rec] of [...this.entries.entries()]) {
+        if (rec.entry.workspaceId !== workspaceId || rec.entry.trashedAt === null) continue
+        if (!teamPathKey(rec.entry.path).startsWith(`${key}/`)) continue
+        const pinned = [...this.versions.values()].some(
+          (v) => v.entryId === id && this.livePins(v.id).length > 0
+        )
+        if (pinned) return conflict("pinned", this.assemble(rec))
+        this.entries.delete(id)
+        purgedEntries += 1
+      }
+      for (const [id, sub] of [...this.folders.entries()]) {
+        if (sub.workspaceId !== workspaceId || sub.trashedAt === null) continue
+        if (id === folder.id || teamPathKey(sub.path).startsWith(`${key}/`)) {
+          this.folders.delete(id)
+        }
+      }
+      this.nextSeq(workspaceId)
+      this.recordAudit(workspaceId, "workspace.teamFiles.folder.purge", {
+        folderId: folder.id,
+        purgedEntries,
+      })
+      return json({ folder, purgedEntries })
+    }
+
+    return json({ error: "not found" }, 404)
+  }
+
+  private async grantRoute(
+    workspaceId: string,
+    rest: string[],
+    method: string,
+    url: URL,
+    body: () => Promise<Record<string, unknown>>
+  ): Promise<Response> {
+    if (rest.length === 0 && method === "GET") {
+      const resourceKind = url.searchParams.get("resourceKind") as TeamFileResourceKind | null
+      const resourceId = url.searchParams.get("resourceId")
+      const now = this.now()
+      const list = [...this.grants.values()].filter(
+        (g) =>
+          g.workspaceId === workspaceId &&
+          !g.revokedAt &&
+          (!g.expiresAt || g.expiresAt > now) &&
+          (!resourceKind || g.resourceKind === resourceKind) &&
+          (!resourceId || g.resourceId === resourceId)
+      )
+      return json(list)
+    }
+    if (rest.length === 0 && method === "POST") {
+      const fields = (await body()) as {
+        resourceKind: TeamFileResourceKind
+        resourceId: string
+        granteeUserId: string
+        permission: TeamFileGrantPermission
+        expiresAt?: number
+      }
+      const existing = [...this.grants.values()].find(
+        (g) =>
+          g.workspaceId === workspaceId &&
+          g.resourceKind === fields.resourceKind &&
+          g.resourceId === fields.resourceId &&
+          g.granteeUserId === fields.granteeUserId &&
+          !g.revokedAt
+      )
+      const now = this.now()
+      if (existing) {
+        existing.permission = fields.permission
+        if (fields.expiresAt !== undefined) existing.expiresAt = fields.expiresAt
+        else delete existing.expiresAt
+        this.recordAudit(workspaceId, "workspace.teamFiles.grant.create", {
+          grantId: existing.id,
+          granteeUserId: existing.granteeUserId,
+          permission: existing.permission,
+        })
+        return json(existing, 201)
+      }
+      const grant: TeamFileGrant = {
+        id: this.id("tfg_"),
+        workspaceId,
+        resourceKind: fields.resourceKind,
+        resourceId: fields.resourceId,
+        granteeUserId: fields.granteeUserId,
+        permission: fields.permission,
+        grantedByUserId: this.userId,
+        grantedAt: now,
+        ...(fields.expiresAt !== undefined ? { expiresAt: fields.expiresAt } : {}),
+      }
+      this.grants.set(grant.id, grant)
+      this.recordAudit(workspaceId, "workspace.teamFiles.grant.create", {
+        grantId: grant.id,
+        granteeUserId: grant.granteeUserId,
+        permission: grant.permission,
+      })
+      return json(grant, 201)
+    }
+    if (rest.length === 1 && method === "DELETE") {
+      const grant = this.grants.get(rest[0]!)
+      if (!grant || grant.workspaceId !== workspaceId) return json({ error: "not found" }, 404)
+      grant.revokedAt = this.now()
+      grant.revokedByUserId = this.userId
+      this.recordAudit(workspaceId, "workspace.teamFiles.grant.revoke", {
+        grantId: grant.id,
+        granteeUserId: grant.granteeUserId,
+      })
+      return json(grant)
+    }
+    return json({ error: "not found" }, 404)
+  }
+
+  private async accessRequestRoute(
+    workspaceId: string,
+    rest: string[],
+    method: string,
+    url: URL,
+    body: () => Promise<Record<string, unknown>>
+  ): Promise<Response> {
+    if (rest.length === 0 && method === "GET") {
+      const status = url.searchParams.get("status")
+      const list = [...this.accessRequests.values()]
+        .filter((r) => r.workspaceId === workspaceId && (!status || r.status === status))
+        .sort((a, b) => b.createdAt - a.createdAt)
+      return json(list)
+    }
+    if (rest.length === 0 && method === "POST") {
+      const fields = (await body()) as {
+        resourceKind: TeamFileResourceKind
+        resourceId: string
+        requestedPermission?: TeamFileGrantPermission
+        reason?: string
+      }
+      const dup = [...this.accessRequests.values()].find(
+        (r) =>
+          r.workspaceId === workspaceId &&
+          r.resourceKind === fields.resourceKind &&
+          r.resourceId === fields.resourceId &&
+          r.requesterUserId === this.userId &&
+          r.status === "pending"
+      )
+      if (dup) {
+        return json({ error: "conflict", reason: "access_request_exists", request: dup }, 409)
+      }
+      const resourcePath =
+        fields.resourceKind === "folder"
+          ? this.folders.get(fields.resourceId)?.path
+          : this.entries.get(fields.resourceId)?.entry.path
+      const now = this.now()
+      const request: TeamFileAccessRequest = {
+        id: this.id("tfr_"),
+        workspaceId,
+        resourceKind: fields.resourceKind,
+        resourceId: fields.resourceId,
+        ...(resourcePath ? { resourcePath } : {}),
+        requesterUserId: this.userId,
+        requestedPermission: fields.requestedPermission ?? "read",
+        reason: fields.reason ?? "",
+        status: "pending",
+        createdAt: now,
+        updatedAt: now,
+      }
+      this.accessRequests.set(request.id, request)
+      this.recordAudit(workspaceId, "workspace.teamFiles.accessRequest.create", {
+        requestId: request.id,
+        resourceKind: request.resourceKind,
+        resourceId: request.resourceId,
+      })
+      return json(request, 201)
+    }
+    if (rest.length === 2 && rest[1] === "review" && method === "POST") {
+      const request = this.accessRequests.get(rest[0]!)
+      if (!request || request.workspaceId !== workspaceId) return json({ error: "not found" }, 404)
+      const fields = (await body()) as {
+        decision: "approve" | "deny"
+        permission?: TeamFileGrantPermission
+        expiresAt?: number
+        note?: string
+      }
+      const now = this.now()
+      request.status = fields.decision === "approve" ? "approved" : "denied"
+      request.reviewedByUserId = this.userId
+      request.reviewedAt = now
+      if (fields.note !== undefined) request.reviewNote = fields.note
+      request.updatedAt = now
+      let grant: TeamFileGrant | undefined
+      if (fields.decision === "approve") {
+        grant = {
+          id: this.id("tfg_"),
+          workspaceId,
+          resourceKind: request.resourceKind,
+          resourceId: request.resourceId,
+          granteeUserId: request.requesterUserId,
+          permission: fields.permission ?? request.requestedPermission,
+          grantedByUserId: this.userId,
+          grantedAt: now,
+          ...(fields.expiresAt !== undefined ? { expiresAt: fields.expiresAt } : {}),
+        }
+        this.grants.set(grant.id, grant)
+        request.grantId = grant.id
+      }
+      this.recordAudit(
+        workspaceId,
+        fields.decision === "approve"
+          ? "workspace.teamFiles.accessRequest.approve"
+          : "workspace.teamFiles.accessRequest.deny",
+        { requestId: request.id, decision: fields.decision }
+      )
+      return json({ request, ...(grant ? { grant } : {}) })
+    }
+    return json({ error: "not found" }, 404)
+  }
+
+  private search(workspaceId: string | null, params: URLSearchParams): Response {
+    const q = (params.get("q") ?? "").trim().toLowerCase()
+    if (!q) return json({ items: [] })
+    const folderId = params.get("folderId")
+    const folderPrefixKey = folderId
+      ? (() => {
+          const f = this.folders.get(folderId)
+          return f ? `${teamPathKey(f.path)}/` : null
+        })()
+      : null
+    const limit = Number(params.get("limit") ?? 50)
+    const offset = Number(params.get("cursor") ?? 0)
+    const hits: TeamFileSearchHit[] = []
+    for (const folder of this.folders.values()) {
+      if (workspaceId && folder.workspaceId !== workspaceId) continue
+      if (folder.trashedAt !== null) continue
+      if (folderPrefixKey && !teamPathKey(folder.path).startsWith(folderPrefixKey)) continue
+      if (this.isFolderRestrictedForCurrentUser(folder.workspaceId, folder.path)) continue
+      const inName = folder.name.toLowerCase().includes(q)
+      const inPath = folder.path.toLowerCase().includes(q)
+      if (!inName && !inPath) continue
+      const ws = this.workspaces.find((w) => w.id === folder.workspaceId)
+      hits.push({
+        workspaceId: folder.workspaceId,
+        ...(ws ? { workspaceName: ws.name } : {}),
+        kind: "folder",
+        folder,
+        matchField: inName ? "name" : "path",
+      })
+    }
+    for (const rec of this.entries.values()) {
+      if (workspaceId && rec.entry.workspaceId !== workspaceId) continue
+      if (rec.entry.trashedAt !== null) continue
+      if (folderPrefixKey && !teamPathKey(rec.entry.path).startsWith(folderPrefixKey)) continue
+      if (this.isFolderRestrictedForCurrentUser(rec.entry.workspaceId, rec.entry.path)) continue
+      const inName = rec.entry.name.toLowerCase().includes(q)
+      const inPath = rec.entry.path.toLowerCase().includes(q)
+      if (!inName && !inPath) continue
+      const ws = this.workspaces.find((w) => w.id === rec.entry.workspaceId)
+      hits.push({
+        workspaceId: rec.entry.workspaceId,
+        ...(ws ? { workspaceName: ws.name } : {}),
+        kind: "entry",
+        entry: this.assemble(rec),
+        matchField: inName ? "name" : "path",
+      })
+    }
+    const page = hits.slice(offset, offset + limit)
+    const nextCursor = offset + limit < hits.length ? String(offset + limit) : undefined
+    return json({ items: page, ...(nextCursor ? { nextCursor } : {}) })
+  }
+
+  private sharedWithMeRoute(params: URLSearchParams): Response {
+    const now = this.now()
+    const limit = Number(params.get("limit") ?? 50)
+    const offset = Number(params.get("cursor") ?? 0)
+    const items: TeamFileSharedItem[] = []
+    for (const grant of this.grants.values()) {
+      if (grant.granteeUserId !== this.userId) continue
+      if (grant.revokedAt || (grant.expiresAt && grant.expiresAt <= now)) continue
+      const ws = this.workspaces.find((w) => w.id === grant.workspaceId)
+      if (grant.resourceKind === "entry") {
+        const rec = this.entries.get(grant.resourceId)
+        if (!rec || rec.entry.trashedAt !== null) continue
+        items.push({
+          workspaceId: grant.workspaceId,
+          ...(ws ? { workspaceName: ws.name } : {}),
+          grant,
+          entry: this.assemble(rec),
+        })
+      } else {
+        const folder = this.folders.get(grant.resourceId)
+        if (!folder || folder.trashedAt !== null) continue
+        items.push({
+          workspaceId: grant.workspaceId,
+          ...(ws ? { workspaceName: ws.name } : {}),
+          grant,
+          folder,
+        })
+      }
+    }
+    items.sort((a, b) => b.grant.grantedAt - a.grant.grantedAt)
+    const page = items.slice(offset, offset + limit)
+    const nextCursor = offset + limit < items.length ? String(offset + limit) : undefined
+    return json({ items: page, ...(nextCursor ? { nextCursor } : {}) })
   }
 
   private async uploadRoute(

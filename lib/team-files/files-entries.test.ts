@@ -190,6 +190,12 @@ describe("teamFilesErrorCode", () => {
     expect(teamFilesErrorCode(failure("conflict", "folder_clash"))).toBe("team_files_folder_clash")
     expect(teamFilesErrorCode(failure("conflict", "into_itself"))).toBe("team_files_into_itself")
     expect(teamFilesErrorCode(failure("conflict", "pinned"))).toBe("team_files_pinned")
+    expect(teamFilesErrorCode(failure("conflict", "access_request_exists"))).toBe(
+      "team_files_access_request_exists"
+    )
+    expect(teamFilesErrorCode(failure("forbidden", "restricted_folder"))).toBe(
+      "team_files_restricted_folder"
+    )
   })
 
   it("keeps a Files code and reads anything else as unavailable", () => {

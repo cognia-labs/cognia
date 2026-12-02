@@ -146,6 +146,7 @@ const CONFLICT_CODES: Record<string, string> = {
   pinned: "team_files_pinned",
   not_trashed: "team_files_not_trashed",
   folder_changed: "team_files_folder_changed",
+  access_request_exists: "team_files_access_request_exists",
 }
 
 /** The `files.errors.*` code of a team files failure; anything else reads as unavailable. */
@@ -154,6 +155,9 @@ export function teamFilesErrorCode(error: unknown): string {
   if (isTeamFilesError(error)) {
     if (error.kind === "conflict" && error.reason && CONFLICT_CODES[error.reason]) {
       return CONFLICT_CODES[error.reason]!
+    }
+    if (error.kind === "forbidden" && error.reason === "restricted_folder") {
+      return "team_files_restricted_folder"
     }
     return ERROR_CODES[error.kind]
   }

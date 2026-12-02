@@ -22,17 +22,29 @@ import { CollabError, type CollabClient } from "@/lib/collab/client"
 import { withHttpRetry, type HttpRetryOptions } from "@/lib/network/http-retry"
 
 import type {
+  TeamFileAccessRequest,
+  TeamFileAccessRequestStatus,
   TeamFileCommitted,
   TeamFileEmptiedTrash,
   TeamFileEntry,
+  TeamFileFolder,
   TeamFileFolderMoved,
+  TeamFileFolderPurged,
+  TeamFileFolderRestored,
   TeamFileFolderTrashed,
+  TeamFileGrant,
+  TeamFileGrantPermission,
   TeamFileIssuedToken,
   TeamFileListPage,
   TeamFilePin,
   TeamFilePrecondition,
+  TeamFileRecipient,
+  TeamFileResourceKind,
   TeamFileRetentionMode,
+  TeamFileReviewedAccessRequest,
+  TeamFileSearchPage,
   TeamFileSettings,
+  TeamFileSharedPage,
   TeamFileToken,
   TeamFileTokenScope,
   TeamFileTokenSelf,
@@ -662,6 +674,249 @@ export class TeamFilesClient {
     await this.send(
       `${this.base(workspaceId)}/versions/${seg(versionId)}/pins/run/${seg(holderId)}`,
       { method: "DELETE", ...(options.signal ? { signal: options.signal } : {}) }
+    )
+  }
+
+  // ── Persistent Folders (F09) ─────────────────────────────────────────────
+
+  createFolder(
+    workspaceId: string,
+    input: { path: string; restricted?: boolean },
+    options: { signal?: AbortSignal } = {}
+  ): Promise<TeamFileFolder> {
+    return this.post(
+      `${this.base(workspaceId)}/folders`,
+      {
+        path: input.path,
+        ...(input.restricted !== undefined ? { restricted: input.restricted } : {}),
+      },
+      "POST",
+      options.signal
+    )
+  }
+
+  folder(
+    workspaceId: string,
+    folderId: string,
+    options: { signal?: AbortSignal } = {}
+  ): Promise<TeamFileFolder> {
+    return this.json(
+      `${this.base(workspaceId)}/folders/${seg(folderId)}`,
+      options.signal ? { signal: options.signal } : {}
+    )
+  }
+
+  updateFolder(
+    workspaceId: string,
+    folderId: string,
+    input: { path?: string; restricted?: boolean; baseRevision?: number },
+    options: { signal?: AbortSignal } = {}
+  ): Promise<TeamFileFolder> {
+    return this.json(`${this.base(workspaceId)}/folders/${seg(folderId)}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(input),
+      ...(options.signal ? { signal: options.signal } : {}),
+    })
+  }
+
+  trashFolderById(
+    workspaceId: string,
+    folderId: string,
+    options: { baseRevision?: number; baseSeq?: number; signal?: AbortSignal } = {}
+  ): Promise<TeamFileFolderTrashed> {
+    return this.post(
+      `${this.base(workspaceId)}/folders/${seg(folderId)}/trash`,
+      {
+        ...(options.baseRevision !== undefined ? { baseRevision: options.baseRevision } : {}),
+        ...(options.baseSeq !== undefined ? { baseSeq: options.baseSeq } : {}),
+      },
+      "POST",
+      options.signal
+    )
+  }
+
+  restoreFolder(
+    workspaceId: string,
+    folderId: string,
+    options: { path?: string; baseRevision?: number; signal?: AbortSignal } = {}
+  ): Promise<TeamFileFolderRestored> {
+    return this.post(
+      `${this.base(workspaceId)}/folders/${seg(folderId)}/restore`,
+      {
+        ...(options.path ? { path: options.path } : {}),
+        ...(options.baseRevision !== undefined ? { baseRevision: options.baseRevision } : {}),
+      },
+      "POST",
+      options.signal
+    )
+  }
+
+  purgeFolder(
+    workspaceId: string,
+    folderId: string,
+    options: { baseRevision?: number; signal?: AbortSignal } = {}
+  ): Promise<TeamFileFolderPurged> {
+    return this.json(
+      `${this.base(workspaceId)}/folders/${seg(folderId)}${query({
+        baseRevision: options.baseRevision,
+      })}`,
+      { method: "DELETE", ...(options.signal ? { signal: options.signal } : {}) }
+    )
+  }
+
+  // ── Grants & Direct Recipient Sharing (F11b) ─────────────────────────────
+
+  listGrants(
+    workspaceId: string,
+    options: {
+      resourceKind?: TeamFileResourceKind
+      resourceId?: string
+      signal?: AbortSignal
+    } = {}
+  ): Promise<TeamFileGrant[]> {
+    return this.json(
+      `${this.base(workspaceId)}/grants${query({
+        resourceKind: options.resourceKind,
+        resourceId: options.resourceId,
+      })}`,
+      options.signal ? { signal: options.signal } : {}
+    )
+  }
+
+  upsertGrant(
+    workspaceId: string,
+    input: {
+      resourceKind: TeamFileResourceKind
+      resourceId: string
+      granteeUserId: string
+      permission: TeamFileGrantPermission
+      expiresAt?: number
+    },
+    options: { signal?: AbortSignal } = {}
+  ): Promise<TeamFileGrant> {
+    return this.post(`${this.base(workspaceId)}/grants`, input, "POST", options.signal)
+  }
+
+  revokeGrant(
+    workspaceId: string,
+    grantId: string,
+    options: { signal?: AbortSignal } = {}
+  ): Promise<TeamFileGrant> {
+    return this.json(`${this.base(workspaceId)}/grants/${seg(grantId)}`, {
+      method: "DELETE",
+      ...(options.signal ? { signal: options.signal } : {}),
+    })
+  }
+
+  // ── Access Requests (F11b) ───────────────────────────────────────────────
+
+  listAccessRequests(
+    workspaceId: string,
+    options: { status?: TeamFileAccessRequestStatus; signal?: AbortSignal } = {}
+  ): Promise<TeamFileAccessRequest[]> {
+    return this.json(
+      `${this.base(workspaceId)}/access-requests${query({ status: options.status })}`,
+      options.signal ? { signal: options.signal } : {}
+    )
+  }
+
+  createAccessRequest(
+    workspaceId: string,
+    input: {
+      resourceKind: TeamFileResourceKind
+      resourceId: string
+      requestedPermission?: TeamFileGrantPermission
+      reason?: string
+    },
+    options: { signal?: AbortSignal } = {}
+  ): Promise<TeamFileAccessRequest> {
+    return this.post(
+      `${this.base(workspaceId)}/access-requests`,
+      {
+        resourceKind: input.resourceKind,
+        resourceId: input.resourceId,
+        ...(input.requestedPermission ? { requestedPermission: input.requestedPermission } : {}),
+        ...(input.reason !== undefined ? { reason: input.reason } : {}),
+      },
+      "POST",
+      options.signal
+    )
+  }
+
+  reviewAccessRequest(
+    workspaceId: string,
+    requestId: string,
+    input: {
+      decision: "approve" | "deny"
+      permission?: TeamFileGrantPermission
+      expiresAt?: number
+      note?: string
+    },
+    options: { signal?: AbortSignal } = {}
+  ): Promise<TeamFileReviewedAccessRequest> {
+    return this.post(
+      `${this.base(workspaceId)}/access-requests/${seg(requestId)}/review`,
+      input,
+      "POST",
+      options.signal
+    )
+  }
+
+  // ── Cross-Folder & Org Search (F10a) + Shared-with-me (F10b) ────────────
+
+  searchWorkspace(
+    workspaceId: string,
+    input: { q: string; folderId?: string; cursor?: string; limit?: number; signal?: AbortSignal }
+  ): Promise<TeamFileSearchPage> {
+    return this.json(
+      `${this.base(workspaceId)}/search${query({
+        q: input.q,
+        folderId: input.folderId,
+        cursor: input.cursor,
+        limit: input.limit,
+      })}`,
+      input.signal ? { signal: input.signal } : {}
+    )
+  }
+
+  searchOrg(input: {
+    q: string
+    cursor?: string
+    limit?: number
+    signal?: AbortSignal
+  }): Promise<TeamFileSearchPage> {
+    return this.json(
+      `/v1/orgs/${seg(this.orgId)}/team-files/search${query({
+        q: input.q,
+        cursor: input.cursor,
+        limit: input.limit,
+      })}`,
+      input.signal ? { signal: input.signal } : {}
+    )
+  }
+
+  sharedWithMe(
+    options: { cursor?: string; limit?: number; signal?: AbortSignal } = {}
+  ): Promise<TeamFileSharedPage> {
+    return this.json(
+      `/v1/orgs/${seg(this.orgId)}/team-files/shared-with-me${query({
+        cursor: options.cursor,
+        limit: options.limit,
+      })}`,
+      options.signal ? { signal: options.signal } : {}
+    )
+  }
+
+  listRecipients(
+    options: { q?: string; limit?: number; signal?: AbortSignal } = {}
+  ): Promise<TeamFileRecipient[]> {
+    return this.json(
+      `/v1/orgs/${seg(this.orgId)}/team-files/recipients${query({
+        q: options.q,
+        limit: options.limit,
+      })}`,
+      options.signal ? { signal: options.signal } : {}
     )
   }
 }

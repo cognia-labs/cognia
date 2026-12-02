@@ -999,11 +999,24 @@ export class CollabClient {
     )
   }
 
-  /** The org's authorization audit, newest first. Org management only. */
-  async listAuthorizationAudit(orgId: string, limit = 100): Promise<CollabMembershipAuditEvent[]> {
+  /**
+   * Authorization audit events, newest first. Org management can read all org
+   * events; a workspace Maintainer can pass `workspaceId` to inspect that
+   * workspace's Team Files activity trail (F11a).
+   */
+  async listAuthorizationAudit(
+    orgId: string,
+    limit = 100,
+    options: { workspaceId?: string; actionPrefix?: string; signal?: AbortSignal } = {}
+  ): Promise<CollabMembershipAuditEvent[]> {
+    const params = new URLSearchParams()
+    params.set("limit", String(Math.max(1, Math.min(limit, 500))))
+    if (options.workspaceId) params.set("workspaceId", options.workspaceId)
+    if (options.actionPrefix) params.set("actionPrefix", options.actionPrefix)
     return this.json<CollabMembershipAuditEvent[]>(
       orgId,
-      `/v1/orgs/${encodeURIComponent(orgId)}/audit-events?limit=${Math.max(1, Math.min(limit, 500))}`
+      `/v1/orgs/${encodeURIComponent(orgId)}/audit-events?${params.toString()}`,
+      options.signal ? { signal: options.signal } : {}
     )
   }
 
