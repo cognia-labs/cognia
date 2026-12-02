@@ -33,11 +33,13 @@ import type {
   ConnectorCallbackEvent,
 } from "@/types/connectors/interaction"
 import { parseConversationKey, type ConversationDeliveryTarget } from "@/types/connectors/event"
-import { enqueueGoverned as enqueueOutbound } from "@/lib/connectors/delivery-gateway"
+import type { enqueueGoverned as EnqueueOutboundFn } from "@/lib/connectors/delivery-gateway"
 import { getDb } from "@/lib/db/schema"
 import { getLarkStrictCallbackAuthorizationMode } from "./feature-flags"
 import { hashOpenId, resolveConnectorPrincipal } from "./principal/resolve"
 import { samePersonForHost } from "@/lib/execution/personal-visibility"
+import { safeStableActivityId } from "@/lib/execution/run-activity"
+import type { ExecutionRunBinding } from "@/types/execution/run"
 
 export type CallbackDenyReason =
   | "principal_unbound"
@@ -72,7 +74,10 @@ export type AuthorizeCallbackDecision =
       allowed: true
       mode: CallbackAuthorizationMode
       /** Present for consume-once kinds in enforce mode; call before dispatch. */
-      consume?: (receipt?: { deliveryTarget?: ConversationDeliveryTarget }) => Promise<void>
+      consume?: (receipt?: {
+        deliveryTarget?: ConversationDeliveryTarget
+        originatingMessageId?: string
+      }) => Promise<void>
     }
   | {
       allowed: false
@@ -140,7 +145,11 @@ function bindingSecuritySnapshot(binding: ConnectorCallbackBindingRow): string {
 export async function consumeCallbackBindingAtomically(
   binding: ConnectorCallbackBindingRow,
   now: number,
-  workflowDecision?: { decision: "approve" | "cancel"; deliveryTarget?: ConversationDeliveryTarget }
+  workflowDecision?: {
+    decision: "approve" | "cancel"
+    deliveryTarget?: ConversationDeliveryTarget
+    originatingMessageId?: string
+  }
 ): Promise<void> {
   const db = getDb()
   await db.transaction("rw", db.connectorCallbackBindings, async () => {
@@ -167,7 +176,10 @@ export async function consumeCallbackBindingAtomically(
               ...(workflowDecision?.deliveryTarget
                 ? { deliveryTarget: workflowDecision.deliveryTarget }
                 : {}),
-            },
+              ...(workflowDecision?.originatingMessageId
+                ? { originatingMessageId: workflowDecision.originatingMessageId }
+                : {}),
+            } as NonNullable<ConnectorCallbackBindingRow["workflowDispatch"]>,
           }
         : {}),
     })
@@ -212,26 +224,49 @@ function conversationMatches(bindingKey: string, eventKey: string): boolean {
   return true
 }
 
+/**
+ * Resolve the Host-owned `ExecutionRunBinding` backing a run-control card (A01).
+ * Matches both the canonical `runId` and its display-hashed `safeStableActivityId`
+ * form so long run IDs truncated by CardKit/A2UI still authenticate and map back
+ * to their real canonical `runId`.
+ */
+export async function resolveHostRunControlBinding(
+  event: ConnectorCallbackEvent,
+  runId: string
+): Promise<ExecutionRunBinding | undefined> {
+  if (!event.originatingMessageId || !event.conversationKey || !runId) return undefined
+  const parsed = tryParseKey(event.conversationKey)
+  if (!parsed) return undefined
+  const prefixedMessageId = ["slack", "telegram", "discord"].includes(event.platform)
+    ? `${parsed.remoteChatId}:${event.originatingMessageId}`
+    : undefined
+  const matchesCard = (row: ExecutionRunBinding) =>
+    row.adapterId === event.adapterId &&
+    row.status !== "disabled" &&
+    Boolean(row.platformMessageId) &&
+    (row.platformMessageId === event.originatingMessageId ||
+      row.platformMessageId === prefixedMessageId) &&
+    conversationMatches(row.conversationKey, event.conversationKey!)
+
+  const direct = await getDb().executionRunBindings.where("runId").equals(runId).toArray()
+  const directMatch = direct.find(matchesCard)
+  if (directMatch) return directMatch
+
+  const byAdapter = await getDb()
+    .executionRunBindings.where("adapterId")
+    .equals(event.adapterId)
+    .toArray()
+  return byAdapter.find(
+    (row) => matchesCard(row) && (row.runId === runId || safeStableActivityId(row.runId) === runId)
+  )
+}
+
 /** A signed platform envelope proves the clicker, not who authored the card. */
 export async function isHostRunControlCard(
   event: ConnectorCallbackEvent,
   runId: string
 ): Promise<boolean> {
-  if (!event.originatingMessageId || !event.conversationKey) return false
-  const parsed = parseConversationKey(event.conversationKey)
-  const prefixedMessageId = ["slack", "telegram", "discord"].includes(event.platform)
-    ? `${parsed.remoteChatId}:${event.originatingMessageId}`
-    : undefined
-  const rows = await getDb().executionRunBindings.where("runId").equals(runId).toArray()
-  return rows.some(
-    (row) =>
-      row.adapterId === event.adapterId &&
-      row.status !== "disabled" &&
-      Boolean(row.platformMessageId) &&
-      (row.platformMessageId === event.originatingMessageId ||
-        row.platformMessageId === prefixedMessageId) &&
-      conversationMatches(row.conversationKey, event.conversationKey!)
-  )
+  return (await resolveHostRunControlBinding(event, runId)) !== undefined
 }
 
 /** Resolve a chat-only Feishu callback using the exact persisted card receipt.
@@ -245,6 +280,8 @@ export async function resolveLarkCallbackConversation(
   if (event.platform !== "lark" || !event.originatingMessageId || !event.conversationKey)
     return undefined
   if (runId) {
+    const matchedBinding = await resolveHostRunControlBinding(event, runId)
+    if (matchedBinding) return matchedBinding.conversationKey
     const rows = await getDb().executionRunBindings.where("runId").equals(runId).toArray()
     const match = rows.find(
       (row) =>
@@ -439,6 +476,9 @@ export async function authorizeConnectorCallback(
             ? "cancel"
             : "approve",
         ...(receipt?.deliveryTarget ? { deliveryTarget: receipt.deliveryTarget } : {}),
+        ...(receipt?.originatingMessageId
+          ? { originatingMessageId: receipt.originatingMessageId }
+          : {}),
       })
     }
   }
@@ -507,9 +547,10 @@ export async function notifyCallbackDenied(
   event: ConnectorCallbackEvent,
   conversationKey: string,
   reason: CallbackDenyReason = "actor_forbidden",
-  overrides: { enqueue?: typeof enqueueOutbound } = {}
+  overrides: { enqueue?: typeof EnqueueOutboundFn } = {}
 ): Promise<void> {
-  const enqueue = overrides.enqueue ?? enqueueOutbound
+  const enqueue =
+    overrides.enqueue ?? (await import("@/lib/connectors/delivery-gateway")).enqueueGoverned
   const text = DENY_NOTICE[reason] ?? DENY_NOTICE.actor_forbidden
   const parsed = tryParseKey(conversationKey)
   await enqueue({
@@ -575,6 +616,10 @@ const RUN_CONTROL_REJECT_NOTICE: Record<string, string> = {
   unsupported: ["This run does not support the requested action.", "当前运行不支持该操作。"].join(
     "\n"
   ),
+  already_retried: [
+    "This run was already retried — follow the replacement run card instead.",
+    "此次运行已重试过，请查看新的运行卡片。",
+  ].join("\n"),
 }
 
 /**
@@ -585,9 +630,10 @@ export async function notifyRunControlRejected(
   event: ConnectorCallbackEvent,
   conversationKey: string,
   reason = "source_rejected",
-  overrides: { enqueue?: typeof enqueueOutbound } = {}
+  overrides: { enqueue?: typeof EnqueueOutboundFn } = {}
 ): Promise<void> {
-  const enqueue = overrides.enqueue ?? enqueueOutbound
+  const enqueue =
+    overrides.enqueue ?? (await import("@/lib/connectors/delivery-gateway")).enqueueGoverned
   const text =
     RUN_CONTROL_REJECT_NOTICE[reason] ??
     [

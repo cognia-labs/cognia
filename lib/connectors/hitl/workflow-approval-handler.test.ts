@@ -514,3 +514,86 @@ it("preserves captured QQ interaction authority in its confirmation", async () =
   expect(jobs[0]!.request.conversationRef).toEqual(deliveryTarget.conversationRef)
   expect(jobs[0]!.request.deliveryTarget).toEqual(deliveryTarget)
 })
+
+describe("L05, L12, A03: permanent errors, card state settlement, and audit/off single decision", () => {
+  it("L05 & L12: settles permanent WorkflowAdmissionError immediately as failed and reports failed card state", async () => {
+    const { WorkflowAdmissionError } = await import("@/lib/workflow/runtime/execution-authority")
+    const wf = await createWorkflow({ name: "Schema Fail WF" })
+    await publishWorkflowLifecycle(wf.id, Date.now())
+    const { adapterId, conversationKey } = await seedBindingPair(wf.id, "Schema Fail WF")
+    const approveBinding = (await getDb().connectorCallbackBindings.get(`${adapterId}:wfapp:abc`))!
+
+    // Simulate `startWorkflowFromIM` returning a permanent non-retryable failure (L05).
+    jest.mocked(startWorkflowFromIM).mockResolvedValueOnce({
+      ok: false,
+      reason: "input-schema-violation",
+      workflowId: wf.id,
+      message: "Missing required input field",
+    })
+    // Also verify `isRetryableWorkflowAdmissionError` classifies schema errors as permanent.
+    const { isRetryableWorkflowAdmissionError } =
+      await import("@/lib/workflow/runtime/execution-authority")
+    expect(
+      isRetryableWorkflowAdmissionError(
+        new WorkflowAdmissionError("input-schema-violation", "bad input")
+      )
+    ).toBe(false)
+    expect(
+      isRetryableWorkflowAdmissionError(
+        new WorkflowAdmissionError("workflow-concurrency-limit", "busy")
+      )
+    ).toBe(true)
+
+    const outcome = await handleWorkflowApprovalCallback({
+      binding: approveBinding,
+      cancelled: false,
+      adapterId,
+      platform: "wecom",
+      conversationKey,
+      originatingMessageId: "om_wf_fail_1",
+    })
+
+    // L12: card settles as `"failed"`, NOT `"processed"`.
+    expect(outcome).toEqual({ state: "failed" })
+    // L05: durable receipt is immediately `"settled"`, so the 5s recovery loop will not retry it.
+    expect(await getDb().connectorCallbackBindings.get(approveBinding.id)).toMatchObject({
+      workflowDispatch: { status: "settled" },
+    })
+    const beforeRecovery = jest.mocked(startWorkflowFromIM).mock.calls.length
+    await recoverPendingWorkflowApprovals({ ownsAdapter: () => true })
+    expect(jest.mocked(startWorkflowFromIM).mock.calls.length).toBe(beforeRecovery)
+  })
+
+  it("A03: in audit/off mode, cancelling a card prevents a later approve click on its sibling binding", async () => {
+    const wf = await createWorkflow({ name: "Audit Mode Single Decision" })
+    await publishWorkflowLifecycle(wf.id, Date.now())
+    const { adapterId, conversationKey } = await seedBindingPair(
+      wf.id,
+      "Audit Mode Single Decision"
+    )
+    const cancelBinding = (await getDb().connectorCallbackBindings.get(`${adapterId}:wfcan:abc`))!
+    const approveBinding = (await getDb().connectorCallbackBindings.get(`${adapterId}:wfapp:abc`))!
+
+    const callsBefore = jest.mocked(startWorkflowFromIM).mock.calls.length
+    const cancelOutcome = await handleWorkflowApprovalCallback({
+      binding: cancelBinding,
+      cancelled: true,
+      adapterId,
+      platform: "wecom",
+      conversationKey,
+      authorizationMode: "audit",
+    })
+    expect(cancelOutcome).toEqual({ state: "denied" })
+
+    const lateApprove = await handleWorkflowApprovalCallback({
+      binding: approveBinding,
+      cancelled: false,
+      adapterId,
+      platform: "wecom",
+      conversationKey,
+      authorizationMode: "audit",
+    })
+    expect(lateApprove).toBeUndefined()
+    expect(jest.mocked(startWorkflowFromIM).mock.calls.length).toBe(callsBefore)
+  })
+})

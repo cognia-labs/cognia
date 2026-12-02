@@ -280,3 +280,16 @@ it("keeps existing prefix exports compatible with the shared registry", async ()
     registry.PLAN_REJECT_PREFIX,
   ])
 })
+
+it("L06: external Desktop deny aborts IM waiter and settles IM card as denied", async () => {
+  const ac = new AbortController()
+  const pending = makeImPlanApprovalDelegate(ctx())({
+    planText: "Desktop will deny this plan",
+    revision: 2,
+    signal: ac.signal,
+  })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  ac.abort({ settledExternally: true, status: "denied", outcome: "deny" })
+  await expect(pending).resolves.toMatchObject({ outcome: "reject" })
+  expect(settleApprovalCard).toHaveBeenLastCalledWith(expect.objectContaining({ state: "denied" }))
+})

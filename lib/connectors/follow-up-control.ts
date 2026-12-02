@@ -6,6 +6,7 @@ import type {
   RunControlAction,
   RunControlCommand,
 } from "@/types/execution/run"
+import { safeStableActivityId } from "@/lib/execution/run-activity"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import { getDb } from "@/lib/db/schema"
 import { getExecutionRun } from "@/lib/db/execution-runs"
@@ -190,7 +191,7 @@ export async function maybeHandleRunControlFollowUp(
     .filter(
       (binding) =>
         binding.adapterId === event.adapterId &&
-        binding.status === "active" &&
+        (binding.status === "active" || binding.status === "degraded") &&
         binding.platformMessageId
     )
     .sort((left, right) => right.updatedAt - left.updatedAt)
@@ -265,10 +266,13 @@ export async function maybeHandleRunControlFollowUp(
       }
 
       const snapshot = run.latestSnapshot
-      if (
-        !snapshot?.allowedActions.includes(item.action) ||
-        (item.interruptId && item.interruptId !== snapshot.pendingInterrupt?.id)
-      ) {
+      const pendingInterruptId = snapshot?.pendingInterrupt?.id
+      const interruptMatches =
+        !item.interruptId ||
+        (Boolean(pendingInterruptId) &&
+          (item.interruptId === pendingInterruptId ||
+            item.interruptId === safeStableActivityId(pendingInterruptId!)))
+      if (!snapshot?.allowedActions.includes(item.action) || !interruptMatches) {
         await reply(
           deps,
           event,

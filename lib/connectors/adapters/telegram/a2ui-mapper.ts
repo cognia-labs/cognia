@@ -241,6 +241,7 @@ export async function buildTelegramA2UICalls(
           },
           ...input.routing,
         }
+        const hints = bindingHintFields(node.raw)
         calls.push({
           method: "sendMessage",
           payload,
@@ -248,6 +249,9 @@ export async function buildTelegramA2UICalls(
             surfaceId: input.surfaceId,
             componentId: node.id,
             conversationKey: input.conversationKey,
+            ...(hints.expiresAt !== undefined ? { expiresAt: hints.expiresAt } : {}),
+            ...(hints.actorScope ? { actorScope: hints.actorScope } : {}),
+            ...(hints.kind ? { originKind: hints.kind } : {}),
           },
         })
         break

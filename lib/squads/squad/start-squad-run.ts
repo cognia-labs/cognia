@@ -50,6 +50,8 @@ export interface SquadPlanApprovalRequest {
   planText: string
   revision: number
   riskReason?: string
+  /** Aborted when the plan review settles externally (e.g. Desktop) or run stops (L06). */
+  signal?: AbortSignal
 }
 
 /**

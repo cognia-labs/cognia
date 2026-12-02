@@ -7,6 +7,7 @@ import { enqueueGoverned as enqueueOutbound } from "@/lib/connectors/delivery-ga
 import { listExecutionRunBindings, updateExecutionRunBinding } from "@/lib/db/execution-runs"
 import { getRunningAdapter } from "@/lib/connectors/lifecycle"
 import type {
+  ExecutionRun,
   ExecutionRunBinding,
   RunPresentationDriver,
   RunPresentationRef,
@@ -321,12 +322,27 @@ function isOneBotGroupAgentTurn(
   )
 }
 
+function isRetryProjectionPending(
+  binding: ExecutionRunBinding,
+  retry: ExecutionRun["retry"]
+): boolean {
+  if (binding.status === "disabled" || !retry) return false
+  const projectedRetryAt = binding.presentationState?.projectedRetryAt
+  return typeof projectedRetryAt !== "number" || retry.at > projectedRetryAt
+}
+
 export async function projectExecutionRunBinding(
   binding: ExecutionRunBinding,
   snapshot: RunProjectionSnapshot,
-  deps: ProjectionDependencies
+  deps: ProjectionDependencies,
+  options?: { retry?: ExecutionRun["retry"] }
 ): Promise<ExecutionRunBinding> {
-  if (binding.status === "disabled" || snapshot.revision <= binding.lastProjectedRevision) {
+  const retry = options?.retry
+  const retryUpdate = isRetryProjectionPending(binding, retry)
+  if (
+    binding.status === "disabled" ||
+    (!retryUpdate && snapshot.revision <= binding.lastProjectedRevision)
+  ) {
     return binding
   }
   const withholdPersonal = async (): Promise<ExecutionRunBinding> => {
@@ -351,7 +367,19 @@ export async function projectExecutionRunBinding(
       : {}),
   }
   const projection = projectImSafeSnapshot(contextualSnapshot)
-  const projectedSnapshot = projection.snapshot
+  let projectedSnapshot = projection.snapshot
+  if (retry) {
+    const isZh = projectedSnapshot.locale?.toLowerCase().startsWith("zh")
+    const retryNote = isZh ? `已重试，新运行：${retry.runId}` : `Retried as ${retry.runId}`
+    projectedSnapshot = {
+      ...projectedSnapshot,
+      summary: projectedSnapshot.summary
+        ? projectedSnapshot.summary.includes(retry.runId)
+          ? projectedSnapshot.summary
+          : `${projectedSnapshot.summary} · ${retryNote}`
+        : retryNote,
+    }
+  }
   if (projection.redacted) {
     await deps.recordDegraded(binding, "pii_gate_blocked")
   }
@@ -401,8 +429,15 @@ export async function projectExecutionRunBinding(
             ...ref.opaqueState,
             terminalFallbackDelivered: undefined,
             terminalReplayAttempts: undefined,
+            ...(retry ? { projectedRetryAt: retry.at, retryRunId: retry.runId } : {}),
           }
-        : latestBinding.presentationState
+        : retry
+          ? {
+              ...latestBinding.presentationState,
+              projectedRetryAt: retry.at,
+              retryRunId: retry.runId,
+            }
+          : latestBinding.presentationState
       const next: ExecutionRunBinding = {
         ...latestBinding,
         deliveryMode: "native",
@@ -424,7 +459,19 @@ export async function projectExecutionRunBinding(
     await deps.deliverPersonalNotice?.(binding)
     return latestBinding
   }
-  const fallback = await deps.deliverFallback(latestBinding, projectedSnapshot)
+  const fallback = await deps.deliverFallback(
+    retry
+      ? {
+          ...latestBinding,
+          presentationState: {
+            ...latestBinding.presentationState,
+            pendingRetryProjectionAt: retry.at,
+            retryRunId: retry.runId,
+          },
+        }
+      : latestBinding,
+    projectedSnapshot
+  )
   const fallbackRef = fallback.ref
   const isTerminal = TERMINAL.has(snapshot.status)
   const needsTerminalNativeReplay =
@@ -432,6 +479,8 @@ export async function projectExecutionRunBinding(
     Boolean((fallbackRef.opaqueState ?? latestBinding.presentationState)?.pendingMutation)
   const mergedState = {
     ...(fallbackRef.opaqueState ?? latestBinding.presentationState),
+    pendingRetryProjectionAt: undefined,
+    ...(retry ? { projectedRetryAt: retry.at, retryRunId: retry.runId } : {}),
     ...(needsTerminalNativeReplay
       ? {
           terminalFallbackDelivered: true,
@@ -458,8 +507,21 @@ export async function projectExecutionRunBinding(
   return next
 }
 
-function markdown(snapshot: RunProjectionSnapshot): string {
-  return formatRunActivityTimeline(snapshot, resolveActivityI18n(snapshot.locale))
+function formatFollowUpControlHint(
+  items: readonly ReturnType<typeof buildFollowUpItems>[number][],
+  locale?: string
+): string | undefined {
+  if (items.length === 0) return undefined
+  const isZh = locale?.toLowerCase().startsWith("zh")
+  const labels = items.map((item) => (isZh ? item.localizedContent : item.content))
+  return isZh ? `回复控制：${labels.join(" / ")}` : `Reply to control: ${labels.join(" / ")}`
+}
+
+function markdown(
+  snapshot: RunProjectionSnapshot,
+  options?: { controlHint?: string; retryRunId?: string }
+): string {
+  return formatRunActivityTimeline(snapshot, resolveActivityI18n(snapshot.locale), options)
 }
 
 async function deliverMilestone(
@@ -544,7 +606,14 @@ async function deliverFallback(
   const readableGroupTurn = isOneBotGroupAgentTurn(binding, snapshot)
   const readableGroupProgress =
     readableGroupTurn && snapshot.status === "running" && !snapshot.pendingInterrupt
-  const surface = buildRunActivitySurface(snapshot, resolveActivityI18n(snapshot.locale))
+  const retryProjectionAt =
+    typeof binding.presentationState?.pendingRetryProjectionAt === "number"
+      ? binding.presentationState.pendingRetryProjectionAt
+      : undefined
+  const retryRunId =
+    typeof binding.presentationState?.retryRunId === "string"
+      ? binding.presentationState.retryRunId
+      : undefined
 
   // Register the run-control verbs on the generic path too.
   //
@@ -561,6 +630,18 @@ async function deliverFallback(
   const followUpEligible =
     binding.deliveryTarget?.address.scopeKind === "private" && snapshot.allowedActions.length > 0
   const followUpItems = followUpEligible ? buildFollowUpItems(snapshot) : []
+  // A02: Print the accepted follow-up text verbs on generic fallback cards so
+  // users on non-native / degraded channels know how to stop or control the run.
+  const controlHint = formatFollowUpControlHint(followUpItems, snapshot.locale)
+  const formatOptions = {
+    ...(controlHint ? { controlHint } : {}),
+    ...(retryRunId ? { retryRunId } : {}),
+  }
+  const surface = buildRunActivitySurface(
+    snapshot,
+    resolveActivityI18n(snapshot.locale),
+    formatOptions
+  )
   const vendorCards = connectorVendor(deliveryConversationRef(binding).platform)?.runPresentation
   const vendorFallback = vendorCards
     ? await vendorCards.fallback(snapshot, await getDb().adapterInstances.get(binding.adapterId))
@@ -577,7 +658,7 @@ async function deliverFallback(
           vendorFallback
             ? vendorFallback
             : readableGroupProgress
-              ? { type: "markdown", md: markdown(snapshot) }
+              ? { type: "markdown", md: markdown(snapshot, formatOptions) }
               : buildA2UISegment(`execution-run:${snapshot.runId}`, surface),
         ],
         ...(readableGroupTurn && binding.sourceMessageId
@@ -587,6 +668,8 @@ async function deliverFallback(
         metadata: {
           // Heartbeats need distinct, retry-stable slots even without a new revision.
           idempotencyKey: `execution-run:${binding.id}:${snapshot.revision}${
+            retryProjectionAt !== undefined ? `:retry:${retryProjectionAt}` : ""
+          }${
             readableGroupProgress
               ? `:progress:${Math.floor(snapshot.elapsedMs / APPEND_UPDATE_INTERVAL_MS)}`
               : ""
@@ -628,11 +711,13 @@ async function deliverFallback(
         // Re-registered on every delivery so the 600s window tracks the message
         // the user is actually looking at, and so the verbs match the run's
         // CURRENT allowedActions rather than the ones it had when it started.
+        // A01: Always persist the canonical `binding.runId` (never the display-hashed
+        // `snapshot.runId`) so text follow-up control matches the real run row.
         ...(followUpItems.length > 0 && platformMessageId
           ? {
               followUpControl: {
                 platformMessageId,
-                runId: snapshot.runId,
+                runId: binding.runId,
                 revision: snapshot.revision,
                 createdAt: registeredAt,
                 expiresAt: registeredAt + FOLLOW_UP_TTL_MS,
@@ -742,10 +827,17 @@ async function projectLatest(bindingId: string): Promise<void> {
     try {
       while (true) {
         const binding = await getDb().executionRunBindings.get(bindingId)
-        if (!binding || binding.status === "disabled" || binding.status === "finished") return
-        const snapshot = (await getDb().executionRuns.get(binding.runId))?.latestSnapshot
-        if (!snapshot || snapshot.revision <= binding.lastProjectedRevision) return
-        await projectExecutionRunBinding(binding, snapshot, defaultDependencies)
+        if (!binding || binding.status === "disabled") return
+        const run = await getDb().executionRuns.get(binding.runId)
+        const snapshot = run?.latestSnapshot
+        const retryUpdate = isRetryProjectionPending(binding, run?.retry)
+        if (binding.status === "finished" && !retryUpdate) return
+        if (!snapshot || (!retryUpdate && snapshot.revision <= binding.lastProjectedRevision)) {
+          return
+        }
+        await projectExecutionRunBinding(binding, snapshot, defaultDependencies, {
+          ...(run?.retry ? { retry: run.retry } : {}),
+        })
       }
     } catch (error) {
       console.error(`[run-presentation] projection failed for binding=${bindingId}`, error)
@@ -1077,23 +1169,39 @@ export function startExecutionRunPresentationRunner(): () => void {
   subscription = liveQuery(async () => {
     const bindings = await getDb()
       .executionRunBindings.where("status")
-      .anyOf("active", "degraded")
+      .anyOf("active", "degraded", "finished")
       .toArray()
+    const candidateBindings = bindings.filter(
+      (b) => b.status !== "finished" || b.presentationState?.projectedRetryAt === undefined
+    )
     return Promise.all(
-      bindings.map(async (binding) => ({
-        binding,
-        snapshot: (await getDb().executionRuns.get(binding.runId))?.latestSnapshot,
-        latestEvent: await getDb()
-          .executionRunEvents.where("[runId+seq]")
-          .between([binding.runId, 0], [binding.runId, Number.POSITIVE_INFINITY])
-          .last(),
-      }))
+      candidateBindings.map(async (binding) => {
+        const run = await getDb().executionRuns.get(binding.runId)
+        const needsWork =
+          (binding.status !== "finished" &&
+            Boolean(run?.latestSnapshot) &&
+            run!.latestSnapshot!.revision > binding.lastProjectedRevision) ||
+          isRetryProjectionPending(binding, run?.retry)
+        return {
+          binding,
+          run,
+          snapshot: run?.latestSnapshot,
+          needsWork,
+          latestEvent: needsWork
+            ? await getDb()
+                .executionRunEvents.where("[runId+seq]")
+                .between([binding.runId, 0], [binding.runId, Number.POSITIVE_INFINITY])
+                .last()
+            : undefined,
+        }
+      })
     )
   }).subscribe({
     next(rows) {
-      for (const { binding, snapshot, latestEvent } of rows) {
-        if (snapshot && snapshot.revision > binding.lastProjectedRevision)
+      for (const { binding, snapshot, needsWork, latestEvent } of rows) {
+        if (snapshot && (needsWork ?? snapshot.revision > binding.lastProjectedRevision)) {
           schedule(binding, snapshot, latestEvent?.type)
+        }
       }
     },
     error(error) {

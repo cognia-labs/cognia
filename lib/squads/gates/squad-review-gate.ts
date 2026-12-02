@@ -70,6 +70,13 @@ const SQUAD_REVIEW_CHANNELS: Record<SquadReviewKind, ActionReviewChannel> = {
 
 export type SquadReviewOutcome = SquadReviewDecision & { outcome: "approve" | "deny" }
 
+/** Structured abort reason sent to IM review delegates when another channel settles first (L06). */
+export interface SquadReviewExternalSettlement {
+  settledExternally: true
+  status: ExecutionRunInterrupt["status"]
+  outcome: SquadReviewOutcome["outcome"]
+}
+
 export interface OpenSquadReviewInput {
   /** The durable Squad run id (`run_team_…`), not the execution run id. */
   runId: string
@@ -91,9 +98,11 @@ export interface OpenSquadReviewInput {
   signal?: AbortSignal
   /**
    * A surface that can ask directly (an IM card). Raced against the
-   * interrupt: whichever answers first settles both.
+   * interrupt: whichever answers first settles both. Receives a child
+   * AbortSignal aborted with {@link SquadReviewExternalSettlement} when the
+   * interrupt settles externally (e.g. Desktop deny) or the run aborts.
    */
-  delegate?: () => Promise<SquadReviewOutcome>
+  delegate?: (signal?: AbortSignal) => Promise<SquadReviewOutcome>
   /** Override the channel's TTL. */
   ttlMs?: number
   /** Where the receipt says the decision came from. */
@@ -328,18 +337,31 @@ export async function openSquadReview(
     let reconciling = false
     let deadline: ReturnType<typeof setTimeout> | undefined
     let unsubscribe: () => void = () => {}
-    const finish = (value: SquadReviewOutcome) => {
+    const delegateController = new AbortController()
+    const finish = (value: SquadReviewOutcome, rowStatus?: ExecutionRunInterrupt["status"]) => {
       if (settled) return
       settled = true
       unsubscribe()
       input.signal?.removeEventListener("abort", onAbort)
+      if (!delegateController.signal.aborted) {
+        const reason: SquadReviewExternalSettlement = {
+          settledExternally: true,
+          status: rowStatus ?? (value.outcome === "approve" ? "approved" : "denied"),
+          outcome: value.outcome,
+        }
+        delegateController.abort(reason)
+      }
       resolve(value)
     }
     const onAbort = () => {
       if (settled) return
       settled = true
       unsubscribe()
-      reject(input.signal?.reason ?? new Error("Aborted"))
+      const reason = input.signal?.reason ?? new Error("Aborted")
+      if (!delegateController.signal.aborted) {
+        delegateController.abort(reason)
+      }
+      reject(reason)
     }
     if (input.signal?.aborted) {
       onAbort()
@@ -349,7 +371,7 @@ export async function openSquadReview(
 
     const onRow = (row: ExecutionRunInterrupt | undefined) => {
       if (!row || row.status === "pending") return
-      finish(outcomeFromRow(row, input.kind))
+      finish(outcomeFromRow(row, input.kind), row.status)
     }
     const reconcile = async () => {
       if (settled || reconciling) return
@@ -418,7 +440,7 @@ export async function openSquadReview(
 
     if (input.delegate) {
       void input
-        .delegate()
+        .delegate(delegateController.signal)
         .then(async (outcome) => {
           if (settled) return
           delegateOutcome = outcome

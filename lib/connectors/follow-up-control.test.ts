@@ -452,4 +452,24 @@ describe("steering through the follow-up lane", () => {
       expect.anything()
     )
   })
+
+  it("A02: accepts text Stop command against a degraded fallback run binding", async () => {
+    const execute = jest.fn(async () => ({ accepted: true }))
+    const enqueue = jest.fn(async () => undefined as unknown as OutboundJobRow)
+    const degradedBinding = { ...steerBinding, status: "degraded" as const }
+    await expect(
+      maybeHandleRunControlFollowUp(event("Stop"), adapter, {
+        now: () => 500,
+        listBindings: async () => [degradedBinding],
+        getRun: async () => steerableRun,
+        execute,
+        consume: jest.fn(async () => undefined),
+        enqueue,
+      })
+    ).resolves.toBe(true)
+    expect(execute).toHaveBeenCalledWith(
+      expect.objectContaining({ runId: "run-1", action: "stop" }),
+      expect.anything()
+    )
+  })
 })

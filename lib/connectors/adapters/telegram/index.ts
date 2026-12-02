@@ -796,6 +796,15 @@ export function createTelegramAdapter(opts: TelegramAdapterOptions): PlatformAda
                   `telegram:${opts.id}:${call.payload.chat_id}`,
                   `telegram:${opts.id}:${result.chat_id ?? call.payload.chat_id}`
                 ),
+                ...(call.forceReplyBinding.expiresAt !== undefined
+                  ? { expiresAt: call.forceReplyBinding.expiresAt }
+                  : {}),
+                ...(call.forceReplyBinding.actorScope
+                  ? { actorScope: call.forceReplyBinding.actorScope }
+                  : {}),
+                ...(call.forceReplyBinding.originKind
+                  ? { payload: { originKind: call.forceReplyBinding.originKind } }
+                  : {}),
               })
             } catch {
               // Binding persistence is best-effort — a Dexie outage

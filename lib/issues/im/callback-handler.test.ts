@@ -639,3 +639,45 @@ it("refuses legacy or forged proposal source claims without matching Host storag
   ).rejects.toMatchObject({ name: "PersonalSinkWithheldError" })
   expect(await getDb().issues.count()).toBe(before)
 })
+
+it("A04: concurrent create clicks file exactly one issue and ignore the duplicate", async () => {
+  const { project } = await seed()
+  const { proposeIssueFromIm } = await import("./propose")
+  const run = await startToolExecutionRun("issue-proposal-a04", {
+    localAuthorization: LOCAL_PERSON_RUN,
+  })
+  const { deps } = harness()
+  await proposeIssueFromIm(
+    {
+      personalContext: { executionRunId: run.id },
+      adapterId: "lark-1",
+      conversationKey: CONV,
+      workspaceId: "w1",
+      title: "Single issue under race",
+    },
+    {
+      push: {
+        enqueue: async () => undefined,
+        buildSegment: () => ({}) as never,
+        audit: async () => undefined,
+        isPiiSafe: () => true,
+        now: () => Date.now(),
+      },
+      newId: () => "race-a04",
+    }
+  )
+  const action = binding({
+    action: "create",
+    issueProjectId: project.id,
+    draft: { draftId: "race-a04", title: "Single issue under race" },
+  })
+  action.surfaceId = "issue-create:race-a04"
+  const before = await getDb().issues.count()
+  const [first, second] = await Promise.all([
+    handleIssueActionCallback({ binding: action, adapterId: "lark-1" }, deps),
+    handleIssueActionCallback({ binding: action, adapterId: "lark-1" }, deps),
+  ])
+  expect(await getDb().issues.count()).toBe(before + 1)
+  const kinds = [first.kind, second.kind].sort()
+  expect(kinds).toEqual(["created", "ignored"])
+})

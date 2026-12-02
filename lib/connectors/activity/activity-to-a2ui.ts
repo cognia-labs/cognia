@@ -329,10 +329,18 @@ export function formatRunStoppedNote(
   return lines.length > 0 ? lines.join("\n") : undefined
 }
 
+export interface RunActivityFormatOptions {
+  /** Text follow-up verbs printed on fallback cards when native buttons are absent (A02). */
+  controlHint?: string
+  /** Replacement run ID stamped after a successful Retry (A14). */
+  retryRunId?: string
+}
+
 /** Deterministic, platform-neutral Markdown/plain-text projection for one durable run. */
 export function formatRunActivityTimeline(
   snapshot: RunProjectionSnapshot,
-  i18n: ActivityI18n
+  i18n: ActivityI18n,
+  options?: RunActivityFormatOptions
 ): string {
   const elapsed = i18n.elapsed(Math.max(0, Math.round(snapshot.elapsedMs / 1000)))
   const progress =
@@ -350,6 +358,12 @@ export function formatRunActivityTimeline(
   )
   const timeline = activityLines.length > 0 ? activityLines : [i18n.noPublicActivity]
   const terminal = ["completed", "failed", "cancelled"].includes(snapshot.status)
+  const isZh = snapshot.locale?.toLowerCase().startsWith("zh")
+  const retryLine = options?.retryRunId
+    ? isZh
+      ? `已重试，新运行：${options.retryRunId}`
+      : `Retried as ${options.retryRunId}`
+    : undefined
   return [
     `**${markdownText(runTitleForPresentation(snapshot, i18n))}** · ${i18n.runStatus(snapshot.status)} · ${elapsed}`,
     progress,
@@ -361,10 +375,12 @@ export function formatRunActivityTimeline(
     // intervene.
     formatRunMilestones(snapshot, i18n),
     terminal ? formatRunStoppedNote(snapshot, i18n) : undefined,
+    retryLine,
     snapshot.omittedActivityCount && snapshot.omittedActivityCount > 0
       ? i18n.omittedActivities(snapshot.omittedActivityCount)
       : undefined,
     ...timeline,
+    options?.controlHint,
   ]
     .filter((line): line is string => Boolean(line))
     .join("\n")
@@ -374,9 +390,10 @@ export function formatRunActivityTimeline(
 /** Reuse the canonical A2UI Card/Text vocabulary for non-native platform fallback. */
 export function buildRunActivitySurface(
   snapshot: RunProjectionSnapshot,
-  i18n: ActivityI18n
+  i18n: ActivityI18n,
+  options?: RunActivityFormatOptions
 ): A2UISegmentContent {
-  const timeline = formatRunActivityTimeline(snapshot, i18n)
+  const timeline = formatRunActivityTimeline(snapshot, i18n, options)
   const title = runTitleForPresentation(snapshot, i18n)
   return {
     components: {

@@ -90,7 +90,7 @@ function artifactVerification(
 function allowedActions(
   status: ExecutionRunStatus,
   kind: ExecutionRun["kind"],
-  hasPendingInterrupt: boolean,
+  pendingInterruptType: string | undefined,
   retry: { alreadyRetried: boolean } = { alreadyRetried: false }
 ): RunControlAction[] {
   // `retry` is offered on exactly the runs it can work on, and nowhere else.
@@ -130,11 +130,16 @@ function allowedActions(
         ? ["resume", "stop", "open_details"]
         : ["stop", "open_details"]
     case "recovery_required":
-      return kind === "delegation" && canRetryRunKind(kind)
-        ? ["retry", "stop", "open_details"]
-        : ["stop", "open_details"]
+      if (kind === "delegation" && canRetryRunKind(kind)) return ["retry", "stop", "open_details"]
+      if (kind === "agent-turn") return ["resume", "stop", "open_details"]
+      return ["stop", "open_details"]
     case "waiting":
-      return hasPendingInterrupt
+      // D12-04: A `human_handoff` interrupt is handed back via `resume` (or
+      // `/handoff back`), never consumed via generic `approve` / `deny`.
+      if (pendingInterruptType === "human_handoff") {
+        return ["resume", "stop", "open_details"]
+      }
+      return pendingInterruptType !== undefined
         ? ["approve", "deny", "stop", "open_details"]
         : withSteer(["stop", "open_details"])
     default:
@@ -755,8 +760,13 @@ export function reduceRunEvents(
     ...(teamId ? { teamId } : {}),
     ...(usage ? { usage } : {}),
     artifacts,
-    allowedActions: allowedActions(status, run.kind, pendingInterrupt !== undefined, {
-      alreadyRetried: run.retry !== undefined,
-    }),
+    allowedActions: allowedActions(
+      status,
+      run.kind,
+      pendingInterrupt ? (pendingInterrupt.type ?? "approval") : undefined,
+      {
+        alreadyRetried: run.retry !== undefined,
+      }
+    ),
   }
 }

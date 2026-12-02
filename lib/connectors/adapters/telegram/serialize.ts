@@ -53,6 +53,9 @@ export interface SerializedTelegramCall {
     surfaceId: string
     componentId: string
     conversationKey?: string
+    expiresAt?: number
+    actorScope?: import("@/types/connectors/interaction").CallbackActorScope
+    originKind?: string
   }
 }
 

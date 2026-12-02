@@ -71,43 +71,45 @@ export async function cleanupExpiredCallbackBindings(
     reason: "expired" | "legacy_grace"
   }> = []
 
-  // One full-table scan is fine — the table is bounded by per-row TTL and
-  // typically holds at most a few thousand entries. A compound index on
-  // `expiresAt` would force a Dexie upgrade, and the table is small enough
-  // that an in-memory filter is faster than the migration cost.
-  await db.connectorCallbackBindings.each((row) => {
-    // TTL limits unanswered cards, not already accepted durable work.
-    if (row.workflowDispatch && row.workflowDispatch.status !== "settled") return
-    if (typeof row.expiresAt === "number") {
-      if (row.expiresAt < now) {
-        expiredCount++
+  // L07: Scan and delete atomically inside ONE rw transaction so a workflow
+  // approval receipt written concurrently cannot be deleted from a stale list.
+  await db.transaction("rw", db.connectorCallbackBindings, async () => {
+    await db.connectorCallbackBindings.each((row) => {
+      // TTL limits unanswered cards, not already accepted durable work.
+      if (row.workflowDispatch && row.workflowDispatch.status !== "settled") return
+      if (typeof row.expiresAt === "number") {
+        if (row.expiresAt < now) {
+          expiredCount++
+          toDelete.push(row.id)
+          auditRows.push({
+            adapterId: row.adapterId,
+            conversationKey: row.conversationKey,
+            actionId: row.actionId,
+            expiredAt: row.expiresAt,
+            reason: "expired",
+          })
+        }
+        return
+      }
+      // No explicit expiry — reap when older than the legacy grace window.
+      if (row.createdAt < legacyCutoff) {
+        legacyCount++
         toDelete.push(row.id)
         auditRows.push({
           adapterId: row.adapterId,
           conversationKey: row.conversationKey,
           actionId: row.actionId,
-          expiredAt: row.expiresAt,
-          reason: "expired",
+          expiredAt: undefined,
+          reason: "legacy_grace",
         })
       }
-      return
-    }
-    // No explicit expiry — reap when older than the legacy grace window.
-    if (row.createdAt < legacyCutoff) {
-      legacyCount++
-      toDelete.push(row.id)
-      auditRows.push({
-        adapterId: row.adapterId,
-        conversationKey: row.conversationKey,
-        actionId: row.actionId,
-        expiredAt: undefined,
-        reason: "legacy_grace",
-      })
+    })
+    if (toDelete.length > 0) {
+      await db.connectorCallbackBindings.bulkDelete(toDelete)
     }
   })
 
   if (toDelete.length > 0) {
-    await db.connectorCallbackBindings.bulkDelete(toDelete)
     // v49 — per-row audit so "the button stopped working" tickets can
     // reach back from the conversationKey + actionId to the pruned
     // binding. Best-effort; a failed audit write must not block the

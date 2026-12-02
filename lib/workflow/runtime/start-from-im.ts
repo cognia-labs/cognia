@@ -19,7 +19,11 @@ import type { AgentPermissionCeiling } from "@/types/agent/permission-ceiling"
 import type { WorkflowTriggeredFrom } from "@/types/workflow/visual"
 import type { WorkflowDependencyBinding } from "@/types/workflow/deployment"
 import Dexie from "dexie"
-import { executeDeployedWorkflow, WorkflowAdmissionError } from "./execution-authority"
+import {
+  executeDeployedWorkflow,
+  isRetryableWorkflowAdmissionError,
+  WorkflowAdmissionError,
+} from "./execution-authority"
 
 export interface StartWorkflowFromIMInput {
   workflowId: string
@@ -36,7 +40,7 @@ export interface StartWorkflowFromIMInput {
 }
 
 export type StartWorkflowFromIMResult =
-  { ok: true; runId: string } | { ok: false; reason: "workflow-not-found"; workflowId: string }
+  { ok: true; runId: string } | { ok: false; reason: string; workflowId: string; message?: string }
 
 /**
  * Start a workflow on behalf of an IM user. Returns as soon as the run row
@@ -95,8 +99,16 @@ export async function startWorkflowFromIM(
   try {
     await Promise.race([persisted, execution.then(() => undefined)])
   } catch (error) {
-    if (error instanceof WorkflowAdmissionError && error.code === "deployment-not-found") {
-      return { ok: false, reason: "workflow-not-found", workflowId: input.workflowId }
+    if (error instanceof WorkflowAdmissionError && !isRetryableWorkflowAdmissionError(error)) {
+      if (error.code === "deployment-not-found") {
+        return { ok: false, reason: "workflow-not-found", workflowId: input.workflowId }
+      }
+      return {
+        ok: false,
+        reason: error.code,
+        workflowId: input.workflowId,
+        message: error.message,
+      }
     }
     throw error
   }

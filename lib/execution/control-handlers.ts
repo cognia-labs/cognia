@@ -585,10 +585,13 @@ export function installExecutionRunControlHandlers(deps: ExecutionRunControlHand
           },
         }
       }
-      // `human_handoff` has no waiter to release — the person answering IS the
-      // release, and `resume` is how they hand the work back. The other two
-      // types park a promise in the approval registry.
-      if (interrupt.type !== "human_handoff" && run.sessionId && interrupt.requestDigest) {
+      // D12-04: `human_handoff` must NEVER be consumed by generic approve/deny
+      // — that would close the interrupt while leaving conversation assignment
+      // stranded. Callers must use `resume` (or `/handoff back`).
+      if (interrupt.type === "human_handoff") {
+        throw new UnsupportedForKindError(command.action, "delegation")
+      }
+      if (run.sessionId && interrupt.requestDigest) {
         const { resolveApproval } = await import("@/lib/ai/agent/execution/hitl/approval-registry")
         resolveApproval(run.sessionId, interrupt.requestDigest, {
           decision: command.action === "approve" ? "allow" : "deny",

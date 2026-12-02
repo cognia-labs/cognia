@@ -2059,7 +2059,34 @@ async function captureBoundHostExternalReply(
   let started = false
   let shouldCancel = false
   let timer: ReturnType<typeof setTimeout> | undefined
+  let timerRemainingMs = timeoutMs
+  let timerStartedAt: number | undefined
+  let permissionPauseCount = 0
   let idle: ReturnType<typeof setTimeout> | undefined
+  const armExternalWallClock = () => {
+    clearTimeout(timer)
+    timer = undefined
+    if (timeoutMs <= 0 || settled || permissionPauseCount > 0) return
+    timerStartedAt = Date.now()
+    timer = setTimeout(() => fail("External agent turn timed out"), Math.max(1, timerRemainingMs))
+  }
+  const pauseExternalWallClock = () => {
+    if (!cap?.pauseTimeoutWhileAwaitingPermission || timeoutMs <= 0) return
+    permissionPauseCount += 1
+    if (permissionPauseCount !== 1 || !timer) return
+    clearTimeout(timer)
+    timer = undefined
+    if (timerStartedAt !== undefined) {
+      timerRemainingMs = Math.max(1, timerRemainingMs - (Date.now() - timerStartedAt))
+      timerStartedAt = undefined
+    }
+  }
+  const resumeExternalWallClock = () => {
+    if (!cap?.pauseTimeoutWhileAwaitingPermission || timeoutMs <= 0) return
+    if (permissionPauseCount === 0) return
+    permissionPauseCount -= 1
+    if (permissionPauseCount === 0) armExternalWallClock()
+  }
   const busy = new Set<string>()
   const observe = (fn: (() => unknown) | undefined) => {
     if (fn) {
@@ -2148,6 +2175,7 @@ async function captureBoundHostExternalReply(
         }
         busy.add(requestId)
         clearTimeout(idle)
+        pauseExternalWallClock()
         void (async () => {
           let decision: CapturePermissionDecision = { decision: "deny" }
           try {
@@ -2193,6 +2221,7 @@ async function captureBoundHostExternalReply(
             fail("Could not resolve external agent permission")
           } finally {
             busy.delete(requestId)
+            resumeExternalWallClock()
             armIdle()
           }
         })()
@@ -2296,7 +2325,7 @@ async function captureBoundHostExternalReply(
   cap?.signal?.addEventListener("abort", abort, { once: true })
   try {
     if (cap?.signal?.aborted) abort()
-    if (timeoutMs > 0) timer = setTimeout(() => fail("External agent turn timed out"), timeoutMs)
+    if (timeoutMs > 0) armExternalWallClock()
     if (!settled) {
       const dispatch = (prepared = options) => {
         if (settled)

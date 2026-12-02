@@ -357,22 +357,43 @@ export async function handleIssueActionCallback(
         await deleteSiblingBindings(input.adapterId, input.binding.surfaceId)
         return { kind: "ignored", reason: "no-workspace" }
       }
-      const source = await getDb().connectorCallbackBindings.get(
-        `${input.adapterId}:issue-source:${payload.draft.draftId}`
-      )
-      const proof = source?.issueProposalSource
-      const valid =
-        source?.surfaceId === input.binding.surfaceId &&
-        source.conversationKey === conversationKey &&
-        (source.expiresAt === undefined || source.expiresAt > deps.now()) &&
-        proof?.draft.draftId === payload.draft.draftId &&
-        proof.draft.title === payload.draft.title &&
-        proof.draft.description === payload.draft.description &&
-        proof.draft.sourceMessageId === payload.draft.sourceMessageId &&
-        proof.issueProjectIds.includes(payload.issueProjectId)
+      // A04: Atomically validate and claim the proposal source + sibling card
+      // bindings BEFORE creating the issue so concurrent clicks never file two issues.
+      const sourceId = `${input.adapterId}:issue-source:${payload.draft.draftId}`
+      const claimNow = deps.now()
+      const db = getDb()
+      const claim = await db.transaction("rw", db.connectorCallbackBindings, async () => {
+        const source = await db.connectorCallbackBindings.get(sourceId)
+        if (!source) return { kind: "missing" as const }
+        if (source.consumedAt !== undefined) return { kind: "already_handled" as const }
+        const proof = source.issueProposalSource
+        const valid =
+          source.surfaceId === input.binding.surfaceId &&
+          source.conversationKey === conversationKey &&
+          (source.expiresAt === undefined || source.expiresAt > claimNow) &&
+          proof?.draft.draftId === payload.draft.draftId &&
+          proof.draft.title === payload.draft.title &&
+          proof.draft.description === payload.draft.description &&
+          proof.draft.sourceMessageId === payload.draft.sourceMessageId &&
+          proof.issueProjectIds.includes(payload.issueProjectId)
+        if (!valid) return { kind: "invalid" as const }
+        const updated = await db.connectorCallbackBindings.update(sourceId, {
+          consumedAt: claimNow,
+        })
+        if (updated !== 1) return { kind: "already_handled" as const }
+        await db.connectorCallbackBindings
+          .where("adapterId")
+          .equals(input.adapterId)
+          .filter((row) => row.surfaceId === input.binding.surfaceId)
+          .modify({ consumedAt: claimNow })
+        return { kind: "claimed" as const, proof: proof! }
+      })
+      if (claim.kind === "already_handled") {
+        return { kind: "ignored", reason: "already-handled" }
+      }
       await assertPersonalSink(
-        valid
-          ? proof!.personalContext
+        claim.kind === "claimed"
+          ? claim.proof.personalContext
           : unverifiedPersonalSinkContext("issue proposal has no matching Host source proof"),
         { kind: "unknown", label: "issue write" },
         undefined,
@@ -413,6 +434,25 @@ export async function handleIssueActionCallback(
       return { kind: "created", issue }
     }
     case "cancel_create": {
+      const sourceId = `${input.adapterId}:issue-source:${payload.draftId}`
+      const cancelNow = deps.now()
+      const db = getDb()
+      const claimedCancel = await db.transaction("rw", db.connectorCallbackBindings, async () => {
+        const source = await db.connectorCallbackBindings.get(sourceId)
+        if (source?.consumedAt !== undefined) return false
+        if (source) {
+          await db.connectorCallbackBindings.update(sourceId, { consumedAt: cancelNow })
+        }
+        await db.connectorCallbackBindings
+          .where("adapterId")
+          .equals(input.adapterId)
+          .filter((row) => row.surfaceId === input.binding.surfaceId)
+          .modify({ consumedAt: cancelNow })
+        return true
+      })
+      if (!claimedCancel) {
+        return { kind: "ignored", reason: "already-handled" }
+      }
       await deleteSiblingBindings(input.adapterId, input.binding.surfaceId)
       await audit("issue.card_action", { draftId: payload.draftId })
       await reply("⊘ Not filed.", `issue-create-cancel:${payload.draftId}`)

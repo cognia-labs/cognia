@@ -1078,4 +1078,15 @@ describe("WP4 interrupt authority", () => {
     await recoverPendingRunInterrupts(now)
     expect((await getDb().executionRunInterrupts.get("wp4-int"))?.decidingClaim?.token).toBe("live")
   })
+
+  it("W01: startup recovery expires dead waiter-backed agent-turn interrupts and offers resume/stop", async () => {
+    await arm("tool_approval")
+    const now = Date.now()
+    await recoverPendingRunInterrupts(now)
+    const interrupt = await getDb().executionRunInterrupts.get("wp4-int")
+    expect(interrupt?.status).toBe("expired")
+    const run = await getDb().executionRuns.get("wp4")
+    expect(run?.status).toBe("recovery_required")
+    expect(run?.latestSnapshot?.allowedActions).toEqual(["resume", "stop", "open_details"])
+  })
 })

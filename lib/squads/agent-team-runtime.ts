@@ -832,7 +832,7 @@ export async function runTeamLifecycle(
         // a chat thread and one approved from the cockpit are indistinguishable
         // to everything downstream, including the rejection feedback, which
         // re-enters this loop as the next revision's instruction either way.
-        const askPlan = (delegate?: () => Promise<SquadReviewOutcome>) =>
+        const askPlan = (delegate?: (signal?: AbortSignal) => Promise<SquadReviewOutcome>) =>
           openSquadReview({
             runId,
             teamId,
@@ -848,11 +848,12 @@ export async function runTeamLifecycle(
             ...(delegate ? { delegate } : {}),
           }).catch(() => ({ kind: "plan" as const, outcome: "deny" as const }))
         const planDelegate = deps.planApprovalDelegate
-          ? async (): Promise<SquadReviewOutcome> => {
+          ? async (signal?: AbortSignal): Promise<SquadReviewOutcome> => {
               const answer = await deps.planApprovalDelegate!({
                 planText: planResult.planText,
                 revision: i,
                 ...(gateIsRiskOnly ? { riskReason: riskAssessment.reason } : {}),
+                ...(signal ? { signal } : {}),
               })
               return {
                 kind: "plan",

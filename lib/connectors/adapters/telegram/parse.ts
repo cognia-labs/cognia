@@ -1018,9 +1018,15 @@ export async function parseTelegramForceReplyCorrelation(
 
   // Lazy import to avoid a circular dep through the bus barrel.
   const { resolveCallbackBinding } = await import("@/lib/connectors/adapters/_shared/a2ui-mapper")
-  const binding = await resolveCallbackBinding(adapterId, String(msg.reply_to_message.message_id))
+  const binding = await resolveCallbackBinding(adapterId, String(msg.reply_to_message.message_id), {
+    includeExpired: true,
+  })
   if (!binding || binding.kind !== "force_reply") return null
-  if (binding.expiresAt !== undefined && binding.expiresAt < Date.now()) return null
+  const isAskUserForceReply =
+    binding.surfaceId.startsWith("au_") || binding.payload?.["originKind"] === "ask_user"
+  if (!isAskUserForceReply && binding.expiresAt !== undefined && binding.expiresAt <= Date.now()) {
+    return null
+  }
 
   const chatId = msg.chat.id
   const threadId = msg.message_thread_id !== undefined ? String(msg.message_thread_id) : undefined

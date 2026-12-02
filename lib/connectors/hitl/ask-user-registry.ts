@@ -82,6 +82,8 @@ export interface PendingAskUser {
   selected: string[]
   settle: (settlement: AskUserSettlement) => void
   timer: ReturnType<typeof setTimeout> | null
+  /** Authoritative expiry timestamp enforced synchronously on read/resolve (W09). */
+  expiresAt: number
 }
 
 const pending = new Map<string, PendingAskUser>()
@@ -159,6 +161,7 @@ export function awaitAskUser(
   // Same rationale as approvals: a non-positive TTL would wedge the turn on a
   // forgotten card forever, so the watchdog always exists.
   const ttlMs = opts.ttlMs !== undefined && opts.ttlMs > 0 ? opts.ttlMs : DEFAULT_ASK_USER_TTL_MS
+  const expiresAt = Date.now() + ttlMs
   const promise = new Promise<AskUserSettlement>((resolve) => {
     const settle = (settlement: AskUserSettlement) => {
       opts.signal?.removeEventListener("abort", abort)
@@ -171,6 +174,7 @@ export function awaitAskUser(
       selected: [],
       settle,
       timer: null,
+      expiresAt,
     }
     const abort = () => {
       if (!pending.delete(k)) return
@@ -192,6 +196,19 @@ export function awaitAskUser(
   return promise
 }
 
+function expireAskUserIfPastDeadline(
+  k: string,
+  entry: PendingAskUser,
+  now: number = Date.now()
+): boolean {
+  if (now < entry.expiresAt) return false
+  if (entry.timer) clearTimeout(entry.timer)
+  if (!pending.delete(k)) return true
+  notify()
+  entry.settle({ answer: { selected: [], text: "", cancelled: true }, reason: "expired" })
+  return true
+}
+
 /**
  * Settle a pending prompt. `reason` defaults to `"answered"`. Returns `true`
  * when a matching pending entry existed, `false` otherwise (already settled /
@@ -208,6 +225,7 @@ export function resolveAskUser(
   const k = key(sessionId, toolUseId)
   const entry = pending.get(k)
   if (!entry) return false
+  if (expireAskUserIfPastDeadline(k, entry)) return false
   if (entry.timer) clearTimeout(entry.timer)
   pending.delete(k)
   notify()
@@ -220,7 +238,10 @@ export function getPendingAskUser(
   sessionId: string,
   toolUseId: string
 ): PendingAskUser | undefined {
-  return pending.get(key(sessionId, toolUseId))
+  const k = key(sessionId, toolUseId)
+  const entry = pending.get(k)
+  if (!entry || expireAskUserIfPastDeadline(k, entry)) return undefined
+  return entry
 }
 
 /**
@@ -230,8 +251,10 @@ export function getPendingAskUser(
  * resolve a `modal_open` row instead.
  */
 export function getPendingAskUserBySurface(surfaceId: string): PendingAskUser | undefined {
-  for (const entry of pending.values()) {
-    if (entry.meta.surfaceId === surfaceId) return entry
+  for (const [k, entry] of Array.from(pending.entries())) {
+    if (entry.meta.surfaceId !== surfaceId) continue
+    if (expireAskUserIfPastDeadline(k, entry)) return undefined
+    return entry
   }
   return undefined
 }
@@ -246,8 +269,9 @@ export function toggleAskUserValue(
   toolUseId: string,
   value: string
 ): readonly string[] | undefined {
-  const entry = pending.get(key(sessionId, toolUseId))
-  if (!entry) return undefined
+  const k = key(sessionId, toolUseId)
+  const entry = pending.get(k)
+  if (!entry || expireAskUserIfPastDeadline(k, entry)) return undefined
   if (!entry.meta.request.multiSelect) {
     entry.selected = [value]
     return entry.selected
@@ -260,6 +284,10 @@ export function toggleAskUserValue(
 
 /** Number of prompts currently awaiting an answer (all sessions). */
 export function pendingAskUserCount(): number {
+  const now = Date.now()
+  for (const [k, entry] of Array.from(pending.entries())) {
+    expireAskUserIfPastDeadline(k, entry, now)
+  }
   return pending.size
 }
 

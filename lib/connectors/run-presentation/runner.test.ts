@@ -1317,3 +1317,46 @@ it.each(["running", "completed"] as const)(
     expect(notice).toHaveBeenCalledTimes(1)
   }
 )
+
+it("A14: re-projects a finished binding once when retry is stamped, removing Retry and surfacing replacement runId", async () => {
+  const saved: ExecutionRunBinding[] = []
+  const finish = jest.fn(async (ref) => ref)
+  const finishedBinding: ExecutionRunBinding = {
+    ...binding,
+    status: "finished",
+    platformMessageId: "om-retried-card",
+    lastProjectedRevision: 5,
+  }
+  const retriedSnapshot: RunProjectionSnapshot = {
+    ...snapshot,
+    status: "failed",
+    revision: 5,
+    summary: "Failed initially",
+    allowedActions: ["open_details"],
+  }
+  const deps: ProjectionDependencies = {
+    checkPersonal: async () => true,
+    nativeEnabled: () => true,
+    resolveDriver: () => ({
+      open: jest.fn(),
+      update: jest.fn(),
+      finish,
+      capabilities: { interactiveControls: true },
+    }),
+    deliverFallback: jest.fn(),
+    saveBinding: async (row) => void saved.push(row),
+    recordDegraded: jest.fn(),
+  }
+
+  const retry = { idempotencyKey: "rk-1", runId: "execution:replacement-2", at: 99_000 }
+  const first = await projectExecutionRunBinding(finishedBinding, retriedSnapshot, deps, { retry })
+  expect(finish).toHaveBeenCalledTimes(1)
+  const projectedSnap = (finish.mock.calls[0] as unknown[])[1] as RunProjectionSnapshot
+  expect(projectedSnap.allowedActions).not.toContain("retry")
+  expect(projectedSnap.summary).toContain("execution:replacement-2")
+  expect(first.presentationState?.projectedRetryAt).toBe(99_000)
+
+  // Calling again with the same retry stamp is a no-op (projects once).
+  await projectExecutionRunBinding(first, retriedSnapshot, deps, { retry })
+  expect(finish).toHaveBeenCalledTimes(1)
+})

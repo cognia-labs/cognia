@@ -153,6 +153,54 @@ export interface PlanApprovalRequest {
   planText: string
   revision: number
   riskReason?: string
+  /** Aborted when the plan review settles externally (e.g. Desktop) or run stops (L06). */
+  signal?: AbortSignal
+}
+
+/**
+ * In-memory live plan preview held only while a plan approval waits (A13),
+ * letting cross-channel continuity re-emit the actual plan text, risk reason,
+ * and revision without storing sensitive plan bodies in IndexedDB bindings.
+ */
+export interface LivePlanApprovalPreview {
+  objective: string
+  planText: string
+  revision: number
+  riskReason?: string
+  operatorOnly?: boolean
+}
+
+const MAX_LIVE_PLAN_PREVIEWS = 128
+const livePlanPreviews = new Map<string, LivePlanApprovalPreview>()
+
+export function getLivePlanApprovalPreview(
+  runId: string,
+  requestId: string
+): LivePlanApprovalPreview | undefined {
+  return livePlanPreviews.get(`${runId}:${requestId}`)
+}
+
+function rememberLivePlanApprovalPreview(
+  runId: string,
+  requestId: string,
+  preview: LivePlanApprovalPreview
+): void {
+  const key = `${runId}:${requestId}`
+  livePlanPreviews.delete(key)
+  livePlanPreviews.set(key, preview)
+  while (livePlanPreviews.size > MAX_LIVE_PLAN_PREVIEWS) {
+    const oldest = livePlanPreviews.keys().next().value
+    if (oldest === undefined) break
+    livePlanPreviews.delete(oldest)
+  }
+}
+
+function forgetLivePlanApprovalPreview(runId: string, requestId: string): void {
+  livePlanPreviews.delete(`${runId}:${requestId}`)
+}
+
+export function __resetLivePlanApprovalPreviewsForTesting(): void {
+  livePlanPreviews.clear()
 }
 
 /**
@@ -228,13 +276,24 @@ export function makeImPlanApprovalDelegate(
 
     let approvalJobId: string | undefined
     let expired = false
+    const ttlMs =
+      ctx.ttlMs !== undefined && ctx.ttlMs > 0 ? ctx.ttlMs : DEFAULT_PLAN_APPROVAL_TTL_MS
+    const expiresAt = Date.now() + ttlMs
     // Suspend on the same registry the tool card uses, registered BEFORE the
     // card can be seen: a press that lands while the card is still being
     // enqueued must find its waiter, not be reported as stale and leave the
     // plan to expire. A TTL expiry resolves as a rejection, which lands in
     // the lead's re-planning loop rather than wedging the run open forever.
+    rememberLivePlanApprovalPreview(ctx.runId, requestId, {
+      objective: ctx.objective,
+      planText: request.planText,
+      revision: request.revision,
+      ...(request.riskReason ? { riskReason: request.riskReason } : {}),
+      ...(ctx.operatorOnly ? { operatorOnly: true } : {}),
+    })
     const pending = awaitApproval(ctx.runId, requestId, {
-      ttlMs: ctx.ttlMs ?? DEFAULT_PLAN_APPROVAL_TTL_MS,
+      ttlMs,
+      ...(request.signal ? { signal: request.signal } : {}),
       onExpire: () => {
         expired = true
         void audit({
@@ -246,6 +305,15 @@ export function makeImPlanApprovalDelegate(
         }).catch(() => undefined)
       },
     })
+    if (request.signal?.aborted) {
+      forgetLivePlanApprovalPreview(ctx.runId, requestId)
+      const abortReason = request.signal.reason as
+        { settledExternally?: boolean; outcome?: string } | undefined
+      await pending
+      return abortReason?.settledExternally && abortReason.outcome === "approve"
+        ? { outcome: "approve" }
+        : { outcome: "reject" }
+    }
     try {
       await Promise.all(
         buttons.map((button) =>
@@ -261,10 +329,15 @@ export function makeImPlanApprovalDelegate(
               teamId: ctx.teamId,
               requestId,
               decision: button.decision,
+              revision: request.revision,
+              objective: ctx.objective,
+              ...(request.riskReason ? { riskReason: request.riskReason } : {}),
+              ...(ctx.operatorOnly ? { operatorOnly: true } : {}),
             },
             actorScope,
             // Wire-level A2UI verbs, not decisions.
             allowedActions: [button.decision === "reject" ? "cancel" : "approve"],
+            expiresAt,
           })
         )
       )
@@ -279,10 +352,12 @@ export function makeImPlanApprovalDelegate(
           metadata: { idempotencyKey: newIdempotencyKey() },
         },
         source: "ai-run",
+        expiresAt,
         authorization: { kind: "system-notice", inboundConversationKey: activeConversationKey },
       })
       approvalJobId = approvalJob?.id
     } catch (error) {
+      forgetLivePlanApprovalPreview(ctx.runId, requestId)
       // The card never went out: release the waiter so nothing is left
       // pending for a card nobody can press.
       resolveApproval(ctx.runId, requestId, {
@@ -310,6 +385,36 @@ export function makeImPlanApprovalDelegate(
     }).catch(() => undefined)
 
     const decision = await pending
+    forgetLivePlanApprovalPreview(ctx.runId, requestId)
+    // L06: Map external settlement (e.g. Desktop deny/approve) or run abort
+    // to the true card state and consume sibling bindings so late IM presses
+    // cannot flip the card opposite to the durable decision.
+    const abortReason = request.signal?.aborted
+      ? (request.signal.reason as
+          { settledExternally?: boolean; status?: string; outcome?: string } | undefined)
+      : undefined
+    const cardState = abortReason?.settledExternally
+      ? abortReason.status === "expired"
+        ? "expired"
+        : abortReason.outcome === "approve"
+          ? "approved"
+          : "denied"
+      : request.signal?.aborted
+        ? "cancelled"
+        : expired
+          ? "expired"
+          : decision.decision === "allow"
+            ? "approved"
+            : "denied"
+    void import("@/lib/db/schema")
+      .then(({ getDb }) =>
+        getDb()
+          .connectorCallbackBindings.where("adapterId")
+          .equals(activeAdapterId)
+          .filter((row) => row.surfaceId === surfaceId && row.consumedAt === undefined)
+          .modify({ consumedAt: Date.now() })
+      )
+      .catch(() => undefined)
     void settleApprovalCard({
       personalContext: personalSinkHost.personalSinkContextForRun(
         { executionRunId: ctx.runId },
@@ -320,7 +425,7 @@ export function makeImPlanApprovalDelegate(
       conversationRef: activeConversationRef,
       surfaceId,
       jobId: approvalJobId,
-      state: expired ? "expired" : decision.decision === "allow" ? "approved" : "denied",
+      state: cardState,
     })
     return decision.decision === "allow"
       ? { outcome: "approve" }

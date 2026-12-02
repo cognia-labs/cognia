@@ -992,7 +992,9 @@ describe("runImAskUser", () => {
       args: singleArgs,
       deps: d,
     })
-    await expect(resultPromise).resolves.toBe("The user dismissed the question without answering.")
+    await expect(resultPromise).resolves.toBe(
+      "The user did not respond before the question timed out."
+    )
     expect(getPendingAskUser("sess-1", "use-1")).toBeUndefined()
     expect(d.audit).toHaveBeenCalledWith(expect.objectContaining({ kind: "ask_user.expired" }))
     // Off-Lark settle went through the governed edit seam (async, best-effort).
@@ -1011,7 +1013,9 @@ describe("runImAskUser", () => {
     await new Promise((r) => setTimeout(r, 0))
     expect(getPendingAskUser("sess-1", "use-1")).toBeDefined()
     controller.abort()
-    await expect(resultPromise).resolves.toBe("The user dismissed the question without answering.")
+    await expect(resultPromise).resolves.toBe(
+      "The question was cancelled because the run ended before the user answered."
+    )
     expect(d.audit).toHaveBeenCalledWith(
       expect.objectContaining({
         kind: "ask_user.cancelled",
@@ -1030,7 +1034,9 @@ describe("runImAskUser", () => {
       args: singleArgs,
       deps: d,
     })
-    expect(result).toBe("The user dismissed the question without answering.")
+    expect(result).toBe(
+      "The question was cancelled because the run ended before the user answered."
+    )
     expect(d.enqueue).not.toHaveBeenCalled()
     expect(d.recordBinding).not.toHaveBeenCalled()
     expect(getPendingAskUser("sess-1", "use-1")).toBeUndefined()
@@ -1055,7 +1061,9 @@ describe("runImAskUser", () => {
     })
     await new Promise((r) => setTimeout(r, 0))
     caller.abort()
-    await expect(resultPromise).resolves.toBe("The user dismissed the question without answering.")
+    await expect(resultPromise).resolves.toBe(
+      "The question was cancelled because the run ended before the user answered."
+    )
     expect(pendingAskUserCount()).toBe(0)
   })
 

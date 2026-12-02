@@ -284,3 +284,21 @@ it("publishes capture occupancy until every owner releases and excludes other tu
   expect(changed).toHaveBeenLastCalledWith("capture", false)
   unsubscribe()
 })
+
+it("W09: rejects resolveApproval synchronously once clock passes expiresAt even before timer fires", async () => {
+  const realNow = Date.now()
+  const nowSpy = jest.spyOn(Date, "now").mockReturnValue(realNow)
+  const onExpire = jest.fn()
+  try {
+    const pending = awaitApproval("s-w09", "r-w09", { ttlMs: 1_000, onExpire })
+    expect(hasPendingApproval("s-w09", "r-w09")).toBe(true)
+    // Advance wall clock past deadline without running timers.
+    nowSpy.mockReturnValue(realNow + 1_001)
+    expect(resolveApproval("s-w09", "r-w09", { decision: "allow" })).toBe(false)
+    expect(hasPendingApproval("s-w09", "r-w09")).toBe(false)
+    expect(onExpire).toHaveBeenCalledTimes(1)
+    await expect(pending).resolves.toEqual({ decision: "deny", message: "approval timed out" })
+  } finally {
+    nowSpy.mockRestore()
+  }
+})

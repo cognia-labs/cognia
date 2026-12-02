@@ -411,11 +411,28 @@ export async function recoverPendingRunInterrupts(now: number = Date.now()): Pro
     }
     const run = await getExecutionRun(interrupt.runId)
     if (run?.kind !== "agent-turn") continue
+    // W01: An in-memory waiter for `tool_approval` / `ask_user` does not survive
+    // a Host restart. Expire the dead interrupt (unless a live claim is actively
+    // deciding it) before marking the run `recovery_required` so restored cards
+    // do not show dead Approve buttons. (`delivery_decision` is overdue-only and
+    // stays durably pending.)
+    const hasLiveClaim = Boolean(
+      interrupt.decidingClaim &&
+      (interrupt.decidingClaim.renewedAt ?? interrupt.decidingClaim.at) >
+        now - INTERRUPT_CLAIM_MAX_AGE_MS
+    )
+    if (!hasLiveClaim && (interrupt.type === "tool_approval" || interrupt.type === "ask_user")) {
+      await expireRunInterruptFromSource(run.id, interrupt.id, now).catch(() => undefined)
+    }
     await runEventJournal.append(
       run.id,
       semanticRunEvent(
         "run.recovery_required",
-        { interruptId: interrupt.id, reason: "Permission approval requires a safe continuation" },
+        {
+          interruptId: interrupt.id,
+          reason: "Permission approval requires a safe continuation",
+          recoverable: true,
+        },
         { ts: now, sourceEventId: `recovery:${interrupt.id}` }
       )
     )
@@ -618,7 +635,34 @@ export async function executeRunControlCommandUnlocked(
     }
   }
 
-  if (!authorized(run.initiator, command.actor, options.operatorIds ?? [])) {
+  // D12-04: While a delegation is parked on a `human_handoff`, admit the bound
+  // human assignee (as well as the initiator and operators) to resume/hand back
+  // or stop the run.
+  let isHandoffAssignee = false
+  if (
+    run.kind === "delegation" &&
+    (command.action === "resume" || command.action === "stop") &&
+    !authorized(run.initiator, command.actor, options.operatorIds ?? [])
+  ) {
+    const pendingHandoffs = await getDb()
+      .executionRunInterrupts.where("[runId+status]")
+      .equals([run.id, "pending"])
+      .toArray()
+    const actorRemote = command.actor.remoteUserId
+    const actorIdentity = command.actor.platformIdentityId
+    isHandoffAssignee = pendingHandoffs.some((row) => {
+      if (row.type !== "human_handoff") return false
+      const subject = row.subject as
+        { assigneeId?: string; assigneePlatformIdentityId?: string } | undefined
+      return Boolean(
+        (actorRemote && subject?.assigneeId && subject.assigneeId === actorRemote) ||
+        (actorIdentity &&
+          subject?.assigneePlatformIdentityId &&
+          subject.assigneePlatformIdentityId === actorIdentity)
+      )
+    })
+  }
+  if (!isHandoffAssignee && !authorized(run.initiator, command.actor, options.operatorIds ?? [])) {
     return reject(command, "forbidden", run.currentRevision)
   }
   if (command.expectedRevision !== run.currentRevision) {
@@ -633,6 +677,20 @@ export async function executeRunControlCommandUnlocked(
   if (command.action === "approve" || command.action === "deny") {
     if (!command.interruptId) return reject(command, "interrupt_not_found", run.currentRevision)
     interrupt = await getDb().executionRunInterrupts.get(command.interruptId)
+    // A01: Feishu/generic cards may hash long interrupt IDs with
+    // `safeStableActivityId`. Resolve unambiguously among pending interrupts
+    // for this run when the exact primary key misses.
+    if (!interrupt) {
+      const { safeStableActivityId } = await import("./run-activity")
+      const pendingForRun = await getDb()
+        .executionRunInterrupts.where("[runId+status]")
+        .equals([run.id, "pending"])
+        .toArray()
+      const matches = pendingForRun.filter(
+        (row) => safeStableActivityId(row.id) === command.interruptId
+      )
+      if (matches.length === 1) interrupt = matches[0]
+    }
     if (!interrupt || interrupt.runId !== run.id) {
       return reject(command, "interrupt_not_found", run.currentRevision)
     }

@@ -425,7 +425,8 @@ export async function recordCallbackBinding(input: {
  */
 export async function resolveCallbackBinding(
   adapterId: string,
-  actionId: string
+  actionId: string,
+  options?: { includeExpired?: boolean }
 ): Promise<ConnectorCallbackBindingRow | undefined> {
   let row = await getDb()
     .connectorCallbackBindings.where("[adapterId+actionId]")
@@ -450,7 +451,9 @@ export async function resolveCallbackBinding(
       }
     }
   }
-  if (row?.expiresAt !== undefined && row.expiresAt <= Date.now()) return undefined
+  if (!options?.includeExpired && row?.expiresAt !== undefined && row.expiresAt <= Date.now()) {
+    return undefined
+  }
   return row
 }
 

@@ -59,16 +59,27 @@ export function larkCallbackToast(
       if (decision.decision === "deny") {
         return toast("info", "已拒绝", "Declined", locale)
       }
-      if (
-        decision.action === "cancel" ||
+      const isApprovalKind =
+        decision.kind === "plan_approve" ||
+        decision.kind === "tool_approve" ||
+        decision.kind === "wf_approve" ||
         decision.kind === "wf_cancel" ||
-        decision.kind === "wf_fanout_cancel"
+        decision.kind === "wf_fanout_approve" ||
+        decision.kind === "wf_fanout_cancel" ||
+        decision.kind === "room_handoff" ||
+        decision.kind === "media_grant" ||
+        decision.kind === "personal_disclosure" ||
+        decision.kind === "skill_invoke"
+      if (
+        decision.kind === "wf_cancel" ||
+        decision.kind === "wf_fanout_cancel" ||
+        (isApprovalKind && decision.action === "cancel")
       ) {
         return toast("info", "已取消", "Cancelled", locale)
       }
       if (
         decision.decision === "allow" ||
-        decision.action === "approve" ||
+        (isApprovalKind && decision.action === "approve") ||
         decision.kind === "plan_approve" ||
         decision.kind === "tool_approve" ||
         decision.kind === "wf_approve" ||

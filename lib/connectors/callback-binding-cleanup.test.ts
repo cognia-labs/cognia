@@ -127,4 +127,22 @@ describe("cleanupExpiredCallbackBindings", () => {
     expect(result).toEqual({ expiredCount: 0, legacyCount: 0, total: 0 })
     expect(await getDb().connectorCallbackBindings.count()).toBe(2)
   })
+
+  it("L07: preserves an expired binding with an unsettled workflowDispatch atomically", async () => {
+    await seed([
+      makeRow("accepted-wf", {
+        kind: "wf_approve",
+        expiresAt: NOW - 1_000,
+        workflowDispatch: { status: "pending", decision: "approve", acceptedAt: NOW - 2_000 },
+      }),
+      makeRow("unanswered-expired", {
+        kind: "wf_approve",
+        expiresAt: NOW - 1_000,
+      }),
+    ])
+    const result = await cleanupExpiredCallbackBindings({ now: NOW })
+    expect(result).toEqual({ expiredCount: 1, legacyCount: 0, total: 1 })
+    expect(await getDb().connectorCallbackBindings.get("accepted-wf")).toBeDefined()
+    expect(await getDb().connectorCallbackBindings.get("unanswered-expired")).toBeUndefined()
+  })
 })

@@ -262,6 +262,7 @@ export async function holdWorkflowDispatchForApproval(
           metadata: { idempotencyKey: newIdempotencyKey() },
         },
         source: "ai-run",
+        expiresAt,
         authorization: { kind: "system-notice", inboundConversationKey: input.conversationKey },
       })
   } catch (error) {

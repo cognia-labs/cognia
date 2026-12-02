@@ -225,4 +225,21 @@ describe("ask-user-registry", () => {
     expect(warn).toHaveBeenCalled()
     warn.mockRestore()
   })
+
+  it("W09: rejects resolveAskUser and getPendingAskUser synchronously past expiresAt before timer fires", async () => {
+    const base = Date.now()
+    const nowSpy = jest.spyOn(Date, "now").mockReturnValue(base)
+    try {
+      const pending = awaitAskUser("sess-w09", "use-w09", { meta: meta(), ttlMs: 1_000 })
+      expect(getPendingAskUser("sess-w09", "use-w09")).toBeDefined()
+      nowSpy.mockReturnValue(base + 1_001)
+      expect(
+        resolveAskUser("sess-w09", "use-w09", { selected: ["a"], text: "", cancelled: false })
+      ).toBe(false)
+      expect(getPendingAskUser("sess-w09", "use-w09")).toBeUndefined()
+      await expect(pending).resolves.toMatchObject({ reason: "expired" })
+    } finally {
+      nowSpy.mockRestore()
+    }
+  })
 })

@@ -59,7 +59,7 @@ import { enqueueGoverned } from "@/lib/connectors/delivery-gateway"
 import { buildActionId, recordCallbackBinding } from "@/lib/connectors/adapters/_shared/a2ui-mapper"
 import { buildA2UISegment } from "@/lib/connectors/a2ui-bridge/a2ui-to-segments"
 import { appendAudit } from "@/lib/connectors/audit"
-import { waitForOutboundTerminal } from "@/lib/db/outbound-jobs"
+import { settleOrCancelOutboundCardJob, waitForOutboundTerminal } from "@/lib/db/outbound-jobs"
 import { newIdempotencyKey } from "@/types/connectors/outbound"
 import {
   awaitAskUser,
@@ -339,19 +339,37 @@ async function editAskUserCard(
   deps: AskUserDeps
 ): Promise<void> {
   const enqueue = deps.enqueue ?? enqueueGoverned
-  const waitForDelivery = deps.waitForDelivery ?? waitForOutboundTerminal
+  const personalContext =
+    meta.executionRunId || !meta.sessionId
+      ? personalSinkHost.personalSinkContextForRun(
+          { executionRunId: meta.executionRunId },
+          "legacy question has no run/session"
+        )
+      : personalSinkHost.sessionPersonalSinkContext(meta.sessionId)
+  const segments = [buildA2UISegment(meta.surfaceId, surface)]
+  const idempotencyKey = `ask-user-edit:${meta.surfaceId}:${stateTag}`
   try {
-    const delivery = !messageId && meta.jobId ? await waitForDelivery(meta.jobId, 5000) : undefined
+    let delivery: Awaited<ReturnType<typeof waitForOutboundTerminal>>
+    if (!messageId && meta.jobId) {
+      if (deps.waitForDelivery) {
+        delivery = await deps.waitForDelivery(meta.jobId, 5000)
+      } else {
+        const outcome = await settleOrCancelOutboundCardJob(meta.jobId, {
+          surfaceId: meta.surfaceId,
+          state: stateTag,
+          segments,
+          idempotencyKey,
+          personalContext,
+          conversationKey: meta.conversationKey,
+        })
+        if (outcome.action === "cancelled" || outcome.action === "deferred") return
+        if (outcome.action === "edit") delivery = outcome.job
+      }
+    }
     const target = messageId ?? delivery?.platformMessageId
     if (!target) return
     await enqueue({
-      personalContext:
-        meta.executionRunId || !meta.sessionId
-          ? personalSinkHost.personalSinkContextForRun(
-              { executionRunId: meta.executionRunId },
-              "legacy question has no run/session"
-            )
-          : personalSinkHost.sessionPersonalSinkContext(meta.sessionId),
+      personalContext,
       adapterId: delivery?.adapterId ?? meta.adapterId,
       conversationKey: delivery?.conversationKey ?? meta.conversationKey,
       request: {
@@ -362,8 +380,8 @@ async function editAskUserCard(
             ? { deliveryTarget: meta.deliveryTarget }
             : {}),
         editTargetMessageId: target,
-        segments: [buildA2UISegment(meta.surfaceId, surface)],
-        metadata: { idempotencyKey: `ask-user-edit:${meta.surfaceId}:${stateTag}` },
+        segments,
+        metadata: { idempotencyKey },
       },
       source: "ai-run",
       authorization: { kind: "system-notice", inboundConversationKey: meta.conversationKey },
@@ -819,7 +837,7 @@ export async function runImAskUser(input: RunImAskUserInput): Promise<string> {
       fields: { ...auditFields, reason: "run_aborted" },
     }).catch(() => undefined)
     await settlementPromise
-    return formatAskUserAnswer(request, cancelledAnswer)
+    return "The question was cancelled because the run ended before the user answered."
   }
 
   const surface = buildAskUserSurface({ request, binding })
@@ -866,6 +884,7 @@ export async function runImAskUser(input: RunImAskUserInput): Promise<string> {
         metadata: { idempotencyKey: `ask-user:${ctx.sessionId}:${toolUseId}` },
       },
       source: "ai-run",
+      expiresAt,
       authorization: { kind: "system-notice", inboundConversationKey: ctx.conversationKey },
     })
     jobId = job?.id
@@ -907,7 +926,14 @@ export async function runImAskUser(input: RunImAskUserInput): Promise<string> {
     },
   }).catch(() => undefined)
 
-  const settlement = await settlementPromise
+  const { capturedTurnOf } = await import("@/lib/policy/action-review/captured-turns")
+  const releaseWallClock = capturedTurnOf(ctx.sessionId)?.holdWallClock?.()
+  let settlement: Awaited<typeof settlementPromise>
+  try {
+    settlement = await settlementPromise
+  } finally {
+    releaseWallClock?.()
+  }
 
   // Freeze the card — fire-and-forget like the approval card settle; the
   // answer is already decided.
@@ -957,5 +983,11 @@ export async function runImAskUser(input: RunImAskUserInput): Promise<string> {
     }
   }
 
+  if (settlement.reason === "expired") {
+    return "The user did not respond before the question timed out."
+  }
+  if (settlement.reason === "aborted") {
+    return "The question was cancelled because the run ended before the user answered."
+  }
   return formatAskUserAnswer(request, settlement.answer)
 }

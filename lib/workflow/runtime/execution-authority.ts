@@ -71,6 +71,15 @@ export class WorkflowAdmissionError extends Error {
   }
 }
 
+/**
+ * Whether a `WorkflowAdmissionError` represents transient back-pressure that
+ * may succeed on a later retry (L05). All other admission errors (schema
+ * violation, missing deployment, scope/dependency denial) are permanent.
+ */
+export function isRetryableWorkflowAdmissionError(error: unknown): boolean {
+  return error instanceof WorkflowAdmissionError && error.code === "workflow-concurrency-limit"
+}
+
 export interface ExecuteDeployedWorkflowInput {
   workflowId: string
   environment?: string

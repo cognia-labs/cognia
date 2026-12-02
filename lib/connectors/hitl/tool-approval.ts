@@ -46,6 +46,7 @@ import {
 import { outboundRecipientId } from "@/lib/policy/action-review/outbound-targets"
 import { outboundGrantableForRequest } from "@/lib/policy/action-review/policy"
 import {
+  DEFAULT_APPROVAL_TTL_MS,
   awaitApproval,
   grantSessionBypass,
   hasSessionBypass,
@@ -275,6 +276,8 @@ export function makeImPermissionResponder(
     }
     const bindingId = newIdempotencyKey().slice(0, 8)
     const interruptId = ctx.runId ? `tool-interrupt:${ctx.runId}:${req.requestId}` : undefined
+    const ttlMs = ctx.ttlMs !== undefined && ctx.ttlMs > 0 ? ctx.ttlMs : DEFAULT_APPROVAL_TTL_MS
+    const expiresAt = Date.now() + ttlMs
     if (ctx.runId && interruptId) {
       const { createRunInterrupt } = await import("@/lib/execution/run-control")
       await createRunInterrupt({
@@ -285,7 +288,7 @@ export function makeImPermissionResponder(
         title: `Approve ${req.toolName}`,
         toolName: req.toolName,
         requestDigest: req.requestId,
-        expiresAt: Date.now() + (ctx.ttlMs ?? 30 * 60 * 1_000),
+        expiresAt,
         createdAt: Date.now(),
       })
     }
@@ -388,11 +391,14 @@ export function makeImPermissionResponder(
               requestId: req.requestId,
               toolName: req.toolName,
               decision: b.decision,
+              ...(interruptId ? { interruptId } : {}),
+              ...(ctx.runId ? { runId: ctx.runId } : {}),
             },
             actorScope,
             // Wire-level A2UI verbs, not decisions: the allow/allow-session
             // buttons emit action "approve", the deny button emits "cancel".
             allowedActions: [b.decision === "deny" ? "cancel" : "approve"],
+            expiresAt,
           })
         )
       )
@@ -412,6 +418,7 @@ export function makeImPermissionResponder(
           metadata: { idempotencyKey: newIdempotencyKey() },
         },
         source: "ai-run",
+        expiresAt,
         authorization: { kind: "system-notice", inboundConversationKey: activeConversationKey },
       })
       approvalJobId = approvalJob?.id

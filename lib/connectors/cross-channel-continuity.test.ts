@@ -253,4 +253,210 @@ describe("migrateSessionContinuityToPrivateDm (F8)", () => {
       })
     )
   })
+
+  it("A13: preserves tool outbound recipients and live plan preview/revision/riskReason on cross-channel re-emission", async () => {
+    const db = getDb()
+    const { rememberRunApprovalOutbound, forgetRunApprovalOutbound } =
+      await import("@/lib/execution/run-approval-outbound")
+    const { makeImPlanApprovalDelegate } = await import("@/lib/connectors/hitl/plan-approval")
+    const { resolveApproval } = await import("@/lib/ai/agent/execution/hitl/approval-registry")
+
+    const sessionId = "sess-a13"
+    const runId = "execution:agent-turn:a13-tool"
+    const teamRunId = "run_team_a13"
+    const teamExecId = "execution:team:run_team_a13"
+    const interruptId = "tool-int-a13"
+    const now = Date.now()
+
+    await db.sessions.put({
+      id: sessionId,
+      title: "A13 Session",
+      kind: "direct",
+      createdAt: now,
+      updatedAt: now,
+    } as never)
+    await db.executionRuns.put({
+      id: runId,
+      kind: "agent-turn",
+      sourceId: runId,
+      sessionId,
+      title: "Send report",
+      status: "waiting",
+      currentRevision: 1,
+      startedAt: now,
+      updatedAt: now,
+    } as never)
+    await db.executionRuns.put({
+      id: teamExecId,
+      kind: "team",
+      sourceId: teamRunId,
+      sessionId,
+      title: "Deploy Squad",
+      status: "waiting",
+      currentRevision: 1,
+      startedAt: now,
+      updatedAt: now,
+    } as never)
+
+    rememberRunApprovalOutbound(interruptId, {
+      enforced: true,
+      targets: [{ kind: "conversation", channel: "lark", recipient: "conv:lark:lark-1:oc_ops" }],
+    } as never)
+    await db.connectorCallbackBindings.bulkPut([
+      {
+        id: "lark-1:tool_approve:a13",
+        adapterId: "lark-1",
+        actionId: "tool_approve:a13",
+        surfaceId: "tool_approve:old:a13",
+        componentId: "allow",
+        conversationKey: OLD_CHAT_KEY,
+        kind: "tool_approve",
+        payload: {
+          sessionId,
+          requestId: "req-a13",
+          toolName: "im_send",
+          decision: "allow",
+          interruptId,
+          runId,
+        },
+        createdAt: now,
+        expiresAt: now + 60_000,
+      },
+      {
+        id: "lark-1:tool_allow_request:a13",
+        adapterId: "lark-1",
+        actionId: "tool_allow_request:a13",
+        surfaceId: "tool_approve:old:a13",
+        componentId: "allowRequest",
+        conversationKey: OLD_CHAT_KEY,
+        kind: "tool_approve",
+        payload: {
+          sessionId,
+          requestId: "req-a13",
+          toolName: "im_send",
+          decision: "allow_request",
+          interruptId,
+          runId,
+        },
+        createdAt: now,
+        expiresAt: now + 60_000,
+      },
+    ])
+
+    const planPromise = makeImPlanApprovalDelegate({
+      runId: teamRunId,
+      teamId: "team-a13",
+      objective: "Migrate DB safely",
+      adapterId: "lark-1",
+      conversationKey: OLD_CHAT_KEY,
+      conversationRef: { platform: "lark", adapterId: "lark-1", channelId: "old" },
+      enqueue: jest.fn(async () => ({ id: "job-old-plan" }) as never),
+      audit: jest.fn(async () => undefined) as never,
+    })({
+      planText: "Step 1: Backup DB\nStep 2: Apply migration",
+      revision: 3,
+      riskReason: "Schema DDL touches production table",
+    })
+    await new Promise((r) => setTimeout(r, 0))
+
+    const enqueued: Array<{ request: { segments: Array<{ content?: unknown }> } }> = []
+    try {
+      await migrateSessionContinuityToPrivateDm(
+        {
+          platform: "telegram",
+          adapterId: "tg-dm",
+          selfId: "bot",
+          messageId: "m-a13",
+          conversationKey: NEW_DM_KEY,
+          conversationRef: { platform: "telegram", adapterId: "tg-dm", chatId: "owner-dm" },
+          channel: { kind: "private", id: "dm" },
+          sender: {
+            id: "tg:owner",
+            platform: "telegram",
+            adapterId: "tg-dm",
+            remoteUserId: "tg-owner-1",
+          },
+          plainText: "/resume",
+          segments: [{ type: "text", text: "/resume" }],
+          timestamp: now,
+        } as unknown as NormalizedInboundEvent,
+        (await db.sessions.get(sessionId))!,
+        {
+          enqueue: jest.fn(async (input) => {
+            enqueued.push(input as never)
+            return { id: "migrated-job" } as never
+          }),
+        }
+      )
+      const serialized = JSON.stringify(enqueued)
+      expect(serialized).toContain("oc_ops")
+      expect(serialized).toContain("allowRequest")
+      expect(serialized).toContain("Step 1: Backup DB")
+      expect(serialized).toContain("Schema DDL touches production table")
+      const migratedPlanBinding = (await db.connectorCallbackBindings.toArray()).find(
+        (row) => row.kind === "plan_approve" && row.conversationKey === NEW_DM_KEY
+      )
+      expect(migratedPlanBinding?.payload).toMatchObject({ revision: 3 })
+    } finally {
+      forgetRunApprovalOutbound(interruptId)
+      resolveApproval(teamRunId, `plan-approval:${teamRunId}:3`, { decision: "deny" })
+      await planPromise
+    }
+  })
+
+  it("D12-06: counts failed approval re-emission and rolls back new DM bindings so retry is not skipped", async () => {
+    const db = getDb()
+    const session = makeReboundSession("sess-d1206")
+    await db.sessions.put(session)
+    await createExecutionRun({
+      id: "execution:agent-turn:d1206",
+      kind: "agent-turn",
+      sourceId: "d1206",
+      sessionId: session.id,
+      title: "D12-06 run",
+      status: "waiting",
+      currentRevision: 1,
+      startedAt: 100,
+      updatedAt: 200,
+    })
+    await recordCallbackBinding({
+      adapterId: "lark-1",
+      actionId: "tapa:oldd1206",
+      surfaceId: "tool_approve:old:d1206",
+      componentId: "allow",
+      conversationKey: OLD_CHAT_KEY,
+      kind: "tool_approve",
+      payload: {
+        sessionId: session.id,
+        requestId: "req-d1206",
+        toolName: "bash",
+        decision: "allow",
+      },
+      expiresAt: 100_000,
+    })
+
+    const failingEnqueue = jest.fn(async () => {
+      throw new Error("queue unavailable")
+    })
+    const first = await migrateSessionContinuityToPrivateDm(makePrivateDmEvent(), session, {
+      enqueue: failingEnqueue as never,
+      now: () => 10_000,
+    })
+    expect(first.migratedApprovalCount).toBe(0)
+    expect(first.failedApprovalCount).toBe(1)
+    // Newly written DM callback bindings were rolled back so a retry will try again.
+    const dmBindingsAfterFail = (await db.connectorCallbackBindings.toArray()).filter(
+      (row) => row.conversationKey === NEW_DM_KEY
+    )
+    expect(dmBindingsAfterFail).toHaveLength(0)
+
+    const succeedingEnqueue = jest.fn(async () => ({ id: "ok-job" }) as never)
+    const second = await migrateSessionContinuityToPrivateDm(makePrivateDmEvent(), session, {
+      enqueue: succeedingEnqueue,
+      now: () => 11_000,
+    })
+    expect(second.migratedApprovalCount).toBe(1)
+    expect(second.failedApprovalCount).toBe(0)
+    expect(succeedingEnqueue).toHaveBeenCalledTimes(1)
+  })
 })

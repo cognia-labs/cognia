@@ -313,6 +313,10 @@ export async function buildDiscordA2UIPayload(
     const fullId = buildActionId(input.surfaceId, modalComponentId, "submit")
     const { wireId } = await truncateActionId(fullId, CUSTOM_ID_MAX)
     buildDiscordModalData(wireId, { title, inputs: modalInputs })
+    const firstInputNode = nodes.find(
+      (n) => n.node.component === "TextField" || n.node.component === "TextArea"
+    )?.node
+    const modalHints = firstInputNode ? bindingHintFields(firstInputNode.raw) : {}
     // One binding serves both hops: the trigger click (kind → modal_open) and
     // the modal submit (same custom_id echoed back on MODAL_SUBMIT).
     await recordCallbackBinding({
@@ -322,7 +326,13 @@ export async function buildDiscordA2UIPayload(
       componentId: modalComponentId,
       conversationKey: input.conversationKey,
       kind: "modal_open",
-      payload: { title, inputs: modalInputs } satisfies DiscordModalPayload,
+      payload: {
+        title,
+        inputs: modalInputs,
+        ...(modalHints.kind ? { originKind: modalHints.kind } : {}),
+      } satisfies DiscordModalPayload & { originKind?: string },
+      ...(modalHints.actorScope ? { actorScope: modalHints.actorScope } : {}),
+      ...(modalHints.expiresAt !== undefined ? { expiresAt: modalHints.expiresAt } : {}),
     })
     const row = ensureRow(false)
     if (row.components.length < MAX_BUTTONS_PER_ROW) {

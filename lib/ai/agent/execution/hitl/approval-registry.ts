@@ -30,6 +30,8 @@ interface PendingApproval {
 interface PendingEntry extends PendingApproval {
   /** Owning session — kept so per-session counts don't have to parse the key. */
   sessionId: string
+  /** Authoritative expiry timestamp enforced synchronously on read/resolve (W09). */
+  expiresAt: number
 }
 
 /** Captures own response commands; transcript observers remain independent. */
@@ -217,13 +219,16 @@ export function awaitApproval(
   // disable the watchdog entirely, leaving the tool waiting for a button press
   // forever. There must always be a TTL backstop, so fall back to the default.
   const ttlMs = opts.ttlMs !== undefined && opts.ttlMs > 0 ? opts.ttlMs : DEFAULT_APPROVAL_TTL_MS
+  const expiresAt = Date.now() + ttlMs
   const promise = new Promise<CapturePermissionDecision>((resolve) => {
     const abort = () => {
-      if (
-        resolveApproval(sessionId, requestId, { decision: "deny", message: "approval owner ended" })
-      ) {
-        opts.onExpire?.()
-      }
+      const entry = pending.get(k)
+      if (!entry) return
+      if (entry.timer) clearTimeout(entry.timer)
+      pending.delete(k)
+      notify()
+      entry.resolve({ decision: "deny", message: "approval owner ended" })
+      opts.onExpire?.()
     }
     const settle = (decision: CapturePermissionDecision) => {
       opts.signal?.removeEventListener("abort", abort)
@@ -237,13 +242,33 @@ export function awaitApproval(
       entry.onExpire?.()
       settle({ decision: "deny", message: "approval timed out" })
     }, ttlMs)
-    pending.set(k, { sessionId, resolve: settle, timer, onExpire: opts.onExpire })
+    pending.set(k, { sessionId, resolve: settle, timer, onExpire: opts.onExpire, expiresAt })
     opts.signal?.addEventListener("abort", abort, { once: true })
   })
   // Notify after the entry is registered (the Promise executor runs
   // synchronously, so `pending` already holds the new entry here).
   notify()
   return promise
+}
+
+function expirePendingIfPastDeadline(
+  k: string,
+  entry: PendingEntry,
+  now: number = Date.now()
+): boolean {
+  if (now < entry.expiresAt) return false
+  if (entry.timer) clearTimeout(entry.timer)
+  pending.delete(k)
+  notify()
+  entry.onExpire?.()
+  entry.resolve({ decision: "deny", message: "approval timed out" })
+  return true
+}
+
+function pruneExpiredApprovals(now: number = Date.now()): void {
+  for (const [k, entry] of Array.from(pending.entries())) {
+    expirePendingIfPastDeadline(k, entry, now)
+  }
 }
 
 /**
@@ -259,6 +284,7 @@ export function resolveApproval(
   const k = key(sessionId, requestId)
   const entry = pending.get(k)
   if (!entry) return false
+  if (expirePendingIfPastDeadline(k, entry)) return false
   if (entry.timer) clearTimeout(entry.timer)
   pending.delete(k)
   notify()
@@ -268,12 +294,16 @@ export function resolveApproval(
 
 /** Number of approvals currently awaiting a decision (all sessions). */
 export function pendingApprovalCount(): number {
+  pruneExpiredApprovals()
   return pending.size
 }
 
 /** Test or route a single response against its exact owning session. */
 export function hasPendingApproval(sessionId: string, requestId: string): boolean {
-  return pending.has(key(sessionId, requestId))
+  const k = key(sessionId, requestId)
+  const entry = pending.get(k)
+  if (!entry) return false
+  return !expirePendingIfPastDeadline(k, entry)
 }
 
 /**
@@ -281,6 +311,7 @@ export function hasPendingApproval(sessionId: string, requestId: string): boolea
  * per-conversation "N pending approvals" chip in the Inbox header.
  */
 export function pendingApprovalCountForSession(sessionId: string): number {
+  pruneExpiredApprovals()
   let n = 0
   for (const entry of pending.values()) {
     if (entry.sessionId === sessionId) n += 1
