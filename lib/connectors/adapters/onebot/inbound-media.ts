@@ -35,7 +35,7 @@
 
 import {
   enrichInboundMedia,
-  stableMediaRef,
+  stableQueryMediaRef,
   MAX_INLINE_BYTES,
   type EnrichableSegment,
   type InboundMediaDeps,
@@ -222,7 +222,7 @@ export async function enrichOneBotInboundMedia(
         inline.has(seg.url)
           ? `onebot-file:${seg.url}`
           : isHttpUrl(seg.url)
-            ? stableMediaRef("onebot", seg.url)
+            ? stableQueryMediaRef("onebot", seg.url)
             : undefined,
       source: (seg: EnrichableSegment) => ({ url: seg.url, headers: headers.get(seg.url) }),
       allowPrivateHost: operatorHostAllowance(deps.forwardWsUrl),
@@ -232,7 +232,7 @@ export async function enrichOneBotInboundMedia(
       // the last word; this only covers a format the sniffer cannot name.
       defaultImageMime: "image/jpeg",
       voice: {
-        ref: (seg) => (isHttpUrl(seg.url) ? stableMediaRef("onebot", seg.url) : undefined),
+        ref: (seg) => (isHttpUrl(seg.url) ? stableQueryMediaRef("onebot", seg.url) : undefined),
         source: (seg) => ({ url: seg.url, headers: headers.get(seg.url) }),
         defaultMime: "audio/silk",
       },

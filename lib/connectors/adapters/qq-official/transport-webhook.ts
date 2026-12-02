@@ -20,6 +20,8 @@ import type { QQDispatch } from "./parse"
 export interface WebhookOptions {
   adapterId: string
   signal: AbortSignal
+  /** Invoked once the event subscription is attached and still active. */
+  onReady?: () => void
 }
 
 /** Accept only op-0 DISPATCH envelopes with an event type string. */
@@ -34,6 +36,7 @@ function isDispatchEnvelope(payload: unknown): payload is QQDispatch {
  * each verified `QQDispatch` envelope. Cleans up the listener on abort.
  */
 export async function* startWebhookTransport(opts: WebhookOptions): AsyncGenerator<QQDispatch> {
+  if (opts.signal.aborted) return
   const eventName = `connectors://webhook/${opts.adapterId}`
 
   const queue: QQDispatch[] = []
@@ -41,6 +44,7 @@ export async function* startWebhookTransport(opts: WebhookOptions): AsyncGenerat
   let done = false
 
   const unlisten = await listen<unknown>(eventName, (event) => {
+    if (done) return
     // Rust only emits verified op-0 envelopes here; filter defensively anyway
     // (the op-13 validation handshake is answered in-band and never forwarded).
     if (!isDispatchEnvelope(event.payload)) return
@@ -50,12 +54,20 @@ export async function* startWebhookTransport(opts: WebhookOptions): AsyncGenerat
   })
 
   // Clean up on abort
-  opts.signal.addEventListener("abort", () => {
+  const onAbort = () => {
+    if (done) return
     done = true
     unlisten()
     resolve?.()
     resolve = null
-  })
+  }
+  opts.signal.addEventListener("abort", onAbort, { once: true })
+  // Registration can settle after cancellation, which does not replay abort.
+  if (opts.signal.aborted) {
+    onAbort()
+    return
+  }
+  opts.onReady?.()
 
   try {
     while (!done || queue.length > 0) {
@@ -69,7 +81,9 @@ export async function* startWebhookTransport(opts: WebhookOptions): AsyncGenerat
       }
     }
   } finally {
+    opts.signal.removeEventListener("abort", onAbort)
     if (!done) {
+      done = true
       unlisten()
     }
   }

@@ -63,4 +63,24 @@ describe("clearWechatOaTokenCache", () => {
     await getWechatOaAccessToken("a2", "s2")
     expect(mockInvoke).toHaveBeenCalledTimes(4)
   })
+
+  it("fences stale concurrent fetches across cache invalidation (QQ-A12 sibling)", async () => {
+    let resolveStale!: (v: unknown) => void
+    mockInvoke
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveStale = resolve
+          })
+      )
+      .mockResolvedValueOnce(httpResp(200, { access_token: "tk-fresh", expires_in: 7200 }))
+
+    const stale = getWechatOaAccessToken("app", "sec")
+    clearWechatOaTokenCache("app", "sec")
+    await expect(getWechatOaAccessToken("app", "sec")).resolves.toBe("tk-fresh")
+    resolveStale(httpResp(200, { access_token: "tk-stale", expires_in: 7200 }))
+    await stale
+    await expect(getWechatOaAccessToken("app", "sec")).resolves.toBe("tk-fresh")
+    expect(mockInvoke).toHaveBeenCalledTimes(2)
+  })
 })

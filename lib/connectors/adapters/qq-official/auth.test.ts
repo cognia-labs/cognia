@@ -39,6 +39,29 @@ describe("getQQAccessToken", () => {
     mockInvoke.mockResolvedValue(httpResp(200, { message: "bad secret" }))
     await expect(getQQAccessToken("app1", "sec1")).rejects.toThrow("bad secret")
   })
+
+  it("fences stale concurrent token fetches so an invalidated request cannot overwrite a newer token (QQ-A12)", async () => {
+    let resolveStale!: (v: unknown) => void
+    mockInvoke
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveStale = resolve
+          })
+      )
+      .mockResolvedValueOnce(httpResp(200, { access_token: "tok-fresh", expires_in: 7200 }))
+
+    const staleReq = getQQAccessToken("app1", "sec1")
+    clearQQTokenCache("app1", "sec1")
+    await expect(getQQAccessToken("app1", "sec1")).resolves.toBe("tok-fresh")
+
+    resolveStale(httpResp(200, { access_token: "tok-stale", expires_in: 7200 }))
+    await expect(staleReq).resolves.toBe("tok-stale")
+
+    // The cached token must remain the newer one, never rolled back to tok-stale.
+    await expect(getQQAccessToken("app1", "sec1")).resolves.toBe("tok-fresh")
+    expect(mockInvoke).toHaveBeenCalledTimes(2)
+  })
 })
 
 describe("clearQQTokenCacheByToken", () => {

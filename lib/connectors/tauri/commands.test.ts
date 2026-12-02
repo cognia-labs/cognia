@@ -1064,3 +1064,15 @@ it("routes interactive verification and rejects oversized QR protocol input", as
     false
   )
 })
+
+it("reports whether a custom headless command invoker is installed (QQ-A09)", async () => {
+  const { hasConnectorCommandInvoker } = await import("./commands")
+  expect(hasConnectorCommandInvoker()).toBe(false)
+  const previous = setConnectorCommandInvoker(jest.fn())
+  try {
+    expect(hasConnectorCommandInvoker()).toBe(true)
+  } finally {
+    setConnectorCommandInvoker(previous)
+  }
+  expect(hasConnectorCommandInvoker()).toBe(false)
+})

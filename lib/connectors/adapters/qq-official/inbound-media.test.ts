@@ -1,4 +1,5 @@
 import { enrichQQInboundMedia, isQQMediaUrl } from "./inbound-media"
+import { setConnectorCommandInvoker } from "@/lib/connectors/tauri/commands"
 import type { NormalizedInboundEvent } from "@/types/connectors/event"
 import type { MessageSegment } from "@/types/connectors/segment"
 
@@ -66,12 +67,12 @@ describe("enrichQQInboundMedia", () => {
     expect(img.mimeType).toBe("image/jpeg")
   })
 
-  it("keys the cache on the path so a redelivery is a hit", async () => {
+  it("keys the cache on host + path (dropping volatile rkey) so a redelivery is a hit", async () => {
     const d = deps()
     await enrichQQInboundMedia(event([image(`${CDN}?rkey=abc`)]), d)
     expect(d._fetch).toHaveBeenCalledWith(
       "qq-1",
-      "qq:/qmeetpic/0/1-2-3/0",
+      "qq:gchat.qpic.cn/qmeetpic/0/1-2-3/0",
       `${CDN}?rkey=abc`,
       undefined
     )
@@ -127,7 +128,12 @@ describe("enrichQQInboundMedia", () => {
 
     await enrichQQInboundMedia(e, d)
 
-    expect(d._fetch).toHaveBeenCalledWith("qq-1", "qq:/voice/note.silk", voiceUrl, undefined)
+    expect(d._fetch).toHaveBeenCalledWith(
+      "qq-1",
+      "qq:multimedia.nt.qq.com.cn/voice/note.silk",
+      voiceUrl,
+      undefined
+    )
     expect(e.segments[0]).toMatchObject({
       type: "voice",
       dataBase64: "QUJD",
@@ -139,5 +145,62 @@ describe("enrichQQInboundMedia", () => {
     const d = deps()
     await enrichQQInboundMedia(event([image()]), { ...d, enabled: false })
     expect(d._read).not.toHaveBeenCalled()
+  })
+
+  it("keeps distinct QQ NT /download attachments on separate cache keys while hitting cache on refreshed rkey (QQ-A10)", async () => {
+    const store = new Map<string, string>()
+    const fetchAttachment = jest.fn(async (_adapterId: string, ref: string, url: string) => {
+      store.set(ref, url.includes("fileid=AAA") ? btoa("FIRST") : btoa("SECOND"))
+      return { cacheKey: ref, remoteRef: ref, sizeBytes: 6 }
+    })
+    const readAttachment = jest.fn(
+      async (_adapterId: string, ref: string) => store.get(ref) ?? null
+    )
+    const d = {
+      fetchAttachment: fetchAttachment as never,
+      readAttachment: readAttachment as never,
+      enabled: true,
+    }
+
+    const e1 = event([
+      image("https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=AAA&rkey=r1&spec=0"),
+    ])
+    const e2 = event([
+      image("https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=BBB&rkey=r2&spec=0"),
+    ])
+    const e1Refresh = event([
+      image("https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=AAA&rkey=r9&spec=0"),
+    ])
+
+    await enrichQQInboundMedia(e1, d)
+    await enrichQQInboundMedia(e2, d)
+    await enrichQQInboundMedia(e1Refresh, d)
+
+    expect((e1.segments[0] as { dataBase64?: string }).dataBase64).toBe(btoa("FIRST"))
+    expect((e2.segments[0] as { dataBase64?: string }).dataBase64).toBe(btoa("SECOND"))
+    expect((e1Refresh.segments[0] as { dataBase64?: string }).dataBase64).toBe(btoa("FIRST"))
+    expect(fetchAttachment).toHaveBeenCalledTimes(2)
+  })
+
+  it("enriches QQ inbound media when a headless host installs a custom command invoker (QQ-A09)", async () => {
+    let calls = 0
+    const invoker = jest.fn(async (name: string): Promise<unknown> => {
+      calls += 1
+      if (name === "connectors_attachment_read") return calls === 1 ? null : "QUJD"
+      if (name === "connectors_attachment_fetch") return { sizeBytes: 3 }
+      return null
+    })
+    const previous = setConnectorCommandInvoker(invoker as never)
+    try {
+      const e = event([image()])
+      await enrichQQInboundMedia(e)
+      expect((e.segments[0] as { dataBase64?: string }).dataBase64).toBe("QUJD")
+      expect(invoker).toHaveBeenCalledWith(
+        "connectors_attachment_fetch",
+        expect.objectContaining({ adapterId: "qq-1", sourceUrl: CDN })
+      )
+    } finally {
+      setConnectorCommandInvoker(previous)
+    }
   })
 })

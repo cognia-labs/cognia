@@ -795,7 +795,6 @@ export class ConnectorBus {
       }))
     )
       return
-    this.notifyInboundObservers(event)
 
     const acceptHooks = inboundAcceptanceHooks.get(event)
     if (acceptHooks) inboundAcceptanceHooks.delete(event)
@@ -812,16 +811,19 @@ export class ConnectorBus {
 
     // ── Edit / Delete / System short-circuit ─────────────────────────────────
     if (event.kind === "edit") {
+      this.notifyInboundObservers(event)
       await this.applyMessageEdit(event, now)
       notifyAccepted()
       return
     }
     if (event.kind === "delete") {
+      this.notifyInboundObservers(event)
       await this.applyMessageDelete(event, now)
       notifyAccepted()
       return
     }
     if (event.kind === "system") {
+      this.notifyInboundObservers(event)
       await this.applySystemEvent(event, now)
       notifyAccepted()
       return
@@ -867,6 +869,10 @@ export class ConnectorBus {
         "inbound",
         event.conversationKey
       )
+      // Notify work-triggering observers (plugins, workflow waits, notification
+      // bridge) only after durable dedup passes so duplicate platform creates
+      // cannot fire observers twice (QQ-A01).
+      this.notifyInboundObservers(event)
     } else {
       notifyAccepted()
     }

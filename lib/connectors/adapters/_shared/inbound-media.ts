@@ -61,6 +61,7 @@ import { isTauri } from "@/lib/tauri"
 import {
   connectorsAttachmentFetch,
   connectorsAttachmentRead,
+  hasConnectorCommandInvoker,
 } from "@/lib/connectors/tauri/commands"
 import type { NormalizedInboundEvent } from "@/types/connectors/event"
 import type { MessageSegment } from "@/types/connectors/segment"
@@ -202,6 +203,43 @@ export function stableMediaRef(prefix: string, url: string): string {
   } catch {
     // Not absolute (or not a URL at all) — the raw value is the best id there
     // is, and it is at least stable.
+    return `${prefix}:${url}`
+  }
+}
+
+/** Query parameter names that carry expiring auth/signatures rather than media identity. */
+const VOLATILE_MEDIA_QUERY_PARAMS = new Set([
+  "rkey",
+  "sig",
+  "sign",
+  "signature",
+  "token",
+  "auth",
+  "auth_key",
+  "expire",
+  "expires",
+  "ts",
+  "timestamp",
+  "ex",
+  "is",
+  "hm",
+])
+
+/**
+ * Cache ref for CDNs whose URLs distinguish distinct attachments by host or
+ * non-secret query parameters (such as QQ NT `/download?appid=…&fileid=…&rkey=…`),
+ * while still dropping volatile auth/signature parameters so redeliveries with
+ * refreshed tokens hit the cache.
+ */
+export function stableQueryMediaRef(prefix: string, url: string): string {
+  try {
+    const parsed = new URL(url)
+    const kept = [...parsed.searchParams.entries()]
+      .filter(([key]) => !VOLATILE_MEDIA_QUERY_PARAMS.has(key.toLowerCase()))
+      .sort(([aKey, aVal], [bKey, bVal]) => aKey.localeCompare(bKey) || aVal.localeCompare(bVal))
+    const query = new URLSearchParams(kept).toString()
+    return `${prefix}:${parsed.host.toLowerCase()}${parsed.pathname}${query ? `?${query}` : ""}`
+  } catch {
     return `${prefix}:${url}`
   }
 }
@@ -377,7 +415,7 @@ export async function enrichInboundMedia(
   plan: InboundMediaPlan,
   deps: InboundMediaDeps = {}
 ): Promise<void> {
-  if (!(deps.enabled ?? isTauri())) return
+  if (!(deps.enabled ?? (isTauri() || hasConnectorCommandInvoker()))) return
 
   const targets = targetsOf(event, plan)
   if (targets.length === 0) return

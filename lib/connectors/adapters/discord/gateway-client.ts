@@ -190,9 +190,35 @@ export function startGatewayClient(opts: GatewayClientOptions): GatewayClient {
       /** Close code from the /close payload (the Rust ws proxy emits `{code, reason}`; legacy proxies emit nothing). */
       let closeCode: number | null = null
 
+      let heartbeatTimer: ReturnType<typeof setTimeout> | null = null
+      let shouldResume = false
+      /** True while a heartbeat is in flight without its ACK (op 11). */
+      let awaitingAck = false
+
       const unlisten = await connectorListen<string>(
         `connectors://ws/${handleId}/message`,
         (event) => {
+          // Process heartbeat ACK and server-requested heartbeats directly on
+          // arrival so a slow yielded dispatch consumer cannot trigger a false
+          // zombie-heartbeat disconnect (QQ-05 sibling).
+          try {
+            const parsed = JSON.parse(event.payload) as { op?: number }
+            if (parsed && typeof parsed === "object") {
+              if (parsed.op === OP_HEARTBEAT_ACK) {
+                awaitingAck = false
+                return
+              }
+              if (parsed.op === OP_HEARTBEAT) {
+                void connectorsWsSend(
+                  handleId,
+                  JSON.stringify({ op: OP_HEARTBEAT, d: session.sequence })
+                ).catch(() => {})
+                return
+              }
+            }
+          } catch {
+            // Fall through to queue parser for malformed payloads.
+          }
           queue.push(event.payload)
           wakeResolve?.()
           wakeResolve = null
@@ -221,11 +247,6 @@ export function startGatewayClient(opts: GatewayClientOptions): GatewayClient {
         void connectorsWsClose(handleId).catch(() => {})
       }
       opts.signal.addEventListener("abort", abortHandler)
-
-      let heartbeatTimer: ReturnType<typeof setTimeout> | null = null
-      let shouldResume = false
-      /** True while a heartbeat is in flight without its ACK (op 11). */
-      let awaitingAck = false
 
       try {
         outer: while (!wsEnded && !opts.signal.aborted) {

@@ -54,18 +54,45 @@ describe("collectRoomMemberPages", () => {
     ).resolves.toEqual({ tier: "partial", members: [m("a")], memberCount: 3 })
   })
 
-  it("stops on a cursor that does not move, and on an aborted signal", async () => {
+  it("stops on a cursor that does not move and reports partial instead of full (QQ-A13)", async () => {
     const stuck = jest.fn(async () => ({ members: [m("a")], nextCursor: "same" }))
-    await collectRoomMemberPages(stuck, { maxMembers: 10 })
+    await expect(collectRoomMemberPages(stuck, { maxMembers: 10 })).resolves.toEqual({
+      tier: "partial",
+      members: [m("a")],
+    })
     expect(stuck).toHaveBeenCalledTimes(2)
 
-    const controller = new AbortController()
-    controller.abort(new Error("timeout"))
+    const cyclic = jest
+      .fn<Promise<RoomMemberPage>, [string | undefined]>()
+      .mockResolvedValueOnce({ members: [m("a")], nextCursor: "c1" })
+      .mockResolvedValueOnce({ members: [m("b")], nextCursor: "c2" })
+      .mockResolvedValueOnce({ members: [m("c")], nextCursor: "c1" })
+    await expect(collectRoomMemberPages(cyclic, { maxMembers: 10 })).resolves.toEqual({
+      tier: "partial",
+      members: [m("a"), m("b"), m("c")],
+    })
+    expect(cyclic).toHaveBeenCalledTimes(3)
+  })
+
+  it("rejects on pre-aborted or mid-fetch aborted signal instead of marking full (QQ-A13)", async () => {
+    const preAborted = new AbortController()
+    preAborted.abort(new Error("timeout"))
     await expect(
       collectRoomMemberPages(pages({ members: [m("a")] }), {
         maxMembers: 10,
-        signal: controller.signal,
+        signal: preAborted.signal,
       })
     ).rejects.toThrow("timeout")
+
+    const midFetch = new AbortController()
+    await expect(
+      collectRoomMemberPages(
+        async () => {
+          midFetch.abort(new Error("cancelled-in-flight"))
+          return { members: [m("a")] }
+        },
+        { maxMembers: 10, signal: midFetch.signal }
+      )
+    ).rejects.toThrow("cancelled-in-flight")
   })
 })

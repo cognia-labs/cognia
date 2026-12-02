@@ -9,6 +9,7 @@ import {
   connectorsAttachmentFetch,
   connectorsAttachmentRead,
   connectorsHttpRequest,
+  hasConnectorCommandInvoker,
 } from "@/lib/connectors/tauri/commands"
 import { isTauri } from "@/lib/tauri"
 import type { NormalizedInboundEvent } from "@/types/connectors/event"
@@ -28,7 +29,7 @@ export async function enrichWechatInboundMedia(
   event: NormalizedInboundEvent,
   deps: WechatInboundMediaDeps
 ): Promise<void> {
-  if (!(deps.enabled ?? isTauri())) return
+  if (!(deps.enabled ?? (isTauri() || hasConnectorCommandInvoker()))) return
   const read = deps.readAttachment ?? connectorsAttachmentRead
   const boundedRead: typeof connectorsAttachmentRead = async (adapterId, ref, cap) => {
     const bytes = await read(adapterId, ref, cap)

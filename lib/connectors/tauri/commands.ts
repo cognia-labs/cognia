@@ -74,6 +74,14 @@ export function setConnectorCommandInvoker(
   return previous
 }
 
+/**
+ * True when a host runtime (such as the headless companion host) has installed
+ * a custom connector command invoker in place of the default Tauri IPC bridge.
+ */
+export function hasConnectorCommandInvoker(): boolean {
+  return invoker !== defaultInvoker
+}
+
 // ---------------------------------------------------------------------------
 // Shared types (mirror src-tauri/src/connectors/types.rs)
 // ---------------------------------------------------------------------------

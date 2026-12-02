@@ -35,22 +35,28 @@ export async function collectRoomMemberPages(
   const limit = Math.max(0, Math.floor(options.maxMembers))
   const members: RoomMember[] = []
   const seen = new Set<string>()
+  const seenCursors = new Set<string>()
   let cursor: string | undefined
   let total: number | undefined
   let reachedEnd = false
   for (let page = 0; page < maxPages && members.length < limit; page += 1) {
     options.signal?.throwIfAborted()
     const result = await fetchPage(cursor)
+    options.signal?.throwIfAborted()
     if (typeof result.total === "number" && Number.isFinite(result.total)) total = result.total
     for (const member of result.members) {
       if (!member.remoteUserId || seen.has(member.remoteUserId)) continue
       seen.add(member.remoteUserId)
       members.push(member)
     }
-    if (!result.nextCursor || result.nextCursor === cursor) {
+    if (!result.nextCursor) {
       reachedEnd = true
       break
     }
+    if (result.nextCursor === cursor || seenCursors.has(result.nextCursor)) {
+      break
+    }
+    seenCursors.add(result.nextCursor)
     cursor = result.nextCursor
   }
   const kept = members.slice(0, limit)

@@ -64,4 +64,24 @@ describe("dingtalk auth", () => {
     })
     expect(DINGTALK_API_BASE).toBe("https://api.dingtalk.com")
   })
+
+  it("fences stale concurrent fetches across cache invalidation (QQ-A12 sibling)", async () => {
+    let resolveStale!: (v: unknown) => void
+    httpRequest
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveStale = resolve
+          })
+      )
+      .mockResolvedValueOnce(ok({ accessToken: "tok-fresh", expireIn: 7200 }))
+
+    const stale = getDingTalkAccessToken("ak", "as")
+    clearDingTalkTokenCache("ak", "as")
+    await expect(getDingTalkAccessToken("ak", "as")).resolves.toBe("tok-fresh")
+    resolveStale(ok({ accessToken: "tok-stale", expireIn: 7200 }))
+    await stale
+    await expect(getDingTalkAccessToken("ak", "as")).resolves.toBe("tok-fresh")
+    expect(httpRequest).toHaveBeenCalledTimes(2)
+  })
 })

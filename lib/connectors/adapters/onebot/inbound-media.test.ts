@@ -121,7 +121,7 @@ describe("enrichOneBotInboundMedia", () => {
       e.conversationRef.self,
     ])
     expect(send.mock.calls[1][0].params).toEqual({ file_id: "fid", type: "url" })
-    expect(d._fetch).toHaveBeenCalledWith("ob-1", "onebot:/gchatpic_new/1/2/0", CDN, {
+    expect(d._fetch).toHaveBeenCalledWith("ob-1", "onebot:gchat.qpic.cn/gchatpic_new/1/2/0", CDN, {
       Authorization: "Bearer media",
     })
     expect(e.segments[0]).toMatchObject({ dataBase64: "QUJD", rawUrl: "fid" })
@@ -158,7 +158,12 @@ describe("enrichOneBotInboundMedia", () => {
     await enrichOneBotInboundMedia(e, d)
 
     expect((e.segments[0] as { dataBase64?: string }).dataBase64).toBe("QUJD")
-    expect(d._fetch).toHaveBeenCalledWith("ob-1", "onebot:/gchatpic_new/1/2/0", CDN, undefined)
+    expect(d._fetch).toHaveBeenCalledWith(
+      "ob-1",
+      "onebot:gchat.qpic.cn/gchatpic_new/1/2/0",
+      CDN,
+      undefined
+    )
   })
 
   it("downloads from the implementation's own LAN file server when configured", async () => {
@@ -224,7 +229,7 @@ describe("enrichOneBotInboundMedia", () => {
 
     expect(d._fetch).toHaveBeenCalledWith(
       "ob-1",
-      "onebot:/gchatpic_new/1/2/voice.silk",
+      "onebot:gchat.qpic.cn/gchatpic_new/1/2/voice.silk",
       voiceUrl,
       undefined
     )
@@ -239,5 +244,23 @@ describe("enrichOneBotInboundMedia", () => {
     const d = deps()
     await enrichOneBotInboundMedia(event([image()]), { ...d, enabled: false })
     expect(d._read).not.toHaveBeenCalled()
+  })
+
+  it("distinguishes QQ NT /download attachments by fileid instead of colliding on path (QQ-A10 sibling)", async () => {
+    const d1 = deps()
+    const d2 = deps()
+    await enrichOneBotInboundMedia(
+      event([image("https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=X&rkey=1")]),
+      d1
+    )
+    await enrichOneBotInboundMedia(
+      event([image("https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=Y&rkey=2")]),
+      d2
+    )
+    const ref1 = d1._fetch.mock.calls[0][1]
+    const ref2 = d2._fetch.mock.calls[0][1]
+    expect(ref1).toBe("onebot:multimedia.nt.qq.com.cn/download?appid=1407&fileid=X")
+    expect(ref2).toBe("onebot:multimedia.nt.qq.com.cn/download?appid=1407&fileid=Y")
+    expect(ref1).not.toBe(ref2)
   })
 })

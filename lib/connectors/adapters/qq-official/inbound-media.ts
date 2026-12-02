@@ -16,7 +16,7 @@
 
 import {
   enrichInboundMedia,
-  stableMediaRef,
+  stableQueryMediaRef,
   type EnrichableSegment,
   type InboundMediaDeps,
 } from "@/lib/connectors/adapters/_shared/inbound-media"
@@ -45,12 +45,14 @@ export async function enrichQQInboundMedia(
     event,
     {
       // `parse.ts` normalises scheme-less `gchat.qpic.cn/...` URLs to https
-      // before this runs, so the ref is stable across redeliveries.
+      // before this runs; keeping host + non-volatile query parameters keeps
+      // distinct `/download?fileid=…` assets apart while still hitting cache
+      // when `rkey` refreshes.
       ref: (seg: EnrichableSegment) =>
-        isQQMediaUrl(seg.url) ? stableMediaRef("qq", seg.url) : undefined,
+        isQQMediaUrl(seg.url) ? stableQueryMediaRef("qq", seg.url) : undefined,
       source: (seg: EnrichableSegment) => ({ url: seg.url }),
       voice: {
-        ref: (seg) => (isQQMediaUrl(seg.url) ? stableMediaRef("qq", seg.url) : undefined),
+        ref: (seg) => (isQQMediaUrl(seg.url) ? stableQueryMediaRef("qq", seg.url) : undefined),
         source: (seg) => ({ url: seg.url }),
         defaultMime: "audio/silk",
       },

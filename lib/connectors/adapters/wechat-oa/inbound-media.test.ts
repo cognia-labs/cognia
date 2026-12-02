@@ -1,5 +1,6 @@
 import { enrichWechatInboundMedia } from "./inbound-media"
 import { parseWechatOaXml } from "./parse"
+import { setConnectorCommandInvoker } from "@/lib/connectors/tauri/commands"
 import { invoke } from "@tauri-apps/api/core"
 
 const event = (type: string) =>
@@ -173,4 +174,18 @@ it("uses the production attachment command defaults", async () => {
   })
   expect(e.segments[0]).toMatchObject({ url: "data:video/mp4;base64,/9j/" })
   mockInvoke.mockReset()
+})
+
+it("runs enrichment on headless hosts when a custom command invoker is installed (QQ-A09 sibling)", async () => {
+  const e = event("image")
+  const d = deps()
+  const { enabled: _drop, ...headlessDeps } = d
+  void _drop
+  const previous = setConnectorCommandInvoker(jest.fn())
+  try {
+    await enrichWechatInboundMedia(e, headlessDeps)
+    expect(e.segments[0]).toMatchObject({ dataBase64: "/9j/", mimeType: "image/jpeg" })
+  } finally {
+    setConnectorCommandInvoker(previous)
+  }
 })

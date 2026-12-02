@@ -46,10 +46,13 @@ export async function startWebhookTransport(
   opts: WebhookTransportOptions
 ): Promise<WebhookTransportHandle> {
   const { adapterId, selfId } = opts
+  if (opts.signal.aborted) return { stop: () => {} }
 
+  let stopped = false
   const unlisten: ConnectorUnlistenFn = await connectorListen<unknown>(
     `connectors://webhook/${adapterId}`,
     (event) => {
+      if (stopped || opts.signal.aborted) return
       const interaction = event.payload
       // Rust only emits interaction objects here; ignore anything else.
       if (!interaction || typeof interaction !== "object") return
@@ -69,13 +72,18 @@ export async function startWebhookTransport(
     }
   )
 
-  const onAbort = () => unlisten()
-  opts.signal.addEventListener("abort", onAbort)
-
-  return {
-    stop: () => {
-      opts.signal.removeEventListener("abort", onAbort)
-      unlisten()
-    },
+  const cleanup = () => {
+    if (stopped) return
+    stopped = true
+    opts.signal.removeEventListener("abort", cleanup)
+    unlisten()
   }
+  opts.signal.addEventListener("abort", cleanup, { once: true })
+  // Registration can settle after cancellation, which does not replay abort.
+  if (opts.signal.aborted) {
+    cleanup()
+    return { stop: () => {} }
+  }
+
+  return { stop: cleanup }
 }

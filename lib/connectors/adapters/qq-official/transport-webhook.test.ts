@@ -96,6 +96,33 @@ describe("startWebhookTransport (qq-official)", () => {
     await gen.return(undefined)
     expect(cap.unlisten).toHaveBeenCalledTimes(1)
   })
+
+  it("disposes listener immediately and skips onReady when aborted during async registration (QQ-07)", async () => {
+    let resolveListen!: (unlisten: () => void) => void
+    const unlisten = jest.fn()
+    mockListen.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveListen = resolve
+        })
+    )
+    const ctrl = new AbortController()
+    const onReady = jest.fn()
+    const out: unknown[] = []
+    const gen = startWebhookTransport({ adapterId: "qq-1", signal: ctrl.signal, onReady })
+    const collector = (async () => {
+      for await (const d of gen) out.push(d)
+    })()
+
+    await Promise.resolve()
+    ctrl.abort()
+    resolveListen(unlisten)
+    await collector
+
+    expect(unlisten).toHaveBeenCalledTimes(1)
+    expect(onReady).not.toHaveBeenCalled()
+    expect(out).toHaveLength(0)
+  })
 })
 
 it("forwards verified interaction envelopes without treating transport ACK as interaction ACK", async () => {

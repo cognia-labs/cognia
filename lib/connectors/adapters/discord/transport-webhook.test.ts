@@ -129,4 +129,27 @@ describe("startWebhookTransport", () => {
     ctrl.abort()
     expect(bridge.unlisten).toHaveBeenCalledTimes(1)
   })
+
+  it("disposes listener immediately if aborted during async listen registration (QQ-07 sibling)", async () => {
+    let resolveListen!: (unlisten: () => void) => void
+    const unlisten = jest.fn()
+    mockListen.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveListen = resolve
+        })
+    )
+    const ctrl = new AbortController()
+    const pending = startWebhookTransport({
+      adapterId: "dc-1",
+      selfId: "self",
+      signal: ctrl.signal,
+      emit: jest.fn(async () => {}),
+    })
+    await Promise.resolve()
+    ctrl.abort()
+    resolveListen(unlisten)
+    await pending
+    expect(unlisten).toHaveBeenCalledTimes(1)
+  })
 })

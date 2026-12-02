@@ -23,6 +23,7 @@ interface CacheEntry {
 }
 
 const cache = new Map<string, CacheEntry>()
+const epochs = new Map<string, number>()
 
 export async function getDingTalkAccessToken(appKey: string, appSecret: string): Promise<string> {
   const key = `${appKey}:${appSecret}`
@@ -30,6 +31,7 @@ export async function getDingTalkAccessToken(appKey: string, appSecret: string):
   const cached = cache.get(key)
   if (cached && cached.expiresAt > now + 60_000) return cached.token
 
+  const keyEpoch = epochs.get(key) ?? 0
   const resp = await connectorsHttpRequest({
     url: TOKEN_URL,
     method: "POST",
@@ -47,12 +49,16 @@ export async function getDingTalkAccessToken(appKey: string, appSecret: string):
   }
   const expiresInSec = typeof parsed.expireIn === "number" ? parsed.expireIn : 7200
   const entry: CacheEntry = { token: parsed.accessToken, expiresAt: now + expiresInSec * 1000 }
-  cache.set(key, entry)
+  if ((epochs.get(key) ?? 0) === keyEpoch) {
+    cache.set(key, entry)
+  }
   return entry.token
 }
 
 export function clearDingTalkTokenCache(appKey: string, appSecret: string): void {
-  cache.delete(`${appKey}:${appSecret}`)
+  const key = `${appKey}:${appSecret}`
+  epochs.set(key, (epochs.get(key) ?? 0) + 1)
+  cache.delete(key)
 }
 
 /** Header carrying the app access token for new-style `/v1.0/…` OpenAPI calls. */

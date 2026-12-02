@@ -26,6 +26,8 @@ interface CacheEntry {
 }
 
 const cache = new Map<string, CacheEntry>()
+const epochs = new Map<string, number>()
+let globalEpoch = 0
 
 export async function getWechatOaAccessToken(
   appId: string,
@@ -36,6 +38,9 @@ export async function getWechatOaAccessToken(
   const now = Date.now()
   const cached = cache.get(key)
   if (cached && cached.expiresAt > now + 60_000) return cached.token
+
+  const keyEpoch = epochs.get(key) ?? 0
+  const startGlobalEpoch = globalEpoch
 
   const resp = await connectorsHttpRequest({
     url: `${apiBase}/cgi-bin/stable_token`,
@@ -60,7 +65,9 @@ export async function getWechatOaAccessToken(
     token: parsed.access_token,
     expiresAt: now + (parsed.expires_in ?? 7200) * 1000,
   }
-  cache.set(key, entry)
+  if (globalEpoch === startGlobalEpoch && (epochs.get(key) ?? 0) === keyEpoch) {
+    cache.set(key, entry)
+  }
   return entry.token
 }
 
@@ -74,8 +81,11 @@ export async function getWechatOaAccessToken(
  */
 export function clearWechatOaTokenCache(appId?: string, appSecret?: string): void {
   if (appId !== undefined && appSecret !== undefined) {
-    cache.delete(`${appId}:${appSecret}`)
+    const key = `${appId}:${appSecret}`
+    epochs.set(key, (epochs.get(key) ?? 0) + 1)
+    cache.delete(key)
   } else {
+    globalEpoch += 1
     cache.clear()
   }
 }

@@ -795,6 +795,194 @@ describe("startQQGateway", () => {
     expect(out).toHaveLength(0)
     expect(mockWsOpen).not.toHaveBeenCalled()
   })
+
+  it("processes OP 11 HEARTBEAT_ACK without timing out while business dispatch consumer is blocked (QQ-05)", async () => {
+    const random = jest.spyOn(Math, "random").mockReturnValue(0.1)
+    const session = createFakeWsSession()
+    mockListen.mockImplementation(session.listenImpl)
+    const ctrl = new AbortController()
+    const onHealth = jest.fn()
+    const client = startQQGateway({
+      accessToken: async () => "TOKEN",
+      gatewayUrl: async () => "wss://fake",
+      signal: ctrl.signal,
+      onHealth,
+      _backoffBaseMs: 1,
+    })
+
+    let releaseConsumer!: () => void
+    const consumerBlock = new Promise<void>((resolve) => {
+      releaseConsumer = resolve
+    })
+    const seen: string[] = []
+    const collector = (async () => {
+      for await (const d of client.dispatches) {
+        seen.push(d.t)
+        await consumerBlock
+      }
+    })()
+
+    try {
+      await session.waitForListeners()
+      session.push({ op: 10, d: { heartbeat_interval: 25 } })
+      await new Promise((r) => setTimeout(r, 5))
+      session.push({ op: 0, s: 1, t: "READY", d: { user: { id: "bot" }, session_id: "s1" } })
+      session.push({
+        op: 0,
+        s: 2,
+        t: "C2C_MESSAGE_CREATE",
+        d: { id: "slow-msg", content: "hi", author: { user_openid: "u1" } },
+      })
+      // Keep ACKing heartbeats while the dispatch consumer stays blocked.
+      for (let i = 0; i < 10; i++) {
+        session.push({ op: 11 })
+        await new Promise((r) => setTimeout(r, 12))
+      }
+      expect(
+        onHealth.mock.calls.some(([h]) => String(h.reason ?? "").includes("heartbeat timed out"))
+      ).toBe(false)
+      expect(mockWsOpen).toHaveBeenCalledTimes(1)
+      expect(seen).toEqual(["C2C_MESSAGE_CREATE"])
+    } finally {
+      releaseConsumer()
+      ctrl.abort()
+      await collector
+      random.mockRestore()
+    }
+  })
+
+  it.each([4914, 4915, 4014])(
+    "stops reconnecting and reports down health on fatal gateway close code %i (QQ-06)",
+    async (code) => {
+      const sessions = createMultiWsSessions()
+      mockListen.mockImplementation(sessions.listenImpl)
+      const ctrl = new AbortController()
+      const onHealth = jest.fn()
+      const clear = jest.fn(async () => undefined)
+      const client = startQQGateway({
+        accessToken: async () => "TOKEN",
+        gatewayUrl: async () => "wss://fake",
+        signal: ctrl.signal,
+        onHealth,
+        sessionStore: {
+          load: async () => ({ sessionId: "persisted", sequence: 3 }),
+          save: async () => undefined,
+          clear,
+        },
+        _backoffBaseMs: 1,
+      })
+
+      const collector = (async () => {
+        for await (const d of client.dispatches) void d
+      })()
+
+      await sessions.waitForConnection(1)
+      await new Promise((r) => setTimeout(r, 10))
+      sessions.close(1, code)
+      await collector
+
+      expect(mockWsOpen).toHaveBeenCalledTimes(1)
+      expect(clear).toHaveBeenCalled()
+      expect(onHealth.mock.calls.at(-1)?.[0]).toMatchObject({
+        state: "down",
+        reason: expect.stringContaining(`code ${code}`),
+      })
+    }
+  )
+
+  it("classifies close codes 4009 (resume), 4006 (clear+evict), and 4008 (rate-limit delay) and uses durable sessionStore (QQ-06)", async () => {
+    const sessions = createMultiWsSessions()
+    mockListen.mockImplementation(sessions.listenImpl)
+    const ctrl = new AbortController()
+    const onAuthInvalid = jest.fn()
+    let saved: { sessionId: string; sequence: number | null } | null = {
+      sessionId: "restored-session",
+      sequence: 7,
+    }
+    const sessionStore = {
+      load: jest.fn(async () => saved),
+      save: jest.fn(async (next: { sessionId: string; sequence: number | null }) => {
+        saved = next
+      }),
+      clear: jest.fn(async () => {
+        saved = null
+      }),
+    }
+
+    const client = startQQGateway({
+      accessToken: async () => "TOKEN",
+      gatewayUrl: async () => "wss://fake",
+      signal: ctrl.signal,
+      onAuthInvalid,
+      sessionStore,
+      deferSequenceAck: true,
+      _backoffBaseMs: 1,
+      _rateLimitDelayMs: 40,
+    })
+
+    const received: number[] = []
+    const collector = (async () => {
+      for await (const d of client.dispatches) {
+        if (typeof d.s === "number") {
+          received.push(d.s)
+          client.ackSequence(d.s)
+        }
+      }
+    })()
+
+    try {
+      // Connection 1 loads persisted session and RESUMEs at seq 7.
+      await sessions.waitForConnection(1)
+      await new Promise((r) => setTimeout(r, 10))
+      sessions.push(1, { op: 10, d: { heartbeat_interval: 100000 } })
+      await new Promise((r) => setTimeout(r, 10))
+      expect(JSON.parse(mockWsSend.mock.calls[0][1])).toMatchObject({
+        op: 6,
+        d: { session_id: "restored-session", seq: 7 },
+      })
+      sessions.push(1, { op: 0, t: "RESUMED" })
+      sessions.push(1, {
+        op: 0,
+        t: "C2C_MESSAGE_CREATE",
+        s: 9,
+        d: { id: "m9", content: "hi", author: { user_openid: "u1" } },
+      })
+      await new Promise((r) => setTimeout(r, 15))
+      expect(received).toEqual([9])
+      expect(saved).toEqual({ sessionId: "restored-session", sequence: 9 })
+
+      // Close 4009 preserves session & does NOT evict auth.
+      sessions.close(1, 4009)
+      await sessions.waitForConnection(2)
+      await new Promise((r) => setTimeout(r, 10))
+      expect(onAuthInvalid).not.toHaveBeenCalled()
+      sessions.push(2, { op: 10, d: { heartbeat_interval: 100000 } })
+      await new Promise((r) => setTimeout(r, 10))
+      expect(JSON.parse(mockWsSend.mock.calls.at(-1)![1])).toMatchObject({
+        op: 6,
+        d: { session_id: "restored-session", seq: 9 },
+      })
+
+      // Close 4006 clears session and evicts auth → connection 3 sends IDENTIFY (op 2).
+      sessions.close(2, 4006)
+      await sessions.waitForConnection(3)
+      await new Promise((r) => setTimeout(r, 10))
+      expect(onAuthInvalid).toHaveBeenCalledTimes(1)
+      expect(saved).toBeNull()
+      sessions.push(3, { op: 10, d: { heartbeat_interval: 100000 } })
+      await new Promise((r) => setTimeout(r, 10))
+      expect(JSON.parse(mockWsSend.mock.calls.at(-1)![1])).toMatchObject({ op: 2 })
+
+      // Close 4008 waits for the rate-limit delay before opening connection 4.
+      const before4008 = Date.now()
+      sessions.close(3, 4008)
+      await sessions.waitForConnection(4)
+      expect(Date.now() - before4008).toBeGreaterThanOrEqual(25)
+    } finally {
+      ctrl.abort()
+      await collector
+    }
+  })
 })
 
 it("subscribes to native button interactions by default", () => {

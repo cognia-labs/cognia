@@ -664,4 +664,53 @@ describe("startGatewayClient", () => {
     expect(dispatches.map((d) => (d.d as { id: string }).id)).toEqual(["m1", "m2"])
     expect(dispatches[0].d).toMatchObject({ channel_id: "c1", guild_id: "g1" })
   }, 10000)
+
+  it("processes OP 11 HEARTBEAT_ACK even while the dispatch consumer is blocked (QQ-05 sibling)", async () => {
+    const session = createFakeWsSession()
+    mockListen.mockImplementation(session.listenImpl)
+
+    const ctrl = new AbortController()
+    const client = startGatewayClient({
+      botToken: async () => "T",
+      signal: ctrl.signal,
+      _gatewayUrl: "wss://fake",
+      _backoffBaseMs: 1,
+    })
+
+    let releaseConsumer!: () => void
+    const consumerHold = new Promise<void>((resolve) => {
+      releaseConsumer = resolve
+    })
+    const seen: string[] = []
+    const collectorDone = (async () => {
+      for await (const d of client.dispatches) {
+        seen.push(d.t)
+        await consumerHold
+      }
+    })()
+
+    await session.waitForListeners()
+    session.push({ op: 10, d: { heartbeat_interval: 25 } })
+    await new Promise((r) => setTimeout(r, 10))
+    // Yield a business dispatch and hold the consumer loop on it.
+    session.push({
+      op: 0,
+      t: "MESSAGE_CREATE",
+      s: 2,
+      d: { id: "slow-1", channel_id: "c1", content: "hi", author: { id: "u1" } },
+    })
+    // While the consumer is stalled, send HEARTBEAT_ACKs faster than the beat interval.
+    for (let i = 0; i < 12; i++) {
+      session.push({ op: 11 })
+      await new Promise((r) => setTimeout(r, 10))
+    }
+
+    expect(mockWsClose).not.toHaveBeenCalled()
+    expect(seen).toEqual(["MESSAGE_CREATE"])
+
+    releaseConsumer()
+    ctrl.abort()
+    session.triggerClose()
+    await collectorDone
+  }, 10000)
 })

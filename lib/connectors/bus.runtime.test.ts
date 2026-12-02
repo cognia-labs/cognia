@@ -1100,4 +1100,21 @@ describe("ConnectorBus dispatchInboundFull — end-to-end", () => {
     // The seam must not create an override row or a status for an absent one.
     expect(await readForResolution(ck)).toBeUndefined()
   })
+
+  it("notifies inbound observers only once when a duplicate create message arrives (QQ-A01)", async () => {
+    const bus = getBus()
+    const observer = jest.fn()
+    const unsubscribe = bus.subscribeInbound(observer)
+    try {
+      const event = privateEvent(autoAdapterId, "msg_dup_observer_1")
+      await bus.dispatchInboundFull(event)
+      await bus.dispatchInboundFull({ ...event })
+      await bus.flushInboundTurns()
+
+      expect(observer).toHaveBeenCalledTimes(1)
+      expect(routeHandler).toHaveBeenCalledTimes(1)
+    } finally {
+      unsubscribe()
+    }
+  })
 })

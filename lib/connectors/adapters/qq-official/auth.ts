@@ -22,6 +22,15 @@ interface CacheEntry {
 }
 
 const cache = new Map<string, CacheEntry>()
+/** Per-credential invalidation epoch so an older in-flight mint cannot overwrite a newer cache entry (QQ-A12). */
+const epochs = new Map<string, number>()
+const inFlight = new Map<string, { epoch: number; promise: Promise<string> }>()
+
+function invalidateKey(key: string): void {
+  epochs.set(key, (epochs.get(key) ?? 0) + 1)
+  cache.delete(key)
+  inFlight.delete(key)
+}
 
 export async function getQQAccessToken(appId: string, clientSecret: string): Promise<string> {
   const key = `${appId}:${clientSecret}`
@@ -29,32 +38,45 @@ export async function getQQAccessToken(appId: string, clientSecret: string): Pro
   const cached = cache.get(key)
   if (cached && cached.expiresAt > now + 60_000) return cached.token
 
-  const resp = await connectorsHttpRequest({
-    url: TOKEN_URL,
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ appId, clientSecret }),
+  const epoch = epochs.get(key) ?? 0
+  const existing = inFlight.get(key)
+  if (existing && existing.epoch === epoch) return existing.promise
+
+  const request = (async (): Promise<string> => {
+    const resp = await connectorsHttpRequest({
+      url: TOKEN_URL,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ appId, clientSecret }),
+    })
+    let parsed: { access_token?: string; expires_in?: string | number; message?: string }
+    try {
+      parsed = JSON.parse(resp.body)
+    } catch {
+      throw new Error(`QQ getAppAccessToken returned non-JSON (status ${resp.status})`)
+    }
+    if (!parsed.access_token) {
+      throw new Error(`QQ getAppAccessToken failed: ${parsed.message ?? resp.body.slice(0, 200)}`)
+    }
+    const expiresInSec =
+      typeof parsed.expires_in === "string"
+        ? parseInt(parsed.expires_in, 10)
+        : (parsed.expires_in ?? 7200)
+    const entry: CacheEntry = { token: parsed.access_token, expiresAt: now + expiresInSec * 1000 }
+    if ((epochs.get(key) ?? 0) === epoch) {
+      cache.set(key, entry)
+    }
+    return entry.token
+  })().finally(() => {
+    if (inFlight.get(key)?.promise === request) inFlight.delete(key)
   })
-  let parsed: { access_token?: string; expires_in?: string | number; message?: string }
-  try {
-    parsed = JSON.parse(resp.body)
-  } catch {
-    throw new Error(`QQ getAppAccessToken returned non-JSON (status ${resp.status})`)
-  }
-  if (!parsed.access_token) {
-    throw new Error(`QQ getAppAccessToken failed: ${parsed.message ?? resp.body.slice(0, 200)}`)
-  }
-  const expiresInSec =
-    typeof parsed.expires_in === "string"
-      ? parseInt(parsed.expires_in, 10)
-      : (parsed.expires_in ?? 7200)
-  const entry: CacheEntry = { token: parsed.access_token, expiresAt: now + expiresInSec * 1000 }
-  cache.set(key, entry)
-  return entry.token
+
+  inFlight.set(key, { epoch, promise: request })
+  return request
 }
 
 export function clearQQTokenCache(appId: string, clientSecret: string): void {
-  cache.delete(`${appId}:${clientSecret}`)
+  invalidateKey(`${appId}:${clientSecret}`)
 }
 
 /**
@@ -67,8 +89,8 @@ export function clearQQTokenCache(appId: string, clientSecret: string): void {
  * the next resolve.
  */
 export function clearQQTokenCacheByToken(token: string): void {
-  for (const [key, entry] of cache) {
-    if (entry.token === token) cache.delete(key)
+  for (const [key, entry] of [...cache.entries()]) {
+    if (entry.token === token) invalidateKey(key)
   }
 }
 

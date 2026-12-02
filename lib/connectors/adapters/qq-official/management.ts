@@ -311,11 +311,21 @@ export function createQQManagement(options: {
         data = await call("POST", "/v2/panels", panelBody(request.input.panel))
         if (!string(data.panel_id)) throw new Error("QQ command panel creation was not confirmed")
         return { status: "ok", resource: { id: string(data.panel_id) } }
-      case "commands.update":
+      case "commands.update": {
+        const desired = panelBody(request.input.panel)
+        const existing = await call("GET", `/v2/panels/${id(request.input.id)}`)
+        const existingScope = string(existing.scope)
+        const existingTargetType = string(existing.target_type)
+        if (existingScope !== desired.scope || existingTargetType !== desired.target_type) {
+          throw new TypeError(
+            "QQ command panel scope and audience cannot be changed in place; create a new panel instead"
+          )
+        }
         data = await call("PUT", `/v2/panels/${id(request.input.id)}`, {
-          panel: panelBody(request.input.panel).panel,
+          panel: desired.panel,
         })
         return { status: "ok", resource: pick(data, ["version"]) }
+      }
       case "commands.delete":
         await call("DELETE", `/v2/panels/${id(request.input.id)}`)
         return { status: "ok" }

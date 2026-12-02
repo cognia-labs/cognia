@@ -5,10 +5,12 @@ import {
   onceAsync,
   sniffImageMediaType,
   stableMediaRef,
+  stableQueryMediaRef,
   __resetInboundMediaOverCapMemo,
   type EnrichableSegment,
   type InboundMediaPlan,
 } from "./inbound-media"
+import { setConnectorCommandInvoker } from "@/lib/connectors/tauri/commands"
 import type { NormalizedInboundEvent } from "@/types/connectors/event"
 import type { MessageSegment } from "@/types/connectors/segment"
 
@@ -92,6 +94,30 @@ describe("stableMediaRef", () => {
 
   it("falls back to the raw value when it is not a URL", () => {
     expect(stableMediaRef("lark", "img_key_1")).toBe("lark:img_key_1")
+  })
+})
+
+describe("stableQueryMediaRef (QQ-A10)", () => {
+  it("keeps host and non-volatile query parameters apart while stripping expiring tokens", () => {
+    const first = stableQueryMediaRef(
+      "qq",
+      "https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=A&rkey=111&spec=0"
+    )
+    const second = stableQueryMediaRef(
+      "qq",
+      "https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=B&rkey=222&spec=0"
+    )
+    const refreshed = stableQueryMediaRef(
+      "qq",
+      "https://multimedia.nt.qq.com.cn/download?spec=0&rkey=999&fileid=A&appid=1407"
+    )
+    const otherHost = stableQueryMediaRef(
+      "qq",
+      "https://gchat.qpic.cn/download?appid=1407&fileid=A&spec=0"
+    )
+    expect(first).not.toBe(second)
+    expect(first).toBe(refreshed)
+    expect(first).not.toBe(otherHost)
   })
 })
 
@@ -401,6 +427,22 @@ describe("enrichInboundMedia — best-effort guards", () => {
     void _drop
     await enrichInboundMedia(makeEvent([image()]), h.plan, deps)
     expect(h.readAttachment).not.toHaveBeenCalled()
+  })
+
+  it("enables automatically when a headless command invoker is installed (QQ-A09)", async () => {
+    const h = harness()
+    h.readAttachment.mockResolvedValueOnce("QUJD")
+    const { enabled: _drop, ...deps } = h.deps
+    void _drop
+    const previous = setConnectorCommandInvoker(jest.fn())
+    try {
+      const e = makeEvent([image()])
+      await enrichInboundMedia(e, h.plan, deps)
+      expect(h.readAttachment).toHaveBeenCalledTimes(1)
+      expect((e.segments[0] as { dataBase64?: string }).dataBase64).toBe("QUJD")
+    } finally {
+      setConnectorCommandInvoker(previous)
+    }
   })
 
   it("keeps the marker when the bytes are over the inline cap", async () => {

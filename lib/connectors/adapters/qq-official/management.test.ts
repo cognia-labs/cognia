@@ -288,3 +288,36 @@ it("surfaces missing invited API access without leaking the raw provider respons
     h.manager.execute({ operation: "members.list", input: { chatId: "group" } })
   ).rejects.toMatchObject({ name: "ChatManagementScopeError", requiredScope: expect.any(String) })
 })
+
+it("refuses commands.update when scope or audience differs from the existing panel without issuing PUT (QQ-A14)", async () => {
+  const h = setup()
+  await expect(
+    h.manager.execute({
+      operation: "commands.update",
+      input: {
+        id: "panel",
+        panel: {
+          scope: "private",
+          audience: "specific",
+          name: "Commands",
+          items: [{ name: "/help", description: "Help" }],
+        },
+      },
+    })
+  ).rejects.toThrow(/scope and audience/i)
+  await expect(
+    h.manager.execute({
+      operation: "commands.update",
+      input: {
+        id: "panel",
+        panel: {
+          scope: "group",
+          audience: "all",
+          name: "Commands",
+          items: [{ name: "/help", description: "Help" }],
+        },
+      },
+    })
+  ).rejects.toThrow(/scope and audience/i)
+  expect(h.request.mock.calls.some(([method]) => method === "PUT")).toBe(false)
+})
