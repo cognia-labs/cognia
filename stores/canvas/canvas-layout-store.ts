@@ -32,6 +32,37 @@ export type CanvasRailViewMode = "grouped" | "files"
  */
 export type CanvasPreviewMode = "code" | "split" | "preview"
 
+/**
+ * The three columns' allowed widths, in percent of the shell. One table for
+ * the store's clamp and the shell's `ResizablePanel` bounds, so a drag and a
+ * stored size can never disagree about what is legal.
+ *
+ * The right column's ceiling is everything the other two columns' floors
+ * leave. It used to stop at 28%, about 403px on a 1440px shell — under the
+ * 480px a context workbench needs for its vertical split, so Wide could never
+ * show two panes here.
+ */
+export const CANVAS_LAYOUT_BOUNDS = {
+  leftMin: 12,
+  leftMax: 32,
+  centerMin: 46,
+  rightMin: 16,
+  rightMax: 100 - 46 - 12,
+} as const
+
+/**
+ * The right column's narrow and wide presets, in percent — what the context
+ * workbench's Narrow and Wide buttons resize it to. Narrow is the shipped
+ * default; Wide is widened further on a narrow shell so it can hold a split.
+ */
+export const CANVAS_RIGHT_MODE_PERCENT = { narrow: 20, wide: 38 } as const
+
+/** A Narrow/Wide request from the workbench header, for the shell to apply. */
+export interface CanvasRightModeRequest {
+  mode: "narrow" | "wide"
+  seq: number
+}
+
 export interface CanvasLayoutState {
   leftSize: number
   centerSize: number
@@ -47,6 +78,12 @@ export interface CanvasLayoutState {
   mobileRightOpen: boolean
   /** Bumped on reset so ResizablePanelGroup remounts with new defaults. */
   layoutVersion: number
+  /**
+   * The latest Narrow/Wide request, runtime only. The shell owns the group's
+   * pixels, so it turns the request into a width; the workbench only says
+   * which preset it wants.
+   */
+  rightModeRequest: CanvasRightModeRequest | null
   /** Pinned document IDs — persisted as string[] and hydrated back to Set. */
   pinnedDocIds: Set<string>
   /**
@@ -57,6 +94,8 @@ export interface CanvasLayoutState {
   openDocIds: string[]
 
   setSizes: (sizes: number[]) => void
+  /** Ask the shell to put the right column at its narrow or wide preset (opening it if shut). */
+  requestRightMode: (mode: "narrow" | "wide") => void
   toggleLeft: () => void
   toggleRight: () => void
   setLeftCollapsed: (collapsed: boolean) => void
@@ -104,7 +143,7 @@ interface PersistedCanvasLayoutState {
 export const CANVAS_LAYOUT_DEFAULTS = {
   leftSize: 16,
   centerSize: 64,
-  rightSize: 20,
+  rightSize: CANVAS_RIGHT_MODE_PERCENT.narrow,
   leftCollapsed: false,
   rightCollapsed: false,
   activeRightTab: "suggestions" as CanvasRightTab,
@@ -137,6 +176,13 @@ export const useCanvasLayoutStore = create<CanvasLayoutState>()(
       ...CANVAS_LAYOUT_DEFAULTS,
       mobileLeftOpen: false,
       mobileRightOpen: false,
+      rightModeRequest: null,
+
+      requestRightMode: (mode) =>
+        set((state) => ({
+          rightCollapsed: false,
+          rightModeRequest: { mode, seq: (state.rightModeRequest?.seq ?? 0) + 1 },
+        })),
 
       setSizes: (sizes) => {
         const [left, center, right] = sizes
@@ -145,9 +191,10 @@ export const useCanvasLayoutStore = create<CanvasLayoutState>()(
         }
         // Clamp each rail to its allowed range, derive center from remainder,
         // then scale so all three always sum to exactly 100.
-        const clampedLeft = clamp(Math.max(12, Math.min(32, left)))
-        const clampedRight = clamp(Math.max(16, Math.min(28, right)))
-        const clampedCenter = clamp(Math.max(46, 100 - clampedLeft - clampedRight))
+        const { leftMin, leftMax, centerMin, rightMin, rightMax } = CANVAS_LAYOUT_BOUNDS
+        const clampedLeft = clamp(Math.max(leftMin, Math.min(leftMax, left)))
+        const clampedRight = clamp(Math.max(rightMin, Math.min(rightMax, right)))
+        const clampedCenter = clamp(Math.max(centerMin, 100 - clampedLeft - clampedRight))
         const total = clampedLeft + clampedCenter + clampedRight
         const scale = total > 0 ? 100 / total : 1
         set({
@@ -177,6 +224,7 @@ export const useCanvasLayoutStore = create<CanvasLayoutState>()(
         set((state) => ({
           ...CANVAS_LAYOUT_DEFAULTS,
           layoutVersion: state.layoutVersion + 1,
+          rightModeRequest: null,
           mobileLeftOpen: false,
           mobileRightOpen: false,
         })),

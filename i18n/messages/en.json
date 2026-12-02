@@ -69283,7 +69283,8 @@
       },
       "empty": "No runs yet. Run the workflow to see its execution history here.",
       "notFound": "Run not found.",
-      "revealOnCanvas": "Reveal on canvas"
+      "revealOnCanvas": "Reveal on canvas",
+      "stepRunNotFound": "No recorded run of this workflow reached that step."
     },
     "settings": {
       "concurrency": {

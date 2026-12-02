@@ -715,7 +715,10 @@ export const WorkflowNodeComponent = memo(function WorkflowNodeComponent(
           // The `reduced` tier sheds every optional glyph on the card.
           showUsage={effectiveTier !== "reduced"}
           {...(storeBits?.requestRunsPanel
-            ? { onOpenRuns: () => storeBits.requestRunsPanel(id) }
+            ? {
+                onOpenRuns: () =>
+                  storeBits.requestRunsPanel({ stepId: id, runId: effectiveLastRun.runId }),
+              }
             : {})}
         />
       ) : null}

@@ -60,7 +60,14 @@ import { CommandPalette } from "./command-palette"
 import { ShortcutsCheatsheet } from "./shortcuts-cheatsheet"
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable"
 import type { PanelImperativeHandle } from "react-resizable-panels"
-import { magnetAsPercent, snapPanelSize } from "@/lib/ui/panel-snap"
+import {
+  magnetAsPercent,
+  snapPanelSize,
+  wideWorkbenchPercent,
+  workbenchModeForPercent,
+} from "@/lib/ui/panel-snap"
+import { CONTEXT_WORKBENCH_SPLIT_MIN_WIDTH } from "@/stores/context-workbench/context-workbench-store"
+import type { ContextPanelMode } from "@/types/context-workbench"
 import { SHELL_DOCK_TIMING_CLASS } from "@/lib/ui/shell-dock-motion"
 import { useEdgePanelTransition } from "@/hooks/shell/use-edge-panel-transition"
 import { WORKBENCH_RAIL_WIDTH_PX } from "@/types/shell/workbench-rail"
@@ -74,6 +81,15 @@ import { DerivedWorkflowBanner } from "./derived-workflow-banner"
 /** The right rail's shipped width and floor, as percentages of the editor. */
 const WORKFLOW_RIGHT_DEFAULT_PERCENT = 28
 const WORKFLOW_RIGHT_MIN_PERCENT = 20
+/** The right rail's ceiling, and the floor the canvas keeps beside it. */
+const WORKFLOW_RIGHT_MAX_PERCENT = 42
+const WORKFLOW_CENTER_MIN_PERCENT = 30
+/**
+ * What the workbench header's Narrow and Wide resize the right rail to. Narrow
+ * is the shipped width; Wide is widened further on a small editor so the
+ * workbench can hold its vertical split (`wideWorkbenchPercent`).
+ */
+const WORKFLOW_RIGHT_MODE_PERCENT = { narrow: WORKFLOW_RIGHT_DEFAULT_PERCENT, wide: 38 } as const
 /**
  * The workbench's floor on a tablet, in pixels. A percentage floor is the
  * right unit on a wide window and the wrong one on a narrow: 20% of 768px is
@@ -182,6 +198,10 @@ function CanvasInner({ store, onRequestRun }: CanvasInnerProps) {
   const rightDragStartCollapsedRef = useRef(false)
   const [leftCollapsed, setLeftCollapsed] = useState(false)
   const [rightCollapsed, setRightCollapsed] = useState(false)
+  // The preset the rail actually sits at, for the workbench header's
+  // highlight. A state of its own (not the percentage) so a divider drag only
+  // re-renders the editor when it crosses the midpoint.
+  const [rightMode, setRightMode] = useState<"narrow" | "wide">("narrow")
   const railPersistent = useWorkbenchRailPersistent()
   // Collapsed means "shrunk to the activity rail" unless the user switched the
   // persistent rail off — the same contract as the chat dock and Canvas.
@@ -198,6 +218,7 @@ function CanvasInner({ store, onRequestRun }: CanvasInnerProps) {
     const collapsed = rightPanelRef.current?.isCollapsed() ?? false
     if (!collapsed && size.asPercentage >= WORKFLOW_RIGHT_MIN_PERCENT) {
       lastExpandedRightPercentRef.current = size.asPercentage
+      setRightMode(workbenchModeForPercent(size.asPercentage, WORKFLOW_RIGHT_MODE_PERCENT))
     }
     setRightCollapsed(collapsed)
   }, [])
@@ -218,6 +239,27 @@ function CanvasInner({ store, onRequestRun }: CanvasInnerProps) {
   }, [])
   const revealRightWorkbench = useCallback(() => {
     rightPanelRef.current?.expand()
+  }, [])
+  // The workbench header's Narrow/Wide. Same contract as the chat dock: a hint
+  // that names a panel is a panel activation and moves nothing, and Focus is a
+  // takeover with no width of its own.
+  const hintRightWidth = useCallback((mode: ContextPanelMode, panelId?: string) => {
+    if (mode === "focus" || panelId) return
+    const panel = rightPanelRef.current
+    if (!panel) return
+    const groupWidthPx = rightPanelElementRef.current?.parentElement?.offsetWidth ?? 0
+    const left = leftPanelRef.current?.getSize().asPercentage ?? 0
+    const target =
+      mode === "wide"
+        ? wideWorkbenchPercent({
+            preferred: WORKFLOW_RIGHT_MODE_PERCENT.wide,
+            groupWidthPx,
+            minimumPx: CONTEXT_WORKBENCH_SPLIT_MIN_WIDTH + WORKBENCH_RAIL_WIDTH_PX,
+            max: Math.min(WORKFLOW_RIGHT_MAX_PERCENT, 100 - WORKFLOW_CENTER_MIN_PERCENT - left),
+          })
+        : WORKFLOW_RIGHT_MODE_PERCENT.narrow
+    if (panel.isCollapsed()) panel.expand()
+    panel.resize(`${target}%`)
   }, [])
 
   // One clock for every collapsing panel (`lib/ui/shell-dock-motion.ts`). The
@@ -1183,7 +1225,10 @@ function CanvasInner({ store, onRequestRun }: CanvasInnerProps) {
           <NodeSearchSidebar onAddNodeAtCenter={handleAddAtCenter} />
         </ResizablePanel>
         <ResizableHandle withHandle className={leftCollapsed ? "hidden" : undefined} />
-        <ResizablePanel defaultSize={isTablet ? "72%" : "56%"} minSize="30%">
+        <ResizablePanel
+          defaultSize={isTablet ? "72%" : "56%"}
+          minSize={`${WORKFLOW_CENTER_MIN_PERCENT}%`}
+        >
           <FlowCanvas
             store={useStore}
             perfTier={perfTier}
@@ -1264,7 +1309,7 @@ function CanvasInner({ store, onRequestRun }: CanvasInnerProps) {
           // A tablet's 20% floor is ~215px, which the workbench cannot use.
           // Pixels there, percent on desktop.
           minSize={isTablet ? `${WORKFLOW_RIGHT_MIN_PX}px` : `${WORKFLOW_RIGHT_MIN_PERCENT}%`}
-          maxSize="42%"
+          maxSize={`${WORKFLOW_RIGHT_MAX_PERCENT}%`}
           collapsible
           collapsedSize={rightCollapsedSize}
           onResize={handleRightPanelResize}
@@ -1281,6 +1326,8 @@ function CanvasInner({ store, onRequestRun }: CanvasInnerProps) {
             onCollapse={collapseRightWorkbench}
             onEnsureVisible={revealRightWorkbench}
             railOnly={rightCollapsed && railPersistent}
+            onModeWidthHint={hintRightWidth}
+            resolvedMode={rightMode}
           />
         </ResizablePanel>
       </ResizablePanelGroup>

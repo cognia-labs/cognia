@@ -2,6 +2,8 @@ import {
   PANEL_SNAP_MAGNET_PX,
   magnetAsPercent,
   snapPanelSize,
+  wideWorkbenchPercent,
+  workbenchModeForPercent,
   type PanelSnapOptions,
 } from "./panel-snap"
 
@@ -145,5 +147,42 @@ describe("snapPanelSize", () => {
 
   it("exposes a magnet radius the hosts can reuse", () => {
     expect(PANEL_SNAP_MAGNET_PX).toBeGreaterThan(0)
+  })
+})
+
+describe("wideWorkbenchPercent", () => {
+  it("widens past the preset when the group is too narrow for the split", () => {
+    // 1440px canvas: 38% is 547px, enough for 480 + the 48px rail.
+    expect(
+      wideWorkbenchPercent({ preferred: 30, groupWidthPx: 1440, minimumPx: 528, max: 42 })
+    ).toBeCloseTo((528 / 1440) * 100)
+  })
+
+  it("keeps the preset when it is already wide enough", () => {
+    expect(
+      wideWorkbenchPercent({ preferred: 40, groupWidthPx: 2560, minimumPx: 528, max: 42 })
+    ).toBe(40)
+  })
+
+  it("never takes more than the other columns leave", () => {
+    expect(
+      wideWorkbenchPercent({ preferred: 30, groupWidthPx: 900, minimumPx: 528, max: 38 })
+    ).toBe(38)
+  })
+
+  it("falls back to the preset before the group has measured", () => {
+    expect(wideWorkbenchPercent({ preferred: 36, groupWidthPx: 0, minimumPx: 528, max: 42 })).toBe(
+      36
+    )
+  })
+})
+
+describe("workbenchModeForPercent", () => {
+  it("reads past the midpoint between the presets as wide", () => {
+    const presets = { narrow: 20, wide: 38 }
+    expect(workbenchModeForPercent(20, presets)).toBe("narrow")
+    expect(workbenchModeForPercent(28.9, presets)).toBe("narrow")
+    expect(workbenchModeForPercent(29, presets)).toBe("wide")
+    expect(workbenchModeForPercent(40, presets)).toBe("wide")
   })
 })

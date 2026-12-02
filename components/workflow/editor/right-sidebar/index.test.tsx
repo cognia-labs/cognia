@@ -1,7 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-import { act, render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import { create } from "zustand"
@@ -114,6 +114,7 @@ interface FakeState {
   requestedInspectorPanel?: boolean
   clearRequestedInspectorPanel?: () => void
   requestedFieldFocus?: { nodeId: string; field: string | null; seq: number } | null
+  requestedRunsPanel?: { stepId: string; runId: string | null; seq: number } | null
 }
 
 function makeFakeStore(
@@ -580,6 +581,65 @@ describe("RightSidebar", () => {
       })
       expect(useContextWorkbenchStore.getState().layouts[scopeKey]?.activePanelId).toBe("inspector")
       expect(onEnsureVisible).toHaveBeenCalledTimes(2)
+    })
+  })
+
+  // A13: a node's Last Run click used to be swallowed by a collapsed rail and
+  // queued behind a pin, and the request was cleared before Runs could read it.
+  describe("last-run signal", () => {
+    it("opens the collapsed dock and brings Runs over a pinned panel, leaving the request for Runs", async () => {
+      const onEnsureVisible = jest.fn()
+      const store = makeFakeStore({
+        selectedNodeIds: [],
+        selectedEdgeIds: [],
+        baseWorkflow: { id: "wf_last_run", name: "Last run" },
+        requestedRunsPanel: null,
+      })
+      render(
+        <NextIntlClientProvider locale="en" messages={MESSAGES as never} timeZone="UTC">
+          <RightSidebar useStore={store} onEnsureVisible={onEnsureVisible} railOnly />
+        </NextIntlClientProvider>
+      )
+      const scopeKey = Object.keys(useContextWorkbenchStore.getState().layouts)[0]!
+      act(() => useContextWorkbenchStore.getState().setUserPinned(scopeKey, true))
+      onEnsureVisible.mockClear()
+
+      act(() => {
+        ;(store as unknown as { setState: (s: Partial<FakeState>) => void }).setState({
+          requestedRunsPanel: { stepId: "node-b", runId: "run-7", seq: 1 },
+        })
+      })
+
+      expect(onEnsureVisible).toHaveBeenCalledTimes(1)
+      expect(useContextWorkbenchStore.getState().layouts[scopeKey]?.activePanelId).toBe("runs")
+      // Runs clears the request once it has opened the run — not the sidebar.
+      expect((store.getState() as unknown as FakeState).requestedRunsPanel).toEqual({
+        stepId: "node-b",
+        runId: "run-7",
+        seq: 1,
+      })
+    })
+  })
+
+  // A15: the host owns this column's width, so the header's Narrow/Wide have
+  // to reach it, and the highlight has to follow the width it reports.
+  describe("width hints", () => {
+    it("forwards the header's Narrow/Wide to the host and shows the host's preset", () => {
+      const onModeWidthHint = jest.fn()
+      const store = makeFakeStore({
+        selectedNodeIds: [],
+        selectedEdgeIds: [],
+        baseWorkflow: { id: "wf_width", name: "Width" },
+      })
+      render(
+        <NextIntlClientProvider locale="en" messages={MESSAGES as never} timeZone="UTC">
+          <RightSidebar useStore={store} onModeWidthHint={onModeWidthHint} resolvedMode="wide" />
+        </NextIntlClientProvider>
+      )
+      const wide = screen.getAllByRole("button", { name: "Wide mode" })[0]!
+      expect(wide).toHaveAttribute("data-variant", "secondary")
+      fireEvent.click(screen.getAllByRole("button", { name: "Narrow mode" })[0]!)
+      expect(onModeWidthHint).toHaveBeenCalledWith("narrow")
     })
   })
 

@@ -22,12 +22,14 @@ jest.mock("@/components/workflow/runs/run-timeline", () => ({
     </button>
   ),
 }))
+jest.mock("sonner", () => ({ toast: { info: jest.fn(), error: jest.fn() } }))
 jest.mock("@/components/workflow/runs/run-step-detail", () => ({
   RunStepDetail: ({ stepId }: { stepId: string | null }) => (
     <div data-testid="step-detail">{stepId ?? "none"}</div>
   ),
 }))
 
+import { toast } from "sonner"
 import { RunsTab } from "./runs-tab"
 
 const messages = {
@@ -37,6 +39,7 @@ const messages = {
       backToList: "Back to runs",
       revealOnCanvas: "Reveal on canvas",
       notFound: "Run not found.",
+      stepRunNotFound: "No recorded run of this workflow reached that step.",
     },
   },
 }
@@ -132,5 +135,62 @@ describe("RunsTab", () => {
     expect(setViewport).not.toHaveBeenCalled()
     expect(setCenter).toHaveBeenCalledTimes(1)
     expect(setCenter.mock.calls[0][2].zoom).toBeCloseTo(1.2)
+  })
+
+  // A13: a node's Last Run used to reach this panel without the step — the
+  // generic list opened, and the run that produced the footer was lost.
+  describe("a request from a node's last run", () => {
+    it("opens the named run on the named step and clears only that request", async () => {
+      await getDb().workflowRuns.put(runRow())
+      await getDb().workflowRuns.put({ ...runRow(), id: "run_2", startedAt: 3000 })
+      const store = mount()
+      act(() => store.getState().requestRunsPanel({ stepId: "n_step", runId: "run_1" }))
+      expect(await screen.findByTestId("runs-tab-detail")).toBeInTheDocument()
+      expect(await screen.findByTestId("step-detail")).toHaveTextContent("n_step")
+      await waitFor(() => expect(store.getState().requestedRunsPanel).toBeNull())
+    })
+
+    it("falls back to the workflow's latest run that reached the step", async () => {
+      await getDb().workflowRuns.bulkPut([
+        runRow(),
+        { ...runRow(), id: "run_2", startedAt: 3000 },
+        { ...runRow(), id: "run_other", workflowId: "other", startedAt: 9000 },
+      ])
+      await getDb().workflowRunEvents.bulkPut([
+        { id: "e1", runId: "run_1", stepId: "n_step", type: "step_completed", ts: 1500 },
+        { id: "e2", runId: "run_2", stepId: "n_step", type: "step_completed", ts: 3500 },
+        { id: "e3", runId: "run_other", stepId: "n_step", type: "step_completed", ts: 9500 },
+      ] as never)
+      const { resolveRequestedRun } = await import("./runs-tab")
+      await expect(resolveRequestedRun("wf", { stepId: "n_step", runId: null })).resolves.toBe(
+        "run_2"
+      )
+      // A named run from another workflow is not trusted.
+      await expect(
+        resolveRequestedRun("wf", { stepId: "n_step", runId: "run_other" })
+      ).resolves.toBe("run_2")
+    })
+
+    it("says so and stays on the list when no run reached the step", async () => {
+      await getDb().workflowRuns.put(runRow())
+      const store = mount()
+      act(() => store.getState().requestRunsPanel({ stepId: "n_missing" }))
+      await waitFor(() =>
+        expect(toast.info).toHaveBeenCalledWith(
+          "No recorded run of this workflow reached that step."
+        )
+      )
+      expect(store.getState().requestedRunsPanel).toBeNull()
+      expect(screen.queryByTestId("runs-tab-detail")).not.toBeInTheDocument()
+    })
+
+    it("never clears a newer request than the one it handled", () => {
+      const store = createEditorStore(workflow())
+      store.getState().requestRunsPanel({ stepId: "a" })
+      const first = store.getState().requestedRunsPanel!.seq
+      store.getState().requestRunsPanel({ stepId: "b" })
+      store.getState().clearRequestedRunsPanel(first)
+      expect(store.getState().requestedRunsPanel).toMatchObject({ stepId: "b", runId: null })
+    })
   })
 })

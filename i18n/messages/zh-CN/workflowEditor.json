@@ -118,7 +118,8 @@
     },
     "empty": "暂无运行记录。运行工作流后将在此显示执行历史。",
     "notFound": "未找到该运行。",
-    "revealOnCanvas": "在画布中定位"
+    "revealOnCanvas": "在画布中定位",
+    "stepRunNotFound": "此工作流没有到达该步骤的运行记录。"
   },
   "settings": {
     "concurrency": {

@@ -27,9 +27,15 @@ import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { useIsMobile } from "@/hooks/ui"
 import { useCanvasLayoutShortcuts } from "@/hooks/canvas/use-canvas-layout-shortcuts"
-import { CANVAS_LAYOUT_DEFAULTS, useCanvasLayoutStore } from "@/stores/canvas/canvas-layout-store"
+import {
+  CANVAS_LAYOUT_BOUNDS,
+  CANVAS_LAYOUT_DEFAULTS,
+  CANVAS_RIGHT_MODE_PERCENT,
+  useCanvasLayoutStore,
+} from "@/stores/canvas/canvas-layout-store"
+import { CONTEXT_WORKBENCH_SPLIT_MIN_WIDTH } from "@/stores/context-workbench/context-workbench-store"
 import { mobileTransition, useReducedMotionTransition } from "@/lib/ui/motion"
-import { magnetAsPercent, snapPanelSize } from "@/lib/ui/panel-snap"
+import { magnetAsPercent, snapPanelSize, wideWorkbenchPercent } from "@/lib/ui/panel-snap"
 import { WORKBENCH_RAIL_WIDTH_PX } from "@/types/shell/workbench-rail"
 import { useEffectiveWorkbenchRailPersistent as useWorkbenchRailPersistent } from "@/components/shell/use-workbench-rail-layout"
 import { CanvasActionsProvider } from "./canvas-actions-context"
@@ -38,11 +44,11 @@ import { CanvasSidePanels } from "./canvas-side-panels"
 import { CanvasWorkspace } from "./canvas-workspace"
 
 export const CANVAS_SHELL_EDITOR_MIN_WIDTH = 480
-export const CANVAS_SHELL_LEFT_MIN = 12
-export const CANVAS_SHELL_LEFT_MAX = 32
-export const CANVAS_SHELL_CENTER_MIN = 46
-export const CANVAS_SHELL_RIGHT_MIN = 16
-export const CANVAS_SHELL_RIGHT_MAX = 28
+export const CANVAS_SHELL_LEFT_MIN = CANVAS_LAYOUT_BOUNDS.leftMin
+export const CANVAS_SHELL_LEFT_MAX = CANVAS_LAYOUT_BOUNDS.leftMax
+export const CANVAS_SHELL_CENTER_MIN = CANVAS_LAYOUT_BOUNDS.centerMin
+export const CANVAS_SHELL_RIGHT_MIN = CANVAS_LAYOUT_BOUNDS.rightMin
+export const CANVAS_SHELL_RIGHT_MAX = CANVAS_LAYOUT_BOUNDS.rightMax
 
 export function CanvasShell() {
   useCanvasLayoutShortcuts()
@@ -108,6 +114,35 @@ function CanvasDesktopShell() {
     // expand branch, where it is the width to come back to.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rightCollapsed])
+
+  // The workbench header's Narrow/Wide buttons (`CanvasSidePanels` hands them
+  // to the store). Applied here because only the shell knows the group's
+  // pixels: Wide must be wide enough for the workbench's vertical split, which
+  // is a pixel threshold, and may only take what the other columns' floors
+  // leave.
+  const rightModeRequest = useCanvasLayoutStore((s) => s.rightModeRequest)
+  const appliedRightModeSeqRef = useRef(rightModeRequest?.seq ?? 0)
+  useEffect(() => {
+    if (!rightModeRequest || rightModeRequest.seq === appliedRightModeSeqRef.current) return
+    appliedRightModeSeqRef.current = rightModeRequest.seq
+    const groupWidthPx = rightPanelElementRef.current?.parentElement?.offsetWidth ?? 0
+    const left = useCanvasLayoutStore.getState().leftSize
+    const room = 100 - CANVAS_SHELL_CENTER_MIN - (leftCollapsed ? 0 : left)
+    const target =
+      rightModeRequest.mode === "wide"
+        ? wideWorkbenchPercent({
+            preferred: CANVAS_RIGHT_MODE_PERCENT.wide,
+            groupWidthPx,
+            minimumPx: CONTEXT_WORKBENCH_SPLIT_MIN_WIDTH + WORKBENCH_RAIL_WIDTH_PX,
+            max: Math.min(CANVAS_SHELL_RIGHT_MAX, room),
+          })
+        : CANVAS_RIGHT_MODE_PERCENT.narrow
+    setSizes([left, Math.max(CANVAS_SHELL_CENTER_MIN, 100 - left - target), target])
+    rightPanelRef.current?.resize(`${target}%`)
+    // Reads the latest left width from the store at request time; only a new
+    // request may move the column.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rightModeRequest])
 
   /** Release-snap for the right rail — see `lib/ui/panel-snap.ts`. */
   const handleRightResizeRelease = () => {

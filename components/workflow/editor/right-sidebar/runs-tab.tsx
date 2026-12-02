@@ -10,16 +10,17 @@
  * for free from the Dexie `useLiveQuery` subscriptions.
  */
 
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 import { useTranslations } from "next-intl"
+import { toast } from "sonner"
 import type { ReactFlowInstance } from "@xyflow/react"
 import { ArrowLeftIcon, CrosshairIcon, PlayCircleIcon } from "lucide-react"
 import { getDb } from "@/lib/db/schema"
 import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Skeleton } from "@/components/ui/skeleton"
-import type { EditorStore } from "@/lib/workflow/editor/store"
+import type { EditorStore, RunsPanelRequest } from "@/lib/workflow/editor/store"
 import type { WorkflowRunEventRow } from "@/types/workflow/visual"
 import { RunStatusPill } from "@/components/workflow/runs/run-status-pill"
 import { RunTimeline } from "@/components/workflow/runs/run-timeline"
@@ -33,19 +34,87 @@ export interface RunsTabProps {
   reactFlowInstance?: ReactFlowInstance | null
 }
 
+/**
+ * The run a Runs-panel request opens: the one it names, else this workflow's
+ * most recent run that reached the step. Null when no recorded run did.
+ */
+export async function resolveRequestedRun(
+  workflowId: string,
+  request: Pick<RunsPanelRequest, "stepId" | "runId">
+): Promise<string | null> {
+  const db = getDb()
+  if (request.runId) {
+    const run = await db.workflowRuns.get(request.runId)
+    if (run?.workflowId === workflowId) return run.id
+  }
+  const events = await db.workflowRunEvents.where("stepId").equals(request.stepId).toArray()
+  const latestByRun = new Map<string, number>()
+  for (const event of events) {
+    latestByRun.set(event.runId, Math.max(latestByRun.get(event.runId) ?? 0, event.ts))
+  }
+  const runs = await db.workflowRuns.bulkGet([...latestByRun.keys()])
+  let best: { id: string; ts: number } | null = null
+  for (const run of runs) {
+    if (!run || run.workflowId !== workflowId) continue
+    const ts = latestByRun.get(run.id) ?? 0
+    if (!best || ts > best.ts) best = { id: run.id, ts }
+  }
+  return best?.id ?? null
+}
+
+interface OpenRun {
+  runId: string
+  /** The step to select on arrival; null lets the detail view pick one. */
+  stepId: string | null
+  /** Remounts the detail view per opening, so a new request re-selects. */
+  key: string
+}
+
 export function RunsTab({ useStore, workflowId, reactFlowInstance }: RunsTabProps) {
-  const [selectedRunId, setSelectedRunId] = useState<string | null>(null)
-  if (selectedRunId) {
+  const t = useTranslations("workflowEditor.runs")
+  const [open, setOpen] = useState<OpenRun | null>(null)
+  const request = useStore((state) => state.requestedRunsPanel ?? null)
+
+  // A node's "last run" click names a run and a step: open that run on that
+  // step, then clear the request — only this one, so a newer click survives.
+  useEffect(() => {
+    if (!request) return
+    let cancelled = false
+    void resolveRequestedRun(workflowId, request)
+      .catch(() => null)
+      .then((runId) => {
+        if (cancelled) return
+        useStore.getState().clearRequestedRunsPanel(request.seq)
+        if (runId) {
+          setOpen({ runId, stepId: request.stepId, key: `request-${request.seq}` })
+        } else {
+          setOpen(null)
+          toast.info(t("stepRunNotFound"))
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [request, t, useStore, workflowId])
+
+  if (open) {
     return (
       <RunDetailRail
-        runId={selectedRunId}
-        onBack={() => setSelectedRunId(null)}
+        key={open.key}
+        runId={open.runId}
+        initialStepId={open.stepId}
+        onBack={() => setOpen(null)}
         useStore={useStore}
         reactFlowInstance={reactFlowInstance}
       />
     )
   }
-  return <RunListRail workflowId={workflowId} onSelectRun={setSelectedRunId} />
+  return (
+    <RunListRail
+      workflowId={workflowId}
+      onSelectRun={(runId) => setOpen({ runId, stepId: null, key: `list-${runId}` })}
+    />
+  )
 }
 
 function RunListRail({
@@ -122,11 +191,14 @@ function RunListRail({
 
 function RunDetailRail({
   runId,
+  initialStepId,
   onBack,
   useStore,
   reactFlowInstance,
 }: {
   runId: string
+  /** A step the caller asked for; selected instead of the automatic pick. */
+  initialStepId: string | null
   onBack: () => void
   useStore: EditorStore
   reactFlowInstance?: ReactFlowInstance | null
@@ -142,8 +214,8 @@ function RunDetailRail({
     [runId]
   )
 
-  const [selectedStepId, setSelectedStepId] = useState<string | null>(null)
-  const [didAutoPick, setDidAutoPick] = useState(false)
+  const [selectedStepId, setSelectedStepId] = useState<string | null>(initialStepId)
+  const [didAutoPick, setDidAutoPick] = useState(initialStepId !== null)
   if (!didAutoPick && !selectedStepId && run && events) {
     if (run.status === "failed" && run.error?.nodeId) {
       setDidAutoPick(true)

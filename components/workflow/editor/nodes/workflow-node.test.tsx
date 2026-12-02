@@ -305,6 +305,30 @@ describe("WorkflowNodeComponent", () => {
     expect(store.getState().requestedRunFromStepId).toBe("n_a")
   })
 
+  // A13: the footer used to send only the step, so Runs could not open the run
+  // the footer was describing.
+  it("Last Run asks Runs for the step and the run its footer came from", () => {
+    const { store } = withStore()
+    const ids = store.getState().nodes.map((n) => n.id)
+    renderNode({
+      store,
+      id: ids[0] ?? "n_a",
+      lastRun: {
+        status: "succeeded",
+        runId: "run_7",
+        startedAt: 1,
+        finishedAt: 2,
+        durationMs: 1,
+        attempt: 1,
+      },
+    })
+    fireEvent.click(screen.getByTestId("wf-node-last-run-footer"))
+    expect(store.getState().requestedRunsPanel).toMatchObject({
+      stepId: ids[0] ?? "n_a",
+      runId: "run_7",
+    })
+  })
+
   it("toolbar More populates requestedContextMenu with the button anchor", () => {
     const { store } = withStore()
     renderNode({ store, id: "n_a" })

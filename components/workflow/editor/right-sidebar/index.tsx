@@ -57,6 +57,7 @@ import {
 import { useContextWorkbenchStore } from "@/stores/context-workbench/context-workbench-store"
 import type {
   ContextPanelDefinition,
+  ContextPanelMode,
   ContextResource,
   ContextWorkbenchPlacement,
 } from "@/types/context-workbench"
@@ -100,6 +101,14 @@ interface RightSidebarProps {
   onEnsureVisible?: () => void
   /** The container has shrunk to the activity rail; drop the panel body. */
   railOnly?: boolean
+  /**
+   * The workbench header's Narrow/Wide, for the host that owns this column's
+   * width (see `ContextWorkbench`'s `onModeWidthHint`). Without it the buttons
+   * lit up and the column stayed where it was.
+   */
+  onModeWidthHint?: (mode: ContextPanelMode, panelId?: string) => void
+  /** Which preset the host's column actually sits at, for the buttons' highlight. */
+  resolvedMode?: ContextPanelMode
   placement?: ContextWorkbenchPlacement
   /**
    * Render as the shared phone drawer instead of an in-flow column. The three
@@ -261,6 +270,8 @@ function WorkflowContextWorkbench({
   onCollapse,
   onEnsureVisible,
   railOnly,
+  onModeWidthHint,
+  resolvedMode,
   placement,
   drawer,
 }: RightSidebarProps) {
@@ -275,7 +286,7 @@ function WorkflowContextWorkbench({
     warningCount,
     requestedProblemsPanel,
     requestedInspectorPanel,
-    requestedRunsPanelStepId,
+    requestedRunsPanelSeq,
     requestedCopilotPrompt,
     requestedTemplateId,
     requestedFieldFocusSeq,
@@ -290,7 +301,7 @@ function WorkflowContextWorkbench({
       warningCount: state.diagnostics?.warningCount ?? 0,
       requestedProblemsPanel: state.requestedProblemsPanel ?? false,
       requestedInspectorPanel: state.requestedInspectorPanel ?? false,
-      requestedRunsPanelStepId: state.requestedRunsPanelStepId ?? null,
+      requestedRunsPanelSeq: state.requestedRunsPanel?.seq ?? null,
       requestedCopilotPrompt: state.requestedCopilotPrompt ?? null,
       requestedTemplateId: state.requestedTemplateId ?? null,
       requestedFieldFocusSeq: state.requestedFieldFocus?.seq ?? null,
@@ -339,11 +350,15 @@ function WorkflowContextWorkbench({
 
   // The canvas node's last-run footer asks for this: the node now shows the
   // step's tokens and cost, so the obvious next question is what that run did.
+  // A click is an explicit gesture, like jump-to-field above: it opens a
+  // collapsed dock and brings Runs forward over a pinned panel. The request
+  // stays in the store — the Runs panel opens the run it names and clears it,
+  // which it can only do once this reveal has mounted it.
   useEffect(() => {
-    if (!requestedRunsPanelStepId) return
-    smartReveal(scopeKey, "runs", "wide")
-    useStore.getState().clearRequestedRunsPanel()
-  }, [requestedRunsPanelStepId, scopeKey, smartReveal, useStore])
+    if (requestedRunsPanelSeq === null) return
+    onEnsureVisible?.()
+    navigatePanel(scopeKey, "runs", "wide")
+  }, [requestedRunsPanelSeq, navigatePanel, onEnsureVisible, scopeKey])
 
   // Reveal only. The AI panel is lazily mounted, so IT clears the prompt once
   // it exists — clearing here would drop the prompt before anything read it.
@@ -537,6 +552,8 @@ function WorkflowContextWorkbench({
           onEnsureVisible={onEnsureVisible}
           railOnly={railOnly}
           manageOwnWidth={false}
+          onModeWidthHint={onModeWidthHint}
+          resolvedMode={resolvedMode}
           className={cn("w-full", className)}
         />
       )}

@@ -42,7 +42,17 @@ import {
   InfoIcon,
 } from "lucide-react"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
-import { useCanvasLayoutStore } from "@/stores/canvas/canvas-layout-store"
+import {
+  CANVAS_RIGHT_MODE_PERCENT,
+  useCanvasLayoutStore,
+} from "@/stores/canvas/canvas-layout-store"
+import { workbenchModeForPercent } from "@/lib/ui/panel-snap"
+import {
+  usePanelInput,
+  usePanelInputs,
+  type PanelInputs,
+} from "@/hooks/context-workbench/use-panel-inputs"
+import type { CanvasDocument } from "@/types"
 import { STAGGER_CHILD, STAGGER_CONTAINER } from "@/lib/ui/motion"
 import { SuggestionsPanel } from "./suggestions-panel"
 import { VersionHistoryPanel } from "./version-history-panel"
@@ -54,7 +64,11 @@ import { useCanvasCollaborationEnabled } from "@/hooks/canvas/use-canvas-collabo
 import { PluginExtensionSlot } from "@/components/plugins/plugin-extension-slot"
 import { ContextWorkbench } from "@/components/context-workbench/context-workbench"
 import { useContextWorkbenchStore } from "@/stores/context-workbench/context-workbench-store"
-import type { ContextPanelDefinition, ContextResource } from "@/types/context-workbench"
+import type {
+  ContextPanelDefinition,
+  ContextPanelMode,
+  ContextResource,
+} from "@/types/context-workbench"
 import { ResourceWorkbenchChatPanel } from "@/components/context-workbench/resource-workbench-chat-panel"
 import { CanvasAiPanel } from "./canvas-ai-panel"
 import { CanvasReviewView } from "./canvas-review-view"
@@ -83,8 +97,185 @@ export function CanvasSidePanels({ mobile = false, railOnly = false }: CanvasSid
   return <CanvasContextWorkbench mobile={mobile} railOnly={railOnly} />
 }
 
-function CanvasContextWorkbench({ mobile, railOnly }: { mobile: boolean; railOnly: boolean }) {
+/**
+ * The facts the panel bodies read, held in one store whose identity never
+ * changes (`usePanelInputs`). The renderers are created once and read their
+ * slice from here, so a selection change, a save or a version bump re-renders
+ * a panel instead of remounting it — a remount threw away state like an
+ * unsent comment draft. A panel that must start over for a different document
+ * keys its body by the document id.
+ */
+interface CanvasPanelInputs {
+  activeId: string | null
+  document: CanvasDocument | undefined
+  textSelection: { start: number; end: number } | undefined
+  canvasAnchors: ReturnType<typeof useCanvasCommentAnchors>
+}
+
+type CanvasInputs = { inputs: PanelInputs<CanvasPanelInputs> }
+
+function CanvasAiActionsRenderer({ inputs }: CanvasInputs) {
+  const activeId = usePanelInput(inputs, (input) => input.activeId)
+  return activeId ? <CanvasAiPanel key={activeId} documentId={activeId} /> : null
+}
+
+function CanvasResourceChatRenderer({ inputs }: CanvasInputs) {
+  // Read at call time so the chat always quotes the newest buffer without the
+  // panel depending on (and re-rendering for) every keystroke.
+  const getResourceContext = useCallback(() => inputs.getState().document?.content ?? "", [inputs])
+  return <ResourceWorkbenchChatPanel getResourceContext={getResourceContext} />
+}
+
+function CanvasSuggestionsRenderer({ inputs }: CanvasInputs) {
+  const activeId = usePanelInput(inputs, (input) => input.activeId)
+  return activeId ? <SuggestionsHost key={activeId} documentId={activeId} /> : null
+}
+
+function CanvasCommentsRenderer({ inputs }: CanvasInputs) {
+  const activeId = usePanelInput(inputs, (input) => input.activeId)
+  const document = usePanelInput(inputs, (input) => input.document)
+  const textSelection = usePanelInput(inputs, (input) => input.textSelection)
+  const canvasAnchors = usePanelInput(inputs, (input) => input.canvasAnchors)
+  if (!activeId || !document) return null
+  const revision = document.currentVersionId ?? document.updatedAt.toISOString()
+  return (
+    <ContextCommentsPanel
+      // A different document starts a fresh draft; a new selection or a save on
+      // the same one must not.
+      key={activeId}
+      resource={{
+        kind: "canvas-document",
+        id: activeId,
+        projectId: document.projectId,
+      }}
+      revision={revision}
+      anchor={
+        textSelection
+          ? {
+              kind: "text-range",
+              start: textSelection.start,
+              end: textSelection.end,
+              revision,
+              // Present only when a shared document is open. A comment written
+              // with one follows the text it was about instead of being greyed
+              // out by the next edit anywhere above it.
+              crdt: canvasAnchors.encode(textSelection.start, textSelection.end),
+            }
+          : undefined
+      }
+      resolveAnchor={canvasAnchors.resolve}
+    />
+  )
+}
+
+function CanvasCollaborationRenderer({ inputs }: CanvasInputs) {
+  const activeId = usePanelInput(inputs, (input) => input.activeId)
+  return activeId ? <CollaborationHost key={activeId} documentId={activeId} /> : null
+}
+
+function CanvasPropertiesRenderer({ inputs }: CanvasInputs) {
   const tWorkbench = useTranslations("contextWorkbench")
+  const activeId = usePanelInput(inputs, (input) => input.activeId)
+  const document = usePanelInput(inputs, (input) => input.document)
+  if (!document) return null
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="flex items-center border-b p-2">
+        <CanvasLanguageSelect documentId={activeId} />
+      </div>
+      {document.type === "text" ? (
+        <div className="border-b p-2">
+          <DocumentFormatToolbar
+            onAction={(action) =>
+              window.dispatchEvent(
+                new CustomEvent<{ action: FormatAction }>("canvas-format", {
+                  detail: { action },
+                })
+              )
+            }
+            className="border-0 bg-transparent p-0 justify-start"
+          />
+        </div>
+      ) : null}
+      <ContextMetadataPanel
+        title={tWorkbench("metadata.canvasTitle")}
+        fields={[
+          { label: tWorkbench("metadata.language"), value: document.language },
+          { label: tWorkbench("metadata.documentType"), value: document.type },
+          {
+            label: tWorkbench("metadata.saveState"),
+            value: document.editorContext?.saveState ?? tWorkbench("metadata.unknown"),
+          },
+          {
+            label: tWorkbench("metadata.revision"),
+            value: document.currentVersionId ?? tWorkbench("metadata.unknown"),
+          },
+          {
+            label: tWorkbench("metadata.updatedAt"),
+            value: document.updatedAt.toLocaleString(),
+          },
+        ]}
+      />
+    </div>
+  )
+}
+
+function CanvasOutlineRenderer({ inputs }: CanvasInputs) {
+  const activeId = usePanelInput(inputs, (input) => input.activeId)
+  return activeId ? <CanvasOutlinePanel key={activeId} documentId={activeId} /> : null
+}
+
+function CanvasProposalReviewRenderer({ inputs }: CanvasInputs) {
+  const activeId = usePanelInput(inputs, (input) => input.activeId)
+  return activeId ? (
+    <CanvasReviewView key={activeId} documentId={activeId} panelMode="desktop" />
+  ) : null
+}
+
+function CanvasHistoryRenderer({ inputs }: CanvasInputs) {
+  const activeId = usePanelInput(inputs, (input) => input.activeId)
+  return activeId ? <HistoryHost key={activeId} documentId={activeId} /> : null
+}
+
+function CanvasPreviewRenderer({ inputs }: CanvasInputs) {
+  const activeId = usePanelInput(inputs, (input) => input.activeId)
+  return activeId ? (
+    <div key={activeId} className="flex h-full min-h-0 flex-col">
+      <div className="flex h-10 shrink-0 items-center justify-end border-b px-2">
+        <CanvasExportMenu documentId={activeId} />
+      </div>
+      <CanvasPreviewPane documentId={activeId} className="min-h-0 flex-1" />
+    </div>
+  ) : null
+}
+
+function CanvasExecutionRenderer({ inputs }: CanvasInputs) {
+  const activeId = usePanelInput(inputs, (input) => input.activeId)
+  return activeId ? <ExecutionHost key={activeId} documentId={activeId} /> : null
+}
+
+/**
+ * The workbench header's Narrow/Wide buttons, handed to the shell (which owns
+ * the column's pixels), and the preset the column is actually at, for their
+ * highlight. Same contract as the chat dock: a hint that names a panel is a
+ * panel activation and moves nothing — only the buttons resize.
+ */
+function useCanvasWidthHint() {
+  const requestRightMode = useCanvasLayoutStore((state) => state.requestRightMode)
+  const onModeWidthHint = useCallback(
+    (mode: ContextPanelMode, panelId?: string) => {
+      if (mode === "focus" || panelId) return
+      requestRightMode(mode)
+    },
+    [requestRightMode]
+  )
+  const resolvedMode = useCanvasLayoutStore((state) =>
+    workbenchModeForPercent(state.rightSize, CANVAS_RIGHT_MODE_PERCENT)
+  )
+  return { onModeWidthHint, resolvedMode }
+}
+
+function CanvasContextWorkbench({ mobile, railOnly }: { mobile: boolean; railOnly: boolean }) {
   const tPanels = useTranslations("canvas.panels")
   const workbenchInstanceId = useContextWorkbenchInstanceId("canvas")
   const activeId = useArtifactStore((state) => state.activeCanvasId)
@@ -143,6 +334,33 @@ function CanvasContextWorkbench({ mobile, railOnly }: { mobile: boolean; railOnl
     }
   }, [pendingReview, scopeKey, smartReveal])
 
+  const inputs = usePanelInputs<CanvasPanelInputs>({
+    activeId: activeId ?? null,
+    document,
+    textSelection,
+    canvasAnchors,
+  })
+  // Created once: a renderer is a component type, so rebuilding these on every
+  // selection or save remounted every panel (ADR-0083's retained panels lost
+  // their state, the Comments draft among them).
+  const renderers = useMemo(
+    () => ({
+      aiActions: () => <CanvasAiActionsRenderer inputs={inputs} />,
+      resourceChat: () => <CanvasResourceChatRenderer inputs={inputs} />,
+      suggestions: () => <CanvasSuggestionsRenderer inputs={inputs} />,
+      comments: () => <CanvasCommentsRenderer inputs={inputs} />,
+      collaboration: () => <CanvasCollaborationRenderer inputs={inputs} />,
+      properties: () => <CanvasPropertiesRenderer inputs={inputs} />,
+      outline: () => <CanvasOutlineRenderer inputs={inputs} />,
+      proposalReview: () => <CanvasProposalReviewRenderer inputs={inputs} />,
+      history: () => <CanvasHistoryRenderer inputs={inputs} />,
+      preview: () => <CanvasPreviewRenderer inputs={inputs} />,
+      execution: () => <CanvasExecutionRenderer inputs={inputs} />,
+    }),
+    [inputs]
+  )
+  const widthHint = useCanvasWidthHint()
+
   const panels = useMemo<ContextPanelDefinition[]>(
     () => [
       {
@@ -153,7 +371,7 @@ function CanvasContextWorkbench({ mobile, railOnly }: { mobile: boolean; railOnl
         order: 1,
         appliesTo: (resource) => resource.kind === "canvas-document",
         retention: "stateful",
-        renderer: () => (activeId ? <CanvasAiPanel documentId={activeId} /> : null),
+        renderer: renderers.aiActions,
       },
       {
         id: "resource-chat",
@@ -164,9 +382,7 @@ function CanvasContextWorkbench({ mobile, railOnly }: { mobile: boolean; railOnl
         appliesTo: (resource) => resource.kind === "canvas-document",
         retention: "stateful",
         requiresChatScope: true,
-        renderer: () => (
-          <ResourceWorkbenchChatPanel getResourceContext={() => document?.content ?? ""} />
-        ),
+        renderer: renderers.resourceChat,
       },
       {
         id: "suggestions",
@@ -179,7 +395,7 @@ function CanvasContextWorkbench({ mobile, railOnly }: { mobile: boolean; railOnl
         getBadge: () =>
           (document?.aiSuggestions ?? []).filter((suggestion) => suggestion.status === "pending")
             .length,
-        renderer: () => (activeId ? <SuggestionsHost documentId={activeId} /> : null),
+        renderer: renderers.suggestions,
       },
       {
         id: "comments",
@@ -190,32 +406,7 @@ function CanvasContextWorkbench({ mobile, railOnly }: { mobile: boolean; railOnl
         appliesTo: (resource) => resource.kind === "canvas-document",
         retention: "stateful",
         getBadge: () => unresolvedCommentCount,
-        renderer: () =>
-          activeId && document ? (
-            <ContextCommentsPanel
-              resource={{
-                kind: "canvas-document",
-                id: activeId,
-                projectId: document.projectId,
-              }}
-              revision={document.currentVersionId ?? document.updatedAt.toISOString()}
-              anchor={
-                textSelection
-                  ? {
-                      kind: "text-range",
-                      start: textSelection.start,
-                      end: textSelection.end,
-                      revision: document.currentVersionId ?? document.updatedAt.toISOString(),
-                      // Present only when a shared document is open. A comment
-                      // written with one follows the text it was about instead
-                      // of being greyed out by the next edit anywhere above it.
-                      crdt: canvasAnchors.encode(textSelection.start, textSelection.end),
-                    }
-                  : undefined
-              }
-              resolveAnchor={canvasAnchors.resolve}
-            />
-          ) : null,
+        renderer: renderers.comments,
       },
       {
         id: "collaboration",
@@ -225,7 +416,7 @@ function CanvasContextWorkbench({ mobile, railOnly }: { mobile: boolean; railOnl
         order: 30,
         appliesTo: (resource) => resource.kind === "canvas-document",
         retention: "stateful",
-        renderer: () => (activeId ? <CollaborationHost documentId={activeId} /> : null),
+        renderer: renderers.collaboration,
       },
       {
         id: "properties",
@@ -235,47 +426,7 @@ function CanvasContextWorkbench({ mobile, railOnly }: { mobile: boolean; railOnl
         order: 35,
         appliesTo: (resource) => resource.kind === "canvas-document",
         retention: "stateful",
-        renderer: () =>
-          document ? (
-            <div className="flex h-full min-h-0 flex-col">
-              <div className="flex items-center border-b p-2">
-                <CanvasLanguageSelect documentId={activeId} />
-              </div>
-              {document.type === "text" ? (
-                <div className="border-b p-2">
-                  <DocumentFormatToolbar
-                    onAction={(action) =>
-                      window.dispatchEvent(
-                        new CustomEvent<{ action: FormatAction }>("canvas-format", {
-                          detail: { action },
-                        })
-                      )
-                    }
-                    className="border-0 bg-transparent p-0 justify-start"
-                  />
-                </div>
-              ) : null}
-              <ContextMetadataPanel
-                title={tWorkbench("metadata.canvasTitle")}
-                fields={[
-                  { label: tWorkbench("metadata.language"), value: document.language },
-                  { label: tWorkbench("metadata.documentType"), value: document.type },
-                  {
-                    label: tWorkbench("metadata.saveState"),
-                    value: document.editorContext?.saveState ?? tWorkbench("metadata.unknown"),
-                  },
-                  {
-                    label: tWorkbench("metadata.revision"),
-                    value: document.currentVersionId ?? tWorkbench("metadata.unknown"),
-                  },
-                  {
-                    label: tWorkbench("metadata.updatedAt"),
-                    value: document.updatedAt.toLocaleString(),
-                  },
-                ]}
-              />
-            </div>
-          ) : null,
+        renderer: renderers.properties,
       },
       {
         id: "outline",
@@ -286,7 +437,7 @@ function CanvasContextWorkbench({ mobile, railOnly }: { mobile: boolean; railOnl
         appliesTo: (resource) => resource.kind === "canvas-document",
         retention: "stateful",
         getBadge: () => countCanvasSymbols(parseCanvasSymbols(document)),
-        renderer: () => (activeId ? <CanvasOutlinePanel documentId={activeId} /> : null),
+        renderer: renderers.outline,
       },
       {
         id: "proposal-review",
@@ -298,8 +449,7 @@ function CanvasContextWorkbench({ mobile, railOnly }: { mobile: boolean; railOnl
         retention: "stateful",
         preferredMode: "wide",
         getBadge: () => (pendingReview ? 1 : 0),
-        renderer: () =>
-          activeId ? <CanvasReviewView documentId={activeId} panelMode="desktop" /> : null,
+        renderer: renderers.proposalReview,
       },
       {
         id: "history",
@@ -311,7 +461,7 @@ function CanvasContextWorkbench({ mobile, railOnly }: { mobile: boolean; railOnl
         retention: "stateful",
         preferredMode: "wide",
         getBadge: () => (activeId ? getCanvasVersions(activeId).length : 0),
-        renderer: () => (activeId ? <HistoryHost documentId={activeId} /> : null),
+        renderer: renderers.history,
       },
       {
         id: "preview",
@@ -322,15 +472,7 @@ function CanvasContextWorkbench({ mobile, railOnly }: { mobile: boolean; railOnl
         appliesTo: (resource) => resource.kind === "canvas-document",
         retention: "stateful",
         preferredMode: "wide",
-        renderer: () =>
-          activeId ? (
-            <div className="flex h-full min-h-0 flex-col">
-              <div className="flex h-10 shrink-0 items-center justify-end border-b px-2">
-                <CanvasExportMenu documentId={activeId} />
-              </div>
-              <CanvasPreviewPane documentId={activeId} className="min-h-0 flex-1" />
-            </div>
-          ) : null,
+        renderer: renderers.preview,
       },
       {
         id: "execution",
@@ -341,19 +483,10 @@ function CanvasContextWorkbench({ mobile, railOnly }: { mobile: boolean; railOnl
         appliesTo: (resource) => resource.kind === "canvas-document",
         retention: "stateful",
         preferredMode: "wide",
-        renderer: () => (activeId ? <ExecutionHost documentId={activeId} /> : null),
+        renderer: renderers.execution,
       },
     ],
-    [
-      activeId,
-      document,
-      getCanvasVersions,
-      pendingReview,
-      tWorkbench,
-      textSelection,
-      unresolvedCommentCount,
-      canvasAnchors,
-    ]
+    [activeId, document, getCanvasVersions, pendingReview, renderers, unresolvedCommentCount]
   )
 
   // No document to describe, so there is no resource to build a workbench
@@ -400,6 +533,11 @@ function CanvasContextWorkbench({ mobile, railOnly }: { mobile: boolean; railOnl
         onResetLayout={resetCanvasLayout}
         placement={mobile ? "mobile-sheet" : "adjacent-editor"}
         manageOwnWidth={false}
+        // The column's width is the shell's, so the header's Narrow/Wide go to
+        // it; the Sheet on a phone has no width to change.
+        {...(mobile
+          ? {}
+          : { onModeWidthHint: widthHint.onModeWidthHint, resolvedMode: widthHint.resolvedMode })}
         className="w-full flex-1"
       />
     </div>

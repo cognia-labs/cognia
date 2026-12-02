@@ -228,4 +228,70 @@ describe("CanvasSidePanels", () => {
     window.removeEventListener("canvas-action", actionListener)
     window.removeEventListener("canvas-format", formatListener)
   })
+
+  // A15: the header's Narrow/Wide reached no one, and the highlight claimed a
+  // width the column never took.
+  it("hands the header's Narrow/Wide to the shell and reads the real width back", async () => {
+    seedDocument("doc-1")
+    const user = userEvent.setup()
+    renderWithProviders(<CanvasSidePanels />)
+
+    await user.click(screen.getByRole("button", { name: "Wide mode" }))
+    expect(useCanvasLayoutStore.getState().rightModeRequest).toMatchObject({ mode: "wide" })
+
+    // The highlight follows the column's width, not the button last pressed.
+    expect(screen.getByRole("button", { name: "Narrow mode" })).toHaveAttribute(
+      "data-variant",
+      "secondary"
+    )
+    act(() => useCanvasLayoutStore.setState({ rightSize: 38 }))
+    expect(screen.getByRole("button", { name: "Wide mode" })).toHaveAttribute(
+      "data-variant",
+      "secondary"
+    )
+
+    await user.click(screen.getByRole("button", { name: "Narrow mode" }))
+    expect(useCanvasLayoutStore.getState().rightModeRequest).toMatchObject({ mode: "narrow" })
+  })
+
+  it("does not resize the column when a wide panel is opened", async () => {
+    seedDocument("doc-1")
+    const user = userEvent.setup()
+    renderWithProviders(<CanvasSidePanels />)
+    await openPanel(user, /^Preview$/i)
+    expect(useCanvasLayoutStore.getState().rightModeRequest).toBeNull()
+  })
+
+  // A03 sibling: every renderer was a fresh closure over the selection, so a
+  // new selection on the same document remounted the panel and dropped the
+  // unsent comment.
+  it("keeps an unsent comment when the selection on the same document changes", async () => {
+    seedDocument("doc-1")
+    const documentId = useArtifactStore.getState().activeCanvasId!
+    const user = userEvent.setup()
+    renderWithProviders(<CanvasSidePanels />)
+
+    await openPanel(user, /^Comments$/i)
+    const draft = screen.getByRole("textbox")
+    await user.type(draft, "Unsent review")
+
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent("canvas-context-selection", {
+          detail: { documentId, start: 0, end: 4 },
+        })
+      )
+    })
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent("canvas-context-selection", {
+          detail: { documentId, start: 6, end: 11 },
+        })
+      )
+    })
+
+    const after = screen.getByRole("textbox")
+    expect(after).toBe(draft)
+    expect(after).toHaveValue("Unsent review")
+  })
 })

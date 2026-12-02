@@ -100,3 +100,53 @@ export function snapPanelSize(value: number, options: PanelSnapOptions): PanelSn
   const preset = magnet > 0 ? nearestPreset(value, presets, magnet) : null
   return { kind: "size", size: preset ?? value }
 }
+
+export interface WideWorkbenchWidthOptions {
+  /** The host's shipped "wide" width, in percent of the group. */
+  preferred: number
+  /** The group the column sits in, in pixels; 0 when it has not measured yet. */
+  groupWidthPx: number
+  /**
+   * The column width the workbench needs to be worth calling wide — in
+   * practice the vertical split's threshold plus the activity rail — so
+   * choosing Wide is what lets the workbench offer two panes.
+   */
+  minimumPx: number
+  /** The most the host's other columns leave, after their own minimums. */
+  max: number
+}
+
+/**
+ * Where a ResizablePanelGroup host puts its workbench column for the header's
+ * Wide button, in percent of the group.
+ *
+ * The shipped preset alone was not enough: a percentage is a different width
+ * on every window, and on a 1440px canvas the old cap left the workbench under
+ * the 480px a split needs, so Wide changed nothing a user could use. This takes
+ * the wider of the preset and `minimumPx`, then caps it at what the other
+ * columns leave — a group too narrow for both gets as wide as it can, and the
+ * workbench keeps projecting a single pane there.
+ */
+export function wideWorkbenchPercent({
+  preferred,
+  groupWidthPx,
+  minimumPx,
+  max,
+}: WideWorkbenchWidthOptions): number {
+  const needed =
+    Number.isFinite(groupWidthPx) && groupWidthPx > 0 ? (minimumPx / groupWidthPx) * 100 : 0
+  return Math.min(max, Math.max(preferred, needed))
+}
+
+/**
+ * Which preset a column is sitting at, for the workbench header's narrow/wide
+ * highlight: anything past the midpoint between the two presets reads as wide.
+ * Derived from the real width, so a divider drag updates it for free and the
+ * highlight cannot claim a width the host never took.
+ */
+export function workbenchModeForPercent(
+  percent: number,
+  presets: { narrow: number; wide: number }
+): "narrow" | "wide" {
+  return percent >= (presets.narrow + presets.wide) / 2 ? "wide" : "narrow"
+}

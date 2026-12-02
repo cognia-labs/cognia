@@ -112,6 +112,19 @@ export interface ConnectionState {
  * (or any other jump-to-error gesture) and consumed by the Inspector once the
  * field has mounted and been focused.
  */
+/** Which run, and which step in it, the Runs panel should open on. */
+export interface RunsPanelRequest {
+  /** The step whose run is asked for; the detail view selects it. */
+  stepId: string
+  /**
+   * The run the step's last-run summary came from. Null when the caller does
+   * not know it; the panel then opens this workflow's latest run of the step.
+   */
+  runId: string | null
+  /** Distinguishes two clicks on the same step; see `clearRequestedRunsPanel`. */
+  seq: number
+}
+
 export interface FieldFocusRequest {
   /** Node whose inspector form holds the field. */
   nodeId: string
@@ -354,14 +367,17 @@ export interface EditorState extends EditorStateSnapshot {
   requestInspectorPanel: () => void
   clearRequestedInspectorPanel: () => void
   /**
-   * Signal → right sidebar to reveal the Runs tab, focused on one step. Set by
-   * the canvas node's last-run footer: the node now shows the step's tokens and
-   * cost, and the obvious next question is what that run actually did. Carries
-   * the step id so the panel can scroll to it rather than opening at the top.
+   * Signal → right sidebar to reveal the Runs tab on one run, focused on one
+   * step. Set by the canvas node's last-run footer: the node shows the step's
+   * tokens and cost, and the obvious next question is what that run actually
+   * did. A click is an explicit gesture, so the sidebar opens a collapsed dock
+   * and reveals Runs over a pinned panel; the Runs panel clears the request once
+   * it has opened that run. `clearRequestedRunsPanel(seq)` only clears the
+   * request it was handed, so a newer click is never swallowed.
    */
-  requestedRunsPanelStepId: string | null
-  requestRunsPanel: (stepId: string) => void
-  clearRequestedRunsPanel: () => void
+  requestedRunsPanel: RunsPanelRequest | null
+  requestRunsPanel: (target: { stepId: string; runId?: string | null }) => void
+  clearRequestedRunsPanel: (seq: number) => void
   /**
    * Signal → right sidebar to reveal the AI panel, optionally with a prompt to
    * send once it mounts.
@@ -801,6 +817,7 @@ export function createEditorStore(initial: VisualWorkflow): EditorStore {
   let revalidateTimer: ReturnType<typeof setTimeout> | null = null
   // Seq source for `requestFieldFocus`.
   let fieldFocusSeq = 0
+  let runsPanelSeq = 0
   // Edits are counted first, so a read-only view (which drops them) never
   // advances the revision either.
   const guard = (creator: StateCreator<EditorState>): StateCreator<EditorState> =>
@@ -839,7 +856,7 @@ export function createEditorStore(initial: VisualWorkflow): EditorStore {
         requestedRunFromStepId: null,
         requestedRunSingleStepId: null,
         requestedProblemsPanel: false,
-        requestedRunsPanelStepId: null,
+        requestedRunsPanel: null,
         requestedCopilotPrompt: null,
         requestedTemplateId: null,
         requestedInspectorPanel: false,
@@ -913,8 +930,14 @@ export function createEditorStore(initial: VisualWorkflow): EditorStore {
         clearRequestedRunSingleStep: () => set({ requestedRunSingleStepId: null }),
         requestProblemsPanel: () => set({ requestedProblemsPanel: true }),
         clearRequestedProblemsPanel: () => set({ requestedProblemsPanel: false }),
-        requestRunsPanel: (stepId: string) => set({ requestedRunsPanelStepId: stepId }),
-        clearRequestedRunsPanel: () => set({ requestedRunsPanelStepId: null }),
+        requestRunsPanel: ({ stepId, runId }) => {
+          runsPanelSeq += 1
+          set({ requestedRunsPanel: { stepId, runId: runId ?? null, seq: runsPanelSeq } })
+        },
+        clearRequestedRunsPanel: (seq) => {
+          if (get().requestedRunsPanel?.seq !== seq) return
+          set({ requestedRunsPanel: null })
+        },
         requestCopilot: (prompt = "") => set({ requestedCopilotPrompt: prompt }),
         clearRequestedCopilot: () => set({ requestedCopilotPrompt: null }),
         requestTemplate: (templateId) => set({ requestedTemplateId: templateId }),

@@ -5,6 +5,7 @@
 
 import { act, renderHook } from "@testing-library/react"
 import {
+  CANVAS_LAYOUT_BOUNDS,
   CANVAS_LAYOUT_DEFAULTS,
   CANVAS_LAYOUT_PERSIST_DEBOUNCE_MS,
   useCanvasLayoutStore,
@@ -54,7 +55,7 @@ describe("useCanvasLayoutStore", () => {
     })
 
     it("clamps each rail into its rail-specific range and renormalizes to sum 100", () => {
-      // cognia-next applies per-rail minimums (left: [12,32], right: [16,28],
+      // cognia-next applies per-rail minimums (left: [12,32], right: [16,42],
       // center derived as the remainder with a 46 floor) and then scales the
       // three sizes so they always sum to exactly 100. This is more
       // restrictive than a flat [0, 100] clamp.
@@ -63,8 +64,8 @@ describe("useCanvasLayoutStore", () => {
         result.current.setSizes([-5, 200, 50])
       })
       expect(result.current.leftSize).toBe(12) // clamped up to the left-rail floor
-      expect(result.current.rightSize).toBe(28) // clamped down to the right-rail ceiling
-      expect(result.current.centerSize).toBe(100 - 12 - 28)
+      expect(result.current.rightSize).toBe(42) // clamped down to the right-rail ceiling
+      expect(result.current.centerSize).toBe(100 - 12 - 42)
       expect(
         Math.round(result.current.leftSize + result.current.centerSize + result.current.rightSize)
       ).toBe(100)
@@ -285,6 +286,34 @@ describe("useCanvasLayoutStore", () => {
         result.current.resetLayout()
       })
       expect(result.current.pinnedDocIds.size).toBe(0)
+    })
+  })
+
+  // A15: the right column's ceiling is what the other columns' floors leave,
+  // so a Wide request can actually hold the workbench's split.
+  describe("right column width", () => {
+    it("lets the right column grow to what the other columns' floors leave", () => {
+      expect(CANVAS_LAYOUT_BOUNDS.rightMax).toBe(
+        100 - CANVAS_LAYOUT_BOUNDS.centerMin - CANVAS_LAYOUT_BOUNDS.leftMin
+      )
+      // 1440px: the old 28% ceiling was ~403px, under the 480px split threshold.
+      expect((CANVAS_LAYOUT_BOUNDS.rightMax / 100) * 1440).toBeGreaterThan(480)
+    })
+
+    it("records a Narrow/Wide request for the shell and reopens a shut column", () => {
+      const { result } = renderHook(() => useCanvasLayoutStore())
+      act(() => result.current.setRightCollapsed(true))
+      act(() => result.current.requestRightMode("wide"))
+      expect(result.current.rightCollapsed).toBe(false)
+      expect(result.current.rightModeRequest).toEqual({ mode: "wide", seq: 1 })
+      act(() => result.current.requestRightMode("wide"))
+      expect(result.current.rightModeRequest).toEqual({ mode: "wide", seq: 2 })
+    })
+
+    it("never persists a request", () => {
+      const { result } = renderHook(() => useCanvasLayoutStore())
+      act(() => result.current.requestRightMode("narrow"))
+      expect(readPersisted()?.state).not.toHaveProperty("rightModeRequest")
     })
   })
 

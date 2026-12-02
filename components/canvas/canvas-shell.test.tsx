@@ -6,9 +6,12 @@ import { useContextWorkbenchStore } from "@/stores/context-workbench/context-wor
 import { act, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import "@testing-library/jest-dom"
-import { CanvasShell } from "./canvas-shell"
+import { CANVAS_SHELL_CENTER_MIN, CanvasShell } from "./canvas-shell"
 import { TooltipProvider } from "@/components/ui/tooltip"
-import { useCanvasLayoutStore } from "@/stores/canvas/canvas-layout-store"
+import {
+  CANVAS_RIGHT_MODE_PERCENT,
+  useCanvasLayoutStore,
+} from "@/stores/canvas/canvas-layout-store"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 
 const mockSidePanelEffectStarted = jest.fn()
@@ -81,9 +84,20 @@ jest.mock("react-resizable-panels", () => {
     Panel: ({ children, ...rest }: DivProps & Record<string, unknown>) => {
       const panelRef = rest.panelRef as { current: unknown } | undefined
       if (panelRef && rest.id === "canvas-right") panelRef.current = rightPanelHandle
+      const elementRef = rest.elementRef as { current: HTMLDivElement | null } | undefined
       return ReactImpl.createElement(
         "div",
-        { "data-testid": "panel", ...filterProps(rest) },
+        {
+          "data-testid": "panel",
+          ...filterProps(rest),
+          ...(elementRef
+            ? {
+                ref: (node: HTMLDivElement | null) => {
+                  elementRef.current = node
+                },
+              }
+            : {}),
+        },
         children
       )
     },
@@ -143,6 +157,49 @@ describe("CanvasShell", () => {
         useCanvasLayoutStore.getState().setRightCollapsed(false)
       })
       expect(rightPanelHandle.resize).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  // A15: the workbench header's Narrow/Wide used to reach no one here.
+  describe("narrow/wide requests from the workbench", () => {
+    function measureGroup(widthPx: number) {
+      Object.defineProperty(screen.getByTestId("panel-group"), "offsetWidth", {
+        configurable: true,
+        value: widthPx,
+      })
+    }
+
+    it("widens the column enough for the workbench split on a 1440px shell", () => {
+      renderWithProviders(<CanvasShell />)
+      measureGroup(1440)
+      act(() => useCanvasLayoutStore.getState().requestRightMode("wide"))
+      expect(rightPanelHandle.resize).toHaveBeenCalledTimes(1)
+      const percent = parseFloat(String(rightPanelHandle.resize.mock.calls[0][0]))
+      // At least the 480px split plus the 48px rail…
+      expect((percent / 100) * 1440).toBeGreaterThanOrEqual(480 + 48)
+      // …and never more than the document rail and editor floors leave.
+      expect(percent).toBeLessThanOrEqual(
+        100 - CANVAS_SHELL_CENTER_MIN - useCanvasLayoutStore.getState().leftSize
+      )
+      expect(useCanvasLayoutStore.getState().rightSize).toBeCloseTo(percent)
+    })
+
+    it("goes as wide as the other columns allow on a shell too narrow for a split", () => {
+      renderWithProviders(<CanvasShell />)
+      measureGroup(900)
+      act(() => useCanvasLayoutStore.getState().requestRightMode("wide"))
+      const percent = parseFloat(String(rightPanelHandle.resize.mock.calls[0][0]))
+      expect(percent).toBeCloseTo(
+        100 - CANVAS_SHELL_CENTER_MIN - useCanvasLayoutStore.getState().leftSize
+      )
+    })
+
+    it("returns the column to its narrow preset", () => {
+      renderWithProviders(<CanvasShell />)
+      act(() => useCanvasLayoutStore.getState().requestRightMode("narrow"))
+      expect(rightPanelHandle.resize).toHaveBeenLastCalledWith(
+        `${CANVAS_RIGHT_MODE_PERCENT.narrow}%`
+      )
     })
   })
 

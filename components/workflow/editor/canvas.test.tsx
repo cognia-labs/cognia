@@ -55,17 +55,33 @@ jest.mock("./right-sidebar", () => ({
     railOnly,
     onCollapse,
     onEnsureVisible,
+    onModeWidthHint,
+    resolvedMode,
   }: {
     railOnly?: boolean
     onCollapse?: () => void
     onEnsureVisible?: () => void
+    onModeWidthHint?: (mode: "narrow" | "wide" | "focus", panelId?: string) => void
+    resolvedMode?: string
   }) => (
     <div
       data-testid="right-sidebar"
       data-rail-only={railOnly ? "true" : undefined}
       data-has-collapse={onCollapse ? "true" : undefined}
       data-has-ensure-visible={onEnsureVisible ? "true" : undefined}
-    />
+      data-resolved-mode={resolvedMode}
+    >
+      {onModeWidthHint ? (
+        <>
+          <button type="button" onClick={() => onModeWidthHint("wide")}>
+            mock-wide
+          </button>
+          <button type="button" onClick={() => onModeWidthHint("wide", "runs")}>
+            mock-wide-panel
+          </button>
+        </>
+      ) : null}
+    </div>
   ),
 }))
 
@@ -802,6 +818,19 @@ describe("WorkflowEditorCanvas — persistent workbench rail", () => {
     expect(sidebar).toHaveAttribute("data-has-ensure-visible", "true")
     // Nothing is collapsed on a fresh editor.
     expect(sidebar).not.toHaveAttribute("data-rail-only")
+  })
+
+  // A15: the workbench header's Narrow/Wide used to reach no one here, and
+  // its highlight claimed a width the rail never took.
+  it("hands the sidebar the header's width hint and the rail's real preset", () => {
+    renderWithProviders(<WorkflowEditorCanvas workflow={buildSample()} />)
+    const sidebar = screen.getByTestId("right-sidebar")
+    expect(sidebar).toHaveAttribute("data-resolved-mode", "narrow")
+    // Both shapes of the hint are accepted without throwing; the computation
+    // itself (`wideWorkbenchPercent`) is pinned in `lib/ui/panel-snap.test.ts`.
+    fireEvent.click(screen.getByRole("button", { name: "mock-wide-panel" }))
+    fireEvent.click(screen.getByRole("button", { name: "mock-wide" }))
+    expect(screen.getByTestId("right-sidebar")).toBeInTheDocument()
   })
 
   it("carries no mobile branch of its own", () => {
