@@ -8,6 +8,9 @@ import { getDb } from "@/lib/db/schema"
 import type { InboundLedgerRow } from "@/lib/db/connector-types"
 import { qqReferenceIndex, type QQScene } from "./parse"
 
+import { hydrateQQPassiveReplies } from "./serialize"
+import type { QQGatewaySessionState, QQGatewaySessionStore } from "./gateway-client"
+
 interface QQReferenceScope {
   adapterId: string
   scene: QQScene
@@ -18,7 +21,11 @@ interface QQReference {
   referenceIndex: string
 }
 const NAMESPACE = "qq-reference" as const
+const PASSIVE_NAMESPACE = "qq-passive" as const
+const GATEWAY_SESSION_NAMESPACE = "qq-gateway-session" as const
 const ROW_CAP = 10_000
+const PASSIVE_ROW_CAP = 2_000
+const GATEWAY_SESSION_MAX_AGE_MS = 5 * 60_000
 
 function key(scope: QQReferenceScope, kind: "id" | "index", value: string): string {
   return JSON.stringify([scope.scene, scope.sceneId, kind, value])
@@ -74,16 +81,169 @@ export async function recordQQReference(
         qqReference: conflict ? null : { messageId, referenceIndex },
       }))
     )
-    const overflow = (await db.inboundLedger.where("namespace").equals(NAMESPACE).count()) - cap
+    const adapterRows = await db.inboundLedger
+      .where("adapterId")
+      .equals(scope.adapterId)
+      .filter((row) => row.namespace === NAMESPACE)
+      .sortBy("receivedAt")
+    const overflow = adapterRows.length - cap
     if (overflow > 0) {
-      const oldest = await db.inboundLedger
-        .orderBy("receivedAt")
-        .filter((row) => row.namespace === NAMESPACE)
-        .limit(overflow)
-        .primaryKeys()
-      await db.inboundLedger.bulkDelete(oldest as string[])
+      await db.inboundLedger.bulkDelete(adapterRows.slice(0, overflow).map((row) => row.id))
     }
   })
+}
+
+/**
+ * Hydrate durably persisted passive reply slots for `(adapterId, msgId)` into
+ * memory so restarts preserve live passive-reply budgets (QQ-A04).
+ */
+export async function loadQQPassiveReplies(
+  adapterId: string,
+  msgId: string,
+  now = Date.now()
+): Promise<void> {
+  if (!adapterId || !msgId) return
+  try {
+    const row = await getDb().inboundLedger.get(`${adapterId}:${PASSIVE_NAMESPACE}:${msgId}`)
+    if (!row?.qqPassive) return
+    if (row.qqPassive.expiresAt <= now) return
+    hydrateQQPassiveReplies(adapterId, msgId, row.qqPassive.keys, row.qqPassive.expiresAt)
+  } catch {
+    // Best-effort hydration: in-memory accounting still protects the current run.
+  }
+}
+
+/** Durably record one passive reply slot for `(adapterId, msgId)` (QQ-A04). */
+export async function persistQQPassiveReply(
+  adapterId: string,
+  msgId: string,
+  replyKey: string,
+  expiresAt: number,
+  now = Date.now()
+): Promise<void> {
+  if (!adapterId || !msgId || !replyKey) return
+  try {
+    const db = getDb()
+    const id = `${adapterId}:${PASSIVE_NAMESPACE}:${msgId}`
+    await db.transaction("rw", db.inboundLedger, async () => {
+      const prior = await db.inboundLedger.get(id)
+      const keys = new Set<string>(
+        prior?.qqPassive && prior.qqPassive.expiresAt > now ? prior.qqPassive.keys : []
+      )
+      keys.add(replyKey)
+      const nextExpiresAt = Math.max(prior?.qqPassive?.expiresAt ?? 0, expiresAt)
+      await db.inboundLedger.put({
+        id,
+        adapterId,
+        namespace: PASSIVE_NAMESPACE,
+        platformMessageId: msgId,
+        receivedAt: now,
+        qqPassive: { keys: [...keys], expiresAt: nextExpiresAt },
+      })
+      const rows = await db.inboundLedger
+        .where("adapterId")
+        .equals(adapterId)
+        .filter((row) => row.namespace === PASSIVE_NAMESPACE)
+        .toArray()
+      const expired = rows.filter((row) => row.id !== id && (row.qqPassive?.expiresAt ?? 0) <= now)
+      if (expired.length) await db.inboundLedger.bulkDelete(expired.map((row) => row.id))
+      const live = rows.filter((row) => !expired.includes(row))
+      if (live.length > PASSIVE_ROW_CAP) {
+        live.sort((a, b) => a.receivedAt - b.receivedAt)
+        const overflow = live.slice(0, live.length - PASSIVE_ROW_CAP).filter((row) => row.id !== id)
+        if (overflow.length) await db.inboundLedger.bulkDelete(overflow.map((row) => row.id))
+      }
+    })
+  } catch {
+    // Best-effort durable sync; in-memory reservation remains authoritative for the turn.
+  }
+}
+
+/** Remove a passive reply key persisted prior to a pre-send abort (QQ-A02/A03/A04). */
+export async function unpersistQQPassiveReply(
+  adapterId: string,
+  msgId: string,
+  replyKey: string
+): Promise<void> {
+  if (!adapterId || !msgId || !replyKey) return
+  try {
+    const db = getDb()
+    const id = `${adapterId}:${PASSIVE_NAMESPACE}:${msgId}`
+    await db.transaction("rw", db.inboundLedger, async () => {
+      const prior = await db.inboundLedger.get(id)
+      if (!prior?.qqPassive) return
+      const nextKeys = prior.qqPassive.keys.filter((k) => k !== replyKey)
+      if (nextKeys.length === 0) await db.inboundLedger.delete(id)
+      else
+        await db.inboundLedger.put({
+          ...prior,
+          qqPassive: { ...prior.qqPassive, keys: nextKeys },
+        })
+    })
+  } catch {
+    // Best-effort rollback.
+  }
+}
+
+/** Scoped durable Gateway session store keyed by `(adapterId, intents)` (QQ-06). */
+export function createQQGatewaySessionStore(
+  adapterId: string,
+  intents: number,
+  maxAgeMs = GATEWAY_SESSION_MAX_AGE_MS
+): QQGatewaySessionStore {
+  const rowId = `${adapterId}:${GATEWAY_SESSION_NAMESPACE}:${intents}`
+  return {
+    load: async (): Promise<QQGatewaySessionState | null> => {
+      try {
+        const row = await getDb().inboundLedger.get(rowId)
+        const saved = row?.qqGatewaySession
+        if (
+          !saved ||
+          saved.intents !== intents ||
+          !saved.sessionId ||
+          Date.now() - saved.updatedAt > maxAgeMs
+        ) {
+          return null
+        }
+        return { sessionId: saved.sessionId, sequence: saved.sequence }
+      } catch {
+        return null
+      }
+    },
+    save: async (state: QQGatewaySessionState): Promise<void> => {
+      try {
+        const now = Date.now()
+        await getDb().inboundLedger.put({
+          id: rowId,
+          adapterId,
+          namespace: GATEWAY_SESSION_NAMESPACE,
+          platformMessageId: String(intents),
+          receivedAt: now,
+          qqGatewaySession: {
+            sessionId: state.sessionId,
+            sequence: state.sequence,
+            intents,
+            updatedAt: now,
+          },
+        })
+      } catch {
+        // Best-effort persistence; gateway remains functional without it.
+      }
+    },
+    clear: async (): Promise<void> => {
+      try {
+        const db = getDb()
+        const rows = await db.inboundLedger
+          .where("adapterId")
+          .equals(adapterId)
+          .filter((row) => row.namespace === GATEWAY_SESSION_NAMESPACE)
+          .primaryKeys()
+        if (rows.length) await db.inboundLedger.bulkDelete(rows as string[])
+      } catch {
+        // Best-effort clear.
+      }
+    },
+  }
 }
 
 /** Verify both directions: pruning or corruption fails closed. */

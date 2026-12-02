@@ -168,7 +168,13 @@ export async function pruneOldest(
   const streams = await db.inboundLedger.where("namespace").equals(QQ_STREAM_NAMESPACE).count()
   const managed = await db.inboundLedger
     .where("namespace")
-    .anyOf("connector-asset", "connector-delivery", "connector-status")
+    .anyOf(
+      "connector-asset",
+      "connector-delivery",
+      "connector-status",
+      "qq-passive",
+      "qq-gateway-session"
+    )
     .count()
   await dropOldest(
     total - delivered - landed - references - streams - managed - cap,
@@ -177,6 +183,8 @@ export async function pruneOldest(
       row.namespace !== LANDED_NAMESPACE &&
       row.namespace !== QQ_REFERENCE_NAMESPACE &&
       row.namespace !== QQ_STREAM_NAMESPACE &&
+      row.namespace !== "qq-passive" &&
+      row.namespace !== "qq-gateway-session" &&
       row.namespace !== "connector-asset" &&
       row.namespace !== "connector-delivery" &&
       row.namespace !== "connector-status"

@@ -181,3 +181,21 @@ it("does not lose the final taint check while a completed drain is settling", as
   expect(h.checkPersonal).toHaveBeenCalledTimes(2)
   expect(h.streamReply).toHaveBeenCalledTimes(1)
 })
+
+it("does not emit frame 0 when cancelled while personal check is still pending (QQ-A06)", async () => {
+  const h = setup()
+  let resolveCheck!: (v: { outcome: "allow" }) => void
+  h.checkPersonal.mockImplementationOnce(
+    () =>
+      new Promise<{ outcome: "allow" }>((resolve) => {
+        resolveCheck = resolve
+      })
+  )
+  const partial = h.stream!.onPartial("Hello before cancel")
+  await Promise.resolve()
+  const cancelling = h.stream!.cancel()
+  resolveCheck({ outcome: "allow" })
+  await Promise.all([partial, cancelling])
+  expect(h.streamReply).not.toHaveBeenCalled()
+  expect(h.cancelStreamReply).not.toHaveBeenCalled()
+})

@@ -1,6 +1,7 @@
 import type { OutboundRequest } from "@/types/connectors/outbound"
 import type { MessageSegment } from "@/types/connectors/segment"
 import {
+  QQ_PASSIVE_MAP_CAP,
   __resetQQMsgSeqForTesting,
   buildQQContent,
   decodeQQMessageId,
@@ -844,8 +845,8 @@ describe("serializeOutbound — msg_seq", () => {
 
   it("evicts the oldest msg_ids when the bounded map overflows", () => {
     serializeOutbound(withKey("job-a", "evict-me"))
-    // Push 300 other msg_ids through — "evict-me" falls off the front.
-    for (let i = 0; i < 300; i++) {
+    // Push more than QQ_PASSIVE_MAP_CAP other msg_ids through — "evict-me" falls off the front.
+    for (let i = 0; i < QQ_PASSIVE_MAP_CAP + 10; i++) {
       serializeOutbound(withKey(`job-${i}`, `other-${i}`))
     }
     expect(qqPassiveReplyCount("evict-me")).toBe(0)
@@ -1136,3 +1137,63 @@ it.each(["group", "c2c"] as const)(
     expect(qqPassiveReplyCount("inbound")).toBe(scene === "group" ? 3 : 2)
   }
 )
+
+describe("group 60-min passive window & per-adapter quota isolation (QQ-01, QQ-A04)", () => {
+  beforeEach(__resetQQMsgSeqForTesting)
+
+  it("allows group passive replies up to 60 min while keeping channel, direct, and event_id at 5 min (QQ-01)", () => {
+    const now = Date.now()
+    const at59m = now - (59 * 60_000 + 59_000)
+    const at60m1s = now - (60 * 60_000 + 1_000)
+    const at5m1s = now - (5 * 60_000 + 1_000)
+
+    expect(serializeOutbound(req("group", "GO", HI, {}, "g-live", at59m))).toBeTruthy()
+    expect(() => serializeOutbound(req("group", "GO", HI, {}, "g-old", at60m1s))).toThrow(/window/)
+    expect(() => serializeOutbound(req("channel", "CH", HI, {}, "ch-old", at5m1s))).toThrow(
+      /window/
+    )
+    expect(() => serializeOutbound(req("direct", "DM", HI, {}, "dm-old", at5m1s))).toThrow(/window/)
+    const expiredEvent = req("group", "GO", HI, {}, undefined, at5m1s)
+    expiredEvent.conversationRef.eventId = "evt-old"
+    expect(() => serializeOutbound(expiredEvent)).toThrow(/window/)
+  })
+
+  it("isolates passive reply counts across adapters sharing the same msg_id (QQ-A04)", () => {
+    const makeFor = (adapterId: string, key: string) => ({
+      ...req("group", "GO", HI, {}, "shared-msg", Date.now()),
+      conversationRef: {
+        platform: "qq-official" as const,
+        adapterId,
+        scene: "group" as const,
+        sceneId: "GO",
+        msgId: "shared-msg",
+        receivedAt: Date.now(),
+      },
+      metadata: { idempotencyKey: key },
+    })
+    for (let i = 0; i < 5; i++) {
+      serializeOutbound(makeFor("bot-a", `a-${i}`), true, { adapterId: "bot-a" })
+    }
+    expect(qqPassiveReplyCount("shared-msg", "bot-a")).toBe(5)
+    expect(qqPassiveReplyCount("shared-msg", "bot-b")).toBe(0)
+    expect(() =>
+      serializeOutbound(makeFor("bot-a", "a-overflow"), true, { adapterId: "bot-a" })
+    ).toThrow(/5-reply/)
+    // Bot B still gets its full quota for the same msg_id.
+    expect(serializeOutbound(makeFor("bot-b", "b-0"), true, { adapterId: "bot-b" })).toBeTruthy()
+    expect(qqPassiveReplyCount("shared-msg", "bot-b")).toBe(1)
+  })
+
+  it("evicts expired origins before unexpired ones when approaching capacity (QQ-A04)", () => {
+    const liveExpiresAt = Date.now() + 60 * 60_000
+    const expiredAt = Date.now() - 1_000
+    registerQQPassiveReply("live-origin", "k-live", {
+      adapterId: "bot-a",
+      expiresAt: liveExpiresAt,
+    })
+    for (let i = 0; i < QQ_PASSIVE_MAP_CAP + 20; i++) {
+      registerQQPassiveReply(`expired-${i}`, `k-${i}`, { adapterId: "bot-a", expiresAt: expiredAt })
+    }
+    expect(qqPassiveReplyCount("live-origin", "bot-a")).toBe(1)
+  })
+})

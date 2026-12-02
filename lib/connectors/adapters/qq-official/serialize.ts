@@ -39,6 +39,14 @@ import { escapeMarkdown } from "../_shared/inbound-markdown"
 import { qqReferenceIndex, type QQScene } from "./parse"
 export { encodeQQMessageId } from "./parse"
 
+export interface QQPassiveReservation {
+  adapterId: string
+  msgId: string
+  key: string
+  expiresAt: number
+  scene: "group" | "c2c"
+}
+
 export interface QQSendCall {
   downgrades?: SegmentDowngrade[]
   path: string
@@ -50,8 +58,16 @@ export interface QQSendCall {
   }
 }
 
+const callPassiveReservations = new WeakMap<QQSendCall, QQPassiveReservation>()
+
+/** Return passive reply reservation metadata associated with a serialized QQ call. */
+export function qqPassiveReservationOf(call: QQSendCall): QQPassiveReservation | undefined {
+  return callPassiveReservations.get(call)
+}
+
 /** Trusted adapter configuration, never inferred from caller conversation data. */
 export interface QQSendOptions {
+  adapterId?: string
   guildMarkdownEnabled?: boolean
 }
 
@@ -183,11 +199,11 @@ function qqImageTextCard(payload: unknown): ImageTextCard["payload"] {
 }
 
 /**
- * Passive-reply validity window per scene (docs: 群聊/文字子频道/频道私信
- * 5 分钟, 单聊 60 分钟).
+ * Passive-reply validity window per scene (docs updated 2026-11-17:
+ * 群聊/单聊 60 分钟, 文字子频道/频道私信 5 分钟; event_id 仍为 5 分钟).
  */
 export const QQ_PASSIVE_WINDOW_MS: Record<QQScene, number> = {
-  group: 5 * 60_000,
+  group: 60 * 60_000,
   c2c: 60 * 60_000,
   channel: 5 * 60_000,
   direct: 5 * 60_000,
@@ -196,8 +212,13 @@ export const QQ_PASSIVE_WINDOW_MS: Record<QQScene, number> = {
 /** Scene-specific reply limits; guild endpoints do not use this counter. */
 export const QQ_MAX_PASSIVE_REPLIES = { group: 5, c2c: 4 } as const
 
-/** Bound on the per-msg_id reply-key map — old inbound msg_ids age out anyway. */
-const MSG_SEQ_MAP_CAP = 300
+/**
+ * Bound on live unexpired passive-reply origins tracked in memory. Expired
+ * origins are pruned first so bursts of unrelated traffic cannot evict a
+ * still-valid exhausted origin (QQ-A04).
+ */
+export const QQ_PASSIVE_MAP_CAP = 2000
+const MSG_SEQ_MAP_CAP = QQ_PASSIVE_MAP_CAP
 
 /** `msg_seq` is a positive integer; keep it inside a 16-bit range. */
 const MSG_SEQ_MODULUS = 65535
@@ -214,38 +235,119 @@ export function qqPassiveMsgSeq(idempotencyKey: string): number {
   return 1 + (fnv1a32(idempotencyKey) % MSG_SEQ_MODULUS)
 }
 
-/**
- * Per-msg_id set of distinct reply keys (insertion-ordered for eviction).
- * Module-level so consecutive `send()` calls correlated to the same inbound
- * message are counted against its scene's reply cap, while a RETRY of the same
- * job (same key) does not consume a second slot. Bounded: the oldest msg_id
- * is evicted past `MSG_SEQ_MAP_CAP` (an evicted msg_id is by then far
- * outside its passive window, so a reset count is harmless).
- */
-const passiveKeysByMsgId = new Map<string, Set<string>>()
+interface PassiveReplyEntry {
+  adapterId: string
+  msgId: string
+  keys: Set<string>
+  expiresAt: number
+}
 
 /**
- * Register `key` as a passive reply to `msgId` and return how many distinct
- * replies that msg_id has now consumed (including this one). Idempotent for
- * a repeated key.
+ * Adapter-scoped map of `(adapterId, msgId) → distinct reply keys` with
+ * expiry-aware eviction (QQ-A04). Durable hydration/persistence lives in
+ * `references.ts` (`qq-passive` namespace in `inboundLedger`).
  */
-export function registerQQPassiveReply(msgId: string, key: string): number {
-  const keys = passiveKeysByMsgId.get(msgId) ?? new Set<string>()
-  keys.add(key)
-  // Re-insert to refresh recency in the insertion-ordered eviction queue.
-  passiveKeysByMsgId.delete(msgId)
-  passiveKeysByMsgId.set(msgId, keys)
-  while (passiveKeysByMsgId.size > MSG_SEQ_MAP_CAP) {
-    const oldest = passiveKeysByMsgId.keys().next().value
-    if (oldest === undefined) break
-    passiveKeysByMsgId.delete(oldest)
+const passiveEntries = new Map<string, PassiveReplyEntry>()
+
+function passiveMapKey(adapterId: string, msgId: string): string {
+  return `${adapterId}\0${msgId}`
+}
+
+function prunePassiveEntries(now: number): void {
+  if (passiveEntries.size <= MSG_SEQ_MAP_CAP) return
+  for (const [mapKey, entry] of passiveEntries) {
+    if (entry.expiresAt <= now) passiveEntries.delete(mapKey)
   }
-  return keys.size
+  while (passiveEntries.size > MSG_SEQ_MAP_CAP) {
+    const oldest = passiveEntries.keys().next().value
+    if (oldest === undefined) break
+    passiveEntries.delete(oldest)
+  }
+}
+
+function scopedPassiveKeys(msgId: string, adapterId: string): Set<string> {
+  const result = new Set<string>()
+  const own = passiveEntries.get(passiveMapKey(adapterId, msgId))
+  if (own) for (const k of own.keys) result.add(k)
+  if (adapterId) {
+    const unscoped = passiveEntries.get(passiveMapKey("", msgId))
+    if (unscoped) for (const k of unscoped.keys) result.add(k)
+  }
+  return result
+}
+
+export function hasQQPassiveReply(msgId: string, key: string, adapterId = ""): boolean {
+  if (passiveEntries.get(passiveMapKey(adapterId, msgId))?.keys.has(key)) return true
+  if (adapterId && passiveEntries.get(passiveMapKey("", msgId))?.keys.has(key)) return true
+  return false
+}
+
+/**
+ * Register `key` as a passive reply to `(adapterId, msgId)` and return how
+ * many distinct replies that origin has now consumed. Idempotent for a
+ * repeated key.
+ */
+export function registerQQPassiveReply(
+  msgId: string,
+  key: string,
+  options?: string | { adapterId?: string; expiresAt?: number }
+): number {
+  const adapterId = typeof options === "string" ? options : (options?.adapterId ?? "")
+  const now = Date.now()
+  const expiresAt =
+    typeof options === "object" && options?.expiresAt !== undefined
+      ? options.expiresAt
+      : now + QQ_PASSIVE_WINDOW_MS.c2c
+  const mapKey = passiveMapKey(adapterId, msgId)
+  const existing = passiveEntries.get(mapKey)
+  const keys = existing?.keys ?? new Set<string>()
+  keys.add(key)
+  const nextExpiresAt = existing ? Math.max(existing.expiresAt, expiresAt) : expiresAt
+  // Re-insert to refresh recency in the insertion-ordered eviction queue.
+  passiveEntries.delete(mapKey)
+  passiveEntries.set(mapKey, { adapterId, msgId, keys, expiresAt: nextExpiresAt })
+  prunePassiveEntries(now)
+  return scopedPassiveKeys(msgId, adapterId).size
+}
+
+/** Release a passive reply slot that was reserved before a pre-send abort (QQ-A02/A03). */
+export function releaseQQPassiveReply(msgId: string, key: string, adapterId = ""): void {
+  const mapKey = passiveMapKey(adapterId, msgId)
+  const entry = passiveEntries.get(mapKey)
+  if (!entry) return
+  entry.keys.delete(key)
+  if (entry.keys.size === 0) passiveEntries.delete(mapKey)
+}
+
+/** Merge durably persisted passive keys for `(adapterId, msgId)` into memory (QQ-A04). */
+export function hydrateQQPassiveReplies(
+  adapterId: string,
+  msgId: string,
+  keys: readonly string[],
+  expiresAt: number
+): void {
+  if (!keys.length) return
+  const mapKey = passiveMapKey(adapterId, msgId)
+  const existing = passiveEntries.get(mapKey)
+  const set = existing?.keys ?? new Set<string>()
+  for (const key of keys) set.add(key)
+  const nextExpiresAt = existing ? Math.max(existing.expiresAt, expiresAt) : expiresAt
+  passiveEntries.delete(mapKey)
+  passiveEntries.set(mapKey, { adapterId, msgId, keys: set, expiresAt: nextExpiresAt })
+  prunePassiveEntries(Date.now())
 }
 
 /** How many distinct passive replies `msgId` has consumed so far (0 when unknown). */
-export function qqPassiveReplyCount(msgId: string): number {
-  return passiveKeysByMsgId.get(msgId)?.size ?? 0
+export function qqPassiveReplyCount(msgId: string, adapterId?: string): number {
+  if (adapterId !== undefined) return scopedPassiveKeys(msgId, adapterId).size
+  const unscoped = passiveEntries.get(passiveMapKey("", msgId))
+  const combined = new Set<string>(unscoped?.keys ?? [])
+  for (const entry of passiveEntries.values()) {
+    if (entry.msgId === msgId) {
+      for (const k of entry.keys) combined.add(k)
+    }
+  }
+  return combined.size
 }
 
 /** One native quote per logical message, also covering explicit reply segments. */
@@ -262,7 +364,7 @@ export function qqQuoteTarget(req: OutboundRequest): string | undefined {
 
 /** Test-only: reset the module-level msg_seq state. */
 export function __resetQQMsgSeqForTesting(): void {
-  passiveKeysByMsgId.clear()
+  passiveEntries.clear()
 }
 
 /** Flatten segments into the plain text QQ `msg_type: 0` accepts. */
@@ -333,28 +435,31 @@ export function buildQQContent(
  */
 function passiveReplyFields(
   scene: "group" | "c2c",
+  adapterId: string,
   msgId: string | undefined,
   idempotencyKey: string,
   reserve: boolean,
+  expiresAt: number,
   eventId?: string
-): Record<string, unknown> {
-  if (!msgId) return {}
+): { fields: Record<string, unknown>; reservation?: QQPassiveReservation } {
+  if (!msgId) return { fields: {} }
   // A request without an idempotency key (should not happen — the runner
   // always stamps one) still needs a unique seq per send; fall back to a
   // synthetic key that is unique per registration.
-  const key = idempotencyKey || `anon:${msgId}:${qqPassiveReplyCount(msgId) + 1}`
+  const key = idempotencyKey || `anon:${msgId}:${qqPassiveReplyCount(msgId, adapterId) + 1}`
   const fields = {
     ...(eventId ? { event_id: eventId } : { msg_id: msgId }),
     msg_seq: qqPassiveMsgSeq(key),
   }
+  const reservation: QQPassiveReservation = { adapterId, msgId, key, expiresAt, scene }
   // A retry (same key) reproduces the same pair without consuming a slot.
-  if (passiveKeysByMsgId.get(msgId)?.has(key)) return fields
-  if (qqPassiveReplyCount(msgId) >= QQ_MAX_PASSIVE_REPLIES[scene])
+  if (hasQQPassiveReply(msgId, key, adapterId)) return { fields, reservation }
+  if (qqPassiveReplyCount(msgId, adapterId) >= QQ_MAX_PASSIVE_REPLIES[scene])
     throw new QQValidationError(
       `QQ passive reply exceeds the ${QQ_MAX_PASSIVE_REPLIES[scene]}-reply limit; proactive push is unavailable`
     )
-  if (reserve) registerQQPassiveReply(msgId, key)
-  return fields
+  if (reserve) registerQQPassiveReply(msgId, key, { adapterId, expiresAt })
+  return { fields, reservation }
 }
 
 export function serializeOutbound(
@@ -535,13 +640,19 @@ export function serializeOutbound(
   if (!msgId && !explicitPush)
     throw new QQValidationError("QQ requires passive reply context; proactive push is unavailable")
 
+  const adapterId =
+    options.adapterId ??
+    (typeof req.conversationRef.adapterId === "string" ? req.conversationRef.adapterId : "")
+  const windowMs = ref.eventId ? 5 * 60_000 : QQ_PASSIVE_WINDOW_MS[scene]
+  const expiresAt = (typeof ref.receivedAt === "number" ? ref.receivedAt : Date.now()) + windowMs
+
   // Never remove an expired reply context: proactive push is unavailable.
   // A selected quote never renews or replaces the passive authorization.
   if (
     msgId &&
     (nativeQuoteScene || !req.replyTo?.messageId || req.replyTo.messageId === ref.msgId) &&
     typeof ref.receivedAt === "number" &&
-    Date.now() - ref.receivedAt > (ref.eventId ? 5 * 60_000 : QQ_PASSIVE_WINDOW_MS[scene])
+    Date.now() - ref.receivedAt > windowMs
   ) {
     throw new QQValidationError(
       "QQ passive reply window has expired; proactive push is unavailable"
@@ -552,8 +663,19 @@ export function serializeOutbound(
   const quoteFields = quoteIndex ? { message_reference: { message_id: quoteIndex } } : {}
 
   switch (scene) {
-    case "group":
-      return {
+    case "group": {
+      const passive = explicitPush
+        ? undefined
+        : passiveReplyFields(
+            scene,
+            adapterId,
+            msgId!,
+            idempotencyKey,
+            reserve,
+            expiresAt,
+            ref.eventId
+          )
+      const call: QQSendCall = {
         ...(downgrades.length ? { downgrades } : {}),
         path: `/v2/groups/${encodeURIComponent(sceneId)}/messages`,
         payload: {
@@ -586,7 +708,7 @@ export function serializeOutbound(
                 msg_seq: qqPassiveMsgSeq(idempotencyKey),
                 ...(req.sendOptions?.mode === "reengagement" ? { is_wakeup: true } : {}),
               }
-            : passiveReplyFields(scene, msgId!, idempotencyKey, reserve, ref.eventId)),
+            : passive!.fields),
           ...(keyboard ? { keyboard } : {}),
           ...quoteFields,
         },
@@ -612,8 +734,22 @@ export function serializeOutbound(
             }
           : {}),
       }
-    case "c2c":
-      return {
+      if (passive?.reservation) callPassiveReservations.set(call, passive.reservation)
+      return call
+    }
+    case "c2c": {
+      const passive = explicitPush
+        ? undefined
+        : passiveReplyFields(
+            scene,
+            adapterId,
+            msgId!,
+            idempotencyKey,
+            reserve,
+            expiresAt,
+            ref.eventId
+          )
+      const call: QQSendCall = {
         ...(downgrades.length ? { downgrades } : {}),
         path: `/v2/users/${encodeURIComponent(sceneId)}/messages`,
         payload: {
@@ -646,7 +782,7 @@ export function serializeOutbound(
                 msg_seq: qqPassiveMsgSeq(idempotencyKey),
                 ...(req.sendOptions?.mode === "reengagement" ? { is_wakeup: true } : {}),
               }
-            : passiveReplyFields(scene, msgId!, idempotencyKey, reserve, ref.eventId)),
+            : passive!.fields),
           ...(keyboard ? { keyboard } : {}),
           ...quoteFields,
         },
@@ -672,6 +808,9 @@ export function serializeOutbound(
             }
           : {}),
       }
+      if (passive?.reservation) callPassiveReservations.set(call, passive.reservation)
+      return call
+    }
     // The guild (channel/direct) v1 endpoints take msg_id only — no msg_seq.
     case "channel":
       return {
@@ -770,15 +909,18 @@ export function serializeOutboundParts(
       ? `event:${ref.eventId}`
       : ref.msgId
     : (req.replyTo?.messageId ?? ref.msgId)
+  const adapterId =
+    options.adapterId ??
+    (typeof req.conversationRef.adapterId === "string" ? req.conversationRef.adapterId : "")
   if (
     (!req.sendOptions?.mode || req.sendOptions.mode === "reply") &&
     msgId &&
     (ref.scene === "group" || ref.scene === "c2c")
   ) {
     const newKeys = requests.filter(
-      (part) => !passiveKeysByMsgId.get(msgId)?.has(part.metadata.idempotencyKey)
+      (part) => !hasQQPassiveReply(msgId, part.metadata.idempotencyKey, adapterId)
     ).length
-    if (qqPassiveReplyCount(msgId) + newKeys > QQ_MAX_PASSIVE_REPLIES[ref.scene])
+    if (qqPassiveReplyCount(msgId, adapterId) + newKeys > QQ_MAX_PASSIVE_REPLIES[ref.scene])
       throw new QQValidationError(
         `QQ multipart message exceeds the remaining ${QQ_MAX_PASSIVE_REPLIES[ref.scene]}-reply limit`
       )

@@ -2,6 +2,7 @@ import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
 import Dexie from "dexie"
 import type { OutboundRequest } from "@/types/connectors/outbound"
+import { ConnectorDeliveryNotStartedError } from "@/lib/connectors/delivery-receipts"
 import { createQQStreamManager, QQ_STREAM_WINDOW_MS } from "./stream"
 import { __resetQQMsgSeqForTesting, qqPassiveReplyCount, registerQQPassiveReply } from "./serialize"
 
@@ -607,4 +608,223 @@ it("enforces the local UTF-8 snapshot bound independently of reported lengths", 
     platformMessageId: "c2c:user:server-stream",
   })
   expect(h.normal).not.toHaveBeenCalled()
+})
+
+it("rolls back pre-send failures cleanly without poisoning stream state or consuming slots (QQ-A02)", async () => {
+  const h = harness()
+  h.request.mockRejectedValueOnce(new ConnectorDeliveryNotStartedError("token unavailable", true))
+  await expect(
+    h.manager.preview({ conversationRef: h.ref, streamKey: "turn", text: "Hello" })
+  ).rejects.toThrow("token unavailable")
+  expect(qqPassiveReplyCount("source", "qq")).toBe(0)
+  // After token recovers, finalization delivers cleanly without reconciliation_required.
+  expect(await h.manager.finish(h.final("Hello final"), h.normal)).toMatchObject({
+    ok: true,
+    platformMessageId: "c2c:user:ordinary",
+  })
+  expect(h.normal).toHaveBeenCalledTimes(1)
+})
+
+it("blocks new stream POSTs when stop() happens while waiting before POST (QQ-A05)", async () => {
+  const h = harness()
+  let releaseWait: (() => void) | undefined
+  const manager = createQQStreamManager({
+    ...h.options,
+    request: jest.fn(async (_path, payload, _delivery, beforePost) => {
+      if (payload.index === 1) {
+        await new Promise<void>((resolve) => {
+          releaseWait = resolve
+        })
+        await beforePost?.()
+      }
+      return { status: 200, body: { id: "server-stream", remaining: 1000 } }
+    }),
+  })
+  await manager.preview({ conversationRef: h.ref, streamKey: "turn", text: "Hello" })
+  const pending = manager.finish(h.final("Hello world"), h.normal)
+  for (let i = 0; i < 100 && !releaseWait; i++) await new Promise((r) => setTimeout(r, 2))
+  expect(releaseWait).toBeDefined()
+  manager.stop()
+  releaseWait!()
+  expect(await pending).toMatchObject({
+    ok: false,
+    error: { code: "temporary_unavailable", retryable: true },
+  })
+  // Checkpoint rolled back cleanly so a restarted manager can close natively.
+  expect(
+    await createQQStreamManager(h.options).finish(h.final("Hello world"), h.normal)
+  ).toMatchObject({
+    ok: true,
+    platformMessageId: "c2c:user:server-stream",
+  })
+})
+
+it("retries closePending cancellation across restart and closes preview on cross-instance cancel during sending (QQ-A06)", async () => {
+  const h = harness()
+  await h.manager.preview({ conversationRef: h.ref, streamKey: "turn", text: "Hello" })
+  h.request.mockRejectedValueOnce(Object.assign(new Error("429"), { status: 429 }))
+  await expect(h.manager.cancel({ conversationRef: h.ref, streamKey: "turn" })).rejects.toThrow(
+    "429"
+  )
+  // Rebuilt manager must retry the pending closing frame on cancel().
+  const restarted = createQQStreamManager(h.options)
+  await restarted.cancel({ conversationRef: h.ref, streamKey: "turn" })
+  expect(h.request.mock.calls.at(-1)?.[1]).toMatchObject({
+    input_state: 10,
+    stream_msg_id: "server-stream",
+    content_raw: "Hello",
+  })
+
+  // Cross-instance cancel arriving while frame 0 is in flight closes preview upon completion.
+  const h2 = harness()
+  let releaseFirst: (() => void) | undefined
+  const m1 = createQQStreamManager({
+    ...h2.options,
+    request: jest.fn(async (_path, payload) => {
+      if (payload.index === 0) {
+        await new Promise<void>((resolve) => {
+          releaseFirst = resolve
+        })
+      }
+      return { status: 200, body: { id: "in-flight-stream", remaining: 1000 } }
+    }),
+  })
+  const m2 = createQQStreamManager(h2.options)
+  const inflightPreview = m1.preview({
+    conversationRef: h2.ref,
+    streamKey: "cross-turn",
+    text: "Partial",
+  })
+  for (let i = 0; i < 100 && !releaseFirst; i++) await new Promise((r) => setTimeout(r, 2))
+  expect(releaseFirst).toBeDefined()
+  await m2.cancel({ conversationRef: h2.ref, streamKey: "cross-turn" })
+  releaseFirst!()
+  await inflightPreview
+  const row = await getDb().inboundLedger.get(
+    `qq:qq-stream:${JSON.stringify(["user", "cross-turn"])}`
+  )
+  expect(row?.qqStream).toMatchObject({
+    phase: "cancelled",
+    closePending: false,
+    messageId: "in-flight-stream",
+  })
+})
+
+it("rejects expired previews before allocating capacity so 128 expired previews cannot block fresh turns (QQ-A07)", async () => {
+  const h = harness()
+  const expiredRef = { ...h.ref, receivedAt: h.clock.value - QQ_STREAM_WINDOW_MS - 1_000 }
+  for (let i = 0; i < 130; i++) {
+    await expect(
+      h.manager.preview({ conversationRef: expiredRef, streamKey: `expired-${i}`, text: "Old" })
+    ).rejects.toThrow(/expired/)
+  }
+  await h.manager.preview({ conversationRef: h.ref, streamKey: "turn", text: "Fresh" })
+  expect(await h.manager.finish(h.final("Fresh final"), h.normal)).toMatchObject({
+    ok: true,
+    platformMessageId: "c2c:user:server-stream",
+  })
+})
+
+it("retains confirmed platformMessageId on uncertain multipart ordinary fallback immediately and after restart (QQ-A08)", async () => {
+  const h = harness()
+  await h.manager.preview({ conversationRef: h.ref, streamKey: "turn", text: "Draft" })
+  const partialFallback = jest.fn(async () => ({
+    ok: false,
+    platformMessageId: "c2c:user:part-0-confirmed",
+    error: { code: "platform_5xx" as const, message: "part 1 failed", retryable: false },
+  }))
+  const finalReq = h.final("Completely different final")
+  const first = await h.manager.finish(finalReq, partialFallback)
+  expect(first).toMatchObject({
+    ok: false,
+    platformMessageId: "c2c:user:part-0-confirmed",
+    error: { code: "reconciliation_required", retryable: false },
+  })
+  const restarted = createQQStreamManager(h.options)
+  expect(await restarted.finish(finalReq, h.normal)).toMatchObject({
+    ok: false,
+    platformMessageId: "c2c:user:part-0-confirmed",
+    error: { code: "reconciliation_required", retryable: false },
+  })
+})
+
+it("delivers C2C passive final after 5 min via extended close or ordinary C2C fallback while still expiring event_id at 5 min (QQ-A15)", async () => {
+  // Case 1: QQ accepts closing DONE at 5:01 within 60-min passive msg_id window.
+  const h1 = harness()
+  h1.clock.value = h1.ref.receivedAt + 4 * 60_000 + 59_000
+  await h1.manager.preview({ conversationRef: h1.ref, streamKey: "turn", text: "Working..." })
+  h1.clock.value = h1.ref.receivedAt + 5 * 60_000 + 1_000
+  expect(await h1.manager.finish(h1.final("Working... done!"), h1.normal)).toMatchObject({
+    ok: true,
+    platformMessageId: "c2c:user:server-stream",
+  })
+  expect(h1.normal).not.toHaveBeenCalled()
+
+  // Case 2: QQ rejects post-5m DONE with 4xx → falls back cleanly to ordinary C2C reply.
+  const h2 = harness()
+  h2.clock.value = h2.ref.receivedAt + 4 * 60_000 + 59_000
+  await h2.manager.preview({ conversationRef: h2.ref, streamKey: "turn-2", text: "Working..." })
+  h2.clock.value = h2.ref.receivedAt + 5 * 60_000 + 1_000
+  h2.request.mockRejectedValueOnce(Object.assign(new Error("stream expired"), { status: 400 }))
+  const req2: OutboundRequest = {
+    ...h2.final("Working... done!"),
+    metadata: { idempotencyKey: "final-2", streamKey: "turn-2" },
+  }
+  expect(await h2.manager.finish(req2, h2.normal)).toMatchObject({
+    ok: true,
+    platformMessageId: "c2c:user:ordinary",
+    downgrades: [expect.objectContaining({ reason: "qq_stream_final_only_alternative" })],
+  })
+  expect(h2.normal).toHaveBeenCalledWith(req2)
+
+  // Case 3: event_id-backed stream still expires at 5 min.
+  const h3 = harness()
+  const eventRef = {
+    platform: "qq-official" as const,
+    adapterId: "qq",
+    scene: "c2c",
+    sceneId: "user",
+    eventId: "evt-1",
+    receivedAt: h3.clock.value,
+  }
+  h3.clock.value = eventRef.receivedAt + 4 * 60_000 + 59_000
+  await h3.manager.preview({ conversationRef: eventRef, streamKey: "turn-evt", text: "Working..." })
+  h3.clock.value = eventRef.receivedAt + 5 * 60_000 + 1_000
+  expect(
+    await h3.manager.finish(
+      {
+        conversationRef: eventRef,
+        segments: [{ type: "markdown", md: "Working... done!" }],
+        metadata: { idempotencyKey: "final-evt", streamKey: "turn-evt" },
+      },
+      h3.normal
+    )
+  ).toMatchObject({ ok: false, error: { code: "validation" } })
+})
+
+it("scopes stream checkpoint capacity per adapter so another bot's 1000 uncertain rows cannot block a fresh bot (QQ-A16)", async () => {
+  const db = getDb()
+  await db.inboundLedger.bulkPut(
+    Array.from({ length: 1000 }, (_, i) => ({
+      id: `other-bot:qq-stream:${JSON.stringify(["u", `k-${i}`])}`,
+      adapterId: "other-bot",
+      namespace: "qq-stream" as const,
+      platformMessageId: JSON.stringify(["u", `k-${i}`]),
+      receivedAt: 1 + i,
+      qqStream: {
+        streamKey: `k-${i}`,
+        sceneId: "u",
+        msgId: `m-${i}`,
+        receivedAt: 1,
+        phase: "uncertain" as const,
+        index: 0,
+        text: "",
+      },
+    }))
+  )
+  const h = harness()
+  expect(await h.manager.finish(h.final("Clean delivery"), h.normal)).toMatchObject({
+    ok: true,
+    platformMessageId: "c2c:user:ordinary",
+  })
 })

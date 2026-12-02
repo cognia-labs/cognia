@@ -640,6 +640,22 @@ describe("parseQQDispatch", () => {
     expect(receivedAt).toBeLessThanOrEqual(after)
   })
 
+  it("anchors conversationRef.receivedAt to an earlier provider timestamp for passive window accuracy (QQ-01)", () => {
+    const earlier = Date.now() - 120_000
+    const out = parseQQDispatch(
+      ADAPTER,
+      SELF,
+      dispatch("GROUP_AT_MESSAGE_CREATE", {
+        id: "m-delayed",
+        content: "hi",
+        group_openid: "GO",
+        author: { member_openid: "MO" },
+        timestamp: new Date(earlier).toISOString(),
+      })
+    )
+    expect(out!.conversationRef.receivedAt).toBe(earlier)
+  })
+
   it("maps image attachments to image segments with a plainText placeholder", () => {
     const out = parseQQDispatch(
       ADAPTER,

@@ -315,3 +315,29 @@ it("allows a known no-delivery retry but refuses changing the reserved body", as
   ).toMatchObject({ ok: false, error: { code: "validation" } })
   expect(send).toHaveBeenCalledTimes(2)
 })
+
+it("scopes receipt capacity per adapter so another adapter's backlog cannot block delivery (QQ-A16 sibling)", async () => {
+  const { request, quotas } = context()
+  const db = getDb()
+  const foreignRows = Array.from({ length: 10_005 }, (_, i) => ({
+    id: `foreign:connector-delivery:row-${i}`,
+    adapterId: "foreign",
+    namespace: "connector-delivery" as const,
+    platformMessageId: `row-${i}`,
+    receivedAt: 1 + i,
+    deliveryReceipt: {
+      idempotencyKey: `row-${i}`,
+      fingerprint: "fp",
+      phase: "uncertain" as const,
+      quotas: [],
+      expiresAt: Date.now() + 60_000,
+    },
+  }))
+  await db.inboundLedger.bulkPut(foreignRows)
+  const send = jest.fn(async () => ({ ok: true, platformMessageId: "fresh-msg" }))
+  expect(await deliverWithReceipt("fresh-bot", request, quotas, send)).toMatchObject({
+    ok: true,
+    platformMessageId: "fresh-msg",
+  })
+  expect(send).toHaveBeenCalledTimes(1)
+})

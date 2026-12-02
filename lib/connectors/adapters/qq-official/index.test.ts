@@ -19,7 +19,7 @@ import Dexie from "dexie"
 import { listen } from "@tauri-apps/api/event"
 import type { AdapterContext } from "@/types/connectors/adapter"
 import type { OutboundRequest } from "@/types/connectors/outbound"
-import { createQQOfficialAdapter } from "./index"
+import { createQQOfficialAdapter, QQRecallError } from "./index"
 import { __resetQQMsgSeqForTesting, qqPassiveMsgSeq, qqPassiveReplyCount } from "./serialize"
 import { startQQGateway } from "./gateway-client"
 import { gateInboundEvent } from "@/lib/connectors/at-gate"
@@ -1730,12 +1730,22 @@ describe("createQQOfficialAdapter", () => {
     expect(clearTokenCache).toHaveBeenCalledTimes(1)
     expect(uploads).toBe(2)
     expect(qqPassiveReplyCount("m1")).toBe(1)
-    __resetQQMsgSeqForTesting()
+    const failedUploadRequest = sendReq({
+      conversationRef: {
+        platform: "qq-official",
+        adapterId: "qq-1",
+        scene: "group",
+        sceneId: "GO",
+        msgId: "m2",
+        receivedAt: Date.now(),
+      },
+      segments: request.segments,
+    })
     mockInvoke.mockImplementation(async () =>
       JSON.stringify(httpResp(200, { err_code: 40093002, message: "daily quota" }))
     )
-    expect(await adapter().send(request)).toMatchObject({ ok: false })
-    expect(qqPassiveReplyCount("m1")).toBe(0)
+    expect(await adapter().send(failedUploadRequest)).toMatchObject({ ok: false })
+    expect(qqPassiveReplyCount("m2")).toBe(0)
   })
 
   it.each(["C2C_MESSAGE_CREATE", "GROUP_AT_MESSAGE_CREATE"])(
@@ -3790,3 +3800,351 @@ it.each([
     }
   }
 )
+
+describe("QQ Official audit regressions (QQ-A02..A05, QQ-A11, QQ-07, QQ-11)", () => {
+  it("classifies pre-send attachment upload 503 as retryable temporary_unavailable instead of delivery-unknown platform_5xx (QQ-A02)", async () => {
+    mockInvoke.mockImplementation(async (command: string) => {
+      if (command === "connectors_media_upload") {
+        return JSON.stringify(httpResp(503, { message: "upload gateway busy" }))
+      }
+      return httpResp(200, { id: "sent" })
+    })
+    const res = await adapter().send(
+      sendReq({
+        conversationRef: {
+          platform: "qq-official",
+          adapterId: "qq-1",
+          scene: "group",
+          sceneId: "GO",
+          msgId: "upload-503-msg",
+          receivedAt: Date.now(),
+        },
+        segments: [
+          {
+            type: "file",
+            url: "data:application/pdf;base64,aGk=",
+            name: "doc.pdf",
+            mimeType: "application/pdf",
+            sizeBytes: 2,
+          },
+        ],
+      })
+    )
+    expect(res).toMatchObject({
+      ok: false,
+      error: { code: "temporary_unavailable", retryable: true },
+    })
+    expect(qqPassiveReplyCount("upload-503-msg", "qq-1")).toBe(0)
+  })
+
+  it("keeps stream open when accessToken fails before POST so final succeeds once credentials recover (QQ-A02)", async () => {
+    const accessToken = jest
+      .fn<Promise<string>, []>()
+      .mockRejectedValueOnce(new Error("token endpoint 503"))
+      .mockResolvedValue("FRESH_TOKEN")
+    mockInvoke.mockResolvedValue(httpResp(200, { id: "stream-recovered", remain_msg_len: 1000 }))
+    const a = adapter({ accessToken })
+    const ref = {
+      platform: "qq-official" as const,
+      adapterId: "qq-1",
+      scene: "c2c",
+      sceneId: "user",
+      msgId: "stream-token-err",
+      receivedAt: Date.now(),
+    }
+    await expect(
+      a.streamReply!({ conversationRef: ref, streamKey: "tok-turn", text: "Draft" })
+    ).rejects.toThrow(/token/i)
+    expect(qqPassiveReplyCount("stream-token-err", "qq-1")).toBe(0)
+    expect(
+      await a.send({
+        conversationRef: ref,
+        segments: [{ type: "markdown", md: "Final answer" }],
+        metadata: { idempotencyKey: "tok-final", streamKey: "tok-turn" },
+      })
+    ).toMatchObject({ ok: true, platformMessageId: "c2c:user:stream-recovered" })
+  })
+
+  it("only reserves the attempted part slot when part 0 of a 5-part reply is rejected (QQ-A03)", async () => {
+    mockInvoke
+      .mockResolvedValueOnce(httpResp(400, { err_code: 40034006, message: "content blocked" }))
+      .mockResolvedValueOnce(httpResp(200, { id: "independent-ok" }))
+    const a = adapter()
+    const ref = {
+      platform: "qq-official" as const,
+      adapterId: "qq-1",
+      scene: "group",
+      sceneId: "GO",
+      msgId: "five-part-msg",
+      receivedAt: Date.now(),
+    }
+    const fivePart = {
+      conversationRef: ref,
+      segments: [
+        { type: "markdown" as const, md: "**part 0**" },
+        { type: "text" as const, text: "part 1" },
+        { type: "markdown" as const, md: "**part 2**" },
+        { type: "text" as const, text: "part 3" },
+        { type: "markdown" as const, md: "**part 4**" },
+      ],
+      metadata: { idempotencyKey: "five-part-job" },
+    }
+    expect(await a.send(fivePart)).toMatchObject({ ok: false })
+    expect(qqPassiveReplyCount("five-part-msg", "qq-1")).toBe(1)
+    expect(
+      await a.send({
+        conversationRef: ref,
+        segments: [{ type: "text", text: "fallback reply" }],
+        metadata: { idempotencyKey: "independent-job" },
+      })
+    ).toMatchObject({ ok: true, platformMessageId: "group:GO:independent-ok" })
+    expect(qqPassiveReplyCount("five-part-msg", "qq-1")).toBe(2)
+  })
+
+  it("persists passive reply quota across adapter restarts while isolating separate bots (QQ-A04)", async () => {
+    mockInvoke.mockResolvedValue(httpResp(200, { id: "ok" }))
+    const makeRef = (adapterId: string) => ({
+      platform: "qq-official" as const,
+      adapterId,
+      scene: "group",
+      sceneId: "GO",
+      msgId: "durable-shared-msg",
+      receivedAt: Date.now(),
+    })
+    const botA1 = adapter({ id: "bot-a" })
+    for (let i = 0; i < 5; i++) {
+      expect(
+        (
+          await botA1.send({
+            conversationRef: makeRef("bot-a"),
+            segments: [{ type: "text", text: `r${i}` }],
+            metadata: { idempotencyKey: `a-${i}` },
+          })
+        ).ok
+      ).toBe(true)
+    }
+    // Simulate process restart (memory cleared, Dexie preserved).
+    __resetQQMsgSeqForTesting()
+    const botA2 = adapter({ id: "bot-a" })
+    expect(
+      await botA2.send({
+        conversationRef: makeRef("bot-a"),
+        segments: [{ type: "text", text: "6th" }],
+        metadata: { idempotencyKey: "a-5" },
+      })
+    ).toMatchObject({ ok: false, error: { code: "validation" } })
+
+    // Bot B with the exact same msg_id still has its own full quota.
+    const botB = adapter({ id: "bot-b" })
+    expect(
+      await botB.send({
+        conversationRef: makeRef("bot-b"),
+        segments: [{ type: "text", text: "b0" }],
+        metadata: { idempotencyKey: "b-0" },
+      })
+    ).toMatchObject({ ok: true })
+  })
+
+  it("stops in-flight sends waiting on accessToken from issuing POSTs after stop() (QQ-A05)", async () => {
+    let releaseToken: ((t: string) => void) | undefined
+    const accessToken = jest.fn(
+      () =>
+        new Promise<string>((resolve) => {
+          releaseToken = resolve
+        })
+    )
+    mockInvoke.mockResolvedValue(httpResp(200, { id: "should-not-post" }))
+    const a = adapter({ accessToken })
+    const ref = {
+      platform: "qq-official" as const,
+      adapterId: "qq-1",
+      scene: "c2c",
+      sceneId: "user",
+      msgId: "stop-race-msg",
+      receivedAt: Date.now(),
+    }
+    const pendingSend = a.send({
+      conversationRef: ref,
+      segments: [{ type: "markdown", md: "Final" }],
+      metadata: { idempotencyKey: "stop-race-final", streamKey: "stop-turn" },
+    })
+    await until(() => Boolean(releaseToken))
+    await a.stop()
+    releaseToken!("LATE_TOKEN")
+    expect(await pendingSend).toMatchObject({
+      ok: false,
+      error: { code: "temporary_unavailable", retryable: true },
+    })
+    expect(httpCalls()).toHaveLength(0)
+  })
+
+  it("retries failed interaction ACK on redelivery without re-executing, and fences late errors across restart (QQ-A11)", async () => {
+    mockInvoke.mockResolvedValueOnce(httpResp(200, { id: "sent" }))
+    const a = adapter()
+    await a.send(sendReq({ segments: [keyboardSurface] }))
+    const token = JSON.parse(httpCalls()[0]!.body!).keyboard.content.rows[0].buttons[0].action.data
+    const dispatch = {
+      op: 0,
+      t: "INTERACTION_CREATE",
+      d: {
+        id: "ack-retry-press",
+        type: 11,
+        scene: "group",
+        group_openid: "GO",
+        group_member_openid: "user",
+        timestamp: new Date().toISOString(),
+        data: { type: 11, resolved: { button_data: token } },
+      },
+    }
+    let nextDelivery!: (value: IteratorResult<unknown>) => void
+    let initial = true
+    mockStartGateway.mockReturnValue({
+      selfId: "bot",
+      dispatches: fakeDispatches(() => {
+        if (initial) {
+          initial = false
+          return Promise.resolve({ done: false, value: dispatch })
+        }
+        return new Promise((resolve) => {
+          nextDelivery = resolve
+        })
+      }),
+    })
+    // First PUT fails (500); second PUT succeeds (200).
+    mockInvoke
+      .mockResolvedValueOnce(httpResp(500, { message: "ack outage" }))
+      .mockResolvedValueOnce(httpResp(200, {}))
+    const bus = getBus()
+    const spy = jest
+      .spyOn(bus, "dispatchConnectorCallback")
+      .mockImplementation(async (_event, options) => {
+        options?.onDecision?.({ status: "accepted", kind: "generic" })
+        return "terminal"
+      })
+    try {
+      await a.start(fakeCtx())
+      await until(() => spy.mock.calls.length === 1 && httpCalls().some((c) => c.method === "PUT"))
+      await new Promise((r) => setTimeout(r, 10))
+      nextDelivery({ done: false, value: dispatch })
+      await until(() => httpCalls().filter((c) => c.method === "PUT").length === 2)
+      // Business callback executed ONLY once while the failed PUT was retried.
+      expect(spy).toHaveBeenCalledTimes(1)
+    } finally {
+      await a.stop()
+      spy.mockRestore()
+    }
+  })
+
+  it("fences a slow interaction after the 3s ACK timeout and drops stale-generation ACK errors after restart (QQ-A11)", async () => {
+    mockInvoke.mockResolvedValueOnce(httpResp(200, { id: "sent" }))
+    const a = adapter()
+    await a.send(sendReq({ segments: [keyboardSurface] }))
+    const token = JSON.parse(httpCalls()[0]!.body!).keyboard.content.rows[0].buttons[0].action.data
+
+    // Part A: slow gate exceeding 3s ACK deadline must not execute callback after returning code=1.
+    const slowDispatch = {
+      op: 0,
+      t: "INTERACTION_CREATE",
+      d: {
+        id: "slow-press",
+        type: 11,
+        scene: "group",
+        group_openid: "GO",
+        group_member_openid: "user",
+        timestamp: new Date().toISOString(),
+        data: { type: 11, resolved: { button_data: token } },
+      },
+    }
+    let releaseGate!: (allowed: boolean) => void
+    jest.mocked(gateInboundEvent).mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          releaseGate = resolve
+        })
+    )
+    let rejectStalePut!: (err: Error) => void
+    mockInvoke.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectStalePut = reject
+        })
+    )
+    const bus = getBus()
+    const spy = jest.spyOn(bus, "dispatchConnectorCallback")
+    let sent = false
+    mockStartGateway.mockReturnValue({
+      selfId: "bot",
+      dispatches: fakeDispatches(() => {
+        if (!sent) {
+          sent = true
+          return Promise.resolve({ done: false, value: slowDispatch })
+        }
+        return new Promise(() => {})
+      }),
+    })
+    const timers = jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] })
+    try {
+      await a.start(fakeCtx())
+      for (let i = 0; i < 50 && !releaseGate; i++) await new Promise((r) => setImmediate(r))
+      expect(releaseGate).toBeDefined()
+      timers.advanceTimersByTime(3_100)
+      for (let i = 0; i < 50 && !rejectStalePut; i++) await new Promise((r) => setImmediate(r))
+      expect(rejectStalePut).toBeDefined()
+      releaseGate(true)
+      for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r))
+      // Timed out before callback dispatch — callback must NOT execute after code=1 ACK.
+      expect(spy).not.toHaveBeenCalled()
+
+      // Part B: stop + restart, then let the previous generation's PUT reject.
+      await a.stop()
+      mockStartGateway.mockReturnValue({
+        selfId: "bot",
+        dispatches: fakeDispatches(() => new Promise(() => {})),
+      })
+      await a.start(fakeCtx())
+      rejectStalePut(new Error("late failure from old generation"))
+      for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r))
+      expect(a.health().reason).toBeUndefined()
+    } finally {
+      timers.useRealTimers()
+      await a.stop()
+      spy.mockRestore()
+    }
+  })
+
+  it("keeps webhook adapter health in starting until listener registration completes (QQ-07)", async () => {
+    let resolveListen!: (unlisten: () => void) => void
+    const unlisten = jest.fn()
+    jest.mocked(listen).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveListen = resolve
+        }) as never
+    )
+    const a = adapter({ transportMode: "webhook" })
+    const starting = a.start(fakeCtx())
+    await Promise.resolve()
+    expect(a.health().state).toBe("starting")
+    resolveListen(unlisten)
+    await starting
+    expect(a.health().state).toBe("running")
+    await a.stop()
+    expect(unlisten).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    [40064009, "already_withdrawn_by_other", false],
+    [40064010, "already_withdrawn_by_self", false],
+    [40064004, "recall_window_expired", false],
+    [40062003, "permission_denied", false],
+    [50065001, "transient_failure", true],
+  ] as const)(
+    "classifies QQ recall error code %i as %s (QQ-11)",
+    async (errCode, outcome, retryable) => {
+      mockInvoke.mockResolvedValueOnce(httpResp(400, { err_code: errCode, message: "recall fail" }))
+      const err = await adapter().delete!("group:GO:msg-1").catch((e) => e)
+      expect(err).toBeInstanceOf(QQRecallError)
+      expect(err).toMatchObject({ outcome, retryable, platformCode: errCode })
+    }
+  )
+})

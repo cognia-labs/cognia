@@ -60,7 +60,14 @@ import { QQ_OFFICIAL_A2UI_CAPABILITY, QQ_OFFICIAL_CAPS } from "./capability"
 import { readQQRoomMembers } from "./room-members"
 import { QQ_API_BASE, clearQQTokenCacheByToken, getQQGatewayUrl, qqAuthHeaders } from "./auth"
 import { parseQQDispatch, qqReferenceIndex, type QQDispatch, type QQScene } from "./parse"
-import { findQQReference, recordQQReference } from "./references"
+import {
+  createQQGatewaySessionStore,
+  findQQReference,
+  loadQQPassiveReplies,
+  persistQQPassiveReply,
+  recordQQReference,
+  unpersistQQPassiveReply,
+} from "./references"
 import {
   QQ_MAX_PASSIVE_REPLIES,
   QQ_PASSIVE_WINDOW_MS,
@@ -68,10 +75,13 @@ import {
   type QQBinarySource,
   decodeQQMessageId,
   encodeQQMessageId,
+  hasQQPassiveReply,
   qqPassiveMsgSeq,
+  qqPassiveReservationOf,
   qqQuoteTarget,
   qqPassiveReplyCount,
   registerQQPassiveReply,
+  releaseQQPassiveReply,
   serializeDelete,
   serializeOutboundParts,
   serializeReaction,
@@ -154,8 +164,9 @@ const QQ_CONFIG_SCHEMA = {
 
 /**
  * Platform code for "msg limit exceed" — QQ's rejection when a passive
- * msg_id has expired (group/channel/direct 5 min, C2C 60 min) or has hit
- * its per-scene reply cap. Non-retryable: the msg_id will never become valid again.
+ * msg_id has expired (group/C2C 60 min, channel/direct/event_id 5 min) or
+ * has hit its per-scene reply cap. Non-retryable: the msg_id will never
+ * become valid again.
  */
 const QQ_CODE_MSG_LIMIT_EXCEED = 22009
 const QQ_PASSIVE_LIMIT_CODES = new Set([
@@ -169,6 +180,26 @@ const QQ_PENDING_AUDIT_CODES = new Set([304023, 304024])
 
 /** GET /v2/users/{openid}/info: the user and the bot are not friends. */
 const QQ_NO_FRIEND_RELATIONSHIP_CODE = 40184001
+
+/** Typed withdrawal outcomes for QQ group/C2C message DELETE (2026-11-27, QQ-11). */
+export type QQRecallOutcome =
+  | "already_withdrawn_by_other"
+  | "already_withdrawn_by_self"
+  | "recall_window_expired"
+  | "permission_denied"
+  | "transient_failure"
+
+export class QQRecallError extends Error {
+  constructor(
+    message: string,
+    readonly outcome: QQRecallOutcome,
+    readonly retryable: boolean,
+    readonly platformCode?: number
+  ) {
+    super(message)
+    this.name = "QQRecallError"
+  }
+}
 
 class QQApiError extends Error {
   constructor(
@@ -265,6 +296,8 @@ function parseQQBody(raw: string): {
 export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): PlatformAdapter {
   const apiBase = opts.apiBase ?? QQ_API_BASE
   let abortController: AbortController | null = null
+  let sendGeneration = 0
+  let sendStopped = false
   let healthState: AdapterHealthState = "starting"
   let healthReason: string | undefined
   let lastActivityAt: number | undefined
@@ -272,7 +305,45 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
   const lastInbound = new Map<string, QQLastInbound>()
   const interactionTasks = new Map<string, Promise<void>>()
   const acknowledgedInteractions = new Set<string>()
+  const ackInFlight = new Set<string>()
+  const settledInteractions = new Map<string, ConnectorCallbackDecision>()
   const interactionTimers = new Set<ReturnType<typeof setTimeout>>()
+
+  function rememberSettledInteraction(
+    interactionId: string,
+    decision: ConnectorCallbackDecision
+  ): void {
+    settledInteractions.delete(interactionId)
+    settledInteractions.set(interactionId, decision)
+    if (settledInteractions.size > 500) {
+      const oldest = settledInteractions.keys().next().value
+      if (oldest !== undefined) settledInteractions.delete(oldest)
+    }
+  }
+
+  function sendInteractionAck(
+    interactionId: string,
+    decision: ConnectorCallbackDecision,
+    active: () => boolean
+  ): void {
+    if (!active() || acknowledgedInteractions.has(interactionId) || ackInFlight.has(interactionId))
+      return
+    ackInFlight.add(interactionId)
+    void qqRequest("PUT", `/interactions/${encodeURIComponent(interactionId)}`, {
+      code: qqInteractionResultCode(decision),
+    })
+      .then(() => {
+        ackInFlight.delete(interactionId)
+        if (!active()) return
+        acknowledgedInteractions.add(interactionId)
+        if (acknowledgedInteractions.size > 500)
+          acknowledgedInteractions.delete(acknowledgedInteractions.values().next().value!)
+      })
+      .catch(() => {
+        ackInFlight.delete(interactionId)
+        if (active()) healthReason = "QQ interaction acknowledgement failed"
+      })
+  }
 
   function handleInteraction(
     ctx: AdapterContext,
@@ -281,28 +352,34 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
     active: () => boolean
   ): void {
     const interactionId = qqInteractionAckId(dispatch)
-    if (!interactionId || interactionTasks.has(interactionId)) return
-    let terminal = false
+    if (!interactionId || interactionTasks.has(interactionId) || ackInFlight.has(interactionId))
+      return
+    // Redelivery after a settled decision: if ACK already succeeded, drop it;
+    // if PUT /interactions/{id} previously failed, retry only the ACK without
+    // re-executing business logic (QQ-A11).
+    const priorDecision = settledInteractions.get(interactionId)
+    if (priorDecision) {
+      if (!acknowledgedInteractions.has(interactionId)) {
+        sendInteractionAck(interactionId, priorDecision, active)
+      }
+      return
+    }
     const task = (async () => {
       let responded = false
-      const respond = (decision: ConnectorCallbackDecision) => {
+      let timedOut = false
+      let callbackDecision: ConnectorCallbackDecision | undefined
+      const respond = (decision: ConnectorCallbackDecision, fromTimeout = false) => {
         if (responded) return
         responded = true
+        if (fromTimeout) timedOut = true
+        else callbackDecision = decision
         if (timer) {
           clearTimeout(timer)
           interactionTimers.delete(timer)
         }
-        if (!active() || acknowledgedInteractions.has(interactionId)) return
-        acknowledgedInteractions.add(interactionId)
-        if (acknowledgedInteractions.size > 500)
-          acknowledgedInteractions.delete(acknowledgedInteractions.values().next().value!)
-        void qqRequest("PUT", `/interactions/${encodeURIComponent(interactionId)}`, {
-          code: qqInteractionResultCode(decision),
-        }).catch(() => {
-          healthReason = "QQ interaction acknowledgement failed"
-        })
+        sendInteractionAck(interactionId, decision, active)
       }
-      const timer = setTimeout(() => respond({ status: "failed" }), 3_000)
+      const timer = setTimeout(() => respond({ status: "failed" }, true), 3_000)
       interactionTimers.add(timer)
       try {
         const system = parseQQDispatch(opts.id, selfId, dispatch)
@@ -312,13 +389,16 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
             !(await gateInboundEvent(opts.id, system)) ||
             !active()
           ) {
-            terminal = true
+            if (!timedOut)
+              rememberSettledInteraction(interactionId, { status: "denied", reason: "chat_policy" })
             respond({ status: "denied", reason: "chat_policy" })
             return
           }
+          if (timedOut || responded || !active()) return
           await ctx.emit(system, { requireAcceptance: true })
           if (!active()) return
-          terminal = true
+          if (!timedOut)
+            rememberSettledInteraction(interactionId, { status: "accepted", kind: "generic" })
           respond({ status: "accepted", kind: "generic" })
           return
         }
@@ -326,8 +406,9 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
         const callback = interaction
           ? await resolveQQInteraction(opts.id, selfId, interaction)
           : null
-        if (!callback || !active()) {
-          terminal = true
+        if (timedOut || responded || !active()) return
+        if (!callback) {
+          rememberSettledInteraction(interactionId, { status: "expired" })
           respond({ status: "expired" })
           return
         }
@@ -352,20 +433,24 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
           kind: "create",
           canReplyToMessage: false,
         })
-        if (!allowed || !active()) {
-          terminal = true
+        if (timedOut || responded || !active()) return
+        if (!allowed) {
+          rememberSettledInteraction(interactionId, { status: "denied", reason: "chat_policy" })
           respond({ status: "denied", reason: "chat_policy" })
           return
         }
-        terminal =
-          (await getBus().dispatchConnectorCallback(callback, { onDecision: respond })) ===
-          "terminal"
+        const outcome = await getBus().dispatchConnectorCallback(callback, {
+          onDecision: (decision) => respond(decision),
+        })
+        if (outcome === "terminal" && !timedOut) {
+          rememberSettledInteraction(interactionId, callbackDecision ?? { status: "failed" })
+        }
         respond({ status: "failed" })
       } catch {
         respond({ status: "failed" })
       }
     })().finally(() => {
-      if (!terminal) interactionTasks.delete(interactionId)
+      if (interactionTasks.get(interactionId) === task) interactionTasks.delete(interactionId)
     })
     interactionTasks.set(interactionId, task)
     if (interactionTasks.size > 500) interactionTasks.delete(interactionTasks.keys().next().value!)
@@ -373,7 +458,7 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
 
   const streams = createQQStreamManager({
     adapterId: opts.id,
-    request: async (path, payload, delivery) => {
+    request: async (path, payload, delivery, beforeStreamPost) => {
       const references = collectConnectorAssetReferences(
         payload,
         /qqbot-media:\/\/image\/v1\/[A-Za-z0-9_=+-]+/g
@@ -391,8 +476,11 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
         }
       }
       if (delivery && payload.index === 0) await paceProactive()
-      const wire = (beforePost?: () => Promise<void>) =>
-        qqRequest("POST", path, payload, undefined, beforePost)
+      const wire = (beforePost?: () => Promise<void> | void) =>
+        qqRequest("POST", path, payload, undefined, async () => {
+          await beforeStreamPost?.()
+          await beforePost?.()
+        })
       let result: QQStreamResponse
       if (delivery) {
         const { quotas } = (await preflight())!
@@ -589,24 +677,45 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
     await ctx.emit(event)
   }
 
+  const gatewayIntents =
+    DEFAULT_QQ_INTENTS |
+    (opts.receiveGuildMessages ? 1 << 9 : 0) |
+    (opts.receiveMessageAudit ? 1 << 27 : 0)
+  const gatewaySessionStore = createQQGatewaySessionStore(opts.id, gatewayIntents)
+
   async function start(ctx: AdapterContext): Promise<void> {
     if (abortController) return
+    sendStopped = false
+    sendGeneration += 1
     streams.start()
     abortController = new AbortController()
     const signal = abortController.signal
     const active = () =>
       !signal.aborted && abortController?.signal === signal && !ctx.signal?.aborted
-    healthState = opts.transportMode === "webhook" ? "running" : "starting"
+    healthState = "starting"
     healthReason = undefined
 
     // Webhook mode: verified DISPATCH envelopes arrive from the Rust callback
-    // endpoint (op 13 is answered in-band Rust-side and never seen here). The
-    // generator ends only on abort, so — unlike the gateway — a stream end is
-    // not an error condition.
+    // endpoint (op 13 is answered in-band Rust-side and never seen here). Wait
+    // until the event subscription is actually attached before transitioning
+    // to `running` so callers cannot observe a premature running state (QQ-07).
     if (opts.transportMode === "webhook") {
+      let resolveReady!: () => void
+      const ready = new Promise<void>((resolve) => {
+        resolveReady = resolve
+      })
+      const onSignalAbort = () => resolveReady()
+      signal.addEventListener("abort", onSignalAbort, { once: true })
       ;(async () => {
         try {
-          for await (const dispatch of startWebhookTransport({ adapterId: opts.id, signal })) {
+          for await (const dispatch of startWebhookTransport({
+            adapterId: opts.id,
+            signal,
+            onReady: () => {
+              if (active()) healthState = "running"
+              resolveReady()
+            },
+          })) {
             if (signal.aborted) break
             // Webhook mode has no READY event; use the confirmed identity
             // supplied by the registry when available.
@@ -617,25 +726,30 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
             healthState = "degraded"
             healthReason = `QQ webhook loop error: ${err instanceof Error ? err.message : String(err)}`
           }
+        } finally {
+          signal.removeEventListener("abort", onSignalAbort)
+          resolveReady()
         }
       })()
+      await ready
       return
     }
 
+    let fatalGatewayClose = false
     const gateway = startQQGateway({
       accessToken: opts.accessToken,
       gatewayUrl: async () => getQQGatewayUrl(await opts.accessToken(), apiBase),
       signal,
+      sessionStore: gatewaySessionStore,
+      deferSequenceAck: true,
       onHealth: (health) => {
         if (!active()) return
+        if (health.state === "down") fatalGatewayClose = true
         healthState = health.state
         healthReason = health.reason
       },
-      intents:
-        DEFAULT_QQ_INTENTS |
-        (opts.receiveGuildMessages ? 1 << 9 : 0) |
-        (opts.receiveMessageAudit ? 1 << 27 : 0),
-      // OP 9 INVALID_SESSION: the platform rejected our IDENTIFY/RESUME —
+      intents: gatewayIntents,
+      // OP 9 INVALID_SESSION / auth close: the platform rejected our IDENTIFY/RESUME —
       // evict the cached token so the reconnect re-mints instead of looping
       // on the same rejected credential.
       onAuthInvalid: () => opts.clearTokenCache?.(),
@@ -646,8 +760,9 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
           if (signal.aborted) break
           gatewaySelfId = gateway.selfId
           await handleDispatch(ctx, gatewaySelfId, dispatch, active)
+          if (active() && typeof dispatch.s === "number") gateway.ackSequence?.(dispatch.s)
         }
-        if (active()) {
+        if (active() && !fatalGatewayClose) {
           healthState = "down"
           healthReason = "QQ gateway dispatch stream ended unexpectedly"
         }
@@ -661,11 +776,15 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
   }
 
   async function stop(): Promise<void> {
+    sendStopped = true
+    sendGeneration += 1
     streams.stop()
     interactionTimers.forEach(clearTimeout)
     interactionTimers.clear()
     interactionTasks.clear()
     acknowledgedInteractions.clear()
+    ackInFlight.clear()
+    settledInteractions.clear()
     abortController?.abort()
     abortController = null
     healthState = "down"
@@ -698,11 +817,25 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
     path: string,
     body?: Record<string, unknown>,
     binary?: QQBinarySource & { fileType: number; reusableAsset?: boolean; contentType?: string },
-    beforePost?: () => Promise<void>
+    beforePost?: () => Promise<void> | void
   ): Promise<{
     status: number
     body: ReturnType<typeof parseQQBody>
   }> {
+    const resolveToken = async (): Promise<string> => {
+      try {
+        return await opts.accessToken()
+      } catch (error) {
+        if (error instanceof QQValidationError || error instanceof ConnectorDeliveryNotStartedError)
+          throw error
+        // Token lookup runs before any message POST reaches QQ, so a transient
+        // failure must stay safely retryable instead of turning uncertain (QQ-A02).
+        throw new ConnectorDeliveryNotStartedError(
+          `QQ access token unavailable: ${error instanceof Error ? error.message : String(error)}`,
+          true
+        )
+      }
+    }
     const doCall = async (token: string): Promise<TauriHttpResponse> => {
       await beforePost?.()
       if (binary) {
@@ -755,7 +888,7 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
         body: body !== undefined ? JSON.stringify(body) : undefined,
       })
     }
-    let token = await opts.accessToken()
+    let token = await resolveToken()
     let resp = await doCall(token)
     let parsed = parseQQBody(resp.body)
     const ambiguousBusiness =
@@ -768,7 +901,7 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
     ) {
       clearQQTokenCacheByToken(token)
       await opts.clearTokenCache?.()
-      token = await opts.accessToken()
+      token = await resolveToken()
       resp = await doCall(token)
       parsed = parseQQBody(resp.body)
     }
@@ -817,6 +950,11 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
   }
 
   async function send(req: OutboundRequest, options?: AdapterSendOptions): Promise<OutboundResult> {
+    const gen = sendGeneration
+    const assertSendActive = () => {
+      if (sendStopped || sendGeneration !== gen)
+        throw new ConnectorDeliveryNotStartedError("QQ adapter stopped", true)
+    }
     try {
       await verifyConnectorAssetReferences(
         opts.id,
@@ -856,12 +994,14 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
             streamKey: req.metadata.streamKey ?? `send:${req.metadata.idempotencyKey}`,
           },
         },
-        (request) => sendExplicit(request, options)
+        (request) => sendExplicit(request, options, assertSendActive)
       )
-    if (explicitPush || mentionsAll) return sendExplicit(req, options)
+    if (explicitPush || mentionsAll) return sendExplicit(req, options, assertSendActive)
     if (req.metadata.streamKey && req.conversationRef.scene === "c2c")
-      return streams.finish(req, (request) => sendNormal(request, undefined, options))
-    return sendNormal(req, undefined, options)
+      return streams.finish(req, (request) =>
+        sendNormal(request, undefined, options, assertSendActive)
+      )
+    return sendNormal(req, undefined, options, assertSendActive)
   }
 
   /**
@@ -893,7 +1033,10 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
       if (error instanceof QQKeyboardValidationError) throw new QQValidationError(error.message)
       throw error
     })
-    const preview = serializeOutboundParts(prepared.request, false)
+    const preview = serializeOutboundParts(prepared.request, false, {
+      ...opts,
+      adapterId: opts.id,
+    })
     const cost = preview.length
     const now = Date.now(),
       minute = Math.floor(now / 60_000) * 60_000
@@ -980,12 +1123,14 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
 
   async function sendExplicit(
     req: OutboundRequest,
-    options?: AdapterSendOptions
+    options?: AdapterSendOptions,
+    beforeExplicitPost?: () => Promise<void> | void
   ): Promise<OutboundResult> {
     try {
       const { prepared, quotas } = await prepareExplicitDelivery(req)
       return deliverWithReceipt(opts.id, req, quotas, (assertQuotaActive) =>
         sendNormal(prepared.request, prepared, options, async () => {
+          await beforeExplicitPost?.()
           await prepareExplicitDelivery(req)
           assertQuotaActive()
         })
@@ -1009,7 +1154,7 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
     req: OutboundRequest,
     prepared?: PreparedQQKeyboards,
     options?: AdapterSendOptions,
-    beforePost?: () => Promise<void>
+    beforePost?: () => Promise<void> | void
   ): Promise<OutboundResult> {
     const mediaRefs = collectConnectorAssetReferences(
       req.segments,
@@ -1027,6 +1172,21 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
           retryable: false,
         },
       }
+    }
+    const sendOpts = { adapterId: opts.id, guildMarkdownEnabled: opts.guildMarkdownEnabled }
+    const refForHydration = req.conversationRef as {
+      scene?: QQScene
+      msgId?: string
+      eventId?: string
+    }
+    if (
+      (refForHydration.scene === "group" || refForHydration.scene === "c2c") &&
+      (refForHydration.eventId || refForHydration.msgId)
+    ) {
+      await loadQQPassiveReplies(
+        opts.id,
+        refForHydration.eventId ? `event:${refForHydration.eventId}` : refForHydration.msgId!
+      )
     }
     let calls: ReturnType<typeof serializeOutboundParts>
     let keyboards: PreparedQQKeyboards
@@ -1082,7 +1242,7 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
         // Only the scoped lookup/current captured event may authorize this quote.
         req = { ...req, conversationRef: { ...req.conversationRef, qqQuoteIndex: index } }
       }
-      calls = serializeOutboundParts(req, false, opts)
+      calls = serializeOutboundParts(req, false, sendOpts)
     } catch (err) {
       if (!(err instanceof QQValidationError)) throw err
       return { ok: false, error: { code: "validation", message: err.message, retryable: false } }
@@ -1090,6 +1250,7 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
     const ref = req.conversationRef as { scene?: QQScene; sceneId?: string }
     let delivered = 0
     let platformMessageId: string | undefined
+    let stage: "upload" | "message" = "upload"
     try {
       // Upload all resources before sending any part; uploads never consume
       // a passive reply slot or proactively deliver a message.
@@ -1102,21 +1263,69 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
           call.upload.payload,
           call.upload.binary
             ? { ...call.upload.binary, fileType: call.upload.payload.file_type }
-            : undefined
+            : undefined,
+          beforePost
         )
         if (typeof body.file_info !== "string" || !body.file_info)
           throw new QQApiError("QQ media upload returned no file_info", 502)
         uploaded.set(index, body.file_info)
       }
-      // Recheck capacity/expiry after uploads, then reserve all parts atomically.
-      calls = serializeOutboundParts(req, true, opts)
+      // Recheck atomic capacity/expiry after uploads, then reserve each part
+      // only as it is actually posted so a rejected first part never consumes
+      // slots for unattempted subsequent parts (QQ-A03).
+      calls = serializeOutboundParts(req, false, sendOpts)
+      stage = "message"
       for (const [index, call] of calls.entries()) {
         const fileInfo = uploaded.get(index)
         const payload = fileInfo
           ? { ...call.payload, media: { file_info: fileInfo } }
           : call.payload
         if (req.sendOptions?.mode && req.sendOptions.mode !== "reply") await paceProactive()
-        const { body, status } = await qqRequest("POST", call.path, payload, undefined, beforePost)
+        const reservation = qqPassiveReservationOf(call)
+        let reservedThisPart = false
+        if (reservation) {
+          const already = hasQQPassiveReply(
+            reservation.msgId,
+            reservation.key,
+            reservation.adapterId
+          )
+          if (!already) {
+            if (
+              qqPassiveReplyCount(reservation.msgId, reservation.adapterId) >=
+              QQ_MAX_PASSIVE_REPLIES[reservation.scene]
+            ) {
+              throw new QQValidationError(
+                `QQ passive reply exceeds the ${QQ_MAX_PASSIVE_REPLIES[reservation.scene]}-reply limit; proactive push is unavailable`
+              )
+            }
+            registerQQPassiveReply(reservation.msgId, reservation.key, {
+              adapterId: reservation.adapterId,
+              expiresAt: reservation.expiresAt,
+            })
+            reservedThisPart = true
+            await persistQQPassiveReply(
+              reservation.adapterId,
+              reservation.msgId,
+              reservation.key,
+              reservation.expiresAt
+            )
+          }
+        }
+        let body: ReturnType<typeof parseQQBody>
+        let status: number
+        try {
+          ;({ body, status } = await qqRequest("POST", call.path, payload, undefined, beforePost))
+        } catch (error) {
+          if (
+            reservedThisPart &&
+            reservation &&
+            error instanceof ConnectorDeliveryNotStartedError
+          ) {
+            releaseQQPassiveReply(reservation.msgId, reservation.key, reservation.adapterId)
+            await unpersistQQPassiveReply(reservation.adapterId, reservation.msgId, reservation.key)
+          }
+          throw error
+        }
         if (!body.id || status === 202) {
           throw new QQApiError(
             `QQ send delivery is unconfirmed (status ${status}); reconcile before resending${body.traceId ? ` [trace ${body.traceId}]` : ""}`,
@@ -1171,8 +1380,48 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
             message: `QQ delivered ${delivered}/${calls.length} parts before failure; retrying the whole message could duplicate delivery. ${err instanceof Error ? err.message : String(err)}`,
           },
         }
-      if (err instanceof QQValidationError || err instanceof ConnectorDeliveryNotStartedError)
+      if (err instanceof QQValidationError)
         return { ok: false, error: { code: "validation", message: err.message, retryable: false } }
+      if (err instanceof ConnectorDeliveryNotStartedError)
+        return {
+          ok: false,
+          error: {
+            code: err.retryable ? "temporary_unavailable" : "validation",
+            message: err.message,
+            retryable: err.retryable,
+          },
+        }
+      // Pre-send media upload failures never post a chat message (srv_send_msg=false);
+      // transient errors stay retryable instead of becoming terminal delivery_unknown (QQ-A02).
+      if (stage === "upload") {
+        if (err instanceof QQApiError) {
+          const code =
+            err.status === 429 || err.platformCode === 40034100
+              ? "rate_limited"
+              : err.status === 401 || err.status === 403 || err.platformCode === 11243
+                ? "auth_failed"
+                : err.status >= 500 || err.status === 408
+                  ? "temporary_unavailable"
+                  : "platform_4xx"
+          if (code === "auth_failed") healthReason = "auth_failed"
+          return {
+            ok: false,
+            error: {
+              code,
+              message: err.message,
+              retryable: code === "rate_limited" || code === "temporary_unavailable",
+            },
+          }
+        }
+        return {
+          ok: false,
+          error: {
+            code: "temporary_unavailable",
+            message: err instanceof Error ? err.message : String(err),
+            retryable: true,
+          },
+        }
+      }
       if (err instanceof QQApiError) {
         if (err.pendingReceiptId && calls.length === 1 && ref.scene === "channel") {
           const pendingReceipt = { id: err.pendingReceiptId }
@@ -1203,14 +1452,13 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
           QQ_PASSIVE_LIMIT_CODES.has(err.platformCode) &&
           calls.some((call) => "msg_id" in call.payload)
         ) {
-          // Distinct, non-retryable: the passive reply window elapsed (group
-          // 5 min / C2C 60 min) or the 5-reply cap was hit — this msg_id can
-          // never be replied to again.
+          // Distinct, non-retryable: the passive reply window elapsed (group/C2C
+          // 60 min, channel/direct 5 min) or the scene reply cap was hit.
           return {
             ok: false,
             error: {
               code: "platform_4xx",
-              message: `QQ passive reply rejected: the reply window for msg_id has closed (group 5 min / C2C 60 min, group max 5 / C2C max 4 replies). ${err.message}`,
+              message: `QQ passive reply rejected: the reply window for msg_id has closed (group/C2C 60 min, channel/direct 5 min, group max 5 / C2C max 4 replies). ${err.message}`,
               retryable: false,
             },
           }
@@ -1257,7 +1505,43 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
       )
     }
     const call = serializeDelete(decoded)
-    await qqRequest(call.method, call.path)
+    try {
+      await qqRequest(call.method, call.path)
+    } catch (err) {
+      if (err instanceof QQApiError) {
+        if (err.platformCode === 40064009)
+          throw new QQRecallError(
+            `QQ message was already withdrawn by another member (code 40064009)`,
+            "already_withdrawn_by_other",
+            false,
+            40064009
+          )
+        if (err.platformCode === 40064010)
+          throw new QQRecallError(
+            `QQ message was already withdrawn by this bot (code 40064010)`,
+            "already_withdrawn_by_self",
+            false,
+            40064010
+          )
+        if (err.platformCode === 40064004)
+          throw new QQRecallError(
+            `QQ message recall window (2 min) has expired (code 40064004)`,
+            "recall_window_expired",
+            false,
+            40064004
+          )
+        if (err.platformCode === 40062003)
+          throw new QQRecallError(
+            `QQ bot lacks permission to withdraw this message (code 40062003)`,
+            "permission_denied",
+            false,
+            40062003
+          )
+        if (err.platformCode === 50065001 || err.status >= 500)
+          throw new QQRecallError(err.message, "transient_failure", true, err.platformCode)
+      }
+      throw err
+    }
     lastActivityAt = Date.now()
   }
 
@@ -1273,13 +1557,24 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
     const last = lastInbound.get(conversationKey)
     if (!last || last.scene !== "c2c") return
     if (Date.now() - last.receivedAt > QQ_PASSIVE_WINDOW_MS.c2c) return
-    if (qqPassiveReplyCount(last.msgId) >= TYPING_MAX_USED_SLOTS) return
+    await loadQQPassiveReplies(opts.id, last.msgId)
+    if (qqPassiveReplyCount(last.msgId, opts.id) >= TYPING_MAX_USED_SLOTS) return
     // Each indicator gets its own passive slot + a seq that cannot collide
     // with the reply's idempotency-derived seq (distinct key namespace).
-    const key = `typing:${last.msgId}:${qqPassiveReplyCount(last.msgId) + 1}`
-    registerQQPassiveReply(last.msgId, key)
+    const key = `typing:${last.msgId}:${qqPassiveReplyCount(last.msgId, opts.id) + 1}`
+    const expiresAt = last.receivedAt + QQ_PASSIVE_WINDOW_MS.c2c
+    registerQQPassiveReply(last.msgId, key, { adapterId: opts.id, expiresAt })
+    await persistQQPassiveReply(opts.id, last.msgId, key, expiresAt)
     const call = serializeTyping(last.sceneId, last.msgId, qqPassiveMsgSeq(key))
-    await qqRequest(call.method, call.path, call.payload)
+    try {
+      await qqRequest(call.method, call.path, call.payload)
+    } catch (error) {
+      if (error instanceof ConnectorDeliveryNotStartedError) {
+        releaseQQPassiveReply(last.msgId, key, opts.id)
+        await unpersistQQPassiveReply(opts.id, last.msgId, key)
+      }
+      throw error
+    }
     lastActivityAt = Date.now()
   }
 
@@ -1321,8 +1616,10 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
 
   async function refreshCredentials(): Promise<void> {
     // The access token is resolved fresh on each gateway connect / REST call;
-    // refreshing means evicting the cached mint so the next resolve re-mints.
+    // refreshing evicts both the cached mint and any persisted gateway session
+    // so a rotated app credential never attempts to resume an old session.
     await opts.clearTokenCache?.()
+    await gatewaySessionStore.clear()
   }
 
   return {

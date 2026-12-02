@@ -27,10 +27,14 @@ describe("inbound-ledger", () => {
   })
   it("keeps QQ stream recovery checkpoints outside inbound and delivery pruning", async () => {
     await recordInbound("qq", "stream", "qq-stream")
+    await recordInbound("qq", "passive", "qq-passive")
+    await recordInbound("qq", "gw", "qq-gateway-session")
     await recordInbound("qq", "first")
     await recordInbound("qq", "second")
     await pruneOldest(1, 1)
     expect(await isInboundRecorded("qq", "stream", "qq-stream")).toBe(true)
+    expect(await isInboundRecorded("qq", "passive", "qq-passive")).toBe(true)
+    expect(await isInboundRecorded("qq", "gw", "qq-gateway-session")).toBe(true)
     expect(await getDb().inboundLedger.where("namespace").equals("inbound").count()).toBe(1)
   })
 

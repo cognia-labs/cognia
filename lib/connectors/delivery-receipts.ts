@@ -138,7 +138,11 @@ export async function deliverWithReceipt(
       }
       if (stream && (stream.index !== 0 || stream.previousMessageId !== undefined))
         throw new TypeError("Stream delivery must begin at index zero")
-      const rows = await table.where("namespace").equals("connector-delivery").toArray()
+      const rows = await table
+        .where("adapterId")
+        .equals(adapterId)
+        .filter((row) => row.namespace === "connector-delivery")
+        .toArray()
       const expired = rows.filter(
         (row) =>
           row.deliveryReceipt &&

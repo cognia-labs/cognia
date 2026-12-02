@@ -48,6 +48,7 @@ export function createReplyStream(input: {
   )
     return undefined
   let accepting = true
+  let cancelled = false
   let started = false
   let handedOff = false
   let cancellation: Promise<void> | undefined
@@ -57,6 +58,7 @@ export function createReplyStream(input: {
   let lastSentText = ""
   let personalStopped = false
   const cancel = (): Promise<void> => {
+    cancelled = true
     accepting = false
     latest = undefined
     signal?.removeEventListener("abort", aborted)
@@ -73,7 +75,7 @@ export function createReplyStream(input: {
   const drain = (): Promise<void> => {
     if (inFlight) return inFlight
     inFlight = (async () => {
-      while (latest && !personalStopped && !signal?.aborted) {
+      while (latest && !personalStopped && !cancelled && !signal?.aborted) {
         const frame = latest
         latest = undefined
         const decision = await (input.checkPersonal ?? checkConnectorPersonalSink)(
@@ -83,11 +85,12 @@ export function createReplyStream(input: {
           frame.text,
           { adapter }
         )
-        if (signal?.aborted) return
+        if (cancelled || signal?.aborted) return
         if (decision.outcome !== "allow") {
           personalStopped = true
           accepting = false
           const notice = await personalDeliveryNotice(false)
+          if (cancelled || signal?.aborted) return
           await adapter.streamReply!({
             conversationRef,
             streamKey,
@@ -101,6 +104,7 @@ export function createReplyStream(input: {
         }
         // A final refresh always checks live taint, without replaying identical preview bytes.
         if (!frame.final || frame.text !== lastSentText) {
+          if (cancelled || signal?.aborted) return
           started = true
           await adapter.streamReply!({ conversationRef, streamKey, text: frame.text, ...intent })
           lastSentText = frame.text
@@ -115,7 +119,7 @@ export function createReplyStream(input: {
         inFlight = undefined
         // A capture/partial can arrive after the loop exits but before this
         // promise settles. Include that latest frame in the returned drain.
-        if (latest && !personalStopped && !signal?.aborted) return drain()
+        if (latest && !personalStopped && !cancelled && !signal?.aborted) return drain()
       })
     return inFlight
   }
@@ -126,14 +130,15 @@ export function createReplyStream(input: {
   return {
     streamKey,
     onPartial: (text: string): Promise<void> => {
-      if (!accepting || signal?.aborted || !hasNoLeakingPii(text)) return Promise.resolve()
+      if (!accepting || cancelled || signal?.aborted || !hasNoLeakingPii(text))
+        return Promise.resolve()
       lastOffered = text
       latest = { text, final: false }
       return drain()
     },
     captured: () => {
       accepting = false
-      if (!personalStopped && lastOffered !== undefined)
+      if (!personalStopped && !cancelled && lastOffered !== undefined)
         latest = { text: latest?.text ?? lastOffered, final: true }
       return drain()
     },

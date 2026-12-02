@@ -634,6 +634,14 @@ export function parseQQDispatch(
   const projection = qqMessageProjection({ ...dispatch, d }, selfId)
   const segments = projection.segments
 
+  const now = Date.now()
+  const parsedTimestamp = typeof d.timestamp === "string" ? Date.parse(d.timestamp) : NaN
+  const timestamp = Number.isFinite(parsedTimestamp) ? parsedTimestamp : tsToMillis(d.timestamp)
+  // Anchor the passive window to the earlier of local receipt time and the
+  // provider's message timestamp so delayed/replayed events cannot appear
+  // optimistically fresh while a fast server clock never produces a future stamp.
+  const receivedAt = Number.isFinite(parsedTimestamp) ? Math.min(now, parsedTimestamp) : now
+
   return {
     platform: "qq-official",
     adapterId,
@@ -647,10 +655,7 @@ export function parseQQDispatch(
       msgId: d.id,
       ...(projection.indexes.own ? { qqMsgIndex: projection.indexes.own } : {}),
       ...(projection.indexes.parent ? { qqReplyIndex: projection.indexes.parent } : {}),
-      // Local receipt time — the serializer compares this against the
-      // scene's passive-reply window to decide whether msg_id is still
-      // usable (see QQ_PASSIVE_WINDOW_MS in serialize.ts).
-      receivedAt: Date.now(),
+      receivedAt,
     },
     conversationKey,
     sender,
@@ -659,7 +664,7 @@ export function parseQQDispatch(
     replyTo: projection.replyTo,
     plainText: deletion ? "" : segmentsToPlainText(segments),
     mentions: { selfMentioned, users },
-    timestamp: tsToMillis(d.timestamp),
+    timestamp,
     raw: projection.raw,
     kind: deletion ? "delete" : "create",
     ...(deletion ? { replacesMessageId: d.id } : {}),

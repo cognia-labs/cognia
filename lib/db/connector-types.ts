@@ -131,6 +131,8 @@ export type InboundLedgerNamespace =
   | "landed-chat"
   | "qq-reference"
   | "qq-stream"
+  | "qq-passive"
+  | "qq-gateway-session"
   | "connector-asset"
   | "connector-delivery"
   | "connector-status"
@@ -151,6 +153,10 @@ export interface QQStreamCheckpoint {
   /** QQ remain_msg_len observation; never a local writable-character quota. */
   remaining?: number
   finalizing?: boolean
+  /** True while a cancelled stream still has an unclosed remote preview to finish. */
+  closePending?: boolean
+  /** Durable cross-instance cancel intent recorded while a frame is in flight. */
+  cancelRequested?: boolean
   finalKey?: string
   finalFingerprint?: string
   finalMessageId?: string
@@ -168,6 +174,15 @@ export interface InboundLedgerRow {
   qqReference?: { messageId: string; referenceIndex: string } | null
   /** Non-indexed native stream checkpoint; persisted before each external write. */
   qqStream?: QQStreamCheckpoint
+  /** Non-indexed adapter-scoped passive reply keys and expiry window. */
+  qqPassive?: { keys: string[]; expiresAt: number }
+  /** Non-indexed scoped Gateway resume cursor persisted across process restarts. */
+  qqGatewaySession?: {
+    sessionId: string
+    sequence: number | null
+    intents: number
+    updatedAt: number
+  }
   asset?: import("@/types/connectors/management").ConnectorAsset
   deliveryReceipt?: import("@/lib/connectors/delivery-receipts").ConnectorDeliveryReceipt
   deliveryStatus?: {
