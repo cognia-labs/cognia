@@ -105,6 +105,7 @@ const meta = {
   component: ContextUsageIndicator,
   parameters: { layout: "centered" },
   args: {
+    sessionId: SID,
     modelId: "claude-sonnet-4-5",
     providerId: "anthropic",
     maxTokens: 200_000,

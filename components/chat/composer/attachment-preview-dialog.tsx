@@ -36,7 +36,12 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { AttachmentEmpty } from "@/components/ai-elements/attachments"
 import { FilePartPreview } from "@/components/chat/message-parts/file-part-preview"
 import { ImageLightbox } from "@/components/chat/renderers/image-lightbox"
-import { formatDocumentText, IMAGE_MAX_LONG_EDGE } from "@/lib/chat/attachments/dispatch"
+import {
+  formatDocumentText,
+  IMAGE_MAX_LONG_EDGE,
+  inlineExcerptBudget,
+  sendsExcerpt,
+} from "@/lib/chat/attachments/dispatch"
 import { isVideoDescriptor } from "@/lib/chat/attachments/video/classify"
 import type { NativeVideoVerdict } from "@/lib/chat/attachments/video/delivery-gate"
 import type { VideoPreprocessSettings } from "@/lib/chat/attachments/video/settings"
@@ -81,6 +86,13 @@ export interface AttachmentPreviewDialogProps {
    */
   initialTab?: "file" | "model"
   state?: StagedAttachmentState
+  /**
+   * How many files the composer currently has staged — every one the next
+   * send would submit, images and video included. The first turn splits its
+   * inline budget across them (`inlineExcerptBudget`), so this decides whether
+   * the model view's full text is what goes out or only an excerpt of it.
+   */
+  stagedFileCount: number
   /** Runs OCR over an image attachment and stores the text on the staged entry. */
   onRunOcr?: (attachmentId: string) => void | Promise<void>
   ocrBusy?: boolean
@@ -187,6 +199,16 @@ export function AttachmentPreviewDialog(props: AttachmentPreviewDialogProps) {
   const extracted = state?.extracted
   const modelText = extracted?.text
   const redactionCount = modelText ? countRedactions(modelText) : 0
+  // The model view shows the FULL extraction, but past its share of the first
+  // turn's budget a file goes out as a relevance-selected excerpt. Same rule
+  // as the send path, so this notice and what is sent can never disagree.
+  const excerpt =
+    extracted && sendsExcerpt(extracted, props.stagedFileCount)
+      ? {
+          excerptTokens: inlineExcerptBudget(props.stagedFileCount),
+          totalTokens: extracted.tokens,
+        }
+      : null
   // The downscaled bytes the wire carries — NOT the on-disk size, which is what
   // makes this worth showing separately from the chip's size hint.
   const modelBytes = extracted?.image?.bytes
@@ -563,6 +585,17 @@ export function AttachmentPreviewDialog(props: AttachmentPreviewDialogProps) {
                   </div>
                 ) : modelText ? (
                   <div className="space-y-2">
+                    {excerpt ? (
+                      <p
+                        role="note"
+                        className="rounded-md border bg-muted/50 px-3 py-2 text-xs"
+                        data-testid="excerpt-notice"
+                        data-excerpt-tokens={excerpt.excerptTokens}
+                        data-total-tokens={excerpt.totalTokens}
+                      >
+                        {t("preview.excerptNotice", excerpt)}
+                      </p>
+                    ) : null}
                     {redactionCount > 0 ? (
                       <p className="text-xs text-warning-ink" data-testid="redaction-note">
                         {t("preview.redactedNote")}

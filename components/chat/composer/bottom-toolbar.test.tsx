@@ -189,6 +189,8 @@ jest.mock("@/stores/agent/agent-runtime-store", () => ({
 }))
 
 let chatStoreState = {
+  activeSessionId: null as string | null,
+  sessions: {} as Record<string, { messages: unknown[] }>,
   messages: [] as unknown[],
   status: "idle" as string,
   setPermissionMode: jest.fn(),
@@ -201,6 +203,8 @@ jest.mock("@/stores/chat", () => ({
   ),
   // `useSdkContextUsage` reads the per-session status through this selector.
   useSessionStatus: () => chatStoreState.status,
+  // The context ring resolves its own session's history through the real reader.
+  composerReadSlice: jest.requireActual("@/stores/chat").composerReadSlice,
 }))
 
 // The shipped default (`PROVIDERS.anthropic.defaultModel`), so the budget below
@@ -264,6 +268,8 @@ beforeEach(() => {
   ;(useChatExecutor as jest.Mock).mockReturnValue({})
   pushSpy.mockClear()
   chatStoreState = {
+    activeSessionId: null,
+    sessions: {},
     messages: [],
     status: "idle",
     setPermissionMode: jest.fn(),
@@ -326,6 +332,7 @@ jest.mock("./hooks/use-agent-context-window", () => ({
   useAgentContextWindow: () => mockAgentContextWindow,
 }))
 const mockContextIndicatorProps: Array<{
+  sessionId?: string | null
   maxTokens?: number
   selectedModelContextWindow?: number | null
 }> = []
@@ -1206,6 +1213,14 @@ describe("BottomToolbar — context ring on an agent's lane", () => {
     render(<BottomToolbar session={null} />)
     expect(screen.queryByTestId("context-usage-indicator")).toBeNull()
     expect(mockContextIndicatorProps).toHaveLength(0)
+  })
+
+  // A split pane's toolbar must measure (and compact) its own conversation;
+  // the indicator's store fallback is the FOCUSED pane's projection.
+  it("hands the ring this toolbar's own session", () => {
+    render(<BottomToolbar session={{ ...session, id: "split-pane" }} />)
+    expect(mockContextIndicatorProps.length).toBeGreaterThan(0)
+    expect(mockContextIndicatorProps.every((props) => props.sessionId === "split-pane")).toBe(true)
   })
 
   it("leaves the ring on the built-in catalog when no agent window is known", () => {

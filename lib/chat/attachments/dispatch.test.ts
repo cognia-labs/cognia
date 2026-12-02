@@ -31,6 +31,9 @@ import {
   extractedFromVideoResult,
   formatDocumentText,
   IMAGE_MAX_LONG_EDGE,
+  INLINE_TOKEN_CEILING,
+  inlineExcerptBudget,
+  sendsExcerpt,
   withImageOcrText,
   type ExtractedAttachment,
   type SubmittedFile,
@@ -435,6 +438,122 @@ describe("buildAttachmentBlocks — token accounting", () => {
       { url: PNG_1PX, mediaType: "image/png", filename: "b.png" },
     ])
     expect(tokens).toBe(0)
+  })
+})
+
+// The composer's model view tells the user, before sending, whether a file
+// goes out whole or as an excerpt. It and the send path share ONE rule, so the
+// preview can never show the full text while the turn carries a cut of it.
+describe("inlineExcerptBudget / sendsExcerpt", () => {
+  const segmented = (tokens: number, over: Partial<ExtractedAttachment> = {}) =>
+    ({
+      kind: "document",
+      block: { type: "text", text: "body" },
+      text: "body",
+      tokens,
+      extractedContent: {
+        attachmentId: "doc",
+        contentHash: "a".repeat(64),
+        status: "ready",
+        processor: { id: "text", version: "1" },
+        segments: [{ id: "s1", text: "body", locator: { type: "page", page: 1 } }],
+      },
+      ...over,
+    }) as ExtractedAttachment
+
+  it("splits the default ceiling evenly across every submitted file", () => {
+    expect(inlineExcerptBudget(1)).toBe(INLINE_TOKEN_CEILING)
+    expect(inlineExcerptBudget(3)).toBe(Math.floor(INLINE_TOKEN_CEILING / 3))
+    expect(inlineExcerptBudget(4, 1000)).toBe(250)
+  })
+
+  it("keeps the budget usable for degenerate inputs", () => {
+    // No files still means one share; a non-finite budget falls back to the
+    // ceiling; a non-positive one still leaves a single token.
+    expect(inlineExcerptBudget(0)).toBe(INLINE_TOKEN_CEILING)
+    expect(inlineExcerptBudget(2, Number.POSITIVE_INFINITY)).toBe(INLINE_TOKEN_CEILING / 2)
+    expect(inlineExcerptBudget(2, -50)).toBe(1)
+    expect(inlineExcerptBudget(5, 3)).toBe(1)
+  })
+
+  it("excerpts segmented text only once it exceeds its share", () => {
+    expect(sendsExcerpt(segmented(6000), 2)).toBe(false) // exactly its share
+    expect(sendsExcerpt(segmented(6001), 2)).toBe(true)
+    // Another staged file halves the share, so the same file now gets cut.
+    expect(sendsExcerpt(segmented(5000), 2)).toBe(false)
+    expect(sendsExcerpt(segmented(5000), 3)).toBe(true)
+    expect(sendsExcerpt(segmented(500), 4, 1000)).toBe(true)
+  })
+
+  it("covers audio transcripts too", () => {
+    expect(sendsExcerpt(segmented(20_000, { kind: "audio" }), 1)).toBe(true)
+  })
+
+  it("never excerpts what has nothing to select from", () => {
+    expect(sendsExcerpt(segmented(20_000, { extractedContent: undefined }), 1)).toBe(false)
+    expect(
+      sendsExcerpt(
+        segmented(20_000, {
+          kind: "image",
+          block: { type: "image", source: { type: "base64", media_type: "image/png", data: "" } },
+        }),
+        1
+      )
+    ).toBe(false)
+    expect(sendsExcerpt(segmented(20_000, { block: null, rejectReason: "empty" }), 1)).toBe(false)
+  })
+
+  it("is the rule buildAttachmentBlocks applies, file count included", async () => {
+    const sourceText = "The project uses pnpm for every workspace package. ".repeat(250)
+    const tokens = estimateDocumentTokens(sourceText)
+    // Sized so ONE more staged file flips the verdict: whole with two files,
+    // an excerpt with three.
+    const total = tokens * 2 + 1
+    const big = segmented(tokens, {
+      block: { type: "text", text: sourceText },
+      text: sourceText,
+      extractedContent: {
+        attachmentId: "big",
+        contentHash: "b".repeat(64),
+        status: "ready",
+        processor: { id: "text", version: "1" },
+        segments: [{ id: "p1", text: sourceText, locator: { type: "page", page: 1 } }],
+      },
+    })
+    const small = segmented(1, {
+      block: { type: "text", text: "tiny" },
+      text: "tiny",
+      extractedContent: undefined,
+    })
+    const files = ["big", "s1", "s2"].map((id) => ({
+      id,
+      filename: `${id}.txt`,
+      url: dataUrl("text/plain", id),
+    }))
+    const precomputed = new Map([
+      ["big", big],
+      ["s1", small],
+      ["s2", small],
+    ])
+    for (const count of [1, 2, 3]) {
+      const { blocks } = await buildAttachmentBlocks(files.slice(0, count), {
+        inlineTokenBudget: total,
+        query: "pnpm",
+        precomputed,
+      })
+      const outbound = (blocks[0] as { text: string }).text
+      const excerpted = outbound.includes("This is a selected excerpt")
+      expect(excerpted).toBe(sendsExcerpt(big, count, total))
+      if (excerpted) {
+        expect(estimateDocumentTokens(outbound)).toBeLessThanOrEqual(
+          inlineExcerptBudget(count, total)
+        )
+      } else {
+        expect(outbound).toBe(sourceText)
+      }
+    }
+    expect(sendsExcerpt(big, 2, total)).toBe(false)
+    expect(sendsExcerpt(big, 3, total)).toBe(true)
   })
 })
 

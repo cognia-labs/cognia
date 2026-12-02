@@ -48,6 +48,8 @@ jest.mock("@/components/ai-elements/context", () => ({
 }))
 
 const chatStoreState = {
+  activeSessionId: null as string | null,
+  sessions: {} as Record<string, { messages: unknown[] }>,
   messages: [] as unknown[],
   status: "idle" as string,
   setPermissionMode: jest.fn(),
@@ -60,7 +62,12 @@ jest.mock("@/stores/chat", () => {
     getState: () => typeof chatStoreState
   }
   hook.getState = () => chatStoreState
-  return { useChatStore: hook, useSessionStatus: () => chatStoreState.status }
+  return {
+    useChatStore: hook,
+    useSessionStatus: () => chatStoreState.status,
+    // The context ring resolves its session's history through the real reader.
+    composerReadSlice: jest.requireActual("@/stores/chat").composerReadSlice,
+  }
 })
 
 jest.mock("@/stores/settings", () => ({
@@ -133,6 +140,8 @@ function renderWithCtx(
 }
 
 beforeEach(() => {
+  chatStoreState.activeSessionId = null
+  chatStoreState.sessions = {}
   chatStoreState.messages = []
   chatStoreState.status = "idle"
   chatStoreState.setPermissionMode = jest.fn()
@@ -162,6 +171,24 @@ describe("WorkflowBottomToolbar", () => {
     expect(screen.getByTestId("workflow-quick-action-validate")).toBeInTheDocument()
     expect(screen.getByTestId("workflow-quick-action-explain")).toBeInTheDocument()
     expect(screen.getByTestId("workflow-quick-action-suggest")).toBeInTheDocument()
+  })
+
+  // A workflow chat can sit in a split pane beside an unfocused conversation;
+  // the ring measures the workflow session's own history, not the focused one.
+  it("measures the context ring against this toolbar's own session", () => {
+    chatStoreState.activeSessionId = "focused"
+    chatStoreState.messages = [
+      { id: "f", role: "assistant", parts: [], metadata: { usage: { inputTokens: 111 } } },
+    ]
+    chatStoreState.sessions = {
+      [session.id]: {
+        messages: [
+          { id: "w", role: "assistant", parts: [], metadata: { usage: { inputTokens: 222 } } },
+        ],
+      },
+    }
+    renderWithCtx()
+    expect(screen.getByTestId("context-usage-indicator")).toHaveAttribute("data-used-tokens", "222")
   })
 
   it("disables Explain when no nodes are selected", () => {

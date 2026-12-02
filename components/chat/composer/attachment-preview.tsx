@@ -375,6 +375,8 @@ export function AttachmentPreview(props: AttachmentPreviewProps) {
         target={target}
         initialTab={previewTab}
         state={previewId ? staged.byId.get(previewId) : undefined}
+        // Every chip the next send submits — the excerpt budget is per file.
+        stagedFileCount={ordered.length}
         onRunOcr={props.onRunOcr}
         ocrBusy={props.ocrBusy}
         onViewOcrDetail={props.onViewOcrDetail}

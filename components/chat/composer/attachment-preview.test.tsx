@@ -43,7 +43,7 @@ jest.mock("./staged-attachment-store", () => ({
     totalBytes: 0,
     totalTokens: 0,
     precomputed: new Map(),
-    whenSettled: async () => {},
+    whenSettled: async () => new Map(),
     reorder: mockReorder,
     setOcrText: jest.fn(),
     toggleIncludeOcr: mockToggleIncludeOcr,
@@ -367,6 +367,50 @@ describe("AttachmentPreview — preview panel", () => {
     await user().click(screen.getByRole("tab", { name: "Processed" }))
     expect(screen.getByTestId("redacted-span")).toHaveTextContent("<EMAIL_001>")
     expect(screen.getByTestId("redaction-note")).toBeInTheDocument()
+  })
+
+  // The first turn splits its inline budget across EVERY staged file, images
+  // included, so the model view needs the composer's count to say whether a
+  // long document goes out whole or as an excerpt.
+  it("tells the model view how many files share the first turn's budget", async () => {
+    const longDoc = ready({
+      text: "the full extracted body",
+      tokens: 5000,
+      extractedContent: {
+        attachmentId: "doc",
+        contentHash: "d".repeat(64),
+        status: "ready",
+        processor: { id: "text", version: "1" },
+        segments: [{ id: "p1", text: "body", locator: { type: "page", page: 1 } }],
+      },
+    })
+    const doc = { id: "doc", filename: "long.txt", url: "data:text/plain;base64,eA==" }
+    // Two files: 6k each covers the 5k document, so it goes out whole.
+    stage([doc, { id: "img", mediaType: "image/png", filename: "a.png", url: "blob:a" }], {
+      doc: longDoc,
+    })
+    const view = renderPreview(<AttachmentPreview videoRoute={ROUTE} />)
+    fireEvent.click(screen.getByRole("button", { name: /Preview long\.txt/i }))
+    await user().click(screen.getByRole("tab", { name: "Processed" }))
+    expect(screen.getByText("the full extracted body")).toBeInTheDocument()
+    expect(screen.queryByTestId("excerpt-notice")).toBeNull()
+
+    // A third chip cuts every share to 4k: the same document is now excerpted.
+    stage(
+      [
+        doc,
+        { id: "img", mediaType: "image/png", filename: "a.png", url: "blob:a" },
+        { id: "img2", mediaType: "image/png", filename: "b.png", url: "blob:b" },
+      ],
+      { doc: longDoc }
+    )
+    view.rerender(
+      <TooltipProvider>
+        <AttachmentPreview videoRoute={ROUTE} />
+      </TooltipProvider>
+    )
+    expect(screen.getByTestId("excerpt-notice")).toHaveAttribute("data-excerpt-tokens", "4000")
+    expect(screen.getByTestId("excerpt-notice")).toHaveAttribute("data-total-tokens", "5000")
   })
 
   it("opens the lightbox for a clicked image tile, not the audit dialog", () => {

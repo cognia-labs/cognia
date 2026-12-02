@@ -44,7 +44,7 @@ import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { ContextUsageIndicator } from "@/components/chat/context-usage-indicator"
 import { useSdkContextUsage } from "@/hooks/chat/use-sdk-context-usage"
-import { useChatStore } from "@/stores/chat"
+import { useChatStore, useSessionStatus } from "@/stores/chat"
 import { useSettingsStore } from "@/stores/settings"
 import type { ChatSession } from "@cognia/agent-config-types"
 import { PermissionModeIndicator } from "../permission-mode-indicator"
@@ -65,7 +65,9 @@ interface WorkflowBottomToolbarProps {
 }
 
 export function WorkflowBottomToolbar({ session }: WorkflowBottomToolbarProps) {
-  const status = useChatStore((s) => s.status)
+  // This pane's conversation, like the ring below: the focused pane's status
+  // used to decide whether an unfocused workflow pane looked busy.
+  const status = useSessionStatus(session?.id ?? null)
   const setPermissionMode = useChatStore((s) => s.setPermissionMode)
   const composerSessionId = useComposerSessionId()
   const defaultModel = useSettingsStore((s) => s.settings?.defaultModel)
@@ -100,7 +102,12 @@ export function WorkflowBottomToolbar({ session }: WorkflowBottomToolbarProps) {
         null}
       </div>
 
-      <ContextUsageIndicator modelId={modelId} providerId={providerId} sdkUsage={sdkUsage} />
+      <ContextUsageIndicator
+        sessionId={session?.id ?? null}
+        modelId={modelId}
+        providerId={providerId}
+        sdkUsage={sdkUsage}
+      />
     </div>
   )
 }

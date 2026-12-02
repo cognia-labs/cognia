@@ -537,6 +537,9 @@ function GenericBottomToolbar({
   const contextChip = (ringOnlyForm: boolean) =>
     session ? (
       <ContextUsageIndicator
+        // This pane's conversation, not the focused one: an unfocused split
+        // pane measures (and compacts) its own history.
+        sessionId={session.id}
         modelId={modelId}
         providerId={providerId}
         // Native runtime reports win over its catalog. A Cognia selection owns

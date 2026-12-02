@@ -36,7 +36,7 @@ import {
 } from "@/components/ai-elements/context"
 import { ScissorsIcon } from "lucide-react"
 import { toast } from "sonner"
-import { useChatStore } from "@/stores/chat"
+import { composerReadSlice, useChatStore } from "@/stores/chat"
 import { useSettingsStore } from "@/stores/settings"
 import { compactSession } from "@/lib/ai/agent/execution/sidecar-client"
 import { Button } from "@/components/ui/button"
@@ -89,7 +89,35 @@ const sessionCost = new Intl.NumberFormat("en-US", {
 /** Em dash for "not known yet" — distinct from a real, measured zero. */
 const UNKNOWN = "—"
 
+/** Stable "no conversation" history, so the selector never mints a new array. */
+const NO_MESSAGES: readonly UIMessage[] = []
+
+/**
+ * The history of the conversation this indicator measures — never the focused
+ * one by default. A split pane's composer mounts its own indicator, and reading
+ * the top-level projection made the unfocused pane show the focused session's
+ * usage (and compact it). `null` is "no conversation yet": nothing to measure,
+ * rather than whichever conversation happens to hold focus.
+ *
+ * A named session resolves the way a composer read does: its slice, or the
+ * live projection while the focused session's slice is not materialised yet.
+ */
+function sessionMessages(
+  state: Parameters<typeof composerReadSlice>[0],
+  sessionId: string | null
+): readonly UIMessage[] {
+  // Never fall through to `composerReadSlice`'s "whoever has focus" default.
+  if (!sessionId) return NO_MESSAGES
+  return composerReadSlice(state, sessionId).messages as UIMessage[]
+}
+
 interface ContextUsageIndicatorProps {
+  /**
+   * The conversation whose window this indicator measures and whose "Compact
+   * now" it targets — the composer's own session, not the focused one. Null
+   * when the composer has no conversation yet.
+   */
+  sessionId: string | null
   /** Model id used to size the context window. */
   modelId?: string
   /** Active provider id — disambiguates custom / discovered model metadata. */
@@ -116,6 +144,7 @@ interface ContextUsageIndicatorProps {
 }
 
 export function ContextUsageIndicator({
+  sessionId,
   modelId,
   providerId,
   maxTokens,
@@ -133,10 +162,14 @@ export function ContextUsageIndicator({
   // `[length, latest usage ref]` (getLatestUsage early-exits from the tail, so
   // the per-set selector cost is O(1)) keeps this toolbar indicator — and its
   // two O(n) usage scans below — off the per-token render path.
+  // Scoped to THIS indicator's session: a split pane's slice, not the focused
+  // projection (see `sessionMessages`).
   const [messageCount, usage] = useChatStore(
-    useShallow((s) => [s.messages.length, getLatestUsage(s.messages as UIMessage[])] as const)
+    useShallow((s) => {
+      const msgs = sessionMessages(s, sessionId)
+      return [msgs.length, getLatestUsage(msgs as UIMessage[])] as const
+    })
   )
-  const activeSessionId = useChatStore((s) => s.activeSessionId)
   const providerSettings = useSettingsStore((s) => s.settings?.providerSettings)
   const customProviders = useSettingsStore((s) => s.settings?.customProviders)
   // Detail-panel disclosure lives here, not in the panel: the hover card
@@ -184,7 +217,7 @@ export function ContextUsageIndicator({
   // detail follows the same cadence.
   const { session, breakdown, agentOwned, assistantTurns } = useMemo(
     () => {
-      const msgs = useChatStore.getState().messages as UIMessage[]
+      const msgs = sessionMessages(useChatStore.getState(), sessionId) as UIMessage[]
       return {
         session: sumSessionUsage(msgs),
         assistantTurns: msgs.reduce((acc, m) => acc + (m.role === "assistant" ? 1 : 0), 0),
@@ -196,7 +229,7 @@ export function ContextUsageIndicator({
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- messageCount/usage ARE the recompute signal for the store read above
-    [messageCount, usage, sdkUsage, win.used, win.max]
+    [sessionId, messageCount, usage, sdkUsage, win.used, win.max]
   )
   const compaction = resolveAutoCompaction(sdkUsage, {
     occupancyReported: win.reported,
@@ -294,7 +327,7 @@ export function ContextUsageIndicator({
                 />
               )}
               <CompactNowButton
-                sessionId={activeSessionId}
+                sessionId={sessionId}
                 usedTokens={win.used}
                 turns={assistantTurns}
                 // The sidecar can only compact sessions it runs. An external

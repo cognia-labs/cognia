@@ -33,6 +33,9 @@ const toastErrorMock = toast.error as unknown as jest.Mock
 
 const mockedCompact = compactSession as unknown as jest.Mock
 
+/** The focused conversation every single-pane case below measures. */
+const SID = "s-active"
+
 const assistantWithUsage = (id: string, usage: Record<string, number>): UIMessage =>
   ({
     id,
@@ -44,11 +47,12 @@ const assistantWithUsage = (id: string, usage: Record<string, number>): UIMessag
 describe("ContextUsageIndicator", () => {
   beforeEach(() => {
     useChatStore.getState().clear()
+    useChatStore.getState().setActiveSession(SID)
     useSettingsStore.setState({ settings: undefined as never })
   })
 
   it("always renders (0 used) for a fresh session with no usage", () => {
-    render(<ContextUsageIndicator modelId="claude-sonnet-4-6" />)
+    render(<ContextUsageIndicator sessionId={SID} modelId="claude-sonnet-4-6" />)
     const node = screen.getByTestId("context-usage-indicator")
     expect(node).toHaveAttribute("data-used-tokens", "0")
     // Sonnet 4.6 is the 1M tier.
@@ -67,7 +71,7 @@ describe("ContextUsageIndicator", () => {
         }),
       ])
     })
-    render(<ContextUsageIndicator modelId="claude-sonnet-4-6" />)
+    render(<ContextUsageIndicator sessionId={SID} modelId="claude-sonnet-4-6" />)
     const node = screen.getByTestId("context-usage-indicator")
     // 200 + 100 + 20 + 30 = 350
     expect(node).toHaveAttribute("data-used-tokens", "350")
@@ -86,7 +90,7 @@ describe("ContextUsageIndicator", () => {
         }),
       ])
     })
-    render(<ContextUsageIndicator modelId="claude-sonnet-4-6" />)
+    render(<ContextUsageIndicator sessionId={SID} modelId="claude-sonnet-4-6" />)
     const node = screen.getByTestId("context-usage-indicator")
     // Window = latest turn only (350); session = both turns billed (500).
     expect(node).toHaveAttribute("data-used-tokens", "350")
@@ -101,7 +105,7 @@ describe("ContextUsageIndicator", () => {
     const onRender = jest.fn()
     render(
       <React.Profiler id="ctx" onRender={onRender}>
-        <ContextUsageIndicator modelId="claude-sonnet-4-6" />
+        <ContextUsageIndicator sessionId={SID} modelId="claude-sonnet-4-6" />
       </React.Profiler>
     )
     const commitsAfterMount = onRender.mock.calls.length
@@ -130,7 +134,7 @@ describe("ContextUsageIndicator", () => {
         .getState()
         .replaceMessages([assistantWithUsage("a-1", { inputTokens: 10, outputTokens: 5 })])
     })
-    render(<ContextUsageIndicator modelId="claude-sonnet-4-6" maxTokens={4096} />)
+    render(<ContextUsageIndicator sessionId={SID} modelId="claude-sonnet-4-6" maxTokens={4096} />)
     const node = screen.getByTestId("context-usage-indicator")
     expect(node).toHaveAttribute("data-max-tokens", "4096")
     expect(node).toHaveAttribute("data-used-tokens", "15")
@@ -140,7 +144,9 @@ describe("ContextUsageIndicator", () => {
     act(() => {
       useChatStore.getState().replaceMessages([assistantWithUsage("a-1", { inputTokens: 190_000 })])
     })
-    const { container } = render(<ContextUsageIndicator modelId="claude-sonnet-4-5" />) // 200k window
+    const { container } = render(
+      <ContextUsageIndicator sessionId={SID} modelId="claude-sonnet-4-5" />
+    ) // 200k window
     const button = container.querySelector("button")
     expect(button?.className).toContain("text-destructive")
   })
@@ -149,7 +155,9 @@ describe("ContextUsageIndicator", () => {
     act(() => {
       useChatStore.getState().replaceMessages([assistantWithUsage("a-1", { inputTokens: 1000 })])
     })
-    const { container } = render(<ContextUsageIndicator modelId="claude-sonnet-4-5" />)
+    const { container } = render(
+      <ContextUsageIndicator sessionId={SID} modelId="claude-sonnet-4-5" />
+    )
     const button = container.querySelector("button")
     expect(button?.className).toContain("text-success-ink")
   })
@@ -161,7 +169,7 @@ describe("ContextUsageIndicator", () => {
         .replaceMessages([assistantWithUsage("a-1", { inputTokens: 10_000, outputTokens: 5_000 })])
     })
     // gpt-4o carries no SDK total_cost_usd on the ai-sdk path, but it is priced.
-    render(<ContextUsageIndicator modelId="gpt-4o" providerId="openai" />)
+    render(<ContextUsageIndicator sessionId={SID} modelId="gpt-4o" providerId="openai" />)
     const node = screen.getByTestId("context-usage-indicator")
     expect(Number(node.getAttribute("data-session-cost"))).toBeGreaterThan(0)
   })
@@ -177,7 +185,7 @@ describe("ContextUsageIndicator", () => {
     act(() => {
       useChatStore.getState().replaceMessages([assistantWithUsage("a-1", { inputTokens: 100 })])
     })
-    render(<ContextUsageIndicator modelId="big" providerId="cp" />)
+    render(<ContextUsageIndicator sessionId={SID} modelId="big" providerId="cp" />)
     const node = screen.getByTestId("context-usage-indicator")
     // Without the override, "big" is unknown → 128k default; the custom
     // metadata lifts it to 500k.
@@ -187,7 +195,7 @@ describe("ContextUsageIndicator", () => {
   it("waits for a deliberate hover before opening the card", () => {
     jest.useFakeTimers()
     try {
-      render(<ContextUsageIndicator modelId="claude-sonnet-4-6" />)
+      render(<ContextUsageIndicator sessionId={SID} modelId="claude-sonnet-4-6" />)
       const trigger = screen.getByTestId("context-trigger")
       fireEvent.pointerEnter(trigger)
       // A pointer sweeping across the toolbar must not flash the card.
@@ -195,6 +203,86 @@ describe("ContextUsageIndicator", () => {
       expect(trigger).toHaveAttribute("data-state", "closed")
       act(() => jest.advanceTimersByTime(1))
       expect(trigger).toHaveAttribute("data-state", "open")
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+})
+
+// A split view mounts one composer (and one indicator) per pane, but the
+// top-level `messages` / `activeSessionId` are the FOCUSED pane's projection.
+// Reading them made the unfocused pane show — and compact — the other one.
+describe("ContextUsageIndicator — split view", () => {
+  const SPLIT = "s-split"
+
+  beforeEach(() => {
+    mockedCompact.mockClear()
+    const chat = useChatStore.getState()
+    chat.clear()
+    chat.setActiveSession(SID)
+    chat.replaceMessages([assistantWithUsage("a-focused", { inputTokens: 111 })])
+    chat.setSessionMessages(SPLIT, [assistantWithUsage("a-split", { inputTokens: 222 })])
+    useSettingsStore.setState({ settings: undefined as never })
+  })
+
+  it("measures its own session's history, not the focused one", () => {
+    expect(useChatStore.getState().activeSessionId).toBe(SID)
+    render(
+      <>
+        <ContextUsageIndicator sessionId={SPLIT} modelId="claude-sonnet-4-6" maxTokens={1000} />
+        <ContextUsageIndicator sessionId={SID} modelId="claude-sonnet-4-6" maxTokens={1000} />
+      </>
+    )
+    const [split, focused] = screen.getAllByTestId("context-usage-indicator")
+    expect(split).toHaveAttribute("data-used-tokens", "222")
+    expect(split).toHaveAttribute("data-session-tokens", "222")
+    expect(focused).toHaveAttribute("data-used-tokens", "111")
+    expect(focused).toHaveAttribute("data-session-tokens", "111")
+  })
+
+  it("follows its own session's new turns and ignores the focused session's", () => {
+    render(<ContextUsageIndicator sessionId={SPLIT} modelId="claude-sonnet-4-6" />)
+    const node = screen.getByTestId("context-usage-indicator")
+    act(() => {
+      useChatStore
+        .getState()
+        .replaceMessages([assistantWithUsage("a-focused-2", { inputTokens: 999 })])
+    })
+    expect(node).toHaveAttribute("data-used-tokens", "222")
+    act(() => {
+      useChatStore
+        .getState()
+        .appendSessionMessage(SPLIT, assistantWithUsage("a-split-2", { inputTokens: 333 }))
+    })
+    expect(node).toHaveAttribute("data-used-tokens", "333")
+  })
+
+  it("re-reads when the pane is rebound to another session", () => {
+    const { rerender } = render(
+      <ContextUsageIndicator sessionId={SPLIT} modelId="claude-sonnet-4-6" />
+    )
+    const node = screen.getByTestId("context-usage-indicator")
+    expect(node).toHaveAttribute("data-used-tokens", "222")
+    rerender(<ContextUsageIndicator sessionId={SID} modelId="claude-sonnet-4-6" />)
+    expect(node).toHaveAttribute("data-used-tokens", "111")
+  })
+
+  it("measures nothing without a conversation rather than borrowing the focused one", () => {
+    render(<ContextUsageIndicator sessionId={null} modelId="claude-sonnet-4-6" />)
+    const node = screen.getByTestId("context-usage-indicator")
+    expect(node).toHaveAttribute("data-used-tokens", "0")
+    expect(node).toHaveAttribute("data-session-tokens", "0")
+  })
+
+  it("compacts its own session, not the focused one", () => {
+    jest.useFakeTimers()
+    try {
+      render(<ContextUsageIndicator sessionId={SPLIT} modelId="claude-sonnet-4-6" />)
+      fireEvent.pointerEnter(screen.getByTestId("context-trigger"))
+      act(() => jest.advanceTimersByTime(500))
+      fireEvent.click(screen.getByTestId("compact-now-button"))
+      expect(mockedCompact).toHaveBeenCalledWith(SPLIT)
+      expect(mockedCompact).not.toHaveBeenCalledWith(SID)
     } finally {
       jest.useRealTimers()
     }
@@ -386,6 +474,7 @@ describe("CompactNowButton", () => {
 describe("ContextUsageIndicator — SDK-authoritative usage", () => {
   beforeEach(() => {
     useChatStore.getState().clear()
+    useChatStore.getState().setActiveSession(SID)
     useSettingsStore.setState({ settings: undefined as never })
   })
 
@@ -398,6 +487,7 @@ describe("ContextUsageIndicator — SDK-authoritative usage", () => {
     })
     render(
       <ContextUsageIndicator
+        sessionId={SID}
         modelId="claude-sonnet-4-6"
         sdkUsage={{ totalTokens: 4200, maxTokens: 8000, percentage: 0.525 }}
       />
@@ -409,7 +499,7 @@ describe("ContextUsageIndicator — SDK-authoritative usage", () => {
   })
 
   it("shows the trigger as unknown, not 0%, when nothing reported usage", () => {
-    render(<ContextUsageIndicator modelId="claude-sonnet-4-6" />)
+    render(<ContextUsageIndicator sessionId={SID} modelId="claude-sonnet-4-6" />)
     const trigger = screen.getByTestId("context-trigger")
     expect(trigger).toHaveAttribute("data-reported", "false")
     expect(trigger).toHaveTextContent("—")
@@ -426,7 +516,7 @@ describe("ContextUsageIndicator — SDK-authoritative usage", () => {
         .getState()
         .replaceMessages([assistantWithUsage("a-1", { inputTokens: 200, outputTokens: 100 })])
     })
-    render(<ContextUsageIndicator modelId="claude-sonnet-4-6" ringOnly />)
+    render(<ContextUsageIndicator sessionId={SID} modelId="claude-sonnet-4-6" ringOnly />)
     const trigger = screen.getByTestId("context-trigger")
     expect(trigger).not.toHaveTextContent("%")
     expect(screen.getByTestId("context-ring")).toBeInTheDocument()
@@ -441,7 +531,7 @@ describe("ContextUsageIndicator — SDK-authoritative usage", () => {
           assistantWithUsage("a-1", { contextTokens: 136_000, contextWindow: 272_000 }),
         ])
     })
-    render(<ContextUsageIndicator modelId="claude-sonnet-4-6" />)
+    render(<ContextUsageIndicator sessionId={SID} modelId="claude-sonnet-4-6" />)
     const node = screen.getByTestId("context-usage-indicator")
     // Not the catalog's 1M guess for the session model.
     expect(node).toHaveAttribute("data-max-tokens", "272000")
@@ -452,10 +542,12 @@ describe("ContextUsageIndicator — SDK-authoritative usage", () => {
     useChatStore
       .getState()
       .replaceMessages([assistantWithUsage("reply", { inputTokens: 100, contextWindow: 64_000 })])
-    const { rerender } = render(<ContextUsageIndicator selectedModelContextWindow={64_000} />)
+    const { rerender } = render(
+      <ContextUsageIndicator sessionId={SID} selectedModelContextWindow={64_000} />
+    )
     const node = screen.getByTestId("context-usage-indicator")
     expect(node).toHaveAttribute("data-max-tokens", "64000")
-    rerender(<ContextUsageIndicator selectedModelContextWindow={1_000_000} />)
+    rerender(<ContextUsageIndicator sessionId={SID} selectedModelContextWindow={1_000_000} />)
     expect(node).toHaveAttribute("data-max-tokens", "1000000")
     expect(node).toHaveAttribute("data-used-tokens", "100")
   })
@@ -474,7 +566,7 @@ describe("ContextUsageIndicator — SDK-authoritative usage", () => {
         } as unknown as UIMessage,
       ])
     })
-    render(<ContextUsageIndicator modelId="claude-sonnet-4-6" />)
+    render(<ContextUsageIndicator sessionId={SID} modelId="claude-sonnet-4-6" />)
     const node = screen.getByTestId("context-usage-indicator")
     expect(node).toHaveAttribute("data-compaction", "agent-owned")
     expect(node).toHaveAttribute("data-window-source", "agent")
@@ -486,7 +578,7 @@ describe("ContextUsageIndicator — SDK-authoritative usage", () => {
         .getState()
         .replaceMessages([assistantWithUsage("a-1", { inputTokens: 100, outputTokens: 20 })])
     })
-    render(<ContextUsageIndicator modelId="claude-sonnet-4-6" />)
+    render(<ContextUsageIndicator sessionId={SID} modelId="claude-sonnet-4-6" />)
     expect(screen.getByTestId("context-usage-indicator")).toHaveAttribute(
       "data-compaction",
       "builtin"
@@ -494,7 +586,7 @@ describe("ContextUsageIndicator — SDK-authoritative usage", () => {
   })
 
   it("falls back to the estimate when no SDK snapshot is supplied", () => {
-    render(<ContextUsageIndicator modelId="claude-sonnet-4-6" sdkUsage={null} />)
+    render(<ContextUsageIndicator sessionId={SID} modelId="claude-sonnet-4-6" sdkUsage={null} />)
     const node = screen.getByTestId("context-usage-indicator")
     expect(node).toHaveAttribute("data-max-tokens", "1000000")
   })

@@ -5,6 +5,11 @@ import { DEFAULT_VIDEO_SETTINGS } from "@/lib/chat/attachments/video/settings"
 import type { VideoPreprocessResult } from "@/lib/chat/attachments/video/preprocess"
 import { AttachmentPreviewDialog, type PreviewTarget } from "./attachment-preview-dialog"
 import type { StagedAttachmentState } from "./staged-attachment-store"
+import {
+  inlineExcerptBudget,
+  sendsExcerpt,
+  type ExtractedAttachment,
+} from "@/lib/chat/attachments/dispatch"
 import { PROVIDERS } from "@cognia/provider-types/provider"
 import { useSettingsStore } from "@/stores/settings"
 
@@ -42,6 +47,7 @@ function renderDialog(props: Partial<React.ComponentProps<typeof AttachmentPrevi
         onOpenChange={jest.fn()}
         target={DOC}
         state={ready()}
+        stagedFileCount={1}
         videoRoute={{ available: false, reason: "runtime" }}
         onApplyVideoSettings={jest.fn()}
         {...props}
@@ -257,6 +263,7 @@ describe("AttachmentPreviewDialog — document layout", () => {
           onOpenChange={jest.fn()}
           target={target}
           state={textState()}
+          stagedFileCount={1}
           videoRoute={{ available: false, reason: "runtime" }}
           onApplyVideoSettings={jest.fn()}
         />
@@ -278,6 +285,7 @@ describe("AttachmentPreviewDialog — document layout", () => {
           onOpenChange={jest.fn()}
           target={{ ...DOC, id: "next", filename: "other.pdf" }}
           state={ready()}
+          stagedFileCount={1}
           videoRoute={{ available: false, reason: "runtime" }}
           onApplyVideoSettings={jest.fn()}
         />
@@ -376,6 +384,86 @@ describe("AttachmentPreviewDialog — model view", () => {
     await user().click(screen.getByRole("tab", { name: "Processed" }))
     expect(screen.getByTestId("model-view-image")).toBeInTheDocument()
     expect(screen.getByText(/1568px/)).toHaveTextContent("4.0KB")
+  })
+
+  // The model view shows the FULL extraction; past its share of the first
+  // turn's budget the file goes out as a relevance-selected excerpt instead.
+  // Without a word about it, the view promised text the model never got.
+  describe("first-turn excerpt notice", () => {
+    const long = (
+      tokens: number,
+      over: Partial<ExtractedAttachment> = {}
+    ): ExtractedAttachment => ({
+      kind: "document",
+      block: { type: "text", text: "full body" },
+      text: "the full extracted body",
+      tokens,
+      extractedContent: {
+        attachmentId: "a",
+        contentHash: "c".repeat(64),
+        status: "ready",
+        processor: { id: "text", version: "1" },
+        segments: [
+          { id: "p1", text: "the full extracted body", locator: { type: "page", page: 1 } },
+        ],
+      },
+      ...over,
+    })
+    const notice = () => screen.queryByTestId("excerpt-notice")
+
+    it("says the first turn gets an excerpt of about N of M tokens", async () => {
+      renderDialog({ state: ready({ extracted: long(9000) }), stagedFileCount: 2 })
+      await user().click(screen.getByRole("tab", { name: "Processed" }))
+      const note = notice()
+      expect(note).toHaveAttribute("role", "note")
+      expect(note).toHaveAttribute("data-excerpt-tokens", String(inlineExcerptBudget(2)))
+      expect(note).toHaveAttribute("data-total-tokens", "9000")
+      expect(note).toHaveTextContent(/excerpt/i)
+      // Sits above the full text, which stays visible.
+      const body = screen.getByText("the full extracted body")
+      expect(note!.compareDocumentPosition(body) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    })
+
+    it("follows the staged file count, using the send path's own rule", async () => {
+      const extracted = long(5000)
+      const view = renderDialog({ state: ready({ extracted }), stagedFileCount: 1 })
+      await user().click(screen.getByRole("tab", { name: "Processed" }))
+      for (const count of [1, 2, 3, 4]) {
+        view.rerender(
+          <TooltipProvider>
+            <AttachmentPreviewDialog
+              open
+              onOpenChange={jest.fn()}
+              target={DOC}
+              state={ready({ extracted })}
+              stagedFileCount={count}
+              videoRoute={{ available: false, reason: "runtime" }}
+              onApplyVideoSettings={jest.fn()}
+            />
+          </TooltipProvider>
+        )
+        expect(notice() !== null).toBe(sendsExcerpt(extracted, count))
+      }
+      // 12k / 3 = 4k < 5k: a third staged file is what tips it into an excerpt.
+      expect(sendsExcerpt(extracted, 2)).toBe(false)
+      expect(sendsExcerpt(extracted, 3)).toBe(true)
+    })
+
+    it("stays quiet when the file fits its share", async () => {
+      renderDialog({ state: ready({ extracted: long(900) }), stagedFileCount: 3 })
+      await user().click(screen.getByRole("tab", { name: "Processed" }))
+      expect(screen.getByText("the full extracted body")).toBeInTheDocument()
+      expect(notice()).toBeNull()
+    })
+
+    it("stays quiet for text with no segmented extraction to select from", async () => {
+      renderDialog({
+        state: ready({ extracted: long(50_000, { extractedContent: undefined }) }),
+        stagedFileCount: 1,
+      })
+      await user().click(screen.getByRole("tab", { name: "Processed" }))
+      expect(notice()).toBeNull()
+    })
   })
 
   it("falls back to the empty state for a document that yielded nothing", async () => {

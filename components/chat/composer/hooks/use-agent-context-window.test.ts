@@ -38,6 +38,9 @@ beforeEach(() => {
   activeCalls.length = 0
   useSettingsStore.setState({ settings: {} } as never)
   useChatStore.getState().clear()
+  // The indicator measures the session it is handed, so the history these
+  // cases write must land in that session's slice.
+  useChatStore.getState().setActiveSession(session.id)
 })
 
 describe("useAgentContextWindow", () => {
@@ -70,7 +73,7 @@ describe("useAgentContextWindow", () => {
       },
     ])
     const { container } = render(
-      createElement(ContextUsageIndicator, { modelId: "deepseek-flash" })
+      createElement(ContextUsageIndicator, { sessionId: session.id, modelId: "deepseek-flash" })
     )
     expect(container.querySelector("[data-used-tokens]")).toHaveAttribute("data-used-tokens", "32")
   })
@@ -93,6 +96,7 @@ describe("useAgentContextWindow", () => {
     function SelectedContext() {
       const window = useAgentContextWindow(session)
       return createElement(ContextUsageIndicator, {
+        sessionId: session.id,
         modelId: "unrelated-builtin-model",
         maxTokens: window?.maxTokens,
         selectedModelContextWindow:
