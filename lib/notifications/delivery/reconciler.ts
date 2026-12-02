@@ -21,11 +21,15 @@
 import { getDb } from "@/lib/db/schema"
 import { listDueProjectionWork, claimProjectionWork } from "@/lib/db/notification-projection-work"
 import { listStaleSendingIntents, transitionIntent } from "@/lib/db/notification-delivery"
-import { listDueTimers, fireNotificationTimer } from "@/lib/db/notification-timers"
+import { listDueTimers, fireNotificationTimer, cancelTimersFor } from "@/lib/db/notification-timers"
 import { getExecutionRun } from "@/lib/db/execution-runs"
 import { getNotificationTarget } from "@/lib/db/notification-targets"
 import { listEnabledNotificationSubscriptions } from "@/lib/db/notification-subscriptions"
-import { notifyOutboundEnqueued } from "@/lib/db/outbound-jobs"
+import {
+  deleteOutboundJob,
+  notifyOutboundEnqueued,
+  resolveOutboundJobFollowingReroutes,
+} from "@/lib/db/outbound-jobs"
 import { coordinateProjectionWork, type EmitCenterRecord } from "./coordinator"
 import { reconcileNotificationReceipts, projectOutboundJobReceipt } from "./receipts"
 import { flushDigestBucket, completeDigestFlush } from "../policy/aggregation"
@@ -164,13 +168,53 @@ export async function reconcileNotifications(input: {
         }
         continue
       }
-      const job = await getDb().outboundQueue.get(intent.outboundJobId)
+      const job =
+        (await resolveOutboundJobFollowingReroutes(intent.outboundJobId)) ??
+        (await getDb()
+          .outboundQueue.where("notificationOperationKey")
+          .equals(intent.operationKey)
+          .first())
       if (job && (await projectOutboundJobReceipt(job, now))) {
         result.staleSendsRecovered += 1
       }
     } catch {
       result.errors += 1
     }
+  }
+  if (isStopped()) return result
+
+  // 3b. Expired intents (L10) — unsettled `prepared`/`queued` intents whose
+  //     `expiresAt <= now` transition to `expired`, cancel armed timers, and
+  //     remove any pending/failed outbound job before it can be sent.
+  try {
+    const expiredIntents = await initialDb.notificationDeliveryIntents
+      .where("status")
+      .anyOf("prepared", "queued")
+      .filter(
+        (i) =>
+          i.scopeKey.startsWith(input.scopeKey) && i.expiresAt !== undefined && i.expiresAt <= now
+      )
+      .limit(batch)
+      .toArray()
+    for (const intent of expiredIntents) {
+      if (isStopped()) return result
+      const moved = await transitionIntent(intent.id, ["prepared", "queued"], {
+        status: "expired",
+      })
+      if (!moved) continue
+      await cancelTimersFor({ intentId: intent.id }, "expired").catch(() => undefined)
+      const job = intent.outboundJobId
+        ? await resolveOutboundJobFollowingReroutes(intent.outboundJobId)
+        : await initialDb.outboundQueue
+            .where("notificationOperationKey")
+            .equals(intent.operationKey)
+            .first()
+      if (job && (job.status === "pending" || job.status === "failed")) {
+        await deleteOutboundJob(job.id).catch(() => undefined)
+      }
+    }
+  } catch {
+    result.errors += 1
   }
   if (isStopped()) return result
 
@@ -394,6 +438,7 @@ async function fireTimer(
     case "quiet-release": {
       if (timer.intentId) {
         let releasedConnectorJob = false
+        let expiredJobIdToDelete: string | undefined
         await db.transaction(
           "rw",
           [db.notificationDeliveryIntents, db.outboundQueue],
@@ -404,6 +449,21 @@ async function fireTimer(
               (row.status === "queued" || row.status === "prepared") &&
               row.notBefore !== undefined
             ) {
+              if (row.expiresAt !== undefined && row.expiresAt <= now) {
+                await txDb.notificationDeliveryIntents.put({
+                  ...row,
+                  status: "expired",
+                  notBefore: undefined,
+                  updatedAt: now,
+                })
+                if (row.outboundJobId) {
+                  const job = await txDb.outboundQueue.get(row.outboundJobId)
+                  if (job && (job.status === "pending" || job.status === "failed")) {
+                    expiredJobIdToDelete = job.id
+                  }
+                }
+                return
+              }
               await txDb.notificationDeliveryIntents.put({
                 ...row,
                 notBefore: undefined,
@@ -423,6 +483,9 @@ async function fireTimer(
             }
           }
         )
+        if (expiredJobIdToDelete) {
+          await deleteOutboundJob(expiredJobIdToDelete).catch(() => undefined)
+        }
         if (releasedConnectorJob) notifyOutboundEnqueued()
       }
       break

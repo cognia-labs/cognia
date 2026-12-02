@@ -436,6 +436,16 @@ describe("planNotification — G. emit + outcome", () => {
       now: Date.parse("2026-11-17T15:00:00Z"),
     })
     expect(asleepInTokyo.routes[0].kind).toBe("deferred")
+
+    // L10: if validUntil elapses before quiet-hours release, expire instead of deferring.
+    const expiresInQuiet = plan({
+      fact: fact({ validUntil: Date.parse("2026-11-17T16:00:00Z") }),
+      targets: new Map([["t1", tokyo]]),
+      policy: hostPolicy,
+      now: Date.parse("2026-11-17T15:00:00Z"),
+    })
+    expect(expiresInQuiet.routes[0].kind).toBe("expired")
+    expect(expiresInQuiet.routes[0].reasonCode).toBe("expires-at-past")
   })
 
   it("enforces maxIntentsPerFact within a single initial fan-out pass (N08)", () => {

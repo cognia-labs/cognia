@@ -48,6 +48,9 @@ jest.mock("@/lib/db/outbound-jobs", () => {
     ...real,
     markSending: jest.fn((id: string) => real.markSending(id)),
     listDueNow: jest.fn((...args: Parameters<typeof real.listDueNow>) => real.listDueNow(...args)),
+    listDueConversationHeads: jest.fn((...args: Parameters<typeof real.listDueConversationHeads>) =>
+      real.listDueConversationHeads(...args)
+    ),
   }
 })
 import { getDb } from "@/lib/db/schema"
@@ -61,7 +64,8 @@ import {
   markDeadlettered,
   markSent,
   recordOutboundDeliveryStatus,
-  listDueNow,
+  listDueConversationHeads,
+  settleOrCancelOutboundCardJob,
   STALE_SENDING_GRACE_MS,
 } from "@/lib/db/outbound-jobs"
 import { listRecent } from "@/lib/db/connector-audit"
@@ -2801,7 +2805,7 @@ describe("outbound-runner — cross-pass FIFO ordering", () => {
     const olderRetryAt = Date.now() + 60_000
     await markFailed(older.id, "network", "boom", olderRetryAt)
 
-    const drainsBefore = (listDueNow as jest.Mock).mock.calls.length
+    const drainsBefore = (listDueConversationHeads as jest.Mock).mock.calls.length
     const { promise, stop } = createRunner(new Map([[adapterId, adapter]]))
     try {
       // Resolve the true conversation head across two real drain passes.
@@ -2810,7 +2814,7 @@ describe("outbound-runner — cross-pass FIFO ordering", () => {
       const blocked = (
         await waitForJobs(
           (rows) =>
-            (listDueNow as jest.Mock).mock.calls.length >= drainsBefore + 2 &&
+            (listDueConversationHeads as jest.Mock).mock.calls.length >= drainsBefore + 2 &&
             rows.some((job) => job.id === newer.id && job.status === "pending")
         )
       ).find((job) => job.id === newer.id)
@@ -2881,20 +2885,20 @@ describe("outbound-runner — claim-then-token ordering", () => {
 
 describe("outbound-runner — drain error visibility", () => {
   it("logs and audits a persistent drain failure, throttled to one audit row", async () => {
-    const realListDueNow = jest.requireActual("@/lib/db/outbound-jobs").listDueNow
+    const realListDueHeads = jest.requireActual("@/lib/db/outbound-jobs").listDueConversationHeads
     const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {})
-    ;(listDueNow as jest.Mock).mockImplementation(async () => {
+    ;(listDueConversationHeads as jest.Mock).mockImplementation(async () => {
       throw new Error("dexie exploded")
     })
     try {
-      const failuresBefore = (listDueNow as jest.Mock).mock.calls.length
+      const failuresBefore = (listDueConversationHeads as jest.Mock).mock.calls.length
       const { promise, stop } = createRunner(new Map())
       try {
         for (let i = 0; i < 100; i++) {
-          if ((listDueNow as jest.Mock).mock.calls.length >= failuresBefore + 3) break
+          if ((listDueConversationHeads as jest.Mock).mock.calls.length >= failuresBefore + 3) break
           await new Promise<void>((resolve) => setTimeout(resolve, 10))
         }
-        expect((listDueNow as jest.Mock).mock.calls.length).toBeGreaterThanOrEqual(
+        expect((listDueConversationHeads as jest.Mock).mock.calls.length).toBeGreaterThanOrEqual(
           failuresBefore + 3
         )
       } finally {
@@ -2910,8 +2914,8 @@ describe("outbound-runner — drain error visibility", () => {
       expect(drainAudits).toHaveLength(1)
       expect(drainAudits[0].message).toContain("dexie exploded")
     } finally {
-      ;(listDueNow as jest.Mock).mockImplementation((...args: Parameters<typeof listDueNow>) =>
-        realListDueNow(...args)
+      ;(listDueConversationHeads as jest.Mock).mockImplementation(
+        (...args: Parameters<typeof listDueConversationHeads>) => realListDueHeads(...args)
       )
       errorSpy.mockRestore()
     }
@@ -3678,5 +3682,473 @@ describe("round 5: personal outbound producer identity", () => {
     const stored = await getDb().outboundQueue.get(job.id)
     expect(stored?.status).toBe("failed")
     expect(stored?.attempts).toBe(0)
+  })
+})
+
+describe("outbound-runner — L09, L10, L11, L13, W03 regression guards", () => {
+  it("L09: a blocked conversation with >128 due rows never starves another bot's conversation", async () => {
+    const blockedAdapterId = "a_l09_blocked"
+    const healthyAdapterId = "a_l09_healthy"
+    const blockedConv = `telegram:${blockedAdapterId}:clogged`
+    const healthyConv = `telegram:${healthyAdapterId}:ready`
+    const baseAt = Date.now() - 10_000
+
+    // Seed 1 deferred head + 135 due followers in blockedConv, then 1 due job in healthyConv.
+    const blockedHead = await enqueueOutbound({
+      adapterId: blockedAdapterId,
+      conversationKey: blockedConv,
+      request: {
+        conversationRef: { platform: "telegram", adapterId: blockedAdapterId },
+        segments: [{ type: "text", text: "head" }],
+        metadata: { idempotencyKey: "l09-head" },
+      },
+      source: "ai-run",
+    })
+    await markFailed(blockedHead.id, "network", "backoff", Date.now() + 60_000)
+
+    await enqueueOutboundMany(
+      Array.from({ length: 135 }, (_, index) => ({
+        adapterId: blockedAdapterId,
+        conversationKey: blockedConv,
+        nextAttemptAt: baseAt + index,
+        request: {
+          conversationRef: { platform: "telegram" as const, adapterId: blockedAdapterId },
+          segments: [{ type: "text" as const, text: `follower-${index}` }],
+          metadata: { idempotencyKey: `l09-follower-${index}` },
+        },
+        source: "ai-run" as const,
+      }))
+    )
+
+    const healthyJob = await enqueueOutbound({
+      adapterId: healthyAdapterId,
+      conversationKey: healthyConv,
+      nextAttemptAt: baseAt + 500,
+      request: {
+        conversationRef: { platform: "telegram", adapterId: healthyAdapterId },
+        segments: [{ type: "text", text: "healthy-hello" }],
+        metadata: { idempotencyKey: "l09-healthy" },
+      },
+      source: "ai-run",
+    })
+
+    const blockedSend = jest.fn(async () => ({ ok: true, platformMessageId: "pm-blocked" }))
+    const healthySend = jest.fn(async () => ({ ok: true, platformMessageId: "pm-healthy" }))
+    const { promise, stop } = createRunner(
+      new Map([
+        [blockedAdapterId, makeAdapter(blockedAdapterId, blockedSend)],
+        [healthyAdapterId, makeAdapter(healthyAdapterId, healthySend)],
+      ])
+    )
+    try {
+      const jobs = await waitForJobs((rows) =>
+        rows.some((r) => r.id === healthyJob.id && r.status === "sent")
+      )
+      expect(jobs.find((r) => r.id === healthyJob.id)?.status).toBe("sent")
+      expect(healthySend).toHaveBeenCalledTimes(1)
+      expect(blockedSend).not.toHaveBeenCalled()
+    } finally {
+      stop()
+      await promise
+    }
+  })
+
+  it("L10: drops an expired notification job before wire send and marks its intent expired", async () => {
+    const adapterId = "a_l10_exp"
+    const conversationKey = `telegram:${adapterId}:chat`
+    let nowMs = 50_000
+    const opKey = "n:l10:expired-before-wire"
+    const db = getDb()
+    const targetId = "nt_l10"
+    await db.notificationTargets.add({
+      id: targetId,
+      scopeKey: "personal:acct",
+      scope: { kind: "personal", namespaceId: "acct" },
+      label: "L10 Target",
+      address: {
+        kind: "connector",
+        adapterId,
+        conversationKey,
+        deliveryTarget: {
+          address: {
+            platform: "telegram",
+            adapterId,
+            scopeKind: "private",
+            containerId: "chat",
+            conversationKey,
+          },
+          conversationRef: { platform: "telegram", adapterId },
+          refreshedAt: 1_000,
+        },
+      },
+      addressFingerprint: "fp-l10",
+      consent: { mode: "proactive", grantRef: "grant-l10", grantedAt: 1_000, grantedBy: "test" },
+      disclosureProfileId: "internal",
+      enabled: true,
+      version: 1,
+      createdAt: 1_000,
+      updatedAt: 1_000,
+    } as never)
+    const job = await enqueueOutbound({
+      adapterId,
+      conversationKey,
+      nextAttemptAt: 40_000,
+      expiresAt: 49_999,
+      request: {
+        conversationRef: { platform: "telegram", adapterId },
+        segments: [{ type: "text", text: "expiring notice" }],
+        metadata: { idempotencyKey: opKey },
+      },
+      source: "notification",
+    })
+    await db.outboundQueue.update(job.id, { notificationOperationKey: opKey })
+    await db.notificationDeliveryIntents.add({
+      id: "ndi_l10",
+      scopeKey: "personal:acct",
+      scope: { kind: "personal", namespaceId: "acct" },
+      operationKey: opKey,
+      targetId,
+      targetAddress: {
+        kind: "connector",
+        adapterId,
+        conversationKey,
+        deliveryTarget: {
+          address: {
+            platform: "telegram",
+            adapterId,
+            scopeKind: "private",
+            containerId: "chat",
+            conversationKey,
+          },
+          conversationRef: { platform: "telegram", adapterId },
+          refreshedAt: 1_000,
+        },
+      },
+      targetVersion: 1,
+      purpose: "terminal-state",
+      category: "execution",
+      status: "queued",
+      outboundJobId: job.id,
+      expiresAt: 49_999,
+      payload: {
+        title: "Notice",
+        body: "Body",
+        level: "info",
+        disclosureLevel: "standard",
+        clippedFactCount: 0,
+        contentHash: "h1",
+      },
+      attemptCount: 0,
+      maxAttempts: 5,
+      createdAt: 40_000,
+      updatedAt: 40_000,
+    } as never)
+
+    const send = jest.fn(async () => ({ ok: true, platformMessageId: "should-not-send" }))
+    const ac = new AbortController()
+    const runnerPromise = startOutboundRunner({
+      adapters: new Map([[adapterId, makeAdapter(adapterId, send)]]),
+      signal: ac.signal,
+      pollIntervalMs: 10,
+      now: () => nowMs,
+    })
+    try {
+      await waitForJobs((rows) => !rows.some((r) => r.id === job.id))
+      expect(send).not.toHaveBeenCalled()
+      expect((await db.notificationDeliveryIntents.get("ndi_l10"))?.status).toBe("expired")
+    } finally {
+      nowMs += 1
+      ac.abort()
+      await runnerPromise
+    }
+  })
+
+  it("L11: failover preserves notificationOperationKey and settles the notification intent accepted", async () => {
+    const primaryId = "a_l11_primary"
+    const backupId = "a_l11_backup"
+    const primaryConv = `telegram:${primaryId}:chat`
+    const opKey = "n:l11:failover"
+    const db = getDb()
+    await seedInstance(primaryId, {
+      failoverAdapterIds: [backupId],
+      outboundTuning: { breakerMinEvents: 1, breakerCooldownMs: 60_000 },
+    })
+    await seedInstance(backupId)
+
+    const targetId = "nt_l11"
+    await db.notificationTargets.add({
+      id: targetId,
+      scopeKey: "personal:acct",
+      scope: { kind: "personal", namespaceId: "acct" },
+      label: "L11 Target",
+      address: {
+        kind: "connector",
+        adapterId: primaryId,
+        conversationKey: primaryConv,
+        deliveryTarget: {
+          address: {
+            platform: "telegram",
+            adapterId: primaryId,
+            scopeKind: "private",
+            containerId: "chat",
+            conversationKey: primaryConv,
+          },
+          conversationRef: { platform: "telegram", adapterId: primaryId },
+          refreshedAt: 1_000,
+        },
+      },
+      addressFingerprint: "fp-l11",
+      consent: { mode: "proactive", grantRef: "grant-l11", grantedAt: 1_000, grantedBy: "test" },
+      disclosureProfileId: "internal",
+      enabled: true,
+      version: 1,
+      createdAt: 1_000,
+      updatedAt: 1_000,
+    } as never)
+
+    // First send trips primary's breaker (minSamples: 1).
+    await enqueue(primaryId, `telegram:${primaryId}:trip`, "k-l11-trip")
+    const primarySend = jest.fn(async () => ({
+      ok: false,
+      error: { code: "platform_5xx", message: "down", retryable: true },
+    }))
+    const backupSend = jest.fn(async () => ({ ok: true, platformMessageId: "pm_l11_backup" }))
+    const { promise, stop } = createRunner(
+      new Map([
+        [primaryId, makeAdapter(primaryId, primarySend)],
+        [backupId, makeAdapter(backupId, backupSend)],
+      ])
+    )
+    try {
+      await waitForJobs((rows) =>
+        rows.some((r) => r.idempotencyKey === "k-l11-trip" && r.status === "failed")
+      )
+
+      const notifJob = await enqueueOutbound({
+        adapterId: primaryId,
+        conversationKey: primaryConv,
+        request: {
+          conversationRef: { platform: "telegram", adapterId: primaryId },
+          segments: [{ type: "text", text: "alert via failover" }],
+          metadata: { idempotencyKey: opKey },
+        },
+        source: "notification",
+        authorizedBy: { authority: "policy-rule", grantScope: "policy", policyRef: "nt_l11" },
+      })
+      await db.outboundQueue.update(notifJob.id, { notificationOperationKey: opKey })
+      await db.notificationDeliveryIntents.add({
+        id: "ndi_l11",
+        scopeKey: "personal:acct",
+        scope: { kind: "personal", namespaceId: "acct" },
+        operationKey: opKey,
+        targetId,
+        targetAddress: {
+          kind: "connector",
+          adapterId: primaryId,
+          conversationKey: primaryConv,
+          deliveryTarget: {
+            address: {
+              platform: "telegram",
+              adapterId: primaryId,
+              scopeKind: "private",
+              containerId: "chat",
+              conversationKey: primaryConv,
+            },
+            conversationRef: { platform: "telegram", adapterId: primaryId },
+            refreshedAt: 1_000,
+          },
+        },
+        targetVersion: 1,
+        purpose: "terminal-state",
+        category: "execution",
+        status: "queued",
+        outboundJobId: notifJob.id,
+        payload: {
+          title: "Alert",
+          body: "Failover body",
+          level: "warning",
+          disclosureLevel: "standard",
+          clippedFactCount: 0,
+          contentHash: "h11",
+        },
+        attemptCount: 0,
+        maxAttempts: 5,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      } as never)
+
+      const rows = await waitForJobs((all) =>
+        all.some((r) => r.adapterId === backupId && r.status === "sent")
+      )
+      const original = rows.find((r) => r.id === notifJob.id)!
+      const replacement = rows.find((r) => r.id === original.reroutedToJobId)!
+      expect(original.status).toBe("deadlettered")
+      expect(original.notificationOperationKey).toBeUndefined()
+      expect(replacement.status).toBe("sent")
+      expect(replacement.notificationOperationKey).toBe(opKey)
+
+      const { reconcileNotificationReceipts } =
+        await import("@/lib/notifications/delivery/receipts")
+      await reconcileNotificationReceipts({ scopeKey: "personal:acct" })
+      const settledIntent = await db.notificationDeliveryIntents.get("ndi_l11")
+      expect(settledIntent?.status).toBe("accepted")
+      expect(settledIntent?.outboundJobId).toBe(replacement.id)
+    } finally {
+      stop()
+      await promise
+    }
+  })
+
+  it("L13: rechecks mute after acquiring sendSemaphore and aborts pre-wire without calling adapter.send", async () => {
+    // Occupy all 16 sendSemaphore slots with blocker conversations, enqueue target job,
+    // mute target's adapter while it waits for a slot, then release the blockers.
+    const blockerAdapters = new Map<string, PlatformAdapter>()
+    const releases: Array<() => void> = []
+    let blockedCount = 0
+    let allBlocked!: () => void
+    const allBlockedPromise = new Promise<void>((resolve) => {
+      allBlocked = resolve
+    })
+
+    for (let i = 0; i < 16; i++) {
+      const id = `a_l13_blk_${i}`
+      await seedInstance(id)
+      const send = jest.fn(
+        () =>
+          new Promise<OutboundResult>((resolve) => {
+            blockedCount += 1
+            if (blockedCount === 16) allBlocked()
+            releases.push(() => resolve({ ok: true, platformMessageId: `pm_blk_${i}` }))
+          })
+      )
+      blockerAdapters.set(id, makeAdapter(id, send))
+      await enqueue(id, `telegram:${id}:chat`, `k-l13-blk-${i}`)
+    }
+
+    const targetId = "a_l13_target"
+    await seedInstance(targetId)
+    const targetSend = jest.fn(async () => ({ ok: true, platformMessageId: "pm_l13_never" }))
+    blockerAdapters.set(targetId, makeAdapter(targetId, targetSend))
+
+    const { promise, stop } = createRunner(blockerAdapters)
+    try {
+      await allBlockedPromise
+      // All 16 slots are busy; now enqueue target job so it passes pre-claim checks
+      // and waits on `sendSemaphore.run(...)`.
+      const targetJob = await enqueue(targetId, `telegram:${targetId}:chat`, "k-l13-target")
+      await waitForJobs((rows) => rows.some((r) => r.id === targetJob.id && r.status === "sending"))
+
+      // Operator mutes target adapter while targetJob is waiting for a send slot.
+      await getDb().adapterInstances.update(targetId, { muted: true })
+      for (const release of releases) release()
+
+      await waitForJobs((rows) =>
+        rows.some(
+          (r) => r.id === targetJob.id && r.status === "failed" && r.lastErrorCode === "muted"
+        )
+      )
+      expect(targetSend).not.toHaveBeenCalled()
+      const deferred = await getDb().outboundQueue.get(targetJob.id)
+      expect(deferred?.attempts).toBe(0)
+      expect(deferred?.lastErrorCode).toBe("muted")
+    } finally {
+      for (const release of releases) release()
+      stop()
+      await promise
+    }
+  })
+
+  it("W03: drops expired approval cards pre-wire and auto-enqueues deferred closed edit when settled mid-send", async () => {
+    const adapterId = "a_w03"
+    const conversationKey = `lark:${adapterId}:chat`
+    await seedInstance(adapterId)
+
+    // Part 1: card already expired before wire send is dead-lettered without calling send().
+    const expiredCard = await enqueueOutbound({
+      adapterId,
+      conversationKey,
+      expiresAt: Date.now() - 10,
+      request: {
+        conversationRef: { platform: "lark", adapterId },
+        segments: [{ type: "text", text: "expired approval card" }],
+        metadata: { idempotencyKey: "w03-expired-card" },
+      },
+      source: "ai-run",
+    })
+
+    // Part 2: card that settles while adapter.send is in flight triggers automatic closed-card edit.
+    let sendEntered!: () => void
+    let releaseSend!: () => void
+    const entered = new Promise<void>((resolve) => {
+      sendEntered = resolve
+    })
+    const gate = new Promise<void>((resolve) => {
+      releaseSend = resolve
+    })
+    const send = jest.fn(async () => {
+      sendEntered()
+      await gate
+      return { ok: true, platformMessageId: "om_w03_inflight" }
+    })
+    const edit = jest.fn(async () => ({ ok: true, platformMessageId: "om_w03_inflight" }))
+    const adapter: PlatformAdapter = {
+      ...makeAdapter(adapterId, send),
+      meta: { ...makeAdapter(adapterId, send).meta, type: "lark" },
+      edit,
+    }
+
+    const { promise, stop } = createRunner(new Map([[adapterId, adapter]]))
+    try {
+      await waitForJobs((rows) =>
+        rows.some((r) => r.id === expiredCard.id && r.status === "deadlettered")
+      )
+      expect(send).not.toHaveBeenCalled()
+      expect((await getDb().outboundQueue.get(expiredCard.id))?.lastErrorCode).toBe(
+        "card_expired_before_send"
+      )
+
+      const liveCard = await enqueueOutbound({
+        adapterId,
+        conversationKey,
+        expiresAt: Date.now() + 60_000,
+        request: {
+          conversationRef: { platform: "lark", adapterId },
+          segments: [{ type: "text", text: "live approval card" }],
+          metadata: { idempotencyKey: "w03-inflight-card" },
+        },
+        source: "ai-run",
+      })
+      await entered
+
+      // Decision settles while the card is mid-flight (`sending`).
+      const outcome = await settleOrCancelOutboundCardJob(liveCard.id, {
+        surfaceId: "tool_approve:w03",
+        state: "expired",
+        segments: [{ type: "text", text: "Closed (expired)" }],
+        idempotencyKey: "approval-state:tool_approve:w03:expired",
+        personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice"),
+        conversationKey,
+      })
+      expect(outcome.action).toBe("deferred")
+
+      releaseSend()
+      await waitForJobs((rows) =>
+        rows.some(
+          (r) =>
+            r.idempotencyKey === "approval-state:tool_approve:w03:expired" && r.status === "sent"
+        )
+      )
+      expect(edit).toHaveBeenCalledWith(
+        "om_w03_inflight",
+        expect.objectContaining({
+          editTargetMessageId: "om_w03_inflight",
+          segments: [{ type: "text", text: "Closed (expired)" }],
+        })
+      )
+    } finally {
+      releaseSend()
+      stop()
+      await promise
+    }
   })
 })

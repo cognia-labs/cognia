@@ -268,6 +268,10 @@ export async function commitFactRoutes(input: {
             ...(derived.fact.runId ? { runtimeId: derived.fact.runId } : {}),
             personalContext: input.personalContext,
             ...(route.deferredUntil !== undefined ? { notBefore: route.deferredUntil } : {}),
+            ...(derived.fact.validUntil !== undefined
+              ? { expiresAt: derived.fact.validUntil }
+              : {}),
+            now,
           })
           prepared.push({ route, webhook })
         } else {
@@ -285,6 +289,10 @@ export async function commitFactRoutes(input: {
             ...(derived.fact.runId ? { runtimeId: derived.fact.runId } : {}),
             personalContext: input.personalContext,
             ...(route.deferredUntil !== undefined ? { notBefore: route.deferredUntil } : {}),
+            ...(derived.fact.validUntil !== undefined
+              ? { expiresAt: derived.fact.validUntil }
+              : {}),
+            now,
           })
           prepared.push({ route, governed: g })
         }
@@ -336,14 +344,14 @@ export async function commitFactRoutes(input: {
       for (const { route, governed, webhook } of sendable) {
         let intentId: string | undefined
         if (governed) {
-          const res = await persistGovernedNotificationInsideTransaction(db, governed)
+          const res = await persistGovernedNotificationInsideTransaction(db, governed, now)
           if (res.intentId) {
             intentId = res.intentId
             committedIds.push(res.intentId)
             governedCommitted += 1
           }
         } else if (webhook) {
-          const id = await persistWebhookIntentInsideTransaction(db, webhook)
+          const id = await persistWebhookIntentInsideTransaction(db, webhook, now)
           if (id) {
             intentId = id
             committedIds.push(id)

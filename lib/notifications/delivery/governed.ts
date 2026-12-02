@@ -90,7 +90,8 @@ export class NotificationDeliveryRejection extends Error {
       | "quota-exceeded"
       | "personal-withheld"
       | "pii-rejected"
-      | "operation-key-conflict",
+      | "operation-key-conflict"
+      | "intent-expired",
     message: string
   ) {
     super(message)
@@ -133,6 +134,8 @@ export async function prepareGovernedNotificationDelivery(input: {
   notBefore?: number
   expiresAt?: number
   maxAttempts?: number
+  /** Optional clock override for expiry check (defaults to Date.now()). */
+  now?: number
   /** Optional reply anchor / thread / edit handle for the request. */
   replyToMessageId?: string
   threadId?: string
@@ -142,6 +145,10 @@ export async function prepareGovernedNotificationDelivery(input: {
   /** PII gate override for tests; defaults to the fail-closed deep scan. */
   piiGate?: (value: unknown) => boolean
 }): Promise<PreparedNotificationDelivery> {
+  const prepareNow = input.now ?? Date.now()
+  if (input.expiresAt !== undefined && input.expiresAt <= prepareNow) {
+    throw new NotificationDeliveryRejection("intent-expired", input.operationKey)
+  }
   // Pre-warm execution admission modules outside any caller transaction so
   // `startJobExecutionRun` inside the commit tx never stalls on cold dynamic imports.
   await Promise.all([
@@ -284,9 +291,13 @@ export async function prepareGovernedNotificationDelivery(input: {
  */
 export async function persistGovernedNotificationInsideTransaction(
   txDb: CogniaDB,
-  prepared: PreparedNotificationDelivery
+  prepared: PreparedNotificationDelivery,
+  nowOverride?: number
 ): Promise<{ intentId: string; outboundJobId: string; deferredJobAdmission?: boolean }> {
-  const now = Date.now()
+  const now = nowOverride ?? Date.now()
+  if (prepared.intent.expiresAt !== undefined && prepared.intent.expiresAt <= now) {
+    throw new NotificationDeliveryRejection("intent-expired", prepared.operationKey)
+  }
   // Settings may lazy-load their store. Keep the caller's transaction alive
   // while reading them; the target's consent remains the sending authority.
   const mode = readOutboundAuthorizationMode(await Dexie.waitFor(readAppSettings()))
@@ -360,7 +371,7 @@ export async function persistGovernedNotificationInsideTransaction(
   // 4. Write the outbound job — `source: "notification"` so the runner sends
   //    it but the receipt projects onto the intent, not a run presentation.
   const outboundJobId = `oqj_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`
-  const job: OutboundJobRow = {
+  const job: OutboundJobRow & { expiresAt?: number } = {
     id: outboundJobId,
     adapterId: prepared.adapterId,
     ...(prepared.intent.scope.workspaceId ? { projectId: prepared.intent.scope.workspaceId } : {}),
@@ -375,6 +386,7 @@ export async function persistGovernedNotificationInsideTransaction(
     idempotencyKey: prepared.operationKey,
     source: "notification",
     notificationOperationKey: prepared.operationKey,
+    ...(prepared.intent.expiresAt !== undefined ? { expiresAt: prepared.intent.expiresAt } : {}),
     personalSourceContext: structuredClone(prepared.personalContext),
     authorizedBy: prepared.authorizedBy,
     authorizationProvenance: {

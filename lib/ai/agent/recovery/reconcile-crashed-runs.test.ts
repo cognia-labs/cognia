@@ -415,6 +415,35 @@ describe("explicit crashed-run resume", () => {
     ).rejects.toThrow("durable queue unavailable")
     expect(releaseLease).toHaveBeenCalledWith("run-error")
   })
+
+  it("D12-05: supersedes a delegation-owned crashed child instead of flipping it back to running", async () => {
+    const delegationId = "execution:delegation:d1205"
+    await getDb().executionRuns.put({
+      ...run(delegationId, "running"),
+      kind: "delegation",
+    })
+    await getDb().executionRuns.put({
+      ...run("run-delegated-child", "recovery_required"),
+      parentRunId: delegationId,
+    })
+    await appendCanonicalEnvelopes("run-delegated-child", [
+      envelope("run-delegated-child", 0, { kind: "text-delta", delta: "partial" }),
+    ])
+
+    const outcome = await resumeCrashedAgentRun("run-delegated-child", {
+      findInboundJob: async () => ({ id: "job-1", status: "recovery_required" }) as never,
+      readSdkSessionId: async () => "sdk-1",
+      continueInboundJob: async () => true,
+    })
+    expect(outcome).toEqual({ resumed: true, inboundJobId: "job-1" })
+    expect(appendJournal).toHaveBeenCalledWith(
+      "run-delegated-child",
+      expect.objectContaining({
+        type: "run.cancelled",
+        payload: expect.objectContaining({ reason: "superseded_by_recovery_attempt" }),
+      })
+    )
+  })
 })
 
 describe("hasAgentRunRecoveryAnchor", () => {

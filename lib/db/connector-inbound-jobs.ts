@@ -42,20 +42,35 @@ function compactTerminalEvent(
   return compacted as NormalizedInboundEvent
 }
 
+/** Lease fencing token proving a mutation belongs to the current claim attempt (L04). */
+export interface ConnectorInboundJobClaimFence {
+  leaseOwner: string
+  attempts: number
+}
+
 async function updateTerminalJob(
   id: string,
   changes: Partial<ConnectorInboundJobRow>,
   options: {
     retainRecoveryChannelData?: boolean
     allowedStatuses?: ReadonlySet<ConnectorInboundJobRow["status"]>
+    claim?: ConnectorInboundJobClaimFence
   } = {}
-): Promise<void> {
-  await withDbReopenRetry(async () => {
+): Promise<boolean> {
+  return withDbReopenRetry(async () => {
     const db = getDb()
-    await db.transaction("rw", db.connectorInboundJobs, async () => {
+    return db.transaction("rw", db.connectorInboundJobs, async () => {
       const current = await db.connectorInboundJobs.get(id)
-      if (!current) return
-      if (options.allowedStatuses && !options.allowedStatuses.has(current.status)) return
+      if (!current) return false
+      if (options.allowedStatuses && !options.allowedStatuses.has(current.status)) return false
+      if (
+        options.claim &&
+        (current.status !== "running" ||
+          current.leaseOwner !== options.claim.leaseOwner ||
+          current.attempts !== options.claim.attempts)
+      ) {
+        return false
+      }
       await db.connectorInboundJobs.update(id, {
         ...changes,
         event:
@@ -74,6 +89,7 @@ async function updateTerminalJob(
             )
           : undefined,
       })
+      return true
     })
   })
 }
@@ -447,13 +463,15 @@ export async function updateConnectorInboundJobPayload(
 ): Promise<void> {
   await withDbReopenRetry(async () => {
     const db = getDb()
-    const current = await db.connectorInboundJobs.get(id)
-    if (!current || !PENDING_STATUSES.has(current.status)) return
-    await db.connectorInboundJobs.update(id, {
-      event,
-      dispatchMode,
-      status: dispatchMode === "steer" ? "steering" : "queued",
-      updatedAt: options.now ?? Date.now(),
+    await db.transaction("rw", db.connectorInboundJobs, async () => {
+      const current = await db.connectorInboundJobs.get(id)
+      if (!current || !PENDING_STATUSES.has(current.status)) return
+      await db.connectorInboundJobs.update(id, {
+        event,
+        dispatchMode,
+        status: dispatchMode === "steer" ? "steering" : "queued",
+        updatedAt: options.now ?? Date.now(),
+      })
     })
   })
 }
@@ -516,8 +534,8 @@ export async function claimNextConnectorInboundJob(
 
 export async function completeConnectorInboundJob(
   id: string,
-  options: { executionRunId?: string; now?: number } = {}
-): Promise<void> {
+  options: { executionRunId?: string; now?: number; claim?: ConnectorInboundJobClaimFence } = {}
+): Promise<boolean> {
   const changes: Partial<ConnectorInboundJobRow> = {
     status: "completed",
     leaseOwner: undefined,
@@ -525,7 +543,10 @@ export async function completeConnectorInboundJob(
     updatedAt: options.now ?? Date.now(),
   }
   if (options.executionRunId !== undefined) changes.executionRunId = options.executionRunId
-  await updateTerminalJob(id, changes, { allowedStatuses: COMPLETABLE_STATUSES })
+  return updateTerminalJob(id, changes, {
+    allowedStatuses: COMPLETABLE_STATUSES,
+    ...(options.claim ? { claim: options.claim } : {}),
+  })
 }
 
 /**
@@ -536,13 +557,20 @@ export async function completeConnectorInboundJob(
 export async function bindConnectorInboundJobExecutionRun(
   id: string,
   executionRunId: string,
-  options: { now?: number } = {}
+  options: { now?: number; claim?: ConnectorInboundJobClaimFence } = {}
 ): Promise<boolean> {
   return withDbReopenRetry(() => {
     const db = getDb()
     return db.transaction("rw", db.connectorInboundJobs, () =>
       db.connectorInboundJobs.get(id).then((current) => {
         if (!current || current.status !== "running") return false
+        if (
+          options.claim &&
+          (current.leaseOwner !== options.claim.leaseOwner ||
+            current.attempts !== options.claim.attempts)
+        ) {
+          return false
+        }
         return db.connectorInboundJobs
           .update(id, {
             executionRunId,
@@ -577,23 +605,30 @@ export async function stampConnectorInboundJobPrincipal(
 export async function markConnectorInboundJobHistoryOnly(
   id: string,
   reason: string,
-  options: { now?: number } = {}
-): Promise<void> {
-  await updateTerminalJob(id, {
-    status: "history_only",
-    recoveryReason: reason,
-    leaseOwner: undefined,
-    leaseExpiresAt: undefined,
-    updatedAt: options.now ?? Date.now(),
-  })
+  options: { now?: number; claim?: ConnectorInboundJobClaimFence } = {}
+): Promise<boolean> {
+  return updateTerminalJob(
+    id,
+    {
+      status: "history_only",
+      recoveryReason: reason,
+      leaseOwner: undefined,
+      leaseExpiresAt: undefined,
+      updatedAt: options.now ?? Date.now(),
+    },
+    {
+      allowedStatuses: new Set([...COMPLETABLE_STATUSES, "history_only"]),
+      ...(options.claim ? { claim: options.claim } : {}),
+    }
+  )
 }
 
 export async function markConnectorInboundJobRecoveryRequired(
   id: string,
   reason: string,
-  options: { error?: string; now?: number } = {}
-): Promise<void> {
-  await updateTerminalJob(
+  options: { error?: string; now?: number; claim?: ConnectorInboundJobClaimFence } = {}
+): Promise<boolean> {
+  return updateTerminalJob(
     id,
     {
       status: "recovery_required",
@@ -603,38 +638,75 @@ export async function markConnectorInboundJobRecoveryRequired(
       leaseExpiresAt: undefined,
       updatedAt: options.now ?? Date.now(),
     },
-    { retainRecoveryChannelData: true }
+    {
+      retainRecoveryChannelData: true,
+      allowedStatuses: COMPLETABLE_STATUSES,
+      ...(options.claim ? { claim: options.claim } : {}),
+    }
   )
 }
 
 export async function recoverStaleConnectorInboundJobs(
   options: { now?: number; reclaimAllRunning?: boolean } = {}
 ): Promise<number> {
-  const db = getDb()
-  const now = options.now ?? Date.now()
-  const stale = await db.connectorInboundJobs
-    .where("status")
-    .equals("running")
-    .filter(
-      (row) =>
-        options.reclaimAllRunning === true ||
-        (row.leaseExpiresAt !== undefined && row.leaseExpiresAt <= now)
-    )
-    .toArray()
-  for (const row of stale) {
-    await db.connectorInboundJobs.update(row.id, {
-      status: "recovery_required",
-      recoveryReason:
-        options.reclaimAllRunning === true
-          ? "inbound_runtime_restarted"
-          : "inbound_run_lease_expired",
-      leaseOwner: undefined,
-      leaseExpiresAt: undefined,
-      updatedAt: now,
-      event: compactTerminalEvent(row.event, { retainRecoveryChannelData: true }),
-    })
-  }
-  return stale.length
+  return withDbReopenRetry(async () => {
+    const db = getDb()
+    const now = options.now ?? Date.now()
+    const stale = await db.connectorInboundJobs
+      .where("status")
+      .equals("running")
+      .filter(
+        (row) =>
+          options.reclaimAllRunning === true ||
+          (row.leaseExpiresAt !== undefined && row.leaseExpiresAt <= now)
+      )
+      .toArray()
+    let recovered = 0
+    for (const row of stale) {
+      // L04: re-read inside an atomic RW transaction and verify status + lease
+      // owner + attempt count so a job completed or re-claimed between scan and
+      // update is never clobbered back to `recovery_required`.
+      const transitioned = await db.transaction("rw", db.connectorInboundJobs, async () => {
+        const fresh = await db.connectorInboundJobs.get(row.id)
+        if (!fresh || fresh.status !== "running") return false
+        if (fresh.leaseOwner !== row.leaseOwner || fresh.attempts !== row.attempts) return false
+        if (
+          options.reclaimAllRunning !== true &&
+          (fresh.leaseExpiresAt === undefined || fresh.leaseExpiresAt > now)
+        ) {
+          return false
+        }
+        await db.connectorInboundJobs.update(fresh.id, {
+          status: "recovery_required",
+          recoveryReason:
+            options.reclaimAllRunning === true
+              ? "inbound_runtime_restarted"
+              : "inbound_run_lease_expired",
+          leaseOwner: undefined,
+          leaseExpiresAt: undefined,
+          updatedAt: now,
+          event:
+            fresh.automationFanOut?.state === "pending"
+              ? fresh.event
+              : compactTerminalEvent(fresh.event, { retainRecoveryChannelData: true }),
+          pendingEdit: fresh.pendingEdit
+            ? compactTerminalEvent(fresh.pendingEdit, { retainRecoveryChannelData: true })
+            : undefined,
+          pendingEditsBySender: fresh.pendingEditsBySender
+            ? Object.fromEntries(
+                Object.entries(fresh.pendingEditsBySender).map(([sender, edit]) => [
+                  sender,
+                  compactTerminalEvent(edit, { retainRecoveryChannelData: true }),
+                ])
+              )
+            : undefined,
+        })
+        return true
+      })
+      if (transitioned) recovered += 1
+    }
+    return recovered
+  })
 }
 
 export async function continueConnectorInboundJobSafely(
@@ -697,22 +769,87 @@ export async function retryConnectorInboundJobFromStart(
   })
 }
 
+/**
+ * Reconcile non-terminal execution runs (and their pending interrupts / parent
+ * delegations) whose inbound recovery material was just swept after 30 days or
+ * explicitly dismissed, preventing permanently stuck unresumable/unstoppable
+ * task cards (W08).
+ */
+async function reconcileRemovedRecoveryJobs(
+  jobs: readonly ConnectorInboundJobRow[],
+  summary: string,
+  now: number
+): Promise<void> {
+  const linked = jobs.filter(
+    (job) =>
+      (job.status === "recovery_required" || job.status === "failed") &&
+      typeof job.executionRunId === "string" &&
+      job.executionRunId.length > 0
+  )
+  if (linked.length === 0) return
+  try {
+    const [
+      { getExecutionRun, runEventJournal, semanticRunEvent },
+      { expireRunInterruptFromSource },
+      { maybeSettleDelegation },
+    ] = await Promise.all([
+      import("@/lib/db/execution-runs"),
+      import("@/lib/execution/run-control"),
+      import("@/lib/execution/delegation-bridge"),
+    ])
+    const db = getDb()
+    for (const job of linked) {
+      const runId = job.executionRunId!
+      const run = await getExecutionRun(runId).catch(() => undefined)
+      if (!run) continue
+      if (
+        run.status !== "recovery_required" &&
+        run.status !== "paused" &&
+        run.status !== "waiting" &&
+        run.status !== "queued"
+      ) {
+        continue
+      }
+      const pendingInterrupts = await db.executionRunInterrupts
+        .where("[runId+status]")
+        .equals([run.id, "pending"])
+        .toArray()
+        .catch(() => [])
+      for (const interrupt of pendingInterrupts) {
+        await expireRunInterruptFromSource(run.id, interrupt.id, now).catch(() => undefined)
+      }
+      await runEventJournal
+        .append(run.id, semanticRunEvent("run.cancelled", { summary }, { ts: now }))
+        .catch(() => undefined)
+      if (run.parentRunId) {
+        await maybeSettleDelegation(run.parentRunId).catch(() => undefined)
+      }
+    }
+  } catch {
+    // Best-effort reconciliation; retention cleanup itself already committed.
+  }
+}
+
 export async function dismissConnectorInboundJobRecovery(
   id: string,
   options: { now?: number } = {}
 ): Promise<boolean> {
+  const now = options.now ?? Date.now()
   const db = getDb()
-  return db.transaction("rw", db.connectorInboundJobs, async () => {
+  const dismissed = await db.transaction("rw", db.connectorInboundJobs, async () => {
     const current = await db.connectorInboundJobs.get(id)
-    if (!current || current.status !== "recovery_required") return false
+    if (!current || current.status !== "recovery_required") return undefined
     await db.connectorInboundJobs.update(id, {
       status: "dismissed",
       recoveryReason: "operator_dismissed",
-      updatedAt: options.now ?? Date.now(),
+      updatedAt: now,
       event: compactTerminalEvent(current.event),
     })
-    return true
+    return current
   })
+  if (!dismissed) return false
+  await reconcileRemovedRecoveryJobs([dismissed], "Inbound recovery dismissed by operator", now)
+  return true
 }
 
 /** Delete terminal inbound history using the 7/30-day retention tiers. */
@@ -752,7 +889,7 @@ export async function sweepTerminalConnectorInboundJobs(
     .sort((left, right) => left.updatedAt - right.updatedAt)
     .slice(0, batchLimit)
   if (victims.length > 0) {
-    return db.transaction("rw", db.connectorInboundJobs, db.messages, async () => {
+    const removed = await db.transaction("rw", db.connectorInboundJobs, db.messages, async () => {
       // A late create can promote a terminal placeholder after collection.
       // Re-read eligibility atomically with deletion, preserving active work.
       const current = await db.connectorInboundJobs.bulkGet(victims.map((row) => row.id))
@@ -785,8 +922,14 @@ export async function sweepTerminalConnectorInboundJobs(
         eligible.push(row)
       }
       await db.connectorInboundJobs.bulkDelete(eligible.map((row) => row.id))
-      return eligible.length
+      return eligible
     })
+    await reconcileRemovedRecoveryJobs(
+      removed,
+      "Inbound recovery material expired after retention window",
+      now
+    )
+    return removed.length
   }
   return victims.length
 }

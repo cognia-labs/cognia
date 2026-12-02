@@ -91,7 +91,7 @@ type WebhookAuthCheck =
   | { ok: true; target: NotificationTarget }
   | {
       ok: false
-      terminalStatus: "cancelled" | "superseded" | "rejected"
+      terminalStatus: "cancelled" | "superseded" | "rejected" | "expired"
       errorCode: string
     }
 
@@ -99,7 +99,8 @@ async function checkWebhookSendAuthorization(
   intent: WholeNotificationDeliveryIntent,
   expectedIntentStatus: readonly WholeNotificationDeliveryIntent["status"][],
   initialDb: CogniaDB,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  now: number = Date.now()
 ): Promise<WebhookAuthCheck> {
   if (signal?.aborted || getDb() !== initialDb) {
     return { ok: false, terminalStatus: "cancelled", errorCode: "worker-stopped" }
@@ -107,6 +108,9 @@ async function checkWebhookSendAuthorization(
   const liveIntent = await getDb().notificationDeliveryIntents.get(intent.id)
   if (!liveIntent || !expectedIntentStatus.includes(liveIntent.status)) {
     return { ok: false, terminalStatus: "cancelled", errorCode: "intent-not-live" }
+  }
+  if (liveIntent.expiresAt !== undefined && liveIntent.expiresAt <= now) {
+    return { ok: false, terminalStatus: "expired", errorCode: "intent-expired" }
   }
   const target = await getNotificationTarget(intent.targetId)
   if (
@@ -177,7 +181,8 @@ export async function sendPendingWebhookIntents(input: {
       intent,
       ["prepared", "queued"],
       initialDb,
-      input.signal
+      input.signal,
+      now
     )
     if (!preAuth.ok) {
       if (preAuth.errorCode === "worker-stopped" || preAuth.errorCode === "intent-not-live") {
@@ -225,7 +230,7 @@ export async function sendPendingWebhookIntents(input: {
     })
     if (!claimed) continue
 
-    let preWireTerminal = null as "cancelled" | "superseded" | "rejected" | null
+    let preWireTerminal = null as "cancelled" | "superseded" | "rejected" | "expired" | null
     let stoppedBeforeWire = false
 
     // A secret-resolution or transport fault inside the executor must not
@@ -242,7 +247,8 @@ export async function sendPendingWebhookIntents(input: {
           intent,
           ["sending"],
           initialDb,
-          input.signal
+          input.signal,
+          input.now ?? Date.now()
         )
         if (!wireAuth.ok) {
           if (wireAuth.errorCode === "worker-stopped") {
@@ -398,10 +404,16 @@ export async function prepareWebhookNotificationDelivery(input: {
   personalContext?: PersonalSinkContext
   notBefore?: number
   expiresAt?: number
+  /** Optional clock override for expiry validation (defaults to Date.now()). */
+  now?: number
   /** Injectable for tests — defaults to the shared deep PII scan. */
   piiGate?: (value: unknown) => boolean
 }): Promise<PreparedWebhookDelivery> {
   const { target } = input
+  const prepareNow = input.now ?? Date.now()
+  if (input.expiresAt !== undefined && input.expiresAt <= prepareNow) {
+    throw new NotificationDeliveryRejection("intent-expired", input.operationKey)
+  }
   if (target.address.kind !== "feishu-webhook") {
     throw new NotificationDeliveryRejection("target-missing", "webhook-required")
   }
@@ -476,9 +488,13 @@ export async function prepareWebhookNotificationDelivery(input: {
  */
 export async function persistWebhookIntentInsideTransaction(
   txDb: CogniaDB,
-  input: PreparedWebhookDelivery
+  input: PreparedWebhookDelivery,
+  nowOverride?: number
 ): Promise<string> {
-  const now = Date.now()
+  const now = nowOverride ?? Date.now()
+  if (input.expiresAt !== undefined && input.expiresAt <= now) {
+    throw new NotificationDeliveryRejection("intent-expired", input.operationKey)
+  }
   const { target } = input
 
   // Revalidate the versions frozen at prepare — the same commit-time check

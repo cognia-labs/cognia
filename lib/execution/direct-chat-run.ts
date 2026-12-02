@@ -251,9 +251,20 @@ export async function closeParkedAgentTurnRun(
   if (!run || run.kind !== "agent-turn" || run.status !== "recovery_required") return false
   if (preparedRuns.has(runId) || [...activeRuns.values()].some((active) => active.runId === runId))
     return false
-  const { hasAgentRunRecoveryAnchor } =
+  const { readAgentRunRecoveryAnchor } =
     await import("@/lib/ai/agent/recovery/reconcile-crashed-runs")
-  if (await hasAgentRunRecoveryAnchor(runId)) return false
+  const anchor = await readAgentRunRecoveryAnchor(runId)
+  if (anchor) {
+    // W08: only block closing if the referenced inbound recovery job still
+    // exists in `recovery_required`; if 30-day retention or dismissal removed
+    // it, allow the person's Stop to close the orphaned run cleanly.
+    const inboundJob = anchor.inboundJobId
+      ? await getDb()
+          .connectorInboundJobs.get(anchor.inboundJobId)
+          .catch(() => undefined)
+      : undefined
+    if (!anchor.inboundJobId || inboundJob?.status === "recovery_required") return false
+  }
   await new AgentRunEventProducer(runId).finish("cancelled", ts, summary)
   return true
 }

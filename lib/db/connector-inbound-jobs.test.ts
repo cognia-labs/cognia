@@ -793,3 +793,85 @@ it.each([
     else expect(settled?.event).toHaveProperty("raw")
   }
 )
+
+describe("L04 & W08: inbound lease fences and recovery sweep reconciliation", () => {
+  it("L04: fences stale claim owners from settling or binding a re-claimed job", async () => {
+    const job = await enqueueConnectorInboundJob(event("fenced-1", 100), "queue", { now: 100 })
+    const attempt1 = await claimConnectorInboundJob(job.id, {
+      leaseOwner: "worker-1",
+      now: 110,
+      leaseMs: 1_000,
+    })
+    expect(attempt1?.attempts).toBe(1)
+
+    // Lease expires and worker-2 re-claims (attempts = 2).
+    await recoverStaleConnectorInboundJobs({ now: 2_000 })
+    await continueConnectorInboundJobSafely(job.id, { now: 2_010 })
+    const attempt2 = await claimConnectorInboundJob(job.id, {
+      leaseOwner: "worker-2",
+      now: 2_020,
+      leaseMs: 1_000,
+    })
+    expect(attempt2?.attempts).toBe(2)
+
+    const staleFence = { leaseOwner: "worker-1", attempts: 1 }
+    expect(
+      await bindConnectorInboundJobExecutionRun(job.id, "execution:stale", { claim: staleFence })
+    ).toBe(false)
+    expect(
+      await markConnectorInboundJobRecoveryRequired(job.id, "stale_err", { claim: staleFence })
+    ).toBe(false)
+    expect(await completeConnectorInboundJob(job.id, { now: 2_050, claim: staleFence })).toBe(false)
+
+    // Active worker-2 can bind & complete cleanly.
+    const liveFence = { leaseOwner: "worker-2", attempts: 2 }
+    expect(
+      await bindConnectorInboundJobExecutionRun(job.id, "execution:live", { claim: liveFence })
+    ).toBe(true)
+    expect(await completeConnectorInboundJob(job.id, { now: 2_060, claim: liveFence })).toBe(true)
+    expect(await getDb().connectorInboundJobs.get(job.id)).toMatchObject({
+      status: "completed",
+      executionRunId: "execution:live",
+    })
+  })
+
+  it("W08: 30-day retention sweep reconciles orphaned recovery_required execution runs", async () => {
+    const db = getDb()
+    const job = await enqueueConnectorInboundJob(event("w08-sweep", 100), "queue", { now: 100 })
+    await claimConnectorInboundJob(job.id, { leaseOwner: "worker-w08", now: 110, leaseMs: 1_000 })
+    await bindConnectorInboundJobExecutionRun(job.id, "execution:agent-turn:w08-run", { now: 120 })
+    await markConnectorInboundJobRecoveryRequired(job.id, "lease_expired", { now: 130 })
+
+    await db.executionRuns.put({
+      id: "execution:agent-turn:w08-run",
+      kind: "agent-turn",
+      status: "recovery_required",
+      title: "Orphaned IM turn",
+      origin: "im",
+      sessionId: "sess-w08",
+      createdAt: 110,
+      updatedAt: 130,
+      revision: 1,
+      lastSeq: 1,
+    } as never)
+    await db.executionRunInterrupts.put({
+      id: "int-w08",
+      runId: "execution:agent-turn:w08-run",
+      type: "tool_approval",
+      status: "pending",
+      title: "Approve write",
+      createdAt: 120,
+      updatedAt: 120,
+    } as never)
+
+    const deleted = await sweepTerminalConnectorInboundJobs({
+      now: 130 + INBOUND_RECOVERY_RETENTION_MS + 1,
+    })
+    expect(deleted).toBeGreaterThanOrEqual(1)
+    expect(await db.connectorInboundJobs.get(job.id)).toBeUndefined()
+    const run = await db.executionRuns.get("execution:agent-turn:w08-run")
+    expect(run?.status).toBe("cancelled")
+    const interrupt = await db.executionRunInterrupts.get("int-w08")
+    expect(interrupt?.status).toBe("expired")
+  })
+})

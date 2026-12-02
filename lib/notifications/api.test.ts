@@ -344,4 +344,22 @@ describe("diagnostics + operator actions", () => {
     expect(cancelled?.status).toBe("cancelled")
     expect(await getDb().outboundQueue.get(before!.outboundJobId!)).toBeUndefined()
   })
+
+  it("L10: forwards validUntil into intent.expiresAt and outbound job expiry", async () => {
+    const t = await connectorTarget()
+    await scopeSub([t.id])
+    const deadline = Date.now() + 30_000
+    const { intentIds } = await emitNotification(
+      { ...emit, logicalKey: "fact:exp-l10", validUntil: deadline },
+      { personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice") }
+    )
+    const intent = await getDb().notificationDeliveryIntents.get(intentIds[0])
+    expect(intent?.expiresAt).toBe(deadline)
+    const job = (await getDb().outboundQueue.get(intent!.outboundJobId!)) as
+      | (Awaited<ReturnType<ReturnType<typeof getDb>["outboundQueue"]["get"]>> & {
+          expiresAt?: number
+        })
+      | undefined
+    expect(job?.expiresAt).toBe(deadline)
+  })
 })

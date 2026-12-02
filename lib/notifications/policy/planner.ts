@@ -346,6 +346,12 @@ function evaluateRoute(
   }
 
   if (explicitDeferUntil !== undefined) {
+    if (fact.validUntil !== undefined && explicitDeferUntil >= fact.validUntil) {
+      return verdict(sub, targetId, "expired", "expires-at-past", {
+        disclosureLevel: profile.maxLevel,
+        effectiveProfileId: effectiveProfile,
+      })
+    }
     if (target.addressFingerprint && pass.deferredFingerprints.has(target.addressFingerprint)) {
       return verdict(sub, targetId, "duplicate", "same-content-accepted", {
         disclosureLevel: profile.maxLevel,
@@ -378,6 +384,16 @@ function evaluateRoute(
     allowCritical: input.policy.quietHoursAllowCritical,
   })
   if (qh.deferred) {
+    if (
+      fact.validUntil !== undefined &&
+      qh.releaseAt !== undefined &&
+      qh.releaseAt >= fact.validUntil
+    ) {
+      return verdict(sub, targetId, "expired", "expires-at-past", {
+        disclosureLevel: profile.maxLevel,
+        effectiveProfileId: effectiveProfile,
+      })
+    }
     return {
       subscriptionId: sub.id,
       targetId,

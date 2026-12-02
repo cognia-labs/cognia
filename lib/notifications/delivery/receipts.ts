@@ -33,6 +33,7 @@ import {
   TERMINAL_INTENT_STATUSES,
 } from "@/lib/db/notification-delivery"
 import { commitPublicationRender, getPublication } from "@/lib/db/notification-publications"
+import { resolveOutboundJobFollowingReroutes } from "@/lib/db/outbound-jobs"
 
 /** How an outbound job's lastErrorCode classifies for the attempt log. */
 export function classifyOutboundError(job: OutboundJobRow): NotificationAttemptOutcome {
@@ -96,7 +97,16 @@ export async function projectOutboundJobReceipt(
   job: OutboundJobRow,
   now = Date.now()
 ): Promise<{ intentId: string; status: NotificationIntentStatus } | null> {
-  const operationKey = job.notificationOperationKey
+  // L11: A rerouted original row is dead-lettered only because a sibling bot
+  // took over delivery. Follow `reroutedToJobId` to the active/final sibling
+  // so the intent is never falsely marked failed.
+  let effectiveJob = job
+  if (effectiveJob.status === "deadlettered" && effectiveJob.reroutedToJobId) {
+    const followed = await resolveOutboundJobFollowingReroutes(effectiveJob.reroutedToJobId)
+    if (!followed) return null
+    effectiveJob = followed
+  }
+  const operationKey = effectiveJob.notificationOperationKey ?? job.notificationOperationKey
   if (!operationKey) return null
   const intent = await getIntentByOperationKey(operationKey)
   if (!intent) return null
@@ -106,24 +116,24 @@ export async function projectOutboundJobReceipt(
   // an operator cancelled the intent while the runner already reached `sent`
   // or `delivery_unknown` on the wire (F04), where late platform receipt
   // evidence must still be appended once without losing the cancel state.
-  const terminal = intentStatusForTerminalJob(job)
+  const terminal = intentStatusForTerminalJob(effectiveJob)
   if (terminal) {
     if (TERMINAL_INTENT_STATUSES.includes(intent.status)) {
       if (
         intent.status === "cancelled" &&
-        (job.status === "sent" || job.status === "delivery_unknown")
+        (effectiveJob.status === "sent" || effectiveJob.status === "delivery_unknown")
       ) {
         const existingAttempts = await listAttemptsForIntent(intent.id)
-        if (existingAttempts.some((a) => a.outboundJobId === job.id)) return null
+        if (existingAttempts.some((a) => a.outboundJobId === effectiveJob.id)) return null
         await appendDeliveryAttempt({
           intentId: intent.id,
           outcome: terminal.outcome,
-          ...(terminal.outcome === "accepted" && job.platformMessageId
-            ? { receipt: { platformMessageId: job.platformMessageId } }
+          ...(terminal.outcome === "accepted" && effectiveJob.platformMessageId
+            ? { receipt: { platformMessageId: effectiveJob.platformMessageId } }
             : {}),
-          ...(job.lastErrorCode ? { errorCode: job.lastErrorCode } : {}),
-          startedAt: job.claimedAt ?? job.updatedAt ?? now,
-          outboundJobId: job.id,
+          ...(effectiveJob.lastErrorCode ? { errorCode: effectiveJob.lastErrorCode } : {}),
+          startedAt: effectiveJob.claimedAt ?? effectiveJob.updatedAt ?? now,
+          outboundJobId: effectiveJob.id,
         })
         return { intentId: intent.id, status: intent.status }
       }
@@ -147,12 +157,12 @@ export async function projectOutboundJobReceipt(
           {
             intentId: intent.id,
             outcome: terminal.outcome,
-            ...(terminal.outcome === "accepted" && job.platformMessageId
-              ? { receipt: { platformMessageId: job.platformMessageId } }
+            ...(terminal.outcome === "accepted" && effectiveJob.platformMessageId
+              ? { receipt: { platformMessageId: effectiveJob.platformMessageId } }
               : {}),
-            ...(job.lastErrorCode ? { errorCode: job.lastErrorCode } : {}),
-            startedAt: job.claimedAt ?? job.updatedAt ?? now,
-            outboundJobId: job.id,
+            ...(effectiveJob.lastErrorCode ? { errorCode: effectiveJob.lastErrorCode } : {}),
+            startedAt: effectiveJob.claimedAt ?? effectiveJob.updatedAt ?? now,
+            outboundJobId: effectiveJob.id,
           },
           db
         )
@@ -167,7 +177,7 @@ export async function projectOutboundJobReceipt(
       const pub = await getPublication(intent.publicationId)
       if (pub) {
         await commitPublicationRender(pub.id, pub.renderedRevision, {
-          platformMessageId: job.platformMessageId,
+          platformMessageId: effectiveJob.platformMessageId,
           acceptedContentHash: intent.payload.contentHash,
         })
       }
@@ -178,9 +188,9 @@ export async function projectOutboundJobReceipt(
   // Non-terminal status sync — `sending`/`pending`/`failed`(retrying) mirror
   // onto the intent's live status without appending an attempt.
   const mirror: NotificationIntentStatus | null =
-    job.status === "sending"
+    effectiveJob.status === "sending"
       ? "sending"
-      : job.status === "pending" || job.status === "failed"
+      : effectiveJob.status === "pending" || effectiveJob.status === "failed"
         ? "queued"
         : null
   if (!mirror || intent.status === mirror) return null
@@ -221,9 +231,12 @@ export async function reconcileNotificationReceipts(opts?: {
   let projected = 0
   for (const intent of unsettledIntents) {
     if (opts?.signal?.aborted || getDb() !== db) break
-    const job = intent.outboundJobId
-      ? await db.outboundQueue.get(intent.outboundJobId)
+    const rawJob = intent.outboundJobId
+      ? await resolveOutboundJobFollowingReroutes(intent.outboundJobId)
       : await db.outboundQueue.where("notificationOperationKey").equals(intent.operationKey).first()
+    const job =
+      rawJob ??
+      (await db.outboundQueue.where("notificationOperationKey").equals(intent.operationKey).first())
     if (!job) continue
     if (
       job.status !== "sent" &&

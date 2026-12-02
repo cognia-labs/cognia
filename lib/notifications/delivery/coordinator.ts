@@ -321,6 +321,10 @@ async function commitEventDelivery(input: {
             runtimeId: run.id,
             personalContext,
             ...(route.deferredUntil !== undefined ? { notBefore: route.deferredUntil } : {}),
+            ...(derived.fact.validUntil !== undefined
+              ? { expiresAt: derived.fact.validUntil }
+              : {}),
+            now,
           })
           preparedRoutes.push({ route, webhook })
         } else {
@@ -349,6 +353,10 @@ async function commitEventDelivery(input: {
             personalContext,
             executionContext: jobContext,
             ...(route.deferredUntil !== undefined ? { notBefore: route.deferredUntil } : {}),
+            ...(derived.fact.validUntil !== undefined
+              ? { expiresAt: derived.fact.validUntil }
+              : {}),
+            now,
           })
           preparedRoutes.push({ route, prepared })
         }
@@ -424,7 +432,7 @@ async function commitEventDelivery(input: {
         for (const { route, prepared, webhook } of sendable) {
           let intentId: string | undefined
           if (prepared) {
-            const res = await persistGovernedNotificationInsideTransaction(db, prepared)
+            const res = await persistGovernedNotificationInsideTransaction(db, prepared, now)
             if (res.intentId) {
               intentId = res.intentId
               count += 1
@@ -437,7 +445,7 @@ async function commitEventDelivery(input: {
               }
             }
           } else if (webhook) {
-            intentId = await persistWebhookIntentInsideTransaction(db, webhook)
+            intentId = await persistWebhookIntentInsideTransaction(db, webhook, now)
             if (intentId) count += 1
           }
           if (intentId && route.deferredUntil !== undefined) {

@@ -155,6 +155,7 @@ function newId(): string {
 // (the runner imports this; this module imports nothing from lib/connectors).
 
 const OUTBOUND_ENQUEUED_EVENT = "connectors:outbound:enqueued"
+const OUTBOUND_CARD_SETTLEMENT_EVENT = "connectors:outbound:card-settlement"
 const outboundBus: EventTarget = new EventTarget()
 
 /**
@@ -181,9 +182,67 @@ function emitOutboundEnqueued(): void {
   outboundBus.dispatchEvent(new Event(OUTBOUND_ENQUEUED_EVENT))
 }
 
+/**
+ * Subscribe to "a card job with deferred closed-card settlement landed on sent"
+ * notifications (used for async provider delivery receipts, W03). Keeps the
+ * connector → db import direction intact.
+ */
+export function subscribePendingCardSettlement(handler: (jobId: string) => void): () => void {
+  const listener = (event: Event) => {
+    const jobId = (event as CustomEvent<{ jobId?: string }>).detail?.jobId
+    if (!jobId) return
+    try {
+      handler(jobId)
+    } catch (err) {
+      console.error(
+        "[outbound-jobs] card-settlement subscriber threw:",
+        err instanceof Error ? err.message : String(err)
+      )
+    }
+  }
+  outboundBus.addEventListener(OUTBOUND_CARD_SETTLEMENT_EVENT, listener)
+  return () => outboundBus.removeEventListener(OUTBOUND_CARD_SETTLEMENT_EVENT, listener)
+}
+
+function emitPendingCardSettlement(jobId: string): void {
+  outboundBus.dispatchEvent(new CustomEvent(OUTBOUND_CARD_SETTLEMENT_EVENT, { detail: { jobId } }))
+}
+
 /** Wake the outbound runner after transaction-bound notification job commits. */
 export function notifyOutboundEnqueued(): void {
   emitOutboundEnqueued()
+}
+
+/**
+ * Deferred closed-card edit attached to an in-flight approval / ask_user card
+ * job when the decision settles before the platform returns `platformMessageId`
+ * (W03). Stored as a non-indexed host-only property on `outboundQueue` rows.
+ */
+export interface PendingCardSettlement {
+  surfaceId: string
+  state: string
+  segments: import("@/types/connectors/segment").MessageSegment[]
+  idempotencyKey: string
+  personalContext: import("@/lib/execution/personal-sink").PersonalSinkContext
+  conversationKey: string
+}
+
+type OutboundJobCardExtras = {
+  expiresAt?: number
+  pendingCardSettlement?: PendingCardSettlement
+}
+
+export function readOutboundJobCardLifecycle(
+  row: OutboundJobRow | undefined
+): OutboundJobCardExtras {
+  if (!row) return {}
+  const ext = row as OutboundJobRow & OutboundJobCardExtras
+  return {
+    ...(typeof ext.expiresAt === "number" && Number.isFinite(ext.expiresAt)
+      ? { expiresAt: ext.expiresAt }
+      : {}),
+    ...(ext.pendingCardSettlement ? { pendingCardSettlement: ext.pendingCardSettlement } : {}),
+  }
 }
 
 export interface EnqueueInput {
@@ -196,6 +255,11 @@ export interface EnqueueInput {
   request: OutboundRequest
   /** Override nextAttemptAt — defaults to now (immediate). */
   nextAttemptAt?: number
+  /**
+   * Optional wall-clock expiry deadline (W03). After this timestamp the runner
+   * drops the unsent job instead of delivering stale interactive buttons.
+   */
+  expiresAt?: number
   /**
    * Provenance of this enqueue. Required at schema v41+. The four legal
    * values correspond to the four paths that can produce an outbound:
@@ -366,7 +430,10 @@ export async function enqueueOutboundMany(
             ...(input.authorizationProvenance
               ? { authorizationProvenance: input.authorizationProvenance }
               : {}),
-          } satisfies OutboundJobRow
+            ...(typeof input.expiresAt === "number" && Number.isFinite(input.expiresAt)
+              ? { expiresAt: input.expiresAt }
+              : {}),
+          } satisfies OutboundJobRow & OutboundJobCardExtras
         })
         await db.outboundQueue.bulkAdd(created)
         if (options.draftApproval && created[0]) {
@@ -1025,6 +1092,255 @@ export async function listDueNow(
 }
 
 /**
+ * Resolve up to `limit` distinct, currently-dispatchable conversation heads
+ * across `pending` and `failed` rows due at or before `now` (L09).
+ *
+ * Unlike `listDueNow` — which truncates the raw `[status+nextAttemptAt]` scan
+ * to 128 rows before deduplicating by conversation, allowing one blocked
+ * conversation with >=128 due rows to starve every other bot — this pages past
+ * already-seen, active-lane, or head-blocked conversations without spending a
+ * batch slot on them.
+ */
+export async function listDueConversationHeads(
+  options: {
+    now?: number
+    limit?: number
+    excludeConversationKeys?: ReadonlySet<string>
+  } = {}
+): Promise<{ heads: OutboundJobRow[]; hasMore: boolean }> {
+  const now = options.now ?? Date.now()
+  const limit = Math.max(
+    1,
+    Math.min(options.limit ?? OUTBOUND_DUE_BATCH_SIZE, OUTBOUND_DUE_BATCH_SIZE)
+  )
+  const exclude = options.excludeConversationKeys
+  const db = getDb()
+  const pageSize = Math.max(64, limit)
+  const maxScanned = outboundQueueSoftCap + 1024
+
+  let pendingOffset = 0
+  let failedOffset = 0
+  let pendingExhausted = false
+  let failedExhausted = false
+  let scanned = 0
+  let hasMore = false
+
+  const seenConversations = new Set<string>()
+  const heads: OutboundJobRow[] = []
+
+  const processPage = async (page: OutboundJobRow[]): Promise<void> => {
+    for (const candidate of page) {
+      if (!isLocallyDispatchable(candidate)) continue
+      const key = candidate.conversationKey
+      if (exclude?.has(key) || seenConversations.has(key)) continue
+      seenConversations.add(key)
+
+      const older = await findOlderActiveOutboundSibling(candidate)
+      const head = older ?? candidate
+      if (
+        !isLocallyDispatchable(head) ||
+        (head.status !== "pending" && head.status !== "failed") ||
+        head.nextAttemptAt > now
+      ) {
+        continue
+      }
+      if (heads.length < limit) {
+        heads.push(head)
+      } else {
+        hasMore = true
+        return
+      }
+    }
+  }
+
+  while ((!pendingExhausted || !failedExhausted) && scanned < maxScanned) {
+    const [pendingPage, failedPage] = await Promise.all([
+      pendingExhausted
+        ? Promise.resolve([] as OutboundJobRow[])
+        : db.outboundQueue
+            .where("[status+nextAttemptAt]")
+            .between(["pending", -Infinity], ["pending", now], true, true)
+            .offset(pendingOffset)
+            .limit(pageSize)
+            .toArray(),
+      failedExhausted
+        ? Promise.resolve([] as OutboundJobRow[])
+        : db.outboundQueue
+            .where("[status+nextAttemptAt]")
+            .between(["failed", -Infinity], ["failed", now], true, true)
+            .offset(failedOffset)
+            .limit(pageSize)
+            .toArray(),
+    ])
+    pendingOffset += pendingPage.length
+    failedOffset += failedPage.length
+    if (pendingPage.length < pageSize) pendingExhausted = true
+    if (failedPage.length < pageSize) failedExhausted = true
+    scanned += pendingPage.length + failedPage.length
+
+    const merged = [...pendingPage, ...failedPage].sort(
+      (a, b) =>
+        a.nextAttemptAt - b.nextAttemptAt ||
+        a.createdAt - b.createdAt ||
+        (a.orderSeq ?? 0) - (b.orderSeq ?? 0) ||
+        a.id.localeCompare(b.id)
+    )
+    await processPage(merged)
+    if (heads.length >= limit) {
+      if (!pendingExhausted || !failedExhausted) hasMore = true
+      break
+    }
+  }
+
+  heads.sort(
+    (a, b) =>
+      a.nextAttemptAt - b.nextAttemptAt ||
+      a.createdAt - b.createdAt ||
+      (a.orderSeq ?? 0) - (b.orderSeq ?? 0) ||
+      a.id.localeCompare(b.id)
+  )
+  return { heads, hasMore }
+}
+
+/**
+ * Follow a reroute chain (`reroutedToJobId`) up to {@link MAX_REROUTE_HOPS}
+ * hops to return the job that actually owns delivery (L11 / W03).
+ */
+export async function resolveOutboundJobFollowingReroutes(
+  jobId: string
+): Promise<OutboundJobRow | undefined> {
+  const db = getDb()
+  let currentId = jobId
+  for (let hop = 0; hop <= MAX_REROUTE_HOPS; hop++) {
+    const row = await db.outboundQueue.get(currentId)
+    if (!row) return undefined
+    if (
+      row.status === "deadlettered" &&
+      row.reroutedToJobId &&
+      row.reroutedToJobId !== currentId &&
+      hop < MAX_REROUTE_HOPS
+    ) {
+      currentId = row.reroutedToJobId
+      continue
+    }
+    return row
+  }
+  return db.outboundQueue.get(currentId)
+}
+
+/**
+ * Atomically settle or cancel a queued approval / ask_user card job (W03):
+ *   - `pending`/`failed`: dead-letter immediately so stale buttons never hit the wire.
+ *   - `sent` with `platformMessageId`: return `{ action: "edit", job }` so caller edits now.
+ *   - `sending` or `delivery_unknown` (unresolved receipt): persist `pendingCardSettlement`
+ *     so the runner / receipt settler enqueues the closed edit once delivery lands.
+ */
+export async function settleOrCancelOutboundCardJob(
+  jobId: string,
+  settlement?: PendingCardSettlement,
+  now: number = Date.now()
+): Promise<
+  | { action: "cancelled"; job: OutboundJobRow }
+  | { action: "edit"; job: OutboundJobRow }
+  | { action: "deferred"; job: OutboundJobRow }
+  | { action: "none" }
+> {
+  const db = getDb()
+  const outcome = await db.transaction(
+    "rw",
+    [db.outboundQueue, ...jobExecutionTables(db)],
+    async () => {
+      let currentId = jobId
+      let row: OutboundJobRow | undefined
+      for (let hop = 0; hop <= MAX_REROUTE_HOPS; hop++) {
+        row = await db.outboundQueue.get(currentId)
+        if (!row) return { action: "none" as const }
+        if (
+          row.status === "deadlettered" &&
+          row.reroutedToJobId &&
+          row.reroutedToJobId !== currentId &&
+          hop < MAX_REROUTE_HOPS
+        ) {
+          currentId = row.reroutedToJobId
+          continue
+        }
+        break
+      }
+      if (!row) return { action: "none" as const }
+      if (row.status === "sent" && row.platformMessageId) {
+        return { action: "edit" as const, job: row }
+      }
+      if (row.status === "pending" || row.status === "failed") {
+        const message = settlement
+          ? `Card settled (${settlement.state}) before delivery`
+          : "Card settled before delivery"
+        await db.outboundQueue.update(row.id, {
+          status: "deadlettered",
+          lastErrorCode: "card_settled_before_send",
+          lastError: message,
+          updatedAt: now,
+        })
+        await settleOutboundJobExecution(db, row.id)
+        return {
+          action: "cancelled" as const,
+          job: {
+            ...row,
+            status: "deadlettered" as const,
+            lastErrorCode: "card_settled_before_send",
+            lastError: message,
+            updatedAt: now,
+          },
+        }
+      }
+      if (
+        settlement &&
+        (row.status === "sending" ||
+          (row.status === "delivery_unknown" &&
+            row.pendingReceipt &&
+            row.pendingReceipt.resolvedAt === undefined))
+      ) {
+        await (db.outboundQueue as Table<OutboundJobRow & OutboundJobCardExtras, string>).update(
+          row.id,
+          {
+            pendingCardSettlement: structuredClone(settlement),
+            updatedAt: now,
+          }
+        )
+        return { action: "deferred" as const, job: row }
+      }
+      return { action: "none" as const }
+    }
+  )
+  if (outcome.action === "cancelled" || outcome.action === "deferred") {
+    invalidate(outcome.job.conversationKey)
+  }
+  return outcome
+}
+
+/**
+ * Atomically claim and clear `pendingCardSettlement` from a delivered (`sent`)
+ * card job so its closed-card edit is enqueued at most once (W03).
+ */
+export async function consumePendingCardSettlement(
+  jobId: string
+): Promise<{ job: OutboundJobRow; settlement: PendingCardSettlement } | undefined> {
+  const db = getDb()
+  return db.transaction("rw", db.outboundQueue, async () => {
+    const queue = db.outboundQueue as Table<OutboundJobRow & OutboundJobCardExtras, string>
+    const row = await queue.get(jobId)
+    if (!row || row.status !== "sent" || !row.platformMessageId || !row.pendingCardSettlement) {
+      return undefined
+    }
+    const settlement = row.pendingCardSettlement
+    await queue.update(row.id, {
+      pendingCardSettlement: undefined,
+      updatedAt: Date.now(),
+    })
+    return { job: row, settlement }
+  })
+}
+
+/**
  * The earliest future `nextAttemptAt` across all `pending`/`failed` rows
  * (strictly after `now`), or undefined when nothing is scheduled. The
  * event-driven runner sleeps until exactly this instant so a deferred retry
@@ -1473,7 +1789,12 @@ export async function recordOutboundDeliveryStatus(
     }
   )
   invalidate(conversationKey)
-  if (result) emitOutboundEnqueued()
+  if (result) {
+    emitOutboundEnqueued()
+    if (result.status === "sent" && readOutboundJobCardLifecycle(result).pendingCardSettlement) {
+      emitPendingCardSettlement(result.id)
+    }
+  }
   return result
 }
 
@@ -1506,6 +1827,97 @@ export async function markDeadlettered(
     })
     await settleOutboundJobExecution(db, jobId)
   })
+  invalidate()
+}
+
+/**
+ * Atomically dead-letter a rerouted original job and hand over its unique
+ * `notificationOperationKey`, notification intent link (`outboundJobId`), and
+ * card lifecycle metadata (`expiresAt`, `pendingCardSettlement`) to the sibling
+ * replacement job (L11 / W03).
+ *
+ * Clearing `notificationOperationKey` on the old row BEFORE stamping it on the
+ * new row inside one Dexie transaction preserves the `&notificationOperationKey`
+ * unique index without leaving a gap where revocation/expiry checks could miss.
+ */
+export async function transferReroutedOutboundMetadata(input: {
+  oldJobId: string
+  newJobId: string
+  mechanism: "failover" | "balanced"
+  errorCode: string
+  message: string
+  now?: number
+}): Promise<void> {
+  const db = getDb()
+  const now = input.now ?? Date.now()
+  await db.transaction(
+    "rw",
+    [db.outboundQueue, db.notificationDeliveryIntents, ...jobExecutionTables(db)],
+    async () => {
+      const queue = db.outboundQueue as Table<OutboundJobRow & OutboundJobCardExtras, string>
+      const oldRow = await queue.get(input.oldJobId)
+      const newRow = await queue.get(input.newJobId)
+      const opKey = oldRow?.notificationOperationKey
+      const oldLifecycle = readOutboundJobCardLifecycle(oldRow)
+
+      if (
+        oldRow &&
+        !oldRow.pendingReceipt &&
+        !isOutboundTerminal(oldRow.status, oldRow.pendingReceipt)
+      ) {
+        await queue.update(oldRow.id, {
+          status: "deadlettered",
+          lastErrorCode: input.errorCode,
+          lastError: input.message,
+          updatedAt: now,
+          reroutedToJobId: input.newJobId,
+          reroutedMechanism: input.mechanism,
+          ...(opKey ? { notificationOperationKey: undefined } : {}),
+          ...(oldLifecycle.pendingCardSettlement ? { pendingCardSettlement: undefined } : {}),
+        })
+        await settleOutboundJobExecution(db, oldRow.id)
+      }
+
+      if (newRow) {
+        const newLifecycle = readOutboundJobCardLifecycle(newRow)
+        const patch: Partial<OutboundJobRow & OutboundJobCardExtras> = {}
+        if (opKey && !newRow.notificationOperationKey) {
+          patch.notificationOperationKey = opKey
+        }
+        if (oldLifecycle.expiresAt !== undefined && newLifecycle.expiresAt === undefined) {
+          patch.expiresAt = oldLifecycle.expiresAt
+        }
+        if (oldLifecycle.pendingCardSettlement && !newLifecycle.pendingCardSettlement) {
+          patch.pendingCardSettlement = oldLifecycle.pendingCardSettlement
+        }
+        if (Object.keys(patch).length > 0) {
+          patch.updatedAt = now
+          await queue.update(newRow.id, patch)
+        }
+      }
+
+      if (opKey) {
+        const intent = await db.notificationDeliveryIntents
+          .where("operationKey")
+          .equals(opKey)
+          .first()
+        if (
+          intent &&
+          intent.status !== "accepted" &&
+          intent.status !== "failed" &&
+          intent.status !== "rejected" &&
+          intent.status !== "cancelled" &&
+          intent.status !== "superseded" &&
+          intent.status !== "expired"
+        ) {
+          await db.notificationDeliveryIntents.update(intent.id, {
+            outboundJobId: input.newJobId,
+            updatedAt: now,
+          })
+        }
+      }
+    }
+  )
   invalidate()
 }
 

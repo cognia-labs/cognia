@@ -171,8 +171,14 @@ function latestRecoveryAnchor(
  * (a connector's inbound job wrote one). A parked run without one has nothing
  * that can continue it on its own; only a person can end or replace it.
  */
+export async function readAgentRunRecoveryAnchor(
+  runId: string
+): Promise<AgentRunRecoveryAnchorV1 | undefined> {
+  return latestRecoveryAnchor(await runEventJournal.replay(runId))
+}
+
 export async function hasAgentRunRecoveryAnchor(runId: string): Promise<boolean> {
-  return latestRecoveryAnchor(await runEventJournal.replay(runId)) !== undefined
+  return (await readAgentRunRecoveryAnchor(runId)) !== undefined
 }
 
 export function validateRecoveryContinuation(
@@ -315,18 +321,41 @@ export async function resumeCrashedAgentRun(
     if (!changed) {
       return { resumed: false, reason: "inbound-job-not-recoverable" }
     }
-    await runEventJournal.append(
-      runId,
-      semanticRunEvent(
-        "run.resumed",
-        {
-          ...(candidateId ? { candidateId } : { reason: "resumed_after_operator_pause" }),
-          attemptId: nextAnchor.attemptId,
-          restoredPermissionCount: restored.length,
-        },
-        { sourceEventId: `recovery-resume:${nextAnchor.attemptId}` }
+    // D12-05: When this crashed agent-turn belongs to a `delegation`, inbound
+    // replay spawns a NEW replacement attempt child (`:attempt:<attemptId>`).
+    // Do NOT flip the old child back to `running` via `run.resumed` — supersede
+    // it cleanly so `recordDelegationRetry` can link the new attempt and
+    // delegation settlement never mistakes the old child for active work.
+    const currentRun = await getDb().executionRuns.get(runId)
+    const parentRun = currentRun?.parentRunId
+      ? await getDb().executionRuns.get(currentRun.parentRunId)
+      : undefined
+    if (parentRun?.kind === "delegation") {
+      await runEventJournal.append(
+        runId,
+        semanticRunEvent(
+          "run.cancelled",
+          {
+            reason: "superseded_by_recovery_attempt",
+            attemptId: nextAnchor.attemptId,
+          },
+          { sourceEventId: `recovery-supersede:${nextAnchor.attemptId}` }
+        )
       )
-    )
+    } else {
+      await runEventJournal.append(
+        runId,
+        semanticRunEvent(
+          "run.resumed",
+          {
+            ...(candidateId ? { candidateId } : { reason: "resumed_after_operator_pause" }),
+            attemptId: nextAnchor.attemptId,
+            restoredPermissionCount: restored.length,
+          },
+          { sourceEventId: `recovery-resume:${nextAnchor.attemptId}` }
+        )
+      )
+    }
     return { resumed: true, inboundJobId: job.id }
   } finally {
     if (!operatorCleanPause) await releaseRunLease(runId)

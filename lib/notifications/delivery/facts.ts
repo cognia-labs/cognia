@@ -242,6 +242,10 @@ export function deriveFactFromRunEvent(
       ? `${spec.slot}:${stringField(payload.interruptId)}`
       : spec.slot
 
+  const validUntil =
+    typeof payload.expiresAt === "number" && Number.isFinite(payload.expiresAt)
+      ? payload.expiresAt
+      : undefined
   const fact: PlannerFact = {
     factKey: runFactLogicalKey(run.id, slotId),
     category: spec.category,
@@ -250,7 +254,7 @@ export function deriveFactFromRunEvent(
     source: runKindToSource(run.kind),
     runId: run.id,
     materialHash: stableHash({ title, body, level: spec.level }),
-    validUntil: undefined,
+    validUntil,
     maxClassification: spec.maxClassification,
   }
   return { fact, title, body, maxClassification: spec.maxClassification }

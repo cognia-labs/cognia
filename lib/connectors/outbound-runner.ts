@@ -58,10 +58,13 @@ import {
   recordPersonalSinkReceipt,
 } from "@/lib/execution/personal-sink"
 import {
+  consumePendingCardSettlement,
   deleteOutboundJob,
-  listDueNow,
+  listDueConversationHeads,
   peekNextWakeAt,
+  readOutboundJobCardLifecycle,
   subscribeOutboundEnqueued,
+  subscribePendingCardSettlement,
   markSending,
   markSent,
   markAwaitingDeliveryReceipt,
@@ -70,16 +73,19 @@ import {
   markFailed,
   markDeliveryUnknown,
   markDeadlettered,
+  transferReroutedOutboundMetadata,
   unclaimSending,
   recoverStaleSendingJobs,
   reconcileOutboundJobExecutions,
   findDeliveredByIdempotencyKey,
-  findOlderActiveOutboundSibling,
   findNextActiveOutboundSibling,
   isOutboundTerminal,
   OUTBOUND_DUE_BATCH_SIZE,
   updateOutboundAuthorization,
 } from "@/lib/db/outbound-jobs"
+import { resolveInboxSuppression } from "./policy-resolve"
+import { transitionIntent } from "@/lib/db/notification-delivery"
+import { cancelTimersFor } from "@/lib/db/notification-timers"
 import {
   ConnectorDeliveryDeniedError,
   enqueueGoverned as enqueueOutbound,
@@ -716,6 +722,25 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
         throw error
       }
 
+      if (job.notificationOperationKey) {
+        const live = await verifyNotificationJobLive(job, now)
+        if (!live.ok) {
+          await deleteOutboundJob(job.id)
+          return true
+        }
+      }
+      const cardLifecycle = readOutboundJobCardLifecycle(job)
+      if (
+        cardLifecycle.pendingCardSettlement ||
+        (cardLifecycle.expiresAt !== undefined && cardLifecycle.expiresAt <= now)
+      ) {
+        const code = cardLifecycle.pendingCardSettlement
+          ? "card_settled_before_send"
+          : "card_expired_before_send"
+        await markDeadlettered(job.id, code, "Card expired or settled before reroute")
+        return true
+      }
+
       const keySuffix = mechanism === "failover" ? "fo" : "lb"
       const newConversationKey = buildConversationKey(
         persistedAddress?.platform ?? parsedKey!.platform,
@@ -747,6 +772,9 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
             ...(job.personalNarrowing ? { personalNarrowing: job.personalNarrowing } : {}),
             ...(job.personalDeliveryNotice
               ? { personalDeliveryNotice: job.personalDeliveryNotice }
+              : {}),
+            ...(cardLifecycle.expiresAt !== undefined
+              ? { expiresAt: cardLifecycle.expiresAt }
               : {}),
             adapterId: targetId,
             conversationKey: newConversationKey,
@@ -791,16 +819,17 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
         throw error
       }
       const reasonText = mechanism === "failover" ? "circuit open" : "rate limited"
-      // Point the dead-lettered original at the sibling job that now carries
-      // the delivery, so `waitForOutboundTerminal` (plugin waitForDelivery /
-      // the send node) follows the reroute to the sibling's true terminal
-      // status instead of misreading this reroute as a failure.
-      await markDeadlettered(
-        job.id,
+      // L11: Atomically dead-letter the original job and hand over the unique
+      // `notificationOperationKey`, notification intent `outboundJobId`, and
+      // card lifecycle metadata to the sibling job.
+      await transferReroutedOutboundMetadata({
+        oldJobId: job.id,
+        newJobId: newJob.id,
         mechanism,
-        `${mechanism === "failover" ? "Failed over" : "Balanced"} to ${targetId} (${reasonText})`,
-        { toJobId: newJob.id, mechanism }
-      )
+        errorCode: mechanism,
+        message: `${mechanism === "failover" ? "Failed over" : "Balanced"} to ${targetId} (${reasonText})`,
+        now,
+      })
       await appendAudit({
         adapterId: job.adapterId,
         kind: mechanism === "failover" ? "delivery.failover" : "delivery.balanced",
@@ -1052,8 +1081,43 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
     })
   }
 
+  async function flushPendingCardSettlement(jobId: string): Promise<void> {
+    const consumed = await consumePendingCardSettlement(jobId).catch(() => undefined)
+    if (!consumed || !consumed.job.platformMessageId) return
+    const { job, settlement } = consumed
+    try {
+      await enqueueOutbound({
+        personalContext: settlement.personalContext,
+        adapterId: job.adapterId,
+        conversationKey: job.conversationKey,
+        request: {
+          conversationRef: job.request.conversationRef,
+          ...(job.request.deliveryTarget ? { deliveryTarget: job.request.deliveryTarget } : {}),
+          editTargetMessageId: job.platformMessageId,
+          segments: settlement.segments,
+          metadata: { idempotencyKey: settlement.idempotencyKey },
+        },
+        source: "ai-run",
+        authorization: {
+          kind: "system-notice",
+          inboundConversationKey: settlement.conversationKey,
+        },
+      })
+    } catch {
+      await appendAudit({
+        adapterId: job.adapterId,
+        conversationKey: job.conversationKey,
+        kind: "adapter.error",
+        at: clock(),
+        reason: "approval_card_update_failed",
+        fields: { surfaceId: settlement.surfaceId, state: settlement.state, jobId: job.id },
+      }).catch(() => undefined)
+    }
+  }
+
   async function verifyNotificationJobLive(
-    job: OutboundJobRow
+    job: OutboundJobRow,
+    now: number = clock()
   ): Promise<{ ok: true } | { ok: false; code: string }> {
     const opKey = job.notificationOperationKey
     if (!opKey) return { ok: true }
@@ -1066,6 +1130,13 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
       intent.status === "expired"
     ) {
       return { ok: false, code: `notification_${intent.status}` }
+    }
+    if (intent.expiresAt !== undefined && intent.expiresAt <= now) {
+      await transitionIntent(intent.id, ["prepared", "queued", "sending"], {
+        status: "expired",
+      }).catch(() => undefined)
+      await cancelTimersFor({ intentId: intent.id }, "expired").catch(() => undefined)
+      return { ok: false, code: "notification_expired" }
     }
     const target = await db.notificationTargets.get(intent.targetId)
     if (
@@ -1113,12 +1184,36 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
     if (job.status !== "pending" && job.status !== "failed") return
 
     if (job.notificationOperationKey) {
-      const live = await verifyNotificationJobLive(job)
+      const live = await verifyNotificationJobLive(job, now)
       if (opts.signal.aborted) return
       if (!live.ok) {
         await deleteOutboundJob(job.id)
         return
       }
+    }
+
+    const initialCardLifecycle = readOutboundJobCardLifecycle(job)
+    if (
+      initialCardLifecycle.pendingCardSettlement ||
+      (initialCardLifecycle.expiresAt !== undefined && initialCardLifecycle.expiresAt <= now)
+    ) {
+      const reason = initialCardLifecycle.pendingCardSettlement
+        ? "card_settled_before_send"
+        : "card_expired_before_send"
+      const message = initialCardLifecycle.pendingCardSettlement
+        ? "Approval card settled before delivery"
+        : "Approval card expired before delivery"
+      await markDeadlettered(job.id, reason, message)
+      await appendAudit({
+        adapterId,
+        kind: "delivery.deadlettered",
+        at: now,
+        conversationKey: job.conversationKey,
+        idempotencyKey: job.request.metadata.idempotencyKey,
+        reason,
+        message,
+      })
+      return
     }
 
     const { conversationKey } = job
@@ -1179,30 +1274,6 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
       adapterCache?.set(adapterId, adapterRow)
     }
     if (adapterRow) {
-      if (adapterRow.muted === true) {
-        // Muted: defer (do NOT count as failure). Audit only the FIRST
-        // deferral per job — a long mute re-defers the same job every
-        // cycle and would otherwise flood the capped audit table.
-        await markFailed(job.id, "muted", "Adapter is globally muted", now + MUTED_DEFER_MS)
-        if (!mutedAuditedJobs.has(job.id)) {
-          mutedAuditedJobs.add(job.id)
-          await appendAudit({
-            adapterId,
-            kind: "delivery.error",
-            at: now,
-            conversationKey,
-            idempotencyKey,
-            reason: "muted",
-            message: "Adapter is globally muted — delivery deferred",
-          })
-        }
-        return
-      }
-
-      // Per-conversation override beats adapter default (im-refactored-crayon
-      // Phase 1.4). When the operator sets a quiet window on the override
-      // row, the runner consults that instead of the adapter-level one so
-      // a single Telegram bot can have different on-call windows per chat.
       let convOverride: ConversationOverrideRow | null
       if (overrideCache?.has(conversationKey)) {
         convOverride = overrideCache.get(conversationKey) ?? null
@@ -1210,11 +1281,14 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
         convOverride = (await readForResolution(conversationKey).catch(() => null)) ?? null
         overrideCache?.set(conversationKey, convOverride)
       }
-      // Per-conversation mute: same defer-not-fail semantics as the adapter
-      // level mute above, scoped to one conversation — the bot keeps
-      // delivering everywhere else. Audited once per job, like above.
-      if (convOverride?.muted === true) {
-        await markFailed(job.id, "muted", "Conversation is muted", now + MUTED_DEFER_MS)
+      const suppression = resolveInboxSuppression(adapterRow, convOverride)
+      if (suppression.muted) {
+        const isAdapterMuted = suppression.mutedScope === "adapter"
+        const reasonMsg = isAdapterMuted ? "Adapter is globally muted" : "Conversation is muted"
+        // Muted: defer (do NOT count as failure). Audit only the FIRST
+        // deferral per job — a long mute re-defers the same job every
+        // cycle and would otherwise flood the capped audit table.
+        await markFailed(job.id, "muted", reasonMsg, now + MUTED_DEFER_MS)
         if (!mutedAuditedJobs.has(job.id)) {
           mutedAuditedJobs.add(job.id)
           await appendAudit({
@@ -1224,7 +1298,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
             conversationKey,
             idempotencyKey,
             reason: "muted",
-            message: "Conversation is muted — delivery deferred",
+            message: `${reasonMsg} — delivery deferred`,
           })
         }
         return
@@ -1234,7 +1308,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
       // re-mute of this (still-undelivered) job audits again.
       mutedAuditedJobs.delete(job.id)
 
-      const effectiveQuietHours = convOverride?.quietHours ?? adapterRow.quietHours
+      const effectiveQuietHours = suppression.quietHours
       if (effectiveQuietHours) {
         const { from, to, tz } = effectiveQuietHours
         if (isInQuietRange(now, from, to, tz)) {
@@ -1816,16 +1890,85 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
       | "adapter_rotated"
       | "not_owned"
       | "notification_revoked"
+      | "muted"
+      | "quiet_hours"
+      | "card_expired"
+      | "card_settled"
       | null = null
+    let preWireMuteScope: "adapter" | "conversation" | undefined
+    let preWireDeferUntil: number | undefined
+    let preWireQuietHours: { from: string; to: string; tz: string } | undefined
+    let preWireQuietDeferMs: number | undefined
+    const checkCardBeforeWire =
+      initialCardLifecycle.expiresAt !== undefined ||
+      (!editTargetId && request.segments.some((s) => s.type === "a2ui"))
     const verifyReadyForWire = async (): Promise<boolean> => {
       if (opts.signal.aborted) {
         preWireAbort = "stopped"
         return false
       }
+      const wireNow = clock()
       if (job.notificationOperationKey) {
-        const live = await raceRunnerSignal(verifyNotificationJobLive(job))
+        const live = await raceRunnerSignal(verifyNotificationJobLive(job, wireNow))
         if (!live.ok || opts.signal.aborted) {
           preWireAbort = opts.signal.aborted ? "stopped" : "notification_revoked"
+          return false
+        }
+      }
+      if (checkCardBeforeWire) {
+        const freshJob = await raceRunnerSignal(getDb().outboundQueue.get(job.id))
+        if (opts.signal.aborted) {
+          preWireAbort = "stopped"
+          return false
+        }
+        const freshLifecycle = readOutboundJobCardLifecycle(freshJob)
+        if (freshLifecycle.pendingCardSettlement) {
+          preWireAbort = "card_settled"
+          return false
+        }
+        if (freshLifecycle.expiresAt !== undefined && freshLifecycle.expiresAt <= wireNow) {
+          preWireAbort = "card_expired"
+          return false
+        }
+      }
+      // L13: Re-read adapter & conversation suppression LIVE (uncached) after
+      // acquiring the send semaphore so mutes or quiet hours enabled while the
+      // job queued behind semaphore slots still stop the wire send.
+      const [liveAdapterRow, liveOverride] = await raceRunnerSignal(
+        Promise.all([
+          getAdapterInstance(adapterId).catch(() => undefined),
+          readForResolution(conversationKey).catch(() => null),
+        ])
+      )
+      if (opts.signal.aborted) {
+        preWireAbort = "stopped"
+        return false
+      }
+      if (liveAdapterRow) {
+        const liveSuppression = resolveInboxSuppression(liveAdapterRow, liveOverride)
+        if (liveSuppression.muted) {
+          preWireAbort = "muted"
+          preWireMuteScope = liveSuppression.mutedScope ?? "adapter"
+          preWireDeferUntil = wireNow + MUTED_DEFER_MS
+          return false
+        }
+        if (
+          liveSuppression.quietHours &&
+          isInQuietRange(
+            wireNow,
+            liveSuppression.quietHours.from,
+            liveSuppression.quietHours.to,
+            liveSuppression.quietHours.tz
+          )
+        ) {
+          preWireAbort = "quiet_hours"
+          preWireQuietHours = liveSuppression.quietHours
+          preWireQuietDeferMs = msUntilQuietRangeEnd(
+            wireNow,
+            liveSuppression.quietHours.to,
+            liveSuppression.quietHours.tz
+          )
+          preWireDeferUntil = wireNow + preWireQuietDeferMs
           return false
         }
       }
@@ -1977,6 +2120,82 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
         await deleteOutboundJob(job.id)
         return
       }
+      if (preWireAbort === "card_settled" || preWireAbort === "card_expired") {
+        const reason =
+          preWireAbort === "card_settled" ? "card_settled_before_send" : "card_expired_before_send"
+        const message =
+          preWireAbort === "card_settled"
+            ? "Approval card settled before delivery"
+            : "Approval card expired before delivery"
+        await markDeadlettered(job.id, reason, message)
+        await appendAudit({
+          adapterId,
+          kind: "delivery.deadlettered",
+          at: clock(),
+          conversationKey,
+          idempotencyKey,
+          reason,
+          message,
+        })
+        return
+      }
+      if (preWireAbort === "muted") {
+        const wireNow = clock()
+        const reasonMsg =
+          preWireMuteScope === "conversation"
+            ? "Conversation is muted"
+            : "Adapter is globally muted"
+        await unclaimSending(
+          job.id,
+          "muted",
+          reasonMsg,
+          preWireDeferUntil ?? wireNow + MUTED_DEFER_MS
+        )
+        if (!mutedAuditedJobs.has(job.id)) {
+          mutedAuditedJobs.add(job.id)
+          await appendAudit({
+            adapterId,
+            kind: "delivery.error",
+            at: wireNow,
+            conversationKey,
+            idempotencyKey,
+            reason: "muted",
+            message: `${reasonMsg} — delivery deferred`,
+          })
+        }
+        return
+      }
+      if (preWireAbort === "quiet_hours") {
+        const wireNow = clock()
+        const deferMs = preWireQuietDeferMs ?? MUTED_DEFER_MS
+        await unclaimSending(
+          job.id,
+          "quiet_hours",
+          "Within quiet hours window",
+          preWireDeferUntil ?? wireNow + deferMs
+        )
+        const qh = preWireQuietHours
+        await appendAudit({
+          adapterId,
+          kind: "delivery.error",
+          at: wireNow,
+          conversationKey,
+          idempotencyKey,
+          reason: "quiet_hours",
+          message: qh
+            ? `Within quiet hours [${qh.from}–${qh.to} ${qh.tz}] — deferred ${Math.round(deferMs / 60_000)} min`
+            : "Within quiet hours — delivery deferred",
+        })
+        if (qh) {
+          void trackInboxEvent("quiet.deferred", {
+            adapterId,
+            conversationKey,
+            fields: { from: qh.from, to: qh.to, tz: qh.tz, deferMs },
+            at: wireNow,
+          })
+        }
+        return
+      }
       if (preWireAbort === "adapter_removed" && !opts.signal.aborted) {
         if (pendingPlacement.length > 0) {
           await deferPlacement(pendingPlacement[0]!, "unknown")
@@ -2025,6 +2244,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
     if (!result.ok && result.pendingReceipt) {
       const settled = await markAwaitingDeliveryReceipt(job.id, result.pendingReceipt)
       if (settled?.status === "sent") {
+        await flushPendingCardSettlement(job.id)
         try {
           opts.onDelivered?.(conversationKey)
         } catch {
@@ -2046,6 +2266,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
     if (result.ok) {
       const platformMsgId = result.platformMessageId ?? idempotencyKey
       await markSent(job.id, platformMsgId)
+      await flushPendingCardSettlement(job.id)
       await commitPersonalDisclosureHistory(job)
       await finishPersonalDisclosureDelivery(job).catch(() => undefined)
       if (narrowed || job.personalDeliveryNotice)
@@ -2294,6 +2515,9 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
   // Wake on every enqueue (any of the ai-run / manual / workflow / draft
   // paths). Unsubscribed in the `finally` below.
   const unsubscribeEnqueue = subscribeOutboundEnqueued(wake)
+  const unsubscribeCardSettlement = subscribePendingCardSettlement((jobId) => {
+    void flushPendingCardSettlement(jobId)
+  })
   const preWireTasks = new Set<Promise<void>>()
 
   // ── Wake-driven loop ──────────────────────────────────────────────────────
@@ -2357,44 +2581,25 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
       // `pending` while its lane spins up.
       try {
         const drainNow = clock()
-        const due = await listDueNow({ now: drainNow })
-        lastDueBatchSize = due.length
+        const activeLaneKeys = new Set<string>()
+        for (const [laneKey, lane] of lanes) {
+          if (lane.pendingCount() > 0) activeLaneKeys.add(laneKey)
+        }
+        // L09: Resolve up to OUTBOUND_DUE_BATCH_SIZE distinct dispatchable
+        // conversation heads, paging past blocked or active-lane conversations
+        // so one backed-up chat can never starve other bots.
+        const { heads: resolvedHeads, hasMore } = await listDueConversationHeads({
+          now: drainNow,
+          limit: OUTBOUND_DUE_BATCH_SIZE,
+          excludeConversationKeys: activeLaneKeys,
+        })
+        lastDueBatchSize = resolvedHeads.length
         publishSchedulerState()
-        // Per-drain caches shared across all jobs scheduled in this pass so a
-        // busy adapter / conversation reads its (stable) adapter + override row
-        // once instead of once per job. Recreated each pass → bounded staleness.
+        if (hasMore) wake()
+        // Per-drain caches shared only for the first job per lane so a busy
+        // burst re-reads live mute/quiet-hours state (L13).
         const adapterCache = new Map<string, AdapterInstanceRow | undefined>()
         const overrideCache = new Map<string, ConversationOverrideRow | null>()
-        const heads = new Map<string, OutboundJobRow>()
-        for (const job of due) {
-          const current = heads.get(job.conversationKey)
-          if (
-            !current ||
-            (job.orderSeq ?? job.createdAt) < (current.orderSeq ?? current.createdAt)
-          ) {
-            heads.set(job.conversationKey, job)
-          }
-        }
-        // The due index is ordered by retry deadline, not conversation FIFO.
-        // When more than one batch of same-millisecond jobs belongs to one
-        // conversation, its true orderSeq head may fall outside this 128-row
-        // window. Resolve that oldest active row directly instead of repeatedly
-        // deferring arbitrary later candidates until the random primary-key tie
-        // order happens to surface the head.
-        const resolvedHeads = await Promise.all(
-          Array.from(heads.values(), async (candidate) => {
-            if ((lanes.get(candidate.conversationKey)?.pendingCount() ?? 0) > 0) return undefined
-            const older = await findOlderActiveOutboundSibling(candidate)
-            if (!older) return candidate
-            if (
-              older.status === "sending" ||
-              older.status === "delivery_unknown" ||
-              older.nextAttemptAt > drainNow
-            )
-              return undefined
-            return older
-          })
-        )
         for (const job of resolvedHeads) {
           if (!job || opts.signal.aborted) continue
           if (inFlight.has(job.id)) continue
@@ -2423,8 +2628,8 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
                   await processJob(
                     currentId,
                     current.adapterId,
-                    adapterCache,
-                    overrideCache,
+                    processed === 0 ? adapterCache : undefined,
+                    processed === 0 ? overrideCache : undefined,
                     currentWireRelease
                   )
                 } finally {
@@ -2503,6 +2708,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
     }
   } finally {
     unsubscribeEnqueue()
+    unsubscribeCardSettlement()
     if (preWireTasks.size > 0) {
       await Promise.allSettled(Array.from(preWireTasks))
     }

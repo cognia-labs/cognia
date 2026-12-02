@@ -460,4 +460,18 @@ describe("prepareWebhookNotificationDelivery", () => {
       code: "subscription-disabled",
     })
   })
+
+  it("L10: rejects already-expired webhook delivery at prepare and marks expired pre-wire", async () => {
+    const t = await webhookTarget()
+    await expect(
+      prepareWebhookNotificationDelivery({
+        ...base(t),
+        expiresAt: 1000,
+        now: 1001,
+      })
+    ).rejects.toMatchObject({
+      name: "NotificationDeliveryRejection",
+      code: "intent-expired",
+    })
+  })
 })
