@@ -17,17 +17,24 @@
 import { WORKFLOW_RUNNER_TOOL_NAME } from "./runner-tool"
 import {
   derivePublishedInterface,
+  promoteWorkflowStagingToProductionLifecycle,
   publishWorkflowLifecycle,
+  publishWorkflowToStagingLifecycle,
   rollbackWorkflowLifecycle,
   toolNameForWorkflow,
   unpublishWorkflowLifecycle,
   workflowSkillCanonicalId,
+  type PromoteStagingToProductionOptions,
+  type PromoteStagingToProductionResult,
   type PublishWorkflowResult,
+  type PublishWorkflowToStagingResult,
 } from "./publication-lifecycle"
 
 export { WORKFLOW_RUNNER_TOOL_NAME }
 export { derivePublishedInterface, toolNameForWorkflow, workflowSkillCanonicalId }
 export type PublishResult = PublishWorkflowResult
+export type PublishToStagingResult = PublishWorkflowToStagingResult
+export type PromoteToProductionResult = PromoteStagingToProductionResult
 
 /**
  * Publish (or re-publish) the workflow. Idempotent: re-publishing refreshes the
@@ -70,6 +77,26 @@ export async function unpublishWorkflow(workflowId: string): Promise<void> {
     const { unsyncWorkflowTriggers } = await import("@/lib/workflow/runtime/webhook-bridge")
     await unsyncWorkflowTriggers(before)
   }
+}
+
+/** Publish the saved draft to the `staging` channel without altering production. */
+export async function publishWorkflowToStaging(
+  workflowId: string,
+  at: number,
+  metadata: { versionName?: string; releaseNotes?: string; createdBy?: string } = {}
+): Promise<PublishToStagingResult> {
+  return publishWorkflowToStagingLifecycle(workflowId, at, metadata)
+}
+
+/** Verify preflight gates on `staging` and atomically promote its version to `production`. */
+export async function promoteWorkflowStagingToProduction(
+  workflowId: string,
+  at: number,
+  options: PromoteStagingToProductionOptions = {}
+): Promise<PromoteToProductionResult> {
+  const result = await promoteWorkflowStagingToProductionLifecycle(workflowId, at, options)
+  await projectDeployedTriggers(workflowId)
+  return result
 }
 
 /** Roll the production deployment pointer back to an existing version. */

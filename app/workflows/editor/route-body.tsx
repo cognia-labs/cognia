@@ -8,6 +8,7 @@ import { useIsMobile } from "@/hooks/ui/use-mobile"
 export interface RouteBodyProps {
   workflow: WorkflowRow
   initialTemplateId?: string
+  initialReproRunId?: string
 }
 export default function RouteBody(props: RouteBodyProps) {
   const compact = useIsMobile()

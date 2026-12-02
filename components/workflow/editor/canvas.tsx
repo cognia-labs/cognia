@@ -78,6 +78,8 @@ import { useBreakpoint } from "@/hooks/ui/use-breakpoint"
 import { cn } from "@/lib/utils"
 import { takeCopilotRequest } from "@/lib/workflow/editor/copilot-handoff"
 import { DerivedWorkflowBanner } from "./derived-workflow-banner"
+import { ReproSessionBanner } from "./repro-session-banner"
+import { consumeRunReproHandoff } from "@/lib/workflow/runs/run-repro"
 
 /** The right rail's shipped width and floor, as percentages of the editor. */
 const WORKFLOW_RIGHT_DEFAULT_PERCENT = 28
@@ -137,6 +139,8 @@ function CanvasInner({ store, onRequestRun }: CanvasInnerProps) {
     toWorkflow,
     readOnly,
     derivedFrom,
+    reproSession,
+    clearReproSession,
   } = useStore(
     useShallow((s: EditorState) => ({
       dirty: s.dirty,
@@ -145,6 +149,8 @@ function CanvasInner({ store, onRequestRun }: CanvasInnerProps) {
       workflowId: s.baseWorkflow.id,
       readOnly: s.baseWorkflow.readOnly === true,
       derivedFrom: s.baseWorkflow.derivedFrom,
+      reproSession: s.reproSession,
+      clearReproSession: s.clearReproSession,
       nodeCount: s.nodes.length,
       setSelectedNodes: s.setSelectedNodes,
       setName: s.setName,
@@ -1214,6 +1220,13 @@ function CanvasInner({ store, onRequestRun }: CanvasInnerProps) {
         readOnly={readOnly}
       />
       {derivedFrom ? <DerivedWorkflowBanner workflow={{ id: workflowId, derivedFrom }} /> : null}
+      {reproSession ? (
+        <ReproSessionBanner
+          session={reproSession}
+          onRunPreview={() => void handleRun()}
+          onExit={clearReproSession}
+        />
+      ) : null}
       <ShareLinkDialog
         open={shareImageOpen}
         onOpenChange={setShareImageOpen}
@@ -1401,23 +1414,26 @@ export interface WorkflowEditorCanvasProps {
   onRequestRun?: () => void
   /** Open this copilot template's slot form in the Templates panel on load. */
   initialTemplateId?: string
+  /** Consume a staged isolated reproduction session from a historical run (Gap 1). */
+  initialReproRunId?: string
 }
 
 export function WorkflowEditorCanvas({
   workflow,
   onRequestRun,
   initialTemplateId,
+  initialReproRunId,
 }: WorkflowEditorCanvasProps) {
   // One store per (component instance × workflow id). When the user navigates
   // to a different workflow the lazy initializer + render-time reset rebuild
   // the store + history stack.
   const [store, setStore] = useState<EditorStore>(() =>
-    seedEditorStore(workflow, initialTemplateId)
+    seedEditorStore(workflow, initialTemplateId, initialReproRunId)
   )
   const [storedWorkflowId, setStoredWorkflowId] = useState(workflow.id)
   if (storedWorkflowId !== workflow.id) {
     setStoredWorkflowId(workflow.id)
-    setStore(seedEditorStore(workflow, initialTemplateId))
+    setStore(seedEditorStore(workflow, initialTemplateId, initialReproRunId))
   }
   const noop = useMemo(() => () => undefined, [])
 
@@ -1430,9 +1446,17 @@ export function WorkflowEditorCanvas({
   )
 }
 
-/** A fresh editor store, asked to open `templateId` in the Templates panel. */
-function seedEditorStore(workflow: VisualWorkflow, templateId: string | undefined): EditorStore {
+/** A fresh editor store, optionally seeded with a template or isolated repro session. */
+function seedEditorStore(
+  workflow: VisualWorkflow,
+  templateId: string | undefined,
+  reproRunId?: string
+): EditorStore {
   const store = createEditorStore(workflow)
   if (templateId) store.getState().requestTemplate(templateId)
+  if (reproRunId) {
+    const staged = consumeRunReproHandoff(workflow.id, reproRunId)
+    if (staged) store.getState().applyReproSession(staged)
+  }
   return store
 }

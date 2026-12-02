@@ -44,11 +44,13 @@ function WorkflowEditorInner() {
   // for the editor to open that template's slot form, then dropped from the
   // URL so a reload returns to the plain workflow.
   const templateParam = searchParams.get("template")
+  const reproParam = searchParams.get("repro")
   const [initialTemplateId] = useState(templateParam ?? undefined)
+  const [initialReproRunId] = useState(reproParam ?? undefined)
   useEffect(() => {
-    if (!templateParam || !id) return
+    if ((!templateParam && !reproParam) || !id) return
     router.replace(`/workflows/editor?id=${encodeURIComponent(id)}`, { scroll: false })
-  }, [templateParam, id, router])
+  }, [templateParam, reproParam, id, router])
 
   useEffect(() => {
     if (!id) return
@@ -94,7 +96,13 @@ function WorkflowEditorInner() {
     notFound()
   }
 
-  return <RouteBody workflow={workflow} initialTemplateId={initialTemplateId} />
+  return (
+    <RouteBody
+      workflow={workflow}
+      initialTemplateId={initialTemplateId}
+      initialReproRunId={initialReproRunId}
+    />
+  )
 }
 
 function EditorLoadingSkeleton() {

@@ -12,12 +12,17 @@ import {
 import { createSkill } from "@/lib/db/skills"
 import { createResource } from "@/lib/db/skill-resources"
 import {
+  promoteWorkflowStagingToProduction,
   publishWorkflow,
+  publishWorkflowToStaging,
   rollbackWorkflow,
   unpublishWorkflow,
   workflowSkillCanonicalId,
 } from "./publish-workflow"
+import { WorkflowPromotionBlockedError } from "./promotion-preflight"
 import { WorkflowPublishBlockedError } from "./publish-validation"
+import { getWorkflowDeployment } from "@/lib/db/workflow-deployments"
+import { createInMemoryResolver } from "@/lib/workflow/runtime/secret-resolver"
 import {
   deleteWorkflowWithPublication,
   reconcileWorkflowPublications,
@@ -532,5 +537,53 @@ describe("workflows derived from a playbook (ADR-0254)", () => {
     const renamed = await updateWorkflow(copy.id, { name: "My review" })
     expect(renamed?.name).toBe("My review")
     expect(await getWorkflow(derived.id)).toEqual(derived)
+  })
+})
+
+describe("staging publication and promotion preflight (Gap 2)", () => {
+  it("publishes to staging without altering production, enforces preflight gate, then promotes", async () => {
+    const workflow = await createWorkflow({
+      name: "Staged flow",
+      nodes: nodesWithInputSchema({ type: "object" }),
+      edges: [],
+      credentials: {
+        "keyring:api:prod": { id: "keyring:api:prod", name: "API" },
+      },
+      settings: {
+        errorPolicy: "stop",
+        runOn: { mode: "colocate" },
+        timeoutMs: 60_000,
+        concurrency: 1,
+        retryDefaults: { attempts: 1, backoff: "fixed", baseMs: 100 },
+        promotionGate: {
+          requireCredentialsReady: true,
+        },
+      },
+    })
+
+    const staged = await publishWorkflowToStaging(workflow.id, 100, { versionName: "v1-rc" })
+    expect(staged.sequence).toBe(1)
+    expect((await getWorkflow(workflow.id))?.published).toBeUndefined()
+    expect((await getWorkflowDeployment(workflow.id, "staging"))?.versionId).toBe(staged.versionId)
+    expect(await getWorkflowDeployment(workflow.id, "production")).toBeUndefined()
+
+    // Blocked when required credential is missing.
+    await expect(
+      promoteWorkflowStagingToProduction(workflow.id, 200, {
+        secretResolver: createInMemoryResolver({}),
+      })
+    ).rejects.toBeInstanceOf(WorkflowPromotionBlockedError)
+    expect((await getWorkflow(workflow.id))?.published).toBeUndefined()
+
+    // Succeeds once credentials resolve, pointing production to the exact staging version.
+    const promoted = await promoteWorkflowStagingToProduction(workflow.id, 300, {
+      secretResolver: createInMemoryResolver({ "keyring:api:prod": "secret-val" }),
+    })
+    expect(promoted.versionId).toBe(staged.versionId)
+    expect(promoted.preflight.ok).toBe(true)
+    expect((await getWorkflow(workflow.id))?.published?.versionId).toBe(staged.versionId)
+    expect((await getWorkflowDeployment(workflow.id, "production"))?.versionId).toBe(
+      staged.versionId
+    )
   })
 })

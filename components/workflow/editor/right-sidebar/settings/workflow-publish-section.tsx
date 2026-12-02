@@ -19,11 +19,13 @@
  * deployment. Putting a version back into production is its own action.
  */
 
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 import { useTranslations } from "next-intl"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import {
   AlertDialog,
@@ -36,11 +38,20 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import {
+  promoteWorkflowStagingToProduction,
   publishWorkflow,
+  publishWorkflowToStaging,
   rollbackWorkflow,
   unpublishWorkflow,
 } from "@/lib/workflow/publish/publish-workflow"
 import { isWorkflowPublishBlockedError } from "@/lib/workflow/publish/publish-validation"
+import {
+  evaluateWorkflowPromotionPreflight,
+  isWorkflowPromotionBlockedError,
+  type PreflightCheckStatus,
+  type WorkflowPromotionPreflightReport,
+} from "@/lib/workflow/publish/promotion-preflight"
+import { getWorkflow } from "@/lib/db/workflows"
 import { getWorkflowDeployment, listWorkflowVersions } from "@/lib/db/workflow-deployments"
 import {
   deleteWorkflowVersion,
@@ -52,13 +63,24 @@ import {
 import type {
   VisualWorkflow,
   WorkflowInterface,
+  WorkflowPromotionGatePolicy,
   WorkflowPublication,
 } from "@/types/workflow/visual"
+
+function preflightBadgeVariant(
+  status: PreflightCheckStatus
+): "secondary" | "destructive" | "outline" {
+  if (status === "fail") return "destructive"
+  if (status === "pass") return "secondary"
+  return "outline"
+}
 
 export function WorkflowPublishSection({
   workflowId,
   published,
   dirty = false,
+  promotionGate,
+  onPromotionGateChange,
   saveDraft,
   onPublicationChange,
   onDraftRestored,
@@ -68,6 +90,8 @@ export function WorkflowPublishSection({
   published?: WorkflowPublication
   /** The editor holds edits the saved row does not have. */
   dirty?: boolean
+  promotionGate?: WorkflowPromotionGatePolicy
+  onPromotionGateChange?: (next: WorkflowPromotionGatePolicy) => void
   /** Persist the editor; reports whether an edit landed during the write. */
   saveDraft?: () => Promise<{ editedDuringSave: boolean }>
   onPublicationChange: (
@@ -85,17 +109,60 @@ export function WorkflowPublishSection({
   const [releaseNotes, setReleaseNotes] = useState("")
   const [filter, setFilter] = useState("")
   const [details, setDetails] = useState<WorkflowVersionDetails | null>(null)
-  const deployment = useLiveQuery(() => getWorkflowDeployment(workflowId), [workflowId])
+  const [preflight, setPreflight] = useState<WorkflowPromotionPreflightReport | null>(null)
+  const deployment = useLiveQuery(
+    () => getWorkflowDeployment(workflowId, "production"),
+    [workflowId]
+  )
+  const stagingDeployment = useLiveQuery(
+    () => getWorkflowDeployment(workflowId, "staging"),
+    [workflowId]
+  )
   const versions = useLiveQuery(
     async () => (await listWorkflowVersions(workflowId)).sort((a, b) => b.sequence - a.sequence),
     [workflowId]
   )
+
+  const stagingVersionId =
+    stagingDeployment?.status === "active" ? stagingDeployment.versionId : undefined
+  const gateSignature = JSON.stringify(promotionGate ?? {})
+
+  useEffect(() => {
+    let cancelled = false
+    const run = async () => {
+      const candidateVersion = stagingVersionId
+        ? versions?.find((version) => version.id === stagingVersionId)
+        : undefined
+      const workflow = candidateVersion?.definition ?? (await getWorkflow(workflowId))
+      if (!workflow || cancelled) return
+      const report = await evaluateWorkflowPromotionPreflight({
+        workflow,
+        versionId: candidateVersion?.id,
+        targetEnvironment: "production",
+        policy: promotionGate ?? workflow.settings.promotionGate,
+      })
+      if (!cancelled) setPreflight(report)
+    }
+    void run().catch(() => {
+      if (!cancelled) setPreflight(null)
+    })
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- gateSignature serializes promotionGate stably
+  }, [workflowId, stagingVersionId, versions?.length, gateSignature])
 
   /** Show a failure; a publish-gate refusal gets its own copy and the panel. */
   const showFailure = (e: unknown) => {
     if (isWorkflowPublishBlockedError(e)) {
       setError(t("blockedByProblems", { count: e.problems.length }))
       onPublishBlocked?.()
+      return
+    }
+    if (isWorkflowPromotionBlockedError(e)) {
+      setPreflight(e.report)
+      setError(t("promotionBlocked", { reasons: e.report.blockingReasons.join("; ") }))
+      if (e.report.checks.graph.status === "fail") onPublishBlocked?.()
       return
     }
     setError(e instanceof Error ? e.message : String(e))
@@ -112,6 +179,45 @@ export function WorkflowPublishSection({
       },
       result.workflowInterface
     )
+  }
+
+  const onPublishStaging = async () => {
+    setBusy(true)
+    setError(null)
+    try {
+      if (dirty && saveDraft) {
+        const saved = await saveDraft()
+        if (saved.editedDuringSave) {
+          setError(t("changedWhileSaving"))
+          return
+        }
+      }
+      await publishWorkflowToStaging(workflowId, Date.now(), {
+        ...(versionName.trim() ? { versionName: versionName.trim() } : {}),
+        ...(releaseNotes.trim() ? { releaseNotes: releaseNotes.trim() } : {}),
+      })
+      setVersionName("")
+      setReleaseNotes("")
+    } catch (e) {
+      showFailure(e)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const onPromoteStaging = async () => {
+    setBusy(true)
+    setError(null)
+    try {
+      const at = Date.now()
+      const result = await promoteWorkflowStagingToProduction(workflowId, at)
+      setPreflight(result.preflight)
+      applyPublication(result, at)
+    } catch (e) {
+      showFailure(e)
+    } finally {
+      setBusy(false)
+    }
   }
 
   const onPublish = async () => {
@@ -288,9 +394,18 @@ export function WorkflowPublishSection({
               })}
             </p>
           ) : null}
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <Button size="sm" variant="outline" onClick={onPublish} disabled={busy}>
               {t("republish")}
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => void onPublishStaging()}
+              disabled={busy}
+              data-testid="workflow-publish-staging-button"
+            >
+              {t("publishStaging")}
             </Button>
             <Button size="sm" variant="ghost" onClick={onUnpublish} disabled={busy}>
               {t("unpublish")}
@@ -304,16 +419,129 @@ export function WorkflowPublishSection({
               {t("notPublished")}
             </p>
           ) : null}
-          <Button
-            size="sm"
-            onClick={onPublish}
-            disabled={busy}
-            data-testid="workflow-publish-button"
-          >
-            {t("publish")}
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              onClick={onPublish}
+              disabled={busy}
+              data-testid="workflow-publish-button"
+            >
+              {t("publish")}
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => void onPublishStaging()}
+              disabled={busy}
+              data-testid="workflow-publish-staging-button"
+            >
+              {t("publishStaging")}
+            </Button>
+          </div>
         </div>
       )}
+      {stagingDeployment?.status === "active" ? (
+        <div
+          className="space-y-1.5 rounded border border-border bg-muted/30 p-2 text-[11px]"
+          data-testid="workflow-staging-summary"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-medium">
+              {t("stagingSummary", {
+                sequence:
+                  versions?.find((version) => version.id === stagingDeployment.versionId)
+                    ?.sequence ?? 0,
+                revision: stagingDeployment.revision,
+              })}
+            </span>
+            <Button
+              size="sm"
+              className="h-6 px-2 text-[11px]"
+              disabled={busy}
+              onClick={() => void onPromoteStaging()}
+              data-testid="workflow-promote-staging-button"
+            >
+              {t("promoteToProduction")}
+            </Button>
+          </div>
+        </div>
+      ) : null}
+      {preflight ? (
+        <div
+          className="space-y-1.5 rounded border border-border/80 bg-muted/20 p-2 text-[11px]"
+          data-testid="workflow-promotion-preflight"
+        >
+          <p className="font-medium">{t("preflight.title")}</p>
+          <div className="flex flex-wrap gap-1.5">
+            <Badge
+              variant={preflightBadgeVariant(preflight.checks.graph.status)}
+              className="text-[10px]"
+            >
+              {t("preflight.graph")}: {t(`preflight.status.${preflight.checks.graph.status}`)}
+            </Badge>
+            <Badge
+              variant={preflightBadgeVariant(preflight.checks.eval.status)}
+              className="text-[10px]"
+            >
+              {t("preflight.eval")}: {t(`preflight.status.${preflight.checks.eval.status}`)}
+            </Badge>
+            <Badge
+              variant={preflightBadgeVariant(preflight.checks.host.status)}
+              className="text-[10px]"
+            >
+              {t("preflight.host")}: {t(`preflight.status.${preflight.checks.host.status}`)}
+            </Badge>
+            <Badge
+              variant={preflightBadgeVariant(preflight.checks.credentials.status)}
+              className="text-[10px]"
+            >
+              {t("preflight.credentials")}:{" "}
+              {t(`preflight.status.${preflight.checks.credentials.status}`)}
+            </Badge>
+          </div>
+          {preflight.blockingReasons.length > 0 ? (
+            <p className="text-destructive">{preflight.blockingReasons[0]}</p>
+          ) : null}
+        </div>
+      ) : null}
+      {onPromotionGateChange ? (
+        <div
+          className="space-y-1.5 rounded border border-border/60 p-2 text-[11px]"
+          data-testid="workflow-promotion-gate-config"
+        >
+          <p className="font-medium">{t("promotionGate.title")}</p>
+          <label className="flex items-center justify-between gap-2">
+            <span>{t("promotionGate.requireEval")}</span>
+            <Switch
+              checked={Boolean(promotionGate?.requireEval)}
+              onCheckedChange={(requireEval) =>
+                onPromotionGateChange({ ...promotionGate, requireEval })
+              }
+              aria-label={t("promotionGate.requireEval")}
+            />
+          </label>
+          <label className="flex items-center justify-between gap-2">
+            <span>{t("promotionGate.requireHostReady")}</span>
+            <Switch
+              checked={Boolean(promotionGate?.requireHostReady)}
+              onCheckedChange={(requireHostReady) =>
+                onPromotionGateChange({ ...promotionGate, requireHostReady })
+              }
+              aria-label={t("promotionGate.requireHostReady")}
+            />
+          </label>
+          <label className="flex items-center justify-between gap-2">
+            <span>{t("promotionGate.requireCredentialsReady")}</span>
+            <Switch
+              checked={Boolean(promotionGate?.requireCredentialsReady)}
+              onCheckedChange={(requireCredentialsReady) =>
+                onPromotionGateChange({ ...promotionGate, requireCredentialsReady })
+              }
+              aria-label={t("promotionGate.requireCredentialsReady")}
+            />
+          </label>
+        </div>
+      ) : null}
       {hasVersions ? (
         <div className="space-y-1" data-testid="workflow-version-history">
           <p className="text-[11px] font-medium">{t("versionHistory")}</p>
@@ -325,6 +553,7 @@ export function WorkflowPublishSection({
           />
           {filteredVersions?.map((version) => {
             const current = activeVersionId === version.id
+            const inStaging = stagingVersionId === version.id
             return (
               <div key={version.id} className="space-y-1 rounded border px-2 py-1.5 text-[11px]">
                 <div className="flex items-center justify-between gap-2">
@@ -335,7 +564,14 @@ export function WorkflowPublishSection({
                         date: new Date(version.createdAt).toLocaleString(),
                       })}
                   </span>
-                  {current ? <span className="text-muted-foreground">{t("current")}</span> : null}
+                  <span className="flex items-center gap-1.5 text-muted-foreground">
+                    {inStaging ? (
+                      <Badge variant="outline" className="h-4 px-1 text-[10px]">
+                        {t("stagingBadge")}
+                      </Badge>
+                    ) : null}
+                    {current ? <span>{t("current")}</span> : null}
+                  </span>
                 </div>
                 <div className="flex flex-wrap gap-1">
                   <Button

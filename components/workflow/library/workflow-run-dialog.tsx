@@ -10,6 +10,7 @@
  */
 
 import { useState } from "react"
+import { useLiveQuery } from "dexie-react-hooks"
 import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
@@ -25,7 +26,16 @@ import {
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
 import { Label } from "@/components/ui/label"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
+import { getWorkflowDeployment } from "@/lib/db/workflow-deployments"
 import { loadFreshWorkflow } from "@/lib/playbooks/derived-workflow"
+import { executeDeployedWorkflow } from "@/lib/workflow/runtime/execution-authority"
 import { runWorkflow } from "@/lib/workflow/runtime/orchestrator"
 import { dispatchTrigger } from "@/lib/workflow/runtime/trigger-bridge"
 import type { WorkflowAdmissionReceipt } from "@/lib/workflow/runtime/placed-trigger"
@@ -56,7 +66,19 @@ export function WorkflowRunDialog({ workflow, open, onOpenChange }: WorkflowRunD
   const [payloadText, setPayloadText] = useState("")
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [selectedEnv, setSelectedEnv] = useState<"production" | "staging">("production")
+  const stagingDeployment = useLiveQuery(
+    () => (open ? getWorkflowDeployment(workflow.id, "staging") : Promise.resolve(undefined)),
+    [open, workflow.id]
+  )
+  const hasStaging = stagingDeployment?.status === "active"
   const isPublished = Boolean(workflow.published?.deploymentId)
+  const effectiveEnv: "production" | "staging" | "draft" =
+    hasStaging && (selectedEnv === "staging" || !isPublished)
+      ? "staging"
+      : isPublished
+        ? "production"
+        : "draft"
 
   const handleRun = async () => {
     const parsed = parseRunPayload(payloadText)
@@ -92,7 +114,32 @@ export function WorkflowRunDialog({ workflow, open, onOpenChange }: WorkflowRunD
         originAt: Date.now(),
       }
       let receipt: WorkflowAdmissionReceipt | undefined
-      if (current.published?.deploymentId) {
+      if (effectiveEnv === "staging") {
+        let notifyAdmitted!: (runId: string) => void
+        const admitted = new Promise<string>((resolve) => {
+          notifyAdmitted = resolve
+        })
+        const executionPromise = executeDeployedWorkflow({
+          workflowId: current.id,
+          environment: "staging",
+          entrypoint: "desktop",
+          caller: "workflow-library-ui",
+          triggerKind: "trigger.manual",
+          payload: parsed.value,
+          triggeredBy: { source: "desktop" },
+          onAdmitted: (runId) => {
+            receipt = { kind: "run", runId }
+            notifyAdmitted(runId)
+          },
+        })
+        await Promise.race([
+          admitted,
+          executionPromise.then((res) => {
+            if (!receipt && res?.runId) receipt = { kind: "run", runId: res.runId }
+          }),
+        ])
+        void executionPromise.catch(() => undefined)
+      } else if (current.published?.deploymentId) {
         await dispatchTrigger(trigger, {
           triggeredBy: { source: "desktop" },
           onAdmitted: (admitted) => {
@@ -148,15 +195,41 @@ export function WorkflowRunDialog({ workflow, open, onOpenChange }: WorkflowRunD
           <DialogTitle>{t("runDialog.title", { name: workflow.name })}</DialogTitle>
           <DialogDescription>{t("runDialog.description")}</DialogDescription>
         </DialogHeader>
+        {hasStaging ? (
+          <div className="space-y-1.5">
+            <Label htmlFor="workflow-run-environment">{t("runDialog.environmentLabel")}</Label>
+            <Select
+              value={effectiveEnv === "staging" ? "staging" : "production"}
+              onValueChange={(value) => setSelectedEnv(value as "production" | "staging")}
+            >
+              <SelectTrigger
+                id="workflow-run-environment"
+                data-testid="workflow-run-environment-select"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {isPublished ? (
+                  <SelectItem value="production">{t("runDialog.envProduction")}</SelectItem>
+                ) : null}
+                <SelectItem value="staging">{t("runDialog.envStaging")}</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        ) : null}
         <p
           className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
           data-testid="workflow-run-mode-banner"
         >
-          {isPublished
-            ? t("runDialog.modePublished", {
-                version: workflow.published?.versionId ?? workflow.published?.deploymentId ?? "",
+          {effectiveEnv === "staging"
+            ? t("runDialog.modeStaging", {
+                version: stagingDeployment?.versionId ?? "",
               })
-            : t("runDialog.modeDraft")}
+            : isPublished
+              ? t("runDialog.modePublished", {
+                  version: workflow.published?.versionId ?? workflow.published?.deploymentId ?? "",
+                })
+              : t("runDialog.modeDraft")}
         </p>
         <div className="space-y-2">
           <Label htmlFor="workflow-run-payload">{t("runDialog.payloadLabel")}</Label>
@@ -184,7 +257,11 @@ export function WorkflowRunDialog({ workflow, open, onOpenChange }: WorkflowRunD
           </Button>
           <Button onClick={handleRun} disabled={busy} data-testid="workflow-run-submit">
             <PlayIcon className="mr-1 size-4" />
-            {isPublished ? t("runDialog.runPublishedButton") : t("runDialog.runDraftButton")}
+            {effectiveEnv === "staging"
+              ? t("runDialog.runStagingButton")
+              : isPublished
+                ? t("runDialog.runPublishedButton")
+                : t("runDialog.runDraftButton")}
           </Button>
         </DialogFooter>
       </DialogContent>

@@ -159,6 +159,29 @@ const settingsSchema = z.object({
       notify: z.boolean().optional(),
     })
     .optional(),
+  overflow: z
+    .object({
+      mode: z.enum(["reject", "queue"]),
+      maxQueueDepth: z.number().int().min(1).max(100).optional(),
+    })
+    .optional(),
+  retention: z
+    .object({
+      successSummaryDays: z.number().int().min(1).max(3650).optional(),
+      failureDetailDays: z.number().int().min(1).max(3650).optional(),
+    })
+    .optional(),
+  promotionGate: z
+    .object({
+      requireEval: z.boolean().optional(),
+      evalDatasetId: z.string().optional(),
+      minPassRate: z.number().min(0).max(1).optional(),
+      maxAvgLatencyMs: z.number().positive().finite().optional(),
+      maxRunAgeMs: z.number().int().positive().optional(),
+      requireHostReady: z.boolean().optional(),
+      requireCredentialsReady: z.boolean().optional(),
+    })
+    .optional(),
 })
 
 const credentialRefSchema = z.object({

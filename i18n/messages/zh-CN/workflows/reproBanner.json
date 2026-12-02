@@ -1,0 +1,9 @@
+{
+  "badge": "隔离复现",
+  "diffSummary": "与当前草稿差异：+{added} ~{modified} -{removed}",
+  "draftVersion": "草稿",
+  "exit": "退出复现",
+  "pinsSummary": "已固定 {pins} 个节点 · 已脱敏 {redacted} 处",
+  "runPreview": "试跑草稿",
+  "source": "来源运行 {runId}（{version}）"
+}

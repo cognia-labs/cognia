@@ -59,6 +59,7 @@ import { workflowEditorRevision } from "./editor-revision"
 import { isWorkflowReadOnly } from "@/lib/workflow/definition/read-only"
 import type { PerformanceTier } from "./performance-tier"
 import type { LastRunSummary } from "@/lib/workflow/runtime/last-run-summary"
+import type { WorkflowReproSession } from "@/lib/workflow/runs/run-repro"
 import { runDiagnostics } from "@/lib/workflow/diagnostics/engine"
 import { EMPTY_DIAGNOSTICS, type DiagnosticsResult } from "@/lib/workflow/diagnostics/types"
 import { listRegisteredKinds } from "@/lib/workflow/nodes/registry"
@@ -509,14 +510,19 @@ export interface EditorState extends EditorStateSnapshot {
   setVariables: (next: Record<string, string>) => void
   /** Replace the workflow's credential refs map (refs only — never values). */
   setCredentials: (next: Record<string, WorkflowCredentialRef>) => void
-  /**
-   * Pin a node's output as a test fixture. Honored by editor manual runs
+  /** Pin a node's output as a test fixture. Honored by editor manual runs
    * ("Run" / "Run this step") so downstream work doesn't re-hit external APIs.
    * Persisted on the `workflows` row via the existing save path (`pinData`).
    */
   pinNodeData: (nodeId: string, value: unknown) => void
   /** Remove a node's pinned fixture. */
   unpinNodeData: (nodeId: string) => void
+  /** Active isolated reproduction session loaded from a historical run (Gap 1). */
+  reproSession: WorkflowReproSession | null
+  /** Overlay confirmed redacted pins from a historical run without dirtying the saved draft. */
+  applyReproSession: (session: WorkflowReproSession) => void
+  /** Exit repro mode and restore the pre-repro `pinData`. */
+  clearReproSession: () => void
 
   // ── lifecycle ─────────────────────────────────────────────────────────────
   /**
@@ -837,6 +843,9 @@ export function createEditorStore(initial: VisualWorkflow): EditorStore {
   // Whether an edit (not just the press's own selection change) landed while
   // the drag was open — the only thing worth an undo entry.
   let dragHistoryEdited = false
+  // Snapshot of `pinData` before an isolated repro session overlaid its pins.
+  let preReproPinData: Record<string, unknown> | undefined
+  let hasPreReproPinData = false
   /**
    * Apply React Flow bookkeeping — a node measured on mount, a selection
    * click — without recording it. The history slice holds whole node arrays,
@@ -905,6 +914,7 @@ export function createEditorStore(initial: VisualWorkflow): EditorStore {
         requestedTemplateId: null,
         requestedInspectorPanel: false,
         requestedFieldFocus: null,
+        reproSession: null,
 
         setPerformanceTier: (performanceTier) => set({ performanceTier }),
         setIsDraggingAny: (isDraggingAny) => set({ isDraggingAny }),
@@ -1464,6 +1474,39 @@ export function createEditorStore(initial: VisualWorkflow): EditorStore {
             delete nextPin[nodeId]
             return { baseWorkflow: { ...s.baseWorkflow, pinData: nextPin }, dirty: true }
           }),
+        applyReproSession: (session) => {
+          const cur = get()
+          if (!hasPreReproPinData) {
+            preReproPinData = cur.baseWorkflow.pinData
+              ? structuredClone(cur.baseWorkflow.pinData)
+              : undefined
+            hasPreReproPinData = true
+          }
+          setOutsideHistory({
+            reproSession: session,
+            baseWorkflow: {
+              ...cur.baseWorkflow,
+              pinData: {
+                ...(cur.baseWorkflow.pinData ?? {}),
+                ...structuredClone(session.pinData),
+              },
+            },
+          })
+        },
+        clearReproSession: () => {
+          const cur = get()
+          if (!cur.reproSession && !hasPreReproPinData) return
+          const restoredPins = preReproPinData ? structuredClone(preReproPinData) : undefined
+          preReproPinData = undefined
+          hasPreReproPinData = false
+          setOutsideHistory({
+            reproSession: null,
+            baseWorkflow: {
+              ...cur.baseWorkflow,
+              pinData: restoredPins,
+            },
+          })
+        },
 
         loadWorkflow: (wf, options) => {
           const prev = get()

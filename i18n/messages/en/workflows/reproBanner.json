@@ -1,0 +1,9 @@
+{
+  "badge": "Isolated repro",
+  "diffSummary": "Draft differs: +{added} ~{modified} -{removed}",
+  "draftVersion": "draft",
+  "exit": "Exit repro",
+  "pinsSummary": "{pins} pinned · {redacted} redacted",
+  "runPreview": "Test draft",
+  "source": "From {runId} ({version})"
+}
