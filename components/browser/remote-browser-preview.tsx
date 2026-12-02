@@ -149,8 +149,7 @@ export interface RemoteBrowserPreviewProps {
   initialUrl?: string
   /**
    * An address the host is asking this surface to go to now, e.g. a link the
-   * user clicked in the conversation. See `BrowserPreviewPane`'s prop of the
-   * same name.
+   * pane claimed. `BrowserPreviewPane` passes its `surfaceRequest` here.
    *
    * Deliberately not folded into `initialUrl`: that one is a dependency of the
    * connect effect, so writing a live address into it would tear down and

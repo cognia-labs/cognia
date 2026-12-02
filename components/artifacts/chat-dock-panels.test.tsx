@@ -213,16 +213,10 @@ jest.mock("@/components/context-workbench/session-usage/session-usage-panel", ()
 jest.mock("@/components/browser/browser-preview-pane", () => ({
   BrowserPreviewPane: ({
     sessionId,
-    requestedUrl,
-    requestId,
-    onRequestReveal,
     initialUrl,
     dockPage,
   }: {
     sessionId?: string
-    requestedUrl?: string
-    requestId?: number
-    onRequestReveal?: (probe?: boolean) => boolean
     initialUrl?: string
     dockPage?: {
       owner: string
@@ -236,12 +230,9 @@ jest.mock("@/components/browser/browser-preview-pane", () => ({
       <div
         data-testid="browser"
         data-session={sessionId ?? "none"}
-        data-requested={requestedUrl ?? ""}
-        data-request-id={String(requestId ?? "")}
         data-initial={initialUrl ?? ""}
         data-owner={dockPage?.owner ?? ""}
         data-tab={dockPage?.tabId ?? ""}
-        onClick={() => onRequestReveal?.()}
       >
         {dockPage ? (
           <>

@@ -204,8 +204,6 @@ jest.mock("@/lib/tauri/opener", () => ({
   openExternal: (...args: unknown[]) => mockOpenExternal(...args),
 }))
 let mockOnRectChange: ((r: ElementRect) => void) | undefined
-const mockNativeNavigations = jest.fn()
-const mockNativeRequests = jest.fn()
 jest.mock("@/lib/browser/pane-rect", () => ({ setActivePaneRect: jest.fn() }))
 jest.mock("@/hooks/browser/use-browser-pane-webview", () => ({
   useBrowserPaneWebview: (
@@ -220,12 +218,6 @@ jest.mock("@/hooks/browser/use-browser-pane-webview", () => ({
     }
   ) => {
     const onReady = opts.onReady
-    useEffect(() => {
-      if (opts.url) mockNativeNavigations(opts.url)
-    }, [opts.url])
-    useEffect(() => {
-      if (opts.url) mockNativeRequests(opts.url, opts.navigateNonce)
-    }, [opts.url, opts.navigateNonce])
     mockWebviewVisible = opts?.visible
     mockPaneUrl = opts?.url
     mockPaneNavigateNonce = opts?.navigateNonce
@@ -357,7 +349,6 @@ import { toast } from "sonner"
 import { listActionableBrowserAnnotations } from "@/lib/db/browser-annotations"
 import { browserClient } from "@/lib/browser/client"
 import { requestBrowserUrl } from "@/lib/browser/open-url-request"
-import { useDockTabsStore } from "@/stores/artifact/dock-tabs-store"
 import { addressDisplayParts, BrowserPreviewPane } from "./browser-preview-pane"
 import { __resetRoutingForTests, setActiveRemoteTransport } from "@/lib/tauri/transport-routing"
 import type { Transport } from "@/lib/tauri/transport-types"
@@ -410,10 +401,7 @@ const commitUrl = (value: string) => {
 
 beforeEach(() => {
   window.localStorage.clear()
-  useDockTabsStore.setState({ bySession: {} })
   mockLocalInstalled = false
-  mockNativeNavigations.mockClear()
-  mockNativeRequests.mockClear()
   mockUserChrome = []
   mockDefaultBackend = undefined
   mockServeLocalFile.mockReset()
@@ -571,7 +559,7 @@ it.each(["chrome-error://chromewebdata/", "https://chrome-error//chromewebdata/"
     mockTauri = false
     mockRemoteBrowserEnabled = true
     mockDefaultBackend = "remote"
-    renderPane(<BrowserPreviewPane initialUrl={url} requestedUrl={url} requestId={1} />)
+    renderPane(<BrowserPreviewPane initialUrl={url} />)
     const props = JSON.parse(
       screen.getByTestId("remote-browser-preview").getAttribute("data-props") ?? "{}"
     )
@@ -1412,16 +1400,26 @@ describe("⌘-click link claim", () => {
     return claimed
   }
 
-  it("F8 visible and hidden probes never navigate", () => {
-    mockRegionVisible = false
-    const reveal = jest.fn(() => true)
-    renderPane(<BrowserPreviewPane onRequestReveal={reveal} />)
+  const probe = (url: string) => {
     let accepted = false
     act(() => {
-      accepted = requestBrowserUrl("https://example.com/private", { probe: true })
+      accepted = requestBrowserUrl(url, { probe: true })
     })
-    expect(accepted).toBe(true)
-    expect(reveal).toHaveBeenCalledWith(true)
+    return accepted
+  }
+
+  it("F8 a probe never navigates: accepted while visible, declined while hidden", () => {
+    const view = renderPane(<BrowserPreviewPane />)
+    expect(probe("https://example.com/private")).toBe(true)
+    expect(urlBar()).toHaveValue("")
+
+    mockRegionVisible = false
+    view.rerender(
+      <TooltipProvider>
+        <BrowserPreviewPane />
+      </TooltipProvider>
+    )
+    expect(probe("https://example.com/private")).toBe(false)
     expect(urlBar()).toHaveValue("")
   })
 
@@ -1437,36 +1435,11 @@ describe("⌘-click link claim", () => {
     expect(urlBar()).toHaveValue("")
   })
 
-  it("declines while hidden when the host cannot reveal it", () => {
+  it("declines while hidden", () => {
     mockRegionVisible = false
     renderPane(<BrowserPreviewPane />)
     expect(claim("https://example.com/docs")).toBe(false)
     expect(urlBar()).toHaveValue("")
-  })
-
-  it("declines while hidden when the host's reveal fails", () => {
-    mockRegionVisible = false
-    const reveal = jest.fn(() => false)
-    renderPane(<BrowserPreviewPane onRequestReveal={reveal} />)
-    expect(claim("https://example.com/docs")).toBe(false)
-    expect(reveal).toHaveBeenCalledTimes(1)
-    expect(urlBar()).toHaveValue("")
-  })
-
-  it("reveals itself, then claims, when the host can bring it forward", () => {
-    mockRegionVisible = false
-    const reveal = jest.fn(() => true)
-    renderPane(<BrowserPreviewPane onRequestReveal={reveal} />)
-    expect(claim("https://example.com/docs")).toBe(true)
-    expect(reveal).toHaveBeenCalledTimes(1)
-    expect(urlBar()).toHaveValue("https://example.com/docs")
-  })
-
-  it("does not ask to reveal a pane that is already visible", () => {
-    const reveal = jest.fn(() => true)
-    renderPane(<BrowserPreviewPane onRequestReveal={reveal} />)
-    expect(claim("https://example.com/docs")).toBe(true)
-    expect(reveal).not.toHaveBeenCalled()
   })
 
   it("re-states an address it already holds as a NEW request", () => {
@@ -1783,55 +1756,46 @@ describe("re-requesting the address the pane already holds", () => {
   // page had drifted to B wrote the identical value, React bailed out of the
   // setState, and the embedded webview stayed on B — while the web and remote
   // surfaces, which consume the request nonce, went back to A.
-  it("hands the native webview a fresh nonce for a repeated requestedUrl", () => {
-    const { rerender } = renderPane(
-      <BrowserPreviewPane requestedUrl="http://a.test/" requestId={1} />
-    )
+  const claim = (url: string) => {
+    act(() => {
+      expect(requestBrowserUrl(url)).toBe(true)
+    })
+  }
+
+  it("hands the native webview a fresh nonce for a repeated claim", () => {
+    renderPane(<BrowserPreviewPane />)
+    claim("http://a.test/")
     expect(mockPaneUrl).toBe("http://a.test/")
     const first = mockPaneNavigateNonce
 
-    rerender(
-      <TooltipProvider>
-        <BrowserPreviewPane requestedUrl="http://a.test/" requestId={2} />
-      </TooltipProvider>
-    )
+    claim("http://a.test/")
 
     expect(mockPaneUrl).toBe("http://a.test/")
     expect(mockPaneNavigateNonce).toBeGreaterThan(first!)
   })
 
-  it("keeps the nonce and the address in step across a run of requests", () => {
-    const { rerender } = renderPane(
-      <BrowserPreviewPane requestedUrl="http://a.test/" requestId={1} />
-    )
+  it("keeps the nonce and the address in step across a run of claims", () => {
+    renderPane(<BrowserPreviewPane />)
+    claim("http://a.test/")
     const first = mockPaneNavigateNonce!
 
-    rerender(
-      <TooltipProvider>
-        <BrowserPreviewPane requestedUrl="http://b.test/" requestId={2} />
-      </TooltipProvider>
-    )
+    claim("http://b.test/")
     expect(mockPaneUrl).toBe("http://b.test/")
     const second = mockPaneNavigateNonce!
     expect(second).toBeGreaterThan(first)
 
-    rerender(
-      <TooltipProvider>
-        <BrowserPreviewPane requestedUrl="http://a.test/" requestId={3} />
-      </TooltipProvider>
-    )
+    claim("http://a.test/")
     expect(mockPaneUrl).toBe("http://a.test/")
     expect(mockPaneNavigateNonce!).toBeGreaterThan(second)
   })
 
   it("leaves the nonce alone while nothing is requested", () => {
-    const { rerender } = renderPane(
-      <BrowserPreviewPane requestedUrl="http://a.test/" requestId={1} />
-    )
+    const { rerender } = renderPane(<BrowserPreviewPane />)
+    claim("http://a.test/")
     const first = mockPaneNavigateNonce
     rerender(
       <TooltipProvider>
-        <BrowserPreviewPane requestedUrl="http://a.test/" requestId={1} />
+        <BrowserPreviewPane />
       </TooltipProvider>
     )
     expect(mockPaneNavigateNonce).toBe(first)
@@ -2039,103 +2003,8 @@ describe("local files in the address bar", () => {
 })
 
 describe("agent open requests (browser_open)", () => {
-  it("keeps the queued web address when saving its backend preference (B09)", async () => {
-    mockTauri = false
-    mockRemoteBrowserEnabled = true
-    useDockTabsStore
-      .getState()
-      .queueBrowserRequest("active-chat", { url: "https://queued.example/", backend: "remote" })
-    renderPane(
-      <BrowserPreviewPane
-        sessionId="active-chat"
-        initialUrl="https://previous.example/"
-        onRequestReveal={() => true}
-      />
-    )
-    await waitFor(() =>
-      expect(useDockTabsStore.getState().bySession["active-chat"].pendingBrowserRequests).toEqual(
-        []
-      )
-    )
-    expect(mockRemoteProps.requestedUrl).toBe("https://queued.example/")
-  })
-  it("acknowledges a host token arriving for the same queued request without navigating twice (B09)", async () => {
-    useDockTabsStore
-      .getState()
-      .queueBrowserRequest("active-chat", { url: "https://queued.example/", backend: "embedded" })
-    const reveal = () => true
-    const pane = renderPane(<BrowserPreviewPane sessionId="active-chat" onRequestReveal={reveal} />)
-    pane.rerender(
-      <TooltipProvider>
-        <BrowserPreviewPane
-          sessionId="active-chat"
-          onRequestReveal={reveal}
-          requestedUrl="https://queued.example/"
-          requestId={1}
-        />
-      </TooltipProvider>
-    )
-    await waitFor(() =>
-      expect(useDockTabsStore.getState().bySession["active-chat"].pendingBrowserRequests).toEqual(
-        []
-      )
-    )
-    expect(mockNativeRequests).toHaveBeenCalledTimes(1)
-  })
-  it("delivers queued addresses with their own engines in order without replaying a stale host URL (B09)", async () => {
-    mockLocalInstalled = true
-    mockDefaultBackend = "embedded"
-    const store = useDockTabsStore.getState()
-    store.queueBrowserRequest("active-chat", {
-      url: "https://first.example/",
-      backend: "local-chromium",
-    })
-    store.queueBrowserRequest("active-chat", {
-      url: "https://second.example/",
-      backend: "embedded",
-    })
-    renderPane(
-      <BrowserPreviewPane
-        sessionId="active-chat"
-        requestedUrl="https://first.example/"
-        onRequestReveal={() => true}
-      />
-    )
-    await waitFor(() =>
-      expect(useDockTabsStore.getState().bySession["active-chat"].pendingBrowserRequests).toEqual(
-        []
-      )
-    )
-    expect(urlBar()).toHaveValue("https://second.example/")
-    expect(mockNativeNavigations).not.toHaveBeenCalledWith("https://first.example/")
-    expect(mockNativeNavigations).toHaveBeenCalledWith("https://second.example/")
-  })
-  it("selects the queued backend before the URL can navigate in the default engine (B09)", async () => {
-    mockLocalInstalled = true
-    mockDefaultBackend = "embedded"
-    useDockTabsStore.getState().queueBrowserRequest("active-chat", {
-      url: "https://queued.example/",
-      backend: "local-chromium",
-      source: "agent",
-    })
-    renderPane(
-      <BrowserPreviewPane
-        sessionId="active-chat"
-        requestedUrl="https://queued.example/"
-        onRequestReveal={() => true}
-      />
-    )
-    await waitFor(() =>
-      expect(useDockTabsStore.getState().bySession["active-chat"].pendingBrowserRequests).toEqual(
-        []
-      )
-    )
-    expect(mockNativeNavigations).not.toHaveBeenCalledWith("https://queued.example/")
-    expect(screen.getByTestId("local-chromium-preview")).toBeInTheDocument()
-  })
   it("does not let an outgoing pane claim after focus changes before React rerenders (B09)", () => {
-    const reveal = jest.fn(() => true)
-    renderPane(<BrowserPreviewPane sessionId="active-chat" onRequestReveal={reveal} />)
+    renderPane(<BrowserPreviewPane sessionId="active-chat" />)
     mockActiveChatSessionId = "next-chat"
     act(() => {
       expect(
@@ -2145,34 +2014,10 @@ describe("agent open requests (browser_open)", () => {
         })
       ).toBe(false)
     })
-    expect(reveal).not.toHaveBeenCalled()
     expect(urlBar()).toHaveValue("")
   })
-  it("delivers the queued narrow request with its backend on mount (B09)", async () => {
-    mockLocalInstalled = true
-    useDockTabsStore.getState().queueBrowserRequest("active-chat", {
-      url: "https://queued.example/",
-      backend: "embedded",
-      source: "agent",
-    })
-    renderPane(
-      <BrowserPreviewPane
-        sessionId="active-chat"
-        requestedUrl="https://queued.example/"
-        onRequestReveal={() => true}
-      />
-    )
-    await waitFor(() =>
-      expect(useDockTabsStore.getState().bySession["active-chat"].pendingBrowserRequests).toEqual(
-        []
-      )
-    )
-    expect(screen.queryByTestId("local-chromium-preview")).not.toBeInTheDocument()
-    expect(urlBar()).toHaveValue("https://queued.example/")
-  })
-  it("declines a request for another conversation before revealing or navigating (B09)", () => {
-    const reveal = jest.fn(() => true)
-    renderPane(<BrowserPreviewPane sessionId="active-chat" onRequestReveal={reveal} />)
+  it("declines a request for another conversation before navigating (B09)", () => {
+    renderPane(<BrowserPreviewPane sessionId="active-chat" />)
     act(() => {
       expect(
         requestBrowserUrl("https://background.example/", {
@@ -2182,8 +2027,8 @@ describe("agent open requests (browser_open)", () => {
         })
       ).toBe(false)
     })
-    expect(reveal).not.toHaveBeenCalled()
     expect(urlBar()).toHaveValue("")
+    expect(screen.queryByTestId("local-chromium-preview")).not.toBeInTheDocument()
   })
   const request = (
     url: string,

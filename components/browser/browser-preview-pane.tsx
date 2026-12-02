@@ -77,7 +77,6 @@ import {
   setLocalChromiumInstalled,
 } from "@/lib/browser/agent-engine"
 import { chatSessionOfOwner } from "@/lib/browser/shared-local-browser"
-import { useDockTabsStore } from "@/stores/artifact/dock-tabs-store"
 import { localPathFromAddress, serveLocalFile } from "@/lib/browser/local-content-client"
 import type { UserChromeBrowser } from "@/lib/browser/local-client"
 import { hasWebCompanionTarget } from "@/lib/platform/web-companion"
@@ -144,40 +143,12 @@ export interface BrowserDockPage {
 export function BrowserPreviewPane({
   sessionId,
   initialUrl,
-  requestedUrl,
-  requestId,
   ownerId,
-  onRequestReveal,
   dockPage,
 }: {
   sessionId?: string
   initialUrl?: string
-  /**
-   * An address a host is asking this pane to go to *now*, e.g. the link a user
-   * just clicked in the conversation.
-   *
-   * Distinct from `initialUrl`, which seeds the pane once and is meaningless
-   * afterwards. A host whose panel was never mounted cannot route a link
-   * through `onBrowserUrlRequest` (there is nothing subscribed yet), so it
-   * reveals the panel and states the address here instead. Every change is
-   * applied, and only the native branch shares state with the toolbar, which
-   * is why this is threaded down to the web and remote surfaces rather than
-   * left in `committedUrl`.
-   */
-  requestedUrl?: string
-  /**
-   * Which request `requestedUrl` belongs to. Re-stating the same address is a
-   * new request, and only this distinguishes the two — see
-   * `browserRequestId` in `artifact-dock-layout-store`.
-   */
-  requestId?: number
   ownerId?: string
-  /**
-   * Bring this pane's surface to the front, returning whether it worked. Only
-   * a host that can be hidden while still mounted needs to supply it — see the
-   * `onBrowserUrlRequest` handler below.
-   */
-  onRequestReveal?: (probe?: boolean) => boolean
   /**
    * Show one chat dock page tab. The dock routes links itself (a link becomes
    * a tab), so a docked pane never claims URL requests.
@@ -202,11 +173,6 @@ export function BrowserPreviewPane({
    * One derived id keeps writer and reader in agreement.
    */
   const effectiveSessionId = sessionId ?? activeChatSessionId ?? undefined
-  const pendingBrowserRequest = useDockTabsStore((state) =>
-    !dockPage && onRequestReveal && effectiveSessionId && effectiveSessionId === activeChatSessionId
-      ? state.bySession[effectiveSessionId]?.pendingBrowserRequests?.[0]
-      : null
-  )
   const normalizedInitialUrl = initialUrl ? normalizePreviewUrl(initialUrl) : null
   const reservedRef = useRef<HTMLDivElement>(null)
   const toolbarRef = useRef<HTMLDivElement>(null)
@@ -221,55 +187,12 @@ export function BrowserPreviewPane({
    *
    * They render their own toolbars and never read `committedUrl`, which only
    * the native branch shares with the toolbar above it, so this is the one
-   * field all three branches agree on. Both routes write it: the `requestedUrl`
-   * prop below, and `openQuickUrl` when a visible pane claims a link itself.
+   * field all three branches agree on. `openQuickUrl` writes it when a visible
+   * pane claims a link, and so do a retry and an engine switch on the web.
    */
   const [surfaceRequest, setSurfaceRequest] = useState<{ url: string; nonce: number } | null>(
     normalizedInitialUrl ? { url: normalizedInitialUrl, nonce: 0 } : null
   )
-  /**
-   * Which request has already been consumed.
-   *
-   * Kept apart from `surfaceRequest` deliberately. Folding the two together let
-   * the prop win back a page the user had just navigated away from: a claim
-   * through `openQuickUrl` moved the shared field, the prop no longer matched
-   * it, and the very next render "re-applied" the stale address on top of the
-   * new one.
-   *
-   * Keyed on the request token as well as the address, because the same link
-   * clicked twice is two requests. Comparing addresses alone made the second
-   * click a no-op whenever the user had browsed elsewhere in between — the very
-   * case where re-opening it is the whole point.
-   */
-  const normalizedHostUrl = requestedUrl ? normalizePreviewUrl(requestedUrl) : null
-  const normalizedRequestedUrl = pendingBrowserRequest
-    ? normalizePreviewUrl(pendingBrowserRequest.url)
-    : normalizedHostUrl
-  const requestKey = normalizedHostUrl ? `${requestId ?? 0}:${normalizedHostUrl}` : null
-  const [consumedRequestKey, setConsumedRequestKey] = useState<string | null>(null)
-  const [consumedQueuedRequestId, setConsumedQueuedRequestId] = useState<string | null>(null)
-  if (pendingBrowserRequest && requestKey !== consumedRequestKey) setConsumedRequestKey(requestKey)
-  // Applied during render rather than from an effect: the address is a prop and
-  // this state is derived from it. An effect would paint one frame of the
-  // previous page first, which on the native branch is a real navigation.
-  if (
-    pendingBrowserRequest
-      ? pendingBrowserRequest.id !== consumedQueuedRequestId
-      : normalizedRequestedUrl && requestKey !== consumedRequestKey
-  ) {
-    if (pendingBrowserRequest) setConsumedQueuedRequestId(pendingBrowserRequest.id)
-    setConsumedRequestKey(requestKey)
-    if (normalizedRequestedUrl) {
-      setLoadError(null)
-      setLoadingUrl(normalizedRequestedUrl)
-      setUrlInput(normalizedRequestedUrl)
-      setCommittedUrl(normalizedRequestedUrl)
-      setSurfaceRequest((previous) => ({
-        url: normalizedRequestedUrl,
-        nonce: (previous?.nonce ?? 0) + 1,
-      }))
-    }
-  }
   const [capturing, setCapturing] = useState(false)
   const [detailLevel, setDetailLevel] = useState<OutputDetailLevel>(() => {
     if (typeof window === "undefined") return "standard"
@@ -365,7 +288,7 @@ export function BrowserPreviewPane({
   const [paneBackendPreference, setPaneBackendPreference] = useState<BrowserBackend | null>(null)
   const settingsPreference = defaultBackendPreference(settingsDefaultBackend)
   // A dock page tab carries its own engine; `auto` is the Settings default.
-  const storedBackendPreference = dockPage
+  const backendPreference = dockPage
     ? dockPage.engine === "auto"
       ? settingsPreference
       : dockPage.engine
@@ -421,16 +344,6 @@ export function BrowserPreviewPane({
     ...(targetUrl ? { targetTier: resolveTrustTier(targetUrl) } : {}),
     idle: !targetUrl,
   }
-  // Resolve a queued request's engine in the same render as its address. An
-  // effect is too late: the native pane may already navigate on that commit.
-  const queuedBackend = pendingBrowserRequest?.backend
-  const queuedResolution = queuedBackend
-    ? resolveDesktopBackend(backendInputs, queuedBackend)
-    : null
-  const backendPreference =
-    queuedBackend && queuedResolution?.backend === queuedBackend
-      ? queuedBackend
-      : storedBackendPreference
   const backend = resolveDesktopBackend(backendInputs, backendPreference)
   const embeddedActive = isTauri() && backend.backend === "embedded"
   /** Whether a requested engine can be served right now (for URL requests). */
@@ -701,12 +614,7 @@ export function BrowserPreviewPane({
   // browser panel stays mounted behind whichever tab is showing, and a claim
   // from there navigates a pane nobody can look at — which reads as the link
   // silently doing nothing. `regionVisible` already answers this correctly
-  // (it watches aria-hidden / inert / modal / portal occlusion); a host that
-  // can reveal itself gets one chance to do so first.
-  const revealRef = useRef(onRequestReveal)
-  useEffect(() => {
-    revealRef.current = onRequestReveal
-  }, [onRequestReveal])
+  // (it watches aria-hidden / inert / modal / portal occlusion).
   const regionVisibleRef = useRef(regionVisible)
   useEffect(() => {
     regionVisibleRef.current = regionVisible
@@ -725,7 +633,7 @@ export function BrowserPreviewPane({
       // whatever it has open. Anything else must be a navigable address.
       const normalized = url ? normalizePreviewUrl(url) : null
       if (url && !normalized) return false
-      if (!regionVisibleRef.current && revealRef.current?.(request.probe) !== true) return false
+      if (!regionVisibleRef.current) return false
       if (request.probe) return true
       // ADR-0201: a requested engine is honored when it can be served now;
       // an unservable one leaves the pane on the engine it already resolved.
@@ -735,36 +643,6 @@ export function BrowserPreviewPane({
       return true
     })
   }, [effectiveSessionId, openQuickUrl, docked, setBackendPreference])
-
-  useEffect(() => {
-    if (
-      docked ||
-      !pendingBrowserRequest ||
-      !effectiveSessionId ||
-      effectiveSessionId !== activeChatSessionId
-    )
-      return
-    const targetSessionId = effectiveSessionId
-    let cancelled = false
-    queueMicrotask(() => {
-      const store = useDockTabsStore.getState()
-      if (
-        cancelled ||
-        useChatStore.getState().activeSessionId !== targetSessionId ||
-        store.bySession[targetSessionId]?.pendingBrowserRequests?.[0]?.id !==
-          pendingBrowserRequest.id
-      )
-        return
-      const wanted = pendingBrowserRequest.backend
-      // The queue already supplied the address and engine together above.
-      // Saving the preference must not replay the previously displayed URL.
-      if (wanted && canServeBackendRef.current(wanted)) setPaneBackendPreference(wanted)
-      store.consumeBrowserRequest(targetSessionId, pendingBrowserRequest.id)
-    })
-    return () => {
-      cancelled = true
-    }
-  }, [activeChatSessionId, docked, effectiveSessionId, pendingBrowserRequest])
 
   const reloadAfterCookieImport = useCallback(async () => {
     beginLoad()

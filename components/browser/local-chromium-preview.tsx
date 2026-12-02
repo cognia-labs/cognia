@@ -115,7 +115,7 @@ export interface LocalChromiumPreviewProps {
   /** The chat that screenshots, comments and attached downloads go to. */
   chatSessionId?: string
   initialUrl?: string
-  /** A host-stated address to go to now; see `BrowserPreviewPane`. */
+  /** An address to go to now; `BrowserPreviewPane` passes its `surfaceRequest`. */
   requestedUrl?: string
   requestNonce?: number
   /** The engine switch, drawn in the toolbar's overflow popover. */

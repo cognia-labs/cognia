@@ -25,9 +25,9 @@ export interface BrowserWebFallbackProps {
   initialUrl?: string
   /**
    * An address the host is asking this surface to go to now, e.g. a link the
-   * user clicked in the conversation. See `BrowserPreviewPane`'s prop of the
-   * same name. Every change is a fresh navigation, so it goes onto the
-   * back/forward stack exactly like typing one in.
+   * pane claimed. `BrowserPreviewPane` passes its `surfaceRequest` here. Every
+   * change is a fresh navigation, so it goes onto the back/forward stack
+   * exactly like typing one in.
    */
   requestedUrl?: string
   /**
