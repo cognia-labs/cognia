@@ -8,7 +8,6 @@ import type { FilesLens, FilesTeamSection } from "@/lib/files-library/types"
 import { TeamFilesClient } from "@/lib/team-files/client"
 import { TEAM_FILES_HELD_BACK } from "@/lib/team-files/files-entries"
 import { FakeTeamFilesServer } from "@/lib/team-files/testing/fake-team-files-server"
-import { useFilesLibraryStore } from "@/stores/files-library"
 
 import {
   TEAM_FILES_PAGE_MAX_BYTES,
@@ -381,23 +380,21 @@ describe("useTeamFilesBackend", () => {
   it("searches across nested subfolders via server searchWorkspace and toggles to searchOrg (F10a)", async () => {
     const { server, deps } = setup()
     server.seed(WS, "Deep/Nested/budget-2026.xlsx", bytes("x"))
-    useFilesLibraryStore.setState({ search: "budget", teamSearchScope: "workspace" })
-    try {
-      const { result } = renderHook(() =>
-        useTeamFilesBackend(place(""), "suggested", { ...deps, searchDebounceMs: 0 })
-      )
-      await waitFor(() =>
-        expect(
-          result.current.source.entries?.some((entry) => entry.title === "budget-2026.xlsx")
-        ).toBe(true)
-      )
-      const hit = result.current.source.entries!.find((e) => e.title === "budget-2026.xlsx")!
-      expect(result.current.source.contentMatches?.has(hit.key)).toBe(true)
-      expect(result.current.source.searchSnippets?.get(hit.key)).toBe("Deep/Nested")
-    } finally {
-      act(() => {
-        useFilesLibraryStore.setState({ search: "", teamSearchScope: "workspace" })
+    const { result } = renderHook(() =>
+      useTeamFilesBackend(place(""), "suggested", {
+        ...deps,
+        search: "budget",
+        searchScope: "workspace",
+        searchDebounceMs: 0,
       })
-    }
+    )
+    await waitFor(() =>
+      expect(
+        result.current.source.entries?.some((entry) => entry.title === "budget-2026.xlsx")
+      ).toBe(true)
+    )
+    const hit = result.current.source.entries!.find((e) => e.title === "budget-2026.xlsx")!
+    expect(result.current.source.contentMatches?.has(hit.key)).toBe(true)
+    expect(result.current.source.searchSnippets?.get(hit.key)).toBe("Deep/Nested")
   })
 })

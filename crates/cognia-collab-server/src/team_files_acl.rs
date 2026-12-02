@@ -3408,3 +3408,53 @@ impl PgStore {
 pub(crate) fn parent_path_key(key: &str) -> Option<&str> {
     parent_key_of(key)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parent_path_key_extracts_parent_or_root() {
+        assert_eq!(parent_path_key("finance"), None);
+        assert_eq!(parent_path_key("finance/q4"), Some("finance"));
+        assert_eq!(parent_path_key("finance/q4/payroll"), Some("finance/q4"));
+    }
+
+    #[test]
+    fn search_match_field_prefers_name_over_path() {
+        assert_eq!(
+            search_match_field("Budget.xlsx", "Finance/Budget.xlsx", "budget"),
+            Some("name")
+        );
+        assert_eq!(
+            search_match_field("Summary.xlsx", "Finance/Summary.xlsx", "finance"),
+            Some("path")
+        );
+        assert_eq!(
+            search_match_field("Summary.xlsx", "Finance/Summary.xlsx", "hr"),
+            None
+        );
+    }
+
+    #[test]
+    fn ensure_folder_chain_memory_materializes_ancestors_and_reuses_case() {
+        let mut mem = MemoryTeamFiles::default();
+        let path = normalize_path("Finance/Q4/report.pdf").expect("valid path");
+        let leaf_parent =
+            ensure_folder_chain_memory(&mut mem, "org_1", "ws_1", &path, Some("usr_lead"), 100);
+        assert!(leaf_parent.is_some());
+        assert_eq!(mem.folders.len(), 2);
+
+        // Second nested file with different casing reuses the existing folder rows.
+        let path2 = normalize_path("finance/q4/notes.md").expect("valid path");
+        let leaf_parent_2 =
+            ensure_folder_chain_memory(&mut mem, "org_1", "ws_1", &path2, Some("usr_lead"), 101);
+        assert_eq!(leaf_parent, leaf_parent_2);
+        assert_eq!(mem.folders.len(), 2);
+
+        let chain = folder_chain_memory(&mem, "org_1", "ws_1", "finance/q4/notes.md", false);
+        assert_eq!(chain.len(), 2);
+        assert_eq!(chain[0].path, "Finance");
+        assert_eq!(chain[1].path, "Finance/Q4");
+    }
+}

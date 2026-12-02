@@ -22,6 +22,8 @@ import { useFilesLibraryStore } from "@/stores/files-library"
 export function FilesLocation({ children }: { children: ReactNode }) {
   const section = useFilesLibraryStore((s) => s.section)
   const lens = useFilesLibraryStore((s) => s.lens)
+  const search = useFilesLibraryStore((s) => s.search)
+  const teamSearchScope = useFilesLibraryStore((s) => s.teamSearchScope)
   const teamFiles = usePort("team-files")
 
   if (section.kind !== "team") return children
@@ -29,7 +31,13 @@ export function FilesLocation({ children }: { children: ReactNode }) {
   if (teamFiles === null) return <LeaveUnavailableTeamPlace />
   return (
     // One backend per workspace: moving between its folders keeps its state.
-    <teamFiles.Location key={section.workspaceId} section={section} lens={lens}>
+    <teamFiles.Location
+      key={section.workspaceId}
+      section={section}
+      lens={lens}
+      search={search}
+      searchScope={teamSearchScope}
+    >
       {children}
     </teamFiles.Location>
   )

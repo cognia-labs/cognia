@@ -26,6 +26,10 @@ export interface TeamFilesLocationProps {
   section: FilesTeamSection
   /** The lens the page shows; the location asks the server for that view. */
   lens: FilesLens
+  /** Active toolbar search query (F10a), passed from `files-library` across the port. */
+  search?: string
+  /** Scope of server-side search in Team Files (`workspace` or `org`, F10a). */
+  searchScope?: "workspace" | "org"
   /**
    * The page body, rendered inside the location's backend
    * (`hooks/files-library/files-backend.tsx`).
@@ -99,9 +103,9 @@ export interface TeamFilesPort {
   /** Pick team files for a message (ADR-0262 S6). */
   PickInputsDialog: ComponentType<PickTeamFileInputsDialogProps>
   /** Manage direct recipient grants, restricted folders, and access requests (F11b). */
-  ShareAccessDialog: ComponentType<TeamShareAccessDialogProps>
+  ShareAccessDialog?: ComponentType<TeamShareAccessDialogProps>
   /** Inline restricted-folder banner with Request Access workflow (F11b). */
-  RestrictedFolderBanner: ComponentType<TeamRestrictedFolderBannerProps>
+  RestrictedFolderBanner?: ComponentType<TeamRestrictedFolderBannerProps>
   /**
    * Why this device cannot save to team files (a phone reads them only), or
    * null when it can. Entry points stay listed and say so.

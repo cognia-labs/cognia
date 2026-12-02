@@ -40,7 +40,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useTeamFilesSession } from "@/hooks/team-files/use-team-files-client"
 import { useTeamWorkspaces } from "@/hooks/team-files/use-team-workspaces"
-import type { AuthorizationAuditEvent } from "@/lib/collab/client"
+import type { CollabMembershipAuditEvent } from "@/lib/collab/client"
 import { resolveCurrentCollabContext, type CurrentCollabContext } from "@/lib/collab/runtime-client"
 import { settingsHref } from "@/lib/settings/deep-link"
 import { formatBytes } from "@/lib/storage/usage"
@@ -129,7 +129,7 @@ export function TeamFilesSettingsSection({
 
   const [activityState, setActivityState] = useState<{
     for: string
-    items: AuthorizationAuditEvent[]
+    items: CollabMembershipAuditEvent[]
     error: string | null
   } | null>(null)
   const [activityReload, setActivityReload] = useState(0)
@@ -261,7 +261,7 @@ export function TeamFilesSettingsSection({
       const updated = await session.client.putSettings(selectedWorkspaceId, {
         quotaBytes: parsedQuota,
         retentionMode,
-        retentionValue: parsedRetention,
+        ...(parsedRetention !== null ? { retentionValue: parsedRetention } : {}),
         baseRevision: settings.revision,
       })
       setSettingsState({ for: scopeKey, data: updated })

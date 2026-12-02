@@ -28,6 +28,24 @@ describe("TeamFilesLocation", () => {
       </TeamFilesLocation>
     )
     expect(screen.getByTestId("mode")).toHaveTextContent("team")
-    expect(useTeamFilesBackend).toHaveBeenCalledWith(section, "mine")
+    expect(useTeamFilesBackend).toHaveBeenCalledWith(section, "mine", undefined)
+  })
+
+  it("forwards search query and scope to useTeamFilesBackend across the port", () => {
+    const backend = {
+      source: { entries: [], imagesTruncated: false, loadMoreImages: () => {}, folders: [] },
+      ops: { mode: "team" },
+    } as unknown as FilesBackend
+    jest.mocked(useTeamFilesBackend).mockReturnValue(backend)
+    const section = { kind: "team" as const, workspaceId: "ws_a", path: "" }
+    render(
+      <TeamFilesLocation section={section} lens="suggested" search="budget" searchScope="org">
+        <Probe />
+      </TeamFilesLocation>
+    )
+    expect(useTeamFilesBackend).toHaveBeenCalledWith(section, "suggested", {
+      search: "budget",
+      searchScope: "org",
+    })
   })
 })

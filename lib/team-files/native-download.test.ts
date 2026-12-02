@@ -56,7 +56,10 @@ describe("native-download (F03)", () => {
       return undefined
     })
 
-    const deps: NativeDownloadDeps = { isTauri: () => true, invoke }
+    const deps: NativeDownloadDeps = {
+      isTauri: () => true,
+      invoke: invoke as unknown as NonNullable<NativeDownloadDeps["invoke"]>,
+    }
     expect(supportsStreamingDownload(deps)).toBe(true)
     expect(supportsSaveAsDownload(deps)).toBe(true)
 
@@ -95,7 +98,10 @@ describe("native-download (F03)", () => {
       version: entry.currentVersion,
       filename: "doc.pdf",
       saveAs: true,
-      deps: { isTauri: () => true, invoke },
+      deps: {
+        isTauri: () => true,
+        invoke: invoke as unknown as NonNullable<NativeDownloadDeps["invoke"]>,
+      },
     })
 
     expect(result).toEqual({ kind: "cancelled" })
@@ -122,7 +128,10 @@ describe("native-download (F03)", () => {
         entryId: entry.id,
         version: entry.currentVersion,
         filename: "bad.bin",
-        deps: { isTauri: () => true, invoke },
+        deps: {
+          isTauri: () => true,
+          invoke: invoke as unknown as NonNullable<NativeDownloadDeps["invoke"]>,
+        },
       })
     ).rejects.toBeInstanceOf(TeamFileIntegrityError)
     expect(invoke).toHaveBeenCalledWith("team_files_download_abort", { handleId: "dl_bad" })

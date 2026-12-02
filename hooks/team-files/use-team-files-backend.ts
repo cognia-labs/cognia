@@ -46,7 +46,6 @@ import { createTeamFilesOps, type TeamPendingFolders } from "@/lib/team-files/fi
 import { teamPathKey } from "@/lib/team-files/location"
 import { supportsStreamingDownload } from "@/lib/team-files/native-download"
 import type { TeamWorkspace } from "@/lib/team-files/session"
-import { useFilesLibraryStore } from "@/stores/files-library"
 import type {
   TeamFileEntry,
   TeamFileFolder,
@@ -112,6 +111,10 @@ export interface TeamFilesBackendDeps extends TeamFilesSessionDeps, TeamWorkspac
   refreshIntervalMs?: number
   /** Override items per server page (tests). */
   pageLimit?: number
+  /** Active toolbar search query (F10a). */
+  search?: string
+  /** Scope of server-side search in Team Files (`workspace` or `org`, F10a). */
+  searchScope?: "workspace" | "org"
   /** Debounce delay for server-side team search (tests). */
   searchDebounceMs?: number
 }
@@ -293,8 +296,8 @@ export function useTeamFilesBackend(
     section.sharedWithMe === true,
     typeof view === "string" ? view : "held-back",
   ])
-  const search = useFilesLibraryStore((s) => s.search)
-  const teamSearchScope = useFilesLibraryStore((s) => s.teamSearchScope)
+  const search = deps.search ?? ""
+  const teamSearchScope = deps.searchScope ?? "workspace"
   const searchDebounceMs = deps.searchDebounceMs ?? 150
   const trimmedSearch = search.trim()
   const serverSearchEnabled =

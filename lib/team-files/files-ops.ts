@@ -365,7 +365,7 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
       options.onProgress?.({ uploadedBytes: 0, totalBytes: file.size })
 
       for (let attempt = 0; attempt < 4; attempt++) {
-        const currentPath = state.path!
+        const currentPath: string = state.path!
         try {
           const uploaded = await transfer(() =>
             uploadTeamFile({
