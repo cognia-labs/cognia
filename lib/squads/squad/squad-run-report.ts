@@ -63,6 +63,6 @@ export function squadRunReportOf(
 
 /** Read one Squad run's report. A run with no row reports nothing. */
 export async function readSquadRunReport(runId: string): Promise<SquadRunReport> {
-  const { getDb } = await import("@/lib/db/schema")
-  return squadRunReportOf(await getDb().workflowRuns.get(runId))
+  const { getDb, withDbReopenRetry } = await import("@/lib/db/schema")
+  return squadRunReportOf(await withDbReopenRetry(() => getDb().workflowRuns.get(runId)))
 }

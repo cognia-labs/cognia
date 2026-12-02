@@ -318,9 +318,41 @@ describe("hostDispatchQueue", () => {
       terminalCode: "invalid_target",
     })
     await expect(failHostDispatch("missing", "gone", NOW)).resolves.toBe("failed")
-    await expect(completeHostDispatch("missing", NOW)).resolves.toBeUndefined()
+    await expect(completeHostDispatch("missing", NOW)).resolves.toBe(false)
     await expect(cancelHostDispatch("missing", "cancelled", NOW)).resolves.toBeUndefined()
-    await expect(terminateHostDispatch("missing", "gone", "missing", NOW)).resolves.toBeUndefined()
+    await expect(terminateHostDispatch("missing", "gone", "missing", NOW)).resolves.toBe(false)
+  })
+
+  it("fences stale lease settlements after reclaim by a newer runner (A07)", async () => {
+    const row = await enqueueHostDispatch(input({ id: "fenced-job", idempotencyKey: "fenced-job" }))
+    const [claimA] = await claimDueHostDispatch(row.accountId, NOW, 1, "runner-A", 1_000)
+    expect(claimA.leaseOwner).toBe("runner-A")
+    expect(claimA.leaseEpoch).toBe(1)
+
+    // Runner A stalls past lease expiry; Runner B recovers and claims epoch 2.
+    await recoverStrandedHostDispatch(row.accountId, NOW + 2_000)
+    const [claimB] = await claimDueHostDispatch(row.accountId, NOW + 2_000, 1, "runner-B", 10_000)
+    expect(claimB.leaseOwner).toBe("runner-B")
+    expect(claimB.leaseEpoch).toBe(2)
+
+    const staleFence = { leaseOwner: "runner-A", leaseEpoch: 1 }
+    await expect(
+      terminateHostDispatch(row.id, "stale fail", "stale", NOW + 2_100, staleFence)
+    ).resolves.toBe(false)
+    await expect(completeHostDispatch(row.id, NOW + 2_100, staleFence)).resolves.toBe(false)
+    await expect(markHostDispatchAwaitingResult(row.id, NOW + 2_100, staleFence)).resolves.toBe(
+      false
+    )
+    await expect(failHostDispatch(row.id, "stale err", NOW + 2_100, staleFence)).resolves.toBe(
+      "inflight"
+    )
+    expect((await getDb().hostDispatchQueue.get(row.id))?.leaseOwner).toBe("runner-B")
+
+    // Runner B completes with its valid fence; stale Runner A still cannot overwrite it.
+    await expect(
+      completeHostDispatch(row.id, NOW + 2_200, { leaseOwner: "runner-B", leaseEpoch: 2 })
+    ).resolves.toBe(true)
+    expect((await getDb().hostDispatchQueue.get(row.id))?.status).toBe("succeeded")
   })
 
   it("rejects terminal, mismatched, and corrupt oversized result assemblies", async () => {

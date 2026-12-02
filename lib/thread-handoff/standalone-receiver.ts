@@ -14,7 +14,11 @@ import {
 import { issueHostAdminLease } from "@/lib/tauri/admin-lease"
 
 import { ThreadHandoffClient } from "./client"
-import { buildThreadHandoffPreflightEnvironment } from "./host-dispatch"
+import {
+  buildThreadHandoffPreflightEnvironment,
+  resolveThreadHandoffWorkspaceBinding,
+  type ThreadHandoffBindingSources,
+} from "./host-dispatch"
 import type { ThreadHandoffOfferFrame } from "./orchestrator"
 import {
   acceptThreadHandoff,
@@ -23,6 +27,7 @@ import {
   type AcceptedThreadHandoffProof,
   type SourceCommitProof,
   type ThreadHandoffPreflightEnvironment,
+  type ThreadHandoffWorkspaceBinding,
 } from "./service"
 
 export interface PreparedInboundThreadHandoff {
@@ -66,7 +71,8 @@ async function importCanonicalSession(
   envelope: CanonicalSession,
   sessionId: string,
   handoffLock: import("@cognia/agent-config-types").ChatSession["handoffLock"],
-  ticket: ThreadHandoffTicket
+  ticket: ThreadHandoffTicket,
+  workspaceBinding?: ThreadHandoffWorkspaceBinding
 ): Promise<void> {
   const { continuation } = ticket
   // File parts point at the bytes the receive verified, which may sit under a
@@ -78,6 +84,7 @@ async function importCanonicalSession(
   // collision guard diverts to a fresh id and the accept can never complete.
   const imported = await importHandoffSession({
     sessionId,
+    ...(workspaceBinding?.projectId ? { projectId: workspaceBinding.projectId } : {}),
     title: envelope.header.title,
     messages: envelope.turns.map((turn) => {
       const message = canonicalTurnToHandoffMessage(turn)
@@ -97,6 +104,7 @@ async function importCanonicalSession(
 
 export interface CompleteInboundThreadHandoffDependencies {
   importSession?: (envelope: CanonicalSession, sessionId: string) => Promise<void>
+  bindingSources?: ThreadHandoffBindingSources
   issueLease?: (operations: string[]) => Promise<{ token: string }>
   commitSource?: (
     ticketId: string,
@@ -113,10 +121,25 @@ export async function completeInboundThreadHandoff(
 ): Promise<ThreadHandoffTicket> {
   if (!prepared.preflight.ok) throw new Error("thread_handoff_preflight_blocked")
   const now = dependencies.now?.() ?? Date.now()
+  // A10: resolve and bind the requested target workspace before importing so
+  // the session and all its messages land in the preflighted project rather
+  // than whichever activeProjectId the mobile UI currently has selected.
+  const workspaceBinding = await resolveThreadHandoffWorkspaceBinding(
+    prepared.ticket,
+    dependencies.bindingSources
+  )
+  if (
+    prepared.ticket.project.workspaceRef &&
+    !workspaceBinding.projectId &&
+    !workspaceBinding.workingDir
+  ) {
+    throw new Error("thread_handoff_workspace_unavailable")
+  }
   const accepted = await acceptThreadHandoff(
     { ticket: prepared.ticket, envelope: prepared.frame.envelope },
     {
       now,
+      workspaceBinding,
       importSession:
         dependencies.importSession ??
         ((envelope, sessionId) =>
@@ -130,7 +153,8 @@ export async function completeInboundThreadHandoff(
               targetSessionId: sessionId,
               at: now,
             },
-            prepared.ticket
+            prepared.ticket,
+            workspaceBinding
           )),
     }
   )

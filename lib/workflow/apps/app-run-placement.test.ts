@@ -417,6 +417,33 @@ describe("cancelling a placed run", () => {
     })
   })
 
+  it("keeps inflight job alive on cancel and enqueues durable remote cancel after a lost-ack retry (A11)", async () => {
+    await seed({ mode: "pinned", ref: "host_b" })
+    const admitted = await admit(deps())
+    // Case 1: inflight create stays inflight (not terminated) so reconcileFromDispatch doesn't prematurely refuse it.
+    await getDb().hostDispatchQueue.update(admitted!.dispatchId, { status: "inflight" })
+    await expect(cancelPlacedWorkflowAppRun(await onlyInvocation(), deps())).resolves.toMatchObject(
+      { cancelled: true, mode: "handoff-cancel-pending" }
+    )
+    expect((await getDb().hostDispatchQueue.get(admitted!.dispatchId))?.status).toBe("inflight")
+    expect((await readPlacedWorkflowAppRun(await onlyInvocation(), deps())).status).toBe("pending")
+
+    // Case 2: pending with attempts > 0 (prior attempt lost ack) enqueues durable remote cancel.
+    await getDb().hostDispatchQueue.update(admitted!.dispatchId, {
+      status: "pending",
+      attempts: 1,
+    })
+    await expect(cancelPlacedWorkflowAppRun(await onlyInvocation(), deps())).resolves.toMatchObject(
+      { cancelled: true, mode: "handoff-cancel-pending" }
+    )
+    const inv = await onlyInvocation()
+    const cancelJob = await getDb().hostDispatchQueue.get(`${inv.id}:cancel`)
+    expect(cancelJob).toMatchObject({
+      kind: "workflow.app-run.cancel",
+      status: "pending",
+    })
+  })
+
   it("cancels an accepted run on its Host", async () => {
     await seed({ mode: "pinned", ref: "host_b" })
     await admit(deps())

@@ -89,6 +89,7 @@ export async function settleRoomHandoffAttempt(
   outcome: ChildRunOutcome,
   settledAt?: number
 ): Promise<boolean> {
+  if (outcome.status === "waiting") return false
   const deps = await resolveDeps()
   const { squadHandoffOutboxRecord } = await import("@/lib/background-tasks/squad-handoff-outbox")
   const persisted = await deps.report(
@@ -119,7 +120,13 @@ export function watchRoomHandoffAttempt(
   outcome: Promise<ChildRunOutcome>
 ): void {
   void outcome
-    .then((settled) => settleRoomHandoffAttempt(attempt, settled))
+    .then((settled) => {
+      // A12: do not poison the first-write-wins outbox when the Squad report
+      // failed to read transiently — leave it absent so `runtime-reconcile`
+      // retries once storage recovers.
+      if (settled.reportUnavailable) return
+      return settleRoomHandoffAttempt(attempt, settled)
+    })
     .catch((error: unknown) => console.warn("room hand-off settlement failed", error))
 }
 
@@ -188,7 +195,16 @@ export async function reconcileRoomHandoffsWithStatus(): Promise<ReconcileRoomHa
     const decision = proposal?.decision
     if (!proposal || decision?.status !== "started") continue
     for (const attempt of unreported) {
-      const report = await deps.runReport(attempt.sourceId).catch(() => ({}) as SquadRunReport)
+      let report: SquadRunReport
+      try {
+        report = await deps.runReport(attempt.sourceId)
+      } catch (error) {
+        // A12: a transient storage read error must NOT be turned into an empty
+        // report and persisted to the deduplicated outbox — defer for retry.
+        console.warn("room hand-off report read failed", error)
+        pendingRetry += 1
+        continue
+      }
       const status = outcomeOf(attempt.status)
       const ok = await settleRoomHandoffAttempt(
         {

@@ -121,6 +121,20 @@ export async function enqueueHostDispatch(
   }
 }
 
+/** Fencing token proving a settlement belongs to the current active claim (A07). */
+export interface HostDispatchLeaseFence {
+  leaseOwner: string
+  leaseEpoch: number
+}
+
+function matchesHostDispatchLease(row: HostDispatchJobRow, lease: HostDispatchLeaseFence): boolean {
+  return (
+    row.status === "inflight" &&
+    row.leaseOwner === lease.leaseOwner &&
+    row.leaseEpoch === lease.leaseEpoch
+  )
+}
+
 /** Rows due for an attempt, oldest first. */
 export async function claimDueHostDispatch(
   accountId: string,
@@ -144,6 +158,7 @@ export async function claimDueHostDispatch(
       ...row,
       status: "inflight" as const,
       leaseOwner,
+      leaseEpoch: (row.leaseEpoch ?? 0) + 1,
       leaseExpiresAt: now + leaseMs,
       updatedAt: now,
     }))
@@ -160,17 +175,23 @@ export async function markHostDispatchInflight(id: string, now = Date.now()): Pr
     if (row?.status !== "pending") return
     await db.hostDispatchQueue.update(id, {
       status: "inflight",
+      leaseEpoch: (row.leaseEpoch ?? 0) + 1,
       updatedAt: now,
       leaseExpiresAt: now + HOST_DISPATCH_LEASE_MS,
     })
   })
 }
 
-export async function markHostDispatchAwaitingResult(id: string, now = Date.now()): Promise<void> {
+export async function markHostDispatchAwaitingResult(
+  id: string,
+  now = Date.now(),
+  lease?: HostDispatchLeaseFence
+): Promise<boolean> {
   const db = getDb()
-  await db.transaction("rw", db.hostDispatchQueue, async () => {
+  return db.transaction("rw", db.hostDispatchQueue, async () => {
     const row = await db.hostDispatchQueue.get(id)
-    if (row?.status !== "inflight") return
+    if (row?.status !== "inflight") return false
+    if (lease && !matchesHostDispatchLease(row, lease)) return false
     await db.hostDispatchQueue.update(id, {
       // A transport acknowledgement is not a durable result acknowledgement.
       // Re-deliver after a bounded delay; the device receipt keyed by requestId
@@ -181,20 +202,27 @@ export async function markHostDispatchAwaitingResult(id: string, now = Date.now(
       leaseOwner: undefined,
       leaseExpiresAt: undefined,
     })
+    return true
   })
 }
 
-export async function completeHostDispatch(id: string, now = Date.now()): Promise<void> {
+export async function completeHostDispatch(
+  id: string,
+  now = Date.now(),
+  lease?: HostDispatchLeaseFence
+): Promise<boolean> {
   const db = getDb()
-  await db.transaction("rw", db.hostDispatchQueue, async () => {
+  return db.transaction("rw", db.hostDispatchQueue, async () => {
     const row = await db.hostDispatchQueue.get(id)
-    if (!row || isTerminalHostDispatchStatus(row.status)) return
+    if (!row || isTerminalHostDispatchStatus(row.status)) return false
+    if (lease && !matchesHostDispatchLease(row, lease)) return false
     await db.hostDispatchQueue.update(id, {
       status: "succeeded",
       updatedAt: now,
       leaseOwner: undefined,
       leaseExpiresAt: undefined,
     })
+    return true
   })
 }
 
@@ -221,12 +249,14 @@ export async function terminateHostDispatch(
   id: string,
   error: string,
   code: string,
-  now = Date.now()
-): Promise<void> {
+  now = Date.now(),
+  lease?: HostDispatchLeaseFence
+): Promise<boolean> {
   const db = getDb()
-  await db.transaction("rw", db.hostDispatchQueue, async () => {
+  return db.transaction("rw", db.hostDispatchQueue, async () => {
     const row = await db.hostDispatchQueue.get(id)
-    if (!row || isTerminalHostDispatchStatus(row.status)) return
+    if (!row || isTerminalHostDispatchStatus(row.status)) return false
+    if (lease && !matchesHostDispatchLease(row, lease)) return false
     await db.hostDispatchQueue.update(id, {
       status: "failed",
       lastError: error,
@@ -235,6 +265,7 @@ export async function terminateHostDispatch(
       leaseOwner: undefined,
       leaseExpiresAt: undefined,
     })
+    return true
   })
 }
 
@@ -248,13 +279,28 @@ export async function terminateHostDispatch(
 export async function failHostDispatch(
   id: string,
   error: string,
-  now = Date.now()
+  now = Date.now(),
+  lease?: HostDispatchLeaseFence
 ): Promise<HostDispatchStatus> {
+  const res = await failHostDispatchFenced(id, error, now, lease)
+  return res.status
+}
+
+/** Lease-fenced failure transition returning whether this caller's lease won (A07). */
+export async function failHostDispatchFenced(
+  id: string,
+  error: string,
+  now = Date.now(),
+  lease?: HostDispatchLeaseFence
+): Promise<{ applied: boolean; status: HostDispatchStatus }> {
   const db = getDb()
   return db.transaction("rw", db.hostDispatchQueue, async () => {
     const row = await db.hostDispatchQueue.get(id)
-    if (!row) return "failed"
-    if (isTerminalHostDispatchStatus(row.status)) return row.status
+    if (!row) return { applied: false, status: "failed" as HostDispatchStatus }
+    if (isTerminalHostDispatchStatus(row.status)) return { applied: false, status: row.status }
+    if (lease && !matchesHostDispatchLease(row, lease)) {
+      return { applied: false, status: row.status }
+    }
     const attempts = row.attempts + 1
     const exhausted = attempts >= row.maxAttempts
     const status: HostDispatchStatus = exhausted ? "deadletter" : "pending"
@@ -267,7 +313,7 @@ export async function failHostDispatch(
       leaseOwner: undefined,
       leaseExpiresAt: undefined,
     })
-    return status
+    return { applied: true, status }
   })
 }
 

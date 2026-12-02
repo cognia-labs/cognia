@@ -1,35 +1,148 @@
+import Dexie from "dexie"
 import { personalMessageForCopy } from "@/lib/execution/personal-marks"
 import type { UIMessage } from "ai"
-import type { CanonicalSession } from "@cognia/agent-config-types/canonical-session"
+import type {
+  CanonicalSession,
+  CanonicalSessionGoal,
+  CanonicalSessionPlan,
+} from "@cognia/agent-config-types/canonical-session"
 import { computeSequenceDigest } from "@cognia/agent-config-types/canonical-session"
 import type {
   ThreadHandoffHostRef,
   ThreadHandoffTicket,
 } from "@cognia/agent-config-types/thread-handoff"
 import type { ChatSession } from "@cognia/agent-config-types"
-import type { CredentialReference } from "@cognia/provider-types/provider-profile"
+import type {
+  CredentialReference,
+  DeploymentProfile,
+} from "@cognia/provider-types/provider-profile"
 
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import { enqueueHostDispatch } from "@/lib/db/host-dispatch-queue"
 import { listMessages } from "@/lib/db/messages"
 import { listDeploymentProfiles } from "@/lib/db/provider-profiles"
+import { listGoalsBySession } from "@/lib/db/goals"
+import { listPlansBySession } from "@/lib/db/plans"
 import { conversationToCanonical } from "@/lib/session-import/codec-types"
 import { normalizeMessageMedia } from "@/lib/chat/media/normalize-message-media"
 import { buildThreadHandoffAttachments, stageRemoteThreadHandoffAttachments } from "./attachments"
 import { detectPlatform } from "@/lib/platform/detect"
 
-import { offerThreadHandoff, commitThreadHandoff, type SourceCommitProof } from "./service"
+import {
+  offerThreadHandoff,
+  commitThreadHandoff,
+  computeStoredMessagesFingerprint,
+  type OfferThreadHandoffGuard,
+  type SourceCommitProof,
+} from "./service"
 import { ThreadHandoffClient } from "./client"
 import { getDb } from "@/lib/db/schema"
 import { getThreadHandoffTicket } from "@/lib/db/thread-handoff-tickets"
 import { openRemoteHostTarget } from "@/lib/remote-host/target-transport"
+import type { Goal } from "@/types/goal"
+import type { AgentPlan } from "@/types/agent/plan"
 
 export const THREAD_HANDOFF_OFFER_CHANNEL = "thread-handoff://offer"
 export const THREAD_HANDOFF_TTL_MS = 30 * 60_000
+const MAX_TRANSCRIPT_FREEZE_RETRIES = 2
+
+export type PortableHistoricalState = Pick<
+  CanonicalSession,
+  "checkpoints" | "tasks" | "plans" | "goals" | "history" | "interAgentMessages"
+>
+
+/**
+ * Extract only portable historical state for cross-host handoff (F09).
+ * Deliberately excludes `permissions` and `recordedEvents` so historical
+ * approval grants never transfer as new execution authority on the target.
+ */
+export function pickPortableHistoricalState(
+  source: Partial<CanonicalSession> | undefined
+): PortableHistoricalState {
+  if (!source) return {}
+  return {
+    ...(source.checkpoints?.length ? { checkpoints: source.checkpoints } : {}),
+    ...(source.tasks?.length ? { tasks: source.tasks } : {}),
+    ...(source.plans?.length ? { plans: source.plans } : {}),
+    ...(source.goals?.length ? { goals: source.goals } : {}),
+    ...(source.history?.length ? { history: source.history } : {}),
+    ...(source.interAgentMessages?.length ? { interAgentMessages: source.interAgentMessages } : {}),
+  }
+}
+
+function mapGoalStatusToCanonical(status: Goal["status"]): CanonicalSessionGoal["status"] {
+  switch (status) {
+    case "active":
+      return "active"
+    case "completed":
+      return "completed"
+    case "paused":
+      return "blocked"
+    default:
+      return "cancelled"
+  }
+}
+
+function mapPlanStatusToCanonical(status: AgentPlan["status"]): CanonicalSessionPlan["status"] {
+  switch (status) {
+    case "draft":
+    case "awaiting_approval":
+      return "draft"
+    case "approved":
+    case "executing":
+    case "paused":
+      return "active"
+    case "completed":
+      return "completed"
+    default:
+      return "cancelled"
+  }
+}
+
+/**
+ * Select the deployment whose provider/credentials match the session (F08).
+ * When `providerOverride` is set, NEVER fall back to a model-only match from an
+ * unrelated provider.
+ */
+export function selectHandoffDeployment(
+  deployments: readonly DeploymentProfile[],
+  providerOverride: string | undefined,
+  model: string | undefined
+): DeploymentProfile | undefined {
+  const override = providerOverride?.trim() || undefined
+  const modelName = model?.trim() || undefined
+  const matchesProvider = (deployment: DeploymentProfile) =>
+    override !== undefined &&
+    (deployment.id === override ||
+      deployment.legacyProviderId === override ||
+      deployment.providerRef === override)
+  const matchesModel = (deployment: DeploymentProfile) =>
+    modelName !== undefined &&
+    deployment.models.some((entry) =>
+      [entry.id, entry.upstreamId, entry.canonicalModelRef].includes(modelName)
+    )
+
+  if (override !== undefined) {
+    if (modelName !== undefined) {
+      const exact = deployments.find((d) => matchesProvider(d) && matchesModel(d))
+      if (exact) return exact
+    }
+    return deployments.find(matchesProvider)
+  }
+  if (modelName !== undefined) {
+    return (
+      deployments.find((d) => d.enabled !== false && matchesModel(d)) ??
+      deployments.find(matchesModel)
+    )
+  }
+  return undefined
+}
 
 export interface ThreadHandoffOfferFrame {
   ticket: ThreadHandoffTicket
   envelope: CanonicalSession
+  /** Snapshot consistency guard verified atomically inside `offerThreadHandoff` (A09). */
+  snapshotGuard?: OfferThreadHandoffGuard
 }
 
 export type ThreadHandoffTarget = ThreadHandoffHostRef
@@ -100,6 +213,8 @@ export async function buildThreadHandoffOffer(
   dependencies: {
     messages?: readonly UIMessage[]
     deployments?: Awaited<ReturnType<typeof listDeploymentProfiles>>
+    goals?: readonly Goal[]
+    plans?: readonly AgentPlan[]
     ticketId?: string
     /** The checkout the working copy became on the target (ADR-0224 A11b). */
     codeCheckout?: { checkoutId: string }
@@ -108,9 +223,39 @@ export async function buildThreadHandoffOffer(
   if (session.collaboration) {
     throw new Error("thread_handoff_shared_session_requires_executor_transfer")
   }
-  const [messages, deployments] = await Promise.all([
-    dependencies.messages ? Promise.resolve(dependencies.messages) : listMessages(session.id),
+  let snapshotGuard: OfferThreadHandoffGuard | undefined
+  let messages: readonly UIMessage[]
+  if (dependencies.messages) {
+    messages = dependencies.messages
+  } else {
+    // Capture the session's transcriptRevision and stored message rows in ONE
+    // read transaction so `offerThreadHandoff` can verify nothing changed before
+    // freezing the source (A09).
+    const db = getDb()
+    const captured = await db.transaction("r", db.sessions, db.messages, async () => {
+      const liveSession = await db.sessions.get(session.id)
+      const rows = await db.messages
+        .where("[sessionId+createdAt]")
+        .between([session.id, Dexie.minKey], [session.id, Dexie.maxKey])
+        .toArray()
+      return { liveSession, rows }
+    })
+    snapshotGuard = {
+      ...(captured.liveSession
+        ? { expectedTranscriptRevision: captured.liveSession.transcriptRevision ?? 0 }
+        : {}),
+      expectedMessageFingerprint: computeStoredMessagesFingerprint(captured.rows),
+    }
+    messages = await listMessages(session.id)
+  }
+  const [deployments, nativeGoals, nativePlans] = await Promise.all([
     dependencies.deployments ? Promise.resolve(dependencies.deployments) : listDeploymentProfiles(),
+    dependencies.goals
+      ? Promise.resolve(dependencies.goals)
+      : listGoalsBySession(session.id).catch(() => [] as Goal[]),
+    dependencies.plans
+      ? Promise.resolve(dependencies.plans)
+      : listPlansBySession(session.id).catch(() => [] as AgentPlan[]),
   ])
   const normalized = await Promise.all(
     messages.map(async (message) => {
@@ -152,21 +297,10 @@ export async function buildThreadHandoffOffer(
   const turns = conversion.session.turns
   const attachments = await buildThreadHandoffAttachments(turns, session.id)
   const digest = computeSequenceDigest(turns)
-  // `upstreamId` / `canonicalModelRef` are optional, so an unset `session.model`
-  // would `.includes(undefined)` its way into the first deployment with either
-  // field missing — and the ticket would then require a provider and credential
-  // this session never used, which the target refuses at preflight.
-  const sessionProviderOverride = session.providerOverride
-  const sessionModel = session.model
-  const selectedDeployment = deployments.find(
-    (deployment) =>
-      (sessionProviderOverride !== undefined &&
-        (deployment.id === sessionProviderOverride ||
-          deployment.legacyProviderId === sessionProviderOverride)) ||
-      (sessionModel !== undefined &&
-        deployment.models.some((model) =>
-          [model.id, model.upstreamId, model.canonicalModelRef].includes(sessionModel)
-        ))
+  const selectedDeployment = selectHandoffDeployment(
+    deployments,
+    session.providerOverride,
+    session.model
   )
   const providerRefs = selectedDeployment
     ? [selectedDeployment.providerRef, selectedDeployment.id]
@@ -179,6 +313,34 @@ export async function buildThreadHandoffOffer(
   const ticketId = dependencies.ticketId ?? crypto.randomUUID()
   const createdAt = new Date(session.createdAt ?? now).toISOString()
   const updatedAt = new Date(session.updatedAt ?? now).toISOString()
+
+  // Carry portable historical state (tasks/plans/goals/checkpoints/history/interAgentMessages)
+  // while excluding permissions and recordedEvents so historical allow grants never cross hosts (F09).
+  const importedHistory = pickPortableHistoricalState(session.importCanonicalState)
+  const mergedGoalsById = new Map<string, CanonicalSessionGoal>()
+  for (const goal of importedHistory.goals ?? []) mergedGoalsById.set(goal.goalId, goal)
+  for (const goal of nativeGoals) {
+    mergedGoalsById.set(goal.id, {
+      goalId: goal.id,
+      description: goal.safeObjective,
+      status: mapGoalStatusToCanonical(goal.status),
+      updatedAt: new Date(goal.updatedAt ?? goal.createdAt).toISOString(),
+    })
+  }
+  const mergedPlansById = new Map<string, CanonicalSessionPlan>()
+  for (const plan of importedHistory.plans ?? []) mergedPlansById.set(plan.planId, plan)
+  for (const plan of nativePlans) {
+    mergedPlansById.set(plan.id, {
+      planId: plan.id,
+      title: plan.title,
+      status: mapPlanStatusToCanonical(plan.status),
+      steps: plan.steps.map((step) => step.title),
+      updatedAt: new Date(plan.updatedAt ?? plan.createdAt).toISOString(),
+    })
+  }
+  const mergedGoals = [...mergedGoalsById.values()]
+  const mergedPlans = [...mergedPlansById.values()]
+
   const envelope: CanonicalSession = {
     header: {
       canonicalVersion: 1,
@@ -195,6 +357,14 @@ export async function buildThreadHandoffOffer(
       sequenceDigest: digest,
     },
     turns,
+    ...(importedHistory.checkpoints ? { checkpoints: importedHistory.checkpoints } : {}),
+    ...(importedHistory.tasks ? { tasks: importedHistory.tasks } : {}),
+    ...(mergedPlans.length ? { plans: mergedPlans } : {}),
+    ...(mergedGoals.length ? { goals: mergedGoals } : {}),
+    ...(importedHistory.history ? { history: importedHistory.history } : {}),
+    ...(importedHistory.interAgentMessages
+      ? { interAgentMessages: importedHistory.interAgentMessages }
+      : {}),
   }
   const seedTranscript = turns
     .map(
@@ -249,7 +419,7 @@ export async function buildThreadHandoffOffer(
     updatedAt: now,
     expiresAt: now + THREAD_HANDOFF_TTL_MS,
   }
-  return { ticket, envelope }
+  return { ticket, envelope, ...(snapshotGuard ? { snapshotGuard } : {}) }
 }
 
 export async function startThreadHandoff(
@@ -258,10 +428,23 @@ export async function startThreadHandoff(
   now = Date.now()
 ): Promise<ThreadHandoffTicket> {
   if (target.kind !== "mobile") return startRemoteThreadHandoff(session, target, now)
-  const frame = await buildThreadHandoffOffer(session, target, now)
-  const frozen = await offerThreadHandoff(frame.ticket, now)
-  await enqueueThreadHandoffOffer(frozen, frame.envelope, now)
-  return frozen
+  for (let attempt = 0; ; attempt += 1) {
+    const frame = await buildThreadHandoffOffer(session, target, now)
+    try {
+      const frozen = await offerThreadHandoff(frame.ticket, now, frame.snapshotGuard)
+      await enqueueThreadHandoffOffer(frozen, frame.envelope, now)
+      return frozen
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        error.message === "thread_handoff_source_transcript_changed" &&
+        attempt < MAX_TRANSCRIPT_FREEZE_RETRIES
+      ) {
+        continue
+      }
+      throw error
+    }
+  }
 }
 
 /**
@@ -357,14 +540,29 @@ export async function startRemoteThreadHandoff(
     let frame: ThreadHandoffOfferFrame | undefined
     let targetTicket = existingTarget
     if (existingTarget?.state !== "accepted") {
-      frame = await buildThreadHandoffOffer(session, target, now, {
-        ...(source ? { ticketId: source.ticketId } : {}),
-        ...(dependencies.codeCheckout ? { codeCheckout: dependencies.codeCheckout } : {}),
-      })
-      if (source && source.continuation.sequenceDigest !== frame.envelope.header.sequenceDigest) {
-        throw new Error("thread_handoff_source_digest_changed")
+      for (let attempt = 0; ; attempt += 1) {
+        frame = await buildThreadHandoffOffer(session, target, now, {
+          ...(source ? { ticketId: source.ticketId } : {}),
+          ...(dependencies.codeCheckout ? { codeCheckout: dependencies.codeCheckout } : {}),
+        })
+        if (source && source.continuation.sequenceDigest !== frame.envelope.header.sequenceDigest) {
+          throw new Error("thread_handoff_source_digest_changed")
+        }
+        if (source) break
+        try {
+          source = await offerThreadHandoff(frame.ticket, now, frame.snapshotGuard)
+          break
+        } catch (error) {
+          if (
+            error instanceof Error &&
+            error.message === "thread_handoff_source_transcript_changed" &&
+            attempt < MAX_TRANSCRIPT_FREEZE_RETRIES
+          ) {
+            continue
+          }
+          throw error
+        }
       }
-      source ??= await offerThreadHandoff(frame.ticket, now)
       const targetSessionId = source.target.sessionId ?? `handoff-${source.ticketId}`
       const attachments = await stageRemoteThreadHandoffAttachments(
         { ...source, target: { ...source.target, sessionId: targetSessionId } },

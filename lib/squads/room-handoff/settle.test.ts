@@ -206,19 +206,48 @@ describe("reconcileRoomHandoffs", () => {
     ])
   })
 
-  it("reports an attempt whose run has no report without inventing one", async () => {
+  it("reports an attempt whose run genuinely has no report without inventing one", async () => {
     const w = world()
     w.delegations.push(delegation())
     w.attempts.set("execution:delegation:room-handoff:tu-1", [
       teamRun("execution:team:r1", "completed", NOW - 1_000),
     ])
-    w.deps.runReport = async () => {
-      throw new Error("row unreadable")
-    }
+    w.deps.runReport = async () => ({})
     w.setMessages([proposalReply()])
     await expect(reconcileRoomHandoffs()).resolves.toBe(1)
     expect(w.reported[0]).toMatchObject({ status: "done", deliveryState: "pending" })
     expect(w.reported[0]?.resultText).toBeUndefined()
+  })
+
+  it("defers retry without poisoning the outbox when reading the report fails transiently (A12)", async () => {
+    const w = world()
+    w.delegations.push(delegation())
+    w.attempts.set("execution:delegation:room-handoff:tu-1", [
+      teamRun("execution:team:r1", "completed", NOW - 1_000),
+    ])
+    let failOnce = true
+    w.deps.runReport = async () => {
+      if (failOnce) {
+        failOnce = false
+        throw new Error("row unreadable")
+      }
+      return { text: "real squad synthesis" }
+    }
+    w.setMessages([proposalReply()])
+    await expect(reconcileRoomHandoffsWithStatus()).resolves.toEqual({
+      reported: 0,
+      pendingRetry: 1,
+    })
+    expect(w.reported).toHaveLength(0)
+
+    await expect(reconcileRoomHandoffsWithStatus()).resolves.toEqual({
+      reported: 1,
+      pendingRetry: 0,
+    })
+    expect(w.reported[0]).toMatchObject({
+      status: "done",
+      resultText: "real squad synthesis",
+    })
   })
 
   it("skips a hand-off outside the window, one with no started decision, and a room without the proposal", async () => {

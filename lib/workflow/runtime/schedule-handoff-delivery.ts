@@ -9,10 +9,13 @@ import type { Transport } from "@/lib/tauri/transport-types"
 import type { HostDispatchJobRow } from "@/types/placement/host-dispatch"
 import type { TriggerEvent } from "@/types/workflow/visual"
 import {
+  isWorkflowAppRunCancelPayload,
   isWorkflowAppRunHandoffPayload,
   parseWorkflowAppHandoffCreateReply,
+  WORKFLOW_APP_RUN_CANCEL_KIND,
   WORKFLOW_APP_RUN_HANDOFF_KIND,
   type WorkflowAppHandoffCreateRequest,
+  type WorkflowAppRunCancelPayload,
   type WorkflowAppRunHandoffPayload,
 } from "./app-run-handoff"
 
@@ -40,6 +43,14 @@ export interface ScheduleHandoffDeliveryDeps {
 export interface WorkflowAppRunHandoffLedger {
   accepted: (invocationId: string, remoteRunId: string) => Promise<{ cancelRequested: boolean }>
   refused: (invocationId: string, code: string) => Promise<void>
+  isCancelRequested?: (invocationId: string) => Promise<boolean>
+  enqueueRemoteCancel?: (input: {
+    invocationId: string
+    runId: string
+    hostRef: string
+    accountId: string
+    createDispatchId?: string
+  }) => Promise<void>
 }
 
 const defaultAppLedger: WorkflowAppRunHandoffLedger = {
@@ -52,6 +63,15 @@ const defaultAppLedger: WorkflowAppRunHandoffLedger = {
     const { recordWorkflowAppRunPlacementRefused, workflowAppRunRefusal } =
       await import("@/lib/workflow/apps/app-run-placement")
     await recordWorkflowAppRunPlacementRefused(invocationId, workflowAppRunRefusal(code))
+  },
+  async isCancelRequested(invocationId) {
+    const { getDb } = await import("@/lib/db/schema")
+    const inv = await getDb().workflowInvocations.get(invocationId)
+    return inv?.placement?.cancelRequestedAt !== undefined
+  },
+  async enqueueRemoteCancel(input) {
+    const { enqueueWorkflowAppRunCancel } = await import("@/lib/workflow/apps/app-run-placement")
+    await enqueueWorkflowAppRunCancel(input)
   },
 }
 
@@ -90,6 +110,16 @@ export function createScheduleHandoffDelivery(
         )
       }
       return deliverAppRunHandoff(job, job.payload, { openTarget, recordRemoteRun, appLedger })
+    }
+    if (job.domain === "schedule-handoff" && job.kind === WORKFLOW_APP_RUN_CANCEL_KIND) {
+      if (!isWorkflowAppRunCancelPayload(job.payload)) {
+        throw new HostDispatchDeliveryError(
+          "malformed",
+          false,
+          "workflow app-run cancel payload is malformed"
+        )
+      }
+      return deliverAppRunCancel(job, job.payload, { openTarget, appLedger })
     }
     if (
       job.domain !== "schedule-handoff" ||
@@ -149,6 +179,41 @@ export function createScheduleHandoffDelivery(
  * terminal and recorded on the invocation, except the target's own run
  * capacity, which retries with the queue's backoff. Transport failures retry.
  */
+async function deliverAppRunCancel(
+  job: HostDispatchJobRow,
+  payload: WorkflowAppRunCancelPayload,
+  deps: {
+    openTarget: NonNullable<ScheduleHandoffDeliveryDeps["openTarget"]>
+    appLedger: WorkflowAppRunHandoffLedger
+  }
+): Promise<"succeeded"> {
+  let target: Awaited<ReturnType<typeof deps.openTarget>> | undefined
+  try {
+    target = await deps.openTarget(job.targetRef)
+    const reply = await target.transport.call<{ found?: unknown; cancelled?: unknown }>(
+      "workflow_handoff_run_cancel",
+      { runId: payload.runId }
+    )
+    if (!reply || typeof reply !== "object" || typeof reply.cancelled !== "boolean") {
+      throw new Error("workflow_handoff_run_cancel returned a malformed reply")
+    }
+    if (reply.found === true) {
+      await deps.appLedger.accepted(payload.invocationId, payload.runId)
+    } else if (reply.found === false) {
+      await deps.appLedger.refused(payload.invocationId, "cancelled")
+    }
+    return "succeeded"
+  } catch (error) {
+    throw new HostDispatchDeliveryError(
+      "handoff_cancel_failed",
+      true,
+      `workflow app-run cancel failed: ${error instanceof Error ? error.message : String(error)}`
+    )
+  } finally {
+    target?.close()
+  }
+}
+
 async function deliverAppRunHandoff(
   job: HostDispatchJobRow,
   payload: WorkflowAppRunHandoffPayload,
@@ -158,6 +223,29 @@ async function deliverAppRunHandoff(
     appLedger: WorkflowAppRunHandoffLedger
   }
 ): Promise<"succeeded"> {
+  // A11: if the invocation was cancelled before this retry started (e.g. after
+  // crash recovery of an earlier inflight attempt), do not issue a fresh
+  // create — reconcile/cancel on the target if a prior attempt may have landed.
+  if (
+    deps.appLedger.isCancelRequested &&
+    (await deps.appLedger.isCancelRequested(payload.invocationId))
+  ) {
+    if (job.attempts > 0 || job.remoteRunId) {
+      if (deps.appLedger.enqueueRemoteCancel) {
+        await deps.appLedger.enqueueRemoteCancel({
+          invocationId: payload.invocationId,
+          runId: job.remoteRunId ?? payload.runId,
+          hostRef: job.targetRef,
+          accountId: job.accountId,
+          createDispatchId: job.id,
+        })
+      }
+      return "succeeded"
+    }
+    await deps.appLedger.refused(payload.invocationId, "cancelled")
+    return "succeeded"
+  }
+
   const request: WorkflowAppHandoffCreateRequest = {
     ...payload.binding,
     idempotencyKey: job.idempotencyKey,
@@ -180,14 +268,24 @@ async function deliverAppRunHandoff(
     if (reply.outcome === "accepted") {
       await deps.recordRemoteRun(job.id, reply.runId)
       const { cancelRequested } = await deps.appLedger.accepted(payload.invocationId, reply.runId)
-      // A caller cancelled while this job was in flight: the run exists now,
-      // so it is cancelled where it runs instead of being left orphaned.
+      // A caller cancelled while this job was in flight: cancel on the target
+      // immediately, and if that RPC fails enqueue a durable retry job instead
+      // of silently dropping the cancel (A11).
       if (cancelRequested) {
-        await target.transport
-          .call("workflow_handoff_run_cancel", { runId: reply.runId })
-          .catch((error) => {
-            console.warn("workflow app-run handoff: cancel after a late acceptance failed", error)
-          })
+        try {
+          await target.transport.call("workflow_handoff_run_cancel", { runId: reply.runId })
+        } catch (error) {
+          console.warn("workflow app-run handoff: cancel after a late acceptance failed", error)
+          if (deps.appLedger.enqueueRemoteCancel) {
+            await deps.appLedger.enqueueRemoteCancel({
+              invocationId: payload.invocationId,
+              runId: reply.runId,
+              hostRef: job.targetRef,
+              accountId: job.accountId,
+              createDispatchId: job.id,
+            })
+          }
+        }
       }
       return "succeeded"
     }

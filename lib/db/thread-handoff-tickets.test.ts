@@ -112,7 +112,7 @@ describe("thread handoff ticket persistence", () => {
     ).rejects.toBeInstanceOf(ThreadHandoffConflictError)
   })
 
-  it("retires expired preparing and frozen-source tickets, leaving peer-owned ones stranded", async () => {
+  it("retires expired preparing tickets while keeping frozen/accepted tickets stranded for peer proof (A08)", async () => {
     await getDb().sessions.add({
       id: "session-1",
       title: "Thread",
@@ -129,8 +129,6 @@ describe("thread handoff ticket persistence", () => {
     await saveThreadHandoffTicket(
       ticket({ ticketId: "frozen", state: "frozen", expiresAt: 50, role: "source" })
     )
-    // A frozen TARGET ticket is the peer's half of an in-flight handoff, and an
-    // `accepted` one already has a second copy — both still need peer proof.
     await saveThreadHandoffTicket(
       ticket({ ticketId: "frozen-target", state: "frozen", expiresAt: 50, role: "target" })
     )
@@ -140,14 +138,14 @@ describe("thread handoff ticket persistence", () => {
 
     await expect(sweepExpiredThreadHandoffTickets(100)).resolves.toEqual({
       abortedPreparing: 1,
-      abortedFrozenSource: 1,
-      stranded: 2,
+      abortedFrozenSource: 0,
+      stranded: 3,
     })
     await expect(getThreadHandoffTicket("preparing", "source")).resolves.toMatchObject({
       state: "aborted",
     })
     await expect(getThreadHandoffTicket("frozen", "source")).resolves.toMatchObject({
-      state: "aborted",
+      state: "frozen",
     })
     await expect(getThreadHandoffTicket("frozen-target", "target")).resolves.toMatchObject({
       state: "frozen",
@@ -157,7 +155,7 @@ describe("thread handoff ticket persistence", () => {
     })
   })
 
-  it("releases the source session's handoff lock when it retires an expired offer", async () => {
+  it("keeps a frozen source locked past TTL so a late valid target acceptance proof still commits (A08)", async () => {
     await getDb().sessions.add({
       id: "session-1",
       title: "Thread",
@@ -170,16 +168,27 @@ describe("thread handoff ticket persistence", () => {
         at: 10,
       },
     } as never)
-    await saveThreadHandoffTicket(
-      ticket({ ticketId: "frozen", state: "frozen", expiresAt: 50, role: "source" })
-    )
+    const frozen = ticket({ ticketId: "frozen", state: "frozen", expiresAt: 50, role: "source" })
+    await saveThreadHandoffTicket(frozen)
 
     await sweepExpiredThreadHandoffTickets(100)
 
-    // Without this the conversation stays read-only forever: every ordinary
-    // write goes through `assertSessionWritable`, which only looks at the lock.
+    // Source remains frozen until peer proof arrives or coordinated abort proves target did not accept.
     const session = await getDb().sessions.get("session-1")
-    expect(session).toBeDefined()
-    expect(session?.handoffLock).toBeUndefined()
+    expect(session?.handoffLock).toMatchObject({ ticketId: "frozen", state: "frozen" })
+    const { commitThreadHandoff } = await import("@/lib/thread-handoff/service")
+    const committed = await commitThreadHandoff({
+      ticketId: "frozen",
+      role: "source",
+      at: 120,
+      acceptedProof: {
+        ticketId: "frozen",
+        state: "accepted",
+        targetHostRef: frozen.target.hostRef,
+        targetSessionId: "handoff-frozen",
+        sequenceDigest: frozen.continuation.sequenceDigest,
+      },
+    })
+    expect(committed.ticket.state).toBe("committed")
   })
 })

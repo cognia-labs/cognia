@@ -49,14 +49,34 @@ export const port: SquadLaunchPort = {
       const status = await awaitSquadRunSettlement(executionRunId)
       // This run's own report, never the Squad's last one: the team record's
       // `finalResult` belongs to whichever Ultracode run wrote it last.
-      const report: SquadRunReport = await readSquadRunReport(runId).catch(() => ({}))
+      let report: SquadRunReport = {}
+      let reportUnavailable = false
+      try {
+        report = await readSquadRunReport(runId)
+      } catch {
+        // A12: mark transient storage failure so Room handoff outbox defers
+        // reconciliation instead of permanently recording an empty report.
+        reportUnavailable = true
+      }
       if (status === "completed") {
-        return { status: "completed", ...(report.text ? { text: report.text } : {}) }
+        return {
+          status: "completed",
+          ...(report.text ? { text: report.text } : {}),
+          ...(reportUnavailable ? { reportUnavailable: true } : {}),
+        }
       }
       if (status === "failed") {
-        return { status: "failed", error: report.error ?? `Squad run ${runId} failed` }
+        return {
+          status: "failed",
+          error: report.error ?? `Squad run ${runId} failed`,
+          ...(reportUnavailable ? { reportUnavailable: true } : {}),
+        }
       }
-      return { status: "cancelled", error: `Squad run ${runId} was stopped` }
+      return {
+        status: "cancelled",
+        error: `Squad run ${runId} was stopped`,
+        ...(reportUnavailable ? { reportUnavailable: true } : {}),
+      }
     })()
 
     return {

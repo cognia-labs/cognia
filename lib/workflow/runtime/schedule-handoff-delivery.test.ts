@@ -229,6 +229,23 @@ describe("createScheduleHandoffDelivery: placed Workflow App runs (WF-13)", () =
     expect(h.call).toHaveBeenLastCalledWith("workflow_handoff_run_cancel", { runId: "run_placed" })
   })
 
+  it("enqueues durable remote cancel when late-ack cancel RPC fails instead of only logging (A11)", async () => {
+    const h = harness({ outcome: "accepted", runId: "run_placed", status: "pending" })
+    const enqueueRemoteCancel = jest.fn(async () => undefined)
+    ;(h.appLedger as Record<string, unknown>).enqueueRemoteCancel = enqueueRemoteCancel
+    h.appLedger.accepted.mockResolvedValueOnce({ cancelRequested: true })
+    h.call
+      .mockResolvedValueOnce({ outcome: "accepted", runId: "run_placed", status: "pending" })
+      .mockRejectedValueOnce(new Error("target unreachable"))
+    await expect(h.delivery(appJob())).resolves.toBe("succeeded")
+    expect(enqueueRemoteCancel).toHaveBeenCalledWith(
+      expect.objectContaining({
+        invocationId: "wfi_serving",
+        runId: "run_placed",
+      })
+    )
+  })
+
   it("ends the invocation on a typed refusal and does not retry it", async () => {
     const h = harness({
       outcome: "refused",

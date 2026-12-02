@@ -15,7 +15,10 @@ import {
   validateThreadHandoffTicket,
 } from "@cognia/agent-config-types/thread-handoff"
 
+import Dexie from "dexie"
+import { computeStableDigest } from "@/lib/ai/agent/execution/fingerprint"
 import { getDb } from "@/lib/db/schema"
+import type { StoredMessage } from "@cognia/agent-config-types"
 import { ThreadHandoffConflictError } from "@/lib/db/thread-handoff-tickets"
 
 function assertTicket(ticket: ThreadHandoffTicket): void {
@@ -23,14 +26,34 @@ function assertTicket(ticket: ThreadHandoffTicket): void {
   if (errors.length > 0) throw new Error(`invalid thread handoff ticket: ${errors.join("; ")}`)
 }
 
+export interface OfferThreadHandoffGuard {
+  expectedTranscriptRevision?: number
+  expectedMessageFingerprint?: string
+}
+
+/** Deterministic digest over stored transcript rows to catch writes skipping `transcriptRevision` (A09). */
+export function computeStoredMessagesFingerprint(rows: readonly StoredMessage[]): string {
+  return computeStableDigest(
+    "thread-handoff-messages-v1",
+    rows.map((row) => ({
+      id: row.id,
+      createdAt: row.createdAt,
+      role: row.role,
+      parts: row.parts,
+      metadata: row.metadata,
+    }))
+  )
+}
+
 export async function offerThreadHandoff(
   proposed: ThreadHandoffTicket,
-  at = Date.now()
+  at = Date.now(),
+  guard?: OfferThreadHandoffGuard
 ): Promise<ThreadHandoffTicket> {
   assertTicket(proposed)
   if (proposed.role !== "source") throw new Error("thread_handoff_offer requires source role")
   const db = getDb()
-  return db.transaction("rw", db.threadHandoffTickets, db.sessions, async () => {
+  return db.transaction("rw", db.threadHandoffTickets, db.sessions, db.messages, async () => {
     const existing = await db.threadHandoffTickets.get([proposed.ticketId, "source"])
     if (existing) return existing
     if (proposed.state !== "preparing") {
@@ -42,6 +65,21 @@ export async function offerThreadHandoff(
       throw new Error("thread_handoff_shared_session_requires_executor_transfer")
     if (session.handoffLock && session.handoffLock.ticketId !== proposed.ticketId) {
       throw new Error("thread_handoff_source_already_locked")
+    }
+    if (
+      guard?.expectedTranscriptRevision !== undefined &&
+      (session.transcriptRevision ?? 0) !== guard.expectedTranscriptRevision
+    ) {
+      throw new Error("thread_handoff_source_transcript_changed")
+    }
+    if (guard?.expectedMessageFingerprint !== undefined) {
+      const currentRows = await db.messages
+        .where("[sessionId+createdAt]")
+        .between([session.id, Dexie.minKey], [session.id, Dexie.maxKey])
+        .toArray()
+      if (computeStoredMessagesFingerprint(currentRows) !== guard.expectedMessageFingerprint) {
+        throw new Error("thread_handoff_source_transcript_changed")
+      }
     }
 
     const frozen: ThreadHandoffTicket = {
@@ -271,42 +309,58 @@ export async function acceptThreadHandoff(
     throw new ThreadHandoffConflictError(existing, "accepted")
   }
   await deps.importSession(input.envelope, sessionId)
-  const accepted = await db.transaction("rw", db.threadHandoffTickets, db.sessions, async () => {
-    const current = await db.threadHandoffTickets.get([input.ticket.ticketId, "target"])
-    if (!current) throw new Error("thread_handoff_target_ticket_missing")
-    if (current.state === "accepted" || current.state === "committed") return current
-    if (current.state !== "preparing" && current.state !== "frozen") {
-      throw new ThreadHandoffConflictError(current, "accepted")
+  const accepted = await db.transaction(
+    "rw",
+    db.threadHandoffTickets,
+    db.sessions,
+    db.messages,
+    async () => {
+      const current = await db.threadHandoffTickets.get([input.ticket.ticketId, "target"])
+      if (!current) throw new Error("thread_handoff_target_ticket_missing")
+      if (current.state === "accepted" || current.state === "committed") return current
+      if (current.state !== "preparing" && current.state !== "frozen") {
+        throw new ThreadHandoffConflictError(current, "accepted")
+      }
+      const commitAt = deps.now ?? Date.now()
+      if (current.expiresAt <= commitAt) {
+        throw new Error("thread_handoff_offer_expired")
+      }
+      const history = [...current.history]
+      if (current.state === "preparing") {
+        history.push({ state: "frozen", at: commitAt, actor: current.target.hostRef })
+      }
+      history.push({ state: "accepted", at: commitAt, actor: current.target.hostRef })
+      const next: ThreadHandoffTicket = {
+        ...current,
+        state: "accepted",
+        target: { ...current.target, sessionId },
+        updatedAt: commitAt,
+        history,
+      }
+      const binding = deps.workspaceBinding
+      const updated = await db.sessions.update(sessionId, {
+        handoffLock: {
+          ticketId: next.ticketId,
+          state: "frozen",
+          targetHostRef: next.target.hostRef,
+          targetSessionId: sessionId,
+          at: commitAt,
+        },
+        ...(binding?.projectId ? { projectId: binding.projectId } : {}),
+        ...(binding?.workingDir ? { workingDir: binding.workingDir } : {}),
+        updatedAt: commitAt,
+      })
+      if (updated !== 1) throw new Error("thread_handoff_imported_session_missing")
+      if (binding?.projectId) {
+        await db.messages
+          .where("sessionId")
+          .equals(sessionId)
+          .modify({ projectId: binding.projectId })
+      }
+      await db.threadHandoffTickets.put(next)
+      return next
     }
-    const history = [...current.history]
-    if (current.state === "preparing") {
-      history.push({ state: "frozen", at, actor: current.target.hostRef })
-    }
-    history.push({ state: "accepted", at, actor: current.target.hostRef })
-    const next: ThreadHandoffTicket = {
-      ...current,
-      state: "accepted",
-      target: { ...current.target, sessionId },
-      updatedAt: at,
-      history,
-    }
-    const binding = deps.workspaceBinding
-    const updated = await db.sessions.update(sessionId, {
-      handoffLock: {
-        ticketId: next.ticketId,
-        state: "frozen",
-        targetHostRef: next.target.hostRef,
-        targetSessionId: sessionId,
-        at,
-      },
-      ...(binding?.projectId ? { projectId: binding.projectId } : {}),
-      ...(binding?.workingDir ? { workingDir: binding.workingDir } : {}),
-      updatedAt: at,
-    })
-    if (updated !== 1) throw new Error("thread_handoff_imported_session_missing")
-    await db.threadHandoffTickets.put(next)
-    return next
-  })
+  )
   return { ticket: accepted, proof: acceptedProof(accepted, sessionId) }
 }
 
@@ -358,6 +412,9 @@ export async function commitThreadHandoff(
     }
 
     if (input.role === "source") {
+      if (current.state === "aborted") {
+        throw new ThreadHandoffConflictError(current, "committed")
+      }
       const proof = input.acceptedProof
       if (
         current.state !== "frozen" ||

@@ -1,10 +1,11 @@
 import {
   claimDueHostDispatch,
   completeHostDispatch,
-  failHostDispatch,
+  failHostDispatchFenced,
   markHostDispatchAwaitingResult,
   recoverStrandedHostDispatch,
   terminateHostDispatch,
+  type HostDispatchLeaseFence,
 } from "@/lib/db/host-dispatch-queue"
 import {
   deliverHostDispatch,
@@ -67,35 +68,55 @@ export function createHostDispatchRunner(options: HostDispatchRunnerOptions): Ho
           options.jobId
         )
         if (!job) break
+        const lease: HostDispatchLeaseFence | undefined =
+          job.leaseOwner !== undefined && job.leaseEpoch !== undefined
+            ? { leaseOwner: job.leaseOwner, leaseEpoch: job.leaseEpoch }
+            : undefined
         if (now() >= job.expiresAt) {
           const at = now()
-          await terminateHostDispatch(job.id, "host dispatch deadline expired", "timeout", at)
-          await audit(job, {
-            kind: "failed",
-            code: "timeout",
-            error: "host dispatch deadline expired",
+          const applied = await terminateHostDispatch(
+            job.id,
+            "host dispatch deadline expired",
+            "timeout",
             at,
-          })
+            lease
+          )
+          if (applied) {
+            await audit(job, {
+              kind: "failed",
+              code: "timeout",
+              error: "host dispatch deadline expired",
+              at,
+            })
+          }
           continue
         }
         try {
           const outcome = await deliver(job)
           if (outcome === "awaiting-result") {
-            await markHostDispatchAwaitingResult(job.id, now())
+            await markHostDispatchAwaitingResult(job.id, now(), lease)
           } else {
-            await completeHostDispatch(job.id, now())
+            await completeHostDispatch(job.id, now(), lease)
           }
         } catch (error) {
           const at = now()
           if (error instanceof HostDispatchDeliveryError && !error.retryable) {
-            await terminateHostDispatch(job.id, error.message, error.code, at)
-            await audit(job, { kind: "failed", code: error.code, error: error.message, at })
+            const applied = await terminateHostDispatch(
+              job.id,
+              error.message,
+              error.code,
+              at,
+              lease
+            )
+            if (applied) {
+              await audit(job, { kind: "failed", code: error.code, error: error.message, at })
+            }
           } else {
             const message = error instanceof Error ? error.message : String(error)
-            const status = await failHostDispatch(job.id, message, at)
+            const { applied, status } = await failHostDispatchFenced(job.id, message, at, lease)
             // Only the attempt that exhausts the budget is terminal; the
             // retries before it are noise a human must not be paged for.
-            if (status === "deadletter") {
+            if (applied && status === "deadletter") {
               const code =
                 error instanceof HostDispatchDeliveryError ? error.code : "delivery_failed"
               await audit(

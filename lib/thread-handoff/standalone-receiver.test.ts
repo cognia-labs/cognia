@@ -326,5 +326,55 @@ describe("standalone receiver continuation and recovery", () => {
       expect(await getDb().sessions.get("handoff-unverified")).toBeUndefined()
       expect(await getDb().messages.get("handoff-unverified:a")).toBeUndefined()
     })
+
+    it("binds imported session and messages to the ticket's preflighted workspace rather than active project (A10)", async () => {
+      const db = getDb()
+      await db.projects.put({
+        id: "proj-active",
+        name: "Active",
+        createdAt: 1,
+        updatedAt: 1,
+      } as never)
+      await db.projects.put({
+        id: "proj-target",
+        name: "Target",
+        createdAt: 1,
+        updatedAt: 1,
+      } as never)
+      const offer = await buildThreadHandoffOffer(
+        { id: "src-a10", title: "Scoped", projectId: "proj-target", createdAt: 1, updatedAt: 1 },
+        { kind: "mobile", hostRef: "phone-1" },
+        Date.now(),
+        {
+          ticketId: "a10-bound",
+          deployments: [],
+          messages: [{ id: "m1", role: "user", parts: [{ type: "text", text: "hello" }] }] as never,
+        }
+      )
+      const incoming = { ...offer, ticket: { ...offer.ticket, role: "target" as const } }
+      const prepared = await prepareInboundThreadHandoff(incoming, "phone-1")
+      expect(prepared?.preflight.ok).toBe(true)
+      await expect(
+        completeInboundThreadHandoff(prepared!, {
+          issueLease,
+          commitSource: async (_id, proof) => ({
+            proof: {
+              ticketId: proof.ticketId,
+              state: "committed",
+              sourceHostRef: incoming.ticket.source.hostRef,
+              sourceSessionId: "src-a10",
+              sequenceDigest: proof.sequenceDigest,
+            },
+          }),
+        })
+      ).resolves.toMatchObject({ state: "committed" })
+      expect((await db.sessions.get("handoff-a10-bound"))?.projectId).toBe("proj-target")
+      const importedMsgs = await db.messages
+        .where("sessionId")
+        .equals("handoff-a10-bound")
+        .toArray()
+      expect(importedMsgs.length).toBe(1)
+      expect(importedMsgs[0]?.projectId).toBe("proj-target")
+    })
   })
 })

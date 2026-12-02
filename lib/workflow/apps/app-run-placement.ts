@@ -21,7 +21,7 @@
 import { nanoid } from "nanoid"
 
 import { getDb } from "@/lib/db/schema"
-import { cancelHostDispatch, enqueueHostDispatch } from "@/lib/db/host-dispatch-queue"
+import { enqueueHostDispatch } from "@/lib/db/host-dispatch-queue"
 import { getWorkflowVersion, resolveLockedWorkflowDeployment } from "@/lib/db/workflow-deployments"
 import { validateAgainstJsonSchema } from "@/lib/workflow/nodes/ai/schema-validate"
 import { openRemoteHostTarget } from "@/lib/remote-host/target-transport"
@@ -39,6 +39,7 @@ import {
 import { localWorkflowHostRef } from "@/lib/workflow/runtime/local-host-ref"
 import { PlacementWaitingError } from "@/lib/placement/types"
 import {
+  WORKFLOW_APP_RUN_CANCEL_KIND,
   WORKFLOW_APP_RUN_HANDOFF_KIND,
   WORKFLOW_APP_RUN_HANDOFF_OPERATIONS,
   type HandoffRunDisclosure,
@@ -444,16 +445,61 @@ export function workflowAppRunRefusal(code: string): { code: string; message: st
  * outcome the delivery could not record (exhausted attempts, deadline,
  * cancellation, a write lost between the job and the ledger).
  */
+/** Durable cancel dispatch id for a placed Workflow App invocation (A11). */
+export function workflowAppRunCancelDispatchId(invocationId: string): string {
+  return `${invocationId}:cancel`
+}
+
+/** Enqueue a durable remote-cancel job so late-ack or uncertain cancels retry until reconciled (A11). */
+export async function enqueueWorkflowAppRunCancel(input: {
+  invocationId: string
+  runId: string
+  hostRef: string
+  accountId: string
+  createDispatchId?: string
+  now?: number
+}): Promise<void> {
+  const now = input.now ?? Date.now()
+  const cancelId = workflowAppRunCancelDispatchId(input.invocationId)
+  await enqueueHostDispatch({
+    id: cancelId,
+    accountId: input.accountId,
+    domain: "schedule-handoff",
+    targetRef: input.hostRef,
+    kind: WORKFLOW_APP_RUN_CANCEL_KIND,
+    payload: {
+      invocationId: input.invocationId,
+      runId: input.runId,
+      ...(input.createDispatchId ? { createDispatchId: input.createDispatchId } : {}),
+    },
+    idempotencyKey: cancelId,
+    runId: input.runId,
+    label: `cancel placed app run ${input.runId}`,
+    expiresAt: now + 24 * 60 * 60_000,
+    now,
+  })
+}
+
 async function reconcileFromDispatch(
   invocation: WorkflowInvocation,
   now: number
 ): Promise<WorkflowInvocation> {
   const placement = invocation.placement!
   if (placement.state !== "dispatching") return invocation
-  const job = await getDb().hostDispatchQueue.get(placement.dispatchId)
+  const db = getDb()
+  const job = await db.hostDispatchQueue.get(placement.dispatchId)
   if (job?.remoteRunId && job.status === "succeeded") {
     await recordWorkflowAppRunPlacementAccepted(invocation.id, job.remoteRunId, now)
-    return (await getDb().workflowInvocations.get(invocation.id)) ?? invocation
+    return (await db.workflowInvocations.get(invocation.id)) ?? invocation
+  }
+  // A11: when a cancel is pending reconciliation against an uncertain remote
+  // admission, do not prematurely settle to `refused` while the cancel job is
+  // still in flight or queued.
+  if (placement.cancelRequestedAt !== undefined) {
+    const cancelJob = await db.hostDispatchQueue.get(workflowAppRunCancelDispatchId(invocation.id))
+    if (cancelJob && (cancelJob.status === "pending" || cancelJob.status === "inflight")) {
+      return invocation
+    }
   }
   const leased = job?.status === "inflight" || (job?.leaseExpiresAt ?? 0) > now
   if (
@@ -469,7 +515,7 @@ async function reconcileFromDispatch(
           ? "handoff_exhausted"
           : (job.terminalCode ?? "handoff_failed")
     await recordWorkflowAppRunPlacementRefused(invocation.id, workflowAppRunRefusal(code), now)
-    return (await getDb().workflowInvocations.get(invocation.id)) ?? invocation
+    return (await db.workflowInvocations.get(invocation.id)) ?? invocation
   }
   return invocation
 }
@@ -740,26 +786,102 @@ export async function cancelPlacedWorkflowAppRun(
   if (placement.state === "settled" || placement.state === "refused") {
     return { runId, cancelled: false, mode: "noop" }
   }
-  await updatePlacement(current.id, (_invocation, latest) => ({
-    placement: { ...latest, cancelRequestedAt: latest.cancelRequestedAt ?? now },
-    updatedAt: now,
-  }))
   if (placement.state === "dispatching") {
-    const job = await getDb().hostDispatchQueue.get(placement.dispatchId)
-    const inFlight = job?.status === "inflight"
-    await cancelHostDispatch(placement.dispatchId, "cancelled", now)
-    if (!inFlight) {
-      await recordWorkflowAppRunPlacementRefused(
-        current.id,
-        workflowAppRunRefusal("cancelled"),
-        now
-      )
+    const db = getDb()
+    const outcome = await db.transaction(
+      "rw",
+      db.workflowInvocations,
+      db.hostDispatchQueue,
+      async () => {
+        const latestInv = await db.workflowInvocations.get(current.id)
+        const latest = latestInv?.placement
+        if (!latestInv || !latest || latest.state === "settled" || latest.state === "refused") {
+          return { kind: "noop" as const }
+        }
+        if (latest.state !== "dispatching") {
+          await db.workflowInvocations.update(current.id, {
+            placement: { ...latest, cancelRequestedAt: latest.cancelRequestedAt ?? now },
+            updatedAt: now,
+          })
+          return { kind: "accepted" as const, invocation: latestInv }
+        }
+        const job = await db.hostDispatchQueue.get(latest.dispatchId)
+        const cancelAt = latest.cancelRequestedAt ?? now
+        // A11: only when the create job is still `pending` with 0 prior
+        // attempts and no `remoteRunId` can we prove nothing ever hit the wire.
+        if (job && job.status === "pending" && job.attempts === 0 && !job.remoteRunId) {
+          await db.hostDispatchQueue.update(job.id, {
+            status: "cancelled",
+            terminalCode: "cancelled",
+            updatedAt: now,
+            leaseOwner: undefined,
+            leaseExpiresAt: undefined,
+          })
+          await db.workflowInvocations.update(current.id, {
+            status: "rejected",
+            placement: {
+              ...latest,
+              state: "refused",
+              refusal: workflowAppRunRefusal("cancelled"),
+              cancelRequestedAt: cancelAt,
+            },
+            updatedAt: now,
+          })
+          return { kind: "cancelled-before-send" as const }
+        }
+        await db.workflowInvocations.update(current.id, {
+          placement: { ...latest, cancelRequestedAt: cancelAt },
+          updatedAt: now,
+        })
+        if (job?.status === "inflight") {
+          // Keep the inflight create job and its lease intact so crash
+          // recovery and `reconcileFromDispatch` never discard uncertainty
+          // before the target confirms acceptance or non-existence (A11).
+          return { kind: "cancel-pending" as const }
+        }
+        // Prior attempt(s) already hit the wire (lost ack) or job vanished:
+        // stop further create retries and enqueue durable remote reconciliation
+        // + cancellation against the target Host.
+        if (job && job.status === "pending") {
+          await db.hostDispatchQueue.update(job.id, {
+            status: "cancelled",
+            terminalCode: "cancelled",
+            updatedAt: now,
+            leaseOwner: undefined,
+            leaseExpiresAt: undefined,
+          })
+        }
+        return {
+          kind: "enqueue-remote-cancel" as const,
+          accountId: job?.accountId ?? "local",
+          hostRef: latest.hostRef,
+          createDispatchId: latest.dispatchId,
+        }
+      }
+    )
+    if (outcome.kind === "noop") return { runId, cancelled: false, mode: "noop" }
+    if (outcome.kind === "cancelled-before-send") {
+      return { runId, cancelled: true, mode: "handoff-cancelled" }
     }
-    return {
-      runId,
-      cancelled: true,
-      mode: inFlight ? "handoff-cancel-pending" : "handoff-cancelled",
+    if (outcome.kind === "cancel-pending") {
+      return { runId, cancelled: true, mode: "handoff-cancel-pending" }
     }
+    if (outcome.kind === "enqueue-remote-cancel") {
+      await enqueueWorkflowAppRunCancel({
+        invocationId: current.id,
+        runId,
+        hostRef: outcome.hostRef,
+        accountId: outcome.accountId,
+        createDispatchId: outcome.createDispatchId,
+        now,
+      })
+      return { runId, cancelled: true, mode: "handoff-cancel-pending" }
+    }
+  } else {
+    await updatePlacement(current.id, (_invocation, latest) => ({
+      placement: { ...latest, cancelRequestedAt: latest.cancelRequestedAt ?? now },
+      updatedAt: now,
+    }))
   }
   let reply: unknown
   try {

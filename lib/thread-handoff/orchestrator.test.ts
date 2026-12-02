@@ -222,6 +222,146 @@ describe("buildThreadHandoffOffer", () => {
     expect(frame.ticket.requirements.models).toEqual([])
   })
 
+  it("honors explicit providerOverride when another deployment exposes the same model name (F08)", async () => {
+    const pinned = {
+      ...session,
+      providerOverride: "anthropic",
+      model: "claude-sonnet",
+    }
+    const frame = await buildThreadHandoffOffer(
+      pinned,
+      { hostRef: "phone-1", kind: "mobile", label: "Phone" },
+      1_700_000_002_500,
+      {
+        ticketId: "ticket-f08",
+        messages: [{ id: "u1", role: "user", parts: [{ type: "text", text: "Hi" }] }] as never,
+        deployments: [
+          {
+            id: "openrouter",
+            providerRef: "provider-openrouter",
+            endpoint: "https://openrouter.ai",
+            transportProfileRef: "transport-openrouter",
+            legacyProviderId: "openrouter",
+            credentialProfileRef: {
+              kind: "legacy-provider-settings",
+              providerId: "openrouter",
+            },
+            models: [{ id: "claude-sonnet" }],
+          },
+          {
+            id: "anthropic",
+            providerRef: "provider-anthropic",
+            endpoint: "https://api.anthropic.com",
+            transportProfileRef: "transport-anthropic",
+            legacyProviderId: "anthropic",
+            credentialProfileRef: {
+              kind: "legacy-provider-settings",
+              providerId: "anthropic",
+            },
+            models: [{ id: "claude-sonnet" }],
+          },
+        ],
+      }
+    )
+    expect(frame.ticket.requirements.providerRefs).toEqual(["provider-anthropic", "anthropic"])
+    expect(frame.ticket.requirements.credentialProfileRefs).toEqual([
+      "legacy-provider-settings:anthropic",
+    ])
+  })
+
+  it("carries portable historicalState (tasks, plans, goals, checkpoints) while stripping permissions (F09)", async () => {
+    const richSession = {
+      ...session,
+      importCanonicalState: {
+        tasks: [{ taskId: "t-1", description: "Verify build", status: "completed" as const }],
+        checkpoints: [{ checkpointId: "cp-1", label: "pre-release" }] as never,
+        permissions: [
+          {
+            requestId: "req-p-1",
+            toolName: "Bash",
+            decision: "allow" as const,
+          },
+        ],
+      },
+    } as typeof session
+    const frame = await buildThreadHandoffOffer(
+      richSession,
+      { hostRef: "phone-1", kind: "mobile", label: "Phone" },
+      1_700_000_003_000,
+      {
+        ticketId: "ticket-f09",
+        messages: [
+          { id: "u1", role: "user", parts: [{ type: "text", text: "Continue" }] },
+        ] as never,
+        deployments: [],
+        goals: [
+          {
+            id: "g-1",
+            sessionId: session.id,
+            rawObjective: "secret raw",
+            safeObjective: "Ship v2 safely",
+            status: "active",
+            createdAt: 100,
+            updatedAt: 200,
+          } as never,
+        ],
+        plans: [
+          {
+            id: "plan-1",
+            sessionId: session.id,
+            title: "Rollout",
+            status: "executing",
+            steps: [{ id: "s1", title: "Run checks" }],
+            createdAt: 100,
+            updatedAt: 200,
+          } as never,
+        ],
+      }
+    )
+    expect(frame.envelope.tasks).toEqual([
+      { taskId: "t-1", description: "Verify build", status: "completed" },
+    ])
+    expect(frame.envelope.checkpoints).toEqual([{ checkpointId: "cp-1", label: "pre-release" }])
+    expect(frame.envelope.goals).toEqual([
+      expect.objectContaining({ goalId: "g-1", description: "Ship v2 safely", status: "active" }),
+    ])
+    expect(frame.envelope.plans).toEqual([
+      expect.objectContaining({ planId: "plan-1", title: "Rollout", steps: ["Run checks"] }),
+    ])
+    expect(frame.envelope.permissions).toBeUndefined()
+  })
+
+  it("rejects freezing source if messages or transcriptRevision changed after snapshot (A09)", async () => {
+    const db = getDb()
+    await db.sessions.put({ ...session, id: "s-race", transcriptRevision: 1 } as never)
+    await db.messages.put({
+      id: "m-1",
+      sessionId: "s-race",
+      role: "user",
+      parts: [{ type: "text", text: "first" }],
+      createdAt: 10,
+    } as never)
+    const frame = await buildThreadHandoffOffer(
+      { ...session, id: "s-race", transcriptRevision: 1 },
+      { hostRef: "phone-1", kind: "mobile", label: "Phone" },
+      1_700_000_004_000,
+      { ticketId: "ticket-a09", deployments: [] }
+    )
+    // Simulate a message written between snapshot and freeze.
+    await db.messages.put({
+      id: "m-2",
+      sessionId: "s-race",
+      role: "user",
+      parts: [{ type: "text", text: "concurrent write" }],
+      createdAt: 20,
+    } as never)
+    const { offerThreadHandoff } = await import("./service")
+    await expect(
+      offerThreadHandoff(frame.ticket, 1_700_000_004_100, frame.snapshotGuard)
+    ).rejects.toThrow("thread_handoff_source_transcript_changed")
+    expect((await db.sessions.get("s-race"))?.handoffLock).toBeUndefined()
+  })
+
   it("rejects recovery unless the persisted source ticket is frozen and owns the session lock", async () => {
     await expect(
       recoverThreadHandoffOffer(session, {

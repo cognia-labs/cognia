@@ -1586,6 +1586,17 @@ async function persistBusinessProjection(
       if (handoff && handoff.attachments.length > 0 && !handoffMediaRefs) {
         throw new HostStateStoreError("host_state_attachment_unresolvable")
       }
+      const importCanonicalState = {
+        ...(canonical.checkpoints?.length ? { checkpoints: canonical.checkpoints } : {}),
+        ...(canonical.tasks?.length ? { tasks: canonical.tasks } : {}),
+        ...(canonical.plans?.length ? { plans: canonical.plans } : {}),
+        ...(canonical.goals?.length ? { goals: canonical.goals } : {}),
+        ...(canonical.history?.length ? { history: canonical.history } : {}),
+        ...(canonical.interAgentMessages?.length
+          ? { interAgentMessages: canonical.interAgentMessages }
+          : {}),
+      }
+      const hasHistoricalState = Object.keys(importCanonicalState).length > 0
       await db.sessions.add({
         id: action.sessionId,
         programmaticCreator: "host-state",
@@ -1604,6 +1615,7 @@ async function persistBusinessProjection(
         titleAuto: false,
         kind: "direct",
         handoffSource: "thread-handoff",
+        ...(hasHistoricalState ? { importCanonicalState } : {}),
         transcriptRevision: canonical.turns.length,
         branchKind: "direct",
         ...(seedTranscript

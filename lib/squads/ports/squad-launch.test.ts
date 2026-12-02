@@ -97,7 +97,10 @@ describe("squad-launch port", () => {
     readReportMock.mockRejectedValueOnce(new Error("row unreadable"))
     const unreadable = await port.start({ squadId: "squad-2", brief: "", origin: "delegation" })
     if (!unreadable.started) throw new Error("expected a started run")
-    await expect(unreadable.outcome).resolves.toEqual({ status: "completed" })
+    await expect(unreadable.outcome).resolves.toEqual({
+      status: "completed",
+      reportUnavailable: true,
+    })
   })
 
   it("settles failed with the run's error, and cancelled for a stopped run", async () => {

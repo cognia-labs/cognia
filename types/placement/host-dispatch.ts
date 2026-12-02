@@ -77,6 +77,8 @@ export interface HostDispatchJobRow {
   expiresAt: number
   /** Atomic claim lease. An expired lease is recoverable after a process crash. */
   leaseOwner?: string
+  /** Monotonic claim epoch fencing stale runners from settling reclaimed rows (A07). */
+  leaseEpoch?: number
   leaseExpiresAt?: number
   /**
    * Minted once at enqueue and replayed on every retry.

@@ -23,6 +23,20 @@ import type { WorkflowDependencyLock } from "@/types/workflow/deployment"
 import type { WorkflowTriggeredFrom } from "@/types/workflow/visual"
 
 export const WORKFLOW_APP_RUN_HANDOFF_KIND = "workflow.app-run"
+export const WORKFLOW_APP_RUN_CANCEL_KIND = "workflow.app-run.cancel"
+
+export interface WorkflowAppRunCancelPayload extends Record<string, unknown> {
+  invocationId: string
+  runId: string
+  createDispatchId?: string
+}
+
+export function isWorkflowAppRunCancelPayload(
+  value: unknown
+): value is WorkflowAppRunCancelPayload {
+  if (!isRecord(value)) return false
+  return isNonEmptyString(value.invocationId) && isNonEmptyString(value.runId)
+}
 
 /** Everything a candidate Host must answer before an App run may be placed on it. */
 export const WORKFLOW_APP_RUN_HANDOFF_OPERATIONS = Object.freeze([

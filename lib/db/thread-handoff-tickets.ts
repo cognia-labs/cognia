@@ -91,7 +91,7 @@ export async function sweepExpiredThreadHandoffTickets(
   return db.transaction("rw", db.threadHandoffTickets, db.sessions, async () => {
     const expired = await db.threadHandoffTickets.where("expiresAt").belowOrEqual(now).toArray()
     let abortedPreparing = 0
-    let abortedFrozenSource = 0
+    const abortedFrozenSource = 0
     let stranded = 0
 
     const retire = async (ticket: ThreadHandoffTicket, note: string): Promise<void> => {
@@ -107,25 +107,14 @@ export async function sweepExpiredThreadHandoffTickets(
       if (ticket.state === "preparing") {
         await retire(ticket, "preflight expired")
         abortedPreparing += 1
-      } else if (ticket.state === "frozen" && ticket.role === "source") {
-        // The offer's TTL has run out, and `acceptThreadHandoff` refuses an
-        // expired ticket — so no target can still be mid-accept and there is
-        // no second writable copy to race. Leaving it frozen is what made a
-        // handoff the other device never answered a permanently read-only
-        // conversation: `startThreadHandoff` freezes the source in the same
-        // transaction that sets `handoffLock`, so a source ticket is NEVER
-        // `preparing` by the time it can expire, and the branch above could
-        // never release a lock.
-        await retire(ticket, "offer expired without a response")
-        await db.sessions.update(ticket.source.sessionId, {
-          handoffLock: undefined,
-          updatedAt: now,
-        })
-        abortedFrozenSource += 1
       } else if (ticket.state === "frozen" || ticket.state === "accepted") {
-        // An `accepted` ticket (either role) already has a target copy, and a
-        // frozen TARGET ticket is the peer's half of one. Those need proof
-        // from the peer and are surfaced to the recovery UI.
+        // ADR-0103 §29 / A08: NEVER unilaterally unlock a `frozen` source
+        // ticket on local TTL expiry. The target may have already accepted
+        // before TTL with a lost or delayed ack; unlocking the source would
+        // reject a late valid `AcceptedThreadHandoffProof` and strand the
+        // target permanently frozen (or produce two writable copies). Keep
+        // frozen/accepted tickets locked and surface them as stranded for
+        // peer-verified reconciliation or coordinated abort.
         stranded += 1
       }
     }
