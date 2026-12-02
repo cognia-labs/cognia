@@ -101,12 +101,19 @@ export async function handleGoalCommand(input: HandleGoalCommandInput): Promise<
     throw err
   }
 
-  await reply(result?.system ?? renderGoalUsage(), "applied")
+  // L03: Decouple driver startup from ack enqueue failure. Even if posting the
+  // confirmation fails (e.g. rate limit or transient queue error), an active
+  // goal persisted by `dispatch(ctx)` must still acquire a headless driver.
+  let replyError: unknown
+  try {
+    await reply(result?.system ?? renderGoalUsage(), "applied")
+  } catch (err) {
+    replyError = err
+  }
 
   // An IM session has no chat hook, so ensure a headless driver is pumping any
-  // active goal. `startConnectorGoalDriver` is idempotent (one per goalId), so
-  // this is safe to call on every command — it also self-heals a goal left
-  // active with no live driver (e.g. after a runtime restart).
+  // active goal. `startConnectorGoalDriver` is idempotent for the same live
+  // generation and queues a clean handoff if a superseded driver is still exiting.
   const goal = await getOpenGoal(session.id)
   if (goal?.status === "active") {
     startDriver({
@@ -115,9 +122,17 @@ export async function handleGoalCommand(input: HandleGoalCommandInput): Promise<
       conversationRef: event.conversationRef,
       sessionId: session.id,
       goalId: goal.id,
+      goalGenerationId: goal.generationId,
       appSettings,
       initiatorUserId: event.sender.remoteUserId,
       deliveryTarget: deliveryTargetFromEvent(event),
+    })
+  }
+  if (replyError) {
+    log?.warn?.("Connector /goal confirmation reply failed after state update", {
+      sessionId: session.id,
+      goalId: goal?.id,
+      error: replyError instanceof Error ? replyError.message : String(replyError),
     })
   }
 }
@@ -132,6 +147,8 @@ export interface ConnectorGoalDriverArgs {
   conversationRef: NormalizedInboundEvent["conversationRef"]
   sessionId: string
   goalId: string
+  /** Optional goal generation snapshot so pause/resume hands off cleanly past an exiting driver (L03). */
+  goalGenerationId?: string
   appSettings: AppSettings | null
   /**
    * remoteUserId of whoever sent the `/goal` command that started this
@@ -163,6 +180,10 @@ export interface ConnectorGoalDriverRoute {
 interface ActiveConnectorGoalDriver {
   sessionId: string
   route: ConnectorGoalDriverRoute
+  controller: AbortController
+  externalSignal?: AbortSignal
+  goalGenerationId?: string
+  pendingRestart?: { args: ConnectorGoalDriverArgs; deps: ConnectorGoalDriverDeps }
 }
 
 /** Goal ids with a live driver and their mutable delivery route — guards against double-driving and enables cross-channel `/resume` retargeting (F8). */
@@ -214,7 +235,30 @@ export function startConnectorGoalDriver(
   args: ConnectorGoalDriverArgs,
   deps: ConnectorGoalDriverDeps = {}
 ): void {
-  if (runningDrivers.has(args.goalId)) return
+  const existing = runningDrivers.get(args.goalId)
+  if (existing) {
+    const generationChanged =
+      args.goalGenerationId !== undefined &&
+      existing.goalGenerationId !== undefined &&
+      args.goalGenerationId !== existing.goalGenerationId
+    const exiting = existing.controller.signal.aborted || existing.externalSignal?.aborted === true
+    if (generationChanged || exiting) {
+      // L03: An older driver is still winding down after pause/resume or update.
+      // Abort it and hand off to the new driver in its `finally` block so the
+      // active goal is never left without a driver.
+      if (!existing.controller.signal.aborted) existing.controller.abort("goal_driver_superseded")
+      existing.pendingRestart = { args, deps }
+    }
+    return
+  }
+  const controller = new AbortController()
+  const signal = deps.signal ? AbortSignal.any([deps.signal, controller.signal]) : controller.signal
+  // L02/L03: When `deps.run` is injected (unit tests), register `controller`
+  // here; in production `runGoalLoopHeadless` owns the single GoalRuntime slot
+  // and notifies us via `onExternalAbort`.
+  const unregisterAbort = deps.run
+    ? (getGoalRuntime().registerAbortController?.(args.goalId, controller) ?? (() => undefined))
+    : () => undefined
   const activeDriver: ActiveConnectorGoalDriver = {
     sessionId: args.sessionId,
     route: {
@@ -224,14 +268,15 @@ export function startConnectorGoalDriver(
       ...(args.initiatorUserId ? { initiatorUserId: args.initiatorUserId } : {}),
       ...(args.deliveryTarget ? { deliveryTarget: args.deliveryTarget } : {}),
     },
+    controller,
+    ...(deps.signal ? { externalSignal: deps.signal } : {}),
+    ...(args.goalGenerationId !== undefined ? { goalGenerationId: args.goalGenerationId } : {}),
   }
   runningDrivers.set(args.goalId, activeDriver)
 
   const enqueue = deps.enqueue ?? enqueueOutbound
   const makeResponder = deps.makeResponder ?? makeImPermissionResponder
   const readOverride = deps.readOverride ?? readForResolution
-  const controller = new AbortController()
-  const signal = deps.signal ?? controller.signal
 
   // Built per request so the conversation's approval mode and active route are
   // read fresh: `/mode yolo|prompt` or cross-channel `/resume` mid-goal applies
@@ -292,6 +337,9 @@ export function startConnectorGoalDriver(
         goalId: args.goalId,
         appSettings: args.appSettings,
         signal,
+        onExternalAbort: () => {
+          if (!controller.signal.aborted) controller.abort("goal_runtime_aborted")
+        },
         // Room for a human approval (registry TTL 10 min) inside one turn.
         perTurnTimeoutMs: CONNECTOR_TURN_TIMEOUT_MS,
         onPermissionRequest,
@@ -309,9 +357,9 @@ export function startConnectorGoalDriver(
         // `activeProject`); an IM goal's turns match the rest of its conversation.
         workspace: "none",
       })
-      if (isTerminalGoalStatus(result.status)) {
+      if (!result.stale && !signal.aborted && isTerminalGoalStatus(result.status)) {
         await post(terminalGoalLine(result.status, result.turns)).catch(() => undefined)
-      } else if (result.exit === "needs_approval") {
+      } else if (!result.stale && !signal.aborted && result.exit === "needs_approval") {
         // An approval card went unanswered (or could not be shown), so the
         // tool was denied and the goal paused. Say so: the pause is otherwise
         // silent here. `/goal resume` asks again.
@@ -327,7 +375,14 @@ export function startConnectorGoalDriver(
         error: err instanceof Error ? err.message : String(err),
       })
     } finally {
-      runningDrivers.delete(args.goalId)
+      unregisterAbort()
+      if (runningDrivers.get(args.goalId) === activeDriver) {
+        runningDrivers.delete(args.goalId)
+      }
+      const pending = activeDriver.pendingRestart
+      if (pending) {
+        startConnectorGoalDriver(pending.args, pending.deps)
+      }
     }
   })()
 }

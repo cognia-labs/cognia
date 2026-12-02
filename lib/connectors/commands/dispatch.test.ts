@@ -688,7 +688,7 @@ describe("maybeHandleControlCommand", () => {
     expect(bad.patches).toHaveLength(0)
   })
 
-  it("switches character by name", async () => {
+  it("switches character by name and clears higher-priority responders (A05)", async () => {
     const h = harness({ active: session("s1") })
     await maybeHandleControlCommand(
       makeEvent({ plainText: "/character Helper" }),
@@ -697,7 +697,15 @@ describe("maybeHandleControlCommand", () => {
       RESOLVED,
       h.deps
     )
-    expect(h.patches[0].patch).toEqual({ characterId: "char_known" })
+    expect(h.patches[0].patch).toMatchObject({
+      characterId: "char_known",
+      characterDisabled: undefined,
+      squadId: undefined,
+      squadDisabled: true,
+      workflowId: undefined,
+      workflowDisabled: true,
+      characterTeamId: undefined,
+    })
     expect(h.enqueued[0].text).toMatch(/Character set: Helper/)
   })
 
@@ -982,7 +990,18 @@ describe("maybeHandleControlCommand", () => {
       assignmentPreviousRouting: undefined,
     }
     const cases: Array<[string, Record<string, unknown>]> = [
-      ["/character Helper", { characterId: "char_known", characterDisabled: undefined }],
+      [
+        "/character Helper",
+        {
+          characterId: "char_known",
+          characterDisabled: undefined,
+          squadId: undefined,
+          squadDisabled: true,
+          workflowId: undefined,
+          workflowDisabled: true,
+          characterTeamId: undefined,
+        },
+      ],
       ["/character off", { characterId: undefined, characterDisabled: true }],
       ["/character inherit", { characterId: undefined, characterDisabled: undefined }],
       [
@@ -992,6 +1011,7 @@ describe("maybeHandleControlCommand", () => {
           squadDisabled: undefined,
           workflowId: undefined,
           workflowDisabled: true,
+          characterTeamId: undefined,
         },
       ],
       ["/team off", { squadId: undefined, squadDisabled: true }],
@@ -1682,5 +1702,93 @@ describe("verified Host-owner cross-channel continuation (F8)", () => {
       patch: { activeSessionId: "shown_first" },
       sessionId: "shown_first",
     })
+  })
+
+  it("W05: refuses /resume #1 when the /sessions all snapshot is missing or expired", async () => {
+    __resetCrossChannelSessionSnapshotsForTesting()
+    const rebind = jest.fn()
+    const h = harness()
+    await maybeHandleControlCommand(
+      makeEvent({ plainText: "/resume #1" }),
+      makeAdapter(),
+      undefined,
+      RESOLVED,
+      {
+        ...h.deps,
+        isVerifiedHostOwner: async () => true,
+        listContinuableSessions: async () => [
+          {
+            session: session("moved_top", "Wrong session"),
+            originKind: "desktop",
+            originLabel: "Desktop",
+          },
+        ],
+        rebindCrossChannelSession: rebind,
+      }
+    )
+    expect(rebind).not.toHaveBeenCalled()
+    expect(h.patches).toHaveLength(0)
+    expect(h.enqueued[0].text).toContain("/sessions all")
+  })
+
+  it("D12-06: surfaces a visible degraded warning when continuity migration throws or fails approvals", async () => {
+    __resetCrossChannelSessionSnapshotsForTesting()
+    const target = session("sess_d1206", "Ops Deploy")
+    const listContinuable = jest.fn(async () => [
+      { session: target, originKind: "desktop" as const, originLabel: "Desktop" },
+    ])
+    const rebind = jest.fn(async (_ev, s: ChatSession) => s)
+
+    const h1 = harness()
+    await maybeHandleControlCommand(
+      makeEvent({ plainText: "/sessions all" }),
+      makeAdapter(),
+      undefined,
+      RESOLVED,
+      {
+        ...h1.deps,
+        isVerifiedHostOwner: async () => true,
+        listContinuableSessions: listContinuable,
+      }
+    )
+    await maybeHandleControlCommand(
+      makeEvent({ plainText: "/resume #1" }),
+      makeAdapter(),
+      undefined,
+      RESOLVED,
+      {
+        ...h1.deps,
+        isVerifiedHostOwner: async () => true,
+        listContinuableSessions: listContinuable,
+        rebindCrossChannelSession: rebind,
+        migrateCrossChannelContinuity: async () => {
+          throw new Error("dexie write failed")
+        },
+      }
+    )
+    expect(h1.enqueued.at(-1)?.text).toContain("⚠️")
+    expect(h1.audits.some((a) => a.kind === "adapter.error")).toBe(true)
+
+    const h2 = harness()
+    await maybeHandleControlCommand(
+      makeEvent({ plainText: "/resume #1" }),
+      makeAdapter(),
+      undefined,
+      RESOLVED,
+      {
+        ...h2.deps,
+        isVerifiedHostOwner: async () => true,
+        listContinuableSessions: listContinuable,
+        rebindCrossChannelSession: rebind,
+        migrateCrossChannelContinuity: async () => ({
+          migratedRunIds: ["r1"],
+          retargetedGoalDriverCount: 0,
+          migratedApprovalCount: 0,
+          failedApprovalCount: 2,
+        }),
+      }
+    )
+    expect(h2.enqueued.at(-1)?.text).toContain("2")
+    expect(h2.enqueued.at(-1)?.text).toContain("⚠️")
   })
 })

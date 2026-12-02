@@ -544,23 +544,45 @@ registerNodeExecutor({
     const timeoutMs = Math.min(Math.max(params.timeoutMs ?? 120_000, 1_000), 3_600_000)
     const senderIds = (params.senderIds ?? []).map((s) => s.trim()).filter(Boolean)
     const keywords = (params.keywords ?? []).map((k) => k.trim().toLowerCase()).filter(Boolean)
+    const makeAbortError = () => {
+      const reason = ctx.signal?.reason
+      if (reason instanceof Error) return reason
+      const err = new Error(typeof reason === "string" ? reason : "Workflow waitReply aborted")
+      err.name = "AbortError"
+      return err
+    }
+    // L01: Fail fast before subscribing if the workflow run is already cancelled.
+    if (ctx.signal?.aborted) {
+      throw makeAbortError()
+    }
     const { getBus } = await import("@/lib/connectors/bus")
 
     const reply = await new Promise<
       import("@/types/connectors/event").NormalizedInboundEvent | null
-    >((resolve) => {
+    >((resolve, reject) => {
       let settled = false
+      const cleanup = (): void => {
+        clearTimeout(timer)
+        ctx.signal?.removeEventListener("abort", onAbort)
+        dispose()
+      }
       const settle = (
         value: import("@/types/connectors/event").NormalizedInboundEvent | null
       ): void => {
         if (settled) return
         settled = true
-        clearTimeout(timer)
-        dispose()
+        cleanup()
         resolve(value)
+      }
+      const onAbort = (): void => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(makeAbortError())
       }
       const timer = setTimeout(() => settle(null), timeoutMs)
       const dispose = getBus().subscribeInbound((event) => {
+        if (settled || ctx.signal?.aborted) return
         // Fresh messages only — edits/deletes/system events don't count as
         // a reply. `kind` is undefined on plain creates.
         if (event.kind !== undefined && event.kind !== "create") return
@@ -585,6 +607,8 @@ registerNodeExecutor({
         }
         settle(event)
       })
+      ctx.signal?.addEventListener("abort", onAbort, { once: true })
+      if (ctx.signal?.aborted) onAbort()
     })
 
     if (reply === null) {

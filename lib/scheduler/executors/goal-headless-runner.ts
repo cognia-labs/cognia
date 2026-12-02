@@ -90,6 +90,8 @@ export interface RunGoalLoopInput {
   goalId: string
   appSettings: AppSettings | null
   signal: AbortSignal
+  /** Called when GoalRuntime aborts this run externally (pause/stop/update) so outer drivers can mark themselves exiting (L02/L03). */
+  onExternalAbort?: () => void
   /** Per-turn capture timeout (ms). Defaults to the run-and-capture default. */
   perTurnTimeoutMs?: number
   /**
@@ -169,6 +171,8 @@ export interface RunGoalLoopResult {
   lastResponse?: string
   error?: string
   awaitingAcceptance?: boolean
+  /** True when the driver exited because the goal's generation moved on (paused/stopped/updated externally). */
+  stale?: boolean
   /** The goal's exit, when the loop ended on one (not on a stop, abort or error). */
   exit?: ExitReason
   /**
@@ -258,6 +262,17 @@ async function driveGoalLoop(
     }
   }
 
+  // L02: Register a per-run AbortController with GoalRuntime so external
+  // `/goal stop`, `/goal pause`, or objective updates abort the active headless
+  // turn immediately rather than letting a late turn finish and deliver.
+  const runtimeAbort = new AbortController()
+  if (input.onExternalAbort) {
+    runtimeAbort.signal.addEventListener("abort", () => input.onExternalAbort?.(), { once: true })
+  }
+  const unregisterAbort =
+    getGoalRuntime().registerAbortController?.(goalId, runtimeAbort) ?? (() => undefined)
+  const loopSignal = AbortSignal.any([signal, runtimeAbort.signal])
+
   // First turn sends the redacted objective; later turns send the turn-driver's
   // continuation message.
   let nextPrompt: string | null = null
@@ -267,260 +282,299 @@ async function driveGoalLoop(
   // Pacing state (only consulted when `pacing.enabled`).
   const nowFn = input.pacing?.now ?? Date.now
   const sleepFn =
-    input.pacing?.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
+    input.pacing?.sleep ??
+    ((ms: number) =>
+      new Promise<void>((resolve) => {
+        if (loopSignal.aborted) {
+          resolve()
+          return
+        }
+        const onAbort = () => {
+          clearTimeout(timer)
+          resolve()
+        }
+        const timer = setTimeout(() => {
+          loopSignal.removeEventListener("abort", onAbort)
+          resolve()
+        }, ms)
+        loopSignal.addEventListener("abort", onAbort, { once: true })
+      }))
   const maxSleepMs = input.pacing?.maxSleepMs ?? 60_000
   let lastContinuationAt: number | undefined
 
-  // Defensive hard cap: maxTurns (the real bound is inside handleTurnComplete)
-  // plus a small buffer for parse-error continues.
-  const initial = await getGoal(goalId)
-  if (!initial) return { status: "stopped", turns: 0, error: `Goal not found: ${goalId}` }
-  // Headless runs cannot depend on the UI's asynchronous projection subscriber.
-  const { syncGoalExecutionRun } = await import("@/lib/execution/agent-state-bridge")
-  await syncGoalExecutionRun(initial, session)
-  const hardCap = (initial.config.maxTurns ?? 20) + 5
+  try {
+    // Defensive hard cap: maxTurns (the real bound is inside handleTurnComplete)
+    // plus a small buffer for parse-error continues.
+    const initial = await getGoal(goalId)
+    if (!initial) return { status: "stopped", turns: 0, error: `Goal not found: ${goalId}` }
+    // Headless runs cannot depend on the UI's asynchronous projection subscriber.
+    const { syncGoalExecutionRun } = await import("@/lib/execution/agent-state-bridge")
+    await syncGoalExecutionRun(initial, session)
+    const hardCap = (initial.config.maxTurns ?? 20) + 5
 
-  // The session's own workspace: a scheduled goal's session carries its task's
-  // `projectId` (`scheduledSessionAttribution`), a bound session its binding's.
-  // Same precedence as `resolveSessionWorkspace`. Resolved once, like the
-  // session itself. Nothing below rewrites the cwd or additional directories
-  // `resolveSendOptions` returns, so the confinement roots it derives from
-  // them already name the directories the turn works in.
-  const owning =
-    input.workspace === "none"
-      ? { project: null, readFailed: false }
-      : await loadOwningWorkspace(session.projectId || session.executionContext?.projectId, {
-          goalId,
-          sessionId,
-        })
-  const activeProject = owning.project
-  // The gate a scheduled chat run applies, over the same workspace: an
-  // untrusted checkout runs every goal turn in Restricted Mode.
-  const workspaceTrust = await resolveScheduledWorkspaceTrust(owning, {
-    goalId,
-    sessionId,
-  })
+    // The session's own workspace: a scheduled goal's session carries its task's
+    // `projectId` (`scheduledSessionAttribution`), a bound session its binding's.
+    // Same precedence as `resolveSessionWorkspace`. Resolved once, like the
+    // session itself. Nothing below rewrites the cwd or additional directories
+    // `resolveSendOptions` returns, so the confinement roots it derives from
+    // them already name the directories the turn works in.
+    const owning =
+      input.workspace === "none"
+        ? { project: null, readFailed: false }
+        : await loadOwningWorkspace(session.projectId || session.executionContext?.projectId, {
+            goalId,
+            sessionId,
+          })
+    const activeProject = owning.project
+    // The gate a scheduled chat run applies, over the same workspace: an
+    // untrusted checkout runs every goal turn in Restricted Mode.
+    const workspaceTrust = await resolveScheduledWorkspaceTrust(owning, {
+      goalId,
+      sessionId,
+    })
 
-  while (turns < hardCap) {
-    if (signal.aborted) {
-      return { status: "paused", turns, lastResponse, error: "aborted" }
-    }
-
-    const goal = await getGoal(goalId)
-    if (!goal) return { status: "stopped", turns, lastResponse, error: "goal removed mid-run" }
-    if (isTerminalGoalStatus(goal.status)) {
-      return { status: goal.status, turns, lastResponse }
-    }
-    if (goal.status !== "active") {
-      // Paused externally — stop driving; the run is no longer ours.
-      return { status: goal.status, turns, lastResponse }
-    }
-
-    // Pacing gate — consulted only between turns (never before the first, when
-    // `nextPrompt` is still null) and only when the caller opted in.
-    if (input.pacing?.enabled && nextPrompt !== null) {
-      const decision = gateContinuation(goal, nowFn(), lastContinuationAt)
-      if (decision.kind === "hold") {
-        // manualContinue: there is no headless way to advance one turn, so the
-        // goal stays active + idle and the driver exits.
-        return { status: goal.status, turns, lastResponse, error: "held" }
+    while (turns < hardCap) {
+      if (loopSignal.aborted) {
+        return { status: "paused", turns, lastResponse, error: "aborted", stale: true }
       }
-      if (decision.kind === "defer") {
-        const waitMs = Math.min(Math.max(0, decision.untilMs - nowFn()), maxSleepMs)
-        if (waitMs > 0) {
-          await sleepFn(waitMs)
-          continue // re-check status + re-evaluate the gate (bounds long defers)
+
+      const goal = await getGoal(goalId)
+      if (!goal) return { status: "stopped", turns, lastResponse, error: "goal removed mid-run" }
+      if (isTerminalGoalStatus(goal.status)) {
+        return { status: goal.status, turns, lastResponse }
+      }
+      if (goal.status !== "active") {
+        // Paused externally — stop driving; the run is no longer ours.
+        return { status: goal.status, turns, lastResponse }
+      }
+
+      // Pacing gate — consulted only between turns (never before the first, when
+      // `nextPrompt` is still null) and only when the caller opted in.
+      if (input.pacing?.enabled && nextPrompt !== null) {
+        const decision = gateContinuation(goal, nowFn(), lastContinuationAt)
+        if (decision.kind === "hold") {
+          // manualContinue: there is no headless way to advance one turn, so the
+          // goal stays active + idle and the driver exits.
+          return { status: goal.status, turns, lastResponse, error: "held" }
+        }
+        if (decision.kind === "defer") {
+          const waitMs = Math.min(Math.max(0, decision.untilMs - nowFn()), maxSleepMs)
+          if (waitMs > 0) {
+            await sleepFn(waitMs)
+            continue // re-check status + re-evaluate the gate (bounds long defers)
+          }
         }
       }
-    }
 
-    const prompt = nextPrompt ?? goal.safeObjective
-    const capturedGenerationId = goal.generationId
-    // A deadline that passed while the loop waited sends no further turn.
-    if (await getGoalRuntime().expireGoal(goalId, capturedGenerationId)) {
-      return { status: "timed_out", turns, lastResponse, exit: "timed_out" }
-    }
-
-    const { startToolExecutionRun, finishToolExecutionRun } =
-      await import("@/lib/execution/acting-authority")
-    let turnRun: Awaited<ReturnType<typeof startToolExecutionRun>> | undefined
-    let resolved
-    try {
-      turnRun = await startToolExecutionRun(sessionId, {
-        parentRunId: `execution:goal:${goalId}`,
-        title: "Goal turn",
-      })
-      resolved = await resolveSendOptions({
-        executionIdentity: { runId: turnRun.id, sessionId },
-        session,
-        appSettings,
-        activeGoal: goal,
-        activeProject,
-        workspaceRestricted: workspaceTrust.restricted,
-        trustedWorkspaceRoots: workspaceTrust.trustedRoots,
-        ...(input.unattended
-          ? {
-              capabilityGrants: [
-                {
-                  schemaVersion: 1 as const,
-                  source: { kind: "goal" as const, id: goalId },
-                  permissionProfile: { ...(input.unattended.permissionProfile ?? {}) },
-                },
-              ],
-            }
-          : {}),
-      })
-    } catch (err) {
-      if (turnRun) await finishToolExecutionRun(turnRun.id, true)
-      return {
-        status: goal.status,
-        turns,
-        lastResponse,
-        error: err instanceof Error ? err.message : String(err),
+      const prompt = nextPrompt ?? goal.safeObjective
+      const capturedGenerationId = goal.generationId
+      // A deadline that passed while the loop waited sends no further turn.
+      if (await getGoalRuntime().expireGoal(goalId, capturedGenerationId)) {
+        return { status: "timed_out", turns, lastResponse, exit: "timed_out" }
       }
-    }
 
-    const deniedBefore = permissions.denials.length
-    let captureText = ""
-    let tokensDelta = 0
-    let budgetExceeded = false
-    let captureUsage: Awaited<ReturnType<typeof runAndCaptureAssistantReply>>["usage"]
-    // The goal's deadline ends this turn as well, instead of only being read
-    // when the turn settles: a single long turn cannot outrun it.
-    const turnAbort = new AbortController()
-    let pastDeadline = false
-    const releaseDeadline = getGoalRuntime().guardTurnDeadline(goal, () => {
-      pastDeadline = true
-      turnAbort.abort("goal_deadline")
-    })
-    // The runner books each turn its own sender runs, under the goal, naming
-    // who served it so it reaches the provider and workspace budgets. The
-    // desktop chat runtime books every `result` it sees as a `chat` row naming
-    // no provider, so the turn is claimed and counts once (F02). An injected
-    // sender (the connector's `safeSendPrompt`) books its own row instead.
-    const runnerBooks = input.sendTurn === undefined
-    const usageTracker = trackCaptureUsage()
-    if (runnerBooks) {
-      resolved.turnId ??= crypto.randomUUID()
-      claimTurnUsage(sessionId, resolved.turnId)
-    }
-    const bookTurn = () => {
-      const usage = usageTracker.resolve(captureUsage)
-      if (!runnerBooks || !usage || !turnRun) return
-      const projectId = session.projectId ?? activeProject?.id
-      swallowUsageWrite(
-        recordGoalUsage({
-          goalId,
-          // Keyed by the turn's run: a failed or stale turn was billed too,
-          // and has no turn number.
-          turnId: turnRun.id,
-          usage,
-          ...(resolved.provider ? { providerId: resolved.provider } : {}),
-          ...(resolved.model ? { model: resolved.model } : {}),
-          ...(projectId ? { projectId } : {}),
-          runId: turnRun.id,
-          costAuthority: resolved.execution?.runtimeAdapter === "claude-agent-sdk",
+      const { startToolExecutionRun, finishToolExecutionRun } =
+        await import("@/lib/execution/acting-authority")
+      let turnRun: Awaited<ReturnType<typeof startToolExecutionRun>> | undefined
+      let resolved
+      try {
+        turnRun = await startToolExecutionRun(sessionId, {
+          parentRunId: `execution:goal:${goalId}`,
+          title: "Goal turn",
         })
-      )
-    }
-    try {
-      const capture = await sendTurn(sessionId, prompt, resolved, {
-        onEvent: usageTracker.observe,
-        signal: AbortSignal.any([signal, turnAbort.signal]),
-        ...(typeof input.perTurnTimeoutMs === "number"
-          ? { timeoutMs: input.perTurnTimeoutMs }
-          : {}),
-        execution: { kind: "goal", label: `Goal ${goalId.slice(0, 8)}`, taskId: goalId },
-        onPermissionRequest,
-        ...(permissions.parks ? { pauseTimeoutWhileAwaitingPermission: true } : {}),
-        // ADR-0239: an IM-driven goal's requester answers in the conversation.
-        outboundPolicy: { unattended: !input.onPermissionRequest, executionRunId: turnRun.id },
-      })
-      captureText = capture.text
-      lastResponse = capture.text
-      captureUsage = capture.usage
-      tokensDelta = (capture.usage?.inputTokens ?? 0) + (capture.usage?.outputTokens ?? 0)
-      budgetExceeded = capture.resultSubtype === "error_max_budget_usd"
-    } catch (err) {
-      bookTurn()
-      await finishToolExecutionRun(turnRun.id, true)
-      if (pastDeadline) return { status: "timed_out", turns, lastResponse, exit: "timed_out" }
-      if (err instanceof RunAndCaptureError && err.code === "aborted") {
-        return { status: "paused", turns, lastResponse, error: "aborted" }
-      }
-      // A turn-level failure pauses the goal so the schedule's retry/notify
-      // policy can decide what to do, rather than silently looping.
-      return {
-        status: goal.status,
-        turns,
-        lastResponse,
-        error: err instanceof Error ? err.message : String(err),
-      }
-    } finally {
-      releaseDeadline()
-    }
-
-    bookTurn()
-    await finishToolExecutionRun(turnRun.id)
-    turns += 1
-    // The deadline passed as the turn finished: the goal already ended.
-    if (pastDeadline) return { status: "timed_out", turns, lastResponse, exit: "timed_out" }
-
-    // Per-turn delivery — the connector driver posts each turn to the IM
-    // conversation. The scheduler leaves `onTurn` unset (no delivery).
-    await input.onTurn?.(captureText, turns, goal)
-
-    const outcome = await handleTurnComplete({
-      goalId,
-      lastResponse: captureText,
-      tokensDelta,
-      budgetExceeded,
-      judgeClient,
-      signal,
-      capturedGenerationId,
-      needsApproval: permissions.denials.slice(deniedBefore).map((denial) => denial.toolName),
-    })
-
-    log.debug("Scheduler goal turn complete", {
-      goalId,
-      turns,
-      outcome: outcome.kind,
-    })
-
-    switch (outcome.kind) {
-      case "continue":
-        nextPrompt = outcome.userMessage
-        // Baseline for the next pacing gate's interval math.
-        lastContinuationAt = nowFn()
-        break
-      case "exit":
+        resolved = await resolveSendOptions({
+          executionIdentity: { runId: turnRun.id, sessionId },
+          session,
+          appSettings,
+          activeGoal: goal,
+          activeProject,
+          workspaceRestricted: workspaceTrust.restricted,
+          trustedWorkspaceRoots: workspaceTrust.trustedRoots,
+          ...(input.unattended
+            ? {
+                capabilityGrants: [
+                  {
+                    schemaVersion: 1 as const,
+                    source: { kind: "goal" as const, id: goalId },
+                    permissionProfile: { ...(input.unattended.permissionProfile ?? {}) },
+                  },
+                ],
+              }
+            : {}),
+        })
+      } catch (err) {
+        if (turnRun) await finishToolExecutionRun(turnRun.id, true)
         return {
-          status: outcome.resultingStatus,
+          status: goal.status,
           turns,
           lastResponse,
-          exit: outcome.exit,
-          ...(outcome.resultingStatus === "paused" && (await getGoal(goalId))?.awaitingAcceptance
-            ? { awaitingAcceptance: true }
-            : {}),
-          ...(outcome.exit === "needs_approval"
-            ? { error: needsApprovalSummary(permissions) }
-            : {}),
+          error: err instanceof Error ? err.message : String(err),
         }
-      case "aborted":
-        return { status: "paused", turns, lastResponse, error: "aborted" }
-      case "stale":
-        return { status: "stopped", turns, lastResponse, error: outcome.reason }
-      case "no_goal":
-        return { status: "stopped", turns, lastResponse, error: "goal removed mid-run" }
-    }
-  }
+      }
 
-  // Hard-cap fallthrough — should be unreachable given the in-driver bounds.
-  const final = await getGoal(goalId)
-  return {
-    status: final?.status ?? "stopped",
-    turns,
-    lastResponse,
-    error: "goal loop hit defensive hard cap",
+      const deniedBefore = permissions.denials.length
+      let captureText = ""
+      let tokensDelta = 0
+      let budgetExceeded = false
+      let captureUsage: Awaited<ReturnType<typeof runAndCaptureAssistantReply>>["usage"]
+      // The goal's deadline ends this turn as well, instead of only being read
+      // when the turn settles: a single long turn cannot outrun it.
+      const turnAbort = new AbortController()
+      let pastDeadline = false
+      const releaseDeadline = getGoalRuntime().guardTurnDeadline(goal, () => {
+        pastDeadline = true
+        turnAbort.abort("goal_deadline")
+      })
+      // The runner books each turn its own sender runs, under the goal, naming
+      // who served it so it reaches the provider and workspace budgets. The
+      // desktop chat runtime books every `result` it sees as a `chat` row naming
+      // no provider, so the turn is claimed and counts once (F02). An injected
+      // sender (the connector's `safeSendPrompt`) books its own row instead.
+      const runnerBooks = input.sendTurn === undefined
+      const usageTracker = trackCaptureUsage()
+      if (runnerBooks) {
+        resolved.turnId ??= crypto.randomUUID()
+        claimTurnUsage(sessionId, resolved.turnId)
+      }
+      const bookTurn = () => {
+        const usage = usageTracker.resolve(captureUsage)
+        if (!runnerBooks || !usage || !turnRun) return
+        const projectId = session.projectId ?? activeProject?.id
+        swallowUsageWrite(
+          recordGoalUsage({
+            goalId,
+            // Keyed by the turn's run: a failed or stale turn was billed too,
+            // and has no turn number.
+            turnId: turnRun.id,
+            usage,
+            ...(resolved.provider ? { providerId: resolved.provider } : {}),
+            ...(resolved.model ? { model: resolved.model } : {}),
+            ...(projectId ? { projectId } : {}),
+            runId: turnRun.id,
+            costAuthority: resolved.execution?.runtimeAdapter === "claude-agent-sdk",
+          })
+        )
+      }
+      try {
+        const capture = await sendTurn(sessionId, prompt, resolved, {
+          onEvent: usageTracker.observe,
+          signal: AbortSignal.any([loopSignal, turnAbort.signal]),
+          ...(typeof input.perTurnTimeoutMs === "number"
+            ? { timeoutMs: input.perTurnTimeoutMs }
+            : {}),
+          execution: { kind: "goal", label: `Goal ${goalId.slice(0, 8)}`, taskId: goalId },
+          onPermissionRequest,
+          ...(permissions.parks || input.onPermissionRequest
+            ? { pauseTimeoutWhileAwaitingPermission: true }
+            : {}),
+          // ADR-0239: an IM-driven goal's requester answers in the conversation.
+          outboundPolicy: { unattended: !input.onPermissionRequest, executionRunId: turnRun.id },
+        })
+        captureText = capture.text
+        lastResponse = capture.text
+        captureUsage = capture.usage
+        tokensDelta = (capture.usage?.inputTokens ?? 0) + (capture.usage?.outputTokens ?? 0)
+        budgetExceeded = capture.resultSubtype === "error_max_budget_usd"
+      } catch (err) {
+        bookTurn()
+        await finishToolExecutionRun(turnRun.id, true)
+        if (pastDeadline) return { status: "timed_out", turns, lastResponse, exit: "timed_out" }
+        if ((err instanceof RunAndCaptureError && err.code === "aborted") || loopSignal.aborted) {
+          return { status: "paused", turns, lastResponse, error: "aborted", stale: true }
+        }
+        // A turn-level failure pauses the goal so the schedule's retry/notify
+        // policy can decide what to do, rather than silently looping.
+        return {
+          status: goal.status,
+          turns,
+          lastResponse,
+          error: err instanceof Error ? err.message : String(err),
+        }
+      } finally {
+        releaseDeadline()
+      }
+
+      bookTurn()
+      await finishToolExecutionRun(turnRun.id)
+      turns += 1
+      // The deadline passed as the turn finished: the goal already ended.
+      if (pastDeadline) return { status: "timed_out", turns, lastResponse, exit: "timed_out" }
+      if (loopSignal.aborted) {
+        return { status: "paused", turns, lastResponse, error: "aborted", stale: true }
+      }
+
+      // L02: Verify generation fence BEFORE delivering the turn output so a
+      // late turn from a stopped, paused, or superseded generation is dropped.
+      const outcome = await handleTurnComplete({
+        goalId,
+        lastResponse: captureText,
+        tokensDelta,
+        budgetExceeded,
+        judgeClient,
+        signal: loopSignal,
+        capturedGenerationId,
+        needsApproval: permissions.denials.slice(deniedBefore).map((denial) => denial.toolName),
+      })
+
+      log.debug("Scheduler goal turn complete", {
+        goalId,
+        turns,
+        outcome: outcome.kind,
+      })
+
+      switch (outcome.kind) {
+        case "continue":
+          if (!loopSignal.aborted) await input.onTurn?.(captureText, turns, goal)
+          nextPrompt = outcome.userMessage
+          // Baseline for the next pacing gate's interval math.
+          lastContinuationAt = nowFn()
+          break
+        case "exit":
+          if (!loopSignal.aborted) await input.onTurn?.(captureText, turns, goal)
+          return {
+            status: outcome.resultingStatus,
+            turns,
+            lastResponse,
+            exit: outcome.exit,
+            ...(outcome.resultingStatus === "paused" && (await getGoal(goalId))?.awaitingAcceptance
+              ? { awaitingAcceptance: true }
+              : {}),
+            ...(outcome.exit === "needs_approval"
+              ? { error: needsApprovalSummary(permissions) }
+              : {}),
+          }
+        case "aborted":
+          return { status: "paused", turns, lastResponse, error: "aborted", stale: true }
+        case "stale": {
+          const fresh = await getGoal(goalId)
+          return {
+            status: fresh?.status ?? goal.status,
+            turns,
+            lastResponse,
+            error: outcome.reason,
+            stale: true,
+          }
+        }
+        case "no_goal":
+          return {
+            status: "stopped",
+            turns,
+            lastResponse,
+            error: "goal removed mid-run",
+            stale: true,
+          }
+      }
+    }
+
+    // Hard-cap fallthrough — should be unreachable given the in-driver bounds.
+    const final = await getGoal(goalId)
+    return {
+      status: final?.status ?? "stopped",
+      turns,
+      lastResponse,
+      error: "goal loop hit defensive hard cap",
+    }
+  } finally {
+    unregisterAbort()
   }
 }

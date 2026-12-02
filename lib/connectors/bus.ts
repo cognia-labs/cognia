@@ -165,9 +165,10 @@ import {
   authorizeConnectorCallback,
   notifyCallbackDenied,
   notifyRunControlRejected,
+  resolveHostRunControlBinding,
   resolveLarkCallbackConversation,
-  isHostRunControlCard,
 } from "./callback-authorization"
+import { safeStableActivityId } from "@/lib/execution/run-activity"
 import { invalidatePersistSnapshot, stampSessionLastMessage } from "@/lib/db/messages"
 import { assertLocalMutationAllowed } from "@/lib/collab/shared-session-access"
 
@@ -177,12 +178,18 @@ export interface BusInboundHandler {
 
 export interface RouteHandlerContext {
   inboundJobId: string
+  /** Active lease fence for this turn attempt (L04). */
+  claim?: import("@/lib/db/connector-inbound-jobs").ConnectorInboundJobClaimFence
   acceptedPolicy?: {
     adapter: AdapterInstanceRow
     override: ConversationOverrideRow | null
     resolved: ResolvedBinding
   }
   bindExecutionRun(executionRunId: string): Promise<void>
+  markRecoveryRequired?(
+    reason: string,
+    options?: { error?: string; now?: number }
+  ): Promise<boolean>
 }
 
 export interface LiveSteerResult {
@@ -253,6 +260,7 @@ const RATE_BUCKET_WINDOW_MS = 60_000
  * of queueing unboundedly.
  */
 const MAX_TURN_QUEUE_DEPTH = 100
+const TURN_OVERFLOW_NOTICE_COOLDOWN_MS = 60_000
 const INBOUND_JOB_LEASE_MS = 20 * 60_000
 
 /** What the persona-voice hold reads (`lib/connectors/room/persona-voices.ts`). */
@@ -354,6 +362,8 @@ export class ConnectorBus {
    * conversations with in-flight turns.
    */
   private turnQueues = new Map<string, { tail: Promise<void>; depth: number }>()
+  /** Last overflow rejection notice timestamp per conversation (W07 coalescing). */
+  private turnOverflowNotifiedAt = new Map<string, number>()
 
   /** Told when a conversation's last queued turn settles (`onConversationTurnsIdle`). */
   private readonly turnIdleListeners = new Set<(conversationKey: string) => void>()
@@ -1566,11 +1576,32 @@ export class ConnectorBus {
           await completeConnectorInboundJob(inboundJob.id, { now: Date.now() })
           return
         }
-        // Control commands (`/model`, `/mode`, `/new`, …) are intercepted
-        // before help so they short-circuit the AI turn + workflow fan-out
-        // and never become a stored user message. More specific than the
-        // generic help trigger, so it runs first.
-        if (await maybeHandleControlCommand(event, adapterRow, override ?? undefined, resolved)) {
+        // Control commands (`/model`, `/mode`, `/new`, `/delegate`, …) are
+        // intercepted before help so they short-circuit the AI turn + workflow
+        // fan-out and never become a stored user message. D12-01: isolate
+        // command failures so a throwing control command is audited and stops
+        // cleanly instead of falling through to the LLM.
+        let handledControlCommand = false
+        try {
+          handledControlCommand = await maybeHandleControlCommand(
+            event,
+            adapterRow,
+            override ?? undefined,
+            resolved
+          )
+        } catch (controlErr) {
+          await appendAudit({
+            adapterId: event.adapterId,
+            kind: "adapter.error",
+            at: Date.now(),
+            conversationKey: event.conversationKey,
+            reason: "control_command_failed",
+            message: controlErr instanceof Error ? controlErr.message : String(controlErr),
+          })
+          await completeConnectorInboundJob(inboundJob.id, { now: Date.now() })
+          return
+        }
+        if (handledControlCommand) {
           await completeConnectorInboundJob(inboundJob.id, { now: Date.now() })
           return
         }
@@ -1815,6 +1846,12 @@ export class ConnectorBus {
     const now = Date.now()
     const adapterRow = await getAdapterInstance(event.adapterId)
     if (!adapterRow?.enabled || !this.routeHandler) return false
+    // W07: check queue capacity BEFORE inserting an inbound job for automated
+    // room turns so an overflow never poisons the delivery idempotency key.
+    if (!recoveredJob) {
+      const existingQueue = this.turnQueues.get(event.conversationKey)
+      if (existingQueue && existingQueue.depth >= MAX_TURN_QUEUE_DEPTH) return false
+    }
     let job = recoveredJob
     if (!job) {
       const ensured = await ensureConnectorInboundJob(event, "queue", { now })
@@ -1884,15 +1921,50 @@ export class ConnectorBus {
       this.turnQueues.set(key, queue)
     }
     if (queue.depth >= MAX_TURN_QUEUE_DEPTH) {
+      const overflowAt = Date.now()
       void appendAudit({
         adapterId: event.adapterId,
         kind: "adapter.error",
-        at: Date.now(),
+        at: overflowAt,
         conversationKey: key,
         reason: "turn_queue_overflow",
         message: `retained inbound message ${event.messageId} as history-only (${queue.depth} turns queued)`,
       }).catch(() => undefined)
       await markConnectorInboundJobHistoryOnly(inboundJobId, "pending_limit_exceeded")
+      // W07: emit a coalesced task-level rejection receipt for interactive turns
+      // (suppressed for silent/muted conversations and automated room turns).
+      const interactiveTurn =
+        (decision === "ai-run" || decision === "draft-prepare") &&
+        !claimsAutomatedRoomTurn(event) &&
+        adapterRow.muted !== true &&
+        override?.muted !== true
+      const lastNotifiedAt = this.turnOverflowNotifiedAt.get(key) ?? 0
+      if (interactiveTurn && overflowAt - lastNotifiedAt >= TURN_OVERFLOW_NOTICE_COOLDOWN_MS) {
+        this.turnOverflowNotifiedAt.set(key, overflowAt)
+        const noticeText =
+          "当前会话排队任务过多（已达上限），此消息未被处理，请稍后重试。 / " +
+          "Too many pending requests in this conversation (queue full); this message was not processed — please resend once earlier tasks finish."
+        void import("./delivery-gateway")
+          .then(({ enqueueGoverned }) =>
+            enqueueGoverned({
+              personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice"),
+              adapterId: event.adapterId,
+              conversationKey: key,
+              request: {
+                conversationRef: event.conversationRef,
+                deliveryTarget: deliveryTargetFromEvent(event),
+                ...(event.messageId ? { replyTo: { messageId: event.messageId } } : {}),
+                segments: [{ type: "text", text: noticeText }],
+                metadata: {
+                  idempotencyKey: `turn-overflow:${event.adapterId}:${key}:${event.messageId}`,
+                },
+              },
+              source: "ai-run",
+              authorization: { kind: "origin-reply", inboundConversationKey: key },
+            })
+          )
+          .catch(() => undefined)
+      }
       return false
     }
     // Live-steer and steer-replay are valid ONLY when the conversation's
@@ -1991,6 +2063,7 @@ export class ConnectorBus {
       queue.depth -= 1
       if (queue.depth === 0 && queue.tail === step) {
         this.turnQueues.delete(key)
+        this.turnOverflowNotifiedAt.delete(key)
         for (const listener of this.turnIdleListeners) {
           try {
             listener(key)
@@ -2023,33 +2096,42 @@ export class ConnectorBus {
       leaseMs: INBOUND_JOB_LEASE_MS,
     })
     if (!claimed) return { completion: Promise.resolve() }
+    const claimFence = { leaseOwner: claimed.leaseOwner!, attempts: claimed.attempts }
     const handler = this.routeHandler
     try {
       const context: RouteHandlerContext = {
         inboundJobId,
+        claim: claimFence,
         ...(acceptedPolicy ? { acceptedPolicy } : {}),
         bindExecutionRun: async (executionRunId) => {
-          const bound = await bindConnectorInboundJobExecutionRun(inboundJobId, executionRunId)
+          const bound = await bindConnectorInboundJobExecutionRun(inboundJobId, executionRunId, {
+            claim: claimFence,
+          })
           if (!bound) throw new Error(`Inbound job ${inboundJobId} is no longer running`)
         },
+        markRecoveryRequired: (reason, options) =>
+          markConnectorInboundJobRecoveryRequired(inboundJobId, reason, {
+            ...options,
+            claim: claimFence,
+          }),
       }
       const result = handler?.(event, decision, resolved, override, adapterRow, context)
       if (!result || typeof (result as Promise<void>).then !== "function") {
-        await completeConnectorInboundJob(inboundJobId, { now: Date.now() })
+        await completeConnectorInboundJob(inboundJobId, { now: Date.now(), claim: claimFence })
         return { completion: Promise.resolve() }
       }
       return {
         completion: Promise.resolve(result).then(
           async () => {
-            await completeConnectorInboundJob(inboundJobId, { now: Date.now() })
+            await completeConnectorInboundJob(inboundJobId, { now: Date.now(), claim: claimFence })
           },
           async (err: unknown) => {
-            await this.handleRouteHandlerFailure(inboundJobId, event, err)
+            await this.handleRouteHandlerFailure(inboundJobId, event, err, claimFence)
           }
         ),
       }
     } catch (err) {
-      await this.handleRouteHandlerFailure(inboundJobId, event, err)
+      await this.handleRouteHandlerFailure(inboundJobId, event, err, claimFence)
       return { completion: Promise.resolve() }
     }
   }
@@ -2200,7 +2282,8 @@ export class ConnectorBus {
   private async handleRouteHandlerFailure(
     inboundJobId: string,
     event: NormalizedInboundEvent,
-    err: unknown
+    err: unknown,
+    claim?: import("@/lib/db/connector-inbound-jobs").ConnectorInboundJobClaimFence
   ): Promise<void> {
     console.error("[connector-bus] route handler failed", err)
     await appendAudit({
@@ -2213,6 +2296,7 @@ export class ConnectorBus {
     }).catch(() => undefined)
     await markConnectorInboundJobRecoveryRequired(inboundJobId, "route_handler_failed", {
       error: err instanceof Error ? err.message : String(err),
+      ...(claim ? { claim } : {}),
     }).catch(() => undefined)
   }
 
@@ -3528,15 +3612,17 @@ export class ConnectorBus {
     let resolvedConversationKey = event.conversationKey ?? null
     let bindingFound = false
     let resolvedBinding: Awaited<ReturnType<typeof resolveCallbackBinding>> = undefined
+    const lookupActionId = event.bindingActionId ?? event.triggerId
     try {
       // Pick the lookup key the adapter actually used at outbound time:
       // most adapters bake the action_id into the platform-side button
       // (`buildActionId(surfaceId, componentId, action)` formatted), so
       // `triggerId` (when assignable) lives in the `actionId` column.
-      resolvedBinding = await resolveCallbackBinding(
-        event.adapterId,
-        event.bindingActionId ?? event.triggerId
-      )
+      // L08: Include expired rows so `authorizeConnectorCallback` can reject
+      // them with `binding_expired` instead of falling through to generic turns.
+      resolvedBinding = await resolveCallbackBinding(event.adapterId, lookupActionId, {
+        includeExpired: true,
+      })
       if (resolvedBinding) {
         bindingFound = true
         resolvedSurfaceId = resolvedBinding.surfaceId
@@ -3566,7 +3652,7 @@ export class ConnectorBus {
     // Durable Execution Run controls are self-describing CardKit/Slack actions.
     // The actor comes from the signed platform callback envelope; values inside
     // the card are used only for the run/action target and optimistic revision.
-    const runId = typeof event.payload?.runId === "string" ? event.payload.runId : ""
+    const rawRunId = typeof event.payload?.runId === "string" ? event.payload.runId : ""
     const runAction = typeof event.payload?.action === "string" ? event.payload.action : ""
     const runRevision = Number(event.payload?.revision)
     const RUN_CONTROL_ACTIONS = new Set([
@@ -3583,10 +3669,21 @@ export class ConnectorBus {
       "steer",
     ])
     const isRunControl =
-      Boolean(runId) &&
+      Boolean(rawRunId) &&
       Number.isInteger(runRevision) &&
       runRevision >= 0 &&
       RUN_CONTROL_ACTIONS.has(runAction)
+
+    // A01: Resolve canonical `runId` from the Host-owned ExecutionRunBinding so
+    // display-hashed (`opaque-...`) run IDs on Feishu/generic cards still verify
+    // provenance and dispatch cleanly against the real run.
+    let runId = rawRunId
+    const hostRunControlBinding = isRunControl
+      ? await resolveHostRunControlBinding(event, rawRunId)
+      : undefined
+    if (hostRunControlBinding) {
+      runId = hostRunControlBinding.runId
+    }
 
     const cardConversation = await resolveLarkCallbackConversation(
       event,
@@ -3600,19 +3697,90 @@ export class ConnectorBus {
 
     // Mandatory provenance, independent of the optional callback actor-policy mode.
     // A model/native card can copy run fields but cannot choose its platform message id.
-    if (isRunControl && !(await isHostRunControlCard(event, runId))) {
-      decide({ status: "denied", reason: "run_conversation_mismatch" })
+    if (isRunControl && !hostRunControlBinding) {
+      const recheckedBinding = await resolveHostRunControlBinding(event, rawRunId)
+      if (!recheckedBinding) {
+        decide({ status: "denied", reason: "run_conversation_mismatch" })
+        await appendAudit({
+          adapterId: event.adapterId,
+          kind: "callback.forbidden",
+          at: now,
+          conversationKey: event.conversationKey,
+          reason: "run_card_provenance_missing",
+        }).catch(() => undefined)
+        // A visible Host card can be clicked before its send receipt is stored.
+        // Deny now without consuming its stable action id; every retry must prove
+        // provenance again, so a forged message remains denied.
+        return false
+      }
+      runId = recheckedBinding.runId
+    }
+
+    // L08: Fail closed on unbound callbacks whose actionId or surfaceId belongs
+    // to a reserved HITL namespace (e.g. a cleaned-up expired workflow/tool/plan
+    // approval card). Never leak them to the generic model-turn callbackHandler.
+    const RESERVED_HITL_ACTION_PREFIXES = [
+      "wf_approve:",
+      "wf_cancel:",
+      "wf_fanout_approve:",
+      "wf_fanout_cancel:",
+      "tool_approve:",
+      "tool_deny:",
+      "tool_allow_session:",
+      "tool_allow_request:",
+      "plan_approve:",
+      "plan_reject:",
+      "media_grant:",
+      "room_handoff:",
+      "issue-create:",
+      "issue:",
+      "issue-run-choice:",
+      "personal_disclosure:",
+      "au_",
+    ]
+    const RESERVED_HITL_SURFACE_PREFIXES = [
+      "wfsurf:",
+      "wffanout:",
+      "tool_approve:",
+      "plan_approve:",
+      "media_grant:",
+      "room_handoff:",
+      "issue-create:",
+      "issue:",
+      "issue-run-choice:",
+      "personal_disclosure:",
+      "au_",
+    ]
+    const isReservedHitl =
+      RESERVED_HITL_ACTION_PREFIXES.some((prefix) => lookupActionId.startsWith(prefix)) ||
+      (typeof resolvedSurfaceId === "string" &&
+        RESERVED_HITL_SURFACE_PREFIXES.some((prefix) => resolvedSurfaceId!.startsWith(prefix)))
+    if (
+      !isRunControl &&
+      !resolvedBinding &&
+      isReservedHitl &&
+      !(
+        typeof resolvedSurfaceId === "string" &&
+        resolvedSurfaceId.startsWith("au_") &&
+        (event.actionType === "input" ||
+          event.actionType === "submit" ||
+          event.actionType === "dismiss")
+      )
+    ) {
+      decide({ status: "expired" })
       await appendAudit({
         adapterId: event.adapterId,
-        kind: "callback.forbidden",
+        kind: "callback.unbound",
         at: now,
-        conversationKey: event.conversationKey,
-        reason: "run_card_provenance_missing",
+        conversationKey: resolvedConversationKey ?? undefined,
+        reason: "reserved_hitl_binding_expired",
+        message: `triggerId=${event.triggerId}`,
+        fields: { actionType: event.actionType, surfaceId: resolvedSurfaceId },
       }).catch(() => undefined)
-      // A visible Host card can be clicked before its send receipt is stored.
-      // Deny now without consuming its stable action id; every retry must prove
-      // provenance again, so a forged message remains denied.
-      return false
+      if (resolvedConversationKey) {
+        await notifyCallbackDenied(event, resolvedConversationKey, "binding_expired")
+      }
+      return true
     }
 
     // ── Step 2.6: unified callback authorization (plan 2026-07-24 Phase 2)
@@ -3634,7 +3802,11 @@ export class ConnectorBus {
     })
     if (!authDecision.allowed) {
       if (authDecision.mode === "enforce") {
-        decide({ status: "denied", reason: authDecision.reason })
+        decide(
+          authDecision.reason === "binding_expired" || authDecision.reason === "binding_consumed"
+            ? { status: "expired" }
+            : { status: "denied", reason: authDecision.reason }
+        )
       }
       await appendAudit({
         adapterId: event.adapterId,
@@ -3718,7 +3890,10 @@ export class ConnectorBus {
       }
     }
     if (authDecision.allowed && authDecision.consume) {
-      await authDecision.consume({ deliveryTarget: event.deliveryTarget })
+      await authDecision.consume({
+        deliveryTarget: event.deliveryTarget,
+        ...(event.originatingMessageId ? { originatingMessageId: event.originatingMessageId } : {}),
+      })
     }
 
     if (isRunControl) {
@@ -3768,6 +3943,8 @@ export class ConnectorBus {
       const existingRun = await getDb()
         .executionRuns.get(runId)
         .catch(() => undefined)
+      let resolvedInterruptId =
+        typeof event.payload?.interruptId === "string" ? event.payload.interruptId : undefined
       if (existingRun) {
         const isTerminalRun =
           existingRun.status === "completed" ||
@@ -3784,11 +3961,17 @@ export class ConnectorBus {
         ) {
           precheckReject = "revision_conflict"
         } else if (runAction === "approve" || runAction === "deny") {
-          const requestedInterruptId =
-            typeof event.payload?.interruptId === "string" ? event.payload.interruptId : ""
+          const requestedInterruptId = resolvedInterruptId ?? ""
           const pendingInterruptId = existingRun.latestSnapshot?.pendingInterrupt?.id
-          if (!requestedInterruptId || pendingInterruptId !== requestedInterruptId) {
+          const matchesInterrupt =
+            Boolean(requestedInterruptId) &&
+            Boolean(pendingInterruptId) &&
+            (pendingInterruptId === requestedInterruptId ||
+              safeStableActivityId(pendingInterruptId!) === requestedInterruptId)
+          if (!matchesInterrupt) {
             precheckReject = "interrupt_resolved"
+          } else if (pendingInterruptId) {
+            resolvedInterruptId = pendingInterruptId
           }
         }
         if (precheckReject) {
@@ -3833,9 +4016,7 @@ export class ConnectorBus {
                 remoteUserId: event.user.remoteUserId,
                 displayName: event.user.displayName,
               },
-              ...(typeof event.payload?.interruptId === "string"
-                ? { interruptId: event.payload.interruptId }
-                : {}),
+              ...(resolvedInterruptId ? { interruptId: resolvedInterruptId } : {}),
               ...(steerMessage ? { steerMessage } : {}),
             },
             { operatorIds }
@@ -4017,7 +4198,7 @@ export class ConnectorBus {
       try {
         const { handleWorkflowApprovalCallback } =
           await import("@/lib/connectors/hitl/workflow-approval-handler")
-        await handleWorkflowApprovalCallback({
+        const approvalOutcome = await handleWorkflowApprovalCallback({
           authorizationMode: authDecision.mode,
           binding: resolvedBinding,
           cancelled,
@@ -4025,8 +4206,13 @@ export class ConnectorBus {
           platform: event.platform,
           conversationKey: resolvedConversationKey ?? undefined,
           ...(event.deliveryTarget ? { deliveryTarget: event.deliveryTarget } : {}),
+          ...(event.originatingMessageId
+            ? { originatingMessageId: event.originatingMessageId }
+            : {}),
         })
-        await settleCallbackCard(cancelled ? "denied" : "processed")
+        if (approvalOutcome) {
+          await settleCallbackCard(approvalOutcome.state)
+        }
       } catch (err) {
         decide({ status: "failed" })
         await settleCallbackCard("failed")
@@ -4207,6 +4393,9 @@ export class ConnectorBus {
             ? { status: "accepted", kind: resolvedBinding.kind, decision }
             : { status: "expired" }
         )
+        if (!resolved && event.originatingMessageId) {
+          await settleCallbackCard("expired")
+        }
         await appendAudit({
           adapterId: event.adapterId,
           kind: granted ? "tool_approve.granted" : "tool_approve.denied",
@@ -4307,6 +4496,31 @@ export class ConnectorBus {
             )
             return true
           }
+        }
+        // W06: An `au_*` or `originKind === "ask_user"` surface (including
+        // Telegram ForceReply / Discord modal submit after the question ended)
+        // is terminally owned by `ask_user` — never leak late replies into a
+        // generic model turn.
+        const isOwnedAskUserSurface =
+          resolvedBinding?.kind === "ask_user" ||
+          resolvedBinding?.payload?.["originKind"] === "ask_user" ||
+          (typeof resolvedSurfaceId === "string" && resolvedSurfaceId.startsWith("au_"))
+        if (isOwnedAskUserSurface) {
+          decide({ status: "expired" })
+          if (event.originatingMessageId) {
+            await settleCallbackCard("expired").catch(() => undefined)
+          }
+          await appendAudit({
+            adapterId: event.adapterId,
+            kind: "ask_user.answered",
+            at: Date.now(),
+            conversationKey: resolvedConversationKey ?? undefined,
+            fields: { surfaceId: resolvedSurfaceId, stale: true, resolved: false },
+          }).catch(() => undefined)
+          if (resolvedConversationKey) {
+            await notifyCallbackDenied(event, resolvedConversationKey, "binding_expired")
+          }
+          return true
         }
       } catch (err) {
         decide({ status: "failed" })
@@ -4419,6 +4633,9 @@ export class ConnectorBus {
               }
             : { status: "expired" }
         )
+        if (!resolved && event.originatingMessageId) {
+          await settleCallbackCard("expired")
+        }
         await appendAudit({
           adapterId: event.adapterId,
           kind: approved ? "plan_approve.granted" : "plan_approve.denied",

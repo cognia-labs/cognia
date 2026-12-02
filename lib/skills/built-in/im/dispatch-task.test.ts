@@ -22,6 +22,7 @@ jest.mock("@/lib/connectors/session-bindings", () => ({
 }))
 
 jest.mock("@/lib/db/conversation-overrides", () => ({
+  ...jest.requireActual("@/lib/db/conversation-overrides"),
   upsertByConversationKey: jest.fn().mockResolvedValue({ id: "cov_1" }),
 }))
 
@@ -89,7 +90,7 @@ function skill() {
 
 beforeEach(() => {
   jest.clearAllMocks()
-  mockOutboundSettings = {}
+  mockOutboundSettings = { agentPermissions: { outboundAuthorization: "shadow" } }
   __resetAuthorizedToolCallsForTesting()
   mPii.mockReturnValue(true)
   mResolve.mockResolvedValue({
@@ -131,14 +132,19 @@ describe("im.dispatch_task execute — create-new path", () => {
       source: "im.dispatch_task",
     })
 
-    // Squad binding clears an earlier `squadDisabled` veto (explicit undefined
-    // key so the upsert merge overwrites it), never touches characterId.
-    expect(mUpsert).toHaveBeenCalledWith({
-      conversationKey: "lark:a1:oc_new",
-      sessionId: "s_new",
-      squadId: "team_1",
-      squadDisabled: undefined,
-    })
+    // Squad binding clears an earlier `squadDisabled` veto and disables
+    // competing workflow/characterTeam routes (A05).
+    expect(mUpsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        conversationKey: "lark:a1:oc_new",
+        sessionId: "s_new",
+        squadId: "team_1",
+        squadDisabled: undefined,
+        workflowId: undefined,
+        workflowDisabled: true,
+        characterTeamId: undefined,
+      })
+    )
 
     expect(mEnqueue).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -155,15 +161,17 @@ describe("im.dispatch_task execute — create-new path", () => {
     expect(request.segments).toEqual([
       { type: "text", text: "【Ship W4】\nImplement the dispatch skill" },
     ])
-    expect(request.metadata.idempotencyKey).toEqual(expect.any(String))
+    expect(request.metadata.idempotencyKey).toMatch(/^dispatch-brief:/)
 
-    expect(mStartRun).toHaveBeenCalledWith({
-      teamId: "team_1",
-      goal: "Implement the dispatch skill",
-      adapterId: "a1",
-      conversationKey: "lark:a1:oc_new",
-      sessionId: "s_new",
-    })
+    expect(mStartRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        teamId: "team_1",
+        goal: "Implement the dispatch skill",
+        adapterId: "a1",
+        conversationKey: "lark:a1:oc_new",
+        sessionId: "s_new",
+      })
+    )
 
     expect(mAudit).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -174,6 +182,8 @@ describe("im.dispatch_task execute — create-new path", () => {
           conversationKey: "lark:a1:oc_new",
           teamId: "team_1",
           created: true,
+          brief: "queued",
+          jobId: "job1",
           runStarted: true,
         }),
       })
@@ -185,7 +195,8 @@ describe("im.dispatch_task execute — create-new path", () => {
       chatId: "oc_new",
       created: true,
       bound: { teamId: "team_1" },
-      brief: "sent",
+      brief: "queued",
+      jobId: "job1",
       run: "started",
     })
   })
@@ -211,10 +222,10 @@ describe("im.dispatch_task execute — create-new path", () => {
       expect.objectContaining({ authorizedBy: expect.objectContaining({ receiptId: "req_1" }) }),
       { signal: undefined, executionContext: { sessionId: "s", executionRunId: undefined } }
     )
-    expect(out).toMatchObject({ brief: "sent", run: "started" })
+    expect(out).toMatchObject({ brief: "queued", jobId: "job1", run: "started" })
   })
 
-  it("holds the run with a brief the outbound policy held as a draft", async () => {
+  it("holds the responder bind and team run with a brief the outbound policy held as a draft (D12-03)", async () => {
     const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined)
     mockOutboundSettings = { agentPermissions: { outboundAuthorization: "enforce" } }
     const out = await skill().execute(
@@ -222,8 +233,14 @@ describe("im.dispatch_task execute — create-new path", () => {
       { sessionId: "s" }
     )
     expect(mEnqueue).not.toHaveBeenCalled()
+    expect(mUpsert).not.toHaveBeenCalled()
     expect(mStartRun).not.toHaveBeenCalled()
-    expect(out).toMatchObject({ brief: "drafted", run: "drafted" })
+    expect(out).toMatchObject({
+      brief: "drafted",
+      draftId: "cdr_1",
+      run: "drafted",
+      pendingBind: { teamId: "team_1" },
+    })
     warn.mockRestore()
   })
 
@@ -282,14 +299,19 @@ describe("im.dispatch_task execute — existing-conversation path", () => {
     expect(mResolve).not.toHaveBeenCalled()
     expect(mBootstrap).not.toHaveBeenCalled()
 
-    expect(mUpsert).toHaveBeenCalledWith({
-      conversationKey: "lark:a2:oc_ex",
-      sessionId: "s_ex",
-      characterId: "char_1",
-    })
-    // Character binding must NOT clear/overwrite the squadDisabled veto.
-    expect(mUpsert.mock.calls[0][0]).not.toHaveProperty("squadDisabled")
-    expect(mUpsert.mock.calls[0][0]).not.toHaveProperty("squadId")
+    expect(mUpsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        conversationKey: "lark:a2:oc_ex",
+        sessionId: "s_ex",
+        characterId: "char_1",
+        characterDisabled: undefined,
+        squadId: undefined,
+        squadDisabled: true,
+        workflowId: undefined,
+        workflowDisabled: true,
+        characterTeamId: undefined,
+      })
+    )
 
     expect(mEnqueue).toHaveBeenCalledWith(
       expect.objectContaining({ adapterId: "a2", conversationKey: "lark:a2:oc_ex" }),
@@ -309,7 +331,8 @@ describe("im.dispatch_task execute — existing-conversation path", () => {
       sessionId: "s_ex",
       created: false,
       bound: { characterId: "char_1" },
-      brief: "sent",
+      brief: "queued",
+      jobId: "job1",
     })
   })
 
@@ -347,32 +370,67 @@ describe("im.dispatch_task execute — startRun / PII gates", () => {
     )
   })
 
-  it("blocks a PII-leaking brief: chat still created + bound, no enqueue, no run, partial result + audit", async () => {
+  it("D12-03: blocks a PII-leaking brief BEFORE creating any chat or mutating routing", async () => {
     mPii.mockReturnValue(false)
     const out = (await skill().execute(
       { title: "T", brief: "mail alice@corp.com", respondWithTeamId: "team_1" },
       { sessionId: "s" }
     )) as { brief?: string; run?: string; created?: boolean }
 
-    expect(mCreateChat).toHaveBeenCalled()
-    expect(mUpsert).toHaveBeenCalled()
+    expect(mCreateChat).not.toHaveBeenCalled()
+    expect(mUpsert).not.toHaveBeenCalled()
     expect(mEnqueue).not.toHaveBeenCalled()
-    // The brief doubles as the team goal — a blocked brief must not reach the
-    // model through the run either.
     expect(mStartRun).not.toHaveBeenCalled()
 
-    expect(out.created).toBe(true)
+    expect(out.created).toBe(false)
     expect(out.brief).toBe("pii_blocked")
     expect(out.run).toBe("pii_blocked")
     expect(mAudit).toHaveBeenCalledWith(
       expect.objectContaining({ kind: "adapter.error", reason: "pii_blocked" })
     )
-    expect(mAudit).toHaveBeenCalledWith(
+  })
+
+  it("D12-02 & D12-03: threads session + initiatorUserId, surfaces runId/blockers, and uses deterministic keys on retry", async () => {
+    const existingSession = {
+      id: "s_d1202",
+      platformBinding: {
+        conversationRef: { platform: "lark", adapterId: "a1", channelId: "oc_d1202" },
+      },
+    }
+    mFindSession.mockResolvedValue(existingSession)
+    mStartRun.mockResolvedValueOnce({
+      started: true,
+      runId: "squad-run-99",
+    })
+    const ctx = {
+      sessionId: "s",
+      executionRunId: "exec-d1202",
+      actingSenders: [{ remoteUserId: "ou_initiator" }],
+    }
+    const input = {
+      title: "Release Prep",
+      brief: "Prepare changelog",
+      respondWithTeamId: "team_1",
+      existingConversationKey: "lark:a1:oc_d1202",
+    }
+    const first = await skill().execute(input, ctx)
+    expect(mStartRun).toHaveBeenCalledWith(
       expect.objectContaining({
-        kind: "task.dispatched",
-        fields: expect.objectContaining({ created: true, runStarted: false }),
+        session: existingSession,
+        initiatorUserId: "ou_initiator",
       })
     )
+    expect(first).toMatchObject({ brief: "queued", run: "started", runId: "squad-run-99" })
+
+    // Re-entering with identical args + execution scope reuses the exact idempotency key,
+    // and surfaces readiness blockers when the team is not ready.
+    const blockers = [{ code: "missing_workspace", message: "No workspace bound" }]
+    mStartRun.mockResolvedValueOnce({ started: false, reason: "not_ready", blockers })
+    const second = await skill().execute(input, ctx)
+    expect(mEnqueue.mock.calls[0][0].request.metadata.idempotencyKey).toBe(
+      mEnqueue.mock.calls[1][0].request.metadata.idempotencyKey
+    )
+    expect(second).toMatchObject({ run: "not_ready", blockers })
   })
 })
 

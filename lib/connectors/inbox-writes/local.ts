@@ -557,6 +557,53 @@ async function persistDraftApprovalLocally(
     throw new DraftApprovalConflictError(draftId, afterEnqueue.status)
   }
 
+  // D12-03: Execute deferred post-approval action (e.g. `im.dispatch_task`
+  // responder bind + team run launch) ONLY once a human approves the draft.
+  if (draft.postApprovalAction?.kind === "dispatch_task") {
+    const action = draft.postApprovalAction
+    try {
+      const { ASSIGNMENT_ROUTING_MARKER_CLEAR, upsertByConversationKey } =
+        await import("@/lib/db/conversation-overrides")
+      await upsertByConversationKey({
+        conversationKey: action.conversationKey,
+        sessionId: action.sessionId,
+        ...action.overridePatch,
+        ...ASSIGNMENT_ROUTING_MARKER_CLEAR,
+      })
+      if (action.teamRun) {
+        const [{ startTeamRunFromIM }, { getDb }] = await Promise.all([
+          import("@/lib/connectors/team-dispatch"),
+          import("@/lib/db/schema"),
+        ])
+        const session = await getDb()
+          .sessions.get(action.sessionId)
+          .catch(() => undefined)
+        await startTeamRunFromIM({
+          teamId: action.teamRun.teamId,
+          goal: action.teamRun.goal,
+          adapterId: action.adapterId,
+          conversationKey: action.conversationKey,
+          sessionId: action.sessionId,
+          ...(session ? { session } : {}),
+          ...(action.teamRun.initiatorUserId
+            ? { initiatorUserId: action.teamRun.initiatorUserId }
+            : {}),
+        })
+      }
+    } catch (err) {
+      const { appendAudit } = await import("@/lib/connectors/audit")
+      await appendAudit({
+        adapterId: action.adapterId,
+        kind: "adapter.error",
+        at: Date.now(),
+        conversationKey: action.conversationKey,
+        reason: "draft_post_approval_action_failed",
+        message: err instanceof Error ? err.message : String(err),
+        fields: { draftId, actionKind: action.kind },
+      }).catch(() => undefined)
+    }
+  }
+
   return { draftId, jobId: job.id, deliveryStatus: job.status, alreadyApproved: false }
 }
 

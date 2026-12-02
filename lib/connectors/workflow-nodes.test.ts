@@ -364,3 +364,61 @@ describe("where workflow connector nodes deliver (F01)", () => {
     })
   })
 })
+
+describe("action.connector.waitReply cancellation (L01)", () => {
+  it("rejects immediately if already aborted and ignores replies arriving after cancellation", async () => {
+    const { getBus, __resetBusForTesting } = await import("@/lib/connectors/bus")
+    __resetBusForTesting()
+    const executor = getExecutor("action.connector.waitReply" as never, 1)!
+
+    const preAborted = new AbortController()
+    preAborted.abort("cancelled_before_wait")
+    await expect(
+      executor.execute({
+        params: { conversationKey: "telegram:tg:c1", timeoutMs: 5_000 },
+        runId: "run-l01-pre",
+        stepId: "wait-1",
+        workflowId: "wf-l01",
+        signal: preAborted.signal,
+      } as never)
+    ).rejects.toThrow(/cancelled_before_wait/)
+
+    const listeners: Array<(event: unknown) => void> = []
+    const dispose = jest.fn(() => {
+      listeners.length = 0
+    })
+    const spy = jest.spyOn(getBus(), "subscribeInbound").mockImplementation((cb) => {
+      listeners.push(cb as (event: unknown) => void)
+      return dispose
+    })
+    try {
+      const controller = new AbortController()
+      const waitPromise = executor.execute({
+        params: { conversationKey: "telegram:tg:c1", timeoutMs: 5_000 },
+        runId: "run-l01-mid",
+        stepId: "wait-2",
+        workflowId: "wf-l01",
+        signal: controller.signal,
+      } as never)
+
+      // Allow dynamic `import("@/lib/connectors/bus")` inside executor to settle.
+      await new Promise((r) => setTimeout(r, 10))
+      expect(listeners).toHaveLength(1)
+      controller.abort("run_cancelled")
+
+      // Even if a matching message arrives immediately after abort, waitReply rejects.
+      for (const listener of [...listeners]) {
+        listener({
+          conversationKey: "telegram:tg:c1",
+          messageId: "m-late",
+          sender: { id: "u1", remoteUserId: "u1" },
+          plainText: "late reply",
+        })
+      }
+      await expect(waitPromise).rejects.toThrow(/run_cancelled/)
+      expect(dispose).toHaveBeenCalledTimes(1)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+})

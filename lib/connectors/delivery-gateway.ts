@@ -107,7 +107,11 @@ type AutomatedSource = Exclude<OutboundJobSource, HumanSource>
 type GovernedBase = Omit<
   EnqueueInput,
   "source" | "authorizedBy" | "authorizationProvenance" | "receipt"
-> & { personalContext: PersonalSinkContext }
+> & {
+  personalContext: PersonalSinkContext
+  /** Optional deferred action stored on the draft if outbound policy holds this delivery. */
+  draftPostApprovalAction?: ConnectorDraftRow["postApprovalAction"]
+}
 
 /**
  * One governed delivery. A person's own send (`manual`, `draft-approved`)
@@ -332,7 +336,12 @@ async function toPersisted(
   decision: Extract<DeliveryDecision, { action: "send" }>,
   plannedAt: number
 ): Promise<EnqueueInput> {
-  const { authorization: _authorization, personalContext: _personalContext, ...rest } = input
+  const {
+    authorization: _authorization,
+    personalContext: _personalContext,
+    draftPostApprovalAction: _draftPostApprovalAction,
+    ...rest
+  } = input
   return {
     ...rest,
     personalSourceContext: structuredClone(input.personalContext),
@@ -997,6 +1006,9 @@ export class ConnectorDeliveryGateway {
           ...input.request,
           conversationRef: { ...input.request.conversationRef, adapterId: input.adapterId },
         },
+        ...(input.draftPostApprovalAction
+          ? { postApprovalAction: input.draftPostApprovalAction }
+          : {}),
       })
       results[index] = { kind: "drafted", draft }
       await this.auditWithheld(input, "outbound.drafted", decision.receipt, { draftId: draft.id })

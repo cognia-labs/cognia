@@ -16,7 +16,9 @@
 import * as personalSinkHost from "@/lib/execution/personal-sink"
 import { z } from "zod"
 
+import type { ChatSession } from "@cognia/agent-config-types"
 import type { ConversationReference } from "@/types/connectors/event"
+import type { ConnectorDraftPostApprovalAction } from "@/lib/db/connector-types"
 import { registerBuiltInSkill } from "../registry"
 import type { BuiltInSkill, BuiltInSkillContext } from "../types"
 import { resolveBuiltInSkillRunScope } from "../context"
@@ -28,6 +30,37 @@ import {
   skillDeliveryAuthorization,
   withScopeCapture,
 } from "./_helpers"
+
+function stableDispatchDigest(value: string): string {
+  let hash = 0x811c9dc5
+  for (let i = 0; i < value.length; i++) {
+    hash ^= value.charCodeAt(i)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  return (hash >>> 0).toString(36)
+}
+
+function dispatchOperationSeed(args: z.infer<typeof schema>, ctx: BuiltInSkillContext): string {
+  const auth = ctx.outboundAuthorization
+  const scopeKey =
+    (auth?.kind === "tool-call" ? auth.toolUseId : undefined) ?? ctx.executionRunId ?? ctx.sessionId
+  const digest = stableDispatchDigest(
+    JSON.stringify([
+      args.title,
+      args.brief,
+      args.existingConversationKey ?? "",
+      args.respondWithTeamId ?? "",
+      args.respondWithCharacterId ?? "",
+      [...(args.memberIds ?? [])].sort(),
+    ])
+  )
+  return `${scopeKey}:${digest}`
+}
+
+function initiatorUserIdOf(ctx: BuiltInSkillContext): string | undefined {
+  if (!Array.isArray(ctx.actingSenders) || ctx.actingSenders.length !== 1) return undefined
+  return ctx.actingSenders[0]?.remoteUserId || undefined
+}
 
 const schema = z
   .object({
@@ -83,6 +116,7 @@ const schema = z
 interface ResolvedTarget {
   conversationKey: string
   sessionId: string
+  session?: ChatSession
   adapterId: string
   conversationRef: ConversationReference
   chatId?: string
@@ -96,7 +130,8 @@ interface ResolvedTarget {
  */
 async function resolveTarget(
   args: z.infer<typeof schema>,
-  ctx: BuiltInSkillContext
+  ctx: BuiltInSkillContext,
+  chatIdempotencyKey: string
 ): Promise<ResolvedTarget> {
   if (args.existingConversationKey) {
     const { parseConversationKey } = await import("@/types/connectors/event")
@@ -111,6 +146,7 @@ async function resolveTarget(
     return {
       conversationKey: args.existingConversationKey,
       sessionId: session.id,
+      session,
       adapterId: parsed.adapterId,
       conversationRef: session.platformBinding?.conversationRef ?? {
         platform: parsed.platform,
@@ -127,7 +163,7 @@ async function resolveTarget(
     createChat({
       name: args.title,
       memberIds: args.memberIds ?? [],
-      idempotencyKey: crypto.randomUUID(),
+      idempotencyKey: chatIdempotencyKey,
     })
   )
   const { bootstrapConversation } = await import("@/lib/connectors/conversation-bootstrap")
@@ -138,9 +174,18 @@ async function resolveTarget(
     name: args.title,
     source: "im.dispatch_task",
   })
+  const session = await (async () => {
+    try {
+      const { getDb } = await import("@/lib/db/schema")
+      return await getDb().sessions.get(bootstrap.sessionId)
+    } catch {
+      return undefined
+    }
+  })()
   return {
     conversationKey: bootstrap.conversationKey,
     sessionId: bootstrap.sessionId,
+    ...(session ? { session } : {}),
     adapterId: resolved.adapterId,
     conversationRef: {
       platform: resolved.platform,
@@ -172,84 +217,128 @@ const skill: BuiltInSkill<typeof schema> = {
   mcpToolName: "im_dispatch_task",
   inputSchema: schema,
   execute: async (args, ctx) => {
-    const target = await resolveTarget(args, ctx)
-
-    // Bind the responder on the conversation's override row. Only the provided
-    // axis is written: binding a Squad also CLEARS `squadDisabled` (an
-    // explicit "no Squad" veto must not shadow a deliberate dispatch); binding
-    // a character leaves `squadDisabled` untouched.
-    const { upsertByConversationKey } = await import("@/lib/db/conversation-overrides")
-    await upsertByConversationKey({
-      conversationKey: target.conversationKey,
-      sessionId: target.sessionId,
-      ...(args.respondWithTeamId
-        ? { squadId: args.respondWithTeamId, squadDisabled: undefined }
-        : { characterId: args.respondWithCharacterId }),
-    })
-
-    // PII-gate the composed dispatch message before it leaves the device.
+    // D12-03: Check the composed brief against the PII gate BEFORE creating any
+    // group chat or mutating conversation routing.
     const messageText = `【${args.title}】\n${args.brief}`
     const { hasNoLeakingPiiDeep } = await import("@cognia/redact")
-    // `drafted`: the outbound policy (ADR-0239) held it for a person to approve.
-    let brief: "sent" | "drafted" | "pii_blocked"
     if (!hasNoLeakingPiiDeep(messageText)) {
-      // The chat WAS created/bound — report the partial outcome instead of
-      // failing the whole call (mirrors im.create_chat's firstMessage path).
       const { appendAudit } = await import("@/lib/connectors/audit")
+      const adapterId = args.adapterId ?? "unknown"
       await appendAudit({
-        adapterId: target.adapterId,
+        adapterId,
         kind: "adapter.error",
         at: Date.now(),
-        conversationKey: target.conversationKey,
+        ...(args.existingConversationKey ? { conversationKey: args.existingConversationKey } : {}),
         reason: "pii_blocked",
-        message: "im.dispatch_task brief rejected by PII gate",
+        message:
+          "im.dispatch_task brief rejected by PII gate before chat creation or routing change",
       })
-      brief = "pii_blocked"
-    } else {
-      const { enqueueAuthorized } = await import("@/lib/connectors/delivery-gateway")
-      const { newIdempotencyKey } = await import("@/types/connectors/outbound")
-      const runScope = resolveBuiltInSkillRunScope(ctx)
-      const delivered = await enqueueAuthorized(
-        {
-          personalContext: personalSinkHost.personalSinkContextForRun(
-            {
-              sessionId: resolveBuiltInSkillRunScope(ctx).sessionId,
-              executionRunId: resolveBuiltInSkillRunScope(ctx).runId,
-            },
-            "skill run unavailable"
-          ),
-          adapterId: target.adapterId,
-          conversationKey: target.conversationKey,
-          request: {
-            conversationRef: target.conversationRef,
-            segments: [{ type: "text", text: messageText }],
-            metadata: { idempotencyKey: newIdempotencyKey() },
-          },
-          source: "skill",
-          authorization: skillDeliveryAuthorization(ctx, "im.dispatch_task", {
-            createdConversation: target.created,
-          }),
-        },
-        {
-          signal: ctx.signal,
-          executionContext: { sessionId: runScope.sessionId, executionRunId: runScope.runId },
-        }
-      )
-      brief = delivered.kind === "drafted" ? "drafted" : "sent"
+      return {
+        ...(args.existingConversationKey ? { conversationKey: args.existingConversationKey } : {}),
+        created: false,
+        brief: "pii_blocked" as const,
+        ...(args.respondWithTeamId && args.startRun !== false
+          ? { run: "pii_blocked" as const }
+          : {}),
+      }
     }
 
-    // Auto-run: teams only (a bound character responds to the NEXT inbound in
-    // the chat — there is nothing to "start"). A PII-blocked brief also blocks
-    // the run: the brief doubles as the team's goal and would reach the model.
+    const opSeed = dispatchOperationSeed(args, ctx)
+    const chatIdempotencyKey = `dispatch-chat:${opSeed}`
+    const briefIdempotencyKey = `dispatch-brief:${opSeed}`
+    const initiatorUserId = initiatorUserIdOf(ctx)
+    const target = await resolveTarget(args, ctx, chatIdempotencyKey)
+
+    // A05: Binding a responder clears competing higher-priority routes and
+    // explicit disable sentinels so the requested responder actually takes effect.
+    const overridePatch: ConnectorDraftPostApprovalAction["overridePatch"] = args.respondWithTeamId
+      ? {
+          squadId: args.respondWithTeamId,
+          squadDisabled: undefined,
+          workflowId: undefined,
+          workflowDisabled: true,
+          characterTeamId: undefined,
+        }
+      : {
+          characterId: args.respondWithCharacterId,
+          characterDisabled: undefined,
+          squadId: undefined,
+          squadDisabled: true,
+          workflowId: undefined,
+          workflowDisabled: true,
+          characterTeamId: undefined,
+        }
+
+    const postApprovalAction: ConnectorDraftPostApprovalAction = {
+      kind: "dispatch_task",
+      conversationKey: target.conversationKey,
+      sessionId: target.sessionId,
+      adapterId: target.adapterId,
+      overridePatch,
+      ...(args.respondWithTeamId && args.startRun !== false
+        ? {
+            teamRun: {
+              teamId: args.respondWithTeamId,
+              goal: args.brief,
+              ...(initiatorUserId ? { initiatorUserId } : {}),
+            },
+          }
+        : {}),
+    }
+
+    // D12-03: Enqueue/plan the brief BEFORE mutating responder routing. If
+    // outbound policy holds the brief as a draft, defer both the responder
+    // override and the team run until a human approves that draft.
+    const { enqueueAuthorized } = await import("@/lib/connectors/delivery-gateway")
+    const runScope = resolveBuiltInSkillRunScope(ctx)
+    const delivered = await enqueueAuthorized(
+      {
+        personalContext: personalSinkHost.personalSinkContextForRun(
+          {
+            sessionId: runScope.sessionId,
+            executionRunId: runScope.runId,
+          },
+          "skill run unavailable"
+        ),
+        adapterId: target.adapterId,
+        conversationKey: target.conversationKey,
+        request: {
+          conversationRef: target.conversationRef,
+          segments: [{ type: "text", text: messageText }],
+          metadata: { idempotencyKey: briefIdempotencyKey },
+        },
+        source: "skill",
+        authorization: skillDeliveryAuthorization(ctx, "im.dispatch_task", {
+          createdConversation: target.created,
+        }),
+        draftPostApprovalAction: postApprovalAction,
+      },
+      {
+        signal: ctx.signal,
+        executionContext: { sessionId: runScope.sessionId, executionRunId: runScope.runId },
+      }
+    )
+
+    const brief: "queued" | "drafted" = delivered.kind === "drafted" ? "drafted" : "queued"
+    const jobId = delivered.kind === "queued" ? delivered.job.id : undefined
+    const draftId = delivered.kind === "drafted" ? delivered.draft.id : undefined
+
     let run: string | undefined
-    if (args.respondWithTeamId && args.startRun !== false) {
-      if (brief === "pii_blocked") {
-        run = "pii_blocked"
-      } else if (brief === "drafted") {
-        // A held brief holds the run: the team would post into the chat
-        // before a person approved anything going there.
-        run = "drafted"
-      } else {
+    let runId: string | undefined
+    let blockers: import("@/lib/squads/squad-readiness").SquadReadinessBlocker[] | undefined
+    if (brief === "queued") {
+      const { ASSIGNMENT_ROUTING_MARKER_CLEAR, upsertByConversationKey } =
+        await import("@/lib/db/conversation-overrides")
+      await upsertByConversationKey({
+        conversationKey: target.conversationKey,
+        sessionId: target.sessionId,
+        ...overridePatch,
+        ...ASSIGNMENT_ROUTING_MARKER_CLEAR,
+      })
+
+      // Auto-run: teams only (a bound character responds to the NEXT inbound in
+      // the chat — there is nothing to "start").
+      if (args.respondWithTeamId && args.startRun !== false) {
         const { startTeamRunFromIM } = await import("@/lib/connectors/team-dispatch")
         const res = await startTeamRunFromIM({
           teamId: args.respondWithTeamId,
@@ -257,9 +346,16 @@ const skill: BuiltInSkill<typeof schema> = {
           adapterId: target.adapterId,
           conversationKey: target.conversationKey,
           sessionId: target.sessionId,
+          ...(target.session ? { session: target.session } : {}),
+          ...(initiatorUserId ? { initiatorUserId } : {}),
         })
         run = res.started ? "started" : (res.reason ?? "dispatch_error")
+        if (res.runId) runId = res.runId
+        if (res.blockers?.length) blockers = res.blockers
       }
+    } else if (args.respondWithTeamId && args.startRun !== false) {
+      // Held as draft: responder binding + team launch execute on draft approval.
+      run = "drafted"
     }
 
     const { appendAudit } = await import("@/lib/connectors/audit")
@@ -273,7 +369,11 @@ const skill: BuiltInSkill<typeof schema> = {
         ...(args.respondWithTeamId ? { teamId: args.respondWithTeamId } : {}),
         ...(args.respondWithCharacterId ? { characterId: args.respondWithCharacterId } : {}),
         created: target.created,
+        brief,
+        ...(jobId ? { jobId } : {}),
+        ...(draftId ? { draftId } : {}),
         ...(run !== undefined ? { runStarted: run === "started" } : {}),
+        ...(runId ? { runId } : {}),
       },
     })
 
@@ -282,11 +382,23 @@ const skill: BuiltInSkill<typeof schema> = {
       sessionId: target.sessionId,
       ...(target.chatId ? { chatId: target.chatId } : {}),
       created: target.created,
-      bound: args.respondWithTeamId
-        ? { teamId: args.respondWithTeamId }
-        : { characterId: args.respondWithCharacterId },
+      ...(brief === "queued"
+        ? {
+            bound: args.respondWithTeamId
+              ? { teamId: args.respondWithTeamId }
+              : { characterId: args.respondWithCharacterId },
+          }
+        : {
+            pendingBind: args.respondWithTeamId
+              ? { teamId: args.respondWithTeamId }
+              : { characterId: args.respondWithCharacterId },
+          }),
       brief,
+      ...(jobId ? { jobId } : {}),
+      ...(draftId ? { draftId } : {}),
       ...(run !== undefined ? { run } : {}),
+      ...(runId ? { runId } : {}),
+      ...(blockers?.length ? { blockers } : {}),
       ...(target.invalidMemberIds?.length ? { invalidMemberIds: target.invalidMemberIds } : {}),
     }
   },

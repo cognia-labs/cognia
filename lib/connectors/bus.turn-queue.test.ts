@@ -914,4 +914,39 @@ describe("ConnectorBus turn queue — automated room turns (ADR-0177 batch 5)", 
       ])
     }
   )
+
+  it("W07: sends one coalesced task-level rejection notice when the per-conversation queue overflows", async () => {
+    const adapterId = await seedAdapter()
+    const bus = getBus()
+    const key = `telegram:${adapterId}:chatA`
+    const gate = deferred()
+    bus.routeHandler = async () => {
+      await gate.promise
+    }
+    const internal = bus as unknown as {
+      turnQueues: Map<string, { tail: Promise<void>; depth: number }>
+    }
+    internal.turnQueues.set(key, { tail: gate.promise, depth: 100 })
+
+    await bus.dispatchInboundFull(privateEvent(adapterId, "overflow-1"))
+    await bus.dispatchInboundFull(privateEvent(adapterId, "overflow-2"))
+
+    await waitFor(async () => {
+      const notices = (await getDb().outboundQueue.toArray()).filter((j) =>
+        j.idempotencyKey.startsWith(`turn-overflow:${adapterId}:${key}:`)
+      )
+      expect(notices).toHaveLength(1)
+    })
+    const jobs = await getDb().connectorInboundJobs.toArray()
+    expect(jobs.find((j) => j.sourceMessageId === "overflow-1")).toMatchObject({
+      status: "history_only",
+      recoveryReason: "pending_limit_exceeded",
+    })
+    expect(jobs.find((j) => j.sourceMessageId === "overflow-2")).toMatchObject({
+      status: "history_only",
+      recoveryReason: "pending_limit_exceeded",
+    })
+
+    gate.resolve()
+  })
 })

@@ -241,4 +241,53 @@ describe("delegation handoff", () => {
     )
     expect(degraded).toHaveLength(1)
   })
+
+  it("D12-04: rejects approve/deny against human_handoff, admits bound assignee on resume, and emits resume/stop actions", async () => {
+    const { executeRunControlCommand } = await import("./run-control")
+    const { installExecutionRunControlHandlers } = await import("./control-handlers")
+    const installed = installExecutionRunControlHandlers()
+    try {
+      const { runId } = await acceptDelegation({
+        delegationId: "d-d1204",
+        title: "Customer escalation",
+        initiator: { remoteUserId: "ou_owner" },
+      })
+      await bind(runId)
+      const { interruptId } = await handOffDelegationToHuman({
+        runId,
+        assignee: { kind: "human", id: "ou_bob", label: "Bob" },
+        actor: { remoteUserId: "ou_owner" },
+      })
+      const parked = await getDb().executionRuns.get(runId)
+      // Reducer must offer resume/stop, NEVER approve/deny, for human_handoff.
+      expect(parked?.latestSnapshot?.allowedActions).toEqual(["resume", "stop", "open_details"])
+
+      // Generic approve/deny must NOT consume human_handoff or clear assignment silently.
+      const denied = await executeRunControlCommand({
+        runId,
+        action: "approve",
+        interruptId: interruptId!,
+        expectedRevision: parked!.currentRevision,
+        idempotencyKey: "d1204-bad-approve",
+        actor: { remoteUserId: "ou_owner" },
+      })
+      expect(denied).toMatchObject({ accepted: false, reason: "unsupported_for_kind" })
+      expect((await getDb().executionRunInterrupts.get(interruptId!))?.status).toBe("pending")
+
+      // The bound human assignee (`ou_bob`, NOT the original initiator) is authorized to resume/hand back.
+      const latestRev = (await getDb().executionRuns.get(runId))!.currentRevision
+      const handedBack = await executeRunControlCommand({
+        runId,
+        action: "resume",
+        interruptId: interruptId!,
+        expectedRevision: latestRev,
+        idempotencyKey: "d1204-bob-resume",
+        actor: { remoteUserId: "ou_bob" },
+      })
+      expect(handedBack.accepted).toBe(true)
+      expect((await getDb().executionRunInterrupts.get(interruptId!))?.status).toBe("approved")
+    } finally {
+      installed.dispose()
+    }
+  })
 })

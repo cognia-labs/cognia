@@ -496,10 +496,10 @@ describe("startConnectorGoalDriver — IM tool approvals", () => {
     const imResponder = jest.fn(async () => ({ decision: "allow" as const }))
     const makeResponder = jest.fn(() => imResponder)
     const readOverride = jest.fn(async () => ({ approvalMode: "prompt" }) as never)
-    const signal = new AbortController().signal
+    const ac = new AbortController()
     const unattended = jest.fn()
 
-    const input = startCapturing({ makeResponder, readOverride, signal })
+    const input = startCapturing({ makeResponder, readOverride, signal: ac.signal })
     const decision = await input.onPermissionRequest!(request, unattended)
 
     expect(readOverride).toHaveBeenCalledWith("ck")
@@ -511,10 +511,15 @@ describe("startConnectorGoalDriver — IM tool approvals", () => {
       deliveryTarget,
       initiatorUserId: "u-1",
       approvalMode: "prompt",
-      signal,
+      signal: expect.any(AbortSignal),
       // A card nobody answers falls back to the runner's unattended denial.
       onUnanswered: unattended,
     })
+    const forwardedSignal = (makeResponder.mock.calls[0] as unknown as [{ signal: AbortSignal }])[0]
+      .signal
+    expect(forwardedSignal.aborted).toBe(false)
+    ac.abort()
+    expect(forwardedSignal.aborted).toBe(true)
     expect(imResponder).toHaveBeenCalledWith(request)
     expect(decision).toEqual({ decision: "allow" })
     // The human decided; the unattended fallback was not consulted.
@@ -568,6 +573,79 @@ describe("startConnectorGoalDriver — IM tool approvals", () => {
     const ctx = (makeResponder.mock.calls[0] as unknown[])[0] as Record<string, unknown>
     expect(ctx).not.toHaveProperty("initiatorUserId")
     expect(ctx).not.toHaveProperty("deliveryTarget")
+  })
+
+  it("L02: does not post a late terminal line when the runner exits stale", async () => {
+    const enqueue = jest.fn(async () => ({ id: "j1" }))
+    const run = jest.fn(async () => ({
+      status: "stopped" as const,
+      turns: 1,
+      stale: true,
+      error: "generation mismatch",
+    }))
+    startConnectorGoalDriver(driverArgs(), { run: run as never, enqueue: enqueue as never })
+    await new Promise((r) => setTimeout(r, 20))
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  it("L03: still starts the driver if the /goal ack reply fails to enqueue", async () => {
+    const startDriver = jest.fn()
+    const reply = jest.fn(async () => {
+      throw new Error("outbound queue full")
+    })
+    await handleGoalCommand({
+      event: fakeEvent(),
+      arg: "ship release",
+      ensureSession: async () => ({ id: "s1" }) as never,
+      reply,
+      deps: {
+        dispatch: async () => ({ system: "Goal started" }),
+        getOpenGoal: async () =>
+          ({ id: "g-ack-fail", status: "active", generationId: "gen-1" }) as never,
+        startDriver,
+        appSettings: null,
+      },
+    })
+    expect(startDriver).toHaveBeenCalledWith(
+      expect.objectContaining({ goalId: "g-ack-fail", goalGenerationId: "gen-1" })
+    )
+  })
+
+  it("L03: hands off cleanly to a new driver when pause→resume fires while the old driver is exiting", async () => {
+    let releaseFirst!: () => void
+    const firstFinished = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    const runCalls: number[] = []
+    let firstSignal: AbortSignal | undefined
+    const firstRun = jest.fn(async (input: RunGoalLoopInput) => {
+      runCalls.push(1)
+      firstSignal = input.signal
+      await firstFinished
+      return { status: "paused" as const, turns: 1, stale: true }
+    })
+    const secondRun = jest.fn(async () => {
+      runCalls.push(2)
+      return { status: "completed" as const, turns: 1 }
+    })
+
+    startConnectorGoalDriver(driverArgs({ goalId: "g-handoff", goalGenerationId: "gen-1" }), {
+      run: firstRun as never,
+      enqueue: jest.fn(async () => ({ id: "j1" })) as never,
+    })
+    await new Promise((r) => setTimeout(r, 10))
+    expect(runCalls).toEqual([1])
+
+    // Immediate resume with bumped generation while first driver is still winding down.
+    startConnectorGoalDriver(driverArgs({ goalId: "g-handoff", goalGenerationId: "gen-3" }), {
+      run: secondRun as never,
+      enqueue: jest.fn(async () => ({ id: "j2" })) as never,
+    })
+    expect(firstSignal?.aborted).toBe(true)
+
+    releaseFirst()
+    await new Promise((r) => setTimeout(r, 30))
+    expect(runCalls).toEqual([1, 2])
   })
 })
 

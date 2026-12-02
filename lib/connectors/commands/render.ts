@@ -445,10 +445,19 @@ export function confirmCrossChannelResumed(
   title: string,
   idPrefix: string,
   originLabel: string,
-  continuityState?: string
+  continuityState?: string,
+  continuityWarning?: string
 ): string {
   const stateSuffix = continuityState ? ` · ${continuityState}` : ""
-  return `已在本私聊续接跨渠道会话 / Resumed cross-channel session here: [${originLabel}] ${title} (${idPrefix})${stateSuffix}`
+  const base = `已在本私聊续接跨渠道会话 / Resumed cross-channel session here: [${originLabel}] ${title} (${idPrefix})${stateSuffix}`
+  return continuityWarning ? `${base}\n⚠️ ${continuityWarning}` : base
+}
+
+export function renderResumeSnapshotExpired(query: string): string {
+  return (
+    `会话列表编号 ${query} 已过期，请先重新发送 /sessions all 获取最新编号，或直接使用会话 ID 前缀 / ` +
+    `Session list index ${query} has expired — run /sessions all again or pass a session ID prefix.`
+  )
 }
 
 export function renderResumeNotFound(query: string): string {

@@ -180,4 +180,60 @@ describe("/delegate", () => {
     })
     expect(accept).toHaveBeenCalledWith(expect.not.objectContaining({ session: expect.anything() }))
   })
+
+  it("D12-01: binds to explicit run:<id> or quoted replyTo and disambiguates multiple active runs", async () => {
+    const runA = run({ id: "execution:agent-turn:r-a", title: "Task A" })
+    const runB = run({ id: "execution:agent-turn:r-b", title: "Task B" })
+    const runs = new Map([
+      [runA.id, runA],
+      [runB.id, runB],
+    ])
+    const promote = jest.fn(async () => ({
+      runId: "execution:delegation:execution:agent-turn:r-b",
+      created: true,
+      adopted: true,
+    }))
+    const reply = jest.fn(async () => undefined)
+    const baseDeps = {
+      listBindings: async () => [
+        { runId: runA.id, platformMessageId: "om_card_a" },
+        { runId: runB.id, platformMessageId: "om_card_b" },
+      ],
+      getRun: async (id: string) => runs.get(id),
+      promote: promote as never,
+      loadSession: async () => undefined,
+    }
+
+    // 1. Ambiguous without target -> asks user to disambiguate, promotes nothing.
+    await handleDelegateCommand({ event: event(), arg: "", reply, deps: baseDeps })
+    expect(promote).not.toHaveBeenCalled()
+    expect(reply).toHaveBeenLastCalledWith(
+      expect.stringContaining("/delegate run:"),
+      "unknown",
+      expect.objectContaining({ reason: "ambiguous_candidate" })
+    )
+
+    // 2. Quoted card replyTo picks the exact matching run.
+    await handleDelegateCommand({
+      event: { ...event(), replyTo: { messageId: "om_card_b", snippet: "" } },
+      arg: "Pinned title",
+      reply,
+      deps: baseDeps,
+    })
+    expect(promote).toHaveBeenCalledWith(
+      expect.objectContaining({ candidateRunId: runB.id, title: "Pinned title" })
+    )
+
+    // 3. Explicit `run:<id>` prefix picks runA and strips the token from title.
+    promote.mockClear()
+    await handleDelegateCommand({
+      event: event(),
+      arg: `run:${runA.id} Custom A`,
+      reply,
+      deps: baseDeps,
+    })
+    expect(promote).toHaveBeenCalledWith(
+      expect.objectContaining({ candidateRunId: runA.id, title: "Custom A" })
+    )
+  })
 })

@@ -98,6 +98,19 @@ export async function startTeamRunFromIM(
   const teamId = input.teamId?.trim()
   if (!teamId) return { started: false, reason: "no_team_id" }
 
+  // D12-02: Recover the bound ChatSession from `sessionId` when the caller did
+  // not thread the full row, so IM progress cards, run bindings, and plan
+  // approval delegates always have a delivery target and session context.
+  let session = input.session
+  if (!session && input.sessionId) {
+    try {
+      const { getDb } = await import("@/lib/db/schema")
+      session = await getDb().sessions.get(input.sessionId)
+    } catch {
+      session = undefined
+    }
+  }
+
   const triggeredFrom: WorkflowTriggeredFrom = {
     source: "im",
     adapterId: input.adapterId,
@@ -116,26 +129,26 @@ export async function startTeamRunFromIM(
   // person in it and a working approval channel. Supplying the delegate is the
   // proof of that channel; without a delivery target there is genuinely no
   // surface to ask on, so the old fail-fast behaviour stands.
-  const deliveryTarget = input.session?.platformBinding?.deliveryTarget
-  const conversationRef = deliveryTarget?.conversationRef
-  const planApprovalDelegate =
-    deliveryTarget && conversationRef
-      ? async (request: SquadPlanApprovalRequest) => {
-          const { makeImPlanApprovalDelegate } = await import("@/lib/connectors/hitl/plan-approval")
-          return makeImPlanApprovalDelegate({
-            runId,
-            teamId,
-            ...(input.sessionId ? { sessionId: input.sessionId } : {}),
-            objective: input.goal.trim() || teamId,
-            adapterId: input.adapterId,
-            conversationKey: input.conversationKey,
-            conversationRef,
-            deliveryTarget,
-            ...(input.initiatorUserId ? { initiatorUserId: input.initiatorUserId } : {}),
-            ...(input.operatorOnlyPlanApproval ? { operatorOnly: true } : {}),
-          })(request)
-        }
-      : undefined
+  const deliveryTarget = session?.platformBinding?.deliveryTarget
+  const conversationRef =
+    deliveryTarget?.conversationRef ?? session?.platformBinding?.conversationRef
+  const planApprovalDelegate = conversationRef
+    ? async (request: SquadPlanApprovalRequest) => {
+        const { makeImPlanApprovalDelegate } = await import("@/lib/connectors/hitl/plan-approval")
+        return makeImPlanApprovalDelegate({
+          runId,
+          teamId,
+          ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+          objective: input.goal.trim() || teamId,
+          adapterId: input.adapterId,
+          conversationKey: input.conversationKey,
+          conversationRef,
+          ...(deliveryTarget ? { deliveryTarget } : {}),
+          ...(input.initiatorUserId ? { initiatorUserId: input.initiatorUserId } : {}),
+          ...(input.operatorOnlyPlanApproval ? { operatorOnly: true } : {}),
+        })(request)
+      }
+    : undefined
 
   // An IM surface binds the run to its conversation: the presentation runner
   // keys off a connector binding, chat does not.
@@ -147,7 +160,7 @@ export async function startTeamRunFromIM(
       surface: {
         kind: "im",
         triggeredFrom,
-        ...(input.session ? { session: input.session } : {}),
+        ...(session ? { session } : {}),
         ...(input.characterId ? { characterId: input.characterId } : {}),
         ...(input.permissionCeiling ? { permissionCeiling: input.permissionCeiling } : {}),
         ...(input.requirePlanApprovalFloor ? { requirePlanApprovalFloor: true } : {}),

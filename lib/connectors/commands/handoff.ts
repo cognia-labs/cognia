@@ -19,6 +19,11 @@
 import type { NormalizedInboundEvent } from "@/types/connectors/event"
 import type { ExecutionRun } from "@/types/execution/run"
 
+export interface ResolvedHandoffAssignee {
+  id: string
+  label: string
+}
+
 export interface HandoffCommandDeps {
   listBindings?: (conversationKey: string) => Promise<Array<{ runId: string; adapterId: string }>>
   getRun?: (runId: string) => Promise<ExecutionRun | undefined>
@@ -27,6 +32,13 @@ export interface HandoffCommandDeps {
   ) => Promise<Array<{ id: string; type: string; createdAt: number }>>
   handOff?: typeof import("@/lib/execution/delegation-handoff").handOffDelegationToHuman
   execute?: typeof import("@/lib/execution/run-control").executeRunControlCommand
+  resolveAssignee?: (
+    query: string,
+    event: NormalizedInboundEvent
+  ) => Promise<
+    | { ok: true; assignee: ResolvedHandoffAssignee }
+    | { ok: false; reason: "not_found" | "ambiguous"; candidates?: ResolvedHandoffAssignee[] }
+  >
   operatorIds?: readonly string[]
 }
 
@@ -137,9 +149,43 @@ export async function handleHandoffCommand(input: HandoffCommandInput): Promise<
     return
   }
 
-  // No argument means "I am taking this" — the common case in a direct chat,
-  // and the only reading that needs no name resolution at all.
-  const label = arg || input.event.sender.displayName || input.event.sender.remoteUserId
+  // D12-04: Bind the assignee to a verified platform user identity.
+  // Empty arg means self-handoff (sender is already verified on the event);
+  // naming another person must resolve to an unambiguous verified identity
+  // (from mentions, persisted platformIdentities, or adapter contact lookup)
+  // rather than storing arbitrary unverified free text.
+  let resolvedAssignee: ResolvedHandoffAssignee
+  if (!arg) {
+    const selfId = input.event.sender.remoteUserId
+    if (!selfId) {
+      await input.reply(
+        "无法识别当前用户身份，无法接管 / Cannot identify your user account for handoff",
+        "denied",
+        { reason: "assignee_not_resolved" }
+      )
+      return
+    }
+    resolvedAssignee = {
+      id: selfId,
+      label: input.event.sender.displayName || selfId,
+    }
+  } else {
+    const resolveAssignee = deps.resolveAssignee ?? defaultResolveHandoffAssignee
+    const resolution = await resolveAssignee(arg, input.event)
+    if (!resolution.ok) {
+      const msg =
+        resolution.reason === "ambiguous"
+          ? `匹配到多位用户，请 @提及或使用准确用户 ID / Multiple contacts matched "${arg}" — @mention the person or pass an exact user ID`
+          : `无法识别接手人「${arg}」，请 @提及对方或使用已绑定用户 ID / Could not resolve assignee "${arg}" — @mention the person or pass a bound user ID`
+      await input.reply(msg, "denied", {
+        reason: resolution.reason === "ambiguous" ? "ambiguous_assignee" : "assignee_not_resolved",
+      })
+      return
+    }
+    resolvedAssignee = resolution.assignee
+  }
+
+  const label = resolvedAssignee.label
   const handOff =
     deps.handOff ??
     (async (
@@ -151,8 +197,8 @@ export async function handleHandoffCommand(input: HandoffCommandInput): Promise<
     runId: run.id,
     assignee: {
       kind: "human",
-      ...(input.event.sender.remoteUserId && !arg ? { id: input.event.sender.remoteUserId } : {}),
-      ...(label ? { label } : {}),
+      id: resolvedAssignee.id,
+      label,
     },
     actor: {
       platformIdentityId: input.event.sender.id,
@@ -169,6 +215,120 @@ export async function handleHandoffCommand(input: HandoffCommandInput): Promise<
     outcome.handedOff ? "applied" : "unknown",
     outcome.handedOff ? undefined : { reason: outcome.reason }
   )
+}
+
+async function defaultResolveHandoffAssignee(
+  rawQuery: string,
+  event: NormalizedInboundEvent
+): Promise<
+  | { ok: true; assignee: ResolvedHandoffAssignee }
+  | { ok: false; reason: "not_found" | "ambiguous"; candidates?: ResolvedHandoffAssignee[] }
+> {
+  const query = rawQuery.replace(/^@+/, "").trim()
+  if (!query) return { ok: false, reason: "not_found" }
+  const lower = query.toLowerCase()
+
+  // 1. Explicit mentions on the inbound message (platform remoteUserIds, excluding the bot itself).
+  const mentionedUserIds = (event.mentions?.users ?? []).filter(
+    (uid) => typeof uid === "string" && uid.length > 0 && uid !== event.selfId
+  )
+  if (mentionedUserIds.length > 0) {
+    const exact = mentionedUserIds.filter((uid) => uid === query)
+    const picks = exact.length > 0 ? exact : mentionedUserIds.length === 1 ? mentionedUserIds : []
+    if (picks.length === 1) {
+      const pickedId = picks[0]
+      let label = query || pickedId
+      try {
+        const { getDb } = await import("@/lib/db/schema")
+        const row = await getDb()
+          .platformIdentities.where("platform")
+          .equals(event.platform)
+          .filter(
+            (r) => r.remoteUserId === pickedId && (!r.adapterId || r.adapterId === event.adapterId)
+          )
+          .first()
+        if (row?.displayName) label = row.displayName
+      } catch {
+        /* use query/id label when DB is unavailable */
+      }
+      return {
+        ok: true,
+        assignee: {
+          id: pickedId,
+          label,
+        },
+      }
+    }
+    if (picks.length > 1) {
+      return {
+        ok: false,
+        reason: "ambiguous",
+        candidates: picks.map((uid) => ({ id: uid, label: uid })),
+      }
+    }
+  }
+
+  // 2. Persisted platform identities scoped to this platform + adapter.
+  try {
+    const { getDb } = await import("@/lib/db/schema")
+    const rows = await getDb()
+      .platformIdentities.where("platform")
+      .equals(event.platform)
+      .filter((row) => !row.adapterId || row.adapterId === event.adapterId)
+      .toArray()
+    const matched = rows.filter(
+      (row) => row.remoteUserId === query || row.displayName?.trim().toLowerCase() === lower
+    )
+    const uniqueByRemote = new Map<string, ResolvedHandoffAssignee>()
+    for (const row of matched) {
+      if (!row.remoteUserId) continue
+      uniqueByRemote.set(row.remoteUserId, {
+        id: row.remoteUserId,
+        label: row.displayName || row.remoteUserId,
+      })
+    }
+    if (uniqueByRemote.size === 1) {
+      return { ok: true, assignee: [...uniqueByRemote.values()][0] }
+    }
+    if (uniqueByRemote.size > 1) {
+      return { ok: false, reason: "ambiguous", candidates: [...uniqueByRemote.values()] }
+    }
+  } catch {
+    /* ignore DB lookup errors and try adapter contact lookup */
+  }
+
+  // 3. Adapter contact lookup (when the connected adapter supports it).
+  try {
+    const { getBus } = await import("@/lib/connectors/bus")
+    const adapter = getBus().getAdapter(event.adapterId) as
+      | {
+          resolveContacts?: (input: {
+            query: string
+          }) => Promise<
+            Array<{ remoteUserId?: string; id?: string; displayName?: string; name?: string }>
+          >
+        }
+      | undefined
+    if (adapter?.resolveContacts) {
+      const contacts = await adapter.resolveContacts({ query })
+      const unique = new Map<string, ResolvedHandoffAssignee>()
+      for (const contact of contacts ?? []) {
+        const id = contact.remoteUserId ?? contact.id
+        if (!id) continue
+        unique.set(id, { id, label: contact.displayName ?? contact.name ?? id })
+      }
+      if (unique.size === 1) {
+        return { ok: true, assignee: [...unique.values()][0] }
+      }
+      if (unique.size > 1) {
+        return { ok: false, reason: "ambiguous", candidates: [...unique.values()] }
+      }
+    }
+  } catch {
+    /* fail closed when contact lookup is unavailable */
+  }
+
+  return { ok: false, reason: "not_found" }
 }
 
 /**

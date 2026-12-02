@@ -95,7 +95,10 @@ import { getDb } from "@/lib/db/schema"
 import { assertLocalMutationAllowed } from "@/lib/collab/shared-session-access"
 import { publishSyncInvalidate } from "@/lib/sync/host-invalidate"
 import { publishInboundMessageAdded } from "@/lib/connectors/inbox-relay/host-events"
-import { enqueueGoverned as enqueueOutbound } from "@/lib/connectors/delivery-gateway"
+import {
+  enqueueGoverned as enqueueOutbound,
+  enqueueGovernedMany,
+} from "@/lib/connectors/delivery-gateway"
 import { checkPersonalSink, explicitHostPersonalSinkContext } from "@/lib/execution/personal-sink"
 import { sendPersonalDeliveryNotice } from "./personal-delivery"
 import { createDraft } from "@/lib/db/connector-drafts"
@@ -1857,7 +1860,8 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
       if (!result.deleted)
         await markConnectorInboundJobRecoveryRequired(
           routeContext.inboundJobId,
-          "source_revised_before_dispatch"
+          "source_revised_before_dispatch",
+          { claim: routeContext.claim }
         )
       return null
     }
@@ -2308,6 +2312,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
                 runParams,
                 triggeredFrom,
                 permissionCeiling,
+                idempotencyKey: `im-workflow-direct:${routeContext.inboundJobId}`,
               })
             )
             if (!started) break
@@ -2494,8 +2499,29 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
             delegationRunId = accepted.runId
             delegationParent = await getDb().executionRuns.get(delegationRunId)
           }
+          // D12-05: If the recovered parent already belonged to a delegation
+          // (e.g. a crashed child replayed via `continueInboundJob`), keep the
+          // replacement child under that same delegation and link explicit
+          // `replacesRunId` + `obligationId` lineage so settlement ignores the
+          // superseded attempt.
+          if (!delegationRunId && verifiedRecoveryParent?.parentRunId) {
+            const candidateDelegation = await getDb()
+              .executionRuns.get(verifiedRecoveryParent.parentRunId)
+              .catch(() => undefined)
+            if (candidateDelegation?.kind === "delegation") {
+              delegationRunId = candidateDelegation.id
+              delegationParent = candidateDelegation
+            }
+          }
           const runParent = verifiedRecoveryParent ?? delegationParent
           const parentRunId = delegationRunId ?? verifiedRecoveryParent?.id
+          const replacesRunId =
+            verifiedRecoveryParent && verifiedRecoveryParent.id !== executionRunId
+              ? verifiedRecoveryParent.id
+              : undefined
+          const obligationId = replacesRunId
+            ? (verifiedRecoveryParent!.obligationId ?? verifiedRecoveryParent!.id)
+            : undefined
           await createExecutionRun({
             id: executionRunId,
             ...recordedRunMetadata(recoveryParent || delegationParent ? "child" : "requester", {
@@ -2505,6 +2531,8 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
               ...connectorTurnLane(adapterRow, event),
             }),
             ...(parentRunId ? { parentRunId } : {}),
+            ...(replacesRunId ? { replacesRunId } : {}),
+            ...(obligationId ? { obligationId } : {}),
             kind: "agent-turn",
             sourceId: storedMsg.id,
             sessionId: session.id,
@@ -2522,6 +2550,39 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
             updatedAt: Date.now(),
           })
           preparingRunId = executionRunId
+          if (delegationRunId && verifiedRecoveryParent && replacesRunId) {
+            const { recordDelegationRetry } = await import("@/lib/execution/delegation")
+            const latestPrev = await getDb()
+              .executionRuns.get(verifiedRecoveryParent.id)
+              .catch(() => verifiedRecoveryParent)
+            if (
+              latestPrev &&
+              latestPrev.parentRunId === delegationRunId &&
+              !["completed", "failed", "cancelled"].includes(latestPrev.status)
+            ) {
+              await runEventJournal
+                .append(
+                  latestPrev.id,
+                  semanticRunEvent(
+                    "run.cancelled",
+                    {
+                      reason: "superseded_by_recovery_attempt",
+                      replacementRunId: executionRunId,
+                    },
+                    { sourceEventId: `recovery-supersede:${executionRunId}` }
+                  )
+                )
+                .catch(() => undefined)
+            }
+            if (latestPrev?.parentRunId === delegationRunId) {
+              await recordDelegationRetry({
+                parentRunId: delegationRunId,
+                previousRunId: verifiedRecoveryParent.id,
+                replacementRunId: executionRunId,
+                idempotencyKey: `recovery:${executionRunId}`,
+              }).catch(() => undefined)
+            }
+          }
           if (recoveryParentRunId && !recoveryParent)
             await appendRunObservation(executionRunId, {
               operation: "recovery_parent_unavailable",
@@ -2601,7 +2662,8 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
             ) {
               await markConnectorInboundJobRecoveryRequired(
                 routeContext.inboundJobId,
-                "recovery_gateway_ticket_remint_failed"
+                "recovery_gateway_ticket_remint_failed",
+                { claim: routeContext.claim }
               )
               await runEventJournal.append(
                 recoveryParent?.id ?? executionRunId,
@@ -2632,7 +2694,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
               await markConnectorInboundJobRecoveryRequired(
                 routeContext.inboundJobId,
                 "recovery_execution_drift",
-                { error: validation.mismatches.join(",") }
+                { error: validation.mismatches.join(","), claim: routeContext.claim }
               )
               await runEventJournal.append(
                 recoveryParent?.id ?? executionRunId,
@@ -2974,6 +3036,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
             conversationKey: event.conversationKey,
             timeoutMs: CONNECTOR_TURN_TIMEOUT_MS,
             idleTimeoutMs: CONNECTOR_TURN_IDLE_TIMEOUT_MS,
+            pauseTimeoutWhileAwaitingPermission: true,
             signal: captureSignal,
             // IPC evaluates this under the transcript lock after workspace,
             // middleware and subscription preparation have finished.
@@ -3166,7 +3229,8 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
               if (!sourceSendState.changed.deleted)
                 await markConnectorInboundJobRecoveryRequired(
                   routeContext.inboundJobId,
-                  "source_revised_before_dispatch"
+                  "source_revised_before_dispatch",
+                  { claim: routeContext.claim }
                 )
               return { kind: "halted" }
             }
@@ -3187,7 +3251,8 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
                 .catch(() => undefined)
               await markConnectorInboundJobRecoveryRequired(
                 routeContext.inboundJobId,
-                "paused_by_operator"
+                "paused_by_operator",
+                { claim: routeContext.claim }
               ).catch(() => undefined)
               if (delegationRunId) {
                 await runEventJournal
@@ -3268,7 +3333,10 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
                 await markConnectorInboundJobRecoveryRequired(
                   routeContext.inboundJobId,
                   requireAcceptance ? "draft_prepare_capture_failed" : "ai_run_capture_failed",
-                  { error: err instanceof Error ? err.message : String(err) }
+                  {
+                    error: err instanceof Error ? err.message : String(err),
+                    claim: routeContext.claim,
+                  }
                 )
               } catch (markError) {
                 recoveryMarkFailure = markError
@@ -3324,6 +3392,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
                   canonicalFailure instanceof Error
                     ? canonicalFailure.message
                     : String(canonicalFailure),
+                claim: routeContext.claim,
               }
             )
             await runEventJournal.append(
@@ -3369,35 +3438,36 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
             }).catch(() => undefined)
           }
 
-          let terminalProjectionRecorded = false
-          try {
-            await runProducer.finish(
-              limitStop ? "failed" : "completed",
-              Date.now(),
-              limitStop?.summary ?? "Response ready"
-            )
-            terminalProjectionRecorded = true
-          } catch {
-            /* best-effort — the final reply still flows through below */
-          }
-          if (delegationRunId) {
-            const { syncDelegationChildren, maybeSettleDelegation } =
-              await import("@/lib/execution/delegation-bridge")
-            await syncDelegationChildren(delegationRunId).catch(() => undefined)
-            await maybeSettleDelegation(delegationRunId).catch(() => undefined)
-          }
-          if (terminalProjectionRecorded) {
-            const frozen = await waitForExecutionRunPresentationFreeze(presentedRunId)
-            if (!frozen) {
-              await appendAudit({
-                adapterId: outboundTarget.adapterId,
-                kind: "adapter.error",
-                at: Date.now(),
-                conversationKey: outboundTarget.conversationKey,
-                reason: "run_projection_freeze_timeout",
-                message: "Execution timeline freeze timed out before the final reply",
-                fields: { runId: executionRunId },
-              }).catch(() => undefined)
+          const settleExecutionRunAndFreeze = async (
+            status: "completed" | "failed" | "cancelled",
+            summary: string
+          ): Promise<void> => {
+            let terminalProjectionRecorded = false
+            try {
+              await runProducer.finish(status, Date.now(), summary)
+              terminalProjectionRecorded = true
+            } catch {
+              /* best-effort — the final reply was already persisted */
+            }
+            if (delegationRunId) {
+              const { syncDelegationChildren, maybeSettleDelegation } =
+                await import("@/lib/execution/delegation-bridge")
+              await syncDelegationChildren(delegationRunId).catch(() => undefined)
+              await maybeSettleDelegation(delegationRunId).catch(() => undefined)
+            }
+            if (terminalProjectionRecorded && status !== "cancelled") {
+              const frozen = await waitForExecutionRunPresentationFreeze(presentedRunId)
+              if (!frozen) {
+                await appendAudit({
+                  adapterId: outboundTarget.adapterId,
+                  kind: "adapter.error",
+                  at: Date.now(),
+                  conversationKey: outboundTarget.conversationKey,
+                  reason: "run_projection_freeze_timeout",
+                  message: "Execution timeline freeze timed out before the final reply",
+                  fields: { runId: executionRunId },
+                }).catch(() => undefined)
+              }
             }
           }
 
@@ -3524,6 +3594,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
             if (!runController.signal.aborted) {
               runController.abort("conversation_mode_tightened")
             }
+            await settleExecutionRunAndFreeze("cancelled", "Suppressed before delivery")
             await appendAudit({
               adapterId: event.adapterId,
               kind: suppressedReasonToAuditKind(postCaptureSuppressedReason),
@@ -3565,6 +3636,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
               { kind: "connector-draft", conversationKey: event.conversationKey }
             )
             if (localDraft.outcome !== "allow") {
+              await settleExecutionRunAndFreeze("cancelled", "Draft withheld by personal sink")
               await sendPersonalDeliveryNotice(
                 targetAdapter,
                 event.conversationKey,
@@ -3581,6 +3653,10 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
               sourceMessageId: storedMsg.id,
               outboundPreview: { ...outboundRequest, segments: draftSegments },
             })
+            await settleExecutionRunAndFreeze(
+              limitStop ? "failed" : "completed",
+              limitStop?.summary ?? "Draft prepared"
+            )
             await appendAudit({
               adapterId: event.adapterId,
               kind: "draft.prepared",
@@ -3634,56 +3710,52 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
             })
           }
 
-          // Deliver through the respond-via target resolved above (falls back to
-          // the receiving bot on any invalid target).
-          if (vendorGroups) {
-            for (const [index, group] of vendorGroups.entries()) {
-              await enqueueOutbound(
-                {
-                  personalContext: { sessionId: session.id, executionRunId },
-                  adapterId: outboundTarget.adapterId,
-                  conversationKey: outboundTarget.conversationKey,
-                  request: {
-                    conversationRef: outboundRequest.conversationRef,
-                    deliveryTarget: outboundRequest.deliveryTarget,
-                    segments: group,
-                    // The reply anchor rides on the first message of the turn.
-                    ...(index === 0 && quoteReply
-                      ? { replyTo: { messageId: event.messageId } }
+          // D12-05: Enqueue the final reply (atomically via `enqueueGovernedMany`
+          // for multi-part vendor groups) BEFORE marking the run/delegation
+          // `completed`. If enqueue fails, mark the run `failed` and rethrow so
+          // the inbound job remains recoverable and no completed lie is persisted.
+          try {
+            if (vendorGroups) {
+              const vendorInputs = vendorGroups.map((group, index) => ({
+                personalContext: { sessionId: session.id, executionRunId },
+                adapterId: outboundTarget.adapterId,
+                conversationKey: outboundTarget.conversationKey,
+                request: {
+                  conversationRef: outboundRequest.conversationRef,
+                  deliveryTarget: outboundRequest.deliveryTarget,
+                  segments: group,
+                  // The reply anchor rides on the first message of the turn.
+                  ...(index === 0 && quoteReply ? { replyTo: { messageId: event.messageId } } : {}),
+                  metadata: {
+                    ...outboundRequest.metadata,
+                    // Multi-part turns need distinct keys — the runner dedupes
+                    // delivered idempotency keys, so sharing `airun:…` across
+                    // parts would drop every part after the first.
+                    idempotencyKey:
+                      vendorGroups.length > 1 ? `${idempotencyKey}:part:${index}` : idempotencyKey,
+                    // Card-bearing groups carry the terminal-card marker the
+                    // `onConnectorOutbound` hook exposes as `resultCard`.
+                    ...(group.some((segment) => segment.type === "card")
+                      ? {
+                          resultCard: {
+                            runId: executionRunId,
+                            status: limitStop ? ("interrupted" as const) : ("done" as const),
+                            sourceMessageId: storedMsg.id,
+                          },
+                        }
                       : {}),
-                    metadata: {
-                      ...outboundRequest.metadata,
-                      // Multi-part turns need distinct keys — the runner dedupes
-                      // delivered idempotency keys, so sharing `airun:…` across
-                      // parts would drop every part after the first.
-                      idempotencyKey:
-                        vendorGroups.length > 1
-                          ? `${idempotencyKey}:part:${index}`
-                          : idempotencyKey,
-                      // Card-bearing groups carry the terminal-card marker the
-                      // `onConnectorOutbound` hook exposes as `resultCard`.
-                      ...(group.some((segment) => segment.type === "card")
-                        ? {
-                            resultCard: {
-                              runId: executionRunId,
-                              status: limitStop ? ("interrupted" as const) : ("done" as const),
-                              sourceMessageId: storedMsg.id,
-                            },
-                          }
-                        : {}),
-                    },
-                  },
-                  source: "ai-run",
-                  authorization: {
-                    kind: "origin-reply",
-                    inboundConversationKey: event.conversationKey,
                   },
                 },
-                { executionContext: { sessionId: session.id, executionRunId } }
-              )
-            }
-          } else {
-            try {
+                source: "ai-run" as const,
+                authorization: {
+                  kind: "origin-reply" as const,
+                  inboundConversationKey: event.conversationKey,
+                },
+              }))
+              await enqueueGovernedMany(vendorInputs, {
+                executionContext: { sessionId: session.id, executionRunId },
+              })
+            } else {
               await enqueueOutbound(
                 {
                   personalContext: { sessionId: session.id, executionRunId },
@@ -3700,11 +3772,17 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
                 { executionContext: { sessionId: session.id, executionRunId } }
               )
               replyStream?.handoff()
-            } catch (error) {
-              await replyStream?.cancel()
-              throw error
             }
+          } catch (enqueueError) {
+            await replyStream?.cancel()
+            await settleExecutionRunAndFreeze("failed", "Final reply enqueue failed")
+            throw enqueueError
           }
+
+          await settleExecutionRunAndFreeze(
+            limitStop ? "failed" : "completed",
+            limitStop?.summary ?? "Response ready"
+          )
 
           await appendAudit({
             adapterId: event.adapterId,

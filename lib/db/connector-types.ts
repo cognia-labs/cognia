@@ -774,11 +774,38 @@ export interface ConnectorHeartbeatRow {
 export type ConnectorDraftStatus = "pending" | "approved" | "rejected" | "expired"
 
 /**
+ * Deferred state change attached to a held draft so routing overrides and
+ * auto-started Squad runs only execute AFTER a human approves the draft (D12-03).
+ */
+export interface ConnectorDraftPostApprovalAction {
+  kind: "dispatch_task"
+  conversationKey: string
+  sessionId: string
+  adapterId: string
+  overridePatch: {
+    squadId?: string
+    squadDisabled?: boolean
+    characterId?: string
+    characterDisabled?: boolean
+    workflowId?: string
+    workflowDisabled?: boolean
+    characterTeamId?: string
+  }
+  teamRun?: {
+    teamId: string
+    goal: string
+    initiatorUserId?: string
+  }
+}
+
+/**
  * One row per outbound draft awaiting human approval (manual mode).
  */
 export interface ConnectorDraftRow {
   /** Unindexed Host provenance; approving or editing a draft never removes its taint. */
   personalExecutionRunId?: string
+  /** Non-indexed deferred post-approval action (e.g. `im.dispatch_task` responder bind + team run). */
+  postApprovalAction?: ConnectorDraftPostApprovalAction
   id: string
   conversationKey: string
   /** Owning workspace id — Workspace isolation column (Dexie v86); inherits the session's project. */

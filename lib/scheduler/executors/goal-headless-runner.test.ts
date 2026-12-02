@@ -914,4 +914,27 @@ describe("runGoalLoopHeadless — caller-supplied permission responder", () => {
     expect(onPermissionRequest).toHaveBeenCalledTimes(1)
     expect(decisions).toEqual([{ decision: "allow" }])
   })
+
+  it("L02: does not call onTurn when handleTurnComplete reports a stale generation", async () => {
+    const onTurn = jest.fn()
+    runCaptureMock.mockResolvedValue({
+      text: "stale late answer",
+      usage: { inputTokens: 10, outputTokens: 5 },
+    })
+    handleTurnCompleteMock.mockResolvedValue({
+      kind: "stale",
+      reason: "generation mismatch",
+    })
+    getGoalMock.mockResolvedValueOnce({ ...activeGoal, status: "active" })
+    getGoalMock.mockResolvedValueOnce({ ...activeGoal, status: "active" })
+    getGoalMock.mockResolvedValueOnce({ ...activeGoal, status: "stopped" })
+
+    const result = await runGoalLoopHeadless(input({ onTurn }))
+    expect(onTurn).not.toHaveBeenCalled()
+    expect(result).toMatchObject({
+      status: "stopped",
+      stale: true,
+      error: "generation mismatch",
+    })
+  })
 })

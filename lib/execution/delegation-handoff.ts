@@ -285,8 +285,36 @@ export async function handOffDelegationToHuman(
   const now = input.now ?? Date.now()
   const interruptId = handoffInterruptId(input.runId, now)
   const label = input.assignee.label ?? input.assignee.id ?? "a teammate"
-  const { createRunInterrupt, resolveRunInterruptFromSource } =
-    await import("@/lib/execution/run-control")
+  const {
+    createRunInterrupt,
+    executeRunControlCommand,
+    resolveRunInterruptFromSource,
+    stopRunTree,
+  } = await import("@/lib/execution/run-control")
+
+  // D12-04: Pause (or stop if non-pausable, e.g. agent-turn) any live child
+  // runs before handing the conversation to a human so autonomous execution
+  // does not keep running or emitting replies behind the assignee's back.
+  const children = await listChildExecutionRuns(input.runId, {
+    statuses: ["queued", "running", "waiting"],
+  })
+  const controlActor = input.actor ?? run.initiator ?? { remoteUserId: "system" }
+  for (const child of children) {
+    const paused = await executeRunControlCommand({
+      runId: child.id,
+      action: "pause",
+      idempotencyKey: `handoff-pause:${interruptId}:${child.id}`,
+      expectedRevision: child.currentRevision,
+      actor: controlActor,
+    }).catch(() => ({ accepted: false as const, reason: "unsupported" as const }))
+    if (!paused.accepted) {
+      await stopRunTree(child.id, {
+        actor: controlActor,
+        idempotencyKey: `handoff-stop:${interruptId}:${child.id}`,
+      }).catch(() => undefined)
+    }
+  }
+
   await createRunInterrupt({
     id: interruptId,
     runId: input.runId,
@@ -294,6 +322,10 @@ export async function handOffDelegationToHuman(
     type: "human_handoff",
     status: "pending",
     title: `Handed to ${label}`,
+    subject: {
+      ...(input.assignee.id ? { assigneeId: input.assignee.id } : {}),
+      ...(label ? { assigneeLabel: label } : {}),
+    },
     expiresAt: now + (input.slaMs ?? HANDOFF_SLA_MS),
     createdAt: now,
   })

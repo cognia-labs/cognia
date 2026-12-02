@@ -2186,10 +2186,13 @@ describe("installRuntime — ai-run (live-activity card wiring)", () => {
     const bus = getBus()
     installRuntime(bus, { runAndCapture: capturing })
     mockWaitForExecutionRunPresentationFreeze.mockImplementationOnce(async () => {
+      // D12-05: The authoritative final reply is durably enqueued BEFORE the
+      // run is marked `completed` and frozen so an enqueue failure never seals
+      // a run as completed without a queued reply.
       const authoritativeReplies = (await getDb().outboundQueue.toArray()).filter(
         (job) => job.source === "ai-run"
       )
-      expect(authoritativeReplies).toHaveLength(0)
+      expect(authoritativeReplies).toHaveLength(1)
       return true
     })
     // No edit() on the adapter (none registered) → APPEND mode (workflow⇄IM

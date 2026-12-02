@@ -116,4 +116,43 @@ describe("active conversation history recovery", () => {
       expect.objectContaining({ historyCursor: { afterTimestamp: 100_000 } })
     )
   })
+
+  it("W04: executes human safety stop commands past cutoff/limit and recovers topics that expired during outage", async () => {
+    await getDb().connectorConversationStates.update(TARGET.address.conversationKey, {
+      expiresAt: 100_000,
+      historyCursor: { afterTimestamp: 10_000 },
+    })
+    const fetchHistoryPage = jest.fn(async () => ({
+      events: [
+        { ...event("old-goal-stop", 15_000), plainText: "/goal stop" },
+        event("before-expiry", 95_000),
+        event("after-expiry-chat", 105_000),
+        { ...event("after-expiry-silent", 106_000), plainText: "/mode silent" },
+      ],
+    }))
+    const dispatched: string[] = []
+    const result = await recoverActiveConversationHistory(
+      {
+        listAdapters: () => [
+          {
+            id: "lk-1",
+            fetchHistoryPage,
+          } as unknown as PlatformAdapter,
+        ],
+        dispatchBackfilledInbound: async (value) => {
+          dispatched.push(value.messageId)
+        },
+      },
+      { now: 120_000, catchupMs: 30_000, executionLimit: 1 }
+    )
+
+    expect(dispatched).toEqual(["old-goal-stop", "before-expiry", "after-expiry-silent"])
+    expect(result).toEqual({ conversations: 1, executed: 3, historyOnly: 1 })
+    const historyJob = await getDb()
+      .connectorInboundJobs.where("status")
+      .equals("history_only")
+      .first()
+    expect(historyJob?.sourceMessageId).toBe("after-expiry-chat")
+    expect(historyJob?.recoveryReason).toBe("history_catchup_topic_expired")
+  })
 })

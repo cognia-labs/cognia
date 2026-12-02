@@ -127,19 +127,37 @@ describe("/handoff", () => {
     )
   })
 
-  it("uses the named person and does not claim their platform id", async () => {
-    // A typed label is a name, not an identity. Attaching the SENDER's id to
-    // it would silently assign the work to the wrong person.
+  it("D12-04: rejects unresolved free-text assignee and binds verified @mention identity", async () => {
     const handOff = jest.fn(async () => ({ handedOff: true, interruptId: "i-1" }))
+    const reply = jest.fn(async () => undefined)
     await handleHandoffCommand({
       event: event(),
       arg: "Sam",
-      reply: jest.fn(async () => undefined),
+      reply,
       deps: deps({ handOff }),
     })
+    expect(handOff).not.toHaveBeenCalled()
+    expect(reply).toHaveBeenCalledWith(
+      expect.stringContaining("Sam"),
+      "denied",
+      expect.objectContaining({ reason: "assignee_not_resolved" })
+    )
 
+    const mentionedEvent: NormalizedInboundEvent = {
+      ...event(),
+      mentions: {
+        selfMentioned: false,
+        users: ["ou-sam"],
+      },
+    }
+    await handleHandoffCommand({
+      event: mentionedEvent,
+      arg: "@Sam",
+      reply,
+      deps: deps({ handOff }),
+    })
     expect(handOff).toHaveBeenCalledWith(
-      expect.objectContaining({ assignee: { kind: "human", label: "Sam" } })
+      expect.objectContaining({ assignee: { kind: "human", id: "ou-sam", label: "Sam" } })
     )
   })
 

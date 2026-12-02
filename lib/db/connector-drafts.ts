@@ -83,6 +83,8 @@ export interface CreateDraftInput {
   sourceMessageId?: string
   expiresAt?: number
   outboundPreview?: OutboundRequest
+  /** Non-indexed deferred post-approval action executed when a human approves the draft. */
+  postApprovalAction?: ConnectorDraftRow["postApprovalAction"]
 }
 
 /**
@@ -106,6 +108,7 @@ export async function prepareDraftRow(input: CreateDraftInput): Promise<Connecto
     sourceMessageId: input.sourceMessageId,
     outboundPreview: input.outboundPreview,
     personalExecutionRunId: input.personalExecutionRunId,
+    ...(input.postApprovalAction ? { postApprovalAction: input.postApprovalAction } : {}),
   }
 }
 

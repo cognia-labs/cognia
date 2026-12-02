@@ -227,4 +227,63 @@ describe("delegation runs", () => {
     )
     expect(terminal.map((event) => event.type)).toEqual(["run.started", "run.completed"])
   })
+
+  it("D12-01: promoteRunToDelegation atomically preserves fixed actingIdentity and leaves no orphan on failure", async () => {
+    const { promoteRunToDelegation } = await import("./delegation")
+    const { resolveRunAuthority } = await import("./run-authority")
+    const { recordedRunMetadata } = await import("./acting-authority")
+
+    const candidateId = "execution:agent-turn:d1201-live"
+    await createExecutionRun({
+      id: candidateId,
+      ...recordedRunMetadata("requester", {
+        runId: candidateId,
+        requesters: [
+          { kind: "platform", platform: "lark", adapterId: "lk-1", remoteUserId: "ou_alice" },
+        ],
+      }),
+      kind: "agent-turn",
+      sourceId: "d1201-live",
+      title: "Long task",
+      status: "running",
+      currentRevision: 1,
+      startedAt: 100,
+      updatedAt: 100,
+    })
+
+    const promoted = await promoteRunToDelegation({
+      candidateRunId: candidateId,
+      title: "Delegated long task",
+    })
+    expect(promoted).toEqual({
+      runId: `execution:delegation:${candidateId}`,
+      created: true,
+      adopted: true,
+    })
+
+    const parent = await getExecutionRun(promoted.runId)
+    const child = await getExecutionRun(candidateId)
+    expect(child?.parentRunId).toBe(promoted.runId)
+    expect(parent?.actingIdentity?.rootRunId).toBe(promoted.runId)
+    expect(child?.actingIdentity?.rootRunId).toBe(promoted.runId)
+    // Future authority resolution under the promoted delegation succeeds cleanly without cycle/mismatch.
+    await expect(resolveRunAuthority({ runId: candidateId })).resolves.toBeDefined()
+
+    // Terminal candidate fails atomically without creating an orphaned empty delegation row.
+    const doneId = "execution:agent-turn:d1201-done"
+    await createExecutionRun({
+      id: doneId,
+      kind: "agent-turn",
+      sourceId: "d1201-done",
+      title: "Finished",
+      status: "completed",
+      currentRevision: 2,
+      startedAt: 100,
+      updatedAt: 200,
+    })
+    await expect(
+      promoteRunToDelegation({ candidateRunId: doneId, title: "Should fail" })
+    ).rejects.toThrow(/already terminal/)
+    expect(await getExecutionRun(`execution:delegation:${doneId}`)).toBeUndefined()
+  })
 })

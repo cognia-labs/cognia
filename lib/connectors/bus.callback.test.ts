@@ -2129,5 +2129,189 @@ it("routes QQ quick-command callbacks with captured event_id and refreshes manua
   inbound.mockRestore()
 })
 
+describe("L08, W06, A01: expired HITL fail-closed and display-hashed run-control IDs", () => {
+  it("L08: expired or reaped wf_approve callback reports expired and never leaks to generic callbackHandler", async () => {
+    const bus = getBus()
+    const handler = jest.fn<ReturnType<CallbackHandler>, Parameters<CallbackHandler>>()
+    bus.callbackHandler = handler
+
+    // Case 1: expired wf_approve binding still in DB.
+    await recordCallbackBinding({
+      adapterId: "adp_tg",
+      actionId: "wf_approve:expired-1",
+      kind: "wf_approve",
+      surfaceId: "wfsurf:expired-1",
+      conversationKey: "telegram:adp_tg:c1",
+      expiresAt: Date.now() - 1_000,
+    })
+    let decision1: unknown
+    await bus.dispatchConnectorCallback(
+      makeEvent({
+        triggerId: "wf_approve:expired-1",
+        bindingActionId: "wf_approve:expired-1",
+        surfaceId: "wfsurf:expired-1",
+        value: "approve",
+        conversationKey: "telegram:adp_tg:c1",
+      }),
+      { onDecision: (d) => (decision1 = d) }
+    )
+    expect(decision1).toEqual({ status: "expired" })
+    expect(handler).not.toHaveBeenCalled()
+
+    // Case 2: binding already reaped from DB, reserved wf_approve: prefix still fails closed.
+    let decision2: unknown
+    await bus.dispatchConnectorCallback(
+      makeEvent({
+        triggerId: "wf_approve:reaped-2",
+        bindingActionId: "wf_approve:reaped-2",
+        surfaceId: "wfsurf:reaped-2",
+        value: "approve",
+        conversationKey: "telegram:adp_tg:c1",
+      }),
+      { onDecision: (d) => (decision2 = d) }
+    )
+    expect(decision2).toEqual({ status: "expired" })
+    expect(handler).not.toHaveBeenCalled()
+  })
+
+  it("W06: expired ForceReply text on au_* surface reports expired and never leaks to callbackHandler", async () => {
+    const bus = getBus()
+    const handler = jest.fn<ReturnType<CallbackHandler>, Parameters<CallbackHandler>>()
+    bus.callbackHandler = handler
+    let decision: unknown
+    await bus.dispatchConnectorCallback(
+      makeEvent({
+        triggerId: "tgfr:stale-reply",
+        surfaceId: "au_deadquestion1234",
+        actionType: "input",
+        value: "late text reply",
+        conversationKey: "telegram:adp_tg:c1",
+      }),
+      { onDecision: (d) => (decision = d) }
+    )
+    expect(decision).toEqual({ status: "expired" })
+    expect(handler).not.toHaveBeenCalled()
+  })
+
+  it("A01: Feishu run-control card with safeStableActivityId-hashed runId and interruptId authenticates and dispatches canonical IDs", async () => {
+    const { safeStableActivityId } = await import("@/lib/execution/run-activity")
+    const { registerRunControlHandler } = await import("@/lib/execution/run-control")
+    const db = getDb()
+    const longRunId = `execution:agent-turn:${"r".repeat(90)}`
+    const longInterruptId = `tool-interrupt:${longRunId}:${"q".repeat(40)}`
+    const hashedRunId = safeStableActivityId(longRunId)
+    const hashedInterruptId = safeStableActivityId(longInterruptId)
+    expect(hashedRunId).toMatch(/^opaque-/)
+    expect(hashedInterruptId).toMatch(/^opaque-/)
+
+    const convKey = "lark:adp_lark:oc_a01"
+    const now = Date.now()
+    await db.executionRuns.put({
+      id: longRunId,
+      kind: "agent-turn",
+      sourceId: longRunId,
+      title: "Long ID run",
+      status: "waiting",
+      currentRevision: 2,
+      startedAt: now,
+      updatedAt: now,
+      initiator: { remoteUserId: "u_999" },
+      latestSnapshot: {
+        runId: longRunId,
+        kind: "agent-turn",
+        title: "Long ID run",
+        status: "waiting",
+        revision: 2,
+        startedAt: now,
+        updatedAt: now,
+        progress: { completed: 0, total: 0, trustworthy: false },
+        activeSteps: [],
+        recentSteps: [],
+        pendingSteps: [],
+        pendingStepCount: 0,
+        activities: [],
+        activityCount: 0,
+        omittedActivityCount: 0,
+        toolCount: 0,
+        failedToolCount: 0,
+        elapsedMs: 0,
+        detailsUrl: `/agent-runs?run=${encodeURIComponent(longRunId)}`,
+        artifacts: [],
+        pendingInterrupt: { id: longInterruptId, type: "tool_approval", title: "Approve" },
+        allowedActions: ["approve", "deny", "stop", "open_details"],
+      },
+    } as never)
+    await db.executionRunInterrupts.put({
+      id: longInterruptId,
+      runId: longRunId,
+      type: "tool_approval",
+      status: "pending",
+      title: "Approve",
+      createdAt: now,
+      expiresAt: now + 60_000,
+    } as never)
+    await db.adapterInstances.put({
+      id: "adp_lark",
+      type: "lark",
+      displayName: "Lark Bot",
+      enabled: true,
+      transportMode: "stub",
+      settings: { larkStrictCallbackAuthorization: "enforce", larkPrincipalRegistry: false },
+      credentialsRef: { keyringService: "test", accounts: [] },
+      trigger: { rules: [], blockers: [], storeUnmatchedInDraftMode: false },
+      defaultMode: "auto",
+      mediaModelPolicy: "local_extract_only",
+    } as never)
+    await db.executionRunBindings.put({
+      id: `execution-binding:${longRunId}:adp_lark:${convKey}`,
+      runId: longRunId,
+      adapterId: "adp_lark",
+      conversationKey: convKey,
+      platformMessageId: "om_a01_card",
+      deliveryMode: "native",
+      status: "active",
+      lastProjectedRevision: 2,
+      createdAt: now,
+      updatedAt: now,
+    } as never)
+
+    const handled = jest.fn(async () => undefined)
+    const off = registerRunControlHandler("agent-turn", handled)
+    try {
+      const bus = getBus()
+      let decision: unknown
+      await bus.dispatchConnectorCallback(
+        makeEvent({
+          platform: "lark",
+          adapterId: "adp_lark",
+          triggerId: "a01-btn-1",
+          originatingMessageId: "om_a01_card",
+          conversationKey: convKey,
+          user: { ...sender, platform: "lark", adapterId: "adp_lark" },
+          payload: {
+            runId: hashedRunId,
+            action: "approve",
+            revision: 2,
+            interruptId: hashedInterruptId,
+          },
+        }),
+        { onDecision: (d) => (decision = d) }
+      )
+      expect(decision).toEqual({ status: "accepted", kind: "run_control", action: "approve" })
+      await new Promise((r) => setTimeout(r, 30))
+      expect(handled).toHaveBeenCalledWith(
+        expect.objectContaining({
+          runId: longRunId,
+          interruptId: longInterruptId,
+          action: "approve",
+        }),
+        expect.any(Object)
+      )
+    } finally {
+      off()
+    }
+  })
+})
+
 import { publishWorkflow } from "@/lib/workflow/publish/publish-workflow"
 import { createPublishedWorkflowDependencyBinding } from "@/lib/workflow/runtime/execution-authority"

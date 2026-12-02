@@ -187,7 +187,9 @@ async function loadAgentTopicStatus(
       .filter((job) => job.status === "recovery_required")
       .count(),
   ])
-  const activeBinding = bindings.find((binding) => binding.status === "active")
+  const activeBinding = bindings.find(
+    (binding) => binding.status === "active" || binding.status === "degraded"
+  )
   return {
     policy: resolveInboundActivationPolicy(adapterRow, override),
     active:
@@ -827,28 +829,33 @@ export async function maybeHandleControlCommand(
         const index = Number(numericMatch[1]) - 1
         const snapKey = crossChannelSnapshotKey(event)
         const snap = crossChannelSnapshots.get(snapKey)
-        if (snap && at - snap.capturedAt <= CROSS_CHANNEL_SNAPSHOT_TTL_MS) {
-          // Pin `#N` to the exact sessionId shown by `/sessions all` even if
-          // other sessions received activity and reordered the live list (F8).
-          const slot = snap.items[index]
-          if (slot) {
-            matchedEntry = entries.find((e) => e.session.id === slot.sessionId)
-            if (!matchedEntry) {
-              const stored = await getDb()
-                .sessions.get(slot.sessionId)
-                .catch(() => undefined)
-              if (stored && !stored.agentTurnOwner && stored.archivedAt == null) {
-                matchedEntry = {
-                  session: stored,
-                  originKind: slot.originKind,
-                  originLabel: slot.originLabel,
-                  ...(slot.continuityState ? { continuityState: slot.continuityState } : {}),
-                }
+        if (!snap || at - snap.capturedAt > CROSS_CHANNEL_SNAPSHOT_TTL_MS) {
+          // W05: Never resolve a numeric index against a live reordered list
+          // once the `/sessions all` snapshot has expired or is absent.
+          if (snap) crossChannelSnapshots.delete(snapKey)
+          await replyFixed(R.renderResumeSnapshotExpired(arg.trim()), "denied", {
+            reason: "snapshot_expired",
+          })
+          return true
+        }
+        // Pin `#N` to the exact sessionId shown by `/sessions all` even if
+        // other sessions received activity and reordered the live list (F8).
+        const slot = snap.items[index]
+        if (slot) {
+          matchedEntry = entries.find((e) => e.session.id === slot.sessionId)
+          if (!matchedEntry) {
+            const stored = await getDb()
+              .sessions.get(slot.sessionId)
+              .catch(() => undefined)
+            if (stored && !stored.agentTurnOwner && stored.archivedAt == null) {
+              matchedEntry = {
+                session: stored,
+                originKind: slot.originKind,
+                originLabel: slot.originLabel,
+                ...(slot.continuityState ? { continuityState: slot.continuityState } : {}),
               }
             }
           }
-        } else {
-          matchedEntry = entries[index]
         }
       } else {
         matchedEntry =
@@ -865,14 +872,32 @@ export async function maybeHandleControlCommand(
         deps.migrateCrossChannelContinuity ??
         ((ev: NormalizedInboundEvent, sess: ChatSession) =>
           migrateSessionContinuityToPrivateDm(ev, sess, { enqueue }))
-      const continuity = await migrateContinuity(event, rebound).catch(() => ({
-        migratedRunIds: [] as string[],
+      let continuity: CrossChannelContinuityMigrationResult = {
+        migratedRunIds: [],
         retargetedGoalDriverCount: 0,
         migratedApprovalCount: 0,
-      }))
+        failedApprovalCount: 0,
+      }
+      let continuityError: string | undefined
+      try {
+        continuity = await migrateContinuity(event, rebound)
+      } catch (err) {
+        continuityError = err instanceof Error ? err.message : String(err)
+        await audit({
+          adapterId: event.adapterId,
+          kind: "adapter.error",
+          at,
+          conversationKey: event.conversationKey,
+          reason: "cross_channel_continuity_migration_failed",
+          message: continuityError,
+          fields: { sessionId: rebound.id },
+        })
+      }
       await patchOverride(event.conversationKey, { activeSessionId: rebound.id }, rebound.id)
       if (active && active.id !== rebound.id) clearSessionBypass(active.id)
       active = rebound
+      const failedApprovalCount = continuity.failedApprovalCount ?? 0
+      const continuityDegraded = Boolean(continuityError) || failedApprovalCount > 0
       await audit({
         adapterId: event.adapterId,
         kind: "session.cross_channel_resumed",
@@ -884,17 +909,29 @@ export async function maybeHandleControlCommand(
           migratedRunCount: continuity.migratedRunIds.length,
           retargetedGoalDriverCount: continuity.retargetedGoalDriverCount,
           migratedApprovalCount: continuity.migratedApprovalCount,
+          ...(failedApprovalCount > 0 ? { failedApprovalCount } : {}),
+          ...(continuityDegraded ? { continuityDegraded: true } : {}),
         },
       })
+      const continuityWarning = continuityError
+        ? "部分运行状态或审批卡迁移失败，请重新发送 /resume 重试或在桌面端查看 / Active run or approval card migration partially failed; re-run /resume or check Desktop."
+        : failedApprovalCount > 0
+          ? `有 ${failedApprovalCount} 张待审批卡片未能补发到此私聊，请重新发送 /resume 重试或在桌面端处理 / ${failedApprovalCount} pending approval card(s) failed to re-send here; re-run /resume or review on Desktop.`
+          : undefined
       await reply(
         R.confirmCrossChannelResumed(
           rebound.title,
           idPrefix(rebound.id),
           matchedEntry.originLabel,
-          matchedEntry.continuityState
+          matchedEntry.continuityState,
+          continuityWarning
         ),
         "applied",
-        { sessionId: rebound.id, originLabel: matchedEntry.originLabel },
+        {
+          sessionId: rebound.id,
+          originLabel: matchedEntry.originLabel,
+          ...(continuityDegraded ? { continuityDegraded: true } : {}),
+        },
         personalSinkHost.sessionPersonalSinkContext(rebound.id)
       )
       return true
@@ -1084,11 +1121,18 @@ export async function maybeHandleControlCommand(
         await replyFixed(R.renderUsage("character"), "applied")
         return true
       }
-      // Explicit routing edit: the assignment ↔ routing marker is dropped so
+      // A05: Explicit `/character <name>` switch must take effect over any
+      // earlier Squad, Workflow, or CharacterTeam binding (or bot defaults).
+      // Explicit routing edit also drops the assignment ↔ routing marker so
       // unassign no longer restores the pre-assignment routing (slice 1A).
       await persist({
         characterId: match.id,
         characterDisabled: undefined,
+        squadId: undefined,
+        squadDisabled: true,
+        workflowId: undefined,
+        workflowDisabled: true,
+        characterTeamId: undefined,
         ...ASSIGNMENT_ROUTING_MARKER_CLEAR,
       })
       await reply(
@@ -1126,6 +1170,7 @@ export async function maybeHandleControlCommand(
         squadDisabled: undefined,
         workflowId: undefined,
         workflowDisabled: true,
+        characterTeamId: undefined,
         ...ASSIGNMENT_ROUTING_MARKER_CLEAR,
       })
       await reply(
@@ -1183,6 +1228,7 @@ export async function maybeHandleControlCommand(
         workflowDisabled: undefined,
         squadId: undefined,
         squadDisabled: true,
+        characterTeamId: undefined,
         ...ASSIGNMENT_ROUTING_MARKER_CLEAR,
       })
       await reply(

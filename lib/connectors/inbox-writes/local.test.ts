@@ -658,3 +658,41 @@ it("forwards Host draft approval proof separately from persisted draft data", as
     draftApproval: { draftId: draft.id },
   })
 })
+
+it("D12-03: approving a dispatch_task draft applies the deferred responder override", async () => {
+  const draft = await createDraft({
+    sessionId: SESSION,
+    conversationKey: KEY,
+    segments: [{ type: "text", text: "【Ship】\nLaunch task" }],
+    postApprovalAction: {
+      kind: "dispatch_task",
+      conversationKey: KEY,
+      sessionId: SESSION,
+      adapterId: ADAPTER,
+      overridePatch: {
+        characterId: "char_deferred",
+        characterDisabled: undefined,
+        squadId: undefined,
+        squadDisabled: true,
+        workflowId: undefined,
+        workflowDisabled: true,
+        characterTeamId: undefined,
+      },
+    },
+  })
+  // Before approval, no override exists for this conversation.
+  expect(
+    await getDb().conversationOverrides.where("conversationKey").equals(KEY).first()
+  ).toBeUndefined()
+
+  await approveDraftLocally(draft.id, {
+    binding: { adapterId: ADAPTER, conversationKey: KEY, conversationRef: REF },
+  })
+
+  const override = await getDb().conversationOverrides.where("conversationKey").equals(KEY).first()
+  expect(override).toMatchObject({
+    characterId: "char_deferred",
+    squadDisabled: true,
+    workflowDisabled: true,
+  })
+})
