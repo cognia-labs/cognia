@@ -24,7 +24,9 @@ import {
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { useFilesBackendContext } from "@/hooks/files-library/files-backend"
 import type { FilesActions } from "@/hooks/files-library/use-files-actions"
+import { usePort } from "@/hooks/modules/use-port"
 import {
   LIBRARY_ITEM_MAX_TAGS,
   LIBRARY_TAG_MAX_LENGTH,
@@ -315,6 +317,31 @@ function FilesCollectionDialog({ actions }: { actions: Pick<FilesActions, "saveC
   )
 }
 
+function FilesTeamAccessDialogInner() {
+  const teamFiles = usePort("team-files")
+  const backend = useFilesBackendContext()
+  const teamAccessTarget = useFilesLibraryStore((s) => s.teamAccessTarget)
+  const closeTeamAccess = useFilesLibraryStore((s) => s.closeTeamAccess)
+  const DialogComponent = teamFiles?.ShareAccessDialog
+  if (!DialogComponent || !teamAccessTarget) return null
+  return (
+    <DialogComponent
+      open
+      onOpenChange={(open) => {
+        if (!open) closeTeamAccess()
+      }}
+      target={teamAccessTarget}
+      onChanged={() => void backend?.source.refresh?.()}
+    />
+  )
+}
+
+function FilesTeamAccessDialogHost() {
+  const teamAccessTarget = useFilesLibraryStore((s) => s.teamAccessTarget)
+  if (!teamAccessTarget) return null
+  return <FilesTeamAccessDialogInner />
+}
+
 export function FilesDialogs({ entries, folders, actions, onDeleted }: FilesDialogsProps) {
   return (
     <>
@@ -323,6 +350,7 @@ export function FilesDialogs({ entries, folders, actions, onDeleted }: FilesDial
       <FilesSaveTemplateDialog entries={entries} />
       <FilesShareDialog entries={entries} folders={folders} />
       <FilesSaveToTeamDialog entries={entries} />
+      <FilesTeamAccessDialogHost />
       <FilesTrashDialogs entries={entries} actions={actions} onDeleted={onDeleted} />
       <FilesFolderDialog />
       <FilesMoveFolderDialog folders={folders} actions={actions} />

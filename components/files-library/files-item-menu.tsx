@@ -36,6 +36,7 @@ import {
   PencilIcon,
   RotateCcwIcon,
   Share2Icon,
+  ShieldIcon,
   SquareArrowOutUpRightIcon,
   StarIcon,
   StarOffIcon,
@@ -72,6 +73,7 @@ export function useFilesItemMenu(entry: FilesEntry, actions: FilesActions): File
   const openShare = useFilesLibraryStore((s) => s.openShare)
   const openTags = useFilesLibraryStore((s) => s.openTags)
   const openSaveToTeam = useFilesLibraryStore((s) => s.openSaveToTeam)
+  const openTeamAccess = useFilesLibraryStore((s) => s.openTeamAccess)
   const { capabilities } = useFilesOps()
   const teamFiles = usePort("team-files")
   const hint = useFilesHeldBackHint()
@@ -233,6 +235,24 @@ export function useFilesItemMenu(entry: FilesEntry, actions: FilesActions): File
             icon: CloudUploadIcon,
             ...gate(teamFiles.saveHeldBack()),
             onSelect: () => openSaveToTeam(entry.key),
+          } satisfies FilesMenuNode,
+        ]
+      : []),
+    ...(entry.team && teamFiles?.ShareAccessDialog
+      ? [
+          {
+            type: "item",
+            id: "team-access",
+            label: t("actions.manageAccess"),
+            icon: ShieldIcon,
+            onSelect: () =>
+              openTeamAccess({
+                workspaceId: entry.team!.workspaceId,
+                resourceKind: "entry",
+                resourceId: entry.team!.entryId,
+                name: entry.title,
+                path: entry.team!.path,
+              }),
           } satisfies FilesMenuNode,
         ]
       : []),

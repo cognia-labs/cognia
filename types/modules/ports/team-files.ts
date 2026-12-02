@@ -66,6 +66,29 @@ export interface PickTeamFileInputsDialogProps {
   limit?: number
 }
 
+export interface TeamShareAccessTarget {
+  workspaceId: string
+  resourceKind: "entry" | "folder"
+  resourceId: string
+  name: string
+  path: string
+  folderRevision?: number
+  restricted?: boolean
+}
+
+export interface TeamShareAccessDialogProps {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  target: TeamShareAccessTarget | null
+  onChanged?: () => void
+}
+
+export interface TeamRestrictedFolderBannerProps {
+  workspaceId: string
+  folderId: string
+  path: string
+}
+
 export interface TeamFilesPort {
   /** The "Team files" group of the Files sidebar: the workspaces, or why there are none. */
   Places: ComponentType<TeamFilesPlacesProps>
@@ -75,6 +98,10 @@ export interface TeamFilesPort {
   SaveDialog: ComponentType<SaveToTeamFilesDialogProps>
   /** Pick team files for a message (ADR-0262 S6). */
   PickInputsDialog: ComponentType<PickTeamFileInputsDialogProps>
+  /** Manage direct recipient grants, restricted folders, and access requests (F11b). */
+  ShareAccessDialog: ComponentType<TeamShareAccessDialogProps>
+  /** Inline restricted-folder banner with Request Access workflow (F11b). */
+  RestrictedFolderBanner: ComponentType<TeamRestrictedFolderBannerProps>
   /**
    * Why this device cannot save to team files (a phone reads them only), or
    * null when it can. Entry points stay listed and say so.

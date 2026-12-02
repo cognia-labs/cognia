@@ -1,4 +1,42 @@
 {
+  "access": {
+    "addPersonLabel": "Grant access to a colleague",
+    "approve": "Approve",
+    "deny": "Deny",
+    "description": "Manage who can access {path}.",
+    "expiry": {
+      "days": "{days} days",
+      "never": "No expiration"
+    },
+    "grantButton": "Grant access",
+    "grantRevoked": "Access revoked.",
+    "grantSaved": "Access granted.",
+    "noGrants": "No direct grants yet.",
+    "noRequests": "No pending access requests.",
+    "permissions": {
+      "read": "Read",
+      "write": "Write"
+    },
+    "recipientPlaceholder": "Search colleague or enter user ID…",
+    "requestAccessButton": "Request access",
+    "requestApproved": "Access request approved.",
+    "requestDenied": "Access request denied.",
+    "requestPendingNotice": "Your access request has been sent to workspace maintainers.",
+    "requestReasonPlaceholder": "Optional note for maintainers…",
+    "requestSubmitted": "Access request sent.",
+    "restrictedBannerDescription": "“{path}” is restricted to workspace maintainers and explicitly granted members.",
+    "restrictedBannerTitle": "This folder is restricted",
+    "restrictedDisabled": "Folder restriction removed.",
+    "restrictedEnabled": "Folder is now restricted.",
+    "restrictedHint": "Only workspace maintainers and explicitly granted people can open this folder.",
+    "restrictedTitle": "Restrict folder access",
+    "revokeButton": "Revoke access",
+    "tabs": {
+      "people": "People",
+      "requests": "Access requests"
+    },
+    "title": "Share & access · {name}"
+  },
   "inputs": {
     "confirm": "{count, plural, =0 {Add to message} one {Add # file to message} other {Add # files to message}}",
     "description": "Pick files to bring into your next message. The agent gets a copy of each file's current version in its working folder.",
@@ -54,5 +92,66 @@
     "saving": "Saving {name} to {workspace}…",
     "title": "Save to team files",
     "workspace": "Workspace"
+  },
+  "settings": {
+    "activity": {
+      "description": "Recent quota, retention, token, folder, and sharing audit events for this workspace.",
+      "empty": "No team file activity recorded yet."
+    },
+    "invalidQuota": "Enter a valid quota within the allowed limit.",
+    "invalidRetention": "Enter a positive retention count.",
+    "maintainerOnly": "Only workspace maintainers can change quota and retention settings.",
+    "orgPolicyLink": "Organization file-sharing policy",
+    "retention": {
+      "daysLabel": "Keep versions for (days)",
+      "modeLabel": "Retention policy",
+      "modes": {
+        "all": "Keep all versions",
+        "days": "Keep by age (days)",
+        "versions": "Keep recent versions"
+      },
+      "versionsLabel": "Versions to keep"
+    },
+    "save": "Save changes",
+    "saved": "Team files settings saved.",
+    "storage": {
+      "customQuotaGib": "Custom quota (GiB)",
+      "maxFileSize": "Max file size: {size}",
+      "objectCount": "{count, plural, one {# stored file} other {# stored files}}",
+      "policyDisabled": "Disabled by org policy",
+      "policyEnabled": "Enabled by org policy",
+      "usageTitle": "Workspace storage usage",
+      "useDefaultQuota": "Use server default ({size})"
+    },
+    "tabs": {
+      "activity": "File activity",
+      "retention": "Retention",
+      "storage": "Storage & quota",
+      "tokens": "Access tokens"
+    },
+    "tokens": {
+      "copied": "Token copied to clipboard.",
+      "copy": "Copy",
+      "copyOnceHint": "Copy this secret now — it will not be shown again.",
+      "create": "Create token",
+      "empty": "No access tokens issued yet.",
+      "expiresAt": "Expires {date}",
+      "issued": "Access token created.",
+      "nameLabel": "Token name",
+      "namePlaceholder": "e.g. CI pipeline",
+      "revoke": "Revoke",
+      "revoked": "Access token revoked.",
+      "revokedBadge": "Revoked",
+      "scopeLabel": "Scope",
+      "scopes": {
+        "read": "Read only",
+        "read_write": "Read & write"
+      }
+    },
+    "workspaceLabel": "Team workspace"
+  },
+  "settingsSection": {
+    "description": "Manage workspace storage quota, version retention, access tokens, and file activity.",
+    "label": "Team files"
   }
 }

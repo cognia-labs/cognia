@@ -5,6 +5,7 @@
     "duplicate": "创建副本",
     "editTags": "编辑标签…",
     "favorite": "加入收藏",
+    "manageAccess": "共享与访问权限…",
     "moveToFolder": "移到文件夹…",
     "open": "打开",
     "preview": "预览",
@@ -328,6 +329,7 @@
     "open": "打开文件夹「{name}」",
     "pendingHint": "放入文件后才会保存",
     "rename": "重命名文件夹",
+    "restrictedBadge": "受限",
     "root": "全部文件夹",
     "subfolders": "子文件夹"
   },
@@ -572,6 +574,7 @@
     "deleteFolderDescription": "这个文件夹和其中的全部文件会移到工作区的回收站，30 天内可以恢复。",
     "description": "工作区里所有人都能看到的文件，每个版本都会保留。",
     "groupLabel": "团队文件",
+    "manageSettings": "工作区设置",
     "newFolderHint": "团队文件夹只有在里面有文件时才存在。这个文件夹会先留在本页，放入文件后才会保存。",
     "previewTooLarge": "文件过大，无法预览，请下载后打开。",
     "readOnlyPreview": "这是预览。如需修改，请上传新版本。",

@@ -1,4 +1,42 @@
 {
+  "access": {
+    "addPersonLabel": "向同事授予访问权限",
+    "approve": "批准",
+    "deny": "拒绝",
+    "description": "管理谁可以访问 {path}。",
+    "expiry": {
+      "days": "{days} 天",
+      "never": "永不过期"
+    },
+    "grantButton": "授予权限",
+    "grantRevoked": "已撤销访问权限。",
+    "grantSaved": "已授予访问权限。",
+    "noGrants": "暂无定向授权。",
+    "noRequests": "暂无待审批的访问申请。",
+    "permissions": {
+      "read": "只读",
+      "write": "可写"
+    },
+    "recipientPlaceholder": "搜索同事或输入用户 ID…",
+    "requestAccessButton": "申请访问",
+    "requestApproved": "已批准访问申请。",
+    "requestDenied": "已拒绝访问申请。",
+    "requestPendingNotice": "访问申请已发送给工作区维护者，请等待审批。",
+    "requestReasonPlaceholder": "可选：填写申请说明…",
+    "requestSubmitted": "已提交访问申请。",
+    "restrictedBannerDescription": "「{path}」仅对工作区维护者及明确授权的成员开放。",
+    "restrictedBannerTitle": "此文件夹受限",
+    "restrictedDisabled": "已取消文件夹受限状态。",
+    "restrictedEnabled": "已将文件夹设为受限。",
+    "restrictedHint": "仅工作区维护者和被明确授权的人员可以打开此文件夹。",
+    "restrictedTitle": "设为受限文件夹",
+    "revokeButton": "撤销权限",
+    "tabs": {
+      "people": "已授权人员",
+      "requests": "访问申请"
+    },
+    "title": "共享与访问权限 · {name}"
+  },
   "inputs": {
     "confirm": "{count, plural, =0 {添加到消息} other {添加 # 个文件到消息}}",
     "description": "选择要随下一条消息带上的文件。Agent 会在工作文件夹里拿到每个文件当前版本的副本。",
@@ -54,5 +92,66 @@
     "saving": "正在把 {name} 保存到 {workspace}…",
     "title": "保存到团队文件",
     "workspace": "工作区"
+  },
+  "settings": {
+    "activity": {
+      "description": "此工作区近期的配额、保留期、访问令牌、受限目录与共享审计记录。",
+      "empty": "暂无团队文件活动记录。"
+    },
+    "invalidQuota": "请输入允许范围内的有效配额。",
+    "invalidRetention": "请输入大于 0 的保留数量。",
+    "maintainerOnly": "仅工作区维护者可修改配额与保留策略。",
+    "orgPolicyLink": "组织文件共享策略",
+    "retention": {
+      "daysLabel": "版本保留天数",
+      "modeLabel": "版本保留策略",
+      "modes": {
+        "all": "保留全部版本",
+        "days": "按天数保留",
+        "versions": "按最近版本数保留"
+      },
+      "versionsLabel": "保留版本数"
+    },
+    "save": "保存更改",
+    "saved": "已保存团队文件设置。",
+    "storage": {
+      "customQuotaGib": "自定义配额（GiB）",
+      "maxFileSize": "单文件上限：{size}",
+      "objectCount": "共 {count} 个存储文件",
+      "policyDisabled": "已被组织策略关闭",
+      "policyEnabled": "组织策略已启用",
+      "usageTitle": "工作区存储用量",
+      "useDefaultQuota": "使用服务器默认配额（{size}）"
+    },
+    "tabs": {
+      "activity": "文件活动",
+      "retention": "版本保留",
+      "storage": "存储与配额",
+      "tokens": "访问令牌"
+    },
+    "tokens": {
+      "copied": "令牌密钥已复制到剪贴板。",
+      "copy": "复制",
+      "copyOnceHint": "请立即复制此密钥，关闭后将无法再次查看。",
+      "create": "创建令牌",
+      "empty": "暂未签发任何访问令牌。",
+      "expiresAt": "到期时间：{date}",
+      "issued": "已创建访问令牌。",
+      "nameLabel": "令牌名称",
+      "namePlaceholder": "例如：CI 构建流水线",
+      "revoke": "吊销",
+      "revoked": "已吊销访问令牌。",
+      "revokedBadge": "已吊销",
+      "scopeLabel": "权限范围",
+      "scopes": {
+        "read": "只读",
+        "read_write": "读写"
+      }
+    },
+    "workspaceLabel": "团队工作区"
+  },
+  "settingsSection": {
+    "description": "管理工作区存储配额、版本保留策略、访问令牌与文件活动审计。",
+    "label": "团队文件"
   }
 }

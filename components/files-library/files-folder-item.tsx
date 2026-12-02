@@ -13,7 +13,7 @@
 
 import type { ReactNode } from "react"
 import { useLocale, useTranslations } from "next-intl"
-import { MoreHorizontalIcon } from "lucide-react"
+import { LockIcon, MoreHorizontalIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/components/ui/context-menu"
@@ -44,6 +44,8 @@ export interface FilesFolderItemProps {
   now: number
   /** Made on this page and still empty: it exists only here until something is put in it. */
   pending?: boolean
+  /** Team folder marked as restricted (F11b). */
+  restricted?: boolean
 }
 
 /** The line under a folder's name: its item count, or what is special about it. */
@@ -51,7 +53,8 @@ function FolderMeta({
   folder,
   itemCount,
   pending,
-}: Pick<FilesFolderItemProps, "folder" | "itemCount" | "pending">) {
+  restricted,
+}: Pick<FilesFolderItemProps, "folder" | "itemCount" | "pending" | "restricted">) {
   const t = useTranslations("files")
   if (pending) {
     return (
@@ -60,6 +63,17 @@ function FolderMeta({
         data-testid={`files-folder-pending-${folder.id}`}
       >
         {t("folders.pendingHint")}
+      </span>
+    )
+  }
+  if (restricted) {
+    return (
+      <span
+        className="inline-flex items-center gap-1 text-xs text-muted-foreground"
+        data-testid={`files-folder-restricted-${folder.id}`}
+      >
+        <LockIcon className="size-3" aria-hidden />
+        {t("folders.restrictedBadge")}
       </span>
     )
   }
@@ -137,7 +151,13 @@ function WithContextMenu({
 }
 
 /** The grid's folder tile. */
-export function FilesFolderTile({ folder, itemCount, actions, pending }: FilesFolderItemProps) {
+export function FilesFolderTile({
+  folder,
+  itemCount,
+  actions,
+  pending,
+  restricted,
+}: FilesFolderItemProps) {
   const t = useTranslations("files")
   const { menu, drop, drag, open } = useFolderItem(folder, actions)
   return (
@@ -172,7 +192,12 @@ export function FilesFolderTile({ folder, itemCount, actions, pending }: FilesFo
         <div className="min-w-0 flex-1">
           <p className="truncate font-medium">{folder.name}</p>
           <p className="leading-none">
-            <FolderMeta folder={folder} itemCount={itemCount} pending={pending} />
+            <FolderMeta
+              folder={folder}
+              itemCount={itemCount}
+              pending={pending}
+              restricted={restricted}
+            />
           </p>
         </div>
         <FolderMenuButton folder={folder} nodes={menu} />

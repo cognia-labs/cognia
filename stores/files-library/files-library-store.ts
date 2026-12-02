@@ -21,6 +21,7 @@ import {
   type FilesSort,
 } from "@/lib/files-library/types"
 import { persistLocalStorage } from "@/stores/persist-storage"
+import type { TeamShareAccessTarget } from "@/types/modules/ports/team-files"
 
 export type FilesViewMode = "grid" | "list"
 
@@ -96,6 +97,8 @@ interface FilesLibraryState {
   shareTarget: string[] | null
   /** Entry key "Save to team files" uploads (ADR-0262 S5). */
   saveToTeamTarget: string | null
+  /** Team file or folder whose direct grants / restricted ACL dialog is open (F11b). */
+  teamAccessTarget: TeamShareAccessTarget | null
   /** Entry keys the tag editor dialog acts on. */
   tagTarget: string[] | null
   /** Smart Collection create / edit dialog target. */
@@ -134,6 +137,8 @@ interface FilesLibraryState {
   closeShare: () => void
   openSaveToTeam: (key: string) => void
   closeSaveToTeam: () => void
+  openTeamAccess: (target: TeamShareAccessTarget) => void
+  closeTeamAccess: () => void
   openTags: (keys: string[]) => void
   closeTags: () => void
   openCollectionDialog: (dialog: Exclude<FilesCollectionDialog, null>) => void
@@ -177,6 +182,7 @@ export const useFilesLibraryStore = create<FilesLibraryState>()(
       saveTemplateTarget: null,
       shareTarget: null,
       saveToTeamTarget: null,
+      teamAccessTarget: null,
       tagTarget: null,
       collectionDialog: null,
 
@@ -230,6 +236,8 @@ export const useFilesLibraryStore = create<FilesLibraryState>()(
       closeShare: () => set({ shareTarget: null }),
       openSaveToTeam: (saveToTeamTarget) => set({ saveToTeamTarget }),
       closeSaveToTeam: () => set({ saveToTeamTarget: null }),
+      openTeamAccess: (teamAccessTarget) => set({ teamAccessTarget }),
+      closeTeamAccess: () => set({ teamAccessTarget: null }),
       openTags: (keys) => set({ tagTarget: keys }),
       closeTags: () => set({ tagTarget: null }),
       openCollectionDialog: (collectionDialog) => set({ collectionDialog }),

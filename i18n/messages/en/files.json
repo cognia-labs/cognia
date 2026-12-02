@@ -5,6 +5,7 @@
     "duplicate": "Duplicate",
     "editTags": "Edit tags…",
     "favorite": "Add to favorites",
+    "manageAccess": "Share & access…",
     "moveToFolder": "Move to folder…",
     "open": "Open",
     "preview": "Preview",
@@ -328,6 +329,7 @@
     "open": "Open folder {name}",
     "pendingHint": "Kept once a file is in it",
     "rename": "Rename folder",
+    "restrictedBadge": "Restricted",
     "root": "All folders",
     "subfolders": "Subfolders"
   },
@@ -572,6 +574,7 @@
     "deleteFolderDescription": "The folder and every file in it go to the workspace’s Trash, where they can be restored for 30 days.",
     "description": "Files everyone in this workspace can see, kept with every version.",
     "groupLabel": "Team files",
+    "manageSettings": "Workspace settings",
     "newFolderHint": "A team folder exists only while it holds a file. This one stays on this page until you put something in it.",
     "previewTooLarge": "Too large to preview. Download it to open.",
     "readOnlyPreview": "A preview. To change it, upload a new version.",

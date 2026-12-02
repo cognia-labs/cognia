@@ -29,8 +29,9 @@
  */
 
 import { useMemo } from "react"
+import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
-import { FolderIcon, FolderOpenIcon, RotateCcwIcon, Trash2Icon } from "lucide-react"
+import { FolderIcon, FolderOpenIcon, RotateCcwIcon, SettingsIcon, Trash2Icon } from "lucide-react"
 
 import { FeaturePageHeader } from "@/components/feature-shell/feature-page-header"
 import { FeaturePageShell } from "@/components/feature-shell/feature-page-shell"
@@ -45,12 +46,14 @@ import { useFilesKeyboard } from "@/hooks/files-library/use-files-keyboard"
 import { useFilesDeepLink } from "@/hooks/files-library/use-files-deep-link"
 import { useFilesPage } from "@/hooks/files-library/use-files-page"
 import { useRemoteFilesBackend } from "@/hooks/files-library/use-remote-files-backend"
+import { usePort } from "@/hooks/modules/use-port"
 import { useCompactLayout } from "@/hooks/ui/use-compact-layout"
 import { useRuntimeSnapshot } from "@/hooks/use-runtime-snapshot"
 import { normalizeLibraryTags } from "@/lib/db/files-library-types"
 import { isFilesLens } from "@/lib/files-library/deep-link"
 import { heldBackOf } from "@/lib/files-library/ops"
 import type { FilesEntry } from "@/lib/files-library/types"
+import { settingsHref } from "@/lib/settings/deep-link"
 import {
   FILES_SIDEBAR_MAX_PX,
   FILES_SIDEBAR_MIN_PX,
@@ -126,6 +129,8 @@ function FilesLayout() {
 
 function FilesLibraryBody() {
   const t = useTranslations("files")
+  const router = useRouter()
+  const teamFiles = usePort("team-files")
   const files = useFilesPage()
   // Mounted with the page, not the bar: a selection cleared while a zip is
   // being read must not answer its question with a no.
@@ -232,7 +237,20 @@ function FilesLibraryBody() {
                 testId: "files-empty-trash",
               },
             ]
-          : undefined
+          : section.kind === "team" && section.sharedWithMe !== true && section.workspaceId
+            ? [
+                {
+                  id: "team-settings",
+                  label: t("team.manageSettings"),
+                  icon: SettingsIcon,
+                  onSelect: () =>
+                    router.push(
+                      settingsHref("team-files", { params: { workspace: section.workspaceId } })
+                    ),
+                  testId: "files-team-settings",
+                },
+              ]
+            : undefined
       }
       // "New" is a menu with a hidden upload input and a template submenu,
       // which the typed `primaryAction.menu` cannot carry, so it stays a
@@ -317,7 +335,7 @@ function FilesLibraryBody() {
             data-testid="files-body"
           >
             <FilesRemoteNotice
-              error={files.error}
+              error={files.restrictedFolder ? undefined : files.error}
               refresh={files.refresh}
               searchError={files.searchError}
               retrySearch={files.retrySearch}
@@ -325,6 +343,13 @@ function FilesLibraryBody() {
               searchBounded={files.searchBounded}
               className="mx-4 mt-4 w-auto"
             />
+            {files.restrictedFolder && teamFiles?.RestrictedFolderBanner ? (
+              <teamFiles.RestrictedFolderBanner
+                workspaceId={files.restrictedFolder.workspaceId}
+                folderId={files.restrictedFolder.folderId}
+                path={files.restrictedFolder.path}
+              />
+            ) : null}
             {showTemplates ? (
               <div className="px-4 pt-4">
                 <FilesTemplateStrip actions={actions} />
@@ -422,6 +447,7 @@ function FilesLibraryBody() {
                           actions={actions}
                           now={view.now}
                           pending={files.pendingFolderIds.has(folder.id)}
+                          restricted={files.folderMeta.get(folder.id)?.restricted}
                         />
                       </li>
                     ))}

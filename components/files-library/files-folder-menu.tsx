@@ -17,6 +17,7 @@ import {
   PaletteIcon,
   PencilIcon,
   ShapesIcon,
+  ShieldIcon,
   Trash2Icon,
 } from "lucide-react"
 
@@ -25,9 +26,11 @@ import {
   LIBRARY_FOLDER_ICONS,
   type LibraryFolder,
 } from "@/lib/db/files-library-types"
-import { useFilesOps } from "@/hooks/files-library/files-backend"
+import { useFilesBackendContext, useFilesOps } from "@/hooks/files-library/files-backend"
 import type { FilesActions } from "@/hooks/files-library/use-files-actions"
+import { usePort } from "@/hooks/modules/use-port"
 import { heldBackOf, type FilesHeldBack } from "@/lib/files-library/ops"
+import { parseTeamFolderId } from "@/lib/files-library/team-section"
 import { cn } from "@/lib/utils"
 import { useFilesLibraryStore } from "@/stores/files-library"
 
@@ -43,8 +46,13 @@ export function useFilesFolderMenu(
   const openFolderDialog = useFilesLibraryStore((s) => s.openFolderDialog)
   const openMoveFolder = useFilesLibraryStore((s) => s.openMoveFolder)
   const openDeleteFolder = useFilesLibraryStore((s) => s.openDeleteFolder)
+  const openTeamAccess = useFilesLibraryStore((s) => s.openTeamAccess)
   const setFolderExpanded = useFilesLibraryStore((s) => s.setFolderExpanded)
   const { capabilities } = useFilesOps()
+  const backend = useFilesBackendContext()
+  const teamFiles = usePort("team-files")
+  const parsedTeamFolder = parseTeamFolderId(folder.id)
+  const teamFolderMeta = backend?.source.folderMeta?.get(folder.id)
   const hint = useFilesHeldBackHint()
   const gate = (heldBack: FilesHeldBack | null) =>
     heldBack ? { disabled: true, hint: hint(heldBack) } : {}
@@ -79,6 +87,26 @@ export function useFilesFolderMenu(
       ...write,
       onSelect: () => openMoveFolder(folder.id),
     },
+    ...(parsedTeamFolder && teamFolderMeta?.serverId && teamFiles?.ShareAccessDialog
+      ? [
+          {
+            type: "item",
+            id: "team-access",
+            label: t("actions.manageAccess"),
+            icon: ShieldIcon,
+            onSelect: () =>
+              openTeamAccess({
+                workspaceId: parsedTeamFolder.workspaceId,
+                resourceKind: "folder",
+                resourceId: teamFolderMeta.serverId,
+                name: folder.name,
+                path: teamFolderMeta.path,
+                folderRevision: teamFolderMeta.revision,
+                restricted: teamFolderMeta.restricted,
+              }),
+          } satisfies FilesMenuNode,
+        ]
+      : []),
     {
       type: "submenu",
       id: "color",
