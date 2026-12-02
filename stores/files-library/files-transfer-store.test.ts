@@ -68,3 +68,28 @@ it("tracks team files transfers under their own kinds (ADR-0262 S5)", () => {
   )
   expect(kinds).toEqual({ [up]: "team-upload", [down]: "team-download" })
 })
+
+it("holds cancel in cancelling state during committing and blocks cancelled->completed jumps (A09)", () => {
+  const store = useFilesTransferStore.getState()
+  const controller = new AbortController()
+  const id = store.enqueueTask({
+    kind: "team-upload",
+    name: "report.pdf",
+    totalBytes: 100,
+    status: "running",
+    abortController: controller,
+  })
+  store.setPhase(id, "committing")
+  store.cancelTask(id)
+  expect(controller.signal.aborted).toBe(true)
+  expect(useFilesTransferStore.getState().tasks[0]).toMatchObject({
+    status: "running",
+    cancelling: true,
+    phase: "committing",
+  })
+  // Finalize cancellation -> subsequent late markCompleted MUST be ignored.
+  store.markCancelled(id)
+  expect(useFilesTransferStore.getState().tasks[0]?.status).toBe("cancelled")
+  store.markCompleted(id)
+  expect(useFilesTransferStore.getState().tasks[0]?.status).toBe("cancelled")
+})

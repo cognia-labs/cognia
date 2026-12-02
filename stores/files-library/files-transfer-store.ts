@@ -16,11 +16,17 @@ export type FilesTransferKind = "upload" | "export-zip" | "team-upload" | "team-
 
 export type FilesTransferStatus = "queued" | "running" | "completed" | "failed" | "cancelled"
 
+export type FilesTransferPhase = "hashing" | "sending" | "committing"
+
 export interface FilesTransferTask {
   id: string
   kind: FilesTransferKind
   name: string
   status: FilesTransferStatus
+  /** Sub-stage while `status === "running"` (F06 / A09). */
+  phase?: FilesTransferPhase
+  /** Cancel was requested during `committing`; waiting for server outcome (A09). */
+  cancelling?: boolean
   loadedBytes: number
   totalBytes: number
   error?: string
@@ -44,8 +50,10 @@ interface FilesTransferState {
   open: boolean
   enqueueTask: (input: EnqueueFilesTransferInput) => string
   markRunning: (id: string, abortController?: AbortController) => void
+  setPhase: (id: string, phase: FilesTransferPhase) => void
   updateProgress: (id: string, loadedBytes: number, totalBytes?: number) => void
   markCompleted: (id: string) => void
+  markCancelled: (id: string) => void
   markFailed: (id: string, error: string) => void
   cancelTask: (id: string) => void
   retryTask: (id: string) => Promise<void>
@@ -97,14 +105,32 @@ export const useFilesTransferStore = create<FilesTransferState>((set, get) => ({
 
   markRunning: (id, abortController) =>
     set((state) => ({
+      tasks: state.tasks.map((task) => {
+        if (task.id !== id) return task
+        // Allow retrying a previously cancelled or failed task when a fresh
+        // abortController is supplied, while still ignoring late starts on a
+        // cancelled task without a fresh controller.
+        if (task.status === "cancelled" && !abortController) return task
+        return {
+          ...task,
+          status: "running",
+          phase: undefined,
+          cancelling: false,
+          error: undefined,
+          updatedAt: Date.now(),
+          ...(abortController ? { abortController } : {}),
+        }
+      }),
+    })),
+
+  setPhase: (id, phase) =>
+    set((state) => ({
       tasks: state.tasks.map((task) =>
-        task.id === id && task.status !== "cancelled"
+        task.id === id && task.status === "running"
           ? {
               ...task,
-              status: "running",
-              error: undefined,
+              phase,
               updatedAt: Date.now(),
-              ...(abortController ? { abortController } : {}),
             }
           : task
       ),
@@ -132,12 +158,31 @@ export const useFilesTransferStore = create<FilesTransferState>((set, get) => ({
   markCompleted: (id) =>
     set((state) => ({
       tasks: state.tasks.map((task) =>
-        task.id === id
+        // A09: never jump a finalized "cancelled" task to "completed".
+        task.id === id && task.status !== "cancelled"
           ? {
               ...task,
               status: "completed",
+              phase: undefined,
+              cancelling: false,
               loadedBytes: task.totalBytes,
               error: undefined,
+              abortController: undefined,
+              updatedAt: Date.now(),
+            }
+          : task
+      ),
+    })),
+
+  markCancelled: (id) =>
+    set((state) => ({
+      tasks: state.tasks.map((task) =>
+        task.id === id && task.status !== "completed"
+          ? {
+              ...task,
+              status: "cancelled",
+              phase: undefined,
+              cancelling: false,
               abortController: undefined,
               updatedAt: Date.now(),
             }
@@ -152,6 +197,8 @@ export const useFilesTransferStore = create<FilesTransferState>((set, get) => ({
           ? {
               ...task,
               status: "failed",
+              phase: undefined,
+              cancelling: false,
               error,
               abortController: undefined,
               updatedAt: Date.now(),
@@ -165,12 +212,24 @@ export const useFilesTransferStore = create<FilesTransferState>((set, get) => ({
     const target = get().tasks.find((task) => task.id === id)
     if (!target || (target.status !== "queued" && target.status !== "running")) return
     target.abortController?.abort()
+    // A09: while the server is finalizing (`committing`), wait for the commit/abort
+    // outcome instead of prematurely claiming "cancelled" when the version may land.
+    if (target.phase === "committing") {
+      set((state) => ({
+        tasks: state.tasks.map((task) =>
+          task.id === id ? { ...task, cancelling: true, updatedAt: Date.now() } : task
+        ),
+      }))
+      return
+    }
     set((state) => ({
       tasks: state.tasks.map((task) =>
         task.id === id
           ? {
               ...task,
               status: "cancelled",
+              phase: undefined,
+              cancelling: false,
               abortController: undefined,
               updatedAt: Date.now(),
             }
@@ -183,6 +242,23 @@ export const useFilesTransferStore = create<FilesTransferState>((set, get) => ({
     const target = get().tasks.find((task) => task.id === id)
     if (!target?.retryFn) return
     if (target.status !== "failed" && target.status !== "cancelled") return
+    // Re-activate before invoking retryFn so retrying a cancelled task succeeds
+    // even when retryFn transitions directly to completed, while markCompleted
+    // still blocks late completions on an unretried cancelled task (A09).
+    set((state) => ({
+      tasks: state.tasks.map((task) =>
+        task.id === id
+          ? {
+              ...task,
+              status: "queued",
+              phase: undefined,
+              cancelling: false,
+              error: undefined,
+              updatedAt: Date.now(),
+            }
+          : task
+      ),
+    }))
     await target.retryFn()
   },
 

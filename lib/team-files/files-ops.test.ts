@@ -168,7 +168,13 @@ describe("createTeamFilesOps", () => {
       expect(trashed.trashedAt).toBeDefined()
       await ops.restore([trashed])
       expect(server.live(WS, "a.txt")).not.toBeNull()
-      await expect(ops.purge([card("a.txt")])).resolves.toEqual({ retired: 0 })
+      // A04: purging a restored live file (or with a stale revision) is refused.
+      expect(await codeOf(ops.purge([trashed]))).toBe("team_files_not_trashed")
+      await ops.trash([card("a.txt")])
+      const trashedAgain = teamFileToFilesEntry(await client.entry(WS, seeded.id), {
+        userId: server.userId,
+      })
+      await expect(ops.purge([trashedAgain])).resolves.toEqual({ retired: 0 })
       expect(server.entries.has(seeded.id)).toBe(false)
     })
 
@@ -338,6 +344,68 @@ describe("createTeamFilesOps", () => {
       const entry = card("a.txt")
       const [version] = await ops.listVersions!(entry)
       expect(await codeOf(ops.promoteVersion!(entry, version!))).toBe("team_files_held_back")
+    })
+
+    it("refuses oversized historical version downloads before any network call (F03)", async () => {
+      const { ops, server, card } = setup({ maxTransferBytes: 4 })
+      server.seed(WS, "big.bin", bytesOf("12345678"))
+      const entry = card("big.bin")
+      const [version] = await ops.listVersions!(entry)
+      server.requests.length = 0
+      expect(await codeOf(ops.downloadVersion!(entry, version!))).toBe("team_files_page_too_large")
+      expect(server.requests).toEqual([])
+    })
+
+    it("reports partial batch trash outcomes and still refreshes succeeded items (F02)", async () => {
+      const { ops, server, card, onChanged } = setup()
+      server.seed(WS, "a.txt", bytesOf("a"))
+      server.seed(WS, "b.txt", bytesOf("b"))
+      server.seed(WS, "c.txt", bytesOf("c"))
+      const a = card("a.txt")
+      const staleB = card("b.txt")
+      const c = card("c.txt")
+      // Advance b.txt's revision so item 2 conflicts while 1 and 3 succeed.
+      server.seed(WS, "b.txt", bytesOf("b2"))
+
+      let caught: unknown
+      try {
+        await ops.trash([a, staleB, c])
+      } catch (error) {
+        caught = error
+      }
+      expect(caught).toBeInstanceOf(FilesBackendError)
+      expect((caught as { name: string }).name).toBe("FilesBatchError")
+      expect((caught as { succeeded: unknown[] }).succeeded).toHaveLength(2)
+      expect((caught as { failed: unknown[] }).failed).toHaveLength(1)
+      expect(server.live(WS, "a.txt")).toBeNull()
+      expect(server.live(WS, "b.txt")).not.toBeNull()
+      expect(server.live(WS, "c.txt")).toBeNull()
+      expect(onChanged).toHaveBeenCalled()
+    })
+
+    it("empties Trash atomically via DELETE /trash and reports skipped pinned entries (A04/F02)", async () => {
+      const { ops, server, client, card } = setup()
+      const a = server.seed(WS, "a.txt", bytesOf("a"))
+      const b = server.seed(WS, "b.txt", bytesOf("b"))
+      await client.pin(WS, a.currentVersion.id, "run_1")
+      await ops.trash([card("a.txt"), card("b.txt")])
+      const emptied = await ops.emptyTrash!()
+      expect(emptied).toEqual({ purged: 1, skippedPinned: 1 })
+      expect(server.entries.has(a.id)).toBe(true)
+      expect(server.entries.has(b.id)).toBe(false)
+    })
+
+    it("preserves upload precondition and uploadId across retries via attemptState (A06)", async () => {
+      const { ops, server } = setup()
+      const attemptState: Record<string, unknown> = {}
+      const file = new File(["mine-v1"], "report.txt", { type: "text/plain" })
+      await ops.upload(file, { attemptState })
+      expect(attemptState.uploadId).toBeDefined()
+      // Teammate updates the file after our server commit succeeded.
+      server.seed(WS, "report.txt", bytesOf("teammate-v2"))
+      // Retrying the same task recovers v1 and leaves teammate's v2 current.
+      await ops.upload(file, { attemptState })
+      expect(new TextDecoder().decode(server.read(WS, "report.txt")!)).toBe("teammate-v2")
     })
   })
 })

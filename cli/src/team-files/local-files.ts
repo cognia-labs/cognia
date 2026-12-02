@@ -9,11 +9,15 @@
  * any other version starts over. Only verified bytes are renamed onto `dest`.
  */
 
+import { randomUUID } from "node:crypto"
 import { createReadStream } from "node:fs"
 import fs from "node:fs/promises"
 import path from "node:path"
 
-import type { TeamFileByteSink } from "@/lib/team-files/download"
+import { sha256 } from "@noble/hashes/sha2.js"
+import { bytesToHex } from "@noble/hashes/utils.js"
+
+import { TeamFileIntegrityError, type TeamFileByteSink } from "@/lib/team-files/download"
 import type { TeamFileByteSource } from "@/lib/team-files/upload"
 
 /** A file opened for upload, with what it looked like when opened. */
@@ -105,11 +109,20 @@ export interface DownloadedVersion {
 
 export interface LocalDownloadTarget {
   sink: TeamFileByteSink
-  /** Move the verified bytes onto the destination. */
+  /** Re-verify the active temp file on disk and atomically publish it onto `dest` (A08). */
   commit(): Promise<void>
+  /** Save an unfinished partial download back to `<dest>.cognia-part` for later resume. */
+  preservePartial(): Promise<void>
+  /** Discard this attempt's private temp file without touching `<dest>` or shared partials. */
+  abort(): Promise<void>
 }
 
-/** `<dest>.cognia-part`: where an unfinished download of `dest` is kept. */
+export interface LocalDownloadTargetOptions {
+  /** Replace an existing destination file (`--force`); false uses non-clobbering link publish. */
+  overwrite?: boolean
+}
+
+/** `<dest>.cognia-part`: where an unfinished download of `dest` is kept between runs. */
 export function partialDownloadPath(dest: string): string {
   return `${dest}.cognia-part`
 }
@@ -138,40 +151,145 @@ async function sizeOf(file: string): Promise<number | null> {
   }
 }
 
-/** A resumable download of `version` to `dest`. */
+async function verifyFileOnDisk(file: string, expected: DownloadedVersion): Promise<void> {
+  const hasher = sha256.create()
+  let byteLength = 0
+  for await (const chunk of readChunks(file)) {
+    hasher.update(chunk)
+    byteLength += chunk.length
+  }
+  const actual = bytesToHex(hasher.digest())
+  if (byteLength !== expected.byteLength || actual !== expected.sha256.toLowerCase()) {
+    throw new TeamFileIntegrityError(
+      expected.sha256,
+      byteLength !== expected.byteLength ? `length ${byteLength} (${actual})` : actual
+    )
+  }
+}
+
+function isErrno(error: unknown, code: string): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error as { code?: unknown }).code === code
+  )
+}
+
+/**
+ * A resumable download of `version` to `dest` (A08).
+ *
+ * Each active download owns a private `<dest>.cognia-part.<pid>.<uuid>` file so
+ * concurrent downloads targeting the same `dest` can never overwrite each
+ * other's bytes or cause ENOENT at commit time. A prior interrupted run's
+ * `<dest>.cognia-part` is claimed atomically via rename when its metadata
+ * matches `version`, and returned via {@link LocalDownloadTarget.preservePartial}
+ * if this attempt is interrupted before commit.
+ */
 export async function localDownloadTarget(
   dest: string,
-  version: DownloadedVersion
+  version: DownloadedVersion,
+  options: LocalDownloadTargetOptions = {}
 ): Promise<LocalDownloadTarget> {
   await fs.mkdir(path.dirname(dest), { recursive: true })
   const part = partialDownloadPath(dest)
   const meta = `${part}.json`
-  const start = async () => {
-    await fs.writeFile(part, new Uint8Array())
-    await fs.writeFile(meta, JSON.stringify(version), { mode: 0o600 })
+  const active = `${part}.${process.pid}.${randomUUID()}.active`
+  const overwrite = options.overwrite ?? true
+
+  const ensureActive = async () => {
+    await fs.writeFile(active, new Uint8Array(), { mode: 0o600 })
   }
+
   return {
     sink: {
       held: async () => {
+        // Atomically claim a matching saved partial if one exists and nobody else claimed it.
         const recorded = await readMeta(meta)
-        const size = await sizeOf(part)
         const same =
           recorded !== null &&
           recorded.entryId === version.entryId &&
           recorded.versionId === version.versionId &&
           recorded.sha256 === version.sha256 &&
           recorded.byteLength === version.byteLength
-        if (same && size !== null && size <= version.byteLength) return size
-        await start()
+        if (same) {
+          try {
+            await fs.rename(part, active)
+            await fs.rm(meta, { force: true }).catch(() => undefined)
+            const claimedSize = await sizeOf(active)
+            if (claimedSize !== null && claimedSize <= version.byteLength) {
+              return claimedSize
+            }
+          } catch {
+            // Another concurrent download claimed or removed the partial first.
+          }
+        }
+        await ensureActive()
         return 0
       },
-      readHeld: () => readChunks(part),
-      append: (bytes) => fs.appendFile(part, bytes),
-      reset: () => fs.writeFile(part, new Uint8Array()),
+      readHeld: () => readChunks(active),
+      append: (bytes) => fs.appendFile(active, bytes),
+      reset: () => ensureActive(),
     },
     commit: async () => {
-      await fs.rename(part, dest)
-      await fs.rm(meta, { force: true })
+      try {
+        // Re-verify the exact file being published on disk before moving it into place.
+        await verifyFileOnDisk(active, version)
+      } catch (error) {
+        await fs.rm(active, { force: true }).catch(() => undefined)
+        throw error
+      }
+      if (overwrite) {
+        await fs.rename(active, dest)
+        // Clean up any stale shared checkpoint that matched this version.
+        const recorded = await readMeta(meta)
+        if (recorded && recorded.versionId === version.versionId) {
+          await fs.rm(part, { force: true }).catch(() => undefined)
+          await fs.rm(meta, { force: true }).catch(() => undefined)
+        }
+        return
+      }
+      // Non-overwrite publish: atomic hardlink fails with EEXIST if another
+      // download or process already created `dest` concurrently.
+      try {
+        await fs.link(active, dest)
+        await fs.unlink(active)
+      } catch (error) {
+        if (isErrno(error, "EEXIST")) {
+          await fs.rm(active, { force: true }).catch(() => undefined)
+          throw error
+        }
+        if (isErrno(error, "EPERM") || isErrno(error, "ENOSYS") || isErrno(error, "EXDEV")) {
+          const exists = await sizeOf(dest)
+          if (exists !== null) {
+            await fs.rm(active, { force: true }).catch(() => undefined)
+            const eexist = Object.assign(new Error(`EEXIST: ${dest}`), { code: "EEXIST" })
+            throw eexist
+          }
+          await fs.rename(active, dest)
+          return
+        }
+        await fs.rm(active, { force: true }).catch(() => undefined)
+        throw error
+      }
+    },
+    preservePartial: async () => {
+      const size = await sizeOf(active)
+      if (size === null || size === 0 || size >= version.byteLength) {
+        await fs.rm(active, { force: true }).catch(() => undefined)
+        return
+      }
+      try {
+        await fs.rename(active, part)
+        const tmpMeta = `${meta}.${process.pid}.${randomUUID()}`
+        await fs.writeFile(tmpMeta, JSON.stringify(version), { mode: 0o600 })
+        await fs.rename(tmpMeta, meta)
+      } catch {
+        await fs.rm(active, { force: true }).catch(() => undefined)
+      }
+    },
+    abort: async () => {
+      await fs.rm(active, { force: true }).catch(() => undefined)
     },
   }
 }

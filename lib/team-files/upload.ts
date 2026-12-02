@@ -136,6 +136,7 @@ function usable(view: TeamFileUploadView): boolean {
 export type TeamFileUploadProgress =
   | { phase: "hashing"; done: number; total: number }
   | { phase: "sending"; done: number; total: number; uploadId: string }
+  | { phase: "committing"; done: number; total: number; uploadId: string }
 
 export interface UploadTeamFileInput {
   client: TeamFilesClient
@@ -147,6 +148,23 @@ export interface UploadTeamFileInput {
   precondition: TeamFilePrecondition
   /** The source's digest, when the caller already has it; skips hashing. */
   sha256?: string
+  /**
+   * An earlier attempt's upload id for this same task (A06): checked first so
+   * a retry after a lost completion receipt recovers the committed version
+   * instead of creating a new version over someone else's update.
+   */
+  existingUploadId?: string
+  /**
+   * When true, if the server answers an idempotent reserve with an already-
+   * committed upload, recover that committed version instead of bumping the
+   * attempt number (A06).
+   */
+  reuseCommitted?: boolean
+  /**
+   * When true, cancelling via `signal` issues a best-effort `abortUpload` so
+   * server quota and open-upload slots are released promptly (A09).
+   */
+  abortOnCancel?: boolean
   /** Where the upload came from (an agent tool, a run). */
   origin?: TeamFileUploadSource
   concurrency?: number
@@ -176,6 +194,13 @@ export async function uploadTeamFile(input: UploadTeamFileInput): Promise<Upload
     }),
     orgId: input.client.orgId,
   })
+  // Non-aborted client for cleanup / post-cancel server-state resolution (A09).
+  const settleClient = new TeamFilesClient({
+    transport: retryingTransport(input.client.transport, {
+      ...(input.retryDelayMs !== undefined ? { retryDelayMs: input.retryDelayMs } : {}),
+    }),
+    orgId: input.client.orgId,
+  })
   const digest =
     input.sha256 ??
     (await hashTeamFileSource(source, {
@@ -185,30 +210,82 @@ export async function uploadTeamFile(input: UploadTeamFileInput): Promise<Upload
 
   let view: TeamFileUploadView | undefined
   let key = ""
-  for (let attempt = 0; attempt < TEAM_FILES_UPLOAD_MAX_KEY_ATTEMPTS; attempt++) {
+
+  // A06: if retrying a tracked task with a known uploadId, inspect it first so
+  // an already-committed upload is recovered idempotently rather than creating
+  // a new version on top of a teammate's later write.
+  if (input.existingUploadId) {
     throwIfAborted(signal)
-    key = teamFileUploadKey({
-      orgId: client.orgId,
-      workspaceId: input.workspaceId,
-      path: input.path,
-      sha256: digest,
-      byteLength: source.size,
-      mediaType: input.mediaType,
-      precondition: input.precondition,
-      attempt,
-    })
-    const reserved = await client.reserve(input.workspaceId, {
-      path: input.path,
-      byteLength: source.size,
-      sha256: digest,
-      mediaType: input.mediaType,
-      idempotencyKey: key,
-      precondition: input.precondition,
-      ...(input.origin ? { source: input.origin } : {}),
-    })
-    if (usable(reserved)) {
-      view = reserved
-      break
+    const existing = await client
+      .upload(input.workspaceId, input.existingUploadId, { signal })
+      .catch(() => null)
+    if (existing) {
+      if (existing.committedVersionId) {
+        const committed = await client.complete(
+          input.workspaceId,
+          existing.upload.id,
+          {},
+          { signal }
+        )
+        return {
+          committed,
+          uploadId: existing.upload.id,
+          sha256: digest,
+          resumedBytes: source.size,
+        }
+      }
+      if (usable(existing)) {
+        view = existing
+        key = existing.upload.idempotencyKey
+      }
+    }
+  }
+
+  if (!view) {
+    for (let attempt = 0; attempt < TEAM_FILES_UPLOAD_MAX_KEY_ATTEMPTS; attempt++) {
+      throwIfAborted(signal)
+      key = teamFileUploadKey({
+        orgId: client.orgId,
+        workspaceId: input.workspaceId,
+        path: input.path,
+        sha256: digest,
+        byteLength: source.size,
+        mediaType: input.mediaType,
+        precondition: input.precondition,
+        attempt,
+      })
+      const reserved = await client.reserve(
+        input.workspaceId,
+        {
+          path: input.path,
+          byteLength: source.size,
+          sha256: digest,
+          mediaType: input.mediaType,
+          idempotencyKey: key,
+          precondition: input.precondition,
+          ...(input.origin ? { source: input.origin } : {}),
+        },
+        { signal }
+      )
+      if (input.reuseCommitted && reserved.committedVersionId) {
+        await input.onReserved?.(reserved, key)
+        const committed = await client.complete(
+          input.workspaceId,
+          reserved.upload.id,
+          {},
+          { signal }
+        )
+        return {
+          committed,
+          uploadId: reserved.upload.id,
+          sha256: digest,
+          resumedBytes: source.size,
+        }
+      }
+      if (usable(reserved)) {
+        view = reserved
+        break
+      }
     }
   }
   if (!view) {
@@ -279,12 +356,44 @@ export async function uploadTeamFile(input: UploadTeamFileInput): Promise<Upload
   } catch (error) {
     controller.abort()
     await Promise.allSettled(inflight)
-    if (signal?.aborted) throw abortError()
+    if (signal?.aborted) {
+      if (input.abortOnCancel) {
+        await settleClient.abortUpload(input.workspaceId, uploadId).catch(() => undefined)
+      }
+      throw abortError()
+    }
     throw failure ?? error
   } finally {
     signal?.removeEventListener("abort", onOuterAbort)
   }
 
-  const committed = await client.complete(input.workspaceId, uploadId)
-  return { committed, uploadId, sha256: digest, resumedBytes }
+  if (signal?.aborted) {
+    if (input.abortOnCancel) {
+      await settleClient.abortUpload(input.workspaceId, uploadId).catch(() => undefined)
+    }
+    throw abortError()
+  }
+
+  // F06 / A09: surface the server assembly/commit phase and reconcile cancellation
+  // with server state so a committed version is never reported as "cancelled".
+  input.onProgress?.({ phase: "committing", done: source.size, total: source.size, uploadId })
+  try {
+    const committed = await client.complete(input.workspaceId, uploadId, {}, { signal })
+    return { committed, uploadId, sha256: digest, resumedBytes }
+  } catch (error) {
+    if (!signal?.aborted) throw error
+    // Try to abort on the server first. If the server already committed,
+    // recover and return the committed result so caller state matches reality.
+    const abortedOnServer = await settleClient
+      .abortUpload(input.workspaceId, uploadId)
+      .then(() => true)
+      .catch(() => false)
+    if (abortedOnServer) throw abortError()
+    const after = await settleClient.upload(input.workspaceId, uploadId).catch(() => null)
+    if (after?.committedVersionId) {
+      const committed = await settleClient.complete(input.workspaceId, uploadId)
+      return { committed, uploadId, sha256: digest, resumedBytes }
+    }
+    throw abortError()
+  }
 }

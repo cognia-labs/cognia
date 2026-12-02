@@ -13,7 +13,11 @@ import { loggers } from "@cognia/logging"
 
 import type { TeamFilesClient } from "@/lib/team-files/client"
 import { teamFilesErrorCode } from "@/lib/team-files/files-entries"
-import { saveToTeamFiles, type TeamSaveChoice } from "@/lib/team-files/save"
+import {
+  saveToTeamFiles,
+  type TeamSaveAttemptState,
+  type TeamSaveChoice,
+} from "@/lib/team-files/save"
 import { SAVE_SOURCE_FAILURE, type SaveToTeamFilesSource } from "@/types/modules/ports/team-files"
 import { isAbortError, useFilesTransferStore } from "@/stores/files-library/files-transfer-store"
 
@@ -26,6 +30,8 @@ export interface RunTeamSaveInput {
   path: string
   source: SaveToTeamFilesSource
   choice: TeamSaveChoice
+  /** Base version confirmed in the conflict prompt (F08 TOCTOU fix). */
+  expectedBaseVersionId?: string
   /** `teamFiles` messages. */
   t: (key: string, values?: Record<string, string | number>) => string
   /** A `files.errors.*` message for a code. */
@@ -37,6 +43,8 @@ export interface RunTeamSaveInput {
 export async function runTeamSave(input: RunTeamSaveInput): Promise<boolean> {
   const { t } = input
   const name = input.path.split("/").at(-1) ?? input.source.name
+  // Task-scoped retry state keeps the original base/uploadId/sha256 across retries (A06/F06).
+  const attemptState: TeamSaveAttemptState = {}
 
   const attempt = async (existingTaskId?: string): Promise<boolean> => {
     const controller = new AbortController()
@@ -63,7 +71,12 @@ export async function runTeamSave(input: RunTeamSaveInput): Promise<boolean> {
         read: input.source.read,
         ...(input.source.mediaType ? { mediaType: input.source.mediaType } : {}),
         choice: input.choice,
+        ...(input.expectedBaseVersionId
+          ? { expectedBaseVersionId: input.expectedBaseVersionId }
+          : {}),
+        attemptState,
         signal: controller.signal,
+        onPhase: (phase) => useFilesTransferStore.getState().setPhase(taskId, phase),
         onProgress: ({ loadedBytes, totalBytes }) =>
           useFilesTransferStore.getState().updateProgress(taskId, loadedBytes, totalBytes),
       })
@@ -78,7 +91,7 @@ export async function runTeamSave(input: RunTeamSaveInput): Promise<boolean> {
       return true
     } catch (error) {
       if (isAbortError(error) || controller.signal.aborted) {
-        useFilesTransferStore.getState().cancelTask(taskId)
+        useFilesTransferStore.getState().markCancelled(taskId)
         toast.dismiss(toastId)
         return false
       }

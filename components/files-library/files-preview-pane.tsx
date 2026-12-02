@@ -544,8 +544,9 @@ function BlobPreview({ entry, ops }: { entry: FilesEntry; ops: FilesOps }) {
   useEffect(() => {
     let cancelled = false
     let url: string | null = null
+    const controller = new AbortController()
     void ops
-      .payloadFor(entry)
+      .payloadFor(entry, { signal: controller.signal })
       .then((payload) => {
         if (cancelled) return
         if (!payload) {
@@ -563,12 +564,13 @@ function BlobPreview({ entry, ops }: { entry: FilesEntry; ops: FilesOps }) {
         })
       })
       .catch((error: unknown) => {
-        if (cancelled) return
+        if (cancelled || controller.signal.aborted) return
         loggers.store.warn("files preview failed", { key: entry.key, error: String(error) })
         setState({ key: sourceKey, failed: classifyPreviewError(error) })
       })
     return () => {
       cancelled = true
+      controller.abort()
       if (url) URL.revokeObjectURL(url)
     }
     // `sourceKey` captures every input that changes the payload.

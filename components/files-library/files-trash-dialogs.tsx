@@ -25,7 +25,7 @@ import { useFilesLibraryStore } from "@/stores/files-library"
 
 export interface FilesTrashDialogsProps {
   entries: readonly FilesEntry[]
-  actions: Pick<FilesActions, "deleteForever">
+  actions: Pick<FilesActions, "deleteForever"> & Partial<Pick<FilesActions, "emptyTrash">>
   /** Called after a confirmed delete, so the page can drop its selection. */
   onDeleted?: () => void
 }
@@ -92,7 +92,8 @@ export function FilesTrashDialogs({ entries, actions, onDeleted }: FilesTrashDia
               variant="destructive"
               disabled={trashed.length === 0}
               onClick={() => {
-                void actions.deleteForever(trashed)
+                if (actions.emptyTrash) void actions.emptyTrash(trashed)
+                else void actions.deleteForever(trashed)
                 setEmptyOpen(false)
                 onDeleted?.()
               }}

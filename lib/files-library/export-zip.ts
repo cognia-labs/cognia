@@ -98,7 +98,10 @@ export function zipFolderPath(
 }
 
 export interface FilesZipDependencies {
-  payloadFor: (entry: FilesEntry) => Promise<FilesDownloadPayload | null>
+  payloadFor: (
+    entry: FilesEntry,
+    options?: { signal?: AbortSignal }
+  ) => Promise<FilesDownloadPayload | null>
   signal?: AbortSignal
   onProgress?: (progress: { loadedBytes: number; totalBytes: number }) => void
 }
@@ -161,7 +164,9 @@ export async function collectFilesZip(
     }
     let payload: FilesDownloadPayload | null
     try {
-      payload = await payloadFor(entry)
+      payload = options.signal
+        ? await payloadFor(entry, { signal: options.signal })
+        : await payloadFor(entry)
     } catch (error) {
       if (isAbort(error) || options.signal?.aborted) throw error
       firstReadError ??= error

@@ -256,6 +256,39 @@ describe("transfers", () => {
       const outcome = await uploadOne({ localPath: path.join(dir, "gone"), target: "gone" }, ctx())
       expect(outcome).toMatchObject({ status: "failed" })
     })
+
+    it("recovers an already-committed upload from the resume store even under --force (A06)", async () => {
+      const localPath = local("doc.txt", "v1-local")
+      // Simulate first attempt succeeded on the server, left its upload record in store,
+      // and then a teammate uploaded v2 before the user retried with --force.
+      const first = await uploadOne({ localPath, target: "doc.txt" }, ctx("default"))
+      expect(first.status).toBe("uploaded")
+      const [uploadRecord] = [...server.uploads.values()]
+      store.save({
+        uploadId: uploadRecord!.upload.id,
+        idempotencyKey: uploadRecord!.upload.idempotencyKey,
+        serverUrl: "https://collab.fake",
+        orgId: ORG,
+        workspaceId: WS,
+        path: "doc.txt",
+        pathKey: "doc.txt",
+        localPath,
+        size: uploadRecord!.upload.byteLength,
+        mtimeMs: fs.statSync(localPath).mtimeMs,
+        sha256: uploadRecord!.upload.sha256,
+        mediaType: "text/plain",
+        precondition: { kind: "mustNotExist" },
+        expiresAt: uploadRecord!.upload.expiresAt,
+        createdAt: 1,
+      })
+      const v2 = server.seed(WS, "doc.txt", bytes("v2-teammate"))
+
+      const retried = await uploadOne({ localPath, target: "doc.txt" }, ctx("force"))
+      expect(retried.status).toBe("uploaded")
+      expect(retried.versionId).toBe(first.versionId)
+      expect(server.live(WS, "doc.txt")!.currentVersion.id).toBe(v2.currentVersion.id)
+      expect(new TextDecoder().decode(server.read(WS, "doc.txt")!)).toBe("v2-teammate")
+    })
   })
 
   describe("downloads", () => {
@@ -326,6 +359,24 @@ describe("transfers", () => {
       ])
       const all = await planDownloadTree({ client, workspaceId: WS, prefix: "", outDir: dir })
       expect(all.items).toHaveLength(3)
+    })
+
+    it("keeps two concurrent downloads to the same path isolated without ENOENT or corruption (A08)", async () => {
+      const a = server.seed(WS, "alpha.txt", bytes("alpha-data"))
+      const b = server.seed(WS, "bravo.txt", bytes("bravo-data"))
+      const dest = path.join(dir, "same.txt")
+      const [r1, r2] = await Promise.all([
+        downloadOne({ entry: a, version: a.currentVersion, dest }, dctx(false)),
+        downloadOne({ entry: b, version: b.currentVersion, dest }, dctx(false)),
+      ])
+      const outcomes = [r1, r2]
+      expect(outcomes.filter((o) => o.status === "downloaded")).toHaveLength(1)
+      expect(outcomes.filter((o) => o.status === "failed")).toHaveLength(1)
+      const winner = outcomes.find((o) => o.status === "downloaded")!
+      const loser = outcomes.find((o) => o.status === "failed")!
+      expect(loser.error).toBeInstanceOf(LocalFileExistsError)
+      const expected = winner.path === "alpha.txt" ? "alpha-data" : "bravo-data"
+      expect(fs.readFileSync(dest, "utf8")).toBe(expected)
     })
   })
 

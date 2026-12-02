@@ -144,6 +144,8 @@ const CONFLICT_CODES: Record<string, string> = {
   folder_clash: "team_files_folder_clash",
   into_itself: "team_files_into_itself",
   pinned: "team_files_pinned",
+  not_trashed: "team_files_not_trashed",
+  folder_changed: "team_files_folder_changed",
 }
 
 /** The `files.errors.*` code of a team files failure; anything else reads as unavailable. */

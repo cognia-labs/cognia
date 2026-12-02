@@ -50,6 +50,9 @@ export const RUN_INPUT_RENEW_EVERY_MS = 6 * 60 * 60 * 1000
 /** How often a run with inputs is checked for having ended. */
 export const RUN_INPUT_CHECK_EVERY_MS = 30 * 1000
 
+/** Bounded parallel downloads when preparing a run's team file inputs (F07). */
+export const RUN_INPUT_PREPARE_CONCURRENCY = 4
+
 /** The `.gitignore` written beside the inputs. */
 const IGNORE_ALL = new TextEncoder().encode("*\n")
 const IGNORE_ALL_SHA256 = bytesToHex(sha256(IGNORE_ALL))
@@ -222,27 +225,48 @@ export function heldRunInputRuns(): string[] {
   return [...holds.keys()]
 }
 
+interface PrepareBatchState {
+  pinPromises: Map<string, Promise<void>>
+  versionsPromises: Map<string, Promise<Awaited<ReturnType<TeamFilesClient["versions"]>>>>
+}
+
 async function placeOne(
-  client: TeamFilesClient,
+  controlClient: TeamFilesClient,
+  rawClient: TeamFilesClient,
   request: TeamFileRunInputsRequest,
   placement: TeamFileRunInputsRequest["placements"][number],
   hold: Hold,
-  deps: RunInputsDeps
+  deps: RunInputsDeps,
+  signal: AbortSignal,
+  batch: PrepareBatchState
 ): Promise<void> {
   const { input, relPath } = placement
-  const { signal } = request
   try {
     const pin = { workspaceId: input.workspaceId, versionId: input.versionId }
-    if (!hold.pins.has(pinKey(pin))) {
-      await client.pin(input.workspaceId, input.versionId, request.runId, {
-        ttlMs: RUN_INPUT_PIN_TTL_MS,
-      })
-      hold.pins.set(pinKey(pin), pin)
+    const pKey = pinKey(pin)
+    if (!hold.pins.has(pKey)) {
+      let pinOp = batch.pinPromises.get(pKey)
+      if (!pinOp) {
+        pinOp = controlClient
+          .pin(input.workspaceId, input.versionId, request.runId, {
+            ttlMs: RUN_INPUT_PIN_TTL_MS,
+            signal,
+          })
+          .then(() => {
+            hold.pins.set(pKey, pin)
+          })
+        batch.pinPromises.set(pKey, pinOp)
+      }
+      await pinOp
     }
-    signal?.throwIfAborted()
-    const version = (await client.versions(input.workspaceId, input.entryId)).find(
-      (candidate) => candidate.id === input.versionId
-    )
+    signal.throwIfAborted()
+    const vKey = `${input.workspaceId}\u0000${input.entryId}`
+    let versionsOp = batch.versionsPromises.get(vKey)
+    if (!versionsOp) {
+      versionsOp = controlClient.versions(input.workspaceId, input.entryId, { signal })
+      batch.versionsPromises.set(vKey, versionsOp)
+    }
+    const version = (await versionsOp).find((candidate) => candidate.id === input.versionId)
     if (!version) {
       throw new RunInputsFailure("not_found", "the version is no longer in that file", input.path)
     }
@@ -272,14 +296,16 @@ async function placeOne(
       input.path
     )
     try {
+      // F07: pass rawClient (not already retry-wrapped) because downloadTeamFile
+      // applies its own retryingTransport; double-wrapping multiplied retries 16x.
       await downloadTeamFile({
-        client,
+        client: rawClient,
         workspaceId: input.workspaceId,
         entryId: input.entryId,
         version,
         sink,
         ...(deps.retryDelayMs !== undefined ? { retryDelayMs: deps.retryDelayMs } : {}),
-        ...(signal ? { signal } : {}),
+        signal,
       })
       await sink.commit()
     } catch (error) {
@@ -332,27 +358,81 @@ export async function prepareRunInputs(
     )
   }
   const { session } = resolved
-  const client = new TeamFilesClient({
+  const batchController = new AbortController()
+  const onOuterAbort = () => batchController.abort(request.signal?.reason)
+  if (request.signal?.aborted) {
+    batchController.abort(request.signal.reason)
+  } else {
+    request.signal?.addEventListener("abort", onOuterAbort, { once: true })
+  }
+  const controlClient = new TeamFilesClient({
     transport: retryingTransport(session.client.transport, {
       ...(deps.retryDelayMs !== undefined ? { retryDelayMs: deps.retryDelayMs } : {}),
-      ...(request.signal ? { signal: request.signal } : {}),
+      signal: batchController.signal,
+    }),
+    orgId: session.orgId,
+  })
+  // Renewal / release live longer than this prepare batch, so they keep a
+  // retry-wrapped client without the batch's abort signal.
+  const holdClient = new TeamFilesClient({
+    transport: retryingTransport(session.client.transport, {
+      ...(deps.retryDelayMs !== undefined ? { retryDelayMs: deps.retryDelayMs } : {}),
     }),
     orgId: session.orgId,
   })
   const now = (deps.now ?? Date.now)()
   let hold = holds.get(request.runId)
   if (hold) {
-    hold.client = client
+    hold.client = holdClient
     hold.deps = deps
   } else {
-    hold = { client, pins: new Map(), renewedAt: now, timer: null, checking: false, deps }
+    hold = {
+      client: holdClient,
+      pins: new Map(),
+      renewedAt: now,
+      timer: null,
+      checking: false,
+      deps,
+    }
     holds.set(request.runId, hold)
   }
+  const batch: PrepareBatchState = {
+    pinPromises: new Map(),
+    versionsPromises: new Map(),
+  }
   try {
-    for (const placement of request.placements) {
-      request.signal?.throwIfAborted()
-      await placeOne(client, request, placement, hold, deps)
-    }
+    // F07: prepare placements with bounded concurrency and fail-fast cancellation.
+    const queue = [...request.placements]
+    let firstError: unknown = null
+    const workerCount = Math.min(RUN_INPUT_PREPARE_CONCURRENCY, queue.length)
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (queue.length > 0 && firstError === null) {
+          if (batchController.signal.aborted) break
+          const placement = queue.shift()
+          if (!placement) break
+          try {
+            await placeOne(
+              controlClient,
+              session.client,
+              request,
+              placement,
+              hold,
+              deps,
+              batchController.signal,
+              batch
+            )
+          } catch (error) {
+            if (firstError === null) {
+              firstError = error
+              batchController.abort(error)
+            }
+          }
+        }
+      })
+    )
+    if (firstError !== null) throw firstError
+    request.signal?.throwIfAborted()
     try {
       await writeIgnoreFile(request, deps)
     } catch (error) {
@@ -361,6 +441,8 @@ export async function prepareRunInputs(
   } catch (error) {
     await releaseRunInputs(request.runId)
     throw failureOf(error)
+  } finally {
+    request.signal?.removeEventListener("abort", onOuterAbort)
   }
   if (!hold.timer) {
     const runId = request.runId

@@ -227,6 +227,7 @@
     "team_files_conflict": "这个文件已被他人修改，请重试。",
     "team_files_disabled": "你的组织已关闭团队文件。",
     "team_files_feature_unavailable": "这台服务器暂停了团队文件。",
+    "team_files_folder_changed": "确认期间此文件夹的内容发生了变化，请刷新查看后重试。",
     "team_files_folder_clash": "已有同名的文件夹，且其中有文件。",
     "team_files_forbidden": "你在这个工作区的角色不允许此操作。",
     "team_files_held_back": "团队文件不支持此操作。",
@@ -236,6 +237,7 @@
     "team_files_invalid": "服务器认为请求无效。",
     "team_files_not_found": "这个文件或文件夹已不存在。",
     "team_files_not_team": "这个条目不是团队文件。",
+    "team_files_not_trashed": "该文件已恢复，不再位于回收站中。",
     "team_files_other_workspace": "团队文件只能在所属工作区内移动。",
     "team_files_page_too_large": "超过 2 GiB 的文件请用命令行下载：cognia-agent files download。",
     "team_files_path_taken": "已有同名的文件或文件夹。",
@@ -585,6 +587,7 @@
   "title": "文件",
   "toasts": {
     "attached": "「{title}」已附加到下一条消息。",
+    "batchPartial": "已完成 {succeeded} 项，失败 {failed} 项。",
     "bound": "「{title}」太大，无法放入输入框，已作为对话文件添加。Agent 可以用附件工具读取它。",
     "boundOnHost": "“{title}”已添加到桌面端该会话的文件中。智能体可以通过附件工具读取它。",
     "collectionDeleted": "已删除智能集合「{name}」。",
@@ -593,6 +596,7 @@
     "deletedForever": "已永久删除 {count} 项。",
     "dropTruncated": "只上传了拖入文件夹中的前 {count} 个文件。",
     "duplicated": "已为「{title}」创建副本。",
+    "emptyTrashSkippedPinned": "已保留 {count} 个正在被任务使用的固定项。",
     "exported": "已将 {count} 项打包下载。",
     "exporting": "正在准备 {count} 项…",
     "favorited": "已收藏「{title}」。",
@@ -604,6 +608,7 @@
     "renamed": "已重命名为「{title}」。",
     "restored": "已恢复 {count} 项。",
     "retiredHint": "{count} 项仍保留在所在对话或画布中。",
+    "retryFailed": "重试失败项",
     "tagsSaved": "已更新「{title}」的标签。",
     "tagsSavedMany": "已更新 {count} 项的标签。",
     "templateDeleted": "已删除模板「{name}」。",
@@ -630,6 +635,11 @@
       "team-download": "团队文件下载",
       "team-upload": "团队文件上传",
       "upload": "上传"
+    },
+    "phase": {
+      "cancelling": "正在取消…",
+      "committing": "正在完成…",
+      "hashing": "正在校验…"
     },
     "retryItem": "重试 {name}",
     "status": {

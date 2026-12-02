@@ -89,6 +89,33 @@ export class FilesBackendError extends Error {
   }
 }
 
+export interface FilesBatchItemFailure {
+  entry: FilesEntry
+  code: string
+  error: unknown
+}
+
+/**
+ * Outcome of a multi-item operation that partially succeeded (F02): names both
+ * what changed on the backend (so the UI refreshes and offers Undo) and every
+ * item that failed (so the UI offers Retry).
+ */
+export class FilesBatchError extends FilesBackendError {
+  readonly succeeded: readonly FilesEntry[]
+  readonly failed: readonly FilesBatchItemFailure[]
+  constructor(
+    code: string,
+    succeeded: readonly FilesEntry[],
+    failed: readonly FilesBatchItemFailure[],
+    options?: { cause?: unknown }
+  ) {
+    super(code, options)
+    this.name = "FilesBatchError"
+    this.succeeded = succeeded
+    this.failed = failed
+  }
+}
+
 /** The held-back reason of a capability, or null when the library can. */
 export function heldBackOf(capability: true | FilesHeldBack | undefined): FilesHeldBack | null {
   return capability === undefined || capability === true ? null : capability
@@ -207,6 +234,8 @@ export interface FilesOps {
   restore(entries: readonly FilesEntry[]): Promise<void>
   /** End trashed items for good (`lib/files-library/trash.ts`); `retired` stayed at their source. */
   purge(entries: readonly FilesEntry[]): Promise<{ retired: number }>
+  /** Empty the place's entire Trash atomically on the server when supported (A04 / F02). */
+  emptyTrash?(): Promise<{ purged: number; skippedPinned: number }>
   /** Record that the item was opened (it then counts as recent). */
   touch(entry: FilesEntry): Promise<void>
   rename(entry: FilesEntry, name: string): Promise<void>
@@ -218,6 +247,9 @@ export interface FilesOps {
       folderId?: string
       signal?: AbortSignal
       onProgress?: (progress: { uploadedBytes: number; totalBytes: number }) => void
+      onPhase?: (phase: "hashing" | "sending" | "committing") => void
+      /** Task-scoped state preserved across retries of the same upload task (A06 / F06). */
+      attemptState?: Record<string, unknown>
     }
   ): Promise<void>
   /**

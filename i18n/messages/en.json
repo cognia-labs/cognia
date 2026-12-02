@@ -21979,6 +21979,7 @@
       "team_files_conflict": "Someone changed this file in the meantime. Try again.",
       "team_files_disabled": "Your organization has turned team files off.",
       "team_files_feature_unavailable": "Team files are paused on this server.",
+      "team_files_folder_changed": "This folder changed while you were confirming. Review the updated list and try again.",
       "team_files_folder_clash": "A folder with files in it already has that name.",
       "team_files_forbidden": "Your role in this workspace does not allow that.",
       "team_files_held_back": "Not available for team files.",
@@ -21988,6 +21989,7 @@
       "team_files_invalid": "The server refused the request as invalid.",
       "team_files_not_found": "That file or folder is gone.",
       "team_files_not_team": "That item is not a team file.",
+      "team_files_not_trashed": "That file was restored and is no longer in the Trash.",
       "team_files_other_workspace": "Team files move only within their workspace.",
       "team_files_page_too_large": "Files over 2 GiB download with the command line: cognia-agent files download.",
       "team_files_path_taken": "Something else already has that name.",
@@ -22337,6 +22339,7 @@
     "title": "Files",
     "toasts": {
       "attached": "“{title}” is attached to your next message.",
+      "batchPartial": "{succeeded} completed, {failed} failed.",
       "bound": "“{title}” is too large for the message box, so it was added to the conversation’s files instead. The agent can read it with its attachment tools.",
       "boundOnHost": "“{title}” was added to the conversation’s files on the desktop. The agent can read it with its attachment tools.",
       "collectionDeleted": "Deleted collection “{name}”.",
@@ -22345,6 +22348,7 @@
       "deletedForever": "Deleted {count, plural, one {# item} other {# items}} forever.",
       "dropTruncated": "Only the first {count} files of the dropped folders were uploaded.",
       "duplicated": "Duplicated “{title}”.",
+      "emptyTrashSkippedPinned": "{count, plural, one {# pinned item was kept.} other {# pinned items were kept.}}",
       "exported": "Downloaded {count, plural, one {# item} other {# items}} as a zip.",
       "exporting": "Preparing {count, plural, one {# item} other {# items}}…",
       "favorited": "Added “{title}” to favorites.",
@@ -22356,6 +22360,7 @@
       "renamed": "Renamed to “{title}”.",
       "restored": "Restored {count, plural, one {# item} other {# items}}.",
       "retiredHint": "{count, plural, one {# item stays in its conversation or on the canvas.} other {# items stay in their conversations or on the canvas.}}",
+      "retryFailed": "Retry failed",
       "tagsSaved": "Updated tags for “{title}”.",
       "tagsSavedMany": "Updated tags on {count, plural, one {# item} other {# items}}.",
       "templateDeleted": "Deleted the template “{name}”.",
@@ -22382,6 +22387,11 @@
         "team-download": "Team files download",
         "team-upload": "Team files upload",
         "upload": "Upload"
+      },
+      "phase": {
+        "cancelling": "Cancelling…",
+        "committing": "Finalizing…",
+        "hashing": "Hashing…"
       },
       "retryItem": "Retry {name}",
       "status": {
@@ -66622,6 +66632,7 @@
       "empty": "No folders here.",
       "emptyFolder": "Nothing in this folder.",
       "failed": "Could not load folders.",
+      "loadMore": "Load more",
       "loading": "Loading folders…",
       "newBadge": "New",
       "newFolder": "New folder",

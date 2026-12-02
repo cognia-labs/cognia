@@ -82,8 +82,14 @@ describe("uploadTeamFile", () => {
       })}`,
     ])
     expect(progress[0]).toEqual({ phase: "hashing", done: bytes.length, total: bytes.length })
-    expect(progress.at(-1)).toEqual({
+    expect(progress.at(-2)).toEqual({
       phase: "sending",
+      done: bytes.length,
+      total: bytes.length,
+      uploadId: result.uploadId,
+    })
+    expect(progress.at(-1)).toEqual({
+      phase: "committing",
       done: bytes.length,
       total: bytes.length,
       uploadId: result.uploadId,
@@ -287,6 +293,68 @@ describe("uploadTeamFile", () => {
         signal: controller.signal,
       })
     ).rejects.toMatchObject({ name: "AbortError" })
+  })
+
+  it("recovers an already-committed upload on retry instead of overwriting a teammate's later version (A06)", async () => {
+    const { server, client } = setup()
+    const v1Bytes = bytesOf("v1-body")
+    let capturedUploadId = ""
+    const first = await uploadTeamFile({
+      client,
+      workspaceId: WS,
+      path: "doc.txt",
+      source: memorySource(v1Bytes),
+      mediaType: "text/plain",
+      precondition: { kind: "mustNotExist" },
+      onReserved: (view) => {
+        capturedUploadId = view.upload.id
+      },
+    })
+    // Teammate writes v2 after our commit succeeded on the server (receipt lost).
+    const v2 = server.seed(WS, "doc.txt", bytesOf("v2-teammate"))
+
+    // Retrying with the original uploadId / reuseCommitted recovers v1 and leaves v2 current.
+    const retried = await uploadTeamFile({
+      client,
+      workspaceId: WS,
+      path: "doc.txt",
+      source: memorySource(v1Bytes),
+      mediaType: "text/plain",
+      precondition: { kind: "mustNotExist" },
+      existingUploadId: capturedUploadId,
+      reuseCommitted: true,
+    })
+    expect(retried.committed.version.id).toBe(first.committed.version.id)
+    expect(server.live(WS, "doc.txt")!.currentVersion.id).toBe(v2.currentVersion.id)
+    expect(new TextDecoder().decode(server.read(WS, "doc.txt")!)).toBe("v2-teammate")
+  })
+
+  it("aborts the server upload when cancelled mid-transfer with abortOnCancel (A09)", async () => {
+    const { server, client } = setup(4)
+    const controller = new AbortController()
+    let uploadId = ""
+    await expect(
+      uploadTeamFile({
+        client,
+        workspaceId: WS,
+        path: "cancel.bin",
+        source: memorySource(bytesOf("0123456789AB")),
+        mediaType: "application/octet-stream",
+        precondition: { kind: "mustNotExist" },
+        concurrency: 1,
+        abortOnCancel: true,
+        signal: controller.signal,
+        onReserved: (view) => {
+          uploadId = view.upload.id
+        },
+        onProgress: (progress) => {
+          if (progress.phase === "sending" && progress.done >= 4) {
+            controller.abort()
+          }
+        },
+      })
+    ).rejects.toMatchObject({ name: "AbortError" })
+    expect(server.uploads.get(uploadId)?.upload.status).toBe("aborted")
   })
 })
 

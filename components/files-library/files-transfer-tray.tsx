@@ -197,7 +197,13 @@ function TransferRow({
             variant={task.status === "failed" ? "destructive" : "secondary"}
             className="h-4 px-1.5 text-[10px]"
           >
-            {t(`status.${task.status}`)}
+            {task.status === "running" && task.cancelling
+              ? t("phase.cancelling")
+              : task.status === "running" && task.phase === "hashing"
+                ? t("phase.hashing")
+                : task.status === "running" && task.phase === "committing"
+                  ? t("phase.committing")
+                  : t(`status.${task.status}`)}
           </Badge>
           {isRunning ? (
             <Button
@@ -205,6 +211,7 @@ function TransferRow({
               variant="ghost"
               size="icon"
               className="size-6"
+              disabled={task.cancelling}
               onClick={onCancel}
               aria-label={t("cancelItem", { name: task.name })}
               data-testid={`files-transfer-cancel-${task.id}`}

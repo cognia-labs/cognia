@@ -22,6 +22,14 @@ export const TEAM_FILES_SAVE_MAX_BYTES = 2 * 1024 * 1024 * 1024
 /** What happens at a path that holds a file: a new version of it, or a new file beside it. */
 export type TeamSaveChoice = "new-version" | "new-file"
 
+/** Task-scoped retry state kept across retries of one save (A06 / F06). */
+export interface TeamSaveAttemptState {
+  precondition?: import("@/types/team-files").TeamFilePrecondition
+  newVersion?: boolean
+  sha256?: string
+  uploadId?: string
+}
+
 export interface SaveToTeamFilesInput {
   client: TeamFilesClient
   workspaceId: string
@@ -30,8 +38,13 @@ export interface SaveToTeamFilesInput {
   read: (signal: AbortSignal) => Promise<Blob>
   mediaType?: string
   choice: TeamSaveChoice
+  /** Base version observed when the conflict dialog was shown (F08 TOCTOU fix). */
+  expectedBaseVersionId?: string
+  /** Shared across retries of the same transfer task (A06 / F06). */
+  attemptState?: TeamSaveAttemptState
   signal: AbortSignal
   onProgress?: (progress: { loadedBytes: number; totalBytes: number }) => void
+  onPhase?: (phase: "hashing" | "sending" | "committing") => void
 }
 
 export interface SavedToTeamFiles {
@@ -79,13 +92,28 @@ export async function freeTeamPath(
 
 export async function saveToTeamFiles(input: SaveToTeamFilesInput): Promise<SavedToTeamFiles> {
   const { client, workspaceId, path, signal } = input
+  const state: TeamSaveAttemptState = input.attemptState ?? {}
   const blob = await input.read(signal)
   if (blob.size > TEAM_FILES_SAVE_MAX_BYTES)
     throw new FilesBackendError("team_files_page_too_large")
-  const current =
-    input.choice === "new-version"
-      ? await inFilesTerms(() => client.lookup(workspaceId, path))
-      : null
+  if (!state.precondition) {
+    if (input.choice === "new-version") {
+      if (input.expectedBaseVersionId) {
+        // F08: pin to the exact version the user confirmed in the conflict dialog.
+        state.precondition = { kind: "baseVersion", versionId: input.expectedBaseVersionId }
+        state.newVersion = true
+      } else {
+        const current = await inFilesTerms(() => client.lookup(workspaceId, path, { signal }))
+        state.precondition = current
+          ? { kind: "baseVersion", versionId: current.currentVersion.id }
+          : { kind: "mustNotExist" }
+        state.newVersion = current !== null
+      }
+    } else {
+      state.precondition = { kind: "mustNotExist" }
+      state.newVersion = false
+    }
+  }
   const uploaded = await inFilesTerms(() =>
     uploadTeamFile({
       client,
@@ -93,20 +121,29 @@ export async function saveToTeamFiles(input: SaveToTeamFilesInput): Promise<Save
       path,
       source: blobByteSource(blob),
       mediaType: input.mediaType || blob.type || mediaTypeForFileName(path),
-      precondition: current
-        ? { kind: "baseVersion", versionId: current.currentVersion.id }
-        : { kind: "mustNotExist" },
+      precondition: state.precondition!,
+      ...(state.sha256 ? { sha256: state.sha256 } : {}),
+      ...(state.uploadId ? { existingUploadId: state.uploadId } : {}),
+      reuseCommitted: true,
+      abortOnCancel: true,
       signal,
+      onReserved: (view) => {
+        state.uploadId = view.upload.id
+        state.sha256 = view.upload.sha256
+      },
       onProgress: (progress: TeamFileUploadProgress) => {
-        if (progress.phase === "sending") {
+        input.onPhase?.(progress.phase)
+        if (progress.phase === "sending" || progress.phase === "hashing") {
           input.onProgress?.({ loadedBytes: progress.done, totalBytes: progress.total })
         }
       },
     })
   )
+  state.uploadId = uploaded.uploadId
+  state.sha256 = uploaded.sha256
   return {
     path,
     versionId: uploaded.committed.version.id,
-    newVersion: current !== null,
+    newVersion: state.newVersion === true,
   }
 }

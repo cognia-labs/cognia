@@ -71,16 +71,16 @@ interface Draft {
   path: string
   created: string[]
   name: string
-  /** The path holds a file: ask how to save. */
-  conflict: string | null
+  /** The path holds a file: ask how to save, preserving the observed version id (F08). */
+  conflict: { path: string; baseVersionId: string } | null
 }
 
 export function SaveToTeamFilesDialog({ open, onOpenChange, source }: SaveToTeamFilesDialogProps) {
   const t = useTranslations("teamFiles")
   const tFiles = useTranslations("files")
   const router = useRouter()
-  const session = useTeamFilesSession()
-  const { view, retry } = useTeamWorkspaces()
+  const session = useTeamFilesSession({ enabled: open })
+  const { view, retry } = useTeamWorkspaces({ enabled: open })
   const [draftState, setDraft] = useState<Draft | null>(null)
   const [busy, setBusy] = useState(false)
 
@@ -107,7 +107,7 @@ export function SaveToTeamFilesDialog({ open, onOpenChange, source }: SaveToTeam
   const tooLarge = (source?.byteSize ?? 0) > TEAM_FILES_SAVE_MAX_BYTES
   const phone = isCapacitor()
 
-  const start = async (choice: TeamSaveChoice, path: string) => {
+  const start = async (choice: TeamSaveChoice, path: string, expectedBaseVersionId?: string) => {
     if (!session || !workspace || !source) return
     onOpenChange(false)
     setDraft(null)
@@ -118,6 +118,7 @@ export function SaveToTeamFilesDialog({ open, onOpenChange, source }: SaveToTeam
       path,
       source,
       choice,
+      ...(expectedBaseVersionId ? { expectedBaseVersionId } : {}),
       t,
       errorMessage,
       open: () =>
@@ -142,7 +143,7 @@ export function SaveToTeamFilesDialog({ open, onOpenChange, source }: SaveToTeam
     try {
       const existing = await inFilesTerms(() => session.client.lookup(workspace.id, path))
       if (existing) {
-        update({ conflict: path })
+        update({ conflict: { path, baseVersionId: existing.currentVersion.id } })
         return
       }
       await start("new-file", path)
@@ -219,7 +220,7 @@ export function SaveToTeamFilesDialog({ open, onOpenChange, source }: SaveToTeam
         ) : draft.conflict ? (
           <div className="flex flex-col gap-3" data-testid="team-files-save-conflict">
             <p className="text-sm font-medium">
-              {t("save.conflictTitle", { name: draft.conflict.split("/").at(-1) ?? "" })}
+              {t("save.conflictTitle", { name: draft.conflict.path.split("/").at(-1) ?? "" })}
             </p>
             <p className="text-sm text-muted-foreground">{t("save.conflictDescription")}</p>
             <DialogFooter>
@@ -228,14 +229,16 @@ export function SaveToTeamFilesDialog({ open, onOpenChange, source }: SaveToTeam
               </Button>
               <Button
                 variant="outline"
-                onClick={() => void keepBoth(draft.conflict!)}
+                onClick={() => void keepBoth(draft.conflict!.path)}
                 disabled={busy}
                 data-testid="team-files-save-keep-both"
               >
                 {t("save.keepBoth")}
               </Button>
               <Button
-                onClick={() => void start("new-version", draft.conflict!)}
+                onClick={() =>
+                  void start("new-version", draft.conflict!.path, draft.conflict!.baseVersionId)
+                }
                 disabled={busy}
                 data-testid="team-files-save-new-version"
               >

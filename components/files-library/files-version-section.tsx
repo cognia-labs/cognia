@@ -88,6 +88,12 @@ export function FilesVersionSection({
   const download = useCallback(
     async (version: FilesVersion) => {
       if (!ops.downloadVersion) return
+      // F03: enforce the same page transfer size cap on historical versions as current versions.
+      const maxBytes = ops.capabilities.maxTransferBytes
+      if (maxBytes !== undefined && version.byteLength > maxBytes) {
+        toast.error(message("team_files_page_too_large"))
+        return
+      }
       const name = t("versions.downloadName", { title: entry.title, id: version.id.slice(0, 8) })
       const run = async (existing?: string): Promise<void> => {
         const controller = new AbortController()

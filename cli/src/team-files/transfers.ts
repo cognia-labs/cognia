@@ -14,7 +14,7 @@ import fs from "node:fs/promises"
 import path from "node:path"
 
 import { type TeamFilesClient } from "@/lib/team-files/client"
-import { downloadTeamFile } from "@/lib/team-files/download"
+import { downloadTeamFile, TeamFileIntegrityError } from "@/lib/team-files/download"
 import { TeamFilesError } from "@/lib/team-files/errors"
 import { joinTeamPath, normalizeTeamPath, teamPathKey } from "@/lib/team-files/location"
 import {
@@ -214,15 +214,27 @@ export async function uploadOne(item: UploadPlanItem, ctx: UploadContext): Promi
     )
     for (const record of earlier) {
       const sameBytes = record.sha256 === sha256 && record.size === opened.size
-      if (
-        sameBytes &&
-        record.mediaType === mediaType &&
-        samePrecondition(record.precondition, precondition)
-      ) {
-        continue
-      }
       if (sameBytes) {
         const view = await client.upload(ctx.workspaceId, record.uploadId).catch(() => null)
+        // A06: if an earlier attempt's server commit already succeeded (receipt was lost),
+        // recover that committed version idempotently instead of creating a new version
+        // on top of a teammate's later edit (even under --force).
+        if (view?.committedVersionId) {
+          const committed = await client.complete(ctx.workspaceId, record.uploadId)
+          for (const done of earlier) ctx.store.remove(done.uploadId)
+          return {
+            ...base,
+            path: committed.entry.path,
+            status: "uploaded",
+            versionId: committed.version.id,
+            byteLength: committed.version.byteLength,
+            sha256: committed.version.sha256,
+            resumedBytes: committed.version.byteLength,
+          }
+        }
+        if (record.mediaType === mediaType && samePrecondition(record.precondition, precondition)) {
+          continue
+        }
         if (view && view.upload.status === "completed" && !view.committedVersionId) {
           const committed = await client.complete(ctx.workspaceId, record.uploadId, {
             path: target,
@@ -254,6 +266,7 @@ export async function uploadOne(item: UploadPlanItem, ctx: UploadContext): Promi
       mediaType,
       precondition,
       sha256,
+      reuseCommitted: true,
       ...(ctx.retryDelayMs !== undefined ? { retryDelayMs: ctx.retryDelayMs } : {}),
       ...(ctx.signal ? { signal: ctx.signal } : {}),
       onProgress: (progress) => ctx.onProgress?.(item, progress),
@@ -383,29 +396,63 @@ export async function downloadOne(
       }
       throw new LocalFileExistsError(dest, false)
     }
-    const target = await localDownloadTarget(dest, {
-      entryId: entry.id,
-      versionId: version.id,
-      byteLength: version.byteLength,
-      sha256: version.sha256,
-    })
-    const result = await downloadTeamFile({
-      client: ctx.connection.transfers,
-      workspaceId: ctx.workspaceId,
-      entryId: entry.id,
-      version: { id: version.id, byteLength: version.byteLength, sha256: version.sha256 },
-      sink: target.sink,
-      ...(ctx.retryDelayMs !== undefined ? { retryDelayMs: ctx.retryDelayMs } : {}),
-      ...(ctx.signal ? { signal: ctx.signal } : {}),
-      onProgress: (done, total) => ctx.onProgress?.(entry.path, done, total),
-    })
-    await target.commit()
-    return {
-      ...base,
-      status: "downloaded",
-      byteLength: result.byteLength,
-      sha256: result.sha256,
-      resumedBytes: result.resumedBytes,
+    const target = await localDownloadTarget(
+      dest,
+      {
+        entryId: entry.id,
+        versionId: version.id,
+        byteLength: version.byteLength,
+        sha256: version.sha256,
+      },
+      { overwrite: ctx.force }
+    )
+    try {
+      const result = await downloadTeamFile({
+        client: ctx.connection.transfers,
+        workspaceId: ctx.workspaceId,
+        entryId: entry.id,
+        version: { id: version.id, byteLength: version.byteLength, sha256: version.sha256 },
+        sink: target.sink,
+        ...(ctx.retryDelayMs !== undefined ? { retryDelayMs: ctx.retryDelayMs } : {}),
+        ...(ctx.signal ? { signal: ctx.signal } : {}),
+        onProgress: (done, total) => ctx.onProgress?.(entry.path, done, total),
+      })
+      try {
+        await target.commit()
+      } catch (commitError) {
+        const isExists =
+          typeof commitError === "object" &&
+          commitError !== null &&
+          "code" in commitError &&
+          (commitError as { code?: unknown }).code === "EEXIST"
+        if (isExists && !ctx.force) {
+          const local = await localDigest(dest).catch(() => null)
+          if (local && local.sha256 === version.sha256 && local.size === version.byteLength) {
+            return {
+              ...base,
+              status: "unchanged",
+              byteLength: version.byteLength,
+              sha256: version.sha256,
+            }
+          }
+          throw new LocalFileExistsError(dest, false)
+        }
+        throw commitError
+      }
+      return {
+        ...base,
+        status: "downloaded",
+        byteLength: result.byteLength,
+        sha256: result.sha256,
+        resumedBytes: result.resumedBytes,
+      }
+    } catch (error) {
+      if (error instanceof TeamFileIntegrityError || error instanceof LocalFileExistsError) {
+        await target.abort().catch(() => undefined)
+      } else {
+        await target.preservePartial().catch(() => undefined)
+      }
+      throw error
     }
   } catch (error) {
     return { ...base, status: "failed", error }

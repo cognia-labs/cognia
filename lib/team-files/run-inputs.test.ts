@@ -320,4 +320,25 @@ describe("prepareRunInputs", () => {
     expect(t.server.requests).toEqual([])
     expect(heldRunInputRuns()).toEqual([])
   })
+
+  it("prepares multiple inputs concurrently and deduplicates version reads (F07)", async () => {
+    const t = setup()
+    const inputs = Array.from({ length: 6 }, (_, index) => {
+      const seeded = t.server.seed(
+        "ws_1",
+        `batch/file-${index}.txt`,
+        new TextEncoder().encode(`content-${index}`)
+      )
+      return inputFor(seeded)
+    })
+    await prepareRunInputs(t.request(inputs), t.deps)
+    for (let index = 0; index < 6; index++) {
+      expect(
+        new TextDecoder().decode(
+          t.host.published.get(`.cognia/team-inputs/Design/batch/file-${index}.txt`)
+        )
+      ).toBe(`content-${index}`)
+    }
+    await releaseRunInputs("run_1")
+  })
 })

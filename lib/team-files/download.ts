@@ -161,6 +161,7 @@ export async function downloadTeamFile(input: DownloadTeamFileInput): Promise<Do
     const reader = response.body?.getReader()
     if (!reader) break
     const before = done
+    let sinkError: unknown = null
     try {
       for (;;) {
         throwIfAborted(signal)
@@ -170,12 +171,20 @@ export async function downloadTeamFile(input: DownloadTeamFileInput): Promise<Do
         if (done + value.length > version.byteLength) {
           throw new TeamFileIntegrityError(version.sha256, "a longer body")
         }
+        try {
+          await sink.append(value)
+        } catch (appendError) {
+          // A12: isolate local sink write errors so they never double-hash
+          // bytes, trigger network-resume retries, or falsely reset the sink.
+          sinkError = appendError
+          throw appendError
+        }
         hasher.update(value)
-        await sink.append(value)
         done += value.length
         input.onProgress?.(done, version.byteLength)
       }
     } catch (error) {
+      if (sinkError !== null) throw sinkError
       if (signal?.aborted) throw abortError()
       if (error instanceof TeamFileIntegrityError) {
         // A sink that cannot take bytes back must not hide why they are bad.

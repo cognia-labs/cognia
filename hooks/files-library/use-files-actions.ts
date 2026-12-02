@@ -43,7 +43,12 @@ import {
   type FilesZipSkipped,
 } from "@/lib/files-library/export-zip"
 import { goToSession, openFilesEntry } from "@/lib/files-library/open"
-import { createLocalFilesOps, FilesBackendError, type FilesOps } from "@/lib/files-library/ops"
+import {
+  createLocalFilesOps,
+  FilesBackendError,
+  FilesBatchError,
+  type FilesOps,
+} from "@/lib/files-library/ops"
 import { FilesRemoteError } from "@/lib/files-library/remote/client"
 import { FilesRenameError } from "@/lib/files-library/rename"
 import { parseTeamFolderId, rebaseTeamSection } from "@/lib/files-library/team-section"
@@ -93,6 +98,8 @@ export interface FilesActions {
   restore: (entries: readonly FilesEntry[]) => Promise<void>
   /** End trashed items for good, by the rule in `lib/files-library/trash.ts`. */
   deleteForever: (entries: readonly FilesEntry[]) => Promise<void>
+  /** Empty the place's entire Trash (atomically on the server when supported, A04/F02). */
+  emptyTrash: (entries: readonly FilesEntry[]) => Promise<void>
   rename: (entry: FilesEntry, name: string) => Promise<boolean>
   duplicate: (entry: FilesEntry) => Promise<void>
   download: (entry: FilesEntry) => Promise<void>
@@ -266,30 +273,70 @@ export function useFilesActions(ops: FilesOps = DEFAULT_OPS): FilesActions {
 
   const moveToFolder = useCallback(
     async (entries: readonly FilesEntry[], folderId: string | null) => {
-      if (entries.length === 0) return
-      try {
-        await ops.moveToFolder(entries, folderId)
-        toast.success(
-          t(folderId === null ? "toasts.unfiled" : "toasts.moved", { count: entries.length })
-        )
-      } catch (error) {
-        fail("move", error)
+      const run = async (batch: readonly FilesEntry[]) => {
+        if (batch.length === 0) return
+        try {
+          await ops.moveToFolder(batch, folderId)
+          toast.success(
+            t(folderId === null ? "toasts.unfiled" : "toasts.moved", { count: batch.length })
+          )
+        } catch (error) {
+          if (error instanceof FilesBatchError && error.succeeded.length > 0) {
+            const failedEntries = error.failed.map((item) => item.entry)
+            toast.error(
+              t("toasts.batchPartial", {
+                succeeded: error.succeeded.length,
+                failed: failedEntries.length,
+              }),
+              {
+                description: message(error),
+                action: {
+                  label: t("toasts.retryFailed"),
+                  onClick: () => void run(failedEntries),
+                },
+              }
+            )
+            return
+          }
+          fail("move", error)
+        }
       }
+      await run(entries)
     },
-    [ops, t, fail]
+    [ops, t, fail, message]
   )
 
   const restore = useCallback(
     async (entries: readonly FilesEntry[]) => {
-      if (entries.length === 0) return
-      try {
-        await ops.restore(entries)
-        toast.success(t("toasts.restored", { count: entries.length }))
-      } catch (error) {
-        fail("restore", error)
+      const run = async (batch: readonly FilesEntry[]) => {
+        if (batch.length === 0) return
+        try {
+          await ops.restore(batch)
+          toast.success(t("toasts.restored", { count: batch.length }))
+        } catch (error) {
+          if (error instanceof FilesBatchError && error.succeeded.length > 0) {
+            const failedEntries = error.failed.map((item) => item.entry)
+            toast.error(
+              t("toasts.batchPartial", {
+                succeeded: error.succeeded.length,
+                failed: failedEntries.length,
+              }),
+              {
+                description: message(error),
+                action: {
+                  label: t("toasts.retryFailed"),
+                  onClick: () => void run(failedEntries),
+                },
+              }
+            )
+            return
+          }
+          fail("restore", error)
+        }
       }
+      await run(entries)
     },
-    [ops, t, fail]
+    [ops, t, fail, message]
   )
 
   const trash = useCallback(
@@ -313,29 +360,97 @@ export function useFilesActions(ops: FilesOps = DEFAULT_OPS): FilesActions {
           }
         )
       } catch (error) {
+        if (error instanceof FilesBatchError && error.succeeded.length > 0) {
+          // F02: deselect what succeeded, explain the split, and offer Undo for
+          // the items that were actually moved into Trash.
+          deselect(error.succeeded)
+          const trashedEntries = error.succeeded
+          toast.error(
+            t("toasts.batchPartial", {
+              succeeded: trashedEntries.length,
+              failed: error.failed.length,
+            }),
+            {
+              description: message(error),
+              action: {
+                label: t("toasts.undo"),
+                onClick: () => {
+                  void ops
+                    .restore(trashedEntries)
+                    .catch((undoError: unknown) => fail("undo-trash", undoError))
+                },
+              },
+            }
+          )
+          return
+        }
         fail("trash", error)
       }
     },
-    [ops, deselect, t, fail]
+    [ops, deselect, t, fail, message]
   )
 
   const deleteForever = useCallback(
     async (entries: readonly FilesEntry[]) => {
-      if (entries.length === 0) return
+      const run = async (batch: readonly FilesEntry[]) => {
+        if (batch.length === 0) return
+        try {
+          const outcome = await ops.purge(batch)
+          deselect(batch)
+          toast.success(
+            t("toasts.deletedForever", { count: batch.length }),
+            outcome.retired > 0
+              ? { description: t("toasts.retiredHint", { count: outcome.retired }) }
+              : undefined
+          )
+        } catch (error) {
+          if (error instanceof FilesBatchError && error.succeeded.length > 0) {
+            deselect(error.succeeded)
+            const failedEntries = error.failed.map((item) => item.entry)
+            toast.error(
+              t("toasts.batchPartial", {
+                succeeded: error.succeeded.length,
+                failed: failedEntries.length,
+              }),
+              {
+                description: message(error),
+                action: {
+                  label: t("toasts.retryFailed"),
+                  onClick: () => void run(failedEntries),
+                },
+              }
+            )
+            return
+          }
+          fail("delete-forever", error)
+        }
+      }
+      await run(entries)
+    },
+    [ops, deselect, t, fail, message]
+  )
+
+  const emptyTrash = useCallback(
+    async (entries: readonly FilesEntry[]) => {
+      if (!ops.emptyTrash) {
+        await deleteForever(entries)
+        return
+      }
       try {
-        const outcome = await ops.purge(entries)
+        const outcome = await ops.emptyTrash()
         deselect(entries)
-        toast.success(
-          t("toasts.deletedForever", { count: entries.length }),
-          outcome.retired > 0
-            ? { description: t("toasts.retiredHint", { count: outcome.retired }) }
-            : undefined
-        )
+        if (outcome.skippedPinned > 0) {
+          toast.success(t("toasts.deletedForever", { count: outcome.purged }), {
+            description: t("toasts.emptyTrashSkippedPinned", { count: outcome.skippedPinned }),
+          })
+        } else {
+          toast.success(t("toasts.deletedForever", { count: outcome.purged }))
+        }
       } catch (error) {
-        fail("delete-forever", error)
+        fail("empty-trash", error)
       }
     },
-    [ops, deselect, t, fail]
+    [ops, deleteForever, deselect, t, fail]
   )
 
   const rename = useCallback(
@@ -569,6 +684,9 @@ export function useFilesActions(ops: FilesOps = DEFAULT_OPS): FilesActions {
 
   const runTrackedUpload = useCallback(
     async (file: File, params: { projectId?: string; folderId?: string }): Promise<boolean> => {
+      // A06 / F06: keep upload identity (path, base precondition, sha256, uploadId)
+      // stable across retries of this task so a retry never adopts a teammate's newer version.
+      const attemptState: Record<string, unknown> = {}
       async function attempt(existingTaskId?: string): Promise<boolean> {
         const controller = new AbortController()
         const taskId =
@@ -602,6 +720,8 @@ export function useFilesActions(ops: FilesOps = DEFAULT_OPS): FilesActions {
             ...(params.projectId ? { projectId: params.projectId } : {}),
             ...(params.folderId ? { folderId: params.folderId } : {}),
             signal: controller.signal,
+            attemptState,
+            onPhase: (phase) => useFilesTransferStore.getState().setPhase(taskId, phase),
             onProgress: ({ uploadedBytes, totalBytes }) =>
               useFilesTransferStore.getState().updateProgress(taskId, uploadedBytes, totalBytes),
           })
@@ -609,7 +729,7 @@ export function useFilesActions(ops: FilesOps = DEFAULT_OPS): FilesActions {
           return true
         } catch (error) {
           if (isAbortError(error) || controller.signal.aborted) {
-            useFilesTransferStore.getState().cancelTask(taskId)
+            useFilesTransferStore.getState().markCancelled(taskId)
             return false
           }
           const reason = message(error)
@@ -856,6 +976,7 @@ export function useFilesActions(ops: FilesOps = DEFAULT_OPS): FilesActions {
     trash,
     restore,
     deleteForever,
+    emptyTrash,
     rename,
     duplicate,
     download,

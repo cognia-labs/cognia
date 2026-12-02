@@ -13,6 +13,7 @@
     "empty": "这里没有文件夹。",
     "emptyFolder": "此文件夹为空。",
     "failed": "无法读取文件夹。",
+    "loadMore": "加载更多",
     "loading": "正在读取文件夹…",
     "newBadge": "新建",
     "newFolder": "新建文件夹",

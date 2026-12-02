@@ -174,4 +174,24 @@ describe("saveToTeamFiles", () => {
     ).rejects.toThrow("stop")
     expect(source).toHaveBeenCalledTimes(1)
   })
+
+  it("pins expectedBaseVersionId so a concurrent update before confirmation conflicts (F08)", async () => {
+    const { server, client } = setup()
+    const v1 = server.seed(WS, "spec.md", bytesOf("v1"))
+    // Teammate saves v2 while the user is looking at the conflict dialog.
+    server.seed(WS, "spec.md", bytesOf("v2"))
+    const code = await codeOf(() =>
+      saveToTeamFiles({
+        client,
+        workspaceId: WS,
+        path: "spec.md",
+        read: read("my-edit"),
+        choice: "new-version",
+        expectedBaseVersionId: v1.currentVersion.id,
+        signal: new AbortController().signal,
+      })
+    )
+    expect(code).toBe("team_files_conflict")
+    expect(text(server.read(WS, "spec.md"))).toBe("v2")
+  })
 })

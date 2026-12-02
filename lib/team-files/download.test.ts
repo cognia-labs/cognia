@@ -260,4 +260,29 @@ describe("downloadTeamFile", () => {
     ).toMatchObject({ byteLength: 0 })
     expect(server.requests).toHaveLength(0)
   })
+
+  it("propagates sink append failure directly without double-hashing or falsely resetting (A12)", async () => {
+    const { client, entry, version } = setup("hello team files")
+    const reset = jest.fn(async () => {})
+    const sink = {
+      held: async () => 0,
+      readHeld: async function* () {},
+      append: jest.fn(async () => {
+        throw new Error("ENOSPC: disk full")
+      }),
+      reset,
+    }
+    await expect(
+      downloadTeamFile({
+        client,
+        workspaceId: WS,
+        entryId: entry.id,
+        version,
+        sink,
+        retryDelayMs: 0,
+      })
+    ).rejects.toThrow("ENOSPC: disk full")
+    expect(sink.append).toHaveBeenCalledTimes(1)
+    expect(reset).not.toHaveBeenCalled()
+  })
 })

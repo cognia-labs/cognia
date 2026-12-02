@@ -561,7 +561,7 @@ export async function runTeamFilesTool(
         const file = await fileAt(client, workspace.id, at.path)
         const version = await versionOf(client, workspace.id, file, stringArg(args, "version_id"))
         const to = relativeRunPath(stringArg(args, "to") ?? file.name, "to")
-        const sink = workspaceFileSink(
+        const rawSink = workspaceFileSink(
           {
             root,
             relPath: to,
@@ -571,6 +571,28 @@ export async function runTeamFilesTool(
           },
           deps.io
         )
+        // A12 sibling: after one local write fails, reject any further append/commit
+        // immediately so bytes cannot be spliced onto a partial temp file.
+        let writeFailure: unknown = null
+        const sink = {
+          held: () => rawSink.held(),
+          readHeld: () => rawSink.readHeld(),
+          append: async (chunk: Uint8Array) => {
+            if (writeFailure) throw writeFailure
+            try {
+              await rawSink.append(chunk)
+            } catch (error) {
+              writeFailure = error
+              throw error
+            }
+          },
+          reset: () => rawSink.reset(),
+          commit: async () => {
+            if (writeFailure) throw writeFailure
+            await rawSink.commit()
+          },
+          abort: () => rawSink.abort(),
+        }
         try {
           await downloadTeamFile({
             client: opened.session.client,

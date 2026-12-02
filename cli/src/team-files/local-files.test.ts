@@ -5,6 +5,9 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
+import { sha256 } from "@noble/hashes/sha2.js"
+import { bytesToHex } from "@noble/hashes/utils.js"
+
 import {
   localDownloadTarget,
   openLocalFileSource,
@@ -15,6 +18,7 @@ import {
 
 const bytes = (text: string) => new TextEncoder().encode(text)
 const text = (data: Uint8Array) => new TextDecoder().decode(data)
+const hex = (data: Uint8Array) => bytesToHex(sha256(data))
 
 async function collect(iterable: AsyncIterable<Uint8Array>): Promise<string> {
   let out = ""
@@ -62,10 +66,16 @@ describe("local files", () => {
 
   it("resumes a download of the same version and starts over for another", async () => {
     const dest = path.join(dir, "out", "a.txt")
-    const version = { entryId: "e", versionId: "v1", byteLength: 11, sha256: "x" }
+    const version = {
+      entryId: "e",
+      versionId: "v1",
+      byteLength: 11,
+      sha256: hex(bytes("hello world")),
+    }
     const first = await localDownloadTarget(dest, version)
     expect(await first.sink.held()).toBe(0)
     await first.sink.append(bytes("hello "))
+    await first.preservePartial()
 
     const again = await localDownloadTarget(dest, version)
     expect(await again.sink.held()).toBe(6)
@@ -79,13 +89,46 @@ describe("local files", () => {
     const partial = await localDownloadTarget(dest, version)
     await partial.sink.held()
     await partial.sink.append(bytes("stale"))
-    const other = await localDownloadTarget(dest, { ...version, versionId: "v2" })
+    await partial.preservePartial()
+    const other = await localDownloadTarget(dest, {
+      ...version,
+      versionId: "v2",
+      byteLength: 3,
+      sha256: hex(bytes("new")),
+    })
     expect(await other.sink.held()).toBe(0)
     await other.sink.append(bytes("new"))
     await other.sink.reset()
     expect(await collect(other.sink.readHeld())).toBe("")
+    await other.abort()
     // The finished file is untouched until a download commits.
     expect(fs.readFileSync(dest, "utf8")).toBe("hello world")
+  })
+
+  it("isolates concurrent downloads to the same destination and re-verifies on disk (A08)", async () => {
+    const dest = path.join(dir, "out", "shared.txt")
+    const alphaBytes = bytes("alpha-content")
+    const bravoBytes = bytes("bravo-content")
+    const alpha = await localDownloadTarget(
+      dest,
+      { entryId: "e1", versionId: "v1", byteLength: alphaBytes.length, sha256: hex(alphaBytes) },
+      { overwrite: false }
+    )
+    const bravo = await localDownloadTarget(
+      dest,
+      { entryId: "e2", versionId: "v2", byteLength: bravoBytes.length, sha256: hex(bravoBytes) },
+      { overwrite: false }
+    )
+    expect(await alpha.sink.held()).toBe(0)
+    expect(await bravo.sink.held()).toBe(0)
+    await alpha.sink.append(alphaBytes)
+    await bravo.sink.append(bravoBytes)
+
+    // First publisher wins cleanly with its own verified bytes; second sees EEXIST (never ENOENT or corruption).
+    await alpha.commit()
+    expect(fs.readFileSync(dest, "utf8")).toBe("alpha-content")
+    await expect(bravo.commit()).rejects.toMatchObject({ code: "EEXIST" })
+    expect(fs.readFileSync(dest, "utf8")).toBe("alpha-content")
   })
 
   it("writes through to a stream and refuses to restart once written", async () => {
