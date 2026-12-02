@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 
-import { createRef, type ComponentProps } from "react"
+import { createRef, type ComponentProps, type RefObject } from "react"
 import { render, screen, act, fireEvent, waitFor } from "@testing-library/react"
 import { ComposerPopover, type ComposerPopoverHandle } from "./composer-popover"
 import type { SlashCommand } from "@/lib/slash-commands/builtin"
@@ -144,7 +144,7 @@ function setup(trigger: ComposerTrigger | null, onPick = jest.fn(), onDismiss = 
 }
 
 function rowTexts(): string[] {
-  return screen.getAllByRole("listitem").map((li) => li.textContent ?? "")
+  return screen.getAllByRole("option").map((li) => li.textContent ?? "")
 }
 
 describe("ComposerPopover — reference modes", () => {
@@ -234,7 +234,7 @@ describe("ComposerPopover — reference modes", () => {
         view.ref.current?.navigate(1)
       })
       expect(view.onPick).not.toHaveBeenCalled()
-      expect(screen.queryAllByRole("listitem")).toHaveLength(0)
+      expect(screen.queryAllByRole("option")).toHaveLength(0)
     }
   )
 
@@ -259,7 +259,7 @@ describe("ComposerPopover — reference modes", () => {
       },
     ]
     const view = mount("slash", { chatTemplates: templates })
-    const rows = screen.getAllByRole("listitem").filter((row) => row.hasAttribute("data-index"))
+    const rows = screen.getAllByRole("option").filter((row) => row.hasAttribute("data-index"))
     expect(rows.slice(-2).map((row) => row.textContent)).toEqual([
       expect.stringContaining("Saved review"),
       expect.stringContaining("Repository review"),
@@ -408,7 +408,7 @@ describe("ComposerPopover — file request lifetime", () => {
     view.update("/first")
     await tick()
     expect(screen.getByText("Workspace unavailable")).toBeInTheDocument()
-    expect(screen.queryAllByRole("listitem")).toHaveLength(0)
+    expect(screen.queryAllByRole("option")).toHaveLength(0)
   })
 
   it("preserves file order and distinguishes directories from file sizes", async () => {
@@ -499,7 +499,7 @@ describe("ComposerPopover — slash fuzzy ranking", () => {
 
   it("renders nothing when there is no trigger", () => {
     setup(null)
-    expect(screen.queryAllByRole("listitem")).toHaveLength(0)
+    expect(screen.queryAllByRole("option")).toHaveLength(0)
   })
 
   it("fuzzy-filters and ranks the best slash match first", () => {
@@ -522,7 +522,7 @@ describe("ComposerPopover — slash fuzzy ranking", () => {
 
   it("shows the no-match empty message when nothing matches", () => {
     setup(slashTrigger("zzzzz"))
-    expect(screen.queryAllByRole("listitem")).toHaveLength(0)
+    expect(screen.queryAllByRole("option")).toHaveLength(0)
     expect(screen.getByText(/noCommandMatches/)).toBeInTheDocument()
   })
 
@@ -540,7 +540,7 @@ describe("ComposerPopover — slash fuzzy ranking", () => {
     const content = screen.getByRole("dialog")
     expect(content.className).toContain("max-h-[var(--radix-popover-content-available-height)]")
     expect(content.className).toContain("flex-col")
-    const list = screen.getAllByRole("listitem")[0].closest("ul") as HTMLElement
+    const list = screen.getByRole("listbox")
     expect(list.className).toContain("overflow-y-auto")
     expect(list.className).toContain("min-h-14")
     // The multi-command tip collapses whole when the cap gets short.
@@ -712,7 +712,7 @@ describe("ComposerPopover — workflow node/edge picker", () => {
 
   it("shows the empty message when no nodes match", () => {
     setupWf(wfTrigger("wfNode", "zzzzz"))
-    expect(screen.queryAllByRole("listitem")).toHaveLength(0)
+    expect(screen.queryAllByRole("option")).toHaveLength(0)
     expect(screen.getByText(/noWorkflowNodeMatches/)).toBeInTheDocument()
   })
 
@@ -1134,7 +1134,7 @@ describe("ComposerPopover — route targets at the leading @", () => {
 
   it("leads with the runtimes and the Squad members, each under its own header", () => {
     setupRoutes(at(""))
-    // Headers are aria-hidden, so read every `li` rather than the listitem role.
+    // Headers are aria-hidden, so read every `li` rather than the option role.
     const texts = Array.from(document.body.querySelectorAll("li")).map((li) => li.textContent)
     expect(texts[0]).toBe("runtimesSection")
     expect(texts[1]).toContain("@claude")
@@ -1476,7 +1476,7 @@ describe("ComposerPopover — remote documents", () => {
       })
     )
     setup(docTrigger("spec"))
-    expect(screen.queryAllByRole("listitem")).toHaveLength(0)
+    expect(screen.queryAllByRole("option")).toHaveLength(0)
     // Reason AND next step: a companion is told its paired host can do this,
     // which is a different answer from a standalone browser's dead end.
     expect(
@@ -1606,6 +1606,165 @@ it("Preview preserves the trigger and pick behavior; Enter/Tab confirmation stil
   expect(onPick).toHaveBeenCalledWith({ kind: "doc", providerId: "google", accountId: "a", doc })
 })
 
+// ── The active option, for assistive tech (F09) ────────────────────────────
+//
+// ↑/↓ move a highlight while focus stays in the composer's textarea (or the
+// `/` panel's search box), so a screen reader heard nothing: the rows were a
+// plain list and no field named the active one. W3C APG combobox/listbox:
+// focus stays in the field, which points `aria-activedescendant` at the active
+// `option` and `aria-controls` at the `listbox`.
+
+/** A composer-like field that keeps focus while the panel is open. */
+const relationFields: HTMLElement[] = []
+function focusedTextarea(): HTMLTextAreaElement {
+  const textarea = document.body.appendChild(document.createElement("textarea"))
+  textarea.focus()
+  relationFields.push(textarea)
+  return textarea
+}
+afterEach(() => {
+  for (const field of relationFields.splice(0)) field.remove()
+})
+
+function expectNoRelation(field: HTMLElement) {
+  expect(field).not.toHaveAttribute("aria-controls")
+  expect(field).not.toHaveAttribute("aria-autocomplete")
+  expect(field).not.toHaveAttribute("aria-activedescendant")
+}
+
+describe("ComposerPopover — the active option, exposed on the focused field", () => {
+  const members = [
+    { id: "char_a", name: "Ana", description: "Reads the spec", avatarColor: "#f00" },
+    { id: "char_b", name: "Ben", description: "Writes the code", avatarColor: "#0f0" },
+  ] as never
+
+  function mention(query = ""): ComposerTrigger {
+    return { kind: "file", tokenStart: 0, tokenEnd: query.length + 1, query }
+  }
+
+  function mountWithField(trigger: ComposerTrigger | null) {
+    const anchor = document.body.appendChild(document.createElement("div"))
+    const textarea = focusedTextarea()
+    const ref = createRef<ComposerPopoverHandle>()
+    const element = (next: ComposerTrigger | null) => (
+      <ComposerPopover
+        ref={ref}
+        trigger={next}
+        cwd={null}
+        slashCommands={commands}
+        anchor={anchor}
+        inputRef={{ current: textarea }}
+        teamMembers={members}
+        onPick={jest.fn()}
+        onDismiss={jest.fn()}
+      />
+    )
+    const view = render(element(trigger))
+    return { ref, textarea, update: (next: ComposerTrigger | null) => view.rerender(element(next)) }
+  }
+
+  it("names the @ list's highlighted option on the textarea as the highlight moves", () => {
+    const { ref, textarea } = mountWithField(mention())
+    const listbox = screen.getByRole("listbox", { name: "fileTitle" })
+    expect(textarea).toHaveAttribute("aria-controls", listbox.id)
+    expect(textarea).toHaveAttribute("aria-autocomplete", "list")
+    const ana = screen.getByRole("option", { name: /Ana/ })
+    const ben = screen.getByRole("option", { name: /Ben/ })
+    expect(ana).toHaveAttribute("aria-selected", "true")
+    expect(ben).toHaveAttribute("aria-selected", "false")
+    expect(textarea).toHaveAttribute("aria-activedescendant", ana.id)
+
+    act(() => ref.current!.navigate(1))
+    expect(screen.getByRole("option", { selected: true })).toBe(ben)
+    expect(ana).toHaveAttribute("aria-selected", "false")
+    expect(textarea).toHaveAttribute("aria-activedescendant", ben.id)
+    expect(document.getElementById(textarea.getAttribute("aria-activedescendant")!)).toBe(ben)
+    expect(document.activeElement).toBe(textarea)
+    // Every option is owned by the listbox and carries its own id.
+    const ids = screen.getAllByRole("option").map((option) => option.id)
+    expect(new Set(ids).size).toBe(ids.length)
+    expect(screen.getAllByRole("option").every((option) => listbox.contains(option))).toBe(true)
+  })
+
+  it("keeps section headers out of the listbox's options", () => {
+    mountWithField(mention())
+    const header = screen.getByText("membersSection")
+    expect(header).toHaveAttribute("aria-hidden", "true")
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).not.toContain(
+      "membersSection"
+    )
+  })
+
+  it("takes the relation off the textarea when the panel closes", () => {
+    const { textarea, update } = mountWithField(mention())
+    expect(textarea).toHaveAttribute("aria-activedescendant")
+    update(null)
+    expect(screen.queryByRole("listbox")).toBeNull()
+    expectNoRelation(textarea)
+  })
+
+  it("takes the relation off while no list is on screen, and restores it when one returns", () => {
+    const { textarea, update } = mountWithField(mention())
+    // Nothing matches: the panel shows its empty state, so there is no listbox
+    // to control and no option to name.
+    update(mention("zzzz"))
+    expect(screen.queryByRole("listbox")).toBeNull()
+    expectNoRelation(textarea)
+    update(mention("be"))
+    const ben = screen.getByRole("option", { selected: true })
+    expect(ben).toHaveTextContent("Ben")
+    expect(textarea).toHaveAttribute("aria-controls", screen.getByRole("listbox").id)
+    expect(textarea).toHaveAttribute("aria-activedescendant", ben.id)
+  })
+
+  it("takes the relation off the textarea when the panel unmounts", () => {
+    const textarea = focusedTextarea()
+    const anchor = document.body.appendChild(document.createElement("div"))
+    const view = render(
+      <ComposerPopover
+        trigger={mention()}
+        cwd={null}
+        slashCommands={commands}
+        anchor={anchor}
+        inputRef={{ current: textarea }}
+        teamMembers={members}
+        onPick={jest.fn()}
+        onDismiss={jest.fn()}
+      />
+    )
+    expect(textarea).toHaveAttribute("aria-controls")
+    view.unmount()
+    expectNoRelation(textarea)
+  })
+
+  it("gives the / panel's search box the same relation, following its own ↑/↓", () => {
+    const { textarea } = mountWithField(slashTrigger(""))
+    const search = screen.getByRole("searchbox", { name: "searchAria" })
+    const listbox = screen.getByRole("listbox", { name: "slashTitle" })
+    const first = screen.getByRole("option", { selected: true })
+    for (const field of [search, textarea]) {
+      expect(field).toHaveAttribute("aria-controls", listbox.id)
+      expect(field).toHaveAttribute("aria-autocomplete", "list")
+      expect(field).toHaveAttribute("aria-activedescendant", first.id)
+    }
+
+    fireEvent.keyDown(search, { key: "ArrowDown" })
+    const second = screen.getByRole("option", { selected: true })
+    expect(second).not.toBe(first)
+    expect(search).toHaveAttribute("aria-activedescendant", second.id)
+    expect(textarea).toHaveAttribute("aria-activedescendant", second.id)
+  })
+
+  it("names the listbox after the panel's heading, including argument completion", () => {
+    mountWithField(slashArgumentTrigger("permission-mode", ""))
+    expect(
+      screen.getByRole("listbox", {
+        name: `argumentTitle:${JSON.stringify({ name: "permission-mode" })}`,
+      })
+    ).toBeInTheDocument()
+  })
+})
+
 // ── Many commands ───────────────────────────────────────────────────────────
 //
 // Past a few dozen rows the list is windowed: only the rows in view are
@@ -1644,7 +1803,7 @@ describe("ComposerPopover — a large command list", () => {
     offsetHeightSpy = null
   })
 
-  function mountMany(query = "") {
+  function mountMany(query = "", inputRef?: RefObject<HTMLElement | null>) {
     const anchor = document.createElement("div")
     document.body.appendChild(anchor)
     const ref = createRef<ComposerPopoverHandle>()
@@ -1656,6 +1815,7 @@ describe("ComposerPopover — a large command list", () => {
         cwd={null}
         slashCommands={many}
         anchor={anchor}
+        inputRef={inputRef}
         onPick={onPick}
         onDismiss={jest.fn()}
       />
@@ -1689,6 +1849,42 @@ describe("ComposerPopover — a large command list", () => {
         command: expect.objectContaining({ name: "cmd-199" }),
       })
     )
+  })
+
+  // F09: a field may only name an option that is in the DOM. jsdom cannot
+  // scroll, so `scrollToIndex` leaves a far row unmounted until a scroll event
+  // moves the window — the two states a browser passes through in one frame.
+  it("names the highlighted command only while the window holds its row", () => {
+    giveLayout()
+    const textarea = focusedTextarea()
+    const { ref } = mountMany("", { current: textarea })
+    const search = screen.getByRole("searchbox")
+    const listboxId = screen.getByRole("listbox").id
+    expect(textarea).toHaveAttribute(
+      "aria-activedescendant",
+      screen.getByRole("option", { selected: true }).id
+    )
+
+    // ↑ from the top wraps to the last command, far outside the first window.
+    act(() => ref.current!.navigate(-1))
+    expect(screen.queryByText("cmd-199")).toBeNull()
+    expect(screen.queryByRole("option", { selected: true })).toBeNull()
+    for (const field of [textarea, search]) {
+      expect(field).toHaveAttribute("aria-controls", listboxId)
+      expect(field).not.toHaveAttribute("aria-activedescendant")
+    }
+
+    // The window reaching the row mounts it, and the fields name it from then on.
+    const scroller = document.querySelector<HTMLElement>('[data-windowed="true"]')!
+    act(() => {
+      scroller.scrollTop = many.length * 52
+      fireEvent.scroll(scroller)
+    })
+    const active = screen.getByRole("option", { selected: true })
+    expect(active).toHaveTextContent("/cmd-199")
+    for (const field of [textarea, search]) {
+      expect(field).toHaveAttribute("aria-activedescendant", active.id)
+    }
   })
 
   it("renders a short filtered result whole", () => {

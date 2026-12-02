@@ -149,7 +149,7 @@ async function pickReleasePlan(ta: HTMLTextAreaElement) {
     fireEvent.change(ta, { target: { value: "@lark:release" } })
     await new Promise((r) => setTimeout(r, 0))
   })
-  await waitFor(() => expect(screen.queryAllByRole("listitem").length).toBeGreaterThan(0))
+  await waitFor(() => expect(screen.queryAllByRole("option").length).toBeGreaterThan(0))
   await act(async () => {
     fireEvent.keyDown(ta, { key: "Enter" })
     await new Promise((r) => setTimeout(r, 30))

@@ -9,6 +9,14 @@
 // onKeyDown handler calls in response to ArrowUp/Down/Enter/Tab/Escape.
 // Mouse interactions (click) work through the regular onMouseDown/onClick
 // handlers.
+//
+// Because focus never leaves the field, the list follows the W3C APG
+// combobox/listbox pattern for assistive tech: the rows are a `listbox` of
+// `option`s, and the focused field (the composer's textarea via `inputRef`, or
+// the `/` panel's own search box) carries `aria-controls`, `aria-autocomplete`
+// and `aria-activedescendant` naming the highlighted option while the list is
+// on screen. The textarea keeps its `textbox` role: ARIA 1.2 allows both
+// attributes there, and a multi-line field is not a combobox.
 
 import { openChatDocument } from "@/lib/artifacts/open-chat-document"
 import { cloudDocumentTargetFromRef } from "@/lib/docs-providers/document-url"
@@ -18,11 +26,14 @@ import {
   forwardRef,
   memo,
   useEffect,
+  useId,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
+  type RefObject,
 } from "react"
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual"
 import { useTranslations } from "next-intl"
@@ -267,6 +278,15 @@ interface Props {
   /** Anchor element — typically the composer container. */
   anchor: HTMLElement | null
   /**
+   * The field that keeps focus while the panel is open — the composer's
+   * textarea. While the list is on screen the panel writes the listbox
+   * relation onto it (`aria-controls`, `aria-autocomplete="list"` and, while
+   * the highlighted row is in the DOM, `aria-activedescendant`), and takes it
+   * off again when the list goes away, so a screen reader hears the row ↑/↓
+   * moves to. Without it only the `/` panel's own search box carries it.
+   */
+  inputRef?: RefObject<HTMLElement | null>
+  /**
    * Route targets with their live lanes (`useRouteTargets`). The composer
    * passes them only while the `@` being completed is the message's LEADING
    * token — the one position the send path reads a route from — so a `@codex`
@@ -364,6 +384,46 @@ interface ItemList {
 }
 
 /**
+ * What the focused field says about the panel's list: which listbox it
+ * controls and which option is active. Null when no list is on screen.
+ */
+interface ListboxRelation {
+  listboxId: string
+  /** The highlighted option's id — only while that row is in the DOM. */
+  activeOptionId: string | null
+}
+
+/** The id of the option that renders `displayList.items[index]`. */
+function optionIdOf(listboxId: string, index: number): string {
+  return `${listboxId}-option-${index}`
+}
+
+function syncAttribute(el: HTMLElement, name: string, value: string | null): void {
+  if (value === null) {
+    if (el.hasAttribute(name)) el.removeAttribute(name)
+  } else if (el.getAttribute(name) !== value) {
+    el.setAttribute(name, value)
+  }
+}
+
+/**
+ * Write `relation` onto a field that keeps focus while the list is open, or
+ * clear it. The field is owned by React elsewhere (the composer's textarea) or
+ * mounts on its own schedule (the `/` search box), so the attributes are set
+ * imperatively; React never declares them on either, so it never fights this.
+ * Only a changed value touches the DOM: the rows report on every commit.
+ */
+function applyListboxRelation(
+  field: HTMLElement | null | undefined,
+  relation: ListboxRelation | null
+): void {
+  if (!field) return
+  syncAttribute(field, "aria-controls", relation?.listboxId ?? null)
+  syncAttribute(field, "aria-autocomplete", relation ? "list" : null)
+  syncAttribute(field, "aria-activedescendant", relation?.activeOptionId ?? null)
+}
+
+/**
  * The composer's completion panel (`@`, `/`, `#`, `!`, `@lark:` …).
  *
  * Mounted only while a trigger is open. The panel's body holds its searches
@@ -389,6 +449,7 @@ const ComposerPopoverPanel = forwardRef<ComposerPopoverHandle, Props>(function C
     cwd,
     slashCommands,
     anchor,
+    inputRef,
     routeOptions,
     chatAgents,
     teamMembers,
@@ -949,6 +1010,33 @@ const ComposerPopoverPanel = forwardRef<ComposerPopoverHandle, Props>(function C
 
   const collisionBoundary = useMemo(() => resolveComposerPopoverBoundary(anchor), [anchor])
 
+  // The listbox relation (W3C APG combobox/listbox). The rows report the list
+  // after every commit that could change what is rendered (see
+  // `useReportListbox`), and on unmount report null; this writes the report
+  // onto every field that keeps focus while the list is open. A closed panel
+  // (Radix may keep the content mounted through its exit animation) states no
+  // relation at all, so nothing lingers on the textarea after the list goes.
+  const listboxId = useId()
+  const listboxLabelId = `${listboxId}-label`
+  const slashSearchRef = useRef<HTMLInputElement | null>(null)
+  const relationRef = useRef<ListboxRelation | null>(null)
+  const reportListbox = useCallback(
+    (relation: ListboxRelation | null) => {
+      const next = open ? relation : null
+      relationRef.current = next
+      applyListboxRelation(inputRef?.current, next)
+      applyListboxRelation(slashSearchRef.current, next)
+    },
+    [inputRef, open]
+  )
+  // The `/` search box mounts and unmounts with the slash header, on its own
+  // schedule; taking the last report on attach means it never depends on the
+  // rows reporting again after it appears.
+  const attachSlashSearch = useCallback((el: HTMLInputElement | null) => {
+    slashSearchRef.current = el
+    applyListboxRelation(el, relationRef.current)
+  }, [])
+
   return (
     <Popover open={open} onOpenChange={(v) => (!v ? onDismiss() : undefined)}>
       {anchor ? <PopoverAnchor virtualRef={{ current: anchor }} /> : null}
@@ -980,7 +1068,12 @@ const ComposerPopoverPanel = forwardRef<ComposerPopoverHandle, Props>(function C
           <div className="border-b bg-muted/20 p-2">
             <div className="flex h-10 items-center gap-2 rounded-lg border border-input/70 bg-background/80 px-3 shadow-xs transition-[border-color,box-shadow] duration-200 focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/20 motion-reduce:transition-none">
               <SearchIcon className="size-4 shrink-0 text-muted-foreground" />
+              {/* `aria-controls` / `aria-autocomplete` / `aria-activedescendant`
+                  are written by `reportListbox`, not declared here: the active
+                  option may be outside the windowed list's DOM, and only the
+                  rows know when it is rendered. */}
               <input
+                ref={attachSlashSearch}
                 aria-label={
                   showingArgumentSuggestions && argumentCommand
                     ? t("searchArgumentsAria", { name: argumentCommand.name })
@@ -1025,7 +1118,7 @@ const ComposerPopoverPanel = forwardRef<ComposerPopoverHandle, Props>(function C
             </div>
             <div className="flex items-center gap-2 px-1 pt-2 text-[11px] text-muted-foreground">
               {title.icon}
-              <span className="font-medium">
+              <span id={listboxLabelId} className="font-medium">
                 {showingArgumentSuggestions && argumentCommand
                   ? t("argumentTitle", { name: argumentCommand.name })
                   : title.label}
@@ -1040,7 +1133,9 @@ const ComposerPopoverPanel = forwardRef<ComposerPopoverHandle, Props>(function C
         ) : (
           <div className="flex items-center gap-2 border-b bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
             {title.icon}
-            <span className="flex-1 truncate">{title.label}</span>
+            <span id={listboxLabelId} className="flex-1 truncate">
+              {title.label}
+            </span>
             {displayList.loading ? <span>{t("searchingShort")}</span> : null}
           </div>
         )}
@@ -1067,6 +1162,9 @@ const ComposerPopoverPanel = forwardRef<ComposerPopoverHandle, Props>(function C
             onTogglePin={onTogglePin}
             onPickAsText={pickAsText}
             sessionId={entityContext?.sessionId ?? undefined}
+            listboxId={listboxId}
+            listboxLabelId={listboxLabelId}
+            onListboxRendered={reportListbox}
           />
         )}
         {trigger?.kind === "bash" ? <BashHint query={trigger.query} /> : null}
@@ -1356,6 +1454,31 @@ interface PopoverRowsProps {
   onTogglePin?: (name: string) => void
   onPickAsText: (item: PopoverItem) => void
   sessionId?: string
+  /** The listbox's id; each option's derives from it (`optionIdOf`). */
+  listboxId: string
+  /** The panel heading that names the listbox. */
+  listboxLabelId: string
+  /** Told what the list renders after each commit, and null on unmount. */
+  onListboxRendered: (relation: ListboxRelation | null) => void
+}
+
+/**
+ * Report the rendered list to the panel after EVERY commit of the rows,
+ * because what is in the DOM changes without the panel re-rendering: the
+ * panel's portal mounts a frame after the panel does, and the windowed list
+ * mounts and unmounts rows as the virtualizer scrolls (including the scroll
+ * that brings a newly highlighted row into view). The option is looked up in
+ * the DOM, so a field never names a row that is not there.
+ */
+function useReportListbox({ listboxId, highlight, onListboxRendered }: PopoverRowsProps) {
+  useLayoutEffect(() => {
+    const optionId = optionIdOf(listboxId, highlight)
+    onListboxRendered({
+      listboxId,
+      activeOptionId: document.getElementById(optionId) ? optionId : null,
+    })
+  })
+  useLayoutEffect(() => () => onListboxRendered(null), [onListboxRendered])
 }
 
 /**
@@ -1407,6 +1530,9 @@ function itemRowProps(row: Extract<PopoverRow, { kind: "item" }>, props: Popover
   const { item, index } = row
   const active = index === props.highlight
   return {
+    id: optionIdOf(props.listboxId, index),
+    role: "option",
+    "aria-selected": active,
     "data-index": index,
     "data-active": active ? "true" : undefined,
     className: cn(
@@ -1445,12 +1571,18 @@ function WholeRows(props: PopoverRowsProps & { rows: PopoverRow[] }) {
     // engines — guard the method, not just the element.
     el?.scrollIntoView?.({ block: "nearest" })
   }, [highlight, rows.length])
+  useReportListbox(props)
 
   return (
-    <ul ref={listRef} className={cn(LIST_CLASS, "scroll-py-2 p-1.5")}>
+    <ul ref={listRef} className={cn(LIST_CLASS, "scroll-py-2 p-1.5")} {...listboxProps(props)}>
       {rows.map((row) =>
         row.kind === "header" ? (
-          <li key={row.key} aria-hidden className={cn(HEADER_CLASS, "sticky top-0 mt-2")}>
+          <li
+            key={row.key}
+            aria-hidden
+            role="presentation"
+            className={cn(HEADER_CLASS, "sticky top-0 mt-2")}
+          >
             {row.label}
           </li>
         ) : (
@@ -1459,6 +1591,15 @@ function WholeRows(props: PopoverRowsProps & { rows: PopoverRow[] }) {
       )}
     </ul>
   )
+}
+
+/** The list element's half of the relation: a named `listbox` with a stable id. */
+function listboxProps(props: PopoverRowsProps) {
+  return {
+    id: props.listboxId,
+    role: "listbox",
+    "aria-labelledby": props.listboxLabelId,
+  }
 }
 
 /**
@@ -1522,14 +1663,23 @@ function WindowedRows(props: PopoverRowsProps & { rows: PopoverRow[] }) {
     if (row === undefined || !laidOut) return
     virtualizer.scrollToIndex(row, { align: "auto" })
   }, [highlight, laidOut, rowOfItem, virtualizer])
+  // Runs on the virtualizer's re-renders too, so the field names the
+  // highlighted row once the scroll above has brought it into the window, and
+  // stops naming it when it scrolls out.
+  useReportListbox(props)
 
   if (!laidOut) {
     return (
       <div ref={scrollRef} className={LIST_CLASS}>
-        <ul className="p-1.5">
+        <ul className="p-1.5" {...listboxProps(props)}>
           {rows.map((row) =>
             row.kind === "header" ? (
-              <li key={row.key} aria-hidden className={cn(HEADER_CLASS, "sticky top-0 mt-2")}>
+              <li
+                key={row.key}
+                aria-hidden
+                role="presentation"
+                className={cn(HEADER_CLASS, "sticky top-0 mt-2")}
+              >
                 {row.label}
               </li>
             ) : (
@@ -1544,7 +1694,11 @@ function WindowedRows(props: PopoverRowsProps & { rows: PopoverRow[] }) {
   const activeSticky = stickyAt(virtualizer.range?.startIndex ?? 0)
   return (
     <div ref={scrollRef} className={LIST_CLASS} data-windowed="true">
-      <ul className="relative mx-1.5" style={{ height: virtualizer.getTotalSize() }}>
+      <ul
+        className="relative mx-1.5"
+        style={{ height: virtualizer.getTotalSize() }}
+        {...listboxProps(props)}
+      >
         {virtualizer.getVirtualItems().map((virtualRow) => {
           const row = rows[virtualRow.index]
           if (!row) return null
@@ -1564,6 +1718,7 @@ function WindowedRows(props: PopoverRowsProps & { rows: PopoverRow[] }) {
               ref={virtualizer.measureElement}
               data-row={virtualRow.index}
               aria-hidden
+              role="presentation"
               // A header's top margin sits inside its measured box (pt), so the
               // offsets the virtualizer computes include it.
               className={cn(HEADER_CLASS, "pt-3.5")}

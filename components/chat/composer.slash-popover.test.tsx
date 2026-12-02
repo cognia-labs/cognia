@@ -131,7 +131,7 @@ async function typeValue(ta: HTMLTextAreaElement, value: string) {
   await new Promise((r) => setTimeout(r, 0))
 }
 
-const rows = () => screen.queryAllByRole("listitem")
+const rows = () => screen.queryAllByRole("option")
 const rowTexts = () => rows().map((li) => li.textContent ?? "")
 // The highlighted row gets `bg-accent text-accent-foreground`; the others get the
 // `hover:bg-accent/40` variant (composer-popover.tsx:297). Match the highlight-only

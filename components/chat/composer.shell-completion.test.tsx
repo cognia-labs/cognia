@@ -121,7 +121,7 @@ async function typeValue(ta: HTMLTextAreaElement, value: string, settleMs = 250)
   await new Promise((r) => setTimeout(r, settleMs))
 }
 
-const rowTexts = () => screen.queryAllByRole("listitem").map((li) => li.textContent ?? "")
+const rowTexts = () => screen.queryAllByRole("option").map((li) => li.textContent ?? "")
 
 /**
  * Pair this client to a Host — the thing `!` mode actually asks about.
@@ -225,7 +225,7 @@ describe("Composer — `!` completion", () => {
     mockListPathExecutables.mockResolvedValue(["kubectl", "kubectx"])
     const ta = renderComposer()
     await typeValue(ta, "! kubect")
-    await waitFor(() => expect(screen.queryAllByRole("listitem").length).toBeGreaterThan(1))
+    await waitFor(() => expect(screen.queryAllByRole("option").length).toBeGreaterThan(1))
     const first = rowTexts()[0]
     fireEvent.keyDown(ta, { key: "ArrowDown" })
     fireEvent.keyDown(ta, { key: "Tab" })

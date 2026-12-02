@@ -1135,7 +1135,7 @@ describe("Composer — # file memory", () => {
       await new Promise((resolve) => setTimeout(resolve, 0))
     })
     // Rows: two store scopes, then project file, then user file.
-    await waitFor(() => expect(screen.queryAllByRole("listitem")).toHaveLength(4))
+    await waitFor(() => expect(screen.queryAllByRole("option")).toHaveLength(4))
     for (const key of ["ArrowDown", "ArrowDown", "Enter"]) {
       await act(async () => {
         fireEvent.keyDown(textarea, { key })

@@ -104,7 +104,7 @@ async function typeValue(ta: HTMLTextAreaElement, value: string) {
   await new Promise((r) => setTimeout(r, 0))
 }
 
-const rows = () => screen.queryAllByRole("listitem")
+const rows = () => screen.queryAllByRole("option")
 
 beforeEach(() => {
   useChatStore.getState().clear()
