@@ -224,6 +224,7 @@
     "session_asset_scope_changed": "The account changed while the file was being saved.",
     "session_asset_session_missing": "The conversation no longer exists.",
     "session_asset_too_large": "The file is larger than 500 MB.",
+    "team_files_access_request_exists": "You already have a pending access request for this item.",
     "team_files_bad_name": "That name cannot be used. Avoid slashes and keep it under 255 bytes.",
     "team_files_conflict": "Someone changed this file in the meantime. Try again.",
     "team_files_disabled": "Your organization has turned team files off.",
@@ -231,6 +232,7 @@
     "team_files_folder_changed": "This folder changed while you were confirming. Review the updated list and try again.",
     "team_files_folder_clash": "A folder with files in it already has that name.",
     "team_files_forbidden": "Your role in this workspace does not allow that.",
+    "team_files_restricted_folder": "This folder is restricted. Request access from a workspace maintainer.",
     "team_files_held_back": "Not available for team files.",
     "team_files_inputs_full": "That message already carries as many team files as one can.",
     "team_files_integrity": "The downloaded bytes did not match the file. Try again.",
@@ -604,6 +606,8 @@
     "favorited": "Added “{title}” to favorites.",
     "favoritedMany": "Added {count, plural, one {# item} other {# items}} to favorites.",
     "folderMoved": "Moved the folder.",
+    "folderPurged": "Deleted folder “{name}” forever.",
+    "folderRestored": "Restored folder “{name}” ({count, plural, one {# file} other {# files}}).",
     "foldersCreated": "Created {count, plural, one {# folder} other {# folders}}.",
     "moved": "Moved {count, plural, one {# item} other {# items}}.",
     "referenced": "“{title}” is referenced in your next message.",
@@ -657,7 +661,10 @@
     "summaryFailed": "{count, plural, one {# transfer failed} other {# transfers failed}}"
   },
   "trash": {
-    "empty": "Empty Trash"
+    "deleteFolderForever": "Delete folder forever",
+    "empty": "Empty Trash",
+    "restoreFolder": "Restore folder",
+    "trashedFolders": "Trashed folders"
   },
   "trashDialog": {
     "cancel": "Cancel",
@@ -675,6 +682,14 @@
     "session-upload": "Untitled file",
     "upload": "Untitled file",
     "workspace-file": "Untitled file"
+  },
+  "uploadConflict": {
+    "applyToAll": "Apply to all {count} remaining conflicts",
+    "description": "Choose what to do with {path}.",
+    "keepBoth": "Keep both",
+    "newVersion": "Upload as new version",
+    "skip": "Skip",
+    "title": "“{name}” already exists"
   },
   "untitledDocument": "Untitled document",
   "versions": {

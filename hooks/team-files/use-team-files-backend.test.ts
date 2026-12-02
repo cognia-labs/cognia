@@ -200,8 +200,8 @@ describe("useTeamFilesBackend", () => {
     await waitFor(() => expect(result.current.source.entries).toHaveLength(1))
   })
 
-  it("shows a folder made on the page as pending until a file lands in it", async () => {
-    const { deps } = setup()
+  it("creates persistent folders immediately on the server with metadata even while empty (F09)", async () => {
+    const { server, deps } = setup()
     const { result } = renderHook(() => useTeamFilesBackend(place(), "suggested", deps))
     await waitFor(() => expect(result.current.source.entries).toEqual([]))
     await waitFor(() => expect(result.current.ops.capabilities.write).toBe(true))
@@ -209,16 +209,22 @@ describe("useTeamFilesBackend", () => {
     await act(async () => {
       id = await result.current.ops.createFolder("Plans", teamFolderId(WS, ""))
     })
-    expect(result.current.source.folders.some((folder) => folder.id === id)).toBe(true)
-    expect(result.current.source.pendingFolderIds?.has(id)).toBe(true)
+    await waitFor(() =>
+      expect(result.current.source.folders.some((folder) => folder.id === id)).toBe(true)
+    )
+    expect(result.current.source.pendingFolderIds?.has(id)).toBe(false)
+    expect(result.current.source.folderMeta?.get(id)).toMatchObject({
+      path: "Plans",
+      restricted: false,
+      canAccess: true,
+    })
+    expect(server.liveFolder(WS, "Plans")).not.toBeNull()
 
     await act(() =>
       // jsdom's File has no `arrayBuffer`; a browser's (and Node's) does.
       result.current.ops.upload(new NodeFile(["x"], "a.txt") as unknown as File, { folderId: id })
     )
-    await waitFor(() => expect(result.current.source.pendingFolderIds?.has(id)).toBe(false))
-    // The folder is real now: the server lists it.
-    expect(result.current.source.folders.some((folder) => folder.id === id)).toBe(true)
+    expect(server.live(WS, "Plans/a.txt")).not.toBeNull()
   })
 
   it("holds changes back for a Viewer", async () => {

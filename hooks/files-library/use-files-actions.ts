@@ -47,7 +47,11 @@ import {
   createLocalFilesOps,
   FilesBackendError,
   FilesBatchError,
+  FilesUploadSkippedError,
   type FilesOps,
+  type FilesTrashedFolder,
+  type FilesUploadConflict,
+  type FilesUploadConflictResolution,
 } from "@/lib/files-library/ops"
 import { FilesRemoteError } from "@/lib/files-library/remote/client"
 import { FilesRenameError } from "@/lib/files-library/rename"
@@ -58,6 +62,7 @@ import { FilesWorkspaceFileError } from "@/lib/files-library/workspace-files-io"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
 import { useFilesLibraryStore } from "@/stores/files-library"
 import { isAbortError, useFilesTransferStore } from "@/stores/files-library/files-transfer-store"
+import { useFilesUploadConflictStore } from "@/stores/files-library/files-upload-conflict-store"
 import { useProjectStore } from "@/stores/project/project-store"
 import { useUIStore } from "@/stores/ui"
 
@@ -130,6 +135,8 @@ export interface FilesActions {
   /** Delete a saved template, with an Undo on the toast. */
   deleteTemplate: (template: DocumentTemplateOption) => Promise<void>
   moveFolder: (folderId: string, parentId: string) => Promise<void>
+  restoreFolder: (folder: FilesTrashedFolder) => Promise<void>
+  purgeFolder: (folder: FilesTrashedFolder) => Promise<void>
   setFolderStyle: (
     folderId: string,
     style: { color?: LibraryFolderColor | null; icon?: LibraryFolderIcon | null }
@@ -718,7 +725,14 @@ export function useFilesActions(ops: FilesOps = DEFAULT_OPS): FilesActions {
   )
 
   const runTrackedUpload = useCallback(
-    async (file: File, params: { projectId?: string; folderId?: string }): Promise<boolean> => {
+    async (
+      file: File,
+      params: {
+        projectId?: string
+        folderId?: string
+        onConflict?: (conflict: FilesUploadConflict) => Promise<FilesUploadConflictResolution>
+      }
+    ): Promise<boolean> => {
       // A06 / F06: keep upload identity (path, base precondition, sha256, uploadId)
       // stable across retries of this task so a retry never adopts a teammate's newer version.
       const attemptState: Record<string, unknown> = {}
@@ -754,6 +768,7 @@ export function useFilesActions(ops: FilesOps = DEFAULT_OPS): FilesActions {
           await ops.upload(file, {
             ...(params.projectId ? { projectId: params.projectId } : {}),
             ...(params.folderId ? { folderId: params.folderId } : {}),
+            ...(params.onConflict ? { onConflict: params.onConflict } : {}),
             signal: controller.signal,
             attemptState,
             onPhase: (phase) => useFilesTransferStore.getState().setPhase(taskId, phase),
@@ -763,6 +778,10 @@ export function useFilesActions(ops: FilesOps = DEFAULT_OPS): FilesActions {
           useFilesTransferStore.getState().markCompleted(taskId)
           return true
         } catch (error) {
+          if (error instanceof FilesUploadSkippedError) {
+            useFilesTransferStore.getState().markCancelled(taskId)
+            return false
+          }
           if (isAbortError(error) || controller.signal.aborted) {
             useFilesTransferStore.getState().markCancelled(taskId)
             return false
@@ -779,21 +798,45 @@ export function useFilesActions(ops: FilesOps = DEFAULT_OPS): FilesActions {
     [ops, maxBytes, t, message]
   )
 
+  const makeBatchConflictResolver = useCallback(
+    (total: number) => {
+      if (ops.mode !== "team") return undefined
+      let applyAllAction: FilesUploadConflictResolution | null = null
+      return (index: number) => async (conflict: FilesUploadConflict) => {
+        if (applyAllAction !== null) return applyAllAction
+        const decision = await useFilesUploadConflictStore
+          .getState()
+          .ask(conflict, Math.max(0, total - index - 1))
+        if (decision.applyToAll) applyAllAction = decision.action
+        return decision.action
+      }
+    },
+    [ops.mode]
+  )
+
   const upload = useCallback(
     async (files: readonly File[], folderId?: string) => {
       if (files.length === 0) return
       const projectId = useProjectStore.getState().activeProjectId ?? undefined
       const toastId = toast.loading(t("toasts.uploading", { count: files.length }))
+      const conflictFor = makeBatchConflictResolver(files.length)
       let stored = 0
-      for (const file of files) {
-        if (await runTrackedUpload(file, { projectId, folderId })) {
+      for (let index = 0; index < files.length; index++) {
+        const file = files[index]!
+        if (
+          await runTrackedUpload(file, {
+            projectId,
+            folderId,
+            ...(conflictFor ? { onConflict: conflictFor(index) } : {}),
+          })
+        ) {
           stored += 1
         }
       }
       toast.dismiss(toastId)
       if (stored > 0) toast.success(t("toasts.uploaded", { count: stored }))
     },
-    [runTrackedUpload, t]
+    [runTrackedUpload, makeBatchConflictResolver, t]
   )
 
   const uploadTree = useCallback(
@@ -845,7 +888,9 @@ export function useFilesActions(ops: FilesOps = DEFAULT_OPS): FilesActions {
           }
         }
         let stored = 0
-        for (const { file, folderPath } of tree.entries) {
+        const conflictFor = makeBatchConflictResolver(tree.entries.length)
+        for (let index = 0; index < tree.entries.length; index++) {
+          const { file, folderPath } = tree.entries[index]!
           if (maxBytes !== undefined && file.size > maxBytes) {
             await runTrackedUpload(file, { projectId, folderId: options.folderId })
             continue
@@ -859,7 +904,13 @@ export function useFilesActions(ops: FilesOps = DEFAULT_OPS): FilesActions {
             toast.error(t("toasts.uploadFailed", { name: file.name, reason: message(error) }))
             continue
           }
-          if (await runTrackedUpload(file, { projectId, folderId: targetFolderId })) {
+          if (
+            await runTrackedUpload(file, {
+              projectId,
+              folderId: targetFolderId,
+              ...(conflictFor ? { onConflict: conflictFor(index) } : {}),
+            })
+          ) {
             stored += 1
           }
         }
@@ -871,7 +922,7 @@ export function useFilesActions(ops: FilesOps = DEFAULT_OPS): FilesActions {
         if (toastId !== undefined) toast.dismiss(toastId)
       }
     },
-    [ops, maxBytes, t, message, fail, runTrackedUpload]
+    [ops, maxBytes, t, message, fail, runTrackedUpload, makeBatchConflictResolver]
   )
 
   const openOnCanvas = useCallback(
@@ -955,6 +1006,32 @@ export function useFilesActions(ops: FilesOps = DEFAULT_OPS): FilesActions {
     [ops, t, fail]
   )
 
+  const restoreFolder = useCallback(
+    async (folder: FilesTrashedFolder) => {
+      if (!ops.restoreFolder) return
+      try {
+        const res = await ops.restoreFolder(folder)
+        toast.success(t("toasts.folderRestored", { name: folder.name, count: res.restoredEntries }))
+      } catch (error) {
+        fail("restore-folder", error)
+      }
+    },
+    [ops, t, fail]
+  )
+
+  const purgeFolder = useCallback(
+    async (folder: FilesTrashedFolder) => {
+      if (!ops.purgeFolder) return
+      try {
+        await ops.purgeFolder(folder)
+        toast.success(t("toasts.folderPurged", { name: folder.name }))
+      } catch (error) {
+        fail("purge-folder", error)
+      }
+    },
+    [ops, t, fail]
+  )
+
   const setFolderStyle = useCallback(
     async (
       folderId: string,
@@ -1024,6 +1101,8 @@ export function useFilesActions(ops: FilesOps = DEFAULT_OPS): FilesActions {
     newFromTemplate,
     deleteTemplate,
     moveFolder,
+    restoreFolder,
+    purgeFolder,
     setFolderStyle,
     saveCollection,
     deleteCollection,

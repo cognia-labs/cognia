@@ -116,6 +116,43 @@ export class FilesBatchError extends FilesBackendError {
   }
 }
 
+export interface FilesUploadConflict {
+  name: string
+  path: string
+  existingVersionId?: string
+  existingByteSize?: number
+  existingUpdatedAt?: number
+}
+
+export type FilesUploadConflictResolution = "new-version" | "keep-both" | "skip"
+
+/** Sentinel thrown when a person chooses Skip in an upload conflict prompt (F08). */
+export class FilesUploadSkippedError extends Error {
+  constructor(readonly path: string) {
+    super(`upload skipped: ${path}`)
+    this.name = "FilesUploadSkippedError"
+  }
+}
+
+/** Persistent folder metadata attached to a `LibraryFolder` row (F09/F11b). */
+export interface FilesFolderMeta {
+  serverId: string
+  path: string
+  revision: number
+  restricted: boolean
+  canAccess: boolean
+}
+
+/** A trashed persistent folder listed in Trash for whole-folder restore/purge (F09). */
+export interface FilesTrashedFolder {
+  id: string
+  name: string
+  path: string
+  trashedAt: number
+  revision: number
+  restricted?: boolean
+}
+
 /** The held-back reason of a capability, or null when the library can. */
 export function heldBackOf(capability: true | FilesHeldBack | undefined): FilesHeldBack | null {
   return capability === undefined || capability === true ? null : capability
@@ -264,6 +301,8 @@ export interface FilesOps {
       onPhase?: (phase: "hashing" | "sending" | "committing") => void
       /** Task-scoped state preserved across retries of the same upload task (A06 / F06). */
       attemptState?: Record<string, unknown>
+      /** Ask the user how to resolve a same-path collision before publishing (F08). */
+      onConflict?: (conflict: FilesUploadConflict) => Promise<FilesUploadConflictResolution>
     }
   ): Promise<void>
   /**
@@ -287,6 +326,10 @@ export interface FilesOps {
     style: { color?: LibraryFolderColor | null; icon?: LibraryFolderIcon | null }
   ): Promise<void>
   deleteFolder(folderId: string, mode: DeleteLibraryFolderMode): Promise<void>
+  /** Restore a trashed persistent folder and its trashed subtree (F09). */
+  restoreFolder?(folder: FilesTrashedFolder): Promise<{ restoredEntries: number }>
+  /** Permanently delete a trashed persistent folder and its subtree (F09). */
+  purgeFolder?(folder: FilesTrashedFolder): Promise<{ purgedEntries: number }>
   saveCollection(draft: {
     id?: string
     name: string

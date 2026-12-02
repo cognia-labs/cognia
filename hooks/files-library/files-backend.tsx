@@ -28,7 +28,12 @@ import {
 import type { MissingMediaLoader } from "@/lib/chat/media/resolve-media"
 import type { LibraryFolder, LibrarySmartCollection } from "@/lib/db/files-library-types"
 import { documentDraftOf } from "@/lib/files-library/document-draft"
-import { createLocalFilesOps, type FilesOps } from "@/lib/files-library/ops"
+import {
+  createLocalFilesOps,
+  type FilesFolderMeta,
+  type FilesOps,
+  type FilesTrashedFolder,
+} from "@/lib/files-library/ops"
 import { searchFilesBodies } from "@/lib/files-library/text-index"
 import type { FilesEntry } from "@/lib/files-library/types"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
@@ -74,6 +79,12 @@ export interface FilesSource {
    * (a team folder is a path prefix, ADR-0262 S5); the page labels them.
    */
   pendingFolderIds?: ReadonlySet<string>
+  /** Persistent folder metadata keyed by `LibraryFolder.id` (F09/F11b). */
+  folderMeta?: ReadonlyMap<string, FilesFolderMeta>
+  /** Trashed persistent folders available for whole-folder restore or purge (F09). */
+  trashedFolders?: readonly FilesTrashedFolder[]
+  /** Populated when the current location returned 403 restricted_folder (F11b). */
+  restrictedFolder?: { workspaceId: string; folderId: string; path: string }
 }
 
 export interface FilesBackend {

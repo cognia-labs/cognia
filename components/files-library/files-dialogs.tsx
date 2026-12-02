@@ -43,6 +43,7 @@ import { FilesSaveTemplateDialog } from "./files-save-template-dialog"
 import { FilesSaveToTeamDialog } from "./files-save-to-team"
 import { FilesShareDialog } from "./files-share-dialog"
 import { FilesTrashDialogs } from "./files-trash-dialogs"
+import { FilesUploadConflictDialog } from "./files-upload-conflict-dialog"
 
 export interface FilesDialogsProps {
   entries: readonly FilesEntry[]
@@ -328,6 +329,7 @@ export function FilesDialogs({ entries, folders, actions, onDeleted }: FilesDial
       <FilesDeleteFolderDialog folders={folders} />
       <FilesTagsDialog entries={entries} actions={actions} />
       <FilesCollectionDialog actions={actions} />
+      <FilesUploadConflictDialog />
     </>
   )
 }

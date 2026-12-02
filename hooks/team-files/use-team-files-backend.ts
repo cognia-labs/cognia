@@ -19,7 +19,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 import type { FilesBackend } from "@/hooks/files-library/files-backend"
 import type { LibraryFolder } from "@/lib/db/files-library-types"
-import type { FilesCapabilities } from "@/lib/files-library/ops"
+import type {
+  FilesCapabilities,
+  FilesFolderMeta,
+  FilesTrashedFolder,
+} from "@/lib/files-library/ops"
 import {
   parseTeamFolderId,
   teamFolderId,
@@ -29,6 +33,7 @@ import {
 import type { FilesEntry, FilesLens, FilesTeamSection } from "@/lib/files-library/types"
 import { isCapacitor } from "@/lib/platform/detect"
 import type { TeamFilesClient } from "@/lib/team-files/client"
+import { isTeamFilesError } from "@/lib/team-files/errors"
 import {
   TEAM_FILES_HELD_BACK,
   teamFileToFilesEntry,
@@ -41,7 +46,7 @@ import { createTeamFilesOps, type TeamPendingFolders } from "@/lib/team-files/fi
 import { teamPathKey } from "@/lib/team-files/location"
 import { supportsStreamingDownload } from "@/lib/team-files/native-download"
 import type { TeamWorkspace } from "@/lib/team-files/session"
-import type { TeamFileEntry, TeamFileListPage } from "@/types/team-files"
+import type { TeamFileEntry, TeamFileFolder, TeamFileListPage } from "@/types/team-files"
 
 import { useTeamFilesSession, type TeamFilesSessionDeps } from "./use-team-files-client"
 import { useTeamWorkspaces, type TeamWorkspacesDeps } from "./use-team-workspaces"
@@ -55,9 +60,19 @@ export const TEAM_FILES_PREVIEW_MAX_BYTES = 50 * 1024 * 1024
 /** Items asked for per page of a listing (F04: first page paints immediately). */
 export const TEAM_FILES_PAGE_LIMIT = 200
 
+interface ListedFolder {
+  name: string
+  path: string
+  id?: string
+  revision?: number
+  restricted?: boolean
+  canAccess?: boolean
+}
+
 const EMPTY_PENDING: ReadonlySet<string> = new Set()
 const EMPTY_FILES: TeamFileEntry[] = []
-const EMPTY_FOLDERS: { name: string; path: string }[] = []
+const EMPTY_FOLDERS: ListedFolder[] = []
+const EMPTY_TRASHED_FOLDERS: FilesTrashedFolder[] = []
 
 /**
  * Authoritative access/scope refusals: stale directory metadata MUST be cleared
@@ -65,6 +80,7 @@ const EMPTY_FOLDERS: { name: string; path: string }[] = []
  */
 const AUTHORITATIVE_DENIAL_CODES = new Set([
   "team_files_forbidden",
+  "team_files_restricted_folder",
   "team_files_unauthorized",
   "team_files_disabled",
   "team_files_feature_unavailable",
@@ -76,7 +92,8 @@ interface Listing {
   /** The read this answers, so a stale one is never shown for another place. */
   for: string
   files: TeamFileEntry[]
-  folders: { name: string; path: string }[]
+  folders: ListedFolder[]
+  trashedFolders?: FilesTrashedFolder[]
   nextCursor?: string
   snapshotSeq?: number
 }
@@ -93,8 +110,19 @@ function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError"
 }
 
+function toTrashedFolder(folder: TeamFileFolder): FilesTrashedFolder {
+  return {
+    id: folder.id,
+    name: folder.name,
+    path: folder.path,
+    trashedAt: folder.trashedAt ?? folder.updatedAt,
+    revision: folder.revision,
+    ...(folder.restricted ? { restricted: true } : {}),
+  }
+}
+
 function mergeListPage(
-  base: { files: TeamFileEntry[]; folders: { name: string; path: string }[] },
+  base: { files: TeamFileEntry[]; folders: ListedFolder[] },
   page: TeamFileListPage
 ): Pick<Listing, "files" | "folders" | "nextCursor" | "snapshotSeq"> {
   const fileById = new Map(base.files.map((file) => [file.id, file]))
@@ -102,7 +130,14 @@ function mergeListPage(
   const applyItems = (items: TeamFileListPage["items"] | undefined) => {
     for (const item of items ?? []) {
       if (item.kind === "folder") {
-        folderByKey.set(teamPathKey(item.path), { name: item.name, path: item.path })
+        folderByKey.set(teamPathKey(item.path), {
+          name: item.name,
+          path: item.path,
+          ...(item.id ? { id: item.id } : {}),
+          ...(item.revision !== undefined ? { revision: item.revision } : {}),
+          ...(item.restricted !== undefined ? { restricted: item.restricted } : {}),
+          ...(item.canAccess !== undefined ? { canAccess: item.canAccess } : {}),
+        })
       } else {
         const { kind: _kind, ...entry } = item
         fileById.set(entry.id, entry)
@@ -136,6 +171,7 @@ async function readPage(
       unchanged: false
       page: TeamFileListPage
       files?: TeamFileEntry[]
+      trashedFolders?: FilesTrashedFolder[]
       nextCursor?: string
     }
 > {
@@ -149,6 +185,7 @@ async function readPage(
       unchanged: false,
       page: { items: [], ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) },
       files: page.items,
+      ...(page.folders ? { trashedFolders: page.folders.map(toTrashedFolder) } : {}),
       ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
     }
   }
@@ -237,7 +274,11 @@ export function useTeamFilesBackend(
     for: "",
     loading: false,
   })
-  const [error, setError] = useState<{ for: string; code: string } | null>(null)
+  const [error, setError] = useState<{
+    for: string
+    code: string
+    restrictedFolder?: { workspaceId: string; folderId: string; path: string }
+  } | null>(null)
   const scopeWorkspaceKey = `${sessionKey}|${section.workspaceId}`
   const [pendingState, setPendingState] = useState<{
     for: string
@@ -316,6 +357,7 @@ export function useTeamFilesBackend(
                     for: readKey,
                     files: result.files ?? [],
                     folders: [],
+                    ...(result.trashedFolders ? { trashedFolders: result.trashedFolders } : {}),
                     ...(result.nextCursor ? { nextCursor: result.nextCursor } : {}),
                   }
                 : {
@@ -354,7 +396,22 @@ export function useTeamFilesBackend(
               return
             }
             const code = teamFilesErrorCode(caught)
-            setError({ for: readKey, code })
+            const restrictedFolder =
+              isTeamFilesError(caught) &&
+              caught.kind === "forbidden" &&
+              caught.reason === "restricted_folder" &&
+              caught.resourceId
+                ? {
+                    workspaceId: section.workspaceId,
+                    folderId: caught.resourceId,
+                    path: section.path,
+                  }
+                : undefined
+            setError({
+              for: readKey,
+              code,
+              ...(restrictedFolder ? { restrictedFolder } : {}),
+            })
             if (AUTHORITATIVE_DENIAL_CODES.has(code)) {
               // F01: never keep stale file metadata on screen after 403/401/404.
               setListing((prev) => (prev?.for === readKey ? null : prev))
@@ -558,6 +615,27 @@ export function useTeamFilesBackend(
     [readKey]
   )
 
+  const folderMeta = useMemo<ReadonlyMap<string, FilesFolderMeta>>(() => {
+    const map = new Map<string, FilesFolderMeta>()
+    const active = listing && listing.for === readKey ? listing.folders : EMPTY_FOLDERS
+    for (const folder of active) {
+      if (!folder.id) continue
+      map.set(teamFolderId(section.workspaceId, folder.path), {
+        serverId: folder.id,
+        path: folder.path,
+        revision: folder.revision ?? 1,
+        restricted: Boolean(folder.restricted),
+        canAccess: folder.canAccess !== false,
+      })
+    }
+    return map
+  }, [listing, readKey, section.workspaceId])
+  const folderMetaRef = useRef<ReadonlyMap<string, FilesFolderMeta>>(folderMeta)
+  useEffect(() => {
+    folderMetaRef.current = folderMeta
+  }, [folderMeta])
+  const getFolderMeta = useCallback((folderId: string) => folderMetaRef.current.get(folderId), [])
+
   const ops = useMemo(
     () =>
       createTeamFilesOps({
@@ -574,6 +652,7 @@ export function useTeamFilesBackend(
             },
         pending: pendingApi,
         getFolderSnapshotSeq,
+        getFolderMeta,
         onChanged: () => void read({ force: true }),
       }),
     [
@@ -583,6 +662,7 @@ export function useTeamFilesBackend(
       capabilities,
       pendingApi,
       getFolderSnapshotSeq,
+      getFolderMeta,
       read,
     ]
   )
@@ -642,6 +722,11 @@ export function useTeamFilesBackend(
       : error && error.for === readKey
         ? error.code
         : undefined
+  const currentRestricted = error && error.for === readKey ? error.restrictedFolder : undefined
+  const trashedFolders =
+    section.trash === true
+      ? (activeListing?.trashedFolders ?? EMPTY_TRASHED_FOLDERS)
+      : EMPTY_TRASHED_FOLDERS
   const hasMoreEntries = Boolean(activeListing?.nextCursor)
 
   return useMemo<FilesBackend>(
@@ -656,6 +741,9 @@ export function useTeamFilesBackend(
         loadMoreEntries,
         loadingMoreEntries: loadingMore,
         ...(currentError ? { error: currentError } : {}),
+        ...(currentRestricted ? { restrictedFolder: currentRestricted } : {}),
+        folderMeta,
+        ...(trashedFolders.length > 0 ? { trashedFolders } : {}),
         pendingFolderIds: visiblePending,
       },
       ops,
@@ -664,7 +752,10 @@ export function useTeamFilesBackend(
       entries,
       hasCurrent,
       currentError,
+      currentRestricted,
       folders,
+      folderMeta,
+      trashedFolders,
       refresh,
       hasMoreEntries,
       loadMoreEntries,

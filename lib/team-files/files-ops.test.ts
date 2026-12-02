@@ -1,5 +1,5 @@
 import { FilesBackendError, type FilesCapabilities } from "@/lib/files-library/ops"
-import { teamFolderId } from "@/lib/files-library/team-section"
+import { parseTeamFolderId, teamFolderId } from "@/lib/files-library/team-section"
 
 import { TeamFilesClient } from "./client"
 import { TEAM_FILES_HELD_BACK, teamFileToFilesEntry } from "./files-entries"
@@ -50,6 +50,19 @@ function setup(capabilities: Partial<FilesCapabilities> = {}, withClient = true)
     workspaceName: "Design",
     capabilities: { ...CAPABILITIES, ...capabilities },
     pending,
+    getFolderMeta: (folderId) => {
+      const parsed = parseTeamFolderId(folderId)
+      if (!parsed || parsed.workspaceId !== WS || !parsed.path) return undefined
+      const folder = server.liveFolder(WS, parsed.path)
+      if (!folder) return undefined
+      return {
+        serverId: folder.id,
+        path: folder.path,
+        revision: folder.revision,
+        restricted: folder.restricted,
+        canAccess: true,
+      }
+    },
     onChanged,
     resolveChatTarget,
     stageInChat,
@@ -248,20 +261,72 @@ describe("createTeamFilesOps", () => {
   })
 
   describe("folders", () => {
-    it("keeps a new folder on the page until a file lands in it", async () => {
-      const { ops, pending, server } = setup()
+    it("creates persistent folders on the server and supports rename, move, trash, restore and purge (F09)", async () => {
+      const { ops, server } = setup()
       const id = await ops.createFolder("Plans", teamFolderId(WS, ""))
       expect(id).toBe(teamFolderId(WS, "Plans"))
-      expect(pending.ids.has(id)).toBe(true)
-      expect(server.requests).toEqual([])
+      const created = server.liveFolder(WS, "Plans")
+      expect(created).not.toBeNull()
 
       await ops.renameFolder(id, "Roadmap")
-      expect(pending.ids.has(teamFolderId(WS, "Roadmap"))).toBe(true)
+      expect(server.liveFolder(WS, "Roadmap")).not.toBeNull()
       await ops.moveFolder(teamFolderId(WS, "Roadmap"), teamFolderId(WS, "Q1"))
-      expect(pending.ids.has(teamFolderId(WS, "Q1/Roadmap"))).toBe(true)
+      expect(server.liveFolder(WS, "Q1/Roadmap")).not.toBeNull()
+      server.seed(WS, "Q1/Roadmap/a.txt", bytesOf("hello"))
+
+      const beforeTrash = server.liveFolder(WS, "Q1/Roadmap")!
       await ops.deleteFolder(teamFolderId(WS, "Q1/Roadmap"), "trash-contents" as never)
-      expect(pending.ids.size).toBe(0)
-      expect(server.requests).toEqual([])
+      expect(server.live(WS, "Q1/Roadmap/a.txt")).toBeNull()
+
+      const trashed = server.folders.get(beforeTrash.id)!
+      expect(trashed.trashedAt).not.toBeNull()
+      const restored = await ops.restoreFolder!({
+        id: trashed.id,
+        name: trashed.name,
+        path: trashed.path,
+        trashedAt: trashed.trashedAt!,
+        revision: trashed.revision,
+      })
+      expect(restored.restoredEntries).toBe(1)
+      expect(server.live(WS, "Q1/Roadmap/a.txt")).not.toBeNull()
+
+      await ops.deleteFolder(teamFolderId(WS, "Q1/Roadmap"), "trash-contents" as never)
+      const trashedAgain = server.folders.get(beforeTrash.id)!
+      const purged = await ops.purgeFolder!({
+        id: trashedAgain.id,
+        name: trashedAgain.name,
+        path: trashedAgain.path,
+        trashedAt: trashedAgain.trashedAt!,
+        revision: trashedAgain.revision,
+      })
+      expect(purged.purgedEntries).toBe(1)
+      expect(server.folders.has(beforeTrash.id)).toBe(false)
+    })
+
+    it("resolves upload collisions via onConflict: new-version, keep-both, and skip (F08)", async () => {
+      const { ops, server } = setup()
+      server.seed(WS, "spec.txt", bytesOf("v1"))
+
+      // 1. Upload as new version
+      await ops.upload(new File(["v2"], "spec.txt", { type: "text/plain" }), {
+        onConflict: async () => "new-version",
+      })
+      expect(new TextDecoder().decode(server.read(WS, "spec.txt")!)).toBe("v2")
+
+      // 2. Keep both (creates numbered sibling)
+      await ops.upload(new File(["copy"], "spec.txt", { type: "text/plain" }), {
+        onConflict: async () => "keep-both",
+      })
+      expect(new TextDecoder().decode(server.read(WS, "spec (1).txt")!)).toBe("copy")
+      expect(new TextDecoder().decode(server.read(WS, "spec.txt")!)).toBe("v2")
+
+      // 3. Skip throws FilesUploadSkippedError without overwriting
+      await expect(
+        ops.upload(new File(["skip"], "spec.txt", { type: "text/plain" }), {
+          onConflict: async () => "skip",
+        })
+      ).rejects.toMatchObject({ name: "FilesUploadSkippedError" })
+      expect(new TextDecoder().decode(server.read(WS, "spec.txt")!)).toBe("v2")
     })
 
     it("renames, moves and trashes a folder that holds files on the server", async () => {

@@ -224,6 +224,7 @@
     "session_asset_scope_changed": "保存文件时账户发生了切换。",
     "session_asset_session_missing": "该对话已不存在。",
     "session_asset_too_large": "文件超过 500 MB。",
+    "team_files_access_request_exists": "你已提交过该项目的访问申请，请等待审批。",
     "team_files_bad_name": "这个名称不能使用：不要包含斜杠，且不超过 255 字节。",
     "team_files_conflict": "这个文件已被他人修改，请重试。",
     "team_files_disabled": "你的组织已关闭团队文件。",
@@ -231,6 +232,7 @@
     "team_files_folder_changed": "确认期间此文件夹的内容发生了变化，请刷新查看后重试。",
     "team_files_folder_clash": "已有同名的文件夹，且其中有文件。",
     "team_files_forbidden": "你在这个工作区的角色不允许此操作。",
+    "team_files_restricted_folder": "此文件夹受限，请向工作区维护者申请访问权限。",
     "team_files_held_back": "团队文件不支持此操作。",
     "team_files_inputs_full": "那条消息已带满团队文件。",
     "team_files_integrity": "下载的内容与文件不一致，请重试。",
@@ -604,6 +606,8 @@
     "favorited": "已收藏「{title}」。",
     "favoritedMany": "已将 {count} 项加入收藏。",
     "folderMoved": "已移动文件夹。",
+    "folderPurged": "已永久删除文件夹「{name}」。",
+    "folderRestored": "已恢复文件夹「{name}」（含 {count} 个文件）。",
     "foldersCreated": "已创建 {count} 个文件夹。",
     "moved": "已移动 {count} 项。",
     "referenced": "「{title}」已作为引用加入下一条消息。",
@@ -657,7 +661,10 @@
     "summaryFailed": "{count} 个传输任务失败"
   },
   "trash": {
-    "empty": "清空回收站"
+    "deleteFolderForever": "永久删除文件夹",
+    "empty": "清空回收站",
+    "restoreFolder": "恢复文件夹",
+    "trashedFolders": "已删除的文件夹"
   },
   "trashDialog": {
     "cancel": "取消",
@@ -675,6 +682,14 @@
     "session-upload": "未命名文件",
     "upload": "未命名文件",
     "workspace-file": "未命名文件"
+  },
+  "uploadConflict": {
+    "applyToAll": "应用于其余 {count} 个冲突",
+    "description": "请选择如何处理 {path}。",
+    "keepBoth": "保留两者",
+    "newVersion": "上传为新版本",
+    "skip": "跳过",
+    "title": "「{name}」已存在"
   },
   "untitledDocument": "未命名文档",
   "versions": {

@@ -30,7 +30,7 @@
 
 import { useMemo } from "react"
 import { useTranslations } from "next-intl"
-import { FolderOpenIcon, Trash2Icon } from "lucide-react"
+import { FolderIcon, FolderOpenIcon, RotateCcwIcon, Trash2Icon } from "lucide-react"
 
 import { FeaturePageHeader } from "@/components/feature-shell/feature-page-header"
 import { FeaturePageShell } from "@/components/feature-shell/feature-page-shell"
@@ -226,7 +226,7 @@ function FilesLibraryBody() {
                 icon: Trash2Icon,
                 destructive: true,
                 disabled:
-                  view.trashCount === 0 ||
+                  (view.trashCount === 0 && files.trashedFolders.length === 0) ||
                   heldBackOf(files.ops.capabilities.deleteForever) !== null,
                 onSelect: () => setEmptyTrashOpen(true),
                 testId: "files-empty-trash",
@@ -329,6 +329,61 @@ function FilesLibraryBody() {
               <div className="px-4 pt-4">
                 <FilesTemplateStrip actions={actions} />
               </div>
+            ) : null}
+            {trash && files.trashedFolders.length > 0 ? (
+              <section className="px-4 pt-4" data-testid="files-trashed-folders">
+                <h2 className="mb-2 text-xs font-medium text-muted-foreground">
+                  {t("trash.trashedFolders")}
+                </h2>
+                <ul className="grid grid-cols-[repeat(auto-fill,minmax(16rem,1fr))] gap-2">
+                  {files.trashedFolders.map((folder) => {
+                    const deleteHeldBack = heldBackOf(files.ops.capabilities.deleteForever)
+                    const writeHeldBack = heldBackOf(files.ops.capabilities.write)
+                    return (
+                      <li
+                        key={folder.id}
+                        className="flex items-center justify-between gap-2 rounded-lg border bg-card px-3 py-2 text-sm"
+                        data-testid={`files-trashed-folder-${folder.id}`}
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          <FolderIcon
+                            className="size-4 shrink-0 text-muted-foreground"
+                            aria-hidden
+                          />
+                          <div className="min-w-0">
+                            <p className="truncate font-medium">{folder.name}</p>
+                            <p className="truncate text-xs text-muted-foreground">{folder.path}</p>
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2 text-xs"
+                            disabled={writeHeldBack !== null}
+                            onClick={() => void actions.restoreFolder(folder)}
+                            data-testid={`files-restore-folder-${folder.id}`}
+                          >
+                            <RotateCcwIcon className="mr-1 size-3" aria-hidden />
+                            {t("trash.restoreFolder")}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="h-7 px-2 text-xs text-destructive hover:text-destructive"
+                            disabled={deleteHeldBack !== null}
+                            onClick={() => void actions.purgeFolder(folder)}
+                            aria-label={t("trash.deleteFolderForever")}
+                            data-testid={`files-purge-folder-${folder.id}`}
+                          >
+                            <Trash2Icon className="size-3.5" aria-hidden />
+                          </Button>
+                        </div>
+                      </li>
+                    )
+                  })}
+                </ul>
+              </section>
             ) : null}
             {visible === undefined ? (
               files.error ? null : (

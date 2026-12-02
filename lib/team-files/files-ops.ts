@@ -22,9 +22,12 @@ import type { ChatSession } from "@cognia/agent-config-types"
 import {
   FilesBackendError,
   FilesBatchError,
+  FilesUploadSkippedError,
   type FilesBatchItemFailure,
   type FilesCapabilities,
+  type FilesFolderMeta,
   type FilesOps,
+  type FilesTrashedFolder,
 } from "@/lib/files-library/ops"
 import { parseTeamFolderId, teamFolderId, teamParentPath } from "@/lib/files-library/team-section"
 import type { FilesEntry } from "@/lib/files-library/types"
@@ -35,6 +38,7 @@ import type { TeamFilePrecondition, TeamFileRunInput } from "@/types/team-files"
 
 import type { TeamFilesClient } from "./client"
 import { downloadTeamFile, TeamFileIntegrityError, type TeamFileByteSink } from "./download"
+import { isTeamFilesError } from "./errors"
 import {
   inFilesTerms,
   sortVersionsNewestFirst,
@@ -43,7 +47,7 @@ import {
 } from "./files-entries"
 import { joinTeamPath, normalizeTeamPath, teamPathName } from "./location"
 import { streamDownloadTeamFile, type NativeDownloadDeps } from "./native-download"
-import { teamSavePath } from "./save"
+import { freeTeamPath, teamSavePath } from "./save"
 import { blobByteSource, TeamFileSourceChangedError, uploadTeamFile } from "./upload"
 
 /** Folders made on the page that hold nothing yet (see the header). */
@@ -67,6 +71,8 @@ export interface TeamFilesOpsDeps {
   pending: TeamPendingFolders
   /** Workspace sequence observed when listing the current view, used as `baseSeq` for folder ops (F09). */
   getFolderSnapshotSeq?: () => number | undefined
+  /** Persistent folder metadata for a team folder id, enabling ID + revision operations (F09). */
+  getFolderMeta?: (folderId: string) => FilesFolderMeta | undefined
   /** Read the place again after a change. */
   onChanged: () => void
   /** The conversation "Use in chat" stages into; defaults to the active one or a new one. */
@@ -331,49 +337,103 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
         const folder = folderPath(workspaceId, options.folderId ?? teamFolderId(workspaceId, ""))
         state.path = childPath(folder, file.name || "file")
       }
-      const path = state.path
       if (!state.precondition) {
-        // A06: resolve the base version once per upload task so retries never
-        // adopt a teammate's newer version as their new base.
-        const current = await inFilesTerms(() =>
-          client.lookup(workspaceId, path, options.signal ? { signal: options.signal } : {})
-        )
-        state.precondition = current
-          ? { kind: "baseVersion", versionId: current.currentVersion.id }
-          : { kind: "mustNotExist" }
+        if (options.onConflict) {
+          // F08: reserve with mustNotExist so any collision pauses and prompts the
+          // user consistently with SaveToTeamFilesDialog before publishing.
+          state.precondition = { kind: "mustNotExist" }
+        } else {
+          // A06: resolve the base version once per upload task so retries never
+          // adopt a teammate's newer version as their new base.
+          const current = await inFilesTerms(() =>
+            client.lookup(
+              workspaceId,
+              state.path!,
+              options.signal ? { signal: options.signal } : {}
+            )
+          )
+          state.precondition = current
+            ? { kind: "baseVersion", versionId: current.currentVersion.id }
+            : { kind: "mustNotExist" }
+        }
       }
       options.onProgress?.({ uploadedBytes: 0, totalBytes: file.size })
-      const uploaded = await inFilesTerms(() =>
-        transfer(() =>
-          uploadTeamFile({
-            client,
-            workspaceId,
-            path,
-            source: blobByteSource(file),
-            mediaType: file.type || mediaTypeForFileName(file.name),
-            precondition: state.precondition!,
-            ...(state.sha256 ? { sha256: state.sha256 } : {}),
-            ...(state.uploadId ? { existingUploadId: state.uploadId } : {}),
-            reuseCommitted: true,
-            abortOnCancel: true,
-            ...(options.signal ? { signal: options.signal } : {}),
-            onReserved: (view) => {
-              state.uploadId = view.upload.id
-              state.sha256 = view.upload.sha256
-            },
-            onProgress: (progress) => {
-              options.onPhase?.(progress.phase)
-              if (progress.phase === "sending" || progress.phase === "hashing") {
-                options.onProgress?.({ uploadedBytes: progress.done, totalBytes: progress.total })
-              }
-            },
-          })
-        )
-      )
-      state.uploadId = uploaded.uploadId
-      state.sha256 = uploaded.sha256
-      pending.settle(path)
-      deps.onChanged()
+
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const currentPath = state.path!
+        try {
+          const uploaded = await transfer(() =>
+            uploadTeamFile({
+              client,
+              workspaceId,
+              path: currentPath,
+              source: blobByteSource(file),
+              mediaType: file.type || mediaTypeForFileName(file.name),
+              precondition: state.precondition!,
+              ...(state.sha256 ? { sha256: state.sha256 } : {}),
+              ...(state.uploadId ? { existingUploadId: state.uploadId } : {}),
+              reuseCommitted: true,
+              abortOnCancel: true,
+              ...(options.signal ? { signal: options.signal } : {}),
+              onReserved: (view) => {
+                state.uploadId = view.upload.id
+                state.sha256 = view.upload.sha256
+              },
+              onProgress: (progress) => {
+                options.onPhase?.(progress.phase)
+                if (progress.phase === "sending" || progress.phase === "hashing") {
+                  options.onProgress?.({ uploadedBytes: progress.done, totalBytes: progress.total })
+                }
+              },
+            })
+          )
+          state.uploadId = uploaded.uploadId
+          state.sha256 = uploaded.sha256
+          pending.settle(currentPath)
+          deps.onChanged()
+          return
+        } catch (error) {
+          if (
+            options.onConflict &&
+            isTeamFilesError(error) &&
+            error.kind === "conflict" &&
+            error.reason === "exists" &&
+            attempt < 3
+          ) {
+            // Reservation was refused before allocating an uploadId; resolve conflict.
+            delete state.uploadId
+            const choice = await options.onConflict({
+              name: teamPathName(currentPath),
+              path: currentPath,
+              ...(error.current
+                ? {
+                    existingVersionId: error.current.currentVersion.id,
+                    existingByteSize: error.current.currentVersion.byteLength,
+                    existingUpdatedAt: error.current.updatedAt,
+                  }
+                : {}),
+            })
+            if (choice === "skip") {
+              throw new FilesUploadSkippedError(currentPath)
+            }
+            if (choice === "new-version") {
+              state.precondition = error.current
+                ? { kind: "baseVersion", versionId: error.current.currentVersion.id }
+                : { kind: "force" }
+              continue
+            }
+            // "keep-both": pick the next free numbered sibling path (same helper as SaveToTeamFilesDialog).
+            state.path = await inFilesTerms(() => freeTeamPath(client, workspaceId, currentPath))
+            state.precondition = { kind: "mustNotExist" }
+            continue
+          }
+          if (error instanceof DOMException && error.name === "AbortError") throw error
+          if (error instanceof FilesBackendError || error instanceof FilesUploadSkippedError) {
+            throw error
+          }
+          throw new FilesBackendError(teamFilesErrorCode(error), { cause: error })
+        }
+      }
     },
 
     payloadFor: (entry, options) => download(entry, teamOf(entry).version, options),
@@ -383,8 +443,9 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
     createFolder: async (name, parentId) => {
       write()
       const path = childPath(folderPath(workspaceId, parentId), name)
-      const id = teamFolderId(workspaceId, path)
-      pending.add(id)
+      const created = await inFilesTerms(() => api().createFolder(workspaceId, { path }))
+      const id = teamFolderId(workspaceId, created.path)
+      pending.remove(id)
       deps.onChanged()
       return id
     },
@@ -393,7 +454,13 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
       write()
       const from = folderPath(workspaceId, folderId)
       const to = childPath(teamParentPath(from), name)
-      if (pending.has(folderId)) {
+      const meta = deps.getFolderMeta?.(folderId)
+      if (meta?.serverId) {
+        await inFilesTerms(() =>
+          api().updateFolder(workspaceId, meta.serverId, { path: to, baseRevision: meta.revision })
+        )
+        pending.renamePrefix?.(from, to)
+      } else if (pending.has(folderId)) {
         if (pending.renamePrefix) pending.renamePrefix(from, to)
         else {
           pending.remove(folderId)
@@ -416,7 +483,13 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
         joinTeamPath(folderPath(workspaceId, parentId), teamPathName(from))
       )
       if (to === from) return
-      if (pending.has(folderId)) {
+      const meta = deps.getFolderMeta?.(folderId)
+      if (meta?.serverId) {
+        await inFilesTerms(() =>
+          api().updateFolder(workspaceId, meta.serverId, { path: to, baseRevision: meta.revision })
+        )
+        pending.renamePrefix?.(from, to)
+      } else if (pending.has(folderId)) {
         if (pending.renamePrefix) pending.renamePrefix(from, to)
         else {
           pending.remove(folderId)
@@ -437,16 +510,45 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
     deleteFolder: async (folderId) => {
       write()
       const path = folderPath(workspaceId, folderId)
-      if (pending.has(folderId)) {
+      const meta = deps.getFolderMeta?.(folderId)
+      const baseSeq = deps.getFolderSnapshotSeq?.()
+      if (meta?.serverId) {
+        await inFilesTerms(() =>
+          api().trashFolderById(workspaceId, meta.serverId, {
+            baseRevision: meta.revision,
+            ...(baseSeq !== undefined ? { baseSeq } : {}),
+          })
+        )
+        pending.remove(folderId)
+      } else if (pending.has(folderId)) {
         pending.remove(folderId)
       } else {
-        const baseSeq = deps.getFolderSnapshotSeq?.()
         await inFilesTerms(() =>
           api().trashFolder(workspaceId, path, baseSeq !== undefined ? { baseSeq } : {})
         )
         pending.remove(folderId)
       }
       deps.onChanged()
+    },
+
+    restoreFolder: async (folder: FilesTrashedFolder) => {
+      write()
+      const restored = await inFilesTerms(() =>
+        api().restoreFolder(workspaceId, folder.id, { baseRevision: folder.revision })
+      )
+      deps.onChanged()
+      return { restoredEntries: restored.restoredEntries }
+    },
+
+    purgeFolder: async (folder: FilesTrashedFolder) => {
+      if (capabilities.deleteForever !== undefined && capabilities.deleteForever !== true) {
+        heldBackError(capabilities.deleteForever)
+      }
+      const purged = await inFilesTerms(() =>
+        api().purgeFolder(workspaceId, folder.id, { baseRevision: folder.revision })
+      )
+      deps.onChanged()
+      return { purgedEntries: purged.purgedEntries }
     },
 
     listVersions: async (entry) => {

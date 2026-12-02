@@ -18,7 +18,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { LibraryFolder, LibrarySmartCollection } from "@/lib/db/files-library-types"
 import { extractMatchSnippet } from "@/lib/files-library/text-index"
 import { matchesLens, matchesProject, matchesSection } from "@/lib/files-library/filter"
-import type { FilesOps } from "@/lib/files-library/ops"
+import type { FilesFolderMeta, FilesOps, FilesTrashedFolder } from "@/lib/files-library/ops"
 import {
   isTrashSection,
   type FilesEntry,
@@ -115,9 +115,17 @@ export interface FilesPage {
   searchBounded: boolean
   /** Folders that exist only on this page until something is put in them. */
   pendingFolderIds: ReadonlySet<string>
+  /** Persistent folder metadata keyed by `LibraryFolder.id` (F09/F11b). */
+  folderMeta: ReadonlyMap<string, FilesFolderMeta>
+  /** Trashed persistent folders for whole-folder restore/purge (F09). */
+  trashedFolders: readonly FilesTrashedFolder[]
+  /** Present when the current folder returned 403 restricted_folder (F11b). */
+  restrictedFolder?: { workspaceId: string; folderId: string; path: string }
 }
 
 const NO_PENDING: ReadonlySet<string> = new Set()
+const NO_FOLDER_META: ReadonlyMap<string, FilesFolderMeta> = new Map()
+const NO_TRASHED_FOLDERS: readonly FilesTrashedFolder[] = []
 
 /**
  * The page model over the backend `FilesLibrary` mounted. Without one it reads
@@ -264,6 +272,7 @@ function useFilesPageOver(backend: FilesBackend, home: FilesBackend): FilesPage 
     section.kind === "all" ||
     section.kind === "recent" ||
     (section.kind === "group" && section.group === "images")
+  const trashedFolders = source.trashedFolders ?? NO_TRASHED_FOLDERS
   const hasMore = (visible !== undefined && visible.length > shown) || hasMoreServer
 
   return {
@@ -284,7 +293,11 @@ function useFilesPageOver(backend: FilesBackend, home: FilesBackend): FilesPage 
     // Offered once the loaded items are all on screen, so the two never stack.
     showImagesMore: imagesTruncated && listsImages && !hasMore,
     loadMoreImages,
-    empty: visible !== undefined && visible.length === 0 && view.childFolders.length === 0,
+    empty:
+      visible !== undefined &&
+      visible.length === 0 &&
+      view.childFolders.length === 0 &&
+      (!isTrashSection(section) || trashedFolders.length === 0),
     // Templates open Suggested, where a new document is most likely to start.
     showTemplates:
       ops.capabilities.createDocuments === true &&
@@ -297,6 +310,9 @@ function useFilesPageOver(backend: FilesBackend, home: FilesBackend): FilesPage 
     searchBounded,
     searchSnippets,
     pendingFolderIds: source.pendingFolderIds ?? NO_PENDING,
+    folderMeta: source.folderMeta ?? NO_FOLDER_META,
+    trashedFolders,
+    ...(source.restrictedFolder ? { restrictedFolder: source.restrictedFolder } : {}),
     ...(source.refresh ? { refresh: source.refresh } : {}),
     ...(source.error ? { error: source.error } : {}),
     ...(source.searchError ? { searchError: source.searchError } : {}),
