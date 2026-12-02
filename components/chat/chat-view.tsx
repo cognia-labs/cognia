@@ -428,10 +428,46 @@ export function ChatPane(props: ChatPaneProps) {
       )}
       data-pane-switching={held.held && showSwitching ? "" : undefined}
     >
-      <ChatPaneContent {...props} activeSession={held.session} sessionId={held.sessionId} />
+      <ChatPaneContent
+        {...(held.held ? heldPaneActions(props) : props)}
+        activeSession={held.session}
+        sessionId={held.sessionId}
+      />
       {showSwitching ? <PaneSwitchingIndicator /> : null}
     </div>
   )
+}
+
+const refuseHeldSend = async (): Promise<boolean> => false
+const ignoreHeldAction = async (): Promise<void> => {}
+
+/**
+ * A held pane draws the conversation it was showing, but the shell's
+ * session-bound callbacks take no session id and are already bound to the one
+ * being opened. Until that row arrives, a send from the held composer or an
+ * action on the held transcript would land in the other conversation (F12).
+ * The send is refused, so the composer keeps the draft; the other actions do
+ * nothing. Optional callbacks stay absent where the host left them out, so no
+ * affordance appears only for the hold.
+ */
+function heldPaneActions(props: ChatPaneProps): ChatPaneProps {
+  const ignoreIfOffered = <T,>(action: T | undefined) =>
+    action ? (ignoreHeldAction as unknown as T) : undefined
+  return {
+    ...props,
+    onSend: refuseHeldSend,
+    onStop: ignoreHeldAction,
+    onRegenerate: ignoreHeldAction,
+    onEditResend: ignoreHeldAction,
+    onSteerNow: ignoreIfOffered(props.onSteerNow),
+    onSteerFlush: ignoreIfOffered(props.onSteerFlush),
+    onResumeInterrupted: ignoreIfOffered(props.onResumeInterrupted),
+    onCompact: ignoreIfOffered(props.onCompact),
+    onSetModel: ignoreIfOffered(props.onSetModel),
+    onResetRuntime: ignoreIfOffered(props.onResetRuntime),
+    onResumeAfterPlanApproval: ignoreIfOffered(props.onResumeAfterPlanApproval),
+    onSendPlanFeedback: ignoreIfOffered(props.onSendPlanFeedback),
+  }
 }
 
 function ChatPaneContent({

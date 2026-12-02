@@ -1,4 +1,4 @@
-import { runSegments } from "./run-segments"
+import { runSegments, withoutCompletedActions } from "./run-segments"
 import { parseSegments } from "./parse-segments"
 import type { SlashCommand } from "./builtin"
 
@@ -22,7 +22,7 @@ function makeDeps(commands: SlashCommand[], onAction?: (name: string, args: stri
   return { commandMap, runAction, applyTemplate }
 }
 
-const run = (input: string, deps: ReturnType<typeof makeDeps>) =>
+const run = (input: string, deps: Parameters<typeof runSegments>[1]) =>
   runSegments(
     parseSegments(input, (n) => deps.commandMap.has(n)),
     deps
@@ -163,4 +163,54 @@ it("stops the remaining batch and discards outgoing prose on cancellation", asyn
   )
   expect(runAction).toHaveBeenCalledTimes(1)
   expect(result).toMatchObject({ cancelled: true, outgoingText: "", overrides: null, errors: [] })
+})
+
+describe("completed actions (F27)", () => {
+  it("reports the occurrences of action commands that ran to completion", async () => {
+    const ok = cmd({ name: "ok", handler: () => undefined })
+    const boom = cmd({
+      name: "boom",
+      handler: () => {
+        throw new Error("nope")
+      },
+    })
+    const review = cmd({ name: "review", template: "Review $ARGUMENTS" })
+    const deps = makeDeps([ok, boom, review])
+    const res = await run("/review a\n/ok\n/boom\n/ok", deps)
+    // Occurrences count every command segment, templates included.
+    expect(res.completedActions).toEqual([1, 3])
+  })
+
+  it("keeps what completed before a cancel", async () => {
+    const first = cmd({ name: "first", handler: () => undefined })
+    const stop = cmd({ name: "stop", handler: () => undefined })
+    const deps: Parameters<typeof runSegments>[1] = {
+      ...makeDeps([first, stop]),
+      runAction: async (command: SlashCommand) => command.name !== "stop",
+    }
+    const res = await run("/first\n/stop\nprose", deps)
+    expect(res.cancelled).toBe(true)
+    expect(res.completedActions).toEqual([0])
+  })
+})
+
+describe("withoutCompletedActions", () => {
+  const known = (name: string) => ["ok", "boom", "review"].includes(name)
+
+  it("cuts completed commands with their line and keeps prose and failed commands", () => {
+    const input = "/ok\nplease summarize\n\n/boom arg\nthanks"
+    const out = withoutCompletedActions(input, parseSegments(input, known), [0])
+    expect(out).toBe("please summarize\n\n/boom arg\nthanks")
+  })
+
+  it("keeps the rest of a same-line chain", () => {
+    const input = "/ok /boom\nprose"
+    const out = withoutCompletedActions(input, parseSegments(input, known), [0])
+    expect(out).toBe("/boom\nprose")
+  })
+
+  it("returns the input unchanged when nothing completed", () => {
+    const input = "/ok\nprose"
+    expect(withoutCompletedActions(input, parseSegments(input, known), [])).toBe(input)
+  })
 })

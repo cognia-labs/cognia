@@ -59,6 +59,8 @@ const summary = (over: Partial<FolderSummary> = {}): FolderSummary => ({
   ...over,
 })
 
+const acceptFiles = jest.fn(async (files: File[]) => files)
+
 function renderMenu(
   onPickFiles = jest.fn(),
   capabilities: React.ReactNode = <div data-testid="composer-capabilities">Capabilities</div>,
@@ -69,6 +71,7 @@ function renderMenu(
     <TooltipProvider>
       <ComposerAttachMenu
         onPickFiles={onPickFiles}
+        onAcceptFiles={acceptFiles}
         capabilities={capabilities}
         onSmartSnapshot={onSmartSnapshot}
         smartSnapshotPending={smartSnapshotPending}
@@ -90,6 +93,7 @@ async function clickLabel(label: string | RegExp) {
 }
 
 beforeEach(() => {
+  acceptFiles.mockClear()
   useChatStore.getState().clear()
   useComposerTeamInputsStore.setState({ inputs: {} })
   // No team files module unless a test provides one.
@@ -159,14 +163,17 @@ describe("ComposerAttachMenu", () => {
     expect(regionCapabilitiesMock).not.toHaveBeenCalled()
   })
 
-  it("stages a screenshot as an attachment", async () => {
+  // F32: the capture goes through the composer's intake gate (count, size,
+  // type, destination) instead of straight into the provider.
+  it("stages a screenshot through the composer's intake gate", async () => {
     const shot = new File(["x"], "screen.png", { type: "image/png" })
     captureMock.mockResolvedValue(shot)
     renderMenu()
 
     await clickLabel("Capture screenshot")
 
-    expect(addAttachment).toHaveBeenCalledWith([shot])
+    expect(acceptFiles).toHaveBeenCalledWith([shot])
+    expect(addAttachment).not.toHaveBeenCalled()
   })
 
   it("stages nothing when the screen picker is cancelled", async () => {
@@ -175,7 +182,7 @@ describe("ComposerAttachMenu", () => {
 
     await clickLabel("Capture screenshot")
 
-    expect(addAttachment).not.toHaveBeenCalled()
+    expect(acceptFiles).not.toHaveBeenCalled()
   })
 
   it("surfaces a failed capture instead of staging nothing silently", async () => {
@@ -184,7 +191,7 @@ describe("ComposerAttachMenu", () => {
 
     await clickLabel("Capture screenshot")
 
-    expect(addAttachment).not.toHaveBeenCalled()
+    expect(acceptFiles).not.toHaveBeenCalled()
     expect(toast.error).toHaveBeenCalledWith("permission denied")
   })
 
@@ -288,7 +295,11 @@ describe("ComposerAttachMenu — grouped menu", () => {
     const onInsert = jest.fn()
     render(
       <TooltipProvider>
-        <ComposerAttachMenu onPickFiles={jest.fn()} onInsert={onInsert} />
+        <ComposerAttachMenu
+          onPickFiles={jest.fn()}
+          onAcceptFiles={acceptFiles}
+          onInsert={onInsert}
+        />
       </TooltipProvider>
     )
     expect(screen.getByText("This turn")).toBeInTheDocument()
@@ -300,7 +311,11 @@ describe("ComposerAttachMenu — grouped menu", () => {
     const onInsert = jest.fn()
     render(
       <TooltipProvider>
-        <ComposerAttachMenu onPickFiles={jest.fn()} onInsert={onInsert} />
+        <ComposerAttachMenu
+          onPickFiles={jest.fn()}
+          onAcceptFiles={acceptFiles}
+          onInsert={onInsert}
+        />
       </TooltipProvider>
     )
     await clickLabel("Slash commands")
@@ -311,7 +326,11 @@ describe("ComposerAttachMenu — grouped menu", () => {
     const onInsert = jest.fn()
     render(
       <TooltipProvider>
-        <ComposerAttachMenu onPickFiles={jest.fn()} onInsert={onInsert} />
+        <ComposerAttachMenu
+          onPickFiles={jest.fn()}
+          onAcceptFiles={acceptFiles}
+          onInsert={onInsert}
+        />
       </TooltipProvider>
     )
     await clickLabel("Reference a record")
@@ -324,7 +343,7 @@ describe("ComposerAttachMenu — grouped menu", () => {
   it("toggles plan mode for this composer's session", async () => {
     render(
       <TooltipProvider>
-        <ComposerAttachMenu onPickFiles={jest.fn()} />
+        <ComposerAttachMenu onPickFiles={jest.fn()} onAcceptFiles={acceptFiles} />
       </TooltipProvider>
     )
     await clickLabel("Plan mode")
@@ -337,7 +356,11 @@ describe("ComposerAttachMenu — grouped menu", () => {
 it("updates an open picker when plugin providers are registered and disabled", async () => {
   render(
     <TooltipProvider>
-      <ComposerAttachMenu onPickFiles={jest.fn()} onInsert={jest.fn()} />
+      <ComposerAttachMenu
+        onPickFiles={jest.fn()}
+        onAcceptFiles={acceptFiles}
+        onInsert={jest.fn()}
+      />
     </TooltipProvider>
   )
   let dispose!: () => void

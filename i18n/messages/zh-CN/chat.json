@@ -306,6 +306,7 @@
       "preparingImages": "正在处理 {count} 张图片…",
       "preview": {
         "empty": "未能从此文件中提取到内容。",
+        "excerptNotice": "首轮只会收到其中约 {excerptTokens, number} 个 token 的节选（共 {totalTokens, number} 个），按与你的消息的相关度挑选。下方的完整文本仍会保留，Agent 可用附件读取工具读取其余部分。",
         "fileTab": "文件",
         "fullSize": "查看原图",
         "imageHint": "发送前会将长边压缩到 {maxEdge}px 以内。",
@@ -502,7 +503,8 @@
     "draftRestore": {
       "dismiss": "关闭",
       "label": "需重新添加：",
-      "toast": "已恢复草稿——有 {count} 个附件需要重新添加。"
+      "toast": "已恢复草稿——有 {count} 个附件需要重新添加。",
+      "saveFailed": "本设备未能保存这份草稿，关闭前请先复制需要保留的内容。"
     },
     "draftReview": {
       "approve": "通过并发送",
@@ -772,7 +774,7 @@
       "selectPlaceholder": "请选择…",
       "title": "配置 /{name}"
     },
-    "pasteReminder": "草稿未保存大段粘贴内容——发送前请重新粘贴（{count}）。",
+    "pasteReminder": "有折叠粘贴的正文不在本设备上——请重新粘贴或删除占位符（{count}）。",
     "pastedChip": "已粘贴 {count} 行",
     "placeholder": "输入消息 — 试试 /、@、!、#",
     "placeholderDisabled": "请选择一个会话开始聊天…",
@@ -1279,6 +1281,12 @@
     "webLabel": "Web",
     "workflowRefs": {
       "removeAria": "移除对 {label} 的引用"
+    },
+    "sendRecovery": {
+      "pasteMissing": "有 {count} 处折叠粘贴在本设备上没有正文。请重新粘贴或删除占位符后再发送。",
+      "deferred": "上一条消息没有发出。输入框清空后会自动放回这里。",
+      "deferredHere": "上一条消息没有发出。需要时可从这条提示把它放回输入框。",
+      "insertNow": "立即放回"
     }
   },
   "concurrent": {

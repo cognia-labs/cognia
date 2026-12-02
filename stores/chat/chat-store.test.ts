@@ -697,16 +697,6 @@ describe("useChatStore", () => {
       act(() => result.current.removeReferencedPath("/missing"))
       expect(result.current.referencedPaths.map((r) => r.absolute)).toEqual(["/b"])
     })
-
-    it("clearReferencedPaths empties the list", () => {
-      const { result } = renderHook(() => useChatStore())
-      act(() => {
-        result.current.addReferencedPath(ref("/a"))
-        result.current.addReferencedPath(ref("/b"))
-      })
-      act(() => result.current.clearReferencedPaths())
-      expect(result.current.referencedPaths).toEqual([])
-    })
   })
 
   describe("referencedWorkflowElements", () => {

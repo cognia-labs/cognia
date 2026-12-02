@@ -2,6 +2,8 @@ import { render } from "@testing-library/react"
 
 import type { TextInputContext } from "@/components/ai-elements/prompt-input"
 
+import { useComposerIntentStore } from "@/stores/chat/composer-intent-store"
+
 import { VoiceTranscriptionBridge } from "./voice-transcription-bridge"
 
 let transcribe: ((text: string) => void) | null = null
@@ -33,7 +35,7 @@ beforeEach(() => {
 
 it("appends dictated text to the draft with one separating space", () => {
   const textInput = textInputWith("draft")
-  render(<VoiceTranscriptionBridge disabled textInput={textInput} />)
+  render(<VoiceTranscriptionBridge disabled textInput={textInput} destinationKey="s1" />)
   expect(voiceProps).toHaveBeenLastCalledWith(expect.objectContaining({ disabled: true }))
 
   transcribe?.("hello")
@@ -45,8 +47,26 @@ it("appends dictated text to the draft with one separating space", () => {
 
 it("adds no space after one the draft already ends with", () => {
   const textInput = textInputWith("draft ")
-  render(<VoiceTranscriptionBridge textInput={textInput} />)
+  render(<VoiceTranscriptionBridge textInput={textInput} destinationKey="s1" />)
 
   transcribe?.("again")
   expect(textInput.value).toBe("draft again")
+})
+
+// F22: the composer is reused across conversations. A transcript that lands
+// after a switch belongs to the conversation it was recorded in.
+it("routes a late transcript back to the conversation it was recorded in", () => {
+  useComposerIntentStore.setState({ pendingBySession: {} })
+  const textInput = textInputWith("draft in B")
+  const view = render(<VoiceTranscriptionBridge textInput={textInput} destinationKey="A" />)
+  const recordedInA = transcribe!
+  view.rerender(<VoiceTranscriptionBridge textInput={textInput} destinationKey="B" />)
+
+  recordedInA("said while in A")
+
+  expect(textInput.value).toBe("draft in B")
+  expect(useComposerIntentStore.getState().pendingBySession.A).toMatchObject({
+    prompt: "said while in A",
+    mode: "append",
+  })
 })

@@ -55,6 +55,14 @@ export interface RunSegmentsResult {
   errors: CommandError[]
   /** True when at least one action handler ran (affects "send empty turn?"). */
   ranAction: boolean
+  /**
+   * Occurrences (0-based among this batch's COMMAND segments, like
+   * {@link CommandError.occurrence}) of the action commands that ran to
+   * completion. What a failed send hands back to the composer must leave them
+   * out: retrying the whole input ran a command that had already done its
+   * work a second time.
+   */
+  completedActions: number[]
 }
 
 export async function runSegments(
@@ -68,6 +76,7 @@ export async function runSegments(
   let model: string | undefined
   let hasOverride = false
   const errors: CommandError[] = []
+  const completedActions: number[] = []
   let ranAction = false
   // Counts EVERY command segment, including the ones that never run (unknown,
   // template), so it lines up with the chip row's own `filter(kind ===
@@ -94,8 +103,16 @@ export async function runSegments(
       ranAction = true
       try {
         if ((await runAction(command, seg.args)) === false) {
-          return { outgoingText: "", overrides: null, errors, ranAction, cancelled: true }
+          return {
+            outgoingText: "",
+            overrides: null,
+            errors,
+            ranAction,
+            completedActions,
+            cancelled: true,
+          }
         }
+        completedActions.push(occurrence)
       } catch (err) {
         errors.push({
           name: seg.name,
@@ -141,5 +158,50 @@ export async function runSegments(
     overrides,
     errors,
     ranAction,
+    completedActions,
   }
+}
+
+/**
+ * The input a failed send gives back, minus what already ran.
+ *
+ * `text` is the submitted input after any first-line mode that ran was taken
+ * off; `segments` is the same input as the batch parsed it, and `completed` is
+ * {@link RunSegmentsResult.completedActions}. Each completed action command is
+ * cut out with its line break, so retrying sends the prose (and any command
+ * that failed or never ran) without repeating a command that did its work.
+ */
+export function withoutCompletedActions(
+  text: string,
+  segments: readonly InputSegment[],
+  completed: readonly number[]
+): string {
+  if (completed.length === 0) return text
+  const done = new Set(completed)
+  const cut = new Uint8Array(text.length)
+  let occurrence = -1
+  for (const seg of segments) {
+    if (seg.kind !== "command") continue
+    occurrence += 1
+    if (done.has(occurrence)) cut.fill(1, seg.start, seg.end)
+  }
+  // Line by line: a line that held nothing but cut commands (one command, or a
+  // same-line chain) goes away with its line break; any other line keeps what
+  // was not cut. The user's own blank lines stay where they were.
+  const kept: string[] = []
+  let lineStart = 0
+  while (lineStart <= text.length) {
+    const newline = text.indexOf("\n", lineStart)
+    const lineEnd = newline === -1 ? text.length : newline
+    let remaining = ""
+    let touched = false
+    for (let i = lineStart; i < lineEnd; i++) {
+      if (cut[i]) touched = true
+      else remaining += text[i]
+    }
+    if (!touched || remaining.trim().length > 0) kept.push(touched ? remaining.trim() : remaining)
+    if (newline === -1) break
+    lineStart = newline + 1
+  }
+  return kept.join("\n")
 }

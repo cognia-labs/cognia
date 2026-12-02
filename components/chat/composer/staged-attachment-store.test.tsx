@@ -373,7 +373,7 @@ describe("StagedAttachmentsProvider — ordering", () => {
 describe("StagedAttachmentsProvider — whenSettled", () => {
   it("resolves immediately when nothing is in flight", async () => {
     mount()
-    await expect(captured.store.whenSettled()).resolves.toBeUndefined()
+    await expect(captured.store.whenSettled()).resolves.toEqual(new Map())
   })
 
   // The flush effect only fires on a CHANGE of `isExtracting`, so a waiter
@@ -390,15 +390,23 @@ describe("StagedAttachmentsProvider — whenSettled", () => {
     await waitFor(() => expect(screen.getByTestId("extracting")).toHaveTextContent("true"))
 
     let settled = false
-    const pending = captured.store.whenSettled().then(() => {
+    const pending = captured.store.whenSettled().then((precomputed) => {
       settled = true
+      return precomputed
     })
+    // The submit's own snapshot, taken before the wait: it has no result yet.
+    const snapshotAtSend = captured.store.precomputed
     expect(settled).toBe(false)
     await act(async () => {
       release(docResult("done"))
     })
-    await pending
+    const precomputed = await pending
     expect(settled).toBe(true)
+    // F33: the waiter receives the cache as it stands once settled, carrying
+    // the extraction the stale snapshot missed.
+    const id = captured.store.order[0]!
+    expect(snapshotAtSend.has(id)).toBe(false)
+    expect(precomputed.get(id)?.text).toContain("done")
   })
 })
 

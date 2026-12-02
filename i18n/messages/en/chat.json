@@ -306,6 +306,7 @@
       "preparingImages": "{count, plural, =1 {Preparing 1 image…} other {Preparing # images…}}",
       "preview": {
         "empty": "Nothing was extracted from this file.",
+        "excerptNotice": "The first turn receives a selected excerpt of about {excerptTokens, number} of these {totalTokens, number} tokens, chosen by relevance to your message. The full text below stays available: the agent can read the rest with its attachment tool.",
         "fileTab": "File",
         "fullSize": "Full size",
         "imageHint": "Downscaled to at most {maxEdge}px on the long edge before sending.",
@@ -502,7 +503,8 @@
     "draftRestore": {
       "dismiss": "Dismiss",
       "label": "Re-attach:",
-      "toast": "Draft restored — {count, plural, =1 {1 attachment needs} other {# attachments need}} re-adding."
+      "toast": "Draft restored — {count, plural, =1 {1 attachment needs} other {# attachments need}} re-adding.",
+      "saveFailed": "This draft couldn't be saved on this device. Copy anything you need before closing."
     },
     "draftReview": {
       "approve": "Approve & send",
@@ -772,7 +774,7 @@
       "selectPlaceholder": "Select…",
       "title": "Configure /{name}"
     },
-    "pasteReminder": "A large paste wasn't saved with the draft — re-paste it before sending ({count}).",
+    "pasteReminder": "A folded paste's text isn't on this device — paste it again or delete the placeholder ({count}).",
     "pastedChip": "Pasted {count} lines",
     "placeholder": "Send a message — try /, @, !, or #",
     "placeholderDisabled": "Select a session to start chatting…",
@@ -1279,6 +1281,12 @@
     "webLabel": "Web",
     "workflowRefs": {
       "removeAria": "Remove reference to {label}"
+    },
+    "sendRecovery": {
+      "pasteMissing": "{count, plural, =1 {A folded paste has} other {# folded pastes have}} no text on this device. Paste again or delete the placeholder, then send.",
+      "deferred": "Your earlier message wasn't sent. It comes back here once the box is empty.",
+      "deferredHere": "Your earlier message wasn't sent. Put it back from this notice whenever you want it.",
+      "insertNow": "Put it back now"
     }
   },
   "concurrent": {

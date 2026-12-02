@@ -200,9 +200,6 @@ describe("runComposerTurn", () => {
         tRouteRuntime: t,
         videoRoute: { available: false },
         attachmentCitations: { citationsFor: () => [] },
-        clearReferencedPaths: jest.fn(),
-        clearCitedRefs: jest.fn(),
-        clearContextSelections: jest.fn(),
         setOversizeConfirm: jest.fn(),
         pushSystemMessage: jest.fn(),
         readSettings: () => undefined,
@@ -261,9 +258,6 @@ describe("runComposerTurn", () => {
         tRouteRuntime: t,
         videoRoute: { available: false },
         attachmentCitations: { citationsFor: () => [] },
-        clearReferencedPaths: jest.fn(),
-        clearCitedRefs: jest.fn(),
-        clearContextSelections: jest.fn(),
         setOversizeConfirm: jest.fn(),
         pushSystemMessage: jest.fn(),
         readSettings: () => undefined,
@@ -273,10 +267,9 @@ describe("runComposerTurn", () => {
     beforeEach(() => {
       useComposerTeamInputsStore.setState({ inputs: {} })
       useChatStore.getState().clear()
-      useChatStore.getState().addContextSelection(
-        desktopElementSelection("r1", reference("ael1:send")),
-        "s1"
-      )
+      useChatStore
+        .getState()
+        .addContextSelection(desktopElementSelection("r1", reference("ael1:send")), "s1")
     })
 
     afterEach(() => useChatStore.getState().clear())
@@ -287,7 +280,9 @@ describe("runComposerTurn", () => {
         .addCarriedPreambles([{ preamble: "<carried>", desktopElements: [carriedPin] }], "s1")
       const onSend = jest.fn(async () => true)
       await expect(runComposerTurn(sendContext(onSend), "press send", [])).resolves.toBe(true)
-      const metadata = (onSend.mock.calls[0] as unknown as [unknown, unknown, unknown, never])[3] as {
+      const metadata = (
+        onSend.mock.calls[0] as unknown as [unknown, unknown, unknown, never]
+      )[3] as {
         desktopElements?: Array<{ referenceId: string }>
         citations?: unknown[]
       }

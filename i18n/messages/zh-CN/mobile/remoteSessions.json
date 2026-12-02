@@ -13,6 +13,9 @@
   "back": "返回会话列表",
   "detail": {
     "attachAria": "添加附件",
+    "attachmentMissingDismissAria": "关闭 {name} 的提醒",
+    "attachmentMissingLabel": "缺失——请重新选择以下文件后再发送：",
+    "attachmentMissingRestored": "{count, plural, =1 {已恢复草稿——有 1 个附件未能恢复，发送前请重新选择。} other {已恢复草稿——有 # 个附件未能恢复，发送前请重新选择。}}",
     "attachmentRemoveAria": "移除附件",
     "attachmentTooLarge": "部分文件已跳过——单个文件上限为 {max} MB。",
     "attachmentTooMany": "一条消息最多只能带 {max} 个附件。",
@@ -64,6 +67,7 @@
     "observeOnlyMissingGrant": "仅观察——此设备未开启远程控制",
     "observeOnlyReconnecting": "仅观察——正在重新连接会话",
     "offlineHint": "桌面端已离线——重新连接后可继续跟随此会话。",
+    "pastedBlocksMissing": "{count, plural, =1 {此草稿有 1 段粘贴内容的正文留在了桌面端。请在桌面端发送，或把占位符换成实际文本。} other {此草稿有 # 段粘贴内容的正文留在了桌面端。请在桌面端发送，或把占位符换成实际文本。}}",
     "retryTranscript": "重试加载会话记录",
     "sendAria": "发送",
     "streaming": "流式输出中",

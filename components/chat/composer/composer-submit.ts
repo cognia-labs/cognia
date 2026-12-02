@@ -20,15 +20,21 @@ import {
   type MemoryFilesAccess,
 } from "@/lib/chat/memory-target"
 import { type ContextRef } from "@/lib/chat/mentions/types"
+import { mergeComposerIntentPrompt } from "@/lib/chat/merge-composer-intent"
 import { renderParamTokens } from "@/lib/chat/template/render-params"
 import { REPO_TEMPLATE_ID_PREFIX } from "@/lib/chat/template/repo-templates"
 import { templateRunFromBinding } from "@/lib/chat/template/run"
 import { unfilledRequiredParams, type ChatTemplateParam } from "@/lib/chat/template/template"
 import { type TurnRoute } from "@/lib/chat/turn-route/types"
-import { clearDraft as clearChatDraft, type DraftAttachmentMeta } from "@/lib/db/chat-drafts"
+import {
+  clearDraft as clearChatDraft,
+  HOME_COMPOSER_DRAFT_KEY,
+  settleSentDraft,
+  type DraftAttachmentMeta,
+} from "@/lib/db/chat-drafts"
 import { recordChatTemplateUse } from "@/lib/db/chat-templates"
 import { parseRemoteDocumentProvenance } from "@/lib/docs-providers/document-provenance"
-import { expandPastes } from "@/lib/paste-collapse"
+import { expandPastes, findPastePlaceholders } from "@/lib/paste-collapse"
 import {
   applyTemplate,
   type SlashCommand,
@@ -39,14 +45,19 @@ import {
   type InputSegment,
   type ParamSegment,
 } from "@/lib/slash-commands/parse-segments"
-import { runSegments, type CommandError } from "@/lib/slash-commands/run-segments"
-import { selectComposerReplyTo, useChatStore } from "@/stores/chat"
+import {
+  runSegments,
+  withoutCompletedActions,
+  type CommandError,
+} from "@/lib/slash-commands/run-segments"
+import { useChatStore } from "@/stores/chat"
 import { useComposerCommandStore } from "@/stores/chat/composer-command-store"
 import { useComposerIntentStore } from "@/stores/chat/composer-intent-store"
 import { loggers } from "@cognia/logging"
 import { type useTranslations } from "next-intl"
 import { toast } from "sonner"
 
+import { captureComposerSubmission } from "@/components/chat/composer/composer-submission"
 import type { UseInputHistory } from "@/components/chat/composer/hooks/use-input-history"
 import type { StagedAttachmentsValue } from "@/components/chat/composer/staged-attachment-store"
 import type { ChatTemplateBinding } from "@/lib/chat/template/binding"
@@ -84,6 +95,7 @@ export interface ComposerSubmitContext {
   tCommands: ReturnType<typeof useTranslations<"chat.composer.commands">>
   tMemory: ReturnType<typeof useTranslations<"chat.composer.memory">>
   tTemplateParams: ReturnType<typeof useTranslations<"chat.composer.templateParams">>
+  tSendRecovery: ReturnType<typeof useTranslations<"chat.composer.sendRecovery">>
   nativeMobile: boolean
   softKeyboard: boolean
   outboundBlocked: boolean
@@ -140,6 +152,7 @@ export async function runComposerSubmit(
     | "tCommands"
     | "tMemory"
     | "tTemplateParams"
+    | "tSendRecovery"
     | "nativeMobile"
     | "softKeyboard"
     | "outboundBlocked"
@@ -184,6 +197,7 @@ export async function runComposerSubmit(
     tCommands,
     tMemory,
     tTemplateParams,
+    tSendRecovery,
     nativeMobile,
     softKeyboard,
     outboundBlocked,
@@ -303,6 +317,18 @@ export async function runComposerSubmit(
     return false
   }
 
+  // A `[Pasted N lines #k]` placeholder whose body is not held here — a draft
+  // saved before bodies were kept, or one written on another device — would
+  // go out as the literal placeholder. Refuse like an unfilled parameter: the
+  // reminder above the box already says to paste it again or delete it.
+  const orphanPastes = findPastePlaceholders(text).filter(
+    (placeholder) => !(placeholder in pastedBlocks)
+  )
+  if (!literalPrediction && orphanPastes.length > 0) {
+    toast.error(tSendRecovery("pasteMissing", { count: orphanPastes.length }))
+    return false
+  }
+
   // Best-of-N owns the whole prompt, including subsequent lines. Letting the
   // general command batch split it would also send the trailing prose as a
   // second ordinary parent turn.
@@ -378,9 +404,14 @@ export async function runComposerSubmit(
   // order is the user's (drag-reordered) order, and the model must receive
   // them in exactly that order — see `buildAttachmentBlocks`.
   const snapshotFiles = applyOrder([...attachments.files], staged.order)
-  const platformSubmission = props.session?.platformBinding
-    ? { replyTo: selectComposerReplyTo(useChatStore.getState(), sessionId) }
-    : undefined
+  // Everything staged beside the text, as it stands now: the turn sends this
+  // and success unstages exactly this (`composer-submission.ts`), however
+  // long preparation takes and whatever is picked for the next message
+  // meanwhile.
+  const submission = captureComposerSubmission(sessionId)
+  // Where this composer's draft is stored: the conversation's, or the welcome
+  // composer's own.
+  const draftKey = sessionId ?? HOME_COMPOSER_DRAFT_KEY
   // `id` is RETAINED here (unlike before): it is the key `buildSendContent`
   // uses to look each file up in the staging-time extraction cache.
   // Provenance survives even when this send captured an extraction that was
@@ -434,41 +465,56 @@ export async function runComposerSubmit(
       void recordChatTemplateUse(usedTemplateId, effectiveBinding.params).catch(() => undefined)
     }
     const currentDraft = currentDraftRef.current
-    if (currentDraft.sessionId !== sessionId) return
+    if (currentDraft.sessionId !== sessionId) {
+      // The composer moved on before the send was confirmed, and its stored
+      // draft still lists the files this send took (they stay staged until
+      // confirmation). Take exactly those out so reopening the conversation
+      // does not bring sent files back; anything staged since stays.
+      if (clearAfterSendEnabled) {
+        void settleSentDraft(
+          draftKey,
+          {
+            text: "",
+            attachments: snapshotFiles.map((file) => ({
+              name: file.filename ?? "",
+              mediaType: file.mediaType ?? "",
+              size: staged.byId.get(file.id)?.sizeBytes,
+            })),
+          },
+          { hostAlreadyCleared: true }
+        ).catch(() => undefined)
+      }
+      return
+    }
     if (clearAfterSendEnabled) {
       for (const file of snapshotFiles) attachments.remove(file.id)
       setRestoredAttachments([])
       const hasNewFiles = currentDraft.files.some(
         (file) => !snapshotFiles.some((submitted) => submitted.id === file.id)
       )
-      if (sessionId && !currentDraft.text && !hasNewFiles) {
-        void clearChatDraft(sessionId, { hostAlreadyCleared: true })
+      if (!currentDraft.text && !hasNewFiles) {
+        void clearChatDraft(draftKey, { hostAlreadyCleared: true }).catch(() => undefined)
       }
     }
     settleFocusAfterSend()
   }
-  const restoreInputAfterFailure = () => {
+  /**
+   * Give the input back after a send that did not go out. `residual` is what
+   * is still unsent: the whole input, unless part of it (a `!`/`#` first line,
+   * an action command) already ran — a retry must not run that again.
+   */
+  const restoreInputAfterFailure = (residual: string = text) => {
     if (!cleared) return
     const currentDraft = currentDraftRef.current
     // A failed request cannot replace follow-up typing or another session's
-    // draft. Restore only while its optimistic empty input is still current.
+    // draft. When it cannot come back right now, it is kept for later rather
+    // than dropped: the old message had already left the box, and nothing
+    // else held it.
     if (currentDraft.sessionId !== sessionId || textInput.value) {
-      if (recoverHandoff && sessionId) {
-        useComposerIntentStore.getState().stage(sessionId, {
-          candidateId: crypto.randomUUID(),
-          prompt: restoreText(text),
-          mode: "append",
-          waitForEmpty: true,
-          citations: pendingHandoff?.citations,
-        })
-        // These sources belong to the deferred text, not newer follow-up
-        // typing. The intent consumer restores them with that text.
-        for (const ref of pendingHandoff?.citations ?? [])
-          useChatStore.getState().removeCitedRef(ref.id, sessionId)
-      }
+      deferRestore(restoreText(residual))
       return
     }
-    textInput.setInput(text)
+    textInput.setInput(residual)
     setPastedBlocks(pasteMap)
     // The text comes back holding SHORT labels, so the label→URL map has to
     // come back with it. Without this a failed send left every folded link as
@@ -477,6 +523,58 @@ export async function runComposerSubmit(
     cleared = false
     // Attachments were never cleared, so there is nothing to restore — the
     // staged files are still live in the controller.
+  }
+  /**
+   * Hold an unsent message that cannot be put back now. It returns on its own
+   * once this conversation's box is empty again (a composer intent that waits
+   * for an empty box), and a toast offers to put it back at once.
+   */
+  const deferRestore = (restored: string) => {
+    if (!restored.trim()) return
+    const citations = recoverHandoff ? pendingHandoff?.citations : undefined
+    const insertNow = (prompt: string) => {
+      textInput.setInput(mergeComposerIntentPrompt(textInput.value, prompt, "append"))
+    }
+    if (!sessionId) {
+      // The welcome composer has no conversation to hold an intent for; the
+      // toast is the way back, and only while this composer is still the
+      // welcome one.
+      toast.info(tSendRecovery("deferredHere"), {
+        duration: Infinity,
+        action: {
+          label: tSendRecovery("insertNow"),
+          onClick: () => {
+            if (currentDraftRef.current.sessionId === null) insertNow(restored)
+          },
+        },
+      })
+      return
+    }
+    const candidateId = crypto.randomUUID()
+    useComposerIntentStore.getState().stage(sessionId, {
+      candidateId,
+      prompt: restored,
+      mode: "append",
+      waitForEmpty: true,
+      citations,
+    })
+    // These sources belong to the deferred text, not newer follow-up
+    // typing. The intent consumer restores them with that text.
+    for (const ref of citations ?? []) useChatStore.getState().removeCitedRef(ref.id, sessionId)
+    toast.info(tSendRecovery("deferred"), {
+      duration: Infinity,
+      action: {
+        label: tSendRecovery("insertNow"),
+        onClick: () => {
+          if (currentDraftRef.current.sessionId !== sessionId) return
+          const intent = useComposerIntentStore.getState().consume(sessionId, candidateId)
+          if (!intent?.prompt) return
+          insertNow(intent.prompt)
+          for (const ref of intent.citations ?? [])
+            useChatStore.getState().addCitedRef(ref, sessionId)
+        },
+      },
+    })
   }
   // Substitute on the CHIP RANGES, before the command pipeline: code stays
   // code because the chip pass already excluded it, and a `/command`'s
@@ -490,12 +588,16 @@ export async function runComposerSubmit(
 
   clearInputOptimistically()
 
+  // What is still unsent if this submit fails from here on: the whole input,
+  // until a first line or an action command does its work (see below).
+  let unsent = text
   try {
     // Let any in-flight staging extraction land first, so the send reuses it
     // instead of re-parsing the same document. Resolves synchronously when
     // nothing is pending, which is the overwhelmingly common case.
-    await staged.whenSettled()
-    const precomputed = staged.precomputed
+    // The cache as it stands once settled — never the `staged` snapshot this
+    // submit started with, which predates the extractions it just waited for.
+    const precomputed = await staged.whenSettled()
     const filesToSend: SubmittedFile[] = await Promise.all(
       snapshotAttachmentInputs.map(async (item) => {
         // A file whose extraction is cached never needs its bytes again —
@@ -517,14 +619,15 @@ export async function runComposerSubmit(
       })
     )
 
-    // Platform recall cannot depend on folded maps cleared during submission.
+    // Recall cannot depend on folded maps cleared by this submission: ↑ used
+    // to bring back a `[Pasted N lines #k]` placeholder whose body was gone.
     // Keep template tokens editable while retaining full paste/link bodies.
-    history.record(props.session?.platformBinding ? restoreText(text) : text)
+    history.record(restoreText(text))
 
     // A model prediction is literal text: direct acceptance must never execute
     // a generated slash command, shell line or memory action.
     if (literalPrediction) {
-      const ok = await props.onSubmit(text, filesToSend, precomputed)
+      const ok = await props.onSubmit(text, filesToSend, precomputed, undefined, submission)
       if (ok === false) restoreInputAfterFailure()
       else finalizeSend()
       return ok !== false
@@ -536,7 +639,7 @@ export async function runComposerSubmit(
         filesToSend,
         precomputed,
         templateRun,
-        platformSubmission
+        submission
       )
       if (ok === false) restoreInputAfterFailure()
       else finalizeSend()
@@ -557,15 +660,21 @@ export async function runComposerSubmit(
     const submittedText = paramRendered.text
     let pipelineText = submittedText
     let modeRan = false
+    // The input with a first line that already ran taken off: what a failed
+    // send gives back, so a retry does not run that line a second time.
+    let unsentText = text
     if (modeChar === "!" || modeChar === "#") {
       const newline = submittedText.indexOf("\n")
       const modeLine = (newline === -1 ? submittedText : submittedText.slice(0, newline))
         .slice(1)
         .trim()
       pipelineText = newline === -1 ? "" : submittedText.slice(newline + 1)
-      modeRan = true
+      // A mode line that did not do its work stops the whole submit: the
+      // lines after it were written to follow it, and the input comes back
+      // as it was. Each branch below has already said why it did not run.
+      let modeDone = false
       if (modeChar === "!") {
-        await props.onSubmitShell(modeLine)
+        modeDone = await props.onSubmitShell(modeLine)
       } else if (!modeLine) {
         toast.error(tMemory("needsLine"))
       } else {
@@ -581,8 +690,17 @@ export async function runComposerSubmit(
         if (!remembered) toast.info(tMemory("pickScope"))
         else if (!isMemoryTargetAvailable(remembered, memoryFilesAccess)) {
           toast.error(tMemory(memoryFilesUnavailableKey(memoryFilesAccess) ?? "desktopOnly"))
-        } else await props.onSubmitMemory(remembered, modeLine)
+        } else modeDone = await props.onSubmitMemory(remembered, modeLine)
       }
+      if (!modeDone) {
+        restoreInputAfterFailure()
+        if (nativeMobile) void notify("error")
+        return false
+      }
+      modeRan = true
+      const originalNewline = text.indexOf("\n")
+      unsentText = originalNewline === -1 ? "" : text.slice(originalNewline + 1)
+      unsent = unsentText
     }
 
     // Multi-command: `segments` is the live memo over the whole input; when a
@@ -630,9 +748,8 @@ export async function runComposerSubmit(
         },
       })
       const draftOutput: string[] = []
-      const { outgoingText, overrides, ranAction, errors, cancelled } = await runSegments(
-        pipelineSegments,
-        {
+      const { outgoingText, overrides, ranAction, errors, cancelled, completedActions } =
+        await runSegments(pipelineSegments, {
           commandMap,
           runAction: async (command, args) => {
             return props.onCommand(command, args, stagedForCommand(), (value) => {
@@ -642,14 +759,28 @@ export async function runComposerSubmit(
             })
           },
           applyTemplate,
-        }
-      )
+        })
       const remainingFiles = filesToSend.filter((file) => !file.id || !consumed.has(file.id))
+      // What a failed send gives back: the input minus the first line and the
+      // action commands that already ran. The commands are located in the
+      // unsubstituted input when it parses into the same commands; a
+      // parameter value that changed the command lines falls back to the
+      // substituted text, which loses the tokens but never repeats an action.
+      const original = parseSegments(unsentText, (name) => commandMap.has(name))
+      const commandNames = (list: readonly InputSegment[]) =>
+        list.flatMap((segment) => (segment.kind === "command" ? [segment.name] : []))
+      unsent =
+        commandNames(original).join("\n") === commandNames(pipelineSegments).join("\n")
+          ? withoutCompletedActions(unsentText, original, completedActions)
+          : withoutCompletedActions(pipelineText, pipelineSegments, completedActions)
       if (cancelled) {
-        restoreInputAfterFailure()
+        restoreInputAfterFailure(unsent)
         return false
       }
-      useChatStore.getState().setPendingCommandOverrides(overrides)
+      // This conversation's next send, not whichever pane is focused: a
+      // background split pane's `/template` set the model and tools of the
+      // conversation in front and was itself sent without them.
+      useChatStore.getState().setPendingCommandOverrides(overrides, sessionId)
       // A failed command in a batch used to vanish: `runSegments` isolates the
       // throw into `errors` precisely so the rest of the batch still runs, but
       // nothing read the array. Report it once, aggregated — N toasts for a
@@ -674,19 +805,22 @@ export async function runComposerSubmit(
           remainingFiles,
           precomputed,
           templateRun,
-          undefined,
+          submission,
           routeOf(outgoing)
         )
       } else if (!ranAction && !modeRan) {
         // Defensive: no prose, no files, no action, no first-line mode —
         // nothing was dispatched, so restore the optimistically-cleared input
         // rather than lose it.
-        restoreInputAfterFailure()
+        restoreInputAfterFailure(unsent)
         return false
       }
       if (sent) finalizeSend()
       else {
-        restoreInputAfterFailure()
+        // The overrides belonged to this send; the restored input re-runs its
+        // template command if the user sends it again.
+        useChatStore.getState().setPendingCommandOverrides(null, sessionId)
+        restoreInputAfterFailure(unsent)
         if (nativeMobile) void notify("error")
       }
       const liveDraft = currentDraftRef.current
@@ -710,20 +844,21 @@ export async function runComposerSubmit(
       filesToSend,
       precomputed,
       templateRun,
-      undefined,
+      submission,
       routeOf(outgoing)
     )
     if (sent) finalizeSend()
     else {
-      restoreInputAfterFailure()
+      restoreInputAfterFailure(unsent)
       if (nativeMobile) void notify("error")
     }
     return sent
   } catch (err) {
     // A thrown send must not leave the user's text lost — restore the
     // optimistically-cleared input and surface the failure (don't rethrow
-    // into the fire-and-forget click handler).
-    restoreInputAfterFailure()
+    // into the fire-and-forget click handler). Only what is still unsent:
+    // a first line or command that ran before the throw is not handed back.
+    restoreInputAfterFailure(unsent)
     if (nativeMobile) void notify("error")
     loggers.chat.error("composer send failed", err)
     return false

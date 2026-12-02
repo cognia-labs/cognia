@@ -270,7 +270,11 @@ it("takes one fake public plugin from picker/settings through staging and dock r
   render(
     <>
       <DocsProvidersCard />
-      <ComposerAttachMenu onPickFiles={jest.fn()} onInsert={insert} />
+      <ComposerAttachMenu
+        onPickFiles={jest.fn()}
+        onAcceptFiles={jest.fn(async () => [])}
+        onInsert={insert}
+      />
     </>,
     { wrapper }
   )

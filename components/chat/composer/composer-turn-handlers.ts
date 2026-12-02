@@ -19,10 +19,7 @@ import { memoryTargetKey, type ComposerMemoryTarget } from "@/lib/chat/memory-ta
 import { type AttachmentCitations } from "@/lib/chat/mentions/attachment-citations"
 import { mergeContextRefs } from "@/lib/chat/mentions/merge-refs"
 import { citationsForSelections } from "@/lib/chat/mentions/selection-citations"
-import {
-  desktopElementPinsOf,
-  mergeDesktopElementPins,
-} from "@/lib/chat/desktop-element-selection"
+import { desktopElementPinsOf, mergeDesktopElementPins } from "@/lib/chat/desktop-element-selection"
 import { refreshSelectionFreshness } from "@/lib/chat/mentions/selection-freshness"
 import {
   carriedPreambleSections,
@@ -66,6 +63,11 @@ import { runInTerminalDock } from "@/lib/terminal/run-in-dock"
 import { wrapUntrustedContent } from "@/lib/web/untrusted-content"
 import { allRootPaths } from "@/lib/workspace/roots"
 import { resolveSessionWorkspace } from "@/lib/workspace/session-workspace"
+import {
+  captureComposerSubmission,
+  settleComposerSubmission,
+  type ComposerSubmission,
+} from "./composer-submission"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
 import {
   selectComposerCarriedPreambles,
@@ -78,16 +80,12 @@ import {
 } from "@/stores/chat"
 import { useComposerCommandStore } from "@/stores/chat/composer-command-store"
 import { clearComposerTyping } from "@/stores/chat/composer-typing-store"
-import {
-  composerTeamInputsOf,
-  useComposerTeamInputsStore,
-} from "@/stores/chat/composer-team-inputs-store"
+import { composerTeamInputsOf } from "@/stores/chat/composer-team-inputs-store"
 import { roomTargetsOf } from "@/stores/chat/room-target-store"
 import { useProjectStore } from "@/stores/project/project-store"
 import {
   type AppSettings,
   type ChatSession,
-  type MessageReplyTo,
   type SendContent,
   type SendOptions,
 } from "@cognia/agent-config-types"
@@ -130,9 +128,6 @@ export interface ComposerTurnContext {
   isMobileShell: boolean
   status: ChatStatus
   setPermissionMode: (mode: PermissionMode | null, sessionId?: string | null | undefined) => void
-  clearReferencedPaths: (sessionId?: string | null | undefined) => void
-  clearCitedRefs: (sessionId?: string | null | undefined) => void
-  clearContextSelections: (sessionId?: string | null | undefined) => void
   cwd: string | null
   setOversizeConfirm: React.Dispatch<
     React.SetStateAction<{ tokens: number; resolve: (ok: boolean) => void } | null>
@@ -468,9 +463,6 @@ export async function runComposerTurn(
     | "tRouteRuntime"
     | "videoRoute"
     | "attachmentCitations"
-    | "clearReferencedPaths"
-    | "clearCitedRefs"
-    | "clearContextSelections"
     | "setOversizeConfirm"
     | "pushSystemMessage"
     | "tBestOfN"
@@ -483,7 +475,7 @@ export async function runComposerTurn(
   files: SubmittedFile[],
   precomputed?: ReadonlyMap<string, ExtractedAttachment>,
   templateRun?: ChatTemplateRun | null,
-  submission?: { replyTo: MessageReplyTo | null },
+  submission?: ComposerSubmission,
   route?: TurnRoute | null
 ) {
   const {
@@ -498,9 +490,6 @@ export async function runComposerTurn(
     tRouteRuntime,
     videoRoute,
     attachmentCitations,
-    clearReferencedPaths,
-    clearCitedRefs,
-    clearContextSelections,
     setOversizeConfirm,
     pushSystemMessage,
     tBestOfN,
@@ -527,7 +516,9 @@ export async function runComposerTurn(
 
   if (session?.platformBinding) {
     if (!trimmed && files.length === 0) return false
-    const replyTo = submission?.replyTo ?? null
+    const replyTo = submission
+      ? submission.replyTo
+      : selectComposerReplyTo(useChatStore.getState(), session.id)
     try {
       await sendManualMessageToConversation({
         session,
@@ -623,7 +614,9 @@ export async function runComposerTurn(
   // it. The bare projection is the focused pane, so an unfocused pane's
   // armed toggle was never consumed (and never cleared, so it stayed lit)
   // while a send from the focused pane ran the search it had armed.
-  const webOn = selectComposerWebSearchOn(useChatStore.getState(), session?.id ?? null)
+  const webOn = submission
+    ? submission.webSearchOn
+    : selectComposerWebSearchOn(useChatStore.getState(), session?.id ?? null)
   // The SAME verdict `WebSearchToggle` disables itself on — not a private
   // re-derivation of half of it. `preSearch` also covers the `webTools`
   // kill switch and "is a provider actually configured", so a toggle armed
@@ -679,13 +672,14 @@ export async function runComposerTurn(
   // (`artifact-selection-chips.tsx`) — where it used to be a `debug` log
   // nobody would ever see.
   // This pane's staged material, matching the chips that display it and the
-  // `clearContextSelections(session?.id)` below. Reading the focused
+  // settle below. Reading the focused
   // projection here sent the OTHER conversation's file and artifact
   // excerpts in this turn — and cleared selections that were never used.
-  const stagedSelections = selectComposerContextSelections(
-    useChatStore.getState(),
-    session?.id ?? null
-  )
+  // Captured at submit (`composer-submission.ts`), so a chip staged while this
+  // send prepared belongs to the next message, not this one.
+  const stagedSelections = submission
+    ? submission.contextSelections
+    : selectComposerContextSelections(useChatStore.getState(), session?.id ?? null)
   // Last look before the snapshots leave. The chip bar re-checks on focus,
   // but a record edited in the seconds between that and Enter would
   // otherwise be sent as current. The bodies are NOT refreshed — the user
@@ -725,14 +719,15 @@ export async function runComposerTurn(
   const sentReceipts = session?.id ? useArtifactStore.getState().peekReviewReceipts(session.id) : []
   // Envelopes carried over from a put-back message: what it referenced
   // when it was first sent, re-sent verbatim beside this turn's own.
-  const carriedPreambles = selectComposerCarriedPreambles(
-    useChatStore.getState(),
-    session?.id ?? null
-  )
+  const carriedPreambles = submission
+    ? submission.carriedPreambles
+    : selectComposerCarriedPreambles(useChatStore.getState(), session?.id ?? null)
   // Team files staged for this message (ADR-0262 S6): the Host that runs the
   // turn fetches them first, and the envelope tells the agent where they are.
   // Read from THIS composer's conversation and cleared only once sent.
-  const teamFileInputs = composerTeamInputsOf(session?.id ?? null)
+  const teamFileInputs = submission
+    ? submission.teamFileInputs
+    : composerTeamInputsOf(session?.id ?? null)
   const turn = composeTurnText(text, [
     {
       kind: "reviewReceipts",
@@ -788,10 +783,12 @@ export async function runComposerTurn(
     setOversizeConfirm(null)
     if (!ok) return false
   }
-  // The reply target rides this exact turn (ADR-0177 batch 2). Read from
-  // THIS pane's conversation and cleared after the send, like the cited
-  // refs, so the chip is gone the moment the quoted turn is in the list.
-  const replyTo = selectComposerReplyTo(useChatStore.getState(), session?.id ?? null)
+  // The reply target rides this exact turn (ADR-0177 batch 2): the one set
+  // when the user pressed send. Read at this point it was whatever had been
+  // picked while the turn prepared, which then answered the wrong message.
+  const replyTo = submission
+    ? submission.replyTo
+    : selectComposerReplyTo(useChatStore.getState(), session?.id ?? null)
   // The standing member pick (ADR-0177 batch 3) rides every send in a
   // team room until the user clears it, so it is read, not consumed.
   const targetMemberIds =
@@ -808,7 +805,9 @@ export async function runComposerTurn(
       ...citationsForSelections(contextSelections),
       ...attachmentCitations.citationsFor(files, precomputed),
     ],
-    selectComposerCitedRefs(useChatStore.getState(), session?.id ?? null)
+    submission
+      ? [...submission.citedRefs]
+      : selectComposerCitedRefs(useChatStore.getState(), session?.id ?? null)
   )
   // Desktop controls pinned with the region picker: this turn's chips and
   // those of a put-back draft whose envelope it re-sends. They ride on the
@@ -842,16 +841,15 @@ export async function runComposerTurn(
       staleCount: contextSelections.filter((sel) => sel.kind === "entity" && sel.stale).length,
     })
   }
-  if (replyTo) useChatStore.getState().setReplyTo(null, session?.id ?? null)
   if (session?.kind === "team" && session.teamId) clearComposerTyping(session.id)
-  clearReferencedPaths(session?.id ?? null)
-  clearContextSelections(session?.id ?? null)
-  useChatStore.getState().clearCarriedPreambles(session?.id ?? null)
-  if (teamFileInputs.length > 0) useComposerTeamInputsStore.getState().clear(session?.id ?? null)
-  // Same lifetime as the chips they describe: the citations rode exactly
-  // this message. Cleared AFTER `onSend` so the controller has already read
-  // them into `metadata.mentions`.
-  clearCitedRefs(session?.id ?? null)
+  // Unstage exactly what this message carried — after `onSend`, so the
+  // controller has already read the citations into `metadata.mentions` — and
+  // leave whatever was staged for the next message while this one was
+  // delivered.
+  settleComposerSubmission(
+    session?.id ?? null,
+    submission ?? captureComposerSubmission(session?.id ?? null)
+  )
   useArtifactStore.getState().consumeReviewReceipts(sentReceipts)
   return true
 }

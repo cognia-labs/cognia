@@ -981,11 +981,9 @@ interface ChatState {
   setPermissionMode: (mode: PermissionMode | null, sessionId?: string | null) => void
   addReferencedPath: (ref: FileReference, sessionId?: string | null) => void
   removeReferencedPath: (absolute: string, sessionId?: string | null) => void
-  clearReferencedPaths: (sessionId?: string | null) => void
   /** Stage a workflow element as a reference chip for the next copilot turn. */
   addCitedRef: (ref: ContextRef, sessionId?: string | null) => void
   removeCitedRef: (id: string, sessionId?: string | null) => void
-  clearCitedRefs: (sessionId?: string | null) => void
   /** Aim the next send at a message (a row's reply action). `null` clears. */
   setReplyTo: (replyTo: MessageReplyTo | null, sessionId?: string | null) => void
   addReferencedWorkflowElement: (ref: WorkflowElementRef, sessionId?: string | null) => void
@@ -1621,8 +1619,6 @@ export const useChatStore = create<ChatState>((set) => ({
     ),
   setPendingCommandOverrides: (overrides, sessionId) =>
     set((s) => patchComposerState(s, sessionId, { pendingCommandOverrides: overrides })),
-  clearReferencedPaths: (sessionId) =>
-    set((s) => patchComposerState(s, sessionId, { referencedPaths: [] })),
   addCitedRef: (ref, sessionId) =>
     set((s) => {
       const current = composerSlice(s, sessionId).citedRefs
@@ -1635,12 +1631,6 @@ export const useChatStore = create<ChatState>((set) => ({
       patchComposerState(s, sessionId, {
         citedRefs: composerSlice(s, sessionId).citedRefs.filter((r) => r.id !== id),
       })
-    ),
-  clearCitedRefs: (sessionId) =>
-    set((s) =>
-      composerSlice(s, sessionId).citedRefs.length === 0
-        ? s
-        : patchComposerState(s, sessionId, { citedRefs: [] })
     ),
   setReplyTo: (replyTo, sessionId) =>
     set((s) =>

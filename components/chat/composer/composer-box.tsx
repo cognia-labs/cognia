@@ -279,6 +279,8 @@ export interface ComposerBoxProps {
   attachmentAccept: string
   onFilePick: (e: ChangeEvent<HTMLInputElement>) => void
   openFileDialog: () => void
+  /** The composer's one intake gate (type, size, count, destination). */
+  acceptFiles: (files: File[]) => Promise<File[]>
   onPlusAttach: (attachment: ComposerAttachment) => void
   captureSmartSnapshot: (options?: { delayMs?: number; switchPrompt?: boolean }) => void
   smartSnapshotPending: boolean
@@ -365,6 +367,7 @@ export function ComposerBox({
   attachmentAccept,
   onFilePick,
   openFileDialog,
+  acceptFiles,
   onPlusAttach,
   captureSmartSnapshot,
   smartSnapshotPending,
@@ -588,6 +591,7 @@ export function ComposerBox({
           <ComposerAttachMenu
             disabled={disabled}
             onPickFiles={openFileDialog}
+            onAcceptFiles={acceptFiles}
             onSmartSnapshot={() => void captureSmartSnapshot({ delayMs: 2200, switchPrompt: true })}
             smartSnapshotPending={smartSnapshotPending}
             capabilities={capabilityMenu}

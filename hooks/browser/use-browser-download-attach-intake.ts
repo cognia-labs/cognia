@@ -31,8 +31,11 @@ import { summaryToDownloadUpdate, upsertBrowserDownload } from "@/lib/db/browser
 export interface UseBrowserDownloadAttachIntakeOptions {
   /** The chat this composer shows; only requests naming it are claimed. */
   sessionId: string | null
-  /** The composer's single intake gate; resolves to the files it staged. */
-  acceptFiles: (files: File[]) => Promise<File[]>
+  /**
+   * The composer's single intake gate; resolves to the files it staged.
+   * `isCurrent` pins the stage to the chat the request named.
+   */
+  acceptFiles: (files: File[], options: { isCurrent: () => boolean }) => Promise<File[]>
 }
 
 function basename(path: string): string {
@@ -47,13 +50,19 @@ export function useBrowserDownloadAttachIntake({
   const t = useTranslations("browserLocal.downloads")
   const acceptRef = useRef(acceptFiles)
   const tRef = useRef(t)
+  // The chat this composer shows NOW, read after the async download read: the
+  // composer is reused across chats, and the file must not be staged in the
+  // one the user switched to meanwhile.
+  const shownRef = useRef(sessionId)
   useEffect(() => {
     acceptRef.current = acceptFiles
     tRef.current = t
-  }, [acceptFiles, t])
+    shownRef.current = sessionId
+  }, [acceptFiles, t, sessionId])
 
   useEffect(() => {
     if (!sessionId) return
+    const isCurrent = () => shownRef.current === sessionId
     const stage = async ({ download }: BrowserDownloadAttachRequest, path: string) => {
       let bytes: Uint8Array
       try {
@@ -72,9 +81,19 @@ export function useBrowserDownloadAttachIntake({
       const file = new File([copy.buffer], filename, {
         type: download.mimeType || mediaTypeForFilename(filename),
       })
-      const staged = await acceptRef.current([file])
-      // A refusal has already been explained by the intake gate's own toast.
-      if (staged.length === 0) return
+      if (!isCurrent()) {
+        // The user left the chat the agent asked to attach to. The file stays
+        // in Downloads, where it can be attached by hand.
+        toast.warning(tRef.current("attachLeftChat", { name: filename }))
+        return
+      }
+      const staged = await acceptRef.current([file], { isCurrent })
+      // A refusal has already been explained by the intake gate's own toast,
+      // and a switch during preparation by the check above on the next pass.
+      if (staged.length === 0) {
+        if (!isCurrent()) toast.warning(tRef.current("attachLeftChat", { name: filename }))
+        return
+      }
       await upsertBrowserDownload({
         ...summaryToDownloadUpdate(download),
         state: "attached",

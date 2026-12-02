@@ -7356,6 +7356,7 @@
     "downloads": {
       "attach": "Attach to chat",
       "attachFailed": "Could not attach the file to the chat",
+      "attachLeftChat": "{name} wasn't attached: you left the chat it was meant for. It's still in Downloads.",
       "attached": "Attached to the chat",
       "button": "Downloads",
       "buttonActive": "Downloads, {count, plural, one {# in progress} other {# in progress}}",
@@ -8649,6 +8650,7 @@
         "preparingImages": "{count, plural, =1 {Preparing 1 image…} other {Preparing # images…}}",
         "preview": {
           "empty": "Nothing was extracted from this file.",
+          "excerptNotice": "The first turn receives a selected excerpt of about {excerptTokens, number} of these {totalTokens, number} tokens, chosen by relevance to your message. The full text below stays available: the agent can read the rest with its attachment tool.",
           "fileTab": "File",
           "fullSize": "Full size",
           "imageHint": "Downscaled to at most {maxEdge}px on the long edge before sending.",
@@ -8835,6 +8837,7 @@
       "draftRestore": {
         "dismiss": "Dismiss",
         "label": "Re-attach:",
+        "saveFailed": "This draft couldn't be saved on this device. Copy anything you need before closing.",
         "toast": "Draft restored — {count, plural, =1 {1 attachment needs} other {# attachments need}} re-adding."
       },
       "draftReview": {
@@ -9105,7 +9108,7 @@
         "selectPlaceholder": "Select…",
         "title": "Configure /{name}"
       },
-      "pasteReminder": "A large paste wasn't saved with the draft — re-paste it before sending ({count}).",
+      "pasteReminder": "A folded paste's text isn't on this device — paste it again or delete the placeholder ({count}).",
       "pastedChip": "Pasted {count} lines",
       "placeholder": "Send a message — try /, @, !, or #",
       "placeholderDisabled": "Select a session to start chatting…",
@@ -9312,6 +9315,12 @@
         "captureAria": "Capture screenshot",
         "captureFailed": "Screenshot failed",
         "captureTooltip": "Capture screenshot"
+      },
+      "sendRecovery": {
+        "deferred": "Your earlier message wasn't sent. It comes back here once the box is empty.",
+        "deferredHere": "Your earlier message wasn't sent. Put it back from this notice whenever you want it.",
+        "insertNow": "Put it back now",
+        "pasteMissing": "{count, plural, =1 {A folded paste has} other {# folded pastes have}} no text on this device. Paste again or delete the placeholder, then send."
       },
       "sendSteerTooltip": "Send as a follow-up to the running turn",
       "sendTooltip": "Send",
@@ -32287,6 +32296,9 @@
       "back": "Back to sessions",
       "detail": {
         "attachAria": "Attach files",
+        "attachmentMissingDismissAria": "Dismiss the reminder for {name}",
+        "attachmentMissingLabel": "Missing — select these again to send them:",
+        "attachmentMissingRestored": "{count, plural, =1 {Draft restored — 1 attachment could not come back. Select it again before sending.} other {Draft restored — # attachments could not come back. Select them again before sending.}}",
         "attachmentRemoveAria": "Remove attachment",
         "attachmentTooLarge": "Some files were skipped — the limit is {max} MB each.",
         "attachmentTooMany": "Only {max} attachments can ride one message.",
@@ -32338,6 +32350,7 @@
         "observeOnlyMissingGrant": "Observe only — remote control is off for this device",
         "observeOnlyReconnecting": "Observe only — reconnecting to the session",
         "offlineHint": "Desktop is offline — reconnect to resume following this session.",
+        "pastedBlocksMissing": "{count, plural, =1 {This draft has 1 pasted block whose text stayed on the desktop. Send it from the desktop app, or replace the placeholder with the text.} other {This draft has # pasted blocks whose text stayed on the desktop. Send it from the desktop app, or replace the placeholders with the text.}}",
         "retryTranscript": "Retry transcript",
         "sendAria": "Send",
         "streaming": "Streaming",

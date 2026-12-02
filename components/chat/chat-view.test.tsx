@@ -2127,6 +2127,29 @@ describe("ChatPane — feedback while history is on its way", () => {
     expect(pane).not.toHaveAttribute("data-pane-switching")
   })
 
+  it("refuses a send from the held conversation instead of delivering it to the one opening (F12)", async () => {
+    const props = makeProps()
+    const { rerender } = render(<ChatPane {...props} sessionId="s1" />)
+    // The shell's callbacks are already bound to s2 while s1 is still drawn.
+    rerender(<ChatPane {...props} activeSession={null} sessionId="s2" sessionPending />)
+    const held = mockComposerProps.at(-1)
+    expect((held?.session as ChatSession | undefined)?.id).toBe("s1")
+
+    let outcome: boolean | void = undefined
+    await act(async () => {
+      outcome = await (held?.onSend as (content: SendContent) => Promise<boolean | void>)("for s1")
+    })
+    expect(outcome).toBe(false)
+    expect(props.onSend).not.toHaveBeenCalled()
+
+    // Once s2's row is here, its own composer sends through the shell again.
+    rerender(<ChatPane {...props} activeSession={{ ...mockSession, id: "s2" }} sessionId="s2" />)
+    await act(async () => {
+      await (mockComposerProps.at(-1)?.onSend as (content: SendContent) => Promise<void>)("for s2")
+    })
+    expect(props.onSend).toHaveBeenCalledWith("for s2", undefined, undefined, undefined)
+  })
+
   it("says why a send waits while the conversation still shows its newest messages", async () => {
     jest.useFakeTimers()
     const props = makeProps()

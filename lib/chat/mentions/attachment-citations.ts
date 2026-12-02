@@ -13,12 +13,17 @@
  *
  * The attachment id is the hard part. The vendored `PromptInputProvider` mints
  * ids inside `add()` and returns nothing, so the id a file will get cannot be
- * known when it is handed over. The binding therefore works the way
- * `StagedAttachmentsValue.seedIncoming` does: the file is announced (`expect`)
- * immediately before `add()`, and the first newly observed attachment with the
- * same name and media type takes the citation (`observe`). From then on the
- * citation is keyed by the real id, so removing that chip removes the citation
- * from every later send, however many same-named files sit beside it.
+ * known when it is handed over. The file is therefore announced (`expect`)
+ * immediately before `add()`, and the newly observed attachment whose
+ * `sourceFile` IS that `File` object takes the citation (`observe`). From then
+ * on the citation is keyed by the real id, so removing that chip removes the
+ * citation from every later send, however many same-named files sit beside it.
+ *
+ * Identity, not name and media type: a local `Plan.md` restored in the same
+ * batch as a cloud `Plan.md` took the cloud document's citation when it was
+ * observed first, and kept citing it after the real cloud file was removed.
+ * Only an observed attachment that carries no `sourceFile` at all falls back
+ * to name and media type.
  */
 
 import type { RemoteDocRef } from "@/lib/docs-providers"
@@ -30,6 +35,8 @@ export interface ObservedAttachment {
   id: string
   filename?: string
   mediaType?: string
+  /** The object handed to `add()`, which the provider keeps on the attachment. */
+  sourceFile?: unknown
 }
 
 /** A submitted file, plus (optionally) its staging-time extraction. */
@@ -51,13 +58,14 @@ export interface AttachmentCitations {
    * An announcement for a file that is never added lingers only until the next
    * observation that sees a new attachment: see {@link observe}.
    */
-  expect(file: { name: string; type: string }, citation: ContextRef): void
+  expect(file: File, citation: ContextRef): void
   /**
    * Reconcile with the provider's current attachment list. Call it every time
    * the list changes.
    *
-   * Each newly observed attachment takes the first announced citation whose
-   * name and media type match. An announcement that no new attachment matched
+   * Each newly observed attachment takes the citation announced for its own
+   * `File` object (name and media type only when it carries none). An
+   * announcement that no new attachment matched
    * in an observation that DID see new attachments is dropped: its `add()` has
    * been processed, so the file was not staged after all. Dropping it errs
    * toward citing too little. Keeping it could hand the citation to an
@@ -91,8 +99,7 @@ export interface AttachmentCitations {
 export const DETACHED_BINDING_LIMIT = 64
 
 interface Announcement {
-  name: string
-  type: string
+  file: File
   citation: ContextRef
 }
 
@@ -117,7 +124,7 @@ export function createAttachmentCitations(): AttachmentCitations {
 
   return {
     expect(file, citation) {
-      announced.push({ name: file.name, type: file.type, citation })
+      announced.push({ file, citation })
     },
 
     observe(files) {
@@ -125,9 +132,14 @@ export function createAttachmentCitations(): AttachmentCitations {
       live = new Set(files.map((file) => file.id))
       if (fresh.length === 0) return
       for (const file of fresh) {
-        const at = announced.findIndex(
-          (entry) => entry.name === (file.filename ?? "") && entry.type === (file.mediaType ?? "")
-        )
+        const at =
+          file.sourceFile !== undefined
+            ? announced.findIndex((entry) => entry.file === file.sourceFile)
+            : announced.findIndex(
+                (entry) =>
+                  entry.file.name === (file.filename ?? "") &&
+                  entry.file.type === (file.mediaType ?? "")
+              )
         if (at < 0) continue
         bound.set(file.id, announced[at]!.citation)
         announced.splice(at, 1)

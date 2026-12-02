@@ -38,7 +38,9 @@ jest.mock("@/lib/shell/exec", () => ({
 jest.mock("./composer/voice-controls", () => ({
   VoiceControls: () => null,
 }))
-const mockWaitForStagedAttachments = jest.fn(async (): Promise<void> => undefined)
+const mockWaitForStagedAttachments = jest.fn(
+  async (): Promise<ReadonlyMap<string, never>> => new Map<string, never>()
+)
 jest.mock("./composer/staged-attachment-store", () => {
   const actual = jest.requireActual("./composer/staged-attachment-store")
   const { useMemo } = jest.requireActual("react")
@@ -134,7 +136,7 @@ jest.setTimeout(30_000)
 // 30s hook timeout for suites that reset the DB per test.
 beforeEach(async () => {
   jest.clearAllMocks()
-  mockWaitForStagedAttachments.mockResolvedValue(undefined)
+  mockWaitForStagedAttachments.mockResolvedValue(new Map<string, never>())
   useSettingsStore.setState({ settings: { composerBehavior: { persistDrafts: false } } as never })
   useChatStore.getState().clear()
   await getDb().delete()
@@ -180,8 +182,8 @@ it.each([false, true])(
   async (hasReply) => {
     let finishPreparation!: () => void
     mockWaitForStagedAttachments.mockReturnValueOnce(
-      new Promise<void>((resolve) => {
-        finishPreparation = resolve
+      new Promise<ReadonlyMap<string, never>>((resolve) => {
+        finishPreparation = () => resolve(new Map<string, never>())
       })
     )
     ;(sendManualMessageToConversation as jest.Mock).mockResolvedValueOnce({ route: "remote" })

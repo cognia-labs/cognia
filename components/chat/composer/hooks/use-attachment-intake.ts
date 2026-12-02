@@ -35,7 +35,7 @@ import { captureSmartSnapshotFiles } from "@/lib/chat/smart-snapshot"
 import { registerSmartSnapshotCommand } from "@/lib/chat/smart-snapshot-command"
 import { registerComposerDestination } from "@/lib/chat/composer-destinations"
 import { collectDroppedFiles, MAX_DROPPED_DIR_FILES } from "@/lib/chat/drop-entries"
-import { collapsePaste } from "@/lib/paste-collapse"
+import { collapsePaste, findPastePlaceholders } from "@/lib/paste-collapse"
 import { spliceToken } from "@/components/chat/composer-trigger"
 import { useRemoteDocStaging, type RemoteDocStagingItem } from "@/hooks/chat/use-remote-doc-staging"
 import type { AttachmentCitations } from "@/lib/chat/mentions/attachment-citations"
@@ -64,7 +64,12 @@ interface TextInputApi {
 }
 
 export interface AcceptFilesOptions {
-  /** Prevent async preparation from staging files after the destination leaves. */
+  /**
+   * Prevent async preparation from staging files after the destination leaves.
+   * Defaults to the composer destination at the moment `acceptFiles` is
+   * called; a caller whose own wait began earlier passes the check it
+   * captured then.
+   */
   isCurrent?: () => boolean
   /** Last authoritative identity check; no await follows it before add(). */
   beforeCommit?: () => Promise<boolean>
@@ -104,6 +109,14 @@ export interface UseAttachmentIntakeOptions {
   t: (key: string, values?: Record<string, string | number | Date>) => string
   /** `useTranslations("chat.composer.attachments")` — gate copy. */
   tAttach: (key: string, values?: Record<string, string | number | Date>) => string
+}
+
+function safeDecode(value: string): string {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
 }
 
 export function useAttachmentIntake({
@@ -164,7 +177,11 @@ export function useAttachmentIntake({
    */
   const acceptFiles = useCallback(
     async (files: FileList | File[], options: AcceptFilesOptions = {}): Promise<File[]> => {
-      if (options.isCurrent && !options.isCurrent()) return []
+      // Every intake is pinned to the conversation it was made in: preparation
+      // is async (image downscale, video probe), and a file that finished
+      // after the user switched used to be staged in the next conversation.
+      const isCurrent = options.isCurrent ?? captureDestination()
+      if (!isCurrent()) return []
       const list = [...files]
       const imageCount = list.filter((f) => (f.type ?? "").startsWith("image/")).length
       attachmentPrepareCountRef.current += 1
@@ -177,9 +194,9 @@ export function useAttachmentIntake({
           originalFiles,
           ...(acceptMotion ? { motion: { maxSourceBytes: COMPOSER_VIDEO_SOURCE_MAX_BYTES } } : {}),
         })
-        if (options.isCurrent && !options.isCurrent()) return []
+        if (!isCurrent()) return []
         if (options.beforeCommit && !(await options.beforeCommit())) return []
-        if (options.isCurrent && !options.isCurrent()) return []
+        if (!isCurrent()) return []
         if (prepared.unsupportedCount > 0) {
           toast.warning(tAttach("unsupported", { count: prepared.unsupportedCount }))
         }
@@ -227,7 +244,7 @@ export function useAttachmentIntake({
         if (imageCount > 0) setPreparingImageCount((count) => Math.max(0, count - imageCount))
       }
     },
-    [acceptMotion, originalFiles, attachmentCitations, attachments, tAttach]
+    [acceptMotion, originalFiles, attachmentCitations, attachments, tAttach, captureDestination]
   )
 
   const [smartSnapshotPending, setSmartSnapshotPending] = useState(false)
@@ -339,9 +356,12 @@ export function useAttachmentIntake({
   // count / type limits and their toasts stay single-source.
   const onPlusAttach = useCallback(
     (attachment: ComposerAttachment) => {
+      // Reading a camera or album pick is async: pin it to this conversation
+      // now, not to whichever one is showing when the bytes arrive.
+      const isCurrent = captureDestination()
       void attachmentToFiles(attachment)
         .then((files) => {
-          if (files.length > 0) void acceptFiles(files)
+          if (files.length > 0) void acceptFiles(files, { isCurrent })
         })
         .catch((err: unknown) => {
           loggers.chat.warn("plus-menu attach failed", {
@@ -350,8 +370,16 @@ export function useAttachmentIntake({
           toast.error(err instanceof Error ? err.message : String(err))
         })
     },
-    [acceptFiles]
+    [acceptFiles, captureDestination]
   )
+
+  // Mirrors `pastedBlocks` for the paste handler, which numbers a new
+  // placeholder above every one already in use: a restored draft brings its
+  // own `#0`, and a fresh `#0` of the same line count would overwrite its body.
+  const pastedBlocksRef = useRef(pastedBlocks)
+  useEffect(() => {
+    pastedBlocksRef.current = pastedBlocks
+  }, [pastedBlocks])
 
   const onPaste = useCallback(
     (e: ReactClipboardEvent<HTMLTextAreaElement>) => {
@@ -364,29 +392,60 @@ export function useAttachmentIntake({
           if (f) files.push(f)
         }
       }
+      const text = e.clipboardData?.getData("text") ?? ""
+      // A copied file usually brings its own name (or path, or file URL) along
+      // as text; anything else on the clipboard is text the user copied with it.
+      const namesFile = (line: string) =>
+        files.some((file) => {
+          const name = file.name
+          if (!name) return false
+          const decoded = safeDecode(line)
+          return decoded === name || decoded.endsWith(`/${name}`) || decoded.endsWith(`\\${name}`)
+        })
+      const independentText =
+        files.length > 0 &&
+        text
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .some((line) => line.length > 0 && !namesFile(line))
       if (files.length > 0) {
-        e.preventDefault()
-        acceptFiles(files)
-        return
+        void acceptFiles(files)
+        // The files used to take the whole paste: text copied together with
+        // them never reached the box, even when every file was then refused.
+        if (!independentText) {
+          e.preventDefault()
+          return
+        }
       }
       // Fold an oversized text paste into a `[Pasted N lines #id]` placeholder
       // rather than flooding the textarea. Small pastes fall through to the
-      // browser's native insert. The full body is held in `pastedBlocks` and
-      // re-expanded on send.
-      const text = e.clipboardData?.getData("text") ?? ""
+      // browser's native insert — except beside files, whose paste was
+      // already claimed above, so the text is inserted here instead. The full
+      // body is held in `pastedBlocks` and re-expanded on send.
       if (!text) return
-      const folded = collapsePaste(text, pasteSeq.current)
-      if (!folded.isLarge) return
-      e.preventDefault()
-      pasteSeq.current += 1
-      const ta = textareaRef.current
       const cur = textInput.value
+      const inUse = [...findPastePlaceholders(cur), ...Object.keys(pastedBlocksRef.current)]
+      const nextId = Math.max(
+        pasteSeq.current,
+        ...inUse.map((placeholder) => Number(/#(\d+)\]$/.exec(placeholder)?.[1] ?? -1) + 1)
+      )
+      const folded = collapsePaste(text, nextId)
+      if (!folded.isLarge && files.length === 0) return
+      e.preventDefault()
+      if (folded.isLarge) pasteSeq.current = nextId + 1
+      const ta = textareaRef.current
       const start = ta?.selectionStart ?? cur.length
       const end = ta?.selectionEnd ?? cur.length
-      const result = spliceToken(cur, start, end, folded.display)
+      // A placeholder is a token (a space after it to keep typing); text
+      // inserted beside files goes in exactly as copied, as a native paste would.
+      const result = folded.isLarge
+        ? spliceToken(cur, start, end, folded.display)
+        : { value: cur.slice(0, start) + text + cur.slice(end), caret: start + text.length }
       textInput.setInput(result.value)
       setCaret(result.caret)
-      setPastedBlocks((prev) => ({ ...prev, [folded.display]: folded.stored }))
+      if (folded.isLarge) {
+        setPastedBlocks((prev) => ({ ...prev, [folded.display]: folded.stored }))
+      }
       requestAnimationFrame(() => {
         const ta2 = textareaRef.current
         if (ta2) {
@@ -439,16 +498,24 @@ export function useAttachmentIntake({
     (e: DragEvent<HTMLDivElement>) => {
       setDragDepth(0)
       const dataTransfer = e.dataTransfer
-      const hasPayload =
-        (dataTransfer?.files?.length ?? 0) > 0 || (dataTransfer?.items?.length ?? 0) > 0
-      if (!dataTransfer || !hasPayload) return
+      // Only a drag that carries files is ours. Dragged text has `items` too,
+      // and cancelling its default insert while collecting no file from it
+      // made the text vanish.
+      if (!dataTransfer?.types?.includes("Files")) return
       e.preventDefault()
+      const isCurrent = captureDestination()
+      // Walking a dropped folder is async and can take a while; the send
+      // guard counts it as preparation so Enter cannot go out without the
+      // files still being read.
+      attachmentPrepareCountRef.current += 1
+      setAttachmentPrepareCount((count) => count + 1)
       void collectDroppedFiles(dataTransfer)
         .then((dropped) => {
+          if (!isCurrent()) return
           if (dropped.truncated) {
             toast.warning(tAttach("folderTruncated", { max: MAX_DROPPED_DIR_FILES }))
           }
-          if (dropped.files.length > 0) return acceptFiles(dropped.files)
+          if (dropped.files.length > 0) return acceptFiles(dropped.files, { isCurrent })
           if (dropped.directories > 0) toast.warning(tAttach("folderEmpty"))
         })
         .catch((err: unknown) => {
@@ -456,13 +523,17 @@ export function useAttachmentIntake({
             err: err instanceof Error ? err.message : String(err),
           })
         })
+        .finally(() => {
+          attachmentPrepareCountRef.current = Math.max(0, attachmentPrepareCountRef.current - 1)
+          setAttachmentPrepareCount((count) => Math.max(0, count - 1))
+        })
     },
-    [acceptFiles, tAttach]
+    [acceptFiles, captureDestination, tAttach]
   )
 
   const onFilePick = useCallback(
     (e: ChangeEvent<HTMLInputElement>) => {
-      if (e.target.files) void acceptFiles(e.target.files)
+      if (e.target.files) void acceptFiles([...e.target.files])
       e.target.value = ""
     },
     [acceptFiles]

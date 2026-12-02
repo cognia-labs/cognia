@@ -93,7 +93,7 @@ jest.mock("./staged-attachment-store", () => ({
     totalBytes: 0,
     totalTokens: 0,
     precomputed: new Map(),
-    whenSettled: async () => {},
+    whenSettled: async () => new Map(),
     reorder: mockReorder,
     setOcrText: jest.fn(),
     toggleIncludeOcr: jest.fn(),

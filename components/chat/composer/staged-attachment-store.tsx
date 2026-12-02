@@ -142,8 +142,14 @@ export interface StagedAttachmentsValue {
   totalTokens: number
   /** Settled results keyed by id — feed straight to `DispatchOptions.precomputed`. */
   precomputed: ReadonlyMap<string, ExtractedAttachment>
-  /** Resolves once no extraction is in flight. Awaited by submit. */
-  whenSettled: () => Promise<void>
+  /**
+   * Resolves once no extraction is in flight, with the settled results AS OF
+   * THEN. A submit must send this map, not the `precomputed` it read when the
+   * user pressed send: that snapshot predates the extractions it waited for,
+   * so a video that finished sampling during the wait went out as its raw
+   * blob and the whole turn was refused as `video-unprocessed`.
+   */
+  whenSettled: () => Promise<ReadonlyMap<string, ExtractedAttachment>>
   /** Move `activeId` to `overId`'s slot (drag-and-drop reorder). */
   reorder: (activeId: string, overId: string) => void
   /** Record OCR text for an image and opt it into the outbound payload. */
@@ -697,7 +703,8 @@ export function StagedAttachmentsProvider({
       seeds.splice(0)
       runs.forEach((controller) => controller.abort())
       runs.clear()
-      waiters.splice(0).forEach((resolve) => resolve())
+      // Unmounted mid-wait: nothing is staged any more, so nothing is settled.
+      waiters.splice(0).forEach((resolve) => resolve(new Map()))
     }
   }, [])
 
@@ -748,18 +755,22 @@ export function StagedAttachmentsProvider({
   // derived value so a caller can take the synchronous fast path — the flush
   // effect only fires on a CHANGE, so a waiter parked while nothing is in
   // flight would otherwise never be resolved.
-  const settleWaitersRef = useRef<Array<() => void>>([])
+  const settleWaitersRef = useRef<
+    Array<(precomputed: ReadonlyMap<string, ExtractedAttachment>) => void>
+  >([])
   const isExtractingRef = useRef(false)
+  const precomputedRef = useRef(precomputed)
   useEffect(() => {
     isExtractingRef.current = isExtracting
+    precomputedRef.current = precomputed
     if (isExtracting) return
     const waiters = settleWaitersRef.current.splice(0)
-    waiters.forEach((resolve) => resolve())
-  }, [isExtracting])
+    waiters.forEach((resolve) => resolve(precomputed))
+  }, [isExtracting, precomputed])
 
   const whenSettled = useCallback(() => {
-    if (!isExtractingRef.current) return Promise.resolve()
-    return new Promise<void>((resolve) => {
+    if (!isExtractingRef.current) return Promise.resolve(precomputedRef.current)
+    return new Promise<ReadonlyMap<string, ExtractedAttachment>>((resolve) => {
       settleWaitersRef.current.push(resolve)
     })
   }, [])

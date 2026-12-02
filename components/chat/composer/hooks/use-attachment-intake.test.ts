@@ -554,6 +554,103 @@ describe("drag depth", () => {
   })
 })
 
+describe("drops and mixed pastes (F22, F29)", () => {
+  function pasteWith(files: File[], text: string) {
+    const preventDefault = jest.fn()
+    return {
+      event: {
+        preventDefault,
+        clipboardData: {
+          items: files.map((f) => ({ kind: "file", getAsFile: () => f })),
+          getData: () => text,
+        },
+      } as never,
+      preventDefault,
+    }
+  }
+
+  it("leaves a text drag to the browser's own insert", () => {
+    const { view } = mount()
+    const preventDefault = jest.fn()
+    act(() => {
+      view.result.current.onDrop({
+        preventDefault,
+        dataTransfer: { types: ["text/plain"], files: { length: 0 }, items: { length: 1 } },
+      } as never)
+    })
+    expect(preventDefault).not.toHaveBeenCalled()
+    expect(dropped).not.toHaveBeenCalled()
+  })
+
+  it("counts a folder walk as preparation, and drops its files once the conversation changed", async () => {
+    let finish!: (value: unknown) => void
+    dropped.mockReturnValue(
+      new Promise((resolve) => {
+        finish = resolve
+      })
+    )
+    prepared.mockImplementation(async (files: File[]) => ({
+      files,
+      unsupportedCount: 0,
+      tooLargeCount: 0,
+      optimizedCount: 0,
+      motionTooLargeCount: 0,
+    }))
+    const { view, root, add } = mount()
+    root.dataset.composerSession = "a"
+    act(() => {
+      view.result.current.onDrop({
+        preventDefault: jest.fn(),
+        dataTransfer: { types: ["Files"], files: { length: 1 }, items: { length: 1 } },
+      } as never)
+    })
+    // Enter while the folder is still being read must wait for it.
+    expect(view.result.current.attachmentPrepareCountRef.current).toBe(1)
+
+    root.dataset.composerSession = "b"
+    await act(async () => {
+      finish({ files: [file("a.txt")], directories: 1, truncated: false })
+    })
+    await waitFor(() => expect(view.result.current.attachmentPrepareCountRef.current).toBe(0))
+    expect(prepared).not.toHaveBeenCalled()
+    expect(add).not.toHaveBeenCalled()
+  })
+
+  it("keeps text copied together with files instead of dropping it", async () => {
+    const { view, state } = mount()
+    const { event, preventDefault } = pasteWith([file("notes.txt")], "please summarise these")
+    await act(async () => {
+      view.result.current.onPaste(event)
+    })
+    expect(preventDefault).toHaveBeenCalled()
+    expect(prepared).toHaveBeenCalled()
+    expect(state.value).toBe("please summarise these")
+  })
+
+  it("treats a file's own name or path on the clipboard as the file, not as text", async () => {
+    const { view, state } = mount()
+    const { event } = pasteWith(
+      [file("report final.pdf", "application/pdf")],
+      "/Users/me/report%20final.pdf"
+    )
+    await act(async () => {
+      view.result.current.onPaste(event)
+    })
+    expect(state.value).toBe("")
+  })
+
+  it("numbers a new fold above the placeholders already in the box", () => {
+    const big = Array.from({ length: 12 }, () => "y").join("\n")
+    const { view, state } = mount({ initialText: "restored [Pasted 12 lines #0]" })
+    act(() => {
+      view.result.current.onPaste(textPaste(big))
+    })
+    const placeholders = Object.keys(view.result.current.pastedBlocks)
+    expect(placeholders).toEqual(["[Pasted 12 lines #1]"])
+    expect(state.value).toContain("[Pasted 12 lines #0]")
+  })
+})
+
 describe("smart snapshot", () => {
   // The capture goes through the real gate; let it pass what it is given.
   beforeEach(() => {

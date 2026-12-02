@@ -1,10 +1,24 @@
 /** @jest-environment jsdom */
 import type { SlashCommand } from "@/lib/slash-commands/builtin"
+import { parseSegments } from "@/lib/slash-commands/parse-segments"
+import {
+  selectComposerPendingCommandOverrides,
+  selectComposerReplyTo,
+  useChatStore,
+} from "@/stores/chat"
+import { useComposerCommandStore } from "@/stores/chat/composer-command-store"
+import { useComposerIntentStore } from "@/stores/chat/composer-intent-store"
+import type { MessageReplyTo } from "@cognia/agent-config-types"
 
 import { runComposerSubmit } from "./composer-submit"
 
-const toast = { error: jest.fn() }
-jest.mock("sonner", () => ({ toast: { error: (m: string) => toast.error(m) } }))
+const toast = { error: jest.fn(), info: jest.fn() }
+jest.mock("sonner", () => ({
+  toast: {
+    error: (m: string) => toast.error(m),
+    info: (...args: unknown[]) => toast.info(...args),
+  },
+}))
 
 type Ctx = Parameters<typeof runComposerSubmit>[0]
 
@@ -34,13 +48,19 @@ function context(text: string, extra: Partial<Ctx> = {}, props: Partial<Ctx["pro
     tMemory: ((k: string) => k) as never,
     tTemplateParams: ((k: string) => k) as never,
     tBestOfN: ((k: string) => k) as never,
+    tSendRecovery: ((k: string) => k) as never,
     nativeMobile: false,
     softKeyboard: false,
     outboundBlocked: false,
     clearAfterSendEnabled: true,
     textInput,
     attachments: { files: [] },
-    staged: {},
+    staged: {
+      byId: new Map(),
+      order: [],
+      precomputed: new Map(),
+      whenSettled: async () => new Map(),
+    },
     textareaRef: { current: document.createElement("textarea") },
     setTurnInFlight: jest.fn(),
     setFollowUpInFlight: jest.fn(),
@@ -65,7 +85,7 @@ function context(text: string, extra: Partial<Ctx> = {}, props: Partial<Ctx["pro
     paramDeclarations: [],
     paramTokens: [],
     noteCommandUsed: jest.fn(),
-    history: {},
+    history: { record: jest.fn() },
     routeOf: () => null,
     localActionInFlightRef: { current: false },
     acceptedPredictionRef: { current: null },
@@ -75,7 +95,11 @@ function context(text: string, extra: Partial<Ctx> = {}, props: Partial<Ctx["pro
   return { ctx, value: () => value }
 }
 
-beforeEach(() => jest.clearAllMocks())
+beforeEach(() => {
+  jest.clearAllMocks()
+  useChatStore.getState().clear()
+  useComposerIntentStore.setState({ pendingBySession: {} })
+})
 
 it("sends nothing while the box is disabled, outbound is blocked, or attachments are still preparing", async () => {
   for (const [extra, props] of [
@@ -136,4 +160,167 @@ it("stops on an unfilled required parameter and lands on its chip", async () => 
   expect(ctx.setCaret).toHaveBeenCalledWith(7)
   expect(ctx.setActiveParamId).toHaveBeenCalledWith("module")
   expect(ctx.props.onSubmit).not.toHaveBeenCalled()
+})
+
+it("refuses a pasted placeholder whose body is not held here, and sends one that is (F01)", async () => {
+  const orphan = context("see [Pasted 6 lines #1]")
+  await expect(runComposerSubmit(orphan.ctx)).resolves.toBe(false)
+  expect(toast.error).toHaveBeenCalledWith("pasteMissing")
+  expect(orphan.ctx.props.onSubmit).not.toHaveBeenCalled()
+  expect(orphan.value()).toBe("see [Pasted 6 lines #1]")
+
+  const held = context("see [Pasted 6 lines #1]", {
+    pastedBlocks: { "[Pasted 6 lines #1]": "the whole body" },
+  })
+  await expect(runComposerSubmit(held.ctx)).resolves.toBe(true)
+  expect(held.ctx.props.onSubmit).toHaveBeenCalledWith(
+    "see the whole body",
+    [],
+    expect.any(Map),
+    null,
+    expect.any(Object),
+    null
+  )
+})
+
+it("records the full pasted body for ↑ recall, not the placeholder (F28)", async () => {
+  const { ctx } = context("see [Pasted 6 lines #1]", {
+    pastedBlocks: { "[Pasted 6 lines #1]": "the whole body" },
+  })
+  await runComposerSubmit(ctx)
+  expect(ctx.history.record).toHaveBeenCalledWith("see the whole body")
+})
+
+it("keeps a refused message when new typing is already in the box, instead of dropping it (F02)", async () => {
+  let typed: () => void = () => {}
+  const onSubmit = jest.fn(async () => {
+    typed()
+    return false
+  })
+  const { ctx, value } = context("the older message", {}, { onSubmit })
+  typed = () => ctx.textInput.setInput("a newer draft")
+
+  await expect(runComposerSubmit(ctx)).resolves.toBe(false)
+  // The newer draft stays where it is; the refused one waits for an empty box.
+  expect(value()).toBe("a newer draft")
+  expect(useComposerIntentStore.getState().pendingBySession.s1).toMatchObject({
+    prompt: "the older message",
+    mode: "append",
+    waitForEmpty: true,
+  })
+  expect(toast.info).toHaveBeenCalledWith("deferred", expect.any(Object))
+})
+
+it("holds a refused message for its own conversation when the composer moved on (F02)", async () => {
+  const draft = { current: { sessionId: "s1" as string | null, text: "", files: [] } }
+  const onSubmit = jest.fn(async () => {
+    draft.current = { sessionId: "s2", text: "", files: [] }
+    return false
+  })
+  const { ctx, value } = context("for s1", { currentDraftRef: draft as never }, { onSubmit })
+
+  await expect(runComposerSubmit(ctx)).resolves.toBe(false)
+  expect(value()).toBe("")
+  expect(useComposerIntentStore.getState().pendingBySession.s1?.prompt).toBe("for s1")
+  expect(useComposerIntentStore.getState().pendingBySession.s2).toBeUndefined()
+})
+
+it("sends the reply target staged when the submit started, not one picked while it prepared (F23)", async () => {
+  const replyA = { messageId: "m-a" } as unknown as MessageReplyTo
+  const replyB = { messageId: "m-b" } as unknown as MessageReplyTo
+  useChatStore.getState().setReplyTo(replyA, "s1")
+  const { ctx } = context("answer to A", {
+    staged: {
+      byId: new Map(),
+      order: [],
+      precomputed: new Map(),
+      whenSettled: async () => {
+        // Picked for the next message while this one waited on extraction.
+        useChatStore.getState().setReplyTo(replyB, "s1")
+        return new Map()
+      },
+    } as never,
+  })
+
+  await expect(runComposerSubmit(ctx)).resolves.toBe(true)
+  const submission = (ctx.props.onSubmit as jest.Mock).mock.calls[0][4]
+  expect(submission.replyTo).toBe(replyA)
+  // The next message's pick survives this send's success.
+  expect(selectComposerReplyTo(useChatStore.getState(), "s1")).toBe(replyB)
+})
+
+it("sends with the extractions that settled during the wait, not the cache from the click (F33)", async () => {
+  const settled = new Map([["video-1", { kind: "video" }]])
+  const { ctx } = context("look at this", {
+    staged: {
+      byId: new Map(),
+      order: [],
+      precomputed: new Map(),
+      whenSettled: async () => settled,
+    } as never,
+  })
+  await runComposerSubmit(ctx)
+  expect((ctx.props.onSubmit as jest.Mock).mock.calls[0][2]).toBe(settled)
+})
+
+it("gives a template command's overrides to this composer's conversation, not the focused one (F25)", async () => {
+  useChatStore.getState().setActiveSession("focused")
+  const text = "/audit-template details"
+  const command = {
+    name: "audit-template",
+    template: "Review $ARGUMENTS",
+    model: "audit-selected-model",
+  } as SlashCommand
+  const commandMap = new Map([[command.name, command]])
+  const { ctx } = context(text, {
+    commandMap,
+    segments: parseSegments(text, (name) => commandMap.has(name)),
+  })
+
+  await expect(runComposerSubmit(ctx)).resolves.toBe(true)
+  expect(selectComposerPendingCommandOverrides(useChatStore.getState(), "s1")).toEqual({
+    model: "audit-selected-model",
+  })
+  expect(selectComposerPendingCommandOverrides(useChatStore.getState(), "focused")).toBeNull()
+})
+
+it("stops and gives the input back when a `!` or `#` first line did not run (F26)", async () => {
+  useComposerCommandStore.setState({ lastMemoryTargetKey: "store:global" })
+  const onSubmitShell = jest.fn(async () => false)
+  const onSubmitMemory = jest.fn(async () => false)
+  for (const text of ["!ls -la", "#remember this\nand then ask"]) {
+    const { ctx, value } = context(text, {}, { onSubmitShell, onSubmitMemory })
+    await expect(runComposerSubmit(ctx)).resolves.toBe(false)
+    expect(ctx.props.onSubmit).not.toHaveBeenCalled()
+    expect(value()).toBe(text)
+  }
+})
+
+it("gives back only what is still unsent after a command ran, so a retry does not run it again (F27)", async () => {
+  const text = "/audit-marker\nreview the note"
+  const command = { name: "audit-marker", handler: jest.fn() } as unknown as SlashCommand
+  const commandMap = new Map([[command.name, command]])
+  const onCommand = jest.fn(async () => true)
+  const onSubmit = jest.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+  const { ctx, value } = context(
+    text,
+    { commandMap, segments: parseSegments(text, (name) => commandMap.has(name)) },
+    { onCommand, onSubmit }
+  )
+
+  await expect(runComposerSubmit(ctx)).resolves.toBe(false)
+  expect(value()).toBe("review the note")
+  expect(onCommand).toHaveBeenCalledTimes(1)
+
+  const retry = context(value(), {}, { onCommand, onSubmit })
+  await expect(runComposerSubmit(retry.ctx)).resolves.toBe(true)
+  expect(onCommand).toHaveBeenCalledTimes(1)
+  expect(onSubmit).toHaveBeenLastCalledWith(
+    "review the note",
+    [],
+    expect.any(Map),
+    null,
+    expect.any(Object),
+    null
+  )
 })

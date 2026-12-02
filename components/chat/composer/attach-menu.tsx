@@ -59,7 +59,6 @@ import {
 } from "lucide-react"
 import { useChatStore, useComposerPermissionMode } from "@/stores/chat"
 import { usePlatform } from "@/hooks/use-platform"
-import { usePromptInputAttachments } from "@/components/ai-elements/prompt-input"
 import { captureScreenshot } from "@/lib/ui/screenshot"
 import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
@@ -103,6 +102,12 @@ export interface ComposerAttachMenuProps {
   disabled?: boolean
   /** Opens the composer's hidden `<input type="file">`. */
   onPickFiles: () => void
+  /**
+   * Stage files through the composer's one intake gate — type, size, count
+   * and the conversation they were captured for. A capture made here (the
+   * screenshot) must not skip it.
+   */
+  onAcceptFiles: (files: File[]) => Promise<File[]>
   /** Turn capabilities colocated under the same `+` trigger. */
   capabilities?: React.ReactNode
   /** Capture the currently focused desktop app as image + accessibility context. */
@@ -134,6 +139,7 @@ type MenuView = "root" | "docs" | "records"
 export function ComposerAttachMenu({
   disabled,
   onPickFiles,
+  onAcceptFiles,
   capabilities,
   onSmartSnapshot,
   smartSnapshotPending = false,
@@ -156,7 +162,6 @@ export function ComposerAttachMenu({
   // in a background pane it would light the row for someone else's plan mode
   // and then toggle away from a state this conversation was never in.
   const permissionMode = useComposerPermissionMode(composerSessionId)
-  const attachments = usePromptInputAttachments()
   const recorderAvailable = useRecorderAvailable()
   const [pending, setPending] = useState<FolderSummary | null>(null)
   const [open, setOpen] = useState(false)
@@ -225,7 +230,9 @@ export function ComposerAttachMenu({
     try {
       const file = await captureScreenshot()
       if (!file) return
-      attachments.add([file])
+      // The intake gate explains its own refusals (count, size, type), and
+      // drops a capture whose conversation the user left meanwhile.
+      await onAcceptFiles([file])
     } catch (err) {
       loggers.chat.warn("screenshot capture failed", {
         err: err instanceof Error ? err.message : String(err),

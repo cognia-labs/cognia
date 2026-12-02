@@ -13,6 +13,9 @@
   "back": "Back to sessions",
   "detail": {
     "attachAria": "Attach files",
+    "attachmentMissingDismissAria": "Dismiss the reminder for {name}",
+    "attachmentMissingLabel": "Missing — select these again to send them:",
+    "attachmentMissingRestored": "{count, plural, =1 {Draft restored — 1 attachment could not come back. Select it again before sending.} other {Draft restored — # attachments could not come back. Select them again before sending.}}",
     "attachmentRemoveAria": "Remove attachment",
     "attachmentTooLarge": "Some files were skipped — the limit is {max} MB each.",
     "attachmentTooMany": "Only {max} attachments can ride one message.",
@@ -64,6 +67,7 @@
     "observeOnlyMissingGrant": "Observe only — remote control is off for this device",
     "observeOnlyReconnecting": "Observe only — reconnecting to the session",
     "offlineHint": "Desktop is offline — reconnect to resume following this session.",
+    "pastedBlocksMissing": "{count, plural, =1 {This draft has 1 pasted block whose text stayed on the desktop. Send it from the desktop app, or replace the placeholder with the text.} other {This draft has # pasted blocks whose text stayed on the desktop. Send it from the desktop app, or replace the placeholders with the text.}}",
     "retryTranscript": "Retry transcript",
     "sendAria": "Send",
     "streaming": "Streaming",

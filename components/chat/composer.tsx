@@ -29,7 +29,7 @@ import {
 } from "@/stores/chat"
 import { useSettingsStore } from "@/stores/settings"
 import type { ContextRef } from "@/lib/chat/mentions/types"
-import type { SendContent, ChatSession, MessageReplyTo } from "@cognia/agent-config-types"
+import type { SendContent, ChatSession } from "@cognia/agent-config-types"
 import {
   type AttachmentManifestEntry,
   type ExtractedAttachment,
@@ -249,6 +249,7 @@ import { useComposerSegments } from "./composer/hooks/use-composer-segments"
 import { useComposerTrigger } from "./composer/hooks/use-composer-trigger"
 import { useComposerPopoverActions } from "./composer/hooks/use-composer-popover-actions"
 import { runComposerSubmit } from "./composer/composer-submit"
+import { type ComposerSubmission } from "./composer/composer-submission"
 import { handleComposerKeyDown } from "./composer/composer-keydown"
 import { useComposerDraftLifecycle } from "./composer/hooks/use-composer-draft-lifecycle"
 import {
@@ -340,7 +341,7 @@ export interface ComposerInnerProps {
     files: SubmittedFile[],
     precomputed?: ReadonlyMap<string, ExtractedAttachment>,
     templateRun?: ChatTemplateRun | null,
-    submission?: { replyTo: MessageReplyTo | null },
+    submission?: ComposerSubmission,
     /**
      * The runtime the text's leading `@handle` addresses, read against the
      * targets this composer's `@` panel offered — so a handle the panel
@@ -420,6 +421,7 @@ function ComposerInner(props: ComposerInnerProps) {
   const tCommands = useTranslations("chat.composer.commands")
   const tMemory = useTranslations("chat.composer.memory")
   const tTemplateParams = useTranslations("chat.composer.templateParams")
+  const tSendRecovery = useTranslations("chat.composer.sendRecovery")
   const tSkill = useTranslations("chat.composer.skills")
   const platform = usePlatform()
   const isDesktop = platform === "tauri"
@@ -819,6 +821,7 @@ function ComposerInner(props: ComposerInnerProps) {
         tCommands,
         tMemory,
         tTemplateParams,
+        tSendRecovery,
         nativeMobile,
         softKeyboard,
         outboundBlocked,
@@ -875,6 +878,7 @@ function ComposerInner(props: ComposerInnerProps) {
       paramTokens,
       commandMap,
       tTemplateParams,
+      tSendRecovery,
       setActiveParamId,
       setPastedBlocks,
       setFoldedLinks,
@@ -1011,7 +1015,9 @@ function ComposerInner(props: ComposerInnerProps) {
     isComposing,
     draftHydratedFor,
     setDraftHydratedFor,
+    restoredAttachments,
     setRestoredAttachments,
+    pastedBlocks,
     setPastedBlocks,
     acceptFiles,
     sessionId,
@@ -1212,6 +1218,7 @@ function ComposerInner(props: ComposerInnerProps) {
           }
           onFilePick={onFilePick}
           openFileDialog={openFileDialog}
+          acceptFiles={acceptFiles}
           onPlusAttach={onPlusAttach}
           captureSmartSnapshot={captureSmartSnapshot}
           smartSnapshotPending={smartSnapshotPending}
@@ -1241,7 +1248,11 @@ function ComposerInner(props: ComposerInnerProps) {
           toolbar={props.toolbar}
           bridges={
             <>
-              <VoiceTranscriptionBridge disabled={props.disabled} textInput={textInput} />
+              <VoiceTranscriptionBridge
+                disabled={props.disabled}
+                textInput={textInput}
+                destinationKey={sessionId}
+              />
               <ComposerAppendBridge
                 sessionId={props.session?.id}
                 textInput={textInput}
@@ -1350,6 +1361,7 @@ function ComposerInner(props: ComposerInnerProps) {
           cwd={cwd}
           slashCommands={slashCommands}
           anchor={containerEl}
+          inputRef={textareaRef}
           routeOptions={routeOptionsForTrigger}
           chatAgents={chatAgents}
           teamMembers={teamMembers}
@@ -1503,9 +1515,6 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
   // unfocused pane echoed its slash-command results into the other pane's
   // transcript, and those echoes are persisted messages.
   const appendMessageToSession = useChatStore((s) => s.appendMessageToSession)
-  const clearReferencedPaths = useChatStore((s) => s.clearReferencedPaths)
-  const clearCitedRefs = useChatStore((s) => s.clearCitedRefs)
-  const clearContextSelections = useChatStore((s) => s.clearContextSelections)
 
   // Same effective-cwd chain the send path uses — a selected workspace must
   // let `!` shell commands and memory appends run without a per-session dir.
@@ -1646,7 +1655,7 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
       files: SubmittedFile[],
       precomputed?: ReadonlyMap<string, ExtractedAttachment>,
       templateRun?: ChatTemplateRun | null,
-      submission?: { replyTo: MessageReplyTo | null },
+      submission?: ComposerSubmission,
       route?: TurnRoute | null
     ) =>
       runComposerTurn(
@@ -1663,9 +1672,6 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
           tRouteRuntime,
           videoRoute: { available: videoRoute.available },
           attachmentCitations,
-          clearReferencedPaths,
-          clearCitedRefs,
-          clearContextSelections,
           setOversizeConfirm,
           pushSystemMessage,
           tBestOfN,
@@ -1685,9 +1691,6 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
       bestOfNCount,
       requestBestOfN,
       tBestOfN,
-      clearReferencedPaths,
-      clearCitedRefs,
-      clearContextSelections,
       pushSystemMessage,
       tAttach,
       tPlatform,

@@ -74,7 +74,8 @@
     "title": "下载",
     "tooLarge": "该文件超过 64 MB，无法附加到对话。",
     "failedDetail": "下载失败：{message}",
-    "openBlocked": "此类文件不能在这里直接打开，请改用“在文件夹中显示”。"
+    "openBlocked": "此类文件不能在这里直接打开，请改用“在文件夹中显示”。",
+    "attachLeftChat": "{name} 未添加为附件：你已离开它所属的会话。文件仍在下载列表中。"
   },
   "extensions": {
     "button": "扩展"

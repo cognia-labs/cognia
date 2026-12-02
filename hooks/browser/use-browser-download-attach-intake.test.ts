@@ -3,7 +3,7 @@
  */
 import { renderHook, waitFor } from "@testing-library/react"
 
-jest.mock("sonner", () => ({ toast: { error: jest.fn() } }))
+jest.mock("sonner", () => ({ toast: { error: jest.fn(), warning: jest.fn() } }))
 jest.mock("@/lib/browser/downloads-client", () => ({
   ...jest.requireActual("@/lib/browser/downloads-client"),
   readDownload: jest.fn(),
@@ -49,7 +49,9 @@ beforeEach(() => {
 })
 
 function mount(sessionId: string | null, staged: (files: File[]) => File[] = (files) => files) {
-  const acceptFiles = jest.fn(async (files: File[]) => staged(files))
+  const acceptFiles = jest.fn(async (files: File[], _options?: { isCurrent: () => boolean }) =>
+    staged(files)
+  )
   const hook = renderHook(() => useBrowserDownloadAttachIntake({ sessionId, acceptFiles }))
   return { ...hook, acceptFiles }
 }
@@ -106,4 +108,39 @@ it("does not mark a file the gate refused as attached", async () => {
   await waitFor(() => expect(acceptFiles).toHaveBeenCalled())
   expect(acceptFiles.mock.calls[0][0][0].name).toBe("shot.png")
   expect(upsertMock).not.toHaveBeenCalled()
+})
+
+// F22: the read is async and the composer is reused across chats. A file read
+// for chat-1 must not be staged in chat-2 because chat-2 is showing when the
+// bytes arrive.
+it("does not stage a download in the chat the user switched to while it was read", async () => {
+  let release!: (bytes: Uint8Array) => void
+  readMock.mockImplementationOnce(
+    () =>
+      new Promise<Uint8Array>((resolve) => {
+        release = resolve
+      })
+  )
+  const acceptFiles = jest.fn(async (files: File[]) => files)
+  const hook = renderHook(
+    ({ sessionId }: { sessionId: string }) =>
+      useBrowserDownloadAttachIntake({ sessionId, acceptFiles }),
+    { initialProps: { sessionId: "chat-1" } }
+  )
+  requestBrowserDownloadAttach(DOWNLOAD, "chat-1")
+  await waitFor(() => expect(readMock).toHaveBeenCalled())
+  hook.rerender({ sessionId: "chat-2" })
+  release(new Uint8Array([1, 2, 3]))
+
+  await waitFor(() => expect(toast.warning).toHaveBeenCalled())
+  expect(acceptFiles).not.toHaveBeenCalled()
+  expect(upsertMock).not.toHaveBeenCalled()
+})
+
+it("passes the chat's own check to the intake gate", async () => {
+  const { acceptFiles } = mount("chat-1")
+  requestBrowserDownloadAttach(DOWNLOAD, "chat-1")
+  await waitFor(() => expect(acceptFiles).toHaveBeenCalled())
+  const options = acceptFiles.mock.calls[0][1] as { isCurrent: () => boolean }
+  expect(options.isCurrent()).toBe(true)
 })

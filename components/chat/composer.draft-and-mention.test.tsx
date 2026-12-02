@@ -165,6 +165,39 @@ describe("Composer — a team room's @ panel", () => {
     })
     await waitFor(() => expect(ta.value).toMatch(/^@Alice\s/))
   })
+
+  // F09: ↓ moved a highlight while focus stayed in the textarea, and nothing
+  // told a screen reader which row that was. The textarea now names the active
+  // option (W3C APG combobox/listbox) and drops the relation with the panel.
+  it("names the highlighted member on the focused textarea as ↓ moves it", async () => {
+    const ta = renderRoom()
+    await act(async () => {
+      ta.focus()
+      fireEvent.change(ta, { target: { value: "@", selectionStart: 1 } })
+    })
+    await screen.findByText("Alice")
+    const listbox = screen.getByRole("listbox")
+    const alice = screen.getByRole("option", { name: /Alice/ })
+    const bob = screen.getByRole("option", { name: /Bob/ })
+    expect(ta).toHaveAttribute("aria-controls", listbox.id)
+    expect(ta).toHaveAttribute("aria-autocomplete", "list")
+    expect(ta).toHaveAttribute("aria-activedescendant", alice.id)
+    expect(alice).toHaveAttribute("aria-selected", "true")
+
+    fireEvent.keyDown(ta, { key: "ArrowDown" })
+    expect(document.activeElement).toBe(ta)
+    expect(bob).toHaveAttribute("aria-selected", "true")
+    expect(alice).toHaveAttribute("aria-selected", "false")
+    expect(ta).toHaveAttribute("aria-activedescendant", bob.id)
+
+    await act(async () => {
+      fireEvent.change(ta, { target: { value: "", selectionStart: 0 } })
+    })
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull())
+    expect(ta).not.toHaveAttribute("aria-controls")
+    expect(ta).not.toHaveAttribute("aria-autocomplete")
+    expect(ta).not.toHaveAttribute("aria-activedescendant")
+  })
 })
 
 describe("Composer — per-session draft persistence", () => {

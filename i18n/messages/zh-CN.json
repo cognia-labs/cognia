@@ -7356,6 +7356,7 @@
     "downloads": {
       "attach": "附加到对话",
       "attachFailed": "无法将文件附加到对话",
+      "attachLeftChat": "{name} 未添加为附件：你已离开它所属的会话。文件仍在下载列表中。",
       "attached": "已附加到对话",
       "button": "下载",
       "buttonActive": "下载，{count, plural, other {# 个进行中}}",
@@ -8649,6 +8650,7 @@
         "preparingImages": "正在处理 {count} 张图片…",
         "preview": {
           "empty": "未能从此文件中提取到内容。",
+          "excerptNotice": "首轮只会收到其中约 {excerptTokens, number} 个 token 的节选（共 {totalTokens, number} 个），按与你的消息的相关度挑选。下方的完整文本仍会保留，Agent 可用附件读取工具读取其余部分。",
           "fileTab": "文件",
           "fullSize": "查看原图",
           "imageHint": "发送前会将长边压缩到 {maxEdge}px 以内。",
@@ -8835,6 +8837,7 @@
       "draftRestore": {
         "dismiss": "关闭",
         "label": "需重新添加：",
+        "saveFailed": "本设备未能保存这份草稿，关闭前请先复制需要保留的内容。",
         "toast": "已恢复草稿——有 {count} 个附件需要重新添加。"
       },
       "draftReview": {
@@ -9105,7 +9108,7 @@
         "selectPlaceholder": "请选择…",
         "title": "配置 /{name}"
       },
-      "pasteReminder": "草稿未保存大段粘贴内容——发送前请重新粘贴（{count}）。",
+      "pasteReminder": "有折叠粘贴的正文不在本设备上——请重新粘贴或删除占位符（{count}）。",
       "pastedChip": "已粘贴 {count} 行",
       "placeholder": "输入消息 — 试试 /、@、!、#",
       "placeholderDisabled": "请选择一个会话开始聊天…",
@@ -9312,6 +9315,12 @@
         "captureAria": "截图",
         "captureFailed": "截图失败",
         "captureTooltip": "截图"
+      },
+      "sendRecovery": {
+        "deferred": "上一条消息没有发出。输入框清空后会自动放回这里。",
+        "deferredHere": "上一条消息没有发出。需要时可从这条提示把它放回输入框。",
+        "insertNow": "立即放回",
+        "pasteMissing": "有 {count} 处折叠粘贴在本设备上没有正文。请重新粘贴或删除占位符后再发送。"
       },
       "sendSteerTooltip": "作为补充发送给当前回合",
       "sendTooltip": "发送",
@@ -32287,6 +32296,9 @@
       "back": "返回会话列表",
       "detail": {
         "attachAria": "添加附件",
+        "attachmentMissingDismissAria": "关闭 {name} 的提醒",
+        "attachmentMissingLabel": "缺失——请重新选择以下文件后再发送：",
+        "attachmentMissingRestored": "{count, plural, =1 {已恢复草稿——有 1 个附件未能恢复，发送前请重新选择。} other {已恢复草稿——有 # 个附件未能恢复，发送前请重新选择。}}",
         "attachmentRemoveAria": "移除附件",
         "attachmentTooLarge": "部分文件已跳过——单个文件上限为 {max} MB。",
         "attachmentTooMany": "一条消息最多只能带 {max} 个附件。",
@@ -32338,6 +32350,7 @@
         "observeOnlyMissingGrant": "仅观察——此设备未开启远程控制",
         "observeOnlyReconnecting": "仅观察——正在重新连接会话",
         "offlineHint": "桌面端已离线——重新连接后可继续跟随此会话。",
+        "pastedBlocksMissing": "{count, plural, =1 {此草稿有 1 段粘贴内容的正文留在了桌面端。请在桌面端发送，或把占位符换成实际文本。} other {此草稿有 # 段粘贴内容的正文留在了桌面端。请在桌面端发送，或把占位符换成实际文本。}}",
         "retryTranscript": "重试加载会话记录",
         "sendAria": "发送",
         "streaming": "流式输出中",

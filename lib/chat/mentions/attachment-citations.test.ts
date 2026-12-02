@@ -9,11 +9,12 @@ import type { ContextRef } from "./types"
 const PLAN: ContextRef = { kind: "doc", id: "lark:doc_1", label: "Plan", raw: "@lark:doc_1" }
 const BUDGET: ContextRef = { kind: "doc", id: "google:g_2", label: "Budget", raw: "@google:g_2" }
 
-const planFile = { name: "Plan.md", type: "text/markdown" }
-const budgetFile = { name: "Budget.csv", type: "text/csv" }
+const planFile = new File(["plan"], "Plan.md", { type: "text/markdown" })
+const budgetFile = new File(["a,b"], "Budget.csv", { type: "text/csv" })
 
-function attachment(id: string, file: { name: string; type: string }) {
-  return { id, filename: file.name, mediaType: file.type }
+/** What the prompt-input provider keeps for a staged file: the File itself rides along. */
+function attachment(id: string, file: File) {
+  return { id, filename: file.name, mediaType: file.type, sourceFile: file }
 }
 
 describe("createAttachmentCitations", () => {
@@ -55,6 +56,29 @@ describe("createAttachmentCitations", () => {
     // Remove the document's chip: the user's own Plan.md cites nothing.
     citations.observe([attachment("mine", planFile)])
     expect(citations.citationsFor([{ id: "mine" }])).toEqual([])
+  })
+
+  // A restored draft re-stages a local file and a cloud document of the same
+  // name and type in one batch. The citation belongs to the cloud File object;
+  // the local file observed first must not take it (F24).
+  it("binds by the File object, not by a same-named file observed first", () => {
+    const citations = createAttachmentCitations()
+    const localPlan = new File(["mine"], "Plan.md", { type: "text/markdown" })
+    const cloudPlan = new File(["fetched"], "Plan.md", { type: "text/markdown" })
+    citations.expect(cloudPlan, PLAN)
+    citations.observe([attachment("local", localPlan), attachment("cloud", cloudPlan)])
+    expect(citations.citationOf("local")).toBeUndefined()
+    expect(citations.citationOf("cloud")).toEqual(PLAN)
+    // Removing the real cloud file leaves the local one citing nothing.
+    citations.observe([attachment("local", localPlan)])
+    expect(citations.citationsFor([{ id: "local" }])).toEqual([])
+  })
+
+  it("falls back to name and media type only for an attachment without its File", () => {
+    const citations = createAttachmentCitations()
+    citations.expect(planFile, PLAN)
+    citations.observe([{ id: "a1", filename: "Plan.md", mediaType: "text/markdown" }])
+    expect(citations.citationOf("a1")).toEqual(PLAN)
   })
 
   it("requires the media type to match as well as the name", () => {
