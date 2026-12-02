@@ -341,6 +341,10 @@ export function RemoteSessionDetail({ sessionId }: RemoteSessionDetailProps) {
 
       {composable ? (
         <RemoteSessionComposer
+          // One composer per session: its draft, staged files and in-flight
+          // send belong to that session, and a send that resolves after a
+          // switch settles only what it took (see the composer's header).
+          key={sessionId}
           sessionId={sessionId}
           streaming={status === "streaming"}
           offline={offlineLike}

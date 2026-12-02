@@ -5,9 +5,24 @@ import userEvent from "@testing-library/user-event"
 
 import { dispatchComposerAppend } from "@/lib/chat/composer-append"
 import {
+  clearDraft,
+  getDraft,
+  onDraftSettled,
+  setDraft,
+  type ChatDraftRow,
+  type DraftSettledEvent,
+} from "@/lib/db/chat-drafts"
+import {
   RemoteSessionComposer,
   type RemoteSessionComposerProps,
 } from "./remote-session-composer"
+
+// The real draft store over fake-indexeddb, with `getDraft` wrapped so a test
+// can hold one read open and type into the gap.
+jest.mock("@/lib/db/chat-drafts", () => {
+  const actual = jest.requireActual<typeof import("@/lib/db/chat-drafts")>("@/lib/db/chat-drafts")
+  return { ...actual, getDraft: jest.fn(actual.getDraft) }
+})
 
 /**
  * The composer reads the NEGOTIATED runtime snapshot, which is what the
@@ -64,19 +79,61 @@ function pngFile(name = "shot.png", size = 32): File {
   return file
 }
 
-function setup(overrides: Partial<Parameters<typeof RemoteSessionComposer>[0]> = {}) {
-  const onSend = jest.fn(async () => {})
-  const onInterrupt = jest.fn()
-  const props = {
-    sessionId: "ses-1",
+let sessionCounter = 0
+/**
+ * A conversation of its own for every test. Drafts persist in one database for
+ * the whole file, and a debounced save outlives the test that scheduled it: a
+ * shared id let one test's leftover draft restore into the next.
+ */
+function nextSessionId(): string {
+  sessionCounter += 1
+  return `ses-${sessionCounter}`
+}
+
+function setup(overrides: Partial<RemoteSessionComposerProps> = {}) {
+  const props: RemoteSessionComposerProps = {
+    sessionId: nextSessionId(),
     streaming: false,
     offline: false,
-    onSend,
-    onInterrupt,
+    onSend: jest.fn(async () => {}),
+    onInterrupt: jest.fn(),
     ...overrides,
   }
-  render(<RemoteSessionComposer {...props} />)
-  return { onSend, onInterrupt }
+  const view = render(<RemoteSessionComposer {...props} />)
+  return {
+    view,
+    props,
+    sessionId: props.sessionId,
+    onSend: props.onSend as jest.Mock,
+    onInterrupt: props.onInterrupt as jest.Mock,
+  }
+}
+
+function input(): HTMLTextAreaElement {
+  return screen.getByTestId("remote-composer-input") as HTMLTextAreaElement
+}
+
+/** Resolves when a send of `sessionId` has settled its stored draft. */
+function nextSettle(sessionId: string): Promise<DraftSettledEvent> {
+  return new Promise((resolve) => {
+    const off = onDraftSettled((event) => {
+      if (event.sessionId !== sessionId) return
+      off()
+      resolve(event)
+    })
+  })
+}
+
+/** A send the test resolves by hand, standing in for a slow upload. */
+function heldSend() {
+  const gate: { accept: () => void } = { accept: () => undefined }
+  const onSend = jest.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        gate.accept = resolve
+      })
+  )
+  return { onSend, gate }
 }
 
 beforeEach(() => {
@@ -103,36 +160,27 @@ describe("RemoteSessionComposer", () => {
     const user = userEvent.setup()
     const { onSend } = setup()
 
-    await user.type(screen.getByTestId("remote-composer-input"), "look at this")
+    await user.type(input(), "look at this")
     await user.click(screen.getByTestId("remote-send"))
 
     expect(onSend).toHaveBeenCalledWith("look at this", [], expect.any(Object))
-    await waitFor(() =>
-      expect(screen.getByTestId("remote-composer-input")).toHaveValue("")
-    )
+    await waitFor(() => expect(input()).toHaveValue(""))
   })
 
   it("keeps the text and the files when the send fails", async () => {
     const user = userEvent.setup()
-    const onSend = jest.fn(async () => {
-      throw new Error("host_state_not_controller")
+    setup({
+      onSend: jest.fn(async () => {
+        throw new Error("host_state_not_controller")
+      }),
     })
-    render(
-      <RemoteSessionComposer
-        sessionId="ses-1"
-        streaming={false}
-        offline={false}
-        onSend={onSend}
-        onInterrupt={jest.fn()}
-      />
-    )
 
     await user.upload(screen.getByTestId("remote-attach-input"), pngFile())
-    await user.type(screen.getByTestId("remote-composer-input"), "with a screenshot")
+    await user.type(input(), "with a screenshot")
     await user.click(screen.getByTestId("remote-send"))
 
-    await waitFor(() => expect(onSend).toHaveBeenCalled())
-    expect(screen.getByTestId("remote-composer-input")).toHaveValue("with a screenshot")
+    await waitFor(() => expect(screen.getByTestId("remote-send")).toBeEnabled())
+    expect(input()).toHaveValue("with a screenshot")
     expect(screen.getByTestId("remote-staged-attachments")).toBeInTheDocument()
   })
 
@@ -144,7 +192,7 @@ describe("RemoteSessionComposer", () => {
     await user.click(screen.getByTestId("remote-send"))
 
     await waitFor(() => expect(onSend).toHaveBeenCalled())
-    const [text, attachments] = (onSend as jest.Mock).mock.calls[0]!
+    const [text, attachments] = onSend.mock.calls[0]!
     expect(text).toBe("")
     // The hash is computed once, at staging time — it is the Host's dedupe key,
     // and paying for it here is what makes a resume cost one round trip.
@@ -158,21 +206,23 @@ describe("RemoteSessionComposer", () => {
     ])
   })
 
-  it("sends a file with no caption at all", async () => {
+  it("sends a file with no caption at all, and has nothing to send before one", async () => {
     const user = userEvent.setup()
     const { onSend } = setup()
 
+    expect(screen.getByTestId("remote-send")).toBeDisabled()
     await user.click(screen.getByTestId("remote-send"))
     expect(onSend).not.toHaveBeenCalled()
 
     await user.upload(screen.getByTestId("remote-attach-input"), pngFile())
+    await waitFor(() => expect(screen.getByTestId("remote-send")).toBeEnabled())
     await user.click(screen.getByTestId("remote-send"))
     await waitFor(() => expect(onSend).toHaveBeenCalled())
   })
 
   it("restores the draft text and its staged files after a restart", async () => {
-    const { setDraft, clearDraft } = await import("@/lib/db/chat-drafts")
-    await setDraft("ses-restore", "half typed", [
+    const sessionId = nextSessionId()
+    await setDraft(sessionId, "half typed", [
       {
         name: "kept.png",
         mediaType: "image/png",
@@ -184,27 +234,18 @@ describe("RemoteSessionComposer", () => {
       },
     ])
 
-    const onSend = jest.fn(async () => {})
-    render(
-      <RemoteSessionComposer
-        sessionId="ses-restore"
-        streaming={false}
-        offline={false}
-        onSend={onSend}
-        onInterrupt={jest.fn()}
-      />
-    )
+    const { onSend } = setup({ sessionId })
 
-    await waitFor(() =>
-      expect(screen.getByTestId("remote-composer-input")).toHaveValue("half typed")
-    )
+    await waitFor(() => expect(input()).toHaveValue("half typed"))
     expect(screen.getByTestId("remote-staged-attachments")).toBeInTheDocument()
+    // Bytes came back, so there is nothing to remind the user about.
+    expect(screen.queryByTestId("remote-missing-attachments")).not.toBeInTheDocument()
 
     // The restored file rejoins its upload rather than being re-hashed and
     // re-sent: the hash it was staged with travels with it.
     await userEvent.setup().click(screen.getByTestId("remote-send"))
     await waitFor(() => expect(onSend).toHaveBeenCalled())
-    expect((onSend as jest.Mock).mock.calls[0]![1]).toEqual([
+    expect(onSend.mock.calls[0]![1]).toEqual([
       {
         name: "kept.png",
         mediaType: "image/png",
@@ -212,19 +253,18 @@ describe("RemoteSessionComposer", () => {
         hash: "c".repeat(64),
       },
     ])
-    await clearDraft("ses-restore")
+    await clearDraft(sessionId)
   })
 
   it("clears the draft once the host has the message", async () => {
     const user = userEvent.setup()
-    const { getDraft } = await import("@/lib/db/chat-drafts")
-    setup({ sessionId: "ses-clear" })
+    const { sessionId } = setup()
 
-    await user.type(screen.getByTestId("remote-composer-input"), "sent")
-    await waitFor(async () => expect((await getDraft("ses-clear"))?.text).toBe("sent"))
+    await user.type(input(), "sent")
+    await waitFor(async () => expect((await getDraft(sessionId))?.text).toBe("sent"))
 
     await user.click(screen.getByTestId("remote-send"))
-    await waitFor(async () => expect(await getDraft("ses-clear")).toBeNull())
+    await waitFor(async () => expect(await getDraft(sessionId)).toBeNull())
   })
 
   it("hides the paperclip entirely on a host that cannot receive attachments", () => {
@@ -236,7 +276,7 @@ describe("RemoteSessionComposer", () => {
     })
     setup()
     expect(screen.queryByTestId("remote-attach")).not.toBeInTheDocument()
-    expect(screen.getByTestId("remote-composer-input")).toBeInTheDocument()
+    expect(input()).toBeInTheDocument()
   })
 
   it("hides it on an incompatible host, and on one that reported nothing", () => {
@@ -250,15 +290,7 @@ describe("RemoteSessionComposer", () => {
         connectionState: "online",
         host,
       })
-      const view = render(
-        <RemoteSessionComposer
-          sessionId="ses-gate"
-          streaming={false}
-          offline={false}
-          onSend={jest.fn(async () => {})}
-          onInterrupt={jest.fn()}
-        />
-      )
+      const { view } = setup()
       expect(screen.queryByTestId("remote-attach")).not.toBeInTheDocument()
       view.unmount()
     }
@@ -276,21 +308,15 @@ describe("RemoteSessionComposer", () => {
         throw new Error("send failed")
       }
     )
-    render(
-      <RemoteSessionComposer
-        sessionId="ses-abort"
-        streaming={false}
-        offline={false}
-        onSend={onSend}
-        onInterrupt={jest.fn()}
-      />
-    )
+    setup({ onSend })
 
     await user.upload(screen.getByTestId("remote-attach-input"), pngFile("drop.png", 8))
     await user.click(screen.getByTestId("remote-send"))
     await screen.findByTestId("remote-attachment-progress")
     gate.release?.()
-    await waitFor(() => expect(screen.queryByTestId("remote-attachment-remove")).toBeInTheDocument())
+    await waitFor(() =>
+      expect(screen.queryByTestId("remote-attachment-remove")).toBeInTheDocument()
+    )
     // A phone has no hover to reveal the inline chip's ×: touch shows it.
     expect(screen.getByTestId("remote-attachment-remove")).toHaveClass(
       "pointer-coarse:opacity-100",
@@ -322,17 +348,22 @@ describe("RemoteSessionComposer", () => {
     const user = userEvent.setup()
     setup()
     await user.upload(screen.getByTestId("remote-attach-input"), pngFile())
-    expect(prepareMock).toHaveBeenCalledWith(expect.any(Array), { maxFileSize: 1024, optimizeImage: expect.any(Function) })
+    expect(prepareMock).toHaveBeenCalledWith(expect.any(Array), {
+      maxFileSize: 1024,
+      optimizeImage: expect.any(Function),
+    })
   })
 
   it("refuses an oversized original without clearing the draft or uploading a substitute", async () => {
-    prepareMock.mockImplementation(jest.requireActual("@/lib/chat/attachments/prepare").prepareComposerAttachments)
+    prepareMock.mockImplementation(
+      jest.requireActual("@/lib/chat/attachments/prepare").prepareComposerAttachments
+    )
     const user = userEvent.setup()
     const { onSend } = setup()
-    await user.type(screen.getByTestId("remote-composer-input"), "keep my question")
+    await user.type(input(), "keep my question")
     await user.upload(screen.getByTestId("remote-attach-input"), pngFile("large.png", 2048))
     await waitFor(() => expect(toastWarning).toHaveBeenCalled())
-    expect(screen.getByTestId("remote-composer-input")).toHaveValue("keep my question")
+    expect(input()).toHaveValue("keep my question")
     expect(screen.queryByTestId("remote-attachment-chip")).not.toBeInTheDocument()
     expect(onSend).not.toHaveBeenCalled()
   })
@@ -363,42 +394,105 @@ describe("RemoteSessionComposer", () => {
     expect(screen.queryByTestId("remote-staged-attachments")).not.toBeInTheDocument()
   })
 
-  it("swaps send for interrupt while the host turn is producing", async () => {
-    const user = userEvent.setup()
-    const { onInterrupt } = setup({ streaming: true })
+  describe("while the host turn is producing", () => {
+    it("keeps a tappable send beside Stop, so a follow-up does not need Enter", async () => {
+      const user = userEvent.setup()
+      const { onSend, onInterrupt } = setup({ streaming: true })
 
-    expect(screen.queryByTestId("remote-send")).not.toBeInTheDocument()
-    await user.click(screen.getByTestId("remote-interrupt"))
-    expect(onInterrupt).toHaveBeenCalled()
+      expect(screen.getByTestId("remote-interrupt")).toBeInTheDocument()
+      // Present, and idle until there is something to send.
+      expect(screen.getByTestId("remote-send")).toBeDisabled()
+
+      await user.type(input(), "also run the linter")
+      expect(screen.getByTestId("remote-send")).toBeEnabled()
+      await user.click(screen.getByTestId("remote-send"))
+      await waitFor(() =>
+        expect(onSend).toHaveBeenCalledWith("also run the linter", [], expect.any(Object))
+      )
+
+      await user.click(screen.getByTestId("remote-interrupt"))
+      expect(onInterrupt).toHaveBeenCalled()
+    })
+
+    it("keeps that send blocked while the transport is down", () => {
+      setup({ streaming: true, offline: true })
+      fireEvent.change(input(), { target: { value: "queued?" } })
+      expect(screen.getByTestId("remote-send")).toBeDisabled()
+      expect(screen.getByTestId("remote-interrupt")).toBeInTheDocument()
+    })
+  })
+
+  describe("the multi-line message box", () => {
+    it("breaks the line on Shift+Enter and sends on Enter", async () => {
+      const user = userEvent.setup()
+      const { onSend } = setup()
+
+      expect(input().tagName).toBe("TEXTAREA")
+      await user.type(input(), "line one{Shift>}{Enter}{/Shift}line two")
+      expect(input()).toHaveValue("line one\nline two")
+      expect(onSend).not.toHaveBeenCalled()
+
+      await user.keyboard("{Enter}")
+      await waitFor(() =>
+        expect(onSend).toHaveBeenCalledWith("line one\nline two", [], expect.any(Object))
+      )
+    })
+
+    it("leaves an input method's confirming Enter to the input method", () => {
+      const { onSend } = setup()
+      fireEvent.change(input(), { target: { value: "ni hao" } })
+      // WebKit — iOS's WebView — reports the Enter that picks a candidate after
+      // compositionend, with `isComposing` false but keyCode 229.
+      fireEvent.keyDown(input(), { key: "Enter", keyCode: 229 })
+      expect(onSend).not.toHaveBeenCalled()
+      expect(input()).toHaveValue("ni hao")
+    })
+
+    it("recalls history with ↑ only from the first line", async () => {
+      const user = userEvent.setup()
+      setup()
+
+      await user.type(input(), "first message{Enter}")
+      await waitFor(() => expect(input()).toHaveValue(""))
+
+      fireEvent.change(input(), { target: { value: "line a\nline b" } })
+      const box = input()
+      box.setSelectionRange(box.value.length, box.value.length)
+      fireEvent.keyDown(box, { key: "ArrowUp" })
+      // On the second line ↑ is caret movement, not recall.
+      expect(box).toHaveValue("line a\nline b")
+
+      box.setSelectionRange(0, 0)
+      fireEvent.keyDown(box, { key: "ArrowUp" })
+      expect(box).toHaveValue("first message")
+    })
   })
 
   describe("material handed back from outside", () => {
     it("appends put-back text for this conversation and names files that could not come back", async () => {
-      setup()
-      await waitFor(() => expect(screen.getByTestId("remote-composer-input")).toBeEnabled())
-      fireEvent.change(screen.getByTestId("remote-composer-input"), {
-        target: { value: "draft" },
-      })
+      const { sessionId } = setup()
+      await waitFor(() => expect(input()).toBeEnabled())
+      fireEvent.change(input(), { target: { value: "draft" } })
 
       let claimed = false
       act(() => {
         claimed = dispatchComposerAppend({
-          sessionId: "ses-1",
+          sessionId,
           text: "first\n\nsecond",
           missing: ["shot.png"],
         })
       })
 
       expect(claimed).toBe(true)
-      // One line: the input would otherwise glue the two messages together.
-      expect(screen.getByTestId("remote-composer-input")).toHaveValue("draft first second")
+      // The box is multi-line: two withdrawn messages stay two paragraphs.
+      expect(input()).toHaveValue("draft first\n\nsecond")
       expect(toastWarning).toHaveBeenCalledTimes(1)
     })
 
     it("stages handed-back files through the same gate as the paperclip", async () => {
-      setup()
+      const { sessionId } = setup()
       act(() => {
-        dispatchComposerAppend({ sessionId: "ses-1", files: [pngFile("back.png")] })
+        dispatchComposerAppend({ sessionId, files: [pngFile("back.png")] })
       })
       await waitFor(() =>
         expect(screen.getByTestId("remote-staged-attachments")).toBeInTheDocument()
@@ -411,22 +505,22 @@ describe("RemoteSessionComposer", () => {
       let other = true
       let unaddressed = true
       act(() => {
-        other = dispatchComposerAppend({ sessionId: "ses-2", text: "x" })
+        other = dispatchComposerAppend({ sessionId: "ses-elsewhere", text: "x" })
         unaddressed = dispatchComposerAppend({ text: "y" })
       })
       expect(other).toBe(false)
       expect(unaddressed).toBe(false)
-      expect(screen.getByTestId("remote-composer-input")).toHaveValue("")
+      expect(input()).toHaveValue("")
     })
 
     it("keeps a submit request as a draft, since this composer cannot send on its own", () => {
-      setup()
+      const { sessionId } = setup()
       const onSubmitted = jest.fn()
       act(() => {
-        dispatchComposerAppend({ sessionId: "ses-1", text: "later", submit: true, onSubmitted })
+        dispatchComposerAppend({ sessionId, text: "later", submit: true, onSubmitted })
       })
       expect(onSubmitted).toHaveBeenCalledWith(false)
-      expect(screen.getByTestId("remote-composer-input")).toHaveValue("later")
+      expect(input()).toHaveValue("later")
     })
   })
 
@@ -436,7 +530,7 @@ describe("RemoteSessionComposer", () => {
 
     expect(screen.getByTestId("remote-offline-hint")).toBeInTheDocument()
     expect(screen.getByTestId("remote-send")).toBeDisabled()
-    await user.type(screen.getByTestId("remote-composer-input"), "queued?{Enter}")
+    await user.type(input(), "queued?{Enter}")
     expect(onSend).not.toHaveBeenCalled()
   })
 
@@ -451,15 +545,7 @@ describe("RemoteSessionComposer", () => {
         })
       }
     )
-    render(
-      <RemoteSessionComposer
-        sessionId="ses-1"
-        streaming={false}
-        offline={false}
-        onSend={onSend}
-        onInterrupt={jest.fn()}
-      />
-    )
+    setup({ onSend })
 
     await user.upload(screen.getByTestId("remote-attach-input"), pngFile("half.png", 8))
     await user.click(screen.getByTestId("remote-send"))
@@ -480,28 +566,290 @@ describe("RemoteSessionComposer", () => {
 
       // `fireEvent.change`, not `user.type`: userEvent reads `{{` as an escape
       // for a literal `{`, so typing the token would produce `{module}}`.
-      fireEvent.change(screen.getByTestId("remote-composer-input"), {
-        target: { value: "review {{module}}" },
-      })
+      fireEvent.change(input(), { target: { value: "review {{module}}" } })
       await user.click(screen.getByTestId("remote-send"))
 
       expect(onSend).not.toHaveBeenCalled()
       expect(toastError).toHaveBeenCalled()
       // The text stays put — there is nowhere else it exists.
-      expect(screen.getByTestId("remote-composer-input")).toHaveValue("review {{module}}")
+      expect(input()).toHaveValue("review {{module}}")
     })
 
     it("sends a `{{ }}` inside an inline code span untouched", async () => {
       const user = userEvent.setup()
       const { onSend } = setup()
 
-      fireEvent.change(screen.getByTestId("remote-composer-input"), {
-        target: { value: "what does `{{x}}` mean" },
-      })
+      fireEvent.change(input(), { target: { value: "what does `{{x}}` mean" } })
       await user.click(screen.getByTestId("remote-send"))
 
       expect(onSend).toHaveBeenCalledWith("what does `{{x}}` mean", [], expect.any(Object))
       expect(toastError).not.toHaveBeenCalled()
+    })
+  })
+
+  describe("a synced draft with a folded paste", () => {
+    it("refuses a placeholder whose pasted text never reached this device", async () => {
+      // This composer never folds a paste, so a placeholder here came from a
+      // desktop draft whose body stayed behind (`pastedBlocks` is
+      // device-local). Sending it would hand the model the placeholder.
+      const user = userEvent.setup()
+      const { onSend } = setup()
+
+      // `fireEvent.change`: userEvent reads `[` as the start of a key name.
+      fireEvent.change(input(), { target: { value: "see [Pasted 12 lines #1] for the log" } })
+      await user.click(screen.getByTestId("remote-send"))
+      fireEvent.keyDown(input(), { key: "Enter" })
+
+      expect(onSend).not.toHaveBeenCalled()
+      expect(toastError).toHaveBeenCalledTimes(2)
+      expect(input()).toHaveValue("see [Pasted 12 lines #1] for the log")
+    })
+  })
+
+  describe("a stored draft still loading", () => {
+    function holdNextRead() {
+      const read: { finish: (row: ChatDraftRow | null) => void } = { finish: () => undefined }
+      jest.mocked(getDraft).mockImplementationOnce(
+        () =>
+          new Promise<ChatDraftRow | null>((resolve) => {
+            read.finish = resolve
+          })
+      )
+      return read
+    }
+
+    function storedRow(sessionId: string, text: string): ChatDraftRow {
+      return {
+        sessionId,
+        text,
+        updatedAt: 1,
+        attachments: [
+          {
+            name: "kept.png",
+            mediaType: "image/png",
+            size: 4,
+            bytes: Uint8Array.from([1, 2, 3, 4]),
+            hash: "d".repeat(64),
+          },
+        ],
+      }
+    }
+
+    it("keeps what was typed meanwhile, and still brings the stored files back", async () => {
+      const sessionId = nextSessionId()
+      const read = holdNextRead()
+      const user = userEvent.setup()
+      setup({ sessionId })
+
+      fireEvent.change(input(), { target: { value: "typed while loading" } })
+      await user.upload(screen.getByTestId("remote-attach-input"), pngFile("picked.png", 8))
+      await waitFor(() => expect(screen.getAllByTestId("remote-attachment-chip")).toHaveLength(1))
+
+      await act(async () => {
+        read.finish(storedRow(sessionId, "older saved draft"))
+      })
+
+      expect(input()).toHaveValue("typed while loading")
+      // Files are additive: the stored one comes back, the picked one stays.
+      expect(screen.getAllByTestId("remote-attachment-chip")).toHaveLength(2)
+      expect(screen.getByText("kept.png")).toBeInTheDocument()
+      expect(screen.getByText("picked.png")).toBeInTheDocument()
+      // And what is saved from here on is what the user sees.
+      await waitFor(async () =>
+        expect((await getDraft(sessionId))?.text).toBe("typed while loading")
+      )
+    })
+
+    it("holds the host's ceiling across restored files and files picked meanwhile", async () => {
+      const sessionId = nextSessionId()
+      const read = holdNextRead()
+      const user = userEvent.setup()
+      setup({ sessionId })
+
+      await user.upload(screen.getByTestId("remote-attach-input"), [
+        pngFile("a.png"),
+        pngFile("b.png"),
+      ])
+      await waitFor(() => expect(screen.getAllByTestId("remote-attachment-chip")).toHaveLength(2))
+
+      await act(async () => {
+        read.finish(storedRow(sessionId, ""))
+      })
+
+      // The manifest says two: the restored file first, the newest pick refused.
+      expect(screen.getAllByTestId("remote-attachment-chip")).toHaveLength(2)
+      expect(screen.getByText("kept.png")).toBeInTheDocument()
+      expect(screen.getByText("a.png")).toBeInTheDocument()
+      expect(screen.queryByText("b.png")).not.toBeInTheDocument()
+      expect(toastWarning).toHaveBeenCalledWith("Only 2 attachments can ride one message.")
+    })
+  })
+
+  describe("a restored draft whose files did not come back", () => {
+    it("names them, keeps them in the draft, sends without them and then forgets them", async () => {
+      const sessionId = nextSessionId()
+      // Metadata only: the bytes were evicted by the draft quota.
+      await setDraft(sessionId, "Summarize the upload", [
+        { name: "lost.pdf", mediaType: "application/pdf", size: 42 },
+      ])
+      const user = userEvent.setup()
+      const { onSend } = setup({ sessionId })
+
+      await waitFor(() => expect(input()).toHaveValue("Summarize the upload"))
+      expect(screen.getByTestId("remote-missing-attachment-chip")).toHaveTextContent("lost.pdf")
+      // Said once, on restore — not on every render.
+      expect(toastWarning).toHaveBeenCalledTimes(1)
+      expect(toastWarning).toHaveBeenCalledWith(expect.any(String))
+      // Never staged as an empty file.
+      expect(screen.queryByTestId("remote-attachment-chip")).not.toBeInTheDocument()
+
+      // An edit saves the reminder with the text instead of dropping it.
+      await user.type(input(), "!")
+      await waitFor(async () =>
+        expect((await getDraft(sessionId))?.text).toBe("Summarize the upload!")
+      )
+      const stored = (await getDraft(sessionId))?.attachments ?? []
+      expect(stored).toEqual([
+        expect.objectContaining({ name: "lost.pdf", mediaType: "application/pdf", size: 42 }),
+      ])
+      expect(stored[0]?.bytes).toBeUndefined()
+
+      await user.click(screen.getByTestId("remote-send"))
+      await waitFor(() =>
+        expect(onSend).toHaveBeenCalledWith("Summarize the upload!", [], expect.any(Object))
+      )
+      await waitFor(() =>
+        expect(screen.queryByTestId("remote-missing-attachments")).not.toBeInTheDocument()
+      )
+      await waitFor(async () => expect(await getDraft(sessionId)).toBeNull())
+    })
+
+    it("lets each reminder be dismissed with a touch-sized ×, freeing its Host upload", async () => {
+      const sessionId = nextSessionId()
+      await setDraft(sessionId, "", [
+        { name: "gone.png", mediaType: "image/png", size: 7, uploadId: "upl_gone", uploadedBytes: 3 },
+      ])
+      const user = userEvent.setup()
+      setup({ sessionId })
+
+      const dismiss = await screen.findByTestId("remote-missing-attachment-dismiss")
+      expect(dismiss).toHaveClass("touch-hit", "pointer-coarse:opacity-100")
+      expect(dismiss).toHaveAttribute("aria-label", expect.any(String))
+      expect(dismiss.getAttribute("aria-label")).not.toBe("")
+
+      await user.click(dismiss)
+      expect(screen.queryByTestId("remote-missing-attachments")).not.toBeInTheDocument()
+      expect(abortUploadMock).toHaveBeenCalledWith("upl_gone")
+      await waitFor(async () => expect(await getDraft(sessionId)).toBeNull())
+    })
+
+    it("keeps the reminders when the send fails", async () => {
+      const sessionId = nextSessionId()
+      await setDraft(sessionId, "try again", [
+        { name: "lost.pdf", mediaType: "application/pdf", size: 42 },
+      ])
+      const user = userEvent.setup()
+      setup({
+        sessionId,
+        onSend: jest.fn(async () => {
+          throw new Error("host_state_not_controller")
+        }),
+      })
+
+      await waitFor(() => expect(input()).toHaveValue("try again"))
+      await user.click(screen.getByTestId("remote-send"))
+      await waitFor(() => expect(screen.getByTestId("remote-send")).toBeEnabled())
+      expect(screen.getByTestId("remote-missing-attachment-chip")).toBeInTheDocument()
+    })
+  })
+
+  describe("a send that resolves after the session was reopened", () => {
+    it("keeps the draft written since in the reopened composer and in storage", async () => {
+      const sessionId = nextSessionId()
+      await setDraft(sessionId, "old submission")
+      const { onSend, gate } = heldSend()
+      const props: RemoteSessionComposerProps = {
+        sessionId,
+        streaming: false,
+        offline: false,
+        onSend,
+        onInterrupt: jest.fn(),
+      }
+
+      const original = render(<RemoteSessionComposer {...props} />)
+      await waitFor(() => expect(input()).toHaveValue("old submission"))
+      fireEvent.click(screen.getByTestId("remote-send"))
+      await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1))
+      original.unmount()
+
+      const reopened = render(<RemoteSessionComposer {...props} />)
+      await waitFor(() => expect(input()).toHaveValue("old submission"))
+      fireEvent.change(input(), { target: { value: "newer draft" } })
+      await waitFor(async () => expect((await getDraft(sessionId))?.text).toBe("newer draft"))
+
+      const settled = nextSettle(sessionId)
+      await act(async () => {
+        gate.accept()
+        await settled
+      })
+
+      expect((await getDraft(sessionId))?.text).toBe("newer draft")
+      expect(input()).toHaveValue("newer draft")
+      reopened.unmount()
+      render(<RemoteSessionComposer {...props} />)
+      await waitFor(() => expect(input()).toHaveValue("newer draft"))
+    })
+
+    it("drops from the reopened composer exactly what the earlier send took", async () => {
+      const sessionId = nextSessionId()
+      await setDraft(sessionId, "with the screenshot", [
+        {
+          name: "sent.png",
+          mediaType: "image/png",
+          size: 4,
+          bytes: Uint8Array.from([1, 2, 3, 4]),
+          hash: "e".repeat(64),
+        },
+      ])
+      const { onSend, gate } = heldSend()
+      const props: RemoteSessionComposerProps = {
+        sessionId,
+        streaming: false,
+        offline: false,
+        onSend,
+        onInterrupt: jest.fn(),
+      }
+
+      const original = render(<RemoteSessionComposer {...props} />)
+      await waitFor(() => expect(input()).toHaveValue("with the screenshot"))
+      expect(screen.getByText("sent.png")).toBeInTheDocument()
+      fireEvent.click(screen.getByTestId("remote-send"))
+      await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1))
+      original.unmount()
+
+      // Reopened: the same draft comes back, and a new file is picked.
+      const user = userEvent.setup()
+      render(<RemoteSessionComposer {...props} />)
+      await waitFor(() => expect(input()).toHaveValue("with the screenshot"))
+      await user.upload(screen.getByTestId("remote-attach-input"), pngFile("newer.png", 8))
+      await waitFor(() => expect(screen.getAllByTestId("remote-attachment-chip")).toHaveLength(2))
+      await waitFor(async () =>
+        expect((await getDraft(sessionId))?.attachments).toHaveLength(2)
+      )
+
+      const settled = nextSettle(sessionId)
+      await act(async () => {
+        gate.accept()
+        await settled
+      })
+
+      await waitFor(() => expect(input()).toHaveValue(""))
+      expect(screen.getAllByTestId("remote-attachment-chip")).toHaveLength(1)
+      expect(screen.getByText("newer.png")).toBeInTheDocument()
+      expect(screen.queryByText("sent.png")).not.toBeInTheDocument()
+      const row = await getDraft(sessionId)
+      expect(row?.text).toBe("")
+      expect(row?.attachments?.map((attachment) => attachment.name)).toEqual(["newer.png"])
     })
   })
 
@@ -516,18 +864,19 @@ describe("RemoteSessionComposer", () => {
     it("starts a Cascade run of the message instead of sending it", async () => {
       const user = userEvent.setup()
       const onFusionRun = jest.fn(async () => {})
-      const { onSend } = setup({ onFusionRun })
+      const { onSend, sessionId } = setup({ onFusionRun })
 
       await user.click(screen.getByTestId("companion-fusion-mode"))
       await user.click(await screen.findByTestId("companion-fusion-mode-cascade"))
       expect(screen.getByTestId("companion-fusion-mode")).toHaveAttribute("data-mode", "cascade")
 
-      await user.type(screen.getByTestId("remote-composer-input"), "summarise the thread")
+      await user.type(input(), "summarise the thread")
       await user.click(screen.getByTestId("remote-send"))
 
       expect(onFusionRun).toHaveBeenCalledWith("summarise the thread", "cascade")
       expect(onSend).not.toHaveBeenCalled()
-      await waitFor(() => expect(screen.getByTestId("remote-composer-input")).toHaveValue(""))
+      await waitFor(() => expect(input()).toHaveValue(""))
+      await waitFor(async () => expect(await getDraft(sessionId)).toBeNull())
     })
 
     it("refuses to run a message with attachments, keeping everything in place", async () => {
@@ -538,7 +887,7 @@ describe("RemoteSessionComposer", () => {
       await user.click(screen.getByTestId("companion-fusion-mode"))
       await user.click(await screen.findByTestId("companion-fusion-mode-panel"))
       await user.upload(screen.getByTestId("remote-attach-input"), pngFile())
-      await user.type(screen.getByTestId("remote-composer-input"), "compare these")
+      await user.type(input(), "compare these")
       await user.click(screen.getByTestId("remote-send"))
 
       expect(onFusionRun).not.toHaveBeenCalled()
@@ -546,7 +895,7 @@ describe("RemoteSessionComposer", () => {
       expect(toastWarning).toHaveBeenCalledWith(
         "Cascade and Panel take text only. Remove the attachments, or send it as a direct message."
       )
-      expect(screen.getByTestId("remote-composer-input")).toHaveValue("compare these")
+      expect(input()).toHaveValue("compare these")
       expect(screen.getByTestId("remote-staged-attachments")).toBeInTheDocument()
     })
 
@@ -559,7 +908,7 @@ describe("RemoteSessionComposer", () => {
 
       await user.click(screen.getByTestId("companion-fusion-mode"))
       await user.click(await screen.findByTestId("companion-fusion-mode-panel"))
-      await user.type(screen.getByTestId("remote-composer-input"), "compare these")
+      await user.type(input(), "compare these")
       await user.click(screen.getByTestId("remote-send"))
 
       await waitFor(() =>
@@ -567,7 +916,7 @@ describe("RemoteSessionComposer", () => {
           "The run could not be queued: Outbound queue requires an active account and runtime target."
         )
       )
-      expect(screen.getByTestId("remote-composer-input")).toHaveValue("compare these")
+      expect(input()).toHaveValue("compare these")
     })
   })
 })

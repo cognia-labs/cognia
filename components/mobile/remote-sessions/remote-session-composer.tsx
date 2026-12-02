@@ -25,6 +25,13 @@
  * lost control lease, or a rejected `message.enqueue` therefore leaves the text
  * AND the files exactly where they were — the one thing a user cannot recover
  * from is a composer that emptied itself for a message that never arrived.
+ *
+ * And it clears only what that send took. A send can resolve after its
+ * composer is gone — the user went back to the list and reopened the session,
+ * which mounts a new composer (the detail keys it by session) that restored the
+ * same draft and may have been edited since. The stored draft is therefore
+ * settled with `settleSentDraft`, never cleared, and every mounted composer of
+ * the session drops exactly the sent text and files when it hears the settle.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
@@ -34,8 +41,8 @@ import { toast } from "sonner"
 import type { FileUIPart } from "ai"
 
 import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
 import { Progress } from "@/components/ui/progress"
+import { Textarea } from "@/components/ui/textarea"
 import {
   Attachment,
   AttachmentInfo,
@@ -44,11 +51,15 @@ import {
 } from "@/components/ai-elements/attachments"
 import { useCommandHistory, handleHistoryArrowKey } from "@/hooks/use-command-history"
 import {
-  clearDraft,
   getDraft,
+  onDraftSettled,
   setDraftDebounced,
+  settleSentDraft,
   type DraftAttachmentMeta,
+  type SentDraftAttachment,
+  type SentDraftContent,
 } from "@/lib/db/chat-drafts"
+import { activeDatabaseName } from "@/lib/db/schema"
 import { readStoredBytes } from "@/lib/db/stored-bytes"
 import { sha256Bytes } from "@/lib/utils/hash"
 import {
@@ -73,6 +84,15 @@ import {
 } from "@/lib/chat/composer-append"
 import { computeCodeRanges } from "@/lib/chat/template/code-ranges"
 import { listParamTokens } from "@/lib/chat/template/param-segments"
+import { findPastePlaceholders } from "@/lib/paste-collapse"
+import { isImeComposing } from "@/lib/ui/ime"
+
+/**
+ * Tallest the message box grows before it scrolls. Mirrors the `max-h-40`
+ * class below, at the app's default 16px root: the JS fallback for WebViews
+ * without `field-sizing` reads this one, the CSS path reads the class.
+ */
+const COMPOSER_MAX_HEIGHT_PX = 160
 
 interface StagedFile {
   id: string
@@ -95,9 +115,32 @@ interface StagedFile {
   uploadedBytes: number
 }
 
+/**
+ * A file the restored draft names but whose bytes did not come back — evicted
+ * by the draft quota, or saved before drafts kept bytes at all.
+ *
+ * Nothing here can be uploaded, so it is never sent. It is a reminder: shown
+ * as a chip, said once in a toast, and kept in the stored draft (metadata
+ * only) until the user dismisses it or a send goes out, so reopening the
+ * session does not quietly forget that the message was meant to carry it.
+ */
+interface MissingAttachment {
+  id: string
+  name: string
+  mediaType: string
+  size: number
+  hash?: string
+  /** The Host upload it was going through, so dismissing it frees the slot. */
+  uploadId?: string
+  uploadedBytes?: number
+}
+
 export interface RemoteSessionComposerProps {
   sessionId: string
-  /** True while the host turn is producing — swaps send for interrupt. */
+  /**
+   * True while the host turn is producing. Stop appears beside send; a message
+   * sent meanwhile goes out as a follow-up.
+   */
   streaming: boolean
   /** Transport is down or reconnecting; sends cannot reach the desktop. */
   offline: boolean
@@ -132,12 +175,25 @@ export function RemoteSessionComposer({
   const runMode: CompanionComposerMode = onFusionRun ? fusionMode : "direct"
   const [draft, setDraft] = useState("")
   const [staged, setStaged] = useState<StagedFile[]>([])
+  const [missing, setMissing] = useState<MissingAttachment[]>([])
   const [sending, setSending] = useState(false)
+  const [composing, setComposing] = useState(false)
   const [restoredFor, setRestoredFor] = useState<string | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+  // Settles this instance started. It has already dropped what each one sent
+  // from its own state, so hearing its own settle back must not drop again.
+  const ownSettlesRef = useRef(new WeakSet<SentDraftContent>())
   // Shell-style ↑/↓ recall of previously sent follow-ups, persisted per remote
   // session so the steer history survives a reload of the mobile shell.
   const history = useCommandHistory({ persistKey: `cmdhist:remote-session:${sessionId}` })
+
+  // The next-intl translator is not a stable reference, and the restore below
+  // must run once per session, not once per render.
+  const tRef = useRef(t)
+  useEffect(() => {
+    tRef.current = t
+  }, [t])
 
   /**
    * What this Host will take, or null when it cannot take attachments at all.
@@ -164,6 +220,10 @@ export function RemoteSessionComposer({
       maxBytes: limits?.attachmentMaxBytes ?? COMPOSER_MAX_ATTACHMENT_BYTES,
     }
   }, [runtime])
+  const uploadsRef = useRef(uploads)
+  useEffect(() => {
+    uploadsRef.current = uploads
+  }, [uploads])
 
   // Restore what was staged last time. A phone loses its process constantly —
   // a call, a background eviction, a reload — and a composer that came back
@@ -175,31 +235,53 @@ export function RemoteSessionComposer({
     void getDraft(sessionId)
       .then((row) => {
         if (cancelled || !row) return
-        setDraft(row.text)
-        setStaged(
-          (row.attachments ?? [])
-            .map((attachment) => ({
-              attachment,
-              // A row whose binary was evicted by the draft quota, or which
-              // rehydrated as something other than a typed array, has nothing
-              // to upload — it degrades to the reminder-chip behaviour drafts
-              // have always had rather than staging an empty file.
-              bytes: readStoredBytes(attachment.bytes),
-            }))
-            .filter((entry): entry is { attachment: DraftAttachmentMeta; bytes: Uint8Array } =>
-              entry.bytes !== undefined
-            )
-            .map(({ attachment, bytes }) => ({
-              id: crypto.randomUUID(),
-              name: attachment.name,
-              mediaType: attachment.mediaType,
-              size: bytes.byteLength,
-              bytes,
-              hash: attachment.hash,
-              uploadId: attachment.uploadId,
-              uploadedBytes: attachment.uploadedBytes ?? 0,
-            }))
-        )
+        const restored: StagedFile[] = []
+        const reminders: MissingAttachment[] = []
+        for (const attachment of row.attachments ?? []) {
+          // A row whose binary was evicted by the draft quota, or which
+          // rehydrated as something other than a typed array, has nothing to
+          // upload. It comes back as a reminder rather than as an empty file —
+          // and never silently, or the text goes out without it and nobody
+          // notices the file was meant to ride along.
+          const bytes = readStoredBytes(attachment.bytes)
+          if (bytes === undefined) {
+            reminders.push(missingFromDraft(attachment))
+            continue
+          }
+          restored.push({
+            id: crypto.randomUUID(),
+            name: attachment.name,
+            mediaType: attachment.mediaType,
+            size: bytes.byteLength,
+            bytes,
+            hash: attachment.hash,
+            uploadId: attachment.uploadId,
+            uploadedBytes: attachment.uploadedBytes ?? 0,
+          })
+        }
+        // Text typed while the read was in flight wins: the stored draft used
+        // to land on top of it the moment the read resolved, replacing what
+        // the user was in the middle of writing. Read through the updater so
+        // a keystroke not yet rendered still counts. Files are additive and
+        // come back either way.
+        setDraft((current) => (current.length > 0 ? current : row.text))
+        if (restored.length > 0) {
+          setStaged((current) => {
+            // Anything picked during the load stays, after the restored files.
+            // The Host's per-message ceiling still holds across the two: the
+            // newest picks are the ones refused, exactly as a second pick that
+            // overflowed would be.
+            const merged = [...restored, ...current]
+            const ceiling = uploadsRef.current?.maxFiles
+            if (ceiling === undefined || merged.length <= ceiling) return merged
+            toast.warning(tRef.current("attachmentTooMany", { max: ceiling }))
+            return merged.slice(0, ceiling)
+          })
+        }
+        if (reminders.length > 0) {
+          setMissing((current) => [...reminders, ...current])
+          toast.warning(tRef.current("attachmentMissingRestored", { count: reminders.length }))
+        }
       })
       .catch(() => undefined)
       .finally(() => {
@@ -215,12 +297,12 @@ export function RemoteSessionComposer({
 
   // Persist only AFTER the restore has settled. Writing before it would save
   // the empty initial state over the draft we are in the middle of reading.
+  // Reminders ride along as metadata-only entries: dropping them here would
+  // forget them at the first keystroke after a restore.
   useEffect(() => {
     if (restoredFor !== sessionId) return
-    setDraftDebounced(
-      sessionId,
-      draft,
-      staged.map((entry) => ({
+    setDraftDebounced(sessionId, draft, [
+      ...staged.map((entry) => ({
         name: entry.name,
         mediaType: entry.mediaType,
         size: entry.size,
@@ -228,9 +310,44 @@ export function RemoteSessionComposer({
         ...(entry.hash ? { hash: entry.hash } : {}),
         ...(entry.uploadId ? { uploadId: entry.uploadId } : {}),
         uploadedBytes: entry.uploadedBytes,
-      }))
-    )
-  }, [draft, restoredFor, sessionId, staged])
+      })),
+      ...missing.map(missingToDraft),
+    ])
+  }, [draft, missing, restoredFor, sessionId, staged])
+
+  // A send of this session resolved somewhere else — an instance of this
+  // composer that was unmounted while its send was in flight, the user having
+  // gone back to the list and reopened the session. This instance restored
+  // the draft that send took; drop exactly that and keep anything since.
+  // Read through updaters so a restore whose state has not rendered yet is
+  // still seen.
+  useEffect(
+    () =>
+      onDraftSettled((event) => {
+        if (event.sessionId !== sessionId) return
+        if (event.databaseName !== activeDatabaseName()) return
+        if (ownSettlesRef.current.has(event.sent)) return
+        const { text, attachments } = event.sent
+        setDraft((current) => (current === text ? "" : current))
+        if (attachments.length > 0) {
+          setStaged((current) => withoutSentFiles(current, attachments))
+        }
+      }),
+    [sessionId]
+  )
+
+  // Grow with the text. `field-sizing: content` does this in CSS where the
+  // WebView has it; older iOS and Android WebViews do not, so measure there.
+  // Never mid-composition: forcing a reflow aborts the IME's buffer on mobile
+  // WebViews and the keyboard appears to swallow characters.
+  useEffect(() => {
+    const element = textareaRef.current
+    if (!element) return
+    if (typeof CSS !== "undefined" && CSS.supports?.("field-sizing", "content")) return
+    if (composing) return
+    element.style.height = "auto"
+    element.style.height = `${Math.min(element.scrollHeight, COMPOSER_MAX_HEIGHT_PX)}px`
+  }, [composing, draft])
 
   const acceptFiles = useCallback(
     async (incoming: FileList | readonly File[] | null) => {
@@ -291,17 +408,25 @@ export function RemoteSessionComposer({
       if (!composerAppendHasContent(detail) || detail.claimed) return
       if (detail.sessionId !== sessionId) return
       detail.claimed = true
-      // A single-line input drops line breaks, which would glue two messages
-      // into one word; spaces keep them readable.
-      const text = detail.text?.replace(/\s*\n+\s*/g, " ").trim()
-      if (text) setDraft((current) => (current.trim() ? `${current} ${text}` : text))
-      const missing = [...(detail.missing ?? [])]
+      // Appended as written, line breaks included — the box is multi-line, so
+      // two withdrawn messages stay two paragraphs. Joined to what is already
+      // there the way the desktop composer joins them.
+      const text = detail.text
+      if (text?.trim()) {
+        setDraft((current) => {
+          const separator = current && !/\s$/.test(current) ? " " : ""
+          return `${current}${separator}${text}`
+        })
+      }
+      const missingNames = [...(detail.missing ?? [])]
       if (detail.files?.length) {
         if (uploads) void acceptFiles(detail.files)
-        else missing.push(...detail.files.map((file) => file.name))
+        else missingNames.push(...detail.files.map((file) => file.name))
       }
-      if (missing.length > 0) {
-        toast.warning(tPutBack("missing", { count: missing.length, names: missing.join(", ") }))
+      if (missingNames.length > 0) {
+        toast.warning(
+          tPutBack("missing", { count: missingNames.length, names: missingNames.join(", ") })
+        )
       }
       // This composer has no programmatic send: the text stays a draft.
       if (detail.submit) detail.onSubmitted?.(false)
@@ -322,9 +447,32 @@ export function RemoteSessionComposer({
     })
   }, [])
 
+  const dismissMissing = useCallback(
+    (id: string) => {
+      // A reminder the user dismissed is a file they are not coming back with;
+      // a Host upload it had opened holds a staging slot nothing can use.
+      const dismissed = missing.find((entry) => entry.id === id)
+      if (dismissed?.uploadId) void abortSessionAttachmentUpload(dismissed.uploadId)
+      setMissing((current) => current.filter((entry) => entry.id !== id))
+    },
+    [missing]
+  )
+
+  /** Settle the stored draft for a confirmed send, remembering it is ours. */
+  const settle = useCallback(
+    (sent: SentDraftContent) => {
+      ownSettlesRef.current.add(sent)
+      void settleSentDraft(sessionId, sent).catch(() => undefined)
+    },
+    [sessionId]
+  )
+
   const submit = useCallback(async () => {
-    const text = draft.trim()
     if (sending) return
+    // The exact string the stored draft holds — the settle below compares
+    // against it, and the persist effect saves the box untrimmed.
+    const sentDraft = draft
+    const text = draft.trim()
     if (!text && staged.length === 0) return
     // `{{parameter}}` tokens arrive here whenever a desktop draft syncs across:
     // `draft.replace` carries the TEXT, but not the values bound to it, so a
@@ -341,6 +489,16 @@ export function RemoteSessionComposer({
       toast.error(t("templateParamsUnfilled", { count: unfilled.length }))
       return
     }
+    // Same shape of problem for folded pastes. This composer never folds one,
+    // so a `[Pasted N lines #k]` here came from a desktop draft whose body
+    // stayed on the desktop (`pastedBlocks` is device-local). Sending it would
+    // hand the model a placeholder in place of the text the user pasted.
+    const orphanPastes = findPastePlaceholders(text)
+    if (orphanPastes.length > 0) {
+      toast.error(t("pastedBlocksMissing", { count: orphanPastes.length }))
+      return
+    }
+    const reminderIds = new Set(missing.map((entry) => entry.id))
     if (runMode !== "direct" && onFusionRun) {
       // A Cascade or Panel run reads text; attachments would be dropped on the
       // floor, so the composer says so and keeps everything where it is.
@@ -352,8 +510,11 @@ export function RemoteSessionComposer({
       try {
         await onFusionRun(text, runMode)
         history.record(text)
-        setDraft("")
-        void clearDraft(sessionId).catch(() => undefined)
+        settle({ text: sentDraft, attachments: [] })
+        setDraft((current) => (current === sentDraft ? "" : current))
+        // The message went out; a reminder of what it was meant to carry has
+        // nothing left to remind about.
+        setMissing((current) => current.filter((entry) => !reminderIds.has(entry.id)))
       } catch (error) {
         toast.error(
           tFusion("startFailed", {
@@ -392,13 +553,15 @@ export function RemoteSessionComposer({
         },
       })
       // Only now. Everything above can fail, and the composer is the only place
-      // the text and the files still exist. The draft goes with them: the Host
-      // has the message, so keeping a copy of the bytes here is only a way to
-      // send them twice.
+      // the text and the files still exist. The draft loses exactly what this
+      // send took — the Host has the message, so keeping a copy of the bytes
+      // here is only a way to send them twice — and nothing written since.
       if (text) history.record(text)
-      setDraft("")
-      setStaged([])
-      void clearDraft(sessionId).catch(() => undefined)
+      settle({ text: sentDraft, attachments: files.map(sentAttachmentOf) })
+      const sentIds = new Set(files.map((entry) => entry.id))
+      setDraft((current) => (current === sentDraft ? "" : current))
+      setStaged((current) => current.filter((entry) => !sentIds.has(entry.id)))
+      setMissing((current) => current.filter((entry) => !reminderIds.has(entry.id)))
     } catch {
       // `onSend` already told the user what went wrong; keeping the staged
       // state IS the recovery, and a second toast here would just repeat it.
@@ -406,9 +569,22 @@ export function RemoteSessionComposer({
     } finally {
       setSending(false)
     }
-  }, [draft, history, onFusionRun, onSend, runMode, sending, sessionId, staged, t, tFusion])
+  }, [
+    draft,
+    history,
+    missing,
+    onFusionRun,
+    onSend,
+    runMode,
+    sending,
+    settle,
+    staged,
+    t,
+    tFusion,
+  ])
 
   const blocked = offline || sending
+  const hasContent = draft.trim().length > 0 || staged.length > 0
 
   return (
     <div className="border-t p-2">
@@ -417,19 +593,46 @@ export function RemoteSessionComposer({
           {t("offlineHint")}
         </p>
       ) : null}
+      {missing.length > 0 ? (
+        <div className="flex flex-col gap-1 px-1 pb-2" data-testid="remote-missing-attachments">
+          <p className="text-[11px] text-muted-foreground">{t("attachmentMissingLabel")}</p>
+          <Attachments variant="inline">
+            {missing.map((entry) => (
+              <Attachment
+                key={entry.id}
+                data={asAttachmentData(entry)}
+                onRemove={sending ? undefined : () => dismissMissing(entry.id)}
+                className="border-dashed text-muted-foreground"
+                data-testid="remote-missing-attachment-chip"
+              >
+                <AttachmentInfo />
+                {sending ? null : (
+                  <AttachmentRemove
+                    label={t("attachmentMissingDismissAria", { name: entry.name })}
+                    // Same as the staged chips: no hover on a phone, so the ×
+                    // shows on touch and on focus, with a 44px hit area.
+                    className="touch-hit focus-visible:opacity-100 pointer-coarse:opacity-100"
+                    data-testid="remote-missing-attachment-dismiss"
+                  />
+                )}
+              </Attachment>
+            ))}
+          </Attachments>
+        </div>
+      ) : null}
       {staged.length > 0 ? (
         <Attachments variant="inline" className="px-1 pb-2" data-testid="remote-staged-attachments">
           {staged.map((entry) => (
             <div key={entry.id} className="flex flex-col gap-1">
               <Attachment
-                data={stagedAsAttachmentData(entry)}
+                data={asAttachmentData(entry)}
                 onRemove={sending ? undefined : () => removeStaged(entry.id)}
                 data-testid="remote-attachment-chip"
               >
                 <AttachmentInfo />
                 {sending ? null : (
                   <AttachmentRemove
-                    aria-label={t("attachmentRemoveAria")}
+                    label={t("attachmentRemoveAria")}
                     // The inline chip's × only appears on hover, which a phone
                     // has none of: shown on touch and on focus, with a 44px
                     // hit area on a 20px glyph.
@@ -450,7 +653,7 @@ export function RemoteSessionComposer({
           ))}
         </Attachments>
       ) : null}
-      <div className="flex items-center gap-2">
+      <div className="flex items-end gap-2">
         {onFusionRun ? (
           <CompanionFusionModePicker
             mode={runMode}
@@ -485,24 +688,45 @@ export function RemoteSessionComposer({
             </Button>
           </>
         ) : null}
-        <Input
+        <Textarea
+          ref={textareaRef}
+          rows={1}
           value={draft}
           disabled={sending}
+          enterKeyHint="send"
+          className="max-h-40 min-h-9 min-w-0 flex-1 resize-none py-2"
           onChange={(e) => {
             setDraft(e.target.value)
             history.noteEdit()
           }}
+          onCompositionStart={() => setComposing(true)}
+          onCompositionEnd={() => setComposing(false)}
           onKeyDown={(e) => {
+            // ↑/↓ recall only from the first/last line, so moving the caret
+            // through a multi-line message still works.
             if (handleHistoryArrowKey(e, history, setDraft)) return
-            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault()
-              if (!blocked) void submit()
-            }
+            // Enter sends; Shift+Enter is a line break; an IME's confirming
+            // Enter (WebKit reports it after compositionend) picks a candidate.
+            if (e.key !== "Enter" || e.shiftKey || isImeComposing(e)) return
+            e.preventDefault()
+            if (!blocked) void submit()
           }}
           placeholder={t("composerPlaceholder")}
           aria-label={t("composerAria")}
           data-testid="remote-composer-input"
         />
+        {/* While the turn runs, both: a follow-up still has to be sendable by
+            tap — Enter is not something every phone keyboard offers — and Stop
+            sits beside it rather than in its place. */}
+        <Button
+          size="icon"
+          disabled={blocked || !hasContent}
+          onClick={() => void submit()}
+          aria-label={t("sendAria")}
+          data-testid="remote-send"
+        >
+          <SendIcon className="h-4 w-4" />
+        </Button>
         {streaming ? (
           <Button
             size="icon"
@@ -513,24 +737,16 @@ export function RemoteSessionComposer({
           >
             <SquareIcon className="h-4 w-4" />
           </Button>
-        ) : (
-          <Button
-            size="icon"
-            disabled={blocked}
-            onClick={() => void submit()}
-            aria-label={t("sendAria")}
-            data-testid="remote-send"
-          >
-            <SendIcon className="h-4 w-4" />
-          </Button>
-        )}
+        ) : null}
       </div>
     </div>
   )
 }
 
 /** The vendored chip primitives read a `FileUIPart`; project one from the record. */
-function stagedAsAttachmentData(entry: StagedFile): FileUIPart & { id: string } {
+function asAttachmentData(
+  entry: Pick<StagedFile, "id" | "name" | "mediaType">
+): FileUIPart & { id: string } {
   return {
     id: entry.id,
     type: "file",
@@ -543,4 +759,72 @@ function stagedAsAttachmentData(entry: StagedFile): FileUIPart & { id: string } 
 function progressPercent(entry: StagedFile): number {
   if (entry.size <= 0) return 0
   return Math.min(100, Math.round((entry.uploadedBytes / entry.size) * 100))
+}
+
+function missingFromDraft(attachment: DraftAttachmentMeta): MissingAttachment {
+  return {
+    id: crypto.randomUUID(),
+    name: attachment.name,
+    mediaType: attachment.mediaType,
+    size: Number.isFinite(attachment.size) ? attachment.size : 0,
+    ...(attachment.hash ? { hash: attachment.hash } : {}),
+    ...(attachment.uploadId ? { uploadId: attachment.uploadId } : {}),
+    ...(attachment.uploadedBytes !== undefined ? { uploadedBytes: attachment.uploadedBytes } : {}),
+  }
+}
+
+/** A reminder as the stored draft keeps it: metadata, never bytes. */
+function missingToDraft(entry: MissingAttachment): DraftAttachmentMeta {
+  return {
+    name: entry.name,
+    mediaType: entry.mediaType,
+    size: entry.size,
+    ...(entry.hash ? { hash: entry.hash } : {}),
+    ...(entry.uploadId ? { uploadId: entry.uploadId } : {}),
+    ...(entry.uploadedBytes !== undefined ? { uploadedBytes: entry.uploadedBytes } : {}),
+  }
+}
+
+function sentAttachmentOf(entry: StagedFile): SentDraftAttachment {
+  return {
+    name: entry.name,
+    mediaType: entry.mediaType,
+    size: entry.size,
+    ...(entry.hash ? { hash: entry.hash } : {}),
+  }
+}
+
+/**
+ * `entries` without one entry for each sent attachment it accounts for, each
+ * match used once. The content hash is matched first — it is the only identity
+ * that cannot confuse two files — and name, type and size only where either
+ * side lacks one. Returns `entries` itself when nothing matched.
+ */
+function withoutSentFiles(
+  entries: StagedFile[],
+  sent: readonly SentDraftAttachment[]
+): StagedFile[] {
+  const remaining = [...sent]
+  const dropped = new Set<string>()
+  for (const entry of entries) {
+    if (!entry.hash) continue
+    const at = remaining.findIndex((candidate) => candidate.hash === entry.hash)
+    if (at < 0) continue
+    remaining.splice(at, 1)
+    dropped.add(entry.id)
+  }
+  for (const entry of entries) {
+    if (dropped.has(entry.id)) continue
+    const at = remaining.findIndex(
+      (candidate) =>
+        (!entry.hash || !candidate.hash) &&
+        candidate.name === entry.name &&
+        candidate.mediaType === entry.mediaType &&
+        (candidate.size === undefined || candidate.size === entry.size)
+    )
+    if (at < 0) continue
+    remaining.splice(at, 1)
+    dropped.add(entry.id)
+  }
+  return dropped.size === 0 ? entries : entries.filter((entry) => !dropped.has(entry.id))
 }
