@@ -1,6 +1,6 @@
 import { projectRemoteDocumentData } from "@/lib/chat/attachments/remote-document"
 import type { RemoteDocumentProvenanceV1 } from "@/lib/docs-providers/document-provenance"
-import { getDb } from "./schema"
+import { captureDatabaseScope, getDb, type DatabaseScopeSnapshot } from "./schema"
 import { enqueueHostStateIntentIfAvailable } from "./mobile-outbound-queue"
 import type { ChatTemplateBinding } from "@/lib/chat/template/binding"
 import type { ContextRef } from "@/lib/chat/mentions/types"
@@ -89,14 +89,27 @@ export interface DraftAttachmentMeta {
  */
 export const DRAFT_ATTACHMENT_QUOTA_BYTES = 150 * 1024 * 1024
 
+/**
+ * The draft of the welcome composer, which has no conversation yet.
+ *
+ * Device-local: there is no Host session for it to project into, so it never
+ * leaves this database. A first message sent from the welcome composer clears
+ * it, like any other draft it sends.
+ */
+export const HOME_COMPOSER_DRAFT_KEY = "composer:home"
+
+function isLocalOnlyDraft(sessionId: string): boolean {
+  return sessionId === HOME_COMPOSER_DRAFT_KEY
+}
+
 export interface ChatDraftRow {
   sessionId: string
   text: string
   updatedAt: number
   /** Metadata for attachments staged when the draft was saved. Optional so
-   * pre-existing text-only rows keep working unchanged. */
+   * text-only rows stay text-only. */
   attachments?: DraftAttachmentMeta[]
-  /** Shared-state revision. Absent on pre-v168 rows and interpreted as zero. */
+  /** Shared-state revision: local saves continue it, Host snapshots set it. */
   revision?: number
   /** Last attached client that authored the shared draft projection. */
   originClientId?: string
@@ -148,12 +161,18 @@ export interface ChatDraftRow {
    * crossed the wire.
    */
   contextSelections?: ContextSelectionRef[]
+  /**
+   * `[Pasted N lines #k]` placeholder → the body it folds
+   * (`lib/paste-collapse`).
+   *
+   * The text holds only the placeholder, so without this a restored draft
+   * came back with a reminder to paste again and a placeholder the send
+   * shipped as literal prose. DEVICE-LOCAL, like `foldedLinks`.
+   */
+  pastedBlocks?: Record<string, string>
 }
 
 export interface SetDraftOptions {
-  originClientId?: string
-  /** Authority may provide an exact revision; local writes increment instead. */
-  revision?: number
   /**
    * Template binding to store with the draft.
    *
@@ -174,45 +193,145 @@ export interface SetDraftOptions {
    * PRESERVE, pass a list to replace, pass `null` to clear.
    */
   contextSelections?: ContextSelectionRef[] | null
+  /**
+   * Folded-paste bodies to store. Three-way like `templateBinding`: omit to
+   * PRESERVE, pass a map to replace, pass `null` to clear.
+   */
+  pastedBlocks?: Record<string, string> | null
 }
 
+// ── Ordering ──────────────────────────────────────────────────────────────
+//
+// Every write of one draft — a save, a debounced save, a clear, a settle — runs
+// in the order it was CALLED, one at a time, in the database partition that was
+// active when it was called.
+//
+// A save awaits the Host enqueue before its transaction, so without a lane a
+// clear called later could commit first and the older save would then write
+// the cleared draft back (and queue it for the Host after the clear). A
+// debounced save fires 500 ms after the edit, by which time the user may have
+// switched account or runtime target: it must land in the partition the edit
+// was made in, or nowhere. Keys carry the database name for the same reason —
+// two partitions can hold a conversation with the same id.
+
+function draftKey(databaseName: string, sessionId: string): string {
+  return `${databaseName}\u0000${sessionId}`
+}
+
+const writeLanes = new Map<string, Promise<void>>()
+
+function runInLane<T>(key: string, work: () => Promise<T>): Promise<T> {
+  const previous = writeLanes.get(key) ?? Promise.resolve()
+  const run = previous.then(work)
+  const tail = run.then(
+    () => undefined,
+    () => undefined
+  )
+  writeLanes.set(key, tail)
+  void tail.then(() => {
+    if (writeLanes.get(key) === tail) writeLanes.delete(key)
+  })
+  return run
+}
+
+interface PendingSave {
+  timer: ReturnType<typeof setTimeout>
+  /** Runs the save now, in its lane. */
+  fire: () => Promise<void>
+}
+
+const pendingSaves = new Map<string, PendingSave>()
+
+/**
+ * Writes fired by {@link setDraftDebounced}, so callers (and tests) can await
+ * the flush instead of guessing how many microtasks the write takes.
+ */
+const debouncedWrites = new Set<Promise<void>>()
+
+function trackDebouncedWrite(write: Promise<void>): void {
+  debouncedWrites.add(write)
+  void write.finally(() => debouncedWrites.delete(write))
+}
+
+/** Drop a debounced save that has not fired: a later direct write supersedes it. */
+function cancelPendingSave(key: string): void {
+  const pending = pendingSaves.get(key)
+  if (!pending) return
+  clearTimeout(pending.timer)
+  pendingSaves.delete(key)
+}
+
+/** Fire a debounced save that has not fired yet, so a read sees it. */
+function firePendingSave(key: string): void {
+  const pending = pendingSaves.get(key)
+  if (!pending) return
+  clearTimeout(pending.timer)
+  pendingSaves.delete(key)
+  trackDebouncedWrite(pending.fire())
+}
+
+/**
+ * The stored draft, after every write of it called before this read.
+ *
+ * A debounced save still waiting for its timer is fired first. Reading around
+ * it handed the composer the older stored text, and the composer's next save
+ * then replaced the pending newer one with it (A → B → A inside 500 ms).
+ */
 export async function getDraft(sessionId: string): Promise<ChatDraftRow | null> {
+  const scope = captureDatabaseScope()
+  const key = draftKey(scope.databaseName, sessionId)
+  firePendingSave(key)
+  await (writeLanes.get(key) ?? Promise.resolve())
+  scope.assertActive()
   const row = await getDb().chatDrafts.get(sessionId)
   return row ? projectRemoteDocumentData(row, true) : null
 }
 
-export async function setDraft(
+export function setDraft(
   sessionId: string,
   text: string,
   attachments: DraftAttachmentMeta[] = [],
   options: SetDraftOptions = {}
 ): Promise<void> {
-  let hostStateRow: Awaited<ReturnType<typeof enqueueHostStateIntentIfAvailable>> = null
-  if (options.revision === undefined) {
-    hostStateRow = await enqueueHostStateIntentIfAvailable({
-      sessionId,
-      action: {
-        kind: "draft.replace",
-        text,
-        attachments: attachments.map(({ name, mediaType, size }) => ({ name, mediaType, size })),
-      },
-    })
-  }
+  const scope = captureDatabaseScope()
+  const key = draftKey(scope.databaseName, sessionId)
+  // Called after the edit a pending debounced save captured, so it wins.
+  cancelPendingSave(key)
+  return runInLane(key, () => writeDraft(scope, sessionId, text, attachments, options))
+}
+
+async function writeDraft(
+  scope: DatabaseScopeSnapshot,
+  sessionId: string,
+  text: string,
+  attachments: DraftAttachmentMeta[],
+  options: SetDraftOptions
+): Promise<void> {
+  // The partition this draft was edited in is gone (account or target
+  // switch, lock): the active one is somebody else's, never a fallback.
+  if (!scope.isActive()) return
+  const hostStateRow = isLocalOnlyDraft(sessionId)
+    ? null
+    : await enqueueHostStateIntentIfAvailable({
+        sessionId,
+        action: {
+          kind: "draft.replace",
+          text,
+          // The content hash rides the wire so a projection can tell two
+          // same-named, same-sized files apart (`host-state-service`).
+          attachments: attachments.map(({ name, mediaType, size, hash }) => ({
+            name,
+            mediaType,
+            size,
+            ...(hash ? { hash } : {}),
+          })),
+        },
+      })
+  if (!scope.isActive()) return
   const db = getDb()
-  // Cancelling a pending debounced save used to ride the early `clearDraftLocal`
-  // call on the empty path. The row delete itself now happens inside the
-  // transaction below (where the preserved-selections read lives), but the
-  // timer is a module map — safe to cancel here, before any async work.
-  if (text.length === 0 && attachments.length === 0) {
-    const pending = debounceTimers.get(sessionId)
-    if (pending) {
-      clearTimeout(pending)
-      debounceTimers.delete(sessionId)
-    }
-  }
-  // Local and authority writes share one `revision` field, so a local write has
-  // to continue the row's own sequence — deriving it from a wall clock (or from
-  // a module-global that never observes the authority's writes) lets a local
+  // Local saves and Host snapshots share one `revision` field, so a local write
+  // continues the row's own sequence — deriving it from a wall clock (or from
+  // a module-global that never observes the Host's writes) lets a local
   // edit land *below* what the Host already published, which regresses the
   // channel and makes the next broadcast reuse a revision. The transaction
   // serializes revision allocation across tabs and orders saves with deletes.
@@ -235,6 +354,8 @@ export async function setDraft(
       options.contextSelections === undefined
         ? previous?.contextSelections
         : (options.contextSelections ?? undefined)
+    const pastedBlocks =
+      options.pastedBlocks === undefined ? previous?.pastedBlocks : options.pastedBlocks
     // A draft is empty only when the text, the attachment list AND the staged
     // context chips are all empty — a staged image or a `@chat:` pick with
     // no typed words is still worth restoring. Resolved inside the
@@ -244,7 +365,7 @@ export async function setDraft(
       await db.chatDrafts.delete(sessionId)
       return false
     }
-    const revision = options.revision ?? (previous?.revision ?? 0) + 1
+    const revision = (previous?.revision ?? 0) + 1
     await db.chatDrafts.put({
       sessionId,
       text,
@@ -253,9 +374,8 @@ export async function setDraft(
       ...(templateBinding ? { templateBinding } : {}),
       ...(foldedLinks && Object.keys(foldedLinks).length > 0 ? { foldedLinks } : {}),
       ...(contextSelections && contextSelections.length > 0 ? { contextSelections } : {}),
-      ...(options.originClientId || hostStateRow?.clientId
-        ? { originClientId: options.originClientId ?? hostStateRow?.clientId }
-        : {}),
+      ...(pastedBlocks && Object.keys(pastedBlocks).length > 0 ? { pastedBlocks } : {}),
+      ...(hostStateRow?.clientId ? { originClientId: hostStateRow.clientId } : {}),
       // The content hash rides along so a draft restored after a restart can
       // rejoin its upload instead of re-hashing and re-sending the file.
       attachmentRefs: attachments.map(({ name, mediaType, size, hash }) => ({
@@ -275,32 +395,134 @@ export async function setDraft(
   })
 }
 
-const debounceTimers = new Map<string, ReturnType<typeof setTimeout>>()
-
-export async function clearDraft(
+export function clearDraft(
   sessionId: string,
   options: { hostAlreadyCleared?: boolean } = {}
 ): Promise<void> {
-  if (!options.hostAlreadyCleared) {
-    await enqueueHostStateIntentIfAvailable({
-      sessionId,
-      action: { kind: "draft.replace", text: "", attachments: [] },
-    })
-  }
-  await clearDraftLocal(sessionId)
+  const scope = captureDatabaseScope()
+  const key = draftKey(scope.databaseName, sessionId)
+  // A debounced save captured an edit made before this clear; firing later it
+  // would re-create the row right after the delete (e.g. on clear-after-send),
+  // and the sent text would reappear the next time the session is opened.
+  cancelPendingSave(key)
+  return runInLane(key, async () => {
+    if (!scope.isActive()) return
+    if (!options.hostAlreadyCleared && !isLocalOnlyDraft(sessionId)) {
+      await enqueueHostStateIntentIfAvailable({
+        sessionId,
+        action: { kind: "draft.replace", text: "", attachments: [] },
+      })
+      if (!scope.isActive()) return
+    }
+    await getDb().chatDrafts.delete(sessionId)
+  })
 }
 
-async function clearDraftLocal(sessionId: string): Promise<void> {
-  // Cancel any pending debounced save first, otherwise an in-flight write
-  // re-creates the row right after we delete it (e.g. on optimistic
-  // clear-after-send), leaving stale text that reappears next time the
-  // session is opened.
-  const pending = debounceTimers.get(sessionId)
-  if (pending) {
-    clearTimeout(pending)
-    debounceTimers.delete(sessionId)
+/** An attachment a send took, as the draft row describes it. */
+export interface SentDraftAttachment {
+  name: string
+  mediaType: string
+  /** Compared when both sides know it. */
+  size?: number
+  /** Compared when both sides know it. */
+  hash?: string
+}
+
+export interface SentDraftContent {
+  /** The text the send took; settled only when the row still holds exactly it. */
+  text: string
+  attachments: readonly SentDraftAttachment[]
+}
+
+function sameAttachment(stored: DraftAttachmentMeta, sent: SentDraftAttachment): boolean {
+  if (stored.name !== sent.name || stored.mediaType !== sent.mediaType) return false
+  if (stored.hash && sent.hash) return stored.hash === sent.hash
+  if (sent.size !== undefined && Number.isFinite(stored.size) && stored.size > 0) {
+    return stored.size === sent.size
   }
-  await getDb().chatDrafts.delete(sessionId)
+  return true
+}
+
+/** The attachments of `stored` none of `sent` accounts for, each match used once. */
+function withoutSent(
+  stored: readonly DraftAttachmentMeta[],
+  sent: readonly SentDraftAttachment[]
+): DraftAttachmentMeta[] {
+  const remaining = [...sent]
+  return stored.filter((attachment) => {
+    const at = remaining.findIndex((candidate) => sameAttachment(attachment, candidate))
+    if (at < 0) return true
+    remaining.splice(at, 1)
+    return false
+  })
+}
+
+export interface DraftSettledEvent {
+  databaseName: string
+  sessionId: string
+  sent: SentDraftContent
+}
+
+const settledListeners = new Set<(event: DraftSettledEvent) => void>()
+
+/**
+ * Hear about sends that settled a draft. A composer mounted again while an
+ * older instance's send was in flight restored the outgoing text; it drops
+ * exactly what was sent when this fires, and keeps everything typed since.
+ */
+export function onDraftSettled(listener: (event: DraftSettledEvent) => void): () => void {
+  settledListeners.add(listener)
+  return () => {
+    settledListeners.delete(listener)
+  }
+}
+
+/**
+ * Remove from the stored draft what a confirmed send took, and nothing else.
+ *
+ * A send can finish after its composer moved on: the user went to another
+ * conversation, or left and reopened this one and wrote a new draft. Clearing
+ * the whole row then deleted that newer draft, and leaving the row alone
+ * brought the sent files back the next time the conversation was opened. The
+ * text is cleared only while the row still holds exactly the sent text; the
+ * sent attachments are taken out one for one; whatever is left stays.
+ */
+export function settleSentDraft(
+  sessionId: string,
+  sent: SentDraftContent,
+  options: { hostAlreadyCleared?: boolean } = {}
+): Promise<void> {
+  const scope = captureDatabaseScope()
+  const key = draftKey(scope.databaseName, sessionId)
+  // A pending save holds edits made after the send was taken; it lands first
+  // so the comparison below sees them.
+  firePendingSave(key)
+  return runInLane(key, async () => {
+    if (!scope.isActive()) return
+    const row = await getDb().chatDrafts.get(sessionId)
+    if (row) {
+      const text = row.text === sent.text ? "" : row.text
+      const attachments = withoutSent(row.attachments ?? [], sent.attachments)
+      const unchanged = text === row.text && attachments.length === (row.attachments?.length ?? 0)
+      if (!unchanged) {
+        if (text.length === 0 && attachments.length === 0 && !row.contextSelections?.length) {
+          if (!options.hostAlreadyCleared && !isLocalOnlyDraft(sessionId)) {
+            await enqueueHostStateIntentIfAvailable({
+              sessionId,
+              action: { kind: "draft.replace", text: "", attachments: [] },
+            })
+            if (!scope.isActive()) return
+          }
+          await getDb().chatDrafts.delete(sessionId)
+        } else {
+          await writeDraft(scope, sessionId, text, attachments, {})
+        }
+      }
+    }
+    if (!scope.isActive()) return
+    const event: DraftSettledEvent = { databaseName: scope.databaseName, sessionId, sent }
+    for (const listener of settledListeners) listener(event)
+  })
 }
 
 /**
@@ -388,28 +610,45 @@ export async function enforceDraftAttachmentQuota(keepSessionId?: string): Promi
   })
 }
 
-/**
- * Writes fired by {@link setDraftDebounced}, so callers (and tests) can await
- * the flush instead of guessing how many microtasks the write takes.
- */
-const debouncedWrites = new Set<Promise<void>>()
+export interface DebouncedDraftOptions extends SetDraftOptions {
+  /**
+   * Told when this save fails to reach storage. Not called for a save dropped
+   * because its database partition is no longer active: that one was never
+   * owed to the partition the user is in now.
+   */
+  onError?: (error: unknown) => void
+}
 
+/**
+ * Save after `delayMs`, replacing any save of the same draft still waiting.
+ *
+ * Pinned to the database partition active NOW: a save that fires after an
+ * account or runtime-target switch is dropped instead of landing in the
+ * partition that happens to be active then.
+ */
 export function setDraftDebounced(
   sessionId: string,
   text: string,
   attachments: DraftAttachmentMeta[] = [],
   delayMs = 500,
-  options: SetDraftOptions = {}
+  options: DebouncedDraftOptions = {}
 ): void {
-  const existing = debounceTimers.get(sessionId)
-  if (existing) clearTimeout(existing)
+  const scope = captureDatabaseScope()
+  const key = draftKey(scope.databaseName, sessionId)
+  cancelPendingSave(key)
+  const { onError, ...saveOptions } = options
+  const fire = () =>
+    runInLane(key, () => writeDraft(scope, sessionId, text, attachments, saveOptions)).catch(
+      (error: unknown) => {
+        if (scope.isActive()) onError?.(error)
+      }
+    )
   const timer = setTimeout(() => {
-    debounceTimers.delete(sessionId)
-    const write = setDraft(sessionId, text, attachments, options).catch(() => undefined)
-    debouncedWrites.add(write)
-    void write.finally(() => debouncedWrites.delete(write))
+    if (pendingSaves.get(key)?.timer !== timer) return
+    pendingSaves.delete(key)
+    trackDebouncedWrite(fire())
   }, delayMs)
-  debounceTimers.set(sessionId, timer)
+  pendingSaves.set(key, { timer, fire })
 }
 
 /** Resolves once every already-fired debounced write has hit Dexie. */

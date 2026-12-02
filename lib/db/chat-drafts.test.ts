@@ -1,7 +1,19 @@
 /** @jest-environment jsdom */
 import "fake-indexeddb/auto"
 import Dexie from "dexie"
-import { __resetDbForTesting, getDb, whenSeeded } from "./schema"
+import {
+  __resetDbForTesting,
+  activateAccountDatabase,
+  activeDatabaseName,
+  clearAccountDatabaseSelection,
+  getDb,
+  whenSeeded,
+} from "./schema"
+import {
+  AccountContentCipher,
+  activateAccountContentCipher,
+  lockAccountContentCipher,
+} from "@/lib/accounts/content-cipher"
 import {
   clearActiveRuntimeTargetContext,
   setActiveRuntimeTargetContext,
@@ -20,8 +32,11 @@ import {
   enforceDraftAttachmentQuota,
   flushDebouncedDraftWrites,
   getDraft,
+  HOME_COMPOSER_DRAFT_KEY,
+  onDraftSettled,
   setDraft,
   setDraftDebounced,
+  settleSentDraft,
 } from "./chat-drafts"
 
 beforeEach(async () => {
@@ -135,13 +150,10 @@ describe("chat-drafts", () => {
     ])
     const first = await getDraft("ses_a")
     await new Promise((resolve) => setTimeout(resolve, 1))
-    await setDraft("ses_a", "second", [], { originClientId: "desktop-client" })
+    await setDraft("ses_a", "second", [])
 
     const second = await getDraft("ses_a")
-    expect(second).toMatchObject({
-      originClientId: "desktop-client",
-      attachmentRefs: [],
-    })
+    expect(second).toMatchObject({ attachmentRefs: [] })
     expect(second!.revision).toBe(first!.revision! + 1)
   })
 
@@ -225,10 +237,14 @@ describe("chat-drafts", () => {
     expect(await getDraft(sessionId)).toBeNull()
   })
 
-  it("continues the row's revision instead of regressing below an authority write", async () => {
-    // The HostState authority advances the shared draft revision out of band.
-    await setDraft("ses_a", "from mobile", [], { revision: 41, originClientId: "mobile-a" })
-    expect((await getDraft("ses_a"))?.revision).toBe(41)
+  it("continues the row's revision instead of regressing below a Host snapshot", async () => {
+    // A Host snapshot projection advances the shared draft revision out of band.
+    await getDb().chatDrafts.put({
+      sessionId: "ses_a",
+      text: "from mobile",
+      updatedAt: 1,
+      revision: 41,
+    })
 
     // A purely local composer save must continue that sequence, never restart
     // from a clock reading that lands underneath it.
@@ -332,10 +348,12 @@ describe("chat-drafts", () => {
     jest.useFakeTimers()
     try {
       setDraftDebounced("ses_a", "typing", [], 500)
-      expect(await getDraft("ses_a")).toBeNull()
+      // Read the table, not `getDraft`: a read through the module fires a
+      // pending save so it never sees a draft older than the last edit.
+      expect(await getDb().chatDrafts.get("ses_a")).toBeUndefined()
       jest.advanceTimersByTime(499)
       await Promise.resolve()
-      expect(await getDraft("ses_a")).toBeNull()
+      expect(await getDb().chatDrafts.get("ses_a")).toBeUndefined()
       jest.advanceTimersByTime(1)
       jest.useRealTimers()
       await flushDebouncedDraftWrites()
@@ -847,4 +865,151 @@ it("restores draft provenance through its parser without a schema change", async
   expect(JSON.stringify((await getDraft("provenance-draft"))?.attachments)).not.toMatch(
     /private-account|authorizationEpoch|accountBinding/
   )
+})
+
+describe("draft folded pastes", () => {
+  const pasted = { "[Pasted 5 lines #0]": "a\nb\nc\nd\ne" }
+
+  it("stores the placeholder → body map alongside the text (F01)", async () => {
+    await setDraft("s-paste", "see [Pasted 5 lines #0]", [], { pastedBlocks: pasted })
+
+    await expect(getDraft("s-paste")).resolves.toMatchObject({ pastedBlocks: pasted })
+  })
+
+  it("preserves the map on a save that does not mention it, clears it on an empty one", async () => {
+    await setDraft("s-paste", "see [Pasted 5 lines #0]", [], { pastedBlocks: pasted })
+    await setDraft("s-paste", "see [Pasted 5 lines #0] now", [])
+    await expect(getDraft("s-paste")).resolves.toMatchObject({ pastedBlocks: pasted })
+
+    await setDraft("s-paste", "no paste", [], { pastedBlocks: {} })
+    expect((await getDraft("s-paste"))?.pastedBlocks).toBeUndefined()
+  })
+})
+
+describe("draft write ordering", () => {
+  it("a read fires a debounced save that has not fired yet (F16)", async () => {
+    await setDraft("ses_a", "stored")
+    setDraftDebounced("ses_a", "typed just now", [], 60_000)
+
+    expect((await getDraft("ses_a"))?.text).toBe("typed just now")
+  })
+
+  it("a direct write supersedes an older debounced save", async () => {
+    jest.useFakeTimers()
+    try {
+      setDraftDebounced("ses_a", "older edit", [], 500)
+      const direct = setDraft("ses_a", "newer direct write")
+      jest.advanceTimersByTime(500)
+      jest.useRealTimers()
+      await direct
+      await flushDebouncedDraftWrites()
+      expect((await getDraft("ses_a"))?.text).toBe("newer direct write")
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it("reports a debounced save that fails to reach storage (F11)", async () => {
+    const onError = jest.fn()
+    const fail = () => {
+      throw new Error("disk full")
+    }
+    getDb().chatDrafts.hook("creating", fail)
+    try {
+      setDraftDebounced("ses_err", "unsaved", [], 0, { onError })
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      await flushDebouncedDraftWrites()
+    } finally {
+      getDb().chatDrafts.hook("creating").unsubscribe(fail)
+    }
+    expect(onError).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("welcome composer draft", () => {
+  it("is stored locally and never queued for a Host (F11)", async () => {
+    const accountId = "acct-home"
+    const targetId = "desktop-home"
+    setActiveRuntimeTargetContext(accountId, targetId)
+    setRuntimeSnapshot({
+      target: { id: targetId, kind: "companion", platform: "web", hostKind: "desktop" },
+      vaultState: "unlocked",
+      connectionState: "offline",
+      host: { compatible: true, operations: ["host_state_submit"], grants: [] },
+    })
+
+    await setDraft(HOME_COMPOSER_DRAFT_KEY, "first question")
+    expect((await getDraft(HOME_COMPOSER_DRAFT_KEY))?.text).toBe("first question")
+    await clearDraft(HOME_COMPOSER_DRAFT_KEY)
+
+    expect(await getDraft(HOME_COMPOSER_DRAFT_KEY)).toBeNull()
+    expect(await getDb().mobileOutboundQueue.count()).toBe(0)
+  })
+})
+
+describe("settleSentDraft", () => {
+  const png = { name: "a.png", mediaType: "image/png", size: 3 }
+
+  it("removes exactly what a send took and keeps a newer draft (F19)", async () => {
+    await setDraft("ses_s", "written after reopening", [png])
+    await settleSentDraft("ses_s", { text: "the sent message", attachments: [png] })
+
+    const row = await getDraft("ses_s")
+    expect(row?.text).toBe("written after reopening")
+    expect(row?.attachments).toBeUndefined()
+  })
+
+  it("deletes the row once nothing but the sent content was in it", async () => {
+    await setDraft("ses_s", "the sent message", [png])
+    await settleSentDraft("ses_s", { text: "the sent message", attachments: [png] })
+
+    expect(await getDraft("ses_s")).toBeNull()
+  })
+
+  it("takes out one stored attachment per sent one, matching by hash when both know it", async () => {
+    const first = { ...png, hash: "h1" }
+    const second = { ...png, hash: "h2" }
+    await setDraft("ses_s", "", [first, second])
+    await settleSentDraft("ses_s", { text: "", attachments: [second] })
+
+    expect((await getDraft("ses_s"))?.attachments).toEqual([
+      expect.objectContaining({ hash: "h1" }),
+    ])
+  })
+
+  it("tells listeners what was settled", async () => {
+    const heard = jest.fn()
+    const stop = onDraftSettled(heard)
+    try {
+      await settleSentDraft("ses_s", { text: "sent", attachments: [] })
+    } finally {
+      stop()
+    }
+    expect(heard).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: "ses_s", sent: { text: "sent", attachments: [] } })
+    )
+  })
+})
+
+describe("database partitions", () => {
+  it("drops a debounced save whose partition is no longer active (F15)", async () => {
+    await setDraft("shared-id", "legacy draft")
+    setDraftDebounced("shared-id", "edited in the legacy partition", [], 30)
+    activateAccountDatabase("acct-drafts", "target-b")
+    activateAccountContentCipher(
+      await AccountContentCipher.createForTesting("acct-drafts", activeDatabaseName())
+    )
+    const accountDb = getDb()
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 60))
+      await flushDebouncedDraftWrites()
+      expect(await accountDb.chatDrafts.get("shared-id")).toBeUndefined()
+    } finally {
+      lockAccountContentCipher()
+      await accountDb.delete()
+      clearAccountDatabaseSelection()
+    }
+    // Nor did it land late in the partition it came from.
+    expect((await getDraft("shared-id"))?.text).toBe("legacy draft")
+  })
 })
