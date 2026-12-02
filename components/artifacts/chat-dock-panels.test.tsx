@@ -30,9 +30,9 @@ jest.mock("./dock-document/document-panel", () => ({
 const navigatePanel = jest.fn()
 const smartReveal = jest.fn(() => true)
 const closePanelTab = jest.fn()
+const activateSplit = jest.fn(() => true)
 const setDockCollapsed = jest.fn()
 const openBrowser = jest.fn()
-let mockBrowserReveal: ((probe?: boolean) => boolean) | undefined
 let jumpToMessage: ((id: string, a?: unknown, b?: unknown) => boolean) | null = null
 const toastError = jest.fn()
 
@@ -78,6 +78,7 @@ jest.mock("@/stores/context-workbench/context-workbench-store", () => ({
         navigatePanel,
         smartReveal,
         closePanelTab,
+        activateSplit,
         layouts: workbenchLayouts,
         availablePanelIds: {},
       }),
@@ -107,11 +108,8 @@ jest.mock("./dock-new-tab-page", () => ({
   ),
 }))
 
-let browserRequestUrl: string | null = null
-let browserRequestId = 0
 jest.mock("@/stores/artifact/artifact-dock-layout-store", () => {
-  const store = (selector: (state: unknown) => unknown) =>
-    selector({ browserRequestUrl, browserRequestId })
+  const store = (selector: (state: unknown) => unknown) => selector({})
   store.getState = () => ({ setDockCollapsed, openBrowser })
   return { useArtifactDockLayoutStore: store }
 })
@@ -235,7 +233,6 @@ jest.mock("@/components/browser/browser-preview-pane", () => ({
       onNavigated?: (url: string) => void
     }
   }) => {
-    mockBrowserReveal = onRequestReveal
     return (
       <div
         data-testid="browser"
@@ -462,8 +459,6 @@ function panelById(panels: ContextPanelDefinition[], id: string): ContextPanelDe
 beforeEach(() => {
   jest.clearAllMocks()
   jumpToMessage = null
-  browserRequestUrl = null
-  browserRequestId = 0
 })
 
 describe("useArtifactSurfacePanels", () => {
@@ -616,65 +611,13 @@ describe("useArtifactSurfacePanels", () => {
 
   it("scopes the browser and the artifact list to the conversation, if there is one", () => {
     const panels = collect(useArtifactSurfacePanels, artifactInput({ activeSessionId: null }))
-    renderPanel(panelById(panels, "browser"), ARTIFACT_RESOURCE)
-    expect(screen.getByTestId("browser")).toHaveAttribute("data-session", "none")
+    // The browser shows a conversation's page tabs; with no conversation there
+    // are none to show.
+    expect(
+      renderPanel(panelById(panels, "browser"), ARTIFACT_RESOURCE).container
+    ).toBeEmptyDOMElement()
     renderPanel(panelById(panels, "artifacts"), ARTIFACT_RESOURCE)
     expect(screen.getByTestId("artifact-list")).toHaveAttribute("data-session", "none")
-  })
-})
-
-describe("opening a link beside the conversation", () => {
-  /** Mount the hook for real and keep its browser panel on screen. */
-  function mountBrowserPanel() {
-    function Harness() {
-      const panels = useSessionSurfacePanels(sessionInput())
-      const Renderer = panelById(panels, "browser").renderer as ComponentType<{
-        workbenchInstanceId: string
-        resource: ContextResource
-        active: boolean
-      }>
-      return <Renderer workbenchInstanceId="wb" resource={SESSION_RESOURCE} active />
-    }
-    return render(<Harness />)
-  }
-
-  it("F8 browser reveal probe leaves dock and workbench unchanged", () => {
-    mountBrowserPanel()
-    expect(mockBrowserReveal?.(true)).toBe(true)
-    expect(smartReveal).not.toHaveBeenCalled()
-    expect(setDockCollapsed).not.toHaveBeenCalled()
-  })
-
-  it("uncollapses the dock when a hidden pane asks to be revealed", () => {
-    mountBrowserPanel()
-    fireEvent.click(screen.getByTestId("browser"))
-    expect(smartReveal).toHaveBeenCalledWith(expect.any(String), "browser", "wide")
-    expect(setDockCollapsed).toHaveBeenCalledWith(false)
-  })
-
-  it("leaves a pinned workbench pinned, so the caller falls back to the OS browser", () => {
-    smartReveal.mockReturnValueOnce(false)
-    mountBrowserPanel()
-    fireEvent.click(screen.getByTestId("browser"))
-    expect(setDockCollapsed).not.toHaveBeenCalled()
-  })
-
-  it("hands the pane the address the dock host recorded", () => {
-    // The host (`artifact-workspace-dock`) answers for a dock that is collapsed
-    // or has never shown this panel, and parks the address on the store. The
-    // catalogue's only job is to pass it down to the pane it mounts.
-    browserRequestUrl = "https://x.dev/first"
-    mountBrowserPanel()
-    expect(screen.getByTestId("browser")).toHaveAttribute("data-requested", "https://x.dev/first")
-  })
-
-  it("passes the request token down alongside the address", () => {
-    // The address alone cannot tell a repeat click apart from a re-render, so
-    // the pane needs the store's token to know the link was clicked again.
-    browserRequestUrl = "https://x.dev/first"
-    browserRequestId = 7
-    mountBrowserPanel()
-    expect(screen.getByTestId("browser")).toHaveAttribute("data-request-id", "7")
   })
 })
 
@@ -1194,8 +1137,9 @@ describe("useSessionSurfacePanels", () => {
 
   it("scopes the browser and the artifact list to the conversation, if there is one", () => {
     const panels = collect(useSessionSurfacePanels, sessionInput({ activeSessionId: null }))
-    renderPanel(panelById(panels, "browser"), SESSION_RESOURCE)
-    expect(screen.getByTestId("browser")).toHaveAttribute("data-session", "none")
+    expect(
+      renderPanel(panelById(panels, "browser"), SESSION_RESOURCE).container
+    ).toBeEmptyDOMElement()
     renderPanel(panelById(panels, "artifacts"), SESSION_RESOURCE)
     expect(screen.getByTestId("artifact-list")).toHaveAttribute("data-session", "none")
   })
@@ -1368,4 +1312,98 @@ it("registers best-of-N as a retained session comparison panel", () => {
   const Renderer = panel.renderer
   render(<Renderer workbenchInstanceId="wb" resource={SESSION_RESOURCE} active />)
   expect(screen.getByTestId("best-of-n-comparison")).toHaveAttribute("data-session", "s1")
+})
+
+describe("the browser in the second pane (F2)", () => {
+  const scopeKey = "scope::session:s1"
+
+  function renderBrowser(active: boolean) {
+    const panel = panelById(
+      collect(useSessionSurfacePanels, sessionInput({ newTab: true })),
+      "browser"
+    )
+    const Renderer = panel.renderer as ComponentType<{
+      workbenchInstanceId: string
+      resource: ContextResource
+      active: boolean
+    }>
+    return render(<Renderer workbenchInstanceId="wb" resource={SESSION_RESOURCE} active={active} />)
+  }
+
+  beforeEach(() => {
+    workbenchLayouts = { [scopeKey]: { activePanelId: "metadata", splitPanelId: "browser" } }
+    useDockTabsStore.setState({ bySession: {} })
+  })
+  afterEach(() => {
+    workbenchLayouts = {}
+  })
+
+  it("starts with the New Tab page in the pane instead of a blank one", () => {
+    renderBrowser(true)
+
+    expect(screen.getByRole("button", { name: "open page" })).toBeInTheDocument()
+    // The first pane is left alone: nothing navigated, no tab invented.
+    expect(navigatePanel).not.toHaveBeenCalled()
+    expect(useDockTabsStore.getState().bySession.s1).toBeUndefined()
+  })
+
+  it("opens an address in this pane without moving the first one", () => {
+    renderBrowser(true)
+    fireEvent.click(screen.getByRole("button", { name: "open page" }))
+
+    const entry = useDockTabsStore.getState().bySession.s1
+    expect(entry.pages).toEqual([
+      { id: entry.activePageTabId, url: "https://a.test/", title: "", engine: "auto" },
+    ])
+    expect(navigatePanel).not.toHaveBeenCalled()
+    expect(screen.getByTestId("browser")).toHaveAttribute("data-initial", "https://a.test/")
+  })
+
+  it("puts a chosen tool in this pane", () => {
+    renderBrowser(true)
+    fireEvent.click(screen.getByRole("button", { name: "open workspace" }))
+
+    expect(activateSplit).toHaveBeenCalledWith(scopeKey, "workspace")
+    expect(navigatePanel).not.toHaveBeenCalled()
+  })
+
+  it("shows the conversation's last page when none is in front", () => {
+    act(() => {
+      useDockTabsStore
+        .getState()
+        .addPageTab("s1", { id: "pt-1", url: "https://b.test/", title: "", engine: "auto" })
+      useDockTabsStore.getState().setActivePageTab("s1", null)
+    })
+    renderBrowser(true)
+
+    expect(useDockTabsStore.getState().bySession.s1.activePageTabId).toBe("pt-1")
+    expect(navigatePanel).not.toHaveBeenCalled()
+  })
+
+  it("does nothing while the pane is not on screen", () => {
+    renderBrowser(false)
+    expect(screen.queryByRole("button", { name: "open page" })).not.toBeInTheDocument()
+  })
+})
+
+describe("the browser below the desktop breakpoint (A14)", () => {
+  beforeEach(() => useDockTabsStore.setState({ bySession: {} }))
+
+  it.each([
+    [
+      "session",
+      () => collect(useSessionSurfacePanels, sessionInput({ newTab: false })),
+      SESSION_RESOURCE,
+    ],
+    ["artifact", () => collect(useArtifactSurfacePanels, artifactInput()), ARTIFACT_RESOURCE],
+  ] as const)("shows the task's page tab on the %s surface", (_surface, panels, resource) => {
+    act(() =>
+      useDockTabsStore
+        .getState()
+        .addPageTab("s1", { id: "pt-1", url: "https://kept.test/", title: "", engine: "auto" })
+    )
+    renderPanel(panelById(panels(), "browser"), resource)
+    expect(screen.getByTestId("browser")).toHaveAttribute("data-tab", "pt-1")
+    expect(screen.getByTestId("browser")).toHaveAttribute("data-initial", "https://kept.test/")
+  })
 })

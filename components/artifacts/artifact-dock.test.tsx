@@ -777,6 +777,43 @@ describe("ArtifactDock — converged workbench shell", () => {
     })
   })
 
+  // A14: below the desktop breakpoint there is no strip of page tabs, but the
+  // Sheet's browser still shows the conversation's page in front — bound to
+  // its tab as on desktop — so a task picks up where it was at either width.
+  describe("the Sheet's browser shows the conversation's page tabs", () => {
+    it("on the session surface", () => {
+      seedPageTab("https://kept.test/")
+      render(
+        <SessionContextWorkbench
+          mobile={{ open: true, onOpenChange: jest.fn(), panelMode: "mobile" }}
+        />
+      )
+      act(() => {
+        revealActiveWorkbenchPanel("browser")
+      })
+      const pane = screen.getByTestId("browser-preview")
+      expect(pane).toHaveAttribute("data-url", "https://kept.test/")
+      expect(pane).toHaveAttribute("data-owner", "chat:sess-1")
+    })
+
+    it("on the artifact surface", () => {
+      seedPageTab("https://kept.test/")
+      activateArtifact()
+      render(
+        <ArtifactContextWorkbench
+          artifactId="artifact-1"
+          mobile={{ open: true, onOpenChange: jest.fn(), panelMode: "mobile" }}
+        />
+      )
+      act(() => {
+        revealActiveWorkbenchPanel("browser")
+      })
+      const pane = screen.getByTestId("browser-preview")
+      expect(pane).toHaveAttribute("data-url", "https://kept.test/")
+      expect(pane).toHaveAttribute("data-owner", "chat:sess-1")
+    })
+  })
+
   // The session surface carried three panels while the artifact and project
   // surfaces carried eight, leaving the `inspect` and `comments` rail slots
   // empty on the view users see most — every conversation that has not opened

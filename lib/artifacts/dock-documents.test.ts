@@ -176,6 +176,23 @@ it("releases a background chat's document pages when its run settles", () => {
   expect(closeDocumentViewerPage).toHaveBeenCalledWith(id)
 })
 
+it("tells the caller whether a close is done now or waits for the page (A04)", async () => {
+  const id = openDockDocument({ sessionId: "s1", target, entry: "link", view: "snapshot" })!
+  expect(closeDockDocument("s1", "missing")).toBe(true)
+  jest.mocked(hasDocumentViewerPage).mockReturnValue(true)
+  jest.mocked(closeDocumentViewerPage).mockResolvedValueOnce(false)
+  await expect(closeDockDocument("s1", id)).resolves.toBe(false)
+  jest.mocked(closeDocumentViewerPage).mockRejectedValueOnce(new Error("rpc down"))
+  await expect(closeDockDocument("s1", id)).resolves.toBe(false)
+  expect(useDockDocumentsStore.getState().bySession.s1.documents).toHaveLength(1)
+  jest.mocked(closeDocumentViewerPage).mockResolvedValueOnce(true)
+  await expect(closeDockDocument("s1", id)).resolves.toBe(true)
+  expect(useDockDocumentsStore.getState().bySession.s1.documents).toHaveLength(0)
+  jest.mocked(hasDocumentViewerPage).mockReturnValue(false)
+  const plain = openDockDocument({ sessionId: "s1", target, entry: "link", view: "snapshot" })!
+  expect(closeDockDocument("s1", plain)).toBe(true)
+})
+
 it("keeps a closing tab until beforeunload resolves and retains it on cancel", async () => {
   const id = openDockDocument({ sessionId: "s1", target, entry: "link", view: "snapshot" })!
   jest.mocked(hasDocumentViewerPage).mockReturnValue(true)

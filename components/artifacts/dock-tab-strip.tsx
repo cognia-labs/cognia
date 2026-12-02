@@ -36,6 +36,8 @@ import {
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import {
+  ArrowLeftIcon,
+  ArrowRightIcon,
   ChevronDownIcon,
   CornerUpLeftIcon,
   ExternalLinkIcon,
@@ -45,16 +47,20 @@ import {
   MessageSquarePlusIcon,
   PanelRightIcon,
   PlusIcon,
+  RotateCcwIcon,
   XIcon,
 } from "lucide-react"
 
 import { SourceFavicon } from "@/components/chat/message-parts/mcp-renderers/common"
+import { useOptionalContextWorkbench } from "@/components/context-workbench/context-workbench"
 import { MotionSelectionIndicator } from "@/components/chat/motion/motion-reveal"
 import { Button } from "@/components/ui/button"
 import {
   ContextMenu,
   ContextMenuContent,
   ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuShortcut,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu"
 import {
@@ -77,12 +83,16 @@ import {
   activateDockDocument,
   closeDockDocument,
   DOCK_DOCUMENT_PANEL_ID,
+  openDockDocument,
 } from "@/lib/artifacts/dock-documents"
+import { getDocsProvider } from "@/lib/docs-providers"
+import { isPluginDocsProviderId } from "@/lib/docs-providers/types"
 import { selectDockDocuments, useDockDocumentsStore } from "@/stores/artifact/dock-documents-store"
 import { isLocalChromiumInstalled } from "@/lib/browser/agent-engine"
 import { contextPanelRegistry } from "@/lib/context-workbench/panel-registry"
 import { resolveWorkbenchPanelLabel } from "@/lib/context-workbench/panel-label"
 import { openExternal } from "@/lib/tauri/opener"
+import { formatKeybinding, toAriaKeyShortcuts } from "@/lib/shortcuts/utils"
 import { cn } from "@/lib/utils"
 import {
   requestDockTabFocus,
@@ -94,12 +104,15 @@ import { selectOpenArtifactIds, useArtifactStore } from "@/stores/artifact/artif
 import {
   artifactTabKey,
   documentTabKey,
+  newPageTabId,
   orderDockTabs,
   pageTabKey,
   panelTabKey,
   parseDockTabKey,
+  selectClosedTabCount,
   selectPageTabs,
   useDockTabsStore,
+  type ClosedDockTab,
   type DockPageTab,
   type DockTabKey,
 } from "@/stores/artifact/dock-tabs-store"
@@ -109,10 +122,70 @@ import { useContextWorkbenchStore } from "@/stores/context-workbench/context-wor
 import type { ContextPanelMode } from "@/types/context-workbench"
 
 import { getArtifactTypeIcon } from "./artifact-icons"
-import { DOCK_SESSION_PANEL_META } from "./dock-panel-meta"
+import { DOCK_SESSION_PANEL_META, NEW_TAB_PANEL_ID } from "./dock-panel-meta"
 
 const EMPTY_IDS: string[] = []
 const EMPTY_PAGES: DockPageTab[] = []
+
+/** A tab close the strip has started; see `settleClose`. */
+interface PendingClose {
+  key: DockTabKey
+  index: number
+  previousActive: DockTabKey | null
+  focusInStrip: boolean
+  /** What reopening it needs, remembered once the close has really happened. */
+  closed: ClosedDockTab | null
+}
+
+const TAB_ARIA_KEYSHORTCUTS = [
+  toAriaKeyShortcuts("alt+shift+ArrowLeft"),
+  toAriaKeyShortcuts("alt+shift+ArrowRight"),
+  toAriaKeyShortcuts("ctrl+shift+T"),
+].join(" ")
+
+/**
+ * Whether a key press asks to reopen the tab closed last: Ctrl+Shift+T, or
+ * ⌘⇧T on Apple keyboards — the browsers' and editors' chord. Bound on the strip
+ * only: the project editor already answers the same chord for its own file
+ * tabs, so a window-wide binding would take it from there.
+ */
+export function isReopenClosedTabShortcut(event: {
+  key: string
+  altKey: boolean
+  shiftKey: boolean
+  ctrlKey: boolean
+  metaKey: boolean
+}): boolean {
+  return (
+    (event.ctrlKey || event.metaKey) &&
+    event.shiftKey &&
+    !event.altKey &&
+    event.key.toLowerCase() === "t"
+  )
+}
+
+/**
+ * Which way a key press asks to move the focused tab, if it does: Alt+Shift+←/→
+ * on every platform, plus the Ctrl+Shift+PageUp/PageDown that browsers and
+ * editors use to move tabs (W3C leaves reordering to the application).
+ */
+export function reorderDirection(event: {
+  key: string
+  altKey: boolean
+  shiftKey: boolean
+  ctrlKey: boolean
+  metaKey: boolean
+}): -1 | 1 | null {
+  if (event.altKey && event.shiftKey && !event.ctrlKey && !event.metaKey) {
+    if (event.key === "ArrowLeft") return -1
+    if (event.key === "ArrowRight") return 1
+  }
+  if (event.ctrlKey && event.shiftKey && !event.altKey) {
+    if (event.key === "PageUp") return -1
+    if (event.key === "PageDown") return 1
+  }
+  return null
+}
 
 /**
  * The tabs the strip has to show before ordering: the session scope's panels
@@ -323,6 +396,8 @@ export function DockTabStrip({
     sessionId ? (state.bySession[sessionId]?.activePageTabId ?? null) : null
   )
   const moveTab = useDockTabsStore((state) => state.moveTab)
+  const rememberClosedTab = useDockTabsStore((state) => state.rememberClosedTab)
+  const closedTabCount = useDockTabsStore((state) => selectClosedTabCount(state, sessionId))
   const documentTabs = useDockDocumentsStore((state) => selectDockDocuments(state, sessionId))
   const activeDocumentTabId = useDockDocumentsStore((state) =>
     sessionId ? state.bySession[sessionId]?.activeDocumentTabId : null
@@ -333,6 +408,17 @@ export function DockTabStrip({
   const [strip, setStrip] = useState<HTMLDivElement | null>(null)
   const [dragged, setDragged] = useState<DockTabKey | null>(null)
   const tabRefs = useRef(new Map<DockTabKey, HTMLButtonElement>())
+  // The workbench this strip heads, for the W3C tabs association: the strip's
+  // selected tab names the pane in front and is what that pane is labelled by.
+  const tabAssociation = useOptionalContextWorkbench()?.tabAssociation ?? null
+  // A close that has to wait for a live document page to agree (it may be
+  // showing an unsaved-changes prompt). The strip leaves the tab in front until
+  // the page is really gone, then finishes the close as if it were immediate.
+  const pendingCloseRef = useRef<PendingClose | null>(null)
+  // Reopening from a tab's menu waits for the menu to close: while it is open
+  // the rest of the page is hidden from assistive tech and cannot take focus,
+  // and closing it would hand focus back to what had it before it opened.
+  const reopenAfterMenuRef = useRef(false)
 
   const activatedPanelIds = layout?.activatedPanelIds ?? EMPTY_IDS
   const activePanelId = layout?.activePanelId ?? null
@@ -396,6 +482,10 @@ export function DockTabStrip({
   }
 
   const activate = (key: DockTabKey) => {
+    // Re-selecting the tab in front is inert, as it is on the workbench's own
+    // tabs: it used to re-navigate, which rewrote the mode to the panel's
+    // preferred width — dropping Wide to Narrow, or the dock out of Focus.
+    if (key === activeKey) return
     const tab = parseDockTabKey(key)
     if (tab.kind === "artifact") setActiveArtifact(tab.artifactId, sessionId)
     else if (tab.kind === "doc") {
@@ -416,20 +506,16 @@ export function DockTabStrip({
     takeDockTabFocus(sessionScopeKey, (key) => tabRefs.current.get(key as DockTabKey))
   })
 
-  const close = (key: DockTabKey) => {
-    const index = keys.indexOf(key)
-    const remaining = keys.filter((candidate) => candidate !== key)
-    // Closing removes the element that has focus, which dropped it to <body>.
-    // When the close came from the strip (Delete, the tab's X, middle-click),
-    // focus follows the tab that is selected afterwards.
-    const focusInStrip = Boolean(strip?.contains(document.activeElement))
-    const tab = parseDockTabKey(key)
-    if (tab.kind === "artifact") closeArtifact(tab.artifactId, sessionId)
-    else if (tab.kind === "doc") {
-      if (sessionId) closeDockDocument(sessionId, tab.docTabId)
-    } else if (tab.kind === "page") {
-      if (sessionId) closeDockPageTab(sessionId, tab.tabId)
-    } else closePanelTab(sessionScopeKey, tab.panelId)
+  /**
+   * What follows a tab leaving the strip: the dock folds away with the last
+   * one, else the selection moves on. `previousActive` is the tab that was in
+   * front when the close was asked for — a deferred close brings its own tab
+   * forward to show the page's prompt, and must hand back to that one.
+   */
+  const settleClose = (
+    { key, index, previousActive, focusInStrip }: PendingClose,
+    remaining: readonly DockTabKey[]
+  ) => {
     // Nothing left open in this task: the dock has nothing to show.
     if (remaining.length === 0) {
       setDockCollapsed(true)
@@ -437,9 +523,207 @@ export function DockTabStrip({
       return
     }
     // The browser convention: the tab to the right takes over, else the left.
-    const next = key === activeKey ? remaining[Math.min(index, remaining.length - 1)] : activeKey
-    if (key === activeKey && next) activate(next)
+    const next =
+      previousActive && previousActive !== key && remaining.includes(previousActive)
+        ? previousActive
+        : remaining[Math.min(index, remaining.length - 1)]
+    if (next && next !== activeKey) activate(next)
     if (focusInStrip && next) requestDockTabFocus(sessionScopeKey, next)
+  }
+
+  /**
+   * What bringing `key` back will need, read before it closes. The New Tab page
+   * is not remembered: reopening it is what `+` does.
+   */
+  const closedTabFor = (key: DockTabKey, index: number): ClosedDockTab | null => {
+    const tab = parseDockTabKey(key)
+    if (tab.kind === "artifact") {
+      return {
+        kind: "artifact",
+        artifactId: tab.artifactId,
+        title: artifacts[tab.artifactId]?.title ?? "",
+        index,
+      }
+    }
+    if (tab.kind === "page") {
+      const page = pageTabs.find((entry) => entry.id === tab.tabId)
+      // An empty address is an unfilled New Tab: nothing to bring back.
+      return page?.url
+        ? { kind: "page", url: page.url, title: page.title, engine: page.engine, index }
+        : null
+    }
+    if (tab.kind === "doc") {
+      const doc = documentTabs.find((entry) => entry.id === tab.docTabId)
+      return doc ? { kind: "doc", document: { ...doc }, index } : null
+    }
+    return tab.panelId === NEW_TAB_PANEL_ID ? null : { kind: "panel", panelId: tab.panelId, index }
+  }
+
+  const remember = (closed: ClosedDockTab | null) => {
+    if (closed && sessionId) rememberClosedTab(sessionId, closed)
+  }
+
+  const close = (key: DockTabKey) => {
+    const index = keys.indexOf(key)
+    const pending: PendingClose = {
+      key,
+      index,
+      previousActive: activeKey,
+      // Closing removes the element that has focus, which dropped it to <body>.
+      // When the close came from the strip (Delete, the tab's X, middle-click),
+      // focus follows the tab that is selected afterwards.
+      focusInStrip: Boolean(strip?.contains(document.activeElement)),
+      closed: closedTabFor(key, index),
+    }
+    const tab = parseDockTabKey(key)
+    if (tab.kind === "artifact") closeArtifact(tab.artifactId, sessionId)
+    else if (tab.kind === "doc") {
+      if (sessionId) {
+        const closed = closeDockDocument(sessionId, tab.docTabId)
+        if (closed !== true) {
+          // The live page may be asking about unsaved changes, in front so it
+          // can be seen. Moving the selection on — or folding the dock away
+          // with the last tab — would hide the prompt behind another tab.
+          pendingCloseRef.current = pending
+          void closed.then((removed) => {
+            if (!removed && pendingCloseRef.current?.key === key) pendingCloseRef.current = null
+          })
+          return
+        }
+      }
+    } else if (tab.kind === "page") {
+      if (sessionId) closeDockPageTab(sessionId, tab.tabId)
+    } else closePanelTab(sessionScopeKey, tab.panelId)
+    remember(pending.closed)
+    settleClose(
+      pending,
+      keys.filter((candidate) => candidate !== key)
+    )
+  }
+
+  // A deferred close settles on the render where its tab is gone from the strip.
+  useEffect(() => {
+    const pending = pendingCloseRef.current
+    if (!pending || keys.includes(pending.key)) return
+    pendingCloseRef.current = null
+    // Remembered only now: a close the page talked the user out of never
+    // happened, and is not something to reopen.
+    remember(pending.closed)
+    settleClose(pending, keys)
+    // Keyed on the strip's tabs alone: the rest is read fresh from this render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [keys])
+
+  /**
+   * Bring a closed tab back through its kind's owner, as a fresh tab: a page on
+   * its saved address and engine, a document from its descriptor. `null` when
+   * it can no longer be shown here — the artifact is gone, the conversation can
+   * no longer draw the panel, the document's provider is gone.
+   */
+  const restoreClosedTab = (closed: ClosedDockTab): DockTabKey | null => {
+    if (!sessionId) return null
+    switch (closed.kind) {
+      case "panel": {
+        const drawable = isDrawableDockPanel(
+          closed.panelId,
+          (panelId) => panelInfo(panelId) !== null,
+          availablePanelIds
+        )
+        if (!drawable) return null
+        activatePanel(closed.panelId)
+        return panelTabKey(closed.panelId)
+      }
+      case "artifact": {
+        if (!useArtifactStore.getState().artifacts[closed.artifactId]) return null
+        setActiveArtifact(closed.artifactId, sessionId)
+        return artifactTabKey(closed.artifactId)
+      }
+      case "page": {
+        const tabId = newPageTabId()
+        useDockTabsStore
+          .getState()
+          .addPageTab(
+            sessionId,
+            { id: tabId, url: closed.url, title: closed.title, engine: closed.engine },
+            { activate: true }
+          )
+        activateDockPageTab(sessionId, tabId)
+        onWidthHint("wide", DOCK_BROWSER_PANEL_ID)
+        return pageTabKey(tabId)
+      }
+      case "doc": {
+        const { document: doc } = closed
+        if (isPluginDocsProviderId(doc.providerId) && !getDocsProvider(doc.providerId)) return null
+        const docTabId = openDockDocument({
+          sessionId,
+          target: {
+            providerId: doc.providerId,
+            resourceKind: doc.resourceKind,
+            resourceId: doc.resourceId,
+            url: doc.url,
+            title: doc.title,
+            ...(doc.sourceType ? { sourceType: doc.sourceType } : {}),
+          },
+          entry: "picker",
+          view: doc.view,
+          ...(doc.snapshotRef ? { snapshot: { ...doc.snapshotRef } } : {}),
+          ...(doc.remoteDocument ? { remoteDocument: doc.remoteDocument } : {}),
+        })
+        if (!docTabId) return null
+        onWidthHint("wide", DOCK_DOCUMENT_PANEL_ID)
+        return documentTabKey(docTabId)
+      }
+    }
+  }
+
+  const closedTabName = (closed: ClosedDockTab): string | null => {
+    switch (closed.kind) {
+      case "panel":
+        return panelInfo(closed.panelId)?.label ?? null
+      case "artifact":
+        return closed.title || null
+      case "page":
+        return pageTabLabel(closed) || null
+      case "doc":
+        return closed.document.title || null
+    }
+  }
+
+  /**
+   * Reopen the tab closed last, where it was on the strip, in front. One that
+   * can no longer be shown is reported and dropped; the one beneath it is not
+   * reopened in its place — that would be a tab the user did not ask for.
+   */
+  const reopenClosedTab = (): boolean => {
+    if (!sessionId) return false
+    const closed = useDockTabsStore.getState().takeClosedTab(sessionId)
+    if (!closed) return false
+    const before = drawnDockTabs(sessionId, sessionScopeKey)
+    const key = restoreClosedTab(closed)
+    if (!key) {
+      const name = closedTabName(closed)
+      toast.error(name ? t("reopenUnavailable", { name }) : t("reopenUnavailableUnnamed"))
+      return false
+    }
+    // Back where it was — unless it had been opened again since, in which case
+    // it stays where the user has it and only comes to the front.
+    const drawn = drawnDockTabs(sessionId, sessionScopeKey)
+    if (!before.includes(key) && drawn.includes(key)) {
+      moveTab(sessionId, drawn, key, Math.min(closed.index, drawn.length - 1))
+    }
+    // Asked for from the strip (its menu or its chord), so focus follows the tab.
+    requestDockTabFocus(sessionScopeKey, key)
+    return true
+  }
+
+  /** Move a tab one place along the strip — the keyboard and menu twin of a drag. */
+  const moveBy = (key: DockTabKey, delta: -1 | 1) => {
+    const index = keys.indexOf(key)
+    const target = index + delta
+    if (!sessionId || index === -1 || target < 0 || target >= keys.length) return
+    moveTab(sessionId, keys, key, target)
+    // The moved element changes place in the DOM, which can drop its focus.
+    if (strip?.contains(document.activeElement)) requestDockTabFocus(sessionScopeKey, key)
   }
 
   const goToSource = (messageId: string) => {
@@ -456,9 +740,20 @@ export function DockTabStrip({
   }
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (isReopenClosedTabShortcut(event)) {
+      event.preventDefault()
+      reopenClosedTab()
+      return
+    }
     const focused = keys.find((key) => tabRefs.current.get(key) === document.activeElement)
     if (!focused) return
     const index = keys.indexOf(focused)
+    const move = reorderDirection(event)
+    if (move !== null) {
+      event.preventDefault()
+      moveBy(focused, move)
+      return
+    }
     if (event.key === "ArrowRight") focusTab(keys[(index + 1) % keys.length])
     else if (event.key === "ArrowLeft") focusTab(keys[(index - 1 + keys.length) % keys.length])
     else if (event.key === "Home") focusTab(keys[0])
@@ -591,7 +886,12 @@ export function DockTabStrip({
                       }}
                       type="button"
                       role="tab"
+                      id={active && tabAssociation ? tabAssociation.selectedTabId : undefined}
                       aria-selected={active}
+                      aria-controls={
+                        active && tabAssociation?.panelId ? tabAssociation.panelId : undefined
+                      }
+                      aria-keyshortcuts={TAB_ARIA_KEYSHORTCUTS}
                       tabIndex={active || (!activeKey && index === 0) ? 0 : -1}
                       className="relative flex h-full min-w-0 flex-1 items-center gap-1.5 pl-2 text-xs outline-offset-[-2px]"
                       title={
@@ -642,7 +942,13 @@ export function DockTabStrip({
                     </Button>
                   </div>
                 </ContextMenuTrigger>
-                <ContextMenuContent>
+                <ContextMenuContent
+                  onCloseAutoFocus={(event) => {
+                    if (!reopenAfterMenuRef.current) return
+                    reopenAfterMenuRef.current = false
+                    if (reopenClosedTab()) event.preventDefault()
+                  }}
+                >
                   {documentTab ? (
                     <>
                       <ContextMenuItem
@@ -718,6 +1024,30 @@ export function DockTabStrip({
                       </ContextMenuItem>
                     </>
                   ) : null}
+                  <ContextMenuItem disabled={index === 0} onSelect={() => moveBy(key, -1)}>
+                    <ArrowLeftIcon className="size-4" />
+                    {t("moveLeft")}
+                    <ContextMenuShortcut>{formatKeybinding("alt+shift+←")}</ContextMenuShortcut>
+                  </ContextMenuItem>
+                  <ContextMenuItem
+                    disabled={index === keys.length - 1}
+                    onSelect={() => moveBy(key, 1)}
+                  >
+                    <ArrowRightIcon className="size-4" />
+                    {t("moveRight")}
+                    <ContextMenuShortcut>{formatKeybinding("alt+shift+→")}</ContextMenuShortcut>
+                  </ContextMenuItem>
+                  <ContextMenuSeparator />
+                  <ContextMenuItem
+                    disabled={closedTabCount === 0}
+                    onSelect={() => {
+                      reopenAfterMenuRef.current = true
+                    }}
+                  >
+                    <RotateCcwIcon className="size-4" />
+                    {t("reopenClosed")}
+                    <ContextMenuShortcut>{formatKeybinding("ctrl+shift+t")}</ContextMenuShortcut>
+                  </ContextMenuItem>
                   <ContextMenuItem onSelect={() => close(key)}>
                     <XIcon className="size-4" />
                     {tArtifacts("dock.closeTabMenuItem")}

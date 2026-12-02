@@ -71,7 +71,6 @@ import {
 import { selectVisibleMessages, useChatStore, useSessionMessages } from "@/stores/chat"
 import { useChatViewportStore } from "@/stores/chat/chat-viewport-store"
 import { useContextWorkbenchStore } from "@/stores/context-workbench/context-workbench-store"
-import { useArtifactDockLayoutStore } from "@/stores/artifact/artifact-dock-layout-store"
 import { ResourceWorkbenchChatPanel } from "@/components/context-workbench/resource-workbench-chat-panel"
 import { SessionOverviewPanelHost } from "@/components/context-workbench/session-overview-panel"
 import {
@@ -92,10 +91,13 @@ import {
 } from "@/lib/artifacts/session-workbench-scope-key"
 import { ArtifactReviewView } from "./artifact-review-view"
 import { DockNewTabPage } from "./dock-new-tab-page"
+import { NarrowDockBrowser } from "./dock-narrow-browser"
 import { drawnDockTabs } from "./dock-tab-strip"
 import {
+  newPageTabId,
   panelTabKey,
   selectActivePageTab,
+  selectPageTabs,
   useDockTabsStore,
   type DockPageEngine,
 } from "@/stores/artifact/dock-tabs-store"
@@ -125,6 +127,7 @@ import { RunContextPanel } from "@/components/context-workbench/panels/run-conte
 import type {
   ContextPanelDefinition,
   ContextPanelMode,
+  ContextPanelRenderProps,
   TextSelectionCoordinates,
 } from "@/types/context-workbench"
 import type { Artifact, CanvasPendingReview } from "@/types/artifact/artifact"
@@ -162,44 +165,6 @@ export interface ArtifactSurfacePanelsInput {
   onWidthHint: (mode: ContextPanelMode, panelId?: string) => void
 }
 
-/**
- * The panel's half of "open this link beside the conversation".
- *
- * The other half is `useSideBrowserReveal` in `artifact-workspace-dock.tsx`,
- * which answers for a dock that is collapsed or has never shown this panel.
- * This half is for the case that one cannot reach: the pane is mounted (the
- * panel is `retention: "stateful"`, so it stays alive behind whichever tab is
- * showing) but hidden.
- *
- * `smartReveal` alone is not enough there. It moves the workbench's active
- * panel and knows nothing about the dock shell around it, so on a collapsed
- * dock the pane claimed the link and the screen did not change, which reads
- * exactly like the link doing nothing. Uncollapsing is what makes the claim
- * true, and declining when `smartReveal` refuses is what keeps a pinned
- * workbench pinned while the caller falls back to the OS browser.
- */
-function useSideBrowserRequest(scopeKey: string): {
-  requestedUrl: string | undefined
-  requestId: number
-  revealBrowserPanel: (probe?: boolean) => boolean
-} {
-  const requestedUrl = useArtifactDockLayoutStore((state) => state.browserRequestUrl)
-  // Carried alongside the address so a link clicked twice reaches the pane
-  // twice. The store bumps it per request; the URL on its own does not change.
-  const requestId = useArtifactDockLayoutStore((state) => state.browserRequestId)
-  const revealBrowserPanel = useCallback(
-    (probe = false) => {
-      if (probe) return !useContextWorkbenchStore.getState().layouts[scopeKey]?.userPinned
-      if (!useContextWorkbenchStore.getState().smartReveal(scopeKey, "browser", "wide"))
-        return false
-      useArtifactDockLayoutStore.getState().setDockCollapsed(false)
-      return true
-    },
-    [scopeKey]
-  )
-  return { requestedUrl: requestedUrl ?? undefined, requestId, revealBrowserPanel }
-}
-
 /** The facts every panel on either surface can read. */
 interface DockPanelInputs {
   activeSessionId: string | null
@@ -208,9 +173,6 @@ interface DockPanelInputs {
   workspaceAvailable: boolean
   scopeKey: string
   onWidthHint: (mode: ContextPanelMode, panelId?: string) => void
-  requestedUrl: string | undefined
-  requestId: number
-  revealBrowserPanel: (probe?: boolean) => boolean
 }
 
 interface ArtifactPanelInputs extends DockPanelInputs {
@@ -236,22 +198,16 @@ function DockBestOfNPanel<T extends DockPanelInputs>({ inputs }: Inputs<T>) {
   return <BestOfNComparisonPanel sessionId={sessionId} />
 }
 
-function DockBrowserPanel<T extends DockPanelInputs>({ inputs }: Inputs<T>) {
+/**
+ * The browser below the desktop breakpoint, where no strip of page tabs is
+ * drawn: the same task's page tabs, through `NarrowDockBrowser` (A14).
+ */
+function DockNarrowBrowserPanel<T extends DockPanelInputs>({
+  inputs,
+  active,
+}: Inputs<T> & { active: boolean }) {
   const activeSessionId = usePanelInput(inputs, (input) => input.activeSessionId)
-  const requestedUrl = usePanelInput(inputs, (input) => input.requestedUrl)
-  const requestId = usePanelInput(inputs, (input) => input.requestId)
-  const revealBrowserPanel = usePanelInput(inputs, (input) => input.revealBrowserPanel)
-  return (
-    <BrowserPreviewPane
-      sessionId={activeSessionId ?? undefined}
-      requestedUrl={requestedUrl}
-      requestId={requestId}
-      // `retention: "stateful"` keeps this panel mounted behind whichever
-      // tab is showing, so a clicked link must bring it to the front
-      // before it may claim the URL, otherwise the link reads as a no-op.
-      onRequestReveal={revealBrowserPanel}
-    />
-  )
+  return <NarrowDockBrowser sessionId={activeSessionId} active={active} />
 }
 
 /**
@@ -259,17 +215,33 @@ function DockBrowserPanel<T extends DockPanelInputs>({ inputs }: Inputs<T>) {
  * front, remounted per tab so each tab is its own page. With no tab to show —
  * a reveal from the Views menu, the last tab closed — it shows what the
  * conversation has open, else the New Tab page.
+ *
+ * In the second pane of a split it resolves the same way without moving the
+ * layout: `openDockPage` would navigate the workbench to the browser (a swap)
+ * or to the New Tab page (replacing the first pane), so there it picks the
+ * conversation's last page in place, else draws the New Tab page inside the
+ * pane, whose choices fill this pane rather than the one above it (F2).
  */
-function DockPageBrowserPanel<T extends DockPanelInputs>({ inputs }: Inputs<T>) {
+function DockPageBrowserPanel<T extends DockPanelInputs>({
+  inputs,
+  active,
+}: Inputs<T> & { active: boolean }) {
   const activeSessionId = usePanelInput(inputs, (input) => input.activeSessionId)
   const scopeKey = usePanelInput(inputs, (input) => input.scopeKey)
   const tab = useDockTabsStore((state) => selectActivePageTab(state, activeSessionId))
+  const lastPageId = useDockTabsStore(
+    (state) => selectPageTabs(state, activeSessionId).at(-1)?.id ?? null
+  )
   const inFront = useContextWorkbenchStore(
     (state) => state.layouts[scopeKey]?.activePanelId === DOCK_BROWSER_PANEL_ID
   )
+  const besideFront = active && !inFront
   useEffect(() => {
-    if (activeSessionId && !tab && inFront) openDockPage(activeSessionId, "")
-  }, [activeSessionId, tab, inFront])
+    if (!activeSessionId || tab) return
+    if (inFront) openDockPage(activeSessionId, "")
+    else if (besideFront && lastPageId)
+      useDockTabsStore.getState().setActivePageTab(activeSessionId, lastPageId)
+  }, [activeSessionId, besideFront, inFront, lastPageId, tab])
   const tabId = tab?.id ?? null
   const onEngineChange = useCallback(
     (engine: DockPageEngine) => {
@@ -285,6 +257,9 @@ function DockPageBrowserPanel<T extends DockPanelInputs>({ inputs }: Inputs<T>) 
     },
     [activeSessionId, tabId]
   )
+  if (activeSessionId && !tab && besideFront && !lastPageId) {
+    return <SplitPaneNewTabPage inputs={inputs} sessionId={activeSessionId} />
+  }
   if (!activeSessionId || !tab) return null
   return (
     <BrowserPreviewPane
@@ -298,6 +273,48 @@ function DockPageBrowserPanel<T extends DockPanelInputs>({ inputs }: Inputs<T>) 
         onEngineChange,
         onNavigated,
       }}
+    />
+  )
+}
+
+/**
+ * The New Tab page as the browser's start page in the second pane of a split.
+ *
+ * Its choices land in this pane: an address becomes the conversation's page
+ * tab and shows here (the first pane is left alone), and a tool replaces the
+ * browser in the second pane, the way the New Tab page in front is replaced by
+ * what it opens.
+ */
+function SplitPaneNewTabPage<T extends DockPanelInputs>({
+  inputs,
+  sessionId,
+}: Inputs<T> & { sessionId: string }) {
+  const sessionMessages = useSessionMessages(sessionId)
+  const openPage = useCallback(
+    (url: string) => {
+      useDockTabsStore.getState().addPageTab(
+        sessionId,
+        { id: newPageTabId(), url, title: "", engine: "auto" },
+        {
+          activate: true,
+        }
+      )
+    },
+    [sessionId]
+  )
+  const openPanel = useCallback(
+    (panelId: string) => {
+      const { scopeKey } = inputs.getState()
+      useContextWorkbenchStore.getState().activateSplit(scopeKey, panelId)
+    },
+    [inputs]
+  )
+  return (
+    <DockNewTabPage
+      sessionId={sessionId}
+      messages={sessionMessages}
+      onOpenPanel={openPanel}
+      onOpenPage={openPage}
     />
   )
 }
@@ -451,7 +468,6 @@ export function useArtifactSurfacePanels({
   scopeKey,
   onWidthHint,
 }: ArtifactSurfacePanelsInput): ContextPanelDefinition[] {
-  const { requestedUrl, requestId, revealBrowserPanel } = useSideBrowserRequest(scopeKey)
   const inputs = usePanelInputs<ArtifactPanelInputs>({
     artifactId,
     artifact,
@@ -465,9 +481,6 @@ export function useArtifactSurfacePanels({
     onPendingSelectionComment,
     scopeKey,
     onWidthHint,
-    requestedUrl,
-    requestId,
-    revealBrowserPanel,
   })
 
   // Rebuilt, and so remounted, only when the conversation or the artifact
@@ -479,7 +492,9 @@ export function useArtifactSurfacePanels({
       comments: () => <ArtifactCommentsRenderer key={key} inputs={inputs} />,
       proposalReview: () => <ArtifactProposalReviewRenderer key={key} inputs={inputs} />,
       preview: () => <ArtifactPreviewRenderer key={key} inputs={inputs} />,
-      browser: () => <DockBrowserPanel key={key} inputs={inputs} />,
+      browser: ({ active }: ContextPanelRenderProps) => (
+        <DockNarrowBrowserPanel key={key} inputs={inputs} active={active} />
+      ),
       artifactList: () => <DockArtifactListPanel key={key} inputs={inputs} />,
       runContext: () => <DockRunContextPanel key={key} inputs={inputs} />,
       metadata: () => <ArtifactMetadataRenderer key={key} inputs={inputs} />,
@@ -845,7 +860,6 @@ export function useSessionSurfacePanels({
   onWidthHint,
   newTab = false,
 }: SessionSurfacePanelsInput): ContextPanelDefinition[] {
-  const { requestedUrl, requestId, revealBrowserPanel } = useSideBrowserRequest(scopeKey)
   const sandboxDesktop = useSessionSandboxDesktop(activeSessionId)
   const hasSandboxDesktop = Boolean(sandboxDesktop)
   const inputs = usePanelInputs<SessionPanelInputs>({
@@ -856,9 +870,6 @@ export function useSessionSurfacePanels({
     workspaceAvailable,
     scopeKey,
     onWidthHint,
-    requestedUrl,
-    requestId,
-    revealBrowserPanel,
   })
 
   // Rebuilt, and so remounted, only when the conversation changes. The dock's
@@ -870,8 +881,12 @@ export function useSessionSurfacePanels({
       artifactList: () => <DockArtifactListPanel key={key} inputs={inputs} />,
       sidechat: () => <SessionSidechatRenderer key={key} inputs={inputs} />,
       browser: newTab
-        ? () => <DockPageBrowserPanel key={key} inputs={inputs} />
-        : () => <DockBrowserPanel key={key} inputs={inputs} />,
+        ? ({ active }: ContextPanelRenderProps) => (
+            <DockPageBrowserPanel key={key} inputs={inputs} active={active} />
+          )
+        : ({ active }: ContextPanelRenderProps) => (
+            <DockNarrowBrowserPanel key={key} inputs={inputs} active={active} />
+          ),
       document: () => <SessionDocumentRenderer key={key} inputs={inputs} />,
       projectOverview: () => <DockProjectOverviewPanel key={key} inputs={inputs} />,
       workspace: () => <DockWorkspacePanel key={key} inputs={inputs} />,

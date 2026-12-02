@@ -22,6 +22,7 @@ import {
   ensureSharedLocalBrowser,
   ensureTaggedPage,
   openOwnedPage,
+  OwnerReleasedError,
   ownedPageEngine,
   ownerPages,
   releaseOwner,
@@ -247,6 +248,83 @@ describe("releaseOwner", () => {
     })
     expect(sharedLocalBrowserStore.getState().focus).toEqual({ "chat:b": b.id })
     expect(client.closeSession).not.toHaveBeenCalled()
+  })
+})
+
+describe("releaseOwner while a page is opening (A05)", () => {
+  it("hands no page over when the owner is released while the session starts", async () => {
+    let finish!: () => void
+    const started = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    client.createSession.mockImplementation(async ({ id }) => {
+      await started
+      addPage("about:blank", true)
+      return { id }
+    })
+    const opening = ensureTaggedPage("chat:a", "t1", { activate: true })
+    await releaseOwner("chat:a")
+    finish()
+
+    await expect(opening).rejects.toBeInstanceOf(OwnerReleasedError)
+    await expect(opening).rejects.toMatchObject({ code: "browser_page_not_found" })
+    expect(taggedPage("chat:a", "t1")).toBeNull()
+    // The session's blank page stays a spare for whoever needs a page next.
+    expect(sharedLocalBrowserStore.getState().owned).toEqual({})
+    const next = await ensureTaggedPage("chat:a", "t1", { activate: true })
+    expect(next.created).toBe(true)
+    expect(sharedLocalBrowserStore.getState().owned[next.page.id]).toEqual({
+      owner: "chat:a",
+      tag: "t1",
+    })
+  })
+
+  it("closes a page the runtime created after its owner was released, and never adopts it", async () => {
+    await openOwnedPage("chat:z", { activate: true })
+    const rpc = client.rpc.getMockImplementation()!
+    let created!: () => void
+    const creating = new Promise<void>((resolve) => {
+      created = resolve
+    })
+    client.rpc.mockImplementation(async (op: string, payload: Record<string, unknown>) => {
+      if (op === "browser.page.create") {
+        await creating
+        // The runtime lists the page before the opening hears back.
+        const page = await rpc(op, payload)
+        pagesChanged()
+        return page
+      }
+      return rpc(op, payload)
+    })
+    const opening = openOwnedPage("chat:a", { tag: "t1" })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await releaseOwner("chat:a")
+    created()
+
+    await expect(opening).rejects.toBeInstanceOf(OwnerReleasedError)
+    const closed = client.rpc.mock.calls.filter(([op]) => op === "browser.page.close")
+    expect(closed).toHaveLength(1)
+    const pageId = (closed[0]![1] as { pageId: string }).pageId
+    expect(pages.some((page) => page.id === pageId)).toBe(false)
+    expect(sharedLocalBrowserStore.getState().owned[pageId]).toBeUndefined()
+    // A page list still naming it (sent before the close landed) hands it to nobody.
+    emit({
+      type: "pages.changed",
+      sessionId: "shared-1",
+      pages: [...summary(), { id: pageId, url: "about:blank", title: "", active: false }],
+      activePageId: summary().find((page) => page.active)?.id ?? null,
+    })
+    expect(sharedLocalBrowserStore.getState().owned[pageId]).toBeUndefined()
+    expect(taggedPage("chat:a", "t1")).toBeNull()
+  })
+
+  it("leaves an opening that started after the release alone", async () => {
+    await releaseOwner("chat:a")
+    const page = await openOwnedPage("chat:a", { tag: "t1" })
+    expect(sharedLocalBrowserStore.getState().owned[page.id]).toEqual({
+      owner: "chat:a",
+      tag: "t1",
+    })
   })
 })
 

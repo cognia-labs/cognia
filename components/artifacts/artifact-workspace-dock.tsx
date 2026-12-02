@@ -442,30 +442,33 @@ function useDockBodyPhase(
  * conversation finds nothing subscribed, which is precisely the click that most
  * needs to work.
  *
- * On the phone Sheet, `openBrowser` puts the one browser panel on screen from
- * outside the workbench and carries the address with it. On the desktop dock
- * an address becomes a page tab instead (`openDockPage`); the docked browser
- * never claims the first round, so every link comes through here. Elsewhere a
- * visible pane answers the earlier round in `requestBrowserUrl` and this never
- * runs.
+ * At every width an address becomes one of its conversation's page tabs
+ * (`openDockPage`, ADR-0214): the desktop strip lists them, and the narrow
+ * Sheet's browser shows the one in front (`dock-narrow-browser.tsx`). The
+ * docked browser never claims the first round, so every link comes through
+ * here; elsewhere a visible pane answers the earlier round in
+ * `requestBrowserUrl` and this never runs.
+ *
+ * The narrow layout queues a request against its conversation first and opens
+ * the page when that conversation is the one on screen, so the Sheet comes up
+ * with the page rather than over another task. Holding the address in the
+ * conversation's own tabs, not in the layout's one global request, is what lets
+ * the page outlive a task switch or a change of width.
  */
 function useSideBrowserReveal({ pageTabs }: { pageTabs: boolean }): void {
-  const openBrowser = useArtifactDockLayoutStore((state) => state.openBrowser)
   const sessionId = useChatStore((state) => state.activeSessionId)
   const pending = useDockTabsStore((state) =>
     sessionId ? state.bySession[sessionId]?.pendingBrowserRequests?.[0] : null
   )
   useEffect(() => {
     if (!sessionId || !pending) return
-    if (pageTabs) {
-      openDockPage(sessionId, pending.url, pending)
-      useDockTabsStore.getState().consumeBrowserRequest(sessionId, pending.id)
-    } else {
-      // Keep the backend with the queued address until the mounted pane takes
-      // it. The layout's URL alone cannot carry an engine preference.
-      openBrowser(pending.url)
-    }
-  }, [openBrowser, pageTabs, pending, sessionId])
+    // An empty address asks for the browser on whatever it has open. The Sheet
+    // has no New Tab panel to fall back on: its browser shows the tab in front,
+    // or its own start page.
+    if (pending.url || pageTabs) openDockPage(sessionId, pending.url, pending)
+    else useArtifactDockLayoutStore.getState().openBrowser()
+    useDockTabsStore.getState().consumeBrowserRequest(sessionId, pending.id)
+  }, [pageTabs, pending, sessionId])
   useEffect(
     () =>
       onBrowserUrlReveal((url, request) => {
@@ -495,7 +498,7 @@ function useSideBrowserReveal({ pageTabs }: { pageTabs: boolean }): void {
         })
         return true
       }),
-    [openBrowser, pageTabs]
+    [pageTabs]
   )
 }
 

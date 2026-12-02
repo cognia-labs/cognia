@@ -526,7 +526,12 @@
     "lightweightBadge": "轻量预览",
     "openInChromium": "在 Chromium 中打开",
     "openInLightweight": "在轻量预览中打开",
-    "openInDefaultBrowser": "在默认浏览器中打开"
+    "openInDefaultBrowser": "在默认浏览器中打开",
+    "moveLeft": "左移",
+    "moveRight": "右移",
+    "reopenClosed": "重新打开关闭的标签页",
+    "reopenUnavailable": "{name} 已无法在这里重新打开",
+    "reopenUnavailableUnnamed": "关闭的标签页已无法在这里重新打开"
   },
   "newTab": {
     "title": "新标签页",

@@ -136,7 +136,7 @@ beforeEach(() => {
     { id: "memory", activity: "inspect", labelKey: "contextWorkbench.memoryPanel.title" },
   ])
   useArtifactDockLayoutStore.getState().resetLayout()
-  useArtifactDockLayoutStore.setState({ browserRequestUrl: null, revealIntent: null })
+  useArtifactDockLayoutStore.setState({ revealIntent: null })
   useArtifactStore.setState({ artifacts: {}, activeArtifactIdBySession: {} })
   useTerminalStore.setState({ panelOpen: false })
 })

@@ -40,7 +40,12 @@ interface DockDocumentsState {
 function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value)
 }
-function readTab(value: unknown): DockDocumentTab | null {
+/**
+ * One document descriptor read across a persistence boundary, or `null` when
+ * it is not one this store would keep. The open tabs and the dock strip's
+ * closed-tab memory both go through it, so neither keeps what the other drops.
+ */
+export function readDockDocumentTab(value: unknown): DockDocumentTab | null {
   if (
     !record(value) ||
     typeof value.id !== "string" ||
@@ -125,7 +130,7 @@ export function persistedDockDocuments(value: unknown): {
       continue
     const seen = new Set<string>()
     const documents = entry.documents.flatMap((raw) => {
-      const tab = readTab(raw)
+      const tab = readDockDocumentTab(raw)
       if (!tab || seen.has(tab.id)) return []
       seen.add(tab.id)
       return [tab]

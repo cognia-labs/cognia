@@ -40,6 +40,7 @@ import { isBrowserErrorUrl } from "@/lib/browser/protocol"
 import { isSandboxPreviewBootstrapUrl } from "@/lib/security/redact-credentials"
 import type { BrowserOpenUrlRequest } from "@/lib/browser/open-url-request"
 import type { WorkspaceRevealRequest } from "@/stores/artifact/artifact-dock-layout-store"
+import { readDockDocumentTab, type DockDocumentTab } from "@/stores/artifact/dock-documents-store"
 
 export type DockBrowserRequest = Omit<BrowserOpenUrlRequest, "claimed" | "chatSessionId"> & {
   id: string
@@ -97,6 +98,76 @@ export interface DockPageTab {
 }
 
 /**
+ * A tab the user closed in one conversation, with what bringing it back needs
+ * and where on the strip it was. Descriptors only: a page keeps its address,
+ * title and engine, never the Chromium page that showed it (a reopened page is
+ * a fresh one); a document keeps its persisted descriptor, never its viewer or
+ * the body it had loaded.
+ */
+export type ClosedDockTab =
+  | { kind: "panel"; panelId: string; index: number }
+  | { kind: "artifact"; artifactId: string; title: string; index: number }
+  | { kind: "page"; url: string; title: string; engine: DockPageEngine; index: number }
+  | { kind: "doc"; document: DockDocumentTab; index: number }
+
+/** How many closed tabs a conversation remembers; the oldest falls off first. */
+export const CLOSED_DOCK_TABS_LIMIT = 10
+
+const PAGE_ENGINES: readonly DockPageEngine[] = [
+  "auto",
+  "local-chromium",
+  "embedded",
+  "user-chrome",
+  "remote",
+]
+
+/**
+ * A closed-tab record read across a persistence boundary, or `null` when it is
+ * not one. A document goes through the same whitelist the open documents do,
+ * so one that could not be kept as an open tab is not kept as a closed one; a
+ * page whose address would not survive storage is dropped the same way.
+ */
+function readClosedTab(value: unknown): ClosedDockTab | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null
+  const raw = value as Record<string, unknown>
+  const index =
+    typeof raw.index === "number" && Number.isInteger(raw.index) && raw.index >= 0 ? raw.index : 0
+  const text = (field: unknown) => (typeof field === "string" ? field : "")
+  switch (raw.kind) {
+    case "panel":
+      return text(raw.panelId) ? { kind: "panel", panelId: text(raw.panelId), index } : null
+    case "artifact":
+      return text(raw.artifactId)
+        ? { kind: "artifact", artifactId: text(raw.artifactId), title: text(raw.title), index }
+        : null
+    case "page": {
+      const url = text(raw.url)
+      if (!url || isBrowserErrorUrl(url) || isSandboxPreviewBootstrapUrl(url)) return null
+      const engine = PAGE_ENGINES.includes(raw.engine as DockPageEngine)
+        ? (raw.engine as DockPageEngine)
+        : "auto"
+      return { kind: "page", url, title: text(raw.title), engine, index }
+    }
+    case "doc": {
+      // The open tabs' whitelist, so a closed document persists exactly what an
+      // open one would.
+      const document = readDockDocumentTab(raw.document)
+      return document ? { kind: "doc", document, index } : null
+    }
+    default:
+      return null
+  }
+}
+
+function readClosedTabs(value: unknown): ClosedDockTab[] {
+  if (!Array.isArray(value)) return []
+  return value
+    .map(readClosedTab)
+    .filter((closed): closed is ClosedDockTab => closed !== null)
+    .slice(-CLOSED_DOCK_TABS_LIMIT)
+}
+
+/**
  * The dock as the user left it in one conversation. `dismissed` is kept apart
  * from `open` because they mean different things on the way back: a dock the
  * user closed stays closed when an artifact is parked there (the toggle only
@@ -118,6 +189,11 @@ export interface SessionDockTabs {
   activePageTabId: string | null
   /** The comparison currently shown in this session's best-of-N panel. */
   bestOfNGroupId?: string | null
+  /**
+   * Tabs closed from the strip, most recent last, at most
+   * {@link CLOSED_DOCK_TABS_LIMIT}. Pruned with the rest of this entry.
+   */
+  closedTabs?: ClosedDockTab[]
   /** A narrow host delivers these in order when its conversation is shown. Runtime-only. */
   pendingBrowserRequests?: DockBrowserRequest[]
   /** A proposal arrived in this conversation and has not been seen in its dock. Runtime-only. */
@@ -187,6 +263,14 @@ interface DockTabsState {
   ) => void
   /** Record how the dock stands for this conversation. */
   rememberDock: (sessionId: string, dock: RememberedDock) => void
+  /** Remember a tab the user just closed, so it can be brought back. */
+  rememberClosedTab: (sessionId: string, closed: ClosedDockTab) => void
+  /**
+   * Take the most recently closed tab off the conversation's stack, or `null`
+   * when there is none. Taken, not peeked: a tab that can no longer be shown is
+   * reported and gone, rather than blocking the ones beneath it.
+   */
+  takeClosedTab: (sessionId: string) => ClosedDockTab | null
   /**
    * Add a page tab. `replacing` is the tab it takes the place of on the strip
    * (the New Tab page it was opened from), as `replaceTab` does.
@@ -245,6 +329,7 @@ function normalizeAll(
       sessionId,
       {
         ...normalizeEntry(entry, now),
+        closedTabs: readClosedTabs(entry?.closedTabs),
         pendingBrowserRequests: undefined,
         reviewAttention: undefined,
         reviewDestination: undefined,
@@ -255,7 +340,7 @@ function normalizeAll(
 
 export const useDockTabsStore = create<DockTabsState>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       bySession: {},
       queueBrowserRequest: (sessionId, request) =>
         set((state) => ({
@@ -345,6 +430,24 @@ export const useDockTabsStore = create<DockTabsState>()(
             bySession: touch(state.bySession, sessionId, (entry) => ({ ...entry, dock })),
           }
         }),
+      rememberClosedTab: (sessionId, closed) =>
+        set((state) => ({
+          bySession: touch(state.bySession, sessionId, (entry) => ({
+            ...entry,
+            closedTabs: [...(entry.closedTabs ?? []), closed].slice(-CLOSED_DOCK_TABS_LIMIT),
+          })),
+        })),
+      takeClosedTab: (sessionId) => {
+        const closed = get().bySession[sessionId]?.closedTabs?.at(-1) ?? null
+        if (!closed) return null
+        set((state) => ({
+          bySession: touch(state.bySession, sessionId, (entry) => ({
+            ...entry,
+            closedTabs: (entry.closedTabs ?? []).slice(0, -1),
+          })),
+        }))
+        return closed
+      },
       addPageTab: (sessionId, tab, options = {}) =>
         set((state) => ({
           bySession: touch(state.bySession, sessionId, (entry) => {
@@ -433,6 +536,7 @@ export const useDockTabsStore = create<DockTabsState>()(
               pages: entry.pages.map((page) =>
                 isSandboxPreviewBootstrapUrl(page.url) ? { ...page, url: "", title: "" } : page
               ),
+              closedTabs: readClosedTabs(entry.closedTabs),
             },
           ])
         ),
@@ -462,6 +566,11 @@ export function selectActivePageTab(
   if (!sessionId) return null
   const entry = state.bySession[sessionId]
   return entry?.pages?.find((page) => page.id === entry.activePageTabId) ?? null
+}
+
+/** How many closed tabs `sessionId` can bring back. */
+export function selectClosedTabCount(state: DockTabsState, sessionId: string | null): number {
+  return (sessionId ? state.bySession[sessionId]?.closedTabs?.length : 0) ?? 0
 }
 
 /** The remembered dock for `sessionId`, or `null` when the user never set one there. */

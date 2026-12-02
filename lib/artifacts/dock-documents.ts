@@ -248,7 +248,7 @@ export function subscribeDockDocumentLifecycle(): () => void {
     }
     for (const [sessionId, entry] of Object.entries(useDockDocumentsStore.getState().bySession)) {
       if (!state.sessions[sessionId] && previous.sessions[sessionId]) {
-        for (const tab of entry.documents) closeDockDocument(sessionId, tab.id)
+        for (const tab of entry.documents) void closeDockDocument(sessionId, tab.id)
         useDockDocumentsStore.getState().removeSession(sessionId)
       } else if (
         state.activeSessionId !== previous.activeSessionId &&
@@ -396,25 +396,36 @@ export function openDockDocument(req: DockDocumentOpenRequest): string | null {
   activateDockDocument(req.sessionId, id, req.reveal !== false)
   return id
 }
-export function closeDockDocument(sessionId: string, docTabId: string): void {
+/**
+ * Close a document tab.
+ *
+ * `true` when the tab is gone now. A tab with a live page answers with a
+ * promise instead: the page may be asking about unsaved changes, so the tab is
+ * brought forward to show that prompt and stays until the page agrees — the
+ * promise resolves `true` once the tab is removed and `false` when the user
+ * kept it (or the page could not be asked). Callers that move the selection on
+ * after a close must wait for it, or they hide the prompt they triggered.
+ */
+export function closeDockDocument(sessionId: string, docTabId: string): true | Promise<boolean> {
   if (
     !useDockDocumentsStore
       .getState()
       .bySession[sessionId]?.documents.some((tab) => tab.id === docTabId)
   )
-    return
+    return true
   if (hasDocumentViewerPage(docTabId)) {
     // Make an unsaved-change dialog reachable even when closing an inactive tab.
     setDockDocumentView(sessionId, docTabId, "live")
     activateDockDocument(sessionId, docTabId)
-    void closeDocumentViewerPage(docTabId)
+    return closeDocumentViewerPage(docTabId)
       .then((closed) => {
         if (closed) removeDockDocument(sessionId, docTabId)
+        return closed
       })
-      .catch(() => undefined)
-    return
+      .catch(() => false)
   }
   removeDockDocument(sessionId, docTabId)
+  return true
 }
 function removeDockDocument(sessionId: string, docTabId: string): void {
   invalidateDocument(docTabId, true)

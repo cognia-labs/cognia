@@ -526,7 +526,12 @@
     "lightweightBadge": "Lightweight preview",
     "openInChromium": "Open in Chromium",
     "openInLightweight": "Open in lightweight preview",
-    "openInDefaultBrowser": "Open in default browser"
+    "openInDefaultBrowser": "Open in default browser",
+    "moveLeft": "Move left",
+    "moveRight": "Move right",
+    "reopenClosed": "Reopen closed tab",
+    "reopenUnavailable": "{name} can no longer be reopened here",
+    "reopenUnavailableUnnamed": "The closed tab can no longer be reopened here"
   },
   "newTab": {
     "title": "New tab",

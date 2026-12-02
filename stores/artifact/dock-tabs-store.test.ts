@@ -1,5 +1,6 @@
 /** @jest-environment jsdom */
 import {
+  CLOSED_DOCK_TABS_LIMIT,
   documentTabKey,
   artifactTabKey,
   orderDockTabs,
@@ -8,8 +9,10 @@ import {
   parseDockTabKey,
   rememberedDockFor,
   selectActivePageTab,
+  selectClosedTabCount,
   selectPageTabs,
   useDockTabsStore,
+  type ClosedDockTab,
   type DockPageTab,
   type DockTabKey,
 } from "./dock-tabs-store"
@@ -379,4 +382,129 @@ it("remembers the selected comparison independently for each conversation", () =
   useDockTabsStore.getState().setBestOfNGroup("s1", "g3")
   expect(useDockTabsStore.getState().bySession.s1.bestOfNGroupId).toBe("g3")
   expect(useDockTabsStore.getState().bySession.s2.bestOfNGroupId).toBe("g2")
+})
+
+describe("recently closed tabs", () => {
+  const closedPanel = (panelId: string, index = 0): ClosedDockTab => ({
+    kind: "panel",
+    panelId,
+    index,
+  })
+  const closedDoc = (snapshotRef?: { kind: "asset"; assetId: string }): ClosedDockTab => ({
+    kind: "doc",
+    index: 2,
+    document: {
+      id: "dt-1",
+      providerId: "lark",
+      resourceKind: "doc",
+      resourceId: "doxcn1",
+      url: "",
+      title: "Plan",
+      view: "snapshot",
+      openedAt: 1,
+      ...(snapshotRef ? { snapshotRef } : {}),
+    },
+  })
+
+  it("hands back the most recent close first, per conversation", () => {
+    const store = useDockTabsStore.getState()
+    store.rememberClosedTab("s1", closedPanel("terminal", 1))
+    store.rememberClosedTab("s1", { kind: "artifact", artifactId: "a1", title: "Report", index: 0 })
+    store.rememberClosedTab("s2", closedPanel("changes"))
+    expect(selectClosedTabCount(useDockTabsStore.getState(), "s1")).toBe(2)
+    expect(useDockTabsStore.getState().takeClosedTab("s1")).toEqual({
+      kind: "artifact",
+      artifactId: "a1",
+      title: "Report",
+      index: 0,
+    })
+    expect(useDockTabsStore.getState().takeClosedTab("s1")).toEqual(closedPanel("terminal", 1))
+    expect(useDockTabsStore.getState().takeClosedTab("s1")).toBeNull()
+    expect(selectClosedTabCount(useDockTabsStore.getState(), "s1")).toBe(0)
+    expect(selectClosedTabCount(useDockTabsStore.getState(), "s2")).toBe(1)
+    expect(selectClosedTabCount(useDockTabsStore.getState(), null)).toBe(0)
+  })
+
+  it("keeps only the last few closes", () => {
+    const store = useDockTabsStore.getState()
+    for (let index = 0; index < CLOSED_DOCK_TABS_LIMIT + 3; index += 1) {
+      store.rememberClosedTab("s1", closedPanel(`panel-${index}`))
+    }
+    const closed = useDockTabsStore.getState().bySession.s1.closedTabs ?? []
+    expect(closed).toHaveLength(CLOSED_DOCK_TABS_LIMIT)
+    expect(closed[0]).toEqual(closedPanel("panel-3"))
+    expect(closed.at(-1)).toEqual(closedPanel(`panel-${CLOSED_DOCK_TABS_LIMIT + 2}`))
+  })
+
+  it("remembers closes across a reload, dropping what cannot be persisted", async () => {
+    const store = useDockTabsStore.getState()
+    store.rememberClosedTab("s1", closedPanel("terminal", 3))
+    store.rememberClosedTab("s1", {
+      kind: "page",
+      url: "https://example.com/a",
+      title: "A",
+      engine: "remote",
+      index: 1,
+    })
+    store.rememberClosedTab("s1", {
+      kind: "page",
+      url: "http://p-grant.localhost:42000/__cognia_bootstrap#capability-secret",
+      title: "Sandbox",
+      engine: "auto",
+      index: 0,
+    })
+    // A document with only an in-memory body is not persisted, as an open tab is not.
+    store.rememberClosedTab("s1", closedDoc())
+    store.rememberClosedTab("s1", closedDoc({ kind: "asset", assetId: "asset-1" }))
+    flushPendingPersistWrites()
+    const saved = window.localStorage.getItem("cognia-dock-tabs-v1") ?? ""
+    expect(saved).not.toContain("capability-secret")
+    useDockTabsStore.setState({ bySession: {} })
+    flushPendingPersistWrites()
+    window.localStorage.setItem("cognia-dock-tabs-v1", saved)
+    await useDockTabsStore.persist.rehydrate()
+    expect(useDockTabsStore.getState().bySession.s1.closedTabs).toEqual([
+      closedPanel("terminal", 3),
+      { kind: "page", url: "https://example.com/a", title: "A", engine: "remote", index: 1 },
+      closedDoc({ kind: "asset", assetId: "asset-1" }),
+    ])
+  })
+
+  it("drops malformed entries when it reads stored state", async () => {
+    window.localStorage.setItem(
+      "cognia-dock-tabs-v1",
+      JSON.stringify({
+        version: 2,
+        state: {
+          bySession: {
+            s1: {
+              order: [],
+              pages: [],
+              activePageTabId: null,
+              lastUsedAt: Date.now(),
+              closedTabs: [
+                { kind: "panel", panelId: "", index: 0 },
+                { kind: "artifact", artifactId: "a1", title: "Report", index: -4 },
+                {
+                  kind: "page",
+                  url: "https://example.com/",
+                  title: "Ex",
+                  engine: "warp",
+                  index: 2,
+                },
+                { kind: "page", url: "https://chrome-error//chromewebdata/", title: "", index: 0 },
+                { kind: "browser-tab", index: 0 },
+                "panel:terminal",
+              ],
+            },
+          },
+        },
+      })
+    )
+    await useDockTabsStore.persist.rehydrate()
+    expect(useDockTabsStore.getState().bySession.s1.closedTabs).toEqual([
+      { kind: "artifact", artifactId: "a1", title: "Report", index: 0 },
+      { kind: "page", url: "https://example.com/", title: "Ex", engine: "auto", index: 2 },
+    ])
+  })
 })

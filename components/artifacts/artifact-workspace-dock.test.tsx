@@ -324,7 +324,6 @@ describe("ArtifactWorkspaceDock", () => {
       ).toBe(true)
     })
     expect(useArtifactDockLayoutStore.getState().mobileSheetOpen).toBe(false)
-    expect(useArtifactDockLayoutStore.getState().browserRequestUrl).toBeNull()
     expect(
       useDockTabsStore.getState().bySession.background.pendingBrowserRequests?.[0]
     ).toMatchObject({
@@ -334,9 +333,58 @@ describe("ArtifactWorkspaceDock", () => {
     })
     act(() => useChatStore.setState({ activeSessionId: "background" }))
     expect(useArtifactDockLayoutStore.getState().mobileSheetOpen).toBe(true)
-    expect(useArtifactDockLayoutStore.getState().browserRequestUrl).toBe(
-      "https://background.example/"
+    // Delivered into the conversation's own page tabs (A14), with its engine.
+    expect(selectActivePageTab(useDockTabsStore.getState(), "background")).toMatchObject({
+      url: "https://background.example/",
+      engine: "local-chromium",
+    })
+    expect(useDockTabsStore.getState().bySession.background.pendingBrowserRequests ?? []).toEqual(
+      []
     )
+  })
+
+  it("keeps a narrow page in its conversation across a task switch (A14)", () => {
+    useBreakpointMock.mockReturnValue("mobile")
+    render(
+      <ArtifactWorkspaceDock>
+        <div />
+      </ArtifactWorkspaceDock>
+    )
+    act(() => {
+      expect(requestBrowserUrl("https://narrow.example/", { source: "user" })).toBe(true)
+    })
+    expect(useArtifactDockLayoutStore.getState().mobileSheetOpen).toBe(true)
+    expect(selectActivePageTab(useDockTabsStore.getState(), SESSION)?.url).toBe(
+      "https://narrow.example/"
+    )
+
+    act(() => useChatStore.setState({ activeSessionId: "other" }))
+    act(() => useChatStore.setState({ activeSessionId: SESSION }))
+    // The address lives with the conversation, so neither the switch's reset
+    // of session-scoped reveals nor a remount of the browser loses it.
+    expect(selectPageTabs(useDockTabsStore.getState(), SESSION)).toEqual([
+      expect.objectContaining({ url: "https://narrow.example/" }),
+    ])
+    expect(selectActivePageTab(useDockTabsStore.getState(), SESSION)?.url).toBe(
+      "https://narrow.example/"
+    )
+  })
+
+  it("puts the narrow browser on screen for an empty address without opening a page", () => {
+    useBreakpointMock.mockReturnValue("mobile")
+    render(
+      <ArtifactWorkspaceDock>
+        <div />
+      </ArtifactWorkspaceDock>
+    )
+    act(() => {
+      expect(requestBrowserUrl("", { source: "user" })).toBe(true)
+    })
+    expect(useArtifactDockLayoutStore.getState().mobileSheetOpen).toBe(true)
+    expect(useArtifactDockLayoutStore.getState().revealIntent).toMatchObject({
+      panelId: "browser",
+    })
+    expect(selectPageTabs(useDockTabsStore.getState(), SESSION)).toEqual([])
   })
 
   it.each([
@@ -692,8 +740,6 @@ describe("ArtifactWorkspaceDock", () => {
     const layout = useArtifactDockLayoutStore.getState()
     expect(layout.dockCollapsed).toBe(false)
     expect(layout.revealIntent).toEqual({ panelId: "browser", mode: "wide" })
-    // The address lives on the tab, not in the store's single browser request.
-    expect(layout.browserRequestUrl).toBeNull()
   })
 
   it("F8 dock probe claims without creating a page or revealing the dock", () => {
@@ -768,8 +814,11 @@ describe("ArtifactWorkspaceDock", () => {
     expect(claimed).toBe(true)
     const layout = useArtifactDockLayoutStore.getState()
     expect(layout.dockCollapsed).toBe(false)
-    expect(layout.browserRequestUrl).toBe("https://example.com/cited")
     expect(layout.revealIntent).toEqual({ panelId: "browser", mode: "wide" })
+    // The Sheet's browser shows the conversation's page tab in front.
+    expect(selectActivePageTab(useDockTabsStore.getState(), SESSION)?.url).toBe(
+      "https://example.com/cited"
+    )
   })
 
   it("keeps the link for the conversation it was clicked in", async () => {
@@ -783,7 +832,11 @@ describe("ArtifactWorkspaceDock", () => {
       requestBrowserUrl("https://example.com/cited")
     })
     act(() => useArtifactDockLayoutStore.getState().clearSessionScopedReveals())
-    expect(useArtifactDockLayoutStore.getState().browserRequestUrl).toBeNull()
+    act(() => useChatStore.setState({ activeSessionId: "other" }))
+    expect(selectPageTabs(useDockTabsStore.getState(), "other")).toEqual([])
+    expect(selectPageTabs(useDockTabsStore.getState(), SESSION)).toEqual([
+      expect.objectContaining({ url: "https://example.com/cited" }),
+    ])
   })
 
   it("raises the single Sheet when a Workspace reveal arrives on mobile", async () => {

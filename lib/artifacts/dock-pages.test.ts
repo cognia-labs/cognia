@@ -374,6 +374,31 @@ describe("subscribeDockPageLifecycle", () => {
     expect(pages.map((entry) => entry.id)).not.toContain(page.id)
   })
 
+  it("leaves no page behind for a conversation left while its tab's page was still opening (A05)", async () => {
+    stopLifecycle = subscribeDockPageLifecycle()
+    let finish!: () => void
+    const started = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    client.createSession.mockImplementation(async ({ id }) => {
+      await started
+      addPage("about:blank", true)
+      return { id }
+    })
+    const tabId = openDockPage("s1", "https://a.test/", { backend: "local-chromium" })!
+    const opening = ensureTaggedPage("chat:s1", tabId, { activate: true })
+    useChatStore.setState({ activeSessionId: "s2" })
+    await flush()
+    finish()
+    await expect(opening).rejects.toMatchObject({ code: "browser_page_not_found" })
+    await flush()
+
+    expect(taggedPage("chat:s1", tabId)).toBeNull()
+    expect(sharedLocalBrowserStore.getState().owned).toEqual({})
+    // The tab keeps its address for when the conversation is shown again.
+    expect(tabs("s1")).toEqual([expect.objectContaining({ id: tabId, url: "https://a.test/" })])
+  })
+
   it("keeps a running conversation's pages when the user comes back first", async () => {
     stopLifecycle = subscribeDockPageLifecycle()
     const tabId = openDockPage("s1", "https://a.test/")!

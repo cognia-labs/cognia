@@ -108,6 +108,22 @@ let unlistenEvents: (() => void) | null = null
 let listening: Promise<void> | null = null
 /** `browser.page.create` calls in flight: their page must not be adopted as a stray. */
 let pendingCreates = 0
+/**
+ * How many times each owner has been released. A page opening is stamped with
+ * the count when it starts: if `releaseOwner` ran while the session was
+ * starting or the page was being created, the owner no longer wants it, and a
+ * page handed over anyway would outlive the release — a task switched to the
+ * background got a blank page back after its pages were closed, and showing
+ * the task again reused that blank page as if it were the tab's.
+ */
+const ownerReleases = new Map<string, number>()
+/**
+ * Pages closed because their owner was released while they were opening. A
+ * page list sent before the close landed can still name one after it, so they
+ * are kept for the life of the session (they are rare, and ids are never
+ * reused within a session) and never handed to anyone as a stray.
+ */
+const discardedPages = new Set<string>()
 let idleTimer: ReturnType<typeof setTimeout> | null = null
 
 const frameListeners = new Set<(bytes: Uint8Array) => void>()
@@ -120,6 +136,21 @@ function errorCode(error: unknown): string {
   if (typeof error === "string") return error
   if (error instanceof Error) return error.message
   return "browser_local_unavailable"
+}
+
+function releaseCount(owner: string): number {
+  return ownerReleases.get(owner) ?? 0
+}
+
+/**
+ * A page opening that lost its owner: `releaseOwner` ran before the page could
+ * be handed over. Reported as a missing page, the code an agent already knows.
+ */
+export class OwnerReleasedError extends BrowserSessionError {
+  constructor(owner: string) {
+    super("browser_page_not_found", `The pages of ${owner} were closed while a page was opening`)
+    this.name = "OwnerReleasedError"
+  }
 }
 
 function defaultSessionId(): string {
@@ -155,7 +186,7 @@ function applyPages(pages: BrowserPageSummary[], activePageId: string | null): v
   }
   if (pendingCreates === 0) {
     for (const page of pages) {
-      if (owned[page.id]) continue
+      if (owned[page.id] || discardedPages.has(page.id)) continue
       const owner =
         (page.openerId ? owned[page.openerId]?.owner : undefined) ??
         (previous.activePageId && previous.activePageId !== page.id
@@ -183,6 +214,7 @@ function applyPages(pages: BrowserPageSummary[], activePageId: string | null): v
 }
 
 function reset(): void {
+  discardedPages.clear()
   if (idleTimer) {
     clearTimeout(idleTimer)
     idleTimer = null
@@ -333,6 +365,20 @@ export async function openOwnedPage(
   owner: string,
   options: { activate?: boolean; tag?: string | null } = {}
 ): Promise<BrowserPageSummary> {
+  return openPageFor(owner, options, releaseCount(owner))
+}
+
+/**
+ * {@link openOwnedPage}, for an opening that started when `owner` had been
+ * released `since` times. A release in between throws
+ * {@link OwnerReleasedError} and leaves no page behind: none is handed over,
+ * and one already created for it is closed.
+ */
+async function openPageFor(
+  owner: string,
+  options: { activate?: boolean; tag?: string | null },
+  since: number
+): Promise<BrowserPageSummary> {
   if (ownerPages(owner).length >= MAX_PAGES_PER_OWNER) {
     throw new BrowserSessionError(
       "browser_page_quota_exceeded",
@@ -340,14 +386,19 @@ export async function openOwnedPage(
     )
   }
   const sessionId = await ensureSharedLocalBrowser()
+  if (releaseCount(owner) !== since) throw new OwnerReleasedError(owner)
   const tag = options.tag ?? null
   pendingCreates += 1
   try {
     const { pages, owned } = sharedLocalBrowserStore.getState()
     // The blank page a session starts with, before anyone has used it.
-    const spare = pages.find((page) => !owned[page.id] && page.url === "about:blank")
+    const spare = pages.find(
+      (page) => !owned[page.id] && !discardedPages.has(page.id) && page.url === "about:blank"
+    )
     let page: BrowserPageSummary
     if (spare) {
+      // Handed over in the same tick as the check above: a release from here
+      // on finds the page among the owner's and closes it with the rest.
       assignSharedPage(spare.id, owner, tag)
       if (options.activate) await activateSharedPage(spare.id)
       page = { ...spare, active: options.activate === true || spare.active }
@@ -356,6 +407,19 @@ export async function openOwnedPage(
         sessionId,
         ...(options.activate ? {} : { activate: false }),
       })
+      if (releaseCount(owner) !== since) {
+        // Released while the runtime was creating it. Still unowned (and kept
+        // that way by `pendingCreates` and `discardedPages`), so close it
+        // rather than hand a blank page to an owner that has let go.
+        discardedPages.add(created.id)
+        sharedLocalBrowserStore.setState((state) =>
+          state.pages.some((existing) => existing.id === created.id)
+            ? { pages: state.pages.filter((existing) => existing.id !== created.id) }
+            : state
+        )
+        await closeSharedPage(created.id).catch(() => undefined)
+        throw new OwnerReleasedError(owner)
+      }
       // Listed now rather than on the debounced `pages.changed`: until then a
       // pane looking for its tag would find nothing and open a second page.
       sharedLocalBrowserStore.setState((state) =>
@@ -391,13 +455,16 @@ export async function ensureTaggedPage(
   tag: string,
   options: { activate?: boolean } = {}
 ): Promise<{ page: BrowserPageSummary; created: boolean }> {
+  // Stamped before the session starts: a release while it does is a release
+  // of this opening too.
+  const since = releaseCount(owner)
   await ensureSharedLocalBrowser()
   const existing = taggedPage(owner, tag)
   if (existing) return { page: existing, created: false }
   const key = `${owner}\u0000${tag}`
   const pending = taggedCreates.get(key)
   if (pending) return { page: await pending, created: false }
-  const creating = openOwnedPage(owner, { tag, activate: options.activate })
+  const creating = openPageFor(owner, { tag, activate: options.activate }, since)
   taggedCreates.set(key, creating)
   try {
     return { page: await creating, created: true }
@@ -436,8 +503,12 @@ export async function closeSharedPage(pageId: string): Promise<void> {
 /**
  * Close every page `owner` holds. The session stays: other owners keep theirs,
  * and closing it would only make the next page slower.
+ *
+ * Pages still opening for the owner are abandoned too: their opening throws
+ * {@link OwnerReleasedError} instead of handing a page over.
  */
 export async function releaseOwner(owner: string): Promise<void> {
+  ownerReleases.set(owner, releaseCount(owner) + 1)
   ownerEngines.delete(owner)
   const pageIds = ownerPages(owner).map((page) => page.id)
   sharedLocalBrowserStore.setState((state) => {
@@ -636,6 +707,8 @@ export function resetSharedLocalBrowserForTests(
   listening = null
   starting = null
   pendingCreates = 0
+  ownerReleases.clear()
+  discardedPages.clear()
   frameListeners.clear()
   frameSubscription = null
   frameSync = Promise.resolve()

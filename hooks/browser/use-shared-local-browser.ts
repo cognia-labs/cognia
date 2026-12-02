@@ -29,6 +29,7 @@ import {
   ensureSharedLocalBrowser,
   ensureTaggedPage,
   openOwnedPage,
+  OwnerReleasedError,
   refreshSharedPages,
   releaseOwner,
   setOwnerFocus,
@@ -76,6 +77,30 @@ export interface SharedLocalBrowserPane {
  * `ensureTaggedPage` makes it one page however often the effect runs.
  */
 const PANE_FIRST_PAGE_TAG = "pane-first"
+
+/**
+ * Pages opened for an address they have not reached yet: page id → address.
+ *
+ * A pane opens a tab's page blank and then sends it to the tab's address. If
+ * that navigation is lost while no pane shows the tab (it failed after the
+ * pane unmounted), the page stays blank behind a tab that still names the
+ * address — and the next pane would show it as ready. Recording the pending
+ * address lets that pane finish the job. Only pages a pane opened are listed:
+ * a page an agent opened is the agent's to navigate.
+ */
+const unreachedAddresses = new Map<string, string>()
+
+function forgetClosedUnreached(): void {
+  const alive = new Set(sharedLocalBrowserStore.getState().pages.map((page) => page.id))
+  for (const pageId of unreachedAddresses.keys()) {
+    if (!alive.has(pageId)) unreachedAddresses.delete(pageId)
+  }
+}
+
+/** Test seam. */
+export function resetUnreachedAddressesForTests(): void {
+  unreachedAddresses.clear()
+}
 
 function errorCode(error: unknown): string {
   if (error && typeof error === "object" && "code" in error && typeof error.code === "string") {
@@ -153,11 +178,22 @@ export function useSharedLocalBrowser({
         const result = await ensureTaggedPage(owner, tag ?? PANE_FIRST_PAGE_TAG, {
           activate: true,
         })
-        if (!mountedRef.current || !result.created || !url || url === "about:blank") return
-        setRestoring(true)
+        if (!result.created || !url || url === "about:blank") return
+        // Sent even when the pane has unmounted meanwhile: the page belongs to
+        // its tab, not to this pane, and a page left blank would come back as
+        // the tab's page the next time the tab is shown.
+        if (mountedRef.current) setRestoring(true)
+        forgetClosedUnreached()
+        unreachedAddresses.set(result.page.id, url)
         await sharedPageEngine(result.page.id)?.navigate(url)
+        unreachedAddresses.delete(result.page.id)
       } catch (cause) {
-        if (mountedRef.current) setError(errorCode(cause))
+        if (!mountedRef.current) return
+        // The owner let go of its pages while this one was opening (a pane
+        // remounting under the same owner, a task left and re-entered). This
+        // pane still wants a page: open it again for the owner as it is now.
+        if (cause instanceof OwnerReleasedError) setGeneration((value) => value + 1)
+        else setError(errorCode(cause))
       } finally {
         if (openingRef.current === key) openingRef.current = null
         if (mountedRef.current) setRestoring(false)
@@ -165,6 +201,34 @@ export function useSharedLocalBrowser({
     }
     void open()
   }, [hasPage, owner, tag, generation])
+
+  // A page opened for an address it never reached (see `unreachedAddresses`)
+  // is sent there when a pane shows it again, rather than presented as a ready
+  // blank page. Once per page and mount; an opening in flight navigates its
+  // own page.
+  const resumedRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!shownPageId || openingRef.current || resumedRef.current === shownPageId) return
+    const url = unreachedAddresses.get(shownPageId)
+    if (!url) return
+    const engine = sharedPageEngine(shownPageId)
+    if (!engine) return
+    resumedRef.current = shownPageId
+    const pageId = shownPageId
+    const resume = async () => {
+      try {
+        setRestoring(true)
+        await engine.navigate(url)
+        unreachedAddresses.delete(pageId)
+        await refreshSharedPages()
+      } catch (cause) {
+        if (mountedRef.current) setError(errorCode(cause))
+      } finally {
+        if (mountedRef.current) setRestoring(false)
+      }
+    }
+    void resume()
+  }, [shownPageId, sessionId])
 
   // The page shown is the page in front, and the one the owner's agent acts on.
   useEffect(() => {
@@ -210,9 +274,13 @@ export function useSharedLocalBrowser({
       // The page already exists after a failed first navigation. Merely bumping
       // generation skips the !hasPage creation effect and never retries its URL.
       setRestoring(true)
+      const pageId = engine.pageId
       void engine
         .navigate(url)
-        .then(refreshSharedPages)
+        .then(() => {
+          if (pageId) unreachedAddresses.delete(pageId)
+          return refreshSharedPages()
+        })
         .catch((cause: unknown) => {
           if (mountedRef.current) setError(errorCode(cause))
         })

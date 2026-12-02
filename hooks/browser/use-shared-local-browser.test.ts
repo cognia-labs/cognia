@@ -16,12 +16,14 @@ jest.mock("@/lib/browser/local-client", () => ({
 import { localBrowser, type LocalBrowserEvent } from "@/lib/browser/local-client"
 import {
   ensureTaggedPage,
+  releaseOwner,
   resetSharedLocalBrowserForTests,
   sharedLocalBrowserStore,
+  taggedPage,
 } from "@/lib/browser/shared-local-browser"
 import type { BrowserPageSummary } from "@/lib/browser/session-types"
 
-import { useSharedLocalBrowser } from "./use-shared-local-browser"
+import { resetUnreachedAddressesForTests, useSharedLocalBrowser } from "./use-shared-local-browser"
 
 const client = localBrowser as unknown as Record<string, jest.Mock>
 let pages: BrowserPageSummary[] = []
@@ -55,6 +57,7 @@ beforeEach(() => {
   nextPage = 0
   releaseNavigation = null
   resetSharedLocalBrowserForTests({ createSessionId: () => "shared-1" })
+  resetUnreachedAddressesForTests()
   client.onEvent.mockImplementation(async (callback) => {
     emit = callback
     return jest.fn()
@@ -165,6 +168,9 @@ describe("a dock page tab", () => {
 
   it("shows the page already behind the tab without reloading it, in front and as the focus", async () => {
     const { page } = await ensureTaggedPage("chat:s1", "t1")
+    // An agent opened it for the tab and took it elsewhere.
+    pages.find((entry) => entry.id === page.id)!.url = "https://agent.test/"
+    pagesChanged()
     const { result } = renderPane({ tag: "t1", initialUrl: "https://a.test/" })
     await waitFor(() => expect(result.current.state).toBe("ready"))
     expect(result.current.activePageId).toBe(page.id)
@@ -228,6 +234,111 @@ describe("a dock page tab", () => {
     expect(result.current.error).toBe("chromium_not_installed")
     act(() => result.current.restart())
     await waitFor(() => expect(result.current.state).toBe("ready"))
+  })
+})
+
+/** Hold the session's creation until the returned function is called. */
+function holdSessionStart(): () => Promise<void> {
+  let finish!: () => void
+  const gate = new Promise<void>((resolve) => {
+    finish = resolve
+  })
+  client.createSession.mockImplementation(async ({ id }) => {
+    await gate
+    addPage(true)
+    return { id }
+  })
+  return async () => {
+    await act(async () => {
+      finish()
+      await gate
+    })
+  }
+}
+
+function navigations(): Array<Record<string, unknown>> {
+  return client.rpc.mock.calls
+    .filter(([op]) => op === "browser.navigate")
+    .map(([, payload]) => payload as Record<string, unknown>)
+}
+
+describe("a page still opening when its pane goes away (A05)", () => {
+  it("opens no page for a task whose pages were released meanwhile, and reopens it at the tab's address", async () => {
+    const finish = holdSessionStart()
+    const first = renderPane({ tag: "t1", initialUrl: "https://a.test/" })
+    await waitFor(() => expect(client.createSession).toHaveBeenCalled())
+    // The task goes to the background: its pane unmounts, its pages are released.
+    first.unmount()
+    await act(() => releaseOwner("chat:s1"))
+    await finish()
+
+    expect(taggedPage("chat:s1", "t1")).toBeNull()
+    expect(navigations()).toEqual([])
+
+    const reopened = renderPane({ tag: "t1", initialUrl: "https://a.test/" })
+    await waitFor(() => expect(reopened.result.current.state).toBe("ready"))
+    const pageId = reopened.result.current.activePageId!
+    expect(navigations()).toEqual([{ sessionId: "shared-1", pageId, url: "https://a.test/" }])
+    expect(pages.find((page) => page.id === pageId)?.url).toBe("https://a.test/")
+  })
+
+  it("still sends the tab's page to its address when the pane unmounted but the task stayed", async () => {
+    const finish = holdSessionStart()
+    const first = renderPane({ tag: "t1", initialUrl: "https://a.test/" })
+    await waitFor(() => expect(client.createSession).toHaveBeenCalled())
+    first.unmount()
+    await finish()
+
+    const page = taggedPage("chat:s1", "t1")!
+    await waitFor(() =>
+      expect(navigations()).toEqual([
+        { sessionId: "shared-1", pageId: page.id, url: "https://a.test/" },
+      ])
+    )
+    const reopened = renderPane({ tag: "t1", initialUrl: "https://a.test/" })
+    await waitFor(() => expect(reopened.result.current.state).toBe("ready"))
+    expect(reopened.result.current.activePageId).toBe(page.id)
+    expect(navigations()).toHaveLength(1)
+  })
+
+  it("finishes a first navigation that failed while no pane showed the tab", async () => {
+    const rpc = client.rpc.getMockImplementation()!
+    let failed = false
+    client.rpc.mockImplementation(async (op, payload) => {
+      if (op === "browser.navigate" && !failed) {
+        failed = true
+        throw new Error("net::ERR_NETWORK_CHANGED")
+      }
+      return rpc(op, payload)
+    })
+    const finish = holdSessionStart()
+    const first = renderPane({ tag: "t1", initialUrl: "https://a.test/" })
+    await waitFor(() => expect(client.createSession).toHaveBeenCalled())
+    first.unmount()
+    await finish()
+    await waitFor(() => expect(navigations()).toHaveLength(1))
+    const page = taggedPage("chat:s1", "t1")!
+    expect(page.url).toBe("about:blank")
+
+    const reopened = renderPane({ tag: "t1", initialUrl: "https://a.test/" })
+    await waitFor(() => expect(reopened.result.current.state).toBe("ready"))
+    expect(reopened.result.current.activePageId).toBe(page.id)
+    expect(navigations()).toHaveLength(2)
+    expect(pages.find((entry) => entry.id === page.id)?.url).toBe("https://a.test/")
+  })
+
+  it("opens again when its owner is released while the pane is still up", async () => {
+    const finish = holdSessionStart()
+    const { result } = renderPane({ owner: "pane:x", initialUrl: "https://a.test/" })
+    await waitFor(() => expect(client.createSession).toHaveBeenCalled())
+    await act(() => releaseOwner("pane:x"))
+    await finish()
+
+    await waitFor(() => expect(result.current.state).toBe("ready"))
+    expect(result.current.error).toBeNull()
+    const pageId = result.current.activePageId!
+    expect(sharedLocalBrowserStore.getState().owned[pageId]?.owner).toBe("pane:x")
+    expect(pages.find((page) => page.id === pageId)?.url).toBe("https://a.test/")
   })
 })
 
