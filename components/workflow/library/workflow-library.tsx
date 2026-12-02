@@ -1,10 +1,12 @@
 "use client"
 
 import { useEffect, useMemo, useRef, useState } from "react"
+import Link from "next/link"
 import { useLiveQuery } from "dexie-react-hooks"
 import { toast } from "sonner"
 import { useTranslations } from "next-intl"
-import { FolderPlusIcon, PlusIcon, UploadIcon, WorkflowIcon } from "lucide-react"
+import { FolderPlusIcon, PlusIcon, ShieldCheckIcon, UploadIcon, WorkflowIcon } from "lucide-react"
+import { Button } from "@/components/ui/button"
 import {
   DndContext,
   DragOverlay,
@@ -71,6 +73,18 @@ const EMPTY_STATUSES: ReadonlyMap<string, import("@/types/workflow/visual").RunS
 
 export function WorkflowLibrary() {
   const t = useTranslations("workflows.library")
+  const pendingApprovalCount = useLiveQuery(
+    async () => {
+      const db = getDb()
+      const [approvals, riskGates] = await Promise.all([
+        db.workflowWaitpoints.where("[kind+status]").equals(["approval", "pending"]).count(),
+        db.workflowWaitpoints.where("[kind+status]").equals(["risk_gate", "pending"]).count(),
+      ])
+      return approvals + riskGates
+    },
+    [],
+    0
+  )
   const currentFolderId = useWorkflowLibraryStore((s) => s.currentFolderId)
   const viewMode = useWorkflowLibraryStore((s) => s.viewMode)
   const sort = useWorkflowLibraryStore((s) => s.sort)
@@ -284,7 +298,25 @@ export function WorkflowLibrary() {
             placeholder: t("searchPlaceholder"),
             testId: "workflow-library-search",
           }}
-          controls={<WorkflowLibraryControls />}
+          controls={
+            <div className="flex items-center gap-2">
+              <Button
+                asChild
+                variant="outline"
+                size="sm"
+                className="h-8"
+                data-testid="workflow-approvals-link"
+              >
+                <Link href="/workflows/approvals">
+                  <ShieldCheckIcon className="mr-1.5 size-3.5" aria-hidden="true" />
+                  {pendingApprovalCount > 0
+                    ? t("approvalsWithCount", { count: pendingApprovalCount })
+                    : t("approvals")}
+                </Link>
+              </Button>
+              <WorkflowLibraryControls />
+            </div>
+          }
         />
         <WorkflowImportInput inputRef={importInputRef} onImportFiles={handleImportFiles} />
         <BootReplayPausedNotice entries={["workflow-resume"]} className="mx-4 mt-2 w-auto" />

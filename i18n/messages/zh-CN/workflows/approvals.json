@@ -1,9 +1,61 @@
 {
+  "actions": {
+    "approve": "同意",
+    "openRun": "查看运行",
+    "reject": "拒绝"
+  },
+  "backToWorkflows": "返回工作流",
+  "empty": {
+    "description": "所有工作流的待审批与历史审批记录都会汇总显示在这里。",
+    "title": "暂无匹配的审批"
+  },
+  "expiresAt": "截止 {date}",
   "fanout": {
-    "title": "订阅「{name}」",
-    "summary": "把这个 workflow 的运行进度同步到当前会话。",
     "approve": "同意",
     "cancel": "取消",
-    "replyHint": "回复 1 同意 / 2 取消"
+    "replyHint": "回复 1 同意 / 2 取消",
+    "summary": "把这个 workflow 的运行进度同步到当前会话。",
+    "title": "订阅「{name}」"
+  },
+  "filters": {
+    "allKinds": "全部类型",
+    "allStatuses": "全部状态",
+    "allWorkflows": "全部工作流",
+    "search": "搜索审批",
+    "searchPlaceholder": "按工作流、步骤、标题搜索…"
+  },
+  "kind": {
+    "approval": "人工审批",
+    "risk_gate": "风险门禁"
+  },
+  "kpi": {
+    "decidedToday": "今日已处理",
+    "expiringSoon": "即将到期",
+    "pending": "待审批",
+    "riskGates": "高风险门禁"
+  },
+  "resolvedMeta": "由 {actor} 处理：{outcome}",
+  "rowMeta": "{workflow} · {step} · {requestedAt}",
+  "status": {
+    "cancelled": "已取消",
+    "pending": "待处理",
+    "rejected": "已拒绝",
+    "resolved": "已同意",
+    "timed_out": "已超时"
+  },
+  "subtitle": "跨工作流统一查看、筛选与处理人工审批节点和高风险门禁。",
+  "systemActor": "系统",
+  "title": "工作流审批中心",
+  "toast": {
+    "alreadyDecided": "该审批已被其他人处理。",
+    "approved": "已记录同意决定",
+    "expired": "该审批已超过截止时间。",
+    "failed": "提交审批决定失败",
+    "notFound": "该审批已不存在。",
+    "rejected": "已记录拒绝决定"
+  },
+  "urgency": {
+    "expired": "已超期",
+    "expiringSoon": "即将到期"
   }
 }

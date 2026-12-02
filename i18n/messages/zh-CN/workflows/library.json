@@ -1,4 +1,6 @@
 {
+  "approvals": "审批中心",
+  "approvalsWithCount": "审批中心（{count}）",
   "bulk": {
     "builtinSkipped": "{count, plural, other {已跳过 # 个内置工作流}}",
     "clear": "清除",

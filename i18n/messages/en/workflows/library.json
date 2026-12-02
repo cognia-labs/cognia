@@ -1,4 +1,6 @@
 {
+  "approvals": "Approvals",
+  "approvalsWithCount": "Approvals ({count})",
   "bulk": {
     "builtinSkipped": "{count, plural, one {# built-in skipped} other {# built-in skipped}}",
     "clear": "Clear",

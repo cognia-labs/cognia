@@ -1,9 +1,61 @@
 {
+  "actions": {
+    "approve": "Approve",
+    "openRun": "Open run",
+    "reject": "Reject"
+  },
+  "backToWorkflows": "Workflows",
+  "empty": {
+    "description": "Pending and historical workflow approvals appear here across every workflow.",
+    "title": "No matching approvals"
+  },
+  "expiresAt": "Due {date}",
   "fanout": {
-    "title": "Subscribe to “{name}”",
-    "summary": "Mirror this workflow's run progress into this conversation.",
     "approve": "Approve",
     "cancel": "Cancel",
-    "replyHint": "Reply 1 to approve / 2 to cancel"
+    "replyHint": "Reply 1 to approve / 2 to cancel",
+    "summary": "Mirror this workflow's run progress into this conversation.",
+    "title": "Subscribe to “{name}”"
+  },
+  "filters": {
+    "allKinds": "All kinds",
+    "allStatuses": "All statuses",
+    "allWorkflows": "All workflows",
+    "search": "Search approvals",
+    "searchPlaceholder": "Search by workflow, step, title…"
+  },
+  "kind": {
+    "approval": "Approval",
+    "risk_gate": "Risk gate"
+  },
+  "kpi": {
+    "decidedToday": "Decided today",
+    "expiringSoon": "Expiring soon",
+    "pending": "Pending",
+    "riskGates": "Risk gates"
+  },
+  "resolvedMeta": "{outcome} by {actor}",
+  "rowMeta": "{workflow} · {step} · {requestedAt}",
+  "status": {
+    "cancelled": "Cancelled",
+    "pending": "Pending",
+    "rejected": "Rejected",
+    "resolved": "Approved",
+    "timed_out": "Timed out"
+  },
+  "subtitle": "Review and resolve pending approval nodes and risk gates across all workflows.",
+  "systemActor": "system",
+  "title": "Workflow Approvals",
+  "toast": {
+    "alreadyDecided": "This approval was already decided.",
+    "approved": "Approval recorded",
+    "expired": "This approval expired before the decision arrived.",
+    "failed": "Failed to record decision",
+    "notFound": "Approval no longer exists.",
+    "rejected": "Rejection recorded"
+  },
+  "urgency": {
+    "expired": "Expired",
+    "expiringSoon": "Expiring soon"
   }
 }

@@ -69516,6 +69516,14 @@
         },
         "title": "Failure handling"
       },
+      "overflow": {
+        "hint": "What happens when all concurrency slots are busy.",
+        "label": "When full",
+        "maxQueueDepth": "Max queue depth",
+        "maxQueueDepthHint": "Up to 100 queued runs waiting FIFO.",
+        "queue": "Queue (FIFO)",
+        "reject": "Reject new runs"
+      },
       "plugins": {
         "contributedBy": "Provided by {plugin}",
         "empty": "No plugin-contributed workflow capabilities installed.",
@@ -69544,7 +69552,29 @@
         "hint": "Publish this workflow as a typed callable unit — an agent tool, a typed sub-workflow target, and a skill. Unsaved edits are saved first, and the saved workflow is what gets published. Declare its interface with the Manual trigger's input schema and an Output node.",
         "noVersions": "No versions match this filter.",
         "notPublished": "Not published. Earlier versions stay available below.",
+        "preflight": {
+          "credentials": "Credentials",
+          "eval": "Eval",
+          "graph": "Graph",
+          "host": "Host",
+          "status": {
+            "fail": "Blocked",
+            "pass": "Ready",
+            "skipped": "N/A",
+            "warn": "Warning"
+          },
+          "title": "Pre-promotion checks"
+        },
+        "promoteToProduction": "Promote to production",
+        "promotionBlocked": "Promotion blocked: {reasons}",
+        "promotionGate": {
+          "requireCredentialsReady": "Require credentials resolved",
+          "requireEval": "Require passing Eval on candidate version",
+          "requireHostReady": "Require target Host ready",
+          "title": "Production promotion gates"
+        },
         "publish": "Publish",
+        "publishStaging": "Publish to staging",
         "publishVersion": "Publish this version",
         "publishedAs": "Published as tool",
         "releaseNotes": "Release notes",
@@ -69559,6 +69589,8 @@
         },
         "restoreDraft": "Restore to draft",
         "rollback": "Roll back",
+        "stagingBadge": "Staging",
+        "stagingSummary": "Staging v{sequence} · revision {revision}",
         "title": "Publish",
         "unknownAuthor": "Unknown",
         "unnamedVersion": "Version {sequence}",
@@ -69569,6 +69601,12 @@
         "versionName": "Version name",
         "versionNamePlaceholder": "e.g. August production baseline",
         "versionRow": "v{sequence} · {date}"
+      },
+      "retention": {
+        "failureDetailDays": "Failed log retention (days)",
+        "failureDetailHint": "Detailed step logs for failed/cancelled runs (default 90d).",
+        "successSummaryDays": "Succeeded log retention (days)",
+        "successSummaryHint": "Detailed step logs before pruning to summary (default 30d)."
       },
       "retry": {
         "attempts": "Attempts",
@@ -69686,12 +69724,64 @@
   },
   "workflows": {
     "approvals": {
+      "actions": {
+        "approve": "Approve",
+        "openRun": "Open run",
+        "reject": "Reject"
+      },
+      "backToWorkflows": "Workflows",
+      "empty": {
+        "description": "Pending and historical workflow approvals appear here across every workflow.",
+        "title": "No matching approvals"
+      },
+      "expiresAt": "Due {date}",
       "fanout": {
         "approve": "Approve",
         "cancel": "Cancel",
         "replyHint": "Reply 1 to approve / 2 to cancel",
         "summary": "Mirror this workflow's run progress into this conversation.",
         "title": "Subscribe to “{name}”"
+      },
+      "filters": {
+        "allKinds": "All kinds",
+        "allStatuses": "All statuses",
+        "allWorkflows": "All workflows",
+        "search": "Search approvals",
+        "searchPlaceholder": "Search by workflow, step, title…"
+      },
+      "kind": {
+        "approval": "Approval",
+        "risk_gate": "Risk gate"
+      },
+      "kpi": {
+        "decidedToday": "Decided today",
+        "expiringSoon": "Expiring soon",
+        "pending": "Pending",
+        "riskGates": "Risk gates"
+      },
+      "resolvedMeta": "{outcome} by {actor}",
+      "rowMeta": "{workflow} · {step} · {requestedAt}",
+      "status": {
+        "cancelled": "Cancelled",
+        "pending": "Pending",
+        "rejected": "Rejected",
+        "resolved": "Approved",
+        "timed_out": "Timed out"
+      },
+      "subtitle": "Review and resolve pending approval nodes and risk gates across all workflows.",
+      "systemActor": "system",
+      "title": "Workflow Approvals",
+      "toast": {
+        "alreadyDecided": "This approval was already decided.",
+        "approved": "Approval recorded",
+        "expired": "This approval expired before the decision arrived.",
+        "failed": "Failed to record decision",
+        "notFound": "Approval no longer exists.",
+        "rejected": "Rejection recorded"
+      },
+      "urgency": {
+        "expired": "Expired",
+        "expiringSoon": "Expiring soon"
       }
     },
     "canvasToast": {
@@ -69788,15 +69878,20 @@
       "runDialog": {
         "cancel": "Cancel",
         "description": "Start this workflow now. Optionally pass a JSON payload as the trigger input.",
+        "envProduction": "Production",
+        "envStaging": "Staging",
+        "environmentLabel": "Target environment",
         "invalidJson": "Payload must be valid JSON.",
         "missing": "This workflow no longer exists.",
         "modeDraft": "Not published — runs the saved draft locally on this device.",
         "modePublished": "Runs the published production version ({version}) using its configured host placement.",
+        "modeStaging": "Runs the immutable staging version ({version}) without affecting production.",
         "payloadLabel": "Trigger payload (optional)",
         "payloadPlaceholder": "'{ \"key\": \"value\" }'",
         "runButton": "Run workflow",
         "runDraftButton": "Run draft",
         "runPublishedButton": "Run published",
+        "runStagingButton": "Run staging",
         "title": "Run “{name}”"
       },
       "runHandedOff": "Run handed off to host ({target})",
@@ -73918,6 +74013,8 @@
       "notesHint": "Sticky-note text shown under the node body."
     },
     "library": {
+      "approvals": "Approvals",
+      "approvalsWithCount": "Approvals ({count})",
       "bulk": {
         "builtinSkipped": "{count, plural, one {# built-in skipped} other {# built-in skipped}}",
         "clear": "Clear",
@@ -76366,6 +76463,15 @@
       "sourceUnavailable": "The playbook this workflow follows ({skillId}) can no longer be compiled, so this is the last compiled copy. It cannot run until the playbook is fixed.",
       "tooManyBody": "It calls more than {limit} playbooks. Reduce the playbooks it calls, then open it again."
     },
+    "reproBanner": {
+      "badge": "Isolated repro",
+      "diffSummary": "Draft differs: +{added} ~{modified} -{removed}",
+      "draftVersion": "draft",
+      "exit": "Exit repro",
+      "pinsSummary": "{pins} pinned · {redacted} redacted",
+      "runPreview": "Test draft",
+      "source": "From {runId} ({version})"
+    },
     "runs": {
       "detail": {
         "backToRuns": "Back to runs",
@@ -76401,6 +76507,7 @@
           "loadMore": "Load more events",
           "offlineSnapshot": "Showing cached snapshot — desktop is unreachable and step logs may be incomplete.",
           "partialLoading": "Loading remaining step logs from host… Exports now will be partial.",
+          "pruned": "Detailed step logs ({count} events) were pruned by the retention policy on {date}; run summary is preserved.",
           "truncated": "Showing first {shown} of {total} step events.",
           "truncatedHost": "Showing first {shown} step events; more events remain on the host."
         },
@@ -76417,6 +76524,14 @@
           "trigger": "trigger {value}",
           "version": "version {value}"
         },
+        "receipt": {
+          "cancelQueued": "Cancel queued",
+          "host": "Host: {host}",
+          "queuedCancelled": "Removed from queue",
+          "state": "Receipt: {state}",
+          "version": "Version: {version}"
+        },
+        "reproduceInEditor": "Reproduce in editor",
         "rerun": "Re-run",
         "rerunFromStep": "Re-run from step",
         "rerunFromStepHint": "Select a step in the timeline to re-run from it",
@@ -76523,10 +76638,14 @@
         "rerunning": "Re-running…",
         "row": {
           "actions": "Run {id} actions",
+          "cancelQueued": "Cancel queued",
           "delete": "Delete",
           "deleteDescription": "This permanently deletes the run and its step logs. This cannot be undone.",
           "deleteTitle": "Delete this run?",
           "open": "Open",
+          "prunedBadge": "Pruned",
+          "queuedBadge": "Queued",
+          "queuedCancelled": "Removed from queue",
           "rerun": "Re-run"
         },
         "search": {
@@ -76560,6 +76679,21 @@
         "searchPlaceholder": "Search logs…",
         "stackToggleHide": "Hide stack trace",
         "stackToggleShow": "Show stack trace"
+      },
+      "repro": {
+        "autoRedactToggle": "Auto-redact sensitive fields",
+        "cancel": "Cancel",
+        "confirmRedaction": "I have reviewed these payloads and confirmed sensitive fields are safely redacted for draft testing.",
+        "description": "Pick trigger inputs and completed step outputs from run {runId} ({version}) to pin in an isolated draft preview.",
+        "draftDiffNotice": "Current draft differs from the run's snapshot: +{added} added, ~{modified} modified, -{removed} removed.",
+        "draftVersion": "draft",
+        "empty": "No trigger inputs or completed step outputs are available for this run.",
+        "fieldRedactedBadge": "{count} redacted",
+        "openInEditor": "Open in editor ({count})",
+        "redactedSummary": "{count} sensitive field(s) redacted",
+        "roleStep": "Step",
+        "roleTrigger": "Trigger",
+        "title": "Reproduce run in editor"
       },
       "runToast": {
         "failed": "Workflow “{name}” failed",

@@ -69516,6 +69516,14 @@
         },
         "title": "失败处理"
       },
+      "overflow": {
+        "hint": "并发槽满载时如何处理新触发的运行。",
+        "label": "满载策略",
+        "maxQueueDepth": "最大排队深度",
+        "maxQueueDepthHint": "按 FIFO 最多排队 100 条等待运行。",
+        "queue": "排队等待（FIFO）",
+        "reject": "直接拒绝新运行"
+      },
       "plugins": {
         "contributedBy": "由 {plugin} 提供",
         "empty": "尚未安装插件贡献的工作流能力。",
@@ -69544,7 +69552,29 @@
         "hint": "把该工作流发布为类型化可调用单元——agent 工具、类型化子工作流目标、技能。未保存的改动会先保存，发布的是已保存的工作流。用「手动触发」的输入结构与「输出」节点声明其接口。",
         "noVersions": "没有符合筛选条件的版本。",
         "notPublished": "未发布。以下仍可查看历史版本。",
+        "preflight": {
+          "credentials": "凭据",
+          "eval": "评测 Eval",
+          "graph": "图校验",
+          "host": "目标主机",
+          "status": {
+            "fail": "阻断",
+            "pass": "通过",
+            "skipped": "未配置",
+            "warn": "提醒"
+          },
+          "title": "发布前预检"
+        },
+        "promoteToProduction": "晋升到生产",
+        "promotionBlocked": "晋升被阻断：{reasons}",
+        "promotionGate": {
+          "requireCredentialsReady": "要求凭据引用全部就绪",
+          "requireEval": "要求候选版本通过 Eval 评测",
+          "requireHostReady": "要求目标主机在线兼容",
+          "title": "生产晋升门禁"
+        },
         "publish": "发布",
+        "publishStaging": "发布到 Staging",
         "publishVersion": "发布此版本",
         "publishedAs": "已发布为工具",
         "releaseNotes": "发布说明",
@@ -69559,6 +69589,8 @@
         },
         "restoreDraft": "恢复到草稿",
         "rollback": "回滚",
+        "stagingBadge": "Staging",
+        "stagingSummary": "Staging 版本 v{sequence} · 修订 {revision}",
         "title": "发布",
         "unknownAuthor": "未知",
         "unnamedVersion": "版本 {sequence}",
@@ -69569,6 +69601,12 @@
         "versionName": "版本名称",
         "versionNamePlaceholder": "例如：8 月生产基线",
         "versionRow": "v{sequence} · {date}"
+      },
+      "retention": {
+        "failureDetailDays": "失败日志留存（天）",
+        "failureDetailHint": "失败/取消运行的详细步骤日志保留天数（默认 90 天）。",
+        "successSummaryDays": "成功日志留存（天）",
+        "successSummaryHint": "成功运行裁剪为摘要前的详细日志保留天数（默认 30 天）。"
       },
       "retry": {
         "attempts": "次数",
@@ -69686,12 +69724,64 @@
   },
   "workflows": {
     "approvals": {
+      "actions": {
+        "approve": "同意",
+        "openRun": "查看运行",
+        "reject": "拒绝"
+      },
+      "backToWorkflows": "返回工作流",
+      "empty": {
+        "description": "所有工作流的待审批与历史审批记录都会汇总显示在这里。",
+        "title": "暂无匹配的审批"
+      },
+      "expiresAt": "截止 {date}",
       "fanout": {
         "approve": "同意",
         "cancel": "取消",
         "replyHint": "回复 1 同意 / 2 取消",
         "summary": "把这个 workflow 的运行进度同步到当前会话。",
         "title": "订阅「{name}」"
+      },
+      "filters": {
+        "allKinds": "全部类型",
+        "allStatuses": "全部状态",
+        "allWorkflows": "全部工作流",
+        "search": "搜索审批",
+        "searchPlaceholder": "按工作流、步骤、标题搜索…"
+      },
+      "kind": {
+        "approval": "人工审批",
+        "risk_gate": "风险门禁"
+      },
+      "kpi": {
+        "decidedToday": "今日已处理",
+        "expiringSoon": "即将到期",
+        "pending": "待审批",
+        "riskGates": "高风险门禁"
+      },
+      "resolvedMeta": "由 {actor} 处理：{outcome}",
+      "rowMeta": "{workflow} · {step} · {requestedAt}",
+      "status": {
+        "cancelled": "已取消",
+        "pending": "待处理",
+        "rejected": "已拒绝",
+        "resolved": "已同意",
+        "timed_out": "已超时"
+      },
+      "subtitle": "跨工作流统一查看、筛选与处理人工审批节点和高风险门禁。",
+      "systemActor": "系统",
+      "title": "工作流审批中心",
+      "toast": {
+        "alreadyDecided": "该审批已被其他人处理。",
+        "approved": "已记录同意决定",
+        "expired": "该审批已超过截止时间。",
+        "failed": "提交审批决定失败",
+        "notFound": "该审批已不存在。",
+        "rejected": "已记录拒绝决定"
+      },
+      "urgency": {
+        "expired": "已超期",
+        "expiringSoon": "即将到期"
       }
     },
     "canvasToast": {
@@ -69788,15 +69878,20 @@
       "runDialog": {
         "cancel": "取消",
         "description": "立即运行该工作流。可选择以 JSON 形式传入触发输入。",
+        "envProduction": "生产环境",
+        "envStaging": "预发布（Staging）",
+        "environmentLabel": "运行环境",
         "invalidJson": "载荷必须是合法的 JSON。",
         "missing": "该工作流已不存在。",
         "modeDraft": "尚未发布——将在本机运行已保存的草稿。",
         "modePublished": "将按已配置的主机策略运行已发布的生产版本（{version}）。",
+        "modeStaging": "将运行不可变的 Staging 预发布版本（{version}），不影响生产部署。",
         "payloadLabel": "触发载荷（可选）",
         "payloadPlaceholder": "'{ \"key\": \"value\" }'",
         "runButton": "运行工作流",
         "runDraftButton": "运行草稿",
         "runPublishedButton": "运行已发布版本",
+        "runStagingButton": "运行 Staging 版本",
         "title": "运行「{name}」"
       },
       "runHandedOff": "运行已移交到主机（{target}）",
@@ -73918,6 +74013,8 @@
       "notesHint": "在节点下方显示的便签文本。"
     },
     "library": {
+      "approvals": "审批中心",
+      "approvalsWithCount": "审批中心（{count}）",
       "bulk": {
         "builtinSkipped": "{count, plural, other {已跳过 # 个内置工作流}}",
         "clear": "清除",
@@ -76366,6 +76463,15 @@
       "sourceUnavailable": "该工作流跟随的流程（{skillId}）已无法编译，当前显示的是上次编译的副本。修正流程之前无法运行。",
       "tooManyBody": "它调用了超过 {limit} 个流程。请减少它调用的流程后重新打开。"
     },
+    "reproBanner": {
+      "badge": "隔离复现",
+      "diffSummary": "与当前草稿差异：+{added} ~{modified} -{removed}",
+      "draftVersion": "草稿",
+      "exit": "退出复现",
+      "pinsSummary": "已固定 {pins} 个节点 · 已脱敏 {redacted} 处",
+      "runPreview": "试跑草稿",
+      "source": "来源运行 {runId}（{version}）"
+    },
     "runs": {
       "detail": {
         "backToRuns": "返回运行列表",
@@ -76401,6 +76507,7 @@
           "loadMore": "加载更多事件",
           "offlineSnapshot": "当前显示本地缓存快照——桌面端不可达，步骤日志可能不完整。",
           "partialLoading": "正在从主机分页加载步骤日志…现在导出将只包含部分日志。",
+          "pruned": "详细步骤日志（{count} 条事件）已于 {date} 按留存策略裁剪，运行摘要已保留。",
           "truncated": "当前显示前 {shown} / {total} 条步骤事件。",
           "truncatedHost": "当前显示前 {shown} 条步骤事件，主机上仍有更多日志。"
         },
@@ -76417,6 +76524,14 @@
           "trigger": "触发源 {value}",
           "version": "版本 {value}"
         },
+        "receipt": {
+          "cancelQueued": "取消排队",
+          "host": "执行主机：{host}",
+          "queuedCancelled": "已从队列移除",
+          "state": "受理回执：{state}",
+          "version": "版本：{version}"
+        },
+        "reproduceInEditor": "在编辑器中复现",
         "rerun": "重跑",
         "rerunFromStep": "从此步重跑",
         "rerunFromStepHint": "在时间线中选择一个步骤以从该步重跑",
@@ -76523,10 +76638,14 @@
         "rerunning": "重新运行中…",
         "row": {
           "actions": "运行 {id} 操作",
+          "cancelQueued": "取消排队",
           "delete": "删除",
           "deleteDescription": "这将永久删除该运行记录及其步骤日志，且无法撤销。",
           "deleteTitle": "删除此运行？",
           "open": "打开",
+          "prunedBadge": "已裁剪",
+          "queuedBadge": "排队中",
+          "queuedCancelled": "已从队列移除",
           "rerun": "重新运行"
         },
         "search": {
@@ -76560,6 +76679,21 @@
         "searchPlaceholder": "搜索日志…",
         "stackToggleHide": "隐藏调用栈",
         "stackToggleShow": "显示调用栈"
+      },
+      "repro": {
+        "autoRedactToggle": "自动脱敏敏感字段",
+        "cancel": "取消",
+        "confirmRedaction": "我已核对以下载荷并确认敏感字段已脱敏，可安全用于草稿隔离试跑。",
+        "description": "从运行 {runId}（{version}）选取触发输入和已完成步骤输出，带入编辑器 Pin 隔离试跑。",
+        "draftDiffNotice": "当前草稿与该运行快照存在差异：新增 {added}、修改 {modified}、移除 {removed} 个节点。",
+        "draftVersion": "草稿",
+        "empty": "该运行没有可选取的触发输入或已完成步骤输出。",
+        "fieldRedactedBadge": "已脱敏 {count} 处",
+        "openInEditor": "带入编辑器（{count}）",
+        "redactedSummary": "已自动脱敏 {count} 处敏感字段",
+        "roleStep": "步骤",
+        "roleTrigger": "触发器",
+        "title": "在编辑器中隔离复现"
       },
       "runToast": {
         "failed": "工作流「{name}」运行失败",
