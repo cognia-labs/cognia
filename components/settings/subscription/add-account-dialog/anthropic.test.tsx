@@ -50,7 +50,16 @@ jest.mock("@/lib/subscription/core/transport", () => ({
   ]),
   anthropicOauthSavePkceResult: (...a: unknown[]) => savePkceMock(...a),
   replaceAccountCredential: (...a: unknown[]) => replaceAccountCredentialMock(...a),
+  isSubscriptionAccountChanged: (e: unknown) =>
+    (e as { code?: unknown } | null)?.code === "subscription_account_changed",
 }))
+
+// The account the dialog opened under; the vault writes must carry it.
+const mockOwner = { value: "local_acct_a" as string | null }
+jest.mock("@/lib/subscription/core/hooks", () => ({
+  useSubscriptionWriteOwner: () => mockOwner.value,
+}))
+const OWNER = { owner: "local_acct_a" }
 
 jest.mock("@/lib/native/opener", () => ({ openUrl: jest.fn() }))
 
@@ -87,6 +96,7 @@ function account(): Account {
 beforeEach(() => {
   jest.clearAllMocks()
   discoveredResult = null
+  mockOwner.value = "local_acct_a"
 })
 
 describe("AnthropicAddAccountDialog", () => {
@@ -123,9 +133,10 @@ describe("AnthropicAddAccountDialog", () => {
     await waitFor(() => expect(onAdded).toHaveBeenCalled())
     expect(savePkceMock).toHaveBeenCalledWith(
       expect.objectContaining({ accessToken: "sk-ant-oat01-test" }),
-      null
+      null,
+      OWNER
     )
-    expect(persistProviderAccountMock).toHaveBeenCalledWith("anthropic", account())
+    expect(persistProviderAccountMock).toHaveBeenCalledWith("anthropic", account(), OWNER)
   })
 
   it("surfaces an adopt failure and returns to the mode chooser", async () => {
@@ -173,7 +184,8 @@ describe("AnthropicAddAccountDialog", () => {
       expect(replaceAccountCredentialMock).toHaveBeenCalledWith(
         "anthropic",
         "existing-id",
-        expect.objectContaining({ provider: "anthropic", accessToken: "sk-ant-oat01-test" })
+        expect.objectContaining({ provider: "anthropic", accessToken: "sk-ant-oat01-test" }),
+        OWNER
       )
     )
     expect(savePkceMock).not.toHaveBeenCalled()
@@ -210,13 +222,50 @@ it("persists the selected endpoint preset when adding a anthropic account", asyn
   savePkceMock.mockResolvedValueOnce(account())
   persistProviderAccountMock.mockImplementation(async (_provider, next) => next)
   render(<AnthropicAddAccountDialog open onOpenChange={() => {}} />)
-  await screen.findByRole("combobox")
-  fireEvent.change(await screen.findByRole("combobox"), { target: { value: "relay" } })
+  // The preset picker is a Radix select over asynchronously loaded presets:
+  // open it and pick the option once it exists.
+  await userEvent.click(await screen.findByRole("combobox"))
+  await userEvent.click(await screen.findByRole("option", { name: /my relay/i }))
   await userEvent.click(screen.getByRole("button", { name: /adopt this login/i }))
   expect(persistProviderAccountMock).toHaveBeenCalledWith(
     "anthropic",
-    expect.objectContaining({ presetId: "relay" })
+    expect.objectContaining({ presetId: "relay" }),
+    OWNER
   )
+})
+
+it("refuses a pasted code after an account switch and says why, saving nothing", async () => {
+  for (const mock of [buildAuthorizeUrlMock, exchangeCodeForTokensMock, savePkceMock]) {
+    mock.mockReset()
+  }
+  buildAuthorizeUrlMock.mockResolvedValueOnce({
+    url: "https://claude.ai/oauth/authorize?x=1",
+    flowState: { state: "st-1", codeVerifier: "v", mode: "subscription" },
+  })
+  exchangeCodeForTokensMock.mockResolvedValueOnce({
+    accessToken: "sk-ant-oat01-new",
+    refreshToken: "rt",
+    expiresAtMs: 1,
+    mode: "subscription",
+    storedAtMs: 1,
+  })
+  // The vault write refuses: another local account is unlocked by now.
+  savePkceMock.mockRejectedValueOnce(
+    Object.assign(new Error("changed"), { code: "subscription_account_changed" })
+  )
+  const onAdded = jest.fn()
+  render(<AnthropicAddAccountDialog open onOpenChange={() => {}} onAdded={onAdded} />)
+  await screen.findByRole("combobox")
+  await userEvent.click(screen.getByRole("button", { name: /open authorization page/i }))
+  fireEvent.change(await screen.findByLabelText(/authorization code/i), {
+    target: { value: "code-1#st-1" },
+  })
+  await userEvent.click(screen.getByRole("button", { name: /^sign in$/i }))
+
+  expect(await screen.findByText(/unlocked Cognia account changed/i)).toBeInTheDocument()
+  expect(savePkceMock).toHaveBeenCalledWith(expect.anything(), null, OWNER)
+  expect(persistProviderAccountMock).not.toHaveBeenCalled()
+  expect(onAdded).not.toHaveBeenCalled()
 })
 
 it("routes third-party API keys to Providers without treating them as Claude OAuth", async () => {

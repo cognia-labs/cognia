@@ -29,6 +29,9 @@ import {
   subscriptionInit,
   authedGet,
   authedRequest,
+  assertSubscriptionOwner,
+  isSubscriptionAccountChanged,
+  SubscriptionAccountChangedError,
 } from "./transport"
 import type { Account, AnthropicCredentialData } from "@/types/subscription"
 import type { CustomProviderSettings } from "@cognia/provider-types/provider"
@@ -122,6 +125,69 @@ describe("subscription core transport", () => {
     mockAccountStoreState.unlockedAccountId = null
     await expect(listAccounts("anthropic")).rejects.toThrow(/local account must be unlocked/i)
     expect(mockedCall).not.toHaveBeenCalled()
+  })
+
+  describe("writes bound to the account their flow started in", () => {
+    it("writes into the owner's vault while it is still unlocked", async () => {
+      mockedCall.mockResolvedValue(undefined)
+      await saveAccount("anthropic", sampleAccount(), { owner: "local_acct_a" })
+      expect(mockedCall).toHaveBeenCalledWith("subscription_save_account", {
+        provider: "anthropic",
+        localAccountId: "local_acct_a",
+        account: sampleAccount(),
+      })
+    })
+
+    it("refuses every person-started write after an account switch, before calling the vault", async () => {
+      mockAccountStoreState.unlockedAccountId = "local_acct_b"
+      const owner = { owner: "local_acct_a" }
+      const writes: Array<() => Promise<unknown>> = [
+        () => saveAccount("anthropic", sampleAccount(), owner),
+        () =>
+          replaceAccountCredential(
+            "anthropic",
+            "id-1",
+            { provider: "anthropic", ...anthropicData() },
+            owner
+          ),
+        () => renameAccount("anthropic", "id-1", "Work", owner),
+        () => anthropicOauthSavePkceResult(anthropicData(), null, owner),
+        () =>
+          reauthenticateManagedCodexAccount(
+            "id-1",
+            {
+              accessToken: "a",
+              refreshToken: "r",
+              idTokenRaw: "",
+              expiresAtMs: 0,
+              authMode: "chatgpt",
+              originalSource: "manual",
+              storedAtMs: 0,
+            },
+            owner
+          ),
+        () => opencodeSaveZenKey("key", null, null, null, owner),
+      ]
+      for (const write of writes) {
+        const error = await write().catch((e: unknown) => e)
+        expect(error).toBeInstanceOf(SubscriptionAccountChangedError)
+        expect(isSubscriptionAccountChanged(error)).toBe(true)
+      }
+      expect(mockedCall).not.toHaveBeenCalled()
+      expect(clearCredentialBlocks).not.toHaveBeenCalled()
+    })
+
+    it("refuses a flow that started with no account unlocked", () => {
+      expect(() => assertSubscriptionOwner({ owner: null })).toThrow(
+        SubscriptionAccountChangedError
+      )
+    })
+
+    it("follows the unlocked account when no owner is given", () => {
+      mockAccountStoreState.unlockedAccountId = "local_acct_b"
+      expect(assertSubscriptionOwner()).toEqual({ localAccountId: "local_acct_b" })
+      expect(isSubscriptionAccountChanged(new Error("other"))).toBe(false)
+    })
   })
 
   it("getAccount returns null when transport returns undefined", async () => {

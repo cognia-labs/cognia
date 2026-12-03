@@ -98,7 +98,12 @@ describe("provider account lifecycle", () => {
       lastUsedAtMs: 1,
     } as never
     await persistProviderAccount("anthropic", account)
-    expect(saveAccountMock).toHaveBeenCalledWith("anthropic", account)
+    expect(saveAccountMock).toHaveBeenCalledWith("anthropic", account, undefined)
+    // A person-started save carries the account its flow began in.
+    await persistProviderAccount("anthropic", account, { owner: "local_acct_a" })
+    expect(saveAccountMock).toHaveBeenLastCalledWith("anthropic", account, {
+      owner: "local_acct_a",
+    })
   })
   it("reports session, character, default, and active references", async () => {
     await seedReferences()

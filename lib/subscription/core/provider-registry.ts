@@ -15,9 +15,19 @@ import type {
   SubscriptionModelDefinition,
 } from "@/types/subscription/provider-definition"
 import { notifySubscriptionChanged } from "./subscription-events"
+import type { getDb } from "@/lib/db/schema"
 import { isValidSubscriptionProviderId } from "@/types/subscription/credential"
 import { validateSubscriptionProvider } from "@/types/subscription/provider-definition"
 export { validateSubscriptionProvider } from "@/types/subscription/provider-definition"
+
+/**
+ * An account-bound settings write: the database a person-started save was
+ * captured in (`captureDatabaseScope`), the same shape `saveSettings` takes.
+ */
+export interface SettingsWriteScope {
+  db: ReturnType<typeof getDb>
+  assertActive(): void
+}
 
 export type {
   PluginSubscriptionProviderDefinition,
@@ -240,7 +250,12 @@ export function unregisterSubscriptionProvidersByPlugin(pluginId: string): numbe
 }
 
 export async function saveCustomSubscriptionProvider(
-  input: Omit<PluginSubscriptionProviderDefinition, "id">
+  input: Omit<PluginSubscriptionProviderDefinition, "id">,
+  /**
+   * The account database a person-started save was captured in; a save whose
+   * account switched away rejects instead of landing in the active one.
+   */
+  scope?: SettingsWriteScope
 ): Promise<SubscriptionProviderDefinition> {
   if (input.billingMode || input.brandId || input.relatedProviderIds || input.usage) {
     throw new Error(
@@ -253,28 +268,31 @@ export async function saveCustomSubscriptionProvider(
   const modelMetadata = subscriptionModelMetadata(definition)
   const models = modelMetadata.map((model) => model.id)
   const { useSettingsStore } = await import("@/stores/settings/settings-store")
-  await useSettingsStore.getState().upsertCustomProvider({
-    id: definition.id,
-    providerId: definition.id,
-    isCustom: true,
-    name: definition.name,
-    customName: definition.name,
-    baseURL: definition.baseUrl,
-    apiProtocol: definition.protocol,
-    apiFlavor: definition.apiFlavor,
-    customModels: models,
-    models,
-    customModelMetadata: Object.fromEntries(modelMetadata.map((model) => [model.id, model])),
-    defaultModel: models[0],
-    enabled: true,
-    subscription: {
-      apiKeyUrl: definition.apiKeyUrl,
-      usageUrl: definition.usageUrl,
-      docsUrl: definition.docsUrl,
-      description: definition.description,
-      modelApi: definition.modelApi,
+  await useSettingsStore.getState().upsertCustomProvider(
+    {
+      id: definition.id,
+      providerId: definition.id,
+      isCustom: true,
+      name: definition.name,
+      customName: definition.name,
+      baseURL: definition.baseUrl,
+      apiProtocol: definition.protocol,
+      apiFlavor: definition.apiFlavor,
+      customModels: models,
+      models,
+      customModelMetadata: Object.fromEntries(modelMetadata.map((model) => [model.id, model])),
+      defaultModel: models[0],
+      enabled: true,
+      subscription: {
+        apiKeyUrl: definition.apiKeyUrl,
+        usageUrl: definition.usageUrl,
+        docsUrl: definition.docsUrl,
+        description: definition.description,
+        modelApi: definition.modelApi,
+      },
     },
-  })
+    scope
+  )
   changed()
   return { ...definition, models, modelMetadata, authMode: "api-key", source: "custom" }
 }

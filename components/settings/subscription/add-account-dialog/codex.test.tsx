@@ -20,7 +20,15 @@ jest.mock("@/lib/subscription/core/transport", () => ({
   ]),
   reauthenticateManagedCodexAccount: jest.fn(),
   replaceAccountCredential: (...args: unknown[]) => replaceAccountCredentialMock(...args),
+  isSubscriptionAccountChanged: (e: unknown) =>
+    (e as { code?: unknown } | null)?.code === "subscription_account_changed",
 }))
+
+// The account the dialog opened under; the vault writes must carry it.
+jest.mock("@/lib/subscription/core/hooks", () => ({
+  useSubscriptionWriteOwner: () => "local_acct_a",
+}))
+const OWNER = { owner: "local_acct_a" }
 jest.mock("@/lib/subscription/codex/oauth", () => ({
   ...jest.requireActual("@/lib/subscription/codex/oauth"),
   cancelCodexDeviceCode: (...args: unknown[]) => cancelCodexDeviceCodeMock(...args),
@@ -87,7 +95,8 @@ describe("CodexAddAccountDialog", () => {
             provider: "codex",
             accessToken: "sk-replacement",
           }),
-        })
+        }),
+        OWNER
       )
     )
     expect(onAdded).toHaveBeenCalled()
@@ -127,7 +136,8 @@ describe("CodexAddAccountDialog", () => {
           provider: "codex",
           accessToken: "sk-replacement",
           authMode: "api_key",
-        })
+        }),
+        OWNER
       )
     )
     expect(persistProviderAccountMock).not.toHaveBeenCalled()
@@ -190,6 +200,44 @@ describe("CodexAddAccountDialog", () => {
     expect(pollCodexDeviceCodeMock).not.toHaveBeenCalled()
   })
 
+  it("stops polling a granted code whose save was refused after an account switch", async () => {
+    jest.useFakeTimers()
+    requestCodexDeviceCodeMock.mockResolvedValue(deviceCode)
+    pollCodexDeviceCodeMock.mockResolvedValue({
+      Granted: {
+        access_token: "fixture-access",
+        refresh_token: "fixture-refresh",
+        id_token: "fixture-id",
+        expires_in: 3_600,
+      },
+    })
+    persistProviderAccountMock.mockRejectedValueOnce(
+      Object.assign(new Error("changed"), { code: "subscription_account_changed" })
+    )
+    const onAdded = jest.fn()
+    render(
+      <CodexAddAccountDialog open initialMode="oauth" onOpenChange={() => {}} onAdded={onAdded} />
+    )
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /start oauth/i }))
+      await Promise.resolve()
+    })
+    await act(async () => jest.advanceTimersByTimeAsync(1_000))
+
+    expect(persistProviderAccountMock).toHaveBeenCalledWith(
+      "codex",
+      expect.objectContaining({ credential: expect.objectContaining({ provider: "codex" }) }),
+      OWNER
+    )
+    expect(screen.getByText(/unlocked Cognia account changed/i)).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: /start oauth/i })).toBeInTheDocument()
+    expect(onAdded).not.toHaveBeenCalled()
+    // A spent code is not polled again.
+    await act(async () => jest.advanceTimersByTimeAsync(5_000))
+    expect(pollCodexDeviceCodeMock).toHaveBeenCalledTimes(1)
+    jest.useRealTimers()
+  })
+
   it("ignores a granted response that completes after cancellation", async () => {
     jest.useFakeTimers()
     let resolvePoll!: (value: unknown) => void
@@ -226,10 +274,14 @@ describe("CodexAddAccountDialog", () => {
 
 it("persists the selected endpoint preset when adding a codex account", async () => {
   render(<CodexAddAccountDialog open onOpenChange={() => {}} />)
-  fireEvent.change(await screen.findByRole("combobox"), { target: { value: "relay" } })
+  // The preset picker is a Radix select over asynchronously loaded presets:
+  // open it and pick the option once it exists.
+  await userEvent.click(await screen.findByRole("combobox"))
+  await userEvent.click(await screen.findByRole("option", { name: /my relay/i }))
   await userEvent.click(screen.getByRole("button", { name: /adopt/i }))
   expect(persistProviderAccountMock).toHaveBeenCalledWith(
     "codex",
-    expect.objectContaining({ presetId: "relay" })
+    expect.objectContaining({ presetId: "relay" }),
+    OWNER
   )
 })

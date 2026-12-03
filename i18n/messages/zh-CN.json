@@ -65824,6 +65824,7 @@
       "webModeBanner": "请在桌面应用中管理系统钥匙串内的订阅账号。"
     },
     "common": {
+      "accountChanged": "打开此对话框后，已解锁的 Cognia 账号发生了变化，因此没有保存任何内容。请切回原账号，或在要添加到的账号下重新打开此对话框。",
       "accountList": {
         "accountAdded": "账号已添加。",
         "accountMissing": "账号详情已不可用。",

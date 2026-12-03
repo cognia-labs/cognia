@@ -87,6 +87,44 @@ function subscriptionScope(): { localAccountId: string } {
   return { localAccountId: requireLocalAccountId() }
 }
 
+/**
+ * The local account a person-started subscription write belongs to: the one
+ * unlocked when the flow began. A browser OAuth hand-off or a device-code poll
+ * can outlive an account switch, and its credential must land in the account
+ * that started it or nowhere, never in whichever account is unlocked by then.
+ */
+export interface SubscriptionWriteOptions {
+  /** The account unlocked when the flow began; `null` when none was. */
+  owner: string | null
+}
+
+/** A subscription write refused because the unlocked account changed since its flow began. */
+export class SubscriptionAccountChangedError extends Error {
+  override name = "SubscriptionAccountChangedError"
+  readonly code = "subscription_account_changed"
+
+  constructor() {
+    super("The unlocked local account changed since this subscription flow started.")
+  }
+}
+
+export function isSubscriptionAccountChanged(error: unknown): boolean {
+  return error instanceof SubscriptionAccountChangedError
+}
+
+/**
+ * Refuse unless `options.owner` is still the unlocked account. Without options
+ * the write follows the unlocked account, as background and settings paths do.
+ */
+export function assertSubscriptionOwner(options?: SubscriptionWriteOptions): {
+  localAccountId: string
+} {
+  if (!options) return subscriptionScope()
+  const unlocked = useAccountStore.getState().unlockedAccountId
+  if (!options.owner || unlocked !== options.owner) throw new SubscriptionAccountChangedError()
+  return { localAccountId: options.owner }
+}
+
 // ---------------------------------------------------------------------------
 // Bootstrap
 // ---------------------------------------------------------------------------
@@ -144,8 +182,12 @@ export async function getAccountDetail(
   return got ?? null
 }
 
-export async function saveAccount(provider: ProviderId, account: Account): Promise<void> {
-  const scope = subscriptionScope()
+export async function saveAccount(
+  provider: ProviderId,
+  account: Account,
+  options?: SubscriptionWriteOptions
+): Promise<void> {
+  const scope = assertSubscriptionOwner(options)
   await transport.call("subscription_save_account", { provider, ...scope, account })
   await vaultConnectionMutated(provider, scope.localAccountId)
 }
@@ -153,9 +195,10 @@ export async function saveAccount(provider: ProviderId, account: Account): Promi
 export async function replaceAccountCredential(
   provider: ProviderId,
   providerAccountId: string,
-  credential: ProviderCredential
+  credential: ProviderCredential,
+  options?: SubscriptionWriteOptions
 ): Promise<AccountDetail> {
-  const scope = subscriptionScope()
+  const scope = assertSubscriptionOwner(options)
   const detail = await transport.call<AccountDetail>("subscription_replace_account_credential", {
     provider,
     ...scope,
@@ -211,11 +254,12 @@ export async function deleteAccount(
 export async function renameAccount(
   provider: ProviderId,
   providerAccountId: string,
-  label: string | null
+  label: string | null,
+  options?: SubscriptionWriteOptions
 ): Promise<void> {
   await transport.call("subscription_rename_account", {
     provider,
-    ...subscriptionScope(),
+    ...assertSubscriptionOwner(options),
     accountId: providerAccountId,
     label,
   })
@@ -460,10 +504,11 @@ export async function volcengineUsage(
  */
 export async function anthropicOauthSavePkceResult(
   payload: AnthropicCredentialData,
-  label: string | null = null
+  label: string | null = null,
+  options?: SubscriptionWriteOptions
 ): Promise<Account> {
   const account = await transport.call<Account>("anthropic_oauth_save_pkce_result", {
-    ...subscriptionScope(),
+    ...assertSubscriptionOwner(options),
     payload,
     label,
   })
@@ -611,10 +656,11 @@ export async function refreshManagedCodexAccount(
 
 export async function reauthenticateManagedCodexAccount(
   providerAccountId: string,
-  credential: CodexCredentialData
+  credential: CodexCredentialData,
+  options?: SubscriptionWriteOptions
 ): Promise<AccountDetail> {
   const detail = await transport.call<AccountDetail>("subscription_reauthenticate_codex_account", {
-    ...subscriptionScope(),
+    ...assertSubscriptionOwner(options),
     accountId: providerAccountId,
     credential,
   })
@@ -651,10 +697,11 @@ export async function opencodeSaveZenKey(
   accessToken: string,
   baseUrl: string | null,
   label: string | null = null,
-  plan: string | null = null
+  plan: string | null = null,
+  options?: SubscriptionWriteOptions
 ): Promise<Account> {
   const account = await transport.call<Account>("opencode_save_zen_key", {
-    ...subscriptionScope(),
+    ...assertSubscriptionOwner(options),
     accessToken,
     baseUrl,
     label,

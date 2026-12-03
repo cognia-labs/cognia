@@ -62,9 +62,11 @@ import type {
 import { persistProviderAccount } from "@/lib/subscription/core/account-lifecycle"
 import { NewAccountPresetSelector } from "../account-preset-selector"
 import {
+  isSubscriptionAccountChanged,
   reauthenticateManagedCodexAccount,
   replaceAccountCredential,
 } from "@/lib/subscription/core/transport"
+import { useSubscriptionWriteOwner } from "@/lib/subscription/core/hooks"
 import { uuidv7 } from "@/lib/subscription/core/uuidv7"
 import { useCodexDiscovery } from "@/lib/subscription/codex/hooks"
 import type { DiscoveredCodexAuth } from "@/lib/subscription/codex/discovery"
@@ -100,7 +102,11 @@ export function CodexAddAccountDialog({
 }: CodexAddAccountDialogProps) {
   const t = useTranslations("subscription.codex")
   const tAccountList = useTranslations("subscription.common.accountList")
+  const tCommon = useTranslations("subscription.common")
   const [presetId, setPresetId] = useState<string | null>(null)
+  // The local account this dialog writes for, fixed when it opened: a device
+  // code can be granted minutes later, after an account switch.
+  const owner = useSubscriptionWriteOwner(open)
 
   const { discovered, loading: discoveryLoading, reload: reloadDiscovery } = useCodexDiscovery()
 
@@ -125,13 +131,23 @@ export function CodexAddAccountDialog({
   }
 
   const persistAccount = async (data: CodexCredentialData) => {
+    try {
+      await writeAccount(data)
+    } catch (e) {
+      // The panels show `message`; this one is ours to word.
+      if (isSubscriptionAccountChanged(e)) throw new Error(tCommon("accountChanged"))
+      throw e
+    }
+  }
+
+  const writeAccount = async (data: CodexCredentialData) => {
     const now = Date.now()
     const tagged = toCodexProviderCredential(data)
     if (existingAccount) {
       const updated =
         data.authMode === "chatgpt"
-          ? await reauthenticateManagedCodexAccount(existingAccount.id, data)
-          : await replaceAccountCredential("codex", existingAccount.id, tagged)
+          ? await reauthenticateManagedCodexAccount(existingAccount.id, data, { owner })
+          : await replaceAccountCredential("codex", existingAccount.id, tagged, { owner })
       toast.success(tAccountList("credentialsUpdated"))
       onUpdated?.(updated)
       onOpenChange(false)
@@ -144,7 +160,7 @@ export function CodexAddAccountDialog({
       createdAtMs: now,
       lastUsedAtMs: now,
     }
-    await persistProviderAccount("codex", account)
+    await persistProviderAccount("codex", account, { owner })
     toast.success(tAccountList("accountAdded"))
     onAdded?.(account)
     onOpenChange(false)
@@ -472,7 +488,16 @@ function OAuthPanel({ onCompleted }: { onCompleted: (response: TokenResponse) =>
         if (cancelledRef.current) return
         if (pollOutcomeKind(outcome) === "granted") {
           setStep("exchanging")
-          await onCompleted(pollOutcomePayload(outcome) as TokenResponse)
+          try {
+            await onCompleted(pollOutcomePayload(outcome) as TokenResponse)
+          } catch (e) {
+            // A granted code is spent: polling it again can never succeed, so
+            // show why the save failed and let the person start over.
+            if (cancelledRef.current) return
+            setError(e instanceof Error ? e.message : String(e))
+            setStep("request")
+            return
+          }
           if (!cancelledRef.current) setStep("done")
           return
         }

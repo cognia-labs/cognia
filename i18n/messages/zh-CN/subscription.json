@@ -369,7 +369,8 @@
       "cleared": "已清除激活账号。",
       "switchFailed": "切换激活账号失败：{error}",
       "switched": "已切换激活账号到 {label}。"
-    }
+    },
+    "accountChanged": "打开此对话框后，已解锁的 Cognia 账号发生了变化，因此没有保存任何内容。请切回原账号，或在要添加到的账号下重新打开此对话框。"
   },
   "customSources": {
     "addHeader": "添加请求头",

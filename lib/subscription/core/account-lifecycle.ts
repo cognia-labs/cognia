@@ -5,7 +5,13 @@ import { getSettings, saveSettings } from "@/lib/db/settings"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import type { ProviderId } from "@/types/subscription"
 
-import { deleteAccount, getActiveAccount, listAccounts, saveAccount } from "./transport"
+import {
+  deleteAccount,
+  getActiveAccount,
+  listAccounts,
+  saveAccount,
+  type SubscriptionWriteOptions,
+} from "./transport"
 import type { Account } from "@/types/subscription"
 import { notifySubscriptionChanged } from "./subscription-events"
 
@@ -24,9 +30,10 @@ export interface DeleteProviderAccountInput {
 
 export async function persistProviderAccount(
   provider: ProviderId,
-  account: Account
+  account: Account,
+  options?: SubscriptionWriteOptions
 ): Promise<Account> {
-  await saveAccount(provider, account)
+  await saveAccount(provider, account, options)
   return account
 }
 

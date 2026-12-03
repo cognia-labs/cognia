@@ -43,6 +43,28 @@ import type {
 } from "@/types/subscription"
 
 // ---------------------------------------------------------------------------
+// useSubscriptionWriteOwner(open)
+// ---------------------------------------------------------------------------
+
+/**
+ * The local account an add-account or re-login dialog writes for: the one
+ * unlocked when the dialog opened, fixed until it closes. Pass it to the
+ * vault writes as `{ owner }` (`SubscriptionWriteOptions`) so a credential
+ * that arrives after an account switch is refused instead of saved into the
+ * account unlocked by then.
+ */
+export function useSubscriptionWriteOwner(open: boolean): string | null {
+  const unlocked = useAccountStore((state) => state.unlockedAccountId)
+  const [owner, setOwner] = useState<string | null>(() => (open ? unlocked : null))
+  const [prevOpen, setPrevOpen] = useState(open)
+  if (open !== prevOpen) {
+    setPrevOpen(open)
+    setOwner(open ? unlocked : null)
+  }
+  return owner
+}
+
+// ---------------------------------------------------------------------------
 // useAccounts(provider)
 // ---------------------------------------------------------------------------
 

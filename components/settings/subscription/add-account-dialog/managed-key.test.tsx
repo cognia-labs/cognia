@@ -28,16 +28,39 @@ jest.mock("@/lib/subscription/core/account-lifecycle", () => ({
 jest.mock("@/lib/subscription/core/provider-registry", () => ({
   saveCustomSubscriptionProvider: (...args: unknown[]) => saveDefinition(...args),
 }))
+// The dialog's writes carry the account it opened under; `mockUnlocked` is
+// the account unlocked at save time.
+const mockUnlocked = { value: "local_acct_a" }
+class MockAccountChanged extends Error {
+  readonly code = "subscription_account_changed"
+}
 jest.mock("@/lib/subscription/core/transport", () => ({
   listPresets: jest.fn(async () => []),
   replaceAccountCredential: jest.fn(),
+  renameAccount: jest.fn(),
+  assertSubscriptionOwner: (options: { owner: string | null }) => {
+    if (options.owner !== mockUnlocked.value) throw new MockAccountChanged("changed")
+    return { localAccountId: options.owner }
+  },
+  isSubscriptionAccountChanged: (e: unknown) => e instanceof MockAccountChanged,
 }))
+jest.mock("@/lib/subscription/core/hooks", () => ({
+  useSubscriptionWriteOwner: () => "local_acct_a",
+}))
+const mockSettingsScope = { assertActive: jest.fn() }
+jest.mock("@/lib/db/schema", () => ({
+  captureDatabaseScope: () => mockSettingsScope,
+  getDb: () => ({ name: "account-db" }),
+  DatabaseScopeChangedError: class extends Error {},
+}))
+const OWNER = { owner: "local_acct_a" }
 import { listPresets, replaceAccountCredential } from "@/lib/subscription/core/transport"
 jest.mock("@/lib/tauri", () => ({ isTauri: () => true }))
 import { ManagedKeyAccountDialog } from "./managed-key"
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockUnlocked.value = "local_acct_a"
   persist.mockImplementation(async (_provider, account) => account)
   saveDefinition.mockResolvedValue(definition)
 })
@@ -78,7 +101,8 @@ it("keeps subscription key destinations fixed and omits presets when creating an
         baseUrl: definition.baseUrl,
         accessToken: "subscription-key",
       }),
-    })
+    }),
+    OWNER
   )
   expect(persist.mock.calls[0][1]).not.toHaveProperty("presetId")
 })
@@ -108,7 +132,8 @@ it("replaces a subscription key using the declared endpoint without exposing URL
   expect(replaceAccountCredential).toHaveBeenCalledWith(
     "plugin:subscription",
     "existing",
-    expect.objectContaining({ baseUrl: definition.baseUrl, accessToken: "replacement-key" })
+    expect.objectContaining({ baseUrl: definition.baseUrl, accessToken: "replacement-key" }),
+    OWNER
   )
   expect(screen.queryByLabelText("Base URL (optional)")).not.toBeInTheDocument()
 })
@@ -127,12 +152,16 @@ it("creates custom service metadata separately from the vault secret", async () 
   fireEvent.change(screen.getByLabelText("API key"), { target: { value: "secret-key" } })
   await userEvent.click(screen.getByRole("button", { name: "Save" }))
   await waitFor(() => expect(onAdded).toHaveBeenCalled())
-  expect(saveDefinition).toHaveBeenCalledWith({
-    name: "Custom Service",
-    baseUrl: "https://custom.example/v1",
-    protocol: "anthropic",
-    models: ["model-a", "model-b"],
-  })
+  // The definition goes into the settings of the database captured at save.
+  expect(saveDefinition).toHaveBeenCalledWith(
+    {
+      name: "Custom Service",
+      baseUrl: "https://custom.example/v1",
+      protocol: "anthropic",
+      models: ["model-a", "model-b"],
+    },
+    { db: { name: "account-db" }, assertActive: mockSettingsScope.assertActive }
+  )
   expect(persist).toHaveBeenCalledWith(
     "custom-service",
     expect.objectContaining({
@@ -141,7 +170,8 @@ it("creates custom service metadata separately from the vault secret", async () 
         providerId: "custom-service",
         accessToken: "secret-key",
       }),
-    })
+    }),
+    OWNER
   )
 })
 
@@ -187,9 +217,30 @@ it("adds a plugin-defined API account without writing custom provider settings",
     "plugin:service",
     expect.objectContaining({
       credential: expect.objectContaining({ providerId: "plugin:service" }),
-    })
+    }),
+    OWNER
   )
   expect(saveDefinition).not.toHaveBeenCalled()
+})
+
+it("writes nothing when another account was unlocked after the dialog opened", async () => {
+  const onAdded = jest.fn()
+  render(<ManagedKeyAccountDialog open onOpenChange={jest.fn()} onAdded={onAdded} />)
+  fireEvent.change(screen.getByLabelText("Service name"), { target: { value: "Custom Service" } })
+  fireEvent.change(screen.getByLabelText("Base URL"), {
+    target: { value: "https://custom.example/v1" },
+  })
+  fireEvent.change(screen.getByLabelText("Model IDs (comma separated)"), {
+    target: { value: "model-a" },
+  })
+  fireEvent.change(screen.getByLabelText("API key"), { target: { value: "secret-key" } })
+  mockUnlocked.value = "local_acct_b"
+  await userEvent.click(screen.getByRole("button", { name: "Save" }))
+  expect(await screen.findByRole("alert")).toHaveTextContent(/unlocked Cognia account changed/i)
+  // Neither the custom provider definition nor the key was written anywhere.
+  expect(saveDefinition).not.toHaveBeenCalled()
+  expect(persist).not.toHaveBeenCalled()
+  expect(onAdded).not.toHaveBeenCalled()
 })
 
 const pluginDefinition: SubscriptionProviderDefinition = {

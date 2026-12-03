@@ -65824,6 +65824,7 @@
       "webModeBanner": "Manage keyring-backed subscription accounts in the desktop app."
     },
     "common": {
+      "accountChanged": "The unlocked Cognia account changed after this dialog opened, so nothing was saved. Switch back, or open the dialog again in the account you want to add it to.",
       "accountList": {
         "accountAdded": "Account added.",
         "accountMissing": "Account details are no longer available.",

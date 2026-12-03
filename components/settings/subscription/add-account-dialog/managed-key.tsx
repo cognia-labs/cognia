@@ -34,7 +34,14 @@ import {
 import { uuidv7 } from "@/lib/subscription/core/uuidv7"
 import { persistProviderAccount } from "@/lib/subscription/core/account-lifecycle"
 import { NewAccountPresetSelector } from "../account-preset-selector"
-import { renameAccount, replaceAccountCredential } from "@/lib/subscription/core/transport"
+import {
+  assertSubscriptionOwner,
+  isSubscriptionAccountChanged,
+  renameAccount,
+  replaceAccountCredential,
+} from "@/lib/subscription/core/transport"
+import { useSubscriptionWriteOwner } from "@/lib/subscription/core/hooks"
+import { captureDatabaseScope, DatabaseScopeChangedError, getDb } from "@/lib/db/schema"
 import type { Account, AccountDetail, AccountSummary } from "@/types/subscription"
 
 export interface ManagedKeyAccountDialogProps {
@@ -68,7 +75,10 @@ export function ManagedKeyAccountDialog({
   const isSubscriptionPlan = provider?.billingMode === "subscription"
   const selectedPlan = definition?.plans?.find((entry) => entry.id === plan)
   const tAccountList = useTranslations("subscription.common.accountList")
+  const tCommon = useTranslations("subscription.common")
   const [presetId, setPresetId] = useState<string | null>(null)
+  // The local account this dialog writes for, fixed when it opened.
+  const owner = useSubscriptionWriteOwner(open)
 
   const [accessToken, setAccessToken] = useState("")
   const [baseUrl, setBaseUrl] = useState("")
@@ -195,10 +205,12 @@ export function ManagedKeyAccountDialog({
     account: AccountSummary,
     credential: Parameters<typeof replaceAccountCredential>[2]
   ) => {
-    const detail = await replaceAccountCredential(account.provider, account.id, credential)
+    const detail = await replaceAccountCredential(account.provider, account.id, credential, {
+      owner,
+    })
     const nextLabel = label.trim() || null
     if (nextLabel !== (account.label ?? null)) {
-      await renameAccount(account.provider, account.id, nextLabel)
+      await renameAccount(account.provider, account.id, nextLabel, { owner })
       return { ...detail, label: nextLabel ?? undefined }
     }
     return detail
@@ -234,21 +246,30 @@ export function ManagedKeyAccountDialog({
     setBusy(true)
     setError(null)
     try {
+      // Every write below belongs to the account this dialog opened under: a
+      // custom provider definition goes into its settings, the key into its
+      // vault.
+      assertSubscriptionOwner({ owner })
+      const database = captureDatabaseScope()
+      const settingsScope = { db: getDb(), assertActive: database.assertActive }
       const target =
         provider ??
-        (await saveCustomSubscriptionProvider({
-          name: name.trim(),
-          baseUrl: baseUrl.trim(),
-          protocol,
-          models: [
-            ...new Set(
-              models
-                .split(/[,\n]/)
-                .map((model) => model.trim())
-                .filter(Boolean)
-            ),
-          ],
-        }))
+        (await saveCustomSubscriptionProvider(
+          {
+            name: name.trim(),
+            baseUrl: baseUrl.trim(),
+            protocol,
+            models: [
+              ...new Set(
+                models
+                  .split(/[,\n]/)
+                  .map((model) => model.trim())
+                  .filter(Boolean)
+              ),
+            ],
+          },
+          settingsScope
+        ))
       if (!provider) setCreatedDefinition(target)
       const now = Date.now()
       const fields = {
@@ -273,11 +294,14 @@ export function ManagedKeyAccountDialog({
       } else {
         const draft =
           target.legacyCredentialKind === "opencode"
-            ? await saveOpencodeZenKey({
-                ...fields,
-                plan: plan === "go" ? "go" : "zen",
-                label: label.trim() || undefined,
-              })
+            ? await saveOpencodeZenKey(
+                {
+                  ...fields,
+                  plan: plan === "go" ? "go" : "zen",
+                  label: label.trim() || undefined,
+                },
+                { owner }
+              )
             : {
                 id: uuidv7(now),
                 label: label.trim() || undefined,
@@ -285,16 +309,24 @@ export function ManagedKeyAccountDialog({
                 createdAtMs: now,
                 lastUsedAtMs: now,
               }
-        const account = await persistProviderAccount(target.id, {
-          ...draft,
-          ...(!isSubscriptionPlan && presetId ? { presetId } : {}),
-        })
+        const account = await persistProviderAccount(
+          target.id,
+          {
+            ...draft,
+            ...(!isSubscriptionPlan && presetId ? { presetId } : {}),
+          },
+          { owner }
+        )
         onAdded?.(account)
       }
       toast.success(tAccountList(existingAccount ? "credentialsUpdated" : "accountAdded"))
       onOpenChange(false)
     } catch (e) {
-      setError(t("saveFailed", { error: e instanceof Error ? e.message : String(e) }))
+      setError(
+        isSubscriptionAccountChanged(e) || e instanceof DatabaseScopeChangedError
+          ? tCommon("accountChanged")
+          : t("saveFailed", { error: e instanceof Error ? e.message : String(e) })
+      )
     } finally {
       setBusy(false)
     }

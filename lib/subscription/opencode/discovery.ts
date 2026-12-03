@@ -13,6 +13,7 @@ import {
   opencodeSaveZenKey,
   type DiscoveredOpencodeAuth,
   type DiscoveredOpencodeEntry,
+  type SubscriptionWriteOptions,
 } from "../core/transport"
 import type { Account, OpencodePlan } from "@/types/subscription"
 import { isWhitelistedOpencodeSubProvider } from "@/types/subscription"
@@ -43,17 +44,21 @@ export async function discoverOpencodeAuth(): Promise<DiscoveredOpencodeAuth | n
  * newly-created `Account` (so the renderer can immediately call
  * `subscription_set_active` to make it active).
  */
-export async function saveOpencodeZenKey(input: {
-  accessToken: string
-  baseUrl?: string
-  label?: string
-  plan?: OpencodePlan
-}): Promise<Account> {
+export async function saveOpencodeZenKey(
+  input: {
+    accessToken: string
+    baseUrl?: string
+    label?: string
+    plan?: OpencodePlan
+  },
+  options?: SubscriptionWriteOptions
+): Promise<Account> {
   return await opencodeSaveZenKey(
     input.accessToken,
     input.baseUrl?.trim() || null,
     input.label?.trim() || null,
-    input.plan ?? null
+    input.plan ?? null,
+    options
   )
 }
 

@@ -63,7 +63,12 @@ jest.mock("./account-lifecycle", () => ({
     transport.deleteAccount(provider, accountId as string, replacementAccountId as string | null),
 }))
 
-import { useAccounts, useProviderPresets, useSubscriptionAccounts } from "./hooks"
+import {
+  useAccounts,
+  useProviderPresets,
+  useSubscriptionAccounts,
+  useSubscriptionWriteOwner,
+} from "./hooks"
 import { notifySubscriptionChanged } from "./subscription-events"
 
 const PRESET_A: ProviderPreset = { id: "a", label: "Bedrock", baseUrl: "https://a.example" }
@@ -353,4 +358,33 @@ it("refreshes subscription inventory once for a mutation event", async () => {
   await act(async () => result.current.byProvider.anthropic.rename("id", "label"))
   await waitFor(() => expect(result.current.loading).toBe(false))
   expect(transport.listSubscriptionProviderIds).toHaveBeenCalledTimes(2)
+})
+
+describe("useSubscriptionWriteOwner", () => {
+  it("fixes the account unlocked when the dialog opens until it closes", () => {
+    localAccount.unlockedAccountId = "local-a"
+    const { result, rerender } = renderHook(({ open }) => useSubscriptionWriteOwner(open), {
+      initialProps: { open: false },
+    })
+    expect(result.current).toBeNull()
+
+    rerender({ open: true })
+    expect(result.current).toBe("local-a")
+
+    // A switch while the dialog is open does not move its owner.
+    localAccount.unlockedAccountId = "local-b"
+    rerender({ open: true })
+    expect(result.current).toBe("local-a")
+
+    rerender({ open: false })
+    expect(result.current).toBeNull()
+    rerender({ open: true })
+    expect(result.current).toBe("local-b")
+  })
+
+  it("takes the unlocked account when it mounts already open", () => {
+    localAccount.unlockedAccountId = "local-a"
+    const { result } = renderHook(() => useSubscriptionWriteOwner(true))
+    expect(result.current).toBe("local-a")
+  })
 })

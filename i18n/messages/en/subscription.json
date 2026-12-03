@@ -369,7 +369,8 @@
       "cleared": "Active account cleared.",
       "switchFailed": "Couldn't switch active account: {error}",
       "switched": "Active account switched to {label}."
-    }
+    },
+    "accountChanged": "The unlocked Cognia account changed after this dialog opened, so nothing was saved. Switch back, or open the dialog again in the account you want to add it to."
   },
   "customSources": {
     "addHeader": "Add header",

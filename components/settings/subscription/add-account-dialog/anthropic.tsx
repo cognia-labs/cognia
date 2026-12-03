@@ -12,9 +12,11 @@
 //     the code (or full callback URL) pasted back from the redirect page.
 //     PKCE state lives in component state — the dialog is short-lived.
 //
-// On success: the credential lands in the v2 vault as a new `Account` via
-// `anthropic_oauth_save_pkce_result`, and the caller decides whether to make
-// it active (via `subscription_set_active`).
+// On success: `anthropic_oauth_save_pkce_result` shapes the credential into
+// an `Account`, `persistProviderAccount` writes it into the vault of the local
+// account that was unlocked when the dialog opened (refused if another one is
+// unlocked by then), and the caller decides whether to make it active (via
+// `subscription_set_active`).
 
 import { Surface } from "@/components/surface/surface"
 import { useMemo, useRef, useState } from "react"
@@ -55,8 +57,10 @@ import {
 import { useAnthropicDiscovery } from "@/lib/subscription/anthropic/hooks"
 import {
   anthropicOauthSavePkceResult,
+  isSubscriptionAccountChanged,
   replaceAccountCredential,
 } from "@/lib/subscription/core/transport"
+import { useSubscriptionWriteOwner } from "@/lib/subscription/core/hooks"
 import { persistProviderAccount } from "@/lib/subscription/core/account-lifecycle"
 import { NewAccountPresetSelector } from "../account-preset-selector"
 import type {
@@ -92,6 +96,15 @@ export function AnthropicAddAccountDialog({
   const t = useTranslations("subscription")
   const tAccountList = useTranslations("subscription.common.accountList")
   const [presetId, setPresetId] = useState<string | null>(null)
+  // The local account this dialog writes for, fixed when it opened: the
+  // pasted code can arrive after an account switch.
+  const owner = useSubscriptionWriteOwner(open)
+  const failureMessage = (e: unknown) =>
+    isSubscriptionAccountChanged(e)
+      ? t("common.accountChanged")
+      : e instanceof Error
+        ? e.message
+        : String(e)
 
   const { discovered, loading: discoveryLoading, reload: reloadDiscovery } = useAnthropicDiscovery()
 
@@ -177,16 +190,22 @@ export function AnthropicAddAccountDialog({
         flowState,
       })
       if (existingAccount) {
-        const account = await replaceAccountCredential("anthropic", existingAccount.id, {
-          provider: "anthropic",
-          ...credential,
-        })
+        const account = await replaceAccountCredential(
+          "anthropic",
+          existingAccount.id,
+          { provider: "anthropic", ...credential },
+          { owner }
+        )
         onUpdated?.(account)
       } else {
-        const account = await persistProviderAccount("anthropic", {
-          ...(await anthropicOauthSavePkceResult(credential, null)),
-          ...(presetId ? { presetId } : {}),
-        })
+        const account = await persistProviderAccount(
+          "anthropic",
+          {
+            ...(await anthropicOauthSavePkceResult(credential, null, { owner })),
+            ...(presetId ? { presetId } : {}),
+          },
+          { owner }
+        )
         onAdded?.(account)
       }
       setStep("done")
@@ -194,7 +213,7 @@ export function AnthropicAddAccountDialog({
       window.setTimeout(() => onOpenChange(false), 800)
     } catch (e) {
       setStep("awaiting-code")
-      setError(e instanceof Error ? e.message : String(e))
+      setError(failureMessage(e))
     }
   }
 
@@ -205,16 +224,22 @@ export function AnthropicAddAccountDialog({
       const credential = discoveredToCredential(found)
       if (!credential) throw new Error(t("login.errors.discoveredCredentialInvalid"))
       if (existingAccount) {
-        const account = await replaceAccountCredential("anthropic", existingAccount.id, {
-          provider: "anthropic",
-          ...credential,
-        })
+        const account = await replaceAccountCredential(
+          "anthropic",
+          existingAccount.id,
+          { provider: "anthropic", ...credential },
+          { owner }
+        )
         onUpdated?.(account)
       } else {
-        const account = await persistProviderAccount("anthropic", {
-          ...(await anthropicOauthSavePkceResult(credential, null)),
-          ...(presetId ? { presetId } : {}),
-        })
+        const account = await persistProviderAccount(
+          "anthropic",
+          {
+            ...(await anthropicOauthSavePkceResult(credential, null, { owner })),
+            ...(presetId ? { presetId } : {}),
+          },
+          { owner }
+        )
         onAdded?.(account)
       }
       setStep("done")
@@ -222,7 +247,7 @@ export function AnthropicAddAccountDialog({
       window.setTimeout(() => onOpenChange(false), 800)
     } catch (e) {
       setStep("choose-mode")
-      setError(e instanceof Error ? e.message : String(e))
+      setError(failureMessage(e))
     }
   }
 
