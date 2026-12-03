@@ -76,6 +76,7 @@ import type {
 import { cascadeReadState } from "@/lib/notifications/read-state"
 import { buildSessionHref } from "@/lib/chat/message-permalink"
 import { sharedChatCacheKey } from "@/lib/db/collab-chat-mirror"
+import { activeDatabaseName, DatabaseScopeChangedError } from "@/lib/db/schema"
 import { issueHref } from "@/lib/issues/hrefs"
 import { useNotificationStore } from "@/stores/notifications/notification-store"
 
@@ -415,12 +416,31 @@ export interface CollabNotificationsTarget {
 export interface CollabNotificationsSyncDeps extends CollabNotificationsStorageDeps {
   /** The client and org; defaults to the refresh's own resolution. */
   resolve?: (localAccountId: string) => Promise<CollabNotificationsTarget | null>
-  /** The ADR-0042 pipe; defaults to `lib/notifications/runtime`'s `notify`. */
-  notify?: (input: NotificationInput) => Promise<string>
+  /**
+   * The ADR-0042 pipe; defaults to `lib/notifications/runtime`'s `notify`.
+   * `assertPartition` is to be called right before the record is written.
+   */
+  notify?: (input: NotificationInput, assertPartition: () => void) => Promise<string>
   /** The center record for one server row, if this device has one. */
-  findLocal?: (collabId: string) => Promise<NotificationRecord | undefined>
+  findLocal?: (
+    collabId: string,
+    assertPartition: () => void
+  ) => Promise<NotificationRecord | undefined>
   /** Move a local record to read (persist + reactive store). */
-  markLocalRead?: (record: NotificationRecord, now: number) => Promise<void>
+  markLocalRead?: (
+    record: NotificationRecord,
+    now: number,
+    assertPartition: () => void
+  ) => Promise<void>
+  /**
+   * Throws (`DatabaseScopeChangedError`) once the account database this sync
+   * writes for is no longer the active one. The installer pins the database
+   * active when it was installed; a bare pull pins the one active when it
+   * starts. A pull that outlives an account switch stops there, its cursor
+   * left on the last row it handed over, instead of writing this account's
+   * notifications into the account opened since.
+   */
+  assertPartition?: () => void
   /** Titles and links. */
   describe?: (
     row: CollabNotification,
@@ -455,9 +475,24 @@ async function defaultResolve(localAccountId: string): Promise<CollabNotificatio
     : null
 }
 
-async function defaultNotify(input: NotificationInput): Promise<string> {
+/** A guard that throws once the database active now is no longer the active one. */
+function pinActivePartition(): () => void {
+  const pinned = activeDatabaseName()
+  return () => {
+    const active = activeDatabaseName()
+    if (active !== pinned) throw new DatabaseScopeChangedError(pinned, active)
+  }
+}
+
+async function defaultNotify(
+  input: NotificationInput,
+  assertPartition: () => void
+): Promise<string> {
   // Lazy: the runtime pulls in sonner and the Tauri bridge.
   const { notify } = await import("@/lib/notifications/runtime")
+  // `notify` pins its store synchronously on entry, so nothing can switch
+  // between this check and the partition it writes to.
+  assertPartition()
   return notify(input, {
     personalContext: personalSinkHost.unverifiedPersonalSinkContext(
       "lib/collab/notifications-sync.ts"
@@ -465,19 +500,33 @@ async function defaultNotify(input: NotificationInput): Promise<string> {
   })
 }
 
-async function defaultFindLocal(collabId: string): Promise<NotificationRecord | undefined> {
+async function defaultFindLocal(
+  collabId: string,
+  assertPartition: () => void
+): Promise<NotificationRecord | undefined> {
   const { getDb } = await import("@/lib/db/schema")
-  return getDb()
+  assertPartition()
+  const record = await getDb()
     .notifications.where("logicalKey")
     .equals(collabNotificationLogicalKey(collabId))
     .first()
+  // A read that returns after a switch does not answer for this account.
+  assertPartition()
+  return record
 }
 
-async function defaultMarkLocalRead(record: NotificationRecord, now: number): Promise<void> {
+async function defaultMarkLocalRead(
+  record: NotificationRecord,
+  now: number,
+  assertPartition: () => void
+): Promise<void> {
   const patch = cascadeReadState(record, "read", now)
   if (Object.keys(patch).length === 0) return
   const { patchNotification } = await import("@/lib/db/notifications")
+  assertPartition()
   await patchNotification(record.id, patch)
+  // The feed is the open account's; only touch it while that is still ours.
+  assertPartition()
   const store = useNotificationStore.getState()
   // Only a record already in the active feed is updated in place; one that is
   // not (snoozed, or the feed not hydrated yet) is read from Dexie when it is.
@@ -576,13 +625,15 @@ async function applyServerRead(
   collabId: string,
   findLocal: NonNullable<CollabNotificationsSyncDeps["findLocal"]>,
   markLocalRead: NonNullable<CollabNotificationsSyncDeps["markLocalRead"]>,
-  now: number
+  now: number,
+  assertPartition: () => void
 ): Promise<boolean> {
+  assertPartition()
   // Remembered first: the store change below must not read as a local read.
   rememberReadOnServer([collabId])
-  const record = await findLocal(collabId)
+  const record = await findLocal(collabId, assertPartition)
   if (!record || !UNREAD.has(record.readState)) return false
-  await markLocalRead(record, now)
+  await markLocalRead(record, now, assertPartition)
   return true
 }
 
@@ -597,6 +648,7 @@ async function runPull(
   const markLocalRead = deps.markLocalRead ?? defaultMarkLocalRead
   const describe = deps.describe ?? defaultDescribe
   const now = deps.now ?? (() => Date.now())
+  const assertPartition = deps.assertPartition ?? pinActivePartition()
 
   let target: CollabNotificationsTarget | null
   try {
@@ -643,12 +695,18 @@ async function runPull(
         if (deps.signal?.aborted) return { status: "skipped" }
         if (row.seq <= cursor.afterSeq) continue
         if (row.readAt !== null) {
-          if (await applyServerRead(row.id, findLocal, markLocalRead, now())) readsApplied += 1
+          if (await applyServerRead(row.id, findLocal, markLocalRead, now(), assertPartition)) {
+            readsApplied += 1
+          }
           if (deps.signal?.aborted) return { status: "skipped" }
         } else {
           const presentation = await describe(row, context)
           if (deps.signal?.aborted) return { status: "skipped" }
-          await notify(collabNotificationInput(row, presentation, { ...context, quiet }))
+          assertPartition()
+          await notify(
+            collabNotificationInput(row, presentation, { ...context, quiet }),
+            assertPartition
+          )
           if (deps.signal?.aborted) return { status: "skipped" }
           delivered += 1
         }
@@ -659,7 +717,9 @@ async function runPull(
 
       for (const read of answer.reads) {
         if (deps.signal?.aborted) return { status: "skipped" }
-        if (await applyServerRead(read.id, findLocal, markLocalRead, now())) readsApplied += 1
+        if (await applyServerRead(read.id, findLocal, markLocalRead, now(), assertPartition)) {
+          readsApplied += 1
+        }
       }
       if (deps.signal?.aborted) return { status: "skipped" }
 
@@ -906,7 +966,14 @@ export function installCollabNotificationsSync(
   const documentRef = deps.document ?? (typeof document === "undefined" ? undefined : document)
   let stopped = false
   const controller = new AbortController()
-  const pullDeps: InstallCollabNotificationsSyncDeps = { ...deps, signal: controller.signal }
+  // Installed for the account whose database is open now: every pull writes
+  // there or nowhere, including one a focus or socket event starts after an
+  // account switch but before this sync is torn down.
+  const pullDeps: InstallCollabNotificationsSyncDeps = {
+    ...deps,
+    signal: controller.signal,
+    assertPartition: deps.assertPartition ?? pinActivePartition(),
+  }
   // The server's id for this person, learned from the first successful pull.
   // A frame addressed to someone else (a shared socket after a sign-in change)
   // asks for nothing.

@@ -279,3 +279,56 @@ describe("approval notification", () => {
     dispose()
   })
 })
+
+describe("dismissApprovalNotification", () => {
+  class ScopeChanged extends Error {}
+  const record = { id: "n-1", readState: "unseen", dedupeKey: "harness-approval:run-1" }
+
+  /** Run one dismissal against a fresh module graph with the given account state. */
+  async function dismissWith(opts: { inFeed: boolean; switchAfterRead: boolean }) {
+    const calls = {
+      markDone: jest.fn(async () => undefined),
+      patch: jest.fn(async () => undefined),
+    }
+    let outcome: unknown
+    await jest.isolateModulesAsync(async () => {
+      jest.doMock("@/lib/db/notifications", () => ({
+        captureNotificationStore: () => ({
+          findByDedupeKey: async (key: string) => (key === record.dedupeKey ? record : undefined),
+          assertCurrent: () => {
+            if (opts.switchAfterRead) throw new ScopeChanged("another account is open")
+          },
+          patchNotification: calls.patch,
+        }),
+      }))
+      jest.doMock("@/stores/notifications/notification-store", () => ({
+        useNotificationStore: {
+          getState: () => ({ items: opts.inFeed ? [record] : [], markDone: calls.markDone }),
+        },
+      }))
+      const { dismissApprovalNotification: dismiss } = await import("./run-control")
+      outcome = await dismiss("run-1").catch((error: unknown) => error)
+    })
+    return { outcome, calls }
+  }
+
+  it("archives through the feed when the record is in it, else in its own account", async () => {
+    const inFeed = await dismissWith({ inFeed: true, switchAfterRead: false })
+    expect(inFeed.calls.markDone).toHaveBeenCalledWith("n-1")
+    expect(inFeed.calls.patch).not.toHaveBeenCalled()
+
+    const notInFeed = await dismissWith({ inFeed: false, switchAfterRead: false })
+    expect(notInFeed.calls.patch).toHaveBeenCalledWith(
+      "n-1",
+      expect.objectContaining({ readState: "done" })
+    )
+    expect(notInFeed.calls.markDone).not.toHaveBeenCalled()
+  })
+
+  it("archives nothing when another account opened after the record was read", async () => {
+    const { outcome, calls } = await dismissWith({ inFeed: true, switchAfterRead: true })
+    expect(outcome).toBeInstanceOf(ScopeChanged)
+    expect(calls.markDone).not.toHaveBeenCalled()
+    expect(calls.patch).not.toHaveBeenCalled()
+  })
+})

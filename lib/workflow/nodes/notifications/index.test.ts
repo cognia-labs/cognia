@@ -195,6 +195,26 @@ describe("action.notify.resolve", () => {
     expect(useNotificationStore.getState().directedUnread).toBe(0)
   })
 
+  it("refuses to resolve once another account is open, touching neither account", async () => {
+    const row = record({ readState: "unseen" })
+    await putNotification(row)
+    useNotificationStore.setState({ items: [], hydrated: true })
+    const { activateAccountDatabase, clearAccountDatabaseSelection } =
+      await import("@/lib/db/schema")
+    // The step pins its account before its first await; the switch lands
+    // while it is reading the record.
+    const pending = run("action.notify.resolve", { notificationId: "n1", state: "done" })
+    activateAccountDatabase("acct-resolve-b", "target-b")
+    try {
+      await expect(pending).rejects.toThrow(/account changed while resolving n1/)
+      // The opened account's feed never hears of the other account's record.
+      expect(useNotificationStore.getState().items).toHaveLength(0)
+    } finally {
+      clearAccountDatabaseSelection()
+    }
+    expect((await getNotification("n1"))?.readState).toBe("unseen")
+  })
+
   it("refuses unseen as a target, and an unknown id, by name", async () => {
     await putNotification(record())
     await expect(

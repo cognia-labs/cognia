@@ -29,12 +29,14 @@ import { workflowExecutionRunId } from "@/lib/execution/workflow-bridge"
  */
 
 import {
+  captureNotificationStore,
   getBadgeCounts,
   getNotification,
   listNotifications,
-  patchNotification,
   type NotificationListFilter,
+  type ScopedNotificationStore,
 } from "@/lib/db/notifications"
+import { DatabaseScopeChangedError } from "@/lib/db/schema"
 import { notify } from "@/lib/notifications/runtime"
 import { cascadeReadState } from "@/lib/notifications/read-state"
 import { snoozeUntil } from "@/lib/notifications/snooze"
@@ -188,42 +190,65 @@ registerNodeExecutor({
     const p = params(ctx)
     const notificationId = str(p, "notificationId")
     if (!notificationId) throw nonRetryable("action.notify.resolve requires 'notificationId'")
-    const record = await getNotification(notificationId)
-    if (!record) {
-      throw nonRetryable(`action.notify.resolve: no notification ${notificationId}`)
-    }
-
-    const now = Date.now()
-    const snoozeMs = int(p, "snoozeMs")
-    if (snoozeMs !== undefined && snoozeMs > 0) {
-      const until = snoozeUntil(now, snoozeMs)
-      await patchNotification(notificationId, { snoozedUntil: until })
-      if (useNotificationStore.getState().hydrated) {
-        await useNotificationStore.getState().hydrate()
+    // One account's notifications for the read, the patch and the feed: an
+    // account switch mid-step rejects instead of patching or showing this
+    // record in the account opened since.
+    const notifications = captureNotificationStore()
+    try {
+      return await resolveNotification(notifications, notificationId, p)
+    } catch (error) {
+      if (error instanceof DatabaseScopeChangedError) {
+        throw nonRetryable(
+          `action.notify.resolve: the account changed while resolving ${notificationId}`
+        )
       }
-      return { output: { notificationId, snoozedUntil: until, readState: record.readState } }
-    }
-
-    const target = str(p, "state") ?? "read"
-    if (target === "unseen" || !(READ_STATES as readonly string[]).includes(target)) {
-      throw nonRetryable(
-        `action.notify.resolve: 'state' must be seen, read or done (the lifecycle only moves forward)`
-      )
-    }
-    // The cascade is what keeps the lifecycle monotonic: read implies seen,
-    // done implies both, and a target below the current state is a no-op patch
-    // rather than a regression.
-    const patch = cascadeReadState(record, target as Exclude<NotificationReadState, "unseen">, now)
-    if (Object.keys(patch).length > 0) {
-      await patchNotification(notificationId, patch)
-      useNotificationStore.getState().ingest({ ...record, ...patch })
-    }
-    return {
-      output: {
-        notificationId,
-        readState: patch.readState ?? record.readState,
-        changed: Object.keys(patch).length > 0,
-      },
+      throw error
     }
   },
 })
+
+async function resolveNotification(
+  notifications: ScopedNotificationStore,
+  notificationId: string,
+  p: ReturnType<typeof params>
+) {
+  const record = await notifications.getNotification(notificationId)
+  if (!record) {
+    throw nonRetryable(`action.notify.resolve: no notification ${notificationId}`)
+  }
+
+  const now = Date.now()
+  const snoozeMs = int(p, "snoozeMs")
+  if (snoozeMs !== undefined && snoozeMs > 0) {
+    const until = snoozeUntil(now, snoozeMs)
+    await notifications.patchNotification(notificationId, { snoozedUntil: until })
+    notifications.assertCurrent()
+    if (useNotificationStore.getState().hydrated) {
+      await useNotificationStore.getState().hydrate()
+    }
+    return { output: { notificationId, snoozedUntil: until, readState: record.readState } }
+  }
+
+  const target = str(p, "state") ?? "read"
+  if (target === "unseen" || !(READ_STATES as readonly string[]).includes(target)) {
+    throw nonRetryable(
+      `action.notify.resolve: 'state' must be seen, read or done (the lifecycle only moves forward)`
+    )
+  }
+  // The cascade is what keeps the lifecycle monotonic: read implies seen,
+  // done implies both, and a target below the current state is a no-op patch
+  // rather than a regression.
+  const patch = cascadeReadState(record, target as Exclude<NotificationReadState, "unseen">, now)
+  if (Object.keys(patch).length > 0) {
+    await notifications.patchNotification(notificationId, patch)
+    notifications.assertCurrent()
+    useNotificationStore.getState().ingest({ ...record, ...patch })
+  }
+  return {
+    output: {
+      notificationId,
+      readState: patch.readState ?? record.readState,
+      changed: Object.keys(patch).length > 0,
+    },
+  }
+}

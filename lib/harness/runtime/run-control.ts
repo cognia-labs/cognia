@@ -370,21 +370,31 @@ export async function installHarnessNotificationActions(
   })
 }
 
-/** Archive a run's approval notification once the approval is moot. */
-async function dismissApprovalNotification(runId: string): Promise<void> {
-  const [{ findByDedupeKey, patchNotification }, { useNotificationStore }, { cascadeReadState }] =
+/**
+ * Archive a run's approval notification once the approval is moot.
+ *
+ * The lookup and the archive go to one account's notifications: an account
+ * switch in between rejects (`DatabaseScopeChangedError`, swallowed by the
+ * callers) instead of archiving through the feed of the account opened since.
+ */
+export async function dismissApprovalNotification(runId: string): Promise<void> {
+  const [{ captureNotificationStore }, { useNotificationStore }, { cascadeReadState }] =
     await Promise.all([
       import("@/lib/db/notifications"),
       import("@/stores/notifications/notification-store"),
       import("@/lib/notifications/read-state"),
     ])
-  const record = await findByDedupeKey(`harness-approval:${runId}`, 0)
+  const notifications = captureNotificationStore()
+  const record = await notifications.findByDedupeKey(`harness-approval:${runId}`, 0)
   if (!record) return
-  const store = useNotificationStore.getState()
-  if (store.items.some((r) => r.id === record.id)) {
-    await store.markDone(record.id)
+  // The feed belongs to whichever account is open; only use it while that is
+  // still the account the record was read from.
+  notifications.assertCurrent()
+  const feed = useNotificationStore.getState()
+  if (feed.items.some((r) => r.id === record.id)) {
+    await feed.markDone(record.id)
   } else {
-    await patchNotification(record.id, cascadeReadState(record, "done", Date.now()))
+    await notifications.patchNotification(record.id, cascadeReadState(record, "done", Date.now()))
   }
 }
 

@@ -48,6 +48,11 @@ jest.mock("@/lib/notifications/recurring-compaction", () => ({
 }))
 
 import { useNotificationStore } from "@/stores/notifications/notification-store"
+import {
+  activateAccountDatabase,
+  clearAccountDatabaseSelection,
+  DatabaseScopeChangedError,
+} from "@/lib/db/schema"
 
 const ORG = "org_acme"
 const ENDPOINT = "https://collab.test"
@@ -485,6 +490,53 @@ describe("pullCollabNotifications", () => {
     expect(h.delivered.map((input) => input.sourceRef?.id)).toEqual(["ntf_1", "ntf_2", "ntf_3"])
   })
 
+  it("stops at an account switch, leaving later rows for this account's next pull", async () => {
+    const h = harness("acct-switch")
+    h.server.rows.push(row(1), row(2))
+    let switched = false
+    h.deps.assertPartition = () => {
+      if (switched) throw new DatabaseScopeChangedError("cognia-account-a", "cognia-account-b")
+    }
+    h.deps.notify = jest.fn(async (input: NotificationInput, assertPartition: () => void) => {
+      assertPartition()
+      h.delivered.push(input)
+      // Another account opens while the first row is being handed over.
+      switched = true
+      return "rec"
+    })
+
+    await expect(pullCollabNotifications("acct-switch", h.deps)).resolves.toMatchObject({
+      status: "failed",
+    })
+    expect(h.delivered.map((input) => input.sourceRef?.id)).toEqual(["ntf_1"])
+    expect(h.deps.notify).toHaveBeenCalledTimes(1)
+    expect(loadCollabNotificationsState(h.scope, { local: h.local }).cursor?.afterSeq).toBe(1)
+  })
+
+  it("does not touch the open feed when the account switched while a server read was applied", async () => {
+    const h = harness("acct-read-switch")
+    const local = record({
+      id: "rec_7",
+      sourceRef: { kind: COLLAB_NOTIFICATION_REF_KIND, id: "ntf_7" },
+    })
+    h.localRecords.set("ntf_7", local)
+    h.server.rows.push(row(7, { readAt: 1_700 }))
+    delete h.deps.markLocalRead
+    useNotificationStore.setState({ items: [local], directedUnread: 1, ambientUnseen: 0 })
+    // The switch lands while the local record is being patched.
+    h.deps.assertPartition = () => {
+      if (mockPatchNotification.mock.calls.length > 0) {
+        throw new DatabaseScopeChangedError("cognia-account-a", "cognia-account-b")
+      }
+    }
+
+    await expect(pullCollabNotifications("acct-read-switch", h.deps)).resolves.toMatchObject({
+      status: "failed",
+    })
+    expect(mockPatchNotification).toHaveBeenCalledTimes(1)
+    expect(useNotificationStore.getState().items[0]?.readState).toBe("unseen")
+  })
+
   it("skips quietly when collaboration is not configured", async () => {
     const h = harness("acct-none")
     h.deps.resolve = async () => null
@@ -691,6 +743,33 @@ describe("installCollabNotificationsSync", () => {
     expect(detachReads).toHaveBeenCalled()
     expect(win.listeners.size).toBe(0)
     expect(doc.listeners.size).toBe(0)
+  })
+
+  it("writes only into the account database it was installed for", async () => {
+    const h = harness("acct-pinned")
+    h.server.rows.push(row(1))
+    const win = target()
+    const stop = installCollabNotificationsSync("acct-pinned", {
+      ...h.deps,
+      window: win as never,
+      document: undefined,
+      subscribeSignals: () => () => undefined,
+      installReadPropagation: () => () => undefined,
+    })
+    await settle()
+    expect(h.delivered).toHaveLength(1)
+
+    // Another account opens; a focus event reaches this sync before it is torn down.
+    h.server.rows.push(row(2))
+    activateAccountDatabase("acct-other", "target-other")
+    try {
+      win.listeners.get("focus")!()
+      await settle()
+      expect(h.delivered.map((input) => input.sourceRef?.id)).toEqual(["ntf_1"])
+    } finally {
+      stop()
+      clearAccountDatabaseSelection()
+    }
   })
 
   it("pulls on a frame arriving before this person's id is known", async () => {
