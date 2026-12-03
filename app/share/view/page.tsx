@@ -18,7 +18,7 @@
  * "The anonymous visitor").
  */
 
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useRef, useState, useSyncExternalStore } from "react"
 import Link from "next/link"
 import { useTranslations } from "next-intl"
 import { cn } from "@/lib/utils"
@@ -34,7 +34,9 @@ import {
 } from "@/lib/share/load"
 import { PayloadView } from "@/components/share/payload-view"
 import { useShareViewerIsGuest } from "@/components/share/share-guest-shell"
-import { resolveShareViewerRunsInApp } from "@/lib/share/viewer-context"
+import { resolveShareViewerRunsInApp, shareViewerRunsInApp } from "@/lib/share/viewer-context"
+import { detectPlatform } from "@/lib/platform/detect"
+import { WEBSITE_URL } from "@/lib/constants/external-urls"
 
 const ERROR_KEY: Record<ShareLoadErrorReason, string> = {
   "not-a-link": "error.notLink",
@@ -55,6 +57,7 @@ export function ShareView() {
    * row to take the endpoint from and no library to import into.
    */
   const guest = useShareViewerIsGuest()
+  const publicHost = useOnPublicShareHost(guest)
   const [state, setState] = useState<ShareLoadState>({ status: "loading" })
   /**
    * Whether this page is the app's own copy of the viewer rather than the
@@ -125,12 +128,15 @@ export function ShareView() {
         className="pointer-events-none absolute inset-x-0 top-0 h-64 bg-gradient-to-b from-primary/10 to-transparent"
       />
       <header className="relative flex items-center justify-between px-4 py-3 sm:px-8">
-        <Link href="/" className="flex items-center gap-2 font-semibold tracking-tight">
+        <HomeLink
+          publicHost={publicHost}
+          className="flex items-center gap-2 font-semibold tracking-tight"
+        >
           <span className="grid size-6 place-items-center rounded-md bg-primary text-xs text-primary-foreground">
             C
           </span>
           {t("brand")}
-        </Link>
+        </HomeLink>
       </header>
       <main
         className={cn(
@@ -142,11 +148,65 @@ export function ShareView() {
       </main>
       <footer className="relative flex flex-col items-center gap-1 border-t border-border px-4 py-3 text-center text-xs text-muted-foreground">
         <span>{t("footer")}</span>
-        <Link href="/" className="font-medium text-primary hover:underline">
+        <HomeLink publicHost={publicHost} className="font-medium text-primary hover:underline">
           {t("createYourOwn")}
-        </Link>
+        </HomeLink>
       </footer>
     </div>
+  )
+}
+
+const NEVER_CHANGES = () => () => {}
+const readOrigin = () => window.location.origin
+const readServerOrigin = (): string | null => null
+
+/**
+ * Whether this page is the public share deployment: a guest (no account, so
+ * the build-time endpoint is the only one there is) on that endpoint's own
+ * origin. A guest on a self-hosted origin is on the app, where `/` works.
+ * The same origin rule decides the import offer (`lib/share/viewer-context`).
+ */
+function useOnPublicShareHost(guest: boolean): boolean {
+  const origin = useSyncExternalStore(NEVER_CHANGES, readOrigin, readServerOrigin)
+  if (!guest || origin === null) return false
+  const platform = detectPlatform()
+  return !shareViewerRunsInApp({
+    origin,
+    shareBaseUrl: defaultShareBaseUrl(),
+    nativeShell: platform === "tauri" || platform === "mobile",
+  })
+}
+
+/**
+ * Where the brand mark and "make your own" lead.
+ *
+ * In the app, the owner's copy or a guest on a self-hosted origin, that is the
+ * app's home, where a visitor can create an account. On the public share
+ * deployment every route but the viewer redirects back to the viewer
+ * (public/_worker.js), so `/` would reload this page: the link goes to the
+ * product site instead, as a plain anchor, so the router never prefetches the
+ * home payload for a link it cannot follow.
+ */
+function HomeLink({
+  publicHost,
+  className,
+  children,
+}: {
+  publicHost: boolean
+  className: string
+  children: React.ReactNode
+}) {
+  if (publicHost) {
+    return (
+      <a href={WEBSITE_URL} className={className}>
+        {children}
+      </a>
+    )
+  }
+  return (
+    <Link href="/" className={className}>
+      {children}
+    </Link>
   )
 }
 

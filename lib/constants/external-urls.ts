@@ -10,6 +10,12 @@
 /** Public Fumadocs documentation site. */
 export const DOCS_URL = "https://docs.cognia.app"
 
+/**
+ * Public product website (cognia-labs/cognia-website). A build that publishes
+ * the viewer for a different site names it with `NEXT_PUBLIC_WEB_SITE_URL`.
+ */
+export const WEBSITE_URL = process.env.NEXT_PUBLIC_WEB_SITE_URL || "https://cognia.cn"
+
 /** Public source repository (matches `src-tauri/Cargo.toml` `repository`). */
 export const GITHUB_URL = "https://github.com/cognia-labs/cognia"
 

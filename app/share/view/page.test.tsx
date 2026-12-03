@@ -5,10 +5,12 @@ import { ShareGuestShell } from "@/components/share/share-guest-shell"
 import { resolveShareEndpoint } from "@/lib/share/config"
 import { loadShare, decryptEnvelope, openShare } from "@/lib/share/load"
 import type { SharePayload } from "@/lib/share/types"
+import { WEBSITE_URL } from "@/lib/constants/external-urls"
 
+const mockDefaultShareBaseUrl = jest.fn(() => "https://share.default")
 jest.mock("@/lib/share/config", () => ({
   resolveShareEndpoint: jest.fn(),
-  defaultShareBaseUrl: () => "https://share.default",
+  defaultShareBaseUrl: () => mockDefaultShareBaseUrl(),
 }))
 
 jest.mock("@/lib/share/load", () => ({
@@ -38,6 +40,7 @@ jest.mock("@/components/share/payload-view", () => ({
 }))
 
 jest.mock("@/lib/share/viewer-context", () => ({
+  ...jest.requireActual("@/lib/share/viewer-context"),
   resolveShareViewerRunsInApp: jest.fn(),
 }))
 
@@ -60,6 +63,7 @@ const PAYLOAD: SharePayload = {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockDefaultShareBaseUrl.mockReturnValue("https://share.default")
   mockRunsInApp.mockResolvedValue(false)
   mockResolveEndpoint.mockResolvedValue({ baseUrl: "https://x", uploadSecret: "" })
 })
@@ -151,6 +155,16 @@ describe("ShareViewPage", () => {
   // The importable kinds offer to write into the reader's own library, which
   // only means anything where there IS one. The public deployment runs this
   // exact route, so the answer is resolved rather than assumed.
+  it("links the brand and the call to action to the app home in the app", async () => {
+    mockLoadShare.mockResolvedValue({ status: "unavailable" })
+    render(<ShareViewPage />)
+    await waitFor(() => expect(mockLoadShare).toHaveBeenCalled())
+    expect(screen.getByRole("link", { name: /make your own/i })).toHaveAttribute("href", "/")
+    const links = screen.getAllByRole("link")
+    expect(links).toHaveLength(2)
+    for (const link of links) expect(link).toHaveAttribute("href", "/")
+  })
+
   it("passes the in-app verdict down to the payload view", async () => {
     mockLoadShare.mockResolvedValue({ status: "ready", payload: PAYLOAD })
     mockRunsInApp.mockResolvedValue(true)
@@ -203,6 +217,38 @@ describe("ShareViewPage", () => {
       await waitFor(() => expect(screen.getByTestId("payload")).toBeInTheDocument())
       expect(screen.getByTestId("payload")).toHaveAttribute("data-can-import", "false")
       expect(mockRunsInApp).not.toHaveBeenCalled()
+    })
+
+    it("on the public share host, links the brand and the call to action to the product site", async () => {
+      // There `/` redirects back to the viewer (public/_worker.js), so a link
+      // to it reloaded this very page and prefetched the app's home payload.
+      mockDefaultShareBaseUrl.mockReturnValue(window.location.origin)
+      mockLoadShare.mockResolvedValue({ status: "unavailable" })
+      render(
+        <ShareGuestShell>
+          <ShareViewPage />
+        </ShareGuestShell>
+      )
+      await waitFor(() => expect(mockLoadShare).toHaveBeenCalled())
+      expect(screen.getByRole("link", { name: /make your own/i })).toHaveAttribute(
+        "href",
+        WEBSITE_URL
+      )
+      const links = screen.getAllByRole("link")
+      expect(links).toHaveLength(2)
+      for (const link of links) expect(link).toHaveAttribute("href", WEBSITE_URL)
+    })
+
+    it("on a self-hosted origin, keeps the links on the app, where a guest can sign up", async () => {
+      // The build-time share endpoint is another origin: this page is the app.
+      mockLoadShare.mockResolvedValue({ status: "unavailable" })
+      render(
+        <ShareGuestShell>
+          <ShareViewPage />
+        </ShareGuestShell>
+      )
+      await waitFor(() => expect(mockLoadShare).toHaveBeenCalled())
+      for (const link of screen.getAllByRole("link")) expect(link).toHaveAttribute("href", "/")
     })
 
     it("keeps the passphrase round-trip", async () => {

@@ -290,7 +290,12 @@ throwaway account in every fresh profile.
   it spends another view. That is the reader's choice, not a shell swap the
   gate makes by itself.
 - The header and footer links to `/` still boot the full app. That is where a
-  visitor creates an account ("Make your own with Cognia").
+  visitor creates an account ("Make your own with Cognia"). On the public share
+  deployment itself, where `public/_worker.js` redirects `/` back to the
+  viewer, a guest's links go to the product site instead (`WEBSITE_URL`,
+  overridable with `NEXT_PUBLIC_WEB_SITE_URL`) as plain anchors, so the page
+  neither reloads itself nor prefetches the home payload (2026-12-03). A guest
+  on a self-hosted origin keeps the links to `/`.
 - Tests: `tests/e2e/share/public-share-view.spec.ts` gains an "anonymous
   visitor" block. It seeds nothing and opens the link as the browser's first
   navigation. It asserts the payload, the untouched URL, one envelope read, no

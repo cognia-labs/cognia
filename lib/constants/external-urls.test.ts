@@ -9,11 +9,19 @@ import {
   PRIVACY_URL,
   RELEASES_URL,
   TERMS_URL,
+  WEBSITE_URL,
 } from "./external-urls"
 
 describe("external-urls", () => {
   it("points the repo at the real source (not anthropics/claude-code)", () => {
     expect(GITHUB_URL).toBe("https://github.com/cognia-labs/cognia")
+  })
+
+  it("points the product website at the public site unless a build names another", () => {
+    // Unset in the test environment, so this is the default the public share
+    // deployment links its visitors to.
+    expect(process.env.NEXT_PUBLIC_WEB_SITE_URL).toBeUndefined()
+    expect(WEBSITE_URL).toBe("https://cognia.cn")
   })
 
   it("derives sub-URLs from the repo root", () => {
