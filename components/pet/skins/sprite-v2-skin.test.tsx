@@ -167,4 +167,23 @@ describe("spriteV2Skin", () => {
     expect(loadSpriteSkinAsset).toHaveBeenCalledTimes(2)
     expect(screen.getByTestId("pet-sprite-v2")).toBeInTheDocument()
   })
+
+  it("scales 9-row ChatGPT web atlases to 9 rows and skips gaze rows 9-10 (F36)", async () => {
+    const lookTarget = { x: 0.8, y: 0.2, updatedAt: Date.now(), source: "window" as const }
+    expect(resolveSpriteAnimation({ ...props, lookTarget }, 11).row).toBeGreaterThanOrEqual(9)
+    expect(resolveSpriteAnimation({ ...props, lookTarget }, 9).row).toBe(0)
+
+    loadSpriteSkinAsset.mockResolvedValueOnce({
+      id: "momo",
+      spriteVersionNumber: 1,
+      atlasRows: 9,
+      spritesheet: new Blob(["atlas-9"], { type: "image/webp" }),
+    })
+    render(<>{spriteV2Skin.render({ ...props, lookTarget })}</>)
+    await act(async () => Promise.resolve())
+    const sprite = screen.getByTestId("pet-sprite-v2")
+    expect(sprite.style.backgroundSize).toBe(`${(104 * 192 * 8) / 208}px ${104 * 9}px`)
+    // Stays on row 0 instead of indexing past row 8 into missing gaze rows.
+    expect(sprite.style.backgroundPosition).toBe("0px 0px")
+  })
 })

@@ -9,6 +9,8 @@ import {
 } from "react"
 import type { PetSkin, PetSkinRenderProps } from "@/types/pet"
 import { PET_SKIN_CAPABILITIES, quantizeSpriteLookDirection } from "@/lib/pet/skin-governance"
+import { resolveSpriteAtlasRows } from "@/lib/db/pet-sprite-packs"
+import type { SpriteAtlasRows } from "@/lib/pet/sprite-v2/import"
 import { loadSpriteSkinAsset } from "@/lib/pet/skin-assets"
 import { getPetSkinRuntime } from "@/lib/pet/skin-runtime"
 import { svgSkin } from "./svg-skin"
@@ -31,8 +33,11 @@ const ROWS: readonly SpriteAnimation[] = [
   { row: 8, durations: [150, 150, 150, 150, 150, 280] },
 ]
 
-/** Map Cognia's richer semantic state model onto the v2 atlas contract. */
-export function resolveSpriteAnimation(props: PetSkinRenderProps): SpriteAnimation {
+/** Map Cognia's richer semantic state model onto the 9-row (v1) or 11-row (v2) atlas contract. */
+export function resolveSpriteAnimation(
+  props: PetSkinRenderProps,
+  atlasRows: SpriteAtlasRows = 11
+): SpriteAnimation {
   if (props.held) return ROWS[0]
   if (props.oneShot) {
     switch (props.oneShot) {
@@ -50,7 +55,15 @@ export function resolveSpriteAnimation(props: PetSkinRenderProps): SpriteAnimati
   }
   if (props.locomotion?.mode === "falling") return ROWS[4]
 
-  if (props.state === "idle" && props.lookTarget && !props.reducedMotion && !props.paused) {
+  // Gaze rows 9–10 exist only on 11-row (1536×2288) atlases; 9-row (1536×1872)
+  // ChatGPT web sheets stay on row 0 idle instead of indexing past the image (F36).
+  if (
+    atlasRows === 11 &&
+    props.state === "idle" &&
+    props.lookTarget &&
+    !props.reducedMotion &&
+    !props.paused
+  ) {
     const look = quantizeSpriteLookDirection(props.lookTarget)
     if (look) return { row: look.row, durations: [1], fixedFrame: look.frame }
   }
@@ -84,10 +97,12 @@ function fallback(props: PetSkinRenderProps): ReactNode {
 
 function AnimatedAtlas({
   assetUrl,
+  atlasRows,
   animation,
   props,
 }: {
   assetUrl: string
+  atlasRows: SpriteAtlasRows
   animation: SpriteAnimation
   props: PetSkinRenderProps
 }) {
@@ -124,7 +139,7 @@ function AnimatedAtlas({
     height,
     backgroundImage: `url(${assetUrl})`,
     backgroundRepeat: "no-repeat",
-    backgroundSize: `${width * 8}px ${height * 11}px`,
+    backgroundSize: `${width * 8}px ${height * atlasRows}px`,
     backgroundPosition: `${-frame * width}px ${-animation.row * height}px`,
     filter: filter || undefined,
     transform: props.held ? "rotate(7deg) translateY(3%)" : undefined,
@@ -155,9 +170,15 @@ function SpriteV2Boundary(props: PetSkinRenderProps) {
     packId: string
     retryGeneration: number
     url: string
+    atlasRows: SpriteAtlasRows
   } | null>(null)
+  const atlasRows: SpriteAtlasRows = asset?.atlasRows ?? 11
   const gazeActive =
-    props.state === "idle" && Boolean(props.lookTarget) && !props.reducedMotion && !props.paused
+    atlasRows === 11 &&
+    props.state === "idle" &&
+    Boolean(props.lookTarget) &&
+    !props.reducedMotion &&
+    !props.paused
   const lookSample = gazeActive
     ? `${props.lookTarget?.x}:${props.lookTarget?.y}:${props.lookTarget?.updatedAt}`
     : ""
@@ -187,6 +208,7 @@ function SpriteV2Boundary(props: PetSkinRenderProps) {
           packId,
           retryGeneration,
           url: runtime.objectUrl(assetKey, pack.spritesheet),
+          atlasRows: resolveSpriteAtlasRows(pack),
         })
       })
       .catch(() => {
@@ -230,13 +252,15 @@ function SpriteV2Boundary(props: PetSkinRenderProps) {
 
   if (!packId || asset?.packId !== packId || asset.retryGeneration !== retryGeneration)
     return <>{fallback(props)}</>
-  let animation = resolveSpriteAnimation({ ...props, lookTarget: null })
-  const look = lookState.sample === lookSample ? lookState.cell : undefined
+  let animation = resolveSpriteAnimation({ ...props, lookTarget: null }, asset.atlasRows)
+  const look =
+    asset.atlasRows === 11 && lookState.sample === lookSample ? lookState.cell : undefined
   if (look) animation = { row: look.row, durations: [1], fixedFrame: look.frame }
   return (
     <AnimatedAtlas
       key={`${animation.row}:${animation.fixedFrame ?? "animated"}`}
       assetUrl={asset.url}
+      atlasRows={asset.atlasRows}
       animation={animation}
       props={props}
     />

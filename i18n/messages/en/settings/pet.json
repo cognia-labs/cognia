@@ -349,7 +349,7 @@
     "empty": "No v2 sprite pets installed yet.",
     "error": {
       "alreadyInstalled": "This v2 sprite pet is already installed.",
-      "badDimensions": "The spritesheet must be a 1536×2288 atlas. Re-export it at that exact size.",
+      "badDimensions": "The spritesheet must be a 1536×2288 (11-row v2) or 1536×1872 (9-row ChatGPT web) atlas. Re-export it at a supported size.",
       "badFormat": "The spritesheet must be a non-empty PNG or WebP that matches the manifest path.",
       "badManifest": "The pet.json manifest is invalid. Check its id, name, version, and spritesheet path.",
       "incomplete": "Select both pet.json and its spritesheet (.webp or .png) together.",
@@ -357,7 +357,7 @@
       "tooLarge": "The spritesheet exceeds the 25 MiB limit. Compress or re-export it."
     },
     "import": "Import v2 sprite pet",
-    "importHint": "Select pet.json and its spritesheet.webp or spritesheet.png together. Cognia validates the v2 manifest and 1536×2288 atlas before installing.",
+    "importHint": "Select pet.json and its spritesheet.webp or spritesheet.png together. Cognia validates the manifest and 1536×2288 (11-row) or 1536×1872 (9-row) atlas before installing.",
     "installed": "Sprite pet installed and activated.",
     "storageUsage": "{count} packs · {size}"
   },

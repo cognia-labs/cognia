@@ -72,12 +72,18 @@ describe("pet sprite pack CRUD", () => {
     })
   })
 
-  it("rejects malformed ids and non-v2 rows at the persistence boundary", async () => {
+  it("persists 9-row v1 packs and rejects unsupported versions at the persistence boundary (F36)", async () => {
+    const v1 = await addPetSpritePack(
+      { ...pack("web-pet", "Web Pet"), spriteVersionNumber: 1, atlasRows: 9 },
+      150
+    )
+    expect(v1).toMatchObject({ id: "web-pet", spriteVersionNumber: 1, atlasRows: 9 })
+
     await expect(addPetSpritePack(pack("../momo"), 100)).rejects.toThrow(
       "Invalid pet sprite pack id"
     )
     await expect(
-      addPetSpritePack({ ...pack("momo"), spriteVersionNumber: 1 as never }, 100)
+      addPetSpritePack({ ...pack("momo"), spriteVersionNumber: 3 as never }, 100)
     ).rejects.toThrow("spriteVersionNumber")
   })
 

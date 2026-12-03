@@ -35788,6 +35788,10 @@
     "commands": {
       "clean": "Clean the pet",
       "feed": "Feed the pet",
+      "moveDown": "Move desktop pet down",
+      "moveLeft": "Move desktop pet left",
+      "moveRight": "Move desktop pet right",
+      "moveUp": "Move desktop pet up",
       "openPopup": "Open pet quick menu",
       "pet": "Pet the pet",
       "play": "Play with the pet",
@@ -52239,10 +52243,12 @@
         "verificationTokenRequired": "Verification Token is required.",
         "webSessions": {
           "actionFailed": "Action failed: {reason}",
-          "description": "Feishu web sessions the companion has forwarded an entry intent for. The companion keeps sessions stateless, so this ledger is the only record of who holds one. Read-only — disable the principal above to cut someone off.",
+          "description": "Feishu web sessions the Host has recorded for entry intents. Revoking a session blocks further H5 intents for that token; disabling the principal above cuts off every session for that person.",
           "empty": "No web session has been seen yet.",
           "prune": "Prune old rows",
           "pruned": "Removed {count} expired row(s).",
+          "refresh": "Refresh",
+          "revoke": "Revoke",
           "seenAt": "Last seen {at}",
           "state": {
             "expired": "Expired",
@@ -58276,7 +58282,7 @@
         "empty": "No v2 sprite pets installed yet.",
         "error": {
           "alreadyInstalled": "This v2 sprite pet is already installed.",
-          "badDimensions": "The spritesheet must be a 1536×2288 atlas. Re-export it at that exact size.",
+          "badDimensions": "The spritesheet must be a 1536×2288 (11-row v2) or 1536×1872 (9-row ChatGPT web) atlas. Re-export it at a supported size.",
           "badFormat": "The spritesheet must be a non-empty PNG or WebP that matches the manifest path.",
           "badManifest": "The pet.json manifest is invalid. Check its id, name, version, and spritesheet path.",
           "incomplete": "Select both pet.json and its spritesheet (.webp or .png) together.",
@@ -58286,7 +58292,7 @@
         "hatchSkillMissing": "No local hatch-pet skill was detected. Make sure the chat agent you pick supports $hatch-pet, then import the generated pet.json and spritesheet below.",
         "hatchSkillReady": "Local hatch-pet skill detected. After generation finishes, import the resulting pet.json and spritesheet below.",
         "import": "Import v2 sprite pet",
-        "importHint": "Select pet.json and its spritesheet.webp or spritesheet.png together. Cognia validates the v2 manifest and 1536×2288 atlas before installing.",
+        "importHint": "Select pet.json and its spritesheet.webp or spritesheet.png together. Cognia validates the manifest and 1536×2288 (11-row) or 1536×1872 (9-row) atlas before installing.",
         "installed": "Sprite pet installed and activated.",
         "storageUsage": "{count} packs · {size}"
       },
@@ -60825,6 +60831,10 @@
       "notSet": "Not set",
       "petClean": "Pet: clean",
       "petFeed": "Pet: feed",
+      "petMoveDown": "Pet: move down",
+      "petMoveLeft": "Pet: move left",
+      "petMoveRight": "Pet: move right",
+      "petMoveUp": "Pet: move up",
       "petOpenPopup": "Pet: open quick menu",
       "petPet": "Pet: pet",
       "petPlay": "Pet: play",
@@ -64771,7 +64781,14 @@
     "conflicts": {
       "acceptBoth": "Accept Both",
       "acceptOurs": "Accept Current",
-      "acceptTheirs": "Accept Incoming"
+      "acceptOursDelete": "Accept Current (Delete)",
+      "acceptTheirs": "Accept Incoming",
+      "acceptTheirsDelete": "Accept Incoming (Delete)",
+      "binaryNotice": "Binary conflict — choose Current or Incoming. Text merge is unavailable.",
+      "editMerged": "Edit Merged",
+      "oursDeletedNotice": "Current branch deleted this file while incoming modified it.",
+      "saveMerged": "Save Merged",
+      "theirsDeletedNotice": "Incoming branch deleted this file while current modified it."
     },
     "description": "Stage, commit and sync the repository this workspace is working in.",
     "desktopOnly": {
@@ -64837,7 +64854,10 @@
       "noRepo": "No repository is bound — open a folder first",
       "pullFailed": "Pull failed: {message}",
       "pushFailed": "Push failed: {message}",
-      "refreshFailed": "Repository changed, but its status could not refresh"
+      "refreshFailed": "Repository changed, but its status could not refresh",
+      "repoChanged": "Repository changed before confirmation — action cancelled",
+      "syncPushFailed": "Pulled latest changes, but push failed: {message}",
+      "syncPushFailedFallback": "push rejected by remote"
     },
     "explain": {
       "button": "Explain",
@@ -64889,6 +64909,7 @@
       "description": "Reorder, reword, squash, or drop commits, then apply.",
       "empty": "No commits to rebase",
       "fromHere": "Interactive rebase from here…",
+      "mergeUnsupported": "This range contains a merge commit. Interactive rebase only supports linear history.",
       "moveDown": "Move down",
       "moveUp": "Move up",
       "rewordPlaceholder": "New commit message",
@@ -77155,6 +77176,7 @@
         "remoteDefault": "Remote default",
         "workingState": "Working state"
       },
+      "branchChanged": "The worktree's checked-out branch changed before confirmation; removal was cancelled.",
       "branchName": "Branch name",
       "branchNamePlaceholder": "feature/my-branch",
       "cancel": "Cancel",

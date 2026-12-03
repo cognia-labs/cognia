@@ -1,7 +1,12 @@
-import { isValidSpritePackId, type SpriteV2InstallPayload } from "@/lib/pet/sprite-v2/import"
+import {
+  isValidSpritePackId,
+  type SpriteAtlasRows,
+  type SpriteV2InstallPayload,
+  type SpriteVersionNumber,
+} from "@/lib/pet/sprite-v2/import"
 import { getDb } from "./schema"
 
-/** One installed Codex-compatible v2 sprite atlas and its manifest metadata. */
+/** One installed Codex/ChatGPT-compatible sprite atlas and its manifest metadata. */
 export interface PetSpritePackRow {
   /** Stable lowercase manifest id. */
   id: string
@@ -9,14 +14,24 @@ export interface PetSpritePackRow {
   displayName: string
   /** Human-facing pack description. */
   description: string
-  /** Atlas contract discriminator; Cognia stores only v2 packs here. */
-  spriteVersionNumber: 2
-  /** Raw PNG or WebP 1536×2288 atlas. */
+  /** Atlas contract discriminator: 2 (11-row Codex v2) or 1 (9-row ChatGPT web v1). */
+  spriteVersionNumber: SpriteVersionNumber
+  /** Validated animation row count (11 for 1536×2288, 9 for 1536×1872). Defaults to 11 on legacy v2 rows. */
+  atlasRows?: SpriteAtlasRows
+  /** Raw PNG or WebP 1536×2288 or 1536×1872 atlas. */
   spritesheet: Blob
   /** Persisted atlas byte count for storage accounting. */
   totalBytes: number
   /** Epoch milliseconds when the pack was installed. */
   createdAt: number
+}
+
+/** Resolve the atlas row count for a stored pack (existing rows without `atlasRows` default to 11 for v2, 9 for v1). */
+export function resolveSpriteAtlasRows(
+  pack: Pick<PetSpritePackRow, "spriteVersionNumber" | "atlasRows"> | undefined
+): SpriteAtlasRows {
+  if (pack?.atlasRows === 9 || pack?.atlasRows === 11) return pack.atlasRows
+  return pack?.spriteVersionNumber === 1 ? 9 : 11
 }
 
 /** Installed packs, ordered oldest-first. */
@@ -37,15 +52,17 @@ export async function addPetSpritePack(
   if (!isValidSpritePackId(input.id)) {
     throw new Error("Invalid pet sprite pack id")
   }
-  if (input.spriteVersionNumber !== 2) {
-    throw new Error("Pet sprite pack spriteVersionNumber must be 2")
+  if (input.spriteVersionNumber !== 1 && input.spriteVersionNumber !== 2) {
+    throw new Error("Pet sprite pack spriteVersionNumber must be 1 or 2")
   }
   const db = getDb()
   if (await db.petSpritePacks.get(input.id)) {
     throw new Error(`Pet sprite pack '${input.id}' is already installed`)
   }
+  const atlasRows = resolveSpriteAtlasRows(input)
   const row: PetSpritePackRow = {
     ...input,
+    atlasRows,
     totalBytes: input.spritesheet.size,
     createdAt,
   }

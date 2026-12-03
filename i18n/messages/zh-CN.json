@@ -35788,6 +35788,10 @@
     "commands": {
       "clean": "给宠物清洁",
       "feed": "喂宠物",
+      "moveDown": "向下移动桌宠",
+      "moveLeft": "向左移动桌宠",
+      "moveRight": "向右移动桌宠",
+      "moveUp": "向上移动桌宠",
       "openPopup": "打开宠物快捷菜单",
       "pet": "抚摸宠物",
       "play": "和宠物玩耍",
@@ -52239,10 +52243,12 @@
         "verificationTokenRequired": "Verification Token 不能为空。",
         "webSessions": {
           "actionFailed": "操作失败：{reason}",
-          "description": "伴生服务已为其转发过入口意图的飞书网页会话。伴生服务不保存会话状态，因此这份台账是谁持有会话的唯一记录。只读——要切断某人的访问，请在上方停用其身份主体。",
+          "description": "宿主已为入口意图记录的飞书网页会话。撤销单条会话会拦截该令牌的后续 H5 意图；如需切断某人的全部访问，请在上方停用其身份主体。",
           "empty": "尚未观察到网页会话。",
           "prune": "清理过期记录",
           "pruned": "已删除 {count} 条过期记录。",
+          "refresh": "刷新",
+          "revoke": "撤销",
           "seenAt": "最近出现于 {at}",
           "state": {
             "expired": "已过期",
@@ -58276,7 +58282,7 @@
         "empty": "还没有安装 v2 精灵图宠物。",
         "error": {
           "alreadyInstalled": "该 v2 精灵图宠物已安装。",
-          "badDimensions": "精灵图必须是 1536×2288 的图集，请按该尺寸重新导出。",
+          "badDimensions": "精灵图必须是 1536×2288（11 行 v2）或 1536×1872（9 行 ChatGPT 网页端）图集，请按支持的尺寸重新导出。",
           "badFormat": "精灵图必须是非空的 PNG 或 WebP，且与清单中的路径一致。",
           "badManifest": "pet.json 清单无效。请检查其 id、名称、版本与精灵图路径。",
           "incomplete": "请同时选择 pet.json 及其精灵图（.webp 或 .png）。",
@@ -58286,7 +58292,7 @@
         "hatchSkillMissing": "未在本地技能库检测到 hatch-pet 技能。请确认所选对话智能体支持 $hatch-pet，并在生成后于下方导入产出的 pet.json 与精灵图。",
         "hatchSkillReady": "已检测到本地 hatch-pet 技能。生成完成后请在下方导入产出的 pet.json 与精灵图。",
         "import": "导入 v2 精灵图宠物",
-        "importHint": "同时选择 pet.json 与对应的 spritesheet.webp 或 spritesheet.png。安装前 Cognia 会校验 v2 清单和 1536×2288 图集。",
+        "importHint": "同时选择 pet.json 与对应的 spritesheet.webp 或 spritesheet.png。安装前 Cognia 会校验清单以及 1536×2288（11 行）或 1536×1872（9 行）图集。",
         "installed": "精灵图宠物已安装并启用。",
         "storageUsage": "{count} 个包 · {size}"
       },
@@ -60825,6 +60831,10 @@
       "notSet": "未设置",
       "petClean": "宠物：清洁",
       "petFeed": "宠物：喂食",
+      "petMoveDown": "宠物：向下移动",
+      "petMoveLeft": "宠物：向左移动",
+      "petMoveRight": "宠物：向右移动",
+      "petMoveUp": "宠物：向上移动",
       "petOpenPopup": "宠物：打开快捷菜单",
       "petPet": "宠物：抚摸",
       "petPlay": "宠物：玩耍",
@@ -64771,7 +64781,14 @@
     "conflicts": {
       "acceptBoth": "保留双方更改",
       "acceptOurs": "采用当前更改",
-      "acceptTheirs": "采用传入更改"
+      "acceptOursDelete": "采用当前更改（删除）",
+      "acceptTheirs": "采用传入更改",
+      "acceptTheirsDelete": "采用传入更改（删除）",
+      "binaryNotice": "二进制文件冲突——请选择当前或传入版本，不支持文本合并。",
+      "editMerged": "编辑合并结果",
+      "oursDeletedNotice": "当前分支删除了此文件，而传入分支修改了它。",
+      "saveMerged": "保存合并结果",
+      "theirsDeletedNotice": "传入分支删除了此文件，而当前分支修改了它。"
     },
     "description": "暂存、提交并同步当前工作区所在的仓库。",
     "desktopOnly": {
@@ -64837,7 +64854,10 @@
       "noRepo": "未绑定仓库——请先打开一个文件夹",
       "pullFailed": "拉取失败：{message}",
       "pushFailed": "推送失败：{message}",
-      "refreshFailed": "仓库操作已完成，但状态刷新失败"
+      "refreshFailed": "仓库操作已完成，但状态刷新失败",
+      "repoChanged": "确认前仓库已切换，已取消操作",
+      "syncPushFailed": "已拉取最新更改，但推送失败：{message}",
+      "syncPushFailedFallback": "远端拒绝了推送"
     },
     "explain": {
       "button": "解释",
@@ -64889,6 +64909,7 @@
       "description": "重排、改写、压缩或丢弃提交，然后应用。",
       "empty": "没有可变基的提交",
       "fromHere": "从此处交互式变基…",
+      "mergeUnsupported": "此范围包含合并提交，交互式变基仅支持线性历史。",
       "moveDown": "下移",
       "moveUp": "上移",
       "rewordPlaceholder": "新的提交信息",
@@ -77155,6 +77176,7 @@
         "remoteDefault": "远端默认分支",
         "workingState": "当前工作状态"
       },
+      "branchChanged": "确认前该工作树检出的分支已变化，已取消移除。",
       "branchName": "分支名称",
       "branchNamePlaceholder": "feature/my-branch",
       "cancel": "取消",

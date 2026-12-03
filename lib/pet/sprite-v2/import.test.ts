@@ -1,5 +1,6 @@
 import {
   MAX_SPRITE_V2_ATLAS_BYTES,
+  SPRITE_V1_ATLAS_HEIGHT,
   SPRITE_V2_ATLAS_HEIGHT,
   SPRITE_V2_ATLAS_WIDTH,
   validateSpriteV2Import,
@@ -41,9 +42,57 @@ describe("validateSpriteV2Import", () => {
       displayName: "Momo",
       description: "A cheerful pet.",
       spriteVersionNumber: 2,
+      atlasRows: 11,
       spritesheet,
     })
     expect(readValidDimensions).toHaveBeenCalledWith(spritesheet)
+  })
+
+  it("accepts 1536x1872 (9-row ChatGPT web) sheets for v1 and v2 manifests (F36)", async () => {
+    const spritesheet = webp()
+    const readNineRow = jest.fn(async () => ({
+      width: SPRITE_V2_ATLAS_WIDTH,
+      height: SPRITE_V1_ATLAS_HEIGHT,
+    }))
+
+    await expect(
+      validateSpriteV2Import({
+        manifest: { ...validManifest, id: "chatgpt-v1", spriteVersionNumber: 1 },
+        spritesheet,
+        readImageDimensions: readNineRow,
+      })
+    ).resolves.toEqual({
+      id: "chatgpt-v1",
+      displayName: "Momo",
+      description: "A cheerful pet.",
+      spriteVersionNumber: 1,
+      atlasRows: 9,
+      spritesheet,
+    })
+
+    await expect(
+      validateSpriteV2Import({
+        manifest: { ...validManifest, id: "chatgpt-v2", spriteVersionNumber: 2 },
+        spritesheet,
+        readImageDimensions: readNineRow,
+      })
+    ).resolves.toEqual({
+      id: "chatgpt-v2",
+      displayName: "Momo",
+      description: "A cheerful pet.",
+      spriteVersionNumber: 2,
+      atlasRows: 9,
+      spritesheet,
+    })
+
+    // A v1 manifest cannot claim an 11-row v2 atlas.
+    await expect(
+      validateSpriteV2Import({
+        manifest: { ...validManifest, id: "bad-v1", spriteVersionNumber: 1 },
+        spritesheet,
+        readImageDimensions: readValidDimensions,
+      })
+    ).rejects.toMatchObject({ code: "bad-dimensions" })
   })
 
   it.each([
@@ -51,7 +100,7 @@ describe("validateSpriteV2Import", () => {
     ["invalid id", { ...validManifest, id: "../Momo" }, "manifest.id"],
     ["blank display name", { ...validManifest, displayName: "  " }, "manifest.displayName"],
     ["missing description", { ...validManifest, description: undefined }, "manifest.description"],
-    ["wrong version", { ...validManifest, spriteVersionNumber: 1 }, "spriteVersionNumber"],
+    ["wrong version", { ...validManifest, spriteVersionNumber: 3 }, "spriteVersionNumber"],
     [
       "unsafe path",
       { ...validManifest, spritesheetPath: "../spritesheet.webp" },

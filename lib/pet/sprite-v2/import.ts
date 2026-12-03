@@ -1,6 +1,11 @@
 export const SPRITE_V2_ATLAS_WIDTH = 1536
 export const SPRITE_V2_ATLAS_HEIGHT = 2288
+/** 8×9 (192×208) ChatGPT web upload layout — identical rows 0–8 without gaze rows 9–10 (F36). */
+export const SPRITE_V1_ATLAS_HEIGHT = 1872
 export const MAX_SPRITE_V2_ATLAS_BYTES = 25 * 1024 * 1024
+
+export type SpriteVersionNumber = 1 | 2
+export type SpriteAtlasRows = 9 | 11
 
 const MAX_ID_LENGTH = 64
 const MAX_DISPLAY_NAME_LENGTH = 100
@@ -33,7 +38,7 @@ export interface SpriteV2Manifest {
   id: string
   displayName: string
   description: string
-  spriteVersionNumber: 2
+  spriteVersionNumber: SpriteVersionNumber
   spritesheetPath: keyof typeof SPRITESHEET_MIME_BY_PATH
 }
 
@@ -41,7 +46,9 @@ export interface SpriteV2InstallPayload {
   id: string
   displayName: string
   description: string
-  spriteVersionNumber: 2
+  spriteVersionNumber: SpriteVersionNumber
+  /** Number of 208px animation rows in the validated atlas (11 for v2, 9 for ChatGPT web v1). */
+  atlasRows?: SpriteAtlasRows
   spritesheet: Blob
 }
 
@@ -87,10 +94,10 @@ function parseManifest(value: unknown): SpriteV2Manifest {
   }
   const displayName = boundedText(raw.displayName, "displayName", MAX_DISPLAY_NAME_LENGTH)
   const description = boundedText(raw.description, "description", MAX_DESCRIPTION_LENGTH)
-  if (raw.spriteVersionNumber !== 2) {
+  if (raw.spriteVersionNumber !== 1 && raw.spriteVersionNumber !== 2) {
     throw new SpriteV2ImportError(
       "bad-manifest",
-      "Invalid manifest.spriteVersionNumber: expected 2"
+      "Invalid manifest.spriteVersionNumber: expected 1 or 2"
     )
   }
   if (raw.spritesheetPath !== "spritesheet.png" && raw.spritesheetPath !== "spritesheet.webp") {
@@ -103,7 +110,7 @@ function parseManifest(value: unknown): SpriteV2Manifest {
     id: raw.id,
     displayName,
     description,
-    spriteVersionNumber: 2,
+    spriteVersionNumber: raw.spriteVersionNumber,
     spritesheetPath: raw.spritesheetPath,
   }
 }
@@ -159,10 +166,24 @@ export async function validateSpriteV2Import(
       "Spritesheet decoder returned invalid dimensions"
     )
   }
-  if (dimensions.width !== SPRITE_V2_ATLAS_WIDTH || dimensions.height !== SPRITE_V2_ATLAS_HEIGHT) {
+  let atlasRows: SpriteAtlasRows | null = null
+  if (dimensions.width === SPRITE_V2_ATLAS_WIDTH) {
+    if (dimensions.height === SPRITE_V2_ATLAS_HEIGHT && manifest.spriteVersionNumber === 2) {
+      atlasRows = 11
+    } else if (dimensions.height === SPRITE_V1_ATLAS_HEIGHT) {
+      // Accept 1536×1872 (9-row ChatGPT web sheet) for both v1 and v2 manifests
+      // since rows 0–8 share the exact same layout and gaze rows 9–10 are absent (F36).
+      atlasRows = 9
+    }
+  }
+  if (atlasRows === null) {
+    const expected =
+      manifest.spriteVersionNumber === 1
+        ? `${SPRITE_V2_ATLAS_WIDTH}x${SPRITE_V1_ATLAS_HEIGHT}`
+        : `${SPRITE_V2_ATLAS_WIDTH}x${SPRITE_V2_ATLAS_HEIGHT} or ${SPRITE_V2_ATLAS_WIDTH}x${SPRITE_V1_ATLAS_HEIGHT}`
     throw new SpriteV2ImportError(
       "bad-dimensions",
-      `Invalid spritesheet dimensions ${dimensions.width}x${dimensions.height}; expected ${SPRITE_V2_ATLAS_WIDTH}x${SPRITE_V2_ATLAS_HEIGHT}`
+      `Invalid spritesheet dimensions ${dimensions.width}x${dimensions.height}; expected ${expected}`
     )
   }
 
@@ -170,7 +191,8 @@ export async function validateSpriteV2Import(
     id: manifest.id,
     displayName: manifest.displayName,
     description: manifest.description,
-    spriteVersionNumber: 2,
+    spriteVersionNumber: manifest.spriteVersionNumber,
+    atlasRows,
     spritesheet: options.spritesheet,
   }
 }

@@ -40,6 +40,7 @@ export function toSpritePackMeta(row: PetSpritePackRow): SpritePackMeta {
     displayName: row.displayName,
     description: row.description,
     spriteVersionNumber: row.spriteVersionNumber,
+    ...(row.atlasRows === 9 || row.atlasRows === 11 ? { atlasRows: row.atlasRows } : {}),
     totalBytes: row.totalBytes,
     createdAt: row.createdAt,
   }
@@ -54,7 +55,8 @@ function decodeMeta(value: unknown): SpritePackMeta | undefined {
     value.displayName.length > 200 ||
     typeof value.description !== "string" ||
     value.description.length > 1000 ||
-    value.spriteVersionNumber !== 2 ||
+    (value.spriteVersionNumber !== 1 && value.spriteVersionNumber !== 2) ||
+    (value.atlasRows !== undefined && value.atlasRows !== 9 && value.atlasRows !== 11) ||
     typeof value.totalBytes !== "number" ||
     !Number.isFinite(value.totalBytes) ||
     value.totalBytes < 0 ||
@@ -69,7 +71,8 @@ function decodeMeta(value: unknown): SpritePackMeta | undefined {
     id: value.id,
     displayName: value.displayName,
     description: value.description,
-    spriteVersionNumber: 2,
+    spriteVersionNumber: value.spriteVersionNumber,
+    ...(value.atlasRows === 9 || value.atlasRows === 11 ? { atlasRows: value.atlasRows } : {}),
     totalBytes: value.totalBytes,
     createdAt: value.createdAt,
   }

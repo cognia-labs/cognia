@@ -123,4 +123,34 @@ describe("sprite-v2 asset bridge (F28)", () => {
     mirror.dispose()
     host.dispose()
   })
+
+  it("mirrors 9-row ChatGPT web packs (v1 / atlasRows: 9) to secondary windows (F36)", async () => {
+    const [mainWire, overlayWire] = pairChannels()
+    const webPack: PetSpritePackRow = {
+      ...makePack("chatgpt-pet", "atlas-9row"),
+      spriteVersionNumber: 1,
+      atlasRows: 9,
+    }
+    const host = startMainSpriteAssets({
+      channel: mainWire,
+      selectedPack: () => "chatgpt-pet",
+      readPack: async () => webPack,
+      watchRow: (_id, next) => {
+        next(webPack)
+        return () => {}
+      },
+    })
+    const mirror = new SpriteAssetMirror(overlayWire)
+
+    expect(mirror.metas.get("chatgpt-pet")).toMatchObject({
+      id: "chatgpt-pet",
+      spriteVersionNumber: 1,
+      atlasRows: 9,
+    })
+    const fetched = await mirror.request("chatgpt-pet")
+    expect(fetched).toMatchObject({ id: "chatgpt-pet", spriteVersionNumber: 1, atlasRows: 9 })
+
+    mirror.dispose()
+    host.dispose()
+  })
 })
