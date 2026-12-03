@@ -348,10 +348,7 @@ async function webResearch(
     else if (outcome?.kind === "failed") failed.push({ url: outcome.url, error: outcome.error })
   }
 
-  const corpus = gathered
-    .map((g) => `# ${g.url}\n${g.body}`)
-    .join("\n\n")
-    .slice(0, CORPUS_MAX_CHARS)
+  const { corpus, supplied, truncated, omitted } = buildResearchCorpus(gathered)
   // The fetch core moved its banner to a payload-level `untrustedNotice` that
   // this tool does not forward, so the frame has to be re-applied here: every
   // byte of `corpus` is attacker-controlled page text going into a tool-enabled
@@ -436,9 +433,66 @@ async function webResearch(
     // hands the model the answer instead of `object: null` alone.
     text: result.text,
     parseError: result.parseError ?? null,
+    // `fetched` read successfully; `supplied` entered the first-round model
+    // input (`truncated` only in part); `omitted` were read but did not fit
+    // the corpus. The run may still fetch an omitted page itself, so `cited`
+    // lists what the answer names as its sources.
     fetched: gathered.map((g) => g.url),
+    supplied,
+    ...(truncated.length > 0 ? { truncated } : {}),
+    ...(omitted.length > 0 ? { omitted } : {}),
+    cited: citedSources(result.object),
     ...(failed.length > 0 ? { failed } : {}),
   }
+}
+
+/**
+ * Join the read pages into one model input of at most `CORPUS_MAX_CHARS`,
+ * in input order, and account for every page: whole, cut short, or left out
+ * once the budget is spent.
+ */
+function buildResearchCorpus(pages: ReadonlyArray<{ url: string; body: string }>): {
+  corpus: string
+  supplied: string[]
+  truncated: Array<{ url: string; suppliedChars: number; totalChars: number }>
+  omitted: string[]
+} {
+  const parts: string[] = []
+  const supplied: string[] = []
+  const truncated: Array<{ url: string; suppliedChars: number; totalChars: number }> = []
+  const omitted: string[] = []
+  let used = 0
+  let full = false
+  for (const page of pages) {
+    const header = `# ${page.url}\n`
+    const room = CORPUS_MAX_CHARS - used - (parts.length > 0 ? 2 : 0) - header.length
+    if (full || room <= 0) {
+      full = true
+      omitted.push(page.url)
+      continue
+    }
+    const body = page.body.length > room ? page.body.slice(0, room) : page.body
+    used += (parts.length > 0 ? 2 : 0) + header.length + body.length
+    parts.push(header + body)
+    supplied.push(page.url)
+    if (body.length < page.body.length) {
+      full = true
+      truncated.push({ url: page.url, suppliedChars: body.length, totalChars: page.body.length })
+    }
+  }
+  return { corpus: parts.join("\n\n"), supplied, truncated, omitted }
+}
+
+/** The distinct source URLs the structured answer cites, in its order. */
+function citedSources(object: unknown): string[] {
+  const sources = (object as { sources?: unknown } | null | undefined)?.sources
+  if (!Array.isArray(sources)) return []
+  const urls: string[] = []
+  for (const source of sources) {
+    const url = (source as { url?: unknown } | null)?.url
+    if (typeof url === "string" && url.trim() && !urls.includes(url.trim())) urls.push(url.trim())
+  }
+  return urls
 }
 
 export const WEB_TOOL_NAMES = ["web_download", "web_research"] as const

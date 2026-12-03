@@ -430,6 +430,64 @@ describe("web_research", () => {
     expect(ctx.logger.info).not.toHaveBeenCalledWith("summary")
   })
 
+  it("reports which fetched pages reached the model in full, in part or not at all", async () => {
+    invokeToolMock.mockImplementation(async (_name: string, args: { url: string }) => ({
+      ok: true,
+      status: 200,
+      text: `${args.url} `.padEnd(20_000, "x"),
+    }))
+    const runStreamed = streamMock({
+      channel: "text",
+      object: {
+        summary: "s",
+        sources: [
+          { url: "https://a.test/0", title: "A" },
+          { url: "https://a.test/0", title: "A again" },
+          { url: "https://a.test/3" },
+        ],
+      },
+    })
+    const { ctx, tools } = makeCtx({ runStreamed })
+    await webTools.activate(ctx)
+    const urls = Array.from({ length: 4 }, (_, i) => `https://a.test/${i}`)
+
+    const result = (await tools.web_research({ query: "q", urls })) as Record<string, unknown>
+
+    const prompt = runStreamed.mock.calls[0][0] as string
+    expect(prompt).toContain("# https://a.test/2\n")
+    expect(prompt).not.toContain("https://a.test/3")
+    expect(result).toMatchObject({
+      ok: true,
+      fetched: urls,
+      supplied: urls.slice(0, 3),
+      truncated: [{ url: "https://a.test/2", totalChars: 20_000 }],
+      omitted: ["https://a.test/3"],
+      cited: ["https://a.test/0", "https://a.test/3"],
+    })
+    const [cut] = result.truncated as Array<{ suppliedChars: number }>
+    expect(cut.suppliedChars).toBeGreaterThan(0)
+    expect(cut.suppliedChars).toBeLessThan(20_000)
+    // The supplied text never exceeds the corpus budget.
+    const corpusChars = 3 * "# https://a.test/0\n".length + 2 * 2 + 2 * 20_000 + cut.suppliedChars
+    expect(corpusChars).toBe(60_000)
+  })
+
+  it("reports every fetched page as supplied when the corpus fits", async () => {
+    invokeToolMock.mockResolvedValue({ ok: true, status: 200, text: "short page" })
+    const runStreamed = streamMock({ channel: "text", object: { summary: "s" } })
+    const { ctx, tools } = makeCtx({ runStreamed })
+    await webTools.activate(ctx)
+
+    const result = await tools.web_research({ query: "q", urls: ["https://a.test"] })
+    expect(result).toMatchObject({
+      fetched: ["https://a.test"],
+      supplied: ["https://a.test"],
+      cited: [],
+    })
+    expect(result).not.toHaveProperty("truncated")
+    expect(result).not.toHaveProperty("omitted")
+  })
+
   it("reports failed page reads separately from fetched sources", async () => {
     invokeToolMock.mockRejectedValue(new Error("blocked"))
     const runStreamed = streamMock({ channel: "text", object: { summary: "no sources" } })

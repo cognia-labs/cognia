@@ -148,6 +148,44 @@ async def test_a_row_from_another_schema_version_is_dropped_not_misread(store):
     await store_obj.close()
 
 
+async def test_the_scan_scope_survives_a_restart(store):
+    scope = {"includedDirs": ["core"], "excludedFiles": ["*.min.js"]}
+    await _save(store, _result(scope=scope), _result(project_id="whole", source="x/y"))
+    store_obj = WikiStore(store)
+    await store_obj.init()
+    restored = {r.project_id: r for r in await store_obj.load_all()}
+    await store_obj.close()
+    assert restored["deadbeef"].scope == scope
+    assert restored["whole"].scope == {}
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [None, {"includedDirz": ["core"]}, {"includedDirs": "core"}],
+    ids=["missing", "unknown-key", "not-a-list"],
+)
+async def test_a_snapshot_without_a_valid_scope_is_dropped_not_rescanned_wider(store, scope):
+    await _save(store, _result())
+    import aiosqlite
+
+    db = await aiosqlite.connect(store)
+    cur = await db.execute("SELECT snapshot FROM wiki_projects")
+    (blob,) = await cur.fetchone()
+    data = json.loads(blob)
+    if scope is None:
+        del data["scope"]
+    else:
+        data["scope"] = scope
+    await db.execute("UPDATE wiki_projects SET snapshot = ?", (json.dumps(data),))
+    await db.commit()
+    await db.close()
+
+    store_obj = WikiStore(store)
+    await store_obj.init()
+    assert await store_obj.load_all() == []
+    await store_obj.close()
+
+
 async def test_a_corrupt_snapshot_is_dropped_and_the_rest_survive(store):
     await _save(store, _result(), _result(project_id="good", source="x/y"))
     import aiosqlite

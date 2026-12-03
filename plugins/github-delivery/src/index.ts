@@ -98,21 +98,33 @@ async function githubRequest<T>(
     },
     body: body === undefined ? undefined : JSON.stringify(body),
   })
-  if (response.status < 200 || response.status >= 300) {
-    const category = errorCategory(response.status, response.headers)
-    const detail = messageFromData(response.data)
-    throw new GithubIntegrationError(
-      detail
-        ? `GitHub API ${category}: ${detail}`
-        : `GitHub API ${category} failure with status ${response.status}`,
-      category,
-      response.status,
-      response.headers["x-github-request-id"],
-      response.headers["retry-after"],
-      response.headers["x-ratelimit-reset"]
-    )
-  }
+  assertGithubSuccess(response)
   return response
+}
+
+/**
+ * Throw the categorized failure of this exact response. A failed listing page
+ * must report its own status: probing another URL to produce the error lost
+ * the page's failure whenever the probe succeeded.
+ */
+function assertGithubSuccess(response: {
+  status: number
+  headers: Record<string, string>
+  data: unknown
+}): void {
+  if (response.status >= 200 && response.status < 300) return
+  const category = errorCategory(response.status, response.headers)
+  const detail = messageFromData(response.data)
+  throw new GithubIntegrationError(
+    detail
+      ? `GitHub API ${category}: ${detail}`
+      : `GitHub API ${category} failure with status ${response.status}`,
+    category,
+    response.status,
+    response.headers["x-github-request-id"],
+    response.headers["retry-after"],
+    response.headers["x-ratelimit-reset"]
+  )
 }
 
 function requiredString(input: Record<string, unknown>, key: string): string {
@@ -187,9 +199,7 @@ async function fetchRepositoryPage(
     )
     const patFallback = mode === undefined && (response.status === 403 || response.status === 404)
     if (!patFallback) {
-      if (response.status < 200 || response.status >= 300) {
-        await githubRequest(context, "/installation/repositories")
-      }
+      assertGithubSuccess(response)
       return {
         mode: "installation",
         repositories: response.data.repositories ?? [],
@@ -201,9 +211,7 @@ async function fetchRepositoryPage(
     `${apiOrigin(context)}/user/repos?per_page=${perPage}&page=${page}&affiliation=owner,collaborator,organization_member`,
     { headers }
   )
-  if (response.status < 200 || response.status >= 300) {
-    await githubRequest(context, "/user")
-  }
+  assertGithubSuccess(response)
   return { mode: "pat", repositories: response.data, headers: response.headers }
 }
 

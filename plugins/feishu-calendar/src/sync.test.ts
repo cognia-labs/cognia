@@ -558,6 +558,85 @@ describe("Feishu calendar incremental sync", () => {
     expect(f.request).toHaveBeenCalledTimes(4)
   })
 
+  it("still syncs explicitly subscribed calendars when account-wide discovery fails", async () => {
+    const f = fixture()
+    ;(f.host.integrations.listSubscriptions as jest.Mock).mockResolvedValue([
+      { enabled: true },
+      { enabled: true, resourceKind: "calendar", resourceId: "cal" },
+    ])
+    f.request.mockRejectedValueOnce(new Error("calendar list unavailable"))
+    f.page([event()])
+    const result = await f.sync.syncSubscriptions()
+    expect(result.results.map((r) => r.calendarId)).toEqual(["cal"])
+    expect(result.errors).toEqual(["Calendar discovery failed for account a: calendar-unavailable"])
+    expect(f.publishEvent).toHaveBeenCalledTimes(1)
+  })
+
+  it("lets one caller of a coalesced scan leave without cancelling the others", async () => {
+    const f = fixture()
+    const first = new AbortController()
+    f.request.mockImplementationOnce(async () => {
+      first.abort()
+      return {
+        status: 200,
+        headers: {},
+        data: { code: 0, data: { items: [event()], has_more: false, sync_token: "s1" } },
+      }
+    })
+    const leaving = f.sync.syncCalendar("a", "cal", first.signal)
+    const staying = f.sync.syncCalendar("a", "cal", new AbortController().signal)
+    await expect(leaving).rejects.toThrow("cancelled")
+    await expect(staying).resolves.toMatchObject({ calendarId: "cal", published: 1 })
+    expect(f.request).toHaveBeenCalledTimes(1)
+    expect(await cursor()).toMatchObject({ cursor: "s1" })
+  })
+
+  it("cancels the shared scan once every caller has left, and starts afresh for a new caller", async () => {
+    const f = fixture()
+    f.page([], "base")
+    await f.sync.syncCalendar("a", "cal")
+    const first = new AbortController()
+    const second = new AbortController()
+    f.request.mockImplementationOnce(async () => {
+      first.abort()
+      second.abort()
+      return {
+        status: 200,
+        headers: {},
+        data: { code: 0, data: { items: [event()], has_more: false, sync_token: "dropped" } },
+      }
+    })
+    const a = f.sync.syncCalendar("a", "cal", first.signal)
+    const b = f.sync.syncCalendar("a", "cal", second.signal)
+    await expect(a).rejects.toThrow("cancelled")
+    await expect(b).rejects.toThrow("cancelled")
+    // The abandoned transport stops before it commits anything.
+    await allowRetry()
+    f.page([], "fresh")
+    await expect(f.sync.syncCalendar("a", "cal")).resolves.toMatchObject({ calendarId: "cal" })
+    expect(f.publishEvent).not.toHaveBeenCalled()
+    expect(await cursor()).toMatchObject({ cursor: "fresh" })
+  })
+
+  it("cancels a coalesced scan for every caller when the plugin is disposed", async () => {
+    const f = fixture()
+    const lifecycle = new AbortController()
+    const sync = createCalendarSync(f.host, lifecycle.signal)
+    f.request.mockImplementationOnce(async () => {
+      lifecycle.abort()
+      return {
+        status: 200,
+        headers: {},
+        data: { code: 0, data: { items: [event()], has_more: false, sync_token: "s1" } },
+      }
+    })
+    const withoutSignal = sync.syncCalendar("a", "cal")
+    const withSignal = sync.syncCalendar("a", "cal", new AbortController().signal)
+    await expect(withoutSignal).rejects.toThrow()
+    await expect(withSignal).rejects.toThrow()
+    expect(f.publishEvent).not.toHaveBeenCalled()
+  })
+
   it("aborts an in-flight scan on plugin disposal and keeps the previous checkpoint", async () => {
     const f = fixture()
     const lifecycle = new AbortController()

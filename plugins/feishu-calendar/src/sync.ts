@@ -62,7 +62,21 @@ async function digest(value: unknown): Promise<string> {
 
 /** Fingerprints remain plugin-owned; Host cursors and generations survive retries. */
 export function createCalendarSync(host: CalendarSyncHost, lifecycleSignal?: AbortSignal) {
-  const running = new Map<string, Promise<CalendarSyncResult>>()
+  /**
+   * One transport per account/calendar, shared by every caller that asks while
+   * it runs. The transport follows only the plugin lifecycle and its own
+   * controller: a caller that leaves stops waiting without cancelling the
+   * others, and the transport is cancelled once no caller is left.
+   */
+  const running = new Map<
+    string,
+    {
+      promise: Promise<CalendarSyncResult>
+      settled: Promise<void>
+      controller: AbortController
+      callers: number
+    }
+  >()
   const registrations = new Map<string, { dispose(): void }>()
   const withLifecycle = (signal?: AbortSignal) =>
     lifecycleSignal
@@ -354,20 +368,75 @@ export function createCalendarSync(host: CalendarSyncHost, lifecycleSignal?: Abo
     return { accountId, calendarId, mode: outcome.mode, pages: outcome.pages, published }
   }
 
+  /** Wait for `promise` unless `signal` aborts first; never cancels `promise`. */
+  function untilAborted<T>(
+    promise: Promise<T>,
+    signal: AbortSignal | undefined,
+    onLeave?: () => void
+  ) {
+    return new Promise<T>((resolve, reject) => {
+      const leave = () => {
+        onLeave?.()
+        reject(new Error("Feishu calendar synchronization cancelled"))
+      }
+      if (signal?.aborted) return leave()
+      signal?.addEventListener("abort", leave, { once: true })
+      promise.then(
+        (value) => {
+          signal?.removeEventListener("abort", leave)
+          resolve(value)
+        },
+        (error: unknown) => {
+          signal?.removeEventListener("abort", leave)
+          reject(error)
+        }
+      )
+    })
+  }
+
   function syncCalendar(
     accountId: string,
     calendarId: string,
     signal?: AbortSignal
   ): Promise<CalendarSyncResult> {
+    try {
+      checkAbort(withLifecycle(signal))
+    } catch (error) {
+      return Promise.reject(error)
+    }
     const key = JSON.stringify([accountId, calendarId])
     const existing = running.get(key)
-    if (existing) return existing
-    const combinedSignal = withLifecycle(signal)
-    const promise = scan(accountId, calendarId, combinedSignal).finally(() => {
-      running.delete(key)
+    // Every caller of this transport left and it is winding down: wait for it
+    // to settle, then start a fresh one rather than joining a cancelled run.
+    if (existing?.controller.signal.aborted)
+      return untilAborted(existing.settled, signal).then(() =>
+        syncCalendar(accountId, calendarId, signal)
+      )
+    let shared = existing
+    if (!shared) {
+      const controller = new AbortController()
+      const promise = scan(accountId, calendarId, withLifecycle(controller.signal))
+      const entry = {
+        promise,
+        settled: promise.then(
+          () => undefined,
+          () => undefined
+        ),
+        controller,
+        callers: 0,
+      }
+      void entry.settled.then(() => {
+        if (running.get(key) === entry) running.delete(key)
+      })
+      running.set(key, entry)
+      shared = entry
+    }
+    const joined = shared
+    joined.callers += 1
+    return untilAborted(joined.promise, signal, () => {
+      joined.callers -= 1
+      if (joined.callers === 0) joined.controller.abort()
     })
-    running.set(key, promise)
-    return promise
   }
 
   async function syncSubscriptions(signal?: AbortSignal) {
@@ -406,10 +475,13 @@ export function createCalendarSync(host: CalendarSyncHost, lifecycleSignal?: Abo
         } catch (error) {
           checkAbort(signal)
           if (calendarAccessCode(error)) await host.integrations.checkAccountHealth(account.id)
+          // Report the partial failure and still read the calendars this
+          // account names explicitly (and any discovered before the failure):
+          // they do not depend on the listing. An account-wide access failure
+          // stops at the first calendar below.
           errors.push(
             `Calendar discovery failed for account ${account.id}: ${calendarAccessCode(error) ?? "calendar-unavailable"}`
           )
-          continue
         }
       }
       for (const calendarId of calendars) {

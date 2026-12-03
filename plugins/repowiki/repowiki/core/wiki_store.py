@@ -32,8 +32,13 @@ logger = logging.getLogger(__name__)
 
 # Bump when the snapshot layout changes; ``load_all`` drops rows stamped with
 # a different version rather than misinterpreting them — the same contract
-# ``RagStore`` keeps.
-SCHEMA_VERSION = 1
+# ``RagStore`` keeps. Version 2 records the scan's include/exclude scope: a
+# version-1 row cannot say whether its scan was filtered, and rescanning it
+# unfiltered would index files the user left out.
+SCHEMA_VERSION = 2
+
+#: The scan-scope keys a snapshot may carry, as the scan tool names them.
+SCOPE_KEYS = ("includedDirs", "includedFiles", "excludedDirs", "excludedFiles")
 
 
 def _graph_snapshot(graph: DependencyGraph | None) -> dict | None:
@@ -93,6 +98,7 @@ def _snapshot_of(result: ScanResult) -> dict:
         # rehydrated project still answers "what imports X".
         "graph": _graph_snapshot(result.graph),
         "skippedModules": result.skipped_modules,
+        "scope": {key: list(values) for key, values in result.scope.items()},
         "errors": result.errors,
         "warnings": result.warnings,
         "usage": result.usage,
@@ -132,6 +138,14 @@ def _result_from_snapshot(project_id: str, data: dict) -> ScanResult:
         ],
     )
     usage = data.get("usage")
+    raw_scope = data.get("scope")
+    if not isinstance(raw_scope, dict):
+        raise ValueError("snapshot has no scan scope")
+    scope: dict[str, list[str]] = {}
+    for key, values in raw_scope.items():
+        if key not in SCOPE_KEYS or not isinstance(values, list):
+            raise ValueError(f"snapshot scan scope has an invalid {key!r} entry")
+        scope[key] = [str(value) for value in values]
     return ScanResult(
         project_id=project_id,
         wiki=wiki,
@@ -142,6 +156,7 @@ def _result_from_snapshot(project_id: str, data: dict) -> ScanResult:
         graph=_graph_from_snapshot(data.get("graph")),
         file_count=int(data.get("fileCount") or 0),
         skipped_modules=[str(m) for m in data.get("skippedModules") or []],
+        scope=scope,
         errors=[str(e) for e in data.get("errors") or []],
         warnings=[str(w) for w in data.get("warnings") or []],
         usage={str(k): int(v) for k, v in usage.items()} if isinstance(usage, dict) else {},

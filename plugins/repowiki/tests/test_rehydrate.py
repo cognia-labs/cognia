@@ -244,6 +244,43 @@ async def test_rescan_uses_the_source_so_a_dead_clone_path_is_never_walked(repo,
     assert main._SCANS[project_id].project is not None
 
 
+async def test_a_rescan_after_a_restart_keeps_the_scans_include_and_exclude_scope(
+    repo, monkeypatch
+):
+    set_host(FakeHost(repo))
+    monkeypatch.setattr(main, "cognia", FakeCognia())
+    scope = {
+        "includedDirs": ["core"],
+        "includedFiles": ["*.toml"],
+        "excludedDirs": ["generated"],
+        "excludedFiles": ["store.py"],
+    }
+    summary = await main.repowiki_scan(str(repo), **scope)
+    project_id = summary["projectId"]
+
+    def scanned_paths() -> set[str]:
+        return {entry["path"] for entry in main._SCANS[project_id].map_entries}
+
+    assert scanned_paths() == {"core/engine.py"}
+
+    await _simulate_restart()
+    assert main._SCANS[project_id].scope == scope
+    assert scanned_paths() == {"core/engine.py"}
+    # A model rescanning through the tool is told which rules to pass again.
+    assert main.repowiki_list()["projects"][0]["scope"] == scope
+
+    main._PANEL_STATE["cognia-repowiki:session:s1"] = {"projectId": project_id, "pageId": "index"}
+    await main.repowiki_panel_action(
+        {"action": "repowiki:rescan", "surfaceId": "cognia-repowiki:session:s1", "data": {}}
+    )
+    await main._RESCANS[project_id]
+
+    # README.md and core/store.py stayed outside the scope the user chose.
+    assert main._SCANS[project_id].project is not None
+    assert scanned_paths() == {"core/engine.py"}
+    assert main._SCANS[project_id].scope == scope
+
+
 async def test_delete_drops_the_snapshot_and_the_index(repo):
     set_host(FakeHost(repo))
     summary = await main.repowiki_scan(str(repo))

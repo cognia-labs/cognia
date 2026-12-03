@@ -149,16 +149,27 @@ describe("GitHub Delivery v3 official plugin", () => {
     }
   )
 
-  it.each(["installation", "pat"])("surfaces failed %s repository discovery", async (mode) => {
-    const request = jest
-      .fn()
-      .mockResolvedValueOnce({ status: mode === "pat" ? 403 : 500, headers: {}, data: {} })
-    if (mode === "pat") request.mockResolvedValueOnce({ status: 401, headers: {}, data: {} })
-    request.mockResolvedValueOnce({ status: 401, headers: {}, data: { message: "Expired" } })
-    await expect(
-      listGithubResources({ accountId: "account-1", kind: "repository" }, providerContext(request))
-    ).rejects.toMatchObject({ category: "authentication" })
-  })
+  it.each([
+    ["installation", 500, "transient"],
+    ["pat", 401, "authentication"],
+  ])(
+    "surfaces failed %s repository discovery with that page's status",
+    async (mode, status, category) => {
+      const request = jest
+        .fn()
+        .mockResolvedValueOnce({ status: mode === "pat" ? 403 : 500, headers: {}, data: {} })
+      if (mode === "pat") request.mockResolvedValueOnce({ status: 401, headers: {}, data: {} })
+      // A later request would succeed; the listing must not consult it.
+      request.mockResolvedValue({ status: 200, headers: {}, data: { login: "actor" } })
+      await expect(
+        listGithubResources(
+          { accountId: "account-1", kind: "repository" },
+          providerContext(request)
+        )
+      ).rejects.toMatchObject({ category, status })
+      expect(request).toHaveBeenCalledTimes(mode === "pat" ? 2 : 1)
+    }
+  )
   it.each([
     [
       "commentPr",
@@ -467,7 +478,7 @@ describe("GitHub Delivery v3 official plugin", () => {
     expect(request).not.toHaveBeenCalled()
   })
   it("publishes complete action schemas and host-owned providers", () => {
-    expect(githubPlugin.manifest.version).toBe("3.0.0")
+    expect(githubPlugin.manifest.version).toBe("3.0.1")
     expect(githubPlugin.manifest.engines).toEqual({ cognia: ">=0.1.0" })
     expect(githubIntegration.authStrategies.map((strategy) => strategy.id)).toEqual([
       "github-app",
@@ -643,6 +654,62 @@ describe("GitHub Delivery v3 official plugin", () => {
     expect(request.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
       "/installation/repositories",
       "/user/repos",
+      "/user/repos",
+    ])
+  })
+
+  it("reports a failed App page itself instead of probing another URL", async () => {
+    // Page 2 fails with 503; any other request would succeed. The listing must
+    // surface the page's own failure, not an empty page from the stale body.
+    const request = jest.fn(async (url: string) => {
+      const parsed = new URL(url)
+      if (
+        parsed.pathname === "/installation/repositories" &&
+        parsed.searchParams.get("page") === "2"
+      )
+        return {
+          status: 503,
+          headers: { "x-github-request-id": "request-503", "retry-after": "5" },
+          data: { message: "Service Unavailable" },
+        }
+      return { status: 200, headers: {}, data: { repositories: [{ full_name: "acme/one" }] } }
+    }) as jest.Mock
+    await expect(
+      listGithubResources(
+        { accountId: "account-1", kind: "repository", cursor: "2" },
+        providerContext(request)
+      )
+    ).rejects.toMatchObject({
+      name: "GithubIntegrationError",
+      category: "transient",
+      status: 503,
+      requestId: "request-503",
+      retryAfter: "5",
+    } satisfies Partial<GithubIntegrationError>)
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+
+  it("reports a failed PAT page instead of filtering its error body", async () => {
+    const request = jest.fn(async (url: string) => {
+      const { pathname } = new URL(url)
+      if (pathname === "/installation/repositories") return { status: 404, headers: {}, data: {} }
+      if (pathname === "/user/repos")
+        return { status: 502, headers: {}, data: { message: "Bad Gateway" } }
+      return { status: 200, headers: {}, data: { login: "me" } }
+    }) as jest.Mock
+    await expect(
+      listGithubResources(
+        { accountId: "account-1", kind: "repository", query: "target" },
+        providerContext(request)
+      )
+    ).rejects.toMatchObject({
+      name: "GithubIntegrationError",
+      category: "transient",
+      status: 502,
+      message: "GitHub API transient: Bad Gateway",
+    })
+    expect(request.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+      "/installation/repositories",
       "/user/repos",
     ])
   })

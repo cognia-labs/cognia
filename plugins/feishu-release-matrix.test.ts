@@ -341,9 +341,11 @@ describe("Feishu release matrix through the real PluginManager (ADR-0246 ES-34)"
     }
   })
 
-  const zipPath = (id: string, version = "1.0.0") =>
+  // Packages are named after their own manifest version, which moves with
+  // every plugin change.
+  const zipPath = (id: string, version = packages.get(id)!.version) =>
     path.join(root, "packages", `${id}-${version}.zip`)
-  async function install(id: string, version = "1.0.0") {
+  async function install(id: string, version = packages.get(id)!.version) {
     return manager.installPluginBundleFromLocalFile(zipPath(id, version))
   }
   async function enable(id: string) {

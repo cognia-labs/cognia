@@ -118,7 +118,10 @@ the host bounds an `onA2UIAction` hook call far below that, so the hook paints
 the button as "Scanning…" (disabled, with a spinner) and returns at once; the
 scan task then repaints every panel open on that wiki with the result, or with
 a "Rescan failed" banner carrying the scan's own error. A second click while a
-scan runs joins it rather than starting another.
+scan runs joins it rather than starting another. A rescan reads the same files
+as the scan it refreshes: the `includedDirs`, `includedFiles`, `excludedDirs` and
+`excludedFiles` rules a scan was given are kept with its wiki snapshot, across
+restarts, and applied again.
 
 Panel state (which wiki and page a panel shows) is kept per surface and is
 dropped when the host destroys the surface (`onA2UISurfaceDestroy`). The

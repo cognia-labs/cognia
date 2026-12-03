@@ -72,6 +72,11 @@ class ScanResult:
     rankings: list[tuple[str, float]] = field(default_factory=list)
     #: Modules the incremental pass skipped, by name.
     skipped_modules: list[str] = field(default_factory=list)
+    #: The include/exclude rules the scan applied, keyed by the tool's
+    #: parameter names (``includedDirs``, ``includedFiles``, ``excludedDirs``,
+    #: ``excludedFiles``); only rules that were set appear. Persisted so a
+    #: rescan reads the same files instead of the whole repository.
+    scope: dict[str, list[str]] = field(default_factory=dict)
     #: Non-fatal analysis failures. A wiki with holes still ships; it says so.
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
@@ -84,6 +89,7 @@ class ScanResult:
             "root": self.handle.root,
             "origin": self.handle.origin,
             "source": self.source,
+            "scope": self.scope,
             "live": self.project is not None,
             "fileCount": len(self.project.files) if self.project is not None else self.file_count,
             "pageCount": len(self.wiki.pages),
