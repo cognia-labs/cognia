@@ -141,6 +141,18 @@ describe("prompt-templates (built-in)", () => {
     })
   })
 
+  it("/template says the insert failed when the Host has no conversation to hold it", async () => {
+    const { run, store, appendToComposer } = await activate()
+    store.set("template:greeting", "hello")
+    appendToComposer.mockImplementationOnce(() => {
+      throw new Error("[chat-api] appendToComposer: no conversation is open to take the text")
+    })
+    await expect(run("template", ["greeting"])).resolves.toEqual({
+      handled: true,
+      message: 'Could not insert template "greeting": no conversation is open to take it.',
+    })
+  })
+
   it("/template preserves a stored multi-line body exactly", async () => {
     const { run, store, appendToComposer } = await activate()
     const body = "Review this diff:\n\n  1. correctness\n  2. tests\n"

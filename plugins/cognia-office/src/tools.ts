@@ -66,6 +66,7 @@ export function createOfficeTools(ctx: OfficePluginContext): PluginToolRegistrat
           }),
           sessionId: toolCtx.sessionId,
           messageId: toolCtx.messageId,
+          signal: toolCtx.signal,
         }),
     }),
     definePluginTool({
@@ -90,6 +91,7 @@ export function createOfficeTools(ctx: OfficePluginContext): PluginToolRegistrat
           ...(args as { handle?: string; title?: string }),
           sessionId: toolCtx.sessionId,
           messageId: toolCtx.messageId,
+          signal: toolCtx.signal,
         }),
     }),
     definePluginTool({
@@ -127,15 +129,16 @@ export function createOfficeTools(ctx: OfficePluginContext): PluginToolRegistrat
           additionalProperties: false,
         },
       },
-      execute: async (args) =>
-        runtime.applyOperations(
-          args as {
+      execute: async (args, toolCtx) =>
+        runtime.applyOperations({
+          ...(args as {
             artifactId: string
             expectedVersion: number
             operations: WorkbookOperation[]
             changeDescription?: string
-          }
-        ),
+          }),
+          signal: toolCtx.signal,
+        }),
     }),
     definePluginTool({
       name: OFFICE_TOOL_NAMES[4],
@@ -191,7 +194,7 @@ export function createOfficeTools(ctx: OfficePluginContext): PluginToolRegistrat
         },
         timeoutMs: FILE_DIALOG_TIMEOUT_MS,
       },
-      execute: async (args) => {
+      execute: async (args, toolCtx) => {
         const input = args as {
           artifactId: string
           suggestedName?: string
@@ -200,7 +203,8 @@ export function createOfficeTools(ctx: OfficePluginContext): PluginToolRegistrat
         return runtime.exportXlsx(
           input.artifactId,
           input.suggestedName,
-          input.allowUnsupportedFeatureLoss
+          input.allowUnsupportedFeatureLoss,
+          toolCtx.signal
         )
       },
     }),

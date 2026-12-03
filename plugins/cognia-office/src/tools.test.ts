@@ -54,13 +54,23 @@ it("executes every namespaced Office tool through the runtime", async () => {
     },
     execution
   )
+  // Every call that commits (an artifact, a version, a saved file) gets the
+  // host's signal, so one the host gave up on commits nothing afterwards.
   expect(mockRuntime.create).toHaveBeenCalledWith(
-    expect.objectContaining({ sessionId: "session-1", messageId: "message-1" })
+    expect.objectContaining({
+      sessionId: "session-1",
+      messageId: "message-1",
+      signal: execution.signal,
+    })
   )
 
   await tools[1].execute({ handle: "attachment-1", title: "Imported" }, execution)
   expect(mockRuntime.importXlsx).toHaveBeenCalledWith(
-    expect.objectContaining({ handle: "attachment-1", sessionId: "session-1" })
+    expect.objectContaining({
+      handle: "attachment-1",
+      sessionId: "session-1",
+      signal: execution.signal,
+    })
   )
 
   await tools[2].execute({ artifactId: "a1" }, execution)
@@ -78,6 +88,7 @@ it("executes every namespaced Office tool through the runtime", async () => {
     expectedVersion: 1,
     operations,
     changeDescription: "edit",
+    signal: execution.signal,
   })
 
   await tools[4].execute({ artifactId: "a1" }, execution)
@@ -90,7 +101,7 @@ it("executes every namespaced Office tool through the runtime", async () => {
     { artifactId: "a1", suggestedName: "workbook.xlsx", allowUnsupportedFeatureLoss: true },
     execution
   )
-  expect(mockRuntime.exportXlsx).toHaveBeenCalledWith("a1", "workbook.xlsx", true)
+  expect(mockRuntime.exportXlsx).toHaveBeenCalledWith("a1", "workbook.xlsx", true, execution.signal)
 
   await tools[7].execute({ artifactId: "a1", folderToken: "fld-1" }, execution)
   expect(mockRuntime.syncLark).toHaveBeenCalledWith("a1", "session-1", {

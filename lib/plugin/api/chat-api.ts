@@ -22,6 +22,11 @@ import {
   unregisterChatMiddleware,
   type ChatMiddlewareRegistration as _Reg,
 } from "@cognia/plugin-contract/lib/claude/chat-middleware/registry"
+// The composer's window-event seam, not the composer: `lib/chat/composer-append`
+// is outside the component so this context can dispatch it synchronously and
+// read whether a mounted composer took the text, without pulling the composer
+// (and everything it renders) into every graph that builds a plugin context.
+import { dispatchComposerAppend } from "@/lib/chat/composer-append"
 import { useChatStore } from "@/stores/chat"
 import { useComposerIntentStore } from "@/stores/chat/composer-intent-store"
 import type { PluginSelectionRef } from "@/types/artifact/artifact"
@@ -93,7 +98,21 @@ export function createChatAPI(
 
     appendToComposer(text, options) {
       if (!text) return
-      void dispatchAppend(text, options?.sessionId)
+      const sessionId = options?.sessionId ?? useChatStore.getState().activeSessionId ?? undefined
+      if (dispatchComposerAppend({ text, ...(sessionId ? { sessionId } : {}) })) return
+      // No composer for that conversation is mounted: the user switched away,
+      // or it sits in a background pane. Keep the text for its draft, which the
+      // composer takes when the conversation opens. Dropping it while the
+      // plugin told the user "inserted" was the bug.
+      if (!sessionId) {
+        throw new Error("[chat-api] appendToComposer: no conversation is open to take the text")
+      }
+      useComposerIntentStore.getState().stage(sessionId, {
+        candidateId: `plugin_${pluginId}_${nanoid(8)}`,
+        prompt: text,
+        mode: "append",
+      })
+      logger.info(`[chat] kept appended text for the draft of session ${sessionId}`)
     },
 
     stageIntent(prompt, options) {
@@ -144,18 +163,6 @@ export function createChatAPI(
       return id
     },
   }
-}
-
-/**
- * Append through the composer's window-event seam.
- *
- * Imported lazily because `components/chat/composer` is the whole composer
- * module: a static import would drag it — and everything it renders — into
- * every import graph that merely builds a plugin context, including headless.
- */
-async function dispatchAppend(text: string, sessionId?: string): Promise<void> {
-  const { dispatchComposerAppend } = await import("@/components/chat/composer")
-  dispatchComposerAppend({ text, ...(sessionId ? { sessionId } : {}) })
 }
 
 /** Plugin-disable hook — drop every middleware the plugin owns. */

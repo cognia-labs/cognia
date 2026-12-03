@@ -110,10 +110,18 @@ const definition = definePlugin({
             if (!name) return say("command.templateUsage")
             const body = await store.read(name)
             if (body === undefined) return say("command.notFound", { name })
-            ctx.chat.appendToComposer(
-              body,
-              context?.sessionId ? { sessionId: context.sessionId } : undefined
-            )
+            // The Host keeps the text for the conversation's draft when its
+            // composer is not mounted, and throws only when nothing can hold
+            // it: report that instead of a success the draft never saw.
+            try {
+              ctx.chat.appendToComposer(
+                body,
+                context?.sessionId ? { sessionId: context.sessionId } : undefined
+              )
+            } catch (error) {
+              ctx.logger.warn(`prompt-templates: insert failed: ${String(error)}`)
+              return say("command.insertFailed", { name })
+            }
             return say("command.inserted", { name })
           }
           case "template-add": {

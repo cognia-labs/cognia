@@ -70,8 +70,12 @@ export interface PluginChatAPI {
   /**
    * Append text to a composer's draft, leaving the caret after it.
    *
-   * Additive, never destructive: whatever the user had typed stays. Requires
-   * `session:write`.
+   * Additive, never destructive: whatever the user had typed stays. When no
+   * composer for that conversation is mounted (the user switched away), the
+   * text waits and lands in its draft once when the conversation opens.
+   * Without `sessionId` it goes to the focused conversation. Throws when
+   * there is no conversation to hold it, so a caller never reports an insert
+   * that went nowhere. Requires `session:write`.
    */
   appendToComposer(text: string, options?: { sessionId?: string }): void
 

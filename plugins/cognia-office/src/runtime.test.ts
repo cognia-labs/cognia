@@ -496,3 +496,67 @@ it("refuses to save a generated package that does not reopen", async () => {
   })
   expect(save).not.toHaveBeenCalled()
 })
+
+describe("a call the host gave up on (timeout or cancel) commits nothing afterwards", () => {
+  /** A file read that finishes only after the host has aborted the call. */
+  async function lateImport(abortDuringRead: boolean) {
+    const harness = context()
+    const bytes = await exportWorkbookXlsx(createWorkbook("Imported", "Data"))
+    const controller = new AbortController()
+    ;(harness.ctx.files.readAttachment as jest.Mock).mockImplementation(async () => {
+      if (abortDuringRead) controller.abort(new DOMException("timed out", "TimeoutError"))
+      return { id: "f", name: "late.xlsx", mimeType: XLSX_MIME, size: bytes.byteLength, bytes }
+    })
+    const result = createOfficeRuntime(harness.ctx).importXlsx({
+      handle: "attachment-1",
+      signal: controller.signal,
+    })
+    return { harness, result }
+  }
+
+  it("does not create an artifact for an import that finishes late, and a retry creates one", async () => {
+    const late = await lateImport(true)
+    await expect(late.result).rejects.toMatchObject({ name: "TimeoutError" })
+    expect(late.harness.createArtifact).not.toHaveBeenCalled()
+
+    const retry = await lateImport(false)
+    await expect(retry.result).resolves.toMatchObject({ ok: true })
+    expect(retry.harness.createArtifact).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not open a save for an export whose generation finished late", async () => {
+    const { ctx, save } = context()
+    const runtime = createOfficeRuntime(ctx)
+    const created = await runtime.create({ title: "Book" })
+    const controller = new AbortController()
+    jest.mocked(validateXlsxPackage).mockImplementationOnce(async () => {
+      controller.abort(new DOMException("timed out", "TimeoutError"))
+      return true
+    })
+    await expect(
+      runtime.exportXlsx(created.artifactId, undefined, false, controller.signal)
+    ).rejects.toMatchObject({ name: "TimeoutError" })
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  it("does not land a create or an edit whose recalculation finished late", async () => {
+    const { ctx, createArtifact, updateArtifact } = context()
+    const runtime = createOfficeRuntime(ctx)
+    const aborted = AbortSignal.abort(new DOMException("timed out", "TimeoutError"))
+    await expect(runtime.create({ title: "Late", signal: aborted })).rejects.toMatchObject({
+      name: "TimeoutError",
+    })
+    expect(createArtifact).not.toHaveBeenCalled()
+
+    const created = await runtime.create({ title: "Book" })
+    await expect(
+      runtime.applyOperations({
+        artifactId: created.artifactId,
+        expectedVersion: 1,
+        operations: [{ op: "addSheet", title: "Late" }],
+        signal: aborted,
+      })
+    ).rejects.toMatchObject({ name: "TimeoutError" })
+    expect(updateArtifact).not.toHaveBeenCalled()
+  })
+})

@@ -85,6 +85,21 @@ describe("templates panel", () => {
     )
   })
 
+  it("says the insert failed when the Host has no conversation to hold it", async () => {
+    const { ctx, store, appendToComposer, showToast } = makeHarness({ "template:summary": "x" })
+    appendToComposer.mockImplementationOnce(() => {
+      throw new Error("[chat-api] appendToComposer: no conversation is open to take the text")
+    })
+    const Panel = createTemplatesPanel(ctx, store)
+    render(<Panel {...renderProps} />)
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: 'Insert template "summary" into the composer' })
+    )
+    expect(showToast).toHaveBeenCalledWith('Could not insert template "summary".', "error")
+    expect(showToast).not.toHaveBeenCalledWith(expect.anything(), "success")
+  })
+
   it("copies the body and confirms which template it copied", async () => {
     const { ctx, store, writeText, showToast } = makeHarness({
       "template:greeting": "hello there",

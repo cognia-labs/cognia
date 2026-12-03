@@ -2,13 +2,15 @@ jest.mock("@/lib/execution/personal-marks", () => {
   const actual = jest.requireActual("@/lib/execution/personal-marks")
   return { ...actual, bindPersonalMessageEgressSource: jest.fn() }
 })
-// The composer lives behind a window-event seam that `chat-api` reaches by
-// dynamic import; stubbing the module keeps this suite in the fast node project
-// instead of dragging the whole composer (and a DOM) in behind it.
+// The composer listens on a window-event seam; stubbing the dispatcher keeps
+// this suite in the fast node project and lets a test say whether a mounted
+// composer took the text.
 const appended: Array<{ text?: string; sessionId?: string }> = []
-jest.mock("@/components/chat/composer", () => ({
+let composerMounted = true
+jest.mock("@/lib/chat/composer-append", () => ({
   dispatchComposerAppend: (detail: { text?: string; sessionId?: string }) => {
     appended.push(detail)
+    return composerMounted
   },
 }))
 
@@ -110,6 +112,7 @@ describe("chat write surface", () => {
     useChatStore.getState().clearContextSelections()
     useComposerIntentStore.setState({ pendingBySession: {} })
     appended.length = 0
+    composerMounted = true
   })
 
   it("stamps the plugin id and kind rather than trusting the caller", () => {
@@ -147,18 +150,39 @@ describe("chat write surface", () => {
     expect(staged).not.toHaveProperty("citations")
   })
 
-  it("appends to the addressed composer, and to the focused one when unaddressed", async () => {
+  it("appends to the addressed composer, and to the focused one when unaddressed", () => {
     const api = createChatAPI("wiki")
     api.appendToComposer("hello", { sessionId: "s-2" })
     api.appendToComposer("world")
-    await Promise.resolve()
-    await Promise.resolve()
-    expect(appended).toEqual([{ text: "hello", sessionId: "s-2" }, { text: "world" }])
+    expect(appended).toEqual([
+      { text: "hello", sessionId: "s-2" },
+      { text: "world", sessionId: "s-active" },
+    ])
+    expect(useComposerIntentStore.getState().pendingBySession).toEqual({})
   })
 
-  it("does not dispatch an empty append", async () => {
+  it("keeps the text for the draft when no composer for that conversation is mounted", () => {
+    // The user switched conversations between the command and the insert.
+    composerMounted = false
+    createChatAPI("prompt-templates").appendToComposer("Summarize this", { sessionId: "s-2" })
+    expect(useComposerIntentStore.getState().pendingBySession["s-2"]).toMatchObject({
+      candidateId: expect.stringMatching(/^plugin_prompt-templates_/),
+      prompt: "Summarize this",
+      mode: "append",
+    })
+  })
+
+  it("throws, rather than dropping the text, when there is no conversation to hold it", () => {
+    useChatStore.setState({ activeSessionId: null })
+    composerMounted = false
+    expect(() => createChatAPI("prompt-templates").appendToComposer("Summarize this")).toThrow(
+      /no conversation is open/
+    )
+    expect(appended).toEqual([{ text: "Summarize this" }])
+  })
+
+  it("does not dispatch an empty append", () => {
     createChatAPI("wiki").appendToComposer("")
-    await Promise.resolve()
     expect(appended).toEqual([])
   })
 

@@ -60,8 +60,10 @@ export function createOfficeRuntime(ctx: OfficePluginContext) {
 
   async function createArtifact(
     workbook: WorkbookDocument,
-    options: { sessionId?: string; messageId?: string }
+    options: { sessionId?: string; messageId?: string; signal?: AbortSignal }
   ) {
+    // The last point a cancelled call can stop at: past it, the workbook exists.
+    options.signal?.throwIfAborted()
     const artifactId = await ctx.artifact.createArtifact({
       title: workbook.title,
       content: JSON.stringify(workbook),
@@ -91,6 +93,7 @@ export function createOfficeRuntime(ctx: OfficePluginContext) {
       content?: string
       sessionId?: string
       messageId?: string
+      signal?: AbortSignal
     }) => {
       const workbook = applyWorkbookOperations(
         input.content?.trim()
@@ -115,6 +118,7 @@ export function createOfficeRuntime(ctx: OfficePluginContext) {
       title?: string
       sessionId?: string
       messageId?: string
+      signal?: AbortSignal
     }) => {
       const file = input.handle
         ? await ctx.files.readAttachment(input.handle)
@@ -180,10 +184,13 @@ export function createOfficeRuntime(ctx: OfficePluginContext) {
       expectedVersion: number
       operations: WorkbookOperation[]
       changeDescription?: string
+      signal?: AbortSignal
     }) => {
       const { workbook } = readArtifact(input.artifactId)
       const updated = applyWorkbookOperations(workbook, input.operations)
       const recalculation = await recalculate(updated)
+      // A call the host already gave up on must not land a version after it.
+      input.signal?.throwIfAborted()
       // `expectedVersion` still guards the write: an edit that landed while the
       // function library loaded makes this one fail instead of overwriting it.
       const artifact = ctx.artifact.updateArtifact(input.artifactId, {
@@ -255,7 +262,8 @@ export function createOfficeRuntime(ctx: OfficePluginContext) {
     exportXlsx: async (
       artifactId: string,
       suggestedName?: string,
-      allowUnsupportedFeatureLoss = false
+      allowUnsupportedFeatureLoss = false,
+      signal?: AbortSignal
     ) => {
       const { workbook } = readArtifact(artifactId)
       const findings = validateWorkbook(workbook)
@@ -287,6 +295,9 @@ export function createOfficeRuntime(ctx: OfficePluginContext) {
           error: "The generated XLSX did not reopen cleanly, so nothing was saved.",
         }
       const filename = normalizeXlsxName(suggestedName ?? workbook.title)
+      // Generating a large workbook can outlast the tool's timeout; a call the
+      // host already gave up on must not open a save dialog afterwards.
+      signal?.throwIfAborted()
       const outcome = await ctx.files.save({ suggestedName: filename, mimeType: XLSX_MIME, bytes })
       return {
         ...summarizeSave(outcome, filename),
