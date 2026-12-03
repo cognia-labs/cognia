@@ -438,7 +438,60 @@ describe("RemoteSessionComposer", () => {
       )
 
       view.rerender(<RemoteSessionComposer {...props} streaming={false} />)
-      await waitFor(() => expect(onSend).toHaveBeenCalledWith("then write the changelog", []))
+      await waitFor(() =>
+        expect(onSend).toHaveBeenCalledWith("then write the changelog", [], {
+          messageId: expect.any(String),
+        })
+      )
+      expect(screen.queryByTestId("remote-held-follow-up")).toBeNull()
+    })
+
+    it("sends a queued message at once to a Host that holds it until the turn ends", async () => {
+      runtimeSnapshotMock.mockReturnValue({
+        target: null,
+        vaultState: "unlocked",
+        connectionState: "online",
+        host: {
+          compatible: true,
+          operations: ["host_state_submit", "host_state_enqueue_after_turn"],
+          grants: [],
+        },
+      })
+      const user = userEvent.setup()
+      const shown = new Set<string>()
+      const isShown = (messageId: string) => shown.has(messageId)
+      const { onSend, onInterrupt, props, view } = setup({
+        streaming: true,
+        onSteer: jest.fn(async () => true),
+        isShown,
+      })
+
+      await user.type(input(), "then write the changelog")
+      await user.keyboard("{Alt>}{Enter}{/Alt}")
+      // The Host holds it, durably: nothing waits on this device.
+      await waitFor(() =>
+        expect(onSend).toHaveBeenCalledWith("then write the changelog", [], {
+          messageId: expect.any(String),
+        })
+      )
+      const held = await screen.findByTestId("remote-held-follow-up")
+      expect(held).toHaveTextContent("then write the changelog")
+      await waitFor(() =>
+        expect(screen.queryByTestId("remote-held-follow-up-remove")).toBeNull()
+      )
+
+      // Stop ends the running turn only; the message is the Host's next one.
+      await user.click(screen.getByTestId("remote-interrupt"))
+      expect(onInterrupt).toHaveBeenCalled()
+      expect(input()).toHaveValue("")
+      expect(screen.getByTestId("remote-held-follow-up")).toBeInTheDocument()
+
+      // Its row reaches the transcript: no longer waiting.
+      const [, , options] = onSend.mock.calls[0] as [string, unknown[], { messageId: string }]
+      shown.add(options.messageId)
+      view.rerender(
+        <RemoteSessionComposer {...props} streaming isShown={(id) => shown.has(id)} />
+      )
       expect(screen.queryByTestId("remote-held-follow-up")).toBeNull()
     })
 

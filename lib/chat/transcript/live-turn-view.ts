@@ -23,6 +23,17 @@ function isTurnOf(item: TranscriptTimelineItem, userMessageId: string): boolean 
     : item.messages.some((message) => message.id === userMessageId)
 }
 
+/**
+ * Whether the timeline holds the message `messageId`, as a turn's question or
+ * one of its rows: a message a client sent has reached the Host's transcript.
+ */
+export function transcriptHasMessage(
+  items: readonly TranscriptTimelineItem[],
+  messageId: string
+): boolean {
+  return items.some((item) => isTurnOf(item, messageId))
+}
+
 function withoutReply(item: TranscriptTimelineItem, replyId: string): TranscriptTimelineItem {
   if (item.kind === "completed-turn") {
     const { finalResponse, visibleResult, ...rest } = item

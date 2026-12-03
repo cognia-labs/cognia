@@ -25,6 +25,7 @@ import {
   HostStateChannelUnavailableError,
   awaitHostStateIntentSettlement,
   hostOwnsSessionState,
+  hostStateEnqueueAfterTurnNegotiatedIn,
   hostStateMessageBranchNegotiatedIn,
   hostStateSessionIntentAvailable,
   isAbandonedClaim,
@@ -61,6 +62,7 @@ import {
   setActiveRuntimeTargetContext,
 } from "@/lib/runtime/runtime-target-context"
 import {
+  HOST_STATE_ENQUEUE_AFTER_TURN_OPERATION,
   HOST_STATE_MESSAGE_BRANCH_OPERATION,
   HOST_STATE_TURN_FENCE_OPERATION,
   createEmptyHostStateSession,
@@ -1938,6 +1940,15 @@ describe("Stop: turn fence, priority and withdrawal", () => {
     expect(hostStateMessageBranchNegotiatedIn(getRuntimeSnapshot())).toBe(false)
     negotiate([HOST_STATE_MESSAGE_BRANCH_OPERATION])
     expect(hostStateMessageBranchNegotiatedIn(getRuntimeSnapshot())).toBe(false)
+  })
+
+  it("sends a next-turn message mid-turn only to a Host that holds it until the turn ends", () => {
+    negotiate(["host_state_submit", HOST_STATE_ENQUEUE_AFTER_TURN_OPERATION])
+    expect(hostStateEnqueueAfterTurnNegotiatedIn(getRuntimeSnapshot())).toBe(true)
+    negotiate(["host_state_submit"])
+    expect(hostStateEnqueueAfterTurnNegotiatedIn(getRuntimeSnapshot())).toBe(false)
+    negotiate([HOST_STATE_ENQUEUE_AFTER_TURN_OPERATION])
+    expect(hostStateEnqueueAfterTurnNegotiatedIn(getRuntimeSnapshot())).toBe(false)
   })
 
   it("withdraws a regenerate Stop overtakes without handing its question back", async () => {

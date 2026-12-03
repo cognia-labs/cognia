@@ -3,13 +3,25 @@ import { act, renderHook, waitFor } from "@testing-library/react"
 
 import { TURN_START_GRACE_MS, useHeldFollowUps, type HeldFollowUp } from "./use-held-follow-ups"
 
-type Props = { streaming: boolean; offline: boolean }
+type Props = {
+  streaming: boolean
+  offline: boolean
+  afterTurnOnHost?: boolean
+  shown?: ReadonlySet<string>
+}
 
 function setup(initial: Props, send = jest.fn((_entry: HeldFollowUp<string>) => Promise.resolve())) {
   const onReturn = jest.fn()
   const hook = renderHook(
-    ({ streaming, offline }: Props) =>
-      useHeldFollowUps<string>({ streaming, offline, send, onReturn }),
+    ({ streaming, offline, afterTurnOnHost, shown }: Props) =>
+      useHeldFollowUps<string>({
+        streaming,
+        offline,
+        ...(afterTurnOnHost ? { afterTurnOnHost } : {}),
+        ...(shown ? { isShown: (messageId: string) => shown.has(messageId) } : {}),
+        send,
+        onReturn,
+      }),
     { initialProps: initial }
   )
   return { ...hook, send, onReturn }
@@ -122,4 +134,85 @@ it("drops one held message on remove", () => {
   act(() => result.current.remove(id))
   expect(result.current.held).toEqual([])
   expect(send).not.toHaveBeenCalled()
+})
+
+describe("on a Host that holds a message until the running turn ends", () => {
+  it("sends each queued message at once, one after another, and lists it until its row arrives", async () => {
+    const { result, rerender, send } = setup({
+      streaming: true,
+      offline: false,
+      afterTurnOnHost: true,
+    })
+    act(() => {
+      result.current.hold({ text: "first", files: [] }, "last")
+      result.current.hold({ text: "second", files: [] }, "last")
+    })
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(2))
+    expect(send.mock.calls.map(([entry]) => entry.text)).toEqual(["first", "second"])
+    const [firstSent, secondSent] = send.mock.calls.map(([entry]) => entry)
+    // Both wait on the Host; neither can be dropped from here.
+    await waitFor(() => expect(result.current.held.every((entry) => entry.sent)).toBe(true))
+    expect(result.current.held.map((entry) => entry.text)).toEqual(["first", "second"])
+
+    rerender({
+      streaming: true,
+      offline: false,
+      afterTurnOnHost: true,
+      shown: new Set([firstSent!.messageId]),
+    })
+    expect(result.current.held.map((entry) => entry.text)).toEqual(["second"])
+    rerender({
+      streaming: false,
+      offline: false,
+      afterTurnOnHost: true,
+      shown: new Set([firstSent!.messageId, secondSent!.messageId]),
+    })
+    expect(result.current.held).toEqual([])
+  })
+
+  it("keeps a message already on the Host through Stop and remove; only what it still holds comes back", async () => {
+    const send = jest.fn((_entry: HeldFollowUp<string>) => Promise.resolve())
+    const { result, rerender, onReturn } = setup(
+      { streaming: true, offline: false, afterTurnOnHost: true },
+      send
+    )
+    act(() => {
+      result.current.hold({ text: "on the host", files: [] }, "last")
+    })
+    await waitFor(() => expect(result.current.held[0]?.sent).toBe(true))
+    act(() => result.current.remove(result.current.held[0]!.id))
+    expect(result.current.held).toHaveLength(1)
+
+    // Offline: the next one stays on the device.
+    rerender({ streaming: true, offline: true, afterTurnOnHost: true })
+    act(() => {
+      result.current.hold({ text: "still here", files: [] }, "last")
+    })
+    act(() => result.current.returnAll("stopped"))
+    expect(onReturn).toHaveBeenLastCalledWith(
+      [expect.objectContaining({ text: "still here" })],
+      "stopped"
+    )
+    expect(result.current.held.map((entry) => entry.text)).toEqual(["on the host"])
+    expect(send).toHaveBeenCalledTimes(1)
+  })
+
+  it("gives back what the device holds when a send fails, keeping what the Host has", async () => {
+    let fail = false
+    const send = jest.fn((_entry: HeldFollowUp<string>) =>
+      fail ? Promise.reject<void>(new Error("control lost")) : Promise.resolve()
+    )
+    const { result, onReturn } = setup({ streaming: true, offline: false, afterTurnOnHost: true }, send)
+    act(() => {
+      result.current.hold({ text: "delivered", files: [] }, "last")
+    })
+    await waitFor(() => expect(result.current.held[0]?.sent).toBe(true))
+    fail = true
+    act(() => {
+      result.current.hold({ text: "refused", files: [] }, "last")
+    })
+    await waitFor(() => expect(onReturn).toHaveBeenCalledTimes(1))
+    expect(onReturn).toHaveBeenCalledWith([expect.objectContaining({ text: "refused" })], "failed")
+    expect(result.current.held.map((entry) => entry.text)).toEqual(["delivered"])
+  })
 })

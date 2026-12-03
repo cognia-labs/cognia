@@ -60,6 +60,7 @@ import {
   type SentDraftAttachment,
   type SentDraftContent,
 } from "@/lib/db/chat-drafts"
+import { hostStateEnqueueAfterTurnNegotiatedIn } from "@/lib/db/mobile-outbound-queue"
 import { activeDatabaseName } from "@/lib/db/schema"
 import { readStoredBytes } from "@/lib/db/stored-bytes"
 import { sha256Bytes } from "@/lib/utils/hash"
@@ -170,6 +171,12 @@ export interface RemoteSessionComposerProps {
    */
   onSteer?: (text: string) => Promise<boolean>
   /**
+   * Whether the message `messageId` this composer sent has reached the
+   * transcript, or the Host refused it there. A message queued on a Host that
+   * holds it until the running turn ends is listed as waiting until then.
+   */
+  isShown?: (messageId: string) => boolean
+  /**
    * Start a Router + Fusion run of the message instead of sending it
    * (ADR-0188 D25). Passed only while the host would run one for this device;
    * absent, the composer has no run-mode entry at all.
@@ -184,6 +191,7 @@ export function RemoteSessionComposer({
   onSend,
   onInterrupt,
   onSteer,
+  isShown,
   onFusionRun,
 }: RemoteSessionComposerProps) {
   const t = useTranslations("mobile.remoteSessions.detail")
@@ -488,9 +496,10 @@ export function RemoteSessionComposer({
   )
 
   // ── A message sent while the Host's turn runs (audit F05) ─────────────
-  // Steer hands it to that turn (`turn.steer`, text only); Queue holds it on
-  // this device and sends it as its own turn once the Host is idle, since a
-  // `message.enqueue` sent mid-turn would reach the running turn instead.
+  // Steer hands it to that turn (`turn.steer`, text only). Queue sends it as
+  // its own turn: at once to a Host that holds it until the running turn ends,
+  // else from this device once the Host is idle, since an older Host's runtime
+  // would cut the running turn short for it.
   const tSteer = useTranslations("chat.steer")
   const tRunPanel = useTranslations("chat.runPanel")
   const followUpDefault = useSettingsStore((s) => followUpDefaultOf(s.settings?.composerBehavior))
@@ -511,7 +520,7 @@ export function RemoteSessionComposer({
           sessionId,
           entries.map((entry) => ({
             actionId: entry.id,
-            messageId: entry.id,
+            messageId: entry.messageId,
             text: entry.text,
             attachmentNames: entry.files.map((file) => file.name),
           }))
@@ -534,6 +543,8 @@ export function RemoteSessionComposer({
   const heldFollowUps = useHeldFollowUps<StagedFile>({
     streaming,
     offline,
+    afterTurnOnHost: hostStateEnqueueAfterTurnNegotiatedIn(runtime),
+    ...(isShown ? { isShown } : {}),
     send: (entry) =>
       onSend(
         entry.text,
@@ -542,12 +553,14 @@ export function RemoteSessionComposer({
           mediaType: file.mediaType,
           bytes: file.bytes,
           ...(file.hash ? { hash: file.hash } : {}),
-        }))
+        })),
+        { messageId: entry.messageId }
       ),
     onReturn: returnHeld,
   })
-  // Stop gives back what was held for the turn after it, as the desktop's Stop
-  // puts queued follow-ups back in the box.
+  // Stop gives back what this device still holds for the turn after it, as the
+  // desktop's Stop puts queued follow-ups back in the box. A message already on
+  // the Host runs there as the next turn.
   const stop = useCallback(() => {
     heldFollowUps.returnAll("stopped")
     onInterrupt()
@@ -655,7 +668,8 @@ export function RemoteSessionComposer({
       setDraft((current) => (current === sentDraft ? "" : current))
       setStaged((current) => current.filter((entry) => !heldIds.has(entry.id)))
       setMissing((current) => current.filter((entry) => !reminderIds.has(entry.id)))
-      // Stop and send: the held message goes first once the turn has stopped.
+      // Stop and send: the message goes ahead of what this device still holds,
+      // and runs once the turn has stopped.
       if (request?.stopAndSend) onInterrupt()
       return
     }
@@ -730,8 +744,9 @@ export function RemoteSessionComposer({
   return (
     <div className="border-t p-2">
       {heldFollowUps.held.length > 0 ? (
-        // Messages queued for the turns after this one, oldest first. Each is
-        // sent as its own turn when the Host is idle; × drops one.
+        // Messages queued for the turns after this one, oldest first, each its
+        // own turn. × drops one this device still holds; one already on the
+        // Host waits there and leaves this list when its row arrives.
         <ul className="flex flex-col gap-0.5 px-1 pb-2" data-testid="remote-held-follow-ups">
           {heldFollowUps.held.map((entry, index) => (
             <li
@@ -756,15 +771,17 @@ export function RemoteSessionComposer({
                 {entry.text ||
                   tRunPanel("queueAttachmentsOnly", { count: entry.files.length })}
               </span>
-              <button
-                type="button"
-                className="touch-hit shrink-0 rounded hover:text-foreground"
-                aria-label={tRunPanel("ariaRemoveQueued")}
-                onClick={() => heldFollowUps.remove(entry.id)}
-                data-testid="remote-held-follow-up-remove"
-              >
-                <XIcon aria-hidden className="size-3" />
-              </button>
+              {entry.sent ? null : (
+                <button
+                  type="button"
+                  className="touch-hit shrink-0 rounded hover:text-foreground"
+                  aria-label={tRunPanel("ariaRemoveQueued")}
+                  onClick={() => heldFollowUps.remove(entry.id)}
+                  data-testid="remote-held-follow-up-remove"
+                >
+                  <XIcon aria-hidden className="size-3" />
+                </button>
+              )}
             </li>
           ))}
         </ul>

@@ -333,6 +333,15 @@ export type HostStateMessageBranch =
 /** Capability marker: this Host understands `message.enqueue.branch`. Not a command. */
 export const HOST_STATE_MESSAGE_BRANCH_OPERATION = "host_state_message_branch"
 
+/**
+ * Capability marker: this Host holds a `message.enqueue` that reaches it while
+ * a turn of the conversation runs, and starts it as its own turn once that
+ * turn has ended. An older Host hands it to its runtime at once, which cuts
+ * the running turn short, so a client sends a message queued for the next turn
+ * straight away only to a Host that advertises this. Not a command.
+ */
+export const HOST_STATE_ENQUEUE_AFTER_TURN_OPERATION = "host_state_enqueue_after_turn"
+
 const INTENT_KINDS: readonly HostStateIntentKind[] = [
   "session.create",
   "session.rename",

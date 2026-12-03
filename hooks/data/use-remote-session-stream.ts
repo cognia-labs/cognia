@@ -97,6 +97,12 @@ export interface RemoteSendOptions {
    * something that already has one on the caller's side.
    */
   onUploadProgress?: (index: number, progress: AttachmentUploadProgress) => void
+  /**
+   * The id the message is sent under, when the caller must recognise it later:
+   * a message queued for the next turn is shown as waiting until a transcript
+   * row with this id arrives. A fresh id otherwise.
+   */
+  messageId?: string
 }
 
 export interface RemoteSessionStream {
@@ -507,7 +513,7 @@ export function useRemoteSessionStream(sessionId: string | null): RemoteSessionS
           sessionId,
           action: {
             kind: "message.enqueue",
-            messageId: crypto.randomUUID(),
+            messageId: options?.messageId ?? crypto.randomUUID(),
             text,
             attachments: uploaded.map(({ ref, name, mediaType, size, hash }) => ({
               ref,

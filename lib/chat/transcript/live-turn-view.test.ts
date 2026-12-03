@@ -5,6 +5,7 @@ import type { TranscriptLiveTurn } from "./live-frames"
 import {
   lastUserMessageOf,
   settledReplyCaughtUp,
+  transcriptHasMessage,
   withLiveReply,
   withLiveTurn,
 } from "./live-turn-view"
@@ -54,6 +55,14 @@ const current: TranscriptTimelineItem = {
 }
 
 const tail: UIMessage[] = [{ id: "u2", role: "user", parts: [{ type: "text", text: "second" }] }]
+
+describe("transcriptHasMessage", () => {
+  it("finds a message a client sent once a turn asks it", () => {
+    expect(transcriptHasMessage([earlier, current], "u2")).toBe(true)
+    expect(transcriptHasMessage([earlier], "u2")).toBe(false)
+    expect(transcriptHasMessage([], "u1")).toBe(false)
+  })
+})
 
 describe("withLiveTurn", () => {
   it("leaves the timeline alone when there is no unfinished tail", () => {

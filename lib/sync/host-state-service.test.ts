@@ -13,6 +13,16 @@ jest.mock("@/lib/gateway/person-model-ticket", () => ({
   mintPersonModelTicket: jest.fn(),
 }))
 jest.mock("@/lib/claude/build-options", () => ({ resolveSendOptions: jest.fn() }))
+// The owner's one-turn line (F05) reads the Host's record and the sidecar's
+// events; `host-state-dispatcher.test.ts` and `host-state-turn-line.test.ts`
+// pin it. Here the dispatcher runs without a Host lease, so every send is
+// admitted at once.
+jest.mock("./host-state-turn-line", () => ({
+  admitOwnerTurn: async (_sessionId: string, start: (waited: boolean) => Promise<void>) => ({
+    queued: false,
+    started: start(false),
+  }),
+}))
 jest.mock("@/lib/mcp/oauth-tauri", () => ({
   mcpOAuthStatus: jest.fn(async () => ({ hasTokens: true })),
   mcpOAuthLoadEntry: jest.fn(async () => ({ accessToken: "host-oauth" })),
@@ -1346,13 +1356,16 @@ describe("HostStateService", () => {
      * A turn running (`action-1`) with `action-2` queued behind it, then the
      * Host gone. `stopped`: the Host had acknowledged a Stop for the turn.
      */
-    async function interruptedConversation({ stopped = false } = {}): Promise<void> {
+    async function interruptedConversation({
+      stopped = false,
+      dispatchRuntime = jest.fn(async (_action: HostStateAction): Promise<void> => undefined),
+    } = {}): Promise<void> {
       const first = createHostStateService({
         ...scope,
         hostId,
         ownerId: "brain-a",
         now: () => 100,
-        dispatchRuntime: jest.fn(async () => undefined),
+        dispatchRuntime,
         publish: jest.fn(async () => undefined),
       })
       await first.start({ now: 0, heartbeat: false })
@@ -1418,6 +1431,55 @@ describe("HostStateService", () => {
         dispatchRuntime,
       }
     }
+
+    /** An owner's Host (no `hostRestart`) starting after the previous one went. */
+    async function restartOwnerHost() {
+      const dispatchRuntime = jest.fn(async (_action: HostStateAction) => undefined)
+      const second = createHostStateService({
+        ...scope,
+        hostId,
+        ownerId: "brain-b",
+        now: () => 200,
+        dispatchRuntime,
+        publish: jest.fn(async () => undefined),
+      })
+      await second.start({ now: HOST_STATE_LEASE_TTL_MS + 1, heartbeat: false })
+      await second.restartSettled()
+      await flush()
+      const state = (await second.snapshot({ ...scope, channel })).state as unknown as {
+        queue: { actionId: string }[]
+        operations: { actionId: string; status: string; errorCode?: string }[]
+      }
+      await second.stop()
+      return { state, dispatchRuntime }
+    }
+
+    it("ends what an owner's Host held behind the interrupted turn, so nothing reads as pending (F05)", async () => {
+      // The owner's rail held `action-2` until the running turn ended; the
+      // process that held it is gone, and nothing on an owner's Host sends it
+      // again.
+      await interruptedConversation()
+      const { state, dispatchRuntime } = await restartOwnerHost()
+      expect(state.queue).toEqual([])
+      expect(state.operations.find((item) => item.actionId === "action-2")).toMatchObject({
+        status: "failed",
+        errorCode: "host_restarted",
+      })
+      expect(dispatchRuntime).not.toHaveBeenCalled()
+    })
+
+    it("still sends what the previous owner's Host never finished dispatching", async () => {
+      await interruptedConversation({
+        dispatchRuntime: jest.fn(async (action: HostStateAction) => {
+          if (action.actionId === "action-2") throw new Error("transient")
+        }),
+      })
+      const { state, dispatchRuntime } = await restartOwnerHost()
+      expect(dispatchRuntime).toHaveBeenCalledWith(
+        expect.objectContaining({ actionId: "action-2" })
+      )
+      expect(state.queue.map((item) => item.actionId)).toEqual(["action-2"])
+    })
 
     it.each([false, true])(
       "reports the interrupted turn and the message dropped behind it once each, stopped: %s (ADR-0259 §7)",

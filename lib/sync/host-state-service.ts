@@ -95,6 +95,7 @@ import { instantSessionTitle, isPlaceholderTitle } from "@/lib/chat/placeholder-
 import { refusedHostMessageId } from "@/lib/chat/refused-host-message"
 import { announceFileSpaceSessionsChanged } from "@/lib/filespace/lifecycle"
 import { runtimeFailureSource, type TurnFailureSource } from "@/lib/perf/turn-failure-class"
+import type { OwnerTurnLineDeps } from "./host-state-turn-line"
 import {
   hostTurnObserver,
   startHostTurnInFlightReporter,
@@ -214,14 +215,53 @@ interface AgentRpcHostStateDispatcherDependencies {
     actionId: string
   ) => Promise<void>
   resolveElicitation?: (sessionId: string, requestId: string, response: unknown) => Promise<void>
-  /** Where a queued member turn's `queue` events go; the brain's projection by default. */
+  /** Where a held-back send's `queue` events go; the brain's projection by default. */
   projectRuntimeEnvelope?: (envelope: AgentEventEnvelope) => Promise<void>
+  /**
+   * What the owner's rail reads to keep one turn per conversation (F05):
+   * whether a turn runs, and when the runtime ends one. The Host's HostState
+   * record and the sidecar's events by default.
+   */
+  ownerTurnLine?: (action: HostStateAction) => OwnerTurnLineDeps
   /** Told which runtime runs each send, and its turn id (ADR-0259 §7). */
   turnObserver?: HostTurnObserver
 }
 
-/** A `queue` event the Host raises for a member's tool-less turn it holds back. */
-function personChatQueueEnvelope(
+const LINE_TURN_STATUSES: ReadonlySet<string> = new Set([
+  "running",
+  "awaiting-decision",
+  "stopping",
+])
+
+/**
+ * The owner's rail's line (F05) on a real Host: a turn runs while the
+ * conversation's HostState record holds one, whoever started it; the
+ * sidecar's `session_ended` (or its exit) ends the turn the line started.
+ */
+function hostOwnerTurnLine(action: HostStateAction): OwnerTurnLineDeps {
+  return {
+    turnRunning: async () => {
+      const { state } = await getHostStateSnapshot(action.channel)
+      if (state.kind !== "session") return false
+      return Boolean(state.activeTurn) || LINE_TURN_STATUSES.has(state.turn)
+    },
+    watchTurnEnds: async (sessionId, onEnd) => {
+      const { onClaudeMessage } = await import("@/lib/ai/agent/execution/sidecar-client")
+      return onClaudeMessage((event) => {
+        if (event.type === "sidecar_exited") onEnd()
+        else if (event.type === "session_ended" && event.sessionId === sessionId) onEnd()
+      })
+    },
+  }
+}
+
+/**
+ * A `queue` event the Host raises for a send it holds back until the turn
+ * before it ends: a member's tool-less turn (`person-chat`), or a send on the
+ * owner's rail (`host-owner`).
+ */
+function hostQueueEnvelope(
+  hostRef: "person-chat" | "host-owner",
   sessionId: string,
   actionId: string,
   sequence: number,
@@ -229,13 +269,13 @@ function personChatQueueEnvelope(
 ): AgentEventEnvelope {
   return {
     schemaVersion: 1,
-    eventId: `person-chat:${actionId}:${sequence}`,
+    eventId: `${hostRef}:${actionId}:${sequence}`,
     sequence,
     sessionId,
     runId: actionId,
     turnId: actionId,
     attemptId: actionId,
-    hostRef: "person-chat",
+    hostRef,
     runtime: "ai-sdk",
     timestamp: new Date().toISOString(),
     event,
@@ -430,8 +470,10 @@ export function createAgentRpcHostStateDispatcher(
           }
         }
         let handedOff = false
-        // Set when the turn waits behind a running one (tool-less member chat).
+        // Set when the turn waits behind a running one (tool-less member chat,
+        // or any send on the owner's rail).
         let deferred: Promise<void> | null = null
+        let queueRef: "person-chat" | "host-owner" = "person-chat"
         // A member's turn (agent or tool-less chat) with a durable receipt
         // keeps its staged files until it settles; see
         // `releaseHandedOffAttachments`.
@@ -443,7 +485,7 @@ export function createAgentRpcHostStateDispatcher(
           reason?: string
         ) =>
           project(
-            personChatQueueEnvelope(sessionId, action.actionId, sequence, {
+            hostQueueEnvelope(queueRef, sessionId, action.actionId, sequence, {
               kind: "queue",
               phase,
               queueId: action.actionId,
@@ -695,7 +737,37 @@ export function createAgentRpcHostStateDispatcher(
                 await admission.started
               }
             } else {
-              await dispatch(options!)
+              // The owner's rail: one turn per conversation (F05). The sidecar
+              // restarts a session a send reaches mid-turn, cutting the running
+              // turn short, so a send that finds one running waits here, as a
+              // member's does above, and starts its own turn once that ends.
+              queueRef = "host-owner"
+              // Loaded only when a send has to wait: most find nothing running.
+              project =
+                dependencies.projectRuntimeEnvelope ??
+                (async (envelope) =>
+                  (
+                    await import("@/lib/companion/desktop-write-source")
+                  ).projectBrainRuntimeEnvelope(envelope))
+              const { admitOwnerTurn } = await import("./host-state-turn-line")
+              const admission = await admitOwnerTurn(
+                sessionId,
+                async (waited) => {
+                  if (waited) {
+                    // Another owner took the submission over while it waited.
+                    if (durableLeaseLost) throw new HostStateDispatchAbandonedError("lease_lost")
+                    await queueEvent(1, "delivered")
+                  }
+                  await dispatch(options!)
+                },
+                (dependencies.ownerTurnLine ?? hostOwnerTurnLine)(action)
+              )
+              if (admission.queued) {
+                await queueEvent(0, "accepted")
+                deferred = admission.started
+              } else {
+                await admission.started
+              }
             }
             // Only now: the runtime has the file, so the per-session staging
             // slot is freed. Before the send the staged copy is the only one.
@@ -715,21 +787,24 @@ export function createAgentRpcHostStateDispatcher(
             const failed = async (error: unknown) => {
               stopAssemblyHeartbeat()
               if (durableLeaseLost) return
-              const [{ personChatFailure }, { settleChatTurn }] = await Promise.all([
-                import("@/lib/gateway/person-model-ticket"),
-                import("@/lib/work-submission/chat-adapter"),
-              ])
+              const { personChatFailure } = await import("@/lib/gateway/person-model-ticket")
               const failure = personChatFailure(error)
-              await settleChatTurn({
-                runId: workSubmissionAdapter.hostStateRunId(action.actionId),
-                outcome: "failed",
-                errorCode: failure.code,
-                resetAt: failure.resetAt,
-              })
-              await queueEvent(2, "dropped", failure.code)
+              try {
+                const { settleChatTurn } = await import("@/lib/work-submission/chat-adapter")
+                await settleChatTurn({
+                  runId: workSubmissionAdapter.hostStateRunId(action.actionId),
+                  outcome: "failed",
+                  errorCode: failure.code,
+                  resetAt: failure.resetAt,
+                })
+              } finally {
+                // Out of the queue whatever the submission's bookkeeping did:
+                // left there, the message reads as pending on every replica.
+                await queueEvent(2, "dropped", failure.code)
+              }
             }
             void deferred.then(started, failed).catch((error) =>
-              loggers.sync.warn("[host-state] queued member turn did not settle cleanly", {
+              loggers.sync.warn("[host-state] queued turn did not settle cleanly", {
                 actionId: action.actionId,
                 error: error instanceof Error ? error.message : String(error),
               })
@@ -2781,6 +2856,9 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
         for (const stale of await restart.interruptedTurns(session.sessionId)) {
           await restart.fail(stale)
         }
+      } else {
+        // Between two turns: a send the previous Host was about to start.
+        await dropOwnerQueueAfterRestart(channel, session.queue)
       }
       return null
     }
@@ -2826,6 +2904,7 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
     }
     const row = await getHostStateAction(generation, `runtime:${envelopeId}`)
     if (row) await processRow(row)
+    if (!restart) await dropOwnerQueueAfterRestart(channel, session.queue)
     if (!restart || endsWithRuntimeLoss) return null
     // A Stop the previous Host acknowledged is finished by its restart: the
     // turn reads as stopped, not as one the restart broke and may retry.
@@ -3007,6 +3086,29 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
         return
       }
       await giveUp()
+    }
+  }
+
+  /**
+   * An owner Host has no restart recovery (`hostRestart`) to send again what
+   * waited behind a running turn in the previous process (F05: the owner's
+   * rail holds such a send until that turn ends). The message ends
+   * `host_restarted`, so no replica keeps showing it as pending, and its
+   * sender sees it refused. One whose dispatch never finished is not dropped:
+   * the startup redrive sends it, as it always has.
+   */
+  async function dropOwnerQueueAfterRestart(
+    channel: string,
+    queue: readonly Pick<HostStateQueuedMessage, "actionId">[]
+  ): Promise<void> {
+    if (queue.length === 0) return
+    const redriven = new Set(
+      (await listPendingHostStateActions())
+        .filter((row) => row.dispatchState === "pending" || row.dispatchState === "failed")
+        .map((row) => row.actionId)
+    )
+    for (const item of queue) {
+      if (!redriven.has(item.actionId)) await dropQueuedAfterRestart(channel, item.actionId)
     }
   }
 

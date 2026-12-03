@@ -1,0 +1,144 @@
+import {
+  __resetOwnerTurnLinesForTesting,
+  admitOwnerTurn,
+  type OwnerTurnLineDeps,
+} from "./host-state-turn-line"
+
+/** A conversation whose running turn and turn ends the test drives. */
+function conversation() {
+  let running = false
+  const listeners = new Set<() => void>()
+  const deps: OwnerTurnLineDeps = {
+    turnRunning: jest.fn(async () => running),
+    watchTurnEnds: jest.fn(async (_sessionId: string, onEnd: () => void) => {
+      listeners.add(onEnd)
+      return () => listeners.delete(onEnd)
+    }),
+    pollMs: 1,
+  }
+  return {
+    deps,
+    setRunning: (value: boolean) => {
+      running = value
+    },
+    /** The runtime reports the end of the turn it was running. */
+    endTurn: () => {
+      for (const listener of [...listeners]) listener()
+    },
+  }
+}
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 5))
+
+beforeEach(() => __resetOwnerTurnLinesForTesting())
+
+it("starts at once when nothing runs in the conversation", async () => {
+  const { deps } = conversation()
+  const start = jest.fn(async () => undefined)
+  const admission = await admitOwnerTurn("s1", start, deps)
+  await admission.started
+  expect(admission.queued).toBe(false)
+  expect(start).toHaveBeenCalledWith(false)
+})
+
+it("holds a send behind a turn it did not start until the Host records that turn over", async () => {
+  const chat = conversation()
+  chat.setRunning(true)
+  const start = jest.fn(async () => undefined)
+  const admission = await admitOwnerTurn("s1", start, chat.deps)
+  expect(admission.queued).toBe(true)
+  await settle()
+  expect(start).not.toHaveBeenCalled()
+  chat.setRunning(false)
+  await admission.started
+  expect(start).toHaveBeenCalledWith(true)
+})
+
+it("starts sends in order, each once the turn before it has ended, never merged", async () => {
+  const chat = conversation()
+  const order: string[] = []
+  const first = await admitOwnerTurn(
+    "s1",
+    async () => {
+      order.push("first")
+    },
+    chat.deps
+  )
+  const second = await admitOwnerTurn(
+    "s1",
+    async (waited) => {
+      order.push(`second:${waited}`)
+    },
+    chat.deps
+  )
+  const third = await admitOwnerTurn(
+    "s1",
+    async () => {
+      order.push("third")
+    },
+    chat.deps
+  )
+  expect([first.queued, second.queued, third.queued]).toEqual([false, true, true])
+  await first.started
+  await settle()
+  // The first turn's start is not on record yet; its end has not come either.
+  expect(order).toEqual(["first"])
+  chat.endTurn()
+  await second.started
+  await settle()
+  expect(order).toEqual(["first", "second:true"])
+  chat.endTurn()
+  await third.started
+  expect(order).toEqual(["first", "second:true", "third"])
+})
+
+it("keeps other conversations apart", async () => {
+  const chat = conversation()
+  await admitOwnerTurn("s1", async () => undefined, chat.deps)
+  const other = await admitOwnerTurn("s2", async () => undefined, chat.deps)
+  expect(other.queued).toBe(false)
+  await other.started
+})
+
+it("frees the line when a send never reaches the runtime", async () => {
+  const chat = conversation()
+  const failed = await admitOwnerTurn(
+    "s1",
+    async () => {
+      throw new Error("send refused")
+    },
+    chat.deps
+  )
+  await expect(failed.started).rejects.toThrow("send refused")
+  const next = jest.fn(async () => undefined)
+  const admission = await admitOwnerTurn("s1", next, chat.deps)
+  await admission.started
+  expect(next).toHaveBeenCalledTimes(1)
+})
+
+it("frees the line when its turn ends before the send even returns", async () => {
+  const chat = conversation()
+  const quick = await admitOwnerTurn(
+    "s1",
+    async () => {
+      chat.endTurn()
+    },
+    chat.deps
+  )
+  await quick.started
+  const next = jest.fn(async () => undefined)
+  const admission = await admitOwnerTurn("s1", next, chat.deps)
+  await admission.started
+  expect(next).toHaveBeenCalledTimes(1)
+})
+
+it("fails the admission when the Host's record cannot be read", async () => {
+  const chat = conversation()
+  jest.mocked(chat.deps.turnRunning).mockRejectedValueOnce(new Error("ledger closed"))
+  await expect(admitOwnerTurn("s1", async () => undefined, chat.deps)).rejects.toThrow(
+    "ledger closed"
+  )
+  const admission = await admitOwnerTurn("s1", async () => undefined, chat.deps)
+  expect(admission.queued).toBe(false)
+  await admission.started
+})

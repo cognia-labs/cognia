@@ -35,7 +35,11 @@ import { TranscriptTimelineSurface } from "@/components/chat/transcript-timeline
 import { useTranscriptController } from "@/hooks/chat/use-transcript-controller"
 import { useTranscriptLiveTurn } from "@/hooks/chat/use-transcript-live-turn"
 import { SessionMediaProvider } from "@/hooks/chat/session-media-provider"
-import { lastUserMessageOf, withLiveTurn } from "@/lib/chat/transcript/live-turn-view"
+import {
+  lastUserMessageOf,
+  transcriptHasMessage,
+  withLiveTurn,
+} from "@/lib/chat/transcript/live-turn-view"
 import { hostStateMessageBranchNegotiatedIn } from "@/lib/db/mobile-outbound-queue"
 import { useRuntimeSnapshot } from "@/hooks/use-runtime-snapshot"
 import { createRemoteTranscriptSource } from "@/lib/chat/transcript/source"
@@ -135,6 +139,15 @@ export function RemoteSessionDetail({ sessionId }: RemoteSessionDetailProps) {
     [timelineItems, messages, liveReply]
   )
   const liveStatus = liveReply?.state === "streaming" ? "streaming" : status
+  // A message the composer queued on the Host is waiting until its row is here
+  // (or the Host refused it, beside the timeline).
+  const isShown = useCallback(
+    (messageId: string) =>
+      refused.hiddenIds.has(messageId) ||
+      view.liveMessages.some((message) => message.id === messageId) ||
+      transcriptHasMessage(view.items, messageId),
+    [refused.hiddenIds, view]
+  )
   // D10: the rows read the same characters, copy feedback and display
   // settings as the chat, and a long press opens the message's sheet with the
   // commands this view can carry out. Edit and regenerate are the Host's to
@@ -351,6 +364,7 @@ export function RemoteSessionDetail({ sessionId }: RemoteSessionDetailProps) {
           offline={offlineLike}
           onSend={send}
           onSteer={steer}
+          isShown={isShown}
           onInterrupt={() => void interrupt()}
           {...(fusion.available
             ? {

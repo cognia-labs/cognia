@@ -8,6 +8,7 @@ import type { Transaction } from "dexie"
 import { nanoid } from "nanoid"
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import {
+  HOST_STATE_ENQUEUE_AFTER_TURN_OPERATION,
   HOST_STATE_MESSAGE_BRANCH_OPERATION,
   HOST_STATE_TURN_FENCE_OPERATION,
   hostStateIntentTargetsSessionIndex,
@@ -698,6 +699,20 @@ export function hostStateMessageBranchNegotiatedIn(snapshot: RuntimeSnapshot): b
   return (
     hostStateSubmitNegotiatedIn(snapshot) &&
     snapshot.host?.operations.includes(HOST_STATE_MESSAGE_BRANCH_OPERATION) === true
+  )
+}
+
+/**
+ * Whether the active Host holds a `message.enqueue` sent while a turn runs
+ * until that turn ends (F05). An older Host hands it to its runtime at once,
+ * which cuts the running turn short, so a client keeps a message queued for
+ * the next turn itself until the conversation is idle unless this holds.
+ * Pure over `snapshot`, for a React subscriber to the runtime snapshot.
+ */
+export function hostStateEnqueueAfterTurnNegotiatedIn(snapshot: RuntimeSnapshot): boolean {
+  return (
+    hostStateSubmitNegotiatedIn(snapshot) &&
+    snapshot.host?.operations.includes(HOST_STATE_ENQUEUE_AFTER_TURN_OPERATION) === true
   )
 }
 

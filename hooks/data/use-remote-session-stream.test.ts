@@ -551,6 +551,24 @@ describe("useRemoteSessionStream", () => {
     expect(approveToolMock).not.toHaveBeenCalled()
   })
 
+  it("sends a message under the id its composer chose, so a queued one can be recognised", async () => {
+    enqueueHostStateIntentMock.mockResolvedValue({ id: "queued", status: "pending" })
+    const { result } = renderHook(() => useRemoteSessionStream("sess-1"))
+    await waitFor(() => expect(streamHandler).toBeTruthy())
+    await act(async () => {
+      await result.current.send("next, the docs", [], { messageId: "m-queued" })
+    })
+    expect(enqueueHostStateIntentMock).toHaveBeenCalledWith({
+      sessionId: "sess-1",
+      action: {
+        kind: "message.enqueue",
+        messageId: "m-queued",
+        text: "next, the docs",
+        attachments: [],
+      },
+    })
+  })
+
   it("sends a regenerate and an edit as branches of the Host's conversation", async () => {
     enqueueHostStateIntentMock.mockResolvedValue({ id: "queued", status: "pending" })
     const { result } = renderHook(() => useRemoteSessionStream("sess-1"))
