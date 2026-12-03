@@ -27590,11 +27590,6 @@
     "stillWorking": "Still working… ({seconds}s)",
     "thinking": "Claude is thinking…"
   },
-  "localeSwitcher": {
-    "en": "EN",
-    "label": "Switch language",
-    "zh-CN": "中"
-  },
   "logging": {
     "autoSubmit": {
       "failed": "{count, plural, =1 {A crash report could not be sent} other {# crash reports could not be sent}}",
@@ -44975,11 +44970,6 @@
       "panel": "Several models answer, a judge compares them, and the checked answer is returned."
     },
     "laterRelease": "Later release"
-  },
-  "routingFallback": {
-    "answeredVia": "Answered via {provider} ({model})",
-    "fallbackExhausted": "All fallback providers failed: {error}",
-    "retryingWithFallback": "Provider failed — retrying with {provider}…"
   },
   "runEstimate": {
     "confidence": {
@@ -66750,9 +66740,6 @@
       "viewed": "Checked the task list"
     }
   },
-  "tauriDemo": {
-    "buttonLabel": "Call Rust greet()"
-  },
   "teamFiles": {
     "access": {
       "addPersonLabel": "Grant access to a colleague",
@@ -67870,11 +67857,6 @@
       "selectPlaceholder": "Choose an option",
       "title": "Fill template variables"
     }
-  },
-  "themeToggle": {
-    "label": "Toggle theme",
-    "switchToDark": "Switch to dark mode",
-    "switchToLight": "Switch to light mode"
   },
   "threadHandoff": {
     "bringBack": {

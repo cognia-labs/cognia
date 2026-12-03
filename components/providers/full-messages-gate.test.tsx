@@ -191,7 +191,7 @@ it("loads only the scoped catalog on the public status document, never the full 
   await screen.findByText("status page")
   expect(load).not.toHaveBeenCalled()
   const messages = mockProviders.at(-1)?.messages as Record<string, Record<string, unknown>>
-  expect(Object.keys(messages).sort()).toEqual(["loading", "publicStatus"])
+  expect(Object.keys(messages).sort()).toEqual(["errorPage", "loading", "notFound", "publicStatus"])
   expect(messages.loading).toEqual({ title: "加载中" })
   expect(messages.publicStatus.brand).toBe("Cognia")
 })
@@ -214,7 +214,12 @@ it("loads every namespace on a scoped route when asked for the full catalog", as
   const scoped = mockProviders.find(
     (props) => "share" in props.messages && !("chat" in props.messages)
   )
-  expect(Object.keys(scoped?.messages ?? {}).sort()).toEqual(["loading", "share"])
+  expect(Object.keys(scoped?.messages ?? {}).sort()).toEqual([
+    "errorPage",
+    "loading",
+    "notFound",
+    "share",
+  ])
   expect(mockProviders.at(-1)?.messages).toEqual({ chat: { title: "Chat" }, share: { view: {} } })
 })
 

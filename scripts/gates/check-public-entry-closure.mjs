@@ -16,7 +16,12 @@
  * loading boundary, so the walk stops there: `next/dynamic(() => import(…))`
  * is how an entry reaches heavy code on purpose.
  *
- * Usage: node scripts/gates/check-public-entry-closure.mjs [--json]
+ * Usage:
+ *   node scripts/gates/check-public-entry-closure.mjs [--json]
+ *   node scripts/gates/check-public-entry-closure.mjs --closure <file>...
+ *     prints the static closure of the given files as JSON; the i18n route
+ *     scope coverage test (`i18n/route-scope-coverage.test.ts`) reads it so
+ *     the walk lives in one place.
  */
 
 import { existsSync, readdirSync } from "node:fs"
@@ -103,6 +108,21 @@ function staticTargets(ctx, file) {
     .filter((target) => target !== null)
 }
 
+/** Every file the given entries reach through static imports, themselves included, sorted. */
+export function staticClosure(ctx, entries) {
+  const seen = new Set(entries)
+  const queue = [...entries]
+  while (queue.length > 0) {
+    const file = queue.shift()
+    for (const target of staticTargets(ctx, file)) {
+      if (seen.has(target)) continue
+      seen.add(target)
+      queue.push(target)
+    }
+  }
+  return [...seen].sort()
+}
+
 /**
  * Every forbidden module an entry reaches, each with the shortest import
  * chain from that entry.
@@ -134,6 +154,20 @@ export function closureViolations(ctx, entries, rules = FORBIDDEN) {
 
 function main(argv) {
   const ctx = createContext()
+  const closureAt = argv.indexOf("--closure")
+  if (closureAt !== -1) {
+    const entries = argv.slice(closureAt + 1)
+    const missing = entries.filter((file) => !ctx.exists(file))
+    if (entries.length === 0 || missing.length > 0) {
+      process.stderr.write(
+        `[public-entry] --closure needs existing files; missing: ${missing.join(", ") || "none given"}\n`
+      )
+      process.exitCode = 2
+      return
+    }
+    process.stdout.write(`${JSON.stringify({ entries, files: staticClosure(ctx, entries) })}\n`)
+    return
+  }
   const entries = publicEntries(ctx)
   const violations = closureViolations(ctx, entries)
   if (argv.includes("--json")) {

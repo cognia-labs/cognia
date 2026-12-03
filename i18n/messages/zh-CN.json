@@ -27590,11 +27590,6 @@
     "stillWorking": "仍在进行…（{seconds} 秒）",
     "thinking": "Claude 正在思考…"
   },
-  "localeSwitcher": {
-    "en": "EN",
-    "label": "切换语言",
-    "zh-CN": "中"
-  },
   "logging": {
     "autoSubmit": {
       "failed": "{count, plural, other {# 份崩溃报告未能发送}}",
@@ -44975,11 +44970,6 @@
       "panel": "多个模型分别作答，由裁判比较后返回通过校验的答案。"
     },
     "laterRelease": "后续版本"
-  },
-  "routingFallback": {
-    "answeredVia": "已通过 {provider}（{model}）回应",
-    "fallbackExhausted": "所有回退提供商都失败：{error}",
-    "retryingWithFallback": "提供商失败 — 正在改用 {provider} 重试…"
   },
   "runEstimate": {
     "confidence": {
@@ -66750,9 +66740,6 @@
       "viewed": "查看了任务清单"
     }
   },
-  "tauriDemo": {
-    "buttonLabel": "调用 Rust greet()"
-  },
   "teamFiles": {
     "access": {
       "addPersonLabel": "向同事授予访问权限",
@@ -67870,11 +67857,6 @@
       "selectPlaceholder": "请选择",
       "title": "填写模板变量"
     }
-  },
-  "themeToggle": {
-    "label": "切换主题",
-    "switchToDark": "切换到深色模式",
-    "switchToLight": "切换到浅色模式"
   },
   "threadHandoff": {
     "bringBack": {

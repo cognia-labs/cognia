@@ -21,59 +21,67 @@ import { startupMessages } from "./messages"
  *   namespaces, so `ShareView` frames them with the full catalog, which it
  *   starts downloading while the envelope is in flight.
  *
- * The startup namespaces (`loading`, `common`, `account`, ...) are already in
- * the main bundle and stay available to anything mounted around the page.
- * Each loader is a static `import()` of one split source file, so the bundler
- * emits one small chunk per locale. Every other route returns `null` and keeps
- * the full catalog.
+ * Every scope also carries the startup namespaces (`loading`, `common`,
+ * `account`, ...), which are already in the main bundle, and `errorPage` and
+ * `notFound`, which the public group's error boundary renders. Each loader is
+ * a static `import()` of split source files, so the bundler emits small chunks
+ * per locale. Every other route returns `null` and keeps the full catalog.
+ * `route-scope-coverage.test.ts` checks that each scope holds every namespace
+ * its route's static imports ask for.
  */
 
 export type RouteMessageScope =
   "publicStatus" | "logtoCallback" | "pluginAuthCallback" | "publicShare"
 
-const ROUTE_LOADERS: Record<
-  RouteMessageScope,
-  Record<Locale, () => Promise<AbstractIntlMessages>>
-> = {
+type Loader = () => Promise<AbstractIntlMessages>
+
+/**
+ * What every scoped document can show besides its own copy: the startup
+ * namespaces, and the error and not-found pages, which the public group's
+ * error boundary (`app/(public)/error.tsx`) renders inside the route's scope.
+ */
+const DOCUMENT_BASE: Record<Locale, Loader> = {
+  en: () =>
+    Promise.all([
+      import("./messages/en/errorPage.json"),
+      import("./messages/en/notFound.json"),
+    ]).then(([errorPage, notFound]) => ({
+      ...startupMessages.en,
+      errorPage: errorPage.default,
+      notFound: notFound.default,
+    })),
+  "zh-CN": () =>
+    Promise.all([
+      import("./messages/zh-CN/errorPage.json"),
+      import("./messages/zh-CN/notFound.json"),
+    ]).then(([errorPage, notFound]) => ({
+      ...startupMessages["zh-CN"],
+      errorPage: errorPage.default,
+      notFound: notFound.default,
+    })),
+}
+
+/** Each scope's own namespaces, merged over {@link DOCUMENT_BASE}. */
+const SCOPE_LOADERS: Record<RouteMessageScope, Record<Locale, Loader>> = {
   publicStatus: {
-    en: () =>
-      import("./messages/en/publicStatus.json").then((m) => ({
-        ...startupMessages.en,
-        publicStatus: m.default,
-      })),
+    en: () => import("./messages/en/publicStatus.json").then((m) => ({ publicStatus: m.default })),
     "zh-CN": () =>
-      import("./messages/zh-CN/publicStatus.json").then((m) => ({
-        ...startupMessages["zh-CN"],
-        publicStatus: m.default,
-      })),
+      import("./messages/zh-CN/publicStatus.json").then((m) => ({ publicStatus: m.default })),
   },
+  // The sign-in return reads `account.cloud.callback`, a startup namespace.
   logtoCallback: {
-    en: () => Promise.resolve(startupMessages.en),
-    "zh-CN": () => Promise.resolve(startupMessages["zh-CN"]),
+    en: () => Promise.resolve({}),
+    "zh-CN": () => Promise.resolve({}),
   },
   pluginAuthCallback: {
     en: () =>
-      import("./messages/en/plugins/auth.json").then((m) => ({
-        ...startupMessages.en,
-        plugins: { auth: m.default },
-      })),
+      import("./messages/en/plugins/auth.json").then((m) => ({ plugins: { auth: m.default } })),
     "zh-CN": () =>
-      import("./messages/zh-CN/plugins/auth.json").then((m) => ({
-        ...startupMessages["zh-CN"],
-        plugins: { auth: m.default },
-      })),
+      import("./messages/zh-CN/plugins/auth.json").then((m) => ({ plugins: { auth: m.default } })),
   },
   publicShare: {
-    en: () =>
-      import("./messages/en/share.json").then((m) => ({
-        ...startupMessages.en,
-        share: m.default,
-      })),
-    "zh-CN": () =>
-      import("./messages/zh-CN/share.json").then((m) => ({
-        ...startupMessages["zh-CN"],
-        share: m.default,
-      })),
+    en: () => import("./messages/en/share.json").then((m) => ({ share: m.default })),
+    "zh-CN": () => import("./messages/zh-CN/share.json").then((m) => ({ share: m.default })),
   },
 }
 
@@ -105,6 +113,9 @@ export function loadRouteMessages(
   scope: RouteMessageScope,
   locale: Locale
 ): Promise<AbstractIntlMessages> {
-  const loaders = ROUTE_LOADERS[scope]
-  return (loaders[locale] ?? loaders[defaultLocale])()
+  const pick = (loaders: Record<Locale, Loader>) => loaders[locale] ?? loaders[defaultLocale]
+  return Promise.all([pick(DOCUMENT_BASE)(), pick(SCOPE_LOADERS[scope])()]).then(([base, own]) => ({
+    ...base,
+    ...own,
+  }))
 }

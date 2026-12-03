@@ -10,6 +10,7 @@ import {
   FORBIDDEN,
   forbiddenRule,
   publicEntries,
+  staticClosure,
 } from "./check-public-entry-closure.mjs"
 
 function fixture(t, files) {
@@ -87,6 +88,20 @@ test("treats import() as a loading boundary and require() as static", (t) => {
     violations.map((violation) => [violation.entry, violation.file]),
     [["app/global-error.tsx", "components/shell/platform-shell.tsx"]]
   )
+})
+
+test("staticClosure lists every statically reached file once, stopping at import()", (t) => {
+  const ctx = fixture(t, {
+    "app/(public)/layout.tsx": `import { A } from "./a"\nimport { B } from "./b"\nexport { A, B }`,
+    "app/(public)/a.tsx": `import { B } from "./b"\nexport const A = B`,
+    "app/(public)/b.tsx": `export const B = () => import("./lazy")`,
+    "app/(public)/lazy.tsx": "export default 1",
+  })
+  assert.deepEqual(staticClosure(ctx, ["app/(public)/layout.tsx"]), [
+    "app/(public)/a.tsx",
+    "app/(public)/b.tsx",
+    "app/(public)/layout.tsx",
+  ])
 })
 
 test("skips type-only imports, which carry no code", (t) => {

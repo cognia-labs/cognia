@@ -463,6 +463,11 @@ WP2、WP3、WP4 已落地。以下是与 §4 的出入，以及实施时测得�
 - **模块分类**：布局组 `(app)`、`(public)` 对分类器透明，功能组（如 `(mobile-onboard)`）保留组名。新增的几个框架文件（`app/(app)/{app-frame,layout}`、`app/(public)/{public-frame,layout}`、根 `not-found`）在 `module-ownership.json` 里归 `shell`，不增加 `subsystems` 行数。
 - **WP8 的新候选**：10 MB 的 `ide-manifest-validator.generated.cjs` 仍在应用组的静态闭包里，一条链经插件存储，一条经 A2UI 右键菜单到 `hooks-system`。
 - **WP1**：`bundle.mjs` 新增 `inlineFlightBytes`、`parseBudgets`、`checkBudgets`，CLI 支持 `--budgets`；`render.mjs` 新增「Budgets」小节。上限全部为 `null`（尚未校准）：类型注释、报告文案（「have no limit yet」）和测试三处都标明它只报告、不判定（规则 7）。
+- **WP6（部分）**：
+  - `i18n/route-scope-coverage.test.ts` 已落地：对 `app/(public)` 下的每个页面，用闭包门禁的 `--closure` 输出收集根布局、公开布局、公开错误边界和页面本身的静态闭包里的 `useTranslations` / `getTranslations` 命名空间，要求两种语言的作用域都包含；无命名空间或非字面量的调用直接失败。变异检查（去掉 `errorPage`）四个页面全部失败。
+  - 测试首先抓到一个真实缺陷：公开组的错误边界渲染 `ErrorPage`，它读 `errorPage` 和 `notFound`，而四个公开作用域都没有，出错时会显示键名。现在每个作用域都带上这两个命名空间（约 1 KB gzip）。
+  - 删除无人使用的 `themeToggle`、`localeSwitcher`（营销站迁出后遗留，fd8b356ede）、`routingFallback`、`tauriDemo` 的分片源和聚合键。
+  - 与 §4.3 不符的事实：`cliHandoff` 有 Web 使用者（`hooks/chat/use-cli-session-handoff.ts`），必须留在 Web 字典；`a2uiGenerator` 由 `lib/a2ui/app-generator/localization.ts` 直接读分片源，不是死代码；文档站读的是聚合字典里的 `docsSite`，不是分片源。真正只属于 CLI 的命名空间（`cliFiles`、`cliHostState`、`cliUi*`）合计约 25 KB gzip，占完整字典 917 KB 的 2.7%。
 - **尚未验证**：生产构建与导出文件名（`status.html`、`share/view.html`）、静态导出 E2E、状态站构建、原生壳 404 的实机表现。本地磁盘不足，WP0 和这些项都等 CI 产物。
 
 ## 来源

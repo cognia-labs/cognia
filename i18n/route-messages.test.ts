@@ -3,6 +3,9 @@ import zh from "./messages/zh-CN.json"
 import { startupMessages } from "./messages"
 import { loadRouteMessages, routeMessageScope } from "./route-messages"
 
+/** What every scope carries besides its own namespaces. */
+const DOCUMENT_BASE = ["errorPage", "notFound"]
+
 function keyPaths(value: unknown, prefix = ""): string[] {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return [prefix]
   return Object.entries(value).flatMap(([key, child]) =>
@@ -59,23 +62,27 @@ describe("routeMessageScope", () => {
 
 describe("loadRouteMessages", () => {
   it.each(["en", "zh-CN"] as const)(
-    "loads %s publicStatus plus the startup namespaces, nothing else",
+    "loads %s publicStatus plus the document base, nothing else",
     async (locale) => {
       const messages = await loadRouteMessages("publicStatus", locale)
       const full = locale === "en" ? en : zh
       expect(messages.publicStatus).toEqual(full.publicStatus)
       expect(Object.keys(messages).sort()).toEqual(
-        [...Object.keys(startupMessages[locale]), "publicStatus"].sort()
+        [...Object.keys(startupMessages[locale]), ...DOCUMENT_BASE, "publicStatus"].sort()
       )
     }
   )
 
   it.each(["en", "zh-CN"] as const)(
-    "gives the %s sign-in callback its copy from the startup namespaces alone",
+    "gives the %s sign-in callback its copy from the document base alone",
     async (locale) => {
       const messages = await loadRouteMessages("logtoCallback", locale)
       const full = locale === "en" ? en : zh
-      expect(messages).toEqual(startupMessages[locale])
+      expect(messages).toEqual({
+        ...startupMessages[locale],
+        errorPage: full.errorPage,
+        notFound: full.notFound,
+      })
       expect((messages.account as typeof full.account).cloud.callback).toEqual(
         full.account.cloud.callback
       )
@@ -89,20 +96,36 @@ describe("loadRouteMessages", () => {
       const full = locale === "en" ? en : zh
       expect(messages.plugins).toEqual({ auth: full.plugins.auth })
       expect(Object.keys(messages).sort()).toEqual(
-        [...Object.keys(startupMessages[locale]), "plugins"].sort()
+        [...Object.keys(startupMessages[locale]), ...DOCUMENT_BASE, "plugins"].sort()
       )
     }
   )
 
   it.each(["en", "zh-CN"] as const)(
-    "loads %s share plus the startup namespaces for the public viewer, nothing else",
+    "loads %s share plus the document base for the public viewer, nothing else",
     async (locale) => {
       const messages = await loadRouteMessages("publicShare", locale)
       const full = locale === "en" ? en : zh
       expect(messages.share).toEqual(full.share)
       expect(Object.keys(messages).sort()).toEqual(
-        [...Object.keys(startupMessages[locale]), "share"].sort()
+        [...Object.keys(startupMessages[locale]), ...DOCUMENT_BASE, "share"].sort()
       )
+    }
+  )
+
+  // The public group's error boundary renders `ErrorPage` inside the route's
+  // scope; without these it would print message keys.
+  it.each(["publicStatus", "logtoCallback", "pluginAuthCallback", "publicShare"] as const)(
+    "gives %s the error and not-found pages in both locales",
+    async (scope) => {
+      for (const [locale, full] of [
+        ["en", en],
+        ["zh-CN", zh],
+      ] as const) {
+        const messages = await loadRouteMessages(scope, locale)
+        expect(messages.errorPage).toEqual(full.errorPage)
+        expect(messages.notFound).toEqual(full.notFound)
+      }
     }
   )
 
