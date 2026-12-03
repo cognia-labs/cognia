@@ -204,6 +204,66 @@ function precacheLine(current, base) {
   return `PWA precache: ${precache.entries} entries, ${formatBytes(precache.totalBytes)}${delta}${missing}`
 }
 
+const BUDGET_METRIC_LABEL = {
+  jsGzipBytes: "first-load JS (gzip)",
+  cssGzipBytes: "first-load CSS (gzip)",
+  inlineFlightBytes: "inline Flight",
+  entries: "entries",
+  totalBytes: "bytes",
+}
+
+function budgetValue(metric, value) {
+  if (value === null) return "—"
+  return metric === "entries" ? String(value) : formatBytes(value)
+}
+
+/**
+ * The budget check `bundle.mjs` stored in the measurement (plan §4.4). Breaches
+ * are listed; uncalibrated budgets (no limit yet) are counted, never judged.
+ *
+ * @param {object | undefined} budget from bundle.checkBudgets
+ */
+export function renderBudgets(budget) {
+  if (!budget) return []
+  const head = ["#### Budgets", ""]
+  if (budget.skipped) {
+    return [
+      ...head,
+      `_Budgets are calibrated for the ${budget.build.variant}${budget.build.e2e ? " E2E" : ""} build; this is another build, so they are not checked._`,
+      "",
+    ]
+  }
+  const mode =
+    budget.mode === "enforce"
+      ? "Mode: **enforce**. An over-budget or missing row fails the Measure bundle size step."
+      : "Mode: **warn**. Breaches are reported and the build does not fail (enforced after two weeks without a false positive)."
+  const breaches = budget.rows.filter((row) => row.status === "over" || row.status === "missing")
+  const checked = budget.rows.filter((row) => row.status === "ok" || row.status === "over")
+  const lines = [...head, mode, ""]
+  if (breaches.length) {
+    lines.push(
+      "| Scope | Metric | Budget | This run | |",
+      "| --- | --- | --: | --: | --- |",
+      ...breaches.map((row) =>
+        row.status === "missing"
+          ? `| ${row.scope} | — | — | — | **not in this export** |`
+          : `| ${row.scope} | ${BUDGET_METRIC_LABEL[row.metric]} | ${budgetValue(row.metric, row.limit)} | ` +
+            `${budgetValue(row.metric, row.actual)} | **over by ${budgetValue(row.metric, row.actual - row.limit)}** |`
+      ),
+      ""
+    )
+  } else if (checked.length) {
+    lines.push(`All ${checked.length} calibrated budget(s) hold.`, "")
+  }
+  if (budget.uncalibrated > 0) {
+    lines.push(
+      `_${budget.uncalibrated} budget(s) have no limit yet; their values are in bundle-size.json until the first calibration from a real build._`,
+      ""
+    )
+  }
+  return lines
+}
+
 function renderRoutes(rows) {
   if (!rows?.length) return ["_No route's first load changed._", ""]
   const shown = rows.slice(0, BUNDLE_ROUTE_ROWS)
@@ -231,7 +291,10 @@ export function renderBundle(diff) {
   const show = (key, value) => (key === "fileCount" ? String(value) : formatBytes(value))
   const identity = buildLine(diff.current)
   const precache = precacheLine(diff.current, diff.hasBase ? diff.base : null)
-  const footer = [identity, precache].filter(Boolean).flatMap((line) => [line, ""])
+  const footer = [
+    ...[identity, precache].filter(Boolean).flatMap((line) => [line, ""]),
+    ...renderBudgets(diff.current?.budget),
+  ]
 
   if (!diff.hasBase) {
     const why =

@@ -20,12 +20,19 @@
  * the Capacitor export against the shared one, an E2E export against a release
  * — are never diffed.
  *
+ * Per route it also records the Flight payload the HTML inlines
+ * (`self.__next_f.push`), which the browser decodes before hydration, and it
+ * checks representative routes and the precache against `budgets.json`
+ * (plan docs/plans/2026-12-03-frontend-route-entry-split.md §4.4). In `warn`
+ * mode a breach is reported; in `enforce` mode it fails this step.
+ *
  * Usage:
- *   node scripts/ci/report/bundle.mjs out bundle-size.json
+ *   node scripts/ci/report/bundle.mjs out bundle-size.json [--budgets file]
  */
 
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
-import { join, relative, sep } from "node:path"
+import { dirname, join, relative, sep } from "node:path"
+import { fileURLToPath } from "node:url"
 import { gzipSync } from "node:zlib"
 
 import { readBuildIdentity } from "../../build/lib/build-identity.mjs"
@@ -113,6 +120,62 @@ export function initialAssets(html) {
   return { scripts: [...scripts].sort(), styles: [...styles].sort() }
 }
 
+/** `self.__next_f.push([type, …])` payload types (next/dist/server/app-render/use-flight-response.js). */
+const FLIGHT_DATA = 1
+const FLIGHT_BINARY = 3
+const FLIGHT_PUSH = "self.__next_f.push("
+
+/**
+ * The end of the JSON array that starts at `start`, honouring strings, or -1.
+ * Next writes each push as `JSON.stringify([type, chunk])` with `<`, `>` and
+ * `&` escaped, so a string can hold `]` or `)` but never a closing tag.
+ */
+function arrayEnd(text, start) {
+  let depth = 0
+  let inString = false
+  for (let i = start; i < text.length; i += 1) {
+    const ch = text[i]
+    if (inString) {
+      if (ch === "\\") i += 1
+      else if (ch === '"') inString = false
+    } else if (ch === '"') inString = true
+    else if (ch === "[") depth += 1
+    else if (ch === "]") {
+      depth -= 1
+      if (depth === 0) return i
+    }
+  }
+  return -1
+}
+
+/**
+ * Decoded bytes of the Flight payload a page inlines: every data chunk as
+ * UTF-8 and every binary chunk as the bytes its base64 carries. The bootstrap
+ * and form-state entries carry no payload. Pure.
+ *
+ * @param {string} html
+ * @returns {number}
+ */
+export function inlineFlightBytes(html) {
+  let total = 0
+  for (let at = html.indexOf(FLIGHT_PUSH); at !== -1; at = html.indexOf(FLIGHT_PUSH, at + 1)) {
+    const start = at + FLIGHT_PUSH.length
+    if (html[start] !== "[") continue
+    const end = arrayEnd(html, start)
+    if (end === -1) continue
+    let entry
+    try {
+      entry = JSON.parse(html.slice(start, end + 1))
+    } catch {
+      continue
+    }
+    if (!Array.isArray(entry) || typeof entry[1] !== "string") continue
+    if (entry[0] === FLIGHT_DATA) total += Buffer.byteLength(entry[1], "utf8")
+    else if (entry[0] === FLIGHT_BINARY) total += Buffer.from(entry[1], "base64").length
+  }
+  return total
+}
+
 /**
  * Per-route initial bytes for every exported page, plus what all of them
  * share. Each asset is read and compressed once.
@@ -142,7 +205,8 @@ export function measureRoutes(root, files) {
   let shared = null
   for (const { path } of files) {
     if (!path.endsWith(".html")) continue
-    const { scripts, styles } = initialAssets(readFileSync(join(root, path), "utf8"))
+    const html = readFileSync(join(root, path), "utf8")
+    const { scripts, styles } = initialAssets(html)
     if (scripts.length === 0 && styles.length === 0) continue
     routes[routeOf(path)] = {
       scripts: scripts.length,
@@ -150,6 +214,7 @@ export function measureRoutes(root, files) {
       jsGzipBytes: sum(scripts, "gzip"),
       cssBytes: sum(styles, "raw"),
       cssGzipBytes: sum(styles, "gzip"),
+      inlineFlightBytes: inlineFlightBytes(html),
       missing: [...scripts, ...styles].filter((asset) => sizeOf(asset).missing),
     }
     const assets = new Set(scripts)
@@ -196,6 +261,103 @@ export function sameBuildKind(current, base) {
   const b = base?.build
   if (!a || !b) return false
   return a.variant === b.variant && a.e2e === b.e2e
+}
+
+/** The budgets file this script reads unless `--budgets` names another. */
+export const DEFAULT_BUDGETS_FILE = join(dirname(fileURLToPath(import.meta.url)), "budgets.json")
+
+/** What a route budget may limit: keys of a measured route. */
+export const ROUTE_BUDGET_METRICS = ["jsGzipBytes", "cssGzipBytes", "inlineFlightBytes"]
+/** What the precache budget may limit: keys of `measurement.precache`. */
+export const PRECACHE_BUDGET_METRICS = ["entries", "totalBytes"]
+
+/**
+ * Validate a budgets file. A limit is a non-negative integer, or `null`: a
+ * budget that has not been calibrated yet, which is measured and reported but
+ * can never breach (the plan's WP0 sets the first numbers from a real build).
+ * An unknown metric is an error, so a typo cannot silently disable a budget.
+ *
+ * @param {unknown} raw
+ * @returns {{ mode: "warn" | "enforce", build: { variant: string, e2e: boolean }, routes: Record<string, Record<string, number | null>>, precache: Record<string, number | null> }}
+ */
+export function parseBudgets(raw) {
+  const fail = (message) => {
+    throw new Error(`budgets: ${message}`)
+  }
+  if (!raw || typeof raw !== "object") fail("not an object")
+  if (raw.mode !== "warn" && raw.mode !== "enforce") fail(`mode must be "warn" or "enforce"`)
+  if (typeof raw.build?.variant !== "string" || typeof raw.build?.e2e !== "boolean") {
+    fail("build must name the variant and e2e flag the limits were calibrated on")
+  }
+  const limits = (where, value, allowed) => {
+    if (!value || typeof value !== "object") fail(`${where} must be an object`)
+    for (const [metric, limit] of Object.entries(value)) {
+      if (!allowed.includes(metric)) fail(`${where}: unknown metric "${metric}"`)
+      if (limit !== null && !(Number.isInteger(limit) && limit >= 0)) {
+        fail(`${where}.${metric} must be a non-negative integer or null`)
+      }
+    }
+    return value
+  }
+  const routes = {}
+  for (const [route, value] of Object.entries(raw.routes ?? {})) {
+    if (!route.startsWith("/")) fail(`route "${route}" must start with /`)
+    routes[route] = limits(`routes["${route}"]`, value, ROUTE_BUDGET_METRICS)
+  }
+  return {
+    mode: raw.mode,
+    build: { variant: raw.build.variant, e2e: raw.build.e2e },
+    routes,
+    precache: limits("precache", raw.precache ?? {}, PRECACHE_BUDGET_METRICS),
+  }
+}
+
+/**
+ * Check a measurement against budgets. Pure.
+ *
+ * Each row is `ok`, `over` (a breach) or `uncalibrated` (no limit yet;
+ * reported only), one per budgeted metric; or `missing`, one per budgeted
+ * route (or precache) the export does not have, with `metric: null`. A missing
+ * one is a breach whatever its limits: the budget would otherwise go quietly
+ * stale. A measurement of
+ * another build kind is not checked at all. Routes the budgets do not name
+ * are not judged.
+ *
+ * @param {object} measurement from {@link measureBundle}
+ * @param {ReturnType<typeof parseBudgets>} budgets
+ */
+export function checkBudgets(measurement, budgets) {
+  const base = { mode: budgets.mode, build: budgets.build }
+  if (!sameBuildKind(measurement, { build: budgets.build })) {
+    return { ...base, skipped: "build-mismatch", rows: [], breaches: 0, uncalibrated: 0 }
+  }
+  const rows = []
+  const judge = (scope, metric, limit, actual) => {
+    const status = limit === null ? "uncalibrated" : actual > limit ? "over" : "ok"
+    rows.push({ scope, metric, limit, actual, status })
+  }
+  const missing = (scope) =>
+    rows.push({ scope, metric: null, limit: null, actual: null, status: "missing" })
+  for (const [route, limits] of Object.entries(budgets.routes)) {
+    const measured = measurement.routes?.[route]
+    if (!measured) missing(route)
+    else
+      for (const [metric, limit] of Object.entries(limits))
+        judge(route, metric, limit, measured[metric] ?? 0)
+  }
+  const precache = measurement.precache
+  if (Object.keys(budgets.precache).length > 0 && !precache?.present) missing("precache")
+  else {
+    for (const [metric, limit] of Object.entries(budgets.precache)) {
+      judge("precache", metric, limit, precache[metric] ?? 0)
+    }
+  }
+  return {
+    ...base,
+    rows,
+    breaches: rows.filter((row) => row.status === "over" || row.status === "missing").length,
+    uncalibrated: rows.filter((row) => row.status === "uncalibrated").length,
+  }
 }
 
 /** The route metrics a diff reports, smallest first-paint payload first. */
@@ -282,9 +444,25 @@ export function formatBytes(bytes) {
   return `${sign}${i === 0 ? n : n.toFixed(1)} ${units[i]}`
 }
 
+/** Pure. @param {string[]} argv */
+export function parseCliArgs(argv) {
+  const positional = []
+  let budgets = DEFAULT_BUDGETS_FILE
+  for (let i = 0; i < argv.length; i += 1) {
+    if (argv[i] === "--budgets") budgets = argv[++i]
+    else positional.push(argv[i])
+  }
+  const [root = "out", outFile = "bundle-size.json"] = positional
+  return { root, outFile, budgets }
+}
+
 if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith("bundle.mjs")) {
-  const [root = "out", outFile = "bundle-size.json"] = process.argv.slice(2)
+  const { root, outFile, budgets } = parseCliArgs(process.argv.slice(2))
   const measurement = measureBundle(root)
+  measurement.budget = checkBudgets(
+    measurement,
+    parseBudgets(JSON.parse(readFileSync(budgets, "utf8")))
+  )
   writeFileSync(outFile, `${JSON.stringify(measurement, null, 2)}\n`)
   const home = measurement.routes?.["/"]
   console.log(
@@ -296,4 +474,22 @@ if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith
         : "") +
       ` → ${outFile}`
   )
+  const budget = measurement.budget
+  if (budget.skipped) {
+    console.log(
+      `[bundle] budgets are calibrated for the ${budget.build.variant}${budget.build.e2e ? " E2E" : ""} build; not checked`
+    )
+  } else {
+    for (const row of budget.rows.filter((r) => r.status === "over" || r.status === "missing")) {
+      console.log(
+        row.status === "missing"
+          ? `[bundle] ${budget.mode === "enforce" ? "error" : "warning"}: ${row.scope} has a budget but is not in this export`
+          : `[bundle] ${budget.mode === "enforce" ? "error" : "warning"}: ${row.scope} ${row.metric} ${row.actual} > budget ${row.limit}`
+      )
+    }
+    if (budget.uncalibrated > 0) {
+      console.log(`[bundle] ${budget.uncalibrated} budget(s) have no limit yet and only report`)
+    }
+    if (budget.mode === "enforce" && budget.breaches > 0) process.exitCode = 1
+  }
 }

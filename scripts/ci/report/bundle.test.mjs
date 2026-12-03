@@ -11,16 +11,21 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs"
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, relative } from "node:path"
 
 import {
+  checkBudgets,
+  DEFAULT_BUDGETS_FILE,
   diffBundle,
   diffRoutes,
   formatBytes,
   initialAssets,
+  inlineFlightBytes,
   measureBundle,
+  parseBudgets,
+  parseCliArgs,
   routeOf,
   sameBuildKind,
   summarizeFiles,
@@ -300,4 +305,164 @@ test("diffRoutes reports added and removed routes and skips unchanged ones", () 
       ["/", "changed"],
     ]
   )
+})
+
+/** A Flight push as Next writes it: JSON with `<`, `>` and `&` escaped. */
+function flightPush(entry) {
+  const json = JSON.stringify(entry)
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e")
+    .replace(/&/g, "\\u0026")
+  return `<script>self.__next_f.push(${json})</script>`
+}
+
+test("inlineFlightBytes decodes every data and binary chunk, nothing else", () => {
+  const data = 'a:I["chunks/x.js"],"])</b>&é' // brackets, parens, a tag, multibyte text
+  const binary = Buffer.from([0, 1, 2, 250, 251])
+  const html =
+    `<script>(self.__next_f=self.__next_f||[]).push([0]);self.__next_f.push([2,"form"])</script>` +
+    flightPush([1, data]) +
+    flightPush([3, binary.toString("base64")]) +
+    flightPush([1, "b"])
+  assert.equal(inlineFlightBytes(html), Buffer.byteLength(data, "utf8") + binary.length + 1)
+})
+
+test("inlineFlightBytes is zero for a page with no inline payload or a malformed one", () => {
+  assert.equal(inlineFlightBytes("<html><body>static</body></html>"), 0)
+  assert.equal(inlineFlightBytes('<script>self.__next_f.push([1,"unterminated</script>'), 0)
+})
+
+test("a real export records each route's inline Flight payload", () => {
+  const root = writeExport({
+    "share/view.html": exportedPage({ scripts: ["/_next/static/chunks/shared.js"] }).replace(
+      "</body>",
+      `${flightPush([1, "x".repeat(120)])}</body>`
+    ),
+    "_next/static/chunks/shared.js": "s".repeat(10),
+  })
+  assert.equal(measureBundle(root).routes["/share/view"].inlineFlightBytes, 120)
+})
+
+const BUDGETS = {
+  mode: "warn",
+  build: { variant: "web", e2e: false },
+  routes: {
+    "/share/view": { jsGzipBytes: 1000, inlineFlightBytes: null },
+    "/status": { jsGzipBytes: 500 },
+    "/gone": { cssGzipBytes: 10 },
+  },
+  precache: { entries: 3, totalBytes: null },
+}
+
+const MEASURED = {
+  build: WEB_BUILD,
+  routes: {
+    "/share/view": { jsGzipBytes: 900, inlineFlightBytes: 4000 },
+    "/status": { jsGzipBytes: 800 },
+    "/settings": { jsGzipBytes: 9_000_000 },
+  },
+  precache: { present: true, entries: 4, totalBytes: 100 },
+}
+
+test("checkBudgets judges each budgeted metric and never an uncalibrated one", () => {
+  const result = checkBudgets(MEASURED, parseBudgets(BUDGETS))
+  const status = Object.fromEntries(result.rows.map((row) => [`${row.scope} ${row.metric}`, row]))
+  assert.equal(status["/share/view jsGzipBytes"].status, "ok")
+  assert.deepEqual(status["/share/view inlineFlightBytes"], {
+    scope: "/share/view",
+    metric: "inlineFlightBytes",
+    limit: null,
+    actual: 4000,
+    status: "uncalibrated",
+  })
+  assert.equal(status["/status jsGzipBytes"].status, "over")
+  assert.equal(status["/status jsGzipBytes"].actual, 800)
+  // A budgeted route the export no longer has is a breach, so the budget
+  // cannot go stale quietly.
+  assert.deepEqual(status["/gone null"], {
+    scope: "/gone",
+    metric: null,
+    limit: null,
+    actual: null,
+    status: "missing",
+  })
+  assert.equal(status["precache entries"].status, "over")
+  assert.equal(status["precache totalBytes"].status, "uncalibrated")
+  // Routes the budgets do not name are measured, not judged.
+  assert.equal(
+    result.rows.some((row) => row.scope === "/settings"),
+    false
+  )
+  assert.equal(result.breaches, 3)
+  assert.equal(result.uncalibrated, 2)
+  assert.equal(result.mode, "warn")
+})
+
+test("checkBudgets checks nothing on another kind of build", () => {
+  for (const build of [{ ...WEB_BUILD, variant: "mobile" }, { ...WEB_BUILD, e2e: true }, null]) {
+    const result = checkBudgets({ ...MEASURED, build }, parseBudgets(BUDGETS))
+    assert.equal(result.skipped, "build-mismatch")
+    assert.deepEqual(result.rows, [])
+    assert.equal(result.breaches, 0)
+  }
+})
+
+test("checkBudgets reports a budgeted precache the export does not have", () => {
+  const result = checkBudgets(
+    { ...MEASURED, precache: { present: false } },
+    parseBudgets({ ...BUDGETS, routes: {} })
+  )
+  assert.deepEqual(
+    result.rows.map((row) => [row.scope, row.status]),
+    [["precache", "missing"]]
+  )
+  assert.equal(result.breaches, 1)
+})
+
+test("parseBudgets refuses what would silently disable a budget", () => {
+  const bad = [
+    [{ ...BUDGETS, mode: "strict" }, /mode/],
+    [{ ...BUDGETS, build: { variant: "web" } }, /build/],
+    [{ ...BUDGETS, routes: { "/x": { jsGzip: 1 } } }, /unknown metric "jsGzip"/],
+    [{ ...BUDGETS, routes: { "/x": { jsGzipBytes: -1 } } }, /non-negative integer or null/],
+    [{ ...BUDGETS, routes: { "/x": { jsGzipBytes: 1.5 } } }, /non-negative integer or null/],
+    [{ ...BUDGETS, routes: { x: {} } }, /must start with/],
+    [{ ...BUDGETS, precache: { bytes: 1 } }, /unknown metric "bytes"/],
+  ]
+  for (const [raw, message] of bad) assert.throws(() => parseBudgets(raw), message)
+})
+
+test("parseCliArgs keeps the positional root and output and takes --budgets anywhere", () => {
+  assert.deepEqual(parseCliArgs([]), {
+    root: "out",
+    outFile: "bundle-size.json",
+    budgets: DEFAULT_BUDGETS_FILE,
+  })
+  assert.deepEqual(parseCliArgs(["--budgets", "b.json", "dist", "m.json"]), {
+    root: "dist",
+    outFile: "m.json",
+    budgets: "b.json",
+  })
+})
+
+test("the committed budgets cover the build CI measures and every public route", () => {
+  const budgets = parseBudgets(JSON.parse(readFileSync(DEFAULT_BUDGETS_FILE, "utf8")))
+  // CI measures `pnpm build` (.github/workflows/test.yml), the web build.
+  assert.deepEqual(budgets.build, { variant: "web", e2e: false })
+  assert.ok(budgets.mode === "warn" || budgets.mode === "enforce")
+  const repo = join(DEFAULT_BUDGETS_FILE, "..", "..", "..", "..")
+  const publicRoot = join(repo, "app", "(public)")
+  const pages = []
+  const visit = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isDirectory()) visit(join(dir, entry.name))
+      else if (entry.name === "page.tsx") pages.push(dir)
+    }
+  }
+  visit(publicRoot)
+  assert.ok(pages.length >= 4)
+  for (const dir of pages) {
+    const route = `/${relative(publicRoot, dir).split("\\").join("/")}`
+    assert.ok(budgets.routes[route], `public route ${route} has no budget`)
+  }
 })

@@ -14,6 +14,7 @@ import assert from "node:assert/strict"
 import {
   COMMENT_MARKER,
   oneLine,
+  renderBudgets,
   renderBundle,
   renderCoverage,
   renderJest,
@@ -191,6 +192,77 @@ test("renderBundle explains a baseline from a different build instead of diffing
   assert.match(md, /different build/)
   assert.doesNotMatch(md, /\| Metric \|/)
   assert.match(md, /Build: web · unknown commit/)
+})
+
+const BUILD = { variant: "web", e2e: false }
+
+test("renderBudgets lists each breach with how far over it is, in warn mode", () => {
+  const md = renderBudgets({
+    mode: "warn",
+    build: BUILD,
+    rows: [
+      { scope: "/status", metric: "jsGzipBytes", limit: 1024, actual: 3072, status: "over" },
+      { scope: "/gone", metric: null, limit: null, actual: null, status: "missing" },
+      { scope: "precache", metric: "entries", limit: 3, actual: 5, status: "over" },
+      { scope: "/", metric: "jsGzipBytes", limit: 9999, actual: 1, status: "ok" },
+      { scope: "/", metric: "inlineFlightBytes", limit: null, actual: 7, status: "uncalibrated" },
+    ],
+    breaches: 3,
+    uncalibrated: 1,
+  }).join("\n")
+  assert.match(md, /#### Budgets/)
+  assert.match(md, /Mode: \*\*warn\*\*.*does not fail/)
+  assert.match(
+    md,
+    /\| \/status \| first-load JS \(gzip\) \| 1\.0 KB \| 3\.0 KB \| \*\*over by 2\.0 KB\*\* \|/
+  )
+  assert.match(md, /\| \/gone \| — \| — \| — \| \*\*not in this export\*\* \|/)
+  // Entries are a count, not bytes.
+  assert.match(md, /\| precache \| entries \| 3 \| 5 \| \*\*over by 2\*\* \|/)
+  assert.doesNotMatch(md, /\| \/ \|/)
+  assert.match(md, /1 budget\(s\) have no limit yet/)
+})
+
+test("renderBudgets says the calibrated budgets hold, and names enforce mode", () => {
+  const md = renderBudgets({
+    mode: "enforce",
+    build: BUILD,
+    rows: [{ scope: "/", metric: "jsGzipBytes", limit: 10, actual: 5, status: "ok" }],
+    breaches: 0,
+    uncalibrated: 0,
+  }).join("\n")
+  assert.match(md, /Mode: \*\*enforce\*\*.*fails the Measure bundle size step/)
+  assert.match(md, /All 1 calibrated budget\(s\) hold\./)
+  assert.doesNotMatch(md, /no limit yet/)
+})
+
+test("renderBudgets explains a build the budgets do not describe, and is empty without a check", () => {
+  const md = renderBudgets({
+    mode: "warn",
+    build: BUILD,
+    skipped: "build-mismatch",
+    rows: [],
+    breaches: 0,
+    uncalibrated: 0,
+  }).join("\n")
+  assert.match(md, /calibrated for the web build; this is another build/)
+  assert.deepEqual(renderBudgets(undefined), [])
+})
+
+test("renderBundle carries the budget section with or without a baseline", () => {
+  const budget = {
+    mode: "warn",
+    build: BUILD,
+    rows: [{ scope: "/", metric: "jsGzipBytes", limit: null, actual: 5, status: "uncalibrated" }],
+    breaches: 0,
+    uncalibrated: 1,
+  }
+  const md = renderBundle({
+    hasBase: false,
+    current: { totalBytes: 10, jsBytes: 5, fileCount: 2, budget },
+  }).join("\n")
+  assert.match(md, /#### Budgets/)
+  assert.match(md, /1 budget\(s\) have no limit yet/)
 })
 
 test("renderBundle says so when the build produced nothing", () => {

@@ -222,29 +222,32 @@ app/
 
 ### 4.4 预算与旅程验收（第 35 项）
 
-**静态预算**：新增 `scripts/ci/report/budgets.json`，由 `bundle.mjs` 读取，`render.mjs` 写进报告评论。
+**静态预算**（WP1 已实现）：`scripts/ci/report/budgets.json` 由 `bundle.mjs` 读取，判定结果写进 `bundle-size.json` 的 `budget` 字段，`render.mjs` 把它写进报告评论的「Budgets」小节。
 
 ```json
 {
   "mode": "warn",
+  "build": { "variant": "web", "e2e": false },
   "routes": {
-    "/share/view": { "initialJsGzip": 0, "initialCssGzip": 0, "inlineFlightBytes": 0 },
-    "/status": { "initialJsGzip": 0, "initialCssGzip": 0, "inlineFlightBytes": 0 },
-    "/": { "initialJsGzip": 0, "initialCssGzip": 0, "inlineFlightBytes": 0 }
+    "/share/view": { "jsGzipBytes": null, "cssGzipBytes": null, "inlineFlightBytes": null },
+    "/": { "jsGzipBytes": null, "cssGzipBytes": null, "inlineFlightBytes": null }
   },
-  "precache": { "maxEntries": 0, "maxBytes": 0 }
+  "precache": { "entries": null, "totalBytes": null }
 }
 ```
 
-- **数值来源**：表中的 0 是占位，WP0 用当前构建的测量值加 10% 余量填入，公开路由在 WP3 之后重填。预算只放代表路由（公开组全部，应用组取 `/`、`/settings`、`/workflows`），避免每加一条路由都要改预算。
-- **字段定义**：
-  - `initialJsGzip` 和 `initialCssGzip` 沿用 `initialAssets` 的定义：页面 HTML 直接引用的脚本（不含 `noModule`）和样式，逐文件 gzip 默认级别。
-  - `inlineFlightBytes` 是新增字段：HTML 中 `self.__next_f.push([1, "…"])` 字符串解码后的总字节数。
-  - `precache` 读 `verifyExportPrecache`。
+- **覆盖范围**：公开组全部四条路由，应用组取 `/`、`/settings`、`/workflows`，避免每加一条路由都要改预算。测试要求 `app/(public)` 下的每个页面都有预算行。
+- **数值来源**：`null` 表示尚未校准，照常测量、写进报告，但永不判定超标；WP0 用当前构建的测量值加 10% 余量填入。不用 0 占位，因为 0 会让每条路由都报超标。
+- **字段定义**（与测量结果的键同名）：
+  - `jsGzipBytes` 和 `cssGzipBytes` 沿用 `initialAssets` 的定义：页面 HTML 直接引用的脚本（不含 `noModule`）和样式，逐文件 gzip 默认级别。
+  - `inlineFlightBytes` 是新增字段：HTML 中 `self.__next_f.push` 的数据块按 UTF-8、二进制块按 base64 解码后的总字节数；引导项和表单状态项不计。
+  - `precache` 读 `verifyExportPrecache` 的 `entries` 和 `totalBytes`。
 - **判定**：
-  - 超出预算时，`mode: "warn"` 在报告里标红，`mode: "enforce"` 让 `Measure bundle size` 步骤失败（转换时机见 Q3）；
-  - 变体不同的构建按 `sameBuildKind` 跳过比较；
-  - 预算文件缺少的路由只报告，不判定。
+  - 超出预算时，`mode: "warn"` 在报告里列出超出多少，`mode: "enforce"` 让 `Measure bundle size` 步骤失败（转换时机见 Q3）；
+  - 预算所列的路由或预缓存在导出里不存在时也算超标，避免预算悄悄过期；
+  - 构建变体与 `build` 不同（Capacitor 导出、E2E 导出）时整个跳过；
+  - 预算文件没列的路由只测量，不判定；
+  - 未知指标名直接报错，拼写错误不会让预算悄悄失效。
 
 **旅程计时**：新增 `tests/e2e/performance/journeys.perf.spec.ts`，作为单独的 Playwright 项目 `perf`，只在 Chromium 下跑静态导出（`PLAYWRIGHT_STATIC=1`）。每条旅程跑 3 次取中位数，产物写入 `perf-journeys.json` 并上传。
 
@@ -439,7 +442,9 @@ Then  输入框可交互的时间和设置首屏时间都不比阶段 0 基线�
 - [ ] 在 CI `build` 作业产物上完成 WP0 基线并写回审计账本 — 负责：前端性能 · 截止：2026-12-10
 - [x] Q1–Q4 已决定（2026-12-03）
 - [ ] 评审 Q5（新 ADR 或修订 ADR-0068）并记录结论 — 负责：前端运行时 · 截止：2026-12-12
-- [ ] WP1 预算以提示模式接入 CI — 负责：CI 与发布 · 截止：2026-12-17
+- [x] WP1 预算机制以提示模式接入 CI（2026-12-03，见 §12）
+- [ ] WP0 之后用实测值加 10% 填入 `budgets.json` 的上限 — 负责：前端性能 · 截止：WP0 后一周
+- [ ] 校准后提示模式运行两周，没有误报就把 `mode` 改为 `enforce`（Q3） — 负责：CI 与发布 · 截止：校准后两周
 - [x] WP2 分类器与闭包门禁（2026-12-03，见 §12）
 - [x] WP3 路由组拆分（2026-12-03，见 §12）；ADR-0265 随 Q5 的结论再写，ADR-0037 已补充 — 负责：前端运行时 · 截止：2026-12-24
 - [x] WP4 自托管分享导入入口 `/share/import`（2026-12-03）
@@ -457,6 +462,7 @@ WP2、WP3、WP4 已落地。以下是与 §4 的出入，以及实施时测得�
 - **删除的死代码**：`AccountGate` 的 `guestView` 和「不解锁，直接阅读」、`ShareGuestShell`、`isShareViewerRoute`（以及云登录、引导两道门禁对它的豁免）、`LightweightRouteShell` 的 `publicDocumentShell`，以及文案键 `account.gate.shareGuestHint` 和 `account.gate.shareGuestAction`。
 - **模块分类**：布局组 `(app)`、`(public)` 对分类器透明，功能组（如 `(mobile-onboard)`）保留组名。新增的几个框架文件（`app/(app)/{app-frame,layout}`、`app/(public)/{public-frame,layout}`、根 `not-found`）在 `module-ownership.json` 里归 `shell`，不增加 `subsystems` 行数。
 - **WP8 的新候选**：10 MB 的 `ide-manifest-validator.generated.cjs` 仍在应用组的静态闭包里，一条链经插件存储，一条经 A2UI 右键菜单到 `hooks-system`。
+- **WP1**：`bundle.mjs` 新增 `inlineFlightBytes`、`parseBudgets`、`checkBudgets`，CLI 支持 `--budgets`；`render.mjs` 新增「Budgets」小节。上限全部为 `null`（尚未校准）：类型注释、报告文案（「have no limit yet」）和测试三处都标明它只报告、不判定（规则 7）。
 - **尚未验证**：生产构建与导出文件名（`status.html`、`share/view.html`）、静态导出 E2E、状态站构建、原生壳 404 的实机表现。本地磁盘不足，WP0 和这些项都等 CI 产物。
 
 ## 来源
