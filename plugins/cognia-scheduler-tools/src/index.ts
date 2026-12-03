@@ -40,6 +40,7 @@ import {
 import manifestJson from "../plugin.json"
 
 import { createScheduleDigestBot } from "./bot"
+import { resolveRunAt } from "./run-at"
 
 export const PLUGIN_ID = "cognia-scheduler-tools"
 
@@ -68,7 +69,10 @@ const AGENT_UNRUNNABLE_TYPES: ReadonlySet<ScheduledTaskType> = new Set(["script"
 export interface SchedulerToolDeps {
   getPolicy: () => Promise<SchedulerPermissionPolicy>
   listTasks: () => Promise<ScheduledTask[]>
+  getTask: (taskId: string) => Promise<ScheduledTask | null>
   createTask: (input: CreateScheduledTaskInput) => Promise<ScheduledTask | null>
+  /** The id a create asks for, so a failed create can be checked for a saved row. */
+  newTaskId: () => string
   deleteTask: (taskId: string) => Promise<boolean>
   runTaskNow: (
     taskId: string,
@@ -91,7 +95,9 @@ function defaultDeps(ctx: PluginContext): SchedulerToolDeps {
   return {
     getPolicy: ctx.userScheduler.getPolicy,
     listTasks: ctx.userScheduler.listTasks,
+    getTask: ctx.userScheduler.getTask,
     createTask: ctx.userScheduler.createTask,
+    newTaskId: () => globalThis.crypto.randomUUID(),
     deleteTask: ctx.userScheduler.deleteTask,
     runTaskNow: ctx.userScheduler.runTaskNow,
   }
@@ -149,7 +155,8 @@ export interface TaskIdArgs {
 }
 
 export type SchedulerToolResult =
-  { ok: true; action: string; [k: string]: unknown } | { ok: false; error: string; reason?: string }
+  | { ok: true; action: string; [k: string]: unknown }
+  | { ok: false; error: string; reason?: string; taskId?: string }
 
 const AGENT_TOOLS_DISABLED =
   'Agents are not allowed to manage the user\'s schedule. Ask the user to turn on "Allow agents to manage scheduled tasks" in the scheduler settings, or to make this change themselves from the scheduler panel.'
@@ -226,14 +233,12 @@ export function parseTrigger(
       if (!nonEmpty(input.runAt)) {
         return { ok: false, error: "trigger.runAt (ISO date-time) is required for a once trigger" }
       }
-      const runAt = new Date(input.runAt)
-      if (Number.isNaN(runAt.getTime())) {
-        return { ok: false, error: `trigger.runAt is not a valid ISO date-time: ${input.runAt}` }
-      }
-      if (runAt.getTime() <= now) {
+      const resolved = resolveRunAt(input.runAt, trigger.timezone)
+      if (!resolved.ok) return resolved
+      if (resolved.runAt.getTime() <= now) {
         return { ok: false, error: `trigger.runAt is in the past: ${input.runAt}` }
       }
-      trigger.runAt = runAt
+      trigger.runAt = resolved.runAt
       return { ok: true, trigger }
     }
     case "event":
@@ -296,7 +301,11 @@ export async function runSchedulerToolAction(
         return { ok: false, error: "payload must be an object" }
       }
 
+      const taskId = deps.newTaskId()
       const input: CreateScheduledTaskInput = {
+        // Named up front: whether a failed create left its row behind decides
+        // whether the agent may try again, and only the id can tell.
+        id: taskId,
         name,
         description: args.description?.trim() || undefined,
         type: taskType,
@@ -311,19 +320,25 @@ export async function runSchedulerToolAction(
           ...(caller.sessionId ? { sessionId: caller.sessionId } : {}),
         },
       }
+      let outcome: { created: ScheduledTask | null } | { thrown: unknown }
       try {
-        const created = await deps.createTask(input)
-        if (!created) return { ok: false, error: "the scheduler did not save the task" }
-        return { ok: true, action: "create", taskId: created.id, name: created.name }
+        outcome = { created: await deps.createTask(input) }
       } catch (error) {
-        // The policy refusal, verbatim: it names the setting to change or the
-        // panel to use instead, which is what the user needs to hear.
+        outcome = { thrown: error }
+      }
+      if ("created" in outcome && outcome.created) {
         return {
-          ok: false,
-          reason: "policy",
-          error: error instanceof Error ? error.message : String(error),
+          ok: true,
+          action: "create",
+          taskId: outcome.created.id,
+          name: outcome.created.name,
         }
       }
+      return describeFailedCreate(
+        deps,
+        taskId,
+        "thrown" in outcome ? { error: outcome.thrown } : undefined
+      )
     }
 
     default:
@@ -331,6 +346,64 @@ export async function runSchedulerToolAction(
         ok: false,
         error: `unknown action: ${String((args as { action?: unknown }).action)}`,
       }
+  }
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/**
+ * What a create that did not return a task means. The Host undoes a create it
+ * could not schedule, so usually nothing was saved; when its undo failed too,
+ * the row stands and runs after the next start. Only a lookup by the id the
+ * create asked for tells the two apart, and the answer decides whether the
+ * agent may try again: a retry of a saved task schedules the work twice.
+ *
+ * - saved: reported as created, `scheduled: false`, with the Host's reason;
+ * - nothing saved, and `ctx.userScheduler.createTask` threw: the policy
+ *   refused it (that API throws only for a refusal), relayed verbatim because
+ *   it names the setting to change or the panel to use instead;
+ * - nothing saved, and it returned null: the scheduler failed;
+ * - the lookup failed: unknown, and the agent is told to list before retrying.
+ */
+async function describeFailedCreate(
+  deps: SchedulerToolDeps,
+  taskId: string,
+  thrown: { error: unknown } | undefined
+): Promise<SchedulerToolResult> {
+  // The store behind a null keeps its reason to itself; a throw carries one.
+  const because = thrown ? ` (${messageOf(thrown.error)})` : ""
+  let saved: ScheduledTask | null
+  try {
+    saved = await deps.getTask(taskId)
+  } catch (lookupError) {
+    return {
+      ok: false,
+      reason: "unknown",
+      taskId,
+      error:
+        `Creating the task failed${because}, and checking whether task ${taskId} was saved ` +
+        `failed too (${messageOf(lookupError)}). List the tasks before creating it again.`,
+    }
+  }
+  if (saved) {
+    return {
+      ok: true,
+      action: "create",
+      taskId: saved.id,
+      name: saved.name,
+      scheduled: false,
+      warning:
+        `The task was saved but could not be scheduled yet${because}. The scheduler arms it ` +
+        "the next time it starts. Do not create it again.",
+    }
+  }
+  if (thrown) return { ok: false, reason: "policy", error: messageOf(thrown.error) }
+  return {
+    ok: false,
+    reason: "failed",
+    error: "The scheduler did not create the task, and nothing was saved. It is safe to try again.",
   }
 }
 
@@ -434,12 +507,16 @@ export function createSchedulerTools(deps: SchedulerToolDeps) {
             trigger: {
               type: "object",
               description:
-                "Required for create. cron needs cronExpression; interval needs intervalMinutes (>= 1); once needs runAt (future ISO date-time); event needs eventType.",
+                "Required for create. cron needs cronExpression; interval needs intervalMinutes (>= 1); once needs runAt (a future ISO date-time with a UTC offset, or a local date-time read in timezone); event needs eventType.",
               properties: {
                 type: { type: "string", enum: ["cron", "interval", "once", "event"] },
                 cronExpression: { type: "string" },
                 intervalMinutes: { type: "number", minimum: 1 },
-                runAt: { type: "string", description: "ISO date-time (once)" },
+                runAt: {
+                  type: "string",
+                  description:
+                    "Once: ISO date-time with a UTC offset (2026-12-03T09:00:00+08:00), or without one together with timezone (2026-12-03T09:00:00 + Asia/Shanghai).",
+                },
                 eventType: { type: "string" },
                 timezone: { type: "string", description: "IANA time zone, e.g. Asia/Shanghai" },
               },

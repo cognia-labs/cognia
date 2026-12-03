@@ -41,17 +41,21 @@ function makeDeps(policyOverrides: Partial<SchedulerPermissionPolicy> = {}) {
   const deleteTask = jest.fn(async () => true)
   const runTaskNow = jest.fn(async () => ({ id: "exec_1", status: "running" }))
   const listTasks = jest.fn(async () => tasks)
+  const getTask = jest.fn(async (id: string) => tasks.find((t) => t.id === id) ?? null)
   const getPolicy = jest.fn(async () => policy)
   const deps = {
     getPolicy,
     listTasks,
+    getTask,
     createTask,
+    newTaskId: () => "requested-id",
     deleteTask,
     runTaskNow,
   } as unknown as SchedulerToolDeps
   return {
     deps,
     createTask,
+    getTask,
     deleteTask,
     runTaskNow,
     listTasks,
@@ -170,6 +174,73 @@ describe("manage_scheduled_task", () => {
     expect(h.createTask).toHaveBeenCalledTimes(1)
   })
 
+  describe("a create that does not return a task", () => {
+    const args = {
+      action: "create" as const,
+      name: "follow up",
+      taskType: "chat" as const,
+      trigger: { type: "cron" as const, cronExpression: "0 9 * * *" },
+    }
+
+    it("asks for its id, so it can tell whether the row was saved", async () => {
+      const h = makeDeps()
+      await runSchedulerToolAction(args, h.deps)
+      expect(h.createTask).toHaveBeenCalledWith(expect.objectContaining({ id: "requested-id" }))
+    })
+
+    it("reports a saved but unscheduled task as created, so the agent does not add it twice", async () => {
+      const h = makeDeps()
+      h.createTask.mockImplementationOnce(async () => {
+        h.setTasks([task({ id: "requested-id", name: "follow up" })])
+        return null as never
+      })
+      const r = await runSchedulerToolAction(args, h.deps)
+      expect(r).toMatchObject({
+        ok: true,
+        action: "create",
+        taskId: "requested-id",
+        scheduled: false,
+        warning: expect.stringMatching(/Do not create it again/),
+      })
+    })
+
+    it("carries the Host's reason when it threw after saving", async () => {
+      const h = makeDeps()
+      h.createTask.mockImplementationOnce(async () => {
+        h.setTasks([task({ id: "requested-id" })])
+        throw new Error("native IPC unavailable")
+      })
+      const r = await runSchedulerToolAction(args, h.deps)
+      expect(r).toMatchObject({
+        ok: true,
+        scheduled: false,
+        warning: expect.stringContaining("native IPC unavailable"),
+      })
+    })
+
+    it("says nothing was saved when the scheduler failed, and that a retry is safe", async () => {
+      const h = makeDeps()
+      h.createTask.mockResolvedValueOnce(null as never)
+      await expect(runSchedulerToolAction(args, h.deps)).resolves.toMatchObject({
+        ok: false,
+        reason: "failed",
+        error: expect.stringMatching(/nothing was saved/),
+      })
+    })
+
+    it("says it cannot tell when the lookup fails too, and asks for a list first", async () => {
+      const h = makeDeps()
+      h.createTask.mockResolvedValueOnce(null as never)
+      h.getTask.mockRejectedValueOnce(new Error("host unreachable"))
+      await expect(runSchedulerToolAction(args, h.deps)).resolves.toMatchObject({
+        ok: false,
+        reason: "unknown",
+        taskId: "requested-id",
+        error: expect.stringMatching(/List the tasks before creating it again/),
+      })
+    })
+  })
+
   it("never lets an agent create a script task", async () => {
     const h = makeDeps({ scriptTasksEnabled: true })
     expect(AGENT_CREATABLE_TYPES).not.toContain("script")
@@ -254,6 +325,21 @@ describe("parseTrigger", () => {
       ok: true,
       trigger: { type: "once", runAt: new Date("2026-09-26T08:00:00Z") },
     })
+    // A local time is read in the trigger's zone, never in the Host's.
+    expect(
+      parseTrigger({ type: "once", runAt: "2026-09-26T09:00:00", timezone: "Asia/Shanghai" }, NOW)
+    ).toEqual({
+      ok: true,
+      trigger: {
+        type: "once",
+        runAt: new Date("2026-09-26T01:00:00Z"),
+        timezone: "Asia/Shanghai",
+      },
+    })
+    expect(parseTrigger({ type: "once", runAt: "2026-09-26T09:00:00" }, NOW)).toMatchObject({
+      ok: false,
+      error: expect.stringMatching(/no UTC offset/),
+    })
     expect(parseTrigger({ type: "event", eventType: "goal.completed" })).toEqual({
       ok: true,
       trigger: { type: "event", eventType: "goal.completed" },
@@ -316,6 +402,7 @@ describe("scheduler-tools activation", () => {
         userScheduler: {
           getPolicy: jest.fn(async () => DEFAULT_PERMISSION_POLICY),
           listTasks: jest.fn(async () => []),
+          getTask: jest.fn(async () => null),
           createTask: jest.fn(),
           deleteTask: jest.fn(),
           runTaskNow: jest.fn(),

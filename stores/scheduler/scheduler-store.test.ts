@@ -583,6 +583,29 @@ describe("useSchedulerStore", () => {
       expect(result.current.isLoading).toBe(false)
     })
 
+    it("reloads the schedule after a failed create, which can still have saved its row", async () => {
+      const saved = sampleTask({ id: "saved-not-armed", name: "Saved" })
+      mockScheduler.createTask.mockRejectedValueOnce(
+        Object.assign(new Error("Task was saved as saved-not-armed but could not be scheduled"), {
+          code: "TASK_SAVED_NOT_SCHEDULED",
+        })
+      )
+      mockedDb.getAllTasks.mockResolvedValueOnce([saved])
+      const { result } = renderHook(() => useSchedulerStore())
+      await act(async () => {
+        await result.current.createTask({
+          name: "Saved",
+          type: "workflow",
+          trigger: { type: "cron", cronExpression: "0 9 * * *" },
+          payload: {},
+        })
+      })
+      expect(result.current.tasks.map((task) => task.id)).toEqual(["saved-not-armed"])
+      expect(result.current.error).toBe(
+        "Task was saved as saved-not-armed but could not be scheduled"
+      )
+    })
+
     it("falls back to a generic error when scheduler.createTask rejects with a non-Error", async () => {
       mockScheduler.createTask.mockRejectedValueOnce("weird")
       const { result } = renderHook(() => useSchedulerStore())

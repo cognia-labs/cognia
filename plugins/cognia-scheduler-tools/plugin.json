@@ -2,7 +2,7 @@
   "id": "cognia-scheduler-tools",
   "name": "Scheduler Tools",
   "nameKey": "manifest.name",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "icon": "assets/icon.png",
   "description": "Lets an in-chat agent list and create scheduled tasks, and — with your approval each time — delete or run one. Every action follows the scheduler's \"Allow agents to manage scheduled tasks\" switch and permission policy. Also ships a Schedule digest Bot.",
   "descriptionKey": "manifest.description",

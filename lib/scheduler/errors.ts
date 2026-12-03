@@ -24,6 +24,8 @@ export type SchedulerErrorCode =
   | "NEEDS_APPROVAL"
   | "RETIRED_MAINTENANCE_TASK"
   | "MAINTENANCE_IDENTITY_COLLISION"
+  | "SCHEDULE_FAILED"
+  | "TASK_SAVED_NOT_SCHEDULED"
   | "UNKNOWN"
 
 export class SchedulerError extends Error {
@@ -139,6 +141,36 @@ export class SchedulerError extends Error {
       ...(Array.isArray(output?.needsApproval) ? { needsApproval: output.needsApproval } : {}),
       ...(output?.workspaceTrust ? { workspaceTrust: output.workspaceTrust } : {}),
     })
+  }
+
+  /**
+   * A create whose task could not be armed, undone: nothing was saved, so a
+   * retry creates the task once.
+   */
+  static scheduleFailed(taskName: string, error: unknown): SchedulerError {
+    const cause = error instanceof Error ? error : new Error(String(error))
+    return new SchedulerError(
+      "SCHEDULE_FAILED",
+      `Task "${taskName}" was not created: it could not be scheduled (${cause.message}). Nothing was saved.`,
+      { taskName },
+      cause
+    )
+  }
+
+  /**
+   * A create whose task could not be armed AND could not be undone. The row
+   * exists and is active, so the next scheduler start arms it; a caller that
+   * retried would schedule the work twice.
+   */
+  static taskSavedNotScheduled(taskId: string, taskName: string, error: unknown): SchedulerError {
+    const cause = error instanceof Error ? error : new Error(String(error))
+    return new SchedulerError(
+      "TASK_SAVED_NOT_SCHEDULED",
+      `Task "${taskName}" was saved as ${taskId} but could not be scheduled (${cause.message}). ` +
+        "It is armed the next time the scheduler starts. Do not create it again.",
+      { taskId, taskName },
+      cause
+    )
   }
 
   static initFailed(reason: string, cause?: Error): SchedulerError {

@@ -310,8 +310,12 @@ export const useSchedulerStore = create<SchedulerStore>()(
           return task
         } catch (error) {
           const errorMessage = error instanceof Error ? error.message : "Failed to create task"
-          set({ error: errorMessage })
           log.error("SchedulerStore: Create task failed", error as Error)
+          // A failed create can still have left its row: the scheduler says so
+          // (`TASK_SAVED_NOT_SCHEDULED`) when it could not undo it. Show the
+          // schedule as it is, so nobody adds the same task again.
+          await get().refreshAll()
+          set({ error: errorMessage })
           return null
         } finally {
           set({ isLoading: false })

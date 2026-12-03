@@ -78,7 +78,11 @@ export const triggerSchema = z
     }),
     z.object({
       type: z.literal("once"),
-      runAt: z.string().describe("ISO-8601 instant to run at, once."),
+      runAt: z
+        .string()
+        .describe(
+          "ISO-8601 instant to run at, once, with its UTC offset: '2026-12-03T09:00:00+08:00' or '…Z'."
+        ),
     }),
     z.object({
       type: z.literal("event"),
@@ -104,6 +108,14 @@ export function toTaskTrigger(input: z.infer<typeof triggerSchema>): TaskTrigger
     case "interval":
       return { type: "interval", intervalMs: input.intervalMs }
     case "once": {
+      // Without an offset `new Date` reads the wall time in the Host's zone,
+      // which on a headless Host in UTC is not the user's: "09:00" ran hours
+      // late. Only the offset says which instant was meant.
+      if (!/(?:Z|[+-]\d{2}:?\d{2})$/i.test(input.runAt.trim())) {
+        throw new Error(
+          `runAt needs a UTC offset (e.g. 2026-12-03T09:00:00+08:00) to be an ISO-8601 instant: ${input.runAt}`
+        )
+      }
       const runAt = new Date(input.runAt)
       if (Number.isNaN(runAt.getTime())) {
         throw new Error(`runAt is not a valid ISO-8601 instant: ${input.runAt}`)

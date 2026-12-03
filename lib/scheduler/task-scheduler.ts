@@ -2241,16 +2241,34 @@ class TaskSchedulerImpl {
     // Calculate next run time
     task.nextRunAt = this.calculateNextRunTime(task, { fromDate: now })
 
-    // Save to database
+    // Save, then arm. A create that reports failure must leave no runnable row
+    // behind: its caller retries with a new id, and the next start would arm
+    // both. So an arm failure undoes the write, and the create hook announces
+    // the task only once it stands.
     await schedulerDb.createTask(task)
-    void getPluginEventHooks().dispatchScheduledTaskCreate(scheduledTaskHookSummary(task))
     log.info(`Created task: ${task.name} (${task.id})`)
 
-    // Schedule if active
     if (task.status === "active") {
-      await this.scheduleTask(task)
+      try {
+        await this.scheduleTask(task)
+      } catch (armError) {
+        try {
+          await this.removeTask(task.id, { announce: false })
+        } catch (undoError) {
+          log.error(`Could not undo the create of ${task.name} (${task.id})`, undoError)
+          // It stays saved and active, so the next start arms it. Say so: a
+          // caller told "failed" would create it a second time.
+          void getPluginEventHooks().dispatchScheduledTaskCreate(scheduledTaskHookSummary(task))
+          throw SchedulerError.taskSavedNotScheduled(task.id, task.name, armError)
+        }
+        log.warn(`Undid the create of ${task.name} (${task.id}): it could not be scheduled`, {
+          error: String(armError),
+        })
+        throw SchedulerError.scheduleFailed(task.name, armError)
+      }
     }
 
+    void getPluginEventHooks().dispatchScheduledTaskCreate(scheduledTaskHookSummary(task))
     return task
   }
 
@@ -2416,6 +2434,15 @@ class TaskSchedulerImpl {
    * Delete a task
    */
   async deleteTask(taskId: string): Promise<boolean> {
+    return this.removeTask(taskId, { announce: true })
+  }
+
+  /**
+   * Disarm a task, stop its runs and drop its row. `announce: false` is the
+   * create undo: the create hook never announced that task, so neither does
+   * its removal.
+   */
+  private async removeTask(taskId: string, options: { announce: boolean }): Promise<boolean> {
     this.invalidateTaskLifecycle(taskId)
     this.unscheduleTask(taskId)
     this.clearTaskRetries(taskId)
@@ -2427,7 +2454,7 @@ class TaskSchedulerImpl {
     const existing = await schedulerDb.getTask(taskId)
     const deleted = await schedulerDb.deleteTask(taskId)
     if (deleted) {
-      void getPluginEventHooks().dispatchScheduledTaskDelete(taskId)
+      if (options.announce) void getPluginEventHooks().dispatchScheduledTaskDelete(taskId)
       log.info(`Deleted task: ${taskId}`)
       if (existing?.promotion) {
         // Best effort: an orphaned OS timer would keep waking the app for a

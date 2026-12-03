@@ -76,6 +76,16 @@ describe("toTaskTrigger", () => {
     expect(() => toTaskTrigger({ type: "once", runAt: "next tuesday" })).toThrow(/ISO-8601/)
   })
 
+  it("refuses a wall time without an offset instead of reading it in the Host's zone", () => {
+    expect(() => toTaskTrigger({ type: "once", runAt: "2026-12-03T09:00:00" })).toThrow(
+      /UTC offset/
+    )
+    expect(toTaskTrigger({ type: "once", runAt: "2026-12-03T09:00:00+08:00" })).toEqual({
+      type: "once",
+      runAt: new Date("2026-12-03T01:00:00Z"),
+    })
+  })
+
   it("converts an event trigger", () => {
     expect(toTaskTrigger({ type: "event", eventType: "chat:completed" })).toEqual({
       type: "event",

@@ -551,6 +551,56 @@ it("does not report a failed native arm as scheduled", async () => {
   expect(scheduler.getStatus().scheduledCount).toBe(0)
 })
 
+describe("a create whose task cannot be armed", () => {
+  const input = () => ({
+    name: "failed arm",
+    type: "test" as const,
+    trigger: { type: "once" as const, runAt: new Date(Date.now() + 60000) },
+  })
+  async function restart() {
+    const { RustDaemonTimingDriver } = await import("./timing/rust-daemon-driver")
+    scheduler.stop()
+    scheduler = createTaskScheduler(new RustDaemonTimingDriver())
+    await scheduler.initialize()
+  }
+
+  it("is undone, so a retry creates and a restart arms exactly one task", async () => {
+    await restart()
+    registerTaskExecutor("test", async () => ({ success: true }))
+    jest
+      .requireMock("./daemon-bridge")
+      .armTask.mockRejectedValueOnce(new Error("native IPC unavailable"))
+    await expect(scheduler.createTask(input())).rejects.toMatchObject({
+      code: "SCHEDULE_FAILED",
+      message: expect.stringContaining("Nothing was saved"),
+    })
+    expect(await schedulerDb.getAllTasks()).toEqual([])
+
+    const retried = await scheduler.createTask(input())
+    expect((await schedulerDb.getAllTasks()).map((task) => task.id)).toEqual([retried.id])
+    await restart()
+    expect(scheduler.getStatus().scheduledCount).toBe(1)
+  })
+
+  it("says the task was saved when the undo fails too, and a restart arms that one", async () => {
+    await restart()
+    registerTaskExecutor("test", async () => ({ success: true }))
+    jest
+      .requireMock("./daemon-bridge")
+      .armTask.mockRejectedValueOnce(new Error("native IPC unavailable"))
+    jest.spyOn(schedulerDb, "deleteTask").mockRejectedValueOnce(new Error("disk full"))
+    const error = await scheduler.createTask(input()).catch((caught: unknown) => caught)
+    expect(error).toMatchObject({
+      code: "TASK_SAVED_NOT_SCHEDULED",
+      details: { taskId: expect.any(String) },
+    })
+    const { taskId } = (error as { details: { taskId: string } }).details
+    expect((await schedulerDb.getAllTasks()).map((task) => task.id)).toEqual([taskId])
+    await restart()
+    expect(scheduler.getStatus().scheduledCount).toBe(1)
+  })
+})
+
 it("runs the claimed due occurrence even when arming its next native slot fails", async () => {
   const { RustDaemonTimingDriver } = await import("./timing/rust-daemon-driver")
   scheduler.stop()
