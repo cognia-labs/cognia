@@ -116,6 +116,25 @@
       "@cognia/companion-client/*": ["../../packages/companion-client/src/*"],
       "@cognia/transformers-runtime": ["../transformers-runtime/src/index.ts"],
       "@cognia/transformers-runtime/*": ["../../packages/transformers-runtime/src/*"],
+      // Every other root alias, for the same reason: `lib/chat/sdk-message-
+      // adapter.ts` reaches @cognia/hooks-kernel, and a package the root adds
+      // later must not break the declaration build again
+      // (scripts/plugin/generate-author-types.test.mjs checks the parity).
+      "@cognia/status-contract": ["../../node_modules/@cognia/status-contract/src/index.ts"],
+      "@cognia/status-contract/*": ["../../node_modules/@cognia/status-contract/src/*"],
+      "@cognia/content-safety": ["../content-safety/src/index.ts"],
+      "@cognia/hooks-kernel": ["../hooks-kernel/src/index.ts"],
+      "@cognia/hooks-kernel/*": ["../../packages/hooks-kernel/src/*"],
+      "@cognia/agent-openclaude": ["../agent-openclaude/src/index.ts"],
+      "@cognia/agent-openclaude/*": ["../agent-openclaude/src/*"],
+      "@cognia/agent-crush": ["../agent-crush/src/index.ts"],
+      "@cognia/agent-crush/*": ["../agent-crush/src/*"],
+      "@cognia/agent-continue": ["../agent-continue/src/index.ts"],
+      "@cognia/agent-continue/*": ["../agent-continue/src/*"],
+      "@cognia/agent-rovo": ["../agent-rovo/src/index.ts"],
+      "@cognia/agent-rovo/*": ["../agent-rovo/src/*"],
+      "@cognia/agent-codebuff": ["../agent-codebuff/src/index.ts"],
+      "@cognia/agent-codebuff/*": ["../agent-codebuff/src/*"],
       // Mapped for a DIFFERENT reason than the three above, and it must stay:
       // `@cognia/agent` is the only package in this graph whose `exports` map
       // has no source condition, so unmapped it resolves to its prebuilt

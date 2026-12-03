@@ -236,3 +236,31 @@ test("SDK author declarations resolve AgentTeam contracts and policies from cano
     realpathSync(join(root, "node_modules/@cognia/sync-protocol/src/index.ts"))
   )
 })
+
+test("SDK declarations resolve every root @cognia alias to the same source", () => {
+  // The SDK's `paths` replace the root's, so a package the root maps but the
+  // SDK does not is unresolvable in its declaration build the moment a host
+  // file the SDK compiles imports it (as @cognia/hooks-kernel did).
+  const root = fileURLToPath(new URL("../../", import.meta.url))
+  const parse = (file) => {
+    const config = ts.readConfigFile(join(root, file), ts.sys.readFile)
+    assert.equal(config.error, undefined)
+    return ts.parseJsonConfigFileContent(config.config, ts.sys, join(root, file, ".."))
+  }
+  const host = parse("tsconfig.json")
+  const sdk = parse("packages/plugin-sdk/tsconfig.json")
+  const importer = join(root, "lib/chat/sdk-message-adapter.ts")
+  const resolve = (specifier, options) =>
+    ts.resolveModuleName(specifier, importer, options, ts.sys).resolvedModule?.resolvedFileName
+  const unresolved = []
+  for (const alias of Object.keys(host.options.paths ?? {})) {
+    if (!alias.startsWith("@cognia/") || alias.startsWith("@cognia/plugin-sdk")) continue
+    if (alias.endsWith("/*")) {
+      if (!(alias in sdk.options.paths)) unresolved.push(alias)
+      continue
+    }
+    const expected = resolve(alias, host.options)
+    if (expected && resolve(alias, sdk.options) !== expected) unresolved.push(alias)
+  }
+  assert.deepEqual(unresolved, [])
+})
