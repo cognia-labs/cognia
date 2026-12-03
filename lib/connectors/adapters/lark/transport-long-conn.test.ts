@@ -408,11 +408,11 @@ describe("startLarkLongConn", () => {
   })
 
   it("forwards Rust WS connected/reconnecting lifecycle status events (IM04, IM08)", async () => {
-    let statusHandler: ((event: { payload: LarkWsStatusEvent }) => void) | null = null
+    const statusHandlers: Array<(event: { payload: LarkWsStatusEvent }) => void> = []
     installSeam(
       jest.fn().mockImplementation(async (topic: string, handler: unknown) => {
         if (topic.endsWith("/status")) {
-          statusHandler = handler as (event: { payload: LarkWsStatusEvent }) => void
+          statusHandlers.push(handler as (event: { payload: LarkWsStatusEvent }) => void)
         }
         return jest.fn()
       })
@@ -429,9 +429,9 @@ describe("startLarkLongConn", () => {
     const pending = gen.next()
     await new Promise((r) => setTimeout(r, 10))
 
-    statusHandler?.({ payload: { state: "connected", reconnected: false, attempt: 0 } })
-    statusHandler?.({ payload: { state: "reconnecting", attempt: 1, reason: "ws closed" } })
-    statusHandler?.({ payload: { state: "connected", reconnected: true, attempt: 1 } })
+    statusHandlers[0]?.({ payload: { state: "connected", reconnected: false, attempt: 0 } })
+    statusHandlers[0]?.({ payload: { state: "reconnecting", attempt: 1, reason: "ws closed" } })
+    statusHandlers[0]?.({ payload: { state: "connected", reconnected: true, attempt: 1 } })
 
     expect(statuses).toEqual([
       { state: "connected", reconnected: false, attempt: 0 },

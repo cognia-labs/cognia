@@ -6876,11 +6876,12 @@ describe("installRuntime — Direct single-agent background Delegate (F5)", () =
     })
     const adapterRow = (await getDb().adapterInstances.get("adapter_a02"))!
     const convKey = "lark:adapter_a02:oc_img_1"
-    const override: ConversationOverrideRow = {
+    const override = {
       id: "ov_a02",
       conversationKey: convKey,
+      sessionId: "sess_a02",
       mediaModelGrant: {
-        policy: "allow_cloud_binary",
+        policy: "allow_cloud_binary" as const,
         providers: ["ollama"],
         grantedAt: 1,
       },
@@ -6914,7 +6915,7 @@ describe("installRuntime — Direct single-agent background Delegate (F5)", () =
     installRuntime(getBus(), {
       runAndCapture: async (_sid, prompt) => {
         capturedPrompts.push(prompt)
-        return { text: "ok", tools: [], aborted: false }
+        return { text: "ok", messageId: "m-a02" }
       },
     })
 

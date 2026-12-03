@@ -15,6 +15,7 @@ import { privateThreadReplyAnchor } from "@/lib/connectors/adapters/lark/private
 import { buildRunDetailsUrl } from "../entry/deep-links"
 import {
   squadReviewKindForInterrupt,
+  type ExecutionRunInterrupt,
   type RunControlAction,
   type RunPresentationDriver,
   type RunPresentationRef,
@@ -321,7 +322,7 @@ const ACTION_LOOK: Record<RunControlAction, { type: string; icon: LarkIcon }> = 
 
 function requiresAppSquadReview(snapshot: RunProjectionSnapshot): boolean {
   const kind = snapshot.pendingInterrupt?.type
-    ? squadReviewKindForInterrupt(snapshot.pendingInterrupt.type)
+    ? squadReviewKindForInterrupt(snapshot.pendingInterrupt.type as ExecutionRunInterrupt["type"])
     : undefined
   return kind === "budget_extension" || kind === "team_recovery"
 }
@@ -331,7 +332,7 @@ function resolveDetailsUrl(
   webBase?: string | null
 ): string | undefined {
   const safeRunId = safeStableActivityId(snapshot.runId)
-  const runUrl = buildRunDetailsUrl(safeRunId, webBase)
+  const runUrl = buildRunDetailsUrl(safeRunId, webBase) ?? undefined
   return runUrl && snapshot.workflowGraph
     ? (() => {
         const url = new URL(runUrl)
@@ -372,7 +373,7 @@ function cardJson(
   const look = runStatusLook(snapshot.status)
   const detailsUrl = resolveDetailsUrl(snapshot, webBase)
   const reviewKind = snapshot.pendingInterrupt?.type
-    ? squadReviewKindForInterrupt(snapshot.pendingInterrupt.type)
+    ? squadReviewKindForInterrupt(snapshot.pendingInterrupt.type as ExecutionRunInterrupt["type"])
     : undefined
   const needsAppReview = reviewKind === "budget_extension" || reviewKind === "team_recovery"
   const rawActions = snapshot.allowedActions.filter(

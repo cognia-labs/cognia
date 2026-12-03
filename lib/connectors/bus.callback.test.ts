@@ -2590,7 +2590,7 @@ describe("L08, W06, A01: expired HITL fail-closed and display-hashed run-control
         adapterId: "adp_a10",
         conversationKey: convKey,
         conversationRef: { platform: "lark", adapterId: "adp_a10", channelId: "oc_a10" },
-        actorScope: { mode: "conversation-member" },
+        actorScope: { mode: "conversation" },
         request: {
           question: "Pick options",
           options: [{ label: "Alpha", value: "alpha" }],

@@ -949,6 +949,8 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
           return event
         }
       }
+      const normalizeScopeKind = (kind: string | undefined): "private" | "group" | "thread" =>
+        kind === "private" || kind === "thread" ? kind : "group"
       try {
         const db = getDb()
         const storedMessages = await db.messages
@@ -969,7 +971,7 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
             .catch(() => undefined)
           return applyResolvedKey(
             messageConvKey,
-            state?.deliveryTarget?.address?.scopeKind ?? "group"
+            normalizeScopeKind(state?.deliveryTarget?.address?.scopeKind)
           )
         }
         const matchedJob = await db.connectorInboundJobs
@@ -980,7 +982,7 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
         if (matchedJob?.conversationKey) {
           return applyResolvedKey(
             matchedJob.conversationKey,
-            matchedJob.event?.channel?.kind ?? "group"
+            normalizeScopeKind(matchedJob.event?.channel?.kind)
           )
         }
         const deliveredKey = await findDeliveredConversationKey(opts.id, targetMsgId)
@@ -990,7 +992,7 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
             .catch(() => undefined)
           return applyResolvedKey(
             deliveredKey,
-            state?.deliveryTarget?.address?.scopeKind ?? "group"
+            normalizeScopeKind(state?.deliveryTarget?.address?.scopeKind)
           )
         }
       } catch {

@@ -72,7 +72,7 @@ export class LarkApiError extends Error {
 }
 
 /** True when a Feishu call failed due to HTTP 429 or a Feishu frequency-limit business code (IM07). */
-export function isLarkRateLimitError(err: unknown): err is LarkApiError {
+export function isLarkRateLimitError(err: unknown): boolean {
   if (!(err instanceof LarkApiError)) return false
   return err.status === 429 || (err.code !== null && LARK_RATE_LIMIT_CODES.has(err.code))
 }

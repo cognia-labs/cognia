@@ -80,6 +80,70 @@ export const larkContribution: ConnectorVendorContribution = {
     const { handleLarkOAuth } = await import("@/lib/auth-providers/feishu/oauth-handler")
     await handleLarkOAuth(code, { state })
   },
+  teardownRemoteResources: async (adapterId) => {
+    const { connectorsKeyringGet } = await import("@/lib/connectors/tauri/commands")
+    if (typeof connectorsKeyringGet !== "function") return
+    const [appId, appSecret] = await Promise.all([
+      connectorsKeyringGet(adapterId, "appId").catch(() => null),
+      connectorsKeyringGet(adapterId, "appSecret").catch(() => null),
+    ])
+    if (!appId || !appSecret) return
+    const creds = { appId, appSecret }
+    const [
+      { listChatSurfaces },
+      { removeChatSurface },
+      { removeLarkSlashCommands },
+      { larkTenantRequest },
+      { getAdapterInstance },
+    ] = await Promise.all([
+      import("@/lib/db/lark-chat-surfaces"),
+      import("./surface-removal"),
+      import("./slash-commands"),
+      import("./http"),
+      import("@/lib/db/adapter-instances"),
+    ])
+
+    const surfaces = await listChatSurfaces(adapterId).catch(() => [])
+    for (const surface of surfaces) {
+      if (surface.status === "removed") continue
+      await removeChatSurface({ adapterId, resolveCreds: async () => creds }, surface).catch(
+        () => undefined
+      )
+    }
+
+    const instanceRow =
+      typeof getAdapterInstance === "function"
+        ? await getAdapterInstance(adapterId).catch(() => undefined)
+        : undefined
+    const settings = (instanceRow?.settings ?? {}) as {
+      larkManagedSlashCommands?: unknown
+      larkManagedSlashCommandIds?: unknown
+      larkSlashRevokePending?: unknown
+    }
+    const managedNames = Array.isArray(settings.larkManagedSlashCommands)
+      ? settings.larkManagedSlashCommands.filter((v): v is string => typeof v === "string")
+      : undefined
+    const rawIds = settings.larkManagedSlashCommandIds
+    const managedCommandIds =
+      rawIds && typeof rawIds === "object" && !Array.isArray(rawIds)
+        ? Object.fromEntries(
+            Object.entries(rawIds as Record<string, unknown>).filter(
+              (entry): entry is [string, string] =>
+                typeof entry[1] === "string" && entry[1].length > 0
+            )
+          )
+        : undefined
+    const shouldRevokeSlash =
+      (managedNames !== undefined && managedNames.length > 0) ||
+      (managedCommandIds !== undefined && Object.keys(managedCommandIds).length > 0) ||
+      settings.larkSlashRevokePending === true
+    if (shouldRevokeSlash) {
+      await removeLarkSlashCommands(
+        (method, path, body) => larkTenantRequest(creds, method, path, body, "adapter-admin"),
+        { managedNames, managedCommandIds }
+      ).catch(() => undefined)
+    }
+  },
   passiveTransport: {
     // Only webhook mode waits for pushes; long-connection keeps its own socket health.
     applies: (row) => (row.settings as { transport?: string } | undefined)?.transport === "webhook",

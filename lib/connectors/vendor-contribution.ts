@@ -120,6 +120,11 @@ export interface ConnectorVendorContribution {
   loadIdentityProbe?(): Promise<(adapterId: string, options: object) => Promise<unknown>>
   /** Complete an OAuth code exchange the deep-link router validated. */
   completeOAuth?(code: string, state: string): Promise<void>
+  /**
+   * Best-effort remote resource teardown run before keyring credentials are
+   * purged during adapter instance deletion (IM09, ADR-0250 §14).
+   */
+  teardownRemoteResources?(adapterId: string): Promise<void>
   /** A transport that waits for upstream pushes and needs a liveness ping when idle. */
   readonly passiveTransport?: {
     applies(row: AdapterInstanceRow): boolean

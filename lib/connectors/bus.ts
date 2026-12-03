@@ -2099,9 +2099,9 @@ export class ConnectorBus {
         await settleConnectorAutomationFanOut(jobId)
         settled = true
       })
-      .then(() =>
-        completeJobId ? completeConnectorInboundJob(completeJobId, { now: Date.now() }) : undefined
-      )
+      .then(async () => {
+        if (completeJobId) await completeConnectorInboundJob(completeJobId, { now: Date.now() })
+      })
       .catch((err) => {
         // The chain must never reject, or one failure would poison every later
         // fan-out on this conversation. `fanOutWorkflowTriggers` already audits
@@ -3333,7 +3333,6 @@ export class ConnectorBus {
         })
         durableJobId = ensured.job.id
         await acceptConnectorAutomationFanOut(durableJobId, {
-          now: acceptedAt,
           completeJobOnSettle: true,
         })
       } catch (err) {
