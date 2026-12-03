@@ -6,10 +6,8 @@ import { Toaster } from "@/components/ui/sonner"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { LocaleGate, FullLocaleGate } from "@/components/providers/locale-gate"
 import { FullMessagesGate } from "@/components/providers/full-messages-gate"
-import {
-  LightweightLocaleGate,
-  PublicDocumentLocaleGate,
-} from "@/components/providers/lightweight-locale-gate"
+import { LightweightLocaleGate } from "@/components/providers/lightweight-locale-gate"
+import { PublicDocumentLocaleGate } from "@/components/providers/public-document-locale-gate"
 import { SettingsHydrator } from "@/components/providers/settings-hydrator"
 import { SettingsSyncProvider } from "@/components/providers/settings-sync-provider"
 import { TauriProvider } from "@/components/providers/tauri-provider"

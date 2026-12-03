@@ -41,7 +41,7 @@ jest.mock("@/components/ui/loading-states", () => ({
 }))
 import { useSettingsStore } from "@/stores/settings"
 import { loadMessages } from "@/i18n/messages"
-import { LightweightLocaleGate, PublicDocumentLocaleGate } from "./lightweight-locale-gate"
+import { LightweightLocaleGate } from "./lightweight-locale-gate"
 import { FullMessagesGate } from "./full-messages-gate"
 
 it("hydrates Chinese lightweight routes without fetching the full English catalog", async () => {
@@ -72,23 +72,7 @@ it("hydrates Chinese lightweight routes without fetching the full English catalo
   }
 })
 
-it("renders a public document while the settings row never loads", async () => {
-  // `/status` and the OAuth callbacks: nothing loads the settings store, the
-  // way a stranger's browser on the public status host never would.
-  localStorage.clear()
-  ;(loadMessages as jest.Mock).mockClear()
-  useSettingsStore.setState({ loaded: false, settings: null })
-  render(
-    <PublicDocumentLocaleGate>
-      <FullMessagesGate fallback={null}>status ready</FullMessagesGate>
-    </PublicDocumentLocaleGate>
-  )
-  await screen.findByText("status ready")
-  expect(useSettingsStore.getState().loaded).toBe(false)
-  expect(loadMessages).toHaveBeenCalledTimes(1)
-})
-
-it("keeps the overlay shell waiting for settings, which public documents no longer use", async () => {
+it("keeps the overlay shell waiting for settings", async () => {
   ;(loadMessages as jest.Mock).mockClear()
   useSettingsStore.setState({ loaded: false, settings: null })
   render(
