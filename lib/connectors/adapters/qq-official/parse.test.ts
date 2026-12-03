@@ -654,6 +654,23 @@ describe("parseQQDispatch", () => {
       })
     )
     expect(out!.conversationRef.receivedAt).toBe(earlier)
+    expect(out!.conversationRef.authorMemberOpenId).toBe("MO")
+  })
+
+  it("preserves union_group_openid observation on group conversationRef while keeping conversationKey app-scoped (QQ-12)", () => {
+    const out = parseQQDispatch(
+      ADAPTER,
+      SELF,
+      dispatch("GROUP_AT_MESSAGE_CREATE", {
+        id: "m-union",
+        content: "hi",
+        group_openid: "APP_GROUP_1",
+        union_group_openid: "UNION_GROUP_SHARED",
+        author: { member_openid: "MO" },
+      })
+    )
+    expect(out!.conversationKey).toBe(`${ADAPTER ? `qq-official:${ADAPTER}:APP_GROUP_1` : ""}`)
+    expect(out!.conversationRef.unionGroupOpenId).toBe("UNION_GROUP_SHARED")
   })
 
   it("maps image attachments to image segments with a plainText placeholder", () => {

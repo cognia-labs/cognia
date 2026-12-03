@@ -26,6 +26,7 @@ describe("im.* skill family — registration smoke", () => {
       "im.manage_resource",
       "im.query_resource",
       "im.remove_members",
+      "im.reply_privately",
       "im.resolve_contact",
       "im.send_voice",
       "im.update_chat",
@@ -46,6 +47,7 @@ describe("im.* skill family — registration smoke", () => {
     expect(byId["im.update_chat"].requires).toEqual(["chat.update"])
     expect(byId["im.resolve_contact"].requires).toEqual(["contact.resolve"])
     expect(byId["im.broadcast"].requires ?? []).toEqual([])
+    expect(byId["im.reply_privately"].requires ?? []).toEqual([])
     // No `requires`: the existing-conversation path needs no chat-management
     // capability; the create path checks `chat.create` at execute time.
     expect(byId["im.dispatch_task"].requires ?? []).toEqual([])
@@ -62,6 +64,7 @@ describe("im.* skill family — registration smoke", () => {
     expect(byId["im.update_chat"]).toMatchObject({ mutation: "write", imAccess: "always" })
     expect(byId["im.resolve_contact"]).toMatchObject({ mutation: "read", imAccess: "always" })
     expect(byId["im.broadcast"]).toMatchObject({ mutation: "write", imAccess: "opt-in" })
+    expect(byId["im.reply_privately"]).toMatchObject({ mutation: "write", imAccess: "opt-in" })
     expect(byId["im.dispatch_task"]).toMatchObject({ mutation: "write", imAccess: "opt-in" })
   })
 
@@ -90,6 +93,7 @@ function sampleArgsFor(id: string): never {
     "im.update_chat": { chatId: "oc_1", name: "N" },
     "im.manage_resource": { adapterId: "a", operation: "menus.set", input: { items: [] } },
     "im.send_voice": { conversationKey: "qq-official:a:g", text: "Hello" },
+    "im.reply_privately": { groupConversationKey: "qq-official:a:g", message: "Private reply" },
     "im.broadcast": { conversationKeys: ["lark:a1:oc_1"], message: "hello" },
     "im.dispatch_task": {
       title: "Ship W4",

@@ -5,7 +5,7 @@
  * Keyed by `conversationKey` (unique constraint `&conversationKey`).
  */
 
-import type { ConversationOverrideRow } from "./connector-types"
+import type { ConversationOverrideRow, GroupAutoSpeakPolicy } from "./connector-types"
 import type { AssignmentEventKind } from "./crm-types"
 import type { ConnectorMode } from "@/types/connectors/policy"
 import { parseConversationKey } from "@cognia/plugin-contract/types/connectors/event"
@@ -293,6 +293,31 @@ export async function setArchived(id: string, archived: boolean): Promise<void> 
   await db.conversationOverrides.update(id, { archived, updatedAt: Date.now() })
   const row = await db.conversationOverrides.get(id)
   if (row) invalidate(row.conversationKey)
+}
+
+/**
+ * Mark or clear the explicit operator opt-in indicating the bot's developer is
+ * owner or admin of a QQ Official group, raising its local passive reply cap
+ * from 5 to 50 within the 60-minute group reply window (QQ-02).
+ */
+export async function setQQDeveloperAdminGroup(
+  conversationKey: string,
+  enabled: boolean,
+  sessionId?: string
+): Promise<ConversationOverrideRow> {
+  return patchConversationOverride(conversationKey, { qqDeveloperAdminGroup: enabled }, sessionId)
+}
+
+/**
+ * Set or clear the platform-neutral per-group fine-grained auto-speak policy
+ * (filters, cooldown, rate limit, and optional selective abstention — QQ-08).
+ */
+export async function setGroupAutoSpeakPolicy(
+  conversationKey: string,
+  policy: GroupAutoSpeakPolicy | undefined,
+  sessionId?: string
+): Promise<ConversationOverrideRow> {
+  return patchConversationOverride(conversationKey, { groupAutoSpeak: policy }, sessionId)
 }
 
 // ---------------------------------------------------------------------------

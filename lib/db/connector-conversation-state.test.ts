@@ -144,4 +144,44 @@ describe("connector conversation state", () => {
       expect.objectContaining({ accountId: "acct_a", lastPrincipalId: "fp_1", updatedAt: 2_000 })
     )
   })
+
+  it("captures and retains qqUnionGroupOpenId observation across target refreshes (QQ-12)", async () => {
+    const qqTarget: ConversationDeliveryTarget = {
+      address: {
+        conversationKey: "qq-official:qq-a:group-1",
+        platform: "qq-official",
+        adapterId: "qq-a",
+        scopeKind: "group",
+        containerId: "group-1",
+      },
+      conversationRef: {
+        platform: "qq-official",
+        adapterId: "qq-a",
+        scene: "group",
+        sceneId: "group-1",
+        unionGroupOpenId: "union-shared-1",
+      },
+      sourceMessageId: "m1",
+      refreshedAt: 1_000,
+    }
+    const first = await refreshConnectorConversationDeliveryTarget(qqTarget, { now: 1_000 })
+    expect(first.qqUnionGroupOpenId).toBe("union-shared-1")
+
+    // A later event omitting unionGroupOpenId must not erase the recorded observation.
+    const refreshed = await refreshConnectorConversationDeliveryTarget(
+      {
+        ...qqTarget,
+        sourceMessageId: "m2",
+        refreshedAt: 2_000,
+        conversationRef: {
+          platform: "qq-official",
+          adapterId: "qq-a",
+          scene: "group",
+          sceneId: "group-1",
+        },
+      },
+      { now: 2_000 }
+    )
+    expect(refreshed.qqUnionGroupOpenId).toBe("union-shared-1")
+  })
 })

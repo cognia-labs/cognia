@@ -8,6 +8,13 @@ export async function getConnectorConversationState(
   return getDb().connectorConversationStates.get(conversationKey)
 }
 
+function observedUnionGroupOpenId(
+  deliveryTarget: ConversationDeliveryTarget | undefined
+): string | undefined {
+  const value = deliveryTarget?.conversationRef?.unionGroupOpenId
+  return typeof value === "string" && value.trim() ? value.trim() : undefined
+}
+
 /** Refresh delivery coordinates for every accepted transport event. */
 export async function refreshConnectorConversationDeliveryTarget(
   deliveryTarget: ConversationDeliveryTarget,
@@ -23,6 +30,8 @@ export async function refreshConnectorConversationDeliveryTarget(
     existing?.deliveryReadiness === "all_messages_verified"
       ? "all_messages_verified"
       : (options.deliveryReadiness ?? existing?.deliveryReadiness ?? "unknown")
+  const qqUnionGroupOpenId =
+    observedUnionGroupOpenId(deliveryTarget) ?? existing?.qqUnionGroupOpenId
   const row: ConnectorConversationStateRow = {
     conversationKey: deliveryTarget.address.conversationKey,
     adapterId: deliveryTarget.address.adapterId,
@@ -36,6 +45,9 @@ export async function refreshConnectorConversationDeliveryTarget(
     deliveryTarget,
     deliveryPermissions: existing?.deliveryPermissions,
     historyCursor: existing?.historyCursor,
+    ...(existing?.accountId ? { accountId: existing.accountId } : {}),
+    ...(existing?.lastPrincipalId ? { lastPrincipalId: existing.lastPrincipalId } : {}),
+    ...(qqUnionGroupOpenId ? { qqUnionGroupOpenId } : {}),
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
   }
@@ -49,6 +61,8 @@ export async function activateConnectorConversation(
 ): Promise<ConnectorConversationStateRow> {
   const now = options.now ?? Date.now()
   const existing = await getConnectorConversationState(deliveryTarget.address.conversationKey)
+  const qqUnionGroupOpenId =
+    observedUnionGroupOpenId(deliveryTarget) ?? existing?.qqUnionGroupOpenId
   const row: ConnectorConversationStateRow = {
     conversationKey: deliveryTarget.address.conversationKey,
     adapterId: deliveryTarget.address.adapterId,
@@ -65,6 +79,9 @@ export async function activateConnectorConversation(
       options.sourceTimestamp !== undefined
         ? { afterTimestamp: options.sourceTimestamp }
         : existing?.historyCursor,
+    ...(existing?.accountId ? { accountId: existing.accountId } : {}),
+    ...(existing?.lastPrincipalId ? { lastPrincipalId: existing.lastPrincipalId } : {}),
+    ...(qqUnionGroupOpenId ? { qqUnionGroupOpenId } : {}),
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
   }
@@ -84,6 +101,8 @@ export async function touchConnectorConversation(
   const existing = await getConnectorConversationState(conversationKey)
   if (!existing) return undefined
   const now = options.now ?? Date.now()
+  const qqUnionGroupOpenId =
+    observedUnionGroupOpenId(options.deliveryTarget) ?? existing.qqUnionGroupOpenId
   const row: ConnectorConversationStateRow = {
     ...existing,
     ...(options.deliveryTarget ? { deliveryTarget: options.deliveryTarget } : {}),
@@ -91,6 +110,7 @@ export async function touchConnectorConversation(
     ...(options.sourceTimestamp !== undefined
       ? { historyCursor: { afterTimestamp: options.sourceTimestamp } }
       : {}),
+    ...(qqUnionGroupOpenId ? { qqUnionGroupOpenId } : {}),
     lastHumanActivityAt: now,
     updatedAt: now,
   }

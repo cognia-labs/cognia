@@ -353,6 +353,23 @@ export interface PlatformAdapter {
   /** Encoded voice formats accepted in this destination; absent means unknown. */
   voiceFormats?(conversationRef: ConversationReference): readonly string[]
   /**
+   * Build a governed private-reply destination targeting the original sender
+   * of a group message (for example, QQ Official's group-to-C2C passive reply
+   * sharing the group `msg_id` quota). Returns `null` when this adapter does
+   * not support cross-scene private replies from the supplied context.
+   */
+  buildGroupPrivateReplyTarget?(input: {
+    groupConversationKey: string
+    groupConversationRef: ConversationReference
+    recipientUserId?: string
+    sourceMessageId?: string
+  }): Promise<{
+    conversationKey: string
+    conversationRef: ConversationReference
+    deliveryTarget: ConversationDeliveryTarget
+    recipientUserId: string
+  } | null>
+  /**
    * Stream an incremental reply chunk to the platform while the assistant
    * turn is still generating (WeCom `aibot_respond_msg` or QQ C2C
    * `stream_messages`). Optional — only adapters whose

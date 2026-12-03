@@ -653,6 +653,12 @@ export function parseQQDispatch(
       scene,
       sceneId,
       msgId: d.id,
+      ...(scene === "group" && nonEmpty(d.author?.member_openid)
+        ? { authorMemberOpenId: d.author!.member_openid }
+        : {}),
+      ...(scene === "group" && qqReferenceIndex(d.union_group_openid)
+        ? { unionGroupOpenId: d.union_group_openid }
+        : {}),
       ...(projection.indexes.own ? { qqMsgIndex: projection.indexes.own } : {}),
       ...(projection.indexes.parent ? { qqReplyIndex: projection.indexes.parent } : {}),
       receivedAt,

@@ -10,6 +10,8 @@ import {
   updateConversationConfigSection,
   setPinned,
   setArchived,
+  setQQDeveloperAdminGroup,
+  setGroupAutoSpeakPolicy,
   effectiveStatus,
   setStatus,
   wakeSnoozedConversations,
@@ -859,5 +861,49 @@ describe("updateConversationConfigSection without a sessionId", () => {
         patch: { allowOcr: false },
       })
     ).rejects.toThrow(/no row/)
+  })
+})
+
+describe("setQQDeveloperAdminGroup (QQ-02)", () => {
+  it("persists and clears the per-group 50-reply opt-in flag", async () => {
+    const key = "qq-official:qq-1:group-admin"
+    const enabled = await setQQDeveloperAdminGroup(key, true, "ses-qq-1")
+    expect(enabled.qqDeveloperAdminGroup).toBe(true)
+    expect((await readForResolution(key))?.qqDeveloperAdminGroup).toBe(true)
+
+    const disabled = await setQQDeveloperAdminGroup(key, false)
+    expect(disabled.qqDeveloperAdminGroup).toBe(false)
+    expect((await readForResolution(key))?.qqDeveloperAdminGroup).toBe(false)
+  })
+})
+
+describe("setGroupAutoSpeakPolicy (QQ-08)", () => {
+  it("persists and clears per-group auto-speak policy fields", async () => {
+    const key = "qq-official:qq-1:group-auto"
+    const saved = await setGroupAutoSpeakPolicy(
+      key,
+      {
+        enabled: true,
+        minChars: 8,
+        allowKeywords: ["deploy"],
+        blockKeywords: ["spam"],
+        cooldownSecs: 30,
+        maxPerMinute: 2,
+        selectiveAbstention: true,
+      },
+      "ses-auto"
+    )
+    expect(saved.groupAutoSpeak).toEqual({
+      enabled: true,
+      minChars: 8,
+      allowKeywords: ["deploy"],
+      blockKeywords: ["spam"],
+      cooldownSecs: 30,
+      maxPerMinute: 2,
+      selectiveAbstention: true,
+    })
+
+    await setGroupAutoSpeakPolicy(key, undefined)
+    expect((await readForResolution(key))?.groupAutoSpeak).toBeUndefined()
   })
 })

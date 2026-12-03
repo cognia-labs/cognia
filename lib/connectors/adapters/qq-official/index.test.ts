@@ -4147,4 +4147,203 @@ describe("QQ Official audit regressions (QQ-A02..A05, QQ-A11, QQ-07, QQ-11)", ()
       expect(err).toMatchObject({ outcome, retryable, platformCode: errCode })
     }
   )
+
+  it("claims durable webhook ingress, holds ACK on emit failure, and replays on restart (QQ-04)", async () => {
+    const journal = [
+      {
+        id: "ingress-replay-1",
+        payload: JSON.stringify({
+          op: 0,
+          t: "C2C_MESSAGE_CREATE",
+          d: {
+            id: "qq-msg-durable-1",
+            content: "hello durable",
+            timestamp: new Date().toISOString(),
+            author: { user_openid: "U-durable" },
+          },
+        }),
+        receivedAt: Date.now(),
+        admitted: false,
+      },
+    ]
+    const acked: string[] = []
+    const claimed: string[] = []
+    mockInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "connectors_webhook_inbound_list") return journal.map((row) => ({ ...row }))
+      if (cmd === "connectors_webhook_inbound_claim") {
+        const id = String(args?.id ?? "")
+        claimed.push(id)
+        const row = journal.find((r) => r.id === id)
+        if (!row) return false
+        row.admitted = true
+        return true
+      }
+      if (cmd === "connectors_webhook_inbound_ack") {
+        const id = String(args?.id ?? "")
+        acked.push(id)
+        const idx = journal.findIndex((r) => r.id === id)
+        if (idx >= 0) journal.splice(idx, 1)
+        return undefined
+      }
+      return httpResp(200, {})
+    })
+
+    // First run: bus persistence fails transiently — must NOT ACK the journal row.
+    const a1 = adapter({ transportMode: "webhook" })
+    const emitFail = jest.fn().mockRejectedValueOnce(new Error("dexie_write_failed"))
+    await a1.start({ emit: emitFail } as unknown as AdapterContext)
+    await until(() => emitFail.mock.calls.length === 1)
+    expect(claimed).toEqual(["ingress-replay-1"])
+    expect(acked).toEqual([])
+    expect(journal).toHaveLength(1)
+    expect(journal[0]!.admitted).toBe(true)
+    await a1.stop()
+
+    // Restart: the retained row replays with admitted=true, succeeds on emit, and is ACKed once.
+    const a2 = adapter({ transportMode: "webhook" })
+    const emitOk = jest.fn().mockResolvedValue(undefined)
+    await a2.start({ emit: emitOk } as unknown as AdapterContext)
+    await until(() => acked.length === 1)
+    expect(emitOk).toHaveBeenCalledWith(
+      expect.objectContaining({
+        messageId: "qq-msg-durable-1",
+        plainText: "hello durable",
+      }),
+      { requireAcceptance: true }
+    )
+    expect(acked).toEqual(["ingress-replay-1"])
+    expect(journal).toHaveLength(0)
+    await a2.stop()
+  })
+
+  it("raises group passive reply cap to 50 only for operator-opted-in developer-admin groups (QQ-02)", async () => {
+    const { setQQDeveloperAdminGroup } = await import("@/lib/db/conversation-overrides")
+    await setQQDeveloperAdminGroup("qq-official:qq-1:GO-ADMIN", true, "ses-admin")
+    mockInvoke.mockResolvedValue(httpResp(200, { id: "sent-ok" }))
+    const a = adapter()
+    const now = Date.now()
+    for (let i = 0; i < 6; i++) {
+      const res = await a.send(
+        sendReq({
+          conversationRef: {
+            platform: "qq-official",
+            adapterId: "qq-1",
+            scene: "group",
+            sceneId: "GO-ADMIN",
+            msgId: "m-admin-1",
+            receivedAt: now,
+          },
+          metadata: { idempotencyKey: `admin-reply-${i}` },
+        })
+      )
+      expect(res.ok).toBe(true)
+    }
+
+    // Standard group without opt-in still caps at 5.
+    for (let i = 0; i < 5; i++) {
+      const res = await a.send(
+        sendReq({
+          conversationRef: {
+            platform: "qq-official",
+            adapterId: "qq-1",
+            scene: "group",
+            sceneId: "GO-STD",
+            msgId: "m-std-1",
+            receivedAt: now,
+          },
+          metadata: { idempotencyKey: `std-reply-${i}` },
+        })
+      )
+      expect(res.ok).toBe(true)
+    }
+    const sixth = await a.send(
+      sendReq({
+        conversationRef: {
+          platform: "qq-official",
+          adapterId: "qq-1",
+          scene: "group",
+          sceneId: "GO-STD",
+          msgId: "m-std-1",
+          receivedAt: now,
+        },
+        metadata: { idempotencyKey: "std-reply-5" },
+      })
+    )
+    expect(sixth.ok).toBe(false)
+    expect(sixth.error?.code).toBe("validation")
+  })
+
+  it("supports group-to-sender private replies sharing passive quota and rejects non-friends before consuming quota (QQ-03)", async () => {
+    const a = adapter()
+    const now = Date.now()
+    const groupRef = {
+      platform: "qq-official" as const,
+      adapterId: "qq-1",
+      scene: "group" as const,
+      sceneId: "GO",
+      msgId: "m-group-priv",
+      authorMemberOpenId: "U-friend",
+      receivedAt: now,
+    }
+    const built = await a.buildGroupPrivateReplyTarget!({
+      groupConversationKey: "qq-official:qq-1:GO",
+      groupConversationRef: groupRef,
+    })
+    expect(built).toMatchObject({
+      conversationKey: "qq-official:qq-1:U-friend",
+      recipientUserId: "U-friend",
+    })
+
+    // Non-friend (40184001) fails fast with validation and does NOT burn a passive slot.
+    mockInvoke.mockImplementationOnce(async () =>
+      httpResp(400, { err_code: 40184001, message: "not friend" })
+    )
+    const denied = await a.send(
+      sendReq({
+        conversationRef: built!.conversationRef,
+        metadata: { idempotencyKey: "priv-non-friend" },
+      })
+    )
+    expect(denied.ok).toBe(false)
+    expect(denied.error?.code).toBe("validation")
+    expect(denied.error?.message).toMatch(/no friend relationship/i)
+    expect(httpCalls().some((c) => c.method === "POST")).toBe(false)
+
+    // Once user is a friend, 4 in-group replies + 1 group-to-C2C private reply succeed,
+    // and the 6th combined reply is rejected by the shared 5-reply quota.
+    mockInvoke.mockImplementation(async (_cmd: string, args?: { req?: { url?: string } }) => {
+      if (args?.req?.url?.includes("/info")) {
+        return httpResp(200, { data: { allow_proactive_msg: false } })
+      }
+      return httpResp(200, { id: "delivered-1" })
+    })
+    for (let i = 0; i < 4; i++) {
+      const ok = await a.send(
+        sendReq({
+          conversationRef: groupRef,
+          metadata: { idempotencyKey: `grp-shared-${i}` },
+        })
+      )
+      expect(ok.ok).toBe(true)
+    }
+    const privOk = await a.send(
+      sendReq({
+        conversationRef: built!.conversationRef,
+        metadata: { idempotencyKey: "priv-shared-4" },
+      })
+    )
+    expect(privOk.ok).toBe(true)
+    expect(
+      httpCalls().some((c) => c.method === "POST" && c.url.endsWith("/v2/users/U-friend/messages"))
+    ).toBe(true)
+
+    const privOverflow = await a.send(
+      sendReq({
+        conversationRef: built!.conversationRef,
+        metadata: { idempotencyKey: "priv-shared-5" },
+      })
+    )
+    expect(privOverflow.ok).toBe(false)
+    expect(privOverflow.error?.code).toBe("validation")
+  })
 })

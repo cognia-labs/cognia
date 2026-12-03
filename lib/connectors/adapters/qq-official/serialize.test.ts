@@ -1,9 +1,11 @@
 import type { OutboundRequest } from "@/types/connectors/outbound"
 import type { MessageSegment } from "@/types/connectors/segment"
 import {
+  QQ_MAX_PASSIVE_REPLIES_ELEVATED_GROUP,
   QQ_PASSIVE_MAP_CAP,
   __resetQQMsgSeqForTesting,
   buildQQContent,
+  buildQQGroupToC2CReplyRef,
   decodeQQMessageId,
   encodeQQMessageId,
   parseQQEmojiType,
@@ -1195,5 +1197,112 @@ describe("group 60-min passive window & per-adapter quota isolation (QQ-01, QQ-A
       registerQQPassiveReply(`expired-${i}`, `k-${i}`, { adapterId: "bot-a", expiresAt: expiredAt })
     }
     expect(qqPassiveReplyCount("live-origin", "bot-a")).toBe(1)
+  })
+
+  it("allows up to 50 passive replies when elevatedGroupQuota is enabled for a developer-admin group (QQ-02)", () => {
+    const now = Date.now()
+    for (let i = 0; i < QQ_MAX_PASSIVE_REPLIES_ELEVATED_GROUP; i++) {
+      const r = req("group", "GO", HI, { metadata: { idempotencyKey: `elev-${i}` } }, "m-elev", now)
+      expect(
+        serializeOutbound(r, true, { adapterId: "bot-a", elevatedGroupQuota: true })
+      ).toBeTruthy()
+    }
+    expect(qqPassiveReplyCount("m-elev", "bot-a")).toBe(50)
+    const overflow = req(
+      "group",
+      "GO",
+      HI,
+      { metadata: { idempotencyKey: "elev-50" } },
+      "m-elev",
+      now
+    )
+    expect(() =>
+      serializeOutbound(overflow, true, { adapterId: "bot-a", elevatedGroupQuota: true })
+    ).toThrow(/50-reply/)
+  })
+
+  it("serializes group-to-C2C private replies sharing the group msg_id quota and rejects spoofing (QQ-03)", () => {
+    const now = Date.now()
+    const groupRef = buildQQGroupToC2CReplyRef({
+      adapterId: "bot-a",
+      groupOpenId: "GO",
+      senderOpenId: "U-sender",
+      msgId: "g-msg-1",
+      receivedAt: now,
+    })
+
+    // 3 in-group replies + 2 group-to-C2C private replies consume all 5 shared slots.
+    for (let i = 0; i < 3; i++) {
+      const inGroup = req(
+        "group",
+        "GO",
+        HI,
+        { metadata: { idempotencyKey: `grp-${i}` } },
+        "g-msg-1",
+        now
+      )
+      expect(serializeOutbound(inGroup, true, { adapterId: "bot-a" })).toBeTruthy()
+    }
+    for (let i = 0; i < 2; i++) {
+      const priv: OutboundRequest = {
+        conversationRef: groupRef,
+        segments: HI,
+        metadata: { idempotencyKey: `priv-${i}` },
+      }
+      const call = serializeOutbound(priv, true, { adapterId: "bot-a" })!
+      expect(call.path).toBe("/v2/users/U-sender/messages")
+      expect(call.payload.msg_id).toBe("g-msg-1")
+    }
+    expect(qqPassiveReplyCount("g-msg-1", "bot-a")).toBe(5)
+
+    // 6th reply (either private or in-group) is rejected by the shared 5-reply cap.
+    expect(() =>
+      serializeOutbound(
+        {
+          conversationRef: groupRef,
+          segments: HI,
+          metadata: { idempotencyKey: "priv-overflow" },
+        },
+        true,
+        { adapterId: "bot-a" }
+      )
+    ).toThrow(/5-reply/)
+
+    // Reject targeting a different user than originMemberOpenId, cross-scene quoting, or proactive mode.
+    expect(() =>
+      serializeOutbound(
+        {
+          conversationRef: { ...groupRef, sceneId: "U-other" },
+          segments: HI,
+          metadata: { idempotencyKey: "spoof" },
+        },
+        false,
+        { adapterId: "bot-a" }
+      )
+    ).toThrow(/original group message sender/)
+    expect(() =>
+      serializeOutbound(
+        {
+          conversationRef: groupRef,
+          segments: HI,
+          replyTo: { messageId: "g-msg-1" },
+          metadata: { idempotencyKey: "cross-quote" },
+        },
+        false,
+        { adapterId: "bot-a" }
+      )
+    ).toThrow(/cross-scene quoting/)
+    expect(() =>
+      serializeOutbound(
+        {
+          conversationRef: groupRef,
+          segments: HI,
+          sendOptions: { mode: "proactive" },
+          metadata: { idempotencyKey: "proactive-not-allowed" },
+        },
+        false,
+        { adapterId: "bot-a" }
+      )
+    ).toThrow(/passive reply mode/)
   })
 })

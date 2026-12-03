@@ -173,7 +173,8 @@ export async function pruneOldest(
       "connector-delivery",
       "connector-status",
       "qq-passive",
-      "qq-gateway-session"
+      "qq-gateway-session",
+      "qq-group-link"
     )
     .count()
   await dropOldest(
@@ -185,6 +186,7 @@ export async function pruneOldest(
       row.namespace !== QQ_STREAM_NAMESPACE &&
       row.namespace !== "qq-passive" &&
       row.namespace !== "qq-gateway-session" &&
+      row.namespace !== "qq-group-link" &&
       row.namespace !== "connector-asset" &&
       row.namespace !== "connector-delivery" &&
       row.namespace !== "connector-status"

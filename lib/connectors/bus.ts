@@ -132,7 +132,18 @@ import {
   listConnectorInboundMutationJobs,
   acknowledgeConnectorInboundMutation,
 } from "@/lib/db/connector-inbound-jobs"
-import { admitConversationEvent, resolveInboundActivationPolicy } from "./conversation-admission"
+import {
+  admitConversationEvent,
+  isPrivateConversation,
+  resolveInboundActivationPolicy,
+} from "./conversation-admission"
+import {
+  evaluateGroupAutoSpeak,
+  groupAutoSpeakRetentionMs,
+  recordGroupAutoSpeak,
+  type GroupAutoSpeakJudge,
+  type GroupAutoSpeakState,
+} from "./group-auto-speak"
 import {
   automatedRoomTurnOf,
   buildAutomatedRoomTurnEvent,
@@ -339,6 +350,13 @@ export class ConnectorBus {
   routeHandler: RouteHandler | null = null
   /** Optional safe live-injection bridge supplied by an active runtime. */
   liveSteerHandler: LiveSteerHandler | null = null
+  /**
+   * Optional pluggable relevance judge for `groupAutoSpeak.selectiveAbstention`
+   * (QQ-08). When unset, selective abstention fails closed (abstains).
+   */
+  autoSpeakJudge: GroupAutoSpeakJudge | null = null
+  /** Bounded per-conversation auto-speak rate/cooldown timestamps. */
+  private groupAutoSpeakStates = new Map<string, GroupAutoSpeakState>()
   /**
    * Optional connector-callback handler. Wired in production to
    * `lib/connectors/hitl/connector-callback-handler.ts`, which forwards the event
@@ -1211,6 +1229,33 @@ export class ConnectorBus {
           }
         : resolved.trigger
     let evalResult = evaluatePolicy(trigger, event, this.policyState, now)
+    let autoSpeakConsumesSlot = false
+    if (!isPrivateConversation(event) && override?.groupAutoSpeak?.enabled && !evalResult.blocked) {
+      const autoSpeak = await evaluateGroupAutoSpeak({
+        policy: override.groupAutoSpeak,
+        event,
+        state: this.getGroupAutoSpeakState(event.conversationKey),
+        now,
+        judge: this.autoSpeakJudge,
+      })
+      if (!autoSpeak.directAddress) {
+        if (!autoSpeak.speak) {
+          evalResult = {
+            matched: false,
+            blocked: true,
+            reason: `group_auto_speak:${autoSpeak.reason ?? "abstained"}`,
+          }
+        } else {
+          if (
+            !evalResult.matched &&
+            resolveInboundActivationPolicy(adapterRow, override) === "always"
+          ) {
+            evalResult = { matched: true, blocked: false, reason: "group_auto_speak" }
+          }
+          autoSpeakConsumesSlot = autoSpeak.consumesAutoSpeakSlot === true
+        }
+      }
+    }
 
     // ── Step 7: route ─────────────────────────────────────────────────────────
     // Routed from the composition axes, not from `mode`. `mode` cannot express
@@ -1283,6 +1328,37 @@ export class ConnectorBus {
           event = { ...event, plainText: segmentsToPlainText(event.segments) }
           await updateConnectorInboundJobPayload(inboundJob.id, event, dispatchMode, { now })
           evalResult = evaluatePolicy(trigger, event, this.policyState, now)
+          autoSpeakConsumesSlot = false
+          if (
+            !isPrivateConversation(event) &&
+            override?.groupAutoSpeak?.enabled &&
+            !evalResult.blocked
+          ) {
+            const autoSpeak = await evaluateGroupAutoSpeak({
+              policy: override.groupAutoSpeak,
+              event,
+              state: this.getGroupAutoSpeakState(event.conversationKey),
+              now,
+              judge: this.autoSpeakJudge,
+            })
+            if (!autoSpeak.directAddress) {
+              if (!autoSpeak.speak) {
+                evalResult = {
+                  matched: false,
+                  blocked: true,
+                  reason: `group_auto_speak:${autoSpeak.reason ?? "abstained"}`,
+                }
+              } else {
+                if (
+                  !evalResult.matched &&
+                  resolveInboundActivationPolicy(adapterRow, override) === "always"
+                ) {
+                  evalResult = { matched: true, blocked: false, reason: "group_auto_speak" }
+                }
+                autoSpeakConsumesSlot = autoSpeak.consumesAutoSpeakSlot === true
+              }
+            }
+          }
           routed = routeInboundFromComposition({
             engagement: axes.engagement.effective,
             autonomy: axes.autonomy.effective,
@@ -1320,6 +1396,17 @@ export class ConnectorBus {
     }
 
     // ── Step 8: policy state bookkeeping ──────────────────────────────────────
+    if (
+      autoSpeakConsumesSlot &&
+      override?.groupAutoSpeak?.enabled &&
+      (decision === "ai-run" || decision === "draft-prepare")
+    ) {
+      recordGroupAutoSpeak(
+        this.getGroupAutoSpeakState(event.conversationKey),
+        now,
+        groupAutoSpeakRetentionMs(override.groupAutoSpeak)
+      )
+    }
     if (evalResult.blocked) {
       // No-op for state — blocked events don't reset cooldowns
     } else {
@@ -4984,6 +5071,19 @@ export class ConnectorBus {
     return a.platformSkillCapabilities ? a.platformSkillCapabilities() : []
   }
 
+  private getGroupAutoSpeakState(conversationKey: string): GroupAutoSpeakState {
+    let state = this.groupAutoSpeakStates.get(conversationKey)
+    if (!state) {
+      state = { recentSpeakAt: [] }
+      this.groupAutoSpeakStates.set(conversationKey, state)
+      if (this.groupAutoSpeakStates.size > 500) {
+        const oldest = this.groupAutoSpeakStates.keys().next().value
+        if (oldest !== undefined) this.groupAutoSpeakStates.delete(oldest)
+      }
+    }
+    return state
+  }
+
   /** Test-only: inspect or reset policy state. */
   __getPolicyStateForTesting(): PolicyEvalState {
     return this.policyState
@@ -4994,6 +5094,7 @@ export class ConnectorBus {
       recentBotReplyAtByConversation: {},
       recentByUserAndChannel: {},
     }
+    this.groupAutoSpeakStates.clear()
   }
 }
 

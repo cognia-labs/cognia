@@ -10,6 +10,7 @@
  * | im.resolve_contact  | read        | always   | ["contact.resolve"] |
  * | im.broadcast        | write       | opt-in   | []                  |
  * | im.dispatch_task    | write       | opt-in   | []                  |
+ * | im.reply_privately  | write       | opt-in   | []                  |
  *
  * Unlike the lark.* families these never touch lark-cli — they call the
  * RUNNING ADAPTER INSTANCE through the optional chat-management methods on
@@ -25,3 +26,4 @@ import "./broadcast"
 import "./dispatch-task"
 import "./management"
 import "./send-voice"
+import "./reply-privately"

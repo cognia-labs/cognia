@@ -1117,4 +1117,77 @@ describe("ConnectorBus dispatchInboundFull — end-to-end", () => {
       unsubscribe()
     }
   })
+
+  it("enforces per-group auto-speak filters, cooldown, selective abstention, and direct-mention bypass (QQ-08)", async () => {
+    const bus = getBus()
+    const ck = `telegram:${autoAdapterId}:group`
+    await upsertByConversationKey({
+      conversationKey: ck,
+      sessionId: "sess_group_auto",
+      inboundActivationPolicy: "always",
+      groupAutoSpeak: {
+        enabled: true,
+        minChars: 6,
+        blockKeywords: ["ignore-me"],
+        allowKeywords: ["deploy", "help"],
+        cooldownSecs: 60,
+        selectiveAbstention: true,
+      },
+    })
+
+    const judge = jest.fn(async ({ event }: { event: NormalizedInboundEvent }) => ({
+      speak: !event.plainText.includes("offtopic"),
+    }))
+    bus.autoSpeakJudge = judge
+    try {
+      // 1) Blocked by minChars / allowKeywords / blockKeywords / selectiveAbstention.
+      await bus.dispatchInboundFull({
+        ...groupEvent(autoAdapterId, "auto_short", false),
+        plainText: "hi",
+        segments: [{ type: "text", text: "hi" }],
+      })
+      await bus.dispatchInboundFull({
+        ...groupEvent(autoAdapterId, "auto_block", false),
+        plainText: "please help ignore-me now",
+        segments: [{ type: "text", text: "please help ignore-me now" }],
+      })
+      await bus.dispatchInboundFull({
+        ...groupEvent(autoAdapterId, "auto_abstain", false),
+        plainText: "deploy offtopic chatter",
+        segments: [{ type: "text", text: "deploy offtopic chatter" }],
+      })
+      await bus.flushInboundTurns()
+      expect(routeHandler).not.toHaveBeenCalled()
+      expect(judge).toHaveBeenCalledTimes(1)
+
+      // 2) Relevant unmentioned message passes all filters + judge → speaks once!
+      await bus.dispatchInboundFull({
+        ...groupEvent(autoAdapterId, "auto_pass_1", false),
+        plainText: "can someone help with the deploy?",
+        segments: [{ type: "text", text: "can someone help with the deploy?" }],
+      })
+      await bus.flushInboundTurns()
+      expect(routeHandler).toHaveBeenCalledTimes(1)
+
+      // 3) Second unmentioned message within 60s cooldown is suppressed.
+      await bus.dispatchInboundFull({
+        ...groupEvent(autoAdapterId, "auto_cooldown", false),
+        plainText: "another deploy question right away",
+        segments: [{ type: "text", text: "another deploy question right away" }],
+      })
+      await bus.flushInboundTurns()
+      expect(routeHandler).toHaveBeenCalledTimes(1)
+
+      // 4) Direct @mention bypasses cooldown, minChars, blockKeywords, and judge!
+      await bus.dispatchInboundFull({
+        ...groupEvent(autoAdapterId, "auto_direct_mention", true),
+        plainText: "hi",
+        segments: [{ type: "text", text: "hi" }],
+      })
+      await bus.flushInboundTurns()
+      expect(routeHandler).toHaveBeenCalledTimes(2)
+    } finally {
+      bus.autoSpeakJudge = null
+    }
+  })
 })

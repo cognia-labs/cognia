@@ -31,6 +31,7 @@
  */
 
 import { validateQQKeyboard } from "./keyboard"
+import type { ConversationReference } from "@/types/connectors/event"
 import type { OutboundRequest, SegmentDowngrade } from "@/types/connectors/outbound"
 import type { ImageTextCard, MessageSegment } from "@/types/connectors/segment"
 import { fnv1a32 } from "../_shared/fnv1a"
@@ -45,6 +46,8 @@ export interface QQPassiveReservation {
   key: string
   expiresAt: number
   scene: "group" | "c2c"
+  /** Effective per-msg_id passive reply cap (4 C2C, 5 standard group, 50 developer-admin group). */
+  maxReplies: number
 }
 
 export interface QQSendCall {
@@ -69,6 +72,12 @@ export function qqPassiveReservationOf(call: QQSendCall): QQPassiveReservation |
 export interface QQSendOptions {
   adapterId?: string
   guildMarkdownEnabled?: boolean
+  /**
+   * Trusted operator opt-in for QQ groups where the bot's developer is group
+   * owner or administrator, raising the group passive reply cap from 5 to 50
+   * within the 60-minute window (QQ-02).
+   */
+  elevatedGroupQuota?: boolean
 }
 
 export interface QQBinarySource {
@@ -211,6 +220,52 @@ export const QQ_PASSIVE_WINDOW_MS: Record<QQScene, number> = {
 
 /** Scene-specific reply limits; guild endpoints do not use this counter. */
 export const QQ_MAX_PASSIVE_REPLIES = { group: 5, c2c: 4 } as const
+
+/** Elevated group passive reply limit when the bot developer is group owner/admin (QQ-02). */
+export const QQ_MAX_PASSIVE_REPLIES_ELEVATED_GROUP = 50
+
+/** Effective per-msg_id passive reply cap for a group, C2C, or group-to-C2C send. */
+export function qqMaxPassiveReplies(
+  scene: "group" | "c2c",
+  options?: { elevatedGroupQuota?: boolean; originScene?: QQScene }
+): number {
+  if (scene === "group" || options?.originScene === "group") {
+    return options?.elevatedGroupQuota === true
+      ? QQ_MAX_PASSIVE_REPLIES_ELEVATED_GROUP
+      : QQ_MAX_PASSIVE_REPLIES.group
+  }
+  return QQ_MAX_PASSIVE_REPLIES.c2c
+}
+
+/**
+ * Construct a QQ group-originated C2C passive reply `conversationRef` (QQ-03).
+ * Routes to `POST /v2/users/{senderOpenId}/messages` using the group `msg_id`,
+ * sharing the group's 60-minute window and `(adapterId, msgId)` passive quota.
+ */
+export function buildQQGroupToC2CReplyRef(input: {
+  adapterId: string
+  groupOpenId: string
+  senderOpenId: string
+  msgId: string
+  receivedAt: number
+}): ConversationReference {
+  if (!input.groupOpenId.trim() || !input.senderOpenId.trim() || !input.msgId.trim()) {
+    throw new QQValidationError(
+      "QQ group-to-C2C reply requires non-empty groupOpenId, senderOpenId, and msgId"
+    )
+  }
+  return {
+    platform: "qq-official",
+    adapterId: input.adapterId,
+    scene: "c2c",
+    sceneId: input.senderOpenId,
+    msgId: input.msgId,
+    receivedAt: input.receivedAt,
+    originScene: "group",
+    originGroupOpenId: input.groupOpenId,
+    originMemberOpenId: input.senderOpenId,
+  }
+}
 
 /**
  * Bound on live unexpired passive-reply origins tracked in memory. Expired
@@ -440,6 +495,7 @@ function passiveReplyFields(
   idempotencyKey: string,
   reserve: boolean,
   expiresAt: number,
+  maxReplies: number,
   eventId?: string
 ): { fields: Record<string, unknown>; reservation?: QQPassiveReservation } {
   if (!msgId) return { fields: {} }
@@ -451,12 +507,19 @@ function passiveReplyFields(
     ...(eventId ? { event_id: eventId } : { msg_id: msgId }),
     msg_seq: qqPassiveMsgSeq(key),
   }
-  const reservation: QQPassiveReservation = { adapterId, msgId, key, expiresAt, scene }
+  const reservation: QQPassiveReservation = {
+    adapterId,
+    msgId,
+    key,
+    expiresAt,
+    scene,
+    maxReplies,
+  }
   // A retry (same key) reproduces the same pair without consuming a slot.
   if (hasQQPassiveReply(msgId, key, adapterId)) return { fields, reservation }
-  if (qqPassiveReplyCount(msgId, adapterId) >= QQ_MAX_PASSIVE_REPLIES[scene])
+  if (qqPassiveReplyCount(msgId, adapterId) >= maxReplies)
     throw new QQValidationError(
-      `QQ passive reply exceeds the ${QQ_MAX_PASSIVE_REPLIES[scene]}-reply limit; proactive push is unavailable`
+      `QQ passive reply exceeds the ${maxReplies}-reply limit; proactive push is unavailable`
     )
   if (reserve) registerQQPassiveReply(msgId, key, { adapterId, expiresAt })
   return { fields, reservation }
@@ -477,10 +540,29 @@ export function serializeOutbound(
     receivedAt?: number
     qqMsgIndex?: string
     qqQuoteIndex?: string
+    originScene?: QQScene
+    originGroupOpenId?: string
+    originMemberOpenId?: string
   }
   const scene = ref.scene
   const sceneId = ref.sceneId
   if (!scene || !sceneId) return null
+  const groupToC2c = scene === "c2c" && ref.originScene === "group"
+  if (ref.originScene !== undefined && !groupToC2c)
+    throw new QQValidationError("QQ cross-scene reply is only supported from group to C2C")
+  if (groupToC2c) {
+    if (
+      typeof ref.originGroupOpenId !== "string" ||
+      !ref.originGroupOpenId.trim() ||
+      typeof ref.originMemberOpenId !== "string" ||
+      ref.originMemberOpenId !== sceneId
+    )
+      throw new QQValidationError(
+        "QQ group-to-C2C reply must target the original group message sender"
+      )
+    if (req.replyTo)
+      throw new QQValidationError("QQ group-to-C2C reply does not support cross-scene quoting")
+  }
   const nativeQuoteScene = scene === "group" || scene === "c2c"
   const quoteTarget = nativeQuoteScene ? qqQuoteTarget(req) : undefined
   const quoteIndex = quoteTarget
@@ -621,6 +703,8 @@ export function serializeOutbound(
     throw new QQValidationError("QQ strict image verification requires group/C2C native Markdown")
   const explicitPush =
     req.sendOptions?.mode === "proactive" || req.sendOptions?.mode === "reengagement"
+  if (groupToC2c && explicitPush)
+    throw new QQValidationError("QQ group-to-C2C reply must use passive reply mode")
   if (explicitPush && !nativeQuoteScene)
     throw new QQValidationError("QQ proactive delivery requires group or C2C")
   if (req.sendOptions?.mode === "reengagement" && scene !== "c2c")
@@ -630,6 +714,8 @@ export function serializeOutbound(
     throw new QQValidationError("QQ event_id and msg_id are mutually exclusive")
   if (ref.eventId && !nativeQuoteScene)
     throw new QQValidationError("QQ event replies require group/C2C")
+  if (groupToC2c && (!ref.msgId || ref.eventId))
+    throw new QQValidationError("QQ group-to-C2C reply requires a group msg_id")
   const msgId = explicitPush
     ? undefined
     : nativeQuoteScene
@@ -643,8 +729,19 @@ export function serializeOutbound(
   const adapterId =
     options.adapterId ??
     (typeof req.conversationRef.adapterId === "string" ? req.conversationRef.adapterId : "")
-  const windowMs = ref.eventId ? 5 * 60_000 : QQ_PASSIVE_WINDOW_MS[scene]
+  const windowMs = ref.eventId
+    ? 5 * 60_000
+    : groupToC2c
+      ? QQ_PASSIVE_WINDOW_MS.group
+      : QQ_PASSIVE_WINDOW_MS[scene]
   const expiresAt = (typeof ref.receivedAt === "number" ? ref.receivedAt : Date.now()) + windowMs
+  const maxReplies =
+    scene === "group" || scene === "c2c"
+      ? qqMaxPassiveReplies(scene, {
+          elevatedGroupQuota: options.elevatedGroupQuota,
+          originScene: ref.originScene,
+        })
+      : 0
 
   // Never remove an expired reply context: proactive push is unavailable.
   // A selected quote never renews or replaces the passive authorization.
@@ -673,6 +770,7 @@ export function serializeOutbound(
             idempotencyKey,
             reserve,
             expiresAt,
+            maxReplies,
             ref.eventId
           )
       const call: QQSendCall = {
@@ -747,6 +845,7 @@ export function serializeOutbound(
             idempotencyKey,
             reserve,
             expiresAt,
+            maxReplies,
             ref.eventId
           )
       const call: QQSendCall = {
@@ -903,7 +1002,12 @@ export function serializeOutboundParts(
   const preview = requests.map((part) => serializeOutbound(part, false, options))
   if (preview.some((call) => !call))
     throw new QQValidationError("QQ send: unaddressable conversationRef")
-  const ref = req.conversationRef as { scene?: QQScene; msgId?: string; eventId?: string }
+  const ref = req.conversationRef as {
+    scene?: QQScene
+    msgId?: string
+    eventId?: string
+    originScene?: QQScene
+  }
   const msgId = nativeQuoteScene
     ? ref.eventId
       ? `event:${ref.eventId}`
@@ -917,13 +1021,15 @@ export function serializeOutboundParts(
     msgId &&
     (ref.scene === "group" || ref.scene === "c2c")
   ) {
+    const cap = qqMaxPassiveReplies(ref.scene, {
+      elevatedGroupQuota: options.elevatedGroupQuota,
+      originScene: ref.originScene,
+    })
     const newKeys = requests.filter(
       (part) => !hasQQPassiveReply(msgId, part.metadata.idempotencyKey, adapterId)
     ).length
-    if (qqPassiveReplyCount(msgId, adapterId) + newKeys > QQ_MAX_PASSIVE_REPLIES[ref.scene])
-      throw new QQValidationError(
-        `QQ multipart message exceeds the remaining ${QQ_MAX_PASSIVE_REPLIES[ref.scene]}-reply limit`
-      )
+    if (qqPassiveReplyCount(msgId, adapterId) + newKeys > cap)
+      throw new QQValidationError(`QQ multipart message exceeds the remaining ${cap}-reply limit`)
   }
   return reserve
     ? requests.map((part) => serializeOutbound(part, true, options)!)

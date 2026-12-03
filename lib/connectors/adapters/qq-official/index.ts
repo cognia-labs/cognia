@@ -1,4 +1,5 @@
 import { getConnectorConversationState } from "@/lib/db/connector-conversation-state"
+import { readForResolution } from "@/lib/db/conversation-overrides"
 import {
   deliverWithReceipt,
   ConnectorDeliveryNotStartedError,
@@ -51,6 +52,9 @@ import { conversationBoundRoute } from "@/lib/connectors/adapters/_shared/messag
 import {
   connectorsHttpRequest,
   connectorsMediaUpload,
+  connectorsWebhookInboundAck,
+  connectorsWebhookInboundClaim,
+  connectorsWebhookInboundList,
   type TauriHttpResponse,
 } from "@/lib/connectors/tauri/commands"
 import { gateInboundEvent } from "@/lib/connectors/at-gate"
@@ -73,6 +77,7 @@ import {
   QQ_PASSIVE_WINDOW_MS,
   QQValidationError,
   type QQBinarySource,
+  buildQQGroupToC2CReplyRef,
   decodeQQMessageId,
   encodeQQMessageId,
   hasQQPassiveReply,
@@ -350,10 +355,10 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
     selfId: string,
     dispatch: QQDispatch,
     active: () => boolean
-  ): void {
+  ): Promise<void> {
     const interactionId = qqInteractionAckId(dispatch)
     if (!interactionId || interactionTasks.has(interactionId) || ackInFlight.has(interactionId))
-      return
+      return Promise.resolve()
     // Redelivery after a settled decision: if ACK already succeeded, drop it;
     // if PUT /interactions/{id} previously failed, retry only the ACK without
     // re-executing business logic (QQ-A11).
@@ -362,7 +367,7 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
       if (!acknowledgedInteractions.has(interactionId)) {
         sendInteractionAck(interactionId, priorDecision, active)
       }
-      return
+      return Promise.resolve()
     }
     const task = (async () => {
       let responded = false
@@ -454,6 +459,7 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
     })
     interactionTasks.set(interactionId, task)
     if (interactionTasks.size > 500) interactionTasks.delete(interactionTasks.keys().next().value!)
+    return task
   }
 
   const streams = createQQStreamManager({
@@ -606,31 +612,59 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
       ).body.data ?? {},
   })
 
+  interface DurableWebhookContext {
+    ingressId: string
+    admitted: boolean
+    onAdmitted: () => void
+  }
+
   /** Shared per-dispatch pipeline: parse → at-gate → bus emit. */
   async function handleDispatch(
     ctx: AdapterContext,
     selfId: string,
     dispatch: QQDispatch,
-    active: () => boolean
-  ): Promise<void> {
-    if (!active()) return
+    active: () => boolean,
+    durable?: DurableWebhookContext
+  ): Promise<"accepted" | "dropped"> {
+    if (!active()) return "dropped"
     if (!selfId && opts.selfId) {
       try {
         selfId = await opts.selfId()
       } catch {
         // Missing identity must not lose history or invent a self mention.
       }
-      if (!active()) return
+      if (!active()) return "dropped"
     }
     if (dispatch.t === "INTERACTION_CREATE" && qqInteractionAckId(dispatch)) {
-      handleInteraction(ctx, selfId, dispatch, active)
-      return
+      if (durable) {
+        if (!durable.admitted) {
+          if (!(await connectorsWebhookInboundClaim(opts.id, durable.ingressId))) return "dropped"
+          durable.onAdmitted()
+        }
+        if (!active()) return "dropped"
+        await handleInteraction(ctx, selfId, dispatch, active)
+        return "accepted"
+      }
+      void handleInteraction(ctx, selfId, dispatch, active)
+      return "accepted"
     }
     const event = parseQQDispatch(opts.id, selfId, dispatch)
-    if (!event) return
+    if (!event) {
+      if (durable?.admitted) throw new Error("inbound_admitted_event_unparseable")
+      return "accepted"
+    }
     if (event.kind === "delete" || event.kind === "edit" || event.deliveryStatus) {
+      if (durable) {
+        if (!durable.admitted) {
+          if (!(await connectorsWebhookInboundClaim(opts.id, durable.ingressId))) return "dropped"
+          durable.onAdmitted()
+        }
+        if (!active()) return "dropped"
+        await ctx.emit(event, { requireAcceptance: true })
+        return "accepted"
+      }
       await ctx.emit(event)
-      return
+      return "accepted"
     }
     const ref = event.conversationRef as {
       scene?: QQScene
@@ -666,15 +700,27 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
         }
       }
     }
-    if (!(await gateInboundEvent(opts.id, event)) || !active()) return
+    if (!durable?.admitted && !(await gateInboundEvent(opts.id, event))) return "accepted"
+    if (!active()) return "dropped"
     // Download what the parser could only reference, so a picture sent to the
     // bot reaches the model as an image rather than as the text
     // `[image: https://gchat.qpic.cn/…]`. After the gate: a message that is
     // going to be dropped costs no downloads.
     await enrichQQInboundMedia(event)
-    if (!active()) return
+    if (!active()) return "dropped"
+    if (durable) {
+      if (!durable.admitted) {
+        if (!(await connectorsWebhookInboundClaim(opts.id, durable.ingressId))) return "dropped"
+        durable.onAdmitted()
+      }
+      if (!active()) return "dropped"
+      lastActivityAt = Date.now()
+      await ctx.emit(event, { requireAcceptance: true })
+      return "accepted"
+    }
     lastActivityAt = Date.now()
     await ctx.emit(event)
+    return "accepted"
   }
 
   const gatewayIntents =
@@ -717,9 +763,76 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
             },
           })) {
             if (signal.aborted) break
-            // Webhook mode has no READY event; use the confirmed identity
-            // supplied by the registry when available.
-            await handleDispatch(ctx, gatewaySelfId, dispatch, active)
+            const ingressId = dispatch.__cogniaIngressId
+            const initialAdmitted = Boolean(ingressId) && dispatch.__cogniaIngressAdmitted === true
+            const cleanDispatch: QQDispatch = {
+              op: dispatch.op,
+              t: dispatch.t,
+              d: dispatch.d,
+              ...(dispatch.s !== undefined ? { s: dispatch.s } : {}),
+              ...(dispatch.id !== undefined ? { id: dispatch.id } : {}),
+            }
+            if (!ingressId) {
+              // Webhook mode has no READY event; use the confirmed identity
+              // supplied by the registry when available.
+              await handleDispatch(ctx, gatewaySelfId, cleanDispatch, active)
+              continue
+            }
+            // Durable pre-ACK journal path (QQ-04): claim atomically with
+            // credential rotation, require durable bus acceptance, and ACK the
+            // exact native journal row only after persistence succeeds.
+            let retryDelay = 250
+            let accepted = false
+            let admitted = initialAdmitted
+            while (active()) {
+              try {
+                if (!accepted) {
+                  const rows = await connectorsWebhookInboundList(opts.id)
+                  const retained = Array.isArray(rows)
+                    ? rows.find((row) => row.id === ingressId)
+                    : undefined
+                  if (!retained || !active()) break
+                  admitted ||= retained.admitted === true
+                  const disposition = await handleDispatch(
+                    ctx,
+                    gatewaySelfId,
+                    cleanDispatch,
+                    active,
+                    {
+                      ingressId,
+                      admitted,
+                      onAdmitted: () => {
+                        admitted = true
+                      },
+                    }
+                  )
+                  if (disposition === "dropped" || !active()) break
+                  accepted = true
+                }
+                if (!active()) break
+                await connectorsWebhookInboundAck(opts.id, ingressId)
+                if (!active()) break
+                lastActivityAt = Date.now()
+                healthState = "running"
+                healthReason = undefined
+                break
+              } catch {
+                if (!active()) break
+                healthState = "degraded"
+                healthReason = "inbound_acceptance_failed"
+                await new Promise<void>((resolve) => {
+                  const finish = () => {
+                    clearTimeout(timer)
+                    signal.removeEventListener("abort", finish)
+                    resolve()
+                  }
+                  const timer = setTimeout(finish, retryDelay)
+                  signal.addEventListener("abort", finish, { once: true })
+                  if (signal.aborted) finish()
+                })
+                retryDelay = Math.min(retryDelay * 2, 30_000)
+              }
+            }
           }
         } catch (err) {
           if (active()) {
@@ -1173,11 +1286,29 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
         },
       }
     }
-    const sendOpts = { adapterId: opts.id, guildMarkdownEnabled: opts.guildMarkdownEnabled }
     const refForHydration = req.conversationRef as {
       scene?: QQScene
+      sceneId?: string
       msgId?: string
       eventId?: string
+      originScene?: QQScene
+      originGroupOpenId?: string
+    }
+    const quotaGroupId =
+      refForHydration.scene === "group"
+        ? refForHydration.sceneId
+        : refForHydration.scene === "c2c" && refForHydration.originScene === "group"
+          ? refForHydration.originGroupOpenId
+          : undefined
+    const groupOverride = quotaGroupId
+      ? await readForResolution(buildConversationKey("qq-official", opts.id, quotaGroupId)).catch(
+          () => undefined
+        )
+      : undefined
+    const sendOpts = {
+      adapterId: opts.id,
+      guildMarkdownEnabled: opts.guildMarkdownEnabled,
+      ...(groupOverride?.qqDeveloperAdminGroup === true ? { elevatedGroupQuota: true } : {}),
     }
     if (
       (refForHydration.scene === "group" || refForHydration.scene === "c2c") &&
@@ -1247,7 +1378,25 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
       if (!(err instanceof QQValidationError)) throw err
       return { ok: false, error: { code: "validation", message: err.message, retryable: false } }
     }
-    const ref = req.conversationRef as { scene?: QQScene; sceneId?: string }
+    const ref = req.conversationRef as {
+      scene?: QQScene
+      sceneId?: string
+      originScene?: QQScene
+    }
+    if (ref.scene === "c2c" && ref.originScene === "group" && ref.sceneId) {
+      // Group-to-C2C passive reply (QQ-03) requires an existing bot-friend relationship.
+      try {
+        await qqUserProactiveConsent(ref.sceneId)
+      } catch (err) {
+        if (err instanceof QQValidationError) {
+          return {
+            ok: false,
+            error: { code: "validation", message: err.message, retryable: false },
+          }
+        }
+        throw err
+      }
+    }
     let delivered = 0
     let platformMessageId: string | undefined
     let stage: "upload" | "message" = "upload"
@@ -1292,10 +1441,10 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
           if (!already) {
             if (
               qqPassiveReplyCount(reservation.msgId, reservation.adapterId) >=
-              QQ_MAX_PASSIVE_REPLIES[reservation.scene]
+              reservation.maxReplies
             ) {
               throw new QQValidationError(
-                `QQ passive reply exceeds the ${QQ_MAX_PASSIVE_REPLIES[reservation.scene]}-reply limit; proactive push is unavailable`
+                `QQ passive reply exceeds the ${reservation.maxReplies}-reply limit; proactive push is unavailable`
               )
             }
             registerQQPassiveReply(reservation.msgId, reservation.key, {
@@ -1458,7 +1607,17 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
             ok: false,
             error: {
               code: "platform_4xx",
-              message: `QQ passive reply rejected: the reply window for msg_id has closed (group/C2C 60 min, channel/direct 5 min, group max 5 / C2C max 4 replies). ${err.message}`,
+              message: `QQ passive reply rejected: the reply window for msg_id has closed (group/C2C 60 min, channel/direct 5 min, group max 5 or 50 for developer-admin groups / C2C max 4 replies). ${err.message}`,
+              retryable: false,
+            },
+          }
+        }
+        if (err.platformCode === QQ_NO_FRIEND_RELATIONSHIP_CODE) {
+          return {
+            ok: false,
+            error: {
+              code: "platform_4xx",
+              message: `QQ private reply rejected: user has no friend relationship with this bot. ${err.message}`,
               retryable: false,
             },
           }
@@ -1644,6 +1803,71 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
         : ref.scene === "c2c"
           ? ["audio/silk"]
           : [],
+    buildGroupPrivateReplyTarget: async ({
+      groupConversationRef,
+      recipientUserId,
+      sourceMessageId,
+    }) => {
+      const ref = groupConversationRef as {
+        scene?: QQScene
+        sceneId?: string
+        msgId?: string
+        receivedAt?: number
+        authorMemberOpenId?: string
+      }
+      if (ref.scene !== "group" || typeof ref.sceneId !== "string" || !ref.sceneId.trim()) {
+        throw new QQValidationError("QQ group-to-C2C reply requires a group conversation reference")
+      }
+      const senderOpenId =
+        typeof ref.authorMemberOpenId === "string" && ref.authorMemberOpenId.trim()
+          ? ref.authorMemberOpenId.trim()
+          : undefined
+      const msgId =
+        typeof sourceMessageId === "string" && sourceMessageId.trim()
+          ? sourceMessageId.trim()
+          : typeof ref.msgId === "string" && ref.msgId.trim()
+            ? ref.msgId.trim()
+            : undefined
+      if (!senderOpenId || !msgId) {
+        throw new QQValidationError(
+          "QQ group-to-C2C reply requires a captured group message with sender openid and msg_id"
+        )
+      }
+      if (recipientUserId && recipientUserId !== senderOpenId) {
+        throw new QQValidationError(
+          "QQ group-to-C2C reply can only target the original group message sender"
+        )
+      }
+      const receivedAt = typeof ref.receivedAt === "number" ? ref.receivedAt : Date.now()
+      if (Date.now() - receivedAt > QQ_PASSIVE_WINDOW_MS.group) {
+        throw new QQValidationError("QQ group passive reply window (60 min) has expired")
+      }
+      const conversationRef = buildQQGroupToC2CReplyRef({
+        adapterId: opts.id,
+        groupOpenId: ref.sceneId,
+        senderOpenId,
+        msgId,
+        receivedAt,
+      })
+      const conversationKey = buildConversationKey("qq-official", opts.id, senderOpenId)
+      return {
+        conversationKey,
+        conversationRef,
+        recipientUserId: senderOpenId,
+        deliveryTarget: {
+          address: {
+            conversationKey,
+            platform: "qq-official",
+            adapterId: opts.id,
+            scopeKind: "private",
+            containerId: senderOpenId,
+          },
+          conversationRef,
+          sourceMessageId: msgId,
+          refreshedAt: receivedAt,
+        },
+      }
+    },
     management,
     // The room roster (ADR-0177 batch 4), through `members.list`.
     readRoomMembers: (target, options) =>

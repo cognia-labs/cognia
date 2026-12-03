@@ -133,6 +133,7 @@ export type InboundLedgerNamespace =
   | "qq-stream"
   | "qq-passive"
   | "qq-gateway-session"
+  | "qq-group-link"
   | "connector-asset"
   | "connector-delivery"
   | "connector-status"
@@ -162,6 +163,16 @@ export interface QQStreamCheckpoint {
   finalMessageId?: string
 }
 
+export interface QQGroupLinkRecord {
+  /** Shared QQ cross-app `union_group_openid` observed by both adapters. */
+  unionGroupOpenId: string
+  primaryConversationKey: string
+  linkedConversationKey: string
+  /** Operator identity that explicitly confirmed the link. */
+  confirmedBy: string
+  confirmedAt: number
+}
+
 export interface InboundLedgerRow {
   /** `${adapterId}:${namespace}:${platformMessageId}`. */
   id: string
@@ -183,6 +194,8 @@ export interface InboundLedgerRow {
     intents: number
     updatedAt: number
   }
+  /** Non-indexed operator-confirmed cross-app QQ group link (QQ-12). */
+  qqGroupLink?: QQGroupLinkRecord
   asset?: import("@/types/connectors/management").ConnectorAsset
   deliveryReceipt?: import("@/lib/connectors/delivery-receipts").ConnectorDeliveryReceipt
   deliveryStatus?: {
@@ -224,6 +237,34 @@ export interface WorkflowFanoutSubscriptionRow {
 }
 
 /**
+ * Platform-neutral per-group auto-speak policy (QQ-08). Controls whether
+ * unmentioned messages in an auto-admitted group trigger an AI turn via
+ * keyword/length/bot filters, per-group cooldown/rate-limit, and optional
+ * selective abstention via `ConnectorBus.autoSpeakJudge`. Direct `@mention`
+ * and replies to the bot always bypass these filters.
+ */
+export interface GroupAutoSpeakPolicy {
+  enabled: boolean
+  /** Skip messages authored by other bots (`sender.kind === "bot"`). Defaults to true. */
+  ignoreBots?: boolean
+  /** Minimum trimmed character count required to trigger an unmentioned auto-reply. */
+  minChars?: number
+  /** Case-insensitive substrings; when non-empty, text must contain at least one. */
+  allowKeywords?: string[]
+  /** Case-insensitive substrings; any match causes abstention. */
+  blockKeywords?: string[]
+  /** Minimum seconds between unmentioned auto-replies in this group. */
+  cooldownSecs?: number
+  /** Maximum unmentioned auto-replies allowed per rolling 60-second window in this group. */
+  maxPerMinute?: number
+  /**
+   * When true, invoke the host's `ConnectorBus.autoSpeakJudge` before speaking.
+   * Fails closed (abstains) when no judge is installed, returns false, or throws.
+   */
+  selectiveAbstention?: boolean
+}
+
+/**
  * Per-conversation settings that override the adapter-level defaults.
  * Keyed by `conversationKey` (unique constraint `&conversationKey`).
  */
@@ -255,6 +296,8 @@ export interface ConversationOverrideRow {
   mode?: ConnectorMode
   /** Optional topic/channel-specific override of the adapter admission policy. */
   inboundActivationPolicy?: InboundActivationPolicy
+  /** Platform-neutral per-group fine-grained auto-speak control (QQ-08). Non-indexed additive. */
+  groupAutoSpeak?: GroupAutoSpeakPolicy
   /** Optional topic/channel-specific override of the adapter active-run policy. */
   activeRunDispatchMode?: ActiveRunDispatchMode
   /** Topic-specific sliding activation lifetime override. */
@@ -447,6 +490,15 @@ export interface ConversationOverrideRow {
    * Non-indexed additive.
    */
   proactivePush?: boolean
+  /**
+   * Explicit operator opt-in for QQ Official groups where the bot developer is
+   * the group owner or administrator (QQ-02). QQ raises the per-message
+   * passive reply cap from 5 to 50 within the 60-minute group window for such
+   * groups without providing a Bot API query for developer membership; keeping
+   * this unset/false retains the conservative 5-reply local guard.
+   * Non-indexed additive — no Dexie bump.
+   */
+  qqDeveloperAdminGroup?: boolean
   /**
    * Issue tracker binding (ADR-0132 slice ③): the delivery container an issue
    * created from this conversation lands in by default. Written when the
@@ -691,6 +743,12 @@ export interface ConnectorConversationStateRow {
   accountId?: string
   /** FeishuPrincipalRow id of the most recent resolved sender. */
   lastPrincipalId?: string
+  /**
+   * Observed QQ cross-app `union_group_openid` for a group conversation (QQ-12).
+   * Strictly observation-only: routing keys, passive quotas, and permissions
+   * remain isolated by app-scoped `group_openid`. Non-indexed additive.
+   */
+  qqUnionGroupOpenId?: string
   createdAt: number
   updatedAt: number
 }
