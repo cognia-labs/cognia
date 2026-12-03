@@ -35,6 +35,11 @@ test("Official observer authenticates as the human and retains a distinct platfo
     const driver = driverFor(baseUrl)
     assert.equal(driver.platform, "qq-official")
     assert.equal(driver.acceptanceScope.kind, "client-visible-text-smoke")
+    assert.equal(
+      driver.acceptanceScope.matrixHarness,
+      "scripts/smoke/im-live/qq-official-matrix.mjs"
+    )
+    assert.equal(driver.acceptanceScope.supportedMatrixScenarios.length, 8)
     assert.ok(driver.acceptanceScope.excludes.includes("stream-completion"))
     assert.ok(driver.acceptanceScope.excludes.includes("official-app-identity-mapping"))
     assert.equal(driver.conversationId, "group:987654")

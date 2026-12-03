@@ -1,6 +1,7 @@
 // QQ Official Bot is the target. NapCat is only a read-only human-client
 // observer; no Official Bot credential or platform send API is used here.
 import { createQQHistoryDriver } from "./onebot.mjs"
+import { QQ_ACCEPTANCE_SCENARIOS } from "../qq-official-matrix.mjs"
 
 export function createQQOfficialDriver({ values, ...options }) {
   const { conversationKind = "group", targetConversationId, targetBotUin, driverUserUin } = values
@@ -25,6 +26,8 @@ export function createQQOfficialDriver({ values, ...options }) {
       kind: "client-visible-text-smoke",
       conversationKind,
       identityBasis: "operator-supplied-client-UIN",
+      matrixHarness: "scripts/smoke/im-live/qq-official-matrix.mjs",
+      supportedMatrixScenarios: QQ_ACCEPTANCE_SCENARIOS.map((s) => s.id),
       excludes: [
         "official-app-identity-mapping",
         "stream-completion",
