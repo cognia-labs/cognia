@@ -118,25 +118,28 @@ const config: CapacitorConfig = {
       // bridge records the same delivery without adding a duplicate toast.
       presentationOptions: ["badge", "sound", "banner", "list"],
     },
-    // CapacitorHttp (M2.9) — enabled so HTTPS calls to the desktop server's
-    // self-signed cert can go through a native pinned trust path. Server-trust
-    // mode is configured per call via the `serverTrustMode` request option in
-    // `lib/tauri/transport-companion.ts`.
+    // CapacitorHttp — HTTP through the native stack, so Host calls are not
+    // subject to WebView CORS and a tunnel Host's public certificate is
+    // validated by the OS trust chain.
     //
-    // Pinning policy:
-    //   - LAN (cgnp2|<fingerprint>): we call with `serverTrustMode: "pinned"`
-    //     and provide the SHA-256 SPKI fingerprint from the QR pair payload.
-    //   - Tunnel (Cloudflare-issued cert): standard OS trust chain via
-    //     `serverTrustMode: "default"`.
+    // Stock CapacitorHttp does NOT pin. It ignores `serverTrustMode` and
+    // `serverFingerprint` and has no `getSecurityCapabilities`, so a LAN
+    // Host's self-signed certificate is never trusted through it:
+    //   - `lib/tauri/pinned-fetch.ts` refuses a request that would need the
+    //     pairing's SPKI pin unless the native stack attests it can enforce
+    //     it (`native_spki_pinning_unavailable`).
+    //   - The companion transport then uses the pairing's relay room
+    //     (ADR-0170) even on the same network, or, with no relay room,
+    //     reports the Host unreachable; the pairing status shows the route
+    //     and how to recover (`CompanionTransport.getDirectRoute`).
+    //   - Tunnel Hosts (public CA) use the OS trust chain.
     //
-    // Native pinning is wired through the per-build NSC injection
-    // (`mobile/scripts/inject-server-fingerprint.mjs`) which rewrites the
-    // `<pin-set>` block under `cognia-companion.local` in
-    // `mobile/android/app/src/main/res/xml/network_security_config.xml`
-    // when `COGNIA_PIN_FINGERPRINT` (or
-    // `~/.cognia/companion-fingerprint.txt`) is present at `cap sync` time.
-    // Debug builds skip injection — see
-    // `mobile/android/app/src/debug/res/xml/network_security_config.xml`.
+    // `mobile/scripts/inject-server-fingerprint.mjs` can add a build-time
+    // `<pin-set>` for `cognia-companion.local` to
+    // `network_security_config.xml`. That only narrows which chains the OS
+    // accepts for that hostname; it is not the per-pairing pin and does not
+    // make a self-signed LAN Host reachable. See
+    // `mobile/docs/tls-trust-setup.md`.
     CapacitorHttp: {
       enabled: true,
     },

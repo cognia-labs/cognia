@@ -1,8 +1,13 @@
 import type { TransportTier } from "@/lib/tauri/transport-companion"
 
+import en from "@/i18n/messages/en.json"
+import zhCN from "@/i18n/messages/zh-CN.json"
+
 import {
+  TRANSPORT_TIER_LABEL_KEYS,
   TRANSPORT_TIER_ORDER,
   TRANSPORT_TIER_TONES,
+  transportTierLabelKey,
   transportTierTone,
 } from "./transport-tier-visuals"
 
@@ -39,5 +44,17 @@ describe("transport tier visuals", () => {
 
   it("falls back to the offline tone for an unknown tier", () => {
     expect(transportTierTone("nonsense" as TransportTier)).toBe(TRANSPORT_TIER_TONES.offline)
+  })
+
+  it("names every tier with a label and a description in both locales", () => {
+    for (const bundle of [en, zhCN]) {
+      const labels = bundle.mobile.transportTier as Record<string, string>
+      for (const tier of TIERS) {
+        const key = TRANSPORT_TIER_LABEL_KEYS[tier]
+        expect(labels[key]).toEqual(expect.any(String))
+        expect(labels[`${key}Description`]).toEqual(expect.any(String))
+      }
+    }
+    expect(transportTierLabelKey("nonsense" as TransportTier)).toBe("offline")
   })
 })

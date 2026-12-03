@@ -34,7 +34,7 @@ import { useHostingState } from "@/hooks/platform/use-hosting-state"
 import { useHostProfile } from "@/hooks/use-host-profile"
 import { useRuntimeSnapshot } from "@/hooks/use-runtime-snapshot"
 import { eventPlaneState, type EventPlaneState } from "@/lib/companion/device-presence-registry"
-import { transportTierTone } from "@/lib/companion/transport-tier-visuals"
+import { transportTierLabelKey, transportTierTone } from "@/lib/companion/transport-tier-visuals"
 import { listPairedDevices } from "@/lib/db/paired-devices"
 import { transport } from "@/lib/tauri"
 import type { CompanionPlaneHealth, TransportTier } from "@/lib/tauri/transport-companion"
@@ -46,15 +46,6 @@ import { cn } from "@/lib/utils"
 import { useRemoteHostStore } from "@/stores/remote-host/remote-host-store"
 
 import type { ConnectivityPanelId } from "../nav-config"
-
-const TIER_KEY: Record<TransportTier, string> = {
-  "rtc-direct": "rtcDirect",
-  "rtc-relay": "rtcRelay",
-  "ws-lan": "wsLan",
-  "ws-tunnel": "wsTunnel",
-  relay: "relay",
-  offline: "offline",
-}
 
 export interface OverviewPanelProps {
   onNavigate: (panel: ConnectivityPanelId) => void
@@ -266,7 +257,7 @@ export function OverviewPanel({ onNavigate }: OverviewPanelProps) {
                   className={cn("size-2", transportTierTone(tier).dot)}
                   aria-hidden="true"
                 />
-                {tTier(TIER_KEY[tier])}
+                {tTier(transportTierLabelKey(tier))}
               </Badge>
             ) : (
               <span className="text-xs text-muted-foreground">
@@ -277,7 +268,7 @@ export function OverviewPanel({ onNavigate }: OverviewPanelProps) {
             )}
             {tier ? (
               <span className="text-xs text-muted-foreground">
-                {tTier(`${TIER_KEY[tier]}Description`)}
+                {tTier(`${transportTierLabelKey(tier)}Description`)}
               </span>
             ) : null}
           </Row>

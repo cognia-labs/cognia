@@ -6,8 +6,10 @@ import {
   ActivityIcon,
   AlertCircleIcon,
   ChevronDownIcon,
+  CircleIcon,
   LogOutIcon,
   MessageCircleIcon,
+  QrCodeIcon,
   RefreshCwIcon,
 } from "lucide-react"
 
@@ -15,10 +17,11 @@ import { useChoiceDialog } from "@/components/shared/confirm-dialog"
 import { ConnectionStateBadge } from "@/components/mobile/connection-state-badge"
 import { DiscoverHelp } from "./discover-help"
 import { NotificationPermissionCta } from "@/components/mobile/notifications/notification-permission-cta"
-import { Alert, AlertDescription } from "@/components/ui/alert"
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { ScrollArea } from "@/components/ui/scroll-area"
+import { useCompanionRoute, type CompanionRoute } from "@/hooks/companion/use-companion-route"
 import { useBiometricBlockReason } from "@/hooks/use-biometric-block-reason"
 import { useBiometricGuard, type GuardOutcome } from "@/hooks/use-biometric-guard"
 import { useSettingsStore } from "@/stores/settings"
@@ -27,8 +30,10 @@ import { usePlatform } from "@/hooks/use-platform"
 import { DEFAULT_LOCAL_ACCOUNT_ID } from "@/lib/accounts/active-account-id"
 import { companionCredentialBook } from "@/lib/companion/credential-book"
 import { removeCompanionHost } from "@/lib/companion/host-removal"
+import { transportTierLabelKey, transportTierTone } from "@/lib/companion/transport-tier-visuals"
 import { getActiveRuntimeTargetContext } from "@/lib/runtime/runtime-target-context"
 import { transport } from "@/lib/tauri"
+import { NATIVE_SPKI_PINNING_UNAVAILABLE } from "@/lib/tauri/pinned-fetch"
 import { formatRelative } from "@cognia/time"
 import { cn } from "@/lib/utils"
 
@@ -49,6 +54,20 @@ export interface PairedStepProps {
   onContinue: () => void | Promise<void>
   /** Fires after the storage is cleared and the user passed the biometric guard. */
   onAfterSignOut: () => void
+  /**
+   * Opens the pair step to redeem a new invitation for this Host, offered when
+   * the current pairing leaves this build no route to it.
+   */
+  onPairAgain?: () => void
+}
+
+/** A call this build refused because it cannot pin the Host and has no relay. */
+function isPinningRefusal(err: unknown): boolean {
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    (err as { code?: unknown }).code === NATIVE_SPKI_PINNING_UNAVAILABLE
+  )
 }
 
 export function PairedStep({
@@ -57,8 +76,10 @@ export function PairedStep({
   serverVersion,
   onContinue,
   onAfterSignOut,
+  onPairAgain,
 }: PairedStepProps) {
   const t = useTranslations("mobile.pair")
+  const route = useCompanionRoute()
   const guard = useBiometricGuard()
   const blockReason = useBiometricBlockReason()
   // Settings → Security → "Require biometrics to sign out". `useCompanionSignOut`
@@ -74,43 +95,56 @@ export function PairedStep({
   const [latencyMs, setLatencyMs] = useState<number | null>(null)
   const [healthState, setHealthState] = useState<HealthState>("live")
   const [healthError, setHealthError] = useState<string | null>(null)
+  // The transport's own refusal is shown as the recovery block, not as its
+  // English message.
+  const [pinningRefused, setPinningRefused] = useState(false)
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false)
   const [smoke, setSmoke] = useState<SmokeResults>({ rpc: undefined, ws: undefined })
   const [signOutError, setSignOutError] = useState<string | null>(null)
   const { choose: chooseFallback, dialog: fallbackDialog } = useChoiceDialog()
 
+  const recordFailure = useCallback((err: unknown): string => {
+    const message = err instanceof Error ? err.message : String(err)
+    const refused = isPinningRefusal(err)
+    setHealthState("offline")
+    setPinningRefused(refused)
+    setHealthError(refused ? null : message)
+    return message
+  }, [])
+
+  const recordSuccess = useCallback((startedAt: number) => {
+    setLastHeartbeatMs(Date.now())
+    setLatencyMs(Date.now() - startedAt)
+    setHealthState("live")
+    setHealthError(null)
+    setPinningRefused(false)
+  }, [])
+
+  const refreshRoute = route.refresh
   const onRefresh = useCallback(async () => {
     setHealthState("checking")
     setHealthError(null)
+    refreshRoute()
     const startedAt = Date.now()
     try {
       await transport.call(SMOKE_RPC)
-      setLastHeartbeatMs(Date.now())
-      setLatencyMs(Date.now() - startedAt)
-      setHealthState("live")
+      recordSuccess(startedAt)
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err)
-      setHealthState("offline")
-      setHealthError(message)
+      recordFailure(err)
     }
-  }, [])
+  }, [recordFailure, recordSuccess, refreshRoute])
 
   const onCallSmoke = useCallback(async () => {
     const startedAt = Date.now()
     try {
       const payload = await transport.call(SMOKE_RPC)
       setSmoke((prev) => ({ ...prev, rpc: payload }))
-      setLastHeartbeatMs(Date.now())
-      setLatencyMs(Date.now() - startedAt)
-      setHealthState("live")
-      setHealthError(null)
+      recordSuccess(startedAt)
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err)
+      const message = recordFailure(err)
       setSmoke((prev) => ({ ...prev, rpc: { error: message } }))
-      setHealthState("offline")
-      setHealthError(message)
     }
-  }, [])
+  }, [recordFailure, recordSuccess])
 
   const onSubscribeSmoke = useCallback(() => {
     let lastFrame: unknown = null
@@ -233,8 +267,11 @@ export function PairedStep({
         healthError={healthError}
         lastHeartbeatMs={lastHeartbeatMs}
         latencyMs={latencyMs}
+        route={route}
+        unreachable={pinningRefused || route.direct === "unreachable"}
         onRefresh={() => void onRefresh()}
         onContinue={onContinue}
+        onPairAgain={onPairAgain}
         t={t}
       />
       {/* Wave 4.x — surface the local-notifications permission CTA only on
@@ -292,8 +329,12 @@ interface ConnectionHealthProps {
   healthError: string | null
   lastHeartbeatMs: number
   latencyMs: number | null
+  route: CompanionRoute
+  /** This build has no route to the Host: it cannot pin it and the pairing has no relay. */
+  unreachable: boolean
   onRefresh: () => void
   onContinue: () => void | Promise<void>
+  onPairAgain?: () => void
   t: Translator
 }
 
@@ -305,10 +346,14 @@ function ConnectionHealth({
   healthError,
   lastHeartbeatMs,
   latencyMs,
+  route,
+  unreachable,
   onRefresh,
   onContinue,
+  onPairAgain,
   t,
 }: ConnectionHealthProps) {
+  const tTier = useTranslations("mobile.transportTier")
   const [continuing, setContinuing] = useState(false)
   const [continueError, setContinueError] = useState<string | null>(null)
   const continueToChat = async () => {
@@ -363,6 +408,21 @@ function ConnectionHealth({
           <span className="break-all font-mono text-xs">{baseUrl}</span>{" "}
           <span className="text-xs text-muted-foreground">v{serverVersion}</span>
         </StatusRow>
+        {route.tier ? (
+          <StatusRow label={t("health.route")}>
+            <span
+              className="inline-flex items-center gap-1.5"
+              data-testid="pair-route"
+              data-tier={route.tier}
+            >
+              <CircleIcon
+                className={cn("size-2 shrink-0", transportTierTone(route.tier).dot)}
+                aria-hidden="true"
+              />
+              {tTier(transportTierLabelKey(route.tier))}
+            </span>
+          </StatusRow>
+        ) : null}
         <StatusRow label={t("health.lastHeartbeat")}>
           {healthState === "checking" ? (
             // Single source of "in flight" feedback is the pulsing status
@@ -378,6 +438,37 @@ function ConnectionHealth({
           </span>
         </StatusRow>
       </dl>
+      {unreachable ? (
+        <Alert variant="destructive" data-testid="pair-route-unreachable">
+          <AlertCircleIcon />
+          <AlertTitle>{t("route.unreachableTitle")}</AlertTitle>
+          <AlertDescription>
+            <p>{t("route.unreachableDescription")}</p>
+            <ol className="list-decimal space-y-1 pl-4">
+              <li>{t("route.stepEnableRelay")}</li>
+              <li>{t("route.stepNewInvitation")}</li>
+              <li>{t("route.stepScan")}</li>
+            </ol>
+            {onPairAgain ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="touch-target mt-2"
+                onClick={onPairAgain}
+                data-testid="pair-route-pair-again"
+              >
+                <QrCodeIcon className="size-4" aria-hidden="true" />
+                {t("route.pairAgain")}
+              </Button>
+            ) : null}
+          </AlertDescription>
+        </Alert>
+      ) : route.direct === "relay-only" ? (
+        <p className="text-xs text-muted-foreground" data-testid="pair-route-relay-only">
+          {t("route.relayOnly")}
+        </p>
+      ) : null}
       {healthError ? (
         <Alert variant="destructive">
           <AlertCircleIcon />

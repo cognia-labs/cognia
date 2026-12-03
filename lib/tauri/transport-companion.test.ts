@@ -49,6 +49,7 @@ import {
   type TransportTier,
 } from "./transport-companion"
 import { __setCompanionStorageForTests } from "./companion-storage"
+import { __resetCredentialBookForTests } from "@/lib/companion/credential-book"
 import {
   __resetHostContractsForTests,
   forgetHostContract,
@@ -4812,9 +4813,23 @@ describe("relay-only route when the native stack cannot pin", () => {
       headers: { "content-type": "application/json" },
       url: relayConfig.baseUrl,
     }))
+    // The native shell injects every plugin on `Capacitor.Plugins`; on a
+    // native platform the credential book keeps its records in secure storage,
+    // whose npm package lives only under mobile/ and so cannot be imported here.
+    const secure = new Map<string, string>()
     g["Capacitor"] = {
       isNativePlatform: () => true,
-      Plugins: { CapacitorHttp: { request: nativeRequest, getSecurityCapabilities } },
+      Plugins: {
+        CapacitorHttp: { request: nativeRequest, getSecurityCapabilities },
+        SecureStoragePlugin: {
+          set: async ({ key, value }: { key: string; value: string }) => {
+            secure.set(key, value)
+            return { value: true }
+          },
+          get: async ({ key }: { key: string }) => ({ value: secure.get(key) ?? "" }),
+          remove: async ({ key }: { key: string }) => ({ value: secure.delete(key) }),
+        },
+      },
     }
   }
 
@@ -4841,6 +4856,10 @@ describe("relay-only route when the native stack cannot pin", () => {
     jest.restoreAllMocks()
     if (originalCapacitor === undefined) delete g["Capacitor"]
     else g["Capacitor"] = originalCapacitor
+    // The book memoises the store it picked for the platform it first saw; a
+    // test that ran as a native shell must not leave secure storage behind
+    // for the next one, which runs as a browser.
+    __resetCredentialBookForTests()
   })
 
   it("opens the relay itself and routes commands through it, never through HTTPS", async () => {
@@ -4958,6 +4977,59 @@ describe("relay-only route when the native stack cannot pin", () => {
     await expect(waiting).resolves.toEqual({ via: "relay" })
     expect(rtcCall.mock.contexts.every((instance) => instance === fresh)).toBe(true)
     expect(nativeRequest).not.toHaveBeenCalled()
+  })
+
+  it("reports the route the call path will take for each pairing (F1)", async () => {
+    installCapacitor(unimplemented)
+    await clearCompanionConfig()
+    transport = new CompanionTransport()
+    await expect(transport.getDirectRoute()).resolves.toBe("not-paired")
+
+    await setConfig(relayConfig)
+    await expect(transport.getDirectRoute()).resolves.toBe("relay-only")
+
+    await setConfig({
+      ...relayConfig,
+      rendezvousId: undefined,
+      signalingRoomDescriptor: undefined,
+      signalingPrivateKey: undefined,
+    })
+    await expect(transport.getDirectRoute()).resolves.toBe("unreachable")
+    // The report never opens a route of its own.
+    expect(connect).not.toHaveBeenCalled()
+    expect(nativeRequest).not.toHaveBeenCalled()
+  })
+
+  it("reports a direct route when the native stack attests SPKI pinning", async () => {
+    installCapacitor(async () => ({ spkiPinning: true }))
+    await setConfig({
+      ...relayConfig,
+      rendezvousId: undefined,
+      signalingRoomDescriptor: undefined,
+      signalingPrivateKey: undefined,
+    })
+    transport = new CompanionTransport()
+    await expect(transport.getDirectRoute()).resolves.toBe("direct")
+  })
+
+  it("treats the Host's own tunnel origin as publicly trusted on every call path", async () => {
+    installCapacitor(unimplemented)
+    // A named tunnel on a custom domain: the pairing still carries the LAN
+    // fingerprint, but the tunnel presents a public certificate.
+    await setConfig({
+      ...relayConfig,
+      baseUrl: "https://host.custom-domain.test",
+      tunnelBaseUrl: "https://host.custom-domain.test",
+      rendezvousId: undefined,
+      signalingRoomDescriptor: undefined,
+      signalingPrivateKey: undefined,
+    })
+    transport = new CompanionTransport()
+
+    await expect(transport.getDirectRoute()).resolves.toBe("direct")
+    await expect(transport.call("claude_sidecar_status")).resolves.toEqual({ via: "https" })
+    expect(nativeRequest).toHaveBeenCalled()
+    expect(connect).not.toHaveBeenCalled()
   })
 
   it("surfaces a lost relay carrier as a retryable network error without an HTTPS fallback", async () => {

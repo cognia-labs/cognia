@@ -589,6 +589,33 @@ export interface CompanionPlaneHealth {
 }
 
 /**
+ * Whether this build can use the paired Host's direct HTTPS/WebSocket route.
+ *
+ * A LAN Host terminates TLS with a self-signed certificate that is trusted
+ * only through the SPKI fingerprint accepted at pairing. Stock Capacitor
+ * cannot enforce that pin, so such a Host is reached through the pairing's
+ * relay room (ADR-0170) even on the same network; the app does not promise
+ * a pure-LAN route it cannot authenticate.
+ *
+ * - `direct`: the Host presents a publicly trusted certificate (tunnel), the
+ *   route needs no pin, or this native build attests SPKI enforcement.
+ * - `relay-only`: the direct route needs a pin this build cannot enforce;
+ *   every call goes through the relay room.
+ * - `unreachable`: as `relay-only`, but the pairing carries no relay room,
+ *   so nothing reaches the Host until it enables the relay or a tunnel and
+ *   is paired again.
+ * - `not-paired`: no active pairing.
+ */
+export type CompanionDirectRoute = "direct" | "relay-only" | "unreachable" | "not-paired"
+
+/** Whether a pairing carries the relay room its relay route needs. */
+function hasRelayRoom(config: CompanionConfig): boolean {
+  return Boolean(
+    config.rendezvousId && config.signalingRoomDescriptor && config.signalingPrivateKey
+  )
+}
+
+/**
  * What a Host lists at `GET /api/catalog` (device plane) or
  * `GET /internal/catalog` (service plane): the commands this caller may
  * dispatch, as `protocol/companion-commands.json` describes them (ADR-0175).
@@ -1024,9 +1051,7 @@ export class CompanionTransport implements Transport {
       })
     }
     const devicePlane = !this.rpcPath.startsWith("/internal")
-    const relayRoom = Boolean(
-      config.rendezvousId && config.signalingRoomDescriptor && config.signalingPrivateKey
-    )
+    const relayRoom = hasRelayRoom(config)
     if (
       devicePlane &&
       usesNativePinnedRoute(config.baseUrl, config.serverFingerprint, {
@@ -1141,8 +1166,12 @@ export class CompanionTransport implements Transport {
     }
 
     if (
-      usesNativePinnedRoute(config.baseUrl, config.serverFingerprint) &&
-      (await isPinnedRouteUnavailable(config.baseUrl, config.serverFingerprint))
+      usesNativePinnedRoute(config.baseUrl, config.serverFingerprint, {
+        tunnelBaseUrl: config.tunnelBaseUrl,
+      }) &&
+      (await isPinnedRouteUnavailable(config.baseUrl, config.serverFingerprint, {
+        tunnelBaseUrl: config.tunnelBaseUrl,
+      }))
     ) {
       const controller = new AbortController()
       const rtc = await this.awaitRelayRoute(
@@ -1206,6 +1235,23 @@ export class CompanionTransport implements Transport {
     return () => {
       this.planeHealthHandlers.delete(handler)
     }
+  }
+
+  /**
+   * Which route this build can take to the paired Host, decided the same way
+   * the call path decides it, so a status surface never promises a direct
+   * route the next call refuses. The native attestation it consults is
+   * cached per process, so asking again is cheap.
+   */
+  public async getDirectRoute(): Promise<CompanionDirectRoute> {
+    const config = this.config()
+    if (!config) return "not-paired"
+    const options = { tunnelBaseUrl: config.tunnelBaseUrl }
+    if (!usesNativePinnedRoute(config.baseUrl, config.serverFingerprint, options)) return "direct"
+    if (!(await isPinnedRouteUnavailable(config.baseUrl, config.serverFingerprint, options))) {
+      return "direct"
+    }
+    return hasRelayRoom(config) ? "relay-only" : "unreachable"
   }
 
   // ── Transport.call ─────────────────────────────────────────────────────────
@@ -1300,8 +1346,12 @@ export class CompanionTransport implements Transport {
       // which the pairing's room keys authenticate end to end (ADR-0170). Every
       // command goes there: an HTTPS fallback would only fail closed again.
       if (
-        usesNativePinnedRoute(config.baseUrl, config.serverFingerprint) &&
-        (await isPinnedRouteUnavailable(config.baseUrl, config.serverFingerprint))
+        usesNativePinnedRoute(config.baseUrl, config.serverFingerprint, {
+          tunnelBaseUrl: config.tunnelBaseUrl,
+        }) &&
+        (await isPinnedRouteUnavailable(config.baseUrl, config.serverFingerprint, {
+          tunnelBaseUrl: config.tunnelBaseUrl,
+        }))
       ) {
         const rtc = await this.awaitRelayRoute(config, deadlineAt, signal)
         try {
@@ -2040,9 +2090,7 @@ export class CompanionTransport implements Transport {
   private openRelayRoute(config: CompanionConfig): void {
     // A tier for another Host (a switch in progress) is not this call's route.
     if ((this.rtc || this.rtcConnecting) && this.rtcTargetKey === wanTargetKey(config)) return
-    if (!config.rendezvousId || !config.signalingRoomDescriptor || !config.signalingPrivateKey) {
-      return
-    }
+    if (!hasRelayRoom(config)) return
     void this.enableWanTier(
       this.lastEnableOptions ?? {
         signalingUrl: config.signalingUrl ?? DEFAULT_SIGNALING_URL,
@@ -2065,7 +2113,7 @@ export class CompanionTransport implements Transport {
     deadlineAt: number,
     signal: AbortSignal
   ): Promise<TransportRtc> {
-    if (!config.rendezvousId || !config.signalingRoomDescriptor || !config.signalingPrivateKey) {
+    if (!hasRelayRoom(config)) {
       this.setPlaneHealth({ rpc: "unavailable" })
       throw new CompanionError({
         code: NATIVE_SPKI_PINNING_UNAVAILABLE,

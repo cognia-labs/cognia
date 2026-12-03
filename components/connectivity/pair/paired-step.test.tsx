@@ -27,6 +27,14 @@ jest.mock("@/lib/companion/host-removal", () => ({
   removeCompanionHost: (...args: unknown[]) => removeHost(...args),
 }))
 
+// The route the transport reports: tier, direct-route verdict, refresh.
+const mockRoute: {
+  value: { tier: string | null; direct: string | null; refresh: jest.Mock }
+} = { value: { tier: null, direct: null, refresh: jest.fn() } }
+jest.mock("@/hooks/companion/use-companion-route", () => ({
+  useCompanionRoute: () => mockRoute.value,
+}))
+
 jest.mock("@/lib/tauri", () => ({
   isTauri: jest.fn().mockReturnValue(false),
   transport: {
@@ -97,7 +105,16 @@ jest.mock("next-intl", () => ({
       signOutReason: "Confirm sign out",
       signOutDescription: "Reconnect requires re-pairing.",
       biometricFailed: `You were not signed out. ${(vars?.reason as string) ?? ""}`,
+      "health.route": "Route",
+      "route.relayOnly": "Reached through the relay.",
+      "route.unreachableTitle": "No route to this Host",
+      "route.unreachableDescription": "No relay to fall back on.",
+      "route.stepEnableRelay": "Turn on the relay.",
+      "route.stepNewInvitation": "Create a new invitation.",
+      "route.stepScan": "Scan it here.",
+      "route.pairAgain": "Pair again",
     }
+    if (namespace === "mobile.transportTier") return `tier:${key}`
     return map[key] ?? key
   },
 }))
@@ -105,6 +122,7 @@ jest.mock("next-intl", () => ({
 afterEach(() => {
   jest.clearAllMocks()
   window.localStorage.clear()
+  mockRoute.value = { tier: null, direct: null, refresh: jest.fn() }
 })
 
 const baseProps = {
@@ -134,6 +152,59 @@ describe("<PairedStep />", () => {
     expect(screen.getByTestId("pair-discover-help")).not.toHaveClass("rounded-lg")
     expect(screen.getByTestId("pair-signout")).toHaveTextContent("Sign out")
     expect(screen.getByTestId("pair-signout")).toHaveTextContent("Sign out and re-pair.")
+  })
+
+  it("shows the route the transport is using (F1)", () => {
+    mockRoute.value = { tier: "relay", direct: "relay-only", refresh: jest.fn() }
+    render(<PairedStep {...baseProps} />)
+    const status = screen.getByTestId("pair-status")
+    expect(status.querySelectorAll(":scope > div > dt")).toHaveLength(5)
+    expect(screen.getByTestId("pair-route")).toHaveTextContent("tier:relay")
+    expect(screen.getByTestId("pair-route")).toHaveAttribute("data-tier", "relay")
+    // A relay-only build says why it uses the relay on the same network.
+    expect(screen.getByTestId("pair-route-relay-only")).toHaveTextContent(
+      "Reached through the relay."
+    )
+    expect(screen.queryByTestId("pair-route-unreachable")).not.toBeInTheDocument()
+  })
+
+  it("offers recovery steps and a fresh pairing when the pairing leaves no route", async () => {
+    mockRoute.value = { tier: "offline", direct: "unreachable", refresh: jest.fn() }
+    const onPairAgain = jest.fn()
+    render(<PairedStep {...baseProps} onPairAgain={onPairAgain} />)
+    const block = screen.getByTestId("pair-route-unreachable")
+    expect(block).toHaveTextContent("No route to this Host")
+    const steps = within(block)
+      .getAllByRole("listitem")
+      .map((item) => item.textContent)
+    expect(steps).toEqual(["Turn on the relay.", "Create a new invitation.", "Scan it here."])
+    expect(screen.queryByTestId("pair-route-relay-only")).not.toBeInTheDocument()
+    await userEvent.setup().click(screen.getByTestId("pair-route-pair-again"))
+    expect(onPairAgain).toHaveBeenCalledTimes(1)
+  })
+
+  it("turns the transport's pinning refusal into the recovery block, not its English message", async () => {
+    const transportMock = (jest.requireMock("@/lib/tauri") as { transport: { call: jest.Mock } })
+      .transport
+    const refusal = Object.assign(new Error("native_spki_pinning_unavailable: cannot verify"), {
+      code: "native_spki_pinning_unavailable",
+    })
+    transportMock.call.mockRejectedValueOnce(refusal)
+    const user = userEvent.setup()
+    render(<PairedStep {...baseProps} />)
+    await user.click(screen.getByTestId("pair-refresh"))
+    expect(await screen.findByTestId("pair-route-unreachable")).toBeInTheDocument()
+    expect(mockRoute.value.refresh).toHaveBeenCalled()
+    expect(screen.getByTestId("pair-health-card")).not.toHaveTextContent("cannot verify")
+    // No pair-again action without a way to open the pair step.
+    expect(screen.queryByTestId("pair-route-pair-again")).not.toBeInTheDocument()
+
+    // A later successful call clears the block.
+    transportMock.call.mockResolvedValueOnce({ status: "ok" })
+    await user.click(screen.getByTestId("pair-refresh"))
+    await waitFor(() =>
+      expect(screen.queryByTestId("pair-route-unreachable")).not.toBeInTheDocument()
+    )
   })
 
   it("Continue to chat fires the onContinue callback", async () => {

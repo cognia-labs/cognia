@@ -133,6 +133,7 @@
     "latency": "延迟",
     "noHeartbeat": "—",
     "refresh": "刷新状态",
+    "route": "连接路径",
     "server": "服务器"
   },
   "hostProbe": {
@@ -294,5 +295,14 @@
   "signOutFallbackTitle": "选择替代 Host",
   "signOutFallbackDescription": "当前正在使用此 Host。请选择退出登录后此设备要切换到的已保存 Host。",
   "signOutFallbackField": "替代 Host",
-  "signOutFallbackConfirm": "退出登录"
+  "signOutFallbackConfirm": "退出登录",
+  "route": {
+    "relayOnly": "这台手机无法直接校验 Host 的自签名证书，所以即使在同一 Wi-Fi 下，也会经由中继连接 Host。",
+    "unreachableTitle": "无法连接到这台 Host",
+    "unreachableDescription": "这台手机无法在局域网内校验 Host 的证书，而这次配对没有可以回退的中继。本应用不会只通过局域网连接 Host。",
+    "stepEnableRelay": "在 Host 上打开「设置 → 连接 → 云与中继」，开启中继或公共隧道。",
+    "stepNewInvitation": "在「配对」里新建一个邀请，确认它显示「任意网络」。",
+    "stepScan": "回到这里点「重新配对」扫描它。",
+    "pairAgain": "重新配对"
+  }
 }

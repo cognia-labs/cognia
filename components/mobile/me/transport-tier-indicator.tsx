@@ -7,51 +7,28 @@
  * doesn't have a meaningful tier. (ADR-0021 follow-up.)
  */
 
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useState } from "react"
 import { useTranslations } from "next-intl"
 import { CircleIcon, RefreshCwIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
+import { useCompanionRoute } from "@/hooks/companion/use-companion-route"
 import { cn } from "@/lib/utils"
 import { isCapacitor, transport } from "@/lib/tauri"
-import { transportTierTone } from "@/lib/companion/transport-tier-visuals"
+import { transportTierLabelKey, transportTierTone } from "@/lib/companion/transport-tier-visuals"
 import type { TransportTier } from "@/lib/tauri/transport-companion"
 
 
-const TIER_KEY: Record<TransportTier, string> = {
-  "rtc-direct": "rtcDirect",
-  "rtc-relay": "rtcRelay",
-  "ws-lan": "wsLan",
-  "ws-tunnel": "wsTunnel",
-  relay: "relay",
-  offline: "offline",
-}
 
 export function TransportTierIndicator(): React.JSX.Element | null {
   const t = useTranslations("mobile.settingsPanel")
   const tt = useTranslations("mobile.transportTier")
-  const [tier, setTier] = useState<TransportTier>("offline")
-  const [active, setActive] = useState<boolean>(false)
+  const [capacitor] = useState(() => isCapacitor())
+  // Re-binds when pairing swaps the transport singleton in; a subscription
+  // taken at mount kept showing the replaced instance's tier.
+  const tier: TransportTier | null = useCompanionRoute(capacitor).tier
   const [reconnecting, setReconnecting] = useState(false)
-
-  useEffect(() => {
-    if (!isCapacitor()) return
-    const candidate = transport as unknown as {
-      getActiveTier?: () => TransportTier
-      onTierChange?: (h: (t: TransportTier) => void) => () => void
-    }
-    if (
-      typeof candidate.getActiveTier !== "function" ||
-      typeof candidate.onTierChange !== "function"
-    ) {
-      return
-    }
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setActive(true)
-    setTier(candidate.getActiveTier())
-    return candidate.onTierChange((next) => setTier(next))
-  }, [])
 
   const onReconnect = useCallback(() => {
     const candidate = transport as unknown as {
@@ -79,9 +56,9 @@ export function TransportTierIndicator(): React.JSX.Element | null {
     }
   }, [t])
 
-  if (!active) return null
+  if (tier === null) return null
 
-  const key = TIER_KEY[tier]
+  const key = transportTierLabelKey(tier)
   const canReconnect = tier === "rtc-direct" || tier === "rtc-relay"
 
   return (

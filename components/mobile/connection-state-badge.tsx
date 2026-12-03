@@ -22,11 +22,11 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import { useCompanionRoute } from "@/hooks/companion/use-companion-route"
 import { useConnectionState } from "@/hooks/companion/use-connection-state"
 import { isMobile } from "@/lib/capacitor/_shared"
 import { runSyncDown, snapshotSyncStates } from "@/lib/sync/companion-sync"
 import { transport } from "@/lib/tauri"
-import { onTransportChange } from "@/lib/tauri/transport-instance"
 import { transportTierTone } from "@/lib/companion/transport-tier-visuals"
 import type { ConnectionState, TransportTier } from "@/lib/tauri/transport-companion"
 import { cn } from "@/lib/utils"
@@ -84,11 +84,12 @@ export function ConnectionStateBadge({ className }: { className?: string }) {
   const [pairedOpen, setPairedOpen] = useState(false)
   const [diagOpen, setDiagOpen] = useState(false)
   const [now, setNow] = useState<number>(() => Date.now())
-  const [tier, setTier] = useState<TransportTier>("offline")
   // Capacitor-only tier indicator. The desktop already has a richer
   // `WebRtcCard`; on web/Tauri this row would be redundant. Lazy
   // useState init so we don't pay a setState-in-effect cascade.
   const [mobile] = useState(() => isMobile())
+  // Re-binds when pairing swaps the transport singleton in.
+  const tier: TransportTier = useCompanionRoute(mobile).tier ?? "offline"
 
   // The relative "last synced" stamps only render inside the dropdown, so
   // only run the refresh clock while it's open — this badge lives in the
@@ -100,29 +101,6 @@ export function ConnectionStateBadge({ className }: { className?: string }) {
     const id = setInterval(() => setNow(Date.now()), 30_000)
     return () => clearInterval(id)
   }, [menuOpen])
-
-  useEffect(() => {
-    if (!mobile) return
-    let detach: (() => void) | undefined
-    // Re-bind when the singleton is replaced (pairing swaps one in), or the
-    // tier stays pinned to the instance that was live at mount.
-    const bind = () => {
-      detach?.()
-      const tx = transport as unknown as {
-        onTierChange?: (h: (t: TransportTier) => void) => () => void
-      }
-      // CompanionTransport.onTierChange seeds the listener with the current
-      // value on subscribe — no separate getActiveTier call needed here.
-      detach = tx.onTierChange?.((next) => setTier(next))
-      if (!detach) setTier("offline")
-    }
-    bind()
-    const unwatch = onTransportChange(bind)
-    return () => {
-      unwatch()
-      detach?.()
-    }
-  }, [mobile])
 
   if (!state) return null
 

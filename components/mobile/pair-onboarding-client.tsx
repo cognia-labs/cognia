@@ -682,6 +682,7 @@ export function PairOnboardingClient() {
             serverVersion={phase.serverVersion}
             onContinue={onContinueToChat}
             onAfterSignOut={onAfterSignOut}
+            onPairAgain={onScanShortcut}
           />
         ) : null}
       </PairShell>

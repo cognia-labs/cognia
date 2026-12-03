@@ -133,6 +133,7 @@
     "latency": "Latency",
     "noHeartbeat": "—",
     "refresh": "Refresh status",
+    "route": "Route",
     "server": "Server"
   },
   "hostProbe": {
@@ -294,5 +295,14 @@
   "signOutFallbackTitle": "Choose a replacement Host",
   "signOutFallbackDescription": "This Host is the active one. Pick the saved Host this device should switch to after signing out.",
   "signOutFallbackField": "Replacement Host",
-  "signOutFallbackConfirm": "Sign out"
+  "signOutFallbackConfirm": "Sign out",
+  "route": {
+    "relayOnly": "This phone can't verify your Host's self-signed certificate directly, so it reaches the Host through the relay, even on the same Wi-Fi.",
+    "unreachableTitle": "No route to this Host",
+    "unreachableDescription": "This phone can't verify the Host's certificate on the local network, and this pairing has no relay to fall back on. The app does not connect to a Host over the local network alone.",
+    "stepEnableRelay": "On the Host, open Settings → Connectivity → Cloud & relay and turn on the relay or a public tunnel.",
+    "stepNewInvitation": "Under Pairing, create a new invitation. It should read \"Anywhere\".",
+    "stepScan": "Scan it here with Pair again.",
+    "pairAgain": "Pair again"
+  }
 }

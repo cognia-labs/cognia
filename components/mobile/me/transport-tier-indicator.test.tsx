@@ -31,11 +31,21 @@ const transportMock: {
   reconnectRtc: jest.fn<ReconnectResult, []>(() => "ok"),
 }
 
+// Pairing replaces the transport singleton; `mockSwapped` stands in for the
+// instance it swaps in.
+let mockSwapped: unknown = null
+const mockSwapHandlers = new Set<() => void>()
 jest.mock("@/lib/tauri", () => ({
   isCapacitor: () => transportMock.isCapacitor(),
   isTauri: () => false,
   get transport() {
-    return transportMock
+    return mockSwapped ?? transportMock
+  },
+}))
+jest.mock("@/lib/tauri/transport-instance", () => ({
+  onTransportChange: (handler: () => void) => {
+    mockSwapHandlers.add(handler)
+    return () => mockSwapHandlers.delete(handler)
   },
 }))
 
@@ -63,6 +73,8 @@ beforeEach(() => {
   transportMock.reconnectRtc.mockReset()
   transportMock.reconnectRtc.mockReturnValue("ok")
   tierHandlers.clear()
+  mockSwapped = null
+  mockSwapHandlers.clear()
   toastMock.success.mockReset()
   toastMock.warning.mockReset()
   toastMock.error.mockReset()
@@ -79,8 +91,30 @@ describe("<TransportTierIndicator />", () => {
     transportMock.tier = "rtc-direct"
     render(<TransportTierIndicator />)
     expect(screen.getByTestId("mobile-transport-tier")).toHaveTextContent(/WebRTC \(direct\)/)
-    expect(transportMock.getActiveTier).toHaveBeenCalled()
     expect(transportMock.onTierChange).toHaveBeenCalled()
+  })
+
+  it("follows the transport that pairing swapped in", () => {
+    transportMock.isCapacitor.mockReturnValue(true)
+    transportMock.tier = "offline"
+    render(<TransportTierIndicator />)
+    expect(screen.getByTestId("mobile-transport-tier")).toHaveTextContent(/Offline/)
+
+    mockSwapped = {
+      onTierChange: (handler: TierHandler) => {
+        handler("relay")
+        return () => undefined
+      },
+    }
+    act(() => {
+      for (const handler of mockSwapHandlers) handler()
+    })
+    expect(screen.getByTestId("mobile-transport-tier")).toHaveTextContent(/Relay/)
+    // The replaced instance no longer drives the row.
+    act(() => {
+      for (const h of tierHandlers) h("ws-lan")
+    })
+    expect(screen.getByTestId("mobile-transport-tier")).toHaveTextContent(/Relay/)
   })
 
   it("updates the tier when transport emits a change", () => {

@@ -75,3 +75,21 @@ export const TRANSPORT_TIER_ORDER: readonly TransportTier[] = Object.freeze([
 export function transportTierTone(tier: TransportTier): TransportTierTone {
   return TRANSPORT_TIER_TONES[tier] ?? TRANSPORT_TIER_TONES.offline
 }
+
+/**
+ * The tier's label key in `mobile.transportTier` (its description is the same
+ * key with a `Description` suffix). One table, so the pairing status, the
+ * `/me` row and the connectivity overview name a tier the same way.
+ */
+export const TRANSPORT_TIER_LABEL_KEYS: Readonly<Record<TransportTier, string>> = Object.freeze({
+  "rtc-direct": "rtcDirect",
+  "rtc-relay": "rtcRelay",
+  "ws-lan": "wsLan",
+  "ws-tunnel": "wsTunnel",
+  relay: "relay",
+  offline: "offline",
+})
+
+export function transportTierLabelKey(tier: TransportTier): string {
+  return TRANSPORT_TIER_LABEL_KEYS[tier] ?? TRANSPORT_TIER_LABEL_KEYS.offline
+}
