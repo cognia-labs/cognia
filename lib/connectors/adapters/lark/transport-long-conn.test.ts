@@ -18,13 +18,19 @@
  */
 
 import { setConnectorListen, type ConnectorListenFn } from "@/lib/connectors/events"
-import { connectorsLarkWsOpen, connectorsLarkWsClose } from "@/lib/connectors/tauri/commands"
-import { startLarkLongConn } from "./transport-long-conn"
+import {
+  connectorsLarkCallbackRespond,
+  connectorsLarkWsOpen,
+  connectorsLarkWsClose,
+} from "@/lib/connectors/tauri/commands"
+import { startLarkLongConn, type LarkWsStatusEvent } from "./transport-long-conn"
 
 const mockOpen = connectorsLarkWsOpen as jest.Mock
 const mockClose = connectorsLarkWsClose as jest.Mock
+const mockRespond = connectorsLarkCallbackRespond as jest.Mock
 
 jest.mock("@/lib/connectors/tauri/commands", () => ({
+  connectorsLarkCallbackRespond: jest.fn(),
   connectorsLarkWsOpen: jest.fn(),
   connectorsLarkWsClose: jest.fn(),
 }))
@@ -89,6 +95,7 @@ beforeEach(() => {
   jest.clearAllMocks()
   mockOpen.mockResolvedValue("lark-handle-id")
   mockClose.mockResolvedValue(undefined)
+  mockRespond.mockResolvedValue(true)
 })
 
 afterEach(() => {
@@ -370,5 +377,68 @@ describe("startLarkLongConn", () => {
 
     expect(collected).toHaveLength(0)
     expect(mockOpen).not.toHaveBeenCalled()
+  })
+
+  it("caps pending queue depth and NACKs overflowed events for retry (A15)", async () => {
+    const session = createFakeWsSession()
+    installSeam(session.listenImpl)
+    mockOpen.mockImplementation(async (_adapterId: string, handleId: string) => handleId)
+
+    const ctrl = new AbortController()
+    const gen = startLarkLongConn({
+      adapterId: "lark-cap",
+      signal: ctrl.signal,
+      _maxQueueDepth: 2,
+    })
+    const firstP = gen.next()
+    await session.waitForListeners()
+
+    // Push 3 events before draining the queue: 2 buffered, 3rd NACKed immediately.
+    session.push({ ...makeLarkEnvelope("om_1"), _cognia_ingest_ack_id: "ack-1" })
+    session.push({ ...makeLarkEnvelope("om_2"), _cognia_ingest_ack_id: "ack-2" })
+    session.push({ ...makeLarkEnvelope("om_3"), _cognia_ingest_ack_id: "ack-3" })
+
+    expect(mockRespond).toHaveBeenCalledTimes(1)
+    expect(mockRespond).toHaveBeenCalledWith("ack-3", { ack: false })
+
+    expect((await firstP).value?.ingestAckId).toBe("ack-1")
+    expect((await gen.next()).value?.ingestAckId).toBe("ack-2")
+    ctrl.abort()
+    await gen.return(undefined)
+  })
+
+  it("forwards Rust WS connected/reconnecting lifecycle status events (IM04, IM08)", async () => {
+    let statusHandler: ((event: { payload: LarkWsStatusEvent }) => void) | null = null
+    installSeam(
+      jest.fn().mockImplementation(async (topic: string, handler: unknown) => {
+        if (topic.endsWith("/status")) {
+          statusHandler = handler as (event: { payload: LarkWsStatusEvent }) => void
+        }
+        return jest.fn()
+      })
+    )
+    mockOpen.mockImplementation(async (_adapterId: string, handleId: string) => handleId)
+
+    const statuses: LarkWsStatusEvent[] = []
+    const ctrl = new AbortController()
+    const gen = startLarkLongConn({
+      adapterId: "lark-status",
+      signal: ctrl.signal,
+      onStatus: (status) => statuses.push(status),
+    })
+    const pending = gen.next()
+    await new Promise((r) => setTimeout(r, 10))
+
+    statusHandler?.({ payload: { state: "connected", reconnected: false, attempt: 0 } })
+    statusHandler?.({ payload: { state: "reconnecting", attempt: 1, reason: "ws closed" } })
+    statusHandler?.({ payload: { state: "connected", reconnected: true, attempt: 1 } })
+
+    expect(statuses).toEqual([
+      { state: "connected", reconnected: false, attempt: 0 },
+      { state: "reconnecting", attempt: 1, reason: "ws closed" },
+      { state: "connected", reconnected: true, attempt: 1 },
+    ])
+    ctrl.abort()
+    await pending
   })
 })

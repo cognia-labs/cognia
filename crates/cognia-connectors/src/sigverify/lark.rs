@@ -80,6 +80,13 @@ pub fn verify_signature(
 /// the Slack/WeChat replay windows used elsewhere in this module.
 pub const LARK_REPLAY_WINDOW_MS: i64 = 5 * 60 * 1000;
 
+/// Maximum event age accepted for verification-token-only webhook deliveries
+/// (IM05). Feishu retries unacknowledged webhooks at 15 s, 5 m, 1 h, and 6 h
+/// (~7 h 15 m total) while keeping the original `header.create_time`; an 8 h
+/// past horizon allows all legitimate Feishu retries while still bounding
+/// replay of ancient captured payloads. Future skew stays capped at 5 minutes.
+pub const LARK_TOKEN_RETRY_MAX_AGE_MS: i64 = 8 * 60 * 60 * 1000;
+
 /// Check that a Lark event's `create_time` (epoch milliseconds, as the string
 /// Lark sends) is fresh relative to `now_ms`. Returns `SigError::Stale` when the
 /// timestamp is unparseable or outside `±LARK_REPLAY_WINDOW_MS`.
@@ -90,6 +97,24 @@ pub fn check_create_time(create_time: Option<&str>, now_ms: i64) -> Result<(), S
     let raw = create_time.ok_or(SigError::Stale)?;
     let ts: i64 = raw.trim().parse().map_err(|_| SigError::Stale)?;
     if now_ms.abs_diff(ts) > LARK_REPLAY_WINDOW_MS as u64 {
+        return Err(SigError::Stale);
+    }
+    Ok(())
+}
+
+/// Check that a verification-token-only Lark event's `create_time` falls within
+/// Feishu's documented retry horizon (`now_ms - LARK_TOKEN_RETRY_MAX_AGE_MS` to
+/// `now_ms + LARK_REPLAY_WINDOW_MS`).
+pub fn check_create_time_retry_window(
+    create_time: Option<&str>,
+    now_ms: i64,
+) -> Result<(), SigError> {
+    let raw = create_time.ok_or(SigError::Stale)?;
+    let ts: i64 = raw.trim().parse().map_err(|_| SigError::Stale)?;
+    if ts > now_ms.saturating_add(LARK_REPLAY_WINDOW_MS) {
+        return Err(SigError::Stale);
+    }
+    if now_ms.saturating_sub(ts) > LARK_TOKEN_RETRY_MAX_AGE_MS {
         return Err(SigError::Stale);
     }
     Ok(())
@@ -287,6 +312,41 @@ mod tests {
         ));
         assert!(matches!(
             check_create_time(Some("not-a-number"), 1_700_000_000_000).unwrap_err(),
+            SigError::Stale
+        ));
+    }
+
+    #[test]
+    fn retry_window_allows_feishu_delayed_retries_and_rejects_expired_or_future() {
+        let now = 1_700_000_000_000_i64;
+        // Immediate, 1h, 6h, and exact 8h retry deliveries pass.
+        for age_ms in [0, 3_600_000, 6 * 3_600_000, LARK_TOKEN_RETRY_MAX_AGE_MS] {
+            assert!(
+                check_create_time_retry_window(Some(&(now - age_ms).to_string()), now).is_ok(),
+                "age_ms={age_ms} should pass"
+            );
+        }
+        // Small clock skew into the future passes; beyond 5m fails.
+        assert!(check_create_time_retry_window(
+            Some(&(now + LARK_REPLAY_WINDOW_MS).to_string()),
+            now
+        )
+        .is_ok());
+        assert!(matches!(
+            check_create_time_retry_window(
+                Some(&(now + LARK_REPLAY_WINDOW_MS + 1).to_string()),
+                now
+            )
+            .unwrap_err(),
+            SigError::Stale
+        ));
+        // Older than 8h fails.
+        assert!(matches!(
+            check_create_time_retry_window(
+                Some(&(now - LARK_TOKEN_RETRY_MAX_AGE_MS - 1).to_string()),
+                now
+            )
+            .unwrap_err(),
             SigError::Stale
         ));
     }

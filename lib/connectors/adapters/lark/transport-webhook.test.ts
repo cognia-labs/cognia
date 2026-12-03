@@ -1,8 +1,14 @@
 import { listen } from "@tauri-apps/api/event"
+import { connectorsLarkCallbackRespond } from "@/lib/connectors/tauri/commands"
 import { startLarkWebhookTransport } from "./transport-webhook"
 import type { LarkEventEnvelope } from "./parse"
 
+jest.mock("@/lib/connectors/tauri/commands", () => ({
+  connectorsLarkCallbackRespond: jest.fn(),
+}))
+
 const mockListen = listen as jest.Mock
+const mockRespond = connectorsLarkCallbackRespond as jest.Mock
 
 function makeEnvelope(msgId: string): LarkEventEnvelope {
   return {
@@ -28,6 +34,8 @@ function makeEnvelope(msgId: string): LarkEventEnvelope {
 describe("startLarkWebhookTransport", () => {
   beforeEach(() => {
     mockListen.mockReset()
+    mockRespond.mockReset()
+    mockRespond.mockResolvedValue(true)
   })
 
   it("does not subscribe when already aborted", async () => {
@@ -183,5 +191,31 @@ describe("startLarkWebhookTransport", () => {
     const results = await iterPromise
     expect(results).toHaveLength(0)
     expect(unlistenMock).toHaveBeenCalled()
+  })
+
+  it("caps pending webhook queue depth and NACKs overflowed events (A15)", async () => {
+    const ctrl = new AbortController()
+    let listener!: (event: { payload: unknown }) => void
+    mockListen.mockImplementation(async (_eventName, fn) => {
+      listener = fn
+      return jest.fn()
+    })
+
+    const gen = startLarkWebhookTransport({
+      adapterId: "lark-cap-wh",
+      signal: ctrl.signal,
+      _maxQueueDepth: 1,
+    })
+    const firstP = gen.next()
+    await Promise.resolve()
+
+    listener({ payload: { ...makeEnvelope("om_1"), _cognia_ingest_ack_id: "ack-wh-1" } })
+    listener({ payload: { ...makeEnvelope("om_2"), _cognia_ingest_ack_id: "ack-wh-2" } })
+
+    expect(mockRespond).toHaveBeenCalledTimes(1)
+    expect(mockRespond).toHaveBeenCalledWith("ack-wh-2", { ack: false })
+    expect((await firstP).value?.ingestAckId).toBe("ack-wh-1")
+    ctrl.abort()
+    await gen.return(undefined)
   })
 })

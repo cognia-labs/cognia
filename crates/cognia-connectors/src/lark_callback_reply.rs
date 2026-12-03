@@ -16,7 +16,18 @@ pub const CALLBACK_ID_FIELD: &str = "_cognia_callback_id";
 /// Correlation field attached to ordinary Lark events so Rust waits for durable
 /// TS persistence before acknowledging the event to Feishu (F01).
 pub const INGEST_ACK_ID_FIELD: &str = "_cognia_ingest_ack_id";
+/// Sentinel field returned by TS when a card callback cannot be durably
+/// recorded and Feishu should retry instead of receiving an empty 200 (A07).
+pub const RETRY_SIGNAL_FIELD: &str = "_cognia_retry";
 const MAX_PENDING_REPLIES: usize = 1_024;
+
+/// Structured outcome for an interactive Lark card callback wait.
+#[derive(Debug, PartialEq)]
+pub enum CallbackReply {
+    Response(Value),
+    Retry,
+    TimedOut,
+}
 
 struct Entry {
     deadline: Instant,
@@ -43,6 +54,26 @@ impl PendingReply {
             .ok()
             .and_then(Result::ok)
             .unwrap_or_else(|| serde_json::json!({}))
+    }
+
+    /// Wait for a card callback response, distinguishing an explicit retry
+    /// signal (`{"_cognia_retry": true}`) from a terminal JSON response or
+    /// timeout (A07).
+    pub async fn receive_callback(mut self) -> CallbackReply {
+        match tokio::time::timeout_at(self.deadline, &mut self.receiver).await {
+            Ok(Ok(value)) => {
+                if value
+                    .get(RETRY_SIGNAL_FIELD)
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                {
+                    CallbackReply::Retry
+                } else {
+                    CallbackReply::Response(value)
+                }
+            }
+            _ => CallbackReply::TimedOut,
+        }
     }
 
     /// Wait for an explicit durable-ingest acknowledgement (`{"ack": true}`)
@@ -221,5 +252,23 @@ mod tests {
         let (timeout_id, timeout_receiver) = register();
         assert!(!timeout_receiver.receive_ack().await);
         assert!(!respond(&timeout_id, serde_json::json!({"ack": true})));
+    }
+
+    #[tokio::test]
+    async fn lark_callback_reply_distinguishes_response_retry_and_timeout() {
+        let (ok_id, ok_rx) = register();
+        let response = serde_json::json!({"toast": {"type": "success", "content": "Done"}});
+        assert!(respond(&ok_id, response.clone()));
+        assert_eq!(ok_rx.receive_callback().await, CallbackReply::Response(response));
+
+        let (retry_id, retry_rx) = register();
+        assert!(respond(
+            &retry_id,
+            serde_json::json!({ RETRY_SIGNAL_FIELD: true })
+        ));
+        assert_eq!(retry_rx.receive_callback().await, CallbackReply::Retry);
+
+        let (_timeout_id, timeout_rx) = register();
+        assert_eq!(timeout_rx.receive_callback().await, CallbackReply::TimedOut);
     }
 }

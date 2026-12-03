@@ -22,39 +22,31 @@ use reqwest::multipart::{Form, Part};
 use cognia_net::proxy_config;
 
 const LARK_API_BASE: &str = "https://open.feishu.cn/open-apis";
+/// Feishu `/open-apis/im/v1/files` enforces a 30 MiB maximum file size (A16).
+pub(crate) const MAX_LARK_FILE_BYTES: usize = 30 * 1024 * 1024;
+/// Feishu `/open-apis/im/v1/images` enforces a 10 MiB maximum image size (A16).
+pub(crate) const MAX_LARK_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+const LARK_UPLOAD_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Build a reqwest client that honours the same proxy bypass / TLS config
 /// as `http_client::http_request`. Kept private so callers can't accidentally
 /// build a bare client and miss the proxy semantics.
 fn build_client(target_url: &str) -> Result<reqwest::Client, String> {
-    let builder = reqwest::Client::builder().timeout(Duration::from_secs(60));
+    let builder = reqwest::Client::builder().timeout(LARK_UPLOAD_TIMEOUT);
     proxy_config::managed_client(builder, target_url).map_err(|error| error.to_string())
 }
 
-/// Fetch the source URL into memory. The proxy / TLS config is shared with
-/// the outbound HTTP client. Times out after 60 s (enough for typical voice /
-/// short-video payloads; aligned with Lark's own multipart upload limit).
-async fn fetch_bytes(source_url: &str) -> Result<bytes::Bytes, String> {
-    if let Some(bytes) =
-        super::media_upload::inline_source_bytes(source_url, super::media_upload::MAX_UPLOAD_BYTES)
-    {
-        return bytes;
-    }
-    let client = build_client(source_url)?;
-    let resp = client
-        .get(source_url)
-        .send()
-        .await
-        .map_err(|e| format!("fetch source failed: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!(
-            "fetch source returned HTTP {}",
-            resp.status().as_u16()
-        ));
-    }
-    resp.bytes()
-        .await
-        .map_err(|e| format!("read source body failed: {e}"))
+/// Fetch the source URL into memory using the shared bounded streaming reader
+/// (`media_upload::fetch_bounded_source_bytes`, A16) with public-destination
+/// SSRF pinning in production.
+async fn fetch_bytes(source_url: &str, max_bytes: usize) -> Result<bytes::Bytes, String> {
+    super::media_upload::fetch_bounded_source_bytes(
+        source_url,
+        max_bytes,
+        LARK_UPLOAD_TIMEOUT,
+        true,
+    )
+    .await
 }
 
 /// Try to pull the response JSON's `data.<key>` field and return it as a
@@ -92,14 +84,14 @@ pub async fn upload_file(
     file_name: &str,
     duration_ms: Option<u64>,
 ) -> Result<String, String> {
-    let bytes = fetch_bytes(source_url).await?;
+    let bytes = fetch_bytes(source_url, MAX_LARK_FILE_BYTES).await?;
 
     let mut form = Form::new()
         .text("file_type", file_type.to_string())
         .text("file_name", file_name.to_string())
         .part(
             "file",
-            Part::bytes(bytes.to_vec()).file_name(file_name.to_string()),
+            Part::stream(reqwest::Body::from(bytes)).file_name(file_name.to_string()),
         );
     if let Some(ms) = duration_ms {
         form = form.text("duration", ms.to_string());
@@ -115,10 +107,12 @@ pub async fn upload_file(
         .await
         .map_err(|e| format!("upload request failed: {e}"))?;
     let status = resp.status().as_u16();
-    let body = resp
-        .text()
-        .await
-        .map_err(|e| format!("read upload response failed: {e}"))?;
+    let body = super::media_upload::read_bounded_text(
+        resp,
+        super::media_upload::MAX_RESPONSE_BYTES,
+        "upload response",
+    )
+    .await?;
     if status >= 400 {
         return Err(format!("Lark upload HTTP {status}: {body}"));
     }
@@ -135,12 +129,12 @@ pub async fn upload_image(
     source_url: &str,
     image_type: Option<&str>,
 ) -> Result<String, String> {
-    let bytes = fetch_bytes(source_url).await?;
+    let bytes = fetch_bytes(source_url, MAX_LARK_IMAGE_BYTES).await?;
     let form = Form::new()
         .text("image_type", image_type.unwrap_or("message").to_string())
         .part(
             "image",
-            Part::bytes(bytes.to_vec()).file_name("image".to_string()),
+            Part::stream(reqwest::Body::from(bytes)).file_name("image".to_string()),
         );
 
     let target = format!("{LARK_API_BASE}/im/v1/images");
@@ -153,10 +147,12 @@ pub async fn upload_image(
         .await
         .map_err(|e| format!("upload request failed: {e}"))?;
     let status = resp.status().as_u16();
-    let body = resp
-        .text()
-        .await
-        .map_err(|e| format!("read upload response failed: {e}"))?;
+    let body = super::media_upload::read_bounded_text(
+        resp,
+        super::media_upload::MAX_RESPONSE_BYTES,
+        "upload response",
+    )
+    .await?;
     if status >= 400 {
         return Err(format!("Lark upload HTTP {status}: {body}"));
     }
@@ -172,28 +168,48 @@ mod tests {
     #[tokio::test]
     async fn fetch_bytes_decodes_inline_attachment_without_http() {
         assert_eq!(
-            fetch_bytes("data:image/png;base64,AQID")
+            fetch_bytes("data:image/png;base64,AQID", MAX_LARK_IMAGE_BYTES)
                 .await
                 .unwrap()
                 .as_ref(),
             &[1, 2, 3]
         );
-        assert!(fetch_bytes("data:image/png;base64,!")
+        assert!(fetch_bytes("data:image/png;base64,!", MAX_LARK_IMAGE_BYTES)
             .await
             .unwrap_err()
             .contains("base64"));
+        assert!(fetch_bytes("data:image/png;base64,AQID", 2)
+            .await
+            .unwrap_err()
+            .contains("upload cap"));
     }
 
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    /// Local helper: override the source fetch by serving bytes on the mock
-    /// server and using its URL as both source and Lark base. We can't change
-    /// `LARK_API_BASE` per-test, so we exercise the multipart construction
-    /// implicitly through `extract_key` + `fetch_bytes` separately, plus one
-    /// end-to-end test that runs against a fully-stubbed Lark server.
     #[tokio::test]
-    async fn fetch_bytes_returns_body() {
+    async fn fetch_bytes_rejects_private_loopback_destination_in_production_mode() {
+        proxy_config::apply_current(proxy_config::ProxyConfig::default()).unwrap();
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/secret.bin"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![1, 2, 3, 4]))
+            .mount(&server)
+            .await;
+
+        let err = fetch_bytes(&format!("{}/secret.bin", server.uri()), MAX_LARK_FILE_BYTES)
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("public_request") || err.contains("public_destination"),
+            "expected SSRF guard rejection, got: {err}"
+        );
+    }
+
+    /// Exercise the shared bounded streaming fetch against a local mock server
+    /// (pin_public=false) to verify body retrieval, HTTP errors, and size caps.
+    #[tokio::test]
+    async fn bounded_source_fetch_returns_body_propagates_errors_and_enforces_cap() {
         proxy_config::apply_current(proxy_config::ProxyConfig::default()).unwrap();
         let server = MockServer::start().await;
         Mock::given(method("GET"))
@@ -201,27 +217,46 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![1, 2, 3, 4]))
             .mount(&server)
             .await;
-
-        let bytes = fetch_bytes(&format!("{}/source.opus", server.uri()))
-            .await
-            .unwrap();
-        assert_eq!(&bytes[..], &[1u8, 2, 3, 4]);
-    }
-
-    #[tokio::test]
-    async fn fetch_bytes_propagates_http_error() {
-        proxy_config::apply_current(proxy_config::ProxyConfig::default()).unwrap();
-        let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/missing.opus"))
             .respond_with(ResponseTemplate::new(404))
             .mount(&server)
             .await;
+        Mock::given(method("GET"))
+            .and(path("/oversized.opus"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![0u8; 32]))
+            .mount(&server)
+            .await;
 
-        let err = fetch_bytes(&format!("{}/missing.opus", server.uri()))
-            .await
-            .unwrap_err();
+        let bytes = crate::media_upload::fetch_bounded_source_bytes(
+            &format!("{}/source.opus", server.uri()),
+            16,
+            LARK_UPLOAD_TIMEOUT,
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(&bytes[..], &[1u8, 2, 3, 4]);
+
+        let err = crate::media_upload::fetch_bounded_source_bytes(
+            &format!("{}/missing.opus", server.uri()),
+            16,
+            LARK_UPLOAD_TIMEOUT,
+            false,
+        )
+        .await
+        .unwrap_err();
         assert!(err.contains("HTTP 404"), "got: {err}");
+
+        let err = crate::media_upload::fetch_bounded_source_bytes(
+            &format!("{}/oversized.opus", server.uri()),
+            16,
+            LARK_UPLOAD_TIMEOUT,
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("upload cap"), "got: {err}");
     }
 
     #[test]

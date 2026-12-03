@@ -441,54 +441,160 @@ async fn webhook_handler(
         return qq_official_webhook_handler(&adapter_id, &headers, &body, emitter.as_ref()).await;
     }
 
+    // Lark / Feishu — separates authentication from idempotent replay
+    // acknowledgement (IM05), answers url_verification challenges in-band,
+    // and maps card callback retry signals to HTTP 503 (A07).
+    if adapter_type == "lark" {
+        return lark_webhook_handler(&adapter_id, &headers, &body, emitter.as_ref()).await;
+    }
+
     match verify_webhook(&state, &adapter_id, &headers, &body).await {
-        Ok(mut payload) => {
-            // Lark's URL-verification handshake requires the challenge echoed
-            // in the response body — without it the console URL save fails.
-            // A handshake carries no event, so it is not emitted.
+        Ok(payload) => {
+            // URL-verification handshake requires the challenge echoed in the
+            // response body — without it the console URL save fails.
             if let Some(resp) = url_verification_challenge_response(&payload) {
                 return resp;
-            }
-            if adapter_type == "lark" && super::lark_callback_reply::is_card_callback(&payload) {
-                if let Some(map) = payload.as_object_mut() {
-                    map.remove(super::lark_callback_reply::CALLBACK_ID_FIELD);
-                    map.remove(super::lark_callback_reply::INGEST_ACK_ID_FIELD);
-                }
-                let (callback_id, reply) = super::lark_callback_reply::register();
-                payload[super::lark_callback_reply::CALLBACK_ID_FIELD] = callback_id.into();
-                emitter.emit_webhook(&adapter_id, &payload);
-                return Json(reply.receive().await).into_response();
-            }
-            if adapter_type == "lark" && payload.is_object() {
-                let replay_key = payload
-                    .get("header")
-                    .and_then(|h| h.get("event_id"))
-                    .and_then(|v| v.as_str())
-                    .map(|event_id| format!("lark:{adapter_id}:{event_id}"));
-                if let Some(map) = payload.as_object_mut() {
-                    map.remove(super::lark_callback_reply::CALLBACK_ID_FIELD);
-                    map.remove(super::lark_callback_reply::INGEST_ACK_ID_FIELD);
-                }
-                let (ack_id, reply) = super::lark_callback_reply::register();
-                payload[super::lark_callback_reply::INGEST_ACK_ID_FIELD] = ack_id.into();
-                emitter.emit_webhook(&adapter_id, &payload);
-                return if reply.receive_ack().await {
-                    ok_response()
-                } else {
-                    if let Some(key) = replay_key {
-                        super::replay_guard::global().remove(&key);
-                    }
-                    error_response(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "Lark event was not durably persisted before ACK deadline",
-                    )
-                };
             }
             emitter.emit_webhook(&adapter_id, &payload);
             ok_response()
         }
         Err((status, msg)) => error_response(status, msg),
     }
+}
+
+/// Dedicated Lark / Feishu webhook handler (IM05, A07).
+///
+/// Authenticates the request first, echoes `url_verification` challenges
+/// without replay state, then checks the replay guard:
+///   - Already-accepted duplicate deliveries receive an idempotent `200` (not
+///     `401`) without re-emitting to the connector bus, stopping Feishu's
+///     retry cascade once an event has been durably ingested.
+///   - Concurrent in-flight duplicates receive `503` so Feishu retries cleanly
+///     if the first delivery fails.
+///   - Fresh deliveries emit to the bus and mark the key accepted only after
+///     durable confirmation; NACK / retry / timeout removes the key so retries
+///     succeed.
+async fn lark_webhook_handler(
+    adapter_id: &str,
+    headers: &HeaderMap,
+    body: &[u8],
+    emitter: &dyn EventEmitter,
+) -> Response {
+    let (mut payload, signed_request) = match authenticate_lark(adapter_id, headers, body).await {
+        Ok(v) => v,
+        Err((status, msg)) => return error_response(status, msg),
+    };
+
+    if let Some(resp) = url_verification_challenge_response(&payload) {
+        return resp;
+    }
+
+    let is_card = super::lark_callback_reply::is_card_callback(&payload);
+    let create_time = payload
+        .get("header")
+        .and_then(|h| h.get("create_time"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let replay_key = payload
+        .get("header")
+        .and_then(|h| h.get("event_id"))
+        .and_then(|v| v.as_str())
+        .filter(|id| !id.is_empty())
+        .map(|event_id| format!("lark:{adapter_id}:{event_id}"));
+
+    if let Some(key) = replay_key.as_ref() {
+        match super::replay_guard::global().begin(key.clone()) {
+            super::replay_guard::ReplayState::Accepted => {
+                return if is_card {
+                    Json(serde_json::json!({})).into_response()
+                } else {
+                    ok_response()
+                };
+            }
+            super::replay_guard::ReplayState::InFlight => {
+                return error_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Lark event is already in flight",
+                );
+            }
+            super::replay_guard::ReplayState::Fresh => {}
+        }
+    }
+
+    if let Some(create_time) = create_time.as_deref().filter(|_| !signed_request) {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        if super::sigverify::lark::check_create_time_retry_window(Some(create_time), now_ms)
+            .is_err()
+        {
+            if let Some(key) = replay_key.as_deref() {
+                super::replay_guard::global().remove(key);
+            }
+            return error_response(StatusCode::UNAUTHORIZED, "stale event timestamp");
+        }
+    }
+
+    if is_card {
+        if let Some(map) = payload.as_object_mut() {
+            map.remove(super::lark_callback_reply::CALLBACK_ID_FIELD);
+            map.remove(super::lark_callback_reply::INGEST_ACK_ID_FIELD);
+        }
+        let (callback_id, reply) = super::lark_callback_reply::register();
+        payload[super::lark_callback_reply::CALLBACK_ID_FIELD] = callback_id.into();
+        emitter.emit_webhook(adapter_id, &payload);
+        return match reply.receive_callback().await {
+            super::lark_callback_reply::CallbackReply::Response(val) => {
+                if let Some(key) = replay_key.as_deref() {
+                    super::replay_guard::global().mark_accepted(key);
+                }
+                Json(val).into_response()
+            }
+            super::lark_callback_reply::CallbackReply::Retry => {
+                if let Some(key) = replay_key.as_deref() {
+                    super::replay_guard::global().remove(key);
+                }
+                error_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Lark card callback requested retry",
+                )
+            }
+            super::lark_callback_reply::CallbackReply::TimedOut => {
+                if let Some(key) = replay_key.as_deref() {
+                    super::replay_guard::global().remove(key);
+                }
+                Json(serde_json::json!({})).into_response()
+            }
+        };
+    }
+
+    if payload.is_object() {
+        if let Some(map) = payload.as_object_mut() {
+            map.remove(super::lark_callback_reply::CALLBACK_ID_FIELD);
+            map.remove(super::lark_callback_reply::INGEST_ACK_ID_FIELD);
+        }
+        let (ack_id, reply) = super::lark_callback_reply::register();
+        payload[super::lark_callback_reply::INGEST_ACK_ID_FIELD] = ack_id.into();
+        emitter.emit_webhook(adapter_id, &payload);
+        return if reply.receive_ack().await {
+            if let Some(key) = replay_key.as_deref() {
+                super::replay_guard::global().mark_accepted(key);
+            }
+            ok_response()
+        } else {
+            if let Some(key) = replay_key.as_deref() {
+                super::replay_guard::global().remove(key);
+            }
+            error_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Lark event was not durably persisted before ACK deadline",
+            )
+        };
+    }
+
+    if let Some(key) = replay_key.as_deref() {
+        super::replay_guard::global().mark_accepted(key);
+    }
+    emitter.emit_webhook(adapter_id, &payload);
+    ok_response()
 }
 
 /// If `payload` is a `url_verification` handshake with a `challenge` string,
@@ -1199,11 +1305,13 @@ async fn verify_discord(
     serde_json::from_slice(body).map_err(|_| (StatusCode::BAD_REQUEST, "invalid JSON body"))
 }
 
-async fn verify_lark(
+/// Authenticate and (when configured) decrypt a Lark webhook body without
+/// touching replay state. Returns `(decrypted_payload, signed_request)`.
+async fn authenticate_lark(
     adapter_id: &str,
     headers: &HeaderMap,
     body: &[u8],
-) -> Result<serde_json::Value, (StatusCode, &'static str)> {
+) -> Result<(serde_json::Value, bool), (StatusCode, &'static str)> {
     let expected_token = super::keyring::get(adapter_id, "verificationToken")
         .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "keyring read failed"))?
         .ok_or((
@@ -1260,15 +1368,24 @@ async fn verify_lark(
         }
     }
 
-    lark_replay_check(adapter_id, &payload, encrypt_key.is_some())?;
+    Ok((payload, encrypt_key.is_some()))
+}
 
+async fn verify_lark(
+    adapter_id: &str,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<serde_json::Value, (StatusCode, &'static str)> {
+    let (payload, signed_request) = authenticate_lark(adapter_id, headers, body).await?;
+    lark_replay_check(adapter_id, &payload, signed_request)?;
     Ok(payload)
 }
 
 /// Deduplicate authenticated events. For signed requests, freshness has already
 /// been checked against the signed HTTP timestamp, permitting delivery retries
-/// whose event creation time is old. Token-only legacy events retain their
-/// existing creation-time window. Exact URL verification payloads are exempt.
+/// whose event creation time is old. Token-only legacy events use Feishu's
+/// retry-compatible freshness window (`check_create_time_retry_window`, IM05).
+/// Exact URL verification payloads are exempt.
 fn lark_replay_check(
     adapter_id: &str,
     payload: &serde_json::Value,
@@ -1292,7 +1409,7 @@ fn lark_replay_check(
 
     if let Some(create_time) = create_time.filter(|_| !signed_request) {
         let now_ms = chrono::Utc::now().timestamp_millis();
-        super::sigverify::lark::check_create_time(Some(create_time), now_ms)
+        super::sigverify::lark::check_create_time_retry_window(Some(create_time), now_ms)
             .map_err(|_| (StatusCode::UNAUTHORIZED, "stale event timestamp"))?;
     }
 
@@ -2257,8 +2374,16 @@ mod tests {
         let state = ConnectorsState::new();
         register(&state, adapter_id, "lark");
 
-        // create_time 10 minutes in the past → outside the 5-minute window.
-        let old_ms = chrono::Utc::now().timestamp_millis() - 10 * 60 * 1000;
+        // create_time 1 hour in the past → within Feishu's 6h retry schedule
+        // (8h bounded window, IM05), so verification-token-only retry passes.
+        let retry_ms = chrono::Utc::now().timestamp_millis() - 60 * 60 * 1000;
+        let retry_body = lark_event_body("vtok-s", "evt-retry-1h", retry_ms);
+        verify_webhook(&state, adapter_id, &HeaderMap::new(), &retry_body)
+            .await
+            .expect("1h delayed Feishu retry should be accepted");
+
+        // create_time 9 hours in the past → outside the 8-hour retry window.
+        let old_ms = chrono::Utc::now().timestamp_millis() - 9 * 60 * 60 * 1000;
         let body = lark_event_body("vtok-s", "evt-stale-1", old_ms);
 
         let err = verify_webhook(&state, adapter_id, &HeaderMap::new(), &body)
@@ -2769,6 +2894,163 @@ mod tests {
             id,
             serde_json::json!({})
         ));
+        super::super::keyring::delete(adapter_id, "verificationToken").unwrap();
+    }
+
+    #[tokio::test]
+    async fn lark_accepted_duplicate_event_returns_idempotent_200_without_re_emitting() {
+        let adapter_id = "lark-idempotent-dup-http";
+        super::super::keyring::set(adapter_id, "verificationToken", "vtok-dup").unwrap();
+
+        let state = ConnectorsState::new();
+        register(&state, adapter_id, "lark");
+        let emitter = Arc::new(LarkIngestAckEmitter {
+            events: Mutex::new(Vec::new()),
+            ack: Some(true),
+        });
+        let app = build_router(state, emitter.clone());
+
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let body = lark_event_body("vtok-dup", "evt-dup-ok", now_ms);
+
+        // First delivery succeeds and emits once.
+        let resp1 = post_webhook(
+            app.clone(),
+            &format!("/webhook/lark/{adapter_id}"),
+            vec![],
+            body.clone(),
+        )
+        .await;
+        assert_eq!(resp1.status(), StatusCode::OK);
+        assert_eq!(emitter.events.lock().len(), 1);
+
+        // Legitimate Feishu redelivery returns 200 OK idempotently (never 401)
+        // and does NOT re-emit into the bus (IM05).
+        let resp2 = post_webhook(
+            app.clone(),
+            &format!("/webhook/lark/{adapter_id}"),
+            vec![],
+            body,
+        )
+        .await;
+        assert_eq!(resp2.status(), StatusCode::OK);
+        assert_eq!(body_string(resp2).await, r#"{"ok":true}"#);
+        assert_eq!(emitter.events.lock().len(), 1);
+
+        // Delayed 1h token-only retry with a fresh event_id is accepted; 9h stale is 401.
+        let delayed_body = lark_event_body("vtok-dup", "evt-dup-1h", now_ms - 3_600_000);
+        let resp3 = post_webhook(
+            app.clone(),
+            &format!("/webhook/lark/{adapter_id}"),
+            vec![],
+            delayed_body,
+        )
+        .await;
+        assert_eq!(resp3.status(), StatusCode::OK);
+        assert_eq!(emitter.events.lock().len(), 2);
+
+        let stale_body = lark_event_body("vtok-dup", "evt-dup-9h", now_ms - 9 * 3_600_000);
+        let resp4 = post_webhook(
+            app,
+            &format!("/webhook/lark/{adapter_id}"),
+            vec![],
+            stale_body,
+        )
+        .await;
+        assert_eq!(resp4.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(emitter.events.lock().len(), 2);
+
+        super::super::keyring::delete(adapter_id, "verificationToken").unwrap();
+    }
+
+    #[tokio::test]
+    async fn lark_inflight_duplicate_event_returns_503_without_double_emitting() {
+        let adapter_id = "lark-inflight-dup-http";
+        super::super::keyring::set(adapter_id, "verificationToken", "vtok-fly").unwrap();
+
+        let state = ConnectorsState::new();
+        register(&state, adapter_id, "lark");
+        let (app, emitter) = test_router_with(state);
+
+        // Simulate an already in-flight delivery for evt-in-flight.
+        let key = format!("lark:{adapter_id}:evt-in-flight");
+        assert_eq!(
+            super::super::replay_guard::global().begin(key.clone()),
+            super::super::replay_guard::ReplayState::Fresh
+        );
+
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let body = lark_event_body("vtok-fly", "evt-in-flight", now_ms);
+        let resp = post_webhook(app, &format!("/webhook/lark/{adapter_id}"), vec![], body).await;
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(emitter.events.lock().is_empty());
+
+        super::super::replay_guard::global().remove(&key);
+        super::super::keyring::delete(adapter_id, "verificationToken").unwrap();
+    }
+
+    #[tokio::test]
+    async fn lark_card_callback_retry_signal_returns_503_and_allows_retry() {
+        let adapter_id = "lark-card-retry-http";
+        super::super::keyring::set(adapter_id, "verificationToken", "vtok-card").unwrap();
+
+        let state = ConnectorsState::new();
+        register(&state, adapter_id, "lark");
+        let retry_emitter = Arc::new(LarkReplyEmitter {
+            events: Mutex::new(Vec::new()),
+            response: serde_json::json!({
+                super::super::lark_callback_reply::RETRY_SIGNAL_FIELD: true
+            }),
+        });
+        let app = build_router(state, retry_emitter);
+        let body = serde_json::json!({
+            "header": {
+                "token": "vtok-card",
+                "event_id": "evt-card-retry-1",
+                "event_type": "card.action.trigger",
+                "create_time": chrono::Utc::now().timestamp_millis().to_string(),
+            },
+            "event": {"action": {"value": "approve"}}
+        })
+        .to_string()
+        .into_bytes();
+        let resp = post_webhook(
+            app,
+            &format!("/webhook/lark/{adapter_id}"),
+            vec![],
+            body.clone(),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        // Retry of the same card callback event_id succeeds once TS responds.
+        let state = ConnectorsState::new();
+        register(&state, adapter_id, "lark");
+        let ok_response = serde_json::json!({"toast": {"type": "success", "content": "Saved"}});
+        let ok_emitter = Arc::new(LarkReplyEmitter {
+            events: Mutex::new(Vec::new()),
+            response: ok_response.clone(),
+        });
+        let app = build_router(state, ok_emitter.clone());
+        let resp2 = post_webhook(
+            app.clone(),
+            &format!("/webhook/lark/{adapter_id}"),
+            vec![],
+            body.clone(),
+        )
+        .await;
+        assert_eq!(resp2.status(), StatusCode::OK);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&body_string(resp2).await).unwrap(),
+            ok_response
+        );
+        assert_eq!(ok_emitter.events.lock().len(), 1);
+
+        // Redelivery after acceptance returns idempotent 200 without re-emitting.
+        let resp3 = post_webhook(app, &format!("/webhook/lark/{adapter_id}"), vec![], body).await;
+        assert_eq!(resp3.status(), StatusCode::OK);
+        assert_eq!(ok_emitter.events.lock().len(), 1);
+
         super::super::keyring::delete(adapter_id, "verificationToken").unwrap();
     }
 

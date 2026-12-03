@@ -13,7 +13,7 @@
 //! have been evicted from this cache is already rejected by the timestamp
 //! check. Mirrors the singleton style of `ws_terminal::WS_TERMINAL_REGISTRY`.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
@@ -21,6 +21,23 @@ use parking_lot::Mutex;
 /// Maximum number of recently-seen event IDs retained. Sized comfortably above
 /// the number of distinct events expected within any freshness window.
 const CAP: usize = 4096;
+
+/// Lifecycle state of an event ID in [`ReplayGuard`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplayState {
+    /// First time seeing this key (now tracked as in-flight until accepted or removed).
+    Fresh,
+    /// Another delivery of the same event is currently being processed.
+    InFlight,
+    /// An earlier delivery of this event was durably accepted.
+    Accepted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EntryState {
+    InFlight,
+    Accepted,
+}
 
 /// Process-global replay guard.
 static GLOBAL: Lazy<ReplayGuard> = Lazy::new(ReplayGuard::new);
@@ -35,7 +52,7 @@ pub struct ReplayGuard {
 }
 
 struct Inner {
-    seen: HashSet<String>,
+    seen: HashMap<String, EntryState>,
     order: VecDeque<String>,
 }
 
@@ -43,10 +60,51 @@ impl ReplayGuard {
     fn new() -> Self {
         Self {
             inner: Mutex::new(Inner {
-                seen: HashSet::new(),
+                seen: HashMap::new(),
                 order: VecDeque::new(),
             }),
         }
+    }
+
+    fn evict_if_full(g: &mut Inner) {
+        while g.order.len() >= CAP {
+            if let Some(old) = g.order.pop_front() {
+                g.seen.remove(&old);
+            }
+        }
+    }
+
+    /// Begin processing `key`. Returns [`ReplayState::Fresh`] on first sight
+    /// (recording it as in-flight), [`ReplayState::InFlight`] if a prior
+    /// attempt is still running, or [`ReplayState::Accepted`] if an earlier
+    /// delivery already succeeded so webhook handlers can reply idempotently.
+    pub fn begin(&self, key: String) -> ReplayState {
+        let mut g = self.inner.lock();
+        if let Some(state) = g.seen.get(&key).copied() {
+            return match state {
+                EntryState::InFlight => ReplayState::InFlight,
+                EntryState::Accepted => ReplayState::Accepted,
+            };
+        }
+        Self::evict_if_full(&mut g);
+        g.seen.insert(key.clone(), EntryState::InFlight);
+        g.order.push_back(key);
+        ReplayState::Fresh
+    }
+
+    /// Promote `key` from in-flight to durably accepted so later legitimate
+    /// retries from the platform receive an idempotent 200 ACK without being
+    /// re-emitted into the connector bus.
+    pub fn mark_accepted(&self, key: &str) {
+        let mut g = self.inner.lock();
+        if let Some(state) = g.seen.get_mut(key) {
+            *state = EntryState::Accepted;
+            return;
+        }
+        Self::evict_if_full(&mut g);
+        let owned = key.to_string();
+        g.seen.insert(owned.clone(), EntryState::Accepted);
+        g.order.push_back(owned);
     }
 
     /// Record `key` as seen. Returns `true` if it is fresh (first time seen) and
@@ -54,15 +112,11 @@ impl ReplayGuard {
     /// once `CAP` is reached.
     pub fn check_and_record(&self, key: String) -> bool {
         let mut g = self.inner.lock();
-        if g.seen.contains(&key) {
+        if g.seen.contains_key(&key) {
             return false;
         }
-        if g.order.len() >= CAP {
-            if let Some(old) = g.order.pop_front() {
-                g.seen.remove(&old);
-            }
-        }
-        g.seen.insert(key.clone());
+        Self::evict_if_full(&mut g);
+        g.seen.insert(key.clone(), EntryState::Accepted);
         g.order.push_back(key);
         true
     }
@@ -71,7 +125,7 @@ impl ReplayGuard {
     /// accepted instead of rejected as a duplicate replay (F01).
     pub fn remove(&self, key: &str) {
         let mut g = self.inner.lock();
-        if g.seen.remove(key) {
+        if g.seen.remove(key).is_some() {
             g.order.retain(|item| item != key);
         }
     }
@@ -138,6 +192,23 @@ mod tests {
         // The evicted key is treated as fresh again — acceptable because the
         // freshness window is the primary replay bound.
         assert!(g.check_and_record("k:0".to_string()));
+    }
+
+    #[test]
+    fn begin_tracks_inflight_accepted_and_rollback_transitions() {
+        let g = ReplayGuard::new();
+        assert_eq!(g.begin("lark:a:evt-life".to_string()), ReplayState::Fresh);
+        assert_eq!(
+            g.begin("lark:a:evt-life".to_string()),
+            ReplayState::InFlight
+        );
+        g.mark_accepted("lark:a:evt-life");
+        assert_eq!(
+            g.begin("lark:a:evt-life".to_string()),
+            ReplayState::Accepted
+        );
+        g.remove("lark:a:evt-life");
+        assert_eq!(g.begin("lark:a:evt-life".to_string()), ReplayState::Fresh);
     }
 
     #[test]

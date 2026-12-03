@@ -23,8 +23,9 @@
 //!   5. Client sends its own ping Control frame every `PingInterval`.
 //!
 //! Emits to the renderer:
-//!   `connectors://lark-ws/<handleId>/event` — a complete event envelope (JSON string)
-//!   `connectors://lark-ws/<handleId>/close` — the connection loop terminated
+//!   `connectors://lark-ws/<handleId>/event`  — a complete event envelope (JSON string)
+//!   `connectors://lark-ws/<handleId>/status` — lifecycle updates (`connected` / `reconnecting`)
+//!   `connectors://lark-ws/<handleId>/close`  — the connection loop terminated
 //!
 //! A stable handle id (UUIDv4) is returned to the TS transport; `close(id)`
 //! cancels the reconnect loop and drops the socket.
@@ -68,6 +69,14 @@ const T_CARD: &str = "card";
 
 /// 5s cap on holding incomplete chunked messages — matches the SDK's cache TTL.
 const REASSEMBLY_TTL: Duration = Duration::from_secs(5);
+/// Hard cap on inflated/reassembled WS payloads (A15).
+const MAX_DECOMPRESSED_BYTES: usize = 4 * 1024 * 1024;
+/// Hard cap on concurrent incomplete chunked messages in the reassembler (A15).
+const MAX_REASSEMBLY_MESSAGES: usize = 256;
+/// Hard cap on chunk count per message (A15).
+const MAX_REASSEMBLY_CHUNKS: usize = 64;
+/// Hard cap on buffered bytes across all partial messages (A15).
+const MAX_REASSEMBLY_TOTAL_BYTES: usize = 16 * 1024 * 1024;
 /// Default client ping cadence when the server omits `PingInterval`.
 const DEFAULT_PING_INTERVAL_MS: u64 = 120_000;
 
@@ -166,17 +175,26 @@ fn build_callback_ack(frame: Frame, biz_rt_ms: i64, reply: serde_json::Value) ->
     ack
 }
 
-/// Inflate a gzip payload when the frame says so; pass through otherwise.
-fn maybe_inflate(encoding: &str, payload: Vec<u8>) -> Vec<u8> {
+/// Inflate a gzip payload when the frame says so, enforcing a hard byte bound
+/// and surfacing decompression errors instead of silently returning raw bytes (A15).
+fn maybe_inflate(encoding: &str, payload: Vec<u8>) -> Result<Vec<u8>, &'static str> {
     if encoding.eq_ignore_ascii_case("gzip") {
         use std::io::Read;
-        let mut decoder = flate2::read::GzDecoder::new(payload.as_slice());
+        let mut decoder = flate2::read::GzDecoder::new(payload.as_slice())
+            .take((MAX_DECOMPRESSED_BYTES + 1) as u64);
         let mut out = Vec::new();
-        if decoder.read_to_end(&mut out).is_ok() {
-            return out;
+        decoder
+            .read_to_end(&mut out)
+            .map_err(|_| "gzip inflate failed")?;
+        if out.len() > MAX_DECOMPRESSED_BYTES {
+            return Err("gzip payload exceeds decompressed size limit");
         }
+        return Ok(out);
     }
-    payload
+    if payload.len() > MAX_DECOMPRESSED_BYTES {
+        return Err("payload exceeds size limit");
+    }
+    Ok(payload)
 }
 
 // ---------------------------------------------------------------------------
@@ -186,30 +204,113 @@ fn maybe_inflate(encoding: &str, payload: Vec<u8>) -> Vec<u8> {
 #[derive(Default)]
 struct Reassembler {
     parts: HashMap<String, PartialMessage>,
+    total_bytes: usize,
 }
 
-type PartialMessage = (Instant, Vec<Option<Vec<u8>>>);
+struct PartialMessage {
+    created_at: Instant,
+    chunks: Vec<Option<Vec<u8>>>,
+    bytes: usize,
+}
 
 impl Reassembler {
     /// Add one chunk; returns the concatenated payload once all `sum` chunks
-    /// for `msg_id` have arrived, else `None`. Drops entries older than the TTL.
-    fn combine(&mut self, msg_id: &str, seq: usize, sum: usize, data: Vec<u8>) -> Option<Vec<u8>> {
+    /// for `msg_id` have arrived, else `Ok(None)`. Drops entries older than the
+    /// TTL and enforces bounded message/chunk/byte budgets (A15).
+    fn combine(
+        &mut self,
+        msg_id: &str,
+        seq: usize,
+        sum: usize,
+        data: Vec<u8>,
+    ) -> Result<Option<Vec<u8>>, &'static str> {
         let now = Instant::now();
-        self.parts
-            .retain(|_, (t, _)| now.duration_since(*t) < REASSEMBLY_TTL);
+        self.parts.retain(|_, partial| {
+            let keep = now.duration_since(partial.created_at) < REASSEMBLY_TTL;
+            if !keep {
+                self.total_bytes = self.total_bytes.saturating_sub(partial.bytes);
+            }
+            keep
+        });
 
-        let entry = self
-            .parts
-            .entry(msg_id.to_string())
-            .or_insert_with(|| (now, vec![None; sum.max(1)]));
-        if seq < entry.1.len() {
-            entry.1[seq] = Some(data);
+        if msg_id.is_empty() {
+            return Err("chunked frame missing message_id");
         }
-        if entry.1.iter().all(|p| p.is_some()) {
-            let (_, chunks) = self.parts.remove(msg_id).unwrap();
-            Some(chunks.into_iter().flatten().flatten().collect())
+        if sum == 0 || sum > MAX_REASSEMBLY_CHUNKS {
+            return Err("chunk count exceeds limit");
+        }
+        if seq >= sum {
+            return Err("chunk sequence out of bounds");
+        }
+        if data.len() > MAX_DECOMPRESSED_BYTES {
+            return Err("chunk exceeds message byte limit");
+        }
+
+        if !self.parts.contains_key(msg_id) {
+            if self.parts.len() >= MAX_REASSEMBLY_MESSAGES {
+                return Err("reassembly message table full");
+            }
+            if self.total_bytes.saturating_add(data.len()) > MAX_REASSEMBLY_TOTAL_BYTES {
+                return Err("reassembly total byte budget exceeded");
+            }
+            self.parts.insert(
+                msg_id.to_string(),
+                PartialMessage {
+                    created_at: now,
+                    chunks: vec![None; sum],
+                    bytes: 0,
+                },
+            );
+        }
+
+        let inconsistent = self
+            .parts
+            .get(msg_id)
+            .is_some_and(|entry| entry.chunks.len() != sum);
+        if inconsistent {
+            if let Some(removed) = self.parts.remove(msg_id) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
+            }
+            return Err("inconsistent chunk count");
+        }
+
+        let (prev_len, entry_bytes) = {
+            let entry = self.parts.get(msg_id).unwrap();
+            (
+                entry.chunks[seq].as_ref().map_or(0, Vec::len),
+                entry.bytes,
+            )
+        };
+        let next_msg_bytes = entry_bytes
+            .saturating_sub(prev_len)
+            .saturating_add(data.len());
+        if next_msg_bytes > MAX_DECOMPRESSED_BYTES {
+            if let Some(removed) = self.parts.remove(msg_id) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
+            }
+            return Err("reassembled message exceeds byte limit");
+        }
+        let next_total_bytes = self
+            .total_bytes
+            .saturating_sub(prev_len)
+            .saturating_add(data.len());
+        if next_total_bytes > MAX_REASSEMBLY_TOTAL_BYTES {
+            return Err("reassembly total byte budget exceeded");
+        }
+
+        let entry = self.parts.get_mut(msg_id).unwrap();
+        entry.chunks[seq] = Some(data);
+        entry.bytes = next_msg_bytes;
+        self.total_bytes = next_total_bytes;
+
+        if entry.chunks.iter().all(|p| p.is_some()) {
+            let finished = self.parts.remove(msg_id).unwrap();
+            self.total_bytes = self.total_bytes.saturating_sub(finished.bytes);
+            Ok(Some(
+                finished.chunks.into_iter().flatten().flatten().collect(),
+            ))
         } else {
-            None
+            Ok(None)
         }
     }
 }
@@ -277,6 +378,29 @@ struct ConnectionPolicy {
     config: ClientConfig,
     reconnect_attempts: u32,
     fatal_error: bool,
+    ever_connected: bool,
+}
+
+fn emit_ws_connected(emitter: &dyn EventEmitter, handle_id: &str, reconnected: bool, attempt: u32) {
+    emitter.emit(
+        &format!("connectors://lark-ws/{handle_id}/status"),
+        serde_json::json!({
+            "state": "connected",
+            "reconnected": reconnected,
+            "attempt": attempt,
+        }),
+    );
+}
+
+fn emit_ws_reconnecting(emitter: &dyn EventEmitter, handle_id: &str, attempt: u32, reason: &str) {
+    emitter.emit(
+        &format!("connectors://lark-ws/{handle_id}/status"),
+        serde_json::json!({
+            "state": "reconnecting",
+            "attempt": attempt,
+            "reason": reason,
+        }),
+    );
 }
 
 fn endpoint_service_id(endpoint: &str) -> Result<i32, String> {
@@ -409,15 +533,25 @@ pub async fn open_with_handle(
                 _ = cancel.notified() => break,
                 result = connect_and_run(emitter.as_ref(), &hid, &app_id, &app_secret, &cancel, &mut policy) => result,
             };
-            if let Err(e) = result {
-                log::warn!("[lark-ws] {hid} connection ended: {e}");
-            }
+            let disconnect_reason = match &result {
+                Err(e) => {
+                    log::warn!("[lark-ws] {hid} connection ended: {e}");
+                    e.clone()
+                }
+                Ok(()) => "connection closed".to_string(),
+            };
             if !is_live(&hid)
                 || policy.fatal_error
                 || !policy.config.can_reconnect(policy.reconnect_attempts)
             {
                 break;
             }
+            emit_ws_reconnecting(
+                emitter.as_ref(),
+                &hid,
+                policy.reconnect_attempts.saturating_add(1),
+                &disconnect_reason,
+            );
             // The endpoint (and subsequent PONGs) controls retry policy.
             // Jitter precedes the first retry; subsequent failures use the
             // configured fixed interval, as in the official SDK.
@@ -531,7 +665,11 @@ async fn connect_and_run(
         format!("WS handshake failed: {e}")
     })?;
     log::info!("[lark-ws] {handle_id} connected (ws handshake ok), entering read loop");
+    let reconnected = policy.ever_connected;
+    let connected_attempt = policy.reconnect_attempts;
+    policy.ever_connected = true;
     policy.reconnect_attempts = 0;
+    emit_ws_connected(emitter, handle_id, reconnected, connected_attempt);
     let (mut sink, mut stream) = ws_stream.split();
 
     // Single outbound pump (pings + acks). Mirrors `ws_client`'s mpsc pattern.
@@ -674,13 +812,34 @@ async fn handle_frame(
     let full = if sum <= 1 {
         Some(frame.payload.clone())
     } else {
-        reasm.combine(&message_id, seq, sum, frame.payload.clone())
+        match reasm.combine(&message_id, seq, sum, frame.payload.clone()) {
+            Ok(combined) => combined,
+            Err(reason) => {
+                log::warn!(
+                    "[lark-ws] {handle_id} reassembly rejected (msg_id={message_id} seq={seq} sum={sum}): {reason}"
+                );
+                let ack = build_ack_with_code(frame, started.elapsed().as_millis() as i64, 500);
+                let _ = tx.send(Message::Binary(ack.encode_to_vec().into())).await;
+                return;
+            }
+        }
     };
 
     // Only emit + ack once the whole message has arrived (matches the SDK,
     // which runs the handler and acks on completion, not per chunk).
     if let Some(payload) = full {
-        let payload = maybe_inflate(&frame.payload_encoding, payload);
+        let payload = match maybe_inflate(&frame.payload_encoding, payload) {
+            Ok(bytes) => bytes,
+            Err(reason) => {
+                log::warn!(
+                    "[lark-ws] {handle_id} payload decode rejected (type={msg_type} enc={}): {reason}",
+                    frame.payload_encoding
+                );
+                let ack = build_ack_with_code(frame, started.elapsed().as_millis() as i64, 500);
+                let _ = tx.send(Message::Binary(ack.encode_to_vec().into())).await;
+                return;
+            }
+        };
         let mut envelope = serde_json::from_slice::<serde_json::Value>(&payload).ok();
         let is_card_callback = envelope.as_ref().is_some_and(|envelope| {
             envelope.is_object()
@@ -704,11 +863,23 @@ async fn handle_frame(
             tokio::spawn(async move {
                 // The socket's outbound receiver closes when its pump stops.
                 // Dropping the pending reply then also removes its registry entry.
-                let response = tokio::select! {
+                let outcome = tokio::select! {
                     _ = tx.closed() => return,
-                    response = reply.receive() => response,
+                    outcome = reply.receive_callback() => outcome,
                 };
-                let ack = build_callback_ack(frame, started.elapsed().as_millis() as i64, response);
+                let ack = match outcome {
+                    lark_callback_reply::CallbackReply::Response(response) => {
+                        build_callback_ack(frame, started.elapsed().as_millis() as i64, response)
+                    }
+                    lark_callback_reply::CallbackReply::Retry => {
+                        build_ack_with_code(frame, started.elapsed().as_millis() as i64, 500)
+                    }
+                    lark_callback_reply::CallbackReply::TimedOut => build_callback_ack(
+                        frame,
+                        started.elapsed().as_millis() as i64,
+                        serde_json::json!({}),
+                    ),
+                };
                 let _ = tx.send(Message::Binary(ack.encode_to_vec().into())).await;
             });
             return;
@@ -744,15 +915,13 @@ async fn handle_frame(
                     return;
                 }
             }
-            if let Ok(json) = String::from_utf8(payload) {
-                log::info!(
-                    "[lark-ws] {handle_id} event frame received (type={msg_type}) → emitting"
-                );
-                emitter.emit(
-                    &format!("connectors://lark-ws/{handle_id}/event"),
-                    serde_json::Value::String(json),
-                );
-            }
+            log::warn!(
+                "[lark-ws] {handle_id} malformed non-object event payload (type={msg_type}, {} bytes) — returning 500",
+                payload.len()
+            );
+            let ack = build_ack_with_code(frame, started.elapsed().as_millis() as i64, 500);
+            let _ = tx.send(Message::Binary(ack.encode_to_vec().into())).await;
+            return;
         }
         let ack = build_ack(frame, started.elapsed().as_millis() as i64);
         let _ = tx.send(Message::Binary(ack.encode_to_vec().into())).await;
@@ -1252,33 +1421,167 @@ mod tests {
         // sum<=1 is handled inline in handle_frame; verify combine handles the
         // sum==1 edge too (used when a server still sets sum=1 explicitly).
         let mut r = Reassembler::default();
-        assert_eq!(r.combine("m", 0, 1, b"abc".to_vec()), Some(b"abc".to_vec()));
+        assert_eq!(
+            r.combine("m", 0, 1, b"abc".to_vec()),
+            Ok(Some(b"abc".to_vec()))
+        );
     }
 
     #[test]
     fn reassembler_concatenates_in_seq_order_regardless_of_arrival() {
         let mut r = Reassembler::default();
-        assert_eq!(r.combine("m", 2, 3, b"C".to_vec()), None);
-        assert_eq!(r.combine("m", 0, 3, b"A".to_vec()), None);
-        assert_eq!(r.combine("m", 1, 3, b"B".to_vec()), Some(b"ABC".to_vec()));
+        assert_eq!(r.combine("m", 2, 3, b"C".to_vec()), Ok(None));
+        assert_eq!(r.combine("m", 0, 3, b"A".to_vec()), Ok(None));
+        assert_eq!(
+            r.combine("m", 1, 3, b"B".to_vec()),
+            Ok(Some(b"ABC".to_vec()))
+        );
     }
 
     #[test]
     fn reassembler_keeps_distinct_messages_separate() {
         let mut r = Reassembler::default();
-        assert_eq!(r.combine("a", 0, 2, b"a0".to_vec()), None);
-        assert_eq!(r.combine("b", 0, 1, b"b0".to_vec()), Some(b"b0".to_vec()));
-        assert_eq!(r.combine("a", 1, 2, b"a1".to_vec()), Some(b"a0a1".to_vec()));
+        assert_eq!(r.combine("a", 0, 2, b"a0".to_vec()), Ok(None));
+        assert_eq!(
+            r.combine("b", 0, 1, b"b0".to_vec()),
+            Ok(Some(b"b0".to_vec()))
+        );
+        assert_eq!(
+            r.combine("a", 1, 2, b"a1".to_vec()),
+            Ok(Some(b"a0a1".to_vec()))
+        );
     }
 
     #[test]
-    fn maybe_inflate_roundtrips_gzip_and_passes_through_plain() {
+    fn reassembler_enforces_chunk_and_byte_limits() {
+        let mut r = Reassembler::default();
+        assert!(r.combine("", 0, 2, b"a".to_vec()).is_err());
+        assert!(r
+            .combine("too-many-chunks", 0, MAX_REASSEMBLY_CHUNKS + 1, b"a".to_vec())
+            .is_err());
+        assert!(r.combine("bad-seq", 2, 2, b"a".to_vec()).is_err());
+        // Single message exceeding MAX_DECOMPRESSED_BYTES is rejected and evicted.
+        assert_eq!(
+            r.combine("big", 0, 2, vec![0u8; MAX_DECOMPRESSED_BYTES]),
+            Ok(None)
+        );
+        assert!(r.combine("big", 1, 2, vec![0u8; 1]).is_err());
+        assert_eq!(r.total_bytes, 0);
+        // Message table cap rejects new incomplete entries beyond MAX_REASSEMBLY_MESSAGES.
+        for i in 0..MAX_REASSEMBLY_MESSAGES {
+            assert_eq!(r.combine(&format!("m-{i}"), 0, 2, vec![1u8]), Ok(None));
+        }
+        assert!(r.combine("m-overflow", 0, 2, vec![1u8]).is_err());
+    }
+
+    #[test]
+    fn maybe_inflate_roundtrips_gzip_rejects_corrupt_and_caps_zip_bomb() {
         use std::io::Write;
         let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
         enc.write_all(b"payload-body").unwrap();
         let gz = enc.finish().unwrap();
-        assert_eq!(maybe_inflate("gzip", gz), b"payload-body".to_vec());
-        assert_eq!(maybe_inflate("", b"raw".to_vec()), b"raw".to_vec());
+        assert_eq!(maybe_inflate("gzip", gz), Ok(b"payload-body".to_vec()));
+        assert_eq!(maybe_inflate("", b"raw".to_vec()), Ok(b"raw".to_vec()));
+        // Corrupt gzip must error rather than falling back to raw bytes (A15).
+        assert!(maybe_inflate("gzip", b"not-gzip".to_vec()).is_err());
+        // Oversized decompressed gzip stream must error before unbounded allocation.
+        let mut bomb = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        bomb.write_all(&vec![b'a'; MAX_DECOMPRESSED_BYTES + 16])
+            .unwrap();
+        let bomb_gz = bomb.finish().unwrap();
+        assert!(maybe_inflate("gzip", bomb_gz).is_err());
+    }
+
+    #[tokio::test]
+    async fn handle_frame_returns_500_on_corrupt_gzip_malformed_json_and_card_retry() {
+        let emitter = RecordingEmitter::default();
+        let mut reassembler = Reassembler::default();
+        let (tx, mut rx) = mpsc::channel(4);
+
+        // Corrupt gzip payload → 500 ACK, not emitted.
+        let bad_gzip = Frame {
+            seqid: 31,
+            method: METHOD_DATA,
+            headers: vec![Header {
+                key: H_TYPE.into(),
+                value: T_EVENT.into(),
+            }],
+            payload_encoding: "gzip".into(),
+            payload: b"not-valid-gzip".to_vec(),
+            ..Default::default()
+        };
+        handle_frame(&emitter, "h-err", bad_gzip, &mut reassembler, &tx).await;
+        let ack = receive_ack(&mut rx).await;
+        assert_eq!(ack.seqid, 31);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&ack.payload).unwrap()["code"],
+            500
+        );
+        assert!(emitter.events.lock().is_empty());
+
+        // Malformed JSON event → 500 ACK, not 200.
+        let bad_json = Frame {
+            seqid: 32,
+            method: METHOD_DATA,
+            headers: vec![Header {
+                key: H_TYPE.into(),
+                value: T_EVENT.into(),
+            }],
+            payload: b"{not-json".to_vec(),
+            ..Default::default()
+        };
+        handle_frame(&emitter, "h-err", bad_json, &mut reassembler, &tx).await;
+        let ack = receive_ack(&mut rx).await;
+        assert_eq!(ack.seqid, 32);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&ack.payload).unwrap()["code"],
+            500
+        );
+        assert!(emitter.events.lock().is_empty());
+
+        // Card callback retry signal → 500 ACK (A07).
+        handle_frame(
+            &emitter,
+            "h-err",
+            card_frame(T_CARD, "card.action.trigger"),
+            &mut reassembler,
+            &tx,
+        )
+        .await;
+        assert!(lark_callback_reply::respond(
+            &emitted_callback_id(&emitter),
+            serde_json::json!({ lark_callback_reply::RETRY_SIGNAL_FIELD: true })
+        ));
+        let ack = receive_ack(&mut rx).await;
+        assert_eq!(ack.seqid, 17);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&ack.payload).unwrap()["code"],
+            500
+        );
+    }
+
+    #[test]
+    fn ws_status_helpers_emit_connected_and_reconnecting_events() {
+        let emitter = RecordingEmitter::default();
+        emit_ws_connected(&emitter, "h-stat", false, 0);
+        emit_ws_reconnecting(&emitter, "h-stat", 1, "ws closed");
+        emit_ws_connected(&emitter, "h-stat", true, 1);
+
+        let events = emitter.events.lock();
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[0].0, "connectors://lark-ws/h-stat/status");
+        assert_eq!(
+            events[0].1,
+            serde_json::json!({ "state": "connected", "reconnected": false, "attempt": 0 })
+        );
+        assert_eq!(
+            events[1].1,
+            serde_json::json!({ "state": "reconnecting", "attempt": 1, "reason": "ws closed" })
+        );
+        assert_eq!(
+            events[2].1,
+            serde_json::json!({ "state": "connected", "reconnected": true, "attempt": 1 })
+        );
     }
 
     #[test]

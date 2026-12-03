@@ -63,29 +63,17 @@ fn build_client(target_url: &str) -> Result<reqwest::Client, String> {
     proxy_config::managed_client(builder, target_url).map_err(|error| error.to_string())
 }
 
-/// Fetch the source URL into memory (shared proxy / TLS config). Times out after
-/// 60 s — enough for typical image / short-video / voice payloads.
+/// Fetch the source URL into memory using the shared bounded streaming reader
+/// (`media_upload::fetch_bounded_source_bytes`, sibling of A16) with
+/// public-destination SSRF pinning in production.
 async fn fetch_bytes(source_url: &str) -> Result<bytes::Bytes, String> {
-    if let Some(bytes) =
-        super::media_upload::inline_source_bytes(source_url, super::media_upload::MAX_UPLOAD_BYTES)
-    {
-        return bytes;
-    }
-    let client = build_client(source_url)?;
-    let resp = client
-        .get(source_url)
-        .send()
-        .await
-        .map_err(|e| format!("fetch source failed: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!(
-            "fetch source returned HTTP {}",
-            resp.status().as_u16()
-        ));
-    }
-    resp.bytes()
-        .await
-        .map_err(|e| format!("read source body failed: {e}"))
+    super::media_upload::fetch_bounded_source_bytes(
+        source_url,
+        super::media_upload::MAX_UPLOAD_BYTES,
+        Duration::from_secs(60),
+        true,
+    )
+    .await
 }
 
 /// Build the `payload_json` value: the attachments array (indexed to the
@@ -147,7 +135,7 @@ pub async fn upload(req: ConnectorDiscordUploadRequest) -> Result<String, String
 
     for (i, f) in req.files.iter().enumerate() {
         let bytes = fetch_bytes(&f.source_url).await?;
-        let mut part = Part::bytes(bytes.to_vec()).file_name(f.filename.clone());
+        let mut part = Part::stream(reqwest::Body::from(bytes)).file_name(f.filename.clone());
         if let Some(ct) = &f.content_type {
             part = part
                 .mime_str(ct)
@@ -166,10 +154,12 @@ pub async fn upload(req: ConnectorDiscordUploadRequest) -> Result<String, String
         .await
         .map_err(|e| format!("discord upload request failed: {e}"))?;
     let status = resp.status().as_u16();
-    let body = resp
-        .text()
-        .await
-        .map_err(|e| format!("read discord upload response failed: {e}"))?;
+    let body = super::media_upload::read_bounded_text(
+        resp,
+        super::media_upload::MAX_RESPONSE_BYTES,
+        "discord upload response",
+    )
+    .await?;
     if status >= 400 {
         return Err(format!("Discord upload HTTP {status}: {body}"));
     }
@@ -320,7 +310,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fetch_bytes_returns_body() {
+    async fn fetch_bytes_rejects_private_loopback_destination() {
         proxy_config::apply_current(proxy_config::ProxyConfig::default()).unwrap();
         let server = MockServer::start().await;
         Mock::given(method("GET"))
@@ -328,25 +318,13 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![9, 8, 7]))
             .mount(&server)
             .await;
-        let bytes = fetch_bytes(&format!("{}/a.png", server.uri()))
-            .await
-            .unwrap();
-        assert_eq!(&bytes[..], &[9u8, 8, 7]);
-    }
-
-    #[tokio::test]
-    async fn fetch_bytes_propagates_http_error() {
-        proxy_config::apply_current(proxy_config::ProxyConfig::default()).unwrap();
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/missing.png"))
-            .respond_with(ResponseTemplate::new(404))
-            .mount(&server)
-            .await;
-        let err = fetch_bytes(&format!("{}/missing.png", server.uri()))
+        let err = fetch_bytes(&format!("{}/a.png", server.uri()))
             .await
             .unwrap_err();
-        assert!(err.contains("HTTP 404"), "got: {err}");
+        assert!(
+            err.contains("public_request") || err.contains("public_destination"),
+            "expected SSRF guard rejection, got: {err}"
+        );
     }
 
     #[tokio::test]

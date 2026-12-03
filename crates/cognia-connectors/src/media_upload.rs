@@ -18,12 +18,98 @@ use cognia_net::proxy_config;
 /// multi-GB asset can't OOM the process on a memory-constrained device. 100 MiB
 /// comfortably covers images / short clips while staying bounded.
 pub(crate) const MAX_UPLOAD_BYTES: usize = 100 * 1024 * 1024;
-const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_FORM_FIELDS_BYTES: usize = 64 * 1024;
 
 fn build_client(target_url: &str) -> Result<reqwest::Client, String> {
-    let builder = reqwest::Client::builder().timeout(Duration::from_secs(120));
+    build_client_with_timeout(target_url, Duration::from_secs(120))
+}
+
+fn build_client_with_timeout(
+    target_url: &str,
+    timeout: Duration,
+) -> Result<reqwest::Client, String> {
+    let builder = reqwest::Client::builder().timeout(timeout);
     proxy_config::managed_client(builder, target_url).map_err(|error| error.to_string())
+}
+
+/// Fetch a remote `source_url` (or decode an inline `data:` URL) with a hard
+/// byte cap and streaming chunk check so oversized sources or lying
+/// `Content-Length` headers cannot exhaust Host memory (A16).
+///
+/// When `pin_public` is `true`, remote fetches run through
+/// `cognia_net::guarded_http::send_pinned_public` so private/loopback SSRF
+/// destinations and non-HTTPS schemes are rejected before downloading.
+pub(crate) async fn fetch_bounded_source_bytes(
+    source_url: &str,
+    max_bytes: usize,
+    timeout: Duration,
+    pin_public: bool,
+) -> Result<bytes::Bytes, String> {
+    if let Some(bytes) = inline_source_bytes(source_url, max_bytes) {
+        return bytes;
+    }
+    let client = build_client_with_timeout(source_url, timeout)?;
+    let request = client.get(source_url);
+    let mut resp = if pin_public {
+        cognia_net::guarded_http::send_pinned_public(
+            request,
+            cognia_net::guarded_http::PublicRedirects::Delegated,
+            move |_| Ok(reqwest::Client::builder().timeout(timeout)),
+            timeout,
+        )
+        .await?
+    } else {
+        request
+            .send()
+            .await
+            .map_err(|e| format!("fetch source failed: {e}"))?
+    };
+    let status = resp.status().as_u16();
+    if status >= 400 {
+        return Err(format!("fetch source returned HTTP {status}"));
+    }
+    if let Some(len) = resp.content_length() {
+        if len > max_bytes as u64 {
+            return Err(format!(
+                "source media is {len} bytes, exceeding the {max_bytes}-byte upload cap"
+            ));
+        }
+    }
+    let mut buf: Vec<u8> = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("read source body failed: {e}"))?
+    {
+        if buf.len() + chunk.len() > max_bytes {
+            return Err(format!(
+                "source media exceeds the {max_bytes}-byte upload cap"
+            ));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(bytes::Bytes::from(buf))
+}
+
+/// Read an HTTP response body into UTF-8 text with a hard byte bound.
+pub(crate) async fn read_bounded_text(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+    label: &str,
+) -> Result<String, String> {
+    let mut response_bytes = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("read {label} failed: {e}"))?
+    {
+        if chunk.len() > max_bytes.saturating_sub(response_bytes.len()) {
+            return Err(format!("{label} exceeds size cap"));
+        }
+        response_bytes.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&response_bytes).into_owned())
 }
 
 /// Decode inline composer attachments without handing a data URL to HTTP or
@@ -66,53 +152,13 @@ pub(crate) async fn read_source_bytes(
 ) -> Result<bytes::Bytes, String> {
     match (&req.source_url, &req.local_path) {
         (Some(source_url), None) => {
-            if let Some(bytes) = inline_source_bytes(source_url, max_bytes) {
-                return bytes;
-            }
-            let client = build_client(source_url)?;
-            let request = client.get(source_url);
-            let mut resp = if req.qq.is_some() {
-                cognia_net::guarded_http::send_pinned_public(
-                    request,
-                    cognia_net::guarded_http::PublicRedirects::Delegated,
-                    |_| Ok(reqwest::Client::builder().timeout(Duration::from_secs(120))),
-                    Duration::from_secs(120),
-                )
-                .await?
-            } else {
-                request
-                    .send()
-                    .await
-                    .map_err(|e| format!("fetch source failed: {e}"))?
-            };
-            let status = resp.status().as_u16();
-            if status >= 400 {
-                return Err(format!("fetch source returned HTTP {status}"));
-            }
-            // Reject early when the server advertises an oversized body.
-            if let Some(len) = resp.content_length() {
-                if len > max_bytes as u64 {
-                    return Err(format!(
-                        "source media is {len} bytes, exceeding the {max_bytes}-byte upload cap"
-                    ));
-                }
-            }
-            // Stream with a hard cap so a missing / lying Content-Length can't
-            // buffer an unbounded amount of memory.
-            let mut buf: Vec<u8> = Vec::new();
-            while let Some(chunk) = resp
-                .chunk()
-                .await
-                .map_err(|e| format!("read source body failed: {e}"))?
-            {
-                if buf.len() + chunk.len() > max_bytes {
-                    return Err(format!(
-                        "source media exceeds the {max_bytes}-byte upload cap"
-                    ));
-                }
-                buf.extend_from_slice(&chunk);
-            }
-            Ok(bytes::Bytes::from(buf))
+            fetch_bounded_source_bytes(
+                source_url,
+                max_bytes,
+                Duration::from_secs(120),
+                req.qq.is_some(),
+            )
+            .await
         }
         (None, Some(local_path)) => {
             // std has no async file API here (tokio built without the `fs`
