@@ -412,7 +412,8 @@ fn notification_center_push_payload(
     })
 }
 
-/// Fan one notification-center item out to every offline device over the
+/// Fan one notification-center item out to every offline device the lifecycle
+/// authority still admits (suspended and revoked devices never wake) over the
 /// configured push providers. Shared with the host-admin RPC arm (ADR-0170).
 pub async fn broadcast_notification_push(
     push_tokens: &cognia_companion::push::PushTokenRegistry,
@@ -431,7 +432,12 @@ pub async fn broadcast_notification_push(
     ] {
         if let Some(dispatcher) = dispatchers.for_provider(provider) {
             sent += push_tokens
-                .broadcast_to_offline(provider, &payload, dispatcher.as_ref())
+                .broadcast_to_offline(
+                    provider,
+                    &payload,
+                    dispatcher.as_ref(),
+                    &cognia_companion::device_lifecycle::LifecyclePushEligibility,
+                )
                 .await;
         }
     }

@@ -964,6 +964,7 @@ fn lifecycle_context(state: &SharedState) -> super::device_lifecycle::LifecycleC
         event_bus: Some(std::sync::Arc::clone(&state.event_bus)),
         deny_list: Some(std::sync::Arc::clone(&state.deny_list)),
         renderer: state.renderer.clone(),
+        push_tokens: Some(std::sync::Arc::clone(&state.push_tokens)),
     }
 }
 

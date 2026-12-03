@@ -346,6 +346,7 @@ fn lifecycle_context(
         renderer: app_handle.map(|app| {
             Arc::new(super::host::TauriRenderer(app)) as Arc<dyn super::host::RendererPort>
         }),
+        push_tokens: Some(Arc::clone(&state.push_tokens)),
     }
 }
 
@@ -783,7 +784,14 @@ fn register_push_trigger(app: &tauri::AppHandle, channel: &'static str) {
                 return;
             };
             let registry = std::sync::Arc::clone(&state.push_tokens);
-            fan_out_push(registry, super::push_dispatchers(), channel, &raw).await;
+            fan_out_push(
+                registry,
+                super::push_dispatchers(),
+                &super::device_lifecycle::LifecyclePushEligibility,
+                channel,
+                &raw,
+            )
+            .await;
         });
     });
 }

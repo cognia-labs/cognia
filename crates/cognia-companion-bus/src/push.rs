@@ -78,6 +78,37 @@ pub enum DeliveryOutcome {
     NotConfigured,
     Failed,
     InvalidToken,
+    /// The device is suspended, quarantined, revoked or unknown to the Host's
+    /// lifecycle authority. See [`PushEligibility`].
+    SuppressedInactiveDevice,
+}
+
+/// Where a device stands for push delivery, as the Host's device-lifecycle
+/// authority sees it right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PushStanding {
+    /// Allowed to act: may be woken.
+    Active,
+    /// Not allowed to act for now (suspended, quarantined, or the authority
+    /// could not answer). Withheld, but the token is kept so a resume needs no
+    /// re-registration.
+    Paused,
+    /// Revoked or no longer known. Withheld, and its token is dropped: a
+    /// revoked device never comes back, so a kept token is only a way to keep
+    /// reaching a phone that lost its authority.
+    Gone,
+}
+
+/// The lifecycle gate every delivery path asks before it reaches a provider.
+///
+/// Defined here and implemented by the host's lifecycle authority
+/// (`cognia_companion::device_lifecycle::LifecyclePushEligibility`), so this
+/// crate never reads the security store. Every fan-out entry point takes one,
+/// which makes "which devices may still be woken" a decision no caller can
+/// skip: a device that was suspended or revoked kept receiving account-wide
+/// pushes for as long as its token sat in this registry.
+pub trait PushEligibility: Send + Sync {
+    fn standing(&self, device_id: &str) -> PushStanding;
 }
 
 #[allow(dead_code)] // Trait surface for plugin / future built-in delivery clients.
@@ -194,11 +225,22 @@ impl PushTokenRegistry {
     }
 
     pub fn revoke(&self, device_id: &str) {
-        {
-            let mut g = self.inner.write();
-            g.tokens.remove(device_id);
+        let removed = self.inner.write().tokens.remove(device_id).is_some();
+        if removed {
+            self.save_to_disk();
         }
-        self.save_to_disk();
+    }
+
+    /// Drop a device's token here and in every person partition this process
+    /// has opened. A partition not opened yet is cleaned by the delivery-time
+    /// gate instead, the first time an event would have reached it.
+    pub fn revoke_everywhere(&self, device_id: &str) {
+        self.revoke(device_id);
+        let partitions: Vec<Arc<PushTokenRegistry>> =
+            self.partitions.read().values().cloned().collect();
+        for partition in partitions {
+            partition.revoke(device_id);
+        }
     }
 
     /// Best-effort persistence — failures are logged but never propagated
@@ -258,14 +300,22 @@ impl PushTokenRegistry {
         super::event_leases::has_ready_stream(device_id)
     }
 
-    #[allow(dead_code)]
     pub async fn dispatch_to_device(
         &self,
         device_id: &str,
         payload: &PushPayload,
         dispatcher: &dyn PushDispatcher,
+        eligibility: &dyn PushEligibility,
     ) -> DeliveryOutcome {
         if self.retired.load(Ordering::SeqCst) { return DeliveryOutcome::SuppressedNoToken; }
+        match eligibility.standing(device_id) {
+            PushStanding::Active => {}
+            PushStanding::Paused => return DeliveryOutcome::SuppressedInactiveDevice,
+            PushStanding::Gone => {
+                self.revoke(device_id);
+                return DeliveryOutcome::SuppressedInactiveDevice;
+            }
+        }
         if self.has_live_event_stream(device_id) {
             return DeliveryOutcome::SuppressedWebsocketActive;
         }
@@ -309,8 +359,9 @@ impl PushTokenRegistry {
         provider: PushProvider,
         payload: &PushPayload,
         dispatcher: &dyn PushDispatcher,
+        eligibility: &dyn PushEligibility,
     ) -> usize {
-        self.broadcast_to_offline_targets(provider, payload, dispatcher, None)
+        self.broadcast_to_offline_targets(provider, payload, dispatcher, None, eligibility)
             .await
     }
 
@@ -330,6 +381,7 @@ impl PushTokenRegistry {
         payload: &PushPayload,
         dispatcher: &dyn PushDispatcher,
         targets: Option<&[String]>,
+        eligibility: &dyn PushEligibility,
     ) -> usize {
         let device_ids: Vec<String> = {
             let g = self.inner.read();
@@ -345,7 +397,9 @@ impl PushTokenRegistry {
         };
         let mut sent = 0;
         for id in device_ids {
-            let outcome = self.dispatch_to_device(&id, payload, dispatcher).await;
+            let outcome = self
+                .dispatch_to_device(&id, payload, dispatcher, eligibility)
+                .await;
             if matches!(outcome, DeliveryOutcome::Sent) {
                 sent += 1;
             }
@@ -432,6 +486,29 @@ pub fn push_dispatchers() -> Arc<DispatcherSet> {
 mod tests {
     use super::*;
 
+    /// A lifecycle authority that admits every device, for tests about
+    /// delivery mechanics rather than eligibility.
+    struct Everyone;
+    impl PushEligibility for Everyone {
+        fn standing(&self, _device_id: &str) -> PushStanding {
+            PushStanding::Active
+        }
+    }
+
+    /// A lifecycle authority whose answers a test can change.
+    #[derive(Default)]
+    struct Standings(parking_lot::Mutex<HashMap<String, PushStanding>>);
+    impl Standings {
+        fn set(&self, device_id: &str, standing: PushStanding) {
+            self.0.lock().insert(device_id.to_string(), standing);
+        }
+    }
+    impl PushEligibility for Standings {
+        fn standing(&self, device_id: &str) -> PushStanding {
+            self.0.lock().get(device_id).copied().unwrap_or(PushStanding::Gone)
+        }
+    }
+
     struct InvalidatingDispatcher {
         registry: Arc<PushTokenRegistry>,
         rotate: bool,
@@ -468,6 +545,7 @@ mod tests {
                         data: Default::default(),
                     },
                     &dispatcher,
+                    &Everyone,
                 )
                 .await;
             assert_eq!(
@@ -543,7 +621,7 @@ mod tests {
         let dispatcher = RecordingDispatcher::default();
         assert_eq!(a.broadcast_to_offline(PushProvider::Fcm, &PushPayload {
             title: None, body: None, data: Default::default(),
-        }, &dispatcher).await, 1);
+        }, &dispatcher, &Everyone).await, 1);
         assert_eq!(dispatcher.device_ids(), vec!["p5-push-a".to_string()]);
     }
 
@@ -641,6 +719,7 @@ mod tests {
                     data: Default::default(),
                 },
                 &NoopDispatcher,
+                &Everyone,
             )
             .await;
         assert!(matches!(outcome, DeliveryOutcome::SuppressedNoToken));
@@ -664,6 +743,7 @@ mod tests {
                     data: Default::default(),
                 },
                 &NoopDispatcher,
+                &Everyone,
             )
             .await;
         assert!(matches!(
@@ -685,6 +765,7 @@ mod tests {
                     data: Default::default(),
                 },
                 &NoopDispatcher,
+                &Everyone,
             )
             .await;
         assert!(matches!(outcome, DeliveryOutcome::NotConfigured));
@@ -831,6 +912,7 @@ mod tests {
                     data: Default::default(),
                 },
                 &dispatcher,
+                &Everyone,
             )
             .await;
         assert_eq!(count, 1);
@@ -857,6 +939,7 @@ mod tests {
                 },
                 &dispatcher,
                 Some(&["push-target-2".to_string()]),
+                &Everyone,
             )
             .await;
 
@@ -882,6 +965,7 @@ mod tests {
                 },
                 &dispatcher,
                 Some(&[]),
+                &Everyone,
             )
             .await;
 
@@ -923,9 +1007,102 @@ mod tests {
                     data: Default::default(),
                 },
                 &dispatcher,
+                &Everyone,
             )
             .await;
         // Only the offline device should have been delivered to.
         assert_eq!(count, 1);
+    }
+
+    fn empty_payload() -> PushPayload {
+        PushPayload {
+            title: None,
+            body: None,
+            data: Default::default(),
+        }
+    }
+
+    /// F15: a suspended device and a revoked device kept receiving every
+    /// account-wide push because the fan-out picked from the token map alone.
+    #[tokio::test]
+    async fn inactive_devices_are_withheld_and_a_revoked_device_loses_its_token() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let registry = PushTokenRegistry::with_persistence(temp.path());
+        for device in ["standing-active", "standing-paused", "standing-gone"] {
+            registry.register(make_record(device));
+        }
+        let standings = Standings::default();
+        standings.set("standing-active", PushStanding::Active);
+        standings.set("standing-paused", PushStanding::Paused);
+        standings.set("standing-gone", PushStanding::Gone);
+        let dispatcher = RecordingDispatcher::default();
+
+        let sent = registry
+            .broadcast_to_offline(PushProvider::Fcm, &empty_payload(), &dispatcher, &standings)
+            .await;
+
+        assert_eq!(sent, 1);
+        assert_eq!(dispatcher.device_ids(), vec!["standing-active".to_string()]);
+        assert!(registry.get("standing-paused").is_some(), "a pause keeps the token");
+        assert!(registry.get("standing-gone").is_none(), "a revocation drops it");
+        let reloaded = PushTokenRegistry::with_persistence(temp.path());
+        assert!(reloaded.get("standing-gone").is_none(), "and the drop is persisted");
+        assert!(reloaded.get("standing-paused").is_some());
+
+        // An addressed fan-out is screened the same way.
+        let addressed = registry
+            .broadcast_to_offline_targets(
+                PushProvider::Fcm,
+                &empty_payload(),
+                &dispatcher,
+                Some(&["standing-paused".to_string()]),
+                &standings,
+            )
+            .await;
+        assert_eq!(addressed, 0);
+        assert!(matches!(
+            registry
+                .dispatch_to_device("standing-paused", &empty_payload(), &dispatcher, &standings)
+                .await,
+            DeliveryOutcome::SuppressedInactiveDevice
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_resumed_device_receives_again_without_registering() {
+        let registry = PushTokenRegistry::new();
+        registry.register(make_record("standing-resumed"));
+        let standings = Standings::default();
+        standings.set("standing-resumed", PushStanding::Paused);
+        let dispatcher = RecordingDispatcher::default();
+        assert_eq!(
+            registry
+                .broadcast_to_offline(PushProvider::Fcm, &empty_payload(), &dispatcher, &standings)
+                .await,
+            0
+        );
+
+        standings.set("standing-resumed", PushStanding::Active);
+        assert_eq!(
+            registry
+                .broadcast_to_offline(PushProvider::Fcm, &empty_payload(), &dispatcher, &standings)
+                .await,
+            1
+        );
+        assert_eq!(dispatcher.device_ids(), vec!["standing-resumed".to_string()]);
+    }
+
+    #[test]
+    fn revoke_everywhere_reaches_every_open_person_partition() {
+        let registry = PushTokenRegistry::new();
+        let a = registry.for_account("pb_000000000000000000000021");
+        let b = registry.for_account("pb_000000000000000000000022");
+        registry.register(make_record("revoked-everywhere"));
+        a.register(make_record("revoked-everywhere"));
+        b.register(make_record("kept-elsewhere"));
+        registry.revoke_everywhere("revoked-everywhere");
+        assert!(registry.get("revoked-everywhere").is_none());
+        assert!(a.get("revoked-everywhere").is_none());
+        assert!(b.get("kept-elsewhere").is_some());
     }
 }

@@ -3068,6 +3068,27 @@ impl SecurityStore {
         Ok(())
     }
 
+    /// The lifecycle state of every row holding `device_id`, across tenants.
+    ///
+    /// For callers keyed by device id alone, such as the push token registry:
+    /// they must not let one tenant's row answer for another's, so they read
+    /// them all. Empty when no tenant knows the device.
+    pub fn device_states_across_tenants(
+        &self,
+        device_id: &str,
+    ) -> Result<Vec<DeviceLifecycleState>, SecurityStoreError> {
+        let conn = self.conn.lock();
+        let mut statement = conn.prepare("SELECT status FROM devices WHERE id = ?1")?;
+        let rows = statement.query_map(params![device_id], |row| row.get::<_, String>(0))?;
+        let mut states = Vec::new();
+        for raw in rows {
+            if let Some(state) = DeviceLifecycleState::parse(&raw?) {
+                states.push(state);
+            }
+        }
+        Ok(states)
+    }
+
     /// Read a device's lifecycle state. `None` when the device does not exist.
     pub fn device_state(
         &self,

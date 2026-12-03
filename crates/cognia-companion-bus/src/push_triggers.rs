@@ -230,9 +230,13 @@ pub const PUSH_TRIGGER_CHANNELS: &[&str] = &[
 /// installed (`push_creds::reinstall_persisted_dispatchers`) never sent a
 /// single push — every "approval needed" and "message arrived" alert reached
 /// foreground WebSocket subscribers and nobody else.
+///
+/// `eligibility` is the Host's device-lifecycle authority: a suspended,
+/// quarantined or revoked device is never woken, whatever the token map holds.
 pub async fn fan_out_push(
     registry: std::sync::Arc<crate::push::PushTokenRegistry>,
     dispatchers: std::sync::Arc<crate::push::DispatcherSet>,
+    eligibility: &dyn crate::push::PushEligibility,
     channel: &str,
     raw: &str,
 ) {
@@ -262,7 +266,13 @@ pub async fn fan_out_push(
     ] {
         if let Some(d) = dispatchers.for_provider(provider) {
             let _ = registry
-                .broadcast_to_offline_targets(provider, &payload, d.as_ref(), targets.as_deref())
+                .broadcast_to_offline_targets(
+                    provider,
+                    &payload,
+                    d.as_ref(),
+                    targets.as_deref(),
+                    eligibility,
+                )
                 .await;
         }
     }
@@ -300,6 +310,60 @@ pub fn push_targets_for(
 mod tests {
     use super::*;
 
+    struct Everyone;
+    impl crate::push::PushEligibility for Everyone {
+        fn standing(&self, _device_id: &str) -> crate::push::PushStanding {
+            crate::push::PushStanding::Active
+        }
+    }
+
+    struct NobodyActive;
+    impl crate::push::PushEligibility for NobodyActive {
+        fn standing(&self, _device_id: &str) -> crate::push::PushStanding {
+            crate::push::PushStanding::Paused
+        }
+    }
+
+    /// F15: the account-wide fan-out asks the lifecycle authority before it
+    /// wakes anyone, so a suspended phone stays quiet with its token kept.
+    #[tokio::test]
+    async fn host_event_fanout_withholds_devices_the_lifecycle_authority_paused() {
+        struct Recorder(std::sync::atomic::AtomicUsize);
+        #[async_trait::async_trait]
+        impl crate::push::PushDispatcher for Recorder {
+            async fn deliver(
+                &self,
+                _: &crate::push::PushTokenRecord,
+                _: &crate::push::PushPayload,
+            ) -> crate::push::DeliveryOutcome {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                crate::push::DeliveryOutcome::Sent
+            }
+        }
+        let registry = crate::push::PushTokenRegistry::new();
+        registry.register(crate::push::PushTokenRecord {
+            device_id: "paused-fanout-phone".into(),
+            provider: crate::push::PushProvider::Fcm,
+            token: "token".into(),
+            app_version: None,
+            device_locale: None,
+            registered_at: 0,
+        });
+        let dispatchers = crate::push::DispatcherSet::new();
+        let recorder = std::sync::Arc::new(Recorder(std::sync::atomic::AtomicUsize::new(0)));
+        dispatchers.set_fcm(recorder.clone());
+        fan_out_push(
+            std::sync::Arc::clone(&registry),
+            dispatchers,
+            &NobodyActive,
+            "workflow://run-terminal",
+            r#"{"runId":"run-1"}"#,
+        )
+        .await;
+        assert_eq!(recorder.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(registry.get("paused-fanout-phone").is_some());
+    }
+
     #[tokio::test]
     async fn hms_receives_host_event_push_fanout() {
         struct Recorder(std::sync::atomic::AtomicUsize);
@@ -329,6 +393,7 @@ mod tests {
         fan_out_push(
             registry,
             dispatchers,
+            &Everyone,
             "workflow://run-terminal",
             r#"{"runId":"run-1"}"#,
         )

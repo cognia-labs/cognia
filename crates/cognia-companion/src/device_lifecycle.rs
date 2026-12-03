@@ -28,11 +28,12 @@
 //! 1. Store transaction — the authority. Nothing else happens if it refuses.
 //! 2. Short-circuit when the device was already in the target state, so a
 //!    repeated click does not re-publish teardown to live sockets.
-//! 3. Signaling registration cleanup and the device's host secrets
-//!    (ADR-0224 A6) — **revoke only**. A suspended device keeps its
-//!    registration, its keyring entry and the secrets it sent so resume can
-//!    bring the same identity back; dropping them would make suspension a slow
-//!    revocation.
+//! 3. Signaling registration cleanup, the device's host secrets
+//!    (ADR-0224 A6) and its push tokens — **revoke only**. A suspended device
+//!    keeps its registration, its keyring entry, the secrets it sent and its
+//!    push token so resume can bring the same identity back; dropping them
+//!    would make suspension a slow revocation. Push delivery withholds a
+//!    suspended device through [`LifecyclePushEligibility`] instead.
 //! 4. Refresh the signaling hub, for every action. The hub is rebuilt from the
 //!    registrations filtered to active devices, and `sync_devices` cancels
 //!    whatever disappeared — so suspend cancels the WebRTC client and resume
@@ -144,13 +145,17 @@ pub enum LifecycleError {
     Signaling(String),
 }
 
-/// Everything the effects need. Both fields are optional because the CLI runs
-/// without a live server and the unit tests run without either.
+/// Everything the effects need. Every field is optional because the CLI runs
+/// without a live server and the unit tests run without any of them.
 #[derive(Default)]
 pub struct LifecycleContext {
     pub event_bus: Option<Arc<EventBus>>,
     pub deny_list: Option<Arc<DenyList>>,
     pub renderer: Option<Arc<dyn super::host::RendererPort>>,
+    /// The Host's push token registry. A revoke drops the device's tokens from
+    /// it; when absent (CLI), [`LifecyclePushEligibility`] still withholds the
+    /// device and drops the token at the next delivery attempt.
+    pub push_tokens: Option<Arc<super::push::PushTokenRegistry>>,
 }
 
 /// Change one device's lifecycle state and apply every consequence.
@@ -225,10 +230,14 @@ pub fn apply(
         return Ok(outcome);
     }
 
-    // ── 3. Signaling registration cleanup (revoke only) ─────────────────────
+    // ── 3. Signaling registration, secrets and push tokens (revoke only) ────
+    // Suspension keeps the push token: `LifecyclePushEligibility` withholds a
+    // suspended device from every fan-out, and resume brings it back without
+    // the phone re-registering.
     if action == LifecycleAction::Revoke {
         clear_signaling_registration(device_id)?;
         forget_device_secrets(device_id);
+        forget_device_push_tokens(context, device_id);
     }
 
     // ── 4. Rebuild the signaling hub ────────────────────────────────────────
@@ -325,11 +334,12 @@ pub fn forget(
         .ok_or(LifecycleError::UnknownDevice)?;
     store.forget_revoked_device(&actor.tenant_id, &actor.actor_id, device_id, now)?;
 
-    // ── 2. Leftover signaling registration and host secrets ─────────────────
+    // ── 2. Leftover signaling registration, host secrets and push tokens ────
     if let Err(error) = clear_signaling_registration(device_id) {
         log::warn!("forgotten device {device_id}: {error}");
     }
     forget_device_secrets(device_id);
+    forget_device_push_tokens(context, device_id);
 
     // ── 3. Renderer mirror ──────────────────────────────────────────────────
     if let Some(renderer) = context.renderer.as_ref() {
@@ -349,6 +359,72 @@ pub fn forget(
     Ok(ForgetOutcome {
         device_id: device_id.to_string(),
     })
+}
+
+/// Drop a revoked or forgotten device's push tokens.
+///
+/// The registry is keyed by device id alone, while revocation is per tenant.
+/// When another tenant still holds the same id as an active device, its token
+/// is that device's and stays.
+fn forget_device_push_tokens(context: &LifecycleContext, device_id: &str) {
+    let Some(registry) = context.push_tokens.as_ref() else {
+        return;
+    };
+    let still_active_elsewhere = security_store()
+        .map(|store| store.active_device_tenant(device_id))
+        .transpose()
+        .map(|tenant| tenant.flatten().is_some());
+    match still_active_elsewhere {
+        Ok(false) => registry.revoke_everywhere(device_id),
+        Ok(true) => {}
+        // An unreadable store is not evidence either way. The delivery-time
+        // gate withholds the device and drops the token once it can answer.
+        Err(error) => {
+            log::warn!("revoked device {device_id}: push tokens kept, store unreadable: {error}")
+        }
+    }
+}
+
+/// The push delivery gate, answered by the security store.
+///
+/// The push registry is keyed by device id, so every tenant's row for the id
+/// is read: any active row admits the device; otherwise a suspended or
+/// quarantined row withholds it and keeps its token; a device that is revoked
+/// everywhere, or unknown to the store, loses its token. A missing or
+/// unreadable store withholds without dropping anything: it is not evidence
+/// that the device lost its authority, and failing open would wake devices
+/// whose standing nobody checked.
+pub struct LifecyclePushEligibility;
+
+impl super::push::PushEligibility for LifecyclePushEligibility {
+    fn standing(&self, device_id: &str) -> super::push::PushStanding {
+        let Some(store) = security_store() else {
+            return super::push::PushStanding::Paused;
+        };
+        match store.device_states_across_tenants(device_id) {
+            Ok(states) => push_standing_of(&states),
+            Err(error) => {
+                log::warn!("push gate: device {device_id} unreadable: {error}");
+                super::push::PushStanding::Paused
+            }
+        }
+    }
+}
+
+fn push_standing_of(states: &[DeviceLifecycleState]) -> super::push::PushStanding {
+    use super::push::PushStanding;
+    if states.contains(&DeviceLifecycleState::Active) {
+        PushStanding::Active
+    } else if states.iter().any(|state| {
+        matches!(
+            state,
+            DeviceLifecycleState::Suspended | DeviceLifecycleState::Quarantined
+        )
+    }) {
+        PushStanding::Paused
+    } else {
+        PushStanding::Gone
+    }
 }
 
 /// Control-plane topic. Not in `EVENT_CHANNELS` on purpose: it is never
@@ -564,6 +640,7 @@ mod tests {
             event_bus: Some(EventBus::new()),
             deny_list: Some(Arc::new(DenyList::new())),
             renderer: None,
+            push_tokens: None,
         }
     }
 
@@ -1148,5 +1225,120 @@ mod tests {
             still_authorized(TENANT, "not-a-device"),
             "an absent store must not close already-authenticated sessions"
         );
+    }
+
+    #[derive(Default)]
+    struct RecordingPush(parking_lot::Mutex<Vec<String>>);
+
+    #[async_trait::async_trait]
+    impl crate::push::PushDispatcher for RecordingPush {
+        async fn deliver(
+            &self,
+            record: &crate::push::PushTokenRecord,
+            _payload: &crate::push::PushPayload,
+        ) -> crate::push::DeliveryOutcome {
+            self.0.lock().push(record.device_id.clone());
+            crate::push::DeliveryOutcome::Sent
+        }
+    }
+
+    fn push_record(device_id: &str) -> crate::push::PushTokenRecord {
+        crate::push::PushTokenRecord {
+            device_id: device_id.to_string(),
+            provider: crate::push::PushProvider::Fcm,
+            token: format!("token-{device_id}"),
+            app_version: None,
+            device_locale: None,
+            registered_at: NOW,
+        }
+    }
+
+    async fn woken(registry: &crate::push::PushTokenRegistry) -> Vec<String> {
+        let recorder = RecordingPush::default();
+        registry
+            .broadcast_to_offline(
+                crate::push::PushProvider::Fcm,
+                &crate::push::PushPayload {
+                    title: None,
+                    body: None,
+                    data: Default::default(),
+                },
+                &recorder,
+                &LifecyclePushEligibility,
+            )
+            .await;
+        let mut devices = recorder.0.lock().clone();
+        devices.sort();
+        devices
+    }
+
+    /// F15: suspension withholds pushes and keeps the token, resume restores
+    /// delivery without the phone re-registering, revocation drops the token.
+    #[tokio::test]
+    async fn push_delivery_follows_the_device_lifecycle() {
+        let _scope = store_scope();
+        store_with_owners(&["owner-keep", "push-life-a", "push-life-b"]);
+        let registry = crate::push::PushTokenRegistry::new();
+        registry.register(push_record("push-life-a"));
+        registry.register(push_record("push-life-b"));
+        let context = LifecycleContext {
+            push_tokens: Some(Arc::clone(&registry)),
+            ..lifecycle_context()
+        };
+        let actor = LifecycleActor::owner_device(TENANT, "owner-keep");
+        assert_eq!(woken(&registry).await, vec!["push-life-a", "push-life-b"]);
+
+        apply(&context, &actor, "push-life-a", LifecycleAction::Suspend).expect("suspend");
+        assert_eq!(woken(&registry).await, vec!["push-life-b"]);
+        assert!(registry.get("push-life-a").is_some(), "suspension keeps the token");
+
+        apply(&context, &actor, "push-life-a", LifecycleAction::Resume).expect("resume");
+        assert_eq!(woken(&registry).await, vec!["push-life-a", "push-life-b"]);
+
+        apply(&context, &actor, "push-life-b", LifecycleAction::Revoke).expect("revoke");
+        assert!(registry.get("push-life-b").is_none(), "revocation drops the token");
+        assert_eq!(woken(&registry).await, vec!["push-life-a"]);
+    }
+
+    /// A revoke issued without the registry (the CLI) still never reaches the
+    /// device: the delivery gate withholds it and drops the token then.
+    #[tokio::test]
+    async fn the_delivery_gate_drops_a_token_a_registry_less_revoke_left_behind() {
+        let _scope = store_scope();
+        store_with_owners(&["owner-keep", "push-cli-revoked"]);
+        let registry = crate::push::PushTokenRegistry::new();
+        registry.register(push_record("push-cli-revoked"));
+        registry.register(push_record("push-unknown-device"));
+        apply(
+            &lifecycle_context(),
+            &LifecycleActor::owner_device(TENANT, "owner-keep"),
+            "push-cli-revoked",
+            LifecycleAction::Revoke,
+        )
+        .expect("revoke");
+        assert!(registry.get("push-cli-revoked").is_some());
+
+        assert!(woken(&registry).await.is_empty());
+        assert!(registry.get("push-cli-revoked").is_none());
+        assert!(registry.get("push-unknown-device").is_none());
+    }
+
+    #[test]
+    fn the_push_gate_withholds_without_dropping_when_the_store_is_absent() {
+        use crate::push::{PushEligibility, PushStanding};
+        let _scope = store_scope();
+        install_security_store(None);
+        assert_eq!(LifecyclePushEligibility.standing("any-device"), PushStanding::Paused);
+        assert_eq!(
+            push_standing_of(&[DeviceLifecycleState::Revoked, DeviceLifecycleState::Active]),
+            PushStanding::Active,
+            "another tenant's active row keeps the shared id reachable"
+        );
+        assert_eq!(
+            push_standing_of(&[DeviceLifecycleState::Quarantined]),
+            PushStanding::Paused
+        );
+        assert_eq!(push_standing_of(&[DeviceLifecycleState::Revoked]), PushStanding::Gone);
+        assert_eq!(push_standing_of(&[]), PushStanding::Gone);
     }
 }

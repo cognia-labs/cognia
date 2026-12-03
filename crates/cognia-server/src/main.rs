@@ -693,7 +693,8 @@ fn spawn_headless_push_triggers(shared: cognia_companion::SharedState) {
                 };
                 for provider in [cognia_companion::push::PushProvider::Fcm, cognia_companion::push::PushProvider::Apns, cognia_companion::push::PushProvider::Hms] {
                     if let Some(dispatcher) = cognia_companion::push_dispatchers().for_provider(provider) {
-                        registry.broadcast_to_offline_targets(provider, &payload, dispatcher.as_ref(), Some(&devices)).await;
+                        registry.broadcast_to_offline_targets(provider, &payload, dispatcher.as_ref(), Some(&devices),
+                            &cognia_companion::device_lifecycle::LifecyclePushEligibility).await;
                     }
                 }
                 continue;
@@ -702,6 +703,7 @@ fn spawn_headless_push_triggers(shared: cognia_companion::SharedState) {
             fan_out_push(
                 Arc::clone(&shared.push_tokens),
                 cognia_companion::push_dispatchers(),
+                &cognia_companion::device_lifecycle::LifecyclePushEligibility,
                 channel,
                 &raw,
             )
