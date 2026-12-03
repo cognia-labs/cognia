@@ -111,3 +111,13 @@ Wave-4 的 PWA 层停在"技术上可安装"：manifest 与 Serwist worker 已�
 - 截图素材由 `pnpm screenshots:pwa`（`scripts/dev/capture-pwa-screenshots.mjs`）基于 `NEXT_PUBLIC_E2E=1` 静态导出、用一次性 E2E 账户生成——绝不含真实用户数据。
 
 定位不变：已安装的 PWA 是 headless 部署的客户端（`web-standalone` 宿主档案）。它不会获得 sidecar、文件系统、MCP 或 connector 运行时能力——卡片文案已写明。Web Push 仍不在范围内（需要 VAPID 密钥与服务端订阅存储）。`window-controls-overlay` 标题栏复用是刻意的后续项，不属于本次交付。Tauri SW 注册验证仍是上方列出的待完成事项。
+
+## 预缓存范围修订（2026-12-03）
+
+2026-12-01 的加载审计测量了 Serwist 默认配置产生的安装内容：`public/` 下除 `plugins/` 与 `_cognia/` 外的全部文件（713 个、128.62 MiB），外加所有不超过 2 MiB 的 webpack 产物。`@serwist/next` 在大小过滤之后才追加 public 文件，其中 13 个超过了 2 MiB 上限。Serwist 关闭的 Capacitor 构建还会带上上一次 Web 构建留下的 `public/sw.js`，其清单引用了导出中不存在的 1,707 个 chunk。
+
+- **预缓存只含离线外壳**：`offline.html`、它显示的图片，以及 `app/manifest.ts` 声明的图标（`scripts/build/sw-precache-policy.mjs`，按内容计算 revision，每项不超过 2 MiB）。`next.config.ts` 把这份列表交给 Serwist，并排除全部 webpack 产物。
+- **构建产物按需缓存**：`app/sw.ts` 对 `/_next/static/` 采用 cache-first，缓存名 `next-build-output`（1,000 项，按最近使用保留 30 天，配额不足时清空）。这些 URL 由内容寻址，已缓存的 chunk 不会过期；访问过的路由离线仍可打开。Serwist 自带规则只保留 64 个此类文件，少于应用外壳的加载数量。
+- **worker 与导出一致**：`pnpm mobile:prepare` 会删除 `public/` 中残留的 worker；`postbuild` 运行 `sw-precache-policy.mjs verify out`，worker 引用导出中不存在的文件或超出上限的文件时构建失败。
+
+联网时从未访问过的路由，离线时会显示离线页。这是安装不再下载整个应用的代价；PWA 仍是部署的客户端。

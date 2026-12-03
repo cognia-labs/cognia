@@ -22,6 +22,10 @@ export async function prepareMobile(
     ["copy-ocr-assets.mjs"],
     ["build-builtin-skills.mjs"],
     ["build-support-docs.mjs"],
+    // Serwist is off for Capacitor and writes no worker, so a `public/sw.js`
+    // here is a web build's, naming chunks this export will not have. The
+    // export copies `public/` verbatim; drop it first.
+    ["sw-precache-policy.mjs", "prune", "public"],
   ]) {
     await run(process.execPath, [`scripts/build/${script}`, ...args])
   }

@@ -69,6 +69,7 @@ import {
   sessionStateChannel,
   signInDevice,
 } from "./lib/host-device.mjs"
+import { checkWebEdgeContract } from "./web-edge-contract.mjs"
 
 const execFile = promisify(execFileCb)
 
@@ -1090,6 +1091,12 @@ async function tierTls() {
   // 2. Plain HTTPS through the proxy reaches the backend.
   const health = await fetch(`${CADDY_URL}/healthz`)
   check(health.ok, `GET ${CADDY_URL}/healthz → 200 (got ${health.status})`)
+
+  // 2b. The static export behind the same front door: missing files are real
+  //     404s, hashed chunks are immutable, documents and RSC revalidate.
+  for (const edge of await checkWebEdgeContract({ baseUrl: CADDY_URL })) {
+    check(edge.ok, `static edge: ${edge.name} (${edge.detail})`)
+  }
 
   const authConfigResponse = await fetch(`${CADDY_URL}/api/auth/config`)
   const authConfig = await authConfigResponse.json()

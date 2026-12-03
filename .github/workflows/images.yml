@@ -66,6 +66,7 @@ on:
       # profile and the production override both pull it from GHCR.
       - "deploy/compose/Dockerfile.web"
       - "deploy/compose/Caddyfile"
+      - "scripts/smoke/web-edge-contract.mjs"
       - "lib/browser/overlay.injected.js"
       - ".github/workflows/images.yml"
       # cognia-server compile inputs: the `check` stage COPYs these, so a PR
@@ -220,12 +221,53 @@ jobs:
             type=sha
             type=raw,value=latest,enable=${{ needs.vars.outputs.stable_release == 'true' }}
 
+      # The shipped edge: this image's export behind the real Caddyfile.
+      # Built into the local daemon first (the push below reuses the builder's
+      # layers), then held to scripts/smoke/web-edge-contract.mjs — missing
+      # files are 404s, never the home page under a year-long immutable
+      # header; documents and RSC revalidate; `/route/` keeps its query.
+      - name: Build the web image for the edge contract
+        if: steps.ctx.outputs.present == 'true' && matrix.name == 'cognia-web'
+        uses: docker/build-push-action@v7
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          build-contexts: plugin-artifacts=${{ steps.plugins.outputs.path }}
+          build-args: NEXT_PUBLIC_GIT_COMMIT=${{ github.sha }}
+          load: true
+          push: false
+          tags: cognia-web:edge-contract
+          cache-from: type=gha,scope=${{ matrix.name }}
+
+      - name: Check the static edge contract
+        if: steps.ctx.outputs.present == 'true' && matrix.name == 'cognia-web'
+        run: |
+          edge="$RUNNER_TEMP/edge"
+          mkdir -p "$edge/cognia/companion"
+          # The proxied routes load the server's trust pool at startup; any
+          # PEM satisfies Caddy when no server is behind it.
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
+            -keyout "$edge/key.pem" -out "$edge/cognia/companion/tls.pem"
+          trap 'docker rm -f cognia-web-edge >/dev/null 2>&1 || true' EXIT
+          docker run -d --name cognia-web-edge -p 18080:18080 \
+            -e COGNIA_DOMAIN=http://:18080 \
+            -v "$edge:/cognia-data:ro" cognia-web:edge-contract
+          for _ in $(seq 1 30); do
+            curl -fsS -o /dev/null http://127.0.0.1:18080/ && break
+            sleep 1
+          done
+          node scripts/smoke/web-edge-contract.mjs http://127.0.0.1:18080
+
       - uses: docker/build-push-action@v7
         if: steps.ctx.outputs.present == 'true'
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.file }}
           build-contexts: ${{ matrix.pluginArtifacts && format('plugin-artifacts={0}', steps.plugins.outputs.path) || '' }}
+          # The export carries the commit it was built from (About page, the
+          # startup recovery report): .dockerignore keeps .git out of the
+          # context, so next.config.ts cannot read it inside the image.
+          build-args: ${{ matrix.name == 'cognia-web' && format('NEXT_PUBLIC_GIT_COMMIT={0}', github.sha) || '' }}
           push: ${{ needs.vars.outputs.should_push == 'true' }}
           sbom: ${{ needs.vars.outputs.should_push == 'true' }}
           provenance: ${{ needs.vars.outputs.should_push == 'true' && 'mode=max' || 'false' }}

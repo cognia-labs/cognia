@@ -9,6 +9,9 @@
  *  - CAN: manifest link + fields, every manifest asset resolving, `sw.js`
  *    registering, the navigation offline fallback serving `offline.html`,
  *    the in-app install entry mounting on the web shell.
+ *  - The four contract tests carry `@critical`, so the PR gate's tag filter
+ *    runs them: a worker whose precache names a file the export lacks fails
+ *    registration, and that used to surface only after merge.
  *  - CANNOT: `beforeinstallprompt`. Headless Chromium never fires it, so the
  *    prompt flow is covered by jsdom suites (`hooks/use-install-prompt`,
  *    `InstallAppCard`) — not simulated here.
@@ -29,7 +32,9 @@ async function waitForServiceWorker(page: import("@playwright/test").Page): Prom
 const REQUIRED_MANIFEST_FIELDS = ["id", "name", "display", "start_url", "icons"]
 
 test.describe("PWA install surface", () => {
-  test("serves an installable manifest with all declared assets reachable", async ({ page }) => {
+  test("@critical serves an installable manifest with all declared assets reachable", async ({
+    page,
+  }) => {
     const response = await page.goto("/manifest.webmanifest")
     expect(response?.ok()).toBe(true)
 
@@ -62,7 +67,7 @@ test.describe("PWA install surface", () => {
     )
   })
 
-  test("serves sw.js and the offline shell", async ({ page }) => {
+  test("@critical serves sw.js and the offline shell", async ({ page }) => {
     for (const url of ["/sw.js", "/offline.html"]) {
       const response = await page.request.get(url)
       expect(response.ok(), url).toBe(true)
@@ -71,7 +76,7 @@ test.describe("PWA install surface", () => {
     expect(offlineHtml).toContain("offline")
   })
 
-  test("registers the service worker and controls the page", async ({ page }) => {
+  test("@critical registers the service worker and controls the page", async ({ page }) => {
     await page.goto("/")
     // Serwist's injected registration resolves `ready` once active; with
     // skipWaiting + clientsClaim the first load is already controlled.
@@ -80,7 +85,7 @@ test.describe("PWA install surface", () => {
     expect(controlled).toBe(true)
   })
 
-  test("serves the offline fallback for an uncached navigation while offline", async ({
+  test("@critical serves the offline fallback for an uncached navigation while offline", async ({
     page,
     context,
   }) => {

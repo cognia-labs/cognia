@@ -11,13 +11,26 @@
 //
 // Inert outside Pages: Tauri/Capacitor serve the bundle over custom protocols
 // and `next dev` treats this as a plain public/ asset.
+// scripts/build/share-pages-worker.test.mjs pins the routing table.
+
+/** A file name with an extension, whatever its length (`.webmanifest`). */
+const ASSET_FILE = /\.[a-z0-9]+$/i
+
 const sharePagesWorker = {
   fetch(request, env) {
     const url = new URL(request.url)
     const path = url.pathname
+    // `/pair/` is the pairing page under its non-canonical spelling. Send it
+    // to `/pair` with its query; the browser carries the `#payload=` fragment
+    // (lib/qr/pair-link.ts) across the redirect.
+    if (path === "/pair/") {
+      url.pathname = "/pair"
+      return Response.redirect(url.toString(), 308)
+    }
     const isViewer = path === "/share/view" || path.startsWith("/share/view/")
     const isPair = path === "/pair"
-    const isAsset = path.startsWith("/_next/") || /\.[a-z0-9]{1,8}$/i.test(path)
+    const fileName = path.slice(path.lastIndexOf("/") + 1)
+    const isAsset = path.startsWith("/_next/") || ASSET_FILE.test(fileName)
     if (isViewer || isPair || isAsset) return env.ASSETS.fetch(request)
     url.pathname = "/share/view"
     url.search = ""

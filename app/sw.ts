@@ -9,6 +9,14 @@
  * PWA only; Tauri loads packaged assets and must not register this worker.
  *
  * Runtime caching strategy:
+ * Precache: the offline shell only (`offline.html`, its image, the manifest
+ * icons; scripts/build/sw-precache-policy.mjs). Everything else is cached on
+ * use, so installing the PWA does not download the whole app.
+ *
+ *   - **CacheFirst** for content-addressed build output (`/_next/static/`):
+ *     a chunk's URL changes with its bytes, so a cached copy is never stale.
+ *     This is what keeps a visited route working offline, and it is sized for
+ *     the few hundred chunks the app shell loads (Serwist's default keeps 64).
  *   - **NetworkFirst** for `/api/_rpc/sync_pull` — the sync orchestrator
  *     is the canonical source; the SW only serves cached responses if the
  *     network times out (4s) so users see SOMETHING instead of a blank
@@ -18,8 +26,8 @@
  *     `/_cognia/builtin-plugins/`, whose URLs survive a release.
  *   - **StaleWhileRevalidate** for images so avatars / OCR previews load
  *     instantly on repeat visits.
- *   - **defaultCache** handles static assets (JS/CSS/HTML/fonts) via
- *     Serwist's built-in precache manifest.
+ *   - **defaultCache** handles the remaining static assets (unhashed
+ *     JS/CSS, fonts, documents and RSC payloads) with Serwist's runtime rules.
  *
  * Skip rules:
  *   - `companion://*` schemes (Tauri IPC) — never cache.
@@ -50,6 +58,9 @@ declare const self: ServiceWorkerGlobalScope & {
  * source path), and the loader rejects a cached copy whose digest the new
  * release no longer publishes, so those go to the network first.
  */
+/** Content-addressed build output: the URL names the bytes. */
+const NEXT_BUILD_OUTPUT_PREFIX = "/_next/static/"
+
 const CONTENT_ADDRESSED_BUILTIN_PLUGIN_ASSET =
   /^\/_cognia\/builtin-plugins\/[^/]+\/(?:[^/]+\.)?[0-9a-f]{64}\.[a-z]+$/
 
@@ -76,6 +87,25 @@ const serwist = new Serwist({
     ],
   },
   runtimeCaching: [
+    {
+      // A Range request (media seeking) gets a partial response the Cache API
+      // refuses to store; let it through to the network.
+      matcher: ({ request, sameOrigin, url }) =>
+        sameOrigin &&
+        url.pathname.startsWith(NEXT_BUILD_OUTPUT_PREFIX) &&
+        !request.headers.has("range"),
+      handler: new CacheFirst({
+        cacheName: "next-build-output",
+        plugins: [
+          new ExpirationPlugin({
+            maxEntries: 1000,
+            maxAgeSeconds: 30 * 24 * 60 * 60,
+            maxAgeFrom: "last-used",
+            purgeOnQuotaError: true,
+          }),
+        ],
+      }),
+    },
     {
       matcher: ({ url }) => url.pathname.startsWith("/api/_rpc/sync_pull"),
       handler: new NetworkFirst({

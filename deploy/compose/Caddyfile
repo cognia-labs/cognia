@@ -4,12 +4,6 @@
 {$COGNIA_DOMAIN:localhost} {
 	encode zstd gzip
 
-	@immutable path /_next/static/*
-	header @immutable Cache-Control "public, max-age=31536000, immutable"
-
-	@no_cache path *.html /sw.js /service-worker.js
-	header @no_cache Cache-Control "no-store"
-
 	@signaling path /signaling* /v2/signaling*
 	handle @signaling {
 		reverse_proxy signaling:7892
@@ -33,9 +27,52 @@
 		reverse_proxy collab-server:8080
 	}
 
+	# The Next.js static export (`output: "export"`, `trailingSlash: false`),
+	# served the way Next documents for a static host: a page is `<path>.html`,
+	# everything else is the file itself, and anything missing is a real 404.
+	# There is no catch-all to `/index.html`: a missing chunk answered with the
+	# home page as `200 text/html` (under the immutable header below) poisons
+	# the browser cache for a year, and an unknown route rendered as the home
+	# page hydrates the wrong tree. scripts/smoke/web-edge-contract.mjs pins
+	# every rule here against a real Caddy.
 	handle {
 		root * /srv
-		try_files {path} {path}.html {path}/ /index.html
+
+		# The slashless URL is canonical. `/settings/` would otherwise resolve
+		# to the RSC segment directory beside `settings.html` and 404.
+		@trailing_slash path_regexp trailing_slash ^(.+)/$
+		redir @trailing_slash {re.trailing_slash.1}{?query} 308
+
+		# Content-addressed build output may be cached forever, but only a
+		# file that was actually served; the response matcher keeps the
+		# header off a 404.
+		@immutable path /_next/static/*
+		header @immutable {
+			Cache-Control "public, max-age=31536000, immutable"
+			match status 2xx
+		}
+
+		# Every other URL keeps its name across releases: documents, RSC
+		# payloads (`<route>.txt`, `<route>/__next.*.txt`), the service worker
+		# and unhashed public assets. Revalidate each time, whatever the
+		# spelling (`/settings`, `/settings.html`, `/settings.txt`).
+		@revalidate not path /_next/static/*
+		header @revalidate Cache-Control "no-cache"
+
+		@web_manifest path /manifest.webmanifest
+		header @web_manifest Content-Type "application/manifest+json"
+
+		try_files {path} {path}.html
+		file_server
+	}
+
+	# Static 404s get the export's own not-found page, with the 404 status
+	# and never a cacheable lifetime: a chunk that is missing during a
+	# rollout must be fetchable the moment it lands.
+	handle_errors 404 {
+		root * /srv
+		header Cache-Control "no-store"
+		rewrite * /404.html
 		file_server
 	}
 }

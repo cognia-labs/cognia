@@ -5,6 +5,7 @@ import createBundleAnalyzer from "@next/bundle-analyzer"
 import createNextIntlPlugin from "next-intl/plugin"
 import withSerwistInit from "@serwist/next"
 import type { NextConfig } from "next"
+import { publicPrecacheEntries } from "./scripts/build/sw-precache-policy.mjs"
 
 const withNextIntl = createNextIntlPlugin("./i18n/request.ts")
 const withBundleAnalyzer = createBundleAnalyzer({
@@ -85,40 +86,15 @@ const buildTime = process.env.NEXT_PUBLIC_BUILD_TIME || new Date().toISOString()
 // Also disabled in development so HMR works without precache stale-while-revalidate
 // interference.
 const disableSerwist = isMobileBuild || process.env.NODE_ENV !== "production"
-const MAX_PRECACHE_ASSET_BYTES = 2 * 1024 * 1024
-const MAX_ANYDOC_WASM_BYTES = 8 * 1024 * 1024
-const ANYDOC_WASM_ASSET = /(?:^|\/)anydoc_wasm_bg(?:\.[a-f0-9]+)?\.wasm$/i
-const anyDocRolloutEnabled = process.env.NEXT_PUBLIC_ENABLE_ANYDOC_LEGACY_OFFICE === "true"
 
-/**
- * Top-level `public/` directories that stay OUT of the Serwist PWA precache.
- *
- * `@serwist/next` precaches every `public/` file by default (`**\/*`), and it
- * adds them after `exclude` / `manifestTransforms` run, so neither can filter
- * them — only `globPublicPatterns` can.
- *
- * Previously only `public/plugins/cognia-material-icon-theme` was excluded,
- * while `"!(plugins)/**\/*"` still matched all of `public/_cognia/**` (1,773
- * plugin chunks/resources/icons totaling ~40.35 MiB, including the exact
- * icon theme that was meant to be excluded) plus `public/plugins/*` theme
- * mirrors (~10.9 MiB). Keeping both `plugins` and `_cognia` out of the eager
- * precache lets `app/sw.ts` serve built-in chunks and plugin assets through
- * bounded on-demand runtime caches (`CacheFirst` / `StaleWhileRevalidate`)
- * without forcing every PWA install to download ~40 MiB up front.
- */
-const PRECACHE_EXCLUDED_PUBLIC_DIRS = ["plugins", "_cognia"]
-
-/**
- * `**\/*` minus the excluded public plugin directories, spelled with extglobs
- * because glob's `ignore` option is not exposed.
- */
-const PRECACHE_PUBLIC_PATTERNS = [
-  // Root-level public files (offline.html, …).
-  `!(${PRECACHE_EXCLUDED_PUBLIC_DIRS.join("|")})`,
-  // Every non-plugin top-level public directory.
-  `!(${PRECACHE_EXCLUDED_PUBLIC_DIRS.join("|")})/**/*`,
-]
-
+// The precache is the offline shell only (scripts/build/sw-precache-policy.mjs):
+// `offline.html`, the image it shows and the manifest icons, revisioned by
+// content and held to the 2 MiB cap there. Passing the list explicitly
+// replaces `@serwist/next`'s default of every `public/` file, which it appends
+// after its own size filter. Build output stays out of the precache too:
+// chunks are content-addressed and `app/sw.ts` caches them cache-first as
+// pages load them, so a visited route keeps working offline without every
+// install downloading the whole app.
 const withSerwist = withSerwistInit({
   swSrc: "app/sw.ts",
   swDest: "public/sw.js",
@@ -126,18 +102,10 @@ const withSerwist = withSerwistInit({
   cacheOnNavigation: true,
   reloadOnOnline: false,
   disable: disableSerwist,
-  globPublicPatterns: PRECACHE_PUBLIC_PATTERNS,
-  // Keep the general 2 MiB budget for optional model runtimes while admitting
-  // only AnyDoc's pinned ~6.8 MiB module to the PWA precache. Offline lifecycle
-  // and quota behavior remain rollout gates outside this build-time filter.
-  maximumFileSizeToCacheInBytes: anyDocRolloutEnabled
-    ? MAX_ANYDOC_WASM_BYTES
-    : MAX_PRECACHE_ASSET_BYTES,
-  exclude: [
-    ({ asset }) =>
-      asset.source.size() > MAX_PRECACHE_ASSET_BYTES &&
-      !(anyDocRolloutEnabled && ANYDOC_WASM_ASSET.test(asset.name)),
-  ],
+  additionalPrecacheEntries: disableSerwist
+    ? []
+    : publicPrecacheEntries(path.join(process.cwd(), "public")),
+  exclude: [() => true],
 })
 
 const internalHost = process.env.TAURI_DEV_HOST

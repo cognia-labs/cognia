@@ -286,3 +286,31 @@ Web Push remains out of scope (needs VAPID keys plus server-side
 subscription storage). `window-controls-overlay` title-bar reuse is a
 deliberate follow-up, not part of this surface. Tauri SW registration
 verification stays an open item above.
+
+## Precache scope amendment (2026-12-03)
+
+The 2026-12-01 loading audit measured the install the Serwist defaults
+produced: every `public/` file outside `plugins/` and `_cognia/` (713 files,
+128.62 MiB) plus every webpack asset up to 2 MiB. `@serwist/next` appends the
+public files after its size filter, so 13 of them were over the 2 MiB cap. A
+Capacitor build, where Serwist is off, also shipped the previous web build's
+`public/sw.js`, whose manifest named 1,707 chunks the export did not have.
+
+- **The precache is the offline shell only**: `offline.html`, the image it
+  shows and the icons `app/manifest.ts` declares
+  (`scripts/build/sw-precache-policy.mjs`, revisioned by content, each held to
+  2 MiB). `next.config.ts` hands Serwist that list and excludes every webpack
+  asset.
+- **Build output is cached on use**: `app/sw.ts` serves `/_next/static/`
+  cache-first from `next-build-output` (1,000 entries, 30 days from last use,
+  purged on quota errors). The URLs are content-addressed, so a cached chunk is
+  never stale, and a visited route keeps working offline. Serwist's own rule
+  keeps 64 such files, fewer than the app shell loads.
+- **The worker matches the export**: `pnpm mobile:prepare` deletes a stale
+  worker from `public/`, and `postbuild` runs
+  `sw-precache-policy.mjs verify out`, which fails the build when the worker
+  names a file the export lacks or one over the cap.
+
+A route never visited online opens the offline page when offline. That is the
+trade-off for an install that no longer downloads the whole app; the PWA stays
+a client of the deployment.
