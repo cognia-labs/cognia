@@ -30,9 +30,6 @@ import { workflowExecutionRunId } from "@/lib/execution/workflow-bridge"
 
 import {
   captureNotificationStore,
-  getBadgeCounts,
-  getNotification,
-  listNotifications,
   type NotificationListFilter,
   type ScopedNotificationStore,
 } from "@/lib/db/notifications"
@@ -97,6 +94,9 @@ registerNodeExecutor({
     // authored button would be a button that does not work. A flow that needs
     // a decision has `action.approval.request`, which owns a registered
     // command and a waitpoint.
+    // `notify` pins its own partition; the read-back below uses this one, so
+    // after an account switch it reads nothing rather than the other account.
+    const notifications = captureNotificationStore()
     const id = await notify(
       {
         source: "workflow",
@@ -119,7 +119,12 @@ registerNodeExecutor({
       { personalContext: { executionRunId: workflowExecutionRunId(ctx.runId) } }
     )
 
-    const record = await getNotification(id)
+    const record = await notifications.getNotification(id).catch((error: unknown) => {
+      // Sent already, and a send is never retried: report it without the
+      // fan-out details instead of failing the step.
+      if (error instanceof DatabaseScopeChangedError) return undefined
+      throw error
+    })
     return {
       output: {
         notificationId: id,
@@ -156,7 +161,18 @@ registerNodeExecutor({
     if (bool(p, "hideSnoozed") ?? true) filter.hideSnoozedAfter = now
     filter.limit = Math.min(Math.max(int(p, "limit") ?? 20, 1), 200)
 
-    const [records, badges] = await Promise.all([listNotifications(filter), getBadgeCounts(now)])
+    // One account's notifications for the list and the badges: an account
+    // switch mid-step fails it rather than reading the account opened since.
+    const notifications = captureNotificationStore()
+    const [records, badges] = await Promise.all([
+      notifications.listNotifications(filter),
+      notifications.getBadgeCounts(now),
+    ]).catch((error: unknown) => {
+      if (error instanceof DatabaseScopeChangedError) {
+        throw nonRetryable("action.notify.list: the account changed while listing notifications")
+      }
+      throw error
+    })
     return {
       output: {
         // Projected rather than passed through: a centre record carries the

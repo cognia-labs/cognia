@@ -148,6 +148,21 @@ describe("action.notify.list", () => {
     expect(shown.notificationCount).toBe(1)
   })
 
+  it("refuses to list once another account is open, rather than reading it", async () => {
+    await putNotification(record({ id: "mine" }))
+    const { activateAccountDatabase, clearAccountDatabaseSelection } =
+      await import("@/lib/db/schema")
+    // The step pins its account before its first await; the switch lands
+    // while it is reading.
+    const pending = run("action.notify.list", {})
+    activateAccountDatabase("acct-list-b", "target-b")
+    try {
+      await expect(pending).rejects.toThrow(/account changed while listing/)
+    } finally {
+      clearAccountDatabaseSelection()
+    }
+  })
+
   it("filters by source", async () => {
     await putNotification(record({ id: "a", source: "workflow" }))
     await putNotification(record({ id: "b", source: "scheduler" }))

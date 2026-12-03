@@ -424,6 +424,8 @@ describe("captureNotificationStore (F14)", () => {
       await expect(store.getNotification("before-switch")).rejects.toBeInstanceOf(
         DatabaseScopeChangedError
       )
+      await expect(store.listNotifications()).rejects.toBeInstanceOf(DatabaseScopeChangedError)
+      await expect(store.getBadgeCounts(1)).rejects.toBeInstanceOf(DatabaseScopeChangedError)
       await expect(store.findByDedupeKey("k", 0)).rejects.toBeInstanceOf(DatabaseScopeChangedError)
       await expect(store.findByOperationKey("op")).rejects.toBeInstanceOf(DatabaseScopeChangedError)
       await expect(store.listByGroupKey("g")).rejects.toBeInstanceOf(DatabaseScopeChangedError)

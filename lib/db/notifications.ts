@@ -206,6 +206,8 @@ export interface ScopedNotificationStore {
   /** Throws `DatabaseScopeChangedError` once the captured partition is gone. */
   assertCurrent(): void
   getNotification(id: string): Promise<NotificationRecord | undefined>
+  listNotifications(filter?: NotificationListFilter): Promise<NotificationRecord[]>
+  getBadgeCounts(now: number): Promise<{ directedUnread: number; ambientUnseen: number }>
   findByDedupeKey(dedupeKey: string, sinceMs: number): Promise<NotificationRecord | undefined>
   findByOperationKey(operationKey: string): Promise<NotificationRecord | undefined>
   listByGroupKey(groupKey: string): Promise<NotificationRecord[]>
@@ -246,6 +248,8 @@ export function captureNotificationStore(): ScopedNotificationStore {
     scope,
     assertCurrent: () => scope.assertActive(),
     getNotification: (id) => run(() => getNotification(id)),
+    listNotifications: (filter) => run(() => listNotifications(filter)),
+    getBadgeCounts: (now) => run(() => getBadgeCounts(now)),
     findByDedupeKey: (dedupeKey, sinceMs) => run(() => findByDedupeKey(dedupeKey, sinceMs)),
     findByOperationKey: (operationKey) => run(() => findByOperationKey(operationKey)),
     listByGroupKey: (groupKey) => run(() => listByGroupKey(groupKey)),
