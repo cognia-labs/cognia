@@ -826,6 +826,7 @@ export async function runComposerTurn(
     ...(route ? { route } : {}),
     ...(teamFileInputs.length > 0 ? { teamFileInputs: [...teamFileInputs] } : {}),
     ...(desktopElements.length > 0 ? { desktopElements } : {}),
+    ...(submission?.followUpIntent ? { followUpIntent: submission.followUpIntent } : {}),
   }
   const outcome =
     Object.keys(turnMetadata).length > 0

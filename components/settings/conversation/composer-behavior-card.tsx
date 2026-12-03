@@ -23,6 +23,7 @@ import { cn } from "@/lib/utils"
 import { usesAppleModifierGlyphs } from "@/lib/platform/os"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import { DEFAULT_COMPOSER_SKIN } from "@/lib/chat/composer-skin"
+import { followUpDefaultOf } from "@/lib/chat/follow-up-intent"
 import { DEFAULT_EFFORT_SELECTOR_MODE } from "@/components/chat/composer/effort-selector-view"
 import type { AppSettings } from "@cognia/agent-config-types"
 
@@ -74,6 +75,7 @@ export function ComposerBehaviorCard() {
   const skinOwnsLayout = (cb.skin ?? DEFAULT_COMPOSER_SKIN) !== "classic"
   const sendOnEnter = cb.sendOnEnter !== false
   const clearAfterSend = cb.clearAfterSend !== false
+  const followUpQueues = followUpDefaultOf(cb) === "queue"
   const autoScrollOnStream = cb.autoScrollOnStream !== false
   const inputHistoryRecall = cb.inputHistoryRecall !== false
   const persistDrafts = cb.persistDrafts !== false
@@ -135,6 +137,19 @@ export function ComposerBehaviorCard() {
         hint={t("clearAfterSend.hint")}
         checked={clearAfterSend}
         onChange={(next) => update({ clearAfterSend: next })}
+      />
+
+      {/* A two-way choice, so a switch (the effort selector's precedent). It
+          only sets what Enter does while a reply runs: the send menu and
+          ⌥/Alt+Enter always offer the other intent (audit F05). */}
+      <ToggleRow
+        id="composer-follow-up-queue"
+        label={t("followUpDefault.label")}
+        hint={t(followUpQueues ? "followUpDefault.hintQueue" : "followUpDefault.hintSteer", {
+          alternate: usesAppleModifierGlyphs() ? "⌥⏎" : "Alt+Enter",
+        })}
+        checked={followUpQueues}
+        onChange={(next) => update({ followUpDefault: next ? "queue" : "steer" })}
       />
 
       <ToggleRow

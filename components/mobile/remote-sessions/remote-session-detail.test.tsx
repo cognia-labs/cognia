@@ -1,4 +1,7 @@
-import { act, fireEvent, render, screen } from "@testing-library/react"
+import { act, fireEvent, render as rtlRender, screen } from "@testing-library/react"
+import type { ReactElement } from "react"
+import { TooltipProvider } from "@/components/ui/tooltip"
+
 import userEvent from "@testing-library/user-event"
 
 import { RemoteSessionDetail } from "./remote-session-detail"
@@ -11,6 +14,9 @@ import { buildLocalHostFeatureManifest } from "@/lib/platform/host-feature-manif
 import { useConnectionState } from "@/hooks/companion/use-connection-state"
 import type { RemoteSessionStream } from "@/hooks/data/use-remote-session-stream"
 import type { ConnectionState } from "@/lib/tauri/transport-companion"
+
+// `TooltipProvider` is mounted once by the app runtime; the follow-up control assumes it.
+const render = (ui: ReactElement) => rtlRender(ui, { wrapper: TooltipProvider })
 
 const messageDisplayMock = jest.fn((_override?: unknown) => ({
   preset: "balanced",
@@ -146,6 +152,7 @@ function baseStream(overrides: Partial<RemoteSessionStream> = {}): RemoteSession
     sessionEnded: false,
     notFound: false,
     send: jest.fn().mockResolvedValue(undefined),
+    steer: jest.fn().mockResolvedValue(true),
     regenerate: jest.fn().mockResolvedValue(undefined),
     editResend: jest.fn().mockResolvedValue(undefined),
     interrupt: jest.fn().mockResolvedValue(undefined),

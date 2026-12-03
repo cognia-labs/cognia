@@ -6,6 +6,8 @@
   "backAria": "Back to Me",
   "clearAfterSend": "Clear after send",
   "clearAfterSendHelp": "Empty the composer (text + attachments) after a successful send.",
+  "followUpQueue": "Queue messages sent during a reply",
+  "followUpQueueHelp": "On: a message sent while a reply runs waits as its own next turn. Off: it is handed to the running turn. The send menu offers the other choice each time.",
   "composerSection": "Composer",
   "composerSectionHelp": "How the message box on this phone behaves.",
   "effortSelectorMode": "Thinking-level slider",

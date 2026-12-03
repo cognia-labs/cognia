@@ -88,7 +88,13 @@ import { resolveEffectiveCwdForSession } from "@/lib/chat/session-effective-cwd"
 import { isEmbeddedSession } from "@/lib/chat/session-exposure"
 import { assertSessionWritable } from "@/lib/chat/session-write-guard"
 import { type SilenceWatchdog } from "@/lib/chat/silence-watchdog"
-import { steerBlocksOf, steerTextOf, type SteerMessageMeta } from "@/lib/chat/steer"
+import {
+  steerBlocksOf,
+  steerTextOf,
+  type SteerFallbackReason,
+  type SteerMessageMeta,
+} from "@/lib/chat/steer"
+import { followUpDefaultOf, type FollowUpIntent } from "@/lib/chat/follow-up-intent"
 import {
   appendSteerMessage,
   markPendingSteersFailed,
@@ -96,6 +102,7 @@ import {
   sessionExternalLane,
   sessionStatusOf,
   setSessionExternalLane,
+  markSteerFallback,
   recordSteerOutcome,
   setSteerMessageState,
   steerArmed,
@@ -930,7 +937,14 @@ export async function runChatSend(
       // a new instruction, so it supersedes nothing, and it waits for the
       // turn boundary behind any person's follow-up instead of going live.
       const derivedProducer = callOptions?.automatedTurn
-      if (!derivedProducer) {
+      // What the person asked for (audit F05): `steer` joins the running turn,
+      // `queue` waits as its own next turn and leaves the running one alone —
+      // it supersedes no approval and tries no live lane. A send that names
+      // neither (a programmatic one) takes the person's default.
+      const followUpIntent: FollowUpIntent =
+        callOptions?.followUpIntent ?? followUpDefaultOf(readSettings()?.composerBehavior)
+      const steering = !derivedProducer && followUpIntent === "steer"
+      if (steering) {
         invalidateJudgeContext(sessionId)
         try {
           await supersedePendingApprovals(sessionId, { getExecutionHandle })
@@ -950,7 +964,11 @@ export async function runChatSend(
         entryId,
         localAuthorization
       )
-      const steerMeta: SteerMessageMeta = { entryId, state: "queued" }
+      const steerMeta: SteerMessageMeta = {
+        entryId,
+        state: "queued",
+        ...(derivedProducer ? {} : { intent: followUpIntent }),
+      }
       // The normal send path's reference stamp, applied here too: a steer
       // still cites what its chips/tokens named, whether it is delivered
       // live, replayed from the queue, or never delivered at all.
@@ -978,7 +996,7 @@ export async function runChatSend(
       // follow-up waits in the queue and becomes the next turn.
       const fusionTurn = fusionChatTurnActive(sessionId)
       if (
-        !derivedProducer &&
+        steering &&
         !fusionTurn &&
         !turnQueued &&
         !externalAgentId &&
@@ -1036,7 +1054,7 @@ export async function runChatSend(
       // (`sessionExternalLane`), not the composer's global runtime pick,
       // which in split view describes whichever pane happens to be focused.
       const personalSteerAllowed =
-        derivedProducer || fusionTurn || turnQueued
+        !steering || fusionTurn || turnQueued
           ? false
           : await preparePersonalSteer(
               sessionId,
@@ -1051,25 +1069,29 @@ export async function runChatSend(
                 sessionId
               )
             )
-      if (
-        !personalSteerAllowed &&
-        externalAgentId &&
-        !derivedProducer &&
-        !fusionTurn &&
-        !turnQueued
-      ) {
+      if (!personalSteerAllowed && externalAgentId && steering && !fusionTurn && !turnQueued) {
         const link = externalSessionLinkForSession(sessionId)
         if (link && !link.host) {
           const { getExternalAgentManager } = await import("@/lib/ai/agent/external/manager")
           await getExternalAgentManager().closeSession(externalAgentId, link.sessionId)
         }
       }
-      if (derivedProducer || fusionTurn || turnQueued || !personalSteerAllowed) {
-        // Queued below: a verified run has no live input, and a turn that
-        // has not been admitted has no input open at all.
+      // Why a steer ends up queued for the next turn, said on its bubble.
+      let fallback: SteerFallbackReason | undefined = !steering
+        ? undefined
+        : fusionTurn
+          ? "fusion"
+          : turnQueued
+            ? "notStarted"
+            : "runtime"
+      if (!steering || fusionTurn || turnQueued || !personalSteerAllowed) {
+        // Queued below: the person asked for the next turn, a verified run has
+        // no live input, and a turn that has not been admitted has no input
+        // open at all.
       } else if (externalAgentId) {
         // Adapter steering carries text only (`turn/steer` takes a string),
-        // so an attachment-only follow-up has to queue on this lane.
+        // so a follow-up with files has to queue on this lane.
+        if (blocks.length > 0) fallback = "attachments"
         if (text && blocks.length === 0) {
           let steeringAttempted = false
           try {
@@ -1147,10 +1169,13 @@ export async function runChatSend(
         }
       }
 
+      if (fallback) markSteerFallback(sessionId, entryId, fallback)
       useChatStore.getState().enqueueSteer(sessionId, {
         id: entryId,
         text,
         blocks: blocks.length > 0 ? blocks : undefined,
+        ...(derivedProducer ? {} : { intent: followUpIntent }),
+        ...(fallback ? { fallback } : {}),
         ...(callOptions?.attachmentManifest?.length
           ? {
               attachmentManifest: callOptions.attachmentManifest.map(

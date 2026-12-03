@@ -122,6 +122,27 @@ describe("RunPanel — expansion", () => {
     expect(onSubmit).not.toHaveBeenCalled()
   })
 
+  it("marks a queued steer that could not join the running turn (audit F05)", async () => {
+    const user = userEvent.setup()
+    seed({
+      status: "streaming",
+      steerQueue: [
+        { id: "e1", text: "queued on purpose", intent: "queue" },
+        { id: "e2", text: "wanted to steer", intent: "steer", fallback: "runtime" },
+      ],
+      messages: [],
+    })
+    render(<RunPanel sessionId={SID} />)
+    await user.click(screen.getByRole("button", { name: "ariaManageSteer" }))
+    const rows = screen.getAllByTestId("run-panel-queue-row")
+    expect(rows).toHaveLength(2)
+    expect(rows[0]!.querySelector("[data-testid=run-panel-queue-fallback]")).toBeNull()
+    const tag = rows[1]!.querySelector("[data-testid=run-panel-queue-fallback]")
+    expect(tag).toHaveTextContent("fallbackLabel")
+    expect(tag).toHaveAttribute("title", "fallback.runtime")
+    expect(screen.getByText("queueOrderHint")).toBeInTheDocument()
+  })
+
   it("keeps conversation activity collapsed in the composer panel even without an agent run", () => {
     seed({ status: "idle", messages: [] })
     jest

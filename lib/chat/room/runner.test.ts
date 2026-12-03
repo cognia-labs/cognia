@@ -1007,6 +1007,31 @@ describe("stopping and steering", () => {
     })
   })
 
+  it("holds a message typed during the room's turn as its own next turn (audit F05)", async () => {
+    const w = createWorld()
+    w.status.set(ROOM, "streaming")
+    await w.runner.send("next: summarise", { sessionId: ROOM })
+    expect(w.steerQueues.get(ROOM)).toEqual([
+      expect.objectContaining({ text: "next: summarise", intent: "queue" }),
+    ])
+    expect(w.steerAppended[0].metadata).toMatchObject({ steer: { intent: "queue" } })
+    expect(
+      (w.steerAppended[0].metadata as { steer?: { fallback?: string } }).steer?.fallback
+    ).toBeUndefined()
+  })
+
+  it("marks a steer the room's turn cannot take live as its next turn", async () => {
+    const w = createWorld()
+    w.status.set(ROOM, "streaming")
+    await w.runner.send("use the staging db", { sessionId: ROOM, followUpIntent: "steer" })
+    expect(w.steerQueues.get(ROOM)).toEqual([
+      expect.objectContaining({ intent: "steer", fallback: "runtime" }),
+    ])
+    expect(w.steerAppended[0].metadata).toMatchObject({
+      steer: { state: "queued", intent: "steer", fallback: "runtime" },
+    })
+  })
+
   it("replays the queued steer once a clean turn settles", async () => {
     const w = createWorld()
     await w.runner.send("go", { sessionId: ROOM })

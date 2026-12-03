@@ -17,7 +17,28 @@ import type { SendContent, SendContentBlock } from "@cognia/agent-config-types"
 export interface SteerPayload {
   text: string
   blocks?: SendContentBlock[]
+  /** What the person asked for when they sent it; absent reads as `steer`. */
+  intent?: FollowUpIntent
 }
+
+/**
+ * What a person asked a message sent during a running turn to do.
+ *
+ *  • `steer` — join the running turn (a live input, where the runtime takes one).
+ *  • `queue` — wait and run as its own next turn, with its own reply.
+ */
+export type FollowUpIntent = "steer" | "queue"
+
+/**
+ * Why a follow-up sent as a steer could not join the running turn and was
+ * queued as its own next turn instead. Shown on its bubble.
+ *
+ *  • `runtime`     — the runtime running this turn takes no live input, or refused it.
+ *  • `attachments` — the runtime takes live text only, and this follow-up carries files.
+ *  • `notStarted`  — the turn was still waiting to start; there was no input to join.
+ *  • `fusion`      — a Cascade or Panel run, which takes no steer (ADR-0188 D19).
+ */
+export type SteerFallbackReason = "runtime" | "attachments" | "notStarted" | "fusion"
 
 /** Prefix that marks a replayed message as a course-correction to the model. */
 export const STEER_PREFIX = "By the way (steering): "
@@ -84,6 +105,10 @@ export interface SteerMessageMeta {
    * its turn ends and the receipts are settled.
    */
   heldReceiptIds?: readonly string[]
+  /** What the person asked for (absent on bubbles written before the choice existed: `steer`). */
+  intent?: FollowUpIntent
+  /** Set when a steer could not join the running turn and was queued as the next one. */
+  fallback?: SteerFallbackReason
 }
 
 /** Whether a run, not this session's queue, holds the input (`heldReceiptIds`). */
@@ -167,4 +192,18 @@ export function buildSteerPayload(entries: readonly SteerPayload[]): SendContent
   const framed = frameSteerQueue(entries.map((e) => e.text))
   const allBlocks = entries.flatMap((e) => e.blocks ?? [])
   return allBlocks.length === 0 ? framed : [...allBlocks, { type: "text", text: framed }]
+}
+
+/**
+ * The payload of one queued follow-up replayed as its own turn. A message the
+ * person queued is an ordinary next message, so it goes out in their words; a
+ * steer that could not join the turn it was written for keeps the framing
+ * that tells the model it corrects the work just done.
+ */
+export function buildQueuedTurnPayload(entry: SteerPayload): SendContent {
+  if (entry.intent !== "queue") return buildSteerPayload([entry])
+  const text = entry.text.trim()
+  const blocks = entry.blocks ?? []
+  if (blocks.length === 0) return text
+  return text ? [...blocks, { type: "text", text }] : [...blocks]
 }

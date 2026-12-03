@@ -702,6 +702,13 @@ export interface AgentChatSendCallOptions {
    *  its own flag rather than reusing `skipUserAppend` precisely so those
    *  three behaviors don't silently disappear. */
   steerDrain?: boolean
+  /**
+   * What the person picked for a message sent while this session's turn runs
+   * (audit F05): `steer` joins the running turn where its runtime takes live
+   * input, `queue` waits as its own next turn. Absent: the person's default
+   * (`composerBehavior.followUpDefault`). Ignored when no turn runs.
+   */
+  followUpIntent?: import("@/lib/chat/steer").FollowUpIntent
   /** Target session — defaults to the focused session. A multi-pane
    *  composer passes its own session id so each pane sends to itself. */
   sessionId?: string

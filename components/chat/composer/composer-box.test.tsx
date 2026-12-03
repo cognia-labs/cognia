@@ -7,6 +7,7 @@ import type { ReactElement } from "react"
 import { createRef } from "react"
 
 import { TooltipProvider } from "@/components/ui/tooltip"
+import { followUpChoiceOf } from "@/lib/chat/follow-up-intent"
 import { ComposerBox, composerNoticeVars, type ComposerBoxProps } from "./composer-box"
 import { resolveComposerSkin, type ComposerSkinId } from "@/lib/chat/composer-skin"
 
@@ -343,11 +344,13 @@ describe("ComposerBox — send button", () => {
   it("keeps Stop in the primary slot and offers a typed follow-up beside it", () => {
     const submit = jest.fn()
     const onStop = jest.fn()
+    const send = jest.fn()
     render(
       <ComposerBox
         {...props({
           submit,
           onStop,
+          followUp: { choice: followUpChoiceOf("steer", null), send, sendOnEnter: true },
           sendButton: {
             mode: "stop",
             disabled: false,
@@ -360,7 +363,8 @@ describe("ComposerBox — send button", () => {
     const stop = screen.getByTestId("composer-stop")
     const followUp = screen.getByTestId("composer-send-follow-up")
     expect(stop).toHaveAccessibleName("ariaStop")
-    expect(followUp).toHaveAccessibleName("ariaSendSteer")
+    // The follow-up says what it does with the message (audit F05).
+    expect(followUp).toHaveAccessibleName("Steer the running turn")
     // Same footprint as the button it stands beside, so the pair reads as one
     // cluster rather than a primary and a stray chip.
     for (const shape of ["size-9", "rounded-full"]) {
@@ -371,7 +375,8 @@ describe("ComposerBox — send button", () => {
     expect(stop.compareDocumentPosition(followUp) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy()
 
     followUp.click()
-    expect(submit).toHaveBeenCalledTimes(1)
+    expect(send).toHaveBeenCalledWith("steer")
+    expect(submit).not.toHaveBeenCalled()
     expect(onStop).not.toHaveBeenCalled()
     stop.click()
     expect(onStop).toHaveBeenCalledTimes(1)
@@ -381,6 +386,7 @@ describe("ComposerBox — send button", () => {
     render(
       <ComposerBox
         {...props({
+          followUp: { choice: followUpChoiceOf("steer", null), send: jest.fn(), sendOnEnter: true },
           sendButton: {
             mode: "stop",
             disabled: false,

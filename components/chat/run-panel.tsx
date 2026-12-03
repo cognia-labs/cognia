@@ -318,7 +318,7 @@ function SteerQueueSection({
           </ul>
         </SortableContext>
       </DndContext>
-      <p className="px-1 pt-1 text-2xs text-muted-foreground/70">{tp("queueMergeHint")}</p>
+      <p className="px-1 pt-1 text-2xs text-muted-foreground/70">{tp("queueOrderHint")}</p>
     </section>
   )
 }
@@ -359,6 +359,7 @@ function SteerQueueRow({
     disabled: editing !== null,
   })
 
+  const ts = useTranslations("chat.steer")
   const attachments = entry.blocks?.length ?? 0
   const label = entry.text.trim() || tp("queueAttachmentsOnly", { count: attachments })
 
@@ -421,6 +422,18 @@ function SteerQueueRow({
         >
           {label}
         </button>
+      )}
+
+      {entry.fallback && (
+        // Sent as a steer, but the running turn could not take it live: say
+        // so here as on its bubble, since it now runs as a turn of its own.
+        <span
+          className="mt-0.5 shrink-0 rounded bg-warning/10 px-1 text-2xs text-warning-ink"
+          title={ts(`fallback.${entry.fallback}`)}
+          data-testid="run-panel-queue-fallback"
+        >
+          {ts("fallbackLabel")}
+        </span>
       )}
 
       {attachments > 0 && (

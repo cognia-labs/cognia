@@ -130,7 +130,12 @@ import {
   decodeSubSession,
   isImRoomMemberSessionId,
 } from "@/lib/ai/agent/team/session-id"
-import { steerBlocksOf, steerTextOf, type SteerMessageMeta } from "@/lib/chat/steer"
+import {
+  steerBlocksOf,
+  steerTextOf,
+  type FollowUpIntent,
+  type SteerMessageMeta,
+} from "@/lib/chat/steer"
 import {
   senderIdOf,
   tagBranchSiblings,
@@ -183,6 +188,12 @@ export interface RoomSendOptions {
   steerDrain?: boolean
   /** Stamp an edited replacement into the original user message's branch group. */
   branchTag?: { groupId: string; index: number }
+  /**
+   * What the person picked for a message sent while the room's turn runs
+   * (audit F05). A room's turn takes no live input, so either way it waits as
+   * its own next turn; one sent as a steer says so on its bubble.
+   */
+  followUpIntent?: FollowUpIntent
   /** Search sources resolved by the composer before this team turn. */
   webSearchContext?: SendOptions["webSearchContext"]
   /**
@@ -607,7 +618,15 @@ export class RoomRunner {
         const blocks = steerBlocksOf(content, attachmentCount)
         if (!text && blocks.length === 0) return
         const entryId = crypto.randomUUID()
-        const steerMeta: SteerMessageMeta = { entryId, state: "queued" }
+        // A room's turn takes no live input: a message asked to steer it waits
+        // as the next turn like a queued one, and its bubble says why.
+        const intent: FollowUpIntent = opts.followUpIntent ?? "queue"
+        const steerMeta: SteerMessageMeta = {
+          entryId,
+          state: "queued",
+          intent,
+          ...(intent === "steer" ? { fallback: "runtime" as const } : {}),
+        }
         const steerRefs = referenceMetadata(content, opts)
         const optimistic = withMetadata(
           makeUserMessage(content, undefined, opts.attachmentManifest),
@@ -625,6 +644,8 @@ export class RoomRunner {
           id: entryId,
           text,
           blocks: blocks.length > 0 ? blocks : undefined,
+          intent,
+          ...(intent === "steer" ? { fallback: "runtime" as const } : {}),
           ...(opts.attachmentManifest?.length
             ? {
                 attachmentManifest: opts.attachmentManifest.map(

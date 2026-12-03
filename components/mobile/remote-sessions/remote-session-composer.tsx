@@ -36,11 +36,12 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
-import { PaperclipIcon, SendIcon, SquareIcon } from "lucide-react"
+import { ListEndIcon, PaperclipIcon, SendIcon, SquareIcon, XIcon } from "lucide-react"
 import { toast } from "sonner"
 import type { FileUIPart } from "ai"
 
 import { Button } from "@/components/ui/button"
+import { cn } from "@/lib/utils"
 import { Progress } from "@/components/ui/progress"
 import { Textarea } from "@/components/ui/textarea"
 import {
@@ -86,6 +87,18 @@ import { computeCodeRanges } from "@/lib/chat/template/code-ranges"
 import { listParamTokens } from "@/lib/chat/template/param-segments"
 import { findPastePlaceholders } from "@/lib/paste-collapse"
 import { isImeComposing } from "@/lib/ui/ime"
+import { FollowUpSendButton } from "@/components/chat/composer/follow-up-send-button"
+import {
+  effectiveFollowUpIntent,
+  followUpChoiceOf,
+  followUpDefaultOf,
+  type FollowUpIntent,
+  type LiveSteerBlock,
+} from "@/lib/chat/follow-up-intent"
+import { restoreWithdrawnToComposer } from "@/lib/chat/restore-withdrawn"
+import { hostStateActionOfferedHere } from "@/lib/sync/host-state-offered-actions"
+import { useSettingsStore } from "@/stores/settings"
+import { useHeldFollowUps, type HeldFollowUp } from "./use-held-follow-ups"
 
 /**
  * Tallest the message box grows before it scrolls. Mirrors the `max-h-40`
@@ -151,6 +164,12 @@ export interface RemoteSessionComposerProps {
   ) => Promise<void>
   onInterrupt: () => void
   /**
+   * Hand a message to the Host's running turn (`turn.steer`); resolves whether
+   * it went out. Absent where the Host takes no steer from this device: a
+   * message sent mid-turn then waits as the next turn (audit F05).
+   */
+  onSteer?: (text: string) => Promise<boolean>
+  /**
    * Start a Router + Fusion run of the message instead of sending it
    * (ADR-0188 D25). Passed only while the host would run one for this device;
    * absent, the composer has no run-mode entry at all.
@@ -164,6 +183,7 @@ export function RemoteSessionComposer({
   offline,
   onSend,
   onInterrupt,
+  onSteer,
   onFusionRun,
 }: RemoteSessionComposerProps) {
   const t = useTranslations("mobile.remoteSessions.detail")
@@ -467,7 +487,74 @@ export function RemoteSessionComposer({
     [sessionId]
   )
 
-  const submit = useCallback(async () => {
+  // ── A message sent while the Host's turn runs (audit F05) ─────────────
+  // Steer hands it to that turn (`turn.steer`, text only); Queue holds it on
+  // this device and sends it as its own turn once the Host is idle, since a
+  // `message.enqueue` sent mid-turn would reach the running turn instead.
+  const tSteer = useTranslations("chat.steer")
+  const tRunPanel = useTranslations("chat.runPanel")
+  const followUpDefault = useSettingsStore((s) => followUpDefaultOf(s.settings?.composerBehavior))
+  const steerBlock: LiveSteerBlock | null = !onSteer
+    ? "host"
+    : staged.length > 0
+      ? "attachments"
+      : hostStateActionOfferedHere("turn.steer")
+        ? null
+        : "host"
+  const followUpChoice = followUpChoiceOf(followUpDefault, steerBlock)
+  const returnHeld = useCallback(
+    (entries: readonly HeldFollowUp<StagedFile>[], reason: "failed" | "stopped" | "closed") => {
+      if (reason === "closed") {
+        // This composer is going away: the words go onto the stored draft,
+        // and the files are named so the next visit can ask for them again.
+        void restoreWithdrawnToComposer(
+          sessionId,
+          entries.map((entry) => ({
+            actionId: entry.id,
+            messageId: entry.id,
+            text: entry.text,
+            attachmentNames: entry.files.map((file) => file.name),
+          }))
+        ).catch((error) => console.error("returning held follow-ups failed", error))
+        return
+      }
+      const text = entries
+        .map((entry) => entry.text)
+        .filter(Boolean)
+        .join("\n\n")
+      if (text) {
+        setDraft((current) => (current.trim() ? `${current}\n\n${text}` : text))
+      }
+      const files = entries.flatMap((entry) => entry.files)
+      if (files.length > 0) setStaged((current) => [...current, ...files])
+      if (reason === "stopped") toast.info(tSteer("restoredOnStop", { count: entries.length }))
+    },
+    [sessionId, tSteer]
+  )
+  const heldFollowUps = useHeldFollowUps<StagedFile>({
+    streaming,
+    offline,
+    send: (entry) =>
+      onSend(
+        entry.text,
+        entry.files.map((file) => ({
+          name: file.name,
+          mediaType: file.mediaType,
+          bytes: file.bytes,
+          ...(file.hash ? { hash: file.hash } : {}),
+        }))
+      ),
+    onReturn: returnHeld,
+  })
+  // Stop gives back what was held for the turn after it, as the desktop's Stop
+  // puts queued follow-ups back in the box.
+  const stop = useCallback(() => {
+    heldFollowUps.returnAll("stopped")
+    onInterrupt()
+  }, [heldFollowUps, onInterrupt])
+
+  const submit = useCallback(
+    async (request?: { intent?: FollowUpIntent; alternate?: boolean; stopAndSend?: boolean }) => {
     if (sending) return
     // The exact string the stored draft holds — the settle below compares
     // against it, and the persist effect saves the box untrimmed.
@@ -526,6 +613,52 @@ export function RemoteSessionComposer({
       }
       return
     }
+    if (streaming) {
+      // Mid-turn: what the person picked, unless steering cannot reach the
+      // turn — then the message waits as the next turn (audit F05).
+      const intent: FollowUpIntent = request?.stopAndSend
+        ? "queue"
+        : effectiveFollowUpIntent(
+            request?.intent ??
+              (request?.alternate ? followUpChoice.alternate : followUpChoice.primary),
+            steerBlock
+          )
+      let fallback: "runtime" | undefined
+      if (intent === "steer" && onSteer) {
+        setSending(true)
+        let took = false
+        try {
+          took = await onSteer(text)
+        } catch {
+          // `onSteer` already said why; the words stay in the box.
+          return
+        } finally {
+          setSending(false)
+        }
+        if (took) {
+          history.record(text)
+          settle({ text: sentDraft, attachments: [] })
+          setDraft((current) => (current === sentDraft ? "" : current))
+          setMissing((current) => current.filter((entry) => !reminderIds.has(entry.id)))
+          return
+        }
+        // No Host took the steer: it waits as the next turn, marked as such.
+        fallback = "runtime"
+      }
+      const files = staged
+      heldFollowUps.hold(
+        { text, files, ...(fallback ? { fallback } : {}) },
+        request?.stopAndSend ? "first" : "last"
+      )
+      if (text) history.record(text)
+      const heldIds = new Set(files.map((entry) => entry.id))
+      setDraft((current) => (current === sentDraft ? "" : current))
+      setStaged((current) => current.filter((entry) => !heldIds.has(entry.id)))
+      setMissing((current) => current.filter((entry) => !reminderIds.has(entry.id)))
+      // Stop and send: the held message goes first once the turn has stopped.
+      if (request?.stopAndSend) onInterrupt()
+      return
+    }
     const files = staged
     setSending(true)
     try {
@@ -569,25 +702,73 @@ export function RemoteSessionComposer({
     } finally {
       setSending(false)
     }
-  }, [
-    draft,
-    history,
-    missing,
-    onFusionRun,
-    onSend,
-    runMode,
-    sending,
-    settle,
-    staged,
-    t,
-    tFusion,
-  ])
+    },
+    [
+      draft,
+      followUpChoice,
+      heldFollowUps,
+      history,
+      missing,
+      onFusionRun,
+      onInterrupt,
+      onSend,
+      onSteer,
+      runMode,
+      sending,
+      settle,
+      staged,
+      steerBlock,
+      streaming,
+      t,
+      tFusion,
+    ]
+  )
 
   const blocked = offline || sending
   const hasContent = draft.trim().length > 0 || staged.length > 0
 
   return (
     <div className="border-t p-2">
+      {heldFollowUps.held.length > 0 ? (
+        // Messages queued for the turns after this one, oldest first. Each is
+        // sent as its own turn when the Host is idle; × drops one.
+        <ul className="flex flex-col gap-0.5 px-1 pb-2" data-testid="remote-held-follow-ups">
+          {heldFollowUps.held.map((entry, index) => (
+            <li
+              key={entry.id}
+              className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground"
+              data-testid="remote-held-follow-up"
+            >
+              <ListEndIcon aria-hidden className="size-3 shrink-0" />
+              <span
+                className={cn(
+                  "shrink-0 tabular-nums",
+                  entry.fallback && "rounded bg-warning/10 px-1 text-warning-ink"
+                )}
+                title={entry.fallback ? tSteer(`fallback.${entry.fallback}`) : tSteer("nextHint")}
+              >
+                {entry.fallback ? tSteer("fallbackLabel") : tSteer("next")}
+                {heldFollowUps.held.length > 1
+                  ? ` · ${tSteer("position", { index: index + 1, total: heldFollowUps.held.length })}`
+                  : ""}
+              </span>
+              <span className="min-w-0 flex-1 truncate text-foreground/80">
+                {entry.text ||
+                  tRunPanel("queueAttachmentsOnly", { count: entry.files.length })}
+              </span>
+              <button
+                type="button"
+                className="touch-hit shrink-0 rounded hover:text-foreground"
+                aria-label={tRunPanel("ariaRemoveQueued")}
+                onClick={() => heldFollowUps.remove(entry.id)}
+                data-testid="remote-held-follow-up-remove"
+              >
+                <XIcon aria-hidden className="size-3" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
       {offline ? (
         <p className="px-1 pb-1 text-[11px] text-muted-foreground" data-testid="remote-offline-hint">
           {t("offlineHint")}
@@ -709,7 +890,8 @@ export function RemoteSessionComposer({
             // Enter (WebKit reports it after compositionend) picks a candidate.
             if (e.key !== "Enter" || e.shiftKey || isImeComposing(e)) return
             e.preventDefault()
-            if (!blocked) void submit()
+            // ⌥/Alt+Enter: the other follow-up intent while the turn runs.
+            if (!blocked) void submit(e.altKey ? { alternate: true } : undefined)
           }}
           placeholder={t("composerPlaceholder")}
           aria-label={t("composerAria")}
@@ -717,21 +899,37 @@ export function RemoteSessionComposer({
         />
         {/* While the turn runs, both: a follow-up still has to be sendable by
             tap — Enter is not something every phone keyboard offers — and Stop
-            sits beside it rather than in its place. */}
-        <Button
-          size="icon"
-          disabled={blocked || !hasContent}
-          onClick={() => void submit()}
-          aria-label={t("sendAria")}
-          data-testid="remote-send"
-        >
-          <SendIcon className="h-4 w-4" />
-        </Button>
+            sits beside it rather than in its place. The follow-up control says
+            whether it steers the turn or queues the next one, and its menu
+            offers the other (audit F05). A Cascade or Panel run keeps the
+            plain send: it starts its own run. */}
+        {streaming && runMode === "direct" ? (
+          <FollowUpSendButton
+            state={{ disabled: blocked || !hasContent, busy: sending }}
+            choice={followUpChoice}
+            onSend={(intent) => void submit({ intent })}
+            onStopAndSend={() => void submit({ stopAndSend: true })}
+            busyLabel={t("sendAria")}
+            buttonClass="size-9"
+            isMobile
+            sendOnEnter
+          />
+        ) : (
+          <Button
+            size="icon"
+            disabled={blocked || !hasContent}
+            onClick={() => void submit()}
+            aria-label={t("sendAria")}
+            data-testid="remote-send"
+          >
+            <SendIcon className="h-4 w-4" />
+          </Button>
+        )}
         {streaming ? (
           <Button
             size="icon"
             variant="outline"
-            onClick={onInterrupt}
+            onClick={stop}
             aria-label={t("interruptAria")}
             data-testid="remote-interrupt"
           >

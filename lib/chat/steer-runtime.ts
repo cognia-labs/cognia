@@ -24,10 +24,11 @@
 
 import { useChatStore, type ChatStatus, type SteerEntry } from "@/stores/chat"
 import {
-  buildSteerPayload,
+  buildQueuedTurnPayload,
   isHeldSteer,
   steerMetaOf,
   stripSteerPrefix,
+  type SteerFallbackReason,
   type SteerMessageMeta,
   type SteerState,
 } from "@/lib/chat/steer"
@@ -162,7 +163,12 @@ export function liveSessionIds(
 function patchSteerMessages(
   sessionId: string,
   select: (meta: NonNullable<ReturnType<typeof steerMetaOf>>) => boolean,
-  patch: { state: SteerState; reason?: string; heldReceiptIds?: readonly string[] }
+  patch: {
+    state?: SteerState
+    reason?: string
+    heldReceiptIds?: readonly string[]
+    fallback?: SteerFallbackReason
+  }
 ): void {
   const store = useChatStore.getState()
   const messages = store.sessions[sessionId]?.messages
@@ -172,7 +178,13 @@ function patchSteerMessages(
   const next = messages.map((message) => {
     const meta = steerMetaOf(message.metadata)
     if (!meta || !select(meta)) return message
-    if (meta.state === patch.state && !patch.heldReceiptIds) return message
+    const state = patch.state ?? meta.state
+    if (
+      meta.state === state &&
+      !patch.heldReceiptIds &&
+      (!patch.fallback || meta.fallback === patch.fallback)
+    )
+      return message
     changed = true
     return {
       ...message,
@@ -180,9 +192,10 @@ function patchSteerMessages(
         ...((message.metadata as Record<string, unknown> | undefined) ?? {}),
         steer: {
           ...meta,
-          state: patch.state,
+          state,
           ...(patch.reason ? { reason: patch.reason } : {}),
           ...(patch.heldReceiptIds ? { heldReceiptIds: [...patch.heldReceiptIds] } : {}),
+          ...(patch.fallback ? { fallback: patch.fallback } : {}),
         },
       },
     } as UIMessage
@@ -236,6 +249,18 @@ export function appendSteerMessage(sessionId: string, message: UIMessage): void 
   void persistMessages(sessionId, next).catch((err) =>
     console.error("steer message persist failed", err)
   )
+}
+
+/**
+ * A follow-up sent as a steer could not join the running turn and waits as the
+ * next one instead: record why on its bubble, which says so (audit F05).
+ */
+export function markSteerFallback(
+  sessionId: string,
+  entryId: string,
+  fallback: SteerFallbackReason
+): void {
+  patchSteerMessages(sessionId, (meta) => meta.entryId === entryId, { fallback })
 }
 
 /** Move one steer message to a new delivery state (by its queue entry id). */
@@ -598,15 +623,42 @@ function mergeSteerReferences(
 }
 
 /**
- * Replay a session's queued steer messages as one fresh, framed turn. No-op
- * when the queue is empty. Called only once the turn has settled (idle/error),
- * so `send`'s busy-gate sees a non-streaming session and won't re-enqueue it.
+ * Move a queued follow-up's bubble to the end of the transcript, as the turn
+ * it starts now. It was shown where it was typed — in the middle of the turn
+ * running then, ahead of other follow-ups still waiting — but its reply comes
+ * after everything, and the replay answers the LAST user message (`steerDrain`
+ * reuses it as the turn's anchor). It gets a fresh id so its stored position
+ * follows too: a row's `createdAt` is fixed by its id.
+ */
+function moveSteerBubbleToTail(sessionId: string, entryId: string): void {
+  const store = useChatStore.getState()
+  const messages = store.sessions[sessionId]?.messages
+  if (!messages) return
+  const at = messages.findIndex((message) => steerMetaOf(message.metadata)?.entryId === entryId)
+  if (at < 0 || at === messages.length - 1) return
+  const original = messages[at]!
+  const moved = { ...original, id: crypto.randomUUID() } as UIMessage
+  const next = [...messages.slice(0, at), ...messages.slice(at + 1), moved]
+  store.replaceSessionMessages(sessionId, next)
+  void persistMessages(sessionId, next, { deleteIds: [original.id] }).catch((err) =>
+    console.error("steer move persist failed", err)
+  )
+}
+
+/**
+ * Replay the next queued input as a fresh turn. No-op when the queue is
+ * empty. Called only once the turn has settled (idle/error), so `send`'s
+ * busy-gate sees a non-streaming session and won't re-enqueue it.
  *
- * The payload is built by `buildSteerPayload` — texts joined into one framed
- * steer, attachments of all entries aggregated ahead of them so they survive.
- * `replay` is the hook-specific re-send (direct or team) bound to the session,
- * and MUST pass `steerDrain` so it does not append the user message a second
- * time: each entry is already on screen from its optimistic append.
+ * A person's follow-up is never coalesced (ADR-0252 §5, audit F05): each
+ * boundary takes ONE, which runs as its own turn with its own reply target,
+ * and the next waits for the boundary after it. A message the person queued
+ * goes out in their words; a steer the running turn could not take keeps its
+ * framing (`buildQueuedTurnPayload`). Derived inputs, with no person waiting,
+ * drain together as one brief. `replay` is the hook-specific re-send (direct
+ * or team) bound to the session, and MUST pass `steerDrain` so it does not
+ * append the user message a second time: each entry is already on screen
+ * from its optimistic append.
  */
 export function maybeDrainSteer(
   sessionId: string,
@@ -631,6 +683,7 @@ export function maybeDrainSteer(
   if (!taken) return
   const queue = taken.batch
   for (const entry of queue) useChatStore.getState().removeSteerEntry(sessionId, entry.id)
+  if (taken.origin === "person") moveSteerBubbleToTail(sessionId, queue[0]!.id)
   // The replay turn carries these entries to the model, so they are applied as
   // of now. Flip before dispatching: `replay` is synchronous into `send`, which
   // persists the transcript, and a later flip would race that write.
@@ -638,9 +691,9 @@ export function maybeDrainSteer(
   if (!awaitAdmission) {
     patchSteerMessages(sessionId, (meta) => drained.has(meta.entryId), { state: "applied" })
   }
-  // The drained turn is one prompt, so it can answer one message: the first
-  // queued reply target wins, the way the first web-search provider does.
-  const payload = taken.origin === "derived" ? derivedBriefPayload(queue) : buildSteerPayload(queue)
+  // A person's entry is its own turn, so it answers its own reply target.
+  const payload =
+    taken.origin === "derived" ? derivedBriefPayload(queue) : buildQueuedTurnPayload(queue[0]!)
   const webSearchContext = mergeSteerWebSearchContexts(queue.map((entry) => entry.webSearchContext))
   const replyTo =
     taken.origin === "person" ? queue.find((entry) => entry.replyTo)?.replyTo : undefined

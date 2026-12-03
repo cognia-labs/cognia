@@ -78,6 +78,29 @@ describe("ComposerBehaviorCard", () => {
     expect(save).toHaveBeenCalledWith({ composerBehavior: { clearAfterSend: false } })
   })
 
+  it("steers by default and saves queue as the follow-up default", async () => {
+    const user = userEvent.setup()
+    render(<ComposerBehaviorCard />)
+    const toggle = screen.getByLabelText("followUpDefault.label")
+    expect(toggle).not.toBeChecked()
+    expect(screen.getByText("followUpDefault.hintSteer")).toBeInTheDocument()
+    await user.click(toggle)
+    expect(save).toHaveBeenCalledWith({ composerBehavior: { followUpDefault: "queue" } })
+  })
+
+  it("reads a persisted queue default and switches back to steer", async () => {
+    mockSettings = { composerBehavior: { followUpDefault: "queue", sendOnEnter: false } }
+    const user = userEvent.setup()
+    render(<ComposerBehaviorCard />)
+    const toggle = screen.getByLabelText("followUpDefault.label")
+    expect(toggle).toBeChecked()
+    expect(screen.getByText("followUpDefault.hintQueue")).toBeInTheDocument()
+    await user.click(toggle)
+    expect(save).toHaveBeenCalledWith({
+      composerBehavior: { followUpDefault: "steer", sendOnEnter: false },
+    })
+  })
+
   it("toggles autoScroll off", async () => {
     const user = userEvent.setup()
     render(<ComposerBehaviorCard />)

@@ -24,6 +24,8 @@ interface SliceLike {
     derivedSource?: import("@/lib/execution/steer-queue").DerivedSteerSource
     dedupeKey?: string
     automatedTurn?: import("@cognia/agent-config-types/automated-turn").AutomatedTurnProducer
+    intent?: "steer" | "queue"
+    fallback?: "runtime" | "attachments" | "notStarted" | "fusion"
   }>
   messages?: UIMessage[]
 }
@@ -102,7 +104,7 @@ import {
 } from "./steer-runtime"
 import { __resetSteerForTesting, registerHeldSteerSettler, steerRun } from "@/lib/execution/steer"
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
-import { steerMetaOf, type SteerState } from "@/lib/chat/steer"
+import { STEER_PREFIX, steerMetaOf, type SteerState } from "@/lib/chat/steer"
 import {
   composeTurnText,
   promptPreambleOfParts,
@@ -620,7 +622,11 @@ describe("maybeDrainSteer", () => {
     }
     recordLocalPersonSteer("s1", "host", LOCAL_PERSON_RUN)
     maybeDrainSteer("s1", replay)
-    expect(replay.mock.calls[2][3]?.localAuthorization).toBeUndefined()
+    // One entry per turn: the admitted one carries its proof, the next one,
+    // never admitted here, carries none.
+    expect(replay.mock.calls[2][3]?.localAuthorization).toBe(LOCAL_PERSON_RUN)
+    maybeDrainSteer("s1", replay)
+    expect(replay.mock.calls[3][3]?.localAuthorization).toBeUndefined()
   })
 
   it("no-ops on an empty queue but always disarms", () => {
@@ -638,7 +644,7 @@ describe("maybeDrainSteer", () => {
     expect(statesOf("s1")).toEqual(["applied"])
   })
 
-  it("clears the queue and replays one framed payload", () => {
+  it("replays one person's entry per boundary, never merging them (audit F05)", () => {
     state.sessions["s1"] = {
       steerQueue: [
         { id: "a", text: "first" },
@@ -647,15 +653,65 @@ describe("maybeDrainSteer", () => {
     }
     const replay = jest.fn()
     maybeDrainSteer("s1", replay)
-    expect(state.sessions.s1.steerQueue).toEqual([])
     expect(replay).toHaveBeenCalledTimes(1)
-    const payload = replay.mock.calls[0][0]
-    const text = typeof payload === "string" ? payload : JSON.stringify(payload)
-    expect(text).toContain("first")
-    expect(text).toContain("second")
+    expect(replay.mock.calls[0][0]).toBe(`${STEER_PREFIX}first`)
+    expect(state.sessions.s1.steerQueue.map((entry) => entry.id)).toEqual(["b"])
+
+    maybeDrainSteer("s1", replay)
+    expect(replay.mock.calls[1][0]).toBe(`${STEER_PREFIX}second`)
+    expect(state.sessions.s1.steerQueue).toEqual([])
   })
 
-  it("replays the first queued reply target with the drained turn", () => {
+  it("replays a queued message in the person's words and a fallen-back steer framed", () => {
+    state.sessions["s1"] = {
+      steerQueue: [
+        { id: "q", text: "next task", intent: "queue" },
+        { id: "s", text: "use the other API", intent: "steer", fallback: "runtime" },
+      ],
+    }
+    const replay = jest.fn()
+    maybeDrainSteer("s1", replay)
+    maybeDrainSteer("s1", replay)
+    expect(replay.mock.calls.map((call) => call[0])).toEqual([
+      "next task",
+      `${STEER_PREFIX}use the other API`,
+    ])
+  })
+
+  it("moves the drained bubble to the end, behind the entries still waiting", () => {
+    const answer = {
+      id: "reply",
+      role: "assistant",
+      parts: [{ type: "text", text: "done" }],
+    } as UIMessage
+    state.sessions["s1"] = {
+      steerQueue: [
+        { id: "a", text: "first", intent: "queue" },
+        { id: "b", text: "second", intent: "queue" },
+      ],
+      messages: [
+        steerMessage("a", "queued", "first"),
+        steerMessage("b", "queued", "second"),
+        answer,
+      ],
+    }
+    mockPersistMessages.mockClear()
+    maybeDrainSteer("s1", jest.fn())
+    const messages = state.sessions.s1.messages ?? []
+    // The replay answers the last user message: it must be the drained one.
+    expect(messages.map((message) => steerMetaOf(message.metadata)?.entryId ?? message.id)).toEqual(
+      ["b", "reply", "a"]
+    )
+    const moved = messages[2]!
+    expect(moved.id).not.toBe("m-a")
+    expect(mockPersistMessages).toHaveBeenCalledWith(
+      "s1",
+      expect.any(Array),
+      expect.objectContaining({ deleteIds: ["m-a"] })
+    )
+  })
+
+  it("replays each entry's own reply target with its own turn", () => {
     const replyTo = { messageId: "m1", preview: "p" }
     state.sessions["s1"] = {
       steerQueue: [
@@ -666,7 +722,13 @@ describe("maybeDrainSteer", () => {
     }
     const replay = jest.fn()
     maybeDrainSteer("s1", replay)
-    expect(replay.mock.calls[0][2]).toEqual(replyTo)
+    maybeDrainSteer("s1", replay)
+    maybeDrainSteer("s1", replay)
+    expect(replay.mock.calls.map((call) => call[2])).toEqual([
+      undefined,
+      replyTo,
+      { messageId: "m2", preview: "q" },
+    ])
   })
 
   it("replays the merged search context for every drained follow-up", () => {
@@ -690,19 +752,13 @@ describe("maybeDrainSteer", () => {
     const replay = jest.fn()
 
     maybeDrainSteer("s1", replay)
+    maybeDrainSteer("s1", replay)
 
-    expect(replay).toHaveBeenCalledWith(
-      expect.anything(),
-      {
-        provider: "tavily",
-        results: [first.results[0], second.results[1]],
-      },
-      undefined,
-      undefined
-    )
+    // Each follow-up's turn carries the sources found for it.
+    expect(replay.mock.calls.map((call) => call[1])).toEqual([first, second])
   })
 
-  it("merges every drained entry's citations and preamble summaries", () => {
+  it("replays each entry's own citations and preamble summary", () => {
     const citationA: ContextRef = { kind: "entity", id: "session:sa", label: "Sprint planning" }
     const citationB: ContextRef = { kind: "file", id: "file:src/x.ts", label: "x.ts" }
     state.sessions["s1"] = {
@@ -730,15 +786,20 @@ describe("maybeDrainSteer", () => {
     const replay = jest.fn()
 
     maybeDrainSteer("s1", replay)
+    maybeDrainSteer("s1", replay)
 
     expect(replay.mock.calls[0][3]).toEqual({
-      citations: [citationA, citationB],
+      citations: [citationA],
+      promptPreamble: {
+        sections: ["references"],
+        references: [{ kind: "entity", entityKind: "session", title: "Sprint planning" }],
+      },
+    })
+    expect(replay.mock.calls[1][3]).toEqual({
+      citations: [citationB],
       promptPreamble: {
         sections: ["references", "reviewReceipts"],
-        references: [
-          { kind: "entity", entityKind: "session", title: "Sprint planning" },
-          { kind: "entity", entityKind: "message", title: "m1" },
-        ],
+        references: [{ kind: "entity", entityKind: "message", title: "m1" }],
       },
     })
   })
@@ -850,22 +911,24 @@ it("drains full text attachments with aligned provenance and strips raw original
   }
   const replay = jest.fn()
   maybeDrainSteer("s1", replay)
+  maybeDrainSteer("s1", replay)
+  // Each follow-up is its own turn and carries its own files.
   const [payload, , , references] = replay.mock.calls[0]
   expect(payload[0]).toEqual(attachment)
-  expect(payload[2].text).toContain("use this")
-  expect(references.attachmentManifest).toHaveLength(2)
-  expect(references.attachmentManifest[0]).toEqual({
-    filename: "report.txt",
-    mediaType: "text/plain",
-    kind: "document",
-  })
-  expect(references.attachmentManifest[1]).toMatchObject({ kind: "image", mediaType: "image/png" })
+  expect(payload[1].text).toContain("use this")
+  expect(references.attachmentManifest).toEqual([
+    { filename: "report.txt", mediaType: "text/plain", kind: "document" },
+  ])
+  const [imagePayload, , , imageReferences] = replay.mock.calls[1]
+  expect(imagePayload[0]).toMatchObject({ type: "image" })
+  expect(imagePayload[1].text).toContain("also inspect this image")
+  expect(imageReferences).toBeUndefined()
 })
 
 describe("people first (ADR-0252 §5)", () => {
   afterEach(() => __resetSteerForTesting())
 
-  it("drains every person's follow-up first and keeps the derived ones for the next boundary", () => {
+  it("drains each person's follow-up on its own boundary, ahead of the derived ones", () => {
     state.sessions["s1"] = {
       steerQueue: [
         { id: "p1", text: "use the staging db" },
@@ -877,10 +940,15 @@ describe("people first (ADR-0252 §5)", () => {
     maybeDrainSteer("s1", replay)
     const payload = replay.mock.calls[0][0] as string
     expect(payload).toContain("use the staging db")
-    expect(payload).toContain("and skip the docs")
+    expect(payload).not.toContain("and skip the docs")
     expect(payload).not.toContain("CI failed")
     // A person's turn is not an automation's.
     expect(replay.mock.calls[0][3]?.automatedTurn).toBeUndefined()
+    expect(state.sessions.s1.steerQueue.map((entry) => entry.id)).toEqual(["d1", "p2"])
+
+    maybeDrainSteer("s1", replay)
+    expect(replay.mock.calls[1][0]).toContain("and skip the docs")
+    expect(replay.mock.calls[1][0]).not.toContain("CI failed")
     expect(state.sessions.s1.steerQueue.map((entry) => entry.id)).toEqual(["d1"])
   })
 

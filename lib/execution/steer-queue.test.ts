@@ -59,11 +59,17 @@ describe("takeBoundaryBatch", () => {
     expect(takeBoundaryBatch([])).toBeNull()
   })
 
-  it("takes every person's entry first and leaves the derived ones", () => {
+  it("takes the first person's entry alone, never merging people", () => {
     const taken = takeBoundaryBatch([person("p1"), derived("d1"), person("p2")])
-    expect(taken && ids(taken.batch)).toEqual(["p1", "p2"])
-    expect(taken && ids(taken.rest)).toEqual(["d1"])
+    expect(taken && ids(taken.batch)).toEqual(["p1"])
+    expect(taken && ids(taken.rest)).toEqual(["d1", "p2"])
     expect(taken?.origin).toBe("person")
+  })
+
+  it("takes the next person ahead of derived entries on the following boundary", () => {
+    const taken = takeBoundaryBatch([derived("d1"), person("p2")])
+    expect(taken && ids(taken.batch)).toEqual(["p2"])
+    expect(taken && ids(taken.rest)).toEqual(["d1"])
   })
 
   it("takes the derived entries together when no person waits", () => {

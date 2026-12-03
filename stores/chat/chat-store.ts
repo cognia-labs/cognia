@@ -15,6 +15,7 @@ import type { ContextSelectionRef } from "@/types/artifact/artifact"
 import { contextSelectionIdentity } from "@/lib/chat/mentions/selection-identity"
 import type { ContextRef } from "@/lib/chat/mentions/types"
 import type { CarriedPromptPreamble, PromptPreambleSummary } from "@/lib/chat/prompt-preamble"
+import type { FollowUpIntent, SteerFallbackReason } from "@/lib/chat/steer"
 import { nextNavEpoch } from "@/lib/ui/nav-epoch"
 import { visibleThread } from "@/lib/chat/branch-visibility"
 import {
@@ -92,6 +93,15 @@ export type SteerEntry = {
   dedupeKey?: string
   /** Derived only: the producer the drained brief is stamped with (ADR-0239). */
   automatedTurn?: AutomatedTurnProducer
+  /**
+   * A person's only: what they asked for. `queue` replays as a plain next
+   * message; `steer` (or absent) is a correction that could not join the turn
+   * it was written for and keeps the steer framing. Either way each person's
+   * entry is a turn of its own.
+   */
+  intent?: FollowUpIntent
+  /** Why a `steer` entry could not join the running turn (shown on its bubble). */
+  fallback?: SteerFallbackReason
 }
 
 /**

@@ -98,6 +98,15 @@ import { type ComposerMemoryTarget } from "@/lib/chat/memory-target"
 import { useComposerCommandStore } from "@/stores/chat/composer-command-store"
 import { useComposerGhostText } from "@/hooks/chat/use-composer-ghost-text"
 import { FollowUpSuggestions } from "./follow-up-suggestions"
+import {
+  followUpChoiceOf,
+  followUpDefaultOf,
+  liveSteerBlockOf,
+  type FollowUpIntent,
+} from "@/lib/chat/follow-up-intent"
+import { isChatTurnQueued } from "@/lib/execution/chat-lease"
+import { hostStateActionOfferedHere } from "@/lib/sync/host-state-offered-actions"
+import { fusionChatTurnActive } from "@/hooks/chat/router-fusion-chat-turn"
 import type { InlineCommandInfo } from "@/lib/chat/completion/inline/types"
 import { useLatestTextInput } from "./composer/hooks/use-latest-text-input"
 import { useInputHistory } from "./composer/hooks/use-input-history"
@@ -169,6 +178,12 @@ interface Props {
     turnMetadata?: ComposerTurnMetadata
   ) => boolean | void | Promise<boolean | void>
   onStop: () => void | Promise<void>
+  /**
+   * Stop the running turn and send what is queued now, this message included
+   * (the run panel's "Interrupt & send"). Offered in the send menu while a turn
+   * runs; omit where the host has no such control.
+   */
+  onStopAndSend?: () => void | Promise<void>
   disabled?: boolean
   /**
    * Override the default placeholder. Useful for the team workspace which
@@ -248,7 +263,7 @@ import { useComposerShellMode } from "./composer/hooks/use-composer-shell-mode"
 import { useComposerSegments } from "./composer/hooks/use-composer-segments"
 import { useComposerTrigger } from "./composer/hooks/use-composer-trigger"
 import { useComposerPopoverActions } from "./composer/hooks/use-composer-popover-actions"
-import { runComposerSubmit } from "./composer/composer-submit"
+import { runComposerSubmit, type ComposerSubmitRequest } from "./composer/composer-submit"
 import { type ComposerSubmission } from "./composer/composer-submission"
 import { handleComposerKeyDown } from "./composer/composer-keydown"
 import { useComposerDraftLifecycle } from "./composer/hooks/use-composer-draft-lifecycle"
@@ -359,6 +374,8 @@ export interface ComposerInnerProps {
   canResume?: boolean
   onResume?: () => void | Promise<void>
   onStop: () => void | Promise<void>
+  /** See the outer `onStopAndSend`. */
+  onStopAndSend?: () => void | Promise<void>
   commandRunning?: boolean
   /**
    * Run an action command. `staged` is the composer's attachments at send time;
@@ -460,6 +477,7 @@ function ComposerInner(props: ComposerInnerProps) {
   const clearAfterSendEnabled = composerBehavior?.clearAfterSend !== false
   const inputHistoryRecall = composerBehavior?.inputHistoryRecall !== false
   const persistDrafts = composerBehavior?.persistDrafts !== false
+  const followUpDefault = followUpDefaultOf(composerBehavior)
   const controller = usePromptInputController()
   // The draft, two ways. `textValue` is the text THIS render is drawing —
   // memos over the draft and the JSX read it, and it is what re-renders them.
@@ -624,6 +642,22 @@ function ComposerInner(props: ComposerInnerProps) {
   // and the footer chip agree with what a send actually runs in.
   const cwd = useEffectiveCwd(props.session)
   const sessionId = props.session?.id ?? null
+  // What a message sent while this conversation's turn runs may do: steer it,
+  // or wait as its own next turn (audit F05). The facts are read per render,
+  // which a status change triggers; only the verdict is memoised.
+  const followUpLive = props.status === "streaming"
+  const steerBlock = followUpLive
+    ? liveSteerBlockOf({
+        room: props.session?.kind === "team",
+        turnQueued: sessionId ? isChatTurnQueued(sessionId) : false,
+        fusionTurn: sessionId ? fusionChatTurnActive(sessionId) : false,
+        hostTakesSteer: hostStateActionOfferedHere("turn.steer"),
+      })
+    : null
+  const followUpChoice = useMemo(
+    () => followUpChoiceOf(followUpDefault, steerBlock),
+    [followUpDefault, steerBlock]
+  )
   // ADR-0201: an agent's `browser_download {action:"attach"}` for this chat
   // lands here as a staged attachment, through the same intake gate.
   useBrowserDownloadAttachIntake({ sessionId, acceptFiles })
@@ -815,54 +849,59 @@ function ComposerInner(props: ComposerInnerProps) {
     citations?: readonly ContextRef[]
   } | null>(null)
   const submit = useCallback(
-    async (): Promise<boolean> =>
-      runComposerSubmit({
-        props,
-        tCommands,
-        tMemory,
-        tTemplateParams,
-        tSendRecovery,
-        nativeMobile,
-        softKeyboard,
-        outboundBlocked,
-        clearAfterSendEnabled,
-        textInput,
-        attachments,
-        staged,
-        textareaRef,
-        setTurnInFlight,
-        setFollowUpInFlight,
-        turnInFlightRef,
-        followUpInFlightRef,
-        setCaret,
-        setRestoredAttachments,
-        attachmentPrepareCountRef,
-        setPastedBlocks,
-        pastedBlocks,
-        setCommandErrors,
-        sessionId,
-        currentDraftRef,
-        memoryFilesAccess,
-        tBestOfN,
-        commandMap,
-        foldedLinks,
-        setFoldedLinks,
-        segments,
-        setActiveParamId,
-        paramIds,
-        effectiveBinding,
-        paramDeclarations,
-        paramTokens,
-        noteCommandUsed,
-        history,
-        routeOf,
-        localActionInFlightRef,
-        acceptedPredictionRef,
-        pendingAutoSendRef,
-      }),
+    async (request?: ComposerSubmitRequest): Promise<boolean> =>
+      runComposerSubmit(
+        {
+          props,
+          tCommands,
+          tMemory,
+          tTemplateParams,
+          tSendRecovery,
+          nativeMobile,
+          softKeyboard,
+          outboundBlocked,
+          clearAfterSendEnabled,
+          textInput,
+          attachments,
+          staged,
+          textareaRef,
+          setTurnInFlight,
+          setFollowUpInFlight,
+          turnInFlightRef,
+          followUpInFlightRef,
+          setCaret,
+          setRestoredAttachments,
+          attachmentPrepareCountRef,
+          setPastedBlocks,
+          pastedBlocks,
+          setCommandErrors,
+          sessionId,
+          currentDraftRef,
+          memoryFilesAccess,
+          tBestOfN,
+          commandMap,
+          foldedLinks,
+          setFoldedLinks,
+          segments,
+          setActiveParamId,
+          paramIds,
+          effectiveBinding,
+          paramDeclarations,
+          paramTokens,
+          noteCommandUsed,
+          history,
+          routeOf,
+          localActionInFlightRef,
+          acceptedPredictionRef,
+          pendingAutoSendRef,
+          followUpChoice,
+        },
+        request
+      ),
     [
       textInput,
       sessionId,
+      followUpChoice,
       props,
       outboundBlocked,
       attachmentPrepareCountRef,
@@ -1244,6 +1283,19 @@ function ComposerInner(props: ComposerInnerProps) {
           sendIconTransition={sendIconTransition}
           isPreparingAttachments={isPreparingAttachments}
           submit={() => void submit()}
+          followUp={{
+            choice: followUpChoice,
+            sendOnEnter,
+            send: (intent: FollowUpIntent) => void submit({ followUpIntent: intent }),
+            ...(props.onStopAndSend && followUpChoice.steerBlock !== "host"
+              ? {
+                  stopAndSend: () =>
+                    void submit({ followUpIntent: "queue" }).then((sent) => {
+                      if (sent) return props.onStopAndSend?.()
+                    }),
+                }
+              : {}),
+          }}
           onStop={() => void props.onStop()}
           toolbar={props.toolbar}
           bridges={
@@ -1431,6 +1483,7 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
     onOpenSettings,
     onSend,
     onStop,
+    onStopAndSend,
     disabled,
     placeholder,
     disabledPlaceholder,
@@ -1784,6 +1837,7 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
                   onSubmit={handleSubmit}
                   attachmentCitations={attachmentCitations}
                   onStop={commandProgress ? cancelPluginCommand : onStop}
+                  {...(onStopAndSend && !commandProgress ? { onStopAndSend } : {})}
                   commandRunning={!!commandProgress}
                   onCommand={handleSlashCommand}
                   onSubmitMemory={handleMemorySubmit}

@@ -6,6 +6,8 @@
   "backAria": "返回个人",
   "clearAfterSend": "发送后清空",
   "clearAfterSendHelp": "成功发送后清空输入框（文字与附件）。",
+  "followUpQueue": "回复运行中发送的消息默认排队",
+  "followUpQueueHelp": "开启：回复运行中发送的消息会等到下一轮单独发送。关闭：插入正在运行的回合。每次都可在发送菜单里改选另一种。",
   "composerSection": "输入框",
   "composerSectionHelp": "本机消息输入框的行为。",
   "effortSelectorMode": "思考等级滑杆",

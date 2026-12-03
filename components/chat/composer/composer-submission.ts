@@ -15,6 +15,7 @@
 import { contextSelectionIdentity } from "@/lib/chat/mentions/selection-identity"
 import type { ContextRef } from "@/lib/chat/mentions/types"
 import type { CarriedPromptPreamble } from "@/lib/chat/prompt-preamble"
+import type { FollowUpIntent } from "@/lib/chat/steer"
 import {
   composerReadSlice,
   selectComposerCarriedPreambles,
@@ -41,6 +42,12 @@ export interface ComposerSubmission {
   teamFileInputs: readonly TeamFileRunInput[]
   referencedPaths: readonly FileReference[]
   webSearchOn: boolean
+  /**
+   * What the person picked when they submitted during a running turn: Enter
+   * or the main button sends the default, ⌥/Alt+Enter or the menu the other.
+   * Absent for a submit made while the conversation was idle.
+   */
+  followUpIntent?: FollowUpIntent
 }
 
 /** Read everything staged beside the text for `sessionId`'s next send. Synchronous. */

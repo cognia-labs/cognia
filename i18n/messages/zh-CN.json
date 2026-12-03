@@ -8596,7 +8596,6 @@
       "ariaMessage": "消息",
       "ariaResume": "继续",
       "ariaSend": "发送",
-      "ariaSendSteer": "作为补充发送",
       "ariaSending": "发送中…",
       "ariaStop": "停止",
       "ariaToggleWebSearch": "切换网络搜索",
@@ -8911,6 +8910,25 @@
         "confirmBody": "“{name}”包含 {count}+ 个文件，agent 将按需读取。确认加入上下文？",
         "confirmCancel": "取消",
         "confirmTitle": "添加大文件夹？"
+      },
+      "followUp": {
+        "blocked": {
+          "attachments": "当前回合只接受实时插入文字。",
+          "fusion": "Cascade 或 Panel 运行不接受插入，消息会排到下一轮。",
+          "host": "此 Host 不接受本设备的实时插入，消息会排到下一轮。",
+          "notStarted": "回合还没开始，消息会排到下一轮。",
+          "runtime": "当前回合不接受实时插入，消息会排到下一轮。"
+        },
+        "groupAria": "回复运行中发送",
+        "menuAria": "更多发送方式",
+        "queue": "排队",
+        "queueHint": "等当前回合结束后，作为一条独立消息发送并单独回复。",
+        "queueLabel": "排到下一轮",
+        "steer": "插入",
+        "steerHint": "交给正在运行的回合，Agent 会在下一步读到。",
+        "steerLabel": "插入当前轮",
+        "stopAndSend": "停止并发送",
+        "stopAndSendHint": "停止当前回合（取消正在运行的工具）并立即发送。"
       },
       "followUps": {
         "accept": "编辑预测：{text}",
@@ -9322,7 +9340,6 @@
         "insertNow": "立即放回",
         "pasteMissing": "有 {count} 处折叠粘贴在本设备上没有正文。请重新粘贴或删除占位符后再发送。"
       },
-      "sendSteerTooltip": "作为补充发送给当前回合",
       "sendTooltip": "发送",
       "shell": {
         "consentRequired": "`$ {cmd}` 未执行 —— 需要先在主机上有人批准远程执行命令。",
@@ -11119,14 +11136,14 @@
       "lastRunSummary": "{count} 个工具 · {elapsed}",
       "queueAttachments": "{count} 个附件",
       "queueAttachmentsOnly": "{count} 个附件，无文字",
-      "queueMergeHint": "本回合结束后，按从上到下的顺序合并成一条发送。",
+      "queueOrderHint": "本回合结束后，按从上到下的顺序逐条发送，每条单独成一轮。",
       "runFailedQueued": "运行失败 · {count} 条排队中",
       "sectionQueue": "待发送",
       "sectionSubagents": "子智能体",
       "sectionSummary": "概要",
       "sectionTools": "工具",
       "steerNowConfirmAccept": "中断并发送",
-      "steerNowConfirmBody": "这会停止当前回合、取消正在运行的工具调用，并立即发送你排队的消息。已经完成的工作会保留。",
+      "steerNowConfirmBody": "这会停止当前回合、取消正在运行的工具调用，并立即开始你排队的消息，每条单独成一轮。已经完成的工作会保留。",
       "steerNowConfirmCancel": "继续运行",
       "steerNowConfirmTitle": "要中断这个回合吗？",
       "summarySubagents": "{count} 个子智能体",
@@ -11140,7 +11157,7 @@
       "metricTokens": "{value} tok",
       "queued": "{count} 条待发送",
       "steerNow": "中断并发送",
-      "steerNowHint": "停止当前回合、取消正在运行的工具，并立即发送你排队的消息",
+      "steerNowHint": "停止当前回合、取消正在运行的工具，并立即开始你排队的消息，每条单独成一轮",
       "waitingApproval": "等待审批",
       "working": "运行中"
     },
@@ -11460,7 +11477,16 @@
       "discard": "删除",
       "failed": "未送达",
       "failedHint": "这一轮在它发出前就结束了",
+      "fallback": {
+        "attachments": "正在运行的回合只接受实时插入文字，这条带文件的消息会作为下一轮运行。",
+        "fusion": "Cascade 或 Panel 运行不接受插入，这条会作为下一轮运行。",
+        "notStarted": "回合当时还没开始，这条会作为下一轮运行。",
+        "runtime": "正在运行的回合没有接受实时插入，这条会作为下一轮运行。"
+      },
+      "fallbackLabel": "未插入 · 下一轮",
       "heldHint": "已由 Squad 暂存，下一位开始行动的成员会读到",
+      "next": "下一轮",
+      "nextHint": "前面的回合结束后，作为一条独立消息发送并单独回复",
       "position": "{index}/{total}",
       "positionHint": "发送顺序中的位置 —— 可在运行面板里调整",
       "putBack": "放回输入框",
@@ -31008,6 +31034,8 @@
       "composerSectionHelp": "本机消息输入框的行为。",
       "effortSelectorMode": "思考等级滑杆",
       "effortSelectorModeHelp": "选择模型思考等级时使用滑杆，而不是列表。",
+      "followUpQueue": "回复运行中发送的消息默认排队",
+      "followUpQueueHelp": "开启：回复运行中发送的消息会等到下一轮单独发送。关闭：插入正在运行的回合。每次都可在发送菜单里改选另一种。",
       "inputHistory": "调取输入历史",
       "inputHistoryHelp": "在空输入框按 ↑ / ↓ 调取之前发送过的消息。",
       "persistDrafts": "保留草稿",
@@ -53767,6 +53795,11 @@
         "effortSelectorMode": {
           "hint": "将思考等级显示为连续滑杆，而不是列表。",
           "label": "使用滑杆选择思考等级"
+        },
+        "followUpDefault": {
+          "hintQueue": "回复运行中，Enter 会把消息排到下一轮单独发送；{alternate} 改为插入当前轮。",
+          "hintSteer": "回复运行中，Enter 会把消息插入当前轮；{alternate} 改为排到下一轮。",
+          "label": "回复运行中发送的消息默认排队"
         },
         "inputHistory": {
           "hint": "在空输入框中按上/下方向键调出历史消息：先是本对话的，再是其他对话的。",

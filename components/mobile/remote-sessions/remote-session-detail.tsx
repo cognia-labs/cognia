@@ -114,6 +114,7 @@ export function RemoteSessionDetail({ sessionId }: RemoteSessionDetailProps) {
     sessionEnded,
     notFound,
     send,
+    steer,
     regenerate,
     editResend,
     interrupt,
@@ -349,6 +350,7 @@ export function RemoteSessionDetail({ sessionId }: RemoteSessionDetailProps) {
           streaming={status === "streaming"}
           offline={offlineLike}
           onSend={send}
+          onSteer={steer}
           onInterrupt={() => void interrupt()}
           {...(fusion.available
             ? {

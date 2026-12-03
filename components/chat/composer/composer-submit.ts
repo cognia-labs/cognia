@@ -12,6 +12,11 @@ import { type SubmittedFile } from "@/lib/chat/attachments/dispatch"
 import { stagedRemoteDocument } from "@/lib/chat/attachments/remote-document"
 import { applyOrder } from "@/lib/chat/attachments/reorder"
 import { isVideoDescriptor } from "@/lib/chat/attachments/video/classify"
+import {
+  effectiveFollowUpIntent,
+  type FollowUpChoice,
+  type FollowUpIntent,
+} from "@/lib/chat/follow-up-intent"
 import { expandFoldedLinks, type FoldedLinks } from "@/lib/chat/link-fold"
 import {
   isMemoryTargetAvailable,
@@ -78,6 +83,16 @@ const blobUrlToDataUrl = async (url: string): Promise<string | null> => {
   }
 }
 
+/**
+ * How this submit was asked for. Only a submit made while a turn runs reads it:
+ * Enter and the main button send the default intent, ⌥/Alt+Enter the other
+ * one (`alternate`), and the send button's menu names one outright.
+ */
+export interface ComposerSubmitRequest {
+  followUpIntent?: FollowUpIntent
+  alternate?: boolean
+}
+
 /** What the composer's submit reads from `ComposerInner`. */
 export interface ComposerSubmitContext {
   props: Pick<
@@ -104,6 +119,8 @@ export interface ComposerSubmitContext {
   attachments: AttachmentsContext
   staged: StagedAttachmentsValue
   textareaRef: React.RefObject<HTMLTextAreaElement | null>
+  /** What a submit during a running turn may do (`lib/chat/follow-up-intent.ts`). */
+  followUpChoice: FollowUpChoice
   setTurnInFlight: React.Dispatch<React.SetStateAction<boolean>>
   setFollowUpInFlight: React.Dispatch<React.SetStateAction<boolean>>
   turnInFlightRef: React.RefObject<boolean>
@@ -161,6 +178,7 @@ export async function runComposerSubmit(
     | "attachments"
     | "staged"
     | "textareaRef"
+    | "followUpChoice"
     | "setTurnInFlight"
     | "setFollowUpInFlight"
     | "turnInFlightRef"
@@ -190,7 +208,8 @@ export async function runComposerSubmit(
     | "localActionInFlightRef"
     | "acceptedPredictionRef"
     | "pendingAutoSendRef"
-  >
+  >,
+  request?: ComposerSubmitRequest
 ): Promise<boolean> {
   const {
     props,
@@ -206,6 +225,7 @@ export async function runComposerSubmit(
     attachments,
     staged,
     textareaRef,
+    followUpChoice,
     setTurnInFlight,
     setFollowUpInFlight,
     turnInFlightRef,
@@ -409,6 +429,16 @@ export async function runComposerSubmit(
   // long preparation takes and whatever is picked for the next message
   // meanwhile.
   const submission = captureComposerSubmission(sessionId)
+  // A message sent while the turn runs carries what the person picked for it:
+  // join that turn, or wait as its own next one. Steering a turn known to take
+  // no live input is not offered, so the send queues instead.
+  if (lane === "followUp") {
+    submission.followUpIntent = effectiveFollowUpIntent(
+      request?.followUpIntent ??
+        (request?.alternate ? followUpChoice.alternate : followUpChoice.primary),
+      followUpChoice.steerBlock
+    )
+  }
   // Where this composer's draft is stored: the conversation's, or the welcome
   // composer's own.
   const draftKey = sessionId ?? HOME_COMPOSER_DRAFT_KEY

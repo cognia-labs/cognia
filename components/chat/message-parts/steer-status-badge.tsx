@@ -6,9 +6,10 @@
  *
  * The bubble is where a single follow-up is read, rewritten, or dropped. What
  * it cannot show is the queue as a whole: bubbles sit in ARRIVAL order in the
- * transcript, while the queue drains top-to-bottom into one framed turn and is
+ * transcript, while the queue drains top-to-bottom, one turn per entry, and is
  * reorderable in the run panel — hence the position marker while more than one
- * is pending. The panel's queue section is the list view of the same entries.
+ * is pending. A message queued on purpose reads "Next turn"; a steer the
+ * running turn could not take reads "Not steered · next turn" with the reason. The panel's queue section is the list view of the same entries.
  *
  * Nothing renders once the message is `applied` — at that point it is an
  * ordinary part of the conversation and a permanent badge would just be noise
@@ -145,10 +146,21 @@ export function SteerStatusBadge({
               ? (meta.reason ?? t("failedHint"))
               : pending && !editable
                 ? t("heldHint")
-                : t(`${state}Hint`)
+                : pending && meta.fallback
+                  ? t(`fallback.${meta.fallback}`)
+                  : pending && meta.intent === "queue"
+                    ? t("nextHint")
+                    : t(`${state}Hint`)
           }
+          data-testid="steer-status-label"
         >
-          {t(state)}
+          {/* A queued message is the person's next turn; a steer the running
+              turn could not take says so, since it now runs on its own. */}
+          {pending && editable && meta.fallback
+            ? t("fallbackLabel")
+            : pending && editable && meta.intent === "queue"
+              ? t("next")
+              : t(state)}
         </span>
         {pending && steerQueue.length > 1 && queueIndex >= 0 && (
           <span

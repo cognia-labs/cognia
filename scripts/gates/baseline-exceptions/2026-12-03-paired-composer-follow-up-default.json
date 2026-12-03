@@ -1,0 +1,8 @@
+{
+  "file": "scripts/gates/modules-baseline.json",
+  "measure": "size:settingsStoreImporters",
+  "allowGrowth": 1,
+  "owner": "components/mobile",
+  "repaymentPhase": "2",
+  "reason": "Chat composer audit F05: the paired-device composer (components/mobile/remote-sessions/remote-session-composer.tsx) now offers Steer or Queue while the Host's turn runs, and its main send half follows the person's `composerBehavior.followUpDefault`, the same core setting the desktop and phone composers read. Nothing above it on the paired path reads the settings store, so this composer is the one new reader; the shared follow-up button takes `sendOnEnter` as a prop instead of reading the store itself. composerBehavior is a core key no module claims, so there is no owner's view to read it through yet; phase 2 re-baselines the size measures."
+}

@@ -8591,6 +8591,106 @@ describe("useAgentChat — goal loop wiring (ADR-0019)", () => {
     )
   })
 
+  // Audit F05: the person picks, per message, whether it steers the running
+  // turn or waits as its own next turn.
+  describe("follow-up intent", () => {
+    afterEach(() => {
+      ;(settingsState.settings as { composerBehavior?: unknown }).composerBehavior = undefined
+    })
+
+    const lastBubble = () =>
+      (
+        chatState.replaceSessionMessages.mock.calls.at(-1)?.[1] as Array<{
+          metadata?: { steer?: { state: string; intent?: string; fallback?: string } }
+        }>
+      ).at(-1)?.metadata?.steer
+
+    it("queues a message the person asked to queue and leaves the running turn alone", async () => {
+      chatState.status = "awaiting_approval"
+      chatState.pendingApprovals = [
+        {
+          sessionId: "sess-1",
+          requestId: "req-pending",
+          toolUseID: "tu-1",
+          toolName: "Bash",
+          input: { command: "ls" },
+          status: "pending",
+        },
+      ]
+      steerSessionMock.mockResolvedValue({ accepted: true })
+      enqueueHostStateIntentMock.mockResolvedValue({ id: "steer-action", status: "pending" })
+      const { result } = renderHook(() => useAgentChat())
+      await flush()
+      await act(async () => {
+        await result.current.send("next, write the docs", undefined, { followUpIntent: "queue" })
+      })
+      // No live lane is tried and nothing the turn is waiting on is superseded.
+      expect(steerSessionMock).not.toHaveBeenCalled()
+      expect(enqueueHostStateIntentMock).not.toHaveBeenCalledWith(
+        expect.objectContaining({ action: expect.objectContaining({ kind: "turn.steer" }) })
+      )
+      expect(approveToolMock).not.toHaveBeenCalled()
+      expect(invalidateJudgeContextMock).not.toHaveBeenCalled()
+      expect(chatState.enqueueSteer).toHaveBeenCalledWith(
+        "sess-1",
+        expect.objectContaining({ text: "next, write the docs", intent: "queue" })
+      )
+      expect(
+        (chatState.enqueueSteer.mock.calls.at(-1)?.[1] as { fallback?: string }).fallback
+      ).toBeUndefined()
+      expect(lastBubble()).toMatchObject({ state: "queued", intent: "queue" })
+      expect(lastBubble()?.fallback).toBeUndefined()
+      expect(sendPromptMock).not.toHaveBeenCalled()
+    })
+
+    it("marks a steer the running turn could not take as queued for the next turn", async () => {
+      chatState.status = "streaming"
+      steerSessionMock.mockRejectedValue(new Error("input_closed"))
+      const { result } = renderHook(() => useAgentChat())
+      await flush()
+      await act(async () => {
+        await result.current.send("use the v2 endpoint", undefined, { followUpIntent: "steer" })
+      })
+      expect(steerSessionMock).toHaveBeenCalled()
+      expect(chatState.enqueueSteer).toHaveBeenCalledWith(
+        "sess-1",
+        expect.objectContaining({ intent: "steer", fallback: "runtime" })
+      )
+      expect(lastBubble()).toMatchObject({ state: "queued", intent: "steer", fallback: "runtime" })
+    })
+
+    it("does not mark a steer the running turn took", async () => {
+      chatState.status = "streaming"
+      steerSessionMock.mockResolvedValue({ accepted: true })
+      const { result } = renderHook(() => useAgentChat())
+      await flush()
+      await act(async () => {
+        await result.current.send("use the v2 endpoint", undefined, { followUpIntent: "steer" })
+      })
+      expect(chatState.enqueueSteer).not.toHaveBeenCalled()
+      expect(lastBubble()).toMatchObject({ state: "accepted", intent: "steer" })
+      expect(lastBubble()?.fallback).toBeUndefined()
+    })
+
+    it("takes the person's default when a send names no intent", async () => {
+      chatState.status = "streaming"
+      ;(settingsState.settings as { composerBehavior?: unknown }).composerBehavior = {
+        followUpDefault: "queue",
+      }
+      steerSessionMock.mockResolvedValue({ accepted: true })
+      const { result } = renderHook(() => useAgentChat())
+      await flush()
+      await act(async () => {
+        await result.current.send("and then the changelog")
+      })
+      expect(steerSessionMock).not.toHaveBeenCalled()
+      expect(chatState.enqueueSteer).toHaveBeenCalledWith(
+        "sess-1",
+        expect.objectContaining({ intent: "queue" })
+      )
+    })
+  })
+
   // A steer cites what its chips/tokens named too — the bubble keeps
   // `metadata.mentions` for the backlink index and the queue entry carries
   // `citations` so a remote drain can rebuild the row's references.

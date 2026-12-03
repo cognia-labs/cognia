@@ -8596,7 +8596,6 @@
       "ariaMessage": "Message",
       "ariaResume": "Resume",
       "ariaSend": "Send",
-      "ariaSendSteer": "Send as a follow-up",
       "ariaSending": "Sending…",
       "ariaStop": "Stop",
       "ariaToggleWebSearch": "Toggle web search",
@@ -8911,6 +8910,25 @@
         "confirmBody": "\"{name}\" contains {count}+ files. The agent will read them on demand. Add as context?",
         "confirmCancel": "Cancel",
         "confirmTitle": "Add large folder?"
+      },
+      "followUp": {
+        "blocked": {
+          "attachments": "This turn takes live text only.",
+          "fusion": "A Cascade or Panel run takes no steer, so messages queue as the next turn.",
+          "host": "This Host does not take steering from this device, so messages queue as the next turn.",
+          "notStarted": "The turn has not started yet, so messages queue as the next turn.",
+          "runtime": "This turn takes no live input, so messages queue as the next turn."
+        },
+        "groupAria": "Send while the reply runs",
+        "menuAria": "More ways to send",
+        "queue": "Queue",
+        "queueHint": "Wait for this turn to end, then send it as its own message with its own reply.",
+        "queueLabel": "Queue as the next turn",
+        "steer": "Steer",
+        "steerHint": "Hand it to the turn running now; the agent reads it at its next step.",
+        "steerLabel": "Steer the running turn",
+        "stopAndSend": "Stop and send",
+        "stopAndSendHint": "Stop this turn, cancelling any running tool, and send now."
       },
       "followUps": {
         "accept": "Edit prediction: {text}",
@@ -9322,7 +9340,6 @@
         "insertNow": "Put it back now",
         "pasteMissing": "{count, plural, =1 {A folded paste has} other {# folded pastes have}} no text on this device. Paste again or delete the placeholder, then send."
       },
-      "sendSteerTooltip": "Send as a follow-up to the running turn",
       "sendTooltip": "Send",
       "shell": {
         "consentRequired": "`$ {cmd}` didn’t run — the Host needs someone to approve remote command execution on it first.",
@@ -11119,14 +11136,14 @@
       "lastRunSummary": "{count, plural, one {# tool} other {# tools}} · {elapsed}",
       "queueAttachments": "{count, plural, one {# attachment} other {# attachments}}",
       "queueAttachmentsOnly": "{count, plural, one {# attachment} other {# attachments}}, no text",
-      "queueMergeHint": "Sent as one message, top to bottom, when this turn ends.",
+      "queueOrderHint": "Each runs as its own turn, top to bottom, after this one ends.",
       "runFailedQueued": "Run failed · {count} queued",
       "sectionQueue": "Queued",
       "sectionSubagents": "Sub-agents",
       "sectionSummary": "Summary",
       "sectionTools": "Tools",
       "steerNowConfirmAccept": "Interrupt and send",
-      "steerNowConfirmBody": "This stops the current turn, cancelling any tool call still running, and sends your queued messages right away. Work already finished is kept.",
+      "steerNowConfirmBody": "This stops the current turn, cancelling any tool call still running, and starts your queued messages right away, each as its own turn. Work already finished is kept.",
       "steerNowConfirmCancel": "Keep working",
       "steerNowConfirmTitle": "Interrupt this turn?",
       "summarySubagents": "{count, plural, one {# sub-agent} other {# sub-agents}}",
@@ -11140,7 +11157,7 @@
       "metricTokens": "{value} tok",
       "queued": "{count} queued",
       "steerNow": "Interrupt & send",
-      "steerNowHint": "Stops the current turn, cancelling any running tool, and sends your queued messages now",
+      "steerNowHint": "Stops the current turn, cancelling any running tool, and starts your queued messages now, one turn each",
       "waitingApproval": "Waiting for approval",
       "working": "Working"
     },
@@ -11460,7 +11477,16 @@
       "discard": "Discard",
       "failed": "Not delivered",
       "failedHint": "The run ended before this could be sent",
+      "fallback": {
+        "attachments": "The running turn takes live text only, so this message with files runs as the next turn.",
+        "fusion": "A Cascade or Panel run takes no steer, so this runs as the next turn.",
+        "notStarted": "The turn had not started yet, so this runs as the next turn.",
+        "runtime": "The running turn took no live input, so this runs as the next turn."
+      },
+      "fallbackLabel": "Not steered · next turn",
       "heldHint": "Held by the Squad — the next teammate to take a step picks it up",
+      "next": "Next turn",
+      "nextHint": "Sent as its own message, with its own reply, once the turns ahead of it finish",
       "position": "{index}/{total}",
       "positionHint": "Position in the send order — reorder it in the run panel",
       "putBack": "Put back",
@@ -31008,6 +31034,8 @@
       "composerSectionHelp": "How the message box on this phone behaves.",
       "effortSelectorMode": "Thinking-level slider",
       "effortSelectorModeHelp": "Use a slider instead of a list when choosing the model's thinking level.",
+      "followUpQueue": "Queue messages sent during a reply",
+      "followUpQueueHelp": "On: a message sent while a reply runs waits as its own next turn. Off: it is handed to the running turn. The send menu offers the other choice each time.",
       "inputHistory": "Recall input history",
       "inputHistoryHelp": "Press ↑ / ↓ in an empty composer to recall previously sent messages.",
       "persistDrafts": "Keep drafts",
@@ -53767,6 +53795,11 @@
         "effortSelectorMode": {
           "hint": "Show thinking levels as a continuous slider instead of a list.",
           "label": "Use a slider for thinking levels"
+        },
+        "followUpDefault": {
+          "hintQueue": "Enter queues a message sent while a reply runs as its own next turn; {alternate} hands it to the running turn instead.",
+          "hintSteer": "Enter hands a message sent while a reply runs to the running turn; {alternate} queues it as the next turn instead.",
+          "label": "Queue messages sent during a reply"
         },
         "inputHistory": {
           "hint": "Press Up / Down in an empty composer to recall previous messages: this conversation's first, then your other conversations'.",

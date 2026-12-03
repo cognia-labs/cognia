@@ -55,6 +55,7 @@ import type { RoomRunner } from "@/lib/chat/room/runner"
 import { withMetadata } from "@/lib/chat/room/runner"
 import { roomSendRefusalOf, sendRoomTurn, stopRoomTurn } from "@/lib/companion/room-send-client"
 import { maybeDrainSteer, putBackPendingSteers } from "@/lib/chat/steer-runtime"
+import type { FollowUpIntent } from "@/lib/chat/steer"
 import { useChatStore } from "@/stores/chat"
 import { isCompanionShell } from "@/lib/chat/room/shell"
 import { isTauri } from "@/lib/tauri"
@@ -72,6 +73,8 @@ export interface TeamSendOptions {
   skipPersistUserTurn?: boolean
   steerDrain?: boolean
   branchTag?: { groupId: string; index: number }
+  /** What the person picked for a message sent while the room's turn runs (audit F05). */
+  followUpIntent?: FollowUpIntent
   webSearchContext?: SendOptions["webSearchContext"]
   /** The message this turn answers (ADR-0177 batch 2). */
   replyTo?: MessageReplyTo

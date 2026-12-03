@@ -87,18 +87,24 @@ export function insertSteerEntry<T extends SteerQueueEntryShape>(
 }
 
 /**
- * The entries one turn boundary takes. People go first: when any person's
- * entry waits, the boundary takes every person's entry and leaves the derived
- * ones for the boundary after that turn. Otherwise it takes every derived
- * entry, which become one brief.
+ * The entries one turn boundary takes. People go first, one at a time: a
+ * person's message is never coalesced (ADR-0252 §5), so the boundary takes the
+ * first person's entry as a turn of its own and leaves every other entry —
+ * the people behind it and the derived ones — for the boundaries after that
+ * turn. With no person waiting it takes every derived entry, which become one
+ * brief.
  */
 export function takeBoundaryBatch<T extends SteerQueueEntryShape>(
   queue: readonly T[]
 ): { batch: T[]; rest: T[]; origin: SteerOrigin } | null {
   if (queue.length === 0) return null
-  const people = queue.filter((entry) => !isDerivedEntry(entry))
-  if (people.length > 0) {
-    return { batch: people, rest: queue.filter(isDerivedEntry), origin: "person" }
+  const first = queue.findIndex((entry) => !isDerivedEntry(entry))
+  if (first >= 0) {
+    return {
+      batch: [queue[first]!],
+      rest: [...queue.slice(0, first), ...queue.slice(first + 1)],
+      origin: "person",
+    }
   }
   return { batch: [...queue], rest: [], origin: "derived" }
 }

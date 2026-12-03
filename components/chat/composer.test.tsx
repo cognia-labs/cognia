@@ -1332,6 +1332,97 @@ describe("Composer — send protection", () => {
     expect(onStop).toHaveBeenCalledTimes(1)
   })
 
+  // Audit F05: a message sent while the turn runs carries what the person
+  // picked — Enter the default (steer), ⌥/Alt+Enter and the menu the other.
+  it.each([
+    ["Enter", {}, "steer"],
+    ["⌥/Alt+Enter", { altKey: true }, "queue"],
+  ] as const)(
+    "sends a mid-turn message on %s with its follow-up intent",
+    async (_label, modifiers, intent) => {
+      const onSend = jest.fn(async (..._args: unknown[]) => true)
+      const Wrapper = withAdapter(makeAdapter())
+      render(
+        <Wrapper>
+          <Composer
+            session={mkSession()}
+            status="streaming"
+            onStartNewSession={async () => undefined}
+            onOpenSettings={() => undefined}
+            onSend={onSend}
+            onStop={async () => undefined}
+          />
+        </Wrapper>
+      )
+      const textarea = document.querySelector("textarea") as HTMLTextAreaElement
+      await act(async () => {
+        fireEvent.change(textarea, { target: { value: "and add tests" } })
+      })
+      expect(screen.getByTestId("composer-send-follow-up")).toHaveAttribute("data-intent", "steer")
+      await act(async () => {
+        fireEvent.keyDown(textarea, { key: "Enter", ...modifiers })
+      })
+      await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1))
+      expect(onSend.mock.calls[0]?.[0]).toBe("and add tests")
+      expect(onSend.mock.calls[0]?.[3]).toEqual(expect.objectContaining({ followUpIntent: intent }))
+    }
+  )
+
+  it("stops the turn after queueing the message from the send menu's Stop and send", async () => {
+    const onSend = jest.fn(async (..._args: unknown[]) => true)
+    const onStopAndSend = jest.fn()
+    const Wrapper = withAdapter(makeAdapter())
+    render(
+      <Wrapper>
+        <Composer
+          session={mkSession()}
+          status="streaming"
+          onStartNewSession={async () => undefined}
+          onOpenSettings={() => undefined}
+          onSend={onSend}
+          onStop={async () => undefined}
+          onStopAndSend={onStopAndSend}
+        />
+      </Wrapper>
+    )
+    const textarea = document.querySelector("textarea") as HTMLTextAreaElement
+    await act(async () => {
+      fireEvent.change(textarea, { target: { value: "drop that, do this" } })
+    })
+    const user = userEvent.setup()
+    await user.click(screen.getByTestId("composer-follow-up-menu"))
+    await user.click(await screen.findByTestId("composer-follow-up-stop-send"))
+    await waitFor(() => expect(onStopAndSend).toHaveBeenCalledTimes(1))
+    expect(onSend.mock.calls[0]?.[3]).toEqual(expect.objectContaining({ followUpIntent: "queue" }))
+  })
+
+  it("leaves a send with no running turn without a follow-up intent", async () => {
+    const onSend = jest.fn(async (..._args: unknown[]) => true)
+    const Wrapper = withAdapter(makeAdapter())
+    render(
+      <Wrapper>
+        <Composer
+          session={mkSession()}
+          onStartNewSession={async () => undefined}
+          onOpenSettings={() => undefined}
+          onSend={onSend}
+          onStop={async () => undefined}
+        />
+      </Wrapper>
+    )
+    const textarea = document.querySelector("textarea") as HTMLTextAreaElement
+    await act(async () => {
+      fireEvent.change(textarea, { target: { value: "hello" } })
+    })
+    await act(async () => {
+      fireEvent.keyDown(textarea, { key: "Enter", altKey: true })
+    })
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1))
+    expect(
+      (onSend.mock.calls[0]?.[3] as { followUpIntent?: string } | undefined)?.followUpIntent
+    ).toBeUndefined()
+  })
+
   it("switches the send button to a disabled running state while a send is in flight", async () => {
     // onSend never resolves, holding the composer in its "sending" window —
     // before the chat store would flip to "streaming".

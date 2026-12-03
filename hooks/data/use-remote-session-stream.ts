@@ -150,6 +150,12 @@ export interface RemoteSessionStream {
     options?: RemoteSendOptions
   ) => Promise<void>
   /**
+   * Hand `text` to the Host's running turn as a steer (`turn.steer`, text
+   * only). Resolves whether it went out; `false` when no HostState Host can
+   * take one, so the composer queues the message as the next turn instead.
+   */
+  steer: (text: string) => Promise<boolean>
+  /**
    * Regenerate the reply to `question`, the conversation's last one, on the
    * Host as a branch: the replies it had stay as siblings. Needs a Host that
    * advertises `HOST_STATE_MESSAGE_BRANCH_OPERATION`.
@@ -597,6 +603,34 @@ export function useRemoteSessionStream(sessionId: string | null): RemoteSessionS
     [sendBranch]
   )
 
+  /**
+   * Hand `text` to the Host's running turn as a person's steer (`turn.steer`,
+   * audit F05). Resolves whether it went out: `false` when no HostState Host
+   * can take one, so the composer queues the message instead. Text only — a
+   * steer carries no files.
+   */
+  const steer = useCallback(
+    async (text: string): Promise<boolean> => {
+      if (!sessionId || !text.trim()) return false
+      try {
+        const queued = await enqueueHostStateIntentIfAvailable({
+          sessionId,
+          action: { kind: "turn.steer", text },
+        })
+        return queued !== null
+      } catch (err) {
+        if (isControlForbidden(err)) {
+          setCanControl(false)
+          toast.warning(t("detail.controlLost"))
+        } else {
+          toast.error(t("detail.sendFailed", { reason: errReason(err) }))
+        }
+        throw err
+      }
+    },
+    [sessionId, t]
+  )
+
   const interrupt = useCallback(async () => {
     if (!sessionId) return
     // Nothing in flight — don't fire a spurious interrupt RPC.
@@ -724,6 +758,7 @@ export function useRemoteSessionStream(sessionId: string | null): RemoteSessionS
     sessionEnded,
     notFound,
     send,
+    steer,
     regenerate,
     editResend,
     interrupt,

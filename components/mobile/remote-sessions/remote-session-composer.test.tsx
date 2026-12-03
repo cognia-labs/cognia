@@ -2,6 +2,7 @@
 import "fake-indexeddb/auto"
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { TooltipProvider } from "@/components/ui/tooltip"
 
 import { dispatchComposerAppend } from "@/lib/chat/composer-append"
 import {
@@ -62,10 +63,12 @@ jest.mock("@/lib/companion/attachment-upload-client", () => ({
 
 const toastWarning = jest.fn()
 const toastError = jest.fn()
+const toastInfo = jest.fn()
 jest.mock("sonner", () => ({
   toast: {
     warning: (...args: unknown[]) => toastWarning(...args),
     error: (...args: unknown[]) => toastError(...args),
+    info: (...args: unknown[]) => toastInfo(...args),
   },
 }))
 
@@ -99,7 +102,7 @@ function setup(overrides: Partial<RemoteSessionComposerProps> = {}) {
     onInterrupt: jest.fn(),
     ...overrides,
   }
-  const view = render(<RemoteSessionComposer {...props} />)
+  const view = render(<RemoteSessionComposer {...props} />, { wrapper: TooltipProvider })
   return {
     view,
     props,
@@ -395,29 +398,94 @@ describe("RemoteSessionComposer", () => {
   })
 
   describe("while the host turn is producing", () => {
-    it("keeps a tappable send beside Stop, so a follow-up does not need Enter", async () => {
+    it("keeps a tappable follow-up beside Stop that steers the turn by default", async () => {
       const user = userEvent.setup()
-      const { onSend, onInterrupt } = setup({ streaming: true })
+      const onSteer = jest.fn(async () => true)
+      const { onSend, onInterrupt } = setup({ streaming: true, onSteer })
 
       expect(screen.getByTestId("remote-interrupt")).toBeInTheDocument()
       // Present, and idle until there is something to send.
-      expect(screen.getByTestId("remote-send")).toBeDisabled()
+      const followUp = screen.getByTestId("composer-send-follow-up")
+      expect(followUp).toBeDisabled()
+      expect(followUp).toHaveAttribute("data-intent", "steer")
 
       await user.type(input(), "also run the linter")
-      expect(screen.getByTestId("remote-send")).toBeEnabled()
-      await user.click(screen.getByTestId("remote-send"))
-      await waitFor(() =>
-        expect(onSend).toHaveBeenCalledWith("also run the linter", [], expect.any(Object))
-      )
+      expect(followUp).toBeEnabled()
+      await user.click(followUp)
+      await waitFor(() => expect(onSteer).toHaveBeenCalledWith("also run the linter"))
+      expect(onSend).not.toHaveBeenCalled()
+      expect(input()).toHaveValue("")
 
       await user.click(screen.getByTestId("remote-interrupt"))
       expect(onInterrupt).toHaveBeenCalled()
     })
 
+    it("holds a queued message and sends it as its own turn once the Host is idle", async () => {
+      const user = userEvent.setup()
+      const onSteer = jest.fn(async () => true)
+      const { onSend, props, view } = setup({ streaming: true, onSteer })
+
+      await user.type(input(), "then write the changelog")
+      await user.click(screen.getByTestId("composer-follow-up-menu"))
+      await user.click(await screen.findByTestId("composer-follow-up-queue"))
+      // Nothing reaches the Host while its turn runs: a mid-turn enqueue would
+      // land in that turn.
+      expect(onSteer).not.toHaveBeenCalled()
+      expect(onSend).not.toHaveBeenCalled()
+      expect(input()).toHaveValue("")
+      expect(screen.getByTestId("remote-held-follow-up")).toHaveTextContent(
+        "then write the changelog"
+      )
+
+      view.rerender(<RemoteSessionComposer {...props} streaming={false} />)
+      await waitFor(() => expect(onSend).toHaveBeenCalledWith("then write the changelog", []))
+      expect(screen.queryByTestId("remote-held-follow-up")).toBeNull()
+    })
+
+    it("queues the message on ⌥/Alt+Enter when the default is to steer", async () => {
+      const user = userEvent.setup()
+      const onSteer = jest.fn(async () => true)
+      setup({ streaming: true, onSteer })
+      await user.type(input(), "after this, deploy")
+      await user.keyboard("{Alt>}{Enter}{/Alt}")
+      expect(onSteer).not.toHaveBeenCalled()
+      expect(screen.getByTestId("remote-held-follow-up")).toHaveTextContent("after this, deploy")
+    })
+
+    it("marks a steer no Host took and holds it for the next turn", async () => {
+      const user = userEvent.setup()
+      const onSteer = jest.fn(async () => false)
+      setup({ streaming: true, onSteer })
+      await user.type(input(), "use the staging db")
+      await user.click(screen.getByTestId("composer-send-follow-up"))
+      await waitFor(() => expect(onSteer).toHaveBeenCalled())
+      const held = await screen.findByTestId("remote-held-follow-up")
+      expect(held).toHaveTextContent("use the staging db")
+      expect(held).toHaveTextContent("Not steered")
+    })
+
+    it("queues by default where no Host takes a steer from this device", () => {
+      setup({ streaming: true })
+      expect(screen.getByTestId("composer-send-follow-up")).toHaveAttribute("data-intent", "queue")
+    })
+
+    it("gives held messages back to the box on Stop", async () => {
+      const user = userEvent.setup()
+      const { onInterrupt } = setup({ streaming: true, onSteer: jest.fn(async () => true) })
+      await user.type(input(), "queued one")
+      await user.keyboard("{Alt>}{Enter}{/Alt}")
+      expect(input()).toHaveValue("")
+      await user.click(screen.getByTestId("remote-interrupt"))
+      expect(onInterrupt).toHaveBeenCalled()
+      expect(input()).toHaveValue("queued one")
+      expect(screen.queryByTestId("remote-held-follow-up")).toBeNull()
+      expect(toastInfo).toHaveBeenCalled()
+    })
+
     it("keeps that send blocked while the transport is down", () => {
       setup({ streaming: true, offline: true })
       fireEvent.change(input(), { target: { value: "queued?" } })
-      expect(screen.getByTestId("remote-send")).toBeDisabled()
+      expect(screen.getByTestId("composer-send-follow-up")).toBeDisabled()
       expect(screen.getByTestId("remote-interrupt")).toBeInTheDocument()
     })
   })

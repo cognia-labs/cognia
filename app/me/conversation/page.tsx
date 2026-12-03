@@ -112,6 +112,13 @@ export default function MobileConversationPage() {
             testid="composer-clear-after-send"
           />
           <BiometricRow
+            label={t("followUpQueue")}
+            help={t("followUpQueueHelp")}
+            checked={composer.followUpDefault === "queue"}
+            onChange={(v) => void setComposer({ followUpDefault: v ? "queue" : "steer" })}
+            testid="composer-follow-up-queue"
+          />
+          <BiometricRow
             label={t("autoScroll")}
             help={t("autoScrollHelp")}
             checked={composer.autoScrollOnStream !== false}

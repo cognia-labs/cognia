@@ -4674,6 +4674,14 @@ export interface AppSettings {
     /** Clear the composer (text + attachments) after a successful send. Default true. */
     clearAfterSend?: boolean
     /**
+     * What a message sent while a turn is still running does when the person
+     * does not pick: `"steer"` (default) hands it to the running turn,
+     * `"queue"` holds it as its own next turn. The other intent stays one
+     * menu item or ⌥/Alt+Enter away. Read by the desktop and phone composer
+     * and by the paired-device composer (`lib/chat/follow-up-intent.ts`).
+     */
+    followUpDefault?: "steer" | "queue"
+    /**
      * Stick-to-bottom auto-scroll while a turn is streaming (when already at
      * the bottom). Default true. Wired in the message-list scroll effect.
      */

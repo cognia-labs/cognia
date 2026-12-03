@@ -13,6 +13,11 @@
       "hint": "Empty the composer once a message is sent.",
       "label": "Clear input after sending"
     },
+    "followUpDefault": {
+      "label": "Queue messages sent during a reply",
+      "hintSteer": "Enter hands a message sent while a reply runs to the running turn; {alternate} queues it as the next turn instead.",
+      "hintQueue": "Enter queues a message sent while a reply runs as its own next turn; {alternate} hands it to the running turn instead."
+    },
     "compactLayout": {
       "hint": "Use a denser composer layout that leaves more room for the conversation.",
       "label": "Use compact composer layout",

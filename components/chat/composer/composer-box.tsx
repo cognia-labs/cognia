@@ -61,6 +61,8 @@ import { ComposerAttachMenu } from "./attach-menu"
 import { ComposerPlusMenu } from "@/components/mobile/chat/composer-plus-menu"
 import type { ComposerAttachment } from "@/components/mobile/chat/composer-attachment"
 import type { SendButtonState } from "./send-button-mode"
+import { FollowUpSendButton } from "./follow-up-send-button"
+import type { FollowUpChoice, FollowUpIntent } from "@/lib/chat/follow-up-intent"
 import { composerSkinVars, type ResolvedComposerSkin } from "@/lib/chat/composer-skin"
 
 /**
@@ -307,6 +309,14 @@ export interface ComposerBoxProps {
   sendIconTransition: Transition
   isPreparingAttachments: boolean
   submit: () => void
+  /** The follow-up control's choice and actions while a turn runs (audit F05). */
+  followUp?: {
+    choice: FollowUpChoice
+    send: (intent: FollowUpIntent) => void
+    stopAndSend?: () => void
+    /** Whether Enter sends, for the keys the menu names. */
+    sendOnEnter: boolean
+  }
   onStop: () => void
 
   /** Embedded status toolbar (compact layouts render it inside the box). */
@@ -385,6 +395,7 @@ export function ComposerBox({
   sendIconTransition,
   isPreparingAttachments,
   submit,
+  followUp,
   onStop,
   toolbar,
   bridges,
@@ -860,35 +871,19 @@ export function ComposerBox({
       >
         {/* A typed follow-up while the turn runs. Stop keeps the primary slot
             (same size and place as Send), so this sits beside it as the
-            quieter of the two; Enter queues the same message. */}
-        {sendButton.followUp ? (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                aria-label={
-                  !sendButton.followUp.busy
-                    ? t("ariaSendSteer")
-                    : isPreparingAttachments
-                      ? tAttach("preparing")
-                      : t("ariaSending")
-                }
-                className={actionButtonClass}
-                data-testid="composer-send-follow-up"
-                disabled={sendButton.followUp.disabled}
-                onClick={() => void submit()}
-                size="icon"
-                type="button"
-                variant="secondary"
-              >
-                {sendButton.followUp.busy ? (
-                  <Spinner className="size-4" />
-                ) : (
-                  <ArrowUpIcon className="size-4" />
-                )}
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>{t("sendSteerTooltip")}</TooltipContent>
-          </Tooltip>
+            quieter of the two: its main half sends with the person's default
+            intent (steer or queue), its menu the other ways (audit F05). */}
+        {sendButton.followUp && followUp ? (
+          <FollowUpSendButton
+            state={sendButton.followUp}
+            choice={followUp.choice}
+            onSend={followUp.send}
+            {...(followUp.stopAndSend ? { onStopAndSend: followUp.stopAndSend } : {})}
+            busyLabel={isPreparingAttachments ? tAttach("preparing") : t("ariaSending")}
+            buttonClass={actionButtonClass}
+            isMobile={isMobile}
+            sendOnEnter={followUp.sendOnEnter}
+          />
         ) : null}
         <Tooltip>
           <TooltipTrigger asChild>

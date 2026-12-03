@@ -86,3 +86,9 @@ it("carries the turn's pinned desktop controls only when there are any", () => {
   expect(turnMetadataSendOptions({ desktopElements })).toEqual({ desktopElements })
   expect(turnMetadataSendOptions({ desktopElements: [] })).toEqual({})
 })
+
+it("carries the follow-up intent picked for a message sent during a running turn", () => {
+  expect(turnMetadataSendOptions({ followUpIntent: "queue" })).toEqual({ followUpIntent: "queue" })
+  expect(turnMetadataSendOptions({ followUpIntent: "steer" })).toEqual({ followUpIntent: "steer" })
+  expect(turnMetadataSendOptions({})).toEqual({})
+})

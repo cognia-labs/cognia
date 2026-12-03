@@ -106,6 +106,19 @@ describe("MobileConversationPage", () => {
     })
   })
 
+  it("steers follow-ups by default and saves queue as the default", async () => {
+    settingsRef.current = { composerBehavior: { clearAfterSend: false } }
+    render(<Page />)
+    const toggle = screen.getByTestId("composer-follow-up-queue")
+    expect(toggle).not.toBeChecked()
+    fireEvent.click(toggle)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(saveMock).toHaveBeenCalledWith({
+      composerBehavior: { clearAfterSend: false, followUpDefault: "queue" },
+    })
+  })
+
   it("defaults the thinking-level control to the slider presentation", () => {
     render(<Page />)
     expect(screen.getByTestId("composer-effort-selector-mode")).toBeChecked()

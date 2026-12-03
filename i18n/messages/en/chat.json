@@ -263,7 +263,25 @@
     "ariaMessage": "Message",
     "ariaResume": "Resume",
     "ariaSend": "Send",
-    "ariaSendSteer": "Send as a follow-up",
+    "followUp": {
+      "groupAria": "Send while the reply runs",
+      "steer": "Steer",
+      "queue": "Queue",
+      "steerLabel": "Steer the running turn",
+      "steerHint": "Hand it to the turn running now; the agent reads it at its next step.",
+      "queueLabel": "Queue as the next turn",
+      "queueHint": "Wait for this turn to end, then send it as its own message with its own reply.",
+      "stopAndSend": "Stop and send",
+      "stopAndSendHint": "Stop this turn, cancelling any running tool, and send now.",
+      "menuAria": "More ways to send",
+      "blocked": {
+        "runtime": "This turn takes no live input, so messages queue as the next turn.",
+        "attachments": "This turn takes live text only.",
+        "notStarted": "The turn has not started yet, so messages queue as the next turn.",
+        "fusion": "A Cascade or Panel run takes no steer, so messages queue as the next turn.",
+        "host": "This Host does not take steering from this device, so messages queue as the next turn."
+      }
+    },
     "ariaSending": "Sending…",
     "ariaStop": "Stop",
     "ariaToggleWebSearch": "Toggle web search",
@@ -980,7 +998,6 @@
       "captureFailed": "Screenshot failed",
       "captureTooltip": "Capture screenshot"
     },
-    "sendSteerTooltip": "Send as a follow-up to the running turn",
     "sendTooltip": "Send",
     "resumePrompt": "Continue the interrupted task from the progress already made. Keep completed work and prior tool results. Check the current state before repeating an action whose outcome is uncertain, and finish the remaining work.",
     "resumeTooltip": "Continue the interrupted response",
@@ -2741,14 +2758,14 @@
     "lastRunSummary": "{count, plural, one {# tool} other {# tools}} · {elapsed}",
     "queueAttachments": "{count, plural, one {# attachment} other {# attachments}}",
     "queueAttachmentsOnly": "{count, plural, one {# attachment} other {# attachments}}, no text",
-    "queueMergeHint": "Sent as one message, top to bottom, when this turn ends.",
+    "queueOrderHint": "Each runs as its own turn, top to bottom, after this one ends.",
     "runFailedQueued": "Run failed · {count} queued",
     "sectionQueue": "Queued",
     "sectionSubagents": "Sub-agents",
     "sectionSummary": "Summary",
     "sectionTools": "Tools",
     "steerNowConfirmAccept": "Interrupt and send",
-    "steerNowConfirmBody": "This stops the current turn, cancelling any tool call still running, and sends your queued messages right away. Work already finished is kept.",
+    "steerNowConfirmBody": "This stops the current turn, cancelling any tool call still running, and starts your queued messages right away, each as its own turn. Work already finished is kept.",
     "steerNowConfirmCancel": "Keep working",
     "steerNowConfirmTitle": "Interrupt this turn?",
     "summarySubagents": "{count, plural, one {# sub-agent} other {# sub-agents}}",
@@ -2762,7 +2779,7 @@
     "metricTokens": "{value} tok",
     "queued": "{count} queued",
     "steerNow": "Interrupt & send",
-    "steerNowHint": "Stops the current turn, cancelling any running tool, and sends your queued messages now",
+    "steerNowHint": "Stops the current turn, cancelling any running tool, and starts your queued messages now, one turn each",
     "waitingApproval": "Waiting for approval",
     "working": "Working"
   },
@@ -3010,7 +3027,16 @@
     "queued": "Queued",
     "queuedHint": "Will be sent when the current turn finishes",
     "heldHint": "Held by the Squad — the next teammate to take a step picks it up",
-    "restoredOnStop": "{count, plural, =1 {Stopped. Your queued follow-up is back in the message box.} other {Stopped. Your # queued follow-ups are back in the message box.}}"
+    "restoredOnStop": "{count, plural, =1 {Stopped. Your queued follow-up is back in the message box.} other {Stopped. Your # queued follow-ups are back in the message box.}}",
+    "next": "Next turn",
+    "nextHint": "Sent as its own message, with its own reply, once the turns ahead of it finish",
+    "fallbackLabel": "Not steered · next turn",
+    "fallback": {
+      "runtime": "The running turn took no live input, so this runs as the next turn.",
+      "attachments": "The running turn takes live text only, so this message with files runs as the next turn.",
+      "notStarted": "The turn had not started yet, so this runs as the next turn.",
+      "fusion": "A Cascade or Panel run takes no steer, so this runs as the next turn."
+    }
   },
   "subagentPart": {
     "abort": "Stop sub-agent",

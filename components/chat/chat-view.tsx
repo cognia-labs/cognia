@@ -1075,6 +1075,9 @@ function ChatPaneContent({
           onOpenSettings={composerOpenSettings}
           onSend={handleSend}
           onStop={composerStop}
+          // The send menu's "Stop and send": the run panel's Interrupt & send,
+          // after the message has joined the queue (audit F05).
+          {...(steerNow ? { onStopAndSend: steerNow } : {})}
           status={status}
           // Platform delivery does not consume an AI stream slot. For local chat,
           // the concurrent-stream cap blocks the composer (this pane isn't

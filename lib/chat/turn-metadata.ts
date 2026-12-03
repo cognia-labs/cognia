@@ -14,6 +14,7 @@
 import type { MessageReplyTo, SendOptions } from "@cognia/agent-config-types"
 import type { DesktopElementPin } from "@/lib/chat/desktop-element-selection"
 import type { ContextRef } from "@/lib/chat/mentions/types"
+import type { FollowUpIntent } from "@/lib/chat/steer"
 import type { PromptPreambleSummary } from "@/lib/chat/prompt-preamble"
 import type { TurnRoute } from "@/lib/chat/turn-route/types"
 import type { TeamFileRunInput } from "@/types/team-files"
@@ -69,6 +70,14 @@ export interface ComposerTurnMetadata {
    * application's state (`lib/chat/desktop-element-pins.ts`).
    */
   desktopElements?: readonly DesktopElementPin[]
+  /**
+   * What the person picked for a message sent while a turn runs (audit F05):
+   * `steer` joins the running turn, `queue` waits as its own next turn. Set
+   * only by a submit made during a live turn; a send that finds the
+   * conversation idle starts its turn either way
+   * (`lib/chat/follow-up-intent.ts`).
+   */
+  followUpIntent?: FollowUpIntent
 }
 
 /** The send options a turn's metadata maps to, absent keys omitted. */
@@ -82,6 +91,7 @@ export type TurnMetadataSendOptions = Pick<
   | "continuationOf"
   | "teamFileInputs"
   | "desktopElements"
+  | "followUpIntent"
 > & {
   /** `route`, under the name the send path's call options use. */
   turnRoute?: TurnRoute
@@ -109,5 +119,6 @@ export function turnMetadataSendOptions(
     ...(turnMetadata?.desktopElements && turnMetadata.desktopElements.length > 0
       ? { desktopElements: turnMetadata.desktopElements }
       : {}),
+    ...(turnMetadata?.followUpIntent ? { followUpIntent: turnMetadata.followUpIntent } : {}),
   }
 }

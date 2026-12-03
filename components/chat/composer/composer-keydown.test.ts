@@ -78,6 +78,18 @@ it("sends on ⌘/Ctrl+Enter only when Enter inserts newlines", () => {
   expect(ctx.submit).toHaveBeenCalledTimes(1)
 })
 
+it("sends the other follow-up intent on ⌥/Alt+Enter", () => {
+  const ctx = context("also add tests")
+  handleComposerKeyDown(ctx, key("Enter"))
+  expect(ctx.submit).toHaveBeenLastCalledWith(undefined)
+  handleComposerKeyDown(ctx, key("Enter", { altKey: true }))
+  expect(ctx.submit).toHaveBeenLastCalledWith({ alternate: true })
+
+  const modifierSend = context("also add tests", { sendOnEnter: false })
+  handleComposerKeyDown(modifierSend, key("Enter", { metaKey: true, altKey: true }))
+  expect(modifierSend.submit).toHaveBeenLastCalledWith({ alternate: true })
+})
+
 it("claims no key while an IME is composing", () => {
   const ctx = context("ni", { isComposing: true })
   const enter = key("Enter")

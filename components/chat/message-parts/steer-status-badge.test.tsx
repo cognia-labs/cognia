@@ -79,6 +79,40 @@ describe("SteerStatusBadge", () => {
     expect(screen.getByTestId("steer-status-badge")).toHaveAttribute("data-state", "queued")
   })
 
+  it("labels a message queued on purpose as the next turn (audit F05)", () => {
+    const msg = {
+      ...steerMessage("e1", "queued"),
+      metadata: { steer: { entryId: "e1", state: "queued", intent: "queue" } },
+    } as unknown as UIMessage
+    seed({
+      status: "streaming",
+      steerQueue: [{ id: "e1", text: "use TypeScript", intent: "queue" }],
+      messages: [msg],
+    })
+    render(<SteerStatusBadge message={msg} sessionId={SID} />)
+    const label = screen.getByTestId("steer-status-label")
+    expect(label).toHaveTextContent("next")
+    expect(label).toHaveAttribute("title", "nextHint")
+  })
+
+  it("says a steer the running turn could not take now runs as the next turn", () => {
+    const msg = {
+      ...steerMessage("e1", "queued"),
+      metadata: {
+        steer: { entryId: "e1", state: "queued", intent: "steer", fallback: "attachments" },
+      },
+    } as unknown as UIMessage
+    seed({
+      status: "streaming",
+      steerQueue: [{ id: "e1", text: "use TypeScript", intent: "steer", fallback: "attachments" }],
+      messages: [msg],
+    })
+    render(<SteerStatusBadge message={msg} sessionId={SID} />)
+    const label = screen.getByTestId("steer-status-label")
+    expect(label).toHaveTextContent("fallbackLabel")
+    expect(label).toHaveAttribute("title", "fallback.attachments")
+  })
+
   it("shows a steer the Squad holds as queued, with nothing local to edit or drop (F06)", () => {
     const msg = {
       ...steerMessage("e1", "queued"),

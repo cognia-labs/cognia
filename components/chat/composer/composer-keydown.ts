@@ -37,7 +37,8 @@ export interface ComposerKeyDownContext {
   completionTrigger: ComposerTrigger | null
   markShellSubmitted: () => void
   dismissPopover: () => void
-  submit: () => Promise<boolean>
+  /** `alternate`: ⌥/Alt+Enter during a running turn sends the other follow-up intent. */
+  submit: (request?: { alternate?: boolean }) => Promise<boolean>
   acceptGhost: () => boolean
   predictionEligible: boolean
   prediction: UseFollowUpSuggestionsResult
@@ -360,11 +361,14 @@ export function handleComposerKeyDown(
   // Submit on Enter. Default: plain Enter sends, Shift+Enter is a newline.
   // When `sendOnEnter` is off: Enter inserts a newline and ⌘/Ctrl+Enter
   // sends instead (the non-submit cases fall through to the textarea).
+  // ⌥/Alt held as well sends the other follow-up intent while a turn runs
+  // (queue instead of steer, or the reverse); with nothing running it is the
+  // same send.
   if (e.key === "Enter") {
     const wantsSubmit = sendOnEnter ? !e.shiftKey : e.metaKey || e.ctrlKey
     if (wantsSubmit) {
       e.preventDefault()
-      void submit()
+      void submit(e.altKey ? { alternate: true } : undefined)
     }
   }
 }

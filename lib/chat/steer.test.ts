@@ -1,5 +1,6 @@
 import {
   STEER_PREFIX,
+  buildQueuedTurnPayload,
   buildSteerPayload,
   frameSteer,
   frameSteerQueue,
@@ -188,4 +189,28 @@ it("keeps extracted attachment text out of steering prose and retains it for rep
   expect(
     buildSteerPayload([{ text: steerTextOf(content, 1), blocks: steerBlocksOf(content, 1) }])
   ).toEqual([attachment, { type: "text", text: `${STEER_PREFIX}Please compare these` }])
+})
+
+describe("buildQueuedTurnPayload", () => {
+  const image = { type: "image", source: { type: "base64", media_type: "image/png", data: "x" } }
+
+  it("sends a queued message in the person's own words", () => {
+    expect(buildQueuedTurnPayload({ text: "  next task  ", intent: "queue" })).toBe("next task")
+  })
+
+  it("keeps a queued message's files ahead of its text", () => {
+    expect(
+      buildQueuedTurnPayload({ text: "look", blocks: [image as never], intent: "queue" })
+    ).toEqual([image, { type: "text", text: "look" }])
+    expect(
+      buildQueuedTurnPayload({ text: " ", blocks: [image as never], intent: "queue" })
+    ).toEqual([image])
+  })
+
+  it("keeps the steer framing for a steer that could not join its turn", () => {
+    expect(buildQueuedTurnPayload({ text: "use v2", intent: "steer" })).toBe(
+      `${STEER_PREFIX}use v2`
+    )
+    expect(buildQueuedTurnPayload({ text: "use v2" })).toBe(`${STEER_PREFIX}use v2`)
+  })
 })
