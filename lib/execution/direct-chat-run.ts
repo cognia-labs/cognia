@@ -23,6 +23,7 @@ import {
 import { finishSharedSessionRun } from "@/lib/collab/shared-run-coordinator"
 import { recordedRunMetadata, LOCAL_PERSON_RUN, type LocalPersonRun } from "./acting-authority"
 import { isTerminalRunStatus } from "@/types/execution/run"
+import { loadPort } from "@/lib/modules/ports"
 
 export interface StartDirectChatExecutionRunInput {
   sessionId: string
@@ -255,15 +256,14 @@ export async function closeParkedAgentTurnRun(
     await import("@/lib/ai/agent/recovery/reconcile-crashed-runs")
   const anchor = await readAgentRunRecoveryAnchor(runId)
   if (anchor) {
-    // W08: only block closing if the referenced inbound recovery job still
-    // exists in `recovery_required`; if 30-day retention or dismissal removed
-    // it, allow the person's Stop to close the orphaned run cleanly.
-    const inboundJob = anchor.inboundJobId
-      ? await getDb()
-          .connectorInboundJobs.get(anchor.inboundJobId)
-          .catch(() => undefined)
-      : undefined
-    if (!anchor.inboundJobId || inboundJob?.status === "recovery_required") return false
+    // W08: an anchored run stays open only while recovery could still resume
+    // it, which is the test recovery itself applies: its inbound job exists
+    // and is `recovery_required`. When 30-day retention or a dismissal removed
+    // the job, or no IM runtime provides inbound jobs, the person's Stop
+    // closes the orphaned run cleanly.
+    const inboundJobs = await loadPort("inbound-jobs")
+    const job = await inboundJobs?.findJobForRun(runId).catch(() => undefined)
+    if (job?.id === anchor.inboundJobId && job.status === "recovery_required") return false
   }
   await new AgentRunEventProducer(runId).finish("cancelled", ts, summary)
   return true

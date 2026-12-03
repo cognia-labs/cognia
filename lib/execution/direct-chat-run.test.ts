@@ -23,10 +23,26 @@ import {
   startDirectChatExecutionRun,
 } from "./direct-chat-run"
 
-const anchored = new Set<string>()
+const anchored = new Map<string, { inboundJobId: string }>()
 jest.mock("@/lib/ai/agent/recovery/reconcile-crashed-runs", () => ({
-  hasAgentRunRecoveryAnchor: async (runId: string) => anchored.has(runId),
+  readAgentRunRecoveryAnchor: async (runId: string) => anchored.get(runId),
 }))
+
+// The connectors' inbound jobs, as the `inbound-jobs` port reports them.
+const inboundJobs = new Map<string, { id: string; status: string; executionRunId: string }>()
+jest.mock("@/lib/modules/ports", () => {
+  const actual = jest.requireActual<typeof import("@/lib/modules/ports")>("@/lib/modules/ports")
+  return {
+    ...actual,
+    loadPort: async (id: string) =>
+      id === "inbound-jobs"
+        ? {
+            findJobForRun: async (runId: string) =>
+              [...inboundJobs.values()].find((job) => job.executionRunId === runId),
+          }
+        : actual.loadPort(id as never),
+  }
+})
 
 const settlePlanChatHandoffAfterTurn = jest.fn(async (..._args: unknown[]) => undefined)
 jest.mock("@/lib/agent/plan/chat-handoff", () => ({
@@ -196,13 +212,32 @@ describe("direct chat execution run", () => {
     await expect(closeParkedAgentTurnRun("run:parked", "Stopped", 9_001)).resolves.toBe(false)
 
     // A connector's run carries an anchor its inbound job resumes through:
-    // its owner decides, not this.
+    // while that job can still resume it, its owner decides, not this.
     await createRun("run:anchored")
     await park("run:anchored")
-    anchored.add("run:anchored")
+    anchored.set("run:anchored", { inboundJobId: "job:anchored" })
+    inboundJobs.set("job:anchored", {
+      id: "job:anchored",
+      status: "recovery_required",
+      executionRunId: "run:anchored",
+    })
     await expect(closeParkedAgentTurnRun("run:anchored", "Stopped")).resolves.toBe(false)
     await expect(getDb().executionRuns.get("run:anchored")).resolves.toMatchObject({
       status: "recovery_required",
+    })
+    // W08: once the job was dismissed or removed by retention, Stop closes it.
+    inboundJobs.set("job:anchored", {
+      id: "job:anchored",
+      status: "dismissed",
+      executionRunId: "run:anchored",
+    })
+    await expect(closeParkedAgentTurnRun("run:anchored", "Stopped")).resolves.toBe(true)
+    await createRun("run:orphaned")
+    await park("run:orphaned")
+    anchored.set("run:orphaned", { inboundJobId: "job:retained-away" })
+    await expect(closeParkedAgentTurnRun("run:orphaned", "Stopped")).resolves.toBe(true)
+    await expect(getDb().executionRuns.get("run:orphaned")).resolves.toMatchObject({
+      status: "cancelled",
     })
 
     // A run that is not parked is not this function's to end.
