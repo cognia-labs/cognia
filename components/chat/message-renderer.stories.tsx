@@ -103,12 +103,12 @@ export const WithReasoning: Story = {
 /** Assistant turn that invoked a tool. */
 export const WithToolCall: Story = {
   args: {
-    message: assistant("This is what app/page.tsx contains:", [
+    message: assistant("This is what app/(app)/page.tsx contains:", [
       {
         type: "tool-Read",
         toolCallId: "c1",
         state: "output-available",
-        input: { file_path: "app/page.tsx" },
+        input: { file_path: "app/(app)/page.tsx" },
         output: "export default function Home() { return null }",
       },
     ]),

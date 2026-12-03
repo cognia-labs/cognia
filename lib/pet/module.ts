@@ -15,8 +15,8 @@ export default defineHostModule({
   // other `lib/db/pet*` accessors stay in the data layer, which the tray and
   // the glance read the profile through.
   owns: [
-    "app/pet-overlay/",
-    "app/pet-popup/",
+    "app/(app)/pet-overlay/",
+    "app/(app)/pet-popup/",
     "components/settings/pet/",
     "lib/db/pet-conversation.ts",
     // Single-user data files: only the pet reads them (ADR-0250 M2).

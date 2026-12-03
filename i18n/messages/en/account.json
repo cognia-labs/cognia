@@ -93,8 +93,6 @@
     "deviceWorkspaceHint": "This workspace is protected by this device’s credential store. No password is needed.",
     "rememberOnDeviceLabel": "Remember password",
     "rememberOnDeviceHelp": "Saved in this device’s secure storage, so it opens without asking next time. Your password keeps working.",
-    "shareGuestHint": "This is a shared link. Anyone who has it can read it without an account; unlock to add it to your library.",
-    "shareGuestAction": "Read without unlocking",
     "registryFailureTitle": "Your accounts could not be loaded",
     "registryTimeoutDescription": "Reading your local accounts took too long. Close other Cognia tabs or windows, then try again. Your local data has not been deleted.",
     "registryUnavailableDescription": "Your local accounts could not be read. Check that this browser allows local storage, then try again.",

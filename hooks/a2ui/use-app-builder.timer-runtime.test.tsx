@@ -32,7 +32,7 @@ function GeneratedMiniApp({ instruction }: { instruction: string }) {
     <button
       type="button"
       onClick={async () => {
-        // Same sequence as the /a2ui hub's "AI Generate" (app/a2ui/page.tsx).
+        // Same sequence as the /a2ui hub's "AI Generate" (app/(app)/a2ui/page.tsx).
         const result = await generateA2UIApp({ instruction, mode: "create" })
         setSurfaceId(builder.createCustomApp(result.title, result.components, result.dataModel))
       }}

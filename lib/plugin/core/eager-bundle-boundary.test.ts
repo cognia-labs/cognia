@@ -2,7 +2,7 @@
  * Static bundle reachability gate for eager application shells.
  *
  * Ensures top-level app shells (`app/layout.tsx`, `app-runtime.tsx`,
- * `desktop-app-shell.tsx`, `app/page.tsx`, `chat-view.tsx`) never re-introduce
+ * `desktop-app-shell.tsx`, `app/(app)/page.tsx`, `chat-view.tsx`) never re-introduce
  * a static non-type import chain to the heavy plugin runtime
  * (`lib/plugin/core/manager.ts`) or the ~935 KB generated built-in manifest
  * blob (`lib/plugin/core/browser-builtin-assets.generated.json`).
@@ -23,7 +23,7 @@ const EAGER_SHELL_ENTRIES = [
   "app/layout.tsx",
   "components/runtime/app-runtime.tsx",
   "components/desktop/desktop-app-shell.tsx",
-  "app/page.tsx",
+  "app/(app)/page.tsx",
   "components/chat/chat-view.tsx",
 ] as const
 

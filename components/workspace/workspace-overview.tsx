@@ -16,7 +16,7 @@
  * "double entry point" defect this repo keeps re-learning. Two doors into one
  * editor is fine.
 
- * The open tab is a PROP, driven by `?tab=` in `app/workspace/page.tsx`. It was
+ * The open tab is a PROP, driven by `?tab=` in `app/(app)/workspace/page.tsx`. It was
  * `defaultValue="overview"`, which `FeaturePageShell` quietly undoes: it renders
  * its children through two different trees and remounts the subtree when the
  * breakpoint resolves, so an uncontrolled tab snapped back on the first resize.
@@ -126,7 +126,7 @@ const TAB_ENTER =
  * inside this page. That put a `FeaturePageHeader` inside a `FeaturePageShell`,
  * and it bound a one-repository panel to a page whose entire thesis is the
  * workspace as the unit of work (ADR-0144), which can own several roots. It is
- * a link now. `app/workspace/page.tsx` redirects the old deep link.
+ * a link now. `app/(app)/workspace/page.tsx` redirects the old deep link.
  */
 export const WORKSPACE_TABS = ["overview", "environments", "capabilities", "usage"] as const
 export type WorkspaceTab = (typeof WORKSPACE_TABS)[number]

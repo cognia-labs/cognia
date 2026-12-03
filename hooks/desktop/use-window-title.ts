@@ -13,7 +13,7 @@ const log = loggers.ui
  * Build the OS/document window title: `"<subject> · <appName>"` — the
  * conversation or the page in front — or just the app name when there is
  * nothing to name. Doc-first to match the
- * existing share-view convention (`app/share/view/page.tsx`).
+ * existing share-view convention (`app/(public)/share/view/page.tsx`).
  */
 export function computeWindowTitle(doc: string | null | undefined, appName: string): string {
   const trimmed = doc?.trim()

@@ -178,7 +178,7 @@ server-rendered route children. This avoids serializing the same large chunk
 reference list for every root provider while preserving SSR.
 
 Run `pnpm scripts:test:mobile` for workflow and artifact checks, and the
-`app/_platform/`, `app/scheduler/route-body.mobile.test.tsx`, and
+`app/_platform/`, `app/(app)/scheduler/route-body.mobile.test.tsx`, and
 `components/runtime/app-runtime.test.tsx` Jest tests for route/provider behavior.
 After adding a mobile seam, verify the emitted compiler trace as well as unit
 tests: lazy imports alone still cause Webpack to compile desktop chunks.

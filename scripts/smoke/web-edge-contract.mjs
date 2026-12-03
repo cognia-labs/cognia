@@ -28,7 +28,7 @@
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 
-/** A route every Web export ships (`app/settings/page.tsx`). */
+/** A route every Web export ships (`app/(app)/settings/page.tsx`). */
 export const DEFAULT_ROUTE = "/settings"
 
 const MISSING_TOKEN = "__cognia-edge-contract-missing"

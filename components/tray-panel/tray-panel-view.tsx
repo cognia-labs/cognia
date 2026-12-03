@@ -2,7 +2,7 @@
 
 /**
  * Root view of the tray quick panel (ADR-0225): a mini control center rendered
- * by `app/tray-panel/page.tsx` inside the frameless, always-on-top
+ * by `app/(app)/tray-panel/page.tsx` inside the frameless, always-on-top
  * `"tray-panel"` Tauri window Rust opens when the user clicks the tray icon.
  *
  * Layout, top to bottom: a header (workspace scope, overall status, refresh,

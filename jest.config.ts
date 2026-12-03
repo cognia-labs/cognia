@@ -785,7 +785,7 @@ const globalConfig: Config = {
   //   - ./hooks/** — realistic floor; the big IPC orchestrator hooks are
   //     exercised via component-level integration tests.
   //   - ./components/logging/** — floor set by the two largest files whose
-  //     inline handlers are covered by app/logs integration.
+  //     inline handlers are covered by app/(app)/logs integration.
   //   - global — app/* + components/* remainder; raise after the components/
   //     per-file coverage push.
   coverageThreshold: JSON.parse(

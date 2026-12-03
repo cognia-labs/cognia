@@ -8,7 +8,7 @@ import { useChatStore, type FileReference } from "@/stores/chat"
 // Reads `referencedPaths` from the chat store; click the X to remove one.
 const ref = (over: Partial<FileReference>): FileReference => ({
   absolute: "/repo/app/page.tsx",
-  relative: "app/page.tsx",
+  relative: "app/(app)/page.tsx",
   isDir: false,
   ...over,
 })
@@ -23,7 +23,7 @@ const meta = {
   component: ReferenceChips,
   parameters: { layout: "padded" },
   beforeEach: seedRefs([
-    ref({ absolute: "/repo/app/page.tsx", relative: "app/page.tsx", isDir: false }),
+    ref({ absolute: "/repo/app/page.tsx", relative: "app/(app)/page.tsx", isDir: false }),
     ref({ absolute: "/repo/lib", relative: "lib", isDir: true }),
   ]),
 } satisfies Meta<typeof ReferenceChips>

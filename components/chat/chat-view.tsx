@@ -895,7 +895,7 @@ function ChatPaneContent({
   // toggle: the rich hero's two-column illustration has nowhere to go at phone
   // width, so offering the switch there would be a control that does nothing.
   // Layout question, not a runtime one: a 375px browser window renders the same
-  // `AppShellMobile` this branch is written for (`app/page.tsx` picks the shell
+  // `AppShellMobile` this branch is written for (`app/(app)/page.tsx` picks the shell
   // off `useCompactLayout`), and asking `usePlatform()` handed it the rich hero
   // whose two-column artwork this very comment says has nowhere to go at phone
   // width. See `hooks/ui/use-compact-layout.ts` for the two questions.

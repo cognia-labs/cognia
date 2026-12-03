@@ -52,7 +52,7 @@ export function revealSessionPanel(
  * `CanvasShell`, which `desktop-chat-workspace.tsx` mounts when the shell's
  * selected guild is `{ kind: "canvas" }` — the app is a static export with no
  * dynamic segments at all, so the `/canvas/<id>` this used to link to never
- * existed and always 404'd. `app/canvas/join/page.tsx` already reveals a shared
+ * existed and always 404'd. `app/(app)/canvas/join/page.tsx` already reveals a shared
  * document exactly this way (store write + guild switch); this is that path,
  * named, so chat cards and the agent's `canvas_open` tool share one seam.
  *

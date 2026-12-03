@@ -27,7 +27,7 @@ export const Default: Story = {}
 export const StaggeredList: Story = {
   render: () => (
     <div className="flex flex-col gap-2">
-      {["Read app/page.tsx", "Grep for usePlatform", "Edit lib/utils.ts"].map((label, i) => (
+      {["Read app/(app)/page.tsx", "Grep for usePlatform", "Edit lib/utils.ts"].map((label, i) => (
         <MotionReveal key={label} index={i}>
           <Card>{label}</Card>
         </MotionReveal>

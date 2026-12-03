@@ -7,7 +7,7 @@
  * + page title, applies the iOS / Android safe-area top padding, wraps
  * the body in `Suspense` with a skeleton fallback, and constrains the
  * scroll container to the viewport. Identical structure to the original
- * `app/me/appearance/page.tsx` — extracted here so the 14 new sub-pages
+ * `app/(app)/me/appearance/page.tsx` — extracted here so the 14 new sub-pages
  * stay in lock-step.
  */
 

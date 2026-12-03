@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Root view of the Capacity Dock, rendered by `app/usage-dock/page.tsx` inside
+ * Root view of the Capacity Dock, rendered by `app/(app)/usage-dock/page.tsx` inside
  * the frameless, always-on-top `usage-dock` Tauri window (ADR-0165 Phase 2).
  *
  * The window owns no Dexie and no app stores. It renders a projection the main

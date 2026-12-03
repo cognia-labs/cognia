@@ -24,14 +24,24 @@
  * This file imports nothing that reads settings or the app database: the
  * public route's closure gate holds it to that, and the app copy passes its
  * settings-backed reads in through `source`.
+ *
+ * The public route renders with the `share` namespace alone
+ * (`i18n/route-messages.ts`), so a link that turns out to be gone, broken or
+ * locked costs no full message catalog. The payload renderers read many more
+ * namespaces: there the payload mounts inside a full-catalog gate, whose
+ * download starts with the envelope's. The app copy already has every
+ * namespace.
  */
 
 import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react"
 import Link from "next/link"
-import { useTranslations } from "next-intl"
+import { useLocale, useTranslations } from "next-intl"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { FullMessagesGate } from "@/components/providers/full-messages-gate"
+import { preloadMessages } from "@/i18n/messages"
+import type { Locale } from "@/i18n/config"
 import { defaultShareBaseUrl } from "@/lib/share/default-endpoint"
 import {
   decryptEnvelope,
@@ -75,6 +85,7 @@ const ERROR_KEY: Record<ShareLoadErrorReason, string> = {
 
 export function ShareView({ source }: { source: ShareViewSource }) {
   const t = useTranslations("share.view")
+  const locale = useLocale() as Locale
   const appServesOrigin = useAppServesThisOrigin()
   // The public page on the public share deployment: there `/` redirects back
   // to the viewer, and there is no app to open.
@@ -117,6 +128,13 @@ export function ShareView({ source }: { source: ShareViewSource }) {
       active = false
     }
   }, [source])
+
+  // The public route's payload mounts under the full catalog: download it
+  // while the envelope is in flight, too. The bundler keeps one request per
+  // chunk, so the gate's own load later resolves from it.
+  useEffect(() => {
+    if (source.mode === "public") preloadMessages(locale)
+  }, [source.mode, locale])
 
   useEffect(() => {
     let active = true
@@ -175,7 +193,12 @@ export function ShareView({ source }: { source: ShareViewSource }) {
           state.status === "ready" ? "items-start" : "items-center"
         )}
       >
-        <Body state={state} onState={setState} canImport={canImport} />
+        <Body
+          state={state}
+          onState={setState}
+          canImport={canImport}
+          fullCatalog={source.mode === "public"}
+        />
       </main>
       <footer className="relative flex flex-col items-center gap-1 border-t border-border px-4 py-3 text-center text-xs text-muted-foreground">
         <span>{t("footer")}</span>
@@ -257,10 +280,13 @@ function Body({
   state,
   onState,
   canImport,
+  fullCatalog,
 }: {
   state: ShareLoadState
   onState: (s: ShareLoadState) => void
   canImport: boolean
+  /** Mount the payload under every namespace (the public route's catalog is scoped). */
+  fullCatalog: boolean
 }) {
   const t = useTranslations("share.view")
   const loading = <p className="text-sm text-muted-foreground">{t("loading")}</p>
@@ -318,8 +344,8 @@ function Body({
           }}
         />
       )
-    case "ready":
-      return (
+    case "ready": {
+      const payload = (
         <Suspense fallback={loading}>
           <PayloadView
             payload={state.payload}
@@ -329,6 +355,14 @@ function Body({
           />
         </Suspense>
       )
+      return fullCatalog ? (
+        <FullMessagesGate fullCatalog fallback={loading}>
+          {payload}
+        </FullMessagesGate>
+      ) : (
+        payload
+      )
+    }
   }
 }
 

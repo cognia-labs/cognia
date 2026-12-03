@@ -11,7 +11,7 @@
  * sheet. Each is a queued job for the host, never a local write.
  *
  * Deep links arrive with the same parameters the desktop board reads
- * (`app/issues/page.tsx`): `?project=`, `?cycle=` and `?assignee=` narrow the
+ * (`app/(app)/issues/page.tsx`): `?project=`, `?cycle=` and `?assignee=` narrow the
  * list, shown as removable chips, and `?id=` opens the issue. The phone holds
  * only the local issue tables, so a link to a GitHub, shared or agent row
  * (`?source=`) says this device cannot open it instead of opening nothing.

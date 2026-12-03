@@ -13,7 +13,7 @@ export default defineHostModule({
   // The published-app portal route and the app, conversation and stats data
   // files only workflow reads.
   owns: [
-    "app/portal/",
+    "app/(app)/portal/",
     "lib/db/workflow-apps.ts",
     "lib/db/workflow-conversations.ts",
     "lib/db/workflow-stats.ts",

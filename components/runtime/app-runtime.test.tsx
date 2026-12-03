@@ -78,16 +78,9 @@ jest.mock("@/components/providers/recovery-boot-gate", () => ({
     mockRecovery ? <span data-testid="recovery" /> : <>{children}</>,
 }))
 jest.mock("@/components/account/account-gate", () => ({
-  AccountGate: ({
-    children,
-    guestView,
-  }: {
-    children: React.ReactNode
-    guestView: React.ReactNode
-  }) => {
+  AccountGate: ({ children }: { children: React.ReactNode }) => {
     if (mockAccount === "fresh") return <span data-testid="account-create" />
     if (mockAccount === "locked") return <span data-testid="account-locked" />
-    if (mockAccount === "guest") return <>{guestView}</>
     return <>{children}</>
   },
 }))
@@ -166,7 +159,7 @@ describe("AppRuntime boot boundaries", () => {
   })
 
   it("lets lightweight routes render without account gating or app initializers", () => {
-    mockPathname = "/status"
+    mockPathname = "/tray-panel"
     mockAccount = "locked"
     const markup = renderRuntime()
     expect(markup).toContain("<main>page content</main>")
@@ -194,53 +187,25 @@ describe("AppRuntime boot boundaries", () => {
     expect(renderRuntime()).toContain("workspace startup animation")
   })
 
-  it.each(["open", "locked"])(
-    "renders the web callback outside account and recovery gates with account state %s",
-    (account) => {
-      mockPathname = "/logto/callback"
-      mockAccount = account
-      mockRecovery = true
-      const markup = renderRuntime()
-      expect(markup).toContain("<main>page content</main>")
-      expect(markup).not.toContain('data-testid="account-locked"')
-      expect(markup).not.toContain('data-testid="recovery"')
-      expect(markup).not.toContain('data-testid="plugin-runtime"')
-      expectNoPluginHosts(markup)
-    }
-  )
-
-  it.each(["/plugin-auth/callback", "/plugin-auth/callback/", "/plugin-auth/callback.html"])(
-    "renders plugin OAuth return %s in a fresh browser without account setup or runtime boot",
+  // The share viewer, `/status` and the OAuth returns are public documents in
+  // the `app/(public)` route group, which never mounts this runtime. Here they
+  // are ordinary routes behind the gates, like any address the app serves.
+  it.each(["/status", "/logto/callback", "/plugin-auth/callback", "/share/view"])(
+    "keeps no public-document branch for %s",
     (pathname) => {
       mockPathname = pathname
-      mockAccount = "fresh"
-      mockRecovery = true
+      mockAccount = "locked"
       const markup = renderRuntime()
-      expect(markup).toContain("<main>page content</main>")
-      expect(markup).not.toContain('data-testid="account-create"')
-      expect(markup).not.toContain('data-testid="account-store-initializer"')
-      expect(markup).not.toContain('data-testid="window-liveness"')
-      expect(markup).not.toContain('data-testid="recovery"')
-      expect(markup).not.toContain('data-testid="plugin-runtime"')
-      expectNoPluginHosts(markup)
+      expect(markup).toContain('data-testid="account-locked"')
+      expect(markup).not.toContain("page content")
     }
   )
-
-  it("renders the anonymous shared page without the authenticated runtime", () => {
-    mockAccount = "guest"
-    const markup = renderRuntime()
-    expect(markup).toContain('data-testid="share-guest-shell"')
-    expect(markup).toContain("<main>page content</main>")
-    expect(markup).not.toContain('data-testid="platform-shell"')
-    expect(markup).not.toContain('data-testid="plugin-runtime"')
-    expectNoPluginHosts(markup)
-  })
 
   it("keeps app content and mobile splash inside the unlocked runtime", () => {
     const markup = renderRuntime()
     expect(markup).toContain("<main>page content</main>")
-    // The full runtime draws the route the layout wrapped in the platform shell,
-    // once: the bare route is only for the lightweight and guest branches.
+    // The full runtime draws the route the frame wrapped in the platform shell,
+    // once: the bare route is only for the lightweight branch.
     expect(markup.split('data-testid="platform-shell"')).toHaveLength(2)
     expect(markup.split("<main>page content</main>")).toHaveLength(2)
     expect(markup).toContain('data-testid="plugin-runtime"')

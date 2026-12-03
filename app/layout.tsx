@@ -16,9 +16,6 @@ import { createStartupRecoveryScript } from "@/lib/boot/startup-recovery"
 import { BUILD_IDENTITY, BUILD_IDENTITY_META } from "@/lib/app-version"
 import enLoading from "@/i18n/messages/en/loading.json"
 import zhLoading from "@/i18n/messages/zh-CN/loading.json"
-import { AppRuntime } from "@/components/runtime/app-runtime"
-import { SurfaceAvailabilityBoundary } from "@/components/runtime/surface-availability-boundary"
-import { PlatformShell } from "@/components/shell/platform-shell"
 import { WebVitalsReporter } from "@/components/providers/initializers/web-vitals-reporter"
 import "./globals.css"
 
@@ -107,17 +104,13 @@ export default async function RootLayout({
       </head>
       <body className="antialiased">
         <WebVitalsReporter />
-        {/* The full runtime draws the route inside the platform chrome; its
-            lightweight and guest branches draw the bare route. */}
-        <AppRuntime
-          shell={
-            <PlatformShell>
-              <SurfaceAvailabilityBoundary>{children}</SurfaceAvailabilityBoundary>
-            </PlatformShell>
-          }
-        >
-          {children}
-        </AppRuntime>
+        {/* The route's group layout brings the rest: `app/(app)` the
+            application runtime inside the platform chrome, `app/(public)` the
+            frame a public document needs and nothing more
+            (docs/plans/2026-12-03-frontend-route-entry-split.md). Nothing here
+            may import the runtime: the public entry closure gate holds this
+            file to it. */}
+        {children}
       </body>
     </html>
   )

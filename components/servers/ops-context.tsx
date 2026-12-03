@@ -3,7 +3,7 @@
 /**
  * Shared Ops Controller session for every `/servers` route (ADR-0059).
  *
- * Mounted once in `app/servers/layout.tsx` so the fleet list and the detail
+ * Mounted once in `app/(app)/servers/layout.tsx` so the fleet list and the detail
  * route share one client, one event subscription, and — critically — one
  * operation history. The controller exposes no "list operations" endpoint:
  * an operation is only ever learned from the response that queued it or from

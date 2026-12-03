@@ -16,7 +16,7 @@ description: 通过自部署的 Cloudflare worker（R2 + KV）把对话导出、
 > **匿名访客（2026-09-25）**：阅读分享不需要本地账户。没有已解锁账户时，各道门禁以访客外壳渲染
 > `/share/view`，而不是首次运行表单。见[增补](#匿名访客2026-09-25)。
 >
-> **查看与导入拆分（2026-12-03）**：`/share/view` 在任何外壳中都是公开阅读页，从不提供导入；在应用自身提供该源时，它链接到应用内的 `/share/import`，由后者导入。见[补充说明](#查看与导入拆分2026-12-03)。
+> **查看与导入拆分（2026-12-03）**：`/share/view` 在任何外壳中都是公开阅读页，从不提供导入；在应用自身提供该源时，它链接到应用内的 `/share/import`，由后者导入。`/share/view` 现在位于 `app/(public)` 路由组，从不加载应用运行时，因此匿名访客补充说明中账户门禁的访客分支已退役。见[补充说明](#查看与导入拆分2026-12-03)。
 
 ## 背景
 
@@ -133,6 +133,7 @@ Worker 把分享 API 绑死在 Cloudflare R2 + KV 上。已经在跑信令服务
 
 - **`/share/view` 在任何外壳中都是公开阅读页。** 它以公开来源渲染 `ShareView`（`components/share/share-view.tsx`）：读取构建时端点（`lib/share/default-endpoint.ts`，既不读设置行也不读钥匙串），不论谁打开都不提供导入。负载渲染器延迟加载，与 envelope 读取并行，因此不可用、口令和确认这几种状态从不下载它们。
 - **在应用自身提供该源时**（自托管部署、开发服务器、原生外壳），页眉显示「在 Cognia 中打开」，链接到 `/share/import`，原样保留链接的查询参数和片段。在公网分享部署上没有可打开的应用，品牌链接和「创建你自己的」照旧指向产品官网。
-- **`/share/import` 是应用内副本**（`app/share/import/page.tsx`）：从已打开账户的设置读取端点，并在 `resolveShareViewerRunsInApp()` 判定读者有资料库时提供导入。云登录门禁和引导门禁放行它，理由与放行查看页相同：它们的重定向会丢掉 `#k=`。账户门禁则就地解锁或创建账户，链接仍留在地址栏中。
-- 访客外壳里「我是不是访客」的上下文已删除：页面不再询问。把 `/share/view` 整个移出应用运行时（`app/(public)` 路由组）是方案的 WP3，届时也会移除账户门禁的 `guestView`。
+- **`/share/import` 是应用内副本**（`app/(app)/share/import/page.tsx`）：从已打开账户的设置读取端点，并在 `resolveShareViewerRunsInApp()` 判定读者有资料库时提供导入。云登录门禁和引导门禁放行它，理由与放行查看页相同：它们的重定向会丢掉 `#k=`。账户门禁则就地解锁或创建账户，链接仍留在地址栏中。
+- **`/share/view` 是公开文档**（方案 WP3）。它位于 `app/(public)` 路由组（`app/(public)/share/view/page.tsx`），该组的布局只挂载主题、启动语言的文案、tooltip 和 toast（`app/(public)/public-frame.tsx`）；应用运行时、账户门禁、云登录门禁和引导门禁在任何外壳中都不会在那里挂载。匿名访客补充说明为旧的共用路由搭建的部分随之退役：账户门禁的 `guestView` 与「不解锁，直接阅读」、`ShareGuestShell`，以及 `isShareViewerRoute` 和两道门禁为它开的豁免。云登录门禁和引导门禁只豁免 `/share/import`。`scripts/gates/check-public-entry-closure.mjs`（`pnpm audit:public-entry`）在公开路由经静态导入触及运行时、平台外壳、应用初始化器、设置存储或应用数据库时失败。
+- **公开页只加载 `share` 文案**（`i18n/route-messages.ts` 中的 `publicShare`）：已失效、损坏或加锁的链接不会下载完整字典。负载就绪后挂在一个全量字典的 `FullMessagesGate` 之下，因为渲染器要读聊天、A2UI、工作流和模板的命名空间；这份字典与 envelope 并行下载。
 - 测试：`components/share/share-view.test.tsx` 固定了两种来源和「在 Cognia 中打开」的规则；`tests/e2e/share/public-share-view.spec.ts` 从公开页跟随链接到导入副本，密钥随之保留，且每份副本各读取一次 envelope。

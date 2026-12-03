@@ -34,7 +34,7 @@ function stripComments(src: string): string {
   // Line comments FIRST. A line comment can contain `/*` (a route pattern like
   // a glob, say), and stripping blocks first would read that as an opening
   // delimiter and swallow everything up to the next `*/` in the file. That is
-  // not hypothetical: it silently un-marked `app/me/page.tsx`, whose comment
+  // not hypothetical: it silently un-marked `app/(app)/me/page.tsx`, whose comment
   // mentions a glob, the first time this ran.
   return src.replace(/(^|[^:])\/\/[^\n]*/g, "$1").replace(/\/\*[\s\S]*?\*\//g, "")
 }
@@ -84,14 +84,30 @@ export function reachesSource(
   return false
 }
 
-/** Every top-level route page, as repo-relative paths, sorted. */
-export function appRoutePages(): string[] {
-  return globSync("app/*/page.tsx", { cwd: REPO_ROOT }).sort()
+const isRouteGroup = (part: string) => part.startsWith("(") && part.endsWith(")")
+
+/** The path segments of a page under `app/`, route groups left out. */
+function urlSegments(page: string): string[] {
+  return page
+    .split("/")
+    .slice(1, -1)
+    .filter((part) => !isRouteGroup(part))
 }
 
-/** The route segment a page belongs to (`app/devices/page.tsx` -> `devices`). */
+/**
+ * Every top-level route page (one URL segment deep), as repo-relative paths,
+ * sorted. Route groups (`app/(app)`, `app/(public)`) scope layouts and are not
+ * part of the URL, so `app/(app)/devices/page.tsx` is the `/devices` route.
+ */
+export function appRoutePages(): string[] {
+  return globSync(["app/*/page.tsx", "app/(*)/*/page.tsx"], { cwd: REPO_ROOT })
+    .filter((page) => urlSegments(page).length === 1)
+    .sort()
+}
+
+/** The route segment a page belongs to (`app/(app)/devices/page.tsx` -> `devices`). */
 export function routeSegment(page: string): string {
-  return page.split("/")[1]!
+  return urlSegments(page)[0]!
 }
 
 /**

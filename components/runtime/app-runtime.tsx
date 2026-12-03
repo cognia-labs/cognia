@@ -7,7 +7,6 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import { LocaleGate, FullLocaleGate } from "@/components/providers/locale-gate"
 import { FullMessagesGate } from "@/components/providers/full-messages-gate"
 import { LightweightLocaleGate } from "@/components/providers/lightweight-locale-gate"
-import { PublicDocumentLocaleGate } from "@/components/providers/public-document-locale-gate"
 import { SettingsHydrator } from "@/components/providers/settings-hydrator"
 import { SettingsSyncProvider } from "@/components/providers/settings-sync-provider"
 import { TauriProvider } from "@/components/providers/tauri-provider"
@@ -16,7 +15,6 @@ import { RecoveryBootGate } from "@/components/providers/recovery-boot-gate"
 import { OnboardingGate } from "@/components/providers/onboarding-gate"
 import { AccountAutoLock } from "@/components/account/account-auto-lock"
 import { AccountGate } from "@/components/account/account-gate"
-import { ShareGuestShell } from "@/components/share/share-guest-shell"
 import { CloudSignInGate } from "@/components/account/cloud-sign-in-gate"
 import { AccountStoreInitializer } from "@/components/providers/initializers/account-store-initializer"
 import { SubscriptionInitializer } from "@/components/providers/initializers/subscription-initializer"
@@ -130,12 +128,13 @@ installVectorRuntimeAdapters()
  * Compose the existing client runtime inside one RSC boundary. Passing the route
  * as children preserves server rendering without serializing a client-module
  * reference for every provider/initializer into every exported route payload.
- * Account, recovery, guest and lightweight-route gates keep their original order.
+ * Account, recovery and lightweight-route gates keep their original order.
  *
- * `shell` is the route inside the platform chrome, built by the root layout:
+ * `shell` is the route inside the platform chrome, built by the application
+ * frame (`app/(app)/app-frame.tsx`):
  * the platform shell belongs to the shell layer, which this foundation runtime
- * may not import (ADR-0250 §14). The lightweight and guest branches render the
- * bare route (`children`); only the full runtime renders `shell`.
+ * may not import (ADR-0250 §14). The lightweight branch renders the bare route
+ * (`children`); only the full runtime renders `shell`.
  */
 export function AppRuntime({
   children,
@@ -152,27 +151,19 @@ export function AppRuntime({
       disableTransitionOnChange
       scriptProps={{ suppressHydrationWarning: true }}
     >
-      {/* Lightweight routes render only a mirrored locale, the settings
-          store, the outer theme, and tooltip providers. This keeps
-          transparent overlay windows paint-through and lets the public
-          /status document bypass account gating and the authenticated app
-          runtime. `SettingsHydrator` is the ONLY caller of
-          `useSettingsStore.load()`, and the pet overlay / popup routes read
+      {/* Lightweight routes (the secondary Tauri windows) render only a
+          mirrored locale, the settings store, the outer theme, and tooltip
+          providers. This keeps transparent overlay windows paint-through and
+          bypasses account gating, plugin boot, schedulers, companion bridges
+          and the desktop/mobile chrome. `SettingsHydrator` is the ONLY caller
+          of `useSettingsStore.load()`, and the pet overlay / popup routes read
           `settings` directly. Without it they render defaults forever and
           every `save()` runs against a store that never loaded. Route-keyed
           so static-export HTML and hydration agree. See
-          lightweight-route-shell.tsx.
-          Public documents (/status and the OAuth callbacks) read no settings
-          and so skip the store entirely: a visitor's browser gets no app
-          database, and a callback relays its code without waiting for one. */}
+          lightweight-route-shell.tsx. Public documents (the share viewer,
+          /status, the OAuth returns) are not here at all: they live in the
+          `app/(public)` route group, which never loads this runtime. */}
       <LightweightRouteShell
-        publicDocumentShell={
-          <PublicDocumentLocaleGate>
-            <FullMessagesGate fallback={null}>
-              <TooltipProvider>{children}</TooltipProvider>
-            </FullMessagesGate>
-          </PublicDocumentLocaleGate>
-        }
         lightweightShell={
           <LightweightLocaleGate>
             <SettingsHydrator />
@@ -211,20 +202,7 @@ export function AppRuntime({
               waiting on a first-open schema upgrade. The component is a
               production no-op unless NEXT_PUBLIC_E2E=1. */}
           <ExposeTestGlobals />
-          {/* `guestView` is what `/share/view` renders when no account is
-              open: the page alone in ShareGuestShell, no runtime, no
-              Dexie. It is how a fresh browser on the public share
-              deployment reads a link instead of meeting the first-run
-              form. Keyed on the settled account store, not the route
-              alone, so the owner's in-app copy keeps this whole tree
-              (ADR-0037, "The anonymous visitor"). */}
-          <AccountGate
-            guestView={
-              <FullLocaleGate>
-                <ShareGuestShell>{children}</ShareGuestShell>
-              </FullLocaleGate>
-            }
-          >
+          <AccountGate>
             <SettingsHydrator />
             <AccountAutoLock />
             <FullLocaleGate waitForSettings>

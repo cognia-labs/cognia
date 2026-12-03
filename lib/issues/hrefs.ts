@@ -1,7 +1,7 @@
 /**
  * Where an issue lives on screen.
  *
- * `/issues` reads `?id=` through `useSearchParams()` (see `app/issues/page.tsx`)
+ * `/issues` reads `?id=` through `useSearchParams()` (see `app/(app)/issues/page.tsx`)
  * and seeds the console's selection from it, so this is the one link that
  * lands on an issue with it selected. Query param, never a `[id]` route: the
  * app is a static export consumed by Tauri and Capacitor. Kept free of any

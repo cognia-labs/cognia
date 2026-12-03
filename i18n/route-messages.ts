@@ -15,7 +15,11 @@ import { startupMessages } from "./messages"
  * - `/logto/callback`, the web sign-in popup, reads `account.cloud.callback`,
  *   which the startup namespaces already carry;
  * - `/plugin-auth/callback`, the plugin OAuth return, reads
- *   `plugins.auth.callback`.
+ *   `plugins.auth.callback`;
+ * - `/share/view`, the public share viewer, reads `share` until a payload is
+ *   ready; the payload renderers read the chat, A2UI, workflow and template
+ *   namespaces, so `ShareView` frames them with the full catalog, which it
+ *   starts downloading while the envelope is in flight.
  *
  * The startup namespaces (`loading`, `common`, `account`, ...) are already in
  * the main bundle and stay available to anything mounted around the page.
@@ -24,7 +28,8 @@ import { startupMessages } from "./messages"
  * the full catalog.
  */
 
-export type RouteMessageScope = "publicStatus" | "logtoCallback" | "pluginAuthCallback"
+export type RouteMessageScope =
+  "publicStatus" | "logtoCallback" | "pluginAuthCallback" | "publicShare"
 
 const ROUTE_LOADERS: Record<
   RouteMessageScope,
@@ -58,6 +63,18 @@ const ROUTE_LOADERS: Record<
         plugins: { auth: m.default },
       })),
   },
+  publicShare: {
+    en: () =>
+      import("./messages/en/share.json").then((m) => ({
+        ...startupMessages.en,
+        share: m.default,
+      })),
+    "zh-CN": () =>
+      import("./messages/zh-CN/share.json").then((m) => ({
+        ...startupMessages["zh-CN"],
+        share: m.default,
+      })),
+  },
 }
 
 /** The route each scope belongs to, matched with its export spellings. */
@@ -65,6 +82,7 @@ const ROUTE_SCOPES: ReadonlyArray<readonly [route: string, scope: RouteMessageSc
   ["/status", "publicStatus"],
   ["/logto/callback", "logtoCallback"],
   ["/plugin-auth/callback", "pluginAuthCallback"],
+  ["/share/view", "publicShare"],
 ]
 
 /** The scoped catalog a pathname renders with, or null for the full catalog. */

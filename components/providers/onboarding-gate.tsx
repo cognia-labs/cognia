@@ -7,7 +7,7 @@ import { PageLoading } from "@/components/ui/loading-states"
 import { isDevLocalAccount } from "@/lib/accounts/dev-auto-unlock"
 import { isDevDesktopWorkspace } from "@/lib/accounts/desktop-local-account"
 import { ONBOARDING_ROUTE } from "@/lib/onboarding/route"
-import { isShareImportRoute, isShareViewerRoute } from "@/lib/share/viewer-context"
+import { isShareImportRoute } from "@/lib/share/viewer-context"
 import { useOnboardingGate } from "@/hooks/onboarding/use-onboarding-gate"
 import { useAccountStore } from "@/stores/account/account-store"
 
@@ -50,12 +50,11 @@ export function OnboardingGate({ children }: { children: ReactNode }) {
     pathname ?? ""
   )
   // Reading a share needs no setup (ADR-0037, "The anonymous visitor"), and the
-  // redirect would leave the page and drop the `#k=` key with it, so a first-run
-  // account that opens a link reads it. Entering the app afterwards still goes
-  // through onboarding, exactly as for the workbench above.
-  // The import copy (`/share/import`) carries the same key, so it is exempt
-  // for the same reason.
-  const onShareViewer = isShareViewerRoute(pathname) || isShareImportRoute(pathname)
+  // redirect would leave the app's copy of the link (`/share/import`) and drop
+  // its `#k=` key, so a first-run account that opens one reads it. Entering the
+  // app afterwards still goes through onboarding, exactly as for the workbench
+  // above. (`/share/view` is a public document that never mounts this gate.)
+  const onShareViewer = isShareImportRoute(pathname)
   // The disposable development account that `pnpm dev` provisions for a fresh
   // browser profile is, by construction, always a first run: no settings row,
   // no sessions. Routing it into the flow would put the setup wizard back in

@@ -3,7 +3,7 @@
  *
  * Runtime-agnostic: the caller injects `openUrl` / `waitForCode` (a CLI
  * loopback callback server — see `cli/src/mcp/oauth-callback-server.ts` — or a
- * web popup listening on the `app/plugin-auth/callback` channel) and,
+ * web popup listening on the `app/(public)/plugin-auth/callback` channel) and,
  * optionally, `fetch`. All PKCE mechanics are reused from
  * `runPkceAuthFlow` (`lib/plugin/auth/auth-pkce-flow.ts`); this module only
  * layers the Logto specifics: OIDC discovery and the RFC-8707 `resource` +

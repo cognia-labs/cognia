@@ -18,12 +18,13 @@ import {
 } from "./check-unreachable-components.mjs"
 
 it("filters tracked files that are deleted in the working tree", () => {
-  const existing = new Set(["components/live.tsx", "app/page.tsx"])
+  const existing = new Set(["components/live.tsx", "app/(app)/page.tsx"])
   assert.deepEqual(
-    filterExistingFiles(["components/live.tsx", "components/deleted.tsx", "app/page.tsx"], (file) =>
-      existing.has(file)
+    filterExistingFiles(
+      ["components/live.tsx", "components/deleted.tsx", "app/(app)/page.tsx"],
+      (file) => existing.has(file)
     ),
-    ["components/live.tsx", "app/page.tsx"]
+    ["components/live.tsx", "app/(app)/page.tsx"]
   )
 })
 
@@ -62,7 +63,7 @@ describe("isGatedComponent", () => {
 
 describe("isProductionFile", () => {
   it("counts plain sources, not tests or stories", () => {
-    assert.equal(isProductionFile("app/page.tsx"), true)
+    assert.equal(isProductionFile("app/(app)/page.tsx"), true)
     assert.equal(isProductionFile("components/a.test.tsx"), false)
     assert.equal(isProductionFile("components/a.stories.tsx"), false)
     assert.equal(isProductionFile("components/a.d.ts"), false)
@@ -100,7 +101,11 @@ describe("resolveSpecifier", () => {
 
   it("resolves the @/ alias", () => {
     assert.equal(
-      resolveSpecifier("@/components/settings/provider/openrouter-settings", "app/page.tsx", known),
+      resolveSpecifier(
+        "@/components/settings/provider/openrouter-settings",
+        "app/(app)/page.tsx",
+        known
+      ),
       "components/settings/provider/openrouter-settings.tsx"
     )
   })
@@ -118,14 +123,14 @@ describe("resolveSpecifier", () => {
 
   it("resolves a directory to its index file", () => {
     assert.equal(
-      resolveSpecifier("@/components/settings/provider", "app/page.tsx", known),
+      resolveSpecifier("@/components/settings/provider", "app/(app)/page.tsx", known),
       "components/settings/provider/index.ts"
     )
   })
 
   it("returns null for bare (external) specifiers", () => {
-    assert.equal(resolveSpecifier("react", "app/page.tsx", known), null)
-    assert.equal(resolveSpecifier("@cognia/provider-types", "app/page.tsx", known), null)
+    assert.equal(resolveSpecifier("react", "app/(app)/page.tsx", known), null)
+    assert.equal(resolveSpecifier("@cognia/provider-types", "app/(app)/page.tsx", known), null)
   })
 
   it("returns null when nothing on disk matches", () => {
@@ -141,29 +146,29 @@ describe("findUnreachable", () => {
       "components/dead.tsx",
       "components/dead.test.tsx",
       "components/dead.stories.tsx",
-      "app/page.tsx",
+      "app/(app)/page.tsx",
     ]
     const io = read({
       "components/dead.test.tsx": `import { Dead } from "./dead"`,
       "components/dead.stories.tsx": `import { Dead } from "./dead"`,
-      "app/page.tsx": `export default function P() { return null }`,
+      "app/(app)/page.tsx": `export default function P() { return null }`,
     })
     assert.deepEqual(findUnreachable(files, io), ["components/dead.tsx"])
   })
 
   it("does not flag a component a production file imports", () => {
-    const files = ["components/live.tsx", "components/live.test.tsx", "app/page.tsx"]
+    const files = ["components/live.tsx", "components/live.test.tsx", "app/(app)/page.tsx"]
     const io = read({
-      "app/page.tsx": `import { Live } from "@/components/live"`,
+      "app/(app)/page.tsx": `import { Live } from "@/components/live"`,
       "components/live.test.tsx": `import { Live } from "./live"`,
     })
     assert.deepEqual(findUnreachable(files, io), [])
   })
 
   it("follows dynamic imports", () => {
-    const files = ["components/lazy.tsx", "app/page.tsx"]
+    const files = ["components/lazy.tsx", "app/(app)/page.tsx"]
     const io = read({
-      "app/page.tsx": `const L = dynamic(() => import("@/components/lazy"))`,
+      "app/(app)/page.tsx": `const L = dynamic(() => import("@/components/lazy"))`,
     })
     assert.deepEqual(findUnreachable(files, io), [])
   })
@@ -171,19 +176,19 @@ describe("findUnreachable", () => {
   it("reports only the root of a dead cluster", () => {
     // rootDead is unreachable; leafDead is imported by rootDead, so it has a
     // production importer and stays quiet until rootDead is deleted.
-    const files = ["components/root-dead.tsx", "components/leaf-dead.tsx", "app/page.tsx"]
+    const files = ["components/root-dead.tsx", "components/leaf-dead.tsx", "app/(app)/page.tsx"]
     const io = read({
       "components/root-dead.tsx": `import { Leaf } from "./leaf-dead"`,
-      "app/page.tsx": `export default function P() { return null }`,
+      "app/(app)/page.tsx": `export default function P() { return null }`,
     })
     assert.deepEqual(findUnreachable(files, io), ["components/root-dead.tsx"])
   })
 
   it("does not let a self-import mark a file reachable", () => {
-    const files = ["components/selfish.tsx", "app/page.tsx"]
+    const files = ["components/selfish.tsx", "app/(app)/page.tsx"]
     const io = read({
       "components/selfish.tsx": `import { x } from "./selfish"`,
-      "app/page.tsx": `export default function P() { return null }`,
+      "app/(app)/page.tsx": `export default function P() { return null }`,
     })
     assert.deepEqual(findUnreachable(files, io), ["components/selfish.tsx"])
   })
@@ -350,38 +355,43 @@ describe("findUnreachable — barrels confer nothing on their own", () => {
       "components/index.ts",
       "components/used.tsx",
       "components/dead.tsx",
-      "app/page.tsx",
+      "app/(app)/page.tsx",
     ]
     const io = read({
       "components/index.ts": 'export { Used } from "./used"\nexport { Dead } from "./dead"\n',
-      "app/page.tsx": 'import { Used } from "@/components"',
+      "app/(app)/page.tsx": 'import { Used } from "@/components"',
     })
     assert.deepEqual(findUnreachable(files, io), ["components/dead.tsx"])
   })
 
   it("keeps the barrel itself reachable when something imports it", () => {
-    const files = ["components/index.ts", "components/used.tsx", "app/page.tsx"]
+    const files = ["components/index.ts", "components/used.tsx", "app/(app)/page.tsx"]
     const io = read({
       "components/index.ts": 'export { Used } from "./used"\n',
-      "app/page.tsx": 'import { Used } from "@/components"',
+      "app/(app)/page.tsx": 'import { Used } from "@/components"',
     })
     assert.deepEqual(findUnreachable(files, io), [])
   })
 
   it("flags a barrel nothing imports", () => {
-    const files = ["components/index.ts", "components/thing.tsx", "app/page.tsx"]
+    const files = ["components/index.ts", "components/thing.tsx", "app/(app)/page.tsx"]
     const io = read({
       "components/index.ts": 'export { Thing } from "./thing"\n',
-      "app/page.tsx": "export default function P() { return null }",
+      "app/(app)/page.tsx": "export default function P() { return null }",
     })
     assert.deepEqual(findUnreachable(files, io), ["components/index.ts"])
   })
 
   it("follows a rename through the barrel to the right module", () => {
-    const files = ["components/index.ts", "components/a.tsx", "components/b.tsx", "app/page.tsx"]
+    const files = [
+      "components/index.ts",
+      "components/a.tsx",
+      "components/b.tsx",
+      "app/(app)/page.tsx",
+    ]
     const io = read({
       "components/index.ts": 'export { A as Renamed } from "./a"\nexport { B } from "./b"\n',
-      "app/page.tsx": 'import { Renamed } from "@/components"',
+      "app/(app)/page.tsx": 'import { Renamed } from "@/components"',
     })
     assert.deepEqual(findUnreachable(files, io), ["components/b.tsx"])
   })
@@ -391,30 +401,35 @@ describe("findUnreachable — barrels confer nothing on their own", () => {
       "components/index.ts",
       "components/inner/index.ts",
       "components/inner/deep.tsx",
-      "app/page.tsx",
+      "app/(app)/page.tsx",
     ]
     const io = read({
       "components/index.ts": 'export { Deep } from "./inner"\n',
       "components/inner/index.ts": 'export { Deep } from "./deep"\n',
-      "app/page.tsx": 'import { Deep } from "@/components"',
+      "app/(app)/page.tsx": 'import { Deep } from "@/components"',
     })
     assert.deepEqual(findUnreachable(files, io), [])
   })
 
   it("treats a namespace import of a barrel as asking for everything", () => {
-    const files = ["components/index.ts", "components/a.tsx", "components/b.tsx", "app/page.tsx"]
+    const files = [
+      "components/index.ts",
+      "components/a.tsx",
+      "components/b.tsx",
+      "app/(app)/page.tsx",
+    ]
     const io = read({
       "components/index.ts": 'export { A } from "./a"\nexport { B } from "./b"\n',
-      "app/page.tsx": 'import * as All from "@/components"',
+      "app/(app)/page.tsx": 'import * as All from "@/components"',
     })
     assert.deepEqual(findUnreachable(files, io), [])
   })
 
   it("treats a wildcard re-export as reaching its module", () => {
-    const files = ["components/index.ts", "components/a.tsx", "app/page.tsx"]
+    const files = ["components/index.ts", "components/a.tsx", "app/(app)/page.tsx"]
     const io = read({
       "components/index.ts": 'export * from "./a"\n',
-      "app/page.tsx": 'import { Anything } from "@/components"',
+      "app/(app)/page.tsx": 'import { Anything } from "@/components"',
     })
     assert.deepEqual(findUnreachable(files, io), [])
   })

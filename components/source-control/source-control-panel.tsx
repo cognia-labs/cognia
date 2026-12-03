@@ -89,7 +89,7 @@ import { useTaskWorkspaceStore } from "@/stores/task-workspace-store"
  *
  * A pane width, not a viewport width, and the distinction is the point. The
  * compact tier (`useCompactLayout`, 768px) asks "is this a phone-shaped
- * SCREEN", and `app/source-control/page.tsx` uses it to choose which body to
+ * SCREEN", and `app/(app)/source-control/page.tsx` uses it to choose which body to
  * mount at all. This one asks "does this PANE have room for two columns",
  * which has a different answer wherever the panel is not the whole window.
  */

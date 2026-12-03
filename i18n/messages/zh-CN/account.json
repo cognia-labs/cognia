@@ -93,8 +93,6 @@
     "deviceWorkspaceHint": "此工作空间由本设备的凭据存储保护，无需输入密码。",
     "rememberOnDeviceLabel": "记住密码",
     "rememberOnDeviceHelp": "保存在本设备的安全存储中，下次打开时自动解锁。原密码仍然有效。",
-    "shareGuestHint": "这是一条分享链接，持有链接的人无需账户即可阅读；解锁后可将其加入你的库。",
-    "shareGuestAction": "不解锁，直接阅读",
     "registryFailureTitle": "无法加载本地账号",
     "registryTimeoutDescription": "读取本地账号超时。请关闭其他 Cognia 标签页或窗口后重试。本地数据未被删除。",
     "registryUnavailableDescription": "无法读取本地账号。请检查浏览器是否允许使用本地存储，然后重试。",

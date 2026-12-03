@@ -143,7 +143,7 @@ const runningMessages = (): UIMessage[] =>
           type: "tool-Read",
           toolCallId: "c1",
           state: "output-available",
-          input: { file_path: "app/page.tsx" },
+          input: { file_path: "app/(app)/page.tsx" },
           output: "export default function Home() {}",
         },
         {

@@ -57,7 +57,8 @@ function mobileRouteImports(route: string): Set<string> {
     }
     walk(source)
   }
-  visit(path.join(root, "app", route, "page.tsx"))
+  // Every route these windows and pages use lives in the `(app)` group.
+  visit(path.join(root, "app", "(app)", route, "page.tsx"))
   return imports
 }
 

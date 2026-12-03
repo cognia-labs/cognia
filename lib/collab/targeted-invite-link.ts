@@ -2,7 +2,7 @@
  * The link a `chat.invited` notification carries (ADR-0207): an invite
  * addressed to one person, accepted by id rather than by token.
  *
- * Conversations render at the root route (`app/page.tsx` picks the desktop or
+ * Conversations render at the root route (`app/(app)/page.tsx` picks the desktop or
  * phone shell; there is no `/chat` page in the static export), so the link is
  * `/?acceptInvite=<inviteId>&org=<orgId>` and the root page is what consumes
  * it. The org travels with the id because an invite id means nothing outside

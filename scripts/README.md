@@ -215,7 +215,7 @@ output is checked in, or harnesses tied to a specific record. Run them with
 
 | Script                                                             | What it is for                                                                                         |
 | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------ |
-| `build/build-sign-in-icons.mjs`                                    | Regenerates the sign-in callback icons used by `app/logto/callback` and the CLI.                       |
+| `build/build-sign-in-icons.mjs`                                    | Regenerates the sign-in callback icons used by `app/(public)/logto/callback` and the CLI.              |
 | `build/bundle-tui-fixture.mjs`                                     | Bundles the TUI fixture used by `cli/src/tui/pty/node-pty-harness.ts`.                                 |
 | `build/gen-sidecar-gh-command.mjs`                                 | Regenerates `sidecar/src/policy/shell/gh-command.generated.ts` (ADR-0239).                             |
 | `sync/generate-live2d-fixtures.mjs`                                | Regenerates the Live2D compatibility fixtures.                                                         |

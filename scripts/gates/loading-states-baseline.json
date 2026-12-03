@@ -1,10 +1,10 @@
 {
   "files": [
-    "app/a2ui/page.tsx",
-    "app/canvas/join/page.tsx",
-    "app/lark/entry/page.tsx",
-    "app/lark/shortcut/page.tsx",
-    "app/me/computer-use/page.tsx",
+    "app/(app)/a2ui/page.tsx",
+    "app/(app)/canvas/join/page.tsx",
+    "app/(app)/lark/entry/page.tsx",
+    "app/(app)/lark/shortcut/page.tsx",
+    "app/(app)/me/computer-use/page.tsx",
     "components/a2ui/a2ui-surface.tsx",
     "components/a2ui/app-detail-dialog.tsx",
     "components/a2ui/app-gallery.tsx",

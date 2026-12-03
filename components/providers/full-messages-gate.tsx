@@ -21,17 +21,22 @@ export const LocaleReadyContext = createContext(true)
  * Settings hydration and native window/splash handoff must remain outside.
  * Overlay callers can use this without importing the plugin/account runtime.
  * A route with a scoped catalog (`i18n/route-messages.ts`, e.g. the public
- * `/status` document) loads only that catalog instead of every namespace.
+ * `/status` document) loads only that catalog instead of every namespace;
+ * `fullCatalog` asks for every namespace there anyway, for the part of such a
+ * page that needs them (the share viewer's payload).
  */
 export function FullMessagesGate({
   children,
   additionalMessages,
   ready = true,
+  fullCatalog = false,
   fallback = <PageLoading variant="workspace" milestone="interface" allowReload />,
 }: {
   children: React.ReactNode
   additionalMessages?: Partial<Record<Locale, AbstractIntlMessages>>
   ready?: boolean
+  /** Load every namespace even where the route declares a scoped catalog. */
+  fullCatalog?: boolean
   /** Transparent secondary windows stay empty until their catalog is ready. */
   fallback?: React.ReactNode
 }) {
@@ -39,7 +44,8 @@ export function FullMessagesGate({
   const locale = useLocale() as Locale
   const timeZone = useTimeZone()
   const t = useTranslations("loading")
-  const scope = routeMessageScope(usePathname())
+  const routeScope = routeMessageScope(usePathname())
+  const scope = fullCatalog ? null : routeScope
   const [bundle, setBundle] = useState<{
     locale: Locale
     scope: RouteMessageScope | null

@@ -1,8 +1,3 @@
-// Catalog loading has its own integration tests; layout tests inspect placement.
-jest.mock("@/components/providers/full-messages-gate", () => ({
-  LocaleReadyContext: jest.requireActual("react").createContext(true),
-  FullMessagesGate: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}))
 // Geist ships as a self-hosted local font package; its font/* entrypoints call
 // next/font/local, which only works under the Next.js compiler. Stub them so the
 // layout renders under Jest with the same CSS variables production emits.
@@ -17,72 +12,11 @@ jest.mock("next-intl/server", () => ({
   getLocale: jest.fn(async () => "en"),
 }))
 
-// DesktopAppShell pulls in the desktop chrome + command palette, which
-// transitively imports `use-stick-to-bottom` (an ESM-only module Jest can't
-// transform without extra config). For this layout test we only care that
-// children render inside the providers, so a passthrough stub is enough.
-jest.mock("@/components/desktop/desktop-app-shell", () => ({
-  DesktopAppShell: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}))
-
-jest.mock("@/components/account/cloud-sign-in-gate", () => ({
-  CloudSignInGate: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}))
-jest.mock("@/components/providers/onboarding-gate", () => ({
-  OnboardingGate: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}))
-
-// Records the `guestView` the layout hands the gate, so the share viewer's
-// no-account branch can be asserted without booting the account store.
-let mockAccountGateGuestView: React.ReactNode = undefined
-let mockAccountGateClosed = false
-jest.mock("@/components/providers/initializers/mobile-only-initializers", () => ({
-  MobileNativeSplashInitializer: () => <span data-testid="native-splash-handoff" />,
-  MobileOnlyInitializers: () => <span data-testid="mobile-splash-overlay" />,
-}))
-jest.mock("@/components/account/account-gate", () => ({
-  AccountGate: ({
-    children,
-    guestView,
-  }: {
-    children: React.ReactNode
-    guestView?: React.ReactNode
-  }) => {
-    mockAccountGateGuestView = guestView
-    if (mockAccountGateClosed) return <div data-testid="account-loading" />
-    return <>{children}</>
-  },
-}))
-
-// matchMedia isn't implemented by jsdom — next-themes reads it during SSR.
-if (typeof window !== "undefined" && typeof window.matchMedia !== "function") {
-  Object.defineProperty(window, "matchMedia", {
-    writable: true,
-    value: (query: string) => ({
-      matches: false,
-      media: query,
-      onchange: null,
-      addListener: jest.fn(),
-      removeListener: jest.fn(),
-      addEventListener: jest.fn(),
-      removeEventListener: jest.fn(),
-      dispatchEvent: jest.fn(),
-    }),
-  })
-}
-
 import { renderToStaticMarkup } from "react-dom/server"
-import { AppRuntime } from "@/components/runtime/app-runtime"
 import { WebVitalsReporter } from "@/components/providers/initializers/web-vitals-reporter"
-import { SurfaceAvailabilityBoundary } from "@/components/runtime/surface-availability-boundary"
-import { PlatformShell } from "@/components/shell/platform-shell"
 import RootLayout, { metadata } from "./layout"
 
 describe("RootLayout", () => {
-  afterEach(() => {
-    mockAccountGateClosed = false
-  })
-
   it("emits startup recovery as the first native script without a Next runtime queue", async () => {
     const tree = await RootLayout({ children: <main>content</main> })
     const head = tree.props.children[0]
@@ -91,16 +25,6 @@ describe("RootLayout", () => {
     expect(recovery.props.id).toBe("cognia-startup-recovery-script")
     expect(recovery.props.dangerouslySetInnerHTML.__html).toContain("window.setTimeout")
     expect(recovery.props.dangerouslySetInnerHTML.__html).not.toContain("__next_s")
-  })
-
-  it("mounts the native handoff even while the account gate holds the app closed", async () => {
-    mockAccountGateClosed = true
-    const tree = await RootLayout({ children: <main>content</main> })
-    const markup = renderToStaticMarkup(tree)
-    expect(markup).toContain('data-testid="native-splash-handoff"')
-    expect(markup).toContain('data-testid="account-loading"')
-    expect(markup).not.toContain('data-testid="mobile-splash-overlay"')
-    expect(markup).not.toContain("<main>content</main>")
   })
 
   it("writes the build identity into every exported page", () => {
@@ -118,26 +42,38 @@ describe("RootLayout", () => {
     })
   })
 
-  it("serializes one runtime boundary while retaining the route as a server slot", async () => {
+  // The route groups bring their own frames (`app/(app)`: the runtime in the
+  // platform chrome; `app/(public)`: the public document frame), so the root
+  // hands the route over as it is.
+  it("hands every route group its route directly, after the Web Vitals reporter", async () => {
     const page = <main>content</main>
     const tree = await RootLayout({ children: page })
     const body = tree.props.children[1]
     expect(body.type).toBe("body")
+    expect(body.props.children).toHaveLength(2)
     expect(body.props.children[0].type).toBe(WebVitalsReporter)
-    expect(body.props.children[1].type).toBe(AppRuntime)
-    expect(body.props.children[1].props.children).toBe(page)
+    expect(body.props.children[1]).toBe(page)
   })
 
-  // The platform shell is the shell layer's, which the foundation runtime may
-  // not import (ADR-0250 §14): the layout wraps the route in it and hands that
-  // to the runtime, whose lightweight and guest branches keep the bare route.
-  it("hands the runtime the route inside the platform shell and the availability boundary", async () => {
-    const page = <main>content</main>
-    const tree = await RootLayout({ children: page })
-    const shell = tree.props.children[1].props.children[1].props.shell
-    expect(shell.type).toBe(PlatformShell)
-    expect(shell.props.children.type).toBe(SurfaceAvailabilityBoundary)
-    expect(shell.props.children.props.children).toBe(page)
+  // The public entry closure gate checks the whole static import graph; this
+  // pins the two direct imports the layout used to have.
+  it("loads neither the application runtime nor the platform chrome", () => {
+    const loaded: string[] = []
+    jest.isolateModules(() => {
+      jest.doMock("@/components/runtime/app-runtime", () => {
+        loaded.push("runtime")
+        return {}
+      })
+      jest.doMock("@/components/shell/platform-shell", () => {
+        loaded.push("shell")
+        return {}
+      })
+      jest.requireActual("./layout")
+    })
+    // doMock outlives isolateModules; later tests need the real modules.
+    jest.dontMock("@/components/runtime/app-runtime")
+    jest.dontMock("@/components/shell/platform-shell")
+    expect(loaded).toEqual([])
   })
 
   it("renders html/body with font variables and children", async () => {
@@ -151,19 +87,6 @@ describe("RootLayout", () => {
     expect(markup).toMatch(/<html[^>]*class="--font-geist-sans --font-geist-mono"/)
     expect(markup).toContain('<body class="antialiased"')
     expect(markup).toContain("<main>content</main>")
-  })
-
-  // ADR-0037, "The anonymous visitor": the gate needs the page on its own,
-  // wrapped in the guest shell, for `/share/view` with no account open.
-  it("hands the account gate the page inside the share guest shell", async () => {
-    mockAccountGateGuestView = undefined
-    const tree = await RootLayout({ children: <main>shared page</main> })
-    renderToStaticMarkup(tree)
-
-    expect(mockAccountGateGuestView).toBeDefined()
-    const guestMarkup = renderToStaticMarkup(<>{mockAccountGateGuestView}</>)
-    expect(guestMarkup).toContain('data-testid="share-guest-shell"')
-    expect(guestMarkup).toContain("<main>shared page</main>")
   })
 
   it("uses the locale resolved by next-intl getLocale", async () => {

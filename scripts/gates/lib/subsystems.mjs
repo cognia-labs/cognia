@@ -42,6 +42,28 @@ function alias(key, layer) {
   return ALIASES.get(key) ?? key
 }
 
+/**
+ * Route groups that only pick a layout: `app/(app)` holds the routes that boot
+ * the application runtime, `app/(public)` the documents that must not (plan
+ * docs/plans/2026-12-03-frontend-route-entry-split.md). They name no feature,
+ * so a path inside one classifies as if the group were not there:
+ * `app/(app)/settings/page.tsx` belongs to `settings`, like `app/settings/…` did.
+ */
+export const LAYOUT_ROUTE_GROUPS = ["(app)", "(public)"]
+const LAYOUT_GROUPS = new Set(LAYOUT_ROUTE_GROUPS)
+
+function withoutLayoutGroups(parts) {
+  if (parts[0] !== "app") return parts
+  return [
+    parts[0],
+    ...parts.slice(1).filter((part, index, rest) => {
+      // Only leading groups pick the layout; a group deeper in the tree is a
+      // feature's own (`app/(app)/(mobile-onboard)/pair`).
+      return !(LAYOUT_GROUPS.has(part) && rest.slice(0, index).every((p) => LAYOUT_GROUPS.has(p)))
+    }),
+  ]
+}
+
 function segmentOf(top, segment) {
   // Route groups such as `app/(mobile-onboard)` name the subsystem inside the parens.
   return top === "app" ? segment.replace(/^\((.*)\)$/, "$1") : segment
@@ -60,12 +82,12 @@ function segmentOf(top, segment) {
 export function createSubsystemClassifier(files) {
   const knownKeys = new Set()
   for (const file of files) {
-    const parts = file.split("/")
+    const parts = withoutLayoutGroups(file.split("/"))
     if (LAYERED.has(parts[0]) && parts.length > 2) knownKeys.add(segmentOf(parts[0], parts[1]))
   }
 
   function classify(path) {
-    const parts = path.split("/")
+    const parts = withoutLayoutGroups(path.split("/"))
     const top = parts[0]
     if (top === "packages" && parts[1]) return { key: `pkg:${parts[1]}`, layer: "packages" }
     if (top === "plugins" && parts[1]) return { key: `plugin:${parts[1]}`, layer: "plugins" }

@@ -1,5 +1,5 @@
 // Smoke test: the barrel is the public surface of the Creator workbench
-// (ADR-0117). `app/creator/page.tsx` imports `CreatorGate` and
+// (ADR-0117). `app/(app)/creator/page.tsx` imports `CreatorGate` and
 // `CreatorWorkbench` through it, so a renamed or dropped export breaks the
 // route rather than a component — loudly here instead of at runtime.
 

@@ -234,28 +234,24 @@ describe("CloudSignInGate", () => {
   // ADR-0037, "The anonymous visitor": a share link is readable without any
   // account, and a web sign-in round-trips through the identity provider,
   // which returns without the link's `#k=` key.
-  it.each([
-    "/share/view",
-    "/share/view/",
-    "/share/view.html",
-    "/share/import",
-    "/share/import/",
-    "/share/import.html",
-  ])("lets a share link be read without team sign-in at %s", async (pathname) => {
-    window.history.replaceState(null, "", `${pathname}?c=code#k=key`)
-    const d = deps({ pathname })
-    renderGate(d)
-    expect(screen.getByTestId("app")).toBeInTheDocument()
-    // The ungated path settles its phase on a microtask; flush it inside act.
-    await act(async () => {})
-    expect(screen.getByTestId("app")).toBeInTheDocument()
-    expect(d.discover).not.toHaveBeenCalled()
-    expect(window.location.hash).toBe("#k=key")
-    window.history.replaceState(null, "", "/")
-  })
+  it.each(["/share/import", "/share/import/", "/share/import.html"])(
+    "lets a share link be read without team sign-in at %s",
+    async (pathname) => {
+      window.history.replaceState(null, "", `${pathname}?c=code#k=key`)
+      const d = deps({ pathname })
+      renderGate(d)
+      expect(screen.getByTestId("app")).toBeInTheDocument()
+      // The ungated path settles its phase on a microtask; flush it inside act.
+      await act(async () => {})
+      expect(screen.getByTestId("app")).toBeInTheDocument()
+      expect(d.discover).not.toHaveBeenCalled()
+      expect(window.location.hash).toBe("#k=key")
+      window.history.replaceState(null, "", "/")
+    }
+  )
 
   it("still requires cloud identity next to the share viewer", async () => {
-    renderGate(deps({ pathname: "/share/views" }))
+    renderGate(deps({ pathname: "/share/imports" }))
     expect(await screen.findByTestId("cloud-sign-in-social-github")).toBeInTheDocument()
     expect(screen.queryByTestId("app")).not.toBeInTheDocument()
   })

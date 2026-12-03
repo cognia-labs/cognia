@@ -2,7 +2,7 @@
  * Single source of truth for the outbound URLs the app links to.
  *
  * These were previously hand-declared per call site (the docs link lived
- * as a local const in `app/me/help/page.tsx`). Centralising them keeps the
+ * as a local const in `app/(app)/me/help/page.tsx`). Centralising them keeps the
  * mobile help row, the About page resources card, the pair-page
  * troubleshooting helper, and any future surface pointing at the same place.
  */

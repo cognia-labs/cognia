@@ -1,5 +1,5 @@
 // The transparent desktop-pet overlay window's root view. Rendered by
-// `app/pet-overlay/page.tsx` inside the frameless always-on-top "pet" Tauri
+// `app/(app)/pet-overlay/page.tsx` inside the frameless always-on-top "pet" Tauri
 // window (window role "overlay"). It owns NO controller: a read-only pet
 // profile projection and the ephemeral visual state / one-shots / bubble
 // arrive over the cross-window bridge. User

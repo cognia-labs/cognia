@@ -10,7 +10,7 @@ describe("squads module manifest", () => {
 
   it("owns the settings section where the agent.team.panel slot names it, and the /agent-teams redirect", () => {
     expect(squads.owns).toEqual([
-      "app/agent-teams/",
+      "app/(app)/agent-teams/",
       "components/settings/agent/agent-team-templates-section",
       "components/settings/squads/",
       "lib/db/squad-parked-delegations.ts",

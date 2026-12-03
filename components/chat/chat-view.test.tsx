@@ -1246,7 +1246,7 @@ describe("ChatPane", () => {
   })
 
   /**
-   * Welcome density follows the LAYOUT, not the runtime. `app/page.tsx` picks
+   * Welcome density follows the LAYOUT, not the runtime. `app/(app)/page.tsx` picks
    * the mobile shell off `useCompactLayout()`, so a 375px browser window used
    * to render `AppShellMobile` and then get the rich hero anyway, complete with
    * a rich/minimal toggle the mobile shell deliberately withholds.

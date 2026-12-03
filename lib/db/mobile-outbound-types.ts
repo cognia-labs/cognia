@@ -10,7 +10,7 @@ import type { CollabFieldClash } from "@/lib/collab/client"
 // SINGLE SOURCE OF TRUTH for the mobile outbound command surface. Every
 // entry below MUST satisfy three invariants:
 //   1. At least one production UI surface enqueues it (grep `enqueue\({`
-//      across components/mobile + app/share-target).
+//      across components/mobile + app/(app)/share-target).
 //   2. The Rust RPC dispatcher (`crates/cognia-companion-rpc/src/rpc.rs`) lists
 //      the same name in `KNOWN_COMMANDS` AND one of the per-domain modules
 //      under `crates/cognia-companion-rpc/src/rpc/` (`data_sync.rs` for the

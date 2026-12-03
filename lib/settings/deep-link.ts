@@ -71,7 +71,7 @@ export function settingsHref(
 // reads `preset`. A caller deep-linking into one of those should not have to
 // know the spelling, which is how six call sites came to emit
 // `/settings/connections?tab=outbound`: a path that does not exist under
-// `output: "export"` (there is one `app/settings/page.tsx` and no nested
+// `output: "export"` (there is one `app/(app)/settings/page.tsx` and no nested
 // routes) carrying a param name nothing reads.
 // ---------------------------------------------------------------------------
 

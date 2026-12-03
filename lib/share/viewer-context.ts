@@ -1,17 +1,18 @@
-// Is this share viewer the PUBLIC one, or the app's own copy of the same route?
+// Does the app serve this origin, or is this the public share host?
 //
-// `/share/view` is not a separate app. `cognia-services/services/share-server/pages/README.md`
-// is explicit about it: the whole static export is deployed to the share host,
-// so the identical route renders for an anonymous visitor on
-// `share.<domain>` and for the owner inside the desktop, mobile or browser
-// shell. Every payload kind rendered so far needed no distinction, because
-// viewing is all any of them offered.
+// The share viewer renders on two routes (ADR-0037, "View and import split"):
+// `/share/view`, a public document every minted link points at, and
+// `/share/import`, the app's copy inside the runtime. The whole static export
+// is deployed to the share host (`cognia-services/services/share-server/pages/README.md`),
+// so the public route also renders wherever the app runs: a self-hosted
+// deployment, a development server, a native shell. There it links to the
+// app's copy, where a reader with a library can import what the link carries.
 //
-// Two kinds now offer to WRITE: `template-definition` and `chat-template` can
-// be added to the reader's own library. That action only means anything where
+// Two kinds offer to WRITE: `template-definition` and `chat-template` can be
+// added to the reader's own library. That action only means anything where
 // there IS a library, and offering it to an anonymous visitor invites them to
 // install something into a browser profile they will never open again. So the
-// button is gated on this question, and the answer defaults to "no".
+// offer is gated on this question, and the answer defaults to "no".
 //
 // The rule has two halves, and the second is the one that carries it:
 //
@@ -25,33 +26,13 @@
 // (`pnpm dev`, a self-hosted deployment), and gating on the native marker would
 // tell every web user their own library does not exist.
 
-/** The viewer route. Every minted link is `${base}/share/view?c=…#k=…`. */
-export const SHARE_VIEWER_ROUTE = "/share/view"
-
-/**
- * Whether `pathname` is the viewer route, in every spelling a static host can
- * serve it under (`/share/view`, `/share/view/`, `/share/view.html`).
- *
- * The account, cloud sign-in and onboarding gates ask this before closing the
- * app: reading a share needs no local account (ADR-0037, "The anonymous
- * visitor"), and every one of those gates would otherwise stand in front of
- * the link or navigate away from it, which drops the `#k=` key.
- */
-export function isShareViewerRoute(pathname: string | null | undefined): boolean {
-  if (!pathname) return false
-  return (
-    pathname === SHARE_VIEWER_ROUTE ||
-    pathname === `${SHARE_VIEWER_ROUTE}/` ||
-    pathname === `${SHARE_VIEWER_ROUTE}.html`
-  )
-}
-
 /**
  * The app's copy of the viewer, where an open account can import what a link
  * carries (ADR-0037; plan docs/plans/2026-12-03-frontend-route-entry-split.md,
  * Q1). `/share/view` is a public document that never loads the application
  * runtime, so where the app serves the same origin it links here instead, with
- * the link's query and fragment unchanged.
+ * the link's query and fragment unchanged. Minted links keep pointing at the
+ * public viewer (`${base}/share/view?c=…#k=…`).
  */
 export const SHARE_IMPORT_ROUTE = "/share/import"
 

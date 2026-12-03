@@ -1,5 +1,5 @@
 // The desktop-pet click popup window's root view. Rendered by
-// `app/pet-popup/page.tsx` inside the frameless always-on-top "pet-popup" Tauri
+// `app/(app)/pet-popup/page.tsx` inside the frameless always-on-top "pet-popup" Tauri
 // window (window role "popup"), opened when the user right-clicks the sprite.
 //
 // This is a thin shell over `PetInteractionPanel` (a mini version of the /pet

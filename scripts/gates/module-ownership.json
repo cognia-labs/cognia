@@ -582,7 +582,8 @@
       ]
     },
     "initializers": {
-      "class": "shell"
+      "class": "shell",
+      "api": ["components/providers/full-messages-gate.tsx"]
     },
     "integrations": {
       "class": "module",
@@ -1099,307 +1100,332 @@
   },
   "paths": [
     {
-      "prefix": "app/share-target/",
+      "prefix": "app/(app)/share-target/",
       "owner": "share",
       "why": "Route shell owned by its module (analysis §11.3 C)."
     },
     {
-      "prefix": "app/plugin-auth/",
+      "prefix": "app/(public)/plugin-auth/",
       "owner": "plugin",
       "why": "Route shell owned by its module (analysis §11.3 C)."
     },
     {
-      "prefix": "app/invite/",
+      "prefix": "app/(app)/invite/",
       "owner": "account",
       "why": "Route shell owned by its module (analysis §11.3 C)."
     },
     {
-      "prefix": "app/deep-link/",
+      "prefix": "app/(app)/deep-link/",
       "owner": "navigation",
       "why": "Route shell owned by the deep-link navigation shell (analysis §11.3 C)."
     },
     {
       "prefix": "app/layout.",
       "owner": "shell",
-      "why": "The root layout wraps every route in the platform shell and hands it to the foundation runtime, so the shell owns it (ADR-0250 §14)."
+      "why": "The root layout is the document every route group shares: metadata, fonts, the boot and recovery scripts and the Web Vitals reporter. The groups mount their own frames under it (plan docs/plans/2026-12-03-frontend-route-entry-split.md WP3)."
     },
     {
-      "prefix": "app/agents/page.",
+      "prefix": "app/(app)/app-frame.",
+      "owner": "shell",
+      "why": "The application frame wraps every app route in the platform shell and hands it to the foundation runtime, so the shell owns it (ADR-0250 §14)."
+    },
+    {
+      "prefix": "app/(app)/layout.",
+      "owner": "shell",
+      "why": "The app route group's layout mounts the application frame, so the shell owns it with the frame (ADR-0250 §14)."
+    },
+    {
+      "prefix": "app/(public)/public-frame.",
+      "owner": "shell",
+      "why": "The public document frame (theme, boot-locale messages, tooltips, toasts) is the chrome of the routes that never mount the application runtime, so the shell owns it (plan docs/plans/2026-12-03-frontend-route-entry-split.md WP3)."
+    },
+    {
+      "prefix": "app/(public)/layout.",
+      "owner": "shell",
+      "why": "The public route group's layout mounts the public document frame, so the shell owns it with the frame."
+    },
+    {
+      "prefix": "app/not-found.",
+      "owner": "shell",
+      "why": "The root not-found page picks a frame: the public one on the web, the application frame, loaded on demand, inside a native shell."
+    },
+    {
+      "prefix": "app/(app)/agents/page.",
       "owner": "shell",
       "why": "The `/agents` page renders its route body, which picks the mobile or desktop view, so both are the shell's (ADR-0250 §14)."
     },
     {
-      "prefix": "app/agents/route-body.",
+      "prefix": "app/(app)/agents/route-body.",
       "owner": "shell",
       "why": "The `/agents` route body picks the mobile or desktop view, so the shell owns it (ADR-0250 §14)."
     },
     {
-      "prefix": "app/agents/evolution/page.",
+      "prefix": "app/(app)/agents/evolution/page.",
       "owner": "shell",
       "why": "The `/agents/evolution` page renders its route body, which picks the mobile or desktop view, so both are the shell's (ADR-0250 §14)."
     },
     {
-      "prefix": "app/agents/evolution/route-body.",
+      "prefix": "app/(app)/agents/evolution/route-body.",
       "owner": "shell",
       "why": "The `/agents/evolution` route body picks the mobile or desktop view, so the shell owns it (ADR-0250 §14)."
     },
     {
-      "prefix": "app/bots/page.",
+      "prefix": "app/(app)/bots/page.",
       "owner": "shell",
       "why": "The `/bots` page renders its route body, which picks the mobile or desktop view, so both are the shell's (ADR-0250 §14)."
     },
     {
-      "prefix": "app/bots/route-body.",
+      "prefix": "app/(app)/bots/route-body.",
       "owner": "shell",
       "why": "The `/bots` route body picks the mobile or desktop view, so the shell owns it (ADR-0250 §14)."
     },
     {
-      "prefix": "app/devices/page.",
+      "prefix": "app/(app)/devices/page.",
       "owner": "shell",
       "why": "The `/devices` page renders its route body, which picks the mobile or desktop view, so both are the shell's (ADR-0250 §14)."
     },
     {
-      "prefix": "app/devices/route-body.",
+      "prefix": "app/(app)/devices/route-body.",
       "owner": "shell",
       "why": "The `/devices` route body picks the mobile or desktop view, so the shell owns it (ADR-0250 §14)."
     },
     {
-      "prefix": "app/discover/page.",
+      "prefix": "app/(app)/discover/page.",
       "owner": "shell",
       "why": "The `/discover` page renders its route body, which picks the mobile or desktop view, so both are the shell's (ADR-0250 §14)."
     },
     {
-      "prefix": "app/discover/route-body.",
+      "prefix": "app/(app)/discover/route-body.",
       "owner": "shell",
       "why": "The `/discover` route body picks the mobile or desktop view, so the shell owns it (ADR-0250 §14)."
     },
     {
-      "prefix": "app/goals/page.",
+      "prefix": "app/(app)/goals/page.",
       "owner": "shell",
       "why": "The `/goals` page renders its route body, which picks the mobile or desktop view, so both are the shell's (ADR-0250 §14)."
     },
     {
-      "prefix": "app/goals/route-body.",
+      "prefix": "app/(app)/goals/route-body.",
       "owner": "shell",
       "why": "The `/goals` route body picks the mobile or desktop view, so the shell owns it (ADR-0250 §14)."
     },
     {
-      "prefix": "app/inbox/adapter/page.",
+      "prefix": "app/(app)/inbox/adapter/page.",
       "owner": "shell",
       "why": "The `/inbox/adapter` page renders its route body, which picks the mobile or desktop view, so both are the shell's (ADR-0250 §14)."
     },
     {
-      "prefix": "app/inbox/adapter/route-body.",
+      "prefix": "app/(app)/inbox/adapter/route-body.",
       "owner": "shell",
       "why": "The `/inbox/adapter` route body picks the mobile or desktop view, so the shell owns it (ADR-0250 §14)."
     },
     {
-      "prefix": "app/inbox/all/page.",
+      "prefix": "app/(app)/inbox/all/page.",
       "owner": "shell",
       "why": "The `/inbox/all` page renders its route body, which picks the mobile or desktop view, so both are the shell's (ADR-0250 §14)."
     },
     {
-      "prefix": "app/inbox/all/route-body.",
+      "prefix": "app/(app)/inbox/all/route-body.",
       "owner": "shell",
       "why": "The `/inbox/all` route body picks the mobile or desktop view, so the shell owns it (ADR-0250 §14)."
     },
     {
-      "prefix": "app/inbox/drafts/page.",
+      "prefix": "app/(app)/inbox/drafts/page.",
       "owner": "shell",
       "why": "The `/inbox/drafts` page renders its route body, which picks the mobile or desktop view, so both are the shell's (ADR-0250 §14)."
     },
     {
-      "prefix": "app/inbox/drafts/route-body.",
+      "prefix": "app/(app)/inbox/drafts/route-body.",
       "owner": "shell",
       "why": "The `/inbox/drafts` route body picks the mobile or desktop view, so the shell owns it (ADR-0250 §14)."
     },
     {
-      "prefix": "app/inbox/needs-me/page.",
+      "prefix": "app/(app)/inbox/needs-me/page.",
       "owner": "shell",
       "why": "The `/inbox/needs-me` page renders its route body, which picks the mobile or desktop view, so both are the shell's (ADR-0250 §14)."
     },
     {
-      "prefix": "app/inbox/needs-me/route-body.",
+      "prefix": "app/(app)/inbox/needs-me/route-body.",
       "owner": "shell",
       "why": "The `/inbox/needs-me` route body picks the mobile or desktop view, so the shell owns it (ADR-0250 §14)."
     },
     {
-      "prefix": "app/inbox/platform/page.",
+      "prefix": "app/(app)/inbox/platform/page.",
       "owner": "shell",
       "why": "The `/inbox/platform` page renders its route body, which picks the mobile or desktop view, so both are the shell's (ADR-0250 §14)."
     },
     {
-      "prefix": "app/inbox/platform/route-body.",
+      "prefix": "app/(app)/inbox/platform/route-body.",
       "owner": "shell",
       "why": "The `/inbox/platform` route body picks the mobile or desktop view, so the shell owns it (ADR-0250 §14)."
     },
     {
-      "prefix": "app/issues/page.",
+      "prefix": "app/(app)/issues/page.",
       "owner": "shell",
       "why": "The `/issues` page renders its route body, which picks the mobile or desktop view, so both are the shell's (ADR-0250 §14)."
     },
     {
-      "prefix": "app/issues/route-body.",
+      "prefix": "app/(app)/issues/route-body.",
       "owner": "shell",
       "why": "The `/issues` route body picks the mobile or desktop view, so the shell owns it (ADR-0250 §14)."
     },
     {
-      "prefix": "app/memory/page.",
+      "prefix": "app/(app)/memory/page.",
       "owner": "shell",
       "why": "The `/memory` page renders its route body, which picks the mobile or desktop view, so both are the shell's (ADR-0250 §14)."
     },
     {
-      "prefix": "app/memory/route-body.",
+      "prefix": "app/(app)/memory/route-body.",
       "owner": "shell",
       "why": "The `/memory` route body picks the mobile or desktop view, so the shell owns it (ADR-0250 §14)."
     },
     {
-      "prefix": "app/plugins/page.",
+      "prefix": "app/(app)/plugins/page.",
       "owner": "shell",
       "why": "The `/plugins` page renders its route body, which picks the mobile or desktop view, so both are the shell's (ADR-0250 §14)."
     },
     {
-      "prefix": "app/plugins/route-body.",
+      "prefix": "app/(app)/plugins/route-body.",
       "owner": "shell",
       "why": "The `/plugins` route body picks the mobile or desktop view, so the shell owns it (ADR-0250 §14)."
     },
     {
-      "prefix": "app/projects/page.",
+      "prefix": "app/(app)/projects/page.",
       "owner": "shell",
       "why": "The `/projects` page renders its route body, which picks the mobile or desktop view, so both are the shell's (ADR-0250 §14)."
     },
     {
-      "prefix": "app/projects/route-body.",
+      "prefix": "app/(app)/projects/route-body.",
       "owner": "shell",
       "why": "The `/projects` route body picks the mobile or desktop view, so the shell owns it (ADR-0250 §14)."
     },
     {
-      "prefix": "app/servers/page.",
+      "prefix": "app/(app)/servers/page.",
       "owner": "shell",
       "why": "The `/servers` page renders its route body, which picks the mobile or desktop view, so both are the shell's (ADR-0250 §14)."
     },
     {
-      "prefix": "app/servers/route-body.",
+      "prefix": "app/(app)/servers/route-body.",
       "owner": "shell",
       "why": "The `/servers` route body picks the mobile or desktop view, so the shell owns it (ADR-0250 §14)."
     },
     {
-      "prefix": "app/servers/detail/page.",
+      "prefix": "app/(app)/servers/detail/page.",
       "owner": "shell",
       "why": "The `/servers/detail` page renders its route body, which picks the mobile or desktop view, so both are the shell's (ADR-0250 §14)."
     },
     {
-      "prefix": "app/servers/detail/route-body.",
+      "prefix": "app/(app)/servers/detail/route-body.",
       "owner": "shell",
       "why": "The `/servers/detail` route body picks the mobile or desktop view, so the shell owns it (ADR-0250 §14)."
     },
     {
-      "prefix": "app/source-control/page.",
+      "prefix": "app/(app)/source-control/page.",
       "owner": "shell",
       "why": "The `/source-control` page renders its route body, which picks the mobile or desktop view, so both are the shell's (ADR-0250 §14)."
     },
     {
-      "prefix": "app/source-control/route-body.",
+      "prefix": "app/(app)/source-control/route-body.",
       "owner": "shell",
       "why": "The `/source-control` route body picks the mobile or desktop view, so the shell owns it (ADR-0250 §14)."
     },
     {
-      "prefix": "app/squads/page.",
+      "prefix": "app/(app)/squads/page.",
       "owner": "shell",
       "why": "The `/squads` page renders its route body, which picks the mobile or desktop view, so both are the shell's (ADR-0250 §14)."
     },
     {
-      "prefix": "app/squads/route-body.",
+      "prefix": "app/(app)/squads/route-body.",
       "owner": "shell",
       "why": "The `/squads` route body picks the mobile or desktop view, so the shell owns it (ADR-0250 §14)."
     },
     {
-      "prefix": "app/templates/page.",
+      "prefix": "app/(app)/templates/page.",
       "owner": "shell",
       "why": "The `/templates` page renders its route body, which picks the mobile or desktop view, so both are the shell's (ADR-0250 §14)."
     },
     {
-      "prefix": "app/templates/route-body.",
+      "prefix": "app/(app)/templates/route-body.",
       "owner": "shell",
       "why": "The `/templates` route body picks the mobile or desktop view, so the shell owns it (ADR-0250 §14)."
     },
     {
-      "prefix": "app/workflows/page.",
+      "prefix": "app/(app)/workflows/page.",
       "owner": "shell",
       "why": "The `/workflows` page renders its route body, which picks the mobile or desktop view, so both are the shell's (ADR-0250 §14)."
     },
     {
-      "prefix": "app/workflows/route-body.",
+      "prefix": "app/(app)/workflows/route-body.",
       "owner": "shell",
       "why": "The `/workflows` route body picks the mobile or desktop view, so the shell owns it (ADR-0250 §14)."
     },
     {
-      "prefix": "app/workflows/editor/page.",
+      "prefix": "app/(app)/workflows/editor/page.",
       "owner": "shell",
       "why": "The `/workflows/editor` page renders its route body, which picks the mobile or desktop view, so both are the shell's (ADR-0250 §14)."
     },
     {
-      "prefix": "app/workflows/editor/route-body.",
+      "prefix": "app/(app)/workflows/editor/route-body.",
       "owner": "shell",
       "why": "The `/workflows/editor` route body picks the mobile or desktop view, so the shell owns it (ADR-0250 §14)."
     },
     {
-      "prefix": "app/workflows/runs/page.",
+      "prefix": "app/(app)/workflows/runs/page.",
       "owner": "shell",
       "why": "The `/workflows/runs` page renders its route body, which picks the mobile or desktop view, so both are the shell's (ADR-0250 §14)."
     },
     {
-      "prefix": "app/workflows/runs/route-body.",
+      "prefix": "app/(app)/workflows/runs/route-body.",
       "owner": "shell",
       "why": "The `/workflows/runs` route body picks the mobile or desktop view, so the shell owns it (ADR-0250 §14)."
     },
     {
-      "prefix": "app/page.",
+      "prefix": "app/(app)/page.",
       "owner": "shell",
       "why": "The `/` page renders its route body, which picks the mobile or desktop view, so both are the shell's (ADR-0250 §14)."
     },
     {
-      "prefix": "app/fleet/",
+      "prefix": "app/(app)/fleet/",
       "owner": "mobile",
       "why": "`/fleet` is a phone-only screen that renders the mobile fleet view, so the mobile shell owns it (ADR-0250 §14)."
     },
     {
-      "prefix": "app/remote-sessions/",
+      "prefix": "app/(app)/remote-sessions/",
       "owner": "mobile",
       "why": "`/remote-sessions` is a phone-only screen built from the mobile remote-session list and detail, so the mobile shell owns it (ADR-0250 §14)."
     },
     {
-      "prefix": "app/search/",
+      "prefix": "app/(app)/search/",
       "owner": "mobile",
       "why": "`/search` is the phone's standalone search page inside the mobile sub-page frame, so the mobile shell owns it (ADR-0250 §14)."
     },
     {
-      "prefix": "app/e2e/plugin-ui-surfaces/",
+      "prefix": "app/(app)/e2e/plugin-ui-surfaces/",
       "owner": "shell",
       "why": "The plugin UI surface harness mounts plugin surfaces the way the shell does, including its plugin view container, so the shell owns it (ADR-0250 §14)."
     },
     {
-      "prefix": "app/route-body.",
+      "prefix": "app/(app)/route-body.",
       "owner": "shell",
       "why": "The `/` route body picks the platform shell (the mobile app shell or the desktop chat workspace), so the shell owns it (ADR-0250 §14)."
     },
     {
-      "prefix": "app/(mobile-onboard)/",
+      "prefix": "app/(app)/(mobile-onboard)/",
       "owner": "onboarding",
       "why": "Route shell owned by onboarding (analysis §11.3 C)."
     },
     {
-      "prefix": "app/portal/",
+      "prefix": "app/(app)/portal/",
       "owner": "workflow",
       "why": "Route shell owned by its module (analysis §11.3 C)."
     },
     {
-      "prefix": "app/recorder-controller/",
+      "prefix": "app/(app)/recorder-controller/",
       "owner": "skill-recorder",
       "why": "Route shell owned by its module (analysis §11.3 C)."
     },
     {
-      "prefix": "app/logs/",
+      "prefix": "app/(app)/logs/",
       "owner": "logging",
       "why": "Route shell owned by its module (analysis §11.3 C)."
     },

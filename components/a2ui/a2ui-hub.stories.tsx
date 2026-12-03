@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/nextjs"
 
-import A2UIPage from "@/app/a2ui/page"
+import A2UIPage from "@/app/(app)/a2ui/page"
 import { DataAdapterProvider } from "@/lib/data-hooks/context"
 import type { DataAdapter } from "@/lib/data-hooks/types"
 import type { Character } from "@cognia/agent-config-types"

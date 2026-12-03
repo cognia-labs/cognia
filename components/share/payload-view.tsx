@@ -2,7 +2,7 @@
 
 /**
  * Renders a decrypted share payload by kind. This is the single rendering unit
- * for the public share viewer (`app/share/view`) and for the owner's
+ * for the public share viewer (`app/(public)/share/view`) and for the owner's
  * preview-before-publish in `share-link-dialog`. It runs unchanged inside the
  * desktop (Tauri) shell and on the public Cloudflare Pages deployment.
  *

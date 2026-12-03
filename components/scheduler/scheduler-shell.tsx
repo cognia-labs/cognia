@@ -23,7 +23,7 @@
  *     `/me/scheduler` before this renders (ADR-0179 §6); the full-screen
  *     mobile overlay this shell used to carry was unreachable for that reason.
  *
- * Data, handlers, and dialogs stay in `app/scheduler/page.tsx` — this
+ * Data, handlers, and dialogs stay in `app/(app)/scheduler/page.tsx` — this
  * component only arranges the rendered panes it is given.
  */
 

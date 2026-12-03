@@ -196,6 +196,28 @@ it("loads only the scoped catalog on the public status document, never the full 
   expect(messages.publicStatus.brand).toBe("Cognia")
 })
 
+it("loads every namespace on a scoped route when asked for the full catalog", async () => {
+  // The public share viewer: its page renders from the `share` scope, and the
+  // payload, once ready, mounts under a second gate that asks for everything.
+  mockPathname = "/share/view"
+  load.mockResolvedValue({ chat: { title: "Chat" }, share: { view: {} } })
+  render(
+    <FullMessagesGate fallback={null}>
+      <span>viewer</span>
+      <FullMessagesGate fullCatalog fallback={<span>payload loading</span>}>
+        <span>payload</span>
+      </FullMessagesGate>
+    </FullMessagesGate>
+  )
+  await screen.findByText("payload")
+  expect(load.mock.calls).toEqual([["en"]])
+  const scoped = mockProviders.find(
+    (props) => "share" in props.messages && !("chat" in props.messages)
+  )
+  expect(Object.keys(scoped?.messages ?? {}).sort()).toEqual(["loading", "share"])
+  expect(mockProviders.at(-1)?.messages).toEqual({ chat: { title: "Chat" }, share: { view: {} } })
+})
+
 it("keeps loading the full catalog on every other lightweight route", async () => {
   mockPathname = "/pet-overlay"
   load.mockResolvedValue({ pet: { title: "Pet" } })

@@ -1,5 +1,5 @@
 [
-  "app/scheduler/route-body.tsx | SchedulerPageBody | send | 1",
+  "app/(app)/scheduler/route-body.tsx | SchedulerPageBody | send | 1",
   "cli/src/agent/external-agent-session.ts | ensureToolHost.gate | answerWithOutboundPolicy | 1",
   "cli/src/agent/external-agent-session.ts | outboundGate | answerWithOutboundPolicy | 1",
   "cli/src/agent/runtime/unified-runtime.ts | runUnifiedTurn | send | 1",

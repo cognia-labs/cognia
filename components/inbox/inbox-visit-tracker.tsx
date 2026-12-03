@@ -3,7 +3,7 @@
 /**
  * Inbox visit tracker.
  *
- * Mounted from `app/inbox/layout.tsx`; bumps `settings.lastInboxViewedAt`
+ * Mounted from `app/(app)/inbox/layout.tsx`; bumps `settings.lastInboxViewedAt`
  * to `Date.now()` once on mount so the unread count the mobile Tab Bar's
  * Chat-tab badge reads (`lib/inbox/unread-count.ts`) clears as soon as the
  * user opens any /inbox/* route. It belongs to the inbox, which records the

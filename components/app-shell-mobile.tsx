@@ -20,7 +20,7 @@
  * Right sheet (slide-from-bottom): per-session actions menu (settings,
  * character picker, member list when applicable, sign-out).
  *
- * Mounted via `app/page.tsx` only when `usePlatform() === "mobile"`. On
+ * Mounted via `app/(app)/page.tsx` only when `usePlatform() === "mobile"`. On
  * Tauri / web the desktop chrome (`DesktopAppShell` + `DesktopChatWorkspace`)
  * continues to render unchanged.
  */

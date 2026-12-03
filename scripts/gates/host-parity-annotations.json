@@ -5,11 +5,11 @@
     "app/global-error.tsx": {
       "classification": "ui-assumption"
     },
-    "app/me": {
+    "app/(app)/me": {
       "classification": "ui-assumption",
       "note": "One `usePlatform()` in page.tsx feeds `isMeEntryOffered` (components/mobile/me/me-entries.ts): on `tauri` every host-operation-gated entry is offered unchecked, elsewhere only when the paired host's runtime snapshot advertises the route's operation. The desktop half should read the same snapshot."
     },
-    "app/page.tsx": {
+    "app/(app)/page.tsx": {
       "classification": "ui-assumption"
     },
     "components/account": {

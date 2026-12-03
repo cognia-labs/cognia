@@ -384,7 +384,7 @@ export async function collectDurableArtifacts(run: IssueRun): Promise<IssueRunAr
         // finished run leaves behind onto the workspace surface —
         // `AgentBranchesSection` lives in `/workspace`'s Environments tab, and
         // `RunOperationsTab` sends a reader to the same place. That tab IS
-        // addressable (`app/workspace/page.tsx` reads `?tab=`), which is what
+        // addressable (`app/(app)/workspace/page.tsx` reads `?tab=`), which is what
         // the phone's Source Control screen already links to.
         href: AGENT_BRANCHES_HREF,
       })

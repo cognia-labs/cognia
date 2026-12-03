@@ -9,7 +9,7 @@
  *   2. `RecoveryBootGate`   while the safe-mode controller is consulted (desktop)
  *      `OnboardingGate`     while settings hydrate and the first-run verdict lands
  *   3. `DesktopAppShell`    for the SSR → client hydration gap
- *   4. `app/loading.tsx`    while the routed page's chunk streams in
+ *   4. `app/(app)/loading.tsx`    while the routed page's chunk streams in
  *
  * A per-mount loader forgets everything at every hand-over: its stage list
  * restarts, its elapsed counter restarts, and its entrance animation replays.

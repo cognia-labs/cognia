@@ -5,11 +5,21 @@ import { PUBLIC_SHARE_VIEW_SOURCE, ShareView, type ShareViewSource } from "./sha
 import { loadShare, decryptEnvelope, openShare } from "@/lib/share/load"
 import type { SharePayload } from "@/lib/share/types"
 import { WEBSITE_URL } from "@/lib/constants/external-urls"
+import { loadMessages, preloadMessages } from "@/i18n/messages"
 
 const mockDefaultShareBaseUrl = jest.fn(() => "https://share.default")
 jest.mock("@/lib/share/default-endpoint", () => ({
   defaultShareBaseUrl: () => mockDefaultShareBaseUrl(),
 }))
+
+// The public page's payload mounts under a full-catalog gate. The translations
+// themselves come from the global next-intl mock (jest.setup.ts).
+jest.mock("@/i18n/messages", () => ({
+  startupMessages: { en: {}, "zh-CN": {} },
+  loadMessages: jest.fn(),
+  preloadMessages: jest.fn(),
+}))
+jest.mock("next/navigation", () => ({ usePathname: () => "/share/view" }))
 
 jest.mock("@/lib/share/load", () => ({
   loadShare: jest.fn(),
@@ -61,6 +71,7 @@ function appSource(canImport: boolean | Error = false): ShareViewSource {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  jest.mocked(loadMessages).mockResolvedValue({} as never)
   mockDefaultShareBaseUrl.mockReturnValue("https://share.default")
   window.history.replaceState(null, "", "/share/view")
 })
@@ -159,6 +170,14 @@ describe("ShareView", () => {
   })
 
   describe("the app copy (/share/import)", () => {
+    it("renders the payload in the app's own messages, with no second catalog", async () => {
+      mockLoadShare.mockResolvedValue({ status: "ready", payload: PAYLOAD })
+      render(<ShareView source={appSource()} />)
+      await waitFor(() => expect(screen.getByTestId("payload")).toBeInTheDocument())
+      expect(preloadMessages).not.toHaveBeenCalled()
+      expect(loadMessages).not.toHaveBeenCalled()
+    })
+
     it("links the brand and the call to action to the app home, and offers no app to open", async () => {
       mockLoadShare.mockResolvedValue({ status: "unavailable" })
       render(<ShareView source={appSource()} />)
@@ -237,6 +256,31 @@ describe("ShareView", () => {
       await waitFor(() =>
         expect(screen.getByTestId("payload")).toHaveAttribute("data-can-import", "false")
       )
+    })
+
+    // The page renders from the `share` scope alone (i18n/route-messages.ts):
+    // a gone, broken or locked link costs no full catalog. A payload reads the
+    // chat, A2UI, workflow and template namespaces, so it waits for every one.
+    it("mounts a ready payload only once the full catalog has arrived", async () => {
+      let deliver: (messages: never) => void = () => {}
+      jest.mocked(loadMessages).mockReturnValue(new Promise((resolve) => (deliver = resolve)))
+      mockLoadShare.mockResolvedValue({ status: "ready", payload: PAYLOAD })
+      render(<ShareView source={PUBLIC_SHARE_VIEW_SOURCE} />)
+      expect(preloadMessages).toHaveBeenCalledWith("en")
+      await waitFor(() => expect(loadMessages).toHaveBeenCalledWith("en"))
+      expect(screen.queryByTestId("payload")).toBeNull()
+      expect(screen.getByText("Decrypting…")).toBeInTheDocument()
+      deliver({} as never)
+      await waitFor(() => expect(screen.getByTestId("payload")).toBeInTheDocument())
+    })
+
+    it("loads no full catalog for a link that is gone", async () => {
+      mockLoadShare.mockResolvedValue({ status: "unavailable" })
+      render(<ShareView source={PUBLIC_SHARE_VIEW_SOURCE} />)
+      await waitFor(() =>
+        expect(screen.getByText("This link is no longer available")).toBeInTheDocument()
+      )
+      expect(loadMessages).not.toHaveBeenCalled()
     })
 
     it("keeps the passphrase round-trip", async () => {

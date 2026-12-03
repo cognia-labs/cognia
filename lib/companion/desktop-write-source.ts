@@ -608,7 +608,7 @@ export async function dispatchCommand(
     // Mobile outbound-queue commands (Gap 3 reconciliation) — these go
     // through the same generic desktop_writes_bridge but land in
     // subsystem-specific dispatch arms below. Production callers:
-    //   - connector_send         → app/share-target/page.tsx
+    //   - connector_send         → app/(app)/share-target/page.tsx
     //   - workflow_trigger_manual → components/mobile/workflow/trigger-button.tsx
     //   - twin_ingest_source      → components/mobile/discover/twin-{sources,drafts}-panel.tsx
     // The Inbox relay's `connector_enqueue_outbound`, `connector_approve_draft`

@@ -15,8 +15,8 @@
     "registryEagerFiles": 1
   },
   "direction": [
-    "app/files/page.tsx -> files-library",
-    "app/inbox/c/page.tsx -> global-search",
+    "app/(app)/files/page.tsx -> files-library",
+    "app/(app)/inbox/c/page.tsx -> global-search",
     "components/account/manage/account-identity-tab.tsx -> settings",
     "components/account/manage/account-profile-tab.tsx -> settings",
     "components/account/manage/account-security-tab.tsx -> settings",

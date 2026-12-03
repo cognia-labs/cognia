@@ -1,15 +1,49 @@
 "use client"
 
 /**
- * Root 404 page. Fires for any path that doesn't match a route and for
- * `notFound()` calls from segments that don't ship their own `not-found.tsx`.
+ * The 404 for an address no route matches (the static export's `404.html`).
  *
- * Because this file lives inside the layout tree, `DesktopAppShell` keeps the
- * TitleBar / GuildRail / StatusBar mounted while the 404 renders.
+ * It sits in the lean root layout, above both route groups, so it renders
+ * neither group's layout. On the web it is a public document (`PublicFrame`):
+ * a visitor who mistyped a share address downloads no application. Inside a
+ * native shell (Tauri, Capacitor) the window may be frameless, and the
+ * platform chrome is what carries its controls, so there the application
+ * frame loads around it, as the 404 used to render inside the desktop shell
+ * (plan docs/plans/2026-12-03-frontend-route-entry-split.md, Q2).
+ * `notFound()` from an application route renders `app/(app)/not-found.tsx`
+ * instead, inside the running app.
  */
 
+import dynamic from "next/dynamic"
+import { useSyncExternalStore } from "react"
 import { ErrorPage } from "@/components/error/error-page"
+import { isCapacitor, isTauri } from "@/lib/platform/detect"
+import { PublicFrame } from "./(public)/public-frame"
 
-export default function GlobalNotFound() {
-  return <ErrorPage variant="not-found" />
+function PublicNotFound() {
+  return (
+    <PublicFrame>
+      <ErrorPage variant="not-found" />
+    </PublicFrame>
+  )
+}
+
+const AppFrame = dynamic(() => import("./(app)/app-frame").then((module) => module.AppFrame), {
+  ssr: false,
+  loading: PublicNotFound,
+})
+
+const NEVER_CHANGES = () => () => {}
+const inNativeShell = () => isTauri() || isCapacitor()
+// The export prerenders the web page; a native shell switches after hydration.
+const prerendered = () => false
+
+export default function NotFound() {
+  const native = useSyncExternalStore(NEVER_CHANGES, inNativeShell, prerendered)
+  if (!native) return <PublicNotFound />
+  return (
+    <AppFrame>
+      <ErrorPage variant="not-found" />
+    </AppFrame>
+  )
 }

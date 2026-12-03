@@ -8,7 +8,7 @@
  * carried their own version of that sentence: the Overview tab told the user
  * to run `pnpm tauri dev`, the Whitelist tab said the form would not persist,
  * and only the Inspector tab was translated at all. The Overview copy reached
- * users on `app/me/computer-use`, where a build command is not an action
+ * users on `app/(app)/me/computer-use`, where a build command is not an action
  * anyone can take.
  *
  * One notice, one key pair, phrased for the person holding the phone.

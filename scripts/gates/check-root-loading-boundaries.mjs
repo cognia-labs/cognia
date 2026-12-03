@@ -15,12 +15,12 @@ const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..")
 export const ROOT_LOADING_RULES = [
   {
     file: "app/layout.tsx",
-    forbidden: ["@/app/e2e/plugin-ui-surfaces/plugin-surface-reference-harness"],
+    forbidden: ["@/app/(app)/e2e/plugin-ui-surfaces/plugin-surface-reference-harness"],
     reason: "E2E surface enumeration must stay behind a dynamic import.",
   },
   {
     file: "components/runtime/app-runtime.tsx",
-    forbidden: ["@/app/e2e/plugin-ui-surfaces/plugin-surface-reference-harness"],
+    forbidden: ["@/app/(app)/e2e/plugin-ui-surfaces/plugin-surface-reference-harness"],
     reason: "Client runtime composition must preserve the E2E lazy-loading boundary.",
   },
   {

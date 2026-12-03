@@ -3,10 +3,10 @@
   "note": "ADR-0149: pre-existing bare `accountId` / `account_id` occurrences, recorded when the identity-vocabulary gate landed. These counts may only shrink — rename when you touch the file, never add a new bare one. Regenerate with `pnpm audit:identity-vocabulary:baseline` after paying debt down.",
   "total": 2946,
   "entries": {
-    "app/servers/detail/page.tsx": {
+    "app/(app)/servers/detail/page.tsx": {
       "bareAccountId": 1
     },
-    "app/servers/page.tsx": {
+    "app/(app)/servers/page.tsx": {
       "bareAccountId": 1
     },
     "cli/src/cli/durability-command.ts": {

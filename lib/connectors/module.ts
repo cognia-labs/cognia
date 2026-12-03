@@ -14,7 +14,7 @@ export default defineHostModule({
   // The Lark workbench route, the IM and Lark built-in skills, and the data
   // files only the connectors read.
   owns: [
-    "app/lark/",
+    "app/(app)/lark/",
     "lib/db/connector-cleanup-jobs.ts",
     "lib/db/connector-inbound-jobs.ts",
     "lib/db/conversation-labels.ts",

@@ -268,6 +268,10 @@ const REGISTRY = [
   // directions.
   { script: "audit:hooks", group: "audit" },
   { script: "audit:root-loading", group: "audit" },
+  // Plan 2026-12-03 frontend route entry split: the public documents and the
+  // lean root layout reach no application runtime module through a static
+  // import, or the whole app lands back in the share and status pages' scripts.
+  { script: "audit:public-entry", group: "audit" },
   { script: "audit:package-boundaries", group: "audit" },
   { script: "lint:static-export", group: "audit" },
   { script: "lint:plugin-sdk-wit", group: "audit" },

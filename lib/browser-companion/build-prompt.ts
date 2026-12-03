@@ -223,7 +223,7 @@ const TITLE_MAX = 50
  * The instruction wins over the page title: two captures of the same article
  * with different instructions are two different pieces of work, and titling
  * both after the article makes the conversation list useless. Same ladder as
- * the mobile share target (`app/share-target/page.tsx`), including its
+ * the mobile share target (`app/(app)/share-target/page.tsx`), including its
  * hostname fallback, so a task started from a browser and one started from a
  * share sheet do not look like different products.
  */

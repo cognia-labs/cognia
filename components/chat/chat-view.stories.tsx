@@ -296,18 +296,18 @@ export const WithReasoning: Story = {
 export const WithToolCall: Story = {
   tags: ["quality"],
   play: async ({ canvasElement }) => {
-    await expect(within(canvasElement).getByRole("log")).toHaveTextContent("app/page.tsx")
+    await expect(within(canvasElement).getByRole("log")).toHaveTextContent("app/(app)/page.tsx")
   },
   beforeEach: () =>
     seed(
       msgs(
-        user("u1", "看一下 app/page.tsx 写了什么。"),
-        assistant("a1", "这是 `app/page.tsx` 的内容——它按平台分发到桌面或移动外壳：", [
+        user("u1", "看一下 app/(app)/page.tsx 写了什么。"),
+        assistant("a1", "这是 `app/(app)/page.tsx` 的内容——它按平台分发到桌面或移动外壳：", [
           {
             type: "tool-Read",
             toolCallId: "call_read_1",
             state: "output-available",
-            input: { file_path: "app/page.tsx" },
+            input: { file_path: "app/(app)/page.tsx" },
             output:
               "export default function Home() {\n  return isMobile() ? <AppShellMobile /> : <DesktopChatWorkspace />\n}",
           },

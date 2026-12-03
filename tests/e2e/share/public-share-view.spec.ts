@@ -23,15 +23,6 @@ import { resetCogniaDb, setCogniaSettings } from "../helpers/db-reset"
 const SHARE_CODE = "e2e-public-share"
 const SHARE_TEXT = "decrypted public share e2e marker"
 
-/**
- * The static export has shipped account semantics (`NODE_ENV=production`): a
- * fresh browser has no account at all. The dev server instead provisions a
- * disposable one in every fresh profile (`lib/accounts/dev-auto-unlock.ts`), so
- * there the "visitor" is the owner and the guest-only assertions do not apply.
- * CI runs the suite against the export.
- */
-const SHIPPED_ACCOUNT_SEMANTICS = process.env.PLAYWRIGHT_STATIC === "1"
-
 const PAYLOAD: SharePayload = {
   kind: "chat-text",
   mime: "text/plain",
@@ -225,7 +216,10 @@ test.describe("anonymous visitor (no local account)", () => {
   // No `prepareViewer`: nothing is seeded, and the link is this browser's
   // first navigation. The regression this guards is the first-run form (and,
   // after it, the onboarding redirect that dropped `?c=…#k=…`) standing in
-  // front of the share on the public deployment.
+  // front of the share on the public deployment. `/share/view` is a public
+  // document (`app/(public)`) that never mounts the account runtime, so this
+  // holds on the dev server too, where the runtime would otherwise provision a
+  // disposable account in every fresh profile.
 
   test("@smoke @critical reads the link in a fresh browser without creating an account", async ({
     page,
@@ -256,10 +250,6 @@ test.describe("anonymous visitor (no local account)", () => {
   })
 
   test("@critical renders as a guest: no account, no app database, one read", async ({ page }) => {
-    test.skip(
-      !SHIPPED_ACCOUNT_SEMANTICS,
-      "the dev server provisions a disposable account in every fresh browser"
-    )
     const { envelope, encodedKey } = await encryptedFixture()
     const requestedUrls = await serveEnvelopeReads(page, envelope)
 
@@ -291,10 +281,6 @@ test.describe("anonymous visitor (no local account)", () => {
   })
 
   test("offers a guest no library to import into", async ({ page }) => {
-    test.skip(
-      !SHIPPED_ACCOUNT_SEMANTICS,
-      "the dev server provisions a disposable account in every fresh browser"
-    )
     const key = generateShareKey()
     const template: SharePayload = {
       kind: "chat-template",

@@ -90,7 +90,7 @@ import {
   signInWithDeployment,
   type CloudSignInMethod,
 } from "@/lib/identity/cloud-sign-in-flow"
-import { isShareImportRoute, isShareViewerRoute } from "@/lib/share/viewer-context"
+import { isShareImportRoute } from "@/lib/share/viewer-context"
 import { useAccountStore } from "@/stores/account/account-store"
 import { captureAccountScope } from "@/lib/accounts/active-account-id"
 
@@ -230,11 +230,11 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
     // Feishu web entries handle Feishu SSO themselves before navigating into
     // paired host / team surfaces, so cloud sign-in must not intercept them (F02).
     /^\/lark\/(?:workbench|entry|shortcut)(?:\/|\.html)?$/.test(pathname ?? "") ||
-    // A share link is readable without any account (ADR-0037, "The anonymous
-    // visitor"), and a web sign-in round-trips through the identity provider,
-    // which comes back without the link's `#k=` key. The import copy carries
-    // the same key, so a reader importing it signs in later, from the app.
-    isShareViewerRoute(pathname) ||
+    // The app's copy of a share link (`/share/import`) carries the link's
+    // `#k=` key, and a web sign-in round-trips through the identity provider,
+    // which comes back without it. A reader importing it signs in later, from
+    // the app. (`/share/view` is a public document that never mounts this
+    // gate, ADR-0037.)
     isShareImportRoute(pathname) ||
     (pathname ? UNGATED_PATHS.some((prefix) => pathname.startsWith(prefix)) : false) ||
     isSecondaryOverlayRole(getWindowRole())

@@ -30,6 +30,15 @@ describe("routeMessageScope", () => {
     }
   })
 
+  it("scopes the public share viewer, and not the app's copy", () => {
+    for (const pathname of ["/share/view", "/share/view/", "/share/view.html"]) {
+      expect(routeMessageScope(pathname)).toBe("publicShare")
+    }
+    for (const pathname of ["/share/import", "/share/import.html", "/share", "/share/views"]) {
+      expect(routeMessageScope(pathname)).toBeNull()
+    }
+  })
+
   it("keeps every other route on the full catalog", () => {
     for (const pathname of [
       null,
@@ -81,6 +90,18 @@ describe("loadRouteMessages", () => {
       expect(messages.plugins).toEqual({ auth: full.plugins.auth })
       expect(Object.keys(messages).sort()).toEqual(
         [...Object.keys(startupMessages[locale]), "plugins"].sort()
+      )
+    }
+  )
+
+  it.each(["en", "zh-CN"] as const)(
+    "loads %s share plus the startup namespaces for the public viewer, nothing else",
+    async (locale) => {
+      const messages = await loadRouteMessages("publicShare", locale)
+      const full = locale === "en" ? en : zh
+      expect(messages.share).toEqual(full.share)
+      expect(Object.keys(messages).sort()).toEqual(
+        [...Object.keys(startupMessages[locale]), "share"].sort()
       )
     }
   )

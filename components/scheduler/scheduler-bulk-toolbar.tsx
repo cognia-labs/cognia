@@ -6,7 +6,7 @@
  * checkboxes. Iterates the selection and dispatches Pause / Resume /
  * Delete actions through the per-kind source from
  * `SchedulerSourceRegistry`, mirroring the `dispatchUnified` pattern in
- * `app/scheduler/page.tsx`.
+ * `app/(app)/scheduler/page.tsx`.
  */
 
 import { useState } from "react"

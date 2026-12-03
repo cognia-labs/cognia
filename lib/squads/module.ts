@@ -14,7 +14,7 @@ export default defineHostModule({
   // from here, with the Squad templates panel only that section embeds, and
   // the `/agent-teams` redirect to `/squads` until its removal (ADR-0252 P9).
   owns: [
-    "app/agent-teams/",
+    "app/(app)/agent-teams/",
     "components/settings/agent/agent-team-templates-section",
     "components/settings/squads/",
     "lib/db/squad-parked-delegations.ts",

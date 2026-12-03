@@ -21,8 +21,10 @@ description: Turn chat exports, workflow images, A2UI apps, and backup packages 
 >
 > **View and import split (2026-12-03)**: `/share/view` is the public reader
 > everywhere and never imports; where the app serves the origin it links to
-> `/share/import`, the app's copy, which does. See the
-> [addendum](#view-and-import-split-2026-12-03).
+> `/share/import`, the app's copy, which does. `/share/view` now lives in the
+> `app/(public)` route group, which never loads the application runtime, so
+> the account gate's guest branch described in the anonymous-visitor addendum
+> is retired. See the [addendum](#view-and-import-split-2026-12-03).
 
 ## Context
 
@@ -329,16 +331,30 @@ readers into two routes (its decision Q1).
   `/share/import` with the link's query and fragment unchanged. On the public
   share deployment there is no app to open, and the brand and "make your own"
   links go to the product site as before.
-- **`/share/import` is the app's copy** (`app/share/import/page.tsx`): it reads
+- **`/share/import` is the app's copy** (`app/(app)/share/import/page.tsx`): it reads
   the endpoint from the open account's settings and offers import where
   `resolveShareViewerRunsInApp()` says the reader has a library. The cloud
   sign-in and onboarding gates let it through for the same reason they let the
   viewer through, since their redirects drop `#k=`; the account gate unlocks or
   creates an account in place, with the link still in the address bar.
-- The guest shell's "am I a guest" context is gone: the page no longer asks.
-  Moving `/share/view` out of the application runtime altogether (the
-  `app/(public)` route group) is the plan's WP3, which also retires the account
-  gate's `guestView`.
+- **`/share/view` is a public document** (plan WP3). It lives in the
+  `app/(public)` route group (`app/(public)/share/view/page.tsx`), whose layout
+  mounts only the theme, the boot-locale messages, tooltips and toasts
+  (`app/(public)/public-frame.tsx`); the application runtime, the account,
+  cloud sign-in and onboarding gates never mount there, in any shell. That
+  retires what the anonymous-visitor addendum built for the old shared route:
+  the account gate's `guestView` and "Read without unlocking", the
+  `ShareGuestShell`, and `isShareViewerRoute` with the two gates' exemption for
+  it. The cloud sign-in and onboarding gates exempt `/share/import` alone.
+  `scripts/gates/check-public-entry-closure.mjs` (`pnpm audit:public-entry`)
+  fails when a public route reaches the runtime, the platform chrome, an
+  application initializer, the settings store or the app database through a
+  static import.
+- **The public page loads the `share` messages alone** (`publicShare` in
+  `i18n/route-messages.ts`): a link that is gone, broken or locked costs no
+  full catalog. A ready payload mounts under a full-catalog
+  `FullMessagesGate`, because the renderers read the chat, A2UI, workflow and
+  template namespaces; that catalog downloads alongside the envelope.
 - Tests: `components/share/share-view.test.tsx` pins both sources and the "Open
   in Cognia" rule; `tests/e2e/share/public-share-view.spec.ts` follows the link
   from the public page to the import copy, key and all, with one envelope read
