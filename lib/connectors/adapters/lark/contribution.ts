@@ -25,6 +25,15 @@ function cardStatus(status: string): "done" | "interrupted" | "error" {
   return status === "completed" ? "done" : status === "cancelled" ? "interrupted" : "error"
 }
 
+/** Extract non-empty `commandName -> commandId` mappings from adapter settings. */
+function readManagedSlashCommandIds(raw: unknown): Record<string, string> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined
+  const entries = Object.entries(raw as Record<string, unknown>).filter(
+    (entry): entry is [string, string] => typeof entry[1] === "string" && entry[1].length > 0
+  )
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined
+}
+
 export const larkContribution: ConnectorVendorContribution = {
   platform: "lark",
   capabilities: LARK_CAPS,
@@ -123,19 +132,10 @@ export const larkContribution: ConnectorVendorContribution = {
     const managedNames = Array.isArray(settings.larkManagedSlashCommands)
       ? settings.larkManagedSlashCommands.filter((v): v is string => typeof v === "string")
       : undefined
-    const rawIds = settings.larkManagedSlashCommandIds
-    const managedCommandIds =
-      rawIds && typeof rawIds === "object" && !Array.isArray(rawIds)
-        ? Object.fromEntries(
-            Object.entries(rawIds as Record<string, unknown>).filter(
-              (entry): entry is [string, string] =>
-                typeof entry[1] === "string" && entry[1].length > 0
-            )
-          )
-        : undefined
+    const managedCommandIds = readManagedSlashCommandIds(settings.larkManagedSlashCommandIds)
     const shouldRevokeSlash =
       (managedNames !== undefined && managedNames.length > 0) ||
-      (managedCommandIds !== undefined && Object.keys(managedCommandIds).length > 0) ||
+      managedCommandIds !== undefined ||
       settings.larkSlashRevokePending === true
     if (shouldRevokeSlash) {
       await removeLarkSlashCommands(
@@ -143,6 +143,139 @@ export const larkContribution: ConnectorVendorContribution = {
         { managedNames, managedCommandIds }
       ).catch(() => undefined)
     }
+  },
+  instanceTransfer: {
+    operations: [
+      { name: "lark_surfaces_list" },
+      { name: "lark_surfaces_resync" },
+      { name: "lark_web_sessions_list" },
+      { name: "lark_web_sessions_prune" },
+      {
+        name: "lark_web_sessions_revoke",
+        extraShape: (zod) => ({ sessionId: zod.string().min(1).max(256) }),
+      },
+    ],
+    handleOperation: async (input, existing) => {
+      if (input.operation === "lark_surfaces_list" || input.operation === "lark_surfaces_resync") {
+        const { listChatSurfaces } = await import("@/lib/db/lark-chat-surfaces")
+        if (input.operation === "lark_surfaces_list") {
+          const surfaces = await listChatSurfaces(existing.id)
+          return { id: existing.id, surfaces }
+        }
+        const { connectorsKeyringGet } = await import("@/lib/connectors/tauri/commands")
+        const { resyncLarkChatSurfaces } = await import("./surface-sweep")
+        const counts = await resyncLarkChatSurfaces({
+          adapterId: existing.id,
+          resolveCreds: async () => {
+            const [appId, appSecret] = await Promise.all([
+              connectorsKeyringGet(existing.id, "appId"),
+              connectorsKeyringGet(existing.id, "appSecret"),
+            ])
+            return { appId: appId ?? "", appSecret: appSecret ?? "" }
+          },
+        })
+        const surfaces = await listChatSurfaces(existing.id)
+        return { id: existing.id, counts, surfaces }
+      }
+
+      if (
+        input.operation === "lark_web_sessions_list" ||
+        input.operation === "lark_web_sessions_prune" ||
+        input.operation === "lark_web_sessions_revoke"
+      ) {
+        const { getWebSession, listWebSessions, pruneExpiredWebSessions, revokeWebSession } =
+          await import("@/lib/db/lark-entry")
+        if (input.operation === "lark_web_sessions_list") {
+          const sessions = await listWebSessions(existing.id)
+          return { id: existing.id, sessions }
+        }
+        if (input.operation === "lark_web_sessions_prune") {
+          const pruned = await pruneExpiredWebSessions()
+          const sessions = await listWebSessions(existing.id)
+          return { id: existing.id, pruned, sessions }
+        }
+        const sessionId = typeof input.sessionId === "string" ? input.sessionId : ""
+        const target = await getWebSession(sessionId)
+        if (target && target.adapterId === existing.id) {
+          await revokeWebSession(target.id)
+        }
+        const sessions = await listWebSessions(existing.id)
+        return {
+          id: existing.id,
+          revoked: Boolean(target && target.adapterId === existing.id),
+          sessions,
+        }
+      }
+
+      throw new Error(`adapter_operation_unsupported: ${input.operation}`)
+    },
+    // When a paired client turns Lark chat tabs, group menus, or native `/`
+    // commands off (enabled → disabled transition, or pending slash revoke),
+    // execute platform withdrawal on the Host immediately (F09/F13/IM09).
+    afterConfigure: async ({ previous, updated, patch }) => {
+      if (!patch.settings || typeof patch.settings !== "object") return
+      const { isLarkFeatureEnabled } = await import("@/lib/connectors/feature-flags")
+      const tabTurnedOff =
+        isLarkFeatureEnabled("larkChatTab", previous) &&
+        !isLarkFeatureEnabled("larkChatTab", updated)
+      const menuTurnedOff =
+        isLarkFeatureEnabled("larkGroupMenu", previous) &&
+        !isLarkFeatureEnabled("larkGroupMenu", updated)
+      const surfaceTurnedOff = tabTurnedOff || menuTurnedOff
+      const slashTurnedOff =
+        (isLarkFeatureEnabled("larkNativeSlash", previous) &&
+          !isLarkFeatureEnabled("larkNativeSlash", updated)) ||
+        (!isLarkFeatureEnabled("larkNativeSlash", updated) &&
+          updated.settings?.larkSlashRevokePending === true)
+      if (!surfaceTurnedOff && !slashTurnedOff) return
+
+      const { connectorsKeyringGet } = await import("@/lib/connectors/tauri/commands")
+      const resolveCreds = async () => {
+        const [appId, appSecret] = await Promise.all([
+          connectorsKeyringGet(updated.id, "appId"),
+          connectorsKeyringGet(updated.id, "appSecret"),
+        ])
+        return { appId: appId ?? "", appSecret: appSecret ?? "" }
+      }
+      if (surfaceTurnedOff) {
+        const { removeDisabledLarkSurfaces } = await import("./surface-removal")
+        await removeDisabledLarkSurfaces({ adapterId: updated.id, resolveCreds }).catch(
+          () => undefined
+        )
+      }
+      if (slashTurnedOff) {
+        const [{ removeLarkSlashCommands }, { larkTenantRequest }] = await Promise.all([
+          import("./slash-commands"),
+          import("./http"),
+        ])
+        const creds = await resolveCreds().catch(() => ({ appId: "", appSecret: "" }))
+        if (creds.appId && creds.appSecret) {
+          const prevManaged = Array.isArray(updated.settings?.larkManagedSlashCommands)
+            ? (updated.settings.larkManagedSlashCommands as unknown[]).filter(
+                (v): v is string => typeof v === "string"
+              )
+            : undefined
+          const managedCommandIds = readManagedSlashCommandIds(
+            updated.settings?.larkManagedSlashCommandIds
+          )
+          const removeOptions = managedCommandIds
+            ? { managedNames: prevManaged, managedCommandIds }
+            : { managedNames: prevManaged }
+          const removed = await removeLarkSlashCommands(
+            (method, path, body) => larkTenantRequest(creds, method, path, body, "adapter-admin"),
+            removeOptions
+          ).catch(() => null)
+          if (removed && removed.failed.length === 0) {
+            const { patchAdapterInstanceSettings } = await import("@/lib/db/adapter-instances")
+            await patchAdapterInstanceSettings(updated.id, {
+              larkManagedSlashCommands: [],
+              ...(managedCommandIds ? { larkManagedSlashCommandIds: {} } : {}),
+              larkSlashRevokePending: false,
+            }).catch(() => undefined)
+          }
+        }
+      }
+    },
   },
   passiveTransport: {
     // Only webhook mode waits for pushes; long-connection keeps its own socket health.

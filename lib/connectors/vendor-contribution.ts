@@ -18,6 +18,7 @@
  * list in.
  */
 
+import type { z } from "zod"
 import type { PlatformAdapter } from "@/types/connectors"
 import type { TransportMode } from "@/types/connectors/adapter"
 import type { Capability } from "@/types/connectors/capability"
@@ -26,6 +27,7 @@ import type { MessageSegment } from "@/types/connectors/segment"
 import type { RunProjectionSnapshot } from "@/types/execution/run"
 import type { IdentityPrincipalLinks } from "@/types/modules/ports/identity-principal-links"
 import type { PrincipalRefV1 } from "@cognia/plugin-contract/types/execution/acting-identity"
+import type { AdapterInstancePatch } from "@/lib/db/adapter-instances"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import type { BuiltInSkillAvailability } from "@/lib/skills/built-in/types"
 import type { AvatarSource, PlatformAvatarTarget } from "./platform-avatar"
@@ -109,6 +111,44 @@ export interface ConnectorVendorInboundPrincipalInput {
   activeAccountId: string
 }
 
+/** One vendor-specific operation accepted by `adapter_instance_mutate`. */
+export interface ConnectorVendorInstanceOperation {
+  readonly name: string
+  /**
+   * Extra strict-object fields accepted alongside `operation`, `operationId`,
+   * and `id`. Built with the caller's `zod` so `contribution.ts` keeps no eager
+   * `zod` import.
+   */
+  extraShape?(zod: typeof z): Record<string, z.ZodTypeAny>
+}
+
+/** Validated input passed to a vendor's `adapter_instance_mutate` operation handler. */
+export type ConnectorVendorInstanceMutationInput = {
+  operation: string
+  operationId: string
+  id: string
+} & Record<string, unknown>
+
+/** What a vendor contributes to host-side `adapter_instance_mutate` handling. */
+export interface ConnectorVendorInstanceTransfer {
+  /** Extra operations accepted by `adapter_instance_mutate` for this vendor. */
+  readonly operations?: readonly ConnectorVendorInstanceOperation[]
+  /** Execute one of the declared operations after ownership and platform checks pass. */
+  handleOperation?(
+    input: ConnectorVendorInstanceMutationInput,
+    existing: AdapterInstanceRow
+  ): Promise<unknown>
+  /**
+   * Best-effort post-configure hook run on the Host after `configure`
+   * commits a patch to an instance of this vendor's platform.
+   */
+  afterConfigure?(context: {
+    previous: AdapterInstanceRow
+    updated: AdapterInstanceRow
+    patch: AdapterInstancePatch
+  }): Promise<void>
+}
+
 export interface ConnectorVendorContribution {
   /** The `PlatformKind` this contribution serves. */
   readonly platform: string
@@ -125,6 +165,8 @@ export interface ConnectorVendorContribution {
    * purged during adapter instance deletion (IM09, ADR-0250 §14).
    */
   teardownRemoteResources?(adapterId: string): Promise<void>
+  /** Host-side `adapter_instance_mutate` extensions and post-configure hooks. */
+  readonly instanceTransfer?: ConnectorVendorInstanceTransfer
   /** A transport that waits for upstream pushes and needs a liveness ping when idle. */
   readonly passiveTransport?: {
     applies(row: AdapterInstanceRow): boolean

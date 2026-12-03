@@ -15,6 +15,7 @@ import { createDbTestFixture } from "@/lib/db/test-fixture"
 import requestSchemas from "@/protocol/companion-request-schemas.json"
 
 import {
+  adapterInstanceMutationSchema,
   instanceCreatePayload,
   LOCAL_ADAPTER_FIELDS,
   mutateAdapterInstanceOnHost,
@@ -375,6 +376,7 @@ describe("Lark surface Host RPC operations (F09/F13)", () => {
             larkChatTab: true,
             larkNativeSlash: true,
             larkManagedSlashCommands: ["new", "status"],
+            larkManagedSlashCommandIds: { new: "cmd_new", status: "cmd_status" },
           },
         })
       ) as unknown as AdapterInstanceInput
@@ -388,6 +390,7 @@ describe("Lark surface Host RPC operations (F09/F13)", () => {
           larkChatTab: false,
           larkNativeSlash: false,
           larkManagedSlashCommands: ["new", "status"],
+          larkManagedSlashCommandIds: { new: "cmd_new", status: "cmd_status" },
         },
       },
     })
@@ -396,10 +399,41 @@ describe("Lark surface Host RPC operations (F09/F13)", () => {
     )
     expect(mockRemoveSlashCommands).toHaveBeenCalledWith(expect.any(Function), {
       managedNames: ["new", "status"],
+      managedCommandIds: { new: "cmd_new", status: "cmd_status" },
     })
     const after = await getAdapterInstance(lark.id)
     expect(after?.settings?.larkManagedSlashCommands).toEqual([])
+    expect(after?.settings?.larkManagedSlashCommandIds).toEqual({})
     expect(after?.settings?.larkSlashRevokePending).toBe(false)
+  })
+
+  it("keeps wire-contract operation parity and strict validation for vendor operations", async () => {
+    const contractOperations = (
+      requestSchemas as unknown as {
+        commands: Record<string, { properties: { operation: { enum: string[] } } }>
+      }
+    ).commands.adapter_instance_mutate.properties.operation.enum
+    const schemaOperations = adapterInstanceMutationSchema.options.map((option) =>
+      String((option as { shape: { operation: { value: unknown } } }).shape.operation.value)
+    )
+    expect([...schemaOperations].sort()).toEqual([...contractOperations].sort())
+
+    // Missing required `sessionId` or unexpected fields must fail before DB access.
+    await expect(
+      mutateAdapterInstanceOnHost({
+        operation: "lark_web_sessions_revoke",
+        operationId: OPERATION,
+        id: "cai_any",
+      })
+    ).rejects.toThrow()
+    await expect(
+      mutateAdapterInstanceOnHost({
+        operation: "lark_surfaces_list",
+        operationId: OPERATION,
+        id: "cai_any",
+        unexpected: true,
+      })
+    ).rejects.toThrow()
   })
 
   it("lists, revokes, and prunes Lark web sessions on the Host (IM12)", async () => {

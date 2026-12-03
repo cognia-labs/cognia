@@ -298,4 +298,26 @@ describe("larkContribution", () => {
     await expect(links.unlinkSelfBound(unlink)).resolves.toEqual(["fp_2"])
     expect(unlinkSelfBoundPrincipals).toHaveBeenCalledWith(unlink)
   })
+
+  it("declares Lark instance-transfer operations and rejects unsupported operation names", async () => {
+    const transfer = larkContribution.instanceTransfer!
+    expect(transfer.operations?.map((op) => op.name)).toEqual([
+      "lark_surfaces_list",
+      "lark_surfaces_resync",
+      "lark_web_sessions_list",
+      "lark_web_sessions_prune",
+      "lark_web_sessions_revoke",
+    ])
+    const revokeOp = transfer.operations?.find((op) => op.name === "lark_web_sessions_revoke")
+    const { z } = await import("zod")
+    const extra = revokeOp?.extraShape?.(z)
+    expect(extra?.sessionId.safeParse("ws_1").success).toBe(true)
+    expect(extra?.sessionId.safeParse("").success).toBe(false)
+    await expect(
+      transfer.handleOperation!(
+        { operation: "lark_unknown", operationId: "op-1", id: "lark-1" },
+        row()
+      )
+    ).rejects.toThrow(/adapter_operation_unsupported/)
+  })
 })

@@ -44,6 +44,13 @@ import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import type { OutboundRecipientGrant } from "@cognia/agent-config-types/action-review"
 import { getDb } from "@/lib/db/schema"
 import { connectorsKeyringDelete } from "@/lib/connectors/tauri/commands"
+import {
+  connectorVendor,
+  connectorVendors,
+  type ConnectorVendorContribution,
+  type ConnectorVendorInstanceMutationInput,
+  type ConnectorVendorInstanceTransfer,
+} from "@/lib/connectors/vendor-contribution"
 import { assertRunsHere } from "@/lib/placement/ownership"
 import { isPlatformKind } from "@/types/connectors/platform-kind"
 
@@ -246,61 +253,85 @@ const patchSchema = z
   })
   .passthrough()
 
+const CORE_OPERATIONS = new Set(["create", "configure", "remove"])
+
+const createMutationSchema = z
+  .object({
+    operation: z.literal("create"),
+    operationId: z.string().uuid(),
+    id,
+    instance: instanceSchema,
+    sourceLabel: z.string().min(1).max(200).optional(),
+  })
+  .strict()
+
+const configureMutationSchema = z
+  .object({
+    operation: z.literal("configure"),
+    operationId: z.string().uuid(),
+    id,
+    patch: patchSchema,
+  })
+  .strict()
+
+const removeMutationSchema = z
+  .object({
+    operation: z.literal("remove"),
+    operationId: z.string().uuid(),
+    id,
+  })
+  .strict()
+
+type CoreAdapterInstanceMutation =
+  | z.infer<typeof createMutationSchema>
+  | z.infer<typeof configureMutationSchema>
+  | z.infer<typeof removeMutationSchema>
+
+type VendorOperationEntry = {
+  vendor: ConnectorVendorContribution
+  handleOperation: NonNullable<ConnectorVendorInstanceTransfer["handleOperation"]>
+}
+
+type VendorOperationSchema = z.ZodObject<{
+  operation: z.ZodLiteral<string>
+  operationId: z.ZodString
+  id: z.ZodString
+}>
+
+function collectVendorOperations(): {
+  byName: Map<string, VendorOperationEntry>
+  schemas: VendorOperationSchema[]
+} {
+  const byName = new Map<string, VendorOperationEntry>()
+  const schemas: VendorOperationSchema[] = []
+  for (const vendor of connectorVendors()) {
+    const transfer = vendor.instanceTransfer
+    if (!transfer?.operations?.length || !transfer.handleOperation) continue
+    for (const op of transfer.operations) {
+      if (CORE_OPERATIONS.has(op.name) || byName.has(op.name)) continue
+      byName.set(op.name, { vendor, handleOperation: transfer.handleOperation })
+      schemas.push(
+        z
+          .object({
+            operation: z.literal(op.name),
+            operationId: z.string().uuid(),
+            id,
+            ...(op.extraShape ? op.extraShape(z) : {}),
+          })
+          .strict() as unknown as VendorOperationSchema
+      )
+    }
+  }
+  return { byName, schemas }
+}
+
+const vendorOperations = collectVendorOperations()
+
 export const adapterInstanceMutationSchema = z.discriminatedUnion("operation", [
-  z
-    .object({
-      operation: z.literal("create"),
-      operationId: z.string().uuid(),
-      id,
-      instance: instanceSchema,
-      sourceLabel: z.string().min(1).max(200).optional(),
-    })
-    .strict(),
-  z
-    .object({
-      operation: z.literal("configure"),
-      operationId: z.string().uuid(),
-      id,
-      patch: patchSchema,
-    })
-    .strict(),
-  z.object({ operation: z.literal("remove"), operationId: z.string().uuid(), id }).strict(),
-  z
-    .object({
-      operation: z.literal("lark_surfaces_list"),
-      operationId: z.string().uuid(),
-      id,
-    })
-    .strict(),
-  z
-    .object({
-      operation: z.literal("lark_surfaces_resync"),
-      operationId: z.string().uuid(),
-      id,
-    })
-    .strict(),
-  z
-    .object({
-      operation: z.literal("lark_web_sessions_list"),
-      operationId: z.string().uuid(),
-      id,
-    })
-    .strict(),
-  z
-    .object({
-      operation: z.literal("lark_web_sessions_prune"),
-      operationId: z.string().uuid(),
-      id,
-    })
-    .strict(),
-  z
-    .object({
-      operation: z.literal("lark_web_sessions_revoke"),
-      operationId: z.string().uuid(),
-      id,
-      sessionId: z.string().min(1).max(256),
-    })
-    .strict(),
+  createMutationSchema,
+  configureMutationSchema,
+  removeMutationSchema,
+  ...vendorOperations.schemas,
 ])
 export type AdapterInstanceMutation = z.infer<typeof adapterInstanceMutationSchema>
 
@@ -346,18 +377,35 @@ function withoutTransportFields(raw: unknown): unknown {
 
 export async function mutateAdapterInstanceOnHost(raw: unknown) {
   const input = adapterInstanceMutationSchema.parse(withoutTransportFields(raw))
-  if (input.operation === "create") {
-    const instance = {
-      ...pickPortable(input.instance),
-      type: input.instance.type,
-    } as PortableAdapterInstance
+  const vendorOp = vendorOperations.byName.get(input.operation)
+  if (vendorOp) {
     const existing = await getAdapterInstance(input.id)
+    if (!existing) throw new Error(`adapter_instance_missing: no connector with id ${input.id}`)
+    if (existing.type !== vendorOp.vendor.platform) {
+      throw new Error(
+        `adapter_type_mismatch: connector ${input.id} is not a ${vendorOp.vendor.platform} adapter`
+      )
+    }
+    assertRunsHere("connector-instance", existing.owner)
+    return vendorOp.handleOperation(
+      input as unknown as ConnectorVendorInstanceMutationInput,
+      existing
+    )
+  }
+
+  const core = input as CoreAdapterInstanceMutation
+  if (core.operation === "create") {
+    const instance = {
+      ...pickPortable(core.instance),
+      type: core.instance.type,
+    } as PortableAdapterInstance
+    const existing = await getAdapterInstance(core.id)
     if (existing) {
-      if (existing.provenance?.operationId === input.operationId) {
+      if (existing.provenance?.operationId === core.operationId) {
         return projectAdapterInstanceForDevice(existing)
       }
       throw new Error(
-        `adapter_instance_exists: this host already has a connector with id ${input.id}`
+        `adapter_instance_exists: this host already has a connector with id ${core.id}`
       )
     }
     await assertTypeAvailable(instance)
@@ -367,168 +415,53 @@ export async function mutateAdapterInstanceOnHost(raw: unknown) {
         provenance: {
           kind: "migration",
           at: Date.now(),
-          operationId: input.operationId,
-          ...(input.sourceLabel ? { sourceLabel: input.sourceLabel } : {}),
+          operationId: core.operationId,
+          ...(core.sourceLabel ? { sourceLabel: core.sourceLabel } : {}),
         },
       },
-      { id: input.id }
+      { id: core.id }
     )
     return projectAdapterInstanceForDevice(created)
   }
 
-  if (input.operation === "remove") {
-    const existing = await getAdapterInstance(input.id)
-    if (!existing) return { id: input.id, removed: true }
+  if (core.operation === "remove") {
+    const existing = await getAdapterInstance(core.id)
+    if (!existing) return { id: core.id, removed: true }
     assertRunsHere("connector-instance", existing.owner)
     // Disabled first, so the live runtime stops the adapter before its row
     // and secrets disappear underneath it.
-    await updateAdapterInstance(input.id, { enabled: false })
-    await deleteAdapterInstance(input.id)
+    await updateAdapterInstance(core.id, { enabled: false })
+    await deleteAdapterInstance(core.id)
     for (const credential of existing.credentialsRef?.accounts ?? []) {
-      await connectorsKeyringDelete(input.id, credential)
+      await connectorsKeyringDelete(core.id, credential)
     }
-    return { id: input.id, removed: true }
+    return { id: core.id, removed: true }
   }
 
-  if (input.operation === "lark_surfaces_list" || input.operation === "lark_surfaces_resync") {
-    const existing = await getAdapterInstance(input.id)
-    if (!existing) throw new Error(`adapter_instance_missing: no connector with id ${input.id}`)
-    if (existing.type !== "lark") {
-      throw new Error(`adapter_type_mismatch: connector ${input.id} is not a lark adapter`)
-    }
-    assertRunsHere("connector-instance", existing.owner)
-    const { listChatSurfaces } = await import("@/lib/db/lark-chat-surfaces")
-    if (input.operation === "lark_surfaces_list") {
-      const surfaces = await listChatSurfaces(existing.id)
-      return { id: existing.id, surfaces }
-    }
-    const { connectorsKeyringGet } = await import("@/lib/connectors/tauri/commands")
-    const { resyncLarkChatSurfaces } = await import("@/lib/connectors/adapters/lark/surface-sweep")
-    const counts = await resyncLarkChatSurfaces({
-      adapterId: existing.id,
-      resolveCreds: async () => {
-        const [appId, appSecret] = await Promise.all([
-          connectorsKeyringGet(existing.id, "appId"),
-          connectorsKeyringGet(existing.id, "appSecret"),
-        ])
-        return { appId: appId ?? "", appSecret: appSecret ?? "" }
-      },
-    })
-    const surfaces = await listChatSurfaces(existing.id)
-    return { id: existing.id, counts, surfaces }
-  }
-
-  if (
-    input.operation === "lark_web_sessions_list" ||
-    input.operation === "lark_web_sessions_prune" ||
-    input.operation === "lark_web_sessions_revoke"
-  ) {
-    const existing = await getAdapterInstance(input.id)
-    if (!existing) throw new Error(`adapter_instance_missing: no connector with id ${input.id}`)
-    if (existing.type !== "lark") {
-      throw new Error(`adapter_type_mismatch: connector ${input.id} is not a lark adapter`)
-    }
-    assertRunsHere("connector-instance", existing.owner)
-    const { getWebSession, listWebSessions, pruneExpiredWebSessions, revokeWebSession } =
-      await import("@/lib/db/lark-entry")
-    if (input.operation === "lark_web_sessions_list") {
-      const sessions = await listWebSessions(existing.id)
-      return { id: existing.id, sessions }
-    }
-    if (input.operation === "lark_web_sessions_prune") {
-      const pruned = await pruneExpiredWebSessions()
-      const sessions = await listWebSessions(existing.id)
-      return { id: existing.id, pruned, sessions }
-    }
-    const target = await getWebSession(input.sessionId)
-    if (target && target.adapterId === existing.id) {
-      await revokeWebSession(target.id)
-    }
-    const sessions = await listWebSessions(existing.id)
-    return {
-      id: existing.id,
-      revoked: Boolean(target && target.adapterId === existing.id),
-      sessions,
-    }
-  }
-
-  const existing = await getAdapterInstance(input.id)
-  if (!existing) throw new Error(`adapter_instance_missing: no connector with id ${input.id}`)
-  const { outboundRecipients, ...patch } = pickPortable(input.patch) as AdapterInstancePatch & {
+  const existing = await getAdapterInstance(core.id)
+  if (!existing) throw new Error(`adapter_instance_missing: no connector with id ${core.id}`)
+  const { outboundRecipients, ...patch } = pickPortable(core.patch) as AdapterInstancePatch & {
     outboundRecipients?: unknown
   }
   // `updateAdapterConfigSection` refuses a placeholder and writes the audit
   // breadcrumb a settings card writes, so a change from a paired device is as
   // visible as one made at the host.
   if (Object.keys(patch).length > 0)
-    await updateAdapterConfigSection(input.id, "connection", patch, "paired-device")
+    await updateAdapterConfigSection(core.id, "connection", patch, "paired-device")
   // The recipient list (ADR-0239) through its own validated writer.
   if (outboundRecipients !== undefined)
     await setAdapterOutboundRecipients(
-      input.id,
+      core.id,
       outboundRecipients as OutboundRecipientGrant[],
       "paired-device"
     )
-  const updated = await getAdapterInstance(input.id)
-  if (!updated) throw new Error(`adapter_instance_missing: no connector with id ${input.id}`)
-  // When a paired client turns Lark chat tabs, group menus, or native `/`
-  // commands off (enabled → disabled transition, or pending slash revoke),
-  // execute platform withdrawal on the Host immediately (F09/F13).
-  if (updated.type === "lark" && patch.settings && typeof patch.settings === "object") {
-    const { isLarkFeatureEnabled } = await import("@/lib/connectors/feature-flags")
-    const tabTurnedOff =
-      isLarkFeatureEnabled("larkChatTab", existing) && !isLarkFeatureEnabled("larkChatTab", updated)
-    const menuTurnedOff =
-      isLarkFeatureEnabled("larkGroupMenu", existing) &&
-      !isLarkFeatureEnabled("larkGroupMenu", updated)
-    const surfaceTurnedOff = tabTurnedOff || menuTurnedOff
-    const slashTurnedOff =
-      (isLarkFeatureEnabled("larkNativeSlash", existing) &&
-        !isLarkFeatureEnabled("larkNativeSlash", updated)) ||
-      (!isLarkFeatureEnabled("larkNativeSlash", updated) &&
-        updated.settings?.larkSlashRevokePending === true)
-    if (surfaceTurnedOff || slashTurnedOff) {
-      const { connectorsKeyringGet } = await import("@/lib/connectors/tauri/commands")
-      const resolveCreds = async () => {
-        const [appId, appSecret] = await Promise.all([
-          connectorsKeyringGet(updated.id, "appId"),
-          connectorsKeyringGet(updated.id, "appSecret"),
-        ])
-        return { appId: appId ?? "", appSecret: appSecret ?? "" }
-      }
-      if (surfaceTurnedOff) {
-        const { removeDisabledLarkSurfaces } =
-          await import("@/lib/connectors/adapters/lark/surface-removal")
-        await removeDisabledLarkSurfaces({ adapterId: updated.id, resolveCreds }).catch(
-          () => undefined
-        )
-      }
-      if (slashTurnedOff) {
-        const { removeLarkSlashCommands } =
-          await import("@/lib/connectors/adapters/lark/slash-commands")
-        const { larkTenantRequest } = await import("@/lib/connectors/adapters/lark/http")
-        const creds = await resolveCreds().catch(() => ({ appId: "", appSecret: "" }))
-        if (creds.appId && creds.appSecret) {
-          const prevManaged = Array.isArray(updated.settings?.larkManagedSlashCommands)
-            ? (updated.settings.larkManagedSlashCommands as unknown[]).filter(
-                (v): v is string => typeof v === "string"
-              )
-            : undefined
-          const removed = await removeLarkSlashCommands(
-            (method, path, body) => larkTenantRequest(creds, method, path, body, "adapter-admin"),
-            { managedNames: prevManaged }
-          ).catch(() => null)
-          if (removed && removed.failed.length === 0) {
-            const { patchAdapterInstanceSettings } = await import("@/lib/db/adapter-instances")
-            await patchAdapterInstanceSettings(updated.id, {
-              larkManagedSlashCommands: [],
-              larkSlashRevokePending: false,
-            }).catch(() => undefined)
-          }
-        }
-      }
-    }
-  }
-  const finalRow = (await getAdapterInstance(input.id)) ?? updated
+  const updated = await getAdapterInstance(core.id)
+  if (!updated) throw new Error(`adapter_instance_missing: no connector with id ${core.id}`)
+  await connectorVendor(updated.type)?.instanceTransfer?.afterConfigure?.({
+    previous: existing,
+    updated,
+    patch,
+  })
+  const finalRow = (await getAdapterInstance(core.id)) ?? updated
   return projectAdapterInstanceForDevice(finalRow)
 }
