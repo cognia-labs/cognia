@@ -6,8 +6,10 @@
  * key must never appear in the HTTP request. Passphrase and unavailable-link
  * branches are part of the same recipient-facing contract.
  *
- * The first block seeds an account and a same-origin `shareUrl` first, which is
- * the owner's in-app copy of the route. "anonymous visitor" seeds nothing: the
+ * The first block seeds an account and a same-origin `shareUrl` first; the
+ * public page reads the same either way. "opening a link in the app copy"
+ * follows the page's link to `/share/import`, where an account can import.
+ * "anonymous visitor" seeds nothing: the
  * link is the first thing the browser ever loads, as on the public deployment
  * (ADR-0037, "The anonymous visitor").
  */
@@ -169,6 +171,56 @@ test.describe("public share viewer", () => {
   })
 })
 
+test.describe("opening a link in the app copy", () => {
+  // `/share/view` is a public document with no application runtime, so it
+  // offers no import. Where the app serves the origin it links to
+  // `/share/import`, the app's copy of the same link, where an account can.
+  // The account keeps the default share endpoint (another origin), which is
+  // what tells the app copy it is not the public host.
+  test("@critical carries the link, key and all, to the copy that can import it", async ({
+    page,
+  }) => {
+    await page.goto("/")
+    await resetCogniaDb(page)
+    const key = generateShareKey()
+    const encodedKey = encodeShareKey(key)
+    const template: SharePayload = {
+      kind: "chat-template",
+      mime: "application/json",
+      encoding: "utf8",
+      title: "E2E Shared Template",
+      data: JSON.stringify({
+        kind: "chat-template",
+        name: "E2E shared template",
+        body: "Summarise {{topic}} in three bullets.",
+        params: [{ id: "topic", label: "Topic", required: true, kind: "string" }],
+      }),
+    }
+    const requestedUrls = await serveEnvelopeReads(page, await encryptSharePayload(template, key))
+
+    await page.goto(`/share/view?c=${SHARE_CODE}#k=${encodedKey}`, {
+      waitUntil: "domcontentloaded",
+    })
+    await expect(page.getByTestId("share-chat-template")).toBeVisible({ timeout: 30_000 })
+    await expect(page.getByTestId("share-view-root")).toHaveAttribute(
+      "data-share-view-mode",
+      "public"
+    )
+    await expect(page.getByTestId("share-add-to-library")).toHaveCount(0)
+
+    await page.getByTestId("share-open-in-app").click()
+    await expect(page.getByTestId("share-add-to-library")).toBeVisible({ timeout: 30_000 })
+    await expect(page.getByTestId("share-view-root")).toHaveAttribute("data-share-view-mode", "app")
+    const location = new URL(page.url())
+    expect(location.pathname).toMatch(/^\/share\/import(?:\/|\.html)?$/)
+    expect(location.searchParams.get("c")).toBe(SHARE_CODE)
+    expect(location.hash).toBe(`#k=${encodedKey}`)
+    // One read per copy; neither re-reads on a re-render.
+    expect(requestedUrls).toHaveLength(2)
+    for (const url of requestedUrls) expect(url).not.toContain(encodedKey)
+  })
+})
+
 test.describe("anonymous visitor (no local account)", () => {
   // No `prepareViewer`: nothing is seeded, and the link is this browser's
   // first navigation. The regression this guards is the first-run form (and,
@@ -215,7 +267,11 @@ test.describe("anonymous visitor (no local account)", () => {
       waitUntil: "domcontentloaded",
     })
 
-    await expect(page.getByTestId("share-guest-shell")).toBeVisible({ timeout: 30_000 })
+    await expect(page.getByTestId("share-view-root")).toHaveAttribute(
+      "data-share-view-mode",
+      "public",
+      { timeout: 30_000 }
+    )
     await expect(page.getByText(SHARE_TEXT)).toBeVisible()
 
     // Each read counts a view, so a gate that switched shells after the first
@@ -259,7 +315,6 @@ test.describe("anonymous visitor (no local account)", () => {
     })
 
     await expect(page.getByTestId("share-chat-template")).toBeVisible({ timeout: 30_000 })
-    await expect(page.getByTestId("share-guest-shell")).toBeVisible()
     await expect(page.getByTestId("share-add-to-library")).toHaveCount(0)
   })
 })

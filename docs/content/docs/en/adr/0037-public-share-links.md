@@ -18,6 +18,11 @@ description: Turn chat exports, workflow images, A2UI apps, and backup packages 
 > account. With none open, the gates render `/share/view` in a guest shell
 > instead of the first-run form. See the
 > [addendum](#the-anonymous-visitor-2026-09-25).
+>
+> **View and import split (2026-12-03)**: `/share/view` is the public reader
+> everywhere and never imports; where the app serves the origin it links to
+> `/share/import`, the app's copy, which does. See the
+> [addendum](#view-and-import-split-2026-12-03).
 
 ## Context
 
@@ -303,3 +308,38 @@ throwaway account in every fresh profile.
   guest-only assertions run against the static export, which is what CI runs,
   because the dev server provisions an account in every fresh profile. Unit
   tests pin each gate's pass-through and the page's guest mode.
+
+## View and import split (2026-12-03)
+
+The 2026-12-01 loading audit found that the public share page downloaded the
+whole application to show one message: `/share/view` served the anonymous
+visitor and the owner's in-app copy from one component, so its static imports
+carried the settings database, the keyring and the import paths into every
+copy. Plan `docs/plans/2026-12-03-frontend-route-entry-split.md` splits the two
+readers into two routes (its decision Q1).
+
+- **`/share/view` is the public reader in every shell.** It renders
+  `ShareView` (`components/share/share-view.tsx`) with the public source: the
+  build-time endpoint (`lib/share/default-endpoint.ts`, which reads neither the
+  settings row nor the keyring) and no import offer, whoever opens it. The
+  payload renderers load lazily, in parallel with the envelope read, so the
+  unavailable, passphrase and confirm states never download them.
+- **Where the app serves the origin** (a self-hosted deployment, a development
+  server, a native shell), the header shows "Open in Cognia", a link to
+  `/share/import` with the link's query and fragment unchanged. On the public
+  share deployment there is no app to open, and the brand and "make your own"
+  links go to the product site as before.
+- **`/share/import` is the app's copy** (`app/share/import/page.tsx`): it reads
+  the endpoint from the open account's settings and offers import where
+  `resolveShareViewerRunsInApp()` says the reader has a library. The cloud
+  sign-in and onboarding gates let it through for the same reason they let the
+  viewer through, since their redirects drop `#k=`; the account gate unlocks or
+  creates an account in place, with the link still in the address bar.
+- The guest shell's "am I a guest" context is gone: the page no longer asks.
+  Moving `/share/view` out of the application runtime altogether (the
+  `app/(public)` route group) is the plan's WP3, which also retires the account
+  gate's `guestView`.
+- Tests: `components/share/share-view.test.tsx` pins both sources and the "Open
+  in Cognia" rule; `tests/e2e/share/public-share-view.spec.ts` follows the link
+  from the public page to the import copy, key and all, with one envelope read
+  per copy.

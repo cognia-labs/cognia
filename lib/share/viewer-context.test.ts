@@ -1,4 +1,11 @@
-import { isShareViewerRoute, SHARE_VIEWER_ROUTE, shareViewerRunsInApp } from "./viewer-context"
+import {
+  isShareImportRoute,
+  isShareViewerRoute,
+  SHARE_IMPORT_ROUTE,
+  SHARE_VIEWER_ROUTE,
+  shareImportHref,
+  shareViewerRunsInApp,
+} from "./viewer-context"
 
 describe("shareViewerRunsInApp", () => {
   it("is true inside a native shell whatever the origin", () => {
@@ -83,5 +90,21 @@ describe("isShareViewerRoute", () => {
     expect(isShareViewerRoute(null)).toBe(false)
     expect(isShareViewerRoute(undefined)).toBe(false)
     expect(isShareViewerRoute("")).toBe(false)
+  })
+})
+
+describe("the import route", () => {
+  it("matches every spelling a static host serves it under, and nothing else", () => {
+    for (const path of ["/share/import", "/share/import/", "/share/import.html"]) {
+      expect(isShareImportRoute(path)).toBe(true)
+    }
+    for (const path of [SHARE_VIEWER_ROUTE, "/share", "/share/imports", null, undefined, ""]) {
+      expect(isShareImportRoute(path)).toBe(false)
+    }
+  })
+
+  it("carries the link's query and fragment unchanged", () => {
+    expect(shareImportHref("?c=abc", "#k=key")).toBe(`${SHARE_IMPORT_ROUTE}?c=abc#k=key`)
+    expect(shareImportHref("", "")).toBe(SHARE_IMPORT_ROUTE)
   })
 })

@@ -32164,6 +32164,7 @@
         "latency": "延迟",
         "noHeartbeat": "—",
         "refresh": "刷新状态",
+        "route": "连接路径",
         "server": "服务器"
       },
       "hostProbe": {
@@ -32251,6 +32252,15 @@
         },
         "switchFailed": "无法激活已保存的 Host：{reason}",
         "switchTo": "切换到 {name}"
+      },
+      "route": {
+        "pairAgain": "重新配对",
+        "relayOnly": "这台手机无法直接校验 Host 的自签名证书，所以即使在同一 Wi-Fi 下，也会经由中继连接 Host。",
+        "stepEnableRelay": "在 Host 上打开「设置 → 连接 → 云与中继」，开启中继或公共隧道。",
+        "stepNewInvitation": "在「配对」里新建一个邀请，确认它显示「任意网络」。",
+        "stepScan": "回到这里点「重新配对」扫描它。",
+        "unreachableDescription": "这台手机无法在局域网内校验 Host 的证书，而这次配对没有可以回退的中继。本应用不会只通过局域网连接 Host。",
+        "unreachableTitle": "无法连接到这台 Host"
       },
       "scanCta": "扫码配对",
       "scanError": {
@@ -63059,6 +63069,7 @@
       },
       "footer": "通过 cognia 分享 · 端到端加密 · 服务器永远看不到内容",
       "loading": "正在解密…",
+      "openInApp": "在 Cognia 中打开",
       "passphraseBody": "此分享受额外口令保护。",
       "passphraseBurnWarning": "解锁将消耗此链接唯一的查看次数。如果口令不正确，请保持此页面打开以重试。",
       "passphraseLabel": "口令",

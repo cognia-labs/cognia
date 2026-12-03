@@ -90,7 +90,7 @@ import {
   signInWithDeployment,
   type CloudSignInMethod,
 } from "@/lib/identity/cloud-sign-in-flow"
-import { isShareViewerRoute } from "@/lib/share/viewer-context"
+import { isShareImportRoute, isShareViewerRoute } from "@/lib/share/viewer-context"
 import { useAccountStore } from "@/stores/account/account-store"
 import { captureAccountScope } from "@/lib/accounts/active-account-id"
 
@@ -232,8 +232,10 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
     /^\/lark\/(?:workbench|entry|shortcut)(?:\/|\.html)?$/.test(pathname ?? "") ||
     // A share link is readable without any account (ADR-0037, "The anonymous
     // visitor"), and a web sign-in round-trips through the identity provider,
-    // which comes back without the link's `#k=` key.
+    // which comes back without the link's `#k=` key. The import copy carries
+    // the same key, so a reader importing it signs in later, from the app.
     isShareViewerRoute(pathname) ||
+    isShareImportRoute(pathname) ||
     (pathname ? UNGATED_PATHS.some((prefix) => pathname.startsWith(prefix)) : false) ||
     isSecondaryOverlayRole(getWindowRole())
 

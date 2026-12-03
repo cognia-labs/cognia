@@ -3,28 +3,16 @@ import { render, screen } from "@testing-library/react"
 
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 
-import { ShareGuestShell, useShareViewerIsGuest } from "./share-guest-shell"
-
-function GuestProbe() {
-  return <p data-testid="probe">{String(useShareViewerIsGuest())}</p>
-}
+import { ShareGuestShell } from "./share-guest-shell"
 
 describe("ShareGuestShell", () => {
-  it("tells the page it is rendering for a guest", () => {
+  it("wraps the page", () => {
     render(
       <ShareGuestShell>
-        <GuestProbe />
+        <p data-testid="page">page</p>
       </ShareGuestShell>
     )
-    expect(screen.getByTestId("probe")).toHaveTextContent("true")
-    expect(screen.getByTestId("share-guest-shell")).toContainElement(screen.getByTestId("probe"))
-  })
-
-  // The in-app copy of the route renders under the full runtime, with no shell
-  // around it, and must keep reading the account's own settings.
-  it("reads as not-a-guest outside the shell", () => {
-    render(<GuestProbe />)
-    expect(screen.getByTestId("probe")).toHaveTextContent("false")
+    expect(screen.getByTestId("share-guest-shell")).toContainElement(screen.getByTestId("page"))
   })
 
   // The payload renderers use tooltips, and Radix refuses to mount a tooltip

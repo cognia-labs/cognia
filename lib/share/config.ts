@@ -5,8 +5,7 @@
 
 import { getSettings } from "@/lib/db/settings"
 import { getSecret, setSecret, clearSecret, type KeyringRef } from "@/lib/keyring"
-
-export const DEFAULT_SHARE_URL = process.env.NEXT_PUBLIC_SHARE_URL ?? "https://share.cognia.cn"
+import { DEFAULT_SHARE_URL, normalizeShareBaseUrl } from "./default-endpoint"
 
 export const SHARE_UPLOAD_SECRET_REF: KeyringRef = {
   namespace: "share-links",
@@ -20,29 +19,10 @@ export interface ShareEndpoint {
   uploadSecret: string
 }
 
-function normalizeBaseUrl(url: string): string {
-  return url.replace(/\/+$/, "")
-}
-
-/**
- * The endpoint for a reader with no open account: the build-time default.
- *
- * The share viewer's guest mode (ADR-0037, "The anonymous visitor") reads from
- * here instead of {@link resolveShareEndpoint}. A visitor has no settings row
- * and no keyring, and asking for either reaches `getDb()`, which with no
- * account selected opens (and so creates) the legacy app database in a
- * stranger's browser. The public deployment is built with
- * `NEXT_PUBLIC_SHARE_URL` naming its own host, so this is the right answer
- * there without a lookup.
- */
-export function defaultShareBaseUrl(): string {
-  return normalizeBaseUrl(DEFAULT_SHARE_URL)
-}
-
 /** Resolve the live endpoint from settings + keyring. */
 export async function resolveShareEndpoint(): Promise<ShareEndpoint> {
   const settings = await getSettings()
-  const baseUrl = normalizeBaseUrl(settings?.shareUrl || DEFAULT_SHARE_URL)
+  const baseUrl = normalizeShareBaseUrl(settings?.shareUrl || DEFAULT_SHARE_URL)
   const uploadSecret = (await getSecret(SHARE_UPLOAD_SECRET_REF)) ?? ""
   return { baseUrl, uploadSecret }
 }

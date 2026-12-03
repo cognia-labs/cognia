@@ -32164,6 +32164,7 @@
         "latency": "Latency",
         "noHeartbeat": "—",
         "refresh": "Refresh status",
+        "route": "Route",
         "server": "Server"
       },
       "hostProbe": {
@@ -32251,6 +32252,15 @@
         },
         "switchFailed": "The saved Host could not be activated: {reason}",
         "switchTo": "Switch to {name}"
+      },
+      "route": {
+        "pairAgain": "Pair again",
+        "relayOnly": "This phone can't verify your Host's self-signed certificate directly, so it reaches the Host through the relay, even on the same Wi-Fi.",
+        "stepEnableRelay": "On the Host, open Settings → Connectivity → Cloud & relay and turn on the relay or a public tunnel.",
+        "stepNewInvitation": "Under Pairing, create a new invitation. It should read \"Anywhere\".",
+        "stepScan": "Scan it here with Pair again.",
+        "unreachableDescription": "This phone can't verify the Host's certificate on the local network, and this pairing has no relay to fall back on. The app does not connect to a Host over the local network alone.",
+        "unreachableTitle": "No route to this Host"
       },
       "scanCta": "Scan QR",
       "scanError": {
@@ -63059,6 +63069,7 @@
       },
       "footer": "Shared via cognia · end-to-end encrypted · the server never sees the contents",
       "loading": "Decrypting…",
+      "openInApp": "Open in Cognia",
       "passphraseBody": "This share is protected with an extra passphrase.",
       "passphraseBurnWarning": "Unlocking uses the link’s single view. Keep this page open to retry if the passphrase is incorrect.",
       "passphraseLabel": "Passphrase",

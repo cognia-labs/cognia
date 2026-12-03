@@ -46,6 +46,38 @@ export function isShareViewerRoute(pathname: string | null | undefined): boolean
   )
 }
 
+/**
+ * The app's copy of the viewer, where an open account can import what a link
+ * carries (ADR-0037; plan docs/plans/2026-12-03-frontend-route-entry-split.md,
+ * Q1). `/share/view` is a public document that never loads the application
+ * runtime, so where the app serves the same origin it links here instead, with
+ * the link's query and fragment unchanged.
+ */
+export const SHARE_IMPORT_ROUTE = "/share/import"
+
+/**
+ * Whether `pathname` is the import route, in every spelling a static host can
+ * serve it under.
+ *
+ * The cloud sign-in and onboarding gates ask this before navigating: a
+ * redirect would leave the page and drop the `#k=` key with it. Unlocking or
+ * creating an account happens in place, so the account gate needs no
+ * exception.
+ */
+export function isShareImportRoute(pathname: string | null | undefined): boolean {
+  if (!pathname) return false
+  return (
+    pathname === SHARE_IMPORT_ROUTE ||
+    pathname === `${SHARE_IMPORT_ROUTE}/` ||
+    pathname === `${SHARE_IMPORT_ROUTE}.html`
+  )
+}
+
+/** The import route for the link this page was opened with (`?c=…#k=…`). */
+export function shareImportHref(search: string, hash: string): string {
+  return `${SHARE_IMPORT_ROUTE}${search}${hash}`
+}
+
 /** Everything the decision needs, so it can be made without touching globals. */
 export interface ShareViewerHost {
   /** The origin this page is served from, for example `https://share.cognia.cn`. */
