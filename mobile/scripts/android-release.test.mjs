@@ -8,6 +8,12 @@ import { getAndroidVersion } from "../../scripts/sync/version-sync.mjs"
 import { packageRelease, preflight, releaseIdentity } from "./android-release.mjs"
 
 const CERT = "ab".repeat(32)
+const GOOGLE_SERVICES = {
+  project_info: { project_id: "synthetic-project" },
+  client: [{ client_info: { android_client_info: { package_name: "com.cognia.mobile" } } }],
+}
+const AGCONNECT_SERVICES = { client: { package_name: "com.cognia.mobile", app_id: "100000000" } }
+const encodeJson = (value) => Buffer.from(JSON.stringify(value)).toString("base64")
 
 function fixture(t) {
   const root = mkdtempSync(path.join(os.tmpdir(), "cognia-release-test-"))
@@ -22,9 +28,13 @@ function fixture(t) {
     ANDROID_KEYSTORE_BASE64: Buffer.from("synthetic keystore").toString("base64"),
     ANDROID_KEYSTORE_PASSWORD: "synthetic-store-password", ANDROID_KEY_PASSWORD: "synthetic-key-password",
     ANDROID_KEY_ALIAS: "release", ANDROID_SIGNING_CERT_SHA256: CERT, ANDROID_HOME: path.join(root, "sdk"),
+    ANDROID_GOOGLE_SERVICES_JSON_BASE64: encodeJson(GOOGLE_SERVICES),
+    ANDROID_AGCONNECT_SERVICES_JSON_BASE64: encodeJson(AGCONNECT_SERVICES),
   }
+  mkdirSync(path.join(root, "mobile/android/app"), { recursive: true })
   const calls = []
   let cert = `Signer #1 certificate DN: CN=Cognia Release\nSigner #1 certificate SHA-256 digest: ${CERT}\n`
+  let resources = "resource 0x7f130001 com.cognia.mobile:string/google_app_id: t=0x03 d=0x00000001 (s=0x0008 r=0x00)\n"
   let badge = `package: name='com.cognia.mobile' versionCode='${version.versionCode}' versionName='${version.versionName}' platformBuildVersionName='16'\n`
   const run = (command, args, childEnv) => {
     calls.push({ command, args, env: childEnv })
@@ -33,10 +43,11 @@ function fixture(t) {
       return ""
     }
     if (args[0] === "verify") return cert
+    if (args[0] === "dump" && args[1] === "--values") return resources
     if (args[0] === "dump") return badge
     return ""
   }
-  return { root, env, calls, run, version, setCert: (value) => { cert = value }, setBadge: (value) => { badge = value } }
+  return { root, env, calls, run, version, setCert: (value) => { cert = value }, setBadge: (value) => { badge = value }, setResources: (value) => { resources = value } }
 }
 
 test("preflight validates identity and creates private, unique signing material", (t) => {
@@ -97,12 +108,12 @@ test("package signs aligned APK and publishes only verified manifest, checksum a
   f.env.ANDROID_SIGNING_CERT_SHA256 = CERT.toUpperCase().match(/../g).join(":")
   const metadata = packageRelease(f)
   const expectedHash = createHash("sha256").update("signed fixture").digest("hex")
-  assert.deepEqual(metadata, { version: "1.2.3", versionCode: f.version.versionCode, package: "com.cognia.mobile", filename: "cognia-1.2.3-android.apk", sha256: expectedHash, signingCertificateSha256: CERT })
+  assert.deepEqual(metadata, { version: "1.2.3", versionCode: f.version.versionCode, package: "com.cognia.mobile", filename: "cognia-1.2.3-android.apk", sha256: expectedHash, signingCertificateSha256: CERT, push: ["fcm", "hms"] })
   const output = path.join(f.root, "dist/mobile")
   assert.deepEqual(readdirSync(output).sort(), [metadata.filename, `${metadata.filename}.metadata.json`, `${metadata.filename}.sha256`])
   assert.equal(readFileSync(path.join(output, `${metadata.filename}.sha256`), "utf8"), `${expectedHash}  ${metadata.filename}\n`)
   assert.deepEqual(JSON.parse(readFileSync(path.join(output, `${metadata.filename}.metadata.json`), "utf8")), metadata)
-  assert.deepEqual(f.calls.map((c) => path.basename(c.command)), ["zipalign", "apksigner", "apksigner", "aapt"])
+  assert.deepEqual(f.calls.map((c) => path.basename(c.command)), ["zipalign", "apksigner", "apksigner", "aapt", "aapt"])
   assert.deepEqual(f.calls[0].args.slice(0, 5), ["-c", "-P", "16", "4", path.join(f.root, "mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk")])
   const signing = f.calls[1].args
   assert.equal(signing[signing.indexOf("--ks-pass") + 1], "env:ANDROID_KEYSTORE_PASSWORD")
@@ -162,4 +173,61 @@ test("package fails before signing when required paths or secrets are absent", (
   assert.throws(() => packageRelease(f), /Unsigned release APK/)
   assert.equal(f.calls.length, 0)
   assert.equal(existsSync(path.join(f.root, "dist/mobile")), false)
+})
+
+test("preflight writes both push client configurations for the release build", (t) => {
+  const f = fixture(t)
+  const result = preflight(f)
+  assert.deepEqual(
+    JSON.parse(readFileSync(path.join(f.root, "mobile/android/app/google-services.json"), "utf8")),
+    GOOGLE_SERVICES
+  )
+  assert.deepEqual(
+    JSON.parse(readFileSync(path.join(f.root, "mobile/android/app/agconnect-services.json"), "utf8")),
+    AGCONNECT_SERVICES
+  )
+  assert.equal(result.pushConfigPaths.length, 2)
+})
+
+test("preflight refuses a release without valid push configuration before writing anything", (t) => {
+  const f = fixture(t)
+  const cases = [
+    [{ ANDROID_GOOGLE_SERVICES_JSON_BASE64: "" }, /Missing ANDROID_GOOGLE_SERVICES_JSON_BASE64/],
+    [{ ANDROID_AGCONNECT_SERVICES_JSON_BASE64: "" }, /Missing ANDROID_AGCONNECT_SERVICES_JSON_BASE64/],
+    [{ ANDROID_GOOGLE_SERVICES_JSON_BASE64: "YQ" }, /Invalid ANDROID_GOOGLE_SERVICES_JSON_BASE64/],
+    [{ ANDROID_GOOGLE_SERVICES_JSON_BASE64: Buffer.from("not json").toString("base64") }, /not a JSON/],
+    [
+      {
+        ANDROID_GOOGLE_SERVICES_JSON_BASE64: encodeJson({
+          ...GOOGLE_SERVICES,
+          client: [{ client_info: { android_client_info: { package_name: "com.other.app" } } }],
+        }),
+      },
+      /no client for com\.cognia\.mobile/,
+    ],
+    [
+      { ANDROID_AGCONNECT_SERVICES_JSON_BASE64: encodeJson({ client: { package_name: "com.cognia.mobile" } }) },
+      /no app identity/,
+    ],
+  ]
+  for (const [override, message] of cases) {
+    assert.throws(() => preflight({ ...f, env: { ...f.env, ...override } }), message)
+  }
+  assert.equal(existsSync(path.join(f.root, "mobile/android/app/google-services.json")), false)
+  assert.equal(existsSync(path.join(f.root, "mobile/android/app/agconnect-services.json")), false)
+  assert.equal(readdirSync(f.root).some((name) => name.startsWith("cognia-android-signing-")), false)
+})
+
+test("package refuses an APK built without Firebase configuration", (t) => {
+  const f = fixture(t)
+  f.setResources("resource 0x7f130001 com.cognia.mobile:string/app_name: t=0x03\n")
+  const env = { ...f.env, ANDROID_KEYSTORE_PATH: path.join(f.root, "release.keystore") }
+  writeFileSync(env.ANDROID_KEYSTORE_PATH, "keystore")
+  assert.throws(() => packageRelease({ root: f.root, env, run: f.run }), /no Firebase configuration/)
+})
+
+test("push client configuration written by preflight is never tracked", () => {
+  const ignore = readFileSync(new URL("../android/.gitignore", import.meta.url), "utf8")
+  const rules = new Set(ignore.split("\n").map((line) => line.trim()).filter((line) => line && !line.startsWith("#")))
+  for (const file of ["google-services.json", "agconnect-services.json"]) assert.ok(rules.has(file), `${file} must be ignored`)
 })

@@ -36,14 +36,67 @@ export function releaseIdentity(root, env) {
   return identity
 }
 
+/**
+ * Push client configuration every standard release APK ships with. Neither file
+ * is tracked (mobile/android/.gitignore); without them Gradle builds a variant
+ * whose FCM registration is refused and whose HMS push is compiled out
+ * (`HUAWEI_PUSH_CONFIGURED`), and nothing in the tagged build said so.
+ */
+const PUSH_CONFIGS = [
+  {
+    env: "ANDROID_GOOGLE_SERVICES_JSON_BASE64",
+    file: "google-services.json",
+    packages: (json) =>
+      Array.isArray(json?.client)
+        ? json.client.map((client) => client?.client_info?.android_client_info?.package_name)
+        : [],
+    appId: (json) => json?.project_info?.project_id,
+  },
+  {
+    env: "ANDROID_AGCONNECT_SERVICES_JSON_BASE64",
+    file: "agconnect-services.json",
+    packages: (json) => [json?.client?.package_name],
+    appId: (json) => json?.client?.app_id,
+  },
+]
+
+function canonicalBase64(name, encoded) {
+  // Buffer.from is intentionally permissive; require canonical base64 before decoding secrets.
+  const bytes = Buffer.from(encoded, "base64")
+  if (!bytes.length || bytes.toString("base64") !== encoded) throw new Error(`Invalid ${name}`)
+  return bytes
+}
+
+function pushConfig(entry, env) {
+  const bytes = canonicalBase64(entry.env, env[entry.env])
+  let json
+  try {
+    json = JSON.parse(bytes.toString("utf8"))
+  } catch {
+    throw new Error(`${entry.env} is not a JSON client configuration`)
+  }
+  if (!entry.packages(json).includes(APPLICATION_ID)) {
+    throw new Error(`${entry.env} has no client for ${APPLICATION_ID}`)
+  }
+  const appId = entry.appId(json)
+  if (typeof appId !== "string" || !appId.trim()) throw new Error(`${entry.env} has no app identity`)
+  return bytes
+}
+
 export function preflight({ root = ROOT, env = process.env } = {}) {
   releaseIdentity(root, env)
-  required(env, [...SIGNING_ENV, "ANDROID_KEYSTORE_BASE64", "RUNNER_TEMP", "GITHUB_OUTPUT"])
+  required(env, [
+    ...SIGNING_ENV,
+    "ANDROID_KEYSTORE_BASE64",
+    "RUNNER_TEMP",
+    "GITHUB_OUTPUT",
+    ...PUSH_CONFIGS.map((entry) => entry.env),
+  ])
   certificateDigest(env.ANDROID_SIGNING_CERT_SHA256)
-  const encoded = env.ANDROID_KEYSTORE_BASE64
-  // Buffer.from is intentionally permissive; require canonical base64 before decoding secrets.
-  const keystore = Buffer.from(encoded, "base64")
-  if (!keystore.length || keystore.toString("base64") !== encoded) throw new Error("Invalid ANDROID_KEYSTORE_BASE64")
+  // Validate every push configuration before any file is written, so a bad
+  // secret fails the release without leaving partial material behind.
+  const pushFiles = PUSH_CONFIGS.map((entry) => ({ entry, bytes: pushConfig(entry, env) }))
+  const keystore = canonicalBase64("ANDROID_KEYSTORE_BASE64", env.ANDROID_KEYSTORE_BASE64)
   const directory = mkdtempSync(path.join(env.RUNNER_TEMP, "cognia-android-signing-"))
   chmodSync(directory, 0o700)
   const keystorePath = path.join(directory, "release.keystore")
@@ -56,7 +109,12 @@ export function preflight({ root = ROOT, env = process.env } = {}) {
   } finally {
     keystore.fill(0)
   }
-  return { keystorePath, directory }
+  const pushConfigPaths = pushFiles.map(({ entry, bytes }) => {
+    const target = path.join(root, "mobile/android/app", entry.file)
+    writeFileSync(target, bytes, { mode: 0o644 })
+    return target
+  })
+  return { keystorePath, directory, pushConfigPaths }
 }
 
 function runTool(command, args, env) {
@@ -102,8 +160,14 @@ export function packageRelease({ root = ROOT, env = process.env, run = runTool }
       throw new Error("APK package/version does not match the release")
     }
     if (/^application-debuggable\b/m.test(badging)) throw new Error("Debuggable APK cannot be released")
+    // The google-services plugin turns google-services.json into string
+    // resources; their absence means this APK cannot register for FCM.
+    const resources = run(path.join(tools, "aapt"), ["dump", "--values", "resources", apk], env)
+    if (!/:string\/google_app_id:/.test(resources)) {
+      throw new Error("Release APK has no Firebase configuration; FCM push would be refused")
+    }
     const sha256 = createHash("sha256").update(readFileSync(apk)).digest("hex")
-    const metadata = { version: versionName, versionCode, package: APPLICATION_ID, filename, sha256, signingCertificateSha256: expectedCertificate }
+    const metadata = { version: versionName, versionCode, package: APPLICATION_ID, filename, sha256, signingCertificateSha256: expectedCertificate, push: ["fcm", "hms"] }
     writeFileSync(path.join(staging, `${filename}.sha256`), `${sha256}  ${filename}\n`)
     writeFileSync(path.join(staging, `${filename}.metadata.json`), `${JSON.stringify(metadata, null, 2)}\n`)
     for (const name of [filename, `${filename}.sha256`, `${filename}.metadata.json`]) {

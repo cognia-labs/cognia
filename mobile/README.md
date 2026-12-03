@@ -231,13 +231,15 @@ Rebuilding the same version preserves its code; a new release needs a version bu
 
 Configure these repository Actions secrets before the first tagged release:
 
-| Secret                        | Purpose                                               |
-| ----------------------------- | ----------------------------------------------------- |
-| `ANDROID_KEYSTORE_BASE64`     | Base64 of the existing distribution keystore          |
-| `ANDROID_KEYSTORE_PASSWORD`   | Keystore password                                     |
-| `ANDROID_KEY_ALIAS`           | Distribution signing key alias                        |
-| `ANDROID_KEY_PASSWORD`        | Signing key password                                  |
-| `ANDROID_SIGNING_CERT_SHA256` | Expected distribution certificate SHA-256 fingerprint |
+| Secret                                   | Purpose                                                                            |
+| ---------------------------------------- | ---------------------------------------------------------------------------------- |
+| `ANDROID_KEYSTORE_BASE64`                | Base64 of the existing distribution keystore                                       |
+| `ANDROID_KEYSTORE_PASSWORD`              | Keystore password                                                                  |
+| `ANDROID_KEY_ALIAS`                      | Distribution signing key alias                                                     |
+| `ANDROID_KEY_PASSWORD`                   | Signing key password                                                               |
+| `ANDROID_SIGNING_CERT_SHA256`            | Expected distribution certificate SHA-256 fingerprint                              |
+| `ANDROID_GOOGLE_SERVICES_JSON_BASE64`    | Base64 of the Firebase `google-services.json` for `com.cognia.mobile`              |
+| `ANDROID_AGCONNECT_SERVICES_JSON_BASE64` | Base64 of the AppGallery Connect `agconnect-services.json` for `com.cognia.mobile` |
 
 Use the same distribution identity as previously installed APKs. An existing
 debug-signed installation cannot be covered by a differently signed release;
@@ -245,6 +247,12 @@ plan test-data migration separately. Release secrets are only provided to the
 signing steps. A temporary private keystore is removed in an unconditional
 cleanup step, and debug certificates or missing credentials cause failure.
 The workflow never generates or substitutes a release identity.
+
+Tagged APKs always ship FCM and HMS push. Preflight writes both client
+configurations into `mobile/android/app/` and fails when either is missing,
+is not canonical base64 JSON, or names another package; packaging then fails
+an APK without the Firebase string resources and records `push` in the
+artifact metadata. Local and debug builds still work without them.
 
 These release assets can be mirrored to a domestic HTTPS download service and
 referenced by the existing signed update catalog. This workflow does not deploy

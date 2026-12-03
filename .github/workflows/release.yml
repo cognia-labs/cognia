@@ -79,10 +79,14 @@ jobs:
       - run: pnpm install --frozen-lockfile --prefer-offline
       - run: pnpm version:sync:check
       - run: node --test scripts/sync/version-sync.test.mjs mobile/scripts/android-release.test.mjs
-      - name: Validate tag and prepare release signing
+      - name: Validate tag and prepare release signing and push configuration
         id: android-signing
         run: node mobile/scripts/android-release.mjs preflight
         env:
+          # Standard release APKs ship FCM and HMS push; preflight fails when
+          # either client configuration is missing or names another package.
+          ANDROID_GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON_BASE64 }}
+          ANDROID_AGCONNECT_SERVICES_JSON_BASE64: ${{ secrets.ANDROID_AGCONNECT_SERVICES_JSON_BASE64 }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
