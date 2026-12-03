@@ -2,7 +2,7 @@
 
 | 项目     | 内容                                                                                                                                              |
 | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 状态     | 提案，已排期，待评审                                                                                                                              |
+| 状态     | 已排期，Q1–Q3 已定（2026-12-03）                                                                                                                  |
 | 日期     | 2026-12-03                                                                                                                                        |
 | 范围     | Android 与 iOS 原生壳（`mobile/`）、分享落地页 `app/(app)/share-target/`、深链解析与路由、敏感页面的原生快照遮挡                                  |
 | 来源     | [2026-12-03 移动端原生能力审计](../evidence/2026-12-03-mobile-native-capabilities-audit.md) F5、F6、F23（修复轮次中排期，不在本轮实现）           |
@@ -14,7 +14,7 @@
 > - **F6 系统分享**：Android 在现有纯文本分享之外接收图片、视频和文件（`ACTION_SEND` / `ACTION_SEND_MULTIPLE`）；iOS 新增 Share Extension。两端都在原生侧把内容流式复制进应用自己的存储，Web 侧通过一个小插件按 `shareId` 领取，放进草稿后再释放。复用 F18 的“草稿落库后才确认”和 F22 的“已完成分享不重放”。
 > - **F5 应用链接**：为一个第一方 HTTPS 域名配置 Android App Links（`autoVerify`）和 iOS Universal Links（Associated Domains），先覆盖配对邀请和公开分享两类链接。关联文件由 cognia-services 托管，合同先落那边，再在这里升级版本锁。
 > - **F23 快照保护**：Web 侧用一个引用计数的 `useSensitiveScreen()` 标记展示秘密的页面。Android 设置 `FLAG_SECURE`；iOS 在应用失去活跃时盖一层遮罩。浏览器与桌面明确不生效，并在类型、界面和测试三处注明。
-> - **待决**：Q1 应用链接用哪个域名；Q2 Apple Team ID 与 App Group 标识；Q3 敏感页是否同时禁止用户截图（Android）。三项都在对应工作包开工前定。
+> - **决策（2026-12-03）**：Q1 应用链接用分享服务所在的源；Q2 App Group 用 `group.com.cognia.mobile`，Team ID 在 iOS 部分开工时提供；Q3 Android 敏感页禁止截图，保留页面上的复制与导出。
 
 ## 1. 现状
 
@@ -68,7 +68,7 @@
 
 ### 设计
 
-- **域名（Q1）**：需要一个第一方、能稳定从公网访问的 HTTPS 域名，托管 `/.well-known/assetlinks.json` 和 `/.well-known/apple-app-site-association`。建议用分享服务所在的源（`DEFAULT_SHARE_URL`），它已经是第一方服务，并由 cognia-services 部署；或单独一个链接域名。
+- **域名（Q1，已定）**：用分享服务所在的源（`DEFAULT_SHARE_URL`），在它上面托管 `/.well-known/assetlinks.json` 和 `/.well-known/apple-app-site-association`。它已经是第一方服务，由 cognia-services 部署，不用多开一个服务。
 - **覆盖的链接**：`/pair#payload=…`（邀请；片段不发往服务器，保持现有的秘密不落日志的性质）和公开分享查看路径。路径清单在关联文件和 Android 过滤器里逐条写明，不用通配整个域名。
 - **合同先行**：关联文件的生成和托管属于 cognia-services。先在那边加端点和测试，再在这里升级 `integrations/cognia-services.json` 版本锁（`pnpm cognia-services:check`）。
 - **App 未安装时**：同一个 HTTPS 地址打开 Web 页面，`/pair` 本来就能在浏览器里兑换邀请，分享查看页本来就是公开页面。
@@ -95,7 +95,7 @@
 ### 设计
 
 - **一个标记，引用计数**：`useSensitiveScreen()`（或 `<SensitiveScreen>` 边界）在挂载时登记、卸载时注销，计数大于零即为敏感状态。回到前台时按当前计数重新同步，防止原生状态与页面不一致。
-- **原生插件 `CogniaPrivacy.setSensitive({ on })`**：Android 在 Activity 窗口上设置或清除 `WindowManager.LayoutParams.FLAG_SECURE`（截屏、录屏和最近任务缩略图都为空白）；如果 Q3 选择“只挡最近任务”，在 API 33+ 用 `Activity.setRecentsScreenshotEnabled(false)`，低版本退回 `FLAG_SECURE`。iOS 在 `applicationWillResignActive` 时、敏感状态下盖一层品牌遮罩，`applicationDidBecomeActive` 时移除（壳没有 Scene Delegate，用 AppDelegate 回调）。
+- **原生插件 `CogniaPrivacy.setSensitive({ on })`**：Android 在 Activity 窗口上设置或清除 `WindowManager.LayoutParams.FLAG_SECURE`（Q3 已定：截屏、录屏和最近任务缩略图都为空白；恢复密钥等通过页面上已有的复制与导出保存）。iOS 在 `applicationWillResignActive` 时、敏感状态下盖一层品牌遮罩，`applicationDidBecomeActive` 时移除（壳没有 Scene Delegate，用 AppDelegate 回调）。
 - **覆盖页面**：第 1 节列出的恢复密钥、备份口令、密钥列表与编辑、账号解锁、配对页邀请内容。新页面展示秘密时同样包一层。
 - **刻意不生效（三处标注）**：浏览器与 Tauri 下插件不存在，`setSensitive` 为空操作。类型注释写明，相关设置说明里标注“仅手机生效”，并有测试固定这一点。
 - 社区插件（如 `@capacitor-community/privacy-screen`）是全局开关，并且需要先确认与 Capacitor 8 兼容。按页面切换的需求更适合在树内实现，评审时再比较。
@@ -104,7 +104,7 @@
 
 - Jest：引用计数（嵌套、快速切换、卸载、回到前台重新同步）；每个覆盖页面挂载时登记；浏览器与 Tauri 下为空操作。
 - 原生：Android 插桩测试检查窗口标志；iOS 单元测试检查遮罩的加入与移除。
-- 真机：最近任务里看到空白或遮罩；Android 截屏被系统拒绝（若 Q3 选择禁止截图）。
+- 真机：最近任务里看到空白或遮罩；Android 截屏被系统拒绝；页面上的复制与导出仍可用。
 
 ## 5. 设备验收矩阵
 
@@ -117,16 +117,16 @@
 | 点公开分享链接                        | ✓      | ✓           | ✓                   |
 | 恢复密钥页进最近任务 / 截屏           | ✓      | ✓           | ✓                   |
 
-## 6. 待决问题
+## 6. 决策记录（2026-12-03）
 
-- **Q1 应用链接域名**：分享服务所在的源，还是单独的链接域名。前者少一个部署，后者把链接与分享服务的生命周期分开。建议前者。
-- **Q2 Apple 标识**：Team ID 与 App Group 标识（例如 `group.com.cognia.mobile`）。WP1 的 iOS 部分和 WP2 都依赖它。
-- **Q3 截图策略**：敏感页在 Android 上是否同时禁止用户截图。禁止更安全，但用户无法截图保存恢复密钥（需要页面上提供复制或导出）。建议禁止，并保留现有的复制与导出入口。
+- **Q1 应用链接域名**：用分享服务所在的源。少一个部署；代价是链接与分享服务共用生命周期。
+- **Q2 Apple 标识**：App Group 用 `group.com.cognia.mobile`。Team ID 不在仓库里，WP1 的 iOS 部分和 WP2 开工时由维护者提供。
+- **Q3 截图策略**：Android 敏感页用 `FLAG_SECURE` 禁止截图与录屏，保留页面上现有的复制与导出入口。
 
 ## 7. 顺序与回退
 
 1. WP3 最独立，先做；回退方式是去掉标记，原生插件保持空操作。
-2. WP1 的 Android 部分不依赖待决问题，可以与 WP3 并行；iOS 部分等 Q2。
-3. WP2 等 Q1、Q2，并先在 cognia-services 落合同。回退方式是移除授权和过滤器，自定义 scheme 一直保留。
+2. WP1 的 Android 部分可以与 WP3 并行；iOS 部分等 Team ID。
+3. WP2 等 Team ID，并先在 cognia-services 落合同。回退方式是移除授权和过滤器，自定义 scheme 一直保留。
 
 每个工作包随附 changeset（用户可见），原生改动随附真机验收记录，写回审计账本对应条目。
