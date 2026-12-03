@@ -125,8 +125,40 @@ export async function sourceFingerprint(root, run, env) {
   return hash.digest("hex")
 }
 
+/**
+ * The WebView origin every shipped build has used (`https://localhost` on
+ * Android, `capacitor://localhost` on iOS — Capacitor's defaults, which
+ * mobile/capacitor.config.ts keeps). IndexedDB and localStorage are keyed by
+ * origin, so an update that changes any of these opens an empty web store:
+ * the account vault, pairings, drafts and queues stay behind under the old
+ * origin with no way back. Changing one needs a migration plan, a test that
+ * carries data across, and a deliberate edit of this pin.
+ */
+export const SHIPPED_WEBVIEW_ORIGIN = Object.freeze({
+  hostname: "localhost",
+  androidScheme: "https",
+  iosScheme: "capacitor",
+})
+
+function webViewOrigin(config) {
+  return {
+    hostname: config.server?.hostname ?? "localhost",
+    androidScheme: config.server?.androidScheme ?? "https",
+    iosScheme: config.server?.iosScheme ?? "capacitor",
+  }
+}
+
 export async function verifyOfflineConfig(file) {
   const config = JSON.parse(await readFile(file, "utf8"))
+  const origin = webViewOrigin(config)
+  for (const [key, shipped] of Object.entries(SHIPPED_WEBVIEW_ORIGIN)) {
+    if (origin[key] !== shipped) {
+      throw new Error(
+        `WebView storage origin changed (server.${key} is "${origin[key]}", shipped builds use "${shipped}"); ` +
+          "existing IndexedDB/localStorage would not carry over to this build"
+      )
+    }
+  }
   if (
     config.server?.url ||
     config.server?.cleartext ||

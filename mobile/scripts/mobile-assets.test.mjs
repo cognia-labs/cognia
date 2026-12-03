@@ -57,8 +57,15 @@ test("every current mobile icon and agent avatar runtime asset remains available
   const manifest = JSON.parse(
     await readFile(path.join(root, "public/icons/cognia-mobile-spots/icon-manifest.json"), "utf8")
   )
-  assert.equal(manifest.icons.length, 81)
-  assert.equal(new Set(manifest.runtimeFormats.webp).size, 65)
+  // Counts come from the manifest, not from literals that every new icon
+  // breaks; what must hold is that the manifest is coherent and every icon it
+  // selects ships (checked file by file below).
+  const names = manifest.icons.map(({ name }) => name)
+  assert.ok(names.length > 0)
+  assert.equal(new Set(names).size, names.length, "icon names are unique")
+  assert.equal(new Set(manifest.runtimeFormats.webp).size, manifest.runtimeFormats.webp.length)
+  for (const name of manifest.runtimeFormats.webp)
+    assert.ok(names.includes(name), `webp runtime format names a listed icon: ${name}`)
   for (const { name } of manifest.icons) {
     const format = manifest.runtimeFormats.webp.includes(name)
       ? "webp"
@@ -164,7 +171,7 @@ test("a missing WebP replacement refuses pruning without deleting its PNG", asyn
   }
 })
 
-test("all 81 selected runtime paths survive pruning while only 65 redundant PNGs disappear", async () => {
+test("every selected runtime path survives pruning while only the PNGs replaced by WebP disappear", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "cognia-mobile-icon-inventory-"))
   try {
     const manifest = JSON.parse(
@@ -179,8 +186,8 @@ test("all 81 selected runtime paths survive pruning while only 65 redundant PNGs
     }
     await put(directory, "index.html", selected.map((file) => `<img src="/${file}">`).join(""))
     const result = await pruneMobileAssets(directory)
-    assert.equal(result.removedFiles, 65)
-    assert.equal(selected.length, 81)
+    assert.equal(result.removedFiles, manifest.runtimeFormats.webp.length)
+    assert.equal(selected.length, manifest.icons.length)
     for (const relative of selected)
       assert.equal(await readFile(path.join(directory, relative), "utf8"), "fixture")
     await stampArtifact(directory, "inputs")

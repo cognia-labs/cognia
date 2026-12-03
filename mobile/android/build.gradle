@@ -27,6 +27,18 @@ allprojects {
     }
 }
 
+// JCenter is a read-only sunset mirror and Gradle deprecates `jcenter()`. A
+// plugin that still declares it in its own buildscript (the ML Kit OCR plugin
+// does) resolves its build classpath through Maven Central instead, so a clean
+// build does not depend on the JCenter redirect.
+subprojects {
+    buildscript.repositories.withType(MavenArtifactRepository).configureEach { repo ->
+        if (repo.url?.host == 'jcenter.bintray.com') {
+            repo.url = 'https://repo.maven.apache.org/maven2/'
+        }
+    }
+}
+
 task clean(type: Delete) {
     delete rootProject.buildDir
 }

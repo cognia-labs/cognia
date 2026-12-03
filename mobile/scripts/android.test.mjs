@@ -648,6 +648,28 @@ test("release guard rejects live reload and modified native assets", async () =>
   }
 })
 
+test("offline config refuses a candidate that moves the WebView storage origin", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cognia-origin-"))
+  try {
+    const file = path.join(root, "capacitor.config.json")
+    // The shipped origin, spelled out and left to defaults, both pass.
+    for (const server of [{}, { androidScheme: "https", hostname: "localhost", iosScheme: "capacitor" }]) {
+      await writeFile(file, JSON.stringify({ appId: "com.cognia.mobile", server }))
+      await verifyOfflineConfig(file)
+    }
+    for (const [server, key] of [
+      [{ hostname: "app.cognia.local" }, "hostname"],
+      [{ androidScheme: "http" }, "androidScheme"],
+      [{ iosScheme: "cognia" }, "iosScheme"],
+    ]) {
+      await writeFile(file, JSON.stringify({ appId: "com.cognia.mobile", server }))
+      await assert.rejects(verifyOfflineConfig(file), new RegExp(`storage origin changed \\(server\\.${key}`))
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test("source fingerprint includes uncommitted contents and env without persisting secrets", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "cognia-input-"))
   try {
