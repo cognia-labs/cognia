@@ -1,6 +1,11 @@
 "use client"
 
+import { useEffect, useRef } from "react"
+import { useTranslations } from "next-intl"
+import { toast } from "sonner"
+
 import { useCameraRecovery } from "@/hooks/use-camera-recovery"
+import { waitForDraftAttachments } from "@/lib/db/chat-drafts"
 
 import type { useAttachmentIntake } from "./use-attachment-intake"
 
@@ -12,7 +17,8 @@ export interface ComposerCameraRecoveryInput {
   attachmentToFiles: (
     attachment:
       | { kind: "photo"; base64?: string; uri?: string; mime: string }
-      | { kind: "photos"; items: Array<{ uri: string; mime: string }> }
+      | { kind: "photos"; items: Array<{ uri: string; mime: string }> },
+    options?: { onUnreadable?: (count: number) => void }
   ) => Promise<File[]>
   sessionId: string | null
   persistDrafts: boolean
@@ -25,6 +31,16 @@ export interface ComposerCameraRecoveryInput {
  * (and possibly killed) while the camera was open. Subscribes only once this
  * conversation's draft has hydrated (when drafts persist), so the recovered
  * photos land in the restored draft.
+ *
+ * The receipt is acknowledged only once the photos are as durable as the rest
+ * of the draft: with drafts persisting, that is when a committed draft row
+ * holds them with their bytes (`waitForDraftAttachments`). Staging alone is
+ * memory, and the draft saves on a debounce, so acknowledging at staging lost
+ * the photo to a process kill inside that window.
+ *
+ * A URI the OS no longer serves is reported once and settled: retrying it on
+ * every mount only repeats the failure, and in a multi-pick it used to cost the
+ * user the photos that were still readable too.
  */
 export function useComposerCameraRecovery({
   attachmentToFiles,
@@ -33,25 +49,60 @@ export function useComposerCameraRecovery({
   draftHydratedFor,
   acceptFiles,
 }: ComposerCameraRecoveryInput): void {
+  const t = useTranslations("mobile.composerPlus")
+  // Aborted when this conversation's composer goes away (unmount or switch):
+  // a durability wait then judges the row the last save left.
+  const leaveRef = useRef<AbortController | null>(null)
+  useEffect(() => {
+    const leave = new AbortController()
+    leaveRef.current = leave
+    return () => leave.abort()
+  }, [sessionId])
+
   useCameraRecovery(
     sessionId && (!persistDrafts || draftHydratedFor === sessionId)
       ? { kind: "chat", id: sessionId }
       : null,
     async (result, isCurrent) => {
-      const files = await attachmentToFiles(
-        result.kind === "photo"
-          ? { kind: "photo", ...result.photo, mime: `image/${result.photo.format}` }
-          : {
-              kind: "photos",
-              items: result.photos.map((photo) => ({
-                uri: photo.uri,
-                mime: `image/${photo.format}`,
-              })),
-            }
-      )
-      if (!isCurrent() || files.length === 0) return false
+      let unreadable = 0
+      let files: File[]
+      try {
+        files = await attachmentToFiles(
+          result.kind === "photo"
+            ? { kind: "photo", ...result.photo, mime: `image/${result.photo.format}` }
+            : {
+                kind: "photos",
+                items: result.photos.map((photo) => ({
+                  uri: photo.uri,
+                  mime: `image/${photo.format}`,
+                })),
+              },
+          {
+            onUnreadable: (count) => {
+              unreadable = count
+            },
+          }
+        )
+      } catch {
+        // A single restored photo whose cache entry is gone.
+        if (!isCurrent()) return false
+        toast.error(t("photosUnreadable", { count: 1 }))
+        return true
+      }
+      if (!isCurrent()) return false
+      if (unreadable > 0) toast.error(t("photosUnreadable", { count: unreadable }))
+      if (files.length === 0) return true
+      const leave = leaveRef.current?.signal ?? new AbortController().signal
       const accepted = await acceptFiles(files, { isCurrent })
-      return isCurrent() && accepted.length > 0
+      if (!isCurrent() || accepted.length === 0) return false
+      if (!persistDrafts || !sessionId) return true
+      // Subscribed in this same continuation, before the composer can render
+      // and save, so no commit of these files can slip past the wait.
+      return waitForDraftAttachments(
+        sessionId,
+        accepted.map((file) => file.name),
+        leave
+      )
     }
   )
 }

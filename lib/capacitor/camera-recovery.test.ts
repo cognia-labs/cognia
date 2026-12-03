@@ -40,7 +40,8 @@ it("retains a restored URI until the original scoped destination acknowledges it
   await tick()
   expect(accept).toHaveBeenCalledWith(
     { kind: "photo", photo: { uri: restored.data.webPath, format: "jpeg" } },
-    expect.any(Function)
+    expect.any(Function),
+    expect.any(String)
   )
   off()
   const offAgain = subscribeCameraRecovery(target, accept)
@@ -73,7 +74,7 @@ it("routes restored native failures to their destination instead of dropping the
   const accept = jest.fn(async () => true)
   const off = subscribeCameraRecovery(target, accept)
   await tick()
-  expect(accept).toHaveBeenCalledWith({ kind: "error" }, expect.any(Function))
+  expect(accept).toHaveBeenCalledWith({ kind: "error" }, expect.any(Function), expect.any(String))
   off()
   finish()
 })
@@ -91,7 +92,8 @@ it("caps restored album results and retains refused delivery for a later mount",
   off()
   expect(reject).toHaveBeenCalledWith(
     { kind: "photos", photos: [{ uri: restored.data.webPath, format: "jpeg" }] },
-    expect.any(Function)
+    expect.any(Function),
+    expect.any(String)
   )
   const accept = jest.fn(async () => true)
   const off2 = subscribeCameraRecovery(target, accept)
@@ -168,4 +170,27 @@ it("hands a refused in-flight receipt to a remounted destination", async () => {
   expect(accept).toHaveBeenCalledTimes(1)
   offNew()
   finish()
+})
+
+it("hands every redelivery of one restored result the same receipt id", async () => {
+  const finish = await beginCameraRecovery(target, "getPhoto")
+  handleRestoredCameraResult(restored)
+  const ids: string[] = []
+  // First consumer commits its own write and is killed before acknowledging.
+  const off1 = subscribeCameraRecovery(target, async (_result, _isCurrent, receiptId) => {
+    ids.push(receiptId)
+    return false
+  })
+  await tick()
+  off1()
+  const off2 = subscribeCameraRecovery(target, async (_result, _isCurrent, receiptId) => {
+    ids.push(receiptId)
+    return true
+  })
+  await tick()
+  off2()
+  finish()
+  expect(ids).toHaveLength(2)
+  expect(ids[0]).toBe(ids[1])
+  expect(ids[0]).toMatch(/\S/)
 })

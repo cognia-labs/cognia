@@ -145,10 +145,23 @@ export function handleRestoredCameraResult(event: RestoredAppResult): void {
   for (const notify of subscribers) notify()
 }
 
-/** Delivery is scoped to the originating account/host database and destination. */
+/**
+ * Delivery is scoped to the originating account/host database and destination.
+ *
+ * `receiptId` names this restored result for as long as it is retained, across
+ * process restarts. A consumer whose write lives in another store (a queue
+ * row, a draft) keys that write on it: the receipt is only removed after the
+ * handler resolves `true`, so a process killed between the consumer's commit
+ * and the removal delivers the same receipt again, and only an idempotent
+ * write keeps that replay from landing twice.
+ */
 export function subscribeCameraRecovery(
   target: CameraRecoveryTarget,
-  handler: (result: CameraRecoveryResult, isCurrent: () => boolean) => Promise<boolean>
+  handler: (
+    result: CameraRecoveryResult,
+    isCurrent: () => boolean,
+    receiptId: string
+  ) => Promise<boolean>
 ): () => void {
   let disposed = false
   const drain = async () => {
@@ -171,7 +184,7 @@ export function subscribeCameraRecovery(
       delivering.add(receipt.id)
       const isCurrent = () => !disposed && getDb().name === database
       try {
-        if (await handler(receipt.result, isCurrent)) remove(receipt.id)
+        if (await handler(receipt.result, isCurrent, receipt.id)) remove(receipt.id)
       } finally {
         delivering.delete(receipt.id)
         // A replacement mount may have skipped this claimed receipt while the

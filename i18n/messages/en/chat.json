@@ -479,7 +479,8 @@
         "extractText": "Send the text in {count, plural, =1 {this image} other {these # images}} instead",
         "extracting": "Extracting text…",
         "textIncluded": "The text in {count, plural, =1 {this image} other {these # images}} will be sent."
-      }
+      },
+      "photosUnreadable": "{count, plural, one {# photo} other {# photos}} could no longer be read and {count, plural, one {was} other {were}} skipped."
     },
     "camera": {
       "captureAria": "Take or attach a photo",

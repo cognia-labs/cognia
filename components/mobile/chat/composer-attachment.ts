@@ -62,14 +62,30 @@ export async function packFileAsImageBlock(file: File): Promise<SendContentBlock
   }
 }
 
+export interface AttachmentToFilesOptions {
+  /**
+   * Told how many items of a multi-photo pick could not be read. With it, the
+   * readable photos are returned and the caller tells the user about the rest;
+   * without it, any unreadable item rejects the call as before.
+   */
+  onUnreadable?: (count: number) => void
+}
+
 /**
  * Fold a plus-menu attachment into plain `File`s so hosts with a file-based
  * attachment pipeline (the shared chat composer's `acceptFiles`) can reuse
  * their existing size/count/type gates instead of growing a parallel path.
  * Voice payloads become an audio File; hosts that can't send audio should
  * hide the branch via `showVoice={false}` rather than dropping it here.
+ *
+ * Every photo of a multi-pick is read on its own: one URI the OS no longer
+ * serves (a restored album pick whose cache entry is gone) must not cost the
+ * user the photos that are still readable.
  */
-export async function attachmentToFiles(attachment: ComposerAttachment): Promise<File[]> {
+export async function attachmentToFiles(
+  attachment: ComposerAttachment,
+  options: AttachmentToFilesOptions = {}
+): Promise<File[]> {
   switch (attachment.kind) {
     case "file":
       return [attachment.file]
@@ -87,7 +103,7 @@ export async function attachmentToFiles(attachment: ComposerAttachment): Promise
       return [new File([blob], `photo-${Date.now()}.${ext}`, { type: attachment.mime })]
     }
     case "photos": {
-      const files = await Promise.all(
+      const files = await Promise.allSettled(
         attachment.items.map(async (item, i) => {
           const response = await fetch(item.uri)
           if (!response.ok) throw new Error(`Failed to read photo (${response.status})`)
@@ -96,7 +112,17 @@ export async function attachmentToFiles(attachment: ComposerAttachment): Promise
           return new File([blob], `photo-${Date.now()}-${i}.${ext}`, { type: item.mime })
         })
       )
-      return files
+      const readable: File[] = []
+      const failures: unknown[] = []
+      for (const outcome of files) {
+        if (outcome.status === "fulfilled") readable.push(outcome.value)
+        else failures.push(outcome.reason)
+      }
+      if (failures.length > 0) {
+        if (!options.onUnreadable) throw failures[0]
+        options.onUnreadable(failures.length)
+      }
+      return readable
     }
     case "voice": {
       const blob = await (await fetch(attachment.recordingDataUrl)).blob()

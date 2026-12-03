@@ -329,6 +329,9 @@ async function writeDraft(
       })
   if (!scope.isActive()) return
   const db = getDb()
+  // `undefined`: nothing written (a known-deleted session). `null`: the row was
+  // deleted. Otherwise the attachments the committed row now holds.
+  let committed: readonly DraftAttachmentMeta[] | null | undefined
   // Local saves and Host snapshots share one `revision` field, so a local write
   // continues the row's own sequence — deriving it from a wall clock (or from
   // a module-global that never observes the Host's writes) lets a local
@@ -342,6 +345,7 @@ async function writeDraft(
       (await db.sessions.where("id").equals(sessionId).count()) === 0 &&
       (await db.syncTombstones.get(["sessions", sessionId]))
     ) {
+      committed = undefined
       return false
     }
     const previous = await db.chatDrafts.get(sessionId)
@@ -363,6 +367,7 @@ async function writeDraft(
     // concurrent save.
     if (text.length === 0 && attachments.length === 0 && !contextSelections?.length) {
       await db.chatDrafts.delete(sessionId)
+      committed = null
       return false
     }
     const revision = (previous?.revision ?? 0) + 1
@@ -388,10 +393,115 @@ async function writeDraft(
     })
     // Enforce in this transaction: a single oversized draft cannot be
     // committed above the budget, even if a later sweep is interrupted.
+    committed = attachments
     if (attachments.some((a) => attachmentCacheBytes(a) > 0)) {
       await enforceDraftAttachmentQuota(sessionId)
+      // The sweep may have dropped this row's own bytes; report what is stored.
+      committed = (await db.chatDrafts.get(sessionId))?.attachments ?? []
     }
     return true
+  })
+  // Dexie resolves the transaction only once IndexedDB reports it complete.
+  if (committed !== undefined) publishDraftCommitted(scope.databaseName, sessionId, committed)
+}
+
+/** The stored draft of one conversation, as a write of this module left it. */
+export interface DraftCommittedEvent {
+  databaseName: string
+  sessionId: string
+  /** The committed row's attachments, or `null` when the row was deleted. */
+  attachments: readonly DraftAttachmentMeta[] | null
+}
+
+const committedListeners = new Set<(event: DraftCommittedEvent) => void>()
+
+function publishDraftCommitted(
+  databaseName: string,
+  sessionId: string,
+  attachments: readonly DraftAttachmentMeta[] | null
+): void {
+  const event: DraftCommittedEvent = { databaseName, sessionId, attachments }
+  for (const listener of [...committedListeners]) listener(event)
+}
+
+/** Hear about every draft write this module committed (after the transaction completed). */
+export function onDraftCommitted(listener: (event: DraftCommittedEvent) => void): () => void {
+  committedListeners.add(listener)
+  return () => {
+    committedListeners.delete(listener)
+  }
+}
+
+/**
+ * Resolve `true` once the stored draft of `sessionId` (in the partition active
+ * now) holds every named attachment WITH its bytes, or once those attachments
+ * left the draft after being stored (sent, or removed by the user). Resolve
+ * `false` when `signal` aborts first and the stored row, after any pending
+ * debounced save landed, still does not hold them.
+ *
+ * For an acknowledgement that must not outrun persistence: a restored camera
+ * receipt is dropped only after this resolves `true`, so a process killed in
+ * between restores the photo from the draft instead of losing it, and a
+ * composer that went away before saving leaves the receipt for its next mount.
+ * Call it synchronously after staging (before the composer can save), so no
+ * commit can slip past before the subscription exists.
+ */
+export function waitForDraftAttachments(
+  sessionId: string,
+  names: readonly string[],
+  signal: AbortSignal
+): Promise<boolean> {
+  const scope = captureDatabaseScope()
+  const key = draftKey(scope.databaseName, sessionId)
+  const required = new Map<string, number>()
+  for (const name of names) required.set(name, (required.get(name) ?? 0) + 1)
+  const stored = new Set<string>()
+  const settledBy = (attachments: readonly DraftAttachmentMeta[] | null): boolean => {
+    if (attachments === null) return stored.size > 0
+    const present = new Map<string, number>()
+    const durable = new Map<string, number>()
+    for (const attachment of attachments) {
+      if (!required.has(attachment.name)) continue
+      present.set(attachment.name, (present.get(attachment.name) ?? 0) + 1)
+      // Same presence test the quota and restore paths use for a cached binary.
+      if (attachment.bytes) durable.set(attachment.name, (durable.get(attachment.name) ?? 0) + 1)
+      stored.add(attachment.name)
+    }
+    return [...required].every(
+      ([name, count]) =>
+        (durable.get(name) ?? 0) >= count || (stored.has(name) && !present.has(name))
+    )
+  }
+  if (required.size === 0) return Promise.resolve(true)
+  return new Promise<boolean>((resolve) => {
+    let done = false
+    const finish = (value: boolean) => {
+      if (done) return
+      done = true
+      unsubscribe()
+      signal.removeEventListener("abort", onAbort)
+      resolve(value)
+    }
+    const unsubscribe = onDraftCommitted((event) => {
+      if (done || event.databaseName !== scope.databaseName || event.sessionId !== sessionId) return
+      if (settledBy(event.attachments)) finish(true)
+    })
+    const onAbort = () => {
+      if (done) return
+      // The composer is gone, but a save it scheduled still lands on its own
+      // timer. Fire it now and judge the row it leaves.
+      void (async () => {
+        if (!scope.isActive()) return finish(false)
+        firePendingSave(key)
+        await (writeLanes.get(key) ?? Promise.resolve())
+        if (done) return
+        if (!scope.isActive()) return finish(false)
+        const row = await getDb().chatDrafts.get(sessionId)
+        finish(settledBy(row ? (row.attachments ?? []) : null))
+      })().catch(() => finish(false))
+    }
+    if (signal.aborted) onAbort()
+    else signal.addEventListener("abort", onAbort, { once: true })
   })
 }
 
@@ -415,6 +525,7 @@ export function clearDraft(
       if (!scope.isActive()) return
     }
     await getDb().chatDrafts.delete(sessionId)
+    publishDraftCommitted(scope.databaseName, sessionId, null)
   })
 }
 
@@ -514,6 +625,7 @@ export function settleSentDraft(
             if (!scope.isActive()) return
           }
           await getDb().chatDrafts.delete(sessionId)
+          publishDraftCommitted(scope.databaseName, sessionId, null)
         } else {
           await writeDraft(scope, sessionId, text, attachments, {})
         }

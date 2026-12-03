@@ -359,7 +359,13 @@ export function useAttachmentIntake({
       // Reading a camera or album pick is async: pin it to this conversation
       // now, not to whichever one is showing when the bytes arrive.
       const isCurrent = captureDestination()
-      void attachmentToFiles(attachment)
+      // A multi-pick keeps the photos it can still read; the ones the OS no
+      // longer serves are reported once instead of failing the whole batch.
+      void attachmentToFiles(attachment, {
+        onUnreadable: (count) => {
+          if (isCurrent()) toast.error(tAttach("photosUnreadable", { count }))
+        },
+      })
         .then((files) => {
           if (files.length > 0) void acceptFiles(files, { isCurrent })
         })
@@ -370,7 +376,7 @@ export function useAttachmentIntake({
           toast.error(err instanceof Error ? err.message : String(err))
         })
     },
-    [acceptFiles, captureDestination]
+    [acceptFiles, captureDestination, tAttach]
   )
 
   // Mirrors `pastedBlocks` for the paste handler, which numbers a new

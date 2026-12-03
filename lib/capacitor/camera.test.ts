@@ -256,46 +256,58 @@ describe("pickPhoto", () => {
     expect(out).toEqual({ kind: "error", message: "storage full" })
   })
 
-  it("requests only the photos permission for the photos source", async () => {
+  it.each(["limited", "prompt", "denied"])(
+    "launches the library picker without a JS permission round trip (photos %s)",
+    async (photos) => {
+      // The native picker owns library access (iOS showPhotos, Android
+      // PickVisualMedia); a `limited` grant used to be re-requested here.
+      const cam = makeCam({
+        checkPermissions: jest.fn().mockResolvedValue({ camera: "denied", photos }),
+      })
+      const out = await pickPhoto({ source: "photos", loader: async () => cam })
+      expect(cam.checkPermissions).not.toHaveBeenCalled()
+      expect(cam.requestPermissions).not.toHaveBeenCalled()
+      expect(cam.getPhoto).toHaveBeenCalledWith(expect.objectContaining({ source: "PHOTOS" }))
+      expect(out).toMatchObject({ kind: "captured" })
+    }
+  )
+
+  it("leaves the prompt source's choice to the native sheet", async () => {
+    // Fresh install: the sheet requests the camera only if the user picks it,
+    // and the library needs no grant, so a JS gate could only refuse wrongly.
     const cam = makeCam({
-      checkPermissions: jest.fn().mockResolvedValue({ camera: "denied", photos: "prompt" }),
-      requestPermissions: jest.fn().mockResolvedValue({ camera: "denied", photos: "granted" }),
+      checkPermissions: jest.fn().mockResolvedValue({ camera: "prompt", photos: "prompt" }),
     })
-    const out = await pickPhoto({ source: "photos", loader: async () => cam })
-    expect(cam.requestPermissions).toHaveBeenCalledWith({ permissions: ["photos"] })
+    const out = await pickPhoto({ source: "prompt", loader: async () => cam })
+    expect(cam.requestPermissions).not.toHaveBeenCalled()
+    expect(cam.getPhoto).toHaveBeenCalledWith(expect.objectContaining({ source: "PROMPT" }))
     expect(out).toMatchObject({ kind: "captured" })
   })
 
-  it("proceeds for the prompt source when a checked permission is already usable", async () => {
-    // camera "limited" counts as usable — no redundant re-prompt.
-    const cam = makeCam({
-      checkPermissions: jest.fn().mockResolvedValue({ camera: "limited", photos: "denied" }),
-    })
-    const out = await pickPhoto({ source: "prompt", loader: async () => cam })
+  it.each([
+    ["photos", "User denied access to photos"],
+    ["prompt", "User denied access to camera"],
+  ] as const)("reports a native %s refusal as permission_denied", async (source, message) => {
+    const cam = makeCam({ getPhoto: jest.fn().mockRejectedValue(new Error(message)) })
+    const out = await pickPhoto({ source, loader: async () => cam })
+    expect(out).toEqual({ kind: "permission_denied" })
+  })
+
+  it("accepts an existing camera grant without asking again", async () => {
+    const cam = makeCam()
+    const out = await pickPhoto({ source: "camera", loader: async () => cam })
     expect(cam.requestPermissions).not.toHaveBeenCalled()
     expect(out).toMatchObject({ kind: "captured" })
   })
 
-  it("requests both permissions for the prompt source on a fresh install", async () => {
-    // Fresh install: both states are "prompt" — the OS dialog must be shown
-    // (this used to dead-end at permission_denied without ever asking).
+  it("requests only the camera permission for the camera source", async () => {
     const cam = makeCam({
-      checkPermissions: jest.fn().mockResolvedValue({ camera: "prompt", photos: "prompt" }),
-      requestPermissions: jest.fn().mockResolvedValue({ camera: "denied", photos: "granted" }),
+      checkPermissions: jest.fn().mockResolvedValue({ camera: "prompt", photos: "denied" }),
+      requestPermissions: jest.fn().mockResolvedValue({ camera: "granted", photos: "denied" }),
     })
-    const out = await pickPhoto({ source: "prompt", loader: async () => cam })
-    expect(cam.requestPermissions).toHaveBeenCalledWith({ permissions: ["camera", "photos"] })
+    const out = await pickPhoto({ source: "camera", loader: async () => cam })
+    expect(cam.requestPermissions).toHaveBeenCalledWith({ permissions: ["camera"] })
     expect(out).toMatchObject({ kind: "captured" })
-  })
-
-  it("returns permission_denied for the prompt source when the user denies the request", async () => {
-    const cam = makeCam({
-      checkPermissions: jest.fn().mockResolvedValue({ camera: "denied", photos: "denied" }),
-      requestPermissions: jest.fn().mockResolvedValue({ camera: "denied", photos: "denied" }),
-    })
-    const out = await pickPhoto({ source: "prompt", loader: async () => cam })
-    expect(cam.requestPermissions).toHaveBeenCalledWith({ permissions: ["camera", "photos"] })
-    expect(out).toEqual({ kind: "permission_denied" })
   })
 
   it("forwards explicit capture options to the native plugin", async () => {
@@ -406,6 +418,16 @@ describe("pickMultiplePhotos", () => {
     })
     const out = await pickMultiplePhotos({ loader: async () => cam })
     expect(out).toEqual({ kind: "cancelled" })
+  })
+
+  it("reports a native library refusal as permission_denied, like the single pick", async () => {
+    const out = await pickMultiplePhotos({
+      loader: async () =>
+        makeCam({
+          pickImages: jest.fn().mockRejectedValue(new Error("User denied access to photos")),
+        }),
+    })
+    expect(out).toEqual({ kind: "permission_denied" })
   })
 
   it("returns error for non-cancel pickImages exceptions", async () => {

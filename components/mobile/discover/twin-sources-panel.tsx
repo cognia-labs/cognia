@@ -49,7 +49,12 @@ import { RedactReviewSheet } from "@/components/mobile/discover/redact-review-sh
 import { pickPhoto } from "@/lib/capacitor/camera"
 import { dataUrlToBase64, readFileAsDataUrl } from "@/lib/capacitor/_shared"
 import { prompt as nativePrompt } from "@/lib/capacitor/dialog"
-import { enqueue } from "@/lib/db/mobile-outbound-queue"
+import {
+  captureOutboundQueueScope,
+  enqueueInScope,
+  enqueueOnceInScope,
+  type OutboundQueueScope,
+} from "@/lib/db/mobile-outbound-queue"
 import { transport } from "@/lib/tauri"
 import { useRuntimeSnapshot } from "@/hooks/use-runtime-snapshot"
 import { useCameraRecovery } from "@/hooks/use-camera-recovery"
@@ -65,6 +70,31 @@ const STATUS_KEY: Record<TwinSource["status"], string> = {
   deleted: "statusFailed",
 }
 
+type TwinSourceCommand = Parameters<typeof enqueueInScope>[1]
+
+/**
+ * Where one ingest path started: the account, Host and panel instance that
+ * were showing when the user acted. Every path awaits something first (a
+ * native prompt, the camera, a file read, the redact review), and an account
+ * or Host switch during that await used to file the result into whichever
+ * queue was active when it came back.
+ */
+interface TwinDestination {
+  scope: OutboundQueueScope
+  isCurrent(): boolean
+}
+
+function scopeIsActive(scope: OutboundQueueScope): boolean {
+  try {
+    scope.assertActive()
+    return true
+  } catch {
+    return false
+  }
+}
+
+type PhotoOutcome = "queued" | "stale" | "unreadable"
+
 export interface TwinSourcesPanelProps {
   twinId: string
   className?: string
@@ -74,8 +104,22 @@ export function TwinSourcesPanel({ twinId, className }: TwinSourcesPanelProps) {
   const t = useTranslations("mobile.twinSources")
   const [menuOpen, setMenuOpen] = useState(false)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
-  /** Text awaiting PII review before it is enqueued. */
-  const [redactPending, setRedactPending] = useState<{ text: string; label: string } | null>(null)
+  /** Text awaiting PII review before it is enqueued, with where it was entered. */
+  const [redactPending, setRedactPending] = useState<{
+    text: string
+    label: string
+    destination: TwinDestination
+  } | null>(null)
+  // The mounted panel instance for this Twin. Cleared on unmount and replaced
+  // when the Twin changes, so a result returning after either is dropped.
+  const liveRef = useRef<{ twinId: string } | null>(null)
+  useEffect(() => {
+    const live = { twinId }
+    liveRef.current = live
+    return () => {
+      if (liveRef.current === live) liveRef.current = null
+    }
+  }, [twinId])
   /** Source row whose edit action sheet is open (long-press). */
   const [editingSource, setEditingSource] = useState<TwinSource | null>(null)
 
@@ -107,14 +151,43 @@ export function TwinSourcesPanel({ twinId, className }: TwinSourcesPanelProps) {
     return () => clearTimeout(kickoff)
   }, [reload])
 
+  /** Pin an ingest path before its first await. Throws like `enqueue` without a route. */
+  const captureDestination = (stillWanted: () => boolean = () => true): TwinDestination => {
+    const scope = captureOutboundQueueScope()
+    const live = liveRef.current
+    return {
+      scope,
+      isCurrent: () =>
+        live !== null && liveRef.current === live && stillWanted() && scopeIsActive(scope),
+    }
+  }
+
+  /**
+   * Queue `command` in the captured scope. `false` when the destination is gone
+   * before or during the write: the result is dropped, never filed elsewhere.
+   */
+  const enqueueIn = async (
+    destination: TwinDestination,
+    command: TwinSourceCommand
+  ): Promise<boolean> => {
+    if (!destination.isCurrent()) return false
+    try {
+      await enqueueInScope(destination.scope, command)
+    } catch (error) {
+      if (!destination.isCurrent()) return false
+      throw error
+    }
+    return destination.isCurrent()
+  }
+
   /** Enqueue a markdown text ingest for the desktop to parse + embed. */
-  const enqueueText = async (text: string, label: string) => {
-    await enqueue({
+  const enqueueText = async (text: string, label: string, destination: TwinDestination) => {
+    const queued = await enqueueIn(destination, {
       command: "twin_source_create",
       payload: { twinId, kind: "document", format: "markdown", text },
       label,
     })
-    toast.success(t("queuedToast"))
+    if (queued) toast.success(t("queuedToast"))
   }
 
   /**
@@ -123,30 +196,34 @@ export function TwinSourcesPanel({ twinId, className }: TwinSourcesPanelProps) {
    * sheet so the user confirms what leaves the device. (The desktop ingest job
    * redacts again server-side — this is the on-device preview of that gate.)
    */
-  const gateText = (text: string, label: string) => {
+  const gateText = (text: string, label: string, destination: TwinDestination) => {
+    if (!destination.isCurrent()) return
     if (hasNoLeakingPii(text)) {
-      void enqueueText(text, label)
+      void enqueueText(text, label, destination)
     } else {
-      setRedactPending({ text, label })
+      setRedactPending({ text, label, destination })
     }
   }
 
   const onPaste = async () => {
     setMenuOpen(false)
+    const destination = captureDestination()
     const r = await nativePrompt({
       title: t("pasteDialogTitle"),
       message: t("pasteDialogPrompt"),
       placeholder: "...",
     })
+    if (!destination.isCurrent()) return
     if (r.kind !== "submitted" || r.value.trim() === "") {
       if (r.kind === "cancelled") toast.info(t("pasteCancelled"))
       return
     }
-    gateText(r.value, t("pickPaste"))
+    gateText(r.value, t("pickPaste"), destination)
   }
 
   const onRetitle = async (src: TwinSource) => {
     setEditingSource(null)
+    const destination = captureDestination()
     const r = await nativePrompt({
       title: t("retitleTitle"),
       message: t("retitlePrompt"),
@@ -157,38 +234,52 @@ export function TwinSourcesPanel({ twinId, className }: TwinSourcesPanelProps) {
     // that wrote a title into a mirror the host never reads, so the rename
     // looked applied and then vanished on the next list. Same queued path as
     // every other write in this panel.
-    await enqueue({
+    const queued = await enqueueIn(destination, {
       command: "twin_source_update",
       payload: { id: src.id, patch: { title: r.value.trim() } },
       label: t("retitleDone"),
     })
+    if (!queued) return
     toast.success(t("retitleDone"))
     await reload()
   }
 
   const onDelete = async (src: TwinSource) => {
     setEditingSource(null)
-    await enqueue({
+    const destination = captureDestination()
+    const queued = await enqueueIn(destination, {
       command: "twin_source_delete",
       payload: { id: src.id },
       label: t("deleteQueueLabel", { title: src.title }),
     })
+    if (!queued) return
     toast.success(t("deleteQueued"))
     await reload()
   }
 
+  /**
+   * Queue a captured image. A restored camera result passes its `receiptId`:
+   * the receipt is acknowledged only after this resolves, so the row is keyed
+   * on it and a redelivery after a kill between the two finds it queued.
+   */
   const enqueuePhoto = async (
     photo: { base64?: string; uri?: string; format: string },
-    isCurrent: () => boolean = () => true
-  ) => {
+    destination: TwinDestination,
+    receiptId?: string
+  ): Promise<PhotoOutcome> => {
     let base64 = photo.base64
     if (!base64 && photo.uri) {
-      const response = await fetch(photo.uri)
-      if (!response.ok) throw new Error(`Photo read failed: ${response.status}`)
-      base64 = dataUrlToBase64(await readFileAsDataUrl(await response.blob()))
+      try {
+        const response = await fetch(photo.uri)
+        if (!response.ok) throw new Error(`Photo read failed: ${response.status}`)
+        base64 = dataUrlToBase64(await readFileAsDataUrl(await response.blob()))
+      } catch {
+        return destination.isCurrent() ? "unreadable" : "stale"
+      }
     }
-    if (!base64 || !isCurrent()) return false
-    await enqueue({
+    if (!destination.isCurrent()) return "stale"
+    if (!base64) return "unreadable"
+    const command: TwinSourceCommand = {
       command: "twin_source_create",
       payload: {
         twinId,
@@ -198,28 +289,55 @@ export function TwinSourcesPanel({ twinId, className }: TwinSourcesPanelProps) {
         mime: `image/${photo.format}`,
       },
       label: t("pickCamera"),
-    })
+    }
+    if (receiptId) {
+      const key = `camera-recovery:${receiptId}`
+      try {
+        await enqueueOnceInScope(destination.scope, { ...command, id: key, idempotencyKey: key })
+      } catch (error) {
+        if (!destination.isCurrent()) return "stale"
+        throw error
+      }
+    } else if (!(await enqueueIn(destination, command))) {
+      return "stale"
+    }
+    if (!destination.isCurrent()) return "stale"
     toast.success(t("queuedToast"))
-    return true
+    return "queued"
   }
 
-  useCameraRecovery({ kind: "twin", id: twinId }, async (result, isCurrent) => {
+  useCameraRecovery({ kind: "twin", id: twinId }, async (result, isCurrent, receiptId) => {
     if (!isCurrent() || result.kind !== "photo") return false
+    let destination: TwinDestination
     try {
-      return await enqueuePhoto(result.photo, isCurrent)
+      destination = captureDestination(isCurrent)
     } catch {
-      if (isCurrent()) toast.error(t("cameraError.unknown"))
+      return false
+    }
+    try {
+      const outcome = await enqueuePhoto(result.photo, destination, receiptId)
+      if (outcome === "unreadable") {
+        // The camera cache entry is gone; retrying on every mount would only
+        // repeat this. Say so once and settle the receipt.
+        toast.error(t("photoUnreadable"))
+        return true
+      }
+      return outcome === "queued"
+    } catch {
+      if (destination.isCurrent()) toast.error(t("cameraError.unknown"))
       return false
     }
   })
 
   const onCamera = async () => {
     setMenuOpen(false)
+    const destination = captureDestination()
     const r = await pickPhoto({
       source: "camera",
       resultType: "base64",
       recoveryTarget: { kind: "twin", id: twinId },
     })
+    if (!destination.isCurrent()) return
     if (r.kind !== "captured") {
       if (r.kind === "cancelled") return
       const errorKeyMap: Record<string, string> = {
@@ -231,19 +349,21 @@ export function TwinSourcesPanel({ twinId, className }: TwinSourcesPanelProps) {
       toast.error(t(`cameraError.${errorKey}`))
       return
     }
-    await enqueuePhoto(r)
+    if ((await enqueuePhoto(r, destination)) === "unreadable") toast.error(t("photoUnreadable"))
   }
 
   const onFilePicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     if (!file) return
     setMenuOpen(false)
+    const input = e.target
+    const destination = captureDestination()
     const buf = await file.arrayBuffer()
     const bytes = new Uint8Array(buf)
     let binary = ""
     for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i])
     const base64 = btoa(binary)
-    await enqueue({
+    const queued = await enqueueIn(destination, {
       command: "twin_source_create",
       payload: {
         twinId,
@@ -255,8 +375,8 @@ export function TwinSourcesPanel({ twinId, className }: TwinSourcesPanelProps) {
       },
       label: t("pickFile"),
     })
-    e.target.value = ""
-    toast.success(t("queuedToast"))
+    input.value = ""
+    if (queued) toast.success(t("queuedToast"))
   }
 
   return (
@@ -356,7 +476,7 @@ export function TwinSourcesPanel({ twinId, className }: TwinSourcesPanelProps) {
             if (!open) setRedactPending(null)
           }}
           text={redactPending.text}
-          onConfirm={(chosen) => enqueueText(chosen, redactPending.label)}
+          onConfirm={(chosen) => enqueueText(chosen, redactPending.label, redactPending.destination)}
         />
       ) : null}
 

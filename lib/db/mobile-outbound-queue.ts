@@ -387,6 +387,44 @@ export async function enqueueInScope(
   scope: OutboundQueueScope,
   input: Omit<EnqueueInput, "accountId" | "targetId">
 ): Promise<MobileOutboundJobRow> {
+  return writeInScope(scope, input, async (row) => {
+    await scope.db.mobileOutboundQueue.put(row)
+    return row
+  })
+}
+
+/**
+ * Enqueue `input` under its caller-chosen `id` unless a row with that id is
+ * already queued in this scope, in which case that row is returned untouched.
+ *
+ * For writes replayed from a durable receipt kept in another store (a restored
+ * camera result): the receipt is acknowledged only after this commits, so a
+ * process killed in between hands the same receipt over again. Keying the row
+ * on the receipt makes that second delivery a no-op instead of a duplicate
+ * command with a fresh idempotency key.
+ */
+export async function enqueueOnceInScope(
+  scope: OutboundQueueScope,
+  input: Omit<EnqueueInput, "accountId" | "targetId"> & { id: string }
+): Promise<EnqueueUnlessQueuedResult> {
+  let alreadyQueued = false
+  const row = await writeInScope(scope, input, async (candidate) => {
+    const existing = await scope.db.mobileOutboundQueue.get(candidate.id)
+    if (existing) {
+      alreadyQueued = true
+      return existing
+    }
+    await scope.db.mobileOutboundQueue.put(candidate)
+    return candidate
+  })
+  return { row, alreadyQueued }
+}
+
+async function writeInScope(
+  scope: OutboundQueueScope,
+  input: Omit<EnqueueInput, "accountId" | "targetId">,
+  write: (row: MobileOutboundJobRow) => Promise<MobileOutboundJobRow>
+): Promise<MobileOutboundJobRow> {
   scope.assertActive()
   const row = buildQueueRow(
     { ...input, accountId: scope.accountId, targetId: scope.targetId },
@@ -417,9 +455,9 @@ export async function enqueueInScope(
       root.on("complete", unsubscribe)
       root.on("abort", unsubscribe)
       root.on("error", unsubscribe)
-      await scope.db.mobileOutboundQueue.put(row)
+      const written = await write(row)
       scope.assertActive()
-      return row
+      return written
     })
   } catch (error) {
     scope.assertActive()

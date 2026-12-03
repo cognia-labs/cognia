@@ -28,8 +28,31 @@ jest.mock("@/hooks/use-runtime-snapshot", () => ({
   useRuntimeSnapshot: () => ({ target: null, host: null }),
 }))
 
+// Every write goes through a scope captured before the path's first await.
+// `mockScopeActive` flips to model an account or Host switch during that await.
+let mockScopeActive = true
+let mockScopeSerial = 0
 const enqueueMock = jest.fn(async (..._a: unknown[]) => ({}))
-jest.mock("@/lib/db/mobile-outbound-queue", () => ({ enqueue: (...a: unknown[]) => enqueueMock(...a) }))
+const enqueueOnceMock = jest.fn(async (..._a: unknown[]) => ({ alreadyQueued: false }))
+jest.mock("@/lib/db/mobile-outbound-queue", () => ({
+  captureOutboundQueueScope: () => {
+    const serial = ++mockScopeSerial
+    return {
+      serial,
+      assertActive: () => {
+        if (!mockScopeActive) throw new Error("outbound_queue_scope_changed")
+      },
+    }
+  },
+  enqueueInScope: async (scope: { assertActive(): void }, input: unknown) => {
+    scope.assertActive()
+    return enqueueMock(input)
+  },
+  enqueueOnceInScope: async (scope: { assertActive(): void }, input: unknown) => {
+    scope.assertActive()
+    return enqueueOnceMock(input)
+  },
+}))
 
 const promptMock = jest.fn()
 jest.mock("@/lib/capacitor/dialog", () => ({ prompt: (...a: unknown[]) => promptMock(...a) }))
@@ -42,11 +65,23 @@ jest.mock("@cognia/redact", () => ({ hasNoLeakingPii: () => mockNoLeak }))
 
 
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn(), info: jest.fn() } }))
+import { toast } from "sonner"
 
 // Stub the redact sheet so we can assert it opened with the pending text.
+let redactConfirm: ((chosen: string) => Promise<void>) | undefined
 jest.mock("@/components/mobile/discover/redact-review-sheet", () => ({
-  RedactReviewSheet: ({ open, text }: { open: boolean; text: string }) =>
-    open ? <div data-testid="stub-redact-sheet" data-text={text} /> : null,
+  RedactReviewSheet: ({
+    open,
+    text,
+    onConfirm,
+  }: {
+    open: boolean
+    text: string
+    onConfirm: (chosen: string) => Promise<void>
+  }) => {
+    redactConfirm = onConfirm
+    return open ? <div data-testid="stub-redact-sheet" data-text={text} /> : null
+  },
 }))
 
 // Stub LongPress → expose its onLongPress as a click.
@@ -61,7 +96,11 @@ jest.mock("@/components/interactions/long-press", () => ({
 beforeEach(() => {
   mockSources = []
   mockNoLeak = true
+  mockScopeActive = true
   enqueueMock.mockClear()
+  enqueueOnceMock.mockClear()
+  jest.mocked(toast.success).mockClear()
+  jest.mocked(toast.error).mockClear()
   promptMock.mockReset()
   pickPhotoMock.mockReset()
   transportCallMock.mockClear()
@@ -115,17 +154,50 @@ describe("<TwinSourcesPanel />", () => {
     )
   })
 
-  it("delivers a restored photo through the existing Twin queue", async () => {
+  it("delivers a restored photo through the existing Twin queue, keyed on its receipt", async () => {
     render(<TwinSourcesPanel twinId="restored-twin" />)
     const [target, deliver] = recoveryMock.mock.calls.at(-1)!
     expect(target).toEqual({ kind: "twin", id: "restored-twin" })
-    await expect(deliver({ kind: "photo", photo: { base64: "AAAA", format: "jpeg" } }, () => true))
-      .resolves.toBe(true)
-    expect(enqueueMock).toHaveBeenCalledWith({
+    await expect(
+      deliver({ kind: "photo", photo: { base64: "AAAA", format: "jpeg" } }, () => true, "r-1")
+    ).resolves.toBe(true)
+    expect(enqueueOnceMock).toHaveBeenCalledWith({
       command: "twin_source_create",
       payload: { twinId: "restored-twin", kind: "document", format: "image", base64: "AAAA", mime: "image/jpeg" },
       label: "pickCamera",
+      id: "camera-recovery:r-1",
+      idempotencyKey: "camera-recovery:r-1",
     })
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it("replays an interrupted recovery under the same queue key instead of a fresh one", async () => {
+    render(<TwinSourcesPanel twinId="restored-twin" />)
+    const deliver = recoveryMock.mock.calls.at(-1)![1]
+    const photo = { kind: "photo" as const, photo: { base64: "AAAA", format: "jpeg" } }
+    await deliver(photo, () => true, "r-7")
+    enqueueOnceMock.mockResolvedValueOnce({ alreadyQueued: true })
+    await expect(deliver(photo, () => true, "r-7")).resolves.toBe(true)
+    const keys = enqueueOnceMock.mock.calls.map(
+      ([input]) => (input as { idempotencyKey: string }).idempotencyKey
+    )
+    expect(keys).toEqual(["camera-recovery:r-7", "camera-recovery:r-7"])
+  })
+
+  it("settles a restored photo whose URI can no longer be read, saying so once", async () => {
+    const originalFetch = global.fetch
+    global.fetch = jest.fn(async () => ({ ok: false, status: 404 }) as Response)
+    try {
+      render(<TwinSourcesPanel twinId="old-twin" />)
+      const deliver = recoveryMock.mock.calls.at(-1)![1]
+      await expect(
+        deliver({ kind: "photo", photo: { uri: "file:gone", format: "png" } }, () => true, "r-2")
+      ).resolves.toBe(true)
+      expect(toast.error).toHaveBeenCalledWith("photoUnreadable")
+      expect(enqueueOnceMock).not.toHaveBeenCalled()
+    } finally {
+      global.fetch = originalFetch
+    }
   })
 
   it.each([true, false])("queues restored URI bytes only while its destination is current (%s)", async (remainsCurrent) => {
@@ -136,20 +208,100 @@ describe("<TwinSourcesPanel />", () => {
       render(<TwinSourcesPanel twinId="old-twin" />)
       const deliver = recoveryMock.mock.calls.at(-1)![1]
       let current = true
-      const result = deliver({ kind: "photo", photo: { uri: "file:photo", format: "png" } }, () => current)
+      const result = deliver({ kind: "photo", photo: { uri: "file:photo", format: "png" } }, () => current, "r-3")
       current = remainsCurrent
       finish({ ok: true, blob: async () => new Blob(["image"]) } as Response)
       await expect(result).resolves.toBe(remainsCurrent)
       if (remainsCurrent) {
-        expect(enqueueMock).toHaveBeenCalledWith(expect.objectContaining({
+        expect(enqueueOnceMock).toHaveBeenCalledWith(expect.objectContaining({
           payload: expect.objectContaining({ twinId: "old-twin", base64: btoa("image") }),
         }))
       } else {
-        expect(enqueueMock).not.toHaveBeenCalled()
+        expect(enqueueOnceMock).not.toHaveBeenCalled()
       }
     } finally {
       global.fetch = originalFetch
     }
+  })
+
+  it("drops a camera capture that returns after an account or Host switch", async () => {
+    let finish!: (value: unknown) => void
+    pickPhotoMock.mockImplementation(() => new Promise((resolve) => { finish = resolve }))
+    const user = userEvent.setup()
+    render(<TwinSourcesPanel twinId="twin-a" />)
+    await user.click(screen.getByTestId("twin-sources-add"))
+    await user.click(screen.getByTestId("twin-sources-camera"))
+    mockScopeActive = false
+    finish({ kind: "captured", base64: "BBBB", format: "png" })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(enqueueMock).not.toHaveBeenCalled()
+    expect(enqueueOnceMock).not.toHaveBeenCalled()
+    expect(toast.success).not.toHaveBeenCalled()
+  })
+
+  it("drops a camera capture that returns after the panel unmounted", async () => {
+    let finish!: (value: unknown) => void
+    pickPhotoMock.mockImplementation(() => new Promise((resolve) => { finish = resolve }))
+    const user = userEvent.setup()
+    const { unmount } = render(<TwinSourcesPanel twinId="twin-a" />)
+    await user.click(screen.getByTestId("twin-sources-add"))
+    await user.click(screen.getByTestId("twin-sources-camera"))
+    unmount()
+    finish({ kind: "captured", base64: "BBBB", format: "png" })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(enqueueMock).not.toHaveBeenCalled()
+    expect(toast.success).not.toHaveBeenCalled()
+  })
+
+  it("drops pasted text, a rename and a file read that return after a switch", async () => {
+    mockSources = [
+      { id: "s3", title: "Old", status: "parsed", format: "pdf", bytes: 1024, createdAt: 1 },
+    ]
+    let answer!: (value: unknown) => void
+    promptMock.mockImplementation(() => new Promise((resolve) => { answer = resolve }))
+    const user = userEvent.setup()
+    render(<TwinSourcesPanel twinId="twin-a" />)
+    await user.click(screen.getByTestId("twin-sources-add"))
+    await user.click(screen.getByTestId("twin-sources-paste"))
+    mockScopeActive = false
+    answer({ kind: "submitted", value: "hello" })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    mockScopeActive = true
+    await user.click(await screen.findByTestId("stub-longpress"))
+    await user.click(await screen.findByTestId("twin-source-retitle"))
+    mockScopeActive = false
+    answer({ kind: "submitted", value: "New title" })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    mockScopeActive = true
+    let release!: (buffer: ArrayBuffer) => void
+    const file = new File(["hello"], "notes.txt", { type: "text/plain" })
+    Object.defineProperty(file, "arrayBuffer", {
+      value: () => new Promise<ArrayBuffer>((resolve) => { release = resolve }),
+    })
+    await user.click(screen.getByTestId("twin-sources-add"))
+    await user.upload(screen.getByTestId("twin-sources-file-input") as HTMLInputElement, file)
+    mockScopeActive = false
+    release(new TextEncoder().encode("hello").buffer)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(enqueueMock).not.toHaveBeenCalled()
+    expect(toast.success).not.toHaveBeenCalled()
+  })
+
+  it("keeps a redact review pinned to the scope it was entered in", async () => {
+    mockNoLeak = false
+    promptMock.mockResolvedValue({ kind: "submitted", value: "ssn 123-45-6789" })
+    const user = userEvent.setup()
+    render(<TwinSourcesPanel twinId="twin-1" />)
+    await user.click(screen.getByTestId("twin-sources-add"))
+    await user.click(screen.getByTestId("twin-sources-paste"))
+    await waitFor(() => expect(screen.getByTestId("stub-redact-sheet")).toBeInTheDocument())
+    expect(redactConfirm).toBeDefined()
+    mockScopeActive = false
+    await redactConfirm!("ssn [redacted]")
+    expect(enqueueMock).not.toHaveBeenCalled()
   })
 
   it("enqueues a picked file as base64", async () => {

@@ -17,6 +17,7 @@ import {
   discardCollabConflict,
   enqueue,
   enqueueInScope,
+  enqueueOnceInScope,
   enqueueCollabMutation,
   enqueueHostStateAction,
   enqueueHostStateIntentIfAvailable,
@@ -324,6 +325,40 @@ describe("mobile outbound queue target isolation", () => {
         })
       ).rejects.toThrow("caller failed")
       expect(await db.mobileOutboundQueue.count()).toBe(0)
+    })
+
+    it("writes a receipt-keyed row once and returns the queued row on replay", async () => {
+      const captured = captureOutboundQueueScope()
+      const first = await enqueueOnceInScope(captured, {
+        ...input,
+        id: "camera-recovery:r1",
+        idempotencyKey: "camera-recovery:r1",
+      })
+      expect(first.alreadyQueued).toBe(false)
+      const replay = await enqueueOnceInScope(captureOutboundQueueScope(), {
+        ...input,
+        payload: { id: "p1", enabled: false },
+        id: "camera-recovery:r1",
+        idempotencyKey: "camera-recovery:r1",
+      })
+      expect(replay.alreadyQueued).toBe(true)
+      expect(replay.row).toEqual(first.row)
+      expect(await captured.db.mobileOutboundQueue.count()).toBe(1)
+      expect(await captured.db.mobileOutboundQueue.get("camera-recovery:r1")).toMatchObject({
+        payload: { id: "p1", enabled: true },
+        idempotencyKey: "camera-recovery:r1",
+        accountId: scope.accountId,
+        targetId: scope.targetId,
+      })
+    })
+
+    it("refuses a receipt-keyed write overtaken by a routing change", async () => {
+      const captured = captureOutboundQueueScope()
+      setActiveRuntimeTargetContext(scope.accountId, "host-other")
+      await expect(
+        enqueueOnceInScope(captured, { ...input, id: "camera-recovery:r2" })
+      ).rejects.toThrow("outbound_queue_scope_changed")
+      expect(await captured.db.mobileOutboundQueue.count()).toBe(0)
     })
 
     it("refuses a route change before the caller's outer transaction commits", async () => {

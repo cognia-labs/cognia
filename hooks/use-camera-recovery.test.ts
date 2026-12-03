@@ -16,7 +16,7 @@ beforeEach(() => subscribe.mockReset().mockReturnValue(jest.fn()))
 it("acknowledges a restored failure with a localized error instead of staging a file", async () => {
   const handler = jest.fn(async () => true)
   renderHook(() => useCameraRecovery({ kind: "chat", id: "session" }, handler))
-  await expect(subscribe.mock.calls[0][1]({ kind: "error" }, () => true)).resolves.toBe(true)
+  await expect(subscribe.mock.calls[0][1]({ kind: "error" }, () => true, "r")).resolves.toBe(true)
   expect(toast.error).toHaveBeenCalledWith("photoFailed")
   expect(handler).not.toHaveBeenCalled()
 })
@@ -34,9 +34,10 @@ it("waits for a ready target and uses the latest delivery callback", async () =>
   expect(subscribe).toHaveBeenCalledTimes(1)
   rerender({ ready: true, handler: second })
   expect(subscribe).toHaveBeenCalledTimes(1)
-  await expect(subscribe.mock.calls[0][1](photo, () => true)).resolves.toBe(true)
+  await expect(subscribe.mock.calls[0][1](photo, () => true, "receipt-9")).resolves.toBe(true)
   expect(first).not.toHaveBeenCalled()
-  expect(second).toHaveBeenCalledWith(photo, expect.any(Function))
+  // The receipt id reaches the destination so it can key an idempotent write.
+  expect(second).toHaveBeenCalledWith(photo, expect.any(Function), "receipt-9")
 })
 
 it.each(["switch", "unmount", "scope"])(
@@ -58,7 +59,7 @@ it.each(["switch", "unmount", "scope"])(
       { initialProps: { id: "first" } }
     )
     let scopeCurrent = true
-    const pending = subscribe.mock.calls[0][1](photo, () => scopeCurrent)
+    const pending = subscribe.mock.calls[0][1](photo, () => scopeCurrent, "r")
     if (change === "switch") rerender({ id: "second" })
     else if (change === "unmount") unmount()
     else scopeCurrent = false
@@ -77,7 +78,7 @@ it("removes StrictMode's first subscription and rejects its stale delivery", asy
   })
   expect(subscribe).toHaveBeenCalledTimes(2)
   expect(remove).toHaveBeenCalledTimes(1)
-  await expect(subscribe.mock.calls[0][1](photo, () => true)).resolves.toBe(false)
+  await expect(subscribe.mock.calls[0][1](photo, () => true, "r")).resolves.toBe(false)
   expect(handler).not.toHaveBeenCalled()
   unmount()
   expect(remove).toHaveBeenCalledTimes(2)

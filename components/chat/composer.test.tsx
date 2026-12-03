@@ -745,7 +745,11 @@ describe("Composer — data-hooks integration", () => {
       const deliver = jest.mocked(useCameraRecovery).mock.calls.at(-1)![1]
       await act(async () => {
         await expect(
-          deliver({ kind: "photo", photo: { base64: "AAAA", format: "png" } }, () => true)
+          deliver(
+            { kind: "photo", photo: { base64: "AAAA", format: "png" } },
+            () => true,
+            "receipt-1"
+          )
         ).resolves.toBe(false)
       })
       expect(preparation).toHaveBeenCalledWith([file], expect.any(Object))

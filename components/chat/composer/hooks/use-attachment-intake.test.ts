@@ -947,3 +947,39 @@ it("dock requests rejoin stageRemoteDoc only in the owning composer without edit
   expect(stage).toHaveBeenCalledWith({ providerId: "google", accountId: "a", doc })
   expect(setInput).not.toHaveBeenCalled()
 })
+
+describe("onPlusAttach — album multi-pick", () => {
+  const originalFetch = global.fetch
+  afterEach(() => {
+    global.fetch = originalFetch
+  })
+
+  it("stages the photos it can read and reports the one the OS no longer serves", async () => {
+    global.fetch = jest.fn(async (uri: string) =>
+      uri.endsWith("gone.jpg")
+        ? ({ ok: false, status: 404 } as Response)
+        : ({ ok: true, status: 200, blob: async () => new Blob(["img"]) } as Response)
+    ) as unknown as typeof fetch
+    prepared.mockImplementation(async (list: File[]) => ({
+      files: list,
+      unsupportedCount: 0,
+      tooLargeCount: 0,
+      optimizedCount: 0,
+      motionTooLargeCount: 0,
+    }))
+    const { view, add, tAttach } = mount({ isDesktop: false })
+    act(() => {
+      view.result.current.onPlusAttach({
+        kind: "photos",
+        items: [
+          { uri: "capacitor://localhost/_capacitor_file_/ok.jpg", mime: "image/jpeg" },
+          { uri: "capacitor://localhost/_capacitor_file_/gone.jpg", mime: "image/jpeg" },
+        ],
+      })
+    })
+    await waitFor(() => expect(add).toHaveBeenCalledTimes(1))
+    expect((add.mock.calls[0][0] as File[]).length).toBe(1)
+    expect(tAttach).toHaveBeenCalledWith("photosUnreadable", { count: 1 })
+    expect(toast.error).toHaveBeenCalledWith("photosUnreadable")
+  })
+})

@@ -14,7 +14,9 @@ export function useCameraRecovery(
   target: CameraRecoveryTarget | null,
   handler: (
     result: Exclude<CameraRecoveryResult, { kind: "error" }>,
-    isCurrent: () => boolean
+    isCurrent: () => boolean,
+    /** Stable for this restored result across redeliveries; key idempotent writes on it. */
+    receiptId: string
   ) => Promise<boolean>
 ): void {
   const t = useTranslations("mobile.composerPlus")
@@ -29,13 +31,13 @@ export function useCameraRecovery(
   useEffect(() => {
     if (!kind || !id) return
     let active = true
-    const remove = subscribeCameraRecovery({ kind, id }, (result, isScopeCurrent) => {
+    const remove = subscribeCameraRecovery({ kind, id }, (result, isScopeCurrent, receiptId) => {
       if (!active || !isScopeCurrent()) return Promise.resolve(false)
       if (result.kind === "error") {
         toast.error(tRef.current("photoFailed"))
         return Promise.resolve(true)
       }
-      return handlerRef.current(result, () => active && isScopeCurrent())
+      return handlerRef.current(result, () => active && isScopeCurrent(), receiptId)
     })
     return () => {
       active = false

@@ -180,31 +180,23 @@ export async function pickPhoto(opts: PickPhotoOptions = {}): Promise<PhotoOutco
 
   let finishRecovery: (() => void) | undefined
   try {
-    let perms = await plugin.checkPermissions()
-    const usable = (state: string) => state === "granted" || state === "limited"
-    if (
-      (source === "camera" && perms.camera !== "granted") ||
-      (source === "photos" && perms.photos !== "granted") ||
-      // "prompt" uses whichever permission the user grants — on a fresh
-      // install neither is usable yet, and skipping the request here used
-      // to dead-end at permission_denied without ever showing the OS dialog.
-      // (`limited` counts as usable, so no redundant re-prompt.)
-      (source === "prompt" && !usable(perms.camera) && !usable(perms.photos))
-    ) {
-      perms = await plugin.requestPermissions({
-        permissions:
-          source === "camera"
-            ? ["camera"]
-            : source === "photos"
-              ? ["photos"]
-              : ["camera", "photos"],
-      })
+    // Only the camera is gated here. Picking from the library goes through the
+    // system photo picker on both platforms, which owns its own access: iOS
+    // `showPhotos` asks for (and accepts limited) library authorization itself,
+    // and Android's PHOTOS alias declares no permission at all — the picker is
+    // `PickVisualMedia`. Gating "photos" here re-requested on `limited` and
+    // would refuse outright once the broad media permissions are gone, while
+    // the album multi-pick never asked. "prompt" leaves the choice to the
+    // native sheet, which requests the camera only if the user picks it.
+    if (source === "camera") {
+      let perms = await plugin.checkPermissions()
+      if (perms.camera !== "granted") {
+        perms = await plugin.requestPermissions({ permissions: ["camera"] })
+      }
+      if (perms.camera !== "granted" && perms.camera !== "limited") {
+        return { kind: "permission_denied" }
+      }
     }
-    const cameraOk = perms.camera === "granted" || perms.camera === "limited"
-    const photosOk = perms.photos === "granted" || perms.photos === "limited"
-    if (source === "camera" && !cameraOk) return { kind: "permission_denied" }
-    if (source === "photos" && !photosOk) return { kind: "permission_denied" }
-    if (source === "prompt" && !cameraOk && !photosOk) return { kind: "permission_denied" }
 
     finishRecovery = await beginCameraRecovery(opts.recoveryTarget, "getPhoto")
     const result = await plugin.getPhoto({
@@ -236,10 +228,20 @@ export async function pickPhoto(opts: PickPhotoOptions = {}): Promise<PhotoOutco
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err)
     if (/cancel/i.test(msg)) return { kind: "cancelled" }
+    if (isNativeAccessDenied(msg)) return { kind: "permission_denied" }
     return { kind: "error", message: msg }
   } finally {
     finishRecovery?.()
   }
+}
+
+/**
+ * The native pickers refuse with "User denied access to photos" / "... to
+ * camera" (both platforms) when the OS says no; that is a permission answer,
+ * not a failure.
+ */
+function isNativeAccessDenied(message: string): boolean {
+  return /denied access/i.test(message)
 }
 
 async function webPickPhoto(
@@ -281,6 +283,7 @@ export interface PickMultipleOptions {
 
 export type PickMultipleOutcome =
   | { kind: "picked"; photos: Array<{ uri: string; format: string }> }
+  | { kind: "permission_denied" }
   | { kind: "cancelled" }
   | { kind: "unsupported" }
   | { kind: "error"; message: string }
@@ -318,6 +321,7 @@ export async function pickMultiplePhotos(
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err)
     if (/cancel/i.test(msg)) return { kind: "cancelled" }
+    if (isNativeAccessDenied(msg)) return { kind: "permission_denied" }
     return { kind: "error", message: msg }
   } finally {
     finishRecovery?.()

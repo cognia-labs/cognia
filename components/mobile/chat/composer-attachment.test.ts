@@ -63,6 +63,42 @@ describe("attachmentToFiles", () => {
     expect(blob).not.toHaveBeenCalled()
   })
 
+  it("keeps the readable photos of a multi-pick and counts the unreadable ones", async () => {
+    jest
+      .mocked(fetch)
+      .mockResolvedValueOnce({
+        ok: true,
+        blob: async () => new Blob(["ok"], { type: "image/jpeg" }),
+      } as unknown as Response)
+      .mockResolvedValueOnce({ ok: false, status: 404 } as unknown as Response)
+      .mockRejectedValueOnce(new Error("revoked"))
+    const onUnreadable = jest.fn()
+    const files = await attachmentToFiles(
+      {
+        kind: "photos",
+        items: [
+          { uri: "https://localhost/_capacitor_file_/a.jpg", mime: "image/jpeg" },
+          { uri: "https://localhost/_capacitor_file_/gone.jpg", mime: "image/jpeg" },
+          { uri: "https://localhost/_capacitor_file_/revoked.jpg", mime: "image/png" },
+        ],
+      },
+      { onUnreadable }
+    )
+    expect(files).toHaveLength(1)
+    expect(files[0]!.type).toBe("image/jpeg")
+    expect(onUnreadable).toHaveBeenCalledWith(2)
+  })
+
+  it("does not report anything when every photo of a multi-pick reads", async () => {
+    const onUnreadable = jest.fn()
+    const files = await attachmentToFiles(
+      { kind: "photos", items: [{ uri: "blob:1", mime: "image/jpeg" }] },
+      { onUnreadable }
+    )
+    expect(files).toHaveLength(1)
+    expect(onUnreadable).not.toHaveBeenCalled()
+  })
+
   it("converts a voice recording into an audio File", async () => {
     const files = await attachmentToFiles({
       kind: "voice",

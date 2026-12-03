@@ -479,7 +479,8 @@
         "extractText": "改为发送{count, plural, =1 {这张图片} other {这 # 张图片}}中的文字",
         "extracting": "正在提取文字…",
         "textIncluded": "{count, plural, =1 {这张图片} other {这 # 张图片}}中的文字将随消息发送。"
-      }
+      },
+      "photosUnreadable": "有 {count} 张照片已无法读取，已跳过。"
     },
     "camera": {
       "captureAria": "拍照或添加照片",

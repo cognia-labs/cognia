@@ -37,6 +37,7 @@ import {
   setDraft,
   setDraftDebounced,
   settleSentDraft,
+  waitForDraftAttachments,
 } from "./chat-drafts"
 
 beforeEach(async () => {
@@ -1011,5 +1012,80 @@ describe("database partitions", () => {
     }
     // Nor did it land late in the partition it came from.
     expect((await getDraft("shared-id"))?.text).toBe("legacy draft")
+  })
+})
+
+describe("waitForDraftAttachments (durable acknowledgement)", () => {
+  const photo = (bytes?: Uint8Array) => ({
+    name: "photo-1-0.jpeg",
+    mediaType: "image/jpeg",
+    size: 3,
+    ...(bytes ? { bytes } : {}),
+  })
+  const settledWithin = async (promise: Promise<boolean>) =>
+    Promise.race([
+      promise,
+      new Promise<"pending">((resolve) => setTimeout(() => resolve("pending"), 20)),
+    ])
+
+  it("resolves only once a committed write holds the attachment with its bytes", async () => {
+    const leave = new AbortController()
+    const durable = waitForDraftAttachments("ses_cam", ["photo-1-0.jpeg"], leave.signal)
+    await setDraft("ses_cam", "", [photo()])
+    expect(await settledWithin(durable)).toBe("pending")
+    await setDraft("ses_cam", "", [photo(new Uint8Array([1, 2, 3]))])
+    await expect(durable).resolves.toBe(true)
+  })
+
+  it("does not settle on a write for another conversation", async () => {
+    const leave = new AbortController()
+    const durable = waitForDraftAttachments("ses_cam", ["photo-1-0.jpeg"], leave.signal)
+    await setDraft("ses_other", "", [photo(new Uint8Array([1]))])
+    expect(await settledWithin(durable)).toBe("pending")
+    leave.abort()
+    await expect(durable).resolves.toBe(false)
+  })
+
+  it("settles once a stored attachment leaves the draft (sent or removed)", async () => {
+    const leave = new AbortController()
+    const durable = waitForDraftAttachments("ses_cam", ["photo-1-0.jpeg"], leave.signal)
+    await setDraft("ses_cam", "caption", [photo()])
+    expect(await settledWithin(durable)).toBe("pending")
+    await clearDraft("ses_cam")
+    await expect(durable).resolves.toBe(true)
+  })
+
+  it("ignores a stale empty save that deletes the row before the photo was stored", async () => {
+    const leave = new AbortController()
+    await setDraft("ses_cam", "old text")
+    const durable = waitForDraftAttachments("ses_cam", ["photo-1-0.jpeg"], leave.signal)
+    await setDraft("ses_cam", "")
+    expect(await settledWithin(durable)).toBe("pending")
+    leave.abort()
+    await expect(durable).resolves.toBe(false)
+  })
+
+  it("on leave, lands the composer's pending save and judges the row it leaves", async () => {
+    jest.useFakeTimers()
+    try {
+      const leave = new AbortController()
+      const durable = waitForDraftAttachments("ses_cam", ["photo-1-0.jpeg"], leave.signal)
+      setDraftDebounced("ses_cam", "", [photo(new Uint8Array([7]))], 500)
+      jest.useRealTimers()
+      leave.abort()
+      await expect(durable).resolves.toBe(true)
+      expect((await getDb().chatDrafts.get("ses_cam"))?.attachments?.[0]?.name).toBe(
+        "photo-1-0.jpeg"
+      )
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it("on leave without any save, keeps the acknowledgement withheld", async () => {
+    const leave = new AbortController()
+    const durable = waitForDraftAttachments("ses_cam", ["photo-1-0.jpeg"], leave.signal)
+    leave.abort()
+    await expect(durable).resolves.toBe(false)
   })
 })
