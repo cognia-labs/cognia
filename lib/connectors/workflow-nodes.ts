@@ -608,6 +608,9 @@ registerNodeExecutor({
       throw makeAbortError()
     }
     const { getBus } = await import("@/lib/connectors/bus")
+    // A03: Record when the wait started so historical backfills or stale
+    // pre-wait redeliveries cannot advance a workflow waiting for a new reply.
+    const waitStartedAt = Date.now()
 
     const reply = await new Promise<
       import("@/types/connectors/event").NormalizedInboundEvent | null
@@ -638,6 +641,10 @@ registerNodeExecutor({
         // Fresh messages only — edits/deletes/system events don't count as
         // a reply. `kind` is undefined on plain creates.
         if (event.kind !== undefined && event.kind !== "create") return
+        // A03: Never resolve waitReply from history recovery backfills or
+        // messages created before the wait started (allowing 1s clock skew).
+        if (event.channelData?.backfilled === true) return
+        if (typeof event.timestamp === "number" && event.timestamp < waitStartedAt - 1_000) return
         // Match the conversation, tolerating a thread suffix on either side.
         if (
           event.conversationKey !== conversationKey &&

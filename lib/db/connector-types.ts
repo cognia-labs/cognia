@@ -736,6 +736,15 @@ export interface ConnectorConversationStateRow {
     pageToken?: string
   }
   /**
+   * Independent history-recovery checkpoint (A06). Live inbound activity may
+   * advance `historyCursor`, but never overwrites `recoveryCursor`, so a fresh
+   * live message on reconnect cannot skip an earlier offline gap. Non-indexed.
+   */
+  recoveryCursor?: {
+    afterTimestamp?: number
+    pageToken?: string
+  }
+  /**
    * Cognia account this conversation last resolved to (Lark unified identity,
    * plan 2026-07-24 P1.4). Optional: absent on legacy rows and whenever the
    * principal registry flag is off.

@@ -4,6 +4,7 @@ import { getDb, __resetDbForTesting } from "@/lib/db/schema"
 import {
   DELIVERED_LEDGER_NAMESPACE,
   LANDED_CHAT_LEDGER_NAMESPACE,
+  findDeliveredConversationKey,
   landedChatsOf,
   recordDeliveredMessage,
   wasDeliveredByUs,
@@ -94,5 +95,14 @@ describe("delivered-messages ledger", () => {
       throw new Error("boom")
     })
     await expect(wasDeliveredByUs("tg-1", "telegram:tg-1:100", "42")).resolves.toBe(false)
+  })
+
+  it("resolves the owning conversationKey for a delivered platform message id (IM11)", async () => {
+    await recordDeliveredMessage("lark-1", "lark:lark-1:oc_chat_7:om_root_1", "om_bot_reply_9")
+    await expect(findDeliveredConversationKey("lark-1", "om_bot_reply_9")).resolves.toBe(
+      "lark:lark-1:oc_chat_7:om_root_1"
+    )
+    await expect(findDeliveredConversationKey("lark-2", "om_bot_reply_9")).resolves.toBeUndefined()
+    await expect(findDeliveredConversationKey("lark-1", "om_missing")).resolves.toBeUndefined()
   })
 })

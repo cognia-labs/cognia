@@ -184,4 +184,30 @@ describe("connector conversation state", () => {
     )
     expect(refreshed.qqUnionGroupOpenId).toBe("union-shared-1")
   })
+
+  it("preserves an existing recoveryCursor when live messages touch or reactivate the conversation (A06)", async () => {
+    await activateConnectorConversation(TARGET, {
+      activatedBy: "ou-1",
+      expiresAt: 86_401_000,
+      sourceTimestamp: 10_000,
+      now: 10_000,
+    })
+    await touchConnectorConversation(TARGET.address.conversationKey, {
+      sourceTimestamp: 50_000,
+      now: 50_000,
+    })
+    const afterTouch = await getConnectorConversationState(TARGET.address.conversationKey)
+    expect(afterTouch?.historyCursor).toEqual({ afterTimestamp: 50_000 })
+    expect(afterTouch?.recoveryCursor).toEqual({ afterTimestamp: 10_000 })
+
+    await activateConnectorConversation(TARGET, {
+      activatedBy: "ou-2",
+      expiresAt: 99_000_000,
+      sourceTimestamp: 80_000,
+      now: 80_000,
+    })
+    const afterReactivate = await getConnectorConversationState(TARGET.address.conversationKey)
+    expect(afterReactivate?.historyCursor).toEqual({ afterTimestamp: 80_000 })
+    expect(afterReactivate?.recoveryCursor).toEqual({ afterTimestamp: 10_000 })
+  })
 })

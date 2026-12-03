@@ -685,4 +685,53 @@ describe("ConnectorBus workflow trigger fan-out", () => {
     await getBus().flushInboundTurns()
     expect(seen).toEqual(["msg_first", "msg_second"])
   })
+
+  it("A12: deduplicates reaction events with originEventId, keys workflow runs, and recovers failed dispatch", async () => {
+    const adapterId = await seedAutoAdapter()
+    const conversationKey = `lark:${adapterId}:oc_team`
+    findMatchingWorkflowsMock.mockReturnValue([
+      { workflowId: "wf_lark_react", nodeId: "n_react", params: {} },
+    ])
+    dispatchTriggerMock
+      .mockRejectedValueOnce(new Error("transient workflow db failure"))
+      .mockResolvedValueOnce(undefined)
+
+    const reactionEvt: NormalizedInboundEvent = {
+      ...privateEvent(adapterId, "lark.reaction:created:THUMBSUP:evt_r_1"),
+      platform: "lark",
+      conversationKey,
+      originEventId: "evt_r_1",
+      replacesMessageId: "om_msg_1",
+      kind: "system",
+      systemKind: "reaction_added",
+      segments: [{ type: "emoji", code: "THUMBSUP" }],
+      plainText: "",
+    }
+
+    // First delivery dispatches with deterministic occurrenceKey; transient failure leaves durable pending receipt.
+    await getBus().dispatchInboundFull(reactionEvt)
+    expect(dispatchTriggerMock).toHaveBeenCalledTimes(1)
+    expect(dispatchTriggerMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "trigger.connector.system",
+        workflowId: "wf_lark_react",
+        occurrenceKey: "system:lark:bot_1:evt_r_1",
+      })
+    )
+
+    // Duplicate WS redelivery with the same originEventId is deduplicated cleanly.
+    await getBus().dispatchInboundFull({ ...reactionEvt })
+    expect(dispatchTriggerMock).toHaveBeenCalledTimes(1)
+
+    // Durable recovery replays the unsettled reaction workflow receipt cleanly.
+    await getBus().resumeAutomationFanOuts()
+    await getBus().flushInboundTurns()
+    await waitFor(() => expect(dispatchTriggerMock).toHaveBeenCalledTimes(2))
+    expect(dispatchTriggerMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        workflowId: "wf_lark_react",
+        occurrenceKey: "system:lark:bot_1:evt_r_1",
+      })
+    )
+  })
 })

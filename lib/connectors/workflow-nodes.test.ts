@@ -470,4 +470,63 @@ describe("action.connector.waitReply cancellation (L01)", () => {
       spy.mockRestore()
     }
   })
+
+  it("A03: waitReply ignores backfilled and pre-wait stale messages, resolving only on a fresh reply", async () => {
+    const { getBus, __resetBusForTesting } = await import("@/lib/connectors/bus")
+    __resetBusForTesting()
+    const executor = getExecutor("action.connector.waitReply" as never, 1)!
+    const listeners: Array<(event: unknown) => void> = []
+    const spy = jest.spyOn(getBus(), "subscribeInbound").mockImplementation((cb) => {
+      listeners.push(cb as (event: unknown) => void)
+      return () => {
+        listeners.length = 0
+      }
+    })
+    try {
+      const waitPromise = executor.execute({
+        params: { conversationKey: "lark:lk:oc_1", timeoutMs: 5_000 },
+        runId: "run-a03",
+        stepId: "wait-a03",
+        workflowId: "wf-a03",
+      } as never)
+
+      await new Promise((r) => setTimeout(r, 10))
+      expect(listeners).toHaveLength(1)
+
+      // 1. Backfilled message with fresh timestamp must be ignored.
+      listeners[0]({
+        conversationKey: "lark:lk:oc_1",
+        messageId: "m-backfilled",
+        sender: { id: "u1", remoteUserId: "ou_1" },
+        plainText: "old recovery",
+        timestamp: Date.now(),
+        channelData: { backfilled: true },
+      })
+      // 2. Stale pre-wait event must be ignored.
+      listeners[0]({
+        conversationKey: "lark:lk:oc_1",
+        messageId: "m-stale",
+        sender: { id: "u1", remoteUserId: "ou_1" },
+        plainText: "before wait started",
+        timestamp: Date.now() - 30_000,
+      })
+      // 3. Genuine live reply resolves waitReply.
+      listeners[0]({
+        conversationKey: "lark:lk:oc_1",
+        messageId: "m-fresh",
+        sender: { id: "u1", remoteUserId: "ou_1" },
+        plainText: "approved now",
+        timestamp: Date.now() + 50,
+      })
+
+      const result = await waitPromise
+      expect(result.output).toMatchObject({
+        replied: true,
+        messageId: "m-fresh",
+        text: "approved now",
+      })
+    } finally {
+      spy.mockRestore()
+    }
+  })
 })

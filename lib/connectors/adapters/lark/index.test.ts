@@ -25,10 +25,18 @@ import type { ConnectorCallbackDecision } from "@/types/connectors/interaction"
 import dmTextFixture from "./fixtures/dm-text.json"
 
 jest.mock("@/lib/connectors/bus", () => ({
-  getBus: () => ({ dispatchConnectorCallback: mockDispatchCallback }),
+  getBus: () => ({
+    dispatchConnectorCallback: mockDispatchCallback,
+    recoverActiveConversationHistory: mockRecoverHistory,
+  }),
   registerInboundAcceptanceHook: jest.fn(),
 }))
 const mockDispatchCallback = jest.fn()
+const mockRecoverHistory = jest.fn(async () => ({
+  conversations: 0,
+  executed: 0,
+  historyOnly: 0,
+}))
 
 const mockInvoke = invoke as jest.Mock
 const mockListen = listen as jest.Mock
@@ -3188,5 +3196,132 @@ describe("createLarkAdapter", () => {
     expect(res.ok).toBe(true)
     expect(sendAttempts).toBe(2) // failed once, retried once after refresh
     expect(tatFetches).toBe(2) // initial token + refreshed token
+  })
+
+  it("IM04: WS reconnect status triggers history recovery and updates health state", async () => {
+    mockRecoverHistory.mockClear()
+    const handlers = new Map<string, (e: { payload: unknown }) => void>()
+    mockListen.mockImplementation(async (topic: string, cb: (e: { payload: unknown }) => void) => {
+      handlers.set(topic, cb)
+      return jest.fn()
+    })
+    mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "connectors_lark_ws_open") {
+        return (args as { handleId?: string } | undefined)?.handleId ?? "ws-h1"
+      }
+      return undefined
+    })
+
+    const adapter = createLarkAdapter({
+      id: "lark-im04-ws",
+      displayName: "IM04 Bot",
+      appId: async () => "cli_im04",
+      appSecret: async () => "sec_im04",
+      verificationToken: async () => "tok",
+      selfBotOpenId: "ou_bot",
+      transport: "long-connection",
+    })
+    const { ctx } = makeCtx()
+    await adapter.start(ctx)
+    await new Promise((r) => setTimeout(r, 20))
+
+    const statusTopic = Array.from(handlers.keys()).find((k) => k.endsWith("/status"))
+    expect(statusTopic).toBeDefined()
+    const pushStatus = handlers.get(statusTopic!)!
+
+    // Initial connect → running, no reconnect backfill.
+    pushStatus({ payload: { state: "connected", reconnected: false, attempt: 0 } })
+    expect(adapter.health().state).toBe("running")
+    expect(mockRecoverHistory).not.toHaveBeenCalled()
+
+    // Reconnecting → degraded.
+    pushStatus({ payload: { state: "reconnecting", attempt: 1, reason: "ws closed" } })
+    expect(adapter.health().state).toBe("degraded")
+
+    // Reconnected → running + triggers history backfill for this adapter.
+    pushStatus({ payload: { state: "connected", reconnected: true, attempt: 1 } })
+    expect(adapter.health().state).toBe("running")
+    expect(mockRecoverHistory).toHaveBeenCalledWith({ adapterId: "lark-im04-ws" })
+
+    await adapter.stop()
+  })
+
+  it("IM11: resolves real conversationKey, target message, emoji, and originEventId on inbound reaction", async () => {
+    const handlers = new Map<string, (e: { payload: unknown }) => void>()
+    mockListen.mockImplementation(async (topic: string, cb: (e: { payload: unknown }) => void) => {
+      handlers.set(topic, cb)
+      return jest.fn()
+    })
+    mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "connectors_lark_ws_open") {
+        return (args as { handleId?: string } | undefined)?.handleId ?? "ws-im11"
+      }
+      if (cmd === "connectors_http_request") {
+        const url = (args as { req: { url: string } }).req.url
+        if (url.includes("tenant_access_token")) return makeTatOkResp("t-im11")
+        if (url.includes("/im/v1/messages/om_target_99")) {
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({
+              code: 0,
+              data: {
+                items: [
+                  {
+                    message_id: "om_target_99",
+                    chat_id: "oc_real_group_99",
+                    root_id: "om_root_99",
+                  },
+                ],
+              },
+            }),
+          }
+        }
+      }
+      return undefined
+    })
+
+    const adapter = createLarkAdapter({
+      id: "lark-im11-react",
+      displayName: "IM11 Bot",
+      appId: async () => "cli_im11",
+      appSecret: async () => "sec_im11",
+      verificationToken: async () => "tok",
+      selfBotOpenId: "ou_bot",
+      transport: "long-connection",
+    })
+    const { ctx, emitted } = makeCtx()
+    await adapter.start(ctx)
+    await new Promise((r) => setTimeout(r, 20))
+
+    const eventTopic = Array.from(handlers.keys()).find((k) => k.endsWith("/event"))!
+    handlers.get(eventTopic)!({
+      payload: JSON.stringify({
+        schema: "2.0",
+        header: {
+          event_id: "evt_im11_react_1",
+          event_type: "im.message.reaction.created_v1",
+          create_time: String(Date.now()),
+        },
+        event: {
+          message_id: "om_target_99",
+          reaction_type: { emoji_type: "THUMBSUP" },
+          operator_type: "user",
+          user_id: { open_id: "ou_user_99" },
+        },
+      }),
+    })
+
+    await new Promise((r) => setTimeout(r, 40))
+    expect(emitted).toHaveLength(1)
+    expect(emitted[0]).toMatchObject({
+      kind: "system",
+      systemKind: "reaction_added",
+      originEventId: "evt_im11_react_1",
+      replacesMessageId: "om_target_99",
+      conversationKey: "lark:lark-im11-react:oc_real_group_99:om_root_99",
+      segments: [{ type: "emoji", code: "THUMBSUP" }],
+    })
+    await adapter.stop()
   })
 })

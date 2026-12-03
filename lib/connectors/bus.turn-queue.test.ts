@@ -38,7 +38,7 @@ import { createAdapterInstance, updateAdapterInstance } from "@/lib/db/adapter-i
 import { upsertByConversationKey } from "@/lib/db/conversation-overrides"
 import { listRecent } from "@/lib/db/connector-audit"
 import { markConnectorInboundJobRecoveryRequired } from "@/lib/db/connector-inbound-jobs"
-import { getBus, __resetBusForTesting } from "./bus"
+import { getBus, __resetBusForTesting, registerInboundAcceptanceHook } from "./bus"
 import { __resetTopicsForTesting, publishTopic, readTopic } from "@/lib/runtime/topics"
 import { __resetPruneCounterForTesting } from "./dedup"
 import { recordCallbackBinding } from "./adapters/_shared/a2ui-mapper"
@@ -948,5 +948,152 @@ describe("ConnectorBus turn queue — automated room turns (ADR-0177 batch 5)", 
     })
 
     gate.resolve()
+  })
+
+  it("A03: does not notify subscribeInbound observers when conversation admission rejects a message", async () => {
+    const adapterId = await seedAdapter()
+    const bus = getBus()
+    const observed: string[] = []
+    const unsub = bus.subscribeInbound((e) => observed.push(e.messageId))
+    try {
+      // Group message without @mention fails mention-only conversation admission.
+      await bus.dispatchInboundFull({
+        ...privateEvent(adapterId, "msg_unadmitted_group", "group1"),
+        channel: { id: "ch_group1", kind: "group" },
+        mentions: { selfMentioned: false, users: [] },
+      })
+      await bus.flushInboundTurns()
+      expect(observed).toEqual([])
+
+      // Admitted private message notifies observers once.
+      await bus.dispatchInboundFull(privateEvent(adapterId, "msg_admitted_dm", "dm1"))
+      await bus.flushInboundTurns()
+      expect(observed).toEqual(["msg_admitted_dm"])
+    } finally {
+      unsub()
+    }
+  })
+
+  it("A04: transient DB claim failure cleans up the queue tail, lets later turns run, and resumes the stranded job", async () => {
+    const adapterId = await seedAdapter()
+    const bus = getBus()
+    const handled: string[] = []
+    bus.routeHandler = async (event) => {
+      handled.push(event.messageId)
+    }
+
+    // Fail the first inbound-job claim transaction to simulate a transient Dexie error.
+    const originalTx = getDb().transaction.bind(getDb())
+    let failedOnce = false
+    const txSpy = jest.spyOn(getDb(), "transaction").mockImplementation((...args: unknown[]) => {
+      if (!failedOnce && args.includes(getDb().connectorInboundJobs) && args.length === 3) {
+        failedOnce = true
+        return Promise.reject(new Error("transient claim lock error")) as never
+      }
+      return (originalTx as (...a: unknown[]) => unknown)(...args) as never
+    })
+
+    try {
+      await bus.dispatchInboundFull(privateEvent(adapterId, "msg_claim_fail"))
+      await bus.flushInboundTurns()
+    } finally {
+      txSpy.mockRestore()
+    }
+
+    // Queue must not be wedged: the next message executes immediately.
+    expect(bus.isConversationTurnIdle(`telegram:${adapterId}:chatA`)).toBe(true)
+    await bus.dispatchInboundFull(privateEvent(adapterId, "msg_after_claim_fail"))
+    await bus.flushInboundTurns()
+    expect(handled).toContain("msg_after_claim_fail")
+
+    // The stranded queued job recovers via resumeStrandedQueuedJobs() without waiting for restart.
+    const resumed = await bus.resumeStrandedQueuedJobs()
+    await bus.flushInboundTurns()
+    expect(resumed).toBeGreaterThanOrEqual(1)
+    expect(handled).toContain("msg_claim_fail")
+  })
+
+  it("A05: slow post-ACK attachment download on message 1 keeps message 2 in strict FIFO order without blocking ACK", async () => {
+    const adapterId = await seedAdapter()
+    const bus = getBus()
+    const acked: string[] = []
+    const executed: string[] = []
+    const downloadGate = deferred()
+
+    bus.routeHandler = async (event) => {
+      executed.push(event.messageId)
+    }
+
+    const msg1 = privateEvent(adapterId, "msg_media_1", "chatOrder")
+    const msg2 = privateEvent(adapterId, "msg_text_2", "chatOrder")
+    registerInboundAcceptanceHook(msg1, {
+      onAccepted: () => acked.push("msg_media_1"),
+      afterAccepted: async () => {
+        await downloadGate.promise
+      },
+    })
+    registerInboundAcceptanceHook(msg2, {
+      onAccepted: () => acked.push("msg_text_2"),
+    })
+
+    const p1 = bus.dispatchInboundFull(msg1)
+    await waitFor(() => expect(acked).toEqual(["msg_media_1"]))
+
+    const p2 = bus.dispatchInboundFull(msg2)
+    // Message 2 ACKs immediately while Message 1 is still downloading media,
+    // yet Message 2 must NOT overtake Message 1 into the route handler.
+    await waitFor(() => expect(acked).toEqual(["msg_media_1", "msg_text_2"]))
+    await new Promise((r) => setTimeout(r, 20))
+    expect(executed).toEqual([])
+
+    downloadGate.resolve()
+    await Promise.all([p1, p2])
+    await bus.flushInboundTurns()
+    expect(executed).toEqual(["msg_media_1", "msg_text_2"])
+  })
+
+  it("A18: persists post-PII-gate OCR projection and re-gates recovered automation fan-outs", async () => {
+    const adapterId = await seedAdapter()
+    const bus = getBus()
+    const rawSecretText = "Secret key sk-proj-1234567890abcdef1234567890 and alice@example.com"
+
+    const evt: NormalizedInboundEvent = {
+      ...privateEvent(adapterId, "msg_ocr_pii", "chatPii"),
+      segments: [
+        {
+          type: "image",
+          url: "img_k1",
+          ocrText: rawSecretText,
+        } as unknown as NormalizedInboundEvent["segments"][number],
+      ],
+      plainText: "[image]",
+    }
+
+    await bus.dispatchInboundFull(evt)
+    await bus.flushInboundTurns()
+
+    // Persisted durable job must not retain PII-blocked OCR ocrText.
+    const storedJob = await getDb()
+      .connectorInboundJobs.filter((row) => row.sourceMessageId === "msg_ocr_pii")
+      .first()
+    const storedImg = storedJob?.event.segments[0] as { ocrText?: string } | undefined
+    expect(storedImg?.ocrText).toBeUndefined()
+
+    // Even if a pre-fix legacy job row still held PII-bearing OCR text,
+    // resumeAutomationFanOuts re-applies the media gate before dispatching bots.
+    const legacyEvent = structuredClone(evt)
+    legacyEvent.messageId = "msg_legacy_ocr_pii"
+    const legacyJob = await enqueueConnectorInboundJob(legacyEvent, "queue")
+    await acceptConnectorAutomationFanOut(legacyJob.id, { completeJobOnSettle: true })
+    await completeConnectorInboundJob(legacyJob.id)
+    jest.mocked(dispatchConnectorInboundToBots).mockClear()
+
+    await bus.resumeAutomationFanOuts()
+    await bus.flushInboundTurns()
+    await waitFor(() => expect(dispatchConnectorInboundToBots).toHaveBeenCalledTimes(1))
+    const deliveredEvent = jest.mocked(dispatchConnectorInboundToBots).mock.calls[0][0]
+      .event as NormalizedInboundEvent
+    const deliveredImg = deliveredEvent.segments[0] as { ocrText?: string } | undefined
+    expect(deliveredImg?.ocrText).toBeUndefined()
   })
 })

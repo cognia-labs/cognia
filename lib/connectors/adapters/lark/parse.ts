@@ -550,11 +550,18 @@ function str(v: unknown): string {
   return typeof v === "string" ? v.trim() : ""
 }
 
+function parseLarkTimestampMs(raw?: string): number {
+  if (!raw) return Date.now()
+  const parsed = Number.parseInt(raw, 10)
+  if (!Number.isFinite(parsed) || parsed <= 0) return Date.now()
+  return parsed < 1e11 ? parsed * 1000 : parsed
+}
+
 /**
  * Build a system / audit-only stub event. The bus uses
  * `kind === "system"` to skip StoredMessage insertion and write a single
- * audit row matching `systemKind`. The downstream consumer doesn't see
- * any text — fields are minimal but typed.
+ * audit row matching `systemKind`, plus reaction persistence & workflow
+ * triggers when structured fields are present (IM11, A12).
  */
 function buildSystemEvent(
   adapterId: string,
@@ -564,19 +571,33 @@ function buildSystemEvent(
   chatId: string,
   actorOpenId: string | undefined,
   syntheticMessageId: string,
-  channelKind: "private" | "group" | "thread" = "group"
+  options: {
+    channelKind?: "private" | "group" | "thread"
+    replacesMessageId?: string
+    segments?: MessageSegment[]
+    channelData?: Record<string, unknown>
+    timestamp?: number
+  } = {}
 ): NormalizedInboundEvent {
+  const channelKind = options.channelKind ?? "group"
+  const conversationKey = buildConversationKey("lark", adapterId, chatId)
+  const originEventId =
+    typeof envelope.header?.event_id === "string" && envelope.header.event_id.trim().length > 0
+      ? envelope.header.event_id.trim()
+      : undefined
   return {
     platform: "lark",
     adapterId,
     selfId: selfBotOpenId,
     messageId: syntheticMessageId,
+    ...(originEventId ? { originEventId } : {}),
+    ...(options.replacesMessageId ? { replacesMessageId: options.replacesMessageId } : {}),
     conversationRef: {
       platform: "lark",
       adapterId,
       channelId: chatId,
     },
-    conversationKey: buildConversationKey("lark", adapterId, chatId),
+    conversationKey,
     sender: actorOpenId
       ? buildPlatformIdentity(adapterId, actorOpenId)
       : {
@@ -586,14 +607,15 @@ function buildSystemEvent(
           remoteUserId: "unknown",
         },
     channel: {
-      id: buildConversationKey("lark", adapterId, chatId),
+      id: conversationKey,
       kind: channelKind,
       platformChannelId: chatId,
     },
-    segments: [],
+    segments: options.segments ?? [],
     plainText: "",
     mentions: { selfMentioned: false, users: [] },
-    timestamp: Date.now(),
+    timestamp: options.timestamp ?? parseLarkTimestampMs(envelope.header?.create_time),
+    ...(options.channelData ? { channelData: options.channelData } : {}),
     raw: envelope,
     kind: "system",
     systemKind,
@@ -616,9 +638,9 @@ export function parseLarkEventEnvelope(
   // ── Read indicator ───────────────────────────────────────────────────
   if (eventType === "im.message.message_read_v1") {
     const readerOpenId = envelope.event.reader?.reader_id?.open_id
-    // Lark does not include chat_id on read events — fall back to the
-    // first message id as a synthetic key so the audit row at least
-    // ties back to one message. When neither is present we drop.
+    // Lark does not include chat_id on read events — anchor initially to the
+    // first message id and preserve the full structured read payload so the
+    // adapter can resolve the real conversationKey (IM11).
     const messageIds = envelope.event.message_id_list ?? []
     if (messageIds.length === 0) return null
     return buildSystemEvent(
@@ -628,7 +650,22 @@ export function parseLarkEventEnvelope(
       "read_indicator",
       messageIds[0],
       readerOpenId,
-      `lark.read:${messageIds.join(",")}`
+      `lark.read:${messageIds.join(",")}`,
+      {
+        replacesMessageId: messageIds[0],
+        timestamp: parseLarkTimestampMs(
+          envelope.event.reader?.read_time ?? envelope.header?.create_time
+        ),
+        channelData: {
+          larkRead: {
+            messageIds,
+            ...(readerOpenId ? { readerOpenId } : {}),
+            ...(envelope.event.reader?.read_time
+              ? { readTime: envelope.event.reader.read_time }
+              : {}),
+          },
+        },
+      }
     )
   }
 
@@ -666,12 +703,14 @@ export function parseLarkEventEnvelope(
     "im.message.reaction.deleted_v1": "reaction_removed",
   }
   if (eventType && eventType in reactionKinds) {
-    // The reaction payload carries no chat_id — anchor the audit row to
-    // the reacted message id (same convention as read indicators above).
+    // The reaction payload carries no chat_id — anchor initially to the target
+    // message id while preserving `replacesMessageId`, structured emoji
+    // segment, and `originEventId` so the adapter resolves the real
+    // conversationKey and the bus deduplicates & records the reaction (IM11, A12).
     const messageId = envelope.event.message_id
     if (!messageId) return null
-    const operator = envelope.event.user_id?.open_id
-    const emoji = envelope.event.reaction_type?.emoji_type ?? ""
+    const operator = envelope.event.user_id?.open_id ?? envelope.event.app_id
+    const emoji = envelope.event.reaction_type?.emoji_type?.trim() ?? ""
     return buildSystemEvent(
       adapterId,
       selfBotOpenId,
@@ -679,7 +718,20 @@ export function parseLarkEventEnvelope(
       reactionKinds[eventType],
       messageId,
       operator,
-      `lark.reaction:${eventType}:${emoji}:${envelope.header.event_id}`
+      `lark.reaction:${eventType}:${emoji}:${envelope.header.event_id}`,
+      {
+        replacesMessageId: messageId,
+        segments: emoji ? [{ type: "emoji", code: emoji }] : [],
+        timestamp: parseLarkTimestampMs(envelope.event.action_time ?? envelope.header?.create_time),
+        channelData: {
+          larkReaction: {
+            messageId,
+            emojiType: emoji,
+            ...(envelope.event.operator_type ? { operatorType: envelope.event.operator_type } : {}),
+            ...(envelope.event.action_time ? { actionTime: envelope.event.action_time } : {}),
+          },
+        },
+      }
     )
   }
 
@@ -694,6 +746,14 @@ export function parseLarkEventEnvelope(
     const chatId = envelope.event.chat_id
     if (!chatId) return null
     const operator = envelope.event.operator_id?.open_id
+    const users = (envelope.event.users ?? [])
+      .map((u) => ({
+        openId: u.user_id?.open_id,
+        userId: u.user_id?.user_id,
+        unionId: u.user_id?.union_id,
+        name: u.name,
+      }))
+      .filter((u) => u.openId || u.userId || u.unionId || u.name)
     return buildSystemEvent(
       adapterId,
       selfBotOpenId,
@@ -701,7 +761,20 @@ export function parseLarkEventEnvelope(
       memberAddRemove[eventType],
       chatId,
       operator,
-      `lark.member:${eventType}:${envelope.header.event_id}`
+      `lark.member:${eventType}:${envelope.header.event_id}`,
+      {
+        channelData: {
+          larkMemberChange: {
+            chatId,
+            eventType,
+            ...(typeof envelope.event.external === "boolean"
+              ? { external: envelope.event.external }
+              : {}),
+            ...(operator ? { operatorOpenId: operator } : {}),
+            ...(users.length > 0 ? { users } : {}),
+          },
+        },
+      }
     )
   }
 

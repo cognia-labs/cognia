@@ -45,6 +45,7 @@ export async function refreshConnectorConversationDeliveryTarget(
     deliveryTarget,
     deliveryPermissions: existing?.deliveryPermissions,
     historyCursor: existing?.historyCursor,
+    ...(existing?.recoveryCursor ? { recoveryCursor: existing.recoveryCursor } : {}),
     ...(existing?.accountId ? { accountId: existing.accountId } : {}),
     ...(existing?.lastPrincipalId ? { lastPrincipalId: existing.lastPrincipalId } : {}),
     ...(qqUnionGroupOpenId ? { qqUnionGroupOpenId } : {}),
@@ -79,6 +80,20 @@ export async function activateConnectorConversation(
       options.sourceTimestamp !== undefined
         ? { afterTimestamp: options.sourceTimestamp }
         : existing?.historyCursor,
+    // A06: preserve an existing recovery checkpoint so live traffic arriving
+    // right after reconnect never erases an unrecovered offline gap.
+    ...(existing?.recoveryCursor
+      ? { recoveryCursor: existing.recoveryCursor }
+      : existing?.historyCursor
+        ? {
+            recoveryCursor: {
+              afterTimestamp: existing.historyCursor.afterTimestamp,
+              pageToken: existing.historyCursor.pageToken,
+            },
+          }
+        : options.sourceTimestamp !== undefined
+          ? { recoveryCursor: { afterTimestamp: options.sourceTimestamp } }
+          : {}),
     ...(existing?.accountId ? { accountId: existing.accountId } : {}),
     ...(existing?.lastPrincipalId ? { lastPrincipalId: existing.lastPrincipalId } : {}),
     ...(qqUnionGroupOpenId ? { qqUnionGroupOpenId } : {}),
@@ -108,7 +123,24 @@ export async function touchConnectorConversation(
     ...(options.deliveryTarget ? { deliveryTarget: options.deliveryTarget } : {}),
     ...(options.expiresAt !== undefined ? { expiresAt: options.expiresAt } : {}),
     ...(options.sourceTimestamp !== undefined
-      ? { historyCursor: { afterTimestamp: options.sourceTimestamp } }
+      ? {
+          historyCursor: { afterTimestamp: options.sourceTimestamp },
+          // A06: seed `recoveryCursor` from the prior watermark if absent, and
+          // never overwrite an existing recovery checkpoint with a newer live
+          // timestamp.
+          ...(existing.recoveryCursor
+            ? {}
+            : {
+                recoveryCursor: existing.historyCursor
+                  ? {
+                      afterTimestamp: existing.historyCursor.afterTimestamp,
+                      ...(existing.historyCursor.pageToken
+                        ? { pageToken: existing.historyCursor.pageToken }
+                        : {}),
+                    }
+                  : { afterTimestamp: options.sourceTimestamp },
+              }),
+        }
       : {}),
     ...(qqUnionGroupOpenId ? { qqUnionGroupOpenId } : {}),
     lastHumanActivityAt: now,

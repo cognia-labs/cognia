@@ -63,6 +63,8 @@ import { reconcileGroupMenuSurface } from "./group-menu"
 import { sweepLarkChatSurfaces } from "./surface-sweep"
 import { bootstrapFeishuRegistry } from "@/lib/connectors/adapters/lark/principal/bootstrap"
 import { getAdapterInstance, patchAdapterInstanceSettings } from "@/lib/db/adapter-instances"
+import { getDb } from "@/lib/db/schema"
+import { findDeliveredConversationKey } from "@/lib/connectors/delivered-messages"
 import { getBus, registerInboundAcceptanceHook } from "@/lib/connectors/bus"
 import type { LarkEventEnvelope } from "./parse"
 import type { IMQuickCommand } from "@/lib/connectors/quick-commands"
@@ -95,7 +97,7 @@ import {
 } from "./slash-commands"
 import { startLarkLongConn } from "./transport-long-conn"
 import { startLarkWebhookTransport } from "./transport-webhook"
-import { parseConversationKey } from "@/types/connectors/event"
+import { buildConversationKey, parseConversationKey } from "@/types/connectors/event"
 import type {
   ConversationDeliveryTarget,
   ConversationReference,
@@ -741,18 +743,156 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
     }
 
     /**
+     * Resolve the real conversationKey for Lark reaction / read system events
+     * whose wire payloads omit `chat_id` (IM11). Consults local storage first
+     * (messages, inbound jobs, outbound delivery ledger), then falls back to
+     * `GET /im/v1/messages/:id` via `messageFactsOf`.
+     */
+    const resolveSystemEventConversation = async (
+      event: NormalizedInboundEvent
+    ): Promise<NormalizedInboundEvent> => {
+      if (
+        event.kind !== "system" ||
+        (event.systemKind !== "reaction_added" &&
+          event.systemKind !== "reaction_removed" &&
+          event.systemKind !== "read_indicator")
+      ) {
+        return event
+      }
+      const targetMsgId = event.replacesMessageId
+      if (!targetMsgId || event.channel.platformChannelId !== targetMsgId) {
+        return event
+      }
+      const applyResolvedKey = (
+        conversationKey: string,
+        fallbackKind: "private" | "group" | "thread" = "group"
+      ): NormalizedInboundEvent => {
+        try {
+          const parsed = parseConversationKey(conversationKey)
+          const scopeKind: "private" | "group" | "thread" = parsed.threadId
+            ? "thread"
+            : fallbackKind
+          return {
+            ...event,
+            conversationKey,
+            conversationRef: {
+              platform: "lark",
+              adapterId: opts.id,
+              channelId: parsed.remoteChatId,
+              ...(parsed.threadId ? { threadTs: parsed.threadId } : {}),
+              ...(scopeKind === "private" ? { channelKind: "private" } : {}),
+            },
+            conversationAddress: {
+              conversationKey,
+              platform: "lark",
+              adapterId: opts.id,
+              scopeKind,
+              containerId: parsed.remoteChatId,
+              ...(parsed.threadId ? { topicId: parsed.threadId } : {}),
+            },
+            channel: {
+              id: conversationKey,
+              kind: scopeKind,
+              platformChannelId: parsed.remoteChatId,
+            },
+          }
+        } catch {
+          return event
+        }
+      }
+      try {
+        const db = getDb()
+        const storedMessages = await db.messages
+          .where("platformMessageId")
+          .equals(targetMsgId)
+          .toArray()
+        const matchedMessage = storedMessages.find((row) => {
+          const pm = row.metadata?.platformMessage as
+            { adapterId?: string; conversationKey?: string } | undefined
+          return pm?.adapterId === opts.id && typeof pm.conversationKey === "string"
+        })
+        const messageConvKey = (
+          matchedMessage?.metadata?.platformMessage as { conversationKey?: string } | undefined
+        )?.conversationKey
+        if (messageConvKey) {
+          const state = await db.connectorConversationStates
+            .get(messageConvKey)
+            .catch(() => undefined)
+          return applyResolvedKey(
+            messageConvKey,
+            state?.deliveryTarget?.address?.scopeKind ?? "group"
+          )
+        }
+        const matchedJob = await db.connectorInboundJobs
+          .where("adapterId")
+          .equals(opts.id)
+          .filter((job) => job.sourceMessageId === targetMsgId)
+          .first()
+        if (matchedJob?.conversationKey) {
+          return applyResolvedKey(
+            matchedJob.conversationKey,
+            matchedJob.event?.channel?.kind ?? "group"
+          )
+        }
+        const deliveredKey = await findDeliveredConversationKey(opts.id, targetMsgId)
+        if (deliveredKey) {
+          const state = await db.connectorConversationStates
+            .get(deliveredKey)
+            .catch(() => undefined)
+          return applyResolvedKey(
+            deliveredKey,
+            state?.deliveryTarget?.address?.scopeKind ?? "group"
+          )
+        }
+      } catch {
+        // Fall through to remote facts lookup.
+      }
+      try {
+        const facts = await messageFactsOf(targetMsgId)
+        if (facts?.chatId) {
+          const threadCandidate =
+            opts.replyInThread !== false ? (facts.rootId ?? facts.threadId) : facts.threadId
+          const conversationKey = buildConversationKey(
+            "lark",
+            opts.id,
+            facts.chatId,
+            threadCandidate
+          )
+          return applyResolvedKey(conversationKey, threadCandidate ? "thread" : "group")
+        }
+      } catch {
+        // Keep the synthetic anchor when the platform lookup is unavailable.
+      }
+      return event
+    }
+
+    /**
      * Shared envelope dispatcher — handles both the long-connection and
      * webhook paths. Interactive-card callbacks (G3.4) go through the
      * ConnectorBus callback channel (and bypass the serial queue via
      * `onCardCallback`, F07); everything else flows to `ctx.emit` with
      * durable-ingest ACK (F01).
      */
+    const MAX_IN_FLIGHT_DISPATCHES = 256
     const inFlightDispatches = new Set<Promise<void>>()
     const runEnvelopeWithAckGate = async (
       envelope: LarkEventEnvelope,
       callbackId?: string,
       ingestAckId?: string
     ): Promise<void> => {
+      if (inFlightDispatches.size >= MAX_IN_FLIGHT_DISPATCHES) {
+        if (ingestAckId) {
+          void connectorsLarkCallbackRespond(ingestAckId, { ack: false }).catch(() => {})
+        } else if (callbackId) {
+          void connectorsLarkCallbackRespond(callbackId, { _cognia_retry: true }).catch(() => {})
+        }
+        loggers.network.warn("[lark] in-flight dispatch cap reached; NACKed event for retry", {
+          adapterId: opts.id,
+          inFlight: inFlightDispatches.size,
+          eventId: envelope.header?.event_id,
+        })
+        return
+      }
       let releaseAckGate!: () => void
       const ackGate = new Promise<void>((resolve) => {
         releaseAckGate = resolve
@@ -874,10 +1014,10 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
             )
           }
         }
-        const event = parseLarkEventEnvelope(opts.id, opts.selfBotOpenId, envelope, {
+        const parsedEvent = parseLarkEventEnvelope(opts.id, opts.selfBotOpenId, envelope, {
           replyInThread: opts.replyInThread !== false,
         })
-        if (!event) {
+        if (!parsedEvent) {
           const eventType = envelope.header?.event_type
           const fields = { id: opts.id, eventType }
           if (LARK_INFORMATIONAL_EVENTS.has(eventType ?? "")) {
@@ -888,6 +1028,7 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
           ackOnce(true)
           return
         }
+        const event = await resolveSystemEventConversation(parsedEvent)
         // v45 (im-refactored-crayon) — gate inbound `create` messages on
         // the operator-configured at-strategy + chat allow/blocklist
         // before the bus is invoked. Helper audits `inbound.policy_blocked`
@@ -940,6 +1081,28 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
             signal,
             onCardCallback: ({ envelope, callbackId }) => {
               dispatchCardCallbackEnvelope(envelope, callbackId)
+            },
+            onStatus: (status) => {
+              if (stopCalled || signal.aborted) return
+              if (status.state === "connected") {
+                healthState = "running"
+                healthReason = undefined
+                // IM04: Trigger history catch-up when a live WS reconnects
+                // while the Host stayed running.
+                if (status.reconnected) {
+                  void getBus()
+                    .recoverActiveConversationHistory({ adapterId: opts.id })
+                    .catch((err: unknown) => {
+                      loggers.network.warn("[lark] reconnect history recovery failed", {
+                        id: opts.id,
+                        error: err instanceof Error ? err.message : String(err),
+                      })
+                    })
+                }
+              } else if (status.state === "reconnecting") {
+                healthState = "degraded"
+                healthReason = status.reason ? `reconnecting:${status.reason}` : "reconnecting"
+              }
             },
           })
           for await (const { envelope, callbackId, ingestAckId } of generator) {

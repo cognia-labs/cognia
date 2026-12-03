@@ -522,7 +522,15 @@ describe("parseLarkEventEnvelope", () => {
       expect(r!.systemKind).toBe("reaction_added")
       expect(r!.sender.remoteUserId).toBe("ou_reactor_001")
       expect(r!.messageId).toContain("THUMBSUP")
-      expect(r!.segments).toEqual([])
+      expect(r!.originEventId).toBe("evt_react_add")
+      expect(r!.replacesMessageId).toBe("om_reacted_msg")
+      expect(r!.segments).toEqual([{ type: "emoji", code: "THUMBSUP" }])
+      expect(r!.channelData?.larkReaction).toEqual({
+        messageId: "om_reacted_msg",
+        emojiType: "THUMBSUP",
+        operatorType: "user",
+        actionTime: "1714900300000",
+      })
     })
 
     it("deleted_v1 emits systemKind=reaction_removed", () => {
@@ -628,6 +636,13 @@ describe("parseLarkEventEnvelope", () => {
       expect(r!.kind).toBe("system")
       expect(r!.systemKind).toBe("member_added")
       expect(r!.sender.remoteUserId).toBe("ou_admin")
+      expect(r!.originEventId).toBe("evt_user_add")
+      expect(r!.channelData?.larkMemberChange).toEqual({
+        chatId: "oc_team_001",
+        eventType: "im.chat.member.user.added_v1",
+        operatorOpenId: "ou_admin",
+        users: [{ openId: "ou_new", name: "Newcomer" }],
+      })
     })
 
     it("im.chat.member.bot.deleted_v1 → systemKind=member_removed", () => {

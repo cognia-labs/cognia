@@ -21,6 +21,7 @@
  * plugin's reply to one is then placed by the platform, if it can be.
  */
 
+import { getDb } from "@/lib/db/schema"
 import { isInboundRecorded, listRecordedIds, recordInbound } from "@/lib/db/inbound-ledger"
 
 export const DELIVERED_LEDGER_NAMESPACE = "outbound" as const
@@ -88,5 +89,33 @@ export async function wasDeliveredByUs(
     )
   } catch {
     return false
+  }
+}
+
+/**
+ * Look up the `conversationKey` where `adapterId` delivered `platformMessageId`
+ * (IM11). Used when a platform reaction/read webhook omits `chat_id` and gives
+ * only the target `message_id`.
+ */
+export async function findDeliveredConversationKey(
+  adapterId: string,
+  platformMessageId: string
+): Promise<string | undefined> {
+  if (!adapterId || !platformMessageId) return undefined
+  try {
+    const suffix = `#${platformMessageId}`
+    const row = await getDb()
+      .inboundLedger.where("[adapterId+namespace+platformMessageId]")
+      .between(
+        [adapterId, DELIVERED_LEDGER_NAMESPACE, ""],
+        [adapterId, DELIVERED_LEDGER_NAMESPACE, "\uffff"]
+      )
+      .filter((entry) => entry.platformMessageId.endsWith(suffix))
+      .first()
+    if (!row) return undefined
+    const sep = row.platformMessageId.lastIndexOf(suffix)
+    return sep > 0 ? row.platformMessageId.slice(0, sep) : undefined
+  } catch {
+    return undefined
   }
 }

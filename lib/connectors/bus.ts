@@ -380,6 +380,20 @@ export class ConnectorBus {
    * conversations with in-flight turns.
    */
   private turnQueues = new Map<string, { tail: Promise<void>; depth: number }>()
+  /**
+   * Per-conversation FIFO preparation barrier (A05). Serializes post-ACK
+   * enrichment (media download, OCR, voice transcription) and turn/fan-out
+   * enqueueing so a fast text message cannot overtake an earlier image/file
+   * message in the same conversation while transport ACK stays non-blocking.
+   */
+  private inboundPrepQueues = new Map<string, Promise<void>>()
+  /** Singleflight per-adapter history recovery sweeps (IM04). */
+  private historyRecoveryInFlight = new Map<
+    string,
+    Promise<{ conversations: number; executed: number; historyOnly: number }>
+  >()
+  /** Debounced timer that reclaims stranded queued jobs after a claim/pipeline error (A04). */
+  private strandedRecoveryTimer: ReturnType<typeof setTimeout> | null = null
   /** Last overflow rejection notice timestamp per conversation (W07 coalescing). */
   private turnOverflowNotifiedAt = new Map<string, number>()
 
@@ -578,9 +592,15 @@ export class ConnectorBus {
   }
 
   /** Execute a reconnect catch-up event while evaluating sliding expiry at its wire timestamp. */
-  async dispatchBackfilledInbound(event: NormalizedInboundEvent): Promise<void> {
+  async dispatchBackfilledInbound(
+    event: NormalizedInboundEvent
+  ): Promise<"executed" | "deduped" | "skipped" | "failed"> {
     try {
-      await this.runInboundPipeline(event, undefined, { admissionNow: event.timestamp })
+      const tagged: NormalizedInboundEvent = {
+        ...event,
+        channelData: { ...event.channelData, backfilled: true },
+      }
+      return await this.runInboundPipeline(tagged, undefined, { admissionNow: event.timestamp })
     } catch (err) {
       await appendAudit({
         adapterId: event.adapterId,
@@ -590,16 +610,100 @@ export class ConnectorBus {
         reason: "history_catchup_failed",
         message: err instanceof Error ? err.message : String(err),
       }).catch(() => undefined)
+      return "failed"
     }
   }
 
-  async recoverActiveConversationHistory(): Promise<{
+  async recoverActiveConversationHistory(
+    options: { adapterId?: string; now?: number; catchupMs?: number; executionLimit?: number } = {}
+  ): Promise<{
     conversations: number
     executed: number
     historyOnly: number
   }> {
-    const { recoverActiveConversationHistory } = await import("./history-recovery")
-    return recoverActiveConversationHistory(this)
+    const scopeKey = options.adapterId ?? "*"
+    const existing = this.historyRecoveryInFlight.get(scopeKey)
+    if (existing) return existing
+    const run = import("./history-recovery")
+      .then(({ recoverActiveConversationHistory }) =>
+        recoverActiveConversationHistory(this, options)
+      )
+      .finally(() => {
+        if (this.historyRecoveryInFlight.get(scopeKey) === run) {
+          this.historyRecoveryInFlight.delete(scopeKey)
+        }
+      })
+    this.historyRecoveryInFlight.set(scopeKey, run)
+    return run
+  }
+
+  /**
+   * Schedule a singleflight background sweep for any durable `queued`/`steering`
+   * jobs stranded by a transient claim or mid-pipeline DB failure (A04).
+   */
+  private scheduleStrandedJobSweep(delayMs = 5_000): void {
+    if (this.strandedRecoveryTimer) return
+    const timer = setTimeout(() => {
+      this.strandedRecoveryTimer = null
+      void this.resumeStrandedQueuedJobs().catch(() => undefined)
+    }, delayMs)
+    if (typeof (timer as { unref?: () => void }).unref === "function") {
+      ;(timer as { unref: () => void }).unref()
+    }
+    this.strandedRecoveryTimer = timer
+  }
+
+  /** Reclaim durable queued jobs whose conversation is currently idle (A04). */
+  async resumeStrandedQueuedJobs(): Promise<number> {
+    const jobs = await listRecoverableConnectorInboundJobs()
+    let resumed = 0
+    for (const job of jobs) {
+      if (
+        this.turnQueues.has(job.conversationKey) ||
+        this.inboundPrepQueues.has(job.conversationKey)
+      ) {
+        continue
+      }
+      if (heldAsLeftOver(job.createdAt)) continue
+      try {
+        await this.runInboundPipeline(job.event, job)
+        resumed++
+      } catch (err) {
+        await appendAudit({
+          adapterId: job.adapterId,
+          kind: "adapter.error",
+          at: Date.now(),
+          conversationKey: job.conversationKey,
+          reason: "inbound_stranded_recovery_failed",
+          message: err instanceof Error ? err.message : String(err),
+          fields: { inboundJobId: job.id },
+        }).catch(() => undefined)
+      }
+    }
+    return resumed
+  }
+
+  /** Serialize post-ACK preparation per conversation so downloads/OCR preserve FIFO (A05). */
+  private async withConversationPrepLock<T>(
+    conversationKey: string,
+    work: () => Promise<T>
+  ): Promise<T> {
+    const previous = this.inboundPrepQueues.get(conversationKey) ?? Promise.resolve()
+    let release!: () => void
+    const current = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const tail = previous.catch(() => undefined).then(() => current)
+    this.inboundPrepQueues.set(conversationKey, tail)
+    try {
+      await previous.catch(() => undefined)
+      return await work()
+    } finally {
+      release()
+      if (this.inboundPrepQueues.get(conversationKey) === tail) {
+        this.inboundPrepQueues.delete(conversationKey)
+      }
+    }
   }
 
   /**
@@ -792,7 +896,7 @@ export class ConnectorBus {
     event: NormalizedInboundEvent,
     recoveredJob?: ConnectorInboundJobRow,
     context: { admissionNow?: number } = {}
-  ): Promise<void> {
+  ): Promise<"executed" | "deduped" | "skipped"> {
     const now = Date.now()
 
     // An automated room turn is this host's own (`enqueueAutomatedRoomTurn`):
@@ -801,7 +905,7 @@ export class ConnectorBus {
     if (claimsAutomatedRoomTurn(event)) {
       if (recoveredJob && automatedRoomTurnOf(event)) {
         await this.runAutomatedRoomTurn(event, recoveredJob)
-        return
+        return "executed"
       }
       await appendAudit({
         adapterId: event.adapterId,
@@ -815,18 +919,8 @@ export class ConnectorBus {
           now,
         })
       }
-      return
+      return "skipped"
     }
-
-    // Capture provider authority before untrusted observers run. Each observer
-    // receives an isolated copy and cannot change another consumer's event.
-    if (
-      event.kind === "system" &&
-      !(await captureSystemDeliveryContext(event, {
-        onDeliveryConfirmed: (key) => this.recordBotReply(key),
-      }))
-    )
-      return
 
     const acceptHooks = inboundAcceptanceHooks.get(event)
     if (acceptHooks) inboundAcceptanceHooks.delete(event)
@@ -841,24 +935,36 @@ export class ConnectorBus {
       }
     }
 
+    // Capture provider authority before untrusted observers run. Each observer
+    // receives an isolated copy and cannot change another consumer's event.
+    if (
+      event.kind === "system" &&
+      !(await captureSystemDeliveryContext(event, {
+        onDeliveryConfirmed: (key) => this.recordBotReply(key),
+      }))
+    ) {
+      notifyAccepted()
+      return "deduped"
+    }
+
     // ── Edit / Delete / System short-circuit ─────────────────────────────────
     if (event.kind === "edit") {
       this.notifyInboundObservers(event)
       await this.applyMessageEdit(event, now)
       notifyAccepted()
-      return
+      return "executed"
     }
     if (event.kind === "delete") {
       this.notifyInboundObservers(event)
       await this.applyMessageDelete(event, now)
       notifyAccepted()
-      return
+      return "executed"
     }
     if (event.kind === "system") {
       this.notifyInboundObservers(event)
       await this.applySystemEvent(event, now)
       notifyAccepted()
-      return
+      return "executed"
     }
 
     // ── Step 1: durable insert, then compatibility ledger ────────────────────
@@ -885,12 +991,12 @@ export class ConnectorBus {
           at: now,
           conversationKey: event.conversationKey,
         })
-        return
+        return "deduped"
       }
       // Canonical history outlives terminal occurrence retention. A provider
       // replay after pruning must not execute commands, turns or fan-out again.
       if (canonical) {
-        return
+        return "deduped"
       }
       // Preserve the old ledger for edit/delete lookup and observability. Its
       // boolean is intentionally ignored: a legacy ledger row without a v120
@@ -901,10 +1007,6 @@ export class ConnectorBus {
         "inbound",
         event.conversationKey
       )
-      // Notify work-triggering observers (plugins, workflow waits, notification
-      // bridge) only after durable dedup passes so duplicate platform creates
-      // cannot fire observers twice (QQ-A01).
-      this.notifyInboundObservers(event)
     } else {
       notifyAccepted()
     }
@@ -916,20 +1018,70 @@ export class ConnectorBus {
         conversationKey: event.conversationKey,
         reason: "inbound_job_missing",
       })
-      return
+      return "skipped"
     }
+    // A05: Explicit safety stop/cancel commands bypass the per-conversation
+    // media/OCR prep barrier so a human stopping an active run is never stuck
+    // behind a slow attachment download.
+    const trimmedPlain = event.plainText.trim()
+    const isUrgentStop =
+      /^\/?(stop|cancel|停止|取消)$/i.test(trimmedPlain) ||
+      (() => {
+        const cmd = parseControlCommand(trimmedPlain)
+        if (cmd.kind === "unknown") return cmd.name === "stop" || cmd.name === "cancel"
+        if (cmd.kind !== "known") return false
+        const head = cmd.arg.split(/\s+/)[0]?.toLowerCase() ?? ""
+        return (
+          cmd.name === "handoff" ||
+          (cmd.name === "goal" && ["stop", "pause", "cancel", "clear", "off"].includes(head)) ||
+          (cmd.name === "mode" && ["silent", "manual", "draft", "off", "observe"].includes(head)) ||
+          (cmd.name === "agent" && ["off", "stop", "close"].includes(head))
+        )
+      })()
+
+    const runPrepared = () =>
+      this.continueInboundAfterDurableAccept(event, inboundJob!, {
+        now,
+        recoveredJob,
+        acceptHooks,
+        context,
+      })
+
+    try {
+      return isUrgentStop
+        ? await runPrepared()
+        : await this.withConversationPrepLock(event.conversationKey, runPrepared)
+    } catch (err) {
+      // A04: If preparation fails after durable job insert, schedule a
+      // stranded-job sweep so the queued job does not sit until host restart.
+      this.scheduleStrandedJobSweep()
+      throw err
+    }
+  }
+
+  private async continueInboundAfterDurableAccept(
+    event: NormalizedInboundEvent,
+    inboundJob: ConnectorInboundJobRow,
+    params: {
+      now: number
+      recoveredJob?: ConnectorInboundJobRow
+      acceptHooks?: { onAccepted?: () => void; afterAccepted?: () => Promise<void> }
+      context: { admissionNow?: number }
+    }
+  ): Promise<"executed" | "deduped" | "skipped"> {
+    const { now, recoveredJob, acceptHooks, context } = params
     if (
       inboundJob.recalledAt !== undefined ||
       (await findConnectorInboundMutation(event))?.recalledAt !== undefined
     ) {
       await markConnectorInboundJobHistoryOnly(inboundJob.id, "source_recalled", { now })
-      return
+      return "skipped"
     }
     if (recoveredJob) {
       const canonical = await this.findStoredPlatformMessage(event, event.messageId)
       if (canonical?.metadata?.deletedAt !== undefined) {
         await markConnectorInboundJobHistoryOnly(inboundJob.id, "source_recalled", { now })
-        return
+        return "skipped"
       }
       if (canonical) event = inboundEventFromStoredMessage(event, canonical)
     }
@@ -955,7 +1107,7 @@ export class ConnectorBus {
         at: now,
         reason: "missing_adapter_instance",
       })
-      return
+      return "skipped"
     }
     await refreshConnectorConversationDeliveryTarget(deliveryTargetFromEvent(event), {
       deliveryReadiness: adapterRow.deliveryReadiness ?? "unknown",
@@ -963,7 +1115,7 @@ export class ConnectorBus {
     })
     if (await observeUnmentionedDeliveryProbe(event.adapterId, event, adapterRow)) {
       await markConnectorInboundJobHistoryOnly(inboundJob.id, "delivery_probe_observed", { now })
-      return
+      return "skipped"
     }
 
     // ── Step 2.5: principal resolution (Lark unified identity, plan 2026-07-24)
@@ -990,7 +1142,7 @@ export class ConnectorBus {
     if (principalResolution.status !== "legacy" && principalResolution.status !== "resolved") {
       // A non-legacy outcome only comes from a vendor registry, which answers it.
       await principals?.handleUnresolved(event, adapterRow, principalResolution, inboundJob.id)
-      return
+      return "skipped"
     }
     if (principalResolution.status === "resolved") {
       await stampConnectorInboundJobPrincipal(inboundJob.id, {
@@ -1068,7 +1220,14 @@ export class ConnectorBus {
         conversationKey: event.conversationKey,
         reason: admission.reason,
       })
-      return
+      return "skipped"
+    }
+
+    // A03: Notify work-triggering observers (waitReply, plugins, notifications)
+    // ONLY after durable dedup, principal resolution, and conversation
+    // admission have all succeeded, and never for crash-recovered replays.
+    if (!recoveredJob) {
+      this.notifyInboundObservers(event)
     }
 
     // Post-acceptance media enrichment runs after durable persistence (so
@@ -1178,7 +1337,7 @@ export class ConnectorBus {
           reason: decision.reason ?? "plugin_blocked",
         })
         await markConnectorInboundJobHistoryOnly(inboundJob.id, "plugin_blocked", { now })
-        return
+        return "skipped"
       }
       // Annotations ride along with allow / transform (a block returned above).
       // Already validated + capped by the dispatcher; persisted onto the
@@ -1514,7 +1673,7 @@ export class ConnectorBus {
           conversationKey: event.conversationKey,
           fields: { roomConversationKey: voiceRoom },
         }).catch(() => undefined)
-        return
+        return "skipped"
       }
 
       const classification = await classifySiblingSender(event).catch(
@@ -1540,7 +1699,7 @@ export class ConnectorBus {
           conversationKey: event.conversationKey,
           fields: { unverifiedAdapterIds: classification.unverifiedAdapterIds },
         }).catch(() => undefined)
-        return
+        return "skipped"
       }
 
       if (classification.kind === "sibling") {
@@ -1553,7 +1712,7 @@ export class ConnectorBus {
             conversationKey: event.conversationKey,
             fields: { siblingAdapterId: classification.row.id },
           }).catch(() => undefined)
-          return
+          return "skipped"
         }
         if (policy === "respond") {
           // Our own reply coming back through the bot that carried it is
@@ -1573,7 +1732,7 @@ export class ConnectorBus {
               conversationKey: event.conversationKey,
               fields: { siblingAdapterId: classification.row.id, outboundJobId: echo.id },
             }).catch(() => undefined)
-            return
+            return "skipped"
           }
           const budget = adapterRow.botInterplayBudget ?? DEFAULT_BOT_INTERPLAY_BUDGET
           const chatId = event.channel.platformChannelId ?? event.channel.id
@@ -1590,7 +1749,7 @@ export class ConnectorBus {
               conversationKey: event.conversationKey,
               fields: { siblingAdapterId: classification.row.id, budget },
             }).catch(() => undefined)
-            return
+            return "skipped"
           }
         }
       }
@@ -1620,6 +1779,10 @@ export class ConnectorBus {
         now,
       })
       const mediaDecision = applyMediaModelGate(event, mediaPolicy)
+      // A18: Persist the post-gate sanitized event so crash-recovered workflow
+      // fan-outs never read back PII-blocked local OCR/transcript text from
+      // the earlier pre-gate job snapshot.
+      await updateConnectorInboundJobPayload(inboundJob.id, event, dispatchMode, { now })
       for (const block of mediaDecision.blocked) {
         await appendAudit({
           adapterId: event.adapterId,
@@ -1671,7 +1834,7 @@ export class ConnectorBus {
           reason: "content_safety_blocked",
           fields: { sourceMessageId: event.messageId, reasonCodes: safety.reasonCodes },
         })
-        return
+        return "skipped"
       }
     }
 
@@ -1698,7 +1861,7 @@ export class ConnectorBus {
             fields: { sourceMessageId: event.messageId },
           })
           await completeConnectorInboundJob(inboundJob.id, { now: Date.now() })
-          return
+          return "executed"
         }
         // Control commands (`/model`, `/mode`, `/new`, `/delegate`, …) are
         // intercepted before help so they short-circuit the AI turn + workflow
@@ -1723,15 +1886,15 @@ export class ConnectorBus {
             message: controlErr instanceof Error ? controlErr.message : String(controlErr),
           })
           await completeConnectorInboundJob(inboundJob.id, { now: Date.now() })
-          return
+          return "executed"
         }
         if (handledControlCommand) {
           await completeConnectorInboundJob(inboundJob.id, { now: Date.now() })
-          return
+          return "executed"
         }
         if (await maybeHandleHelpCommand(event, adapterRow)) {
           await completeConnectorInboundJob(inboundJob.id, { now: Date.now() })
-          return
+          return "executed"
         }
       } catch (err) {
         const followUpFailure = err instanceof LarkFollowUpControlDispatchError
@@ -1745,7 +1908,7 @@ export class ConnectorBus {
         })
         if (followUpFailure) {
           await completeConnectorInboundJob(inboundJob.id, { now: Date.now() })
-          return
+          return "executed"
         }
       }
       await maybeSendWelcome(event, adapterRow).catch(() => undefined)
@@ -1816,6 +1979,7 @@ export class ConnectorBus {
     } else if (!responderOwnsJob) {
       await completeConnectorInboundJob(inboundJob.id, { now: Date.now() })
     }
+    return decision === "drop" || evalResult.blocked ? "skipped" : "executed"
   }
 
   /**
@@ -1878,17 +2042,57 @@ export class ConnectorBus {
     this.automationFanOutInFlight.add(jobId)
     let settled = false
     const step: Promise<void> = queue.tail
+      .catch(() => undefined)
       .then(async () => {
+        if (event.kind === "system" && isConnectorSystemEventKind(event.systemKind)) {
+          // A12: Durable recovery replay for system-event workflow triggers.
+          const targetMessageId = event.replacesMessageId ?? event.replyTo?.messageId
+          const targetDeliveredByUs =
+            (event.systemKind === "reaction_added" ||
+              event.systemKind === "reaction_removed" ||
+              event.systemKind === "poke") &&
+            targetMessageId
+              ? await wasDeliveredByUs(event.adapterId, event.conversationKey, targetMessageId)
+              : undefined
+          await this.dispatchSystemTriggerMatches(event, event.systemKind, targetDeliveredByUs, {
+            acceptedAt,
+            rethrowOnError: true,
+          })
+          await settleConnectorAutomationFanOut(jobId)
+          settled = true
+          return
+        }
         while (await waitForConversationAutomation(event.conversationKey, acceptedAt)) {
-          if (!(await this.executionContentAllowed(event))) break
+          // A18: Re-apply the media model & PII gate under current policy on
+          // every fan-out (including crash recovery of pre-gate snapshots).
+          const fanOutEvent = structuredClone(event)
+          const currentAdapter = await getAdapterInstance(fanOutEvent.adapterId)
+          if (currentAdapter) {
+            const currentOverride = (await readForResolution(fanOutEvent.conversationKey)) ?? null
+            const sessionProviderOverride = await this.resolveSessionProviderOverride(
+              fanOutEvent.conversationKey,
+              currentOverride
+            )
+            applyMediaModelGate(
+              fanOutEvent,
+              resolveMediaModelPolicy({
+                adapter: currentAdapter,
+                override: currentOverride,
+                sessionProviderOverride,
+                adapterDefaultProvider: currentAdapter.defaultProvider,
+                now: Date.now(),
+              })
+            )
+          }
+          if (!(await this.executionContentAllowed(fanOutEvent, currentAdapter ?? undefined))) break
           const [workflows, bots] = await Promise.allSettled([
-            this.fanOutWorkflowTriggers(event, acceptedAt),
-            this.dispatchBotFanOut(event, acceptedAt),
+            this.fanOutWorkflowTriggers(fanOutEvent, acceptedAt),
+            this.dispatchBotFanOut(fanOutEvent, acceptedAt),
           ])
           if (workflows.status === "rejected") throw workflows.reason
           if (bots.status === "rejected") throw bots.reason
           if (bots.value) break
-          const state = await conversationAutomationState(event.conversationKey, acceptedAt)
+          const state = await conversationAutomationState(fanOutEvent.conversationKey, acceptedAt)
           if (!state.paused && !state.cancelled)
             throw new Error("Bot observer transfer needs recovery")
         }
@@ -1904,7 +2108,7 @@ export class ConnectorBus {
         // its own failures; this only catches the job-completion write.
         console.error("[connector-bus] workflow fan-out chain failed", err)
       })
-      .then(() => {
+      .finally(() => {
         this.automationFanOutInFlight.delete(jobId)
         if (this.fanOutQueues.get(key) !== queue) return
         queue.depth -= 1
@@ -2175,33 +2379,39 @@ export class ConnectorBus {
       ? this.startRouteHandlerTurn(inboundJobId, event, decision, resolved, override, adapterRow)
       : undefined
     const completion = started
-      ? started.then((turn) => turn.completion)
-      : previousTail.then(() =>
-          this.runRouteHandlerTurn(inboundJobId, event, decision, resolved, override, adapterRow)
-        )
-    const step: Promise<void> = completion.then(() => {
-      // `runRouteHandlerTurn` never rejects (it audits internally), so this
-      // cleanup always runs. Delete the entry only when this step is still
-      // the mapped tail — a later enqueue must not lose its queue.
-      if (this.turnQueues.get(key) !== queue) return
-      queue.depth -= 1
-      if (queue.depth === 0 && queue.tail === step) {
-        this.turnQueues.delete(key)
-        this.turnOverflowNotifiedAt.delete(key)
-        for (const listener of this.turnIdleListeners) {
-          try {
-            listener(key)
-          } catch (err) {
-            console.error("[connector-bus] turn idle listener failed", err)
+      ? started.then((turn) => turn.completion).catch(() => undefined)
+      : previousTail
+          .catch(() => undefined)
+          .then(() =>
+            this.runRouteHandlerTurn(inboundJobId, event, decision, resolved, override, adapterRow)
+          )
+    // A04: Cleanup runs in `.finally` so a claim failure or unexpected error
+    // can never leave `queue.tail` rejected or leak `queue.depth` and stall
+    // subsequent messages in the conversation.
+    const step: Promise<void> = completion
+      .catch((err) => {
+        console.error("[connector-bus] turn queue step failed unexpectedly", err)
+      })
+      .finally(() => {
+        if (this.turnQueues.get(key) !== queue) return
+        queue.depth -= 1
+        if (queue.depth === 0 && queue.tail === step) {
+          this.turnQueues.delete(key)
+          this.turnOverflowNotifiedAt.delete(key)
+          for (const listener of this.turnIdleListeners) {
+            try {
+              listener(key)
+            } catch (err) {
+              console.error("[connector-bus] turn idle listener failed", err)
+            }
           }
         }
-      }
-    })
+      })
     queue.tail = step
     // For the head turn, wait only until the durable claim has completed and
     // the handler has been invoked. Long model/tool work remains detached so
     // callback envelopes can still arrive on the adapter transport.
-    if (started) await started
+    if (started) await started.catch(() => undefined)
     return true
   }
 
@@ -2215,10 +2425,28 @@ export class ConnectorBus {
     adapterRow: AdapterInstanceRow,
     acceptedPolicy?: RouteHandlerContext["acceptedPolicy"]
   ): Promise<{ completion: Promise<void> }> {
-    const claimed = await claimConnectorInboundJob(inboundJobId, {
-      leaseOwner: `connector-bus:${crypto.randomUUID()}`,
-      leaseMs: INBOUND_JOB_LEASE_MS,
-    })
+    let claimed: ConnectorInboundJobRow | undefined
+    try {
+      claimed = await claimConnectorInboundJob(inboundJobId, {
+        leaseOwner: `connector-bus:${crypto.randomUUID()}`,
+        leaseMs: INBOUND_JOB_LEASE_MS,
+      })
+    } catch (err) {
+      // A04: Never let a transient DB claim failure reject out of the queue
+      // chain and freeze subsequent messages; audit and schedule a stranded
+      // job recovery sweep instead.
+      await appendAudit({
+        adapterId: event.adapterId,
+        kind: "adapter.error",
+        at: Date.now(),
+        conversationKey: event.conversationKey,
+        reason: "inbound_claim_failed",
+        message: err instanceof Error ? err.message : String(err),
+        fields: { inboundJobId },
+      }).catch(() => undefined)
+      this.scheduleStrandedJobSweep()
+      return { completion: Promise.resolve() }
+    }
     if (!claimed) return { completion: Promise.resolve() }
     const claimFence = { leaseOwner: claimed.leaseOwner!, attempts: claimed.attempts }
     const handler = this.routeHandler
@@ -2370,16 +2598,20 @@ export class ConnectorBus {
       await this.handleRouteHandlerFailure(inboundJobId, event, error)
       return
     }
-    const { completion } = await this.startRouteHandlerTurn(
-      inboundJobId,
-      event,
-      decision,
-      resolved,
-      override,
-      adapterRow,
-      acceptedPolicy
-    )
-    await completion
+    try {
+      const { completion } = await this.startRouteHandlerTurn(
+        inboundJobId,
+        event,
+        decision,
+        resolved,
+        override,
+        adapterRow,
+        acceptedPolicy
+      )
+      await completion
+    } catch (error) {
+      await this.handleRouteHandlerFailure(inboundJobId, event, error)
+    }
   }
 
   /** Deferred work must use current Host policy, never the admission snapshot. */
@@ -2438,8 +2670,13 @@ export class ConnectorBus {
    * drain in-flight work.
    */
   async flushInboundTurns(): Promise<void> {
-    while (this.turnQueues.size > 0 || this.fanOutQueues.size > 0) {
+    while (
+      this.inboundPrepQueues.size > 0 ||
+      this.turnQueues.size > 0 ||
+      this.fanOutQueues.size > 0
+    ) {
       await Promise.all([
+        ...Array.from(this.inboundPrepQueues.values()),
         ...Array.from(this.turnQueues.values(), (q) => q.tail),
         ...Array.from(this.fanOutQueues.values(), (q) => q.tail),
       ])
@@ -2994,7 +3231,10 @@ export class ConnectorBus {
           })
         }
       }
-      void this.fanOutSystemTriggers(event, sk, targetDeliveredByUs)
+      // A12: Await durable system-trigger dispatch before returning so
+      // `notifyAccepted()` fires only after matched triggers are durably
+      // recorded or dispatched.
+      await this.fanOutSystemTriggers(event, sk, targetDeliveredByUs)
       return
     } else {
       // Unknown system variant — surface it as adapter.error so the
@@ -3043,9 +3283,13 @@ export class ConnectorBus {
 
   /**
    * Fan a gesture-class system event (reaction / poke / request / lifecycle)
-   * out to every matching `trigger.connector.system` workflow node. Fire-and-
-   * forget — no durable inbound job is created for gestures, and a failing
-   * workflow never breaks system-event bookkeeping.
+   * out to every matching `trigger.connector.system` workflow node (A12).
+   *
+   * When the event carries a provider `originEventId` (e.g. Lark
+   * `header.event_id`), each matched trigger receives a deterministic
+   * `occurrenceKey` and a durable `automationFanOut` receipt is persisted
+   * before dispatch so a crash after ACK still recovers the workflow trigger
+   * via `resumeAutomationFanOuts` without duplicating runs on WS retries.
    */
   private async fanOutSystemTriggers(
     event: NormalizedInboundEvent,
@@ -3076,12 +3320,74 @@ export class ConnectorBus {
       return
     }
     if (matches.length === 0) return
-    const originAt = acceptedAt
-    // No occurrence key: a gesture's id is the adapter's own construction, not
-    // a platform message id, and nothing deduplicates on it, so a second
-    // identical reaction can share it. Keyed, it would be folded into the
-    // first one's run. Unkeyed, each gesture is its own run (ADR-0224 A9).
-    await Promise.all(
+
+    // A12: Persist a durable observer receipt when a real provider event id is
+    // present so a crash or transient dispatch error after ACK recovers the
+    // workflow trigger cleanly on restart.
+    let durableJobId: string | undefined
+    if (event.originEventId) {
+      try {
+        const ensured = await ensureConnectorInboundJob(event, "queue", {
+          now: acceptedAt,
+          historyOnly: false,
+        })
+        durableJobId = ensured.job.id
+        await acceptConnectorAutomationFanOut(durableJobId, {
+          now: acceptedAt,
+          completeJobOnSettle: true,
+        })
+      } catch (err) {
+        await appendAudit({
+          adapterId: event.adapterId,
+          kind: "adapter.error",
+          at: Date.now(),
+          conversationKey: event.conversationKey,
+          reason: "system_workflow_receipt_failed",
+          message: err instanceof Error ? err.message : String(err),
+        }).catch(() => undefined)
+      }
+    }
+
+    const hadFailure = await this.dispatchSystemTriggerMatches(
+      event,
+      systemKind,
+      targetDeliveredByUs,
+      { acceptedAt, matches, rethrowOnError: false }
+    )
+    if (durableJobId && !hadFailure) {
+      await settleConnectorAutomationFanOut(durableJobId).catch(() => undefined)
+      await completeConnectorInboundJob(durableJobId, { now: Date.now() }).catch(() => undefined)
+    }
+  }
+
+  private async dispatchSystemTriggerMatches(
+    event: NormalizedInboundEvent,
+    systemKind: NonNullable<NormalizedInboundEvent["systemKind"]>,
+    targetDeliveredByUs: boolean | undefined,
+    options: {
+      acceptedAt: number
+      matches?: Array<{ workflowId: string; nodeId: string; params: Record<string, unknown> }>
+      rethrowOnError: boolean
+    }
+  ): Promise<boolean> {
+    const matches =
+      options.matches ??
+      findMatchingWorkflows("trigger.connector.system", {
+        adapterId: event.adapterId,
+        conversationKey: event.conversationKey,
+        connectorSystemKind: systemKind,
+        ...(targetDeliveredByUs !== undefined ? { targetDeliveredByUs } : {}),
+      })
+    if (matches.length === 0) return false
+    const originAt = options.acceptedAt
+    // When the platform supplies a unique provider event id (`originEventId`),
+    // key the trigger occurrence on it so WS/webhook redeliveries and durable
+    // recovery replays never duplicate workflow runs (A12). Gestures without a
+    // provider event id remain unkeyed (ADR-0224 A9).
+    const occurrenceKey = event.originEventId
+      ? `system:${event.platform}:${event.selfId}:${event.originEventId}`
+      : undefined
+    const results = await Promise.allSettled(
       matches.map(async (m) => {
         try {
           const { dispatchTrigger } = await import("@/lib/workflow/runtime/trigger-bridge")
@@ -3091,6 +3397,7 @@ export class ConnectorBus {
             triggerId: m.nodeId,
             payload: event,
             originAt,
+            ...(occurrenceKey ? { occurrenceKey } : {}),
             binding: { adapterId: event.adapterId, conversationKey: event.conversationKey },
           })
         } catch (err) {
@@ -3103,9 +3410,16 @@ export class ConnectorBus {
             message: err instanceof Error ? err.message : String(err),
             fields: { workflowId: m.workflowId, nodeId: m.nodeId },
           }).catch(() => undefined)
+          throw err
         }
       })
     )
+    const rejected = results.find((r) => r.status === "rejected")
+    if (rejected?.status === "rejected") {
+      if (options.rethrowOnError) throw rejected.reason
+      return true
+    }
+    return false
   }
 
   /**
@@ -5132,6 +5446,13 @@ export class ConnectorBus {
     }
     this.groupAutoSpeakStates.clear()
   }
+
+  __disposeTimersForTesting(): void {
+    if (this.strandedRecoveryTimer) {
+      clearTimeout(this.strandedRecoveryTimer)
+      this.strandedRecoveryTimer = null
+    }
+  }
 }
 
 let _bus: ConnectorBus | null = null
@@ -5143,5 +5464,6 @@ export function getBus(): ConnectorBus {
 
 /** Test-only reset. */
 export function __resetBusForTesting(): void {
+  _bus?.__disposeTimersForTesting()
   _bus = null
 }
