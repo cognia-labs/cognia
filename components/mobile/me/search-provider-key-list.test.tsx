@@ -77,6 +77,13 @@ jest.mock("@/stores/settings", () => ({
   useSettingsStore: (selector: (s: typeof storeState) => unknown) => selector(storeState),
 }))
 
+
+// Records which screens take the sensitive-screen protection (F23).
+const mockSensitiveScreen = jest.fn()
+jest.mock("@/hooks/use-sensitive-screen", () => ({
+  useSensitiveScreen: (active?: boolean) => mockSensitiveScreen(active ?? true),
+}))
+
 import { SearchProviderKeyList } from "./search-provider-key-list"
 
 beforeEach(() => {
@@ -93,6 +100,12 @@ describe("SearchProviderKeyList", () => {
     for (const id of Object.keys(SEARCH_PROVIDERS)) {
       expect(screen.getByTestId(`search-key-row-${id}`)).toBeInTheDocument()
     }
+  })
+
+  it("keeps the key list out of screenshots and the app switcher", () => {
+    mockSensitiveScreen.mockClear()
+    render(<SearchProviderKeyList />)
+    expect(mockSensitiveScreen).toHaveBeenCalledWith(true)
   })
 
   it("persists a typed API key via the store action", () => {

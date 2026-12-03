@@ -43,6 +43,7 @@ import { STAGGER_CHILD, STAGGER_CONTAINER } from "@/lib/ui/motion"
 import { useBiometricBlockReason } from "@/hooks/use-biometric-block-reason"
 import { useBackupExportGuard } from "@/hooks/data/use-backup-export-guard"
 import { saveExport } from "@/lib/files/save-export"
+import { useSensitiveScreen } from "@/hooks/use-sensitive-screen"
 import { notifyExportOutcome } from "@/lib/files/export-feedback"
 import {
   DEFAULT_CHANNEL_ID,
@@ -97,6 +98,10 @@ export function MobileBackupSection({ className }: MobileBackupSectionProps) {
   const isMobile = detectNativePlatform() === "mobile"
   const guardExport = useBackupExportGuard()
   const blockReason = useBiometricBlockReason()
+  // The backup passphrase is typed on this screen, and a phone keyboard shows
+  // each character as it lands: keep it out of screenshots, recordings and
+  // the app switcher.
+  useSensitiveScreen()
 
   const [exporting, setExporting] = useState(false)
   const [importing, setImporting] = useState(false)

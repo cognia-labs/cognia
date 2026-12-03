@@ -38,6 +38,7 @@ import {
 } from "@/lib/runtime/streaming-fetch"
 import { PROVIDERS } from "@cognia/provider-types/provider"
 import { useSettingsStore } from "@/stores/settings"
+import { useSensitiveScreen } from "@/hooks/use-sensitive-screen"
 
 // Official providers that allow browser-origin streaming go first; the rest of
 // the API-key cloud providers follow. Local engines are excluded (no key flow).
@@ -45,6 +46,8 @@ import { useSettingsStore } from "@/stores/settings"
 
 export default function MobileProvidersPage() {
   const t = useTranslations("mobile.providers")
+  // A provider key is typed here: no screenshots, covered in the app switcher.
+  useSensitiveScreen()
 
   const settings = useSettingsStore((s) => s.settings)
   const setProviderConfig = useSettingsStore((s) => s.setProviderConfig)

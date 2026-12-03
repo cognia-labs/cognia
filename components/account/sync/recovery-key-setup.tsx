@@ -25,6 +25,7 @@ import {
 } from "@/lib/account-sync/enrollment/recovery-kit"
 import { downloadFile } from "@/lib/files/download"
 import { writeClipboardText } from "@/lib/tauri/clipboard"
+import { useSensitiveScreen } from "@/hooks/use-sensitive-screen"
 
 export interface RecoveryKeySetupProps {
   recoveryKeyText: string
@@ -46,6 +47,9 @@ export function RecoveryKeySetup({
   positions: fixedPositions,
 }: RecoveryKeySetupProps) {
   const t = useTranslations("accountSync.recoveryKey")
+  // The key is on screen: keep it out of screenshots and the app switcher
+  // (phone app only). Copy and Download stay the ways to keep it.
+  useSensitiveScreen()
   const [positions] = useState(() => fixedPositions ?? pickConfirmationPositions())
   const [typed, setTyped] = useState<string[]>(() => positions.map(() => ""))
   const [downloaded, setDownloaded] = useState(false)

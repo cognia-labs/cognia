@@ -10,6 +10,13 @@ import {
   readPairParams,
   resolveParamSelection,
 } from "./pair-onboarding-client"
+
+// Records which screens take the sensitive-screen protection (F23).
+const mockSensitiveScreen = jest.fn()
+jest.mock("@/hooks/use-sensitive-screen", () => ({
+  useSensitiveScreen: (active?: boolean) => mockSensitiveScreen(active ?? true),
+}))
+
 import { OnboardingGate } from "@/components/providers/onboarding-gate"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import type { AppSettings } from "@cognia/agent-config-types"
@@ -357,6 +364,19 @@ describe("<PairOnboardingClient /> — coordinator", () => {
       within(body()).getByRole("heading", { level: 1, name: "You're connected" })
     ).toBeInTheDocument()
     expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1)
+  })
+
+  it("protects the screen only while it holds an invitation (the pair step)", async () => {
+    const user = userEvent.setup()
+    mockSensitiveScreen.mockClear()
+    render(<PairOnboardingClient />)
+    await screen.findByTestId("pair-discover-step")
+    expect(mockSensitiveScreen).toHaveBeenLastCalledWith(false)
+    expect(mockSensitiveScreen).not.toHaveBeenCalledWith(true)
+
+    await user.click(screen.getByTestId("pair-discover-skip"))
+    await screen.findByTestId("pair-payload")
+    expect(mockSensitiveScreen).toHaveBeenLastCalledWith(true)
   })
 
   it("pairs a mobile host under the active local account before a runtime target exists", async () => {

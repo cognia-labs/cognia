@@ -60755,6 +60755,13 @@
           "label": "Confirm before signing out"
         }
       },
+      "sensitiveScreens": {
+        "android": "On this phone those screens block screenshots and screen recording, and show blank in recent apps. Copy and Download on those screens still work.",
+        "description": "Screens that show a recovery key, backup passphrase, provider or search keys, the unlock screen and a pairing invitation.",
+        "inert": "Only takes effect in the Cognia phone app. In the browser and the desktop app these screens are not protected from screenshots or screen recording.",
+        "ios": "On this iPhone those screens are covered in the app switcher. iOS does not let apps block screenshots, so take care when one is on screen.",
+        "title": "Sensitive screens"
+      },
       "testBlocked": "Biometric test did not complete. {reason}",
       "testCta": "Test biometric prompt",
       "testDescription": "This is a no-op check to confirm your device biometric works.",

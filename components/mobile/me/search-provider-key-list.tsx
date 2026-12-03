@@ -30,6 +30,7 @@ import {
 } from "@cognia/web-search/types"
 import { useSettingsStore } from "@/stores/settings"
 import { useSecretReveal } from "@/hooks/use-secret-reveal"
+import { useSensitiveScreen } from "@/hooks/use-sensitive-screen"
 
 const PROVIDER_IDS = Object.keys(SEARCH_PROVIDERS) as SearchProviderType[]
 
@@ -48,6 +49,9 @@ export function SearchProviderKeyList() {
   // Settings → Security → "Require biometrics to reveal secrets".
 
   const revealSecret = useSecretReveal()
+  // Keys are typed, pasted and revealed here: keep the list out of
+  // screenshots and the app switcher (phone app only).
+  useSensitiveScreen()
 
   return (
     <section className="flex flex-col gap-2" data-testid="me-section-search-keys">

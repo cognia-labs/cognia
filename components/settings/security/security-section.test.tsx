@@ -167,6 +167,41 @@ describe("SecuritySection", () => {
     expect(mockToastSuccess).not.toHaveBeenCalled()
   })
 
+  it("labels sensitive-screen protection inert outside the phone app", () => {
+    Object.defineProperty(window, "Capacitor", {
+      configurable: true,
+      writable: true,
+      value: undefined,
+    })
+    render(<SecuritySection />)
+    const row = screen.getByTestId("sensitive-screens")
+    expect(row).toHaveAttribute("data-state", "inert")
+    expect(row).toHaveTextContent("sensitiveScreens.inert")
+  })
+
+  it.each([
+    ["android", "sensitiveScreens.android"],
+    ["ios", "sensitiveScreens.ios"],
+  ])("says what sensitive-screen protection does on %s", (platform, copy) => {
+    Object.defineProperty(window, "Capacitor", {
+      configurable: true,
+      writable: true,
+      value: { isNativePlatform: () => true, getPlatform: () => platform },
+    })
+    try {
+      render(<SecuritySection />)
+      const row = screen.getByTestId("sensitive-screens")
+      expect(row).toHaveAttribute("data-state", "active")
+      expect(row).toHaveTextContent(copy)
+    } finally {
+      Object.defineProperty(window, "Capacitor", {
+        configurable: true,
+        writable: true,
+        value: undefined,
+      })
+    }
+  })
+
   it("defaults the auto-lock select to Off and persists a chosen interval", async () => {
     render(<SecuritySection />)
     const select = screen.getByRole("combobox", { name: "autoLock.label" })

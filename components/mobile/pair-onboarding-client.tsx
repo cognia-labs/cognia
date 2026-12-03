@@ -58,6 +58,7 @@ import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 import { canPopWithinApp, useMobileBack } from "@/components/mobile/shell/mobile-back-button"
 import { usePlatform } from "@/hooks/use-platform"
+import { useSensitiveScreen } from "@/hooks/use-sensitive-screen"
 import { useAccountStore } from "@/stores/account/account-store"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import { companionCredentialBook, type CompanionHostRecord } from "@/lib/companion/credential-book"
@@ -208,6 +209,10 @@ export function PairOnboardingClient() {
 
   const [phase, setPhase] = useState<Phase>({ kind: "loading" })
   const [step, setStep] = useState<PairStepName>("discover")
+  // The pair step holds a one-shot invitation (scanned, pasted or from a
+  // link) that pairs whoever redeems it first: keep it out of screenshots
+  // and the app switcher (phone app only).
+  useSensitiveScreen(step === "pair")
   const [selection, setSelection] = useState<Selection>(EMPTY_SELECTION)
   // `true` once hydration has been slow enough to warrant a manual escape on
   // the loading screen. The full-page spinner used to be a dead end: if the

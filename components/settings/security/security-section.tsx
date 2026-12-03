@@ -14,9 +14,9 @@
  */
 
 import { useTranslations } from "next-intl"
-import { GitBranchIcon, LockKeyholeIcon, SendIcon, ShieldCheckIcon } from "lucide-react"
+import { EyeOffIcon, GitBranchIcon, LockKeyholeIcon, SendIcon, ShieldCheckIcon } from "lucide-react"
 import { motion } from "motion/react"
-import { useRef, useState } from "react"
+import { useRef, useState, useSyncExternalStore } from "react"
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
@@ -31,6 +31,10 @@ import { DEFAULT_BIOMETRIC_GUARD } from "@cognia/agent-config-types"
 import type { BiometricGuardPolicy } from "@cognia/agent-config-types"
 import { STAGGER_CONTAINER, STAGGER_CHILD, useReducedMotionVariants } from "@/lib/ui/motion"
 import { ContextInspector } from "@/components/governance/context-inspector"
+import {
+  sensitiveScreenProtection,
+  type SensitiveScreenProtection,
+} from "@/lib/capacitor/privacy-screen"
 
 const GUARD_ROWS: { key: keyof BiometricGuardPolicy; testid: string }[] = [
   { key: "deletePairing", testid: "biometric-delete-pairing" },
@@ -38,6 +42,9 @@ const GUARD_ROWS: { key: keyof BiometricGuardPolicy; testid: string }[] = [
   { key: "revealSecrets", testid: "biometric-reveal-secrets" },
   { key: "signOut", testid: "biometric-sign-out" },
 ]
+
+const noSubscription = () => () => {}
+const noProtectionOnServer = (): SensitiveScreenProtection => "none"
 
 export function SecuritySection() {
   const t = useTranslations("settings.security")
@@ -50,6 +57,13 @@ export function SecuritySection() {
   const testBusy = useRef(false)
 
   const policy: BiometricGuardPolicy = settings?.biometricRequiredFor ?? DEFAULT_BIOMETRIC_GUARD
+  // What the sensitive-screen protection (`useSensitiveScreen`) does here:
+  // only the phone app has it, so the browser and desktop say it is inert.
+  const protection = useSyncExternalStore(
+    noSubscription,
+    sensitiveScreenProtection,
+    noProtectionOnServer
+  )
   const childVariants = useReducedMotionVariants(STAGGER_CHILD)
 
   const onTestPrompt = async () => {
@@ -115,6 +129,20 @@ export function SecuritySection() {
         >
           {t(testing ? "testPending" : "testCta")}
         </Button>
+      </SettingsCard>
+
+      <SettingsCard
+        icon={<EyeOffIcon className="size-4" />}
+        title={t("sensitiveScreens.title")}
+        description={t("sensitiveScreens.description")}
+      >
+        <p
+          className="text-sm text-muted-foreground"
+          data-testid="sensitive-screens"
+          data-state={protection === "none" ? "inert" : "active"}
+        >
+          {t(`sensitiveScreens.${protection === "none" ? "inert" : protection}`)}
+        </p>
       </SettingsCard>
 
       <SettingsCard

@@ -198,6 +198,13 @@ jest.mock("next-intl", () => ({
   },
 }))
 
+
+// Records which screens take the sensitive-screen protection (F23).
+const mockSensitiveScreen = jest.fn()
+jest.mock("@/hooks/use-sensitive-screen", () => ({
+  useSensitiveScreen: (active?: boolean) => mockSensitiveScreen(active ?? true),
+}))
+
 import { toast } from "sonner"
 import { MobileBackupSection } from "./mobile-backup-section"
 
@@ -294,6 +301,12 @@ describe("<MobileBackupSection />", () => {
       expect(help.className).not.toMatch(/text-destructive/)
       fireEvent.change(screen.getByTestId("backup-passphrase"), { target: { value: "abc" } })
       expect(screen.getByTestId("backup-passphrase-help").className).toMatch(/text-destructive/)
+    })
+
+    it("keeps the passphrase screen out of screenshots and the app switcher", () => {
+      mockSensitiveScreen.mockClear()
+      render(<MobileBackupSection />)
+      expect(mockSensitiveScreen).toHaveBeenCalledWith(true)
     })
 
     it("drops the desktop card chrome for its own sections", () => {

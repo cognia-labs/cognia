@@ -2,7 +2,7 @@
 
 | 项目     | 内容                                                                                                                                              |
 | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 状态     | 已排期，Q1–Q3 已定（2026-12-03）                                                                                                                  |
+| 状态     | WP3 已实现（2026-12-04）；WP1 Android 进行中；WP1 iOS 与 WP2 等 Team ID                                                                           |
 | 日期     | 2026-12-03                                                                                                                                        |
 | 范围     | Android 与 iOS 原生壳（`mobile/`）、分享落地页 `app/(app)/share-target/`、深链解析与路由、敏感页面的原生快照遮挡                                  |
 | 来源     | [2026-12-03 移动端原生能力审计](../evidence/2026-12-03-mobile-native-capabilities-audit.md) F5、F6、F23（修复轮次中排期，不在本轮实现）           |
@@ -130,3 +130,8 @@
 3. WP2 等 Team ID，并先在 cognia-services 落合同。回退方式是移除授权和过滤器，自定义 scheme 一直保留。
 
 每个工作包随附 changeset（用户可见），原生改动随附真机验收记录，写回审计账本对应条目。
+
+## 8. 进度
+
+- **WP3（2026-12-04）**：`lib/capacitor/privacy-screen.ts`（引用计数、串行发送、回到前台重发）、`hooks/use-sensitive-screen.ts`、原生 `CogniaPrivacyPlugin.java` 与 `CogniaPrivacy.swift`（`CogniaPrivacyShield` 由 AppDelegate 驱动），第 1 节所列页面全部接入，配对页只在持有邀请的步骤生效。设置 → 安全新增“敏感页面”一行，按平台说明效果，浏览器与桌面标注不生效。已验证：Jest、原生接线测试 `mobile/scripts/privacy-screen-native-policy.test.mjs`、Android 主代码与插桩测试编译通过、Swift 对 Capacitor 8.6.0 类型检查通过。未验证：插桩测试运行与 iOS 遮罩的真机效果（没有连接设备）。
+- **本机 iOS 构建前提**：`mobile/ios/App/Pods/`（不入库）在这台机器上仍是 `@capacitor/ios` 8.5.2 时生成的，Podfile 与 Podfile.lock 已是 8.6.0，直接 `xcodebuild` 会因找不到资源失败。真机验收构建前先在 `mobile/ios/App` 重新 `pod install`。

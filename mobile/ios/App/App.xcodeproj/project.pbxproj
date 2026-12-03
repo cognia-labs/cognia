@@ -17,6 +17,7 @@
 		A084ECDBA7D38E1E42DFC39D /* Pods_App.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = AF277DCFFFF123FFC6DF26C7 /* Pods_App.framework */; };
 		C0C91A01019F000000000001 /* CogniaCrashDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0C91A02019F000000000002 /* CogniaCrashDiagnostics.swift */; };
 		6754708A93F07C9DB3D72B47 /* CogniaAppHandoff.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD2C64C953BD183989510809 /* CogniaAppHandoff.swift */; };
+		43C56A4110C10685234BFEF1 /* CogniaPrivacy.swift in Sources */ = {isa = PBXBuildFile; fileRef = B98AEDE584E1BBC4BFC7F6EA /* CogniaPrivacy.swift */; };
 		C0C91A03019F000000000003 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = C0C91A04019F000000000004 /* PrivacyInfo.xcprivacy */; };
 		C0C91A05019F000000000005 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = C0C91A06019F000000000006 /* InfoPlist.strings */; };
 /* End PBXBuildFile section */
@@ -36,6 +37,7 @@
 		C09617A1E97717A1E9770001 /* App.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = App.entitlements; sourceTree = "<group>"; };
 		C0C91A02019F000000000002 /* CogniaCrashDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CogniaCrashDiagnostics.swift; sourceTree = "<group>"; };
 		DD2C64C953BD183989510809 /* CogniaAppHandoff.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CogniaAppHandoff.swift; sourceTree = "<group>"; };
+		B98AEDE584E1BBC4BFC7F6EA /* CogniaPrivacy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CogniaPrivacy.swift; sourceTree = "<group>"; };
 		C0C91A04019F000000000004 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		C0C91A07019F000000000007 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		C0C91A08019F000000000008 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
@@ -87,6 +89,7 @@
 				504EC3071FED79650016851F /* AppDelegate.swift */,
 				C0C91A02019F000000000002 /* CogniaCrashDiagnostics.swift */,
 				DD2C64C953BD183989510809 /* CogniaAppHandoff.swift */,
+				B98AEDE584E1BBC4BFC7F6EA /* CogniaPrivacy.swift */,
 				504EC30B1FED79650016851F /* Main.storyboard */,
 				504EC30E1FED79650016851F /* Assets.xcassets */,
 				504EC3101FED79650016851F /* LaunchScreen.storyboard */,
@@ -322,6 +325,7 @@
 				504EC3081FED79650016851F /* AppDelegate.swift in Sources */,
 				C0C91A01019F000000000001 /* CogniaCrashDiagnostics.swift in Sources */,
 				6754708A93F07C9DB3D72B47 /* CogniaAppHandoff.swift in Sources */,
+				43C56A4110C10685234BFEF1 /* CogniaPrivacy.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

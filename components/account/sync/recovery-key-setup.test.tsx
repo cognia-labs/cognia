@@ -13,6 +13,12 @@ import { act, fireEvent, render, screen } from "@testing-library/react"
 import { downloadFile } from "@/lib/files/download"
 import { writeClipboardText } from "@/lib/tauri/clipboard"
 
+// Records which screens take the sensitive-screen protection (F23).
+const mockSensitiveScreen = jest.fn()
+jest.mock("@/hooks/use-sensitive-screen", () => ({
+  useSensitiveScreen: (active?: boolean) => mockSensitiveScreen(active ?? true),
+}))
+
 import { RecoveryKeySetup } from "./recovery-key-setup"
 
 const KEY = "0123-4567-89AB-CDEF-GHJK-MNPQ-RW"
@@ -41,6 +47,12 @@ describe("RecoveryKeySetup", () => {
     expect(screen.getByTestId("recovery-key-text")).toHaveTextContent(KEY)
     expect(screen.getByText("confirmPositions(1, 5, 11, 26)")).toBeInTheDocument()
     expect(screen.getByLabelText("characterLabel(26)")).toBeInTheDocument()
+  })
+
+  it("keeps the key out of screenshots and the app switcher while shown", () => {
+    mockSensitiveScreen.mockClear()
+    setup()
+    expect(mockSensitiveScreen).toHaveBeenCalledWith(true)
   })
 
   it("continues once the typed characters match", () => {

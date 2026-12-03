@@ -26,6 +26,12 @@ import type { AccountSyncContext } from "@/lib/account-sync/enrollment/context"
 import { commitRecoveryKey, prepareRecoveryKey } from "@/lib/account-sync/enrollment/manage"
 import { recoverWithKey } from "@/lib/account-sync/enrollment/recover"
 
+// Records which screens take the sensitive-screen protection (F23).
+const mockSensitiveScreen = jest.fn()
+jest.mock("@/hooks/use-sensitive-screen", () => ({
+  useSensitiveScreen: (active?: boolean) => mockSensitiveScreen(active ?? true),
+}))
+
 import { RecoveryKeyForm } from "./recovery-key-form"
 
 const VALID = "0123-4567-89AB-CDEF-GHJK-MNPQ-RW"
@@ -52,6 +58,12 @@ describe("RecoveryKeyForm", () => {
     await submit("hello")
     expect(screen.getByRole("alert")).toHaveTextContent("recover.invalid")
     expect(recoverWithKey).not.toHaveBeenCalled()
+  })
+
+  it("keeps the typed recovery key out of screenshots and the app switcher", () => {
+    mockSensitiveScreen.mockClear()
+    setup()
+    expect(mockSensitiveScreen).toHaveBeenCalledWith(true)
   })
 
   it("explains a key of another account", async () => {

@@ -72,6 +72,12 @@ jest.mock("@/components/ui/select", () => {
   }
 })
 
+// Records which screens take the sensitive-screen protection (F23).
+const mockSensitiveScreen = jest.fn()
+jest.mock("@/hooks/use-sensitive-screen", () => ({
+  useSensitiveScreen: (active?: boolean) => mockSensitiveScreen(active ?? true),
+}))
+
 import MobileProvidersPage from "./page"
 
 beforeEach(() => {
@@ -90,6 +96,12 @@ describe("MobileProvidersPage (BYOK)", () => {
       baseURL: undefined,
     })
     await waitFor(() => expect(setDefaultProvider).toHaveBeenCalledWith("anthropic"))
+  })
+
+  it("keeps the provider key screen out of screenshots and the app switcher", () => {
+    mockSensitiveScreen.mockClear()
+    render(<MobileProvidersPage />)
+    expect(mockSensitiveScreen).toHaveBeenCalledWith(true)
   })
 
   it("disables save until a key or base URL is entered", () => {

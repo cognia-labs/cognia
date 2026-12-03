@@ -78,6 +78,7 @@ import { isDeviceManagedAccount } from "@/lib/accounts/desktop-local-account"
 import type { AutoUnlockFailure, UnlockAccountOptions } from "@/stores/account/account-store"
 import { cn } from "@/lib/utils"
 import { useCopy } from "@/hooks/ui/use-copy"
+import { useSensitiveScreen } from "@/hooks/use-sensitive-screen"
 import { usePlatform } from "@/hooks/use-platform"
 import { useLockedAccountTheme } from "@/hooks/account/use-locked-shell-chrome"
 import { isMobile } from "@/lib/capacitor/_shared"
@@ -213,6 +214,9 @@ export function AccountLockScreen({
   const t = useTranslations("account.gate")
   const tQuick = useTranslations("account.quickUnlock")
   const mobile = isMobile()
+  // The password, a recovery key and a new password are typed here (phone
+  // app only: no screenshots, covered in the app switcher).
+  useSensitiveScreen()
   const passwordId = useId()
   const recoveryKeyId = useId()
   const newPasswordId = useId()

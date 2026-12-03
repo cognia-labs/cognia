@@ -25,6 +25,7 @@ import { recoverWithKey } from "@/lib/account-sync/enrollment/recover"
 
 import { explainSyncError } from "./explain-sync-error"
 import { RecoveryKeySetup } from "./recovery-key-setup"
+import { useSensitiveScreen } from "@/hooks/use-sensitive-screen"
 
 export interface RecoveryKeyFormProps {
   context: AccountSyncContext
@@ -37,6 +38,9 @@ type Phase = "form" | "offer-replace" | "replacing"
 
 export function RecoveryKeyForm({ context, account, onDone, onBack }: RecoveryKeyFormProps) {
   const t = useTranslations("accountSync")
+  // The recovery key is typed here (phone app only: no screenshots, covered
+  // in the app switcher).
+  useSensitiveScreen()
   const [text, setText] = useState("")
   const [name, setName] = useState(() => suggestDeviceName())
   const [phase, setPhase] = useState<Phase>("form")

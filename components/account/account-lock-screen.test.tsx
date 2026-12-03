@@ -40,6 +40,12 @@ jest.mock("@/hooks/ui/use-copy", () => ({
   useCopy: () => ({ copied: false, isCopying: false, copy: mockCopy }),
 }))
 
+// Records which screens take the sensitive-screen protection (F23).
+const mockSensitiveScreen = jest.fn()
+jest.mock("@/hooks/use-sensitive-screen", () => ({
+  useSensitiveScreen: (active?: boolean) => mockSensitiveScreen(active ?? true),
+}))
+
 import { AccountLockScreen } from "./account-lock-screen"
 import { writeLockScreenPreferences } from "@/lib/appearance/lock-screen-preferences"
 import { DEFAULT_LOCK_SCREEN } from "@/types/appearance/lock-screen"
@@ -104,6 +110,12 @@ describe("idle state", () => {
 
     pickAccount("Beta")
     expect(mockSetTheme).toHaveBeenLastCalledWith("light")
+  })
+
+  it("keeps the unlock screen out of screenshots and the app switcher", () => {
+    mockSensitiveScreen.mockClear()
+    renderScreen()
+    expect(mockSensitiveScreen).toHaveBeenCalledWith(true)
   })
 
   it("preserves follow-system mode on the unlock screen", () => {

@@ -17,6 +17,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(CogniaDeviceServicesPlugin.class);
         registerPlugin(CogniaAppHandoffPlugin.class);
         registerPlugin(CogniaHuaweiPushPlugin.class);
+        registerPlugin(CogniaPrivacyPlugin.class);
         // Cold start: rewrite before the Bridge captures the launch intent so
         // App.getLaunchUrl() / the boot-time appUrlOpen replay see the deeplink.
         rewriteShareIntent(getIntent());

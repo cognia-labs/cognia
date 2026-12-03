@@ -351,5 +351,6 @@ public final class CogniaBridgeViewController: CAPBridgeViewController {
     public override func capacitorDidLoad() {
         bridge?.registerPluginInstance(CogniaCrashPlugin())
         bridge?.registerPluginInstance(CogniaAppHandoffPlugin())
+        bridge?.registerPluginInstance(CogniaPrivacyPlugin())
     }
 }
