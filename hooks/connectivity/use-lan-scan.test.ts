@@ -141,3 +141,50 @@ describe("useLanScan — loopbackBlocked", () => {
     await waitFor(() => expect(result.current.loopbackBlocked).toBeNull())
   })
 })
+
+/**
+ * A native mDNS browse that fails (iOS `didNotSearch` after a Local Network
+ * denial) must reach the UI as its own state, not as an empty list.
+ */
+describe("useLanScan — discoveryError", () => {
+  const FAILED = { kind: "browse-failed" as const, message: "NSNetServicesErrorCode" }
+
+  it("surfaces a failed browse alongside the probe hits that still arrived", async () => {
+    const hit = server({ id: "192.168.1.9:27890", ip: "192.168.1.9" })
+    const scan = jest.fn(async (opts: Parameters<typeof scanLan>[0]) => {
+      opts.onDiscoveryError?.(FAILED)
+      opts.onFound(hit)
+      return [hit]
+    })
+
+    const { result } = renderHook(() => useLanScan({ scan: scan as never }))
+
+    await waitFor(() => expect(result.current.discoveryError).toEqual(FAILED))
+    await waitFor(() => expect(result.current.scanning).toBe(false))
+    expect(result.current.servers).toEqual([hit])
+    expect(result.current.permissionDenied).toBe(false)
+  })
+
+  it("stays null for an error-free empty scan", async () => {
+    const scan = jest.fn(async () => [])
+    const { result } = renderHook(() => useLanScan({ scan: scan as never }))
+    await waitFor(() => expect(result.current.scanning).toBe(false))
+    expect(result.current.discoveryError).toBeNull()
+  })
+
+  it("clears on a rescan so a fixed permission stops showing the failure", async () => {
+    let failThisRun = true
+    const scan = jest.fn(async (opts: Parameters<typeof scanLan>[0]) => {
+      if (failThisRun) opts.onDiscoveryError?.(FAILED)
+      return []
+    })
+
+    const { result } = renderHook(() => useLanScan({ scan: scan as never }))
+    await waitFor(() => expect(result.current.discoveryError).toEqual(FAILED))
+
+    failThisRun = false
+    act(() => result.current.rescan())
+
+    await waitFor(() => expect(result.current.discoveryError).toBeNull())
+  })
+})

@@ -61,7 +61,7 @@ export function MobileServerScanSheet({ open, onOpenChange }: MobileServerScanSh
     return map
   }, [pairedSummaries])
 
-  const { servers, scanning, permission, rescan } = useLanScan({
+  const { servers, scanning, permission, rescan, discoveryError } = useLanScan({
     enabled: open,
     paired: pairedSummaries,
     requestPermission: requestMdnsPermission,
@@ -154,6 +154,40 @@ export function MobileServerScanSheet({ open, onOpenChange }: MobileServerScanSh
             </Alert>
           ) : null}
 
+          {/* The native browse failed (on iOS, what a denied Local Network
+              permission produces). Stated on its own, and never as "no
+              desktops found": the search did not run, so absence is unproven.
+              Probe hits that still arrived are listed underneath. */}
+          {permission !== "denied" && discoveryError ? (
+            <Alert className="mb-3" data-testid="scan-discovery-failed">
+              <TriangleAlertIcon />
+              <AlertTitle>{t("discoveryFailed.title")}</AlertTitle>
+              <AlertDescription className="flex flex-col gap-2">
+                <span>{t("discoveryFailed.description")}</span>
+                <div className="flex gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => void openAppSettings()}
+                    data-testid="scan-discovery-failed-settings"
+                  >
+                    {t("openSettings")}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={rescan}
+                    disabled={scanning}
+                    data-testid="scan-discovery-failed-rescan"
+                  >
+                    {t("rescan")}
+                  </Button>
+                </div>
+              </AlertDescription>
+            </Alert>
+          ) : null}
+
           {permission === "denied" ? (
             <EmptyState
               icon={WifiIcon}
@@ -164,11 +198,16 @@ export function MobileServerScanSheet({ open, onOpenChange }: MobileServerScanSh
               }}
             />
           ) : sortedServers.length === 0 && !scanning ? (
-            <EmptyState
-              icon={WifiIcon}
-              title={t("empty")}
-              cta={{ label: t("rescan"), onSelect: rescan }}
-            />
+            // After a failed browse the alert above already says what
+            // happened; "no desktops found" would state an absence the
+            // scan never established.
+            discoveryError ? null : (
+              <EmptyState
+                icon={WifiIcon}
+                title={t("empty")}
+                cta={{ label: t("rescan"), onSelect: rescan }}
+              />
+            )
           ) : (
             <ul className="flex flex-col gap-2" data-testid="mobile-server-scan-list">
               {sortedServers.map((server) => {

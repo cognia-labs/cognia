@@ -292,6 +292,62 @@ describe("scanLan", () => {
     expect(result).toEqual([])
   })
 
+  it("reports a failed mDNS browse once while probe hits still arrive", async () => {
+    let reportError: ((error: { kind: string; message: string }) => void) | undefined
+    const subscribe = jest.fn(
+      async (
+        _handler: unknown,
+        options: { onError?: (error: { kind: string; message: string }) => void }
+      ) => {
+        reportError = options.onError
+        return jest.fn()
+      }
+    )
+    const onDiscoveryError = jest.fn()
+    const onFound = jest.fn()
+    const fetchMock = makeFetch((url) =>
+      url.startsWith("https://192.168.5.42:27890") ? cogniaResp() : okResp()
+    )
+    const promise = scanLan({
+      signal: new AbortController().signal,
+      onFound,
+      onDiscoveryError,
+      mdnsWindowMs: 10,
+      mdnsSubscribe: subscribe as never,
+      getLocalIps: async () => ["192.168.5.10"],
+      fetchImpl: fetchMock,
+      probeConcurrency: 32,
+    })
+    await Promise.resolve()
+    reportError?.({ kind: "browse-failed", message: "NSNetServicesErrorCode" })
+    reportError?.({ kind: "browse-failed", message: "again" })
+    const result = await promise
+    expect(onDiscoveryError).toHaveBeenCalledTimes(1)
+    expect(onDiscoveryError).toHaveBeenCalledWith({
+      kind: "browse-failed",
+      message: "NSNetServicesErrorCode",
+    })
+    expect(result.map((server) => server.id)).toEqual(["192.168.5.42:27890"])
+  })
+
+  it("reports an mDNS subscribe rejection as a start failure", async () => {
+    const onDiscoveryError = jest.fn()
+    await scanLan({
+      signal: new AbortController().signal,
+      onFound: jest.fn(),
+      onDiscoveryError,
+      mdnsWindowMs: 5,
+      mdnsSubscribe: jest.fn(async () => {
+        throw new Error("watch rejected")
+      }) as never,
+      enableProbeFallback: false,
+    })
+    expect(onDiscoveryError).toHaveBeenCalledWith({
+      kind: "start-failed",
+      message: "watch rejected",
+    })
+  })
+
   it("derives version from the 401 body when present", async () => {
     const mdns = makeMdns()
     const fetchMock = makeFetch(() => cogniaResp({ code: "x", version: "0.4.2" }))

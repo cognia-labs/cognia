@@ -30,6 +30,8 @@
   "discover": {
     "backToDiscover": "Back to discover",
     "baseUrlLocked": "URL locked from discovery",
+    "discoveryFailedDescription": "Nearby discovery stopped with an error, so an empty list doesn't mean no desktop is here. Local Network access for Cognia may be turned off. Allow it in Settings, then rescan.",
+    "discoveryFailedTitle": "Couldn't search this network",
     "emptyDescription": "Make sure the desktop is on the same network with the companion server enabled.",
     "emptyTitle": "No servers detected",
     "foundCount": "{count, plural, =0 {No servers found} =1 {1 server} other {# servers}}",
@@ -45,6 +47,7 @@
     "loopbackBlockedBody": "It refused this browser. Open its Settings → Connectivity → Local host → Browser access and add {origin} to the allowed origins.",
     "loopbackBlockedTitle": "A Host is running on this computer",
     "nearbyTitle": "On this network",
+    "openSettingsCta": "Open Settings",
     "precheckOk": "Reachable · v{version} · {ms} ms",
     "precheckUnreachable": "Couldn't reach this server. Make sure it's online.",
     "recentTitle": "Recent",

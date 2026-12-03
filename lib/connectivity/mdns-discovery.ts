@@ -33,6 +33,23 @@ export interface DiscoveredService {
   txt: Record<string, string>
 }
 
+/**
+ * The native browse could not run, or stopped. Distinct from "nothing found":
+ * a browse that never searched proves no absence.
+ *
+ * - `start-failed`: the native `watch` call itself rejected.
+ * - `browse-failed`: the browse started and the platform then reported an
+ *   error through the watch callback. On iOS this is
+ *   `netServiceBrowser(_:didNotSearch:)`, which is what a denied Local
+ *   Network permission produces; the plugin forwards only the error
+ *   dictionary's keys, so the cause (denial vs. a network fault) cannot be
+ *   told apart here.
+ */
+export interface MdnsBrowseError {
+  kind: "start-failed" | "browse-failed"
+  message: string
+}
+
 interface MdnsScannerShape {
   startScan(opts: { serviceType: string }): Promise<void>
   stopScan(): Promise<void>
@@ -40,9 +57,23 @@ interface MdnsScannerShape {
     event: "serviceFound",
     handler: (svc: DiscoveredService) => void
   ): Promise<{ remove(): Promise<void> | void }>
+  addListener(
+    event: "browseError",
+    handler: (error: MdnsBrowseError) => void
+  ): Promise<{ remove(): Promise<void> | void }>
 }
 
 export type MdnsLoader = () => Promise<MdnsScannerShape>
+
+function errorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message
+  if (typeof error === "string") return error
+  if (error && typeof error === "object" && "message" in error) {
+    const message = (error as { message?: unknown }).message
+    if (typeof message === "string") return message
+  }
+  return String(error)
+}
 
 const SERVICE_TYPE = "_cognia._tcp"
 
@@ -77,7 +108,11 @@ const NATIVE_SERVICE = { type: `${SERVICE_TYPE}.`, domain: "local." }
 
 // The native plugin owns one watch per service type. Share it across the pair
 // page and reconnect controller; one caller stopping must not stop the other.
-const nativeSubscribers = new Map<symbol, (svc: DiscoveredService) => void>()
+interface NativeSubscriber {
+  found: (svc: DiscoveredService) => void
+  failed?: (error: MdnsBrowseError) => void
+}
+const nativeSubscribers = new Map<symbol, NativeSubscriber>()
 let nativeOperations: Promise<void> = Promise.resolve()
 let watchGeneration = 0
 function serializeNativeScan(action: () => Promise<void>): Promise<void> {
@@ -90,18 +125,37 @@ const defaultMobileLoader: MdnsLoader = async () => {
   const plugin = await loadZeroconf()
   const lease = Symbol("mdns scan")
   let listener: ((svc: DiscoveredService) => void) | undefined
+  let errorListener: ((error: MdnsBrowseError) => void) | undefined
   return {
     startScan() {
       return serializeNativeScan(async () => {
         if (nativeSubscribers.has(lease) || !listener) return
-        nativeSubscribers.set(lease, listener)
+        nativeSubscribers.set(lease, { found: listener, failed: errorListener })
         if (nativeSubscribers.size > 1) return
         const generation = ++watchGeneration
         try {
           // Android and iOS emit through the watch callback, not 'discover'.
           // Android also sends an empty initial callback acknowledgement.
           await plugin.watch(NATIVE_SERVICE, (result, error) => {
-            if (error || generation !== watchGeneration || result?.action !== "resolved") return
+            if (generation !== watchGeneration) return
+            if (error) {
+              // The native browse stopped (iOS `didNotSearch`, which a denied
+              // Local Network permission produces). Every subscriber of the
+              // shared watch learns it, and the dead watch is released so the
+              // next scan starts a fresh one instead of joining a browse that
+              // will never report again.
+              const failed = [...nativeSubscribers.values()]
+              nativeSubscribers.clear()
+              watchGeneration += 1
+              void serializeNativeScan(() => plugin.unwatch(NATIVE_SERVICE).catch(() => undefined))
+              const browseError: MdnsBrowseError = {
+                kind: "browse-failed",
+                message: errorMessage(error),
+              }
+              for (const subscriber of failed) subscriber.failed?.(browseError)
+              return
+            }
+            if (result?.action !== "resolved") return
             const svc = result.service
             const ip = svc.ipv4Addresses?.[0] ?? svc.ipv6Addresses?.[0]
             if (!ip || !svc.port || svc.port < 1 || svc.port > 65535) return
@@ -112,7 +166,7 @@ const defaultMobileLoader: MdnsLoader = async () => {
               port: svc.port,
               txt: svc.txtRecord ?? {},
             }
-            for (const notify of nativeSubscribers.values()) notify(discovered)
+            for (const subscriber of nativeSubscribers.values()) subscriber.found(discovered)
           })
         } catch (error) {
           nativeSubscribers.delete(lease)
@@ -129,8 +183,21 @@ const defaultMobileLoader: MdnsLoader = async () => {
         await plugin.unwatch(NATIVE_SERVICE)
       })
     },
-    async addListener(_event, handler) {
-      listener = handler
+    async addListener(
+      event: "serviceFound" | "browseError",
+      handler: ((svc: DiscoveredService) => void) | ((error: MdnsBrowseError) => void)
+    ) {
+      if (event === "browseError") {
+        errorListener = handler as (error: MdnsBrowseError) => void
+        return {
+          remove: () => {
+            errorListener = undefined
+            const subscriber = nativeSubscribers.get(lease)
+            if (subscriber) subscriber.failed = undefined
+          },
+        }
+      }
+      listener = handler as (svc: DiscoveredService) => void
       return {
         remove: () => {
           listener = undefined
@@ -143,15 +210,31 @@ const defaultMobileLoader: MdnsLoader = async () => {
 
 export type Unsubscribe = () => void
 
+export interface SubscribeOptions {
+  /** Test seam — replaces the native Zeroconf adapter. */
+  loader?: MdnsLoader
+  /**
+   * Told when the native browse could not start or stopped with an error.
+   * Not called when the platform has no mDNS plugin at all (web, desktop):
+   * that is "unsupported", not a failure.
+   */
+  onError?: (error: MdnsBrowseError) => void
+}
+
 /**
  * Subscribe to discovered cognia services. Returns a no-op unsubscriber on
  * non-mobile platforms. The handler may be called many times — dedupe by
  * `hostname:port` if the caller wants a stable list.
+ *
+ * A browse that fails reports through `onError` instead of looking like an
+ * empty network: the caller must not tell the user "no Host found" for a
+ * search that never ran.
  */
 export async function subscribe(
   handler: (svc: DiscoveredService) => void,
-  loader: MdnsLoader = defaultMobileLoader
+  options: SubscribeOptions = {}
 ): Promise<Unsubscribe> {
+  const { loader = defaultMobileLoader, onError } = options
   let scanner: MdnsScannerShape
   try {
     scanner = await loader()
@@ -159,10 +242,20 @@ export async function subscribe(
     return () => {}
   }
   let listener: { remove(): Promise<void> | void } | undefined
+  let errorListener: { remove(): Promise<void> | void } | undefined
   let disposed = false
+  const release = async () => {
+    await Promise.all([
+      Promise.resolve(listener?.remove()).catch(() => undefined),
+      Promise.resolve(errorListener?.remove()).catch(() => undefined),
+    ])
+  }
   try {
     listener = await scanner.addListener("serviceFound", (svc) => {
       if (!disposed) handler(svc)
+    })
+    errorListener = await scanner.addListener("browseError", (error) => {
+      if (!disposed) onError?.(error)
     })
     await scanner.startScan({ serviceType: SERVICE_TYPE })
     return async () => {
@@ -173,12 +266,13 @@ export async function subscribe(
       } catch {
         // Best effort.
       }
-      await Promise.resolve(listener?.remove()).catch(() => undefined)
+      await release()
     }
-  } catch {
+  } catch (error) {
     disposed = true
     await scanner.stopScan().catch(() => undefined)
-    await Promise.resolve(listener?.remove()).catch(() => undefined)
+    await release()
+    onError?.({ kind: "start-failed", message: errorMessage(error) })
     return () => {}
   }
 }

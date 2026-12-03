@@ -4,10 +4,13 @@
  * iOS 14+ Local Network permission helper (Wave 4 / ADR-0026).
  *
  * Apple gates all Bonjour browsing behind a one-time Local Network prompt.
- * The user can deny — at which point our `MdnsScannerShape` returns silently
- * with zero results. There is **no programmatic API to re-prompt** once a
- * user has denied, so the UX has to fall back to deep-linking the user to
- * the iOS Settings → Privacy → Local Network screen.
+ * The user can deny — at which point the browse stops with
+ * `didNotSearch`, which `mdns-discovery` reports as a `browse-failed`
+ * discovery error (the scan UIs then say discovery failed and offer
+ * Settings, instead of "nothing found"). There is **no programmatic API to
+ * query or re-prompt** once a user has denied, so this pre-flight cannot
+ * detect it and the UX falls back to deep-linking the user to the iOS
+ * Settings → Privacy → Local Network screen.
  *
  * Android does not gate Bonjour discovery behind a runtime permission —
  * `kind: "granted"` is returned for the Android path so the UI can treat
@@ -67,8 +70,9 @@ export async function requestMdnsPermission(
   } catch (err) {
     // UNIMPLEMENTED ⇒ the plugin simply has no permission API. Android needs
     // none for Bonjour; iOS shows its Local Network prompt implicitly on the
-    // first browse. Report granted so the scan proceeds (a real iOS denial
-    // just yields zero results — Apple exposes no query API for this).
+    // first browse. Report granted so the scan proceeds. Apple exposes no
+    // query API, so a real iOS denial is detected only when the browse fails
+    // (`mdns-discovery` → `onDiscoveryError` → `useLanScan().discoveryError`).
     if (isUnimplemented(err)) return { kind: "granted" }
     // Anything else (system service unavailable, plugin crash) → denied so
     // the UI shows the openSettings CTA.

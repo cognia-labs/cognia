@@ -11,6 +11,7 @@ import { EmptyState } from "@/components/mobile/empty-state"
 import { STAGGER_CHILD, STAGGER_CONTAINER } from "@/lib/ui/motion"
 import { fetchHealthz } from "@/lib/connectivity/healthz"
 import { impact, notify } from "@/lib/capacitor/haptics"
+import { openAppSettings } from "@/lib/capacitor/app-settings"
 import {
   rankSource,
   scanLan,
@@ -74,12 +75,13 @@ export function DiscoverStep({
   const tPerm = useTranslations("mobile.pair.permissions")
   const reduce = useReducedMotion()
 
-  const { servers, scanning, permissionDenied, rescan, loopbackBlocked } = useLanScan({
-    history,
-    paired,
-    mdnsWindowMs: SCAN_WINDOW_MS,
-    scan,
-  })
+  const { servers, scanning, permissionDenied, rescan, loopbackBlocked, discoveryError } =
+    useLanScan({
+      history,
+      paired,
+      mdnsWindowMs: SCAN_WINDOW_MS,
+      scan,
+    })
 
   const [precheck, setPrecheck] = useState<Precheck | null>(null)
   // The linger timer that advances to the pair step after a ✓ precheck. Kept
@@ -104,7 +106,9 @@ export function DiscoverStep({
     [sorted]
   )
   const foundCount = sorted.length
-  const showEmpty = !scanning && foundCount === 0
+  // A failed native browse proves nothing about the network, so it never
+  // renders as "no servers detected" — the failure alert says what happened.
+  const showEmpty = !scanning && foundCount === 0 && !discoveryError
   const checking = precheck?.status === "checking"
 
   // `blocked` outranks `reachable`: a Host that answered and refused us is a
@@ -191,6 +195,27 @@ export function DiscoverStep({
         <Alert variant="destructive" data-testid="pair-discover-permission">
           <AlertTitle>{tPerm("localNetwork.title")}</AlertTitle>
           <AlertDescription>{tPerm("localNetwork.description")}</AlertDescription>
+        </Alert>
+      ) : discoveryError ? (
+        // The native mDNS browse could not start or stopped with an error (on
+        // iOS, what a denied Local Network permission produces; the plugin
+        // reports no cause beyond that). Hosts the probe fallback found are
+        // still listed below.
+        <Alert data-testid="pair-discover-discovery-failed">
+          <AlertTitle>{t("discoveryFailedTitle")}</AlertTitle>
+          <AlertDescription className="flex flex-col gap-2">
+            <span>{t("discoveryFailedDescription")}</span>
+            <div className="flex gap-2">
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => void openAppSettings()}
+                data-testid="pair-discover-open-settings"
+              >
+                {t("openSettingsCta")}
+              </Button>
+            </div>
+          </AlertDescription>
         </Alert>
       ) : null}
 

@@ -17,6 +17,10 @@
   "reconnecting": "Reconnecting",
   "repairNeeded": "Re-pair needed",
   "scan": {
+    "discoveryFailed": {
+      "title": "Couldn't search this network",
+      "description": "Nearby discovery stopped with an error. Local Network access for Cognia may be turned off. Allow it in Settings, then scan again. Desktops found another way still appear below."
+    },
     "empty": "No desktops found yet. Make sure one is running on the same Wi-Fi.",
     "fingerprintMismatch": {
       "description": "{count} server(s) returned a different TLS fingerprint than the paired record. This can mean a legitimate cert rotation — or a different desktop on the same address.",

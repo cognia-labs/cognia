@@ -24,6 +24,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 
 import { scanLan, type DiscoveredServer, type PairedSummary } from "@/lib/connectivity/lan-scanner"
+import type { MdnsBrowseError } from "@/lib/connectivity/mdns-discovery"
 import {
   requestMdnsPermission,
   type MdnsPermissionOutcome,
@@ -65,6 +66,15 @@ export interface UseLanScanResult {
    * as "no Host here".
    */
   loopbackBlocked: LoopbackBlockedInfo | null
+  /**
+   * Set when this run's native mDNS browse could not start or stopped with an
+   * error (on iOS, what a denied Local Network permission produces). Cleared
+   * at the start of every run. While it is set, an empty list does NOT mean
+   * there is no Host on the network — the search never fully ran — so the UI
+   * must say discovery failed rather than "nothing found". Probe hits that
+   * still arrived are real and stay in `servers`.
+   */
+  discoveryError: MdnsBrowseError | null
 }
 
 export interface LoopbackBlockedInfo {
@@ -95,6 +105,7 @@ export function useLanScan(options: UseLanScanOptions = {}): UseLanScanResult {
   const [permission, setPermission] = useState<MdnsPermissionKind | null>(null)
   const [permissionDenied, setPermissionDenied] = useState(false)
   const [loopbackBlocked, setLoopbackBlocked] = useState<LoopbackBlockedInfo | null>(null)
+  const [discoveryError, setDiscoveryError] = useState<MdnsBrowseError | null>(null)
   const [runToken, setRunToken] = useState(0)
 
   const abortRef = useRef<AbortController | null>(null)
@@ -125,6 +136,7 @@ export function useLanScan(options: UseLanScanOptions = {}): UseLanScanResult {
       // Cleared per run: a Host that has since been allowlisted (or stopped)
       // must not keep showing yesterday's blocked banner.
       setLoopbackBlocked(null)
+      setDiscoveryError(null)
       if (resetOnRun) setServers(seedFromHistory(stableHistory))
 
       if (requestPermission) {
@@ -146,6 +158,9 @@ export function useLanScan(options: UseLanScanOptions = {}): UseLanScanResult {
           paired,
           onLoopbackBlocked: (info) => {
             if (!cancelled) setLoopbackBlocked(info)
+          },
+          onDiscoveryError: (error) => {
+            if (!cancelled) setDiscoveryError(error)
           },
           onFound: (svc) => {
             if (cancelled) return
@@ -172,5 +187,13 @@ export function useLanScan(options: UseLanScanOptions = {}): UseLanScanResult {
     // not a reactive dependency).
   }, [enabled, runToken, stableHistory])
 
-  return { servers, scanning, permission, permissionDenied, rescan, loopbackBlocked }
+  return {
+    servers,
+    scanning,
+    permission,
+    permissionDenied,
+    rescan,
+    loopbackBlocked,
+    discoveryError,
+  }
 }

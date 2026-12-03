@@ -33,6 +33,7 @@ jest.mock("@/lib/capacitor/app-settings", () => ({
 
 let scanLanImpl: (opts: {
   onFound: (s: DiscoveredServer) => void
+  onDiscoveryError?: (error: { kind: string; message: string }) => void
   paired?: unknown
 }) => Promise<void>
 jest.mock("@/lib/connectivity/lan-scanner", () => ({
@@ -54,6 +55,8 @@ jest.mock("next-intl", () => ({
       "fingerprintMismatch.description": `${(vars?.count as number) ?? 0} server(s) returned a fingerprint that doesn't match the paired record.`,
       "fingerprintMismatch.dismiss": "Dismiss",
       rescan: "Scan again",
+      "discoveryFailed.title": "Couldn't search this network",
+      "discoveryFailed.description": "Local Network access may be off.",
       // mobile.pair.discover (ServerCard)
       viaPaired: "Paired",
       viaMdns: "mDNS",
@@ -244,6 +247,37 @@ describe("MobileServerScanSheet", () => {
     const button = await screen.findByTestId("empty-state-cta")
     await user.click(button)
     expect(openAppSettingsMock).toHaveBeenCalled()
+  })
+
+  it("a failed mDNS browse shows the discovery-failed state with Settings, not the empty state", async () => {
+    scanLanImpl = async ({ onDiscoveryError }) => {
+      onDiscoveryError?.({ kind: "browse-failed", message: "NSNetServicesErrorCode" })
+    }
+    const user = userEvent.setup()
+    render(<MobileServerScanSheet open onOpenChange={() => {}} />)
+    expect(await screen.findByTestId("scan-discovery-failed")).toHaveTextContent(
+      "Couldn't search this network"
+    )
+    await waitFor(() => expect(screen.getByTestId("scan-rescan")).toBeInTheDocument())
+    expect(screen.queryByText("No servers yet")).toBeNull()
+    await user.click(screen.getByTestId("scan-discovery-failed-settings"))
+    expect(openAppSettingsMock).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps probe hits listed under the discovery-failed alert", async () => {
+    scanLanImpl = async ({ onFound, onDiscoveryError }) => {
+      onDiscoveryError?.({ kind: "browse-failed", message: "NSNetServicesErrorCode" })
+      onFound(discoveredServer({ id: "192.168.1.9:27890", ip: "192.168.1.9", port: 27890 }))
+    }
+    render(<MobileServerScanSheet open onOpenChange={() => {}} />)
+    await screen.findByTestId("scan-discovery-failed")
+    expect(await screen.findByTestId("pair-server-card")).toBeInTheDocument()
+  })
+
+  it("an error-free empty scan still renders the empty state without the failure alert", async () => {
+    render(<MobileServerScanSheet open onOpenChange={() => {}} />)
+    await waitFor(() => expect(screen.getByText("No servers yet")).toBeInTheDocument())
+    expect(screen.queryByTestId("scan-discovery-failed")).toBeNull()
   })
 
   it("clicking a row routes to /pair with baseUrl and fingerprint", async () => {

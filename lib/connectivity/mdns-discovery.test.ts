@@ -10,17 +10,18 @@ describe("subscribe", () => {
     const startScan = jest.fn().mockResolvedValue(undefined)
     const stopScan = jest.fn().mockResolvedValue(undefined)
     const seen: DiscoveredService[] = []
-    const unsub = await subscribe(
-      (s) => seen.push(s),
-      async () => ({
+    const unsub = await subscribe((s) => seen.push(s), {
+      loader: async () => ({
         startScan,
         stopScan,
-        addListener: async (_event: string, h: (svc: DiscoveredService) => void) => {
-          registered = h
+        // The scanner's `addListener` is overloaded per event; a plain test
+        // double implements both through one signature.
+        addListener: (async (event: string, h: (svc: DiscoveredService) => void) => {
+          if (event === "serviceFound") registered = h
           return { remove }
-        },
-      })
-    )
+        }) as never,
+      }),
+    })
     expect(startScan).toHaveBeenCalledWith({ serviceType: "_cognia._tcp" })
     registered!({
       name: "cognia-X",
@@ -35,24 +36,56 @@ describe("subscribe", () => {
     expect(remove).toHaveBeenCalled()
   })
 
-  it("returns no-op unsub when plugin missing", async () => {
-    const unsub = await subscribe(jest.fn(), async () => {
-      throw new Error("not native")
+  it("returns no-op unsub when plugin missing, and reports no error (unsupported is not a failure)", async () => {
+    const onError = jest.fn()
+    const unsub = await subscribe(jest.fn(), {
+      loader: async () => {
+        throw new Error("not native")
+      },
+      onError,
     })
     expect(typeof unsub).toBe("function")
+    expect(onError).not.toHaveBeenCalled()
   })
 
-  it("returns no-op unsub and releases resources when startScan throws", async () => {
+  it("reports a start failure to onError and releases resources when startScan throws", async () => {
     const stopScan = jest.fn().mockResolvedValue(undefined)
     const remove = jest.fn()
-    const unsub = await subscribe(jest.fn(), async () => ({
-      startScan: jest.fn().mockRejectedValue(new Error("permission")),
-      stopScan,
-      addListener: async () => ({ remove }),
-    }))
+    const onError = jest.fn()
+    const unsub = await subscribe(jest.fn(), {
+      loader: async () => ({
+        startScan: jest.fn().mockRejectedValue(new Error("permission")),
+        stopScan,
+        addListener: async () => ({ remove }),
+      }),
+      onError,
+    })
     expect(typeof unsub).toBe("function")
     expect(stopScan).toHaveBeenCalledTimes(1)
-    expect(remove).toHaveBeenCalledTimes(1)
+    // Both the service and the error listener are released.
+    expect(remove).toHaveBeenCalledTimes(2)
+    expect(onError).toHaveBeenCalledWith({ kind: "start-failed", message: "permission" })
+  })
+
+  it("forwards a scanner browse error to onError until unsubscribed", async () => {
+    let browseError: ((error: { kind: "browse-failed"; message: string }) => void) | null = null
+    const onError = jest.fn()
+    const unsub = await subscribe(jest.fn(), {
+      loader: async () => ({
+        startScan: jest.fn().mockResolvedValue(undefined),
+        stopScan: jest.fn().mockResolvedValue(undefined),
+        addListener: async (event: string, h: never) => {
+          if (event === "browseError") browseError = h
+          return { remove: jest.fn() }
+        },
+      }),
+      onError,
+    })
+    browseError!({ kind: "browse-failed", message: "NSNetServicesErrorCode" })
+    expect(onError).toHaveBeenCalledTimes(1)
+    await unsub()
+    browseError!({ kind: "browse-failed", message: "late" })
+    expect(onError).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -62,7 +95,7 @@ describe("default native zeroconf adapter", () => {
   })
 
   function plugin() {
-    const callbacks: Array<(r?: unknown) => void> = []
+    const callbacks: Array<(r?: unknown, error?: unknown) => void> = []
     const watch = jest.fn(async (_options, callback) => {
       callbacks.push(callback)
       callback()
@@ -132,14 +165,52 @@ describe("default native zeroconf adapter", () => {
     await stopNext()
   })
 
-  it("cleans a failed watch and permits retry", async () => {
+  it("cleans a failed watch, reports it, and permits retry", async () => {
     const p = plugin()
     p.watch.mockRejectedValueOnce(new Error("cannot browse"))
-    await subscribe(jest.fn())
+    const onError = jest.fn()
+    await subscribe(jest.fn(), { onError })
+    expect(onError).toHaveBeenCalledWith({ kind: "start-failed", message: "cannot browse" })
     expect(p.unwatch).toHaveBeenCalledTimes(1)
     const stop = await subscribe(jest.fn())
     expect(p.watch).toHaveBeenCalledTimes(2)
     await stop()
+  })
+
+  it("surfaces an iOS didNotSearch callback error to every subscriber instead of dropping it", async () => {
+    const p = plugin()
+    const firstError = jest.fn()
+    const secondError = jest.fn()
+    const found = jest.fn()
+    const [stopFirst, stopSecond] = await Promise.all([
+      subscribe(found, { onError: firstError }),
+      subscribe(jest.fn(), { onError: secondError }),
+    ])
+    expect(p.watch).toHaveBeenCalledTimes(1)
+    // The iOS plugin rejects the kept watch call with the error dict's keys.
+    p.callbacks[0](undefined, "NSNetServicesErrorCode, NSNetServicesErrorDomain")
+    const expected = {
+      kind: "browse-failed",
+      message: "NSNetServicesErrorCode, NSNetServicesErrorDomain",
+    }
+    expect(firstError).toHaveBeenCalledWith(expected)
+    expect(secondError).toHaveBeenCalledWith(expected)
+    // The dead watch is released and stops delivering.
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(p.unwatch).toHaveBeenCalledTimes(1)
+    p.callbacks[0](resolved)
+    expect(found).not.toHaveBeenCalled()
+    await stopFirst()
+    await stopSecond()
+    expect(p.unwatch).toHaveBeenCalledTimes(1)
+    // A rescan starts a fresh browse rather than joining the dead one.
+    const next = jest.fn()
+    const stopNext = await subscribe(next)
+    expect(p.watch).toHaveBeenCalledTimes(2)
+    p.callbacks[1](resolved)
+    expect(next).toHaveBeenCalledTimes(1)
+    await stopNext()
   })
 })
 

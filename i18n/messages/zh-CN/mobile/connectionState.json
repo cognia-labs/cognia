@@ -17,6 +17,10 @@
   "reconnecting": "正在重连",
   "repairNeeded": "需重新配对",
   "scan": {
+    "discoveryFailed": {
+      "title": "无法搜索此网络",
+      "description": "附近设备发现出错已停止，可能未允许 Cognia 访问本地网络。请在设置中允许后重新扫描。通过其他方式找到的桌面端仍会显示在下方。"
+    },
     "empty": "暂无发现。请确认桌面端已在同一 Wi-Fi 上运行。",
     "fingerprintMismatch": {
       "description": "{count} 台服务器返回的 TLS 指纹与已配对记录不一致——可能是证书重新生成，也可能是另一台设备占用了同一地址。",

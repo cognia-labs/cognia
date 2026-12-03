@@ -5,6 +5,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 
 import { DiscoverStep } from "./discover-step"
+import { openAppSettings } from "@/lib/capacitor/app-settings"
 import type { DiscoveredServer } from "@/lib/connectivity/lan-scanner"
 import type { HealthzResult } from "@/lib/connectivity/healthz"
 
@@ -45,6 +46,9 @@ jest.mock("next-intl", () => ({
       tlsMismatch: "Fingerprint changed",
       tlsUnverified: "TLS unverified",
       latencyMs: `${(vars?.ms as number) ?? 0} ms`,
+      discoveryFailedTitle: "Couldn't search this network",
+      discoveryFailedDescription: "Local Network access may be off.",
+      openSettingsCta: "Open Settings",
       "localNetwork.title": "Local network blocked",
       "localNetwork.description": "Open Settings and grant Local Network access.",
       "help.trigger": "Can't find your desktop?",
@@ -293,6 +297,49 @@ describe("<DiscoverStep />", () => {
     await waitFor(() => expect(scan).toHaveBeenCalledTimes(1))
     fireEvent.click(await screen.findByTestId("pair-discover-rescan"))
     await waitFor(() => expect(scan).toHaveBeenCalledTimes(2))
+  })
+
+  it("shows the discovery-failed alert with a Settings CTA instead of the empty state", async () => {
+    const scan = jest.fn(
+      async (opts: {
+        onFound: (s: DiscoveredServer) => void
+        onDiscoveryError?: (error: { kind: string; message: string }) => void
+      }) => {
+        opts.onDiscoveryError?.({ kind: "browse-failed", message: "NSNetServicesErrorCode" })
+        return []
+      }
+    )
+    render(<DiscoverStep onSelect={() => {}} onSkip={() => {}} scan={scan as never} />)
+    expect(await screen.findByTestId("pair-discover-discovery-failed")).toHaveTextContent(
+      "Couldn't search this network"
+    )
+    await waitFor(() => expect(screen.getByTestId("pair-discover-rescan")).not.toBeDisabled())
+    expect(screen.queryByTestId("empty-state")).toBeNull()
+    fireEvent.click(screen.getByTestId("pair-discover-open-settings"))
+    expect(openAppSettings).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps probe hits listed under the discovery-failed alert", async () => {
+    const scan = jest.fn(
+      async (opts: {
+        onFound: (s: DiscoveredServer) => void
+        onDiscoveryError?: (error: { kind: string; message: string }) => void
+      }) => {
+        opts.onDiscoveryError?.({ kind: "browse-failed", message: "NSNetServicesErrorCode" })
+        opts.onFound(probeHit)
+        return [probeHit]
+      }
+    )
+    render(<DiscoverStep onSelect={() => {}} onSkip={() => {}} scan={scan as never} />)
+    await screen.findByTestId("pair-discover-discovery-failed")
+    expect(await screen.findByTestId("pair-discover-nearby")).toBeInTheDocument()
+  })
+
+  it("an error-free empty scan shows the empty state and no failure alert", async () => {
+    const scan = makeScanStub({ hits: [] })
+    render(<DiscoverStep onSelect={() => {}} onSkip={() => {}} scan={scan as never} />)
+    await waitFor(() => expect(screen.getByTestId("empty-state")).toBeInTheDocument())
+    expect(screen.queryByTestId("pair-discover-discovery-failed")).toBeNull()
   })
 
   it("shows a permission alert when scan rejects with a permission error", async () => {

@@ -7,7 +7,7 @@ import {
   type CapacitorHttpPlugin,
 } from "./capacitor-http"
 import { fetchHealthz } from "./healthz"
-import type { DiscoveredService } from "./mdns-discovery"
+import type { DiscoveredService, MdnsBrowseError } from "./mdns-discovery"
 import { subscribe as subscribeMdns } from "./mdns-discovery"
 import { enumerateSlash24, getPrivateLocalIps } from "./local-ip"
 import { discoverLoopbackHost } from "./loopback-discovery"
@@ -34,7 +34,10 @@ import { detectPlatform } from "@/lib/platform/detect"
  *      mismatch detector).
  *
  * The function is best-effort: it never throws and always returns the
- * deduplicated list of servers it could surface within the time window.
+ * deduplicated list of servers it could surface within the time window. A
+ * native mDNS browse that fails is reported through `onDiscoveryError` — the
+ * probe fallback still runs, but an empty result after such a failure is not
+ * evidence that no Host is on the network.
  */
 
 export type DiscoveredServerSource = "paired" | "mdns" | "loopback" | "probe" | "history"
@@ -120,6 +123,13 @@ export interface ScanLanOptions {
    * just disproved.
    */
   onLoopbackBlocked?: (info: { baseUrl: string; origin: string }) => void
+  /**
+   * Called (at most once per scan) when the native mDNS browse could not
+   * start or stopped with an error. On iOS a denied Local Network permission
+   * surfaces this way. The rest of the scan carries on, so probe hits can
+   * still arrive after it.
+   */
+  onDiscoveryError?: (error: MdnsBrowseError) => void
   /** Test seam — loopback probe. Defaults to the real `discoverLoopbackHost`. */
   loopbackProbe?: typeof discoverLoopbackHost
   /** Primary companion port — 27890. The full probe set
@@ -169,6 +179,7 @@ export async function scanLan(opts: ScanLanOptions): Promise<DiscoveredServer[]>
     port = DEFAULT_PORT,
     enableLoopbackProbe = detectPlatform() === "web",
     onLoopbackBlocked,
+    onDiscoveryError,
     loopbackProbe = discoverLoopbackHost,
   } = opts
 
@@ -199,11 +210,24 @@ export async function scanLan(opts: ScanLanOptions): Promise<DiscoveredServer[]>
   }
   if (signal.aborted) return Array.from(dedupe.values())
 
+  let discoveryErrorReported = false
+  const reportDiscoveryError = (error: MdnsBrowseError) => {
+    if (discoveryErrorReported || signal.aborted) return
+    discoveryErrorReported = true
+    onDiscoveryError?.(error)
+  }
+
   let unsub: (() => void | Promise<void>) | undefined
   try {
-    unsub = await mdnsSubscribe((svc) => emit(serverFromMdns(svc, port)))
-  } catch {
+    unsub = await mdnsSubscribe((svc) => emit(serverFromMdns(svc, port)), {
+      onError: reportDiscoveryError,
+    })
+  } catch (error) {
     unsub = undefined
+    reportDiscoveryError({
+      kind: "start-failed",
+      message: error instanceof Error ? error.message : String(error),
+    })
   }
 
   const probeTask = (async () => {
