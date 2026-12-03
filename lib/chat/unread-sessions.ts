@@ -36,7 +36,7 @@ import { loggers } from "@cognia/logging"
 
 import { isSessionExposed } from "@/lib/chat/session-exposure"
 import { getDb } from "@/lib/db/schema"
-import { listSessionStates } from "@/lib/db/session-state"
+import { listUnreadSessionStates } from "@/lib/db/session-state"
 
 const log = loggers.chat
 
@@ -162,7 +162,7 @@ function projectBadgeSession(session: ChatSession): UnreadBadgeSession {
  * only the sessions they name.
  */
 export async function loadUnreadSessions(): Promise<UnreadSessions> {
-  const states = await listSessionStates()
+  const states = await listUnreadSessionStates()
   const unreadBySession = new Map<string, number>()
   for (const state of states) {
     if (state.unreadCount > 0) unreadBySession.set(state.sessionId, state.unreadCount)

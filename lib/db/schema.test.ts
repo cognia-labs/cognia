@@ -6038,3 +6038,28 @@ it("v267 adds hot-path, host-state, outbox, and syncRevision indexes without los
     await Dexie.delete(name)
   }
 })
+
+it("v268 indexes sessionState.unreadCount without losing v267 read pointers", async () => {
+  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(268)
+  const name = "cognia-v268-session-unread-index-upgrade"
+  await Dexie.delete(name)
+  const previous = new Dexie(name)
+  previous.version(267).stores({ ...CURRENT_SCHEMA, sessionState: "sessionId, lastReadAt" })
+  await previous.open()
+  await previous.table("sessionState").bulkPut([
+    { sessionId: "read", lastReadAt: 5, unreadCount: 0, updatedAt: 5 },
+    { sessionId: "unread", lastReadAt: 5, unreadCount: 4, updatedAt: 6 },
+  ])
+  previous.close()
+  const current = new CogniaDB(name)
+  try {
+    await current.open()
+    expect(current.verno).toBe(CURRENT_SCHEMA_VERSION)
+    expect(await current.sessionState.count()).toBe(2)
+    const unread = await current.sessionState.where("unreadCount").above(0).toArray()
+    expect(unread.map((row) => row.sessionId)).toEqual(["unread"])
+  } finally {
+    current.close()
+    await Dexie.delete(name)
+  }
+})

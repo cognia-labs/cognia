@@ -1,8 +1,10 @@
 import type { ChatSession } from "@cognia/agent-config-types"
 
+const listUnreadSessionStates = jest.fn()
 const listSessionStates = jest.fn()
 const bulkGet = jest.fn()
 jest.mock("@/lib/db/session-state", () => ({
+  listUnreadSessionStates: () => listUnreadSessionStates(),
   listSessionStates: () => listSessionStates(),
 }))
 jest.mock("@/lib/db/schema", () => ({
@@ -81,6 +83,7 @@ beforeEach(() => {
   __resetUnreadSessionsForTests()
   observers.length = 0
   listSessionStates.mockReset()
+  listUnreadSessionStates.mockReset()
   bulkGet.mockReset()
   warnMock.mockReset()
 })
@@ -135,14 +138,21 @@ describe("unreadGuildTeamId", () => {
 })
 
 describe("loadUnreadSessions", () => {
+  it("reads the unread pointers through the index, never the whole table", async () => {
+    listUnreadSessionStates.mockResolvedValue([])
+    await loadUnreadSessions()
+    expect(listUnreadSessionStates).toHaveBeenCalledTimes(1)
+    expect(listSessionStates).not.toHaveBeenCalled()
+  })
+
   it("returns the shared empty read without touching sessions when nothing is unread", async () => {
-    listSessionStates.mockResolvedValue([{ sessionId: "s", unreadCount: 0, lastReadAt: 1 }])
+    listUnreadSessionStates.mockResolvedValue([{ sessionId: "s", unreadCount: 0, lastReadAt: 1 }])
     await expect(loadUnreadSessions()).resolves.toBe(EMPTY_UNREAD_SESSIONS)
     expect(bulkGet).not.toHaveBeenCalled()
   })
 
   it("resolves only the sessions with unread, skips the gone ones, and projects the fields", async () => {
-    listSessionStates.mockResolvedValue([
+    listUnreadSessionStates.mockResolvedValue([
       { sessionId: "read", unreadCount: 0, lastReadAt: 1 },
       { sessionId: "a", unreadCount: 3, lastReadAt: 1 },
       { sessionId: "gone", unreadCount: 1, lastReadAt: 1 },
@@ -200,7 +210,7 @@ describe("the shared live read", () => {
   })
 
   it("observes the shared loader", async () => {
-    listSessionStates.mockResolvedValue([])
+    listUnreadSessionStates.mockResolvedValue([])
     subscribeUnreadSessions(() => {})
     await expect(observers[0].query()).resolves.toBe(EMPTY_UNREAD_SESSIONS)
   })

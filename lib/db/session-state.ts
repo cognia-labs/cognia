@@ -17,6 +17,17 @@ export async function listSessionStates(): Promise<SessionStateRow[]> {
 }
 
 /**
+ * The read pointers that still have unread messages, through the
+ * `unreadCount` index (v268). The unread badges' live read runs on every
+ * `sessionState` write; scanning the whole table there grew with every
+ * conversation ever opened, most of them fully read. Rows without a count are
+ * outside the index and have nothing unread by definition.
+ */
+export async function listUnreadSessionStates(): Promise<SessionStateRow[]> {
+  return getDb().sessionState.where("unreadCount").above(0).toArray()
+}
+
+/**
  * Where a read/unread write for `sessionId` must land, resolved once per call.
  *
  * `remote` is a paired client whose `sessionState` is the Host's mirror: the

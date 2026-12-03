@@ -9,6 +9,7 @@ import {
   bumpUnread,
   getSessionState,
   listSessionStates,
+  listUnreadSessionStates,
   markSessionRead,
   markSessionReadOnHost,
   markSessionUnread,
@@ -128,6 +129,28 @@ describe("getSessionState / listSessionStates", () => {
     const all = await listSessionStates()
     expect(all.length).toBe(2)
     expect(all.map((r) => r.sessionId).sort()).toEqual(["s1", "s2"])
+  })
+
+  it("listUnreadSessionStates returns only the rows with unread, from the index", async () => {
+    // Mostly-read history is the common shape: the badges must not read it all.
+    await getDb().sessionState.bulkPut(
+      Array.from({ length: 50 }, (_, i) => ({
+        sessionId: `read-${i}`,
+        lastReadAt: 10,
+        unreadCount: 0,
+        updatedAt: 10,
+      }))
+    )
+    await getDb().sessionState.bulkPut([
+      { sessionId: "s1", lastReadAt: 10, unreadCount: 2, updatedAt: 10 },
+      { sessionId: "s2", lastReadAt: 10, unreadCount: 1, updatedAt: 10 },
+    ])
+    const unread = await listUnreadSessionStates()
+    expect(unread.map((row) => [row.sessionId, row.unreadCount]).sort()).toEqual([
+      ["s1", 2],
+      ["s2", 1],
+    ])
+    expect(getDb().sessionState.schema.idxByName.unreadCount).toBeDefined()
   })
 })
 

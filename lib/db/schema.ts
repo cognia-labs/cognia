@@ -429,7 +429,7 @@ export const LEGACY_COGNIA_DB_NAME = "cognia-claude"
 /** Bump when CURRENT_SCHEMA changes. IndexedDB only runs an upgrade when this
  * number INCREASES, so editing CURRENT_SCHEMA without bumping leaves every
  * existing database on its old store set with no error of any kind. */
-export const CURRENT_SCHEMA_VERSION = 267
+export const CURRENT_SCHEMA_VERSION = 268
 
 /**
  * The immutable cumulative v240 schema baseline.
@@ -471,7 +471,9 @@ const SCHEMA_V240: Record<string, string | null> = {
   characters: "id, name, updatedAt, isBuiltIn",
   skills: "id, name, updatedAt, isBuiltIn, category, source, status, lastUsedAt, canonicalId",
   teams: "id, name, updatedAt, isBuiltIn",
-  sessionState: "sessionId, lastReadAt",
+  // `unreadCount` (v268): the unread badges read only rows with unread,
+  // instead of scanning every conversation's read pointer.
+  sessionState: "sessionId, lastReadAt, unreadCount",
   trustedWorkspaces: "path, trustedAt",
   skillResources: "id, skillId, [skillId+kind], [skillId+path], updatedAt",
   tts_provider_keys: "id",
