@@ -12,7 +12,7 @@ use std::sync::Arc;
 use super::error::Result;
 use super::exec;
 use super::query_cache::{self, QueryKey};
-use super::read::open_repo;
+use super::read::{norm_repo_path, open_repo, validate_repo_relative_path, validate_rev_arg};
 use super::types::GitBlameLine;
 
 /// Blame `path`. With `rev = None` blames the working tree; with a rev (commit,
@@ -22,6 +22,10 @@ use super::types::GitBlameLine;
 /// while the file is unmodified against HEAD, because only then is it the blame
 /// at HEAD; see [`blame_cache_key`].
 pub async fn blame(repo_path: &str, path: &str, rev: Option<&str>) -> Result<Vec<GitBlameLine>> {
+    validate_repo_relative_path(path)?;
+    if let Some(r) = rev {
+        validate_rev_arg(r, "blame revision")?;
+    }
     // Opening the repository and hashing the file for its status is blocking
     // work; keep it off the runtime thread.
     let (key_repo, key_path, key_rev) = (
@@ -38,7 +42,7 @@ pub async fn blame(repo_path: &str, path: &str, rev: Option<&str>) -> Result<Vec
     if let Some(hit) = key.as_ref().and_then(query_cache::cached_blame) {
         return Ok(hit.as_ref().clone());
     }
-    let mut args: Vec<&str> = vec!["blame", "--porcelain"];
+    let mut args: Vec<&str> = vec!["--literal-pathspecs", "blame", "--porcelain"];
     if let Some(r) = rev {
         args.push(r);
     }
@@ -60,7 +64,7 @@ fn blame_cache_key(repo_path: &str, path: &str, rev: Option<&str>) -> Option<Que
     let workdir = repo.workdir()?.canonicalize().ok()?;
     let absolute = canonical_target(Path::new(repo_path), path)?;
     let relative = absolute.strip_prefix(&workdir).ok()?;
-    let relative_text = relative.to_str()?.replace('\\', "/");
+    let relative_text = norm_repo_path(relative.to_str()?);
     let commit = match rev {
         Some(rev) => repo.revparse_single(rev).ok()?.peel_to_commit().ok()?.id(),
         None => {

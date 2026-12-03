@@ -1,13 +1,14 @@
 //! Commit history (Timeline) — repo-wide and per-file, via a git2 revwalk.
 //! Reuses the same libgit2 walk shape as `twin/code_repo.rs`.
 
-use git2::{Commit, DiffOptions, Repository, Sort};
+use git2::{Commit, Delta, DiffFindOptions, DiffOptions, Oid, Repository, Sort};
 
+use std::path::Path;
 use std::sync::Arc;
 
-use super::error::Result;
+use super::error::{GitError, Result};
 use super::query_cache::{self, QueryKey};
-use super::read::open_repo;
+use super::read::{norm_repo_path, open_repo};
 use super::types::{GitCommit, GitRef, GitRefKind};
 
 /// List branch / remote-branch / tag refs plus a synthetic `HEAD` ref, each
@@ -24,6 +25,7 @@ fn refs_for(repo: &Repository) -> Result<Vec<GitRef>> {
         if let Ok(commit) = head.peel_to_commit() {
             out.push(GitRef {
                 name: "HEAD".to_string(),
+                full_name: "HEAD".to_string(),
                 kind: GitRefKind::Head,
                 target_hash: commit.id().to_string(),
             });
@@ -56,6 +58,7 @@ fn refs_for(repo: &Repository) -> Result<Vec<GitRef>> {
         };
         out.push(GitRef {
             name,
+            full_name: full.to_string(),
             kind,
             target_hash,
         });
@@ -64,19 +67,48 @@ fn refs_for(repo: &Repository) -> Result<Vec<GitRef>> {
 }
 
 /// Walk commits newest-first. When `path` is set, only commits that touched
-/// that path are returned (per-file Timeline). `skip` + `max_count` paginate.
+/// that path (following renames) are returned (per-file Timeline).
+/// `skip` + `max_count` paginate.
 pub fn log(
     repo_path: &str,
     max_count: usize,
     skip: usize,
     path: Option<&str>,
 ) -> Result<Vec<GitCommit>> {
+    log_from(repo_path, max_count, skip, path, None)
+}
+
+/// Walk commits newest-first starting from an optional pinned revision
+/// (`start_rev`, e.g. the page-0 HEAD commit SHA so pagination never drifts
+/// when new commits land).
+pub fn log_from(
+    repo_path: &str,
+    max_count: usize,
+    skip: usize,
+    path: Option<&str>,
+    start_rev: Option<&str>,
+) -> Result<Vec<GitCommit>> {
     let repo = open_repo(repo_path)?;
-    // Unborn HEAD: nothing to key on, and `log_for` answers empty anyway.
-    let Some(head) = repo.head().ok().and_then(|head| head.target()) else {
-        return log_for(&repo, max_count, skip, path);
+    let start_oid = match start_rev.filter(|s| !s.trim().is_empty()) {
+        Some(rev) => {
+            let obj = repo.revparse_single(rev).map_err(|_| {
+                GitError::InvalidArgument(format!("cannot resolve log start ref: {rev}").into())
+            })?;
+            Some(
+                obj.peel_to_commit()
+                    .map_err(|_| {
+                        GitError::InvalidArgument(format!("ref is not a commit: {rev}").into())
+                    })?
+                    .id(),
+            )
+        }
+        None => repo.head().ok().and_then(|head| head.target()),
     };
-    // ADR-0227 §6: the walk is a function of the HEAD commit, so the commit id
+    // Unborn HEAD: nothing to key on, and `log_for` answers empty anyway.
+    let Some(head) = start_oid else {
+        return Ok(Vec::new());
+    };
+    // ADR-0227 §6: the walk is a function of the start commit, so the commit id
     // is the key and nothing is ever invalidated.
     let key = QueryKey::Log {
         common_dir: query_cache::common_dir_of(&repo),
@@ -88,27 +120,38 @@ pub fn log(
     if let Some(hit) = query_cache::cached_log(&key) {
         return Ok(hit.as_ref().clone());
     }
-    let commits = log_for(&repo, max_count, skip, path)?;
+    let commits = log_for_oid(&repo, head, max_count, skip, path)?;
     query_cache::store_log(key, Arc::new(commits.clone()));
     Ok(commits)
 }
 
+#[cfg(test)]
 fn log_for(
     repo: &Repository,
     max_count: usize,
     skip: usize,
     path: Option<&str>,
 ) -> Result<Vec<GitCommit>> {
-    if repo.head().is_err() {
-        // Unborn HEAD (no commits yet).
+    let Some(head) = repo.head().ok().and_then(|head| head.target()) else {
         return Ok(Vec::new());
-    }
+    };
+    log_for_oid(repo, head, max_count, skip, path)
+}
+
+fn log_for_oid(
+    repo: &Repository,
+    start_oid: Oid,
+    max_count: usize,
+    skip: usize,
+    path: Option<&str>,
+) -> Result<Vec<GitCommit>> {
     let mut walker = repo.revwalk()?;
     walker.set_sorting(Sort::TIME)?;
-    walker.push_head()?;
+    walker.push(start_oid)?;
 
     let mut out = Vec::new();
     let mut skipped = 0usize;
+    let mut tracked_path = path.map(str::to_string);
 
     for oid in walker {
         if out.len() >= max_count {
@@ -117,9 +160,14 @@ fn log_for(
         let oid = oid?;
         let commit = repo.find_commit(oid)?;
 
-        if let Some(p) = path {
-            if !commit_touches_path(repo, &commit, p)? {
-                continue;
+        if let Some(current_path) = tracked_path.as_deref() {
+            match commit_path_step(repo, &commit, current_path)? {
+                PathStep::Unchanged => continue,
+                PathStep::Touched { renamed_from } => {
+                    if let Some(previous_path) = renamed_from {
+                        tracked_path = Some(previous_path);
+                    }
+                }
             }
         }
         if skipped < skip {
@@ -131,7 +179,12 @@ fn log_for(
     Ok(out)
 }
 
-fn commit_touches_path(repo: &Repository, commit: &Commit<'_>, path: &str) -> Result<bool> {
+enum PathStep {
+    Unchanged,
+    Touched { renamed_from: Option<String> },
+}
+
+fn commit_path_step(repo: &Repository, commit: &Commit<'_>, path: &str) -> Result<PathStep> {
     let new_tree = commit.tree()?;
     let parent_tree = if commit.parent_count() == 0 {
         None
@@ -142,7 +195,30 @@ fn commit_touches_path(repo: &Repository, commit: &Commit<'_>, path: &str) -> Re
     // Literal match: a glob here would attribute other files' commits to `path`.
     opts.pathspec(path).disable_pathspec_match(true);
     let diff = repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&new_tree), Some(&mut opts))?;
-    Ok(diff.deltas().len() > 0)
+    let Some(first_delta) = diff.deltas().next() else {
+        return Ok(PathStep::Unchanged);
+    };
+
+    let mut renamed_from = None;
+    if first_delta.status() == Delta::Added && parent_tree.is_some() {
+        // The file appeared at `path` in this commit. Run rename detection once
+        // on this commit's tree diff so file history follows renames (`--follow`).
+        let mut full_diff = repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&new_tree), None)?;
+        let mut find_opts = DiffFindOptions::new();
+        find_opts.renames(true);
+        full_diff.find_similar(Some(&mut find_opts))?;
+        let target = Path::new(path);
+        for delta in full_diff.deltas() {
+            if delta.status() == Delta::Renamed && delta.new_file().path() == Some(target) {
+                if let Some(old_path) = delta.old_file().path() {
+                    renamed_from = Some(norm_repo_path(&old_path.to_string_lossy()));
+                    break;
+                }
+            }
+        }
+    }
+
+    Ok(PathStep::Touched { renamed_from })
 }
 
 fn to_record(commit: &Commit<'_>) -> GitCommit {
@@ -291,7 +367,68 @@ mod tests {
             .any(|r| r.kind == GitRefKind::Branch && r.name == "feature"));
         let tag = refs.iter().find(|r| r.kind == GitRefKind::Tag).unwrap();
         assert_eq!(tag.name, "v1");
+        assert_eq!(tag.full_name, "refs/tags/v1");
         assert_eq!(tag.target_hash, oid.to_string());
+        let branch = refs
+            .iter()
+            .find(|r| r.kind == GitRefKind::Branch && r.name == "feature")
+            .unwrap();
+        assert_eq!(branch.full_name, "refs/heads/feature");
         let _ = tmp;
+    }
+
+    #[test]
+    fn per_file_log_follows_renames() {
+        let (tmp, repo) = init();
+        fs::write(tmp.path().join("old.txt"), "hello world\nline two\n").unwrap();
+        commit_all(&repo, "create old", 1000);
+        fs::write(tmp.path().join("other.txt"), "unrelated\n").unwrap();
+        commit_all(&repo, "touch other", 1500);
+        fs::rename(tmp.path().join("old.txt"), tmp.path().join("new.txt")).unwrap();
+        {
+            let mut index = repo.index().unwrap();
+            index.remove_path(Path::new("old.txt")).unwrap();
+            index.add_path(Path::new("new.txt")).unwrap();
+            index.write().unwrap();
+            let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+            let parent = repo.head().unwrap().peel_to_commit().unwrap();
+            let sig = Signature::new("T", "t@e.com", &git2::Time::new(2000, 0)).unwrap();
+            repo.commit(
+                Some("HEAD"),
+                &sig,
+                &sig,
+                "rename old to new",
+                &tree,
+                &[&parent],
+            )
+            .unwrap();
+        }
+
+        let entries = log_for(&repo, 10, 0, Some("new.txt")).unwrap();
+        let summaries: Vec<&str> = entries.iter().map(|c| c.summary.as_str()).collect();
+        assert_eq!(summaries, vec!["rename old to new", "create old"]);
+        let _ = tmp;
+    }
+
+    #[test]
+    fn log_from_pins_pagination_even_when_head_advances() {
+        let (tmp, repo) = init();
+        let root = tmp.path().to_str().unwrap().to_string();
+        fs::write(tmp.path().join("a.txt"), "1\n").unwrap();
+        commit_all(&repo, "c1", 1000);
+        fs::write(tmp.path().join("a.txt"), "2\n").unwrap();
+        let head_at_page1 = commit_all(&repo, "c2", 2000);
+
+        let page1 = log_from(&root, 1, 0, None, None).unwrap();
+        assert_eq!(page1[0].summary, "c2");
+
+        // A new commit lands on HEAD while paginating.
+        fs::write(tmp.path().join("a.txt"), "3\n").unwrap();
+        commit_all(&repo, "c3", 3000);
+
+        // Pinning page2 to page1's head SHA returns c1 (not duplicate c2).
+        let page2 = log_from(&root, 1, 1, None, Some(&head_at_page1.to_string())).unwrap();
+        assert_eq!(page2.len(), 1);
+        assert_eq!(page2[0].summary, "c1");
     }
 }

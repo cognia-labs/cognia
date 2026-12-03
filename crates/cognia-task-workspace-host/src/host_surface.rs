@@ -1954,6 +1954,17 @@ pub async fn git_worktree_remove(
     delete_branch: Option<String>,
     hook_context: Option<ManualWorktreeHookContext>,
 ) -> Result<(), String> {
+    git_worktree_remove_checked(repo_path, path, force, delete_branch, None, hook_context).await
+}
+
+pub async fn git_worktree_remove_checked(
+    repo_path: String,
+    path: String,
+    force: bool,
+    delete_branch: Option<String>,
+    expected_branch_oid: Option<String>,
+    hook_context: Option<ManualWorktreeHookContext>,
+) -> Result<(), String> {
     let guard_repo_path = repo_path.clone();
     let guard_path = path.clone();
     blocking(move |service| {
@@ -1963,26 +1974,44 @@ pub async fn git_worktree_remove(
         )
     })
     .await?;
-    cognia_git::worktree::remove(&repo_path, &path, force, delete_branch.as_deref())
-        .await
-        .map_err(|error| error.to_string())?;
-    let context = hook_context.unwrap_or_default();
-    let fields = manual_worktree_hook_fields(
+    let remove_res = cognia_git::worktree::remove_checked(
         &repo_path,
         &path,
-        &ManualWorktreeChange::Removed {
-            deleted_branch: delete_branch.as_deref(),
-            force,
-        },
-        &context,
-    );
-    spawn_worktree_hook(
-        cognia_hooks::HookEvent::WorktreeRemove,
-        context.session_id.unwrap_or_default(),
-        repo_path,
-        fields,
-    );
-    Ok(())
+        force,
+        delete_branch.as_deref(),
+        expected_branch_oid.as_deref(),
+    )
+    .await;
+    let worktree_gone = match &remove_res {
+        Ok(()) => true,
+        // Partial failure: the worktree directory was removed, only branch
+        // deletion failed afterward — still emit the WorktreeRemove hook so
+        // listeners reconcile the vanished worktree.
+        Err(err) => err.to_string().contains("was removed, but deleting branch"),
+    };
+    if worktree_gone {
+        let context = hook_context.unwrap_or_default();
+        let fields = manual_worktree_hook_fields(
+            &repo_path,
+            &path,
+            &ManualWorktreeChange::Removed {
+                deleted_branch: if remove_res.is_ok() {
+                    delete_branch.as_deref()
+                } else {
+                    None
+                },
+                force,
+            },
+            &context,
+        );
+        spawn_worktree_hook(
+            cognia_hooks::HookEvent::WorktreeRemove,
+            context.session_id.unwrap_or_default(),
+            repo_path,
+            fields,
+        );
+    }
+    remove_res.map_err(|error| error.to_string())
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]

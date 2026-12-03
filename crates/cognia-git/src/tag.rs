@@ -8,7 +8,7 @@ use git2::Repository;
 
 use super::error::Result;
 use super::exec;
-use super::read::open_repo;
+use super::read::{open_repo, validate_configured_remote, validate_rev_arg};
 use super::types::GitTag;
 
 /// List tags, resolving annotated-tag objects to their target commit + message.
@@ -60,12 +60,17 @@ pub async fn create(
     message: Option<&str>,
     target: Option<&str>,
 ) -> Result<()> {
+    validate_rev_arg(name, "tag name")?;
+    if let Some(t) = target {
+        validate_rev_arg(t, "tag target")?;
+    }
     let mut args = vec!["tag".to_string()];
     if let Some(m) = message {
         args.push("-a".into());
         args.push("-m".into());
         args.push(m.to_string());
     }
+    args.push("--".into());
     args.push(name.to_string());
     if let Some(t) = target {
         args.push(t.to_string());
@@ -73,14 +78,20 @@ pub async fn create(
     exec::run(&cwd(repo_path), args).await
 }
 
-/// `git tag -d <name>`.
+/// `git tag -d -- <name>`.
 pub async fn delete(repo_path: &str, name: &str) -> Result<()> {
-    exec::run(&cwd(repo_path), ["tag", "-d", name]).await
+    validate_rev_arg(name, "tag name")?;
+    exec::run(&cwd(repo_path), ["tag", "-d", "--", name]).await
 }
 
-/// `git push <remote> <name>` — publish a single tag to a remote.
+/// `git push -- <remote> refs/tags/<name>:refs/tags/<name>` — publish a single
+/// tag unambiguously even when a branch shares the same short name.
 pub async fn push(repo_path: &str, remote: &str, name: &str) -> Result<()> {
-    exec::run(&cwd(repo_path), ["push", remote, name]).await
+    validate_configured_remote(repo_path, remote)?;
+    validate_rev_arg(name, "tag name")?;
+    let clean_name = name.strip_prefix("refs/tags/").unwrap_or(name);
+    let refspec = format!("refs/tags/{clean_name}:refs/tags/{clean_name}");
+    exec::run(&cwd(repo_path), ["push", "--", remote, &refspec]).await
 }
 
 #[cfg(test)]
@@ -179,5 +190,39 @@ mod tests {
         // The bare remote now knows the tag.
         let remote_tags = list_for(&Repository::open(bare.path()).unwrap()).unwrap();
         assert!(remote_tags.iter().any(|t| t.name == "v9.9"));
+    }
+
+    #[tokio::test]
+    async fn push_tag_succeeds_even_when_branch_shares_same_name() {
+        if !git_on_path() {
+            return;
+        }
+        let (tmp, _repo) = init_committed();
+        let rp = tmp.path().to_string_lossy().into_owned();
+        let bare = TempDir::new().unwrap();
+        Repository::init_bare(bare.path()).unwrap();
+        let bare_path = bare.path().to_string_lossy().into_owned();
+
+        exec::run(&cwd(&rp), ["remote", "add", "origin", &bare_path])
+            .await
+            .unwrap();
+        // Create BOTH a branch and a tag named `release`.
+        exec::run(&cwd(&rp), ["branch", "release"]).await.unwrap();
+        create(&rp, "release", Some("tag release"), None)
+            .await
+            .unwrap();
+
+        push(&rp, "origin", "release").await.unwrap();
+        let remote_repo = Repository::open(bare.path()).unwrap();
+        assert!(list_for(&remote_repo)
+            .unwrap()
+            .iter()
+            .any(|t| t.name == "release"));
+        assert!(
+            remote_repo
+                .find_branch("release", git2::BranchType::Local)
+                .is_err(),
+            "pushing a tag must not push the same-named branch"
+        );
     }
 }

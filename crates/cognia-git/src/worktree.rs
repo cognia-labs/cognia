@@ -10,11 +10,80 @@
 //! user's `git` (via [`super::exec`]) so hooks/filters/credentials behave as in
 //! the user's own terminal. Errors are the typed [`GitError`].
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use super::error::Result;
+use super::error::{GitError, Result};
 use super::exec;
+use super::read::validate_rev_arg;
 use super::types::GitWorktree;
+
+fn validate_worktree_path_arg(path: &str) -> Result<()> {
+    if path.trim().is_empty()
+        || path.starts_with('-')
+        || path.bytes().any(|b| b == 0 || b == b'\r' || b == b'\n')
+    {
+        return Err(GitError::InvalidArgument(
+            format!("invalid worktree path: {path}").into(),
+        ));
+    }
+    Ok(())
+}
+
+fn canonical_or_raw(path: &str) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path))
+}
+
+async fn verify_worktree_branch_binding(
+    main_repo: &str,
+    path: &str,
+    delete_branch: &str,
+    expected_branch_oid: Option<&str>,
+) -> Result<()> {
+    validate_rev_arg(delete_branch, "worktree branch")?;
+    let worktrees = list(main_repo).await?;
+    let target_canon = canonical_or_raw(path);
+    let wt = worktrees
+        .iter()
+        .find(|w| w.path == path || canonical_or_raw(&w.path) == target_canon)
+        .ok_or_else(|| {
+            GitError::NotFound(format!("worktree not found in repository: {path}").into())
+        })?;
+    if wt.is_main {
+        return Err(GitError::InvalidArgument(
+            "refusing to delete the main worktree or its branch".into(),
+        ));
+    }
+    if wt.branch.as_deref() != Some(delete_branch) {
+        return Err(GitError::InvalidArgument(
+            format!(
+                "refusing to delete branch '{delete_branch}': worktree at {path} is on {:?}",
+                wt.branch
+            )
+            .into(),
+        ));
+    }
+    if let Some(expected_oid) = expected_branch_oid.filter(|o| !o.trim().is_empty()) {
+        if wt.head.as_deref() != Some(expected_oid) {
+            return Err(GitError::InvalidArgument(
+                format!(
+                    "refusing to delete branch '{delete_branch}': tip moved from {expected_oid} to {:?}",
+                    wt.head
+                )
+                .into(),
+            ));
+        }
+    }
+    if worktrees
+        .iter()
+        .any(|w| w.is_main && w.branch.as_deref() == Some(delete_branch))
+    {
+        return Err(GitError::InvalidArgument(
+            format!("refusing to delete branch '{delete_branch}' checked out in main worktree")
+                .into(),
+        ));
+    }
+    Ok(())
+}
 
 /// `git -C <main_repo> worktree add -b <branch> <path> [<base_ref>]`.
 ///
@@ -23,12 +92,18 @@ use super::types::GitWorktree;
 /// [`GitError`]) if `branch` already exists or is already checked out
 /// elsewhere — the caller relies on that as the collision guard.
 pub async fn add(main_repo: &str, path: &str, branch: &str, base_ref: Option<&str>) -> Result<()> {
+    validate_worktree_path_arg(path)?;
+    validate_rev_arg(branch, "branch name")?;
+    if let Some(base) = base_ref {
+        validate_rev_arg(base, "base ref")?;
+    }
     let cwd = PathBuf::from(main_repo);
     let mut args: Vec<String> = vec![
         "worktree".into(),
         "add".into(),
         "-b".into(),
         branch.into(),
+        "--".into(),
         path.into(),
     ];
     if let Some(base) = base_ref {
@@ -39,27 +114,22 @@ pub async fn add(main_repo: &str, path: &str, branch: &str, base_ref: Option<&st
 
 /// ADR-0111 managed-worktree add: detached HEAD by default, no auto-branch,
 /// optional atomic lock reason.
-///
-/// Unlike [`add`], the managed variant does **not** create a per-dispatch
-/// branch (ADR-0111 §4 — every dispatch previously produced a stale
-/// `cognia/task/**` branch). If the caller wants a branch, they invoke
-/// [`create_branch_here`] after the worktree materializes — the Registry
-/// UI does this on explicit "Create branch here" only.
-///
-/// When `lock_reason` is `Some(reason)`, `--lock --reason <reason>` is passed
-/// to `git worktree add` itself. Native Git therefore publishes the worktree
-/// and its ownership lock as one operation.
 pub async fn add_managed(
     main_repo: &str,
     path: &str,
     base_ref: Option<&str>,
     lock_reason: Option<&str>,
 ) -> Result<()> {
+    validate_worktree_path_arg(path)?;
+    if let Some(base) = base_ref {
+        validate_rev_arg(base, "base ref")?;
+    }
     let cwd = PathBuf::from(main_repo);
     let mut args: Vec<String> = vec!["worktree".into(), "add".into(), "--detach".into()];
     if let Some(reason) = lock_reason {
         args.extend(["--lock".into(), "--reason".into(), reason.into()]);
     }
+    args.push("--".into());
     args.push(path.into());
     if let Some(base) = base_ref {
         args.push(base.into());
@@ -68,88 +138,96 @@ pub async fn add_managed(
 }
 
 /// `git -C <main_repo> worktree lock <path> --reason <reason>`.
-///
-/// ADR-0111 §3: the Registry stamps `cognia:<workspaceId>` as the reason so
-/// other owners (Agent Team dispatch, the user-facing worktree panel) can
-/// detect that the worktree is Registry-managed and refuse to delete it.
 pub async fn lock(main_repo: &str, path: &str, reason: &str) -> Result<()> {
+    validate_worktree_path_arg(path)?;
     let cwd = PathBuf::from(main_repo);
-    exec::run(&cwd, ["worktree", "lock", path, "--reason", reason]).await
+    exec::run(&cwd, ["worktree", "lock", "--reason", reason, "--", path]).await
 }
 
 /// `git -C <main_repo> worktree unlock <path>`.
-///
-/// Only used by the Registry's controlled remove path.
 pub async fn unlock(main_repo: &str, path: &str) -> Result<()> {
+    validate_worktree_path_arg(path)?;
     let cwd = PathBuf::from(main_repo);
-    exec::run(&cwd, ["worktree", "unlock", path]).await
+    exec::run(&cwd, ["worktree", "unlock", "--", path]).await
 }
 
 /// Return the current lock reason for `path`, or `None` when unlocked.
-///
-/// Parses `git worktree list --porcelain` and picks the `locked` line for
-/// the requested path. The porcelain form is `locked <reason>` when a
-/// reason was set, or bare `locked` otherwise.
 pub async fn lock_reason(main_repo: &str, path: &str) -> Result<Option<String>> {
     let cwd = PathBuf::from(main_repo);
     let porcelain = exec::capture(&cwd, ["worktree", "list", "--porcelain", "-z"]).await?;
     Ok(extract_lock_reason(&porcelain, path))
 }
 
-/// `git -C <main_repo> worktree remove [--force] <path>`, then optionally
-/// prune + delete the branch it was on.
-///
-/// `force` removes the worktree even with uncommitted changes (the retain
-/// policy decides whether that is desired). When `delete_branch` is set the
-/// branch is `-D`-deleted after a `worktree prune` so the ref is reclaimed.
+/// `git -C <main_repo> worktree remove [--force] -- <path>`, then optionally
+/// prune + delete the branch it was actually checked out on.
 pub async fn remove(
     main_repo: &str,
     path: &str,
     force: bool,
     delete_branch: Option<&str>,
 ) -> Result<()> {
+    remove_checked(main_repo, path, force, delete_branch, None).await
+}
+
+/// Remove a worktree, verifying BEFORE removing anything that `delete_branch`
+/// (and optional `expected_branch_oid`) actually belongs to `path`.
+pub async fn remove_checked(
+    main_repo: &str,
+    path: &str,
+    force: bool,
+    delete_branch: Option<&str>,
+    expected_branch_oid: Option<&str>,
+) -> Result<()> {
+    validate_worktree_path_arg(path)?;
+    if let Some(branch) = delete_branch {
+        verify_worktree_branch_binding(main_repo, path, branch, expected_branch_oid).await?;
+    }
     let cwd = PathBuf::from(main_repo);
     let mut args: Vec<String> = vec!["worktree".into(), "remove".into()];
     if force {
         args.push("--force".into());
     }
+    args.push("--".into());
     args.push(path.into());
     exec::run(&cwd, args).await?;
 
     if let Some(branch) = delete_branch {
         // Prune the administrative entry first so the branch is no longer
         // "checked out in a worktree" and `-D` can reclaim it.
-        exec::run(&cwd, ["worktree", "prune"]).await?;
-        exec::run(&cwd, ["branch", "-D", branch]).await?;
+        if let Err(err) = delete_branch_after_remove(&cwd, branch).await {
+            return Err(GitError::CommandFailed(
+                format!(
+                    "worktree at {path} was removed, but deleting branch '{branch}' failed: {err}"
+                )
+                .into(),
+            ));
+        }
     }
     Ok(())
 }
 
+async fn delete_branch_after_remove(cwd: &Path, branch: &str) -> Result<()> {
+    exec::run(cwd, ["worktree", "prune"]).await?;
+    exec::run(cwd, ["branch", "-D", "--", branch]).await
+}
+
 /// ADR-0111 managed-worktree remove: refuses when the lock reason does not
-/// match `expected_lock_reason`, so the user-facing worktree panel and the
-/// Agent Team dispatch cannot force-delete a Registry-managed row.
-///
-/// The remove path is:
-///
-/// 1. Read the current lock reason. If it does not match, error out.
-/// 2. Unlock the worktree.
-/// 3. `git worktree remove --force <path>` (managed rows never require the
-///    user to resolve dirty state — the Registry has already snapshotted
-///    the run).
-///
-/// The `delete_branch` argument is preserved for callers that mixed
-/// [`remove`] and [`remove_managed`] during the migration, though ADR-0111
-/// runs `--detach` so there is usually no branch to delete.
+/// match `expected_lock_reason` or when `delete_branch` does not match the
+/// worktree's actual checked-out branch.
 pub async fn remove_managed(
     main_repo: &str,
     path: &str,
     expected_lock_reason: &str,
     delete_branch: Option<&str>,
 ) -> Result<()> {
+    validate_worktree_path_arg(path)?;
+    if let Some(branch) = delete_branch {
+        verify_worktree_branch_binding(main_repo, path, branch, None).await?;
+    }
     let cwd = PathBuf::from(main_repo);
     let actual = lock_reason(main_repo, path).await?;
     if actual.as_deref() != Some(expected_lock_reason) {
-        return Err(super::error::GitError::LockHeld(
+        return Err(GitError::LockHeld(
             format!(
                 "worktree at {path} is locked by {actual:?}, expected {expected_lock_reason:?}"
             )
@@ -157,20 +235,24 @@ pub async fn remove_managed(
         ));
     }
     unlock(main_repo, path).await?;
-    exec::run(&cwd, ["worktree", "remove", "--force", path]).await?;
+    exec::run(&cwd, ["worktree", "remove", "--force", "--", path]).await?;
     if let Some(branch) = delete_branch {
-        exec::run(&cwd, ["worktree", "prune"]).await?;
-        exec::run(&cwd, ["branch", "-D", branch]).await?;
+        if let Err(err) = delete_branch_after_remove(&cwd, branch).await {
+            return Err(GitError::CommandFailed(
+                format!(
+                    "worktree at {path} was removed, but deleting branch '{branch}' failed: {err}"
+                )
+                .into(),
+            ));
+        }
     }
     Ok(())
 }
 
 /// ADR-0111 detached-worktree "Create branch here" — the only place
 /// Registry creates a branch on a managed worktree.
-///
-/// Runs inside the worktree so `git checkout -b <name>` puts the worktree on
-/// the new branch without also switching the main worktree's HEAD.
 pub async fn create_branch_here(worktree_path: &str, branch: &str) -> Result<()> {
+    validate_rev_arg(branch, "branch name")?;
     let cwd = PathBuf::from(worktree_path);
     exec::run(&cwd, ["checkout", "-b", branch]).await
 }
@@ -743,5 +825,40 @@ locked cognia:ws-42
             Some("feature/managed-branch"),
             "branch was created and checked out"
         );
+    }
+
+    #[tokio::test]
+    async fn remove_refuses_to_delete_unrelated_branch() {
+        if !git_on_path() {
+            return;
+        }
+        let tmp = tempfile::TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_repo_with_commit(&repo);
+        // Create an unrelated branch `keep-me`.
+        std::process::Command::new("git")
+            .args(["branch", "keep-me"])
+            .current_dir(&repo)
+            .status()
+            .unwrap();
+        let repo_str = repo.to_string_lossy().into_owned();
+        let wt = tmp.path().join("wt-feature");
+        let wt_str = wt.to_string_lossy().into_owned();
+        add(&repo_str, &wt_str, "feature/wt", None).await.unwrap();
+
+        let err = remove(&repo_str, &wt_str, true, Some("keep-me"))
+            .await
+            .expect_err("remove must refuse deleting a branch not checked out in that worktree");
+        assert!(matches!(err, GitError::InvalidArgument(_)));
+        // Neither worktree nor unrelated branch was touched.
+        assert!(wt.exists());
+        let branch_exists = std::process::Command::new("git")
+            .args(["rev-parse", "--verify", "refs/heads/keep-me"])
+            .current_dir(&repo)
+            .status()
+            .unwrap()
+            .success();
+        assert!(branch_exists);
     }
 }

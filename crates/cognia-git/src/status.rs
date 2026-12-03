@@ -7,12 +7,13 @@ use git2::{Repository, Status, StatusOptions};
 
 use super::error::Result;
 use super::read::{
-    ahead_behind, head_branch, open_repo, operation_in_progress, upstream_shorthand,
+    ahead_behind, head_branch, norm_repo_path, open_repo, operation_in_progress,
+    resolve_push_remote, upstream_oid, upstream_shorthand,
 };
 use super::types::{GitFileChange, GitFileStatus, GitOperation, GitStatus, GitStatusGroup};
 
 fn norm(path: &str) -> String {
-    path.replace('\\', "/")
+    norm_repo_path(path)
 }
 
 /// Compute the grouped status for the repository at `repo_path`.
@@ -117,6 +118,8 @@ fn status_for(repo: &Repository) -> Result<GitStatus> {
     Ok(GitStatus {
         branch: head_branch(repo),
         upstream: upstream_shorthand(repo),
+        upstream_oid: upstream_oid(repo),
+        publish_remote: resolve_push_remote(repo),
         ahead: ahead_behind(repo).0,
         behind: ahead_behind(repo).1,
         staged,
@@ -235,6 +238,27 @@ mod tests {
         assert!(s.changes.is_empty());
         assert!(s.merge.is_empty());
         assert!(!s.is_merging);
+        let _ = tmp;
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn posix_backslash_filename_stays_distinct_from_nested_path() {
+        let (tmp, repo) = init_committed();
+        fs::create_dir_all(tmp.path().join("dir")).unwrap();
+        fs::write(tmp.path().join("dir/file.txt"), "nested\n").unwrap();
+        fs::write(tmp.path().join(r"dir\file.txt"), "literal\n").unwrap();
+
+        let s = status_for(&repo).unwrap();
+        let paths: Vec<&str> = s.changes.iter().map(|c| c.path.as_str()).collect();
+        assert!(
+            paths.contains(&"dir/file.txt"),
+            "missing nested path: {paths:?}"
+        );
+        assert!(
+            paths.contains(&r"dir\file.txt"),
+            "literal backslash path was normalized away: {paths:?}"
+        );
         let _ = tmp;
     }
 }

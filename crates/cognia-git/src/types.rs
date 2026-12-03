@@ -54,6 +54,14 @@ pub struct GitStatus {
     pub branch: Option<String>,
     /// Upstream tracking ref (e.g. `origin/main`), if any.
     pub upstream: Option<String>,
+    /// Commit OID of the upstream tracking ref when status was read, used to
+    /// pin force-with-lease confirmations against concurrent fetches.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upstream_oid: Option<String>,
+    /// Default remote that publishing the current branch will target
+    /// (`branch.<name>.pushRemote` → `remote.pushDefault` → fallback).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub publish_remote: Option<String>,
     pub ahead: usize,
     pub behind: usize,
     pub staged: Vec<GitFileChange>,
@@ -150,6 +158,9 @@ pub struct GitBranch {
 #[serde(rename_all = "camelCase")]
 pub struct GitStashEntry {
     pub index: usize,
+    /// Immutable commit OID of the stash entry so apply/pop/drop never act on a
+    /// shifted stack slot.
+    pub oid: String,
     pub message: String,
     pub branch: Option<String>,
 }
@@ -179,6 +190,15 @@ pub struct GitWorktree {
     pub is_main: bool,
 }
 
+/// Presence and encoding of one side (base/ours/theirs) in a merge conflict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ConflictSideState {
+    Text,
+    Binary,
+    Absent,
+}
+
 /// A single conflicted path with its three sides extracted from the index
 /// stages. `base` is `None` for add/add conflicts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -188,6 +208,10 @@ pub struct GitConflict {
     pub ours: String,
     pub theirs: String,
     pub base: Option<String>,
+    pub ours_state: ConflictSideState,
+    pub theirs_state: ConflictSideState,
+    pub base_state: ConflictSideState,
+    pub is_binary: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -237,6 +261,9 @@ pub enum GitRefKind {
 #[serde(rename_all = "camelCase")]
 pub struct GitRef {
     pub name: String,
+    /// Full unambiguous ref name (e.g. `refs/heads/main`, `refs/tags/v1`,
+    /// `refs/remotes/origin/main`, or `HEAD`).
+    pub full_name: String,
     pub kind: GitRefKind,
     pub target_hash: String,
 }
@@ -294,12 +321,19 @@ pub struct GitRepoState {
     pub operation_in_progress: Option<GitOperation>,
 }
 
-/// Result of a sync (pull + push) — the post-sync divergence.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+/// Result of a sync (pull + push) — the post-sync divergence plus per-stage
+/// outcome so a push failure after a successful pull still reports both.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AheadBehind {
     pub ahead: usize,
     pub behind: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pulled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pushed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub push_error: Option<String>,
 }
 
 /// How a single conflicted file should be resolved when the renderer does

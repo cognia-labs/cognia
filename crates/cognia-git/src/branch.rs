@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::error::{GitError, Result};
 use super::exec;
-use super::read::open_repo;
+use super::read::{open_repo, validate_rev_arg};
 use super::types::{GitBranch, GitWorktree};
 
 /// List local + remote branches with upstream tracking and ahead/behind.
@@ -110,6 +110,7 @@ pub fn annotate_placements(branches: Vec<GitBranch>, worktrees: &[GitWorktree]) 
 
 /// `git switch <name>` (falls back to `checkout` on very old git).
 pub async fn checkout(repo_path: &str, name: &str) -> Result<()> {
+    validate_rev_arg(name, "branch name")?;
     let cwd = std::path::PathBuf::from(repo_path);
     if exec::run(&cwd, ["switch", name]).await.is_ok() {
         return Ok(());
@@ -119,6 +120,10 @@ pub async fn checkout(repo_path: &str, name: &str) -> Result<()> {
 
 /// Create a branch, optionally checking it out, optionally from a base ref.
 pub async fn create(repo_path: &str, name: &str, checkout: bool, from: Option<&str>) -> Result<()> {
+    validate_rev_arg(name, "branch name")?;
+    if let Some(base) = from {
+        validate_rev_arg(base, "base ref")?;
+    }
     let cwd = std::path::PathBuf::from(repo_path);
     let mut args: Vec<String> = Vec::new();
     if checkout {
@@ -135,15 +140,20 @@ pub async fn create(repo_path: &str, name: &str, checkout: bool, from: Option<&s
     exec::run(&cwd, args).await
 }
 
-/// `git branch -d/-D <name>`.
+/// `git branch -d/-D -- <name>`.
 pub async fn delete(repo_path: &str, name: &str, force: bool) -> Result<()> {
+    validate_rev_arg(name, "branch name")?;
     let cwd = std::path::PathBuf::from(repo_path);
     let flag = if force { "-D" } else { "-d" };
-    exec::run(&cwd, ["branch", flag, name]).await
+    exec::run(&cwd, ["branch", flag, "--", name]).await
 }
 
 /// `git branch -m [old] <new>` — renames the current branch when `old` is None.
 pub async fn rename(repo_path: &str, old: Option<&str>, new: &str) -> Result<()> {
+    if let Some(o) = old {
+        validate_rev_arg(o, "branch name")?;
+    }
+    validate_rev_arg(new, "new branch name")?;
     let cwd = std::path::PathBuf::from(repo_path);
     let mut args = vec!["branch".to_string(), "-m".to_string()];
     if let Some(o) = old {

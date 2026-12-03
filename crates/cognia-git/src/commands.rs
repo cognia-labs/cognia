@@ -64,9 +64,17 @@ pub async fn git_diff_file(
     repo_path: String,
     path: String,
     staged: bool,
+    orig_path: Option<String>,
+    include_full_content: Option<bool>,
 ) -> Result<GitDiff, GitError> {
     blocking("git_diff_file", move || {
-        diff::file_diff(&repo_path, &path, staged)
+        diff::file_diff_with_options(
+            &repo_path,
+            &path,
+            staged,
+            orig_path.as_deref(),
+            include_full_content.unwrap_or(false),
+        )
     })
     .await
 }
@@ -112,9 +120,10 @@ pub async fn git_diff_refs_file(
     base: String,
     target: String,
     path: String,
+    orig_path: Option<String>,
 ) -> Result<GitDiff, GitError> {
     blocking("git_diff_refs_file", move || {
-        diff::diff_refs_file(&repo_path, &base, &target, &path)
+        diff::diff_refs_file_with_options(&repo_path, &base, &target, &path, orig_path.as_deref())
     })
     .await
 }
@@ -132,9 +141,10 @@ pub async fn git_log(
     repo_path: String,
     max_count: usize,
     skip: usize,
+    start_ref: Option<String>,
 ) -> Result<Vec<GitCommit>, GitError> {
     blocking("git_log", move || {
-        history::log(&repo_path, max_count, skip, None)
+        history::log_from(&repo_path, max_count, skip, None, start_ref.as_deref())
     })
     .await
 }
@@ -370,13 +380,15 @@ pub async fn git_push(
     branch: Option<String>,
     set_upstream: bool,
     force_with_lease: bool,
+    expected_remote_oid: Option<String>,
 ) -> Result<(), GitError> {
-    remote::push(
+    remote::push_with_lease(
         &repo_path,
         remote.as_deref(),
         branch.as_deref(),
         set_upstream,
         force_with_lease,
+        expected_remote_oid.as_deref(),
     )
     .await
 }
@@ -539,8 +551,17 @@ pub async fn git_interactive_rebase(
     repo_path: String,
     base: String,
     entries: Vec<RebaseTodoEntry>,
+    expected_head: Option<String>,
+    expected_base: Option<String>,
 ) -> Result<(), GitError> {
-    interactive_rebase::run(&repo_path, &base, &entries).await
+    interactive_rebase::run_checked(
+        &repo_path,
+        &base,
+        &entries,
+        expected_head.as_deref(),
+        expected_base.as_deref(),
+    )
+    .await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
@@ -560,18 +581,30 @@ pub async fn git_stash_push(
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub async fn git_stash_pop(repo_path: String, index: usize) -> Result<(), GitError> {
-    stash::pop(&repo_path, index).await
+pub async fn git_stash_pop(
+    repo_path: String,
+    index: usize,
+    expected_oid: Option<String>,
+) -> Result<(), GitError> {
+    stash::pop_checked(&repo_path, index, expected_oid.as_deref()).await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub async fn git_stash_apply(repo_path: String, index: usize) -> Result<(), GitError> {
-    stash::apply(&repo_path, index).await
+pub async fn git_stash_apply(
+    repo_path: String,
+    index: usize,
+    expected_oid: Option<String>,
+) -> Result<(), GitError> {
+    stash::apply_checked(&repo_path, index, expected_oid.as_deref()).await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub async fn git_stash_drop(repo_path: String, index: usize) -> Result<(), GitError> {
-    stash::drop(&repo_path, index).await
+pub async fn git_stash_drop(
+    repo_path: String,
+    index: usize,
+    expected_oid: Option<String>,
+) -> Result<(), GitError> {
+    stash::drop_checked(&repo_path, index, expected_oid.as_deref()).await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]

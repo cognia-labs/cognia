@@ -9,8 +9,27 @@ use git2::Repository;
 
 use super::error::{GitError, Result};
 use super::exec;
-use super::read::{blob_text, open_repo, safe_workdir_path, validate_repo_relative_path};
-use super::types::{ConflictSide, GitConflict};
+use super::read::{
+    blob_text, norm_repo_path, open_repo, safe_workdir_path, validate_repo_relative_path,
+    validate_rev_arg,
+};
+use super::types::{ConflictSide, ConflictSideState, GitConflict};
+
+fn read_stage(
+    repo: &Repository,
+    entry: Option<&git2::IndexEntry>,
+) -> (Option<String>, ConflictSideState) {
+    let Some(entry) = entry else {
+        return (None, ConflictSideState::Absent);
+    };
+    let Ok(blob) = repo.find_blob(entry.id) else {
+        return (None, ConflictSideState::Binary);
+    };
+    match blob_text(blob.content()) {
+        Some(text) => (Some(text), ConflictSideState::Text),
+        None => (None, ConflictSideState::Binary),
+    }
+}
 
 /// List conflicted paths with their three sides extracted from the index.
 pub fn list_conflicts(repo_path: &str) -> Result<Vec<GitConflict>> {
@@ -32,32 +51,25 @@ fn list_for(repo: &Repository) -> Result<Vec<GitConflict>> {
             .as_ref()
             .or(entry.their.as_ref())
             .or(entry.ancestor.as_ref())
-            .map(|e| String::from_utf8_lossy(&e.path).replace('\\', "/"))
+            .map(|e| norm_repo_path(&String::from_utf8_lossy(&e.path)))
             .unwrap_or_default();
 
-        let ours = entry
-            .our
-            .as_ref()
-            .and_then(|e| repo.find_blob(e.id).ok())
-            .and_then(|b| blob_text(b.content()))
-            .unwrap_or_default();
-        let theirs = entry
-            .their
-            .as_ref()
-            .and_then(|e| repo.find_blob(e.id).ok())
-            .and_then(|b| blob_text(b.content()))
-            .unwrap_or_default();
-        let base = entry
-            .ancestor
-            .as_ref()
-            .and_then(|e| repo.find_blob(e.id).ok())
-            .and_then(|b| blob_text(b.content()));
+        let (ours_text, ours_state) = read_stage(repo, entry.our.as_ref());
+        let (theirs_text, theirs_state) = read_stage(repo, entry.their.as_ref());
+        let (base_text, base_state) = read_stage(repo, entry.ancestor.as_ref());
+        let is_binary = matches!(ours_state, ConflictSideState::Binary)
+            || matches!(theirs_state, ConflictSideState::Binary)
+            || matches!(base_state, ConflictSideState::Binary);
 
         out.push(GitConflict {
             path,
-            ours,
-            theirs,
-            base,
+            ours: ours_text.unwrap_or_default(),
+            theirs: theirs_text.unwrap_or_default(),
+            base: base_text,
+            ours_state,
+            theirs_state,
+            base_state,
+            is_binary,
         });
     }
     Ok(out)
@@ -70,7 +82,12 @@ fn cwd(repo_path: &str) -> std::path::PathBuf {
 /// Write the renderer's merged buffer to disk and stage it as resolved.
 pub async fn resolve_manual(repo_path: &str, path: &str, content: &str) -> Result<()> {
     let repo = open_repo(repo_path)?;
-    ensure_conflicted_path(&repo, path)?;
+    let info = find_conflicted_entry(&repo, path)?;
+    if info.is_binary {
+        return Err(GitError::InvalidArgument(
+            format!("cannot resolve binary conflict with text content: {path}").into(),
+        ));
+    }
     let workdir = repo
         .workdir()
         .ok_or_else(|| GitError::NotARepo(repo_path.to_string().into()))?
@@ -93,51 +110,77 @@ pub async fn resolve_manual(repo_path: &str, path: &str, content: &str) -> Resul
     tokio::fs::write(&full, content)
         .await
         .map_err(|e| GitError::CommandFailed(format!("write resolved {path}: {e}").into()))?;
-    exec::run(&workdir, ["add", "--", path]).await
+    exec::run(&workdir, ["--literal-pathspecs", "add", "--", path]).await
 }
 
-/// Check out one side of a conflict and stage it as resolved.
+/// Check out one side of a conflict (or remove the file when that side deleted
+/// it) and stage it as resolved.
 pub async fn resolve_side(repo_path: &str, path: &str, side: ConflictSide) -> Result<()> {
     let repo = open_repo(repo_path)?;
-    ensure_conflicted_path(&repo, path)?;
-    let flag = match side {
-        ConflictSide::Ours => "--ours",
-        ConflictSide::Theirs => "--theirs",
-    };
+    let info = find_conflicted_entry(&repo, path)?;
     let c = repo
         .workdir()
         .ok_or_else(|| GitError::NotARepo(repo_path.to_string().into()))?
         .to_path_buf();
-    exec::run(&c, ["checkout", flag, "--", path]).await?;
-    exec::run(&c, ["add", "--", path]).await
+
+    let chosen_state = match side {
+        ConflictSide::Ours => info.ours_state,
+        ConflictSide::Theirs => info.theirs_state,
+    };
+    if chosen_state == ConflictSideState::Absent {
+        // Modify/delete conflict where the user chose the deleted side:
+        // remove the unmerged entry from both index and working tree.
+        return exec::run(&c, ["--literal-pathspecs", "rm", "-f", "--", path]).await;
+    }
+
+    let flag = match side {
+        ConflictSide::Ours => "--ours",
+        ConflictSide::Theirs => "--theirs",
+    };
+    exec::run(&c, ["--literal-pathspecs", "checkout", flag, "--", path]).await?;
+    exec::run(&c, ["--literal-pathspecs", "add", "--", path]).await
 }
 
-fn ensure_conflicted_path(repo: &Repository, path: &str) -> Result<()> {
+struct ConflictEntryMeta {
+    ours_state: ConflictSideState,
+    theirs_state: ConflictSideState,
+    is_binary: bool,
+}
+
+fn find_conflicted_entry(repo: &Repository, path: &str) -> Result<ConflictEntryMeta> {
     validate_repo_relative_path(path)?;
-    let expected = path.replace('\\', "/");
+    let expected = norm_repo_path(path);
     let index = repo.index()?;
-    let mut conflicts = index.conflicts()?;
-    let found = conflicts.any(|entry| {
-        entry.ok().is_some_and(|entry| {
-            [entry.our, entry.their, entry.ancestor]
-                .into_iter()
-                .flatten()
-                .any(|entry| String::from_utf8_lossy(&entry.path).replace('\\', "/") == expected)
-        })
-    });
-    if found {
-        Ok(())
-    } else {
-        Err(GitError::InvalidArgument(
-            format!("path is not an unresolved conflict: {path}").into(),
-        ))
+    for entry in index.conflicts()? {
+        let entry = entry?;
+        let matches = [&entry.our, &entry.their, &entry.ancestor]
+            .into_iter()
+            .flatten()
+            .any(|e| norm_repo_path(&String::from_utf8_lossy(&e.path)) == expected);
+        if matches {
+            let (_, ours_state) = read_stage(repo, entry.our.as_ref());
+            let (_, theirs_state) = read_stage(repo, entry.their.as_ref());
+            let (_, base_state) = read_stage(repo, entry.ancestor.as_ref());
+            let is_binary = matches!(ours_state, ConflictSideState::Binary)
+                || matches!(theirs_state, ConflictSideState::Binary)
+                || matches!(base_state, ConflictSideState::Binary);
+            return Ok(ConflictEntryMeta {
+                ours_state,
+                theirs_state,
+                is_binary,
+            });
+        }
     }
+    Err(GitError::InvalidArgument(
+        format!("path is not an unresolved conflict: {path}").into(),
+    ))
 }
 
 /// `git merge <branch>` — integrate a branch into the current one. A conflict
 /// fails the command and leaves the repo in merge state; the renderer then
 /// drives the existing conflict resolver and sequencer continue/abort.
 pub async fn merge(repo_path: &str, branch: &str) -> Result<()> {
+    validate_rev_arg(branch, "merge branch")?;
     exec::run(&cwd(repo_path), ["merge", branch]).await
 }
 
@@ -361,5 +404,103 @@ mod tests {
 
         assert!(matches!(error, GitError::InvalidArgument(_)));
         assert_eq!(std::fs::read_to_string(secret).unwrap(), "keep\n");
+    }
+
+    #[tokio::test]
+    async fn modify_delete_conflict_can_accept_deleted_side() {
+        if !git_on_path() {
+            return;
+        }
+        let tmp = TempDir::new().unwrap();
+        let p = tmp.path();
+        git(p, &["init", "-q", "-b", "main"]);
+        git(p, &["config", "user.email", "t@e.com"]);
+        git(p, &["config", "user.name", "T"]);
+        git(p, &["config", "core.autocrlf", "false"]);
+        std::fs::write(p.join("a.txt"), "base\n").unwrap();
+        git(p, &["add", "."]);
+        git(p, &["commit", "-q", "-m", "base"]);
+
+        git(p, &["checkout", "-q", "-b", "feature"]);
+        git(p, &["rm", "-q", "a.txt"]);
+        git(p, &["commit", "-q", "-m", "delete a"]);
+
+        git(p, &["checkout", "-q", "main"]);
+        std::fs::write(p.join("a.txt"), "modified on main\n").unwrap();
+        git(p, &["commit", "-aqm", "modify a"]);
+
+        let _ = Command::new("git")
+            .args(["merge", "feature"])
+            .current_dir(p)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+
+        let rp = p.to_string_lossy().into_owned();
+        let conflicts = list_conflicts(&rp).unwrap();
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(conflicts[0].ours_state, ConflictSideState::Text);
+        assert_eq!(conflicts[0].theirs_state, ConflictSideState::Absent);
+        assert!(!conflicts[0].is_binary);
+
+        resolve_side(&rp, "a.txt", ConflictSide::Theirs)
+            .await
+            .unwrap();
+        assert!(list_conflicts(&rp).unwrap().is_empty());
+        assert!(!p.join("a.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn binary_conflict_rejects_manual_text_and_resolves_by_side() {
+        if !git_on_path() {
+            return;
+        }
+        let tmp = TempDir::new().unwrap();
+        let p = tmp.path();
+        git(p, &["init", "-q", "-b", "main"]);
+        git(p, &["config", "user.email", "t@e.com"]);
+        git(p, &["config", "user.name", "T"]);
+        std::fs::write(p.join("bin.dat"), [0u8, 1, 2, 3]).unwrap();
+        git(p, &["add", "."]);
+        git(p, &["commit", "-q", "-m", "base"]);
+
+        git(p, &["checkout", "-q", "-b", "feature"]);
+        let theirs_bytes = [0u8, 9, 8, 7];
+        std::fs::write(p.join("bin.dat"), theirs_bytes).unwrap();
+        git(p, &["commit", "-aqm", "theirs bin"]);
+
+        git(p, &["checkout", "-q", "main"]);
+        let ours_bytes = [0u8, 4, 5, 6];
+        std::fs::write(p.join("bin.dat"), ours_bytes).unwrap();
+        git(p, &["commit", "-aqm", "ours bin"]);
+
+        let _ = Command::new("git")
+            .args(["merge", "feature"])
+            .current_dir(p)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+
+        let rp = p.to_string_lossy().into_owned();
+        let conflicts = list_conflicts(&rp).unwrap();
+        assert_eq!(conflicts.len(), 1);
+        assert!(conflicts[0].is_binary);
+        assert_eq!(conflicts[0].ours_state, ConflictSideState::Binary);
+        assert_eq!(conflicts[0].theirs_state, ConflictSideState::Binary);
+
+        // Manual text write (e.g. "accept both" producing "\n") must be rejected.
+        let err = resolve_manual(&rp, "bin.dat", "\n")
+            .await
+            .expect_err("binary conflict must reject manual text resolution");
+        assert!(matches!(err, GitError::InvalidArgument(_)));
+
+        // Choosing theirs preserves the exact binary bytes.
+        resolve_side(&rp, "bin.dat", ConflictSide::Theirs)
+            .await
+            .unwrap();
+        assert!(list_conflicts(&rp).unwrap().is_empty());
+        assert_eq!(std::fs::read(p.join("bin.dat")).unwrap(), theirs_bytes);
     }
 }

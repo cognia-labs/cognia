@@ -10,10 +10,13 @@
 
 use std::collections::HashMap;
 #[cfg(any(test, feature = "tauri-host"))]
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use notify::RecommendedWatcher;
 use parking_lot::Mutex;
+
+#[cfg(any(test, feature = "tauri-host"))]
+use crate::read::repository_boundaries;
 
 pub const STATUS_CHANGED_EVENT: &str = "git://status-changed";
 
@@ -30,18 +33,66 @@ impl GitWatcherState {
     }
 }
 
+/// Directories the watcher must monitor for a repository: the worktree root,
+/// plus any external linked-worktree `git_dir` and shared `common_dir` that
+/// live outside `workdir`.
+#[cfg(any(test, feature = "tauri-host"))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WatchTargets {
+    repo_root: PathBuf,
+    external_git_dir: Option<PathBuf>,
+    external_common_dir: Option<PathBuf>,
+}
+
+#[cfg(any(test, feature = "tauri-host"))]
+fn resolve_watch_targets(repo_path: &str) -> WatchTargets {
+    let fallback_root =
+        std::fs::canonicalize(repo_path).unwrap_or_else(|_| PathBuf::from(repo_path));
+    match repository_boundaries(repo_path) {
+        Ok(bounds) => {
+            let external_git_dir = if !bounds.git_dir.starts_with(&bounds.workdir) {
+                Some(bounds.git_dir.clone())
+            } else {
+                None
+            };
+            let external_common_dir = if !bounds.common_dir.starts_with(&bounds.workdir)
+                && external_git_dir.as_ref() != Some(&bounds.common_dir)
+            {
+                Some(bounds.common_dir)
+            } else {
+                None
+            };
+            WatchTargets {
+                repo_root: bounds.workdir,
+                external_git_dir,
+                external_common_dir,
+            }
+        }
+        Err(_) => WatchTargets {
+            repo_root: fallback_root,
+            external_git_dir: None,
+            external_common_dir: None,
+        },
+    }
+}
+
 /// `.git/` internals that *do* affect panel state and must not be filtered out.
 #[cfg(any(test, feature = "tauri-host"))]
 fn is_relevant_git_internal(rest: &str) -> bool {
     let rest = rest.replace('\\', "/");
     rest == "index"
         || rest == "HEAD"
+        || rest == "FETCH_HEAD"
         || rest == "MERGE_HEAD"
         || rest == "ORIG_HEAD"
         || rest == "CHERRY_PICK_HEAD"
         || rest == "REVERT_HEAD"
+        || rest == "REBASE_HEAD"
+        || rest == "packed-refs"
         || rest.starts_with("refs/")
         || rest.starts_with("logs/")
+        || rest.starts_with("rebase-merge/")
+        || rest.starts_with("rebase-apply/")
         // Worktree bookkeeping. `worktree add --detach` is the managed path
         // (ADR-0111) and cuts no branch, so it writes nothing under `refs/`;
         // `lock`, `unlock` and `prune` never do either. Without this clause
@@ -53,12 +104,28 @@ fn is_relevant_git_internal(rest: &str) -> bool {
 
 /// Decide whether a changed path should trigger a refresh.
 #[cfg(any(test, feature = "tauri-host"))]
-fn path_is_relevant(
-    repo_root: &Path,
+fn path_is_relevant_for_targets(
+    targets: &WatchTargets,
     gi: Option<&ignore::gitignore::Gitignore>,
     path: &Path,
 ) -> bool {
-    let rel = match path.strip_prefix(repo_root) {
+    for git_root in [
+        targets.external_git_dir.as_deref(),
+        targets.external_common_dir.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Ok(rest) = path.strip_prefix(git_root) {
+            let rest_str = rest.to_string_lossy();
+            if rest_str.is_empty() {
+                return false;
+            }
+            return is_relevant_git_internal(&rest_str);
+        }
+    }
+
+    let rel = match path.strip_prefix(&targets.repo_root) {
         Ok(r) => r,
         Err(_) => return true, // outside our prefix — be safe, refresh.
     };
@@ -77,6 +144,20 @@ fn path_is_relevant(
         }
     }
     true
+}
+
+#[cfg(test)]
+fn path_is_relevant(
+    repo_root: &Path,
+    gi: Option<&ignore::gitignore::Gitignore>,
+    path: &Path,
+) -> bool {
+    let targets = WatchTargets {
+        repo_root: repo_root.to_path_buf(),
+        external_git_dir: None,
+        external_common_dir: None,
+    };
+    path_is_relevant_for_targets(&targets, gi, path)
 }
 
 /// Canonicalize a repo path into a stable map key so `path`, `path/`, and
@@ -112,7 +193,10 @@ mod host {
     use serde::Serialize;
     use tauri::{AppHandle, Emitter};
 
-    use super::{path_is_relevant, watcher_key, GitWatcherState, STATUS_CHANGED_EVENT};
+    use super::{
+        path_is_relevant_for_targets, resolve_watch_targets, watcher_key, GitWatcherState,
+        STATUS_CHANGED_EVENT,
+    };
     use crate::error::{GitError, Result};
 
     /// Trailing debounce window — coalesces bursts into a single refresh.
@@ -128,10 +212,12 @@ mod host {
     /// `git://status-changed` events on `app`.
     ///
     pub fn start(state: &GitWatcherState, app: &AppHandle, repo_path: &str) -> Result<()> {
-        let repo_root = PathBuf::from(repo_path);
-        if !repo_root.exists() {
+        let raw_root = PathBuf::from(repo_path);
+        if !raw_root.exists() {
             return Err(GitError::NotARepo(repo_path.to_string().into()));
         }
+        let targets = resolve_watch_targets(repo_path);
+        let repo_root = targets.repo_root.clone();
 
         // Build a gitignore matcher once from the repo-root .gitignore.
         let gi = {
@@ -141,13 +227,13 @@ mod host {
         };
 
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<()>();
-        let root_for_filter = repo_root.clone();
+        let targets_for_filter = targets.clone();
         let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
             if let Ok(event) = res {
                 let relevant = event
                     .paths
                     .iter()
-                    .any(|p| path_is_relevant(&root_for_filter, gi.as_ref(), p));
+                    .any(|p| path_is_relevant_for_targets(&targets_for_filter, gi.as_ref(), p));
                 if relevant {
                     let _ = tx.send(());
                 }
@@ -162,11 +248,26 @@ mod host {
         // very large gitignored tree can inflate toward `max_user_watches`.
         // notify 6.x has no native exclude, so selective subtree watching is
         // deferred; spurious events are still dropped downstream by
-        // `path_is_relevant` (gitignore-aware), so correctness — not Linux
-        // registration cost — is unaffected.
+        // `path_is_relevant_for_targets` (gitignore-aware), so correctness — not
+        // Linux registration cost — is unaffected.
         watcher
             .watch(&repo_root, RecursiveMode::Recursive)
             .map_err(|e| GitError::CommandFailed(format!("watch start: {e}").into()))?;
+
+        // For linked worktrees, HEAD/index live in an external git_dir and
+        // shared refs/packed-refs live in common_dir — watch both so branch,
+        // fetch, and index updates outside the worktree still trigger refreshes.
+        for extra in [
+            targets.external_git_dir.as_deref(),
+            targets.external_common_dir.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if extra.exists() {
+                let _ = watcher.watch(extra, RecursiveMode::Recursive);
+            }
+        }
 
         // Debounce emitter: after the first event, wait for DEBOUNCE_MS of quiet
         // before emitting a single refresh signal.
@@ -336,5 +437,72 @@ mod tests {
         // Stopping with a different string form still finds and drops it.
         stop(&state, &format!("{base}/"));
         assert!(state.watchers.lock().is_empty());
+    }
+
+    #[test]
+    fn linked_worktree_targets_include_external_git_and_common_dirs() {
+        let targets = WatchTargets {
+            repo_root: PathBuf::from("/worktrees/wt-1"),
+            external_git_dir: Some(PathBuf::from("/main/.git/worktrees/wt-1")),
+            external_common_dir: Some(PathBuf::from("/main/.git")),
+        };
+        assert!(path_is_relevant_for_targets(
+            &targets,
+            None,
+            Path::new("/main/.git/worktrees/wt-1/index")
+        ));
+        assert!(path_is_relevant_for_targets(
+            &targets,
+            None,
+            Path::new("/main/.git/refs/heads/main")
+        ));
+        assert!(path_is_relevant_for_targets(
+            &targets,
+            None,
+            Path::new("/main/.git/packed-refs")
+        ));
+        assert!(!path_is_relevant_for_targets(
+            &targets,
+            None,
+            Path::new("/main/.git/objects/ab/cdef")
+        ));
+        assert!(!path_is_relevant_for_targets(
+            &targets,
+            None,
+            Path::new("/main/.git/worktrees/wt-1/COMMIT_EDITMSG")
+        ));
+
+        // Verify resolve_watch_targets discovers external git_dir & common_dir on disk.
+        let main_tmp = tempfile::TempDir::new().unwrap();
+        let wt_tmp = tempfile::TempDir::new().unwrap();
+        git2::Repository::init(main_tmp.path()).unwrap();
+        let wt_dir = wt_tmp.path().join("wt");
+        let wt_gitdir = wt_tmp.path().join("wt-gitdir");
+        std::fs::create_dir_all(&wt_dir).unwrap();
+        std::fs::create_dir_all(&wt_gitdir).unwrap();
+        let main_git = main_tmp.path().join(".git").canonicalize().unwrap();
+        std::fs::write(
+            wt_dir.join(".git"),
+            format!("gitdir: {}\n", wt_gitdir.to_string_lossy()),
+        )
+        .unwrap();
+        std::fs::write(wt_gitdir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(
+            wt_gitdir.join("commondir"),
+            format!("{}\n", main_git.to_string_lossy()),
+        )
+        .unwrap();
+        std::fs::write(
+            wt_gitdir.join("gitdir"),
+            format!("{}\n", wt_dir.join(".git").to_string_lossy()),
+        )
+        .unwrap();
+
+        let resolved = resolve_watch_targets(&wt_dir.to_string_lossy());
+        assert_eq!(
+            resolved.external_git_dir,
+            Some(wt_gitdir.canonicalize().unwrap())
+        );
+        assert_eq!(resolved.external_common_dir, Some(main_git));
     }
 }

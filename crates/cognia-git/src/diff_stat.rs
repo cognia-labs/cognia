@@ -5,11 +5,11 @@ use std::collections::BTreeMap;
 use git2::{DiffFindOptions, DiffOptions, ErrorCode, Patch, Repository};
 
 use super::error::Result;
-use super::read::open_repo;
+use super::read::{norm_repo_path, open_repo};
 use super::types::GitFileDiffStat;
 
 fn norm(path: &str) -> String {
-    path.replace('\\', "/")
+    norm_repo_path(path)
 }
 
 /// Compute the real combined HEAD → index + workdir diff once, including

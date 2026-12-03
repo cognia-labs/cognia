@@ -8,11 +8,12 @@
 //! file headers, hunk headers, and `\ No newline at end of file` markers survive
 //! verbatim, yielding a patch git will accept.
 
-use git2::{Commit, Diff, DiffFormat, DiffHunk, DiffOptions, Repository, Tree};
+use git2::{Commit, Diff, DiffFindOptions, DiffFormat, DiffHunk, DiffOptions, Repository, Tree};
 
 use super::error::{GitError, Result};
 use super::read::{
-    head_blob_text, index_blob_text, open_repo, validate_repo_relative_path, workdir_text,
+    head_blob_text, index_blob_text, norm_repo_path, open_repo, validate_repo_relative_path,
+    workdir_text,
 };
 use super::types::{GitDiff, GitDiffLine, GitFileChange, GitFileStatus, GitHunk, GitStatusGroup};
 
@@ -26,13 +27,15 @@ const CONTEXT_LINES: u32 = 3;
 pub const FULL_CONTENT_CAP: usize = 4 * 1024 * 1024;
 
 /// The one place a [`GitDiff`] is assembled: binary files carry nothing, and
-/// text past [`FULL_CONTENT_CAP`] keeps its hunks but drops the full texts.
+/// text past [`FULL_CONTENT_CAP`] keeps its hunks but drops the full texts
+/// unless `include_full_content` is explicitly requested.
 fn assemble(
     path: &str,
     old_content: String,
     new_content: String,
     hunks: Vec<GitHunk>,
     is_binary: bool,
+    include_full_content: bool,
 ) -> GitDiff {
     if is_binary {
         return GitDiff {
@@ -44,11 +47,20 @@ fn assemble(
             content_omitted: false,
         };
     }
-    let content_omitted = old_content.len() + new_content.len() > FULL_CONTENT_CAP;
+    let content_omitted =
+        !include_full_content && (old_content.len() + new_content.len() > FULL_CONTENT_CAP);
     GitDiff {
         path: norm(path),
-        old_content: if content_omitted { String::new() } else { old_content },
-        new_content: if content_omitted { String::new() } else { new_content },
+        old_content: if content_omitted {
+            String::new()
+        } else {
+            old_content
+        },
+        new_content: if content_omitted {
+            String::new()
+        } else {
+            new_content
+        },
         hunks,
         is_binary,
         content_omitted,
@@ -56,7 +68,7 @@ fn assemble(
 }
 
 fn norm(path: &str) -> String {
-    path.replace('\\', "/")
+    norm_repo_path(path)
 }
 
 fn kind_of(origin: char) -> &'static str {
@@ -153,50 +165,92 @@ fn extract_hunks(diff: &Diff<'_>) -> Result<(String, Vec<GitHunk>, bool)> {
     Ok((header_block, hunks, is_binary))
 }
 
-/// Options for a one-path diff. The path is matched LITERALLY: libgit2 would
-/// otherwise treat it as a pathspec glob, so `*` or `.en?` would concatenate
-/// the hunks of every matching file — including credentials a caller filtered
-/// by name (ADR-0203). Every caller here means one concrete file.
-fn base_opts(path: &str) -> DiffOptions {
+/// Options for a one-path (or rename pair) diff. Paths are matched LITERALLY:
+/// libgit2 would otherwise treat them as pathspec globs, so `*` or `.en?` would
+/// concatenate the hunks of every matching file — including credentials a
+/// caller filtered by name (ADR-0203). Every caller here means concrete file(s).
+fn base_opts(path: &str, orig_path: Option<&str>) -> DiffOptions {
     let mut opts = DiffOptions::new();
     opts.context_lines(CONTEXT_LINES)
         .pathspec(path)
         .disable_pathspec_match(true);
+    if let Some(orig) = orig_path.filter(|o| *o != path) {
+        opts.pathspec(orig);
+    }
     opts
 }
 
 /// File diff for the panel. `staged = true` → HEAD↔index; `false` → index↔workdir.
 pub fn file_diff(repo_path: &str, path: &str, staged: bool) -> Result<GitDiff> {
-    let repo = open_repo(repo_path)?;
-    file_diff_for(&repo, path, staged)
+    file_diff_with_options(repo_path, path, staged, None, false)
 }
 
-fn file_diff_for(repo: &Repository, path: &str, staged: bool) -> Result<GitDiff> {
+/// File diff with optional rename origin path (`orig_path`) and explicit
+/// full-content override (for loading oversized files from the same Git
+/// snapshot without client-side hunk reconstruction).
+pub fn file_diff_with_options(
+    repo_path: &str,
+    path: &str,
+    staged: bool,
+    orig_path: Option<&str>,
+    include_full_content: bool,
+) -> Result<GitDiff> {
+    let repo = open_repo(repo_path)?;
+    file_diff_for(&repo, path, staged, orig_path, include_full_content)
+}
+
+fn file_diff_for(
+    repo: &Repository,
+    path: &str,
+    staged: bool,
+    orig_path: Option<&str>,
+    include_full_content: bool,
+) -> Result<GitDiff> {
     validate_repo_relative_path(path)?;
-    let (old_content, new_content, diff) = if staged {
+    let orig = match orig_path.filter(|o| !o.is_empty() && *o != path) {
+        Some(o) => {
+            validate_repo_relative_path(o)?;
+            Some(o)
+        }
+        None => None,
+    };
+    let old_lookup = orig.unwrap_or(path);
+    let (old_content, new_content, mut diff) = if staged {
         let head_tree = repo.head().ok().and_then(|h| h.peel_to_tree().ok());
-        let mut opts = base_opts(path);
+        let mut opts = base_opts(path, orig);
         let diff = repo.diff_tree_to_index(head_tree.as_ref(), None, Some(&mut opts))?;
         (
-            head_blob_text(repo, path).unwrap_or_default(),
+            head_blob_text(repo, old_lookup).unwrap_or_default(),
             index_blob_text(repo, path).unwrap_or_default(),
             diff,
         )
     } else {
-        let mut opts = base_opts(path);
+        let mut opts = base_opts(path, orig);
         opts.include_untracked(true)
             .recurse_untracked_dirs(true)
             .show_untracked_content(true);
         let diff = repo.diff_index_to_workdir(None, Some(&mut opts))?;
         (
-            index_blob_text(repo, path).unwrap_or_default(),
+            index_blob_text(repo, old_lookup).unwrap_or_default(),
             workdir_text(repo, path)?.unwrap_or_default(),
             diff,
         )
     };
+    if orig.is_some() {
+        let mut find_opts = DiffFindOptions::new();
+        find_opts.renames(true);
+        diff.find_similar(Some(&mut find_opts))?;
+    }
 
     let (_, hunks, is_binary) = extract_hunks(&diff)?;
-    Ok(assemble(path, old_content, new_content, hunks, is_binary))
+    Ok(assemble(
+        path,
+        old_content,
+        new_content,
+        hunks,
+        is_binary,
+        include_full_content,
+    ))
 }
 
 /// Diff of `path` in `sha` against its first parent (for the Timeline view).
@@ -211,7 +265,7 @@ pub fn commit_file_diff(repo_path: &str, sha: &str, path: &str) -> Result<GitDif
         Some(commit.parent(0)?.tree()?)
     };
 
-    let mut opts = base_opts(path);
+    let mut opts = base_opts(path, None);
     let diff = repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&new_tree), Some(&mut opts))?;
     let (_, hunks, is_binary) = extract_hunks(&diff)?;
 
@@ -221,7 +275,14 @@ pub fn commit_file_diff(repo_path: &str, sha: &str, path: &str) -> Result<GitDif
         .unwrap_or_default();
     let new_content = tree_blob_text(&repo, &new_tree, path).unwrap_or_default();
 
-    Ok(assemble(path, old_content, new_content, hunks, is_binary))
+    Ok(assemble(
+        path,
+        old_content,
+        new_content,
+        hunks,
+        is_binary,
+        false,
+    ))
 }
 
 /// List the files changed by `sha` (vs first parent) for the commit-detail view.
@@ -234,7 +295,10 @@ pub fn commit_files(repo_path: &str, sha: &str) -> Result<Vec<GitFileChange>> {
     } else {
         Some(commit.parent(0)?.tree()?)
     };
-    let diff = repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&new_tree), None)?;
+    let mut diff = repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&new_tree), None)?;
+    let mut find_opts = DiffFindOptions::new();
+    find_opts.renames(true);
+    diff.find_similar(Some(&mut find_opts))?;
     Ok(deltas_to_changes(&diff))
 }
 
@@ -292,23 +356,57 @@ fn merge_base_trees<'r>(
 pub fn diff_refs_files(repo_path: &str, base: &str, target: &str) -> Result<Vec<GitFileChange>> {
     let repo = open_repo(repo_path)?;
     let (old_tree, new_tree) = merge_base_trees(&repo, base, target)?;
-    let diff = repo.diff_tree_to_tree(Some(&old_tree), Some(&new_tree), None)?;
+    let mut diff = repo.diff_tree_to_tree(Some(&old_tree), Some(&new_tree), None)?;
+    let mut find_opts = DiffFindOptions::new();
+    find_opts.renames(true);
+    diff.find_similar(Some(&mut find_opts))?;
     Ok(deltas_to_changes(&diff))
 }
 
 /// Diff of one `path` between `base...target` (merge-base vs target).
 pub fn diff_refs_file(repo_path: &str, base: &str, target: &str, path: &str) -> Result<GitDiff> {
+    diff_refs_file_with_options(repo_path, base, target, path, None)
+}
+
+/// Diff of one `path` (with optional `orig_path` for renames) between `base...target`.
+pub fn diff_refs_file_with_options(
+    repo_path: &str,
+    base: &str,
+    target: &str,
+    path: &str,
+    orig_path: Option<&str>,
+) -> Result<GitDiff> {
     validate_repo_relative_path(path)?;
+    let orig = match orig_path.filter(|o| !o.is_empty() && *o != path) {
+        Some(o) => {
+            validate_repo_relative_path(o)?;
+            Some(o)
+        }
+        None => None,
+    };
     let repo = open_repo(repo_path)?;
     let (old_tree, new_tree) = merge_base_trees(&repo, base, target)?;
-    let mut opts = base_opts(path);
-    let diff = repo.diff_tree_to_tree(Some(&old_tree), Some(&new_tree), Some(&mut opts))?;
+    let mut opts = base_opts(path, orig);
+    let mut diff = repo.diff_tree_to_tree(Some(&old_tree), Some(&new_tree), Some(&mut opts))?;
+    if orig.is_some() {
+        let mut find_opts = DiffFindOptions::new();
+        find_opts.renames(true);
+        diff.find_similar(Some(&mut find_opts))?;
+    }
     let (_, hunks, is_binary) = extract_hunks(&diff)?;
 
-    let old_content = tree_blob_text(&repo, &old_tree, path).unwrap_or_default();
+    let old_lookup = orig.unwrap_or(path);
+    let old_content = tree_blob_text(&repo, &old_tree, old_lookup).unwrap_or_default();
     let new_content = tree_blob_text(&repo, &new_tree, path).unwrap_or_default();
 
-    Ok(assemble(path, old_content, new_content, hunks, is_binary))
+    Ok(assemble(
+        path,
+        old_content,
+        new_content,
+        hunks,
+        is_binary,
+        false,
+    ))
 }
 
 fn tree_blob_text(repo: &Repository, tree: &Tree<'_>, path: &str) -> Option<String> {
@@ -374,7 +472,7 @@ mod tests {
     fn working_diff_has_hunk_with_self_contained_patch() {
         let (tmp, repo) = init_committed();
         fs::write(tmp.path().join("a.txt"), "line1\nCHANGED\nline3\n").unwrap();
-        let d = file_diff_for(&repo, "a.txt", false).unwrap();
+        let d = file_diff_for(&repo, "a.txt", false, None, false).unwrap();
         assert!(!d.is_binary);
         assert_eq!(d.hunks.len(), 1);
         let hunk = &d.hunks[0];
@@ -396,7 +494,7 @@ mod tests {
         fs::write(tmp.path().join(".env"), "TOKEN=new\n").unwrap();
         fs::write(tmp.path().join("a.txt"), "line1\nCHANGED\nline3\n").unwrap();
         for glob in ["*", ".en?", "[.]env"] {
-            match file_diff_for(&repo, glob, false) {
+            match file_diff_for(&repo, glob, false, None, false) {
                 Ok(d) => assert!(
                     d.hunks.iter().all(|h| !h.patch.contains("TOKEN")),
                     "{glob} leaked another file's hunks"
@@ -414,7 +512,7 @@ mod tests {
         let mut index = repo.index().unwrap();
         index.add_path(Path::new("a.txt")).unwrap();
         index.write().unwrap();
-        let d = file_diff_for(&repo, "a.txt", true).unwrap();
+        let d = file_diff_for(&repo, "a.txt", true, None, false).unwrap();
         assert_eq!(d.hunks.len(), 1);
         assert_eq!(d.old_content, "line1\nline2\nline3\n");
         assert_eq!(d.new_content, "line1\nstaged\nline3\n");
@@ -422,10 +520,29 @@ mod tests {
     }
 
     #[test]
+    fn staged_rename_diff_preserves_old_content_and_rename_hunks() {
+        let (tmp, repo) = init_committed();
+        fs::rename(tmp.path().join("a.txt"), tmp.path().join("b.txt")).unwrap();
+        fs::write(tmp.path().join("b.txt"), "line1\nrenamed\nline3\n").unwrap();
+        let mut index = repo.index().unwrap();
+        index.remove_path(Path::new("a.txt")).unwrap();
+        index.add_path(Path::new("b.txt")).unwrap();
+        index.write().unwrap();
+
+        let d = file_diff_for(&repo, "b.txt", true, Some("a.txt"), false).unwrap();
+        assert_eq!(d.old_content, "line1\nline2\nline3\n");
+        assert_eq!(d.new_content, "line1\nrenamed\nline3\n");
+        assert_eq!(d.hunks.len(), 1);
+        assert!(d.hunks[0].patch.contains("-line2"));
+        assert!(d.hunks[0].patch.contains("+renamed"));
+        let _ = tmp;
+    }
+
+    #[test]
     fn untracked_file_shows_all_additions() {
         let (tmp, repo) = init_committed();
         fs::write(tmp.path().join("new.txt"), "fresh\ncontent\n").unwrap();
-        let d = file_diff_for(&repo, "new.txt", false).unwrap();
+        let d = file_diff_for(&repo, "new.txt", false, None, false).unwrap();
         assert!(!d.is_binary);
         assert!(d.hunks[0].patch.contains("+fresh"));
         assert_eq!(d.new_content, "fresh\ncontent\n");
@@ -433,21 +550,28 @@ mod tests {
     }
 
     #[test]
-    fn oversized_diff_ships_hunks_without_full_texts() {
+    fn oversized_diff_ships_hunks_without_full_texts_until_explicitly_requested() {
         let (tmp, repo) = init_committed();
         // One changed line inside a file whose two sides exceed the cap.
         let filler: String = "x".repeat(120);
         let body: String = (0..20_000).map(|i| format!("{i} {filler}\n")).collect();
         fs::write(tmp.path().join("big.txt"), &body).unwrap();
         commit_all(&repo, "big");
-        fs::write(tmp.path().join("big.txt"), body.replacen("10 x", "10 CHANGED x", 1)).unwrap();
+        let modified = body.replacen("10 x", "10 CHANGED x", 1);
+        fs::write(tmp.path().join("big.txt"), &modified).unwrap();
         assert!(body.len() * 2 > FULL_CONTENT_CAP);
 
-        let d = file_diff_for(&repo, "big.txt", false).unwrap();
+        let d = file_diff_for(&repo, "big.txt", false, None, false).unwrap();
         assert!(d.content_omitted);
         assert!(d.old_content.is_empty() && d.new_content.is_empty());
         assert_eq!(d.hunks.len(), 1);
         assert!(d.hunks[0].patch.contains("+10 CHANGED"));
+
+        // Explicit full-content load returns both sides from the same snapshot.
+        let full = file_diff_for(&repo, "big.txt", false, None, true).unwrap();
+        assert!(!full.content_omitted);
+        assert_eq!(full.old_content, body);
+        assert_eq!(full.new_content, modified);
         let _ = tmp;
     }
 
@@ -455,7 +579,7 @@ mod tests {
     fn small_diff_keeps_full_texts() {
         let (tmp, repo) = init_committed();
         fs::write(tmp.path().join("a.txt"), "line1\nCHANGED\nline3\n").unwrap();
-        let d = file_diff_for(&repo, "a.txt", false).unwrap();
+        let d = file_diff_for(&repo, "a.txt", false, None, false).unwrap();
         assert!(!d.content_omitted);
         assert!(!d.old_content.is_empty());
         let _ = tmp;
@@ -463,7 +587,14 @@ mod tests {
 
     #[test]
     fn content_omitted_serializes_camel_case() {
-        let d = assemble("a.txt", String::new(), String::new(), Vec::new(), false);
+        let d = assemble(
+            "a.txt",
+            String::new(),
+            String::new(),
+            Vec::new(),
+            false,
+            false,
+        );
         let json = serde_json::to_value(&d).unwrap();
         assert_eq!(json["contentOmitted"], serde_json::Value::Bool(false));
     }
@@ -472,7 +603,7 @@ mod tests {
     fn binary_file_is_flagged_without_hunks() {
         let (tmp, repo) = init_committed();
         fs::write(tmp.path().join("img.bin"), [0u8, 159, 146, 150, 0, 1]).unwrap();
-        let d = file_diff_for(&repo, "img.bin", false).unwrap();
+        let d = file_diff_for(&repo, "img.bin", false, None, false).unwrap();
         assert!(d.is_binary);
         assert!(d.hunks.is_empty());
         assert!(d.new_content.is_empty());

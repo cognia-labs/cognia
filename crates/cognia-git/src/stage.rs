@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use super::error::{GitError, Result};
 use super::exec;
-use super::read::{open_repo, repo_workdir, safe_workdir_path};
+use super::read::{open_repo, repo_workdir, safe_workdir_path, validate_repo_relative_path};
 
 /// Apply flags shared by every hunk operation. `--unidiff-zero` lets
 /// zero-context hunks apply without fuzz; `--whitespace=nowarn` keeps CRLF
@@ -20,18 +20,38 @@ fn root(repo_path: &str) -> Result<PathBuf> {
     repo_workdir(repo_path)
 }
 
-/// `git add -- <paths>` — stages adds, modifications, and deletions.
+fn validate_paths(paths: &[String]) -> Result<()> {
+    for path in paths {
+        validate_repo_relative_path(path)?;
+    }
+    Ok(())
+}
+
+/// `git --literal-pathspecs add -- <paths>` — stages adds, modifications, and deletions.
 pub async fn stage(repo_path: &str, paths: &[String]) -> Result<()> {
-    let mut args = vec!["add".to_string(), "--".to_string()];
+    validate_paths(paths)?;
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let mut args = vec![
+        "--literal-pathspecs".to_string(),
+        "add".to_string(),
+        "--".to_string(),
+    ];
     args.extend(paths.iter().cloned());
     exec::run(&root(repo_path)?, args).await
 }
 
-/// `git reset -q HEAD -- <paths>`, falling back to `rm --cached` on an unborn
-/// HEAD (a repo with no commits yet can't `reset HEAD`).
+/// `git --literal-pathspecs reset -q HEAD -- <paths>`, falling back to
+/// `rm --cached` on an unborn HEAD (a repo with no commits yet can't `reset HEAD`).
 pub async fn unstage(repo_path: &str, paths: &[String]) -> Result<()> {
+    validate_paths(paths)?;
+    if paths.is_empty() {
+        return Ok(());
+    }
     let cwd = root(repo_path)?;
     let mut args = vec![
+        "--literal-pathspecs".to_string(),
         "reset".to_string(),
         "-q".to_string(),
         "HEAD".to_string(),
@@ -54,6 +74,7 @@ pub async fn unstage(repo_path: &str, paths: &[String]) -> Result<()> {
     }
     // Unborn HEAD: drop entries from the index instead.
     let mut rm = vec![
+        "--literal-pathspecs".to_string(),
         "rm".to_string(),
         "-r".to_string(),
         "--cached".to_string(),
@@ -67,16 +88,37 @@ pub async fn unstage(repo_path: &str, paths: &[String]) -> Result<()> {
 /// Discard working-tree changes: tracked paths are restored from the index;
 /// untracked paths are deleted from disk.
 pub async fn discard(repo_path: &str, paths: &[String]) -> Result<()> {
+    discard_with_tracker(repo_path, paths, |cwd, path| {
+        let cwd = cwd.to_path_buf();
+        let path = path.to_string();
+        async move { is_tracked(&cwd, &path).await }
+    })
+    .await
+}
+
+async fn discard_with_tracker<F, Fut>(
+    repo_path: &str,
+    paths: &[String],
+    mut check_tracked: F,
+) -> Result<()>
+where
+    F: FnMut(&Path, &str) -> Fut,
+    Fut: std::future::Future<Output = Result<bool>>,
+{
+    validate_paths(paths)?;
     let repo = open_repo(repo_path)?;
     let cwd = repo
         .workdir()
         .ok_or_else(|| GitError::NotARepo(repo_path.to_string().into()))?
         .to_path_buf();
     for path in paths {
-        if is_tracked(&cwd, path).await {
-            exec::run(&cwd, ["checkout", "--", path]).await?;
+        // Validate workdir boundary (including symlink escapes and `.git`
+        // metadata) BEFORE touching either git or the filesystem.
+        let full = safe_workdir_path(&repo, path)?;
+        if check_tracked(&cwd, path).await? {
+            exec::run(&cwd, ["--literal-pathspecs", "checkout", "--", path]).await?;
         } else {
-            remove_path(&safe_workdir_path(&repo, path)?, path).await?;
+            remove_path(&full, path).await?;
         }
     }
     Ok(())
@@ -114,10 +156,16 @@ pub async fn discard_hunk(repo_path: &str, patch: &str) -> Result<()> {
     exec::run_with_stdin(&root(repo_path)?, args, patch).await
 }
 
-async fn is_tracked(cwd: &Path, path: &str) -> bool {
-    exec::run(cwd, ["ls-files", "--error-unmatch", "--", path])
-        .await
-        .is_ok()
+/// Check whether `path` is tracked in the Git index using a literal pathspec.
+///
+/// Without `--error-unmatch`, `git ls-files -z -- <path>` exits 0 for both
+/// tracked (non-empty stdout) and untracked (empty stdout) paths, and returns
+/// an error ONLY on genuine Git failures (missing binary, corrupt index,
+/// lock, etc.) so `discard` never misclassifies a tracked file as untracked
+/// and deletes it from disk.
+async fn is_tracked(cwd: &Path, path: &str) -> Result<bool> {
+    let out = exec::capture(cwd, ["--literal-pathspecs", "ls-files", "-z", "--", path]).await?;
+    Ok(!out.is_empty())
 }
 
 async fn remove_path(full: &Path, display_path: &str) -> Result<()> {
@@ -332,5 +380,80 @@ mod tests {
         assert_eq!(d.hunks.len(), 1);
         stage_hunk(&rp, &d.hunks[0].patch).await.unwrap();
         assert!(staged_names(tmp.path()).contains("a.txt"));
+    }
+
+    #[tokio::test]
+    async fn stage_unstage_and_discard_treat_glob_metacharacters_literally() {
+        if !git_on_path() {
+            return;
+        }
+        let tmp = init_repo();
+        let p = tmp.path();
+        let rp = p.to_string_lossy().into_owned();
+        std::fs::write(p.join("file1.txt"), "base-1\n").unwrap();
+        std::fs::write(p.join("file[1].txt"), "base-bracket\n").unwrap();
+        git(p, &["add", "--", "file1.txt", "file[1].txt"]);
+        git(p, &["commit", "-q", "-m", "add glob lookalikes"]);
+
+        std::fs::write(p.join("file1.txt"), "dirty-1\n").unwrap();
+        std::fs::write(p.join("file[1].txt"), "dirty-bracket\n").unwrap();
+
+        // Staging file[1].txt must NOT stage file1.txt.
+        stage(&rp, &["file[1].txt".into()]).await.unwrap();
+        let staged = staged_names(p);
+        assert!(staged.contains("file[1].txt"));
+        assert!(!staged.contains("file1.txt"));
+
+        // Unstaging file[1].txt must leave file1.txt's working edit untouched.
+        unstage(&rp, &["file[1].txt".into()]).await.unwrap();
+        assert!(!staged_names(p).contains("file[1].txt"));
+
+        // Discarding file[1].txt must NOT revert file1.txt.
+        discard(&rp, &["file[1].txt".into()]).await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(p.join("file[1].txt")).unwrap(),
+            "base-bracket\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(p.join("file1.txt")).unwrap(),
+            "dirty-1\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn discard_refuses_dot_git_metadata_paths() {
+        if !git_on_path() {
+            return;
+        }
+        let tmp = init_repo();
+        let rp = tmp.path().to_string_lossy().into_owned();
+        for bad in [".git", ".git/config", ".GIT"] {
+            let err = discard(&rp, &[bad.to_string()])
+                .await
+                .expect_err("discard must reject .git metadata");
+            assert!(matches!(err, GitError::InvalidArgument(_)));
+        }
+        assert!(tmp.path().join(".git/HEAD").exists());
+    }
+
+    #[tokio::test]
+    async fn discard_does_not_delete_tracked_file_when_tracked_check_errors() {
+        if !git_on_path() {
+            return;
+        }
+        let tmp = init_repo();
+        let rp = tmp.path().to_string_lossy().into_owned();
+        std::fs::write(tmp.path().join("a.txt"), "unsaved work\n").unwrap();
+
+        let err = discard_with_tracker(&rp, &["a.txt".into()], |_cwd, _path| async {
+            Err(GitError::GitNotInstalled)
+        })
+        .await
+        .expect_err("tracked-check failure must abort discard");
+        assert!(matches!(err, GitError::GitNotInstalled));
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("a.txt")).unwrap(),
+            "unsaved work\n"
+        );
     }
 }

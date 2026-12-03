@@ -7,7 +7,8 @@
 
 use super::error::{GitError, Result};
 use super::exec;
-use super::read::{open_repo, operation_in_progress};
+use super::interactive_rebase;
+use super::read::{open_repo, operation_in_progress, validate_rev_arg};
 use super::types::GitOperation;
 
 fn cwd(repo_path: &str) -> std::path::PathBuf {
@@ -16,16 +17,19 @@ fn cwd(repo_path: &str) -> std::path::PathBuf {
 
 /// `git rebase <onto>` — replay the current branch onto another ref.
 pub async fn rebase(repo_path: &str, onto: &str) -> Result<()> {
+    validate_rev_arg(onto, "rebase target")?;
     exec::run(&cwd(repo_path), ["rebase", onto]).await
 }
 
 /// `git cherry-pick <sha>` — apply a commit onto the current branch.
 pub async fn cherry_pick(repo_path: &str, sha: &str) -> Result<()> {
+    validate_rev_arg(sha, "cherry-pick commit")?;
     exec::run(&cwd(repo_path), ["cherry-pick", sha]).await
 }
 
 /// `git revert --no-edit <sha>` — create a commit that undoes `sha`.
 pub async fn revert(repo_path: &str, sha: &str) -> Result<()> {
+    validate_rev_arg(sha, "revert commit")?;
     exec::run(&cwd(repo_path), ["revert", "--no-edit", sha]).await
 }
 
@@ -44,15 +48,46 @@ fn in_progress_subcommand(repo_path: &str) -> Result<&'static str> {
 }
 
 /// `git <op> --continue` for whichever sequencer op is mid-flight.
+///
+/// For an interactive rebase paused on a conflict, preserves the persisted
+/// `GIT_EDITOR` script so remaining `reword` steps still receive their edited
+/// commit messages, then cleans up once the rebase finishes.
 pub async fn sequencer_continue(repo_path: &str) -> Result<()> {
     let sub = in_progress_subcommand(repo_path)?;
-    exec::run(&cwd(repo_path), [sub, "--continue"]).await
+    let result = if sub == "rebase" {
+        if let Some(editor_env) = interactive_rebase::active_editor_env(repo_path) {
+            exec::run_with_env(
+                &cwd(repo_path),
+                [sub, "--continue"],
+                &[("GIT_EDITOR", editor_env.as_str())],
+            )
+            .await
+        } else {
+            exec::run(&cwd(repo_path), [sub, "--continue"]).await
+        }
+    } else {
+        exec::run(&cwd(repo_path), [sub, "--continue"]).await
+    };
+    if sub == "rebase" {
+        let still_rebasing = open_repo(repo_path)
+            .ok()
+            .and_then(|r| operation_in_progress(&r))
+            == Some(GitOperation::Rebase);
+        if !still_rebasing {
+            interactive_rebase::cleanup_state(repo_path);
+        }
+    }
+    result
 }
 
 /// `git <op> --abort` for whichever sequencer op is mid-flight.
 pub async fn sequencer_abort(repo_path: &str) -> Result<()> {
     let sub = in_progress_subcommand(repo_path)?;
-    exec::run(&cwd(repo_path), [sub, "--abort"]).await
+    let result = exec::run(&cwd(repo_path), [sub, "--abort"]).await;
+    if sub == "rebase" {
+        interactive_rebase::cleanup_state(repo_path);
+    }
+    result
 }
 
 #[cfg(test)]

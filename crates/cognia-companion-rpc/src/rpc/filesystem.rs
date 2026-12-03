@@ -370,6 +370,118 @@ pub(super) fn workspace_root_for_id(
         .map_err(|error| RpcError::malformed(format!("workspace root does not resolve: {error}")))
 }
 
+const REMOTE_GIT_TARGET_PREFIX: &str = "git-workspace:";
+
+fn encode_opaque_git_target(workspace_id: &str, relative_path: &str) -> String {
+    use base64::Engine as _;
+    let payload = json!({
+        "workspaceId": workspace_id,
+        "relativePath": relative_path,
+    })
+    .to_string();
+    format!(
+        "{REMOTE_GIT_TARGET_PREFIX}{}",
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload.as_bytes())
+    )
+}
+
+fn decode_opaque_git_target(value: &str) -> Option<(String, String)> {
+    use base64::Engine as _;
+    let encoded = value.strip_prefix(REMOTE_GIT_TARGET_PREFIX)?;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(encoded)
+        .or_else(|_| base64::engine::general_purpose::URL_SAFE.decode(encoded))
+        .ok()?;
+    let parsed: Value = serde_json::from_slice(&bytes).ok()?;
+    let workspace_id = parsed.get("workspaceId")?.as_str()?.to_string();
+    let relative_path = parsed.get("relativePath")?.as_str()?.to_string();
+    Some((workspace_id, relative_path))
+}
+
+fn opaque_target_for_host_path(
+    host_path: &str,
+    workspaces: &[cognia_files::files::RemoteGitWorkspace],
+) -> Option<String> {
+    let target_canon = std::path::Path::new(host_path).canonicalize().ok()?;
+    for workspace in workspaces {
+        let Ok(root_canon) = std::path::Path::new(&workspace.path).canonicalize() else {
+            continue;
+        };
+        if let Ok(rel) = target_canon.strip_prefix(&root_canon) {
+            let rel_str = rel.to_string_lossy().replace('\\', "/");
+            return Some(encode_opaque_git_target(&workspace.workspace_id, &rel_str));
+        }
+    }
+    None
+}
+
+fn opaque_target_for_common_dir(
+    common_dir: &str,
+    workspaces: &[cognia_files::files::RemoteGitWorkspace],
+) -> Option<String> {
+    let target_canon = std::path::Path::new(common_dir).canonicalize().ok()?;
+    // Common dir is typically `<repo>/.git`; its parent is the repository root.
+    if let Some(parent) = target_canon.parent() {
+        if target_canon.file_name().is_some_and(|n| n == ".git") {
+            if let Some(opaque) = opaque_target_for_host_path(&parent.to_string_lossy(), workspaces)
+            {
+                return Some(opaque);
+            }
+        }
+    }
+    opaque_target_for_host_path(common_dir, workspaces)
+}
+
+fn scope_changeset_for_device(
+    mut changeset: cognia_task_workspace::AgentChangeset,
+    workspaces: &[cognia_files::files::RemoteGitWorkspace],
+) -> Option<cognia_task_workspace::AgentChangeset> {
+    let opaque = opaque_target_for_host_path(&changeset.source_root, workspaces)?;
+    changeset.source_root = opaque.clone();
+    changeset.repo_common_dir = opaque;
+    changeset.execution_root = "<workspace>".to_string();
+    Some(changeset)
+}
+
+fn scope_integration_for_device(
+    mut run: cognia_task_workspace::IntegrationRun,
+    workspaces: &[cognia_files::files::RemoteGitWorkspace],
+) -> Option<cognia_task_workspace::IntegrationRun> {
+    let opaque = opaque_target_for_common_dir(&run.repo_common_dir, workspaces)?;
+    run.repo_common_dir = opaque;
+    if run.worktree_path.is_some() {
+        run.worktree_path = Some("<workspace>".to_string());
+    }
+    Some(run)
+}
+
+fn resolve_device_common_dir_filter(
+    raw_common: &str,
+    source: &super::source_control::GitWorkspaceSource,
+    account_id: &str,
+) -> Result<Option<String>, (StatusCode, Json<RpcError>)> {
+    let Some((workspace_id, relative_path)) = decode_opaque_git_target(raw_common) else {
+        return Ok(None);
+    };
+    let (ws, resolved) = source
+        .resolve(account_id, &workspace_id, &relative_path)
+        .map_err(|_| RpcError::forbidden("Git workspace is not authorized for this account"))?;
+    let bounds = cognia_git::read::repository_boundaries(&resolved.to_string_lossy())
+        .map_err(|e| RpcError::internal(e.to_string()))?;
+    let root = std::path::Path::new(&ws.path)
+        .canonicalize()
+        .map_err(|_| RpcError::forbidden("authorized Git workspace unavailable"))?;
+    if !bounds.workdir.starts_with(&root)
+        || !bounds.git_dir.starts_with(&root)
+        || !bounds.common_dir.starts_with(&root)
+    {
+        return Err(RpcError::forbidden(
+            "discovered repository escapes the authorized Git workspace",
+        ));
+    }
+    Ok(Some(bounds.common_dir.to_string_lossy().into_owned()))
+}
+
 pub(super) async fn dispatch(
     name: &str,
     args: Value,
@@ -1076,17 +1188,56 @@ pub(super) async fn dispatch(
         }
         "task_workspace_changeset_get" => {
             let changeset_id: String = required(&args, "changesetId")?;
-            cognia_task_workspace_host::host_surface::task_workspace_changeset_get(changeset_id)
-                .await
-                .map_err(scm_command_error)
-                .and_then(to_json)
+            let found =
+                cognia_task_workspace_host::host_surface::task_workspace_changeset_get(changeset_id)
+                    .await
+                    .map_err(scm_command_error)?;
+            if cognia_companion::jwt::is_service_scope(scope) {
+                to_json(found)
+            } else {
+                let Some(account_id) = account_id else {
+                    return Err(RpcError::forbidden(
+                        "paired changeset access requires an account-bound device token",
+                    ));
+                };
+                let workspaces = super::source_control::GitWorkspaceSource::for_host(host)
+                    .list(account_id);
+                let scoped = found.and_then(|item| scope_changeset_for_device(item, &workspaces));
+                to_json(scoped)
+            }
         }
         "task_workspace_changeset_list" => {
-            let filter: cognia_task_workspace::ChangesetFilter = required(&args, "filter")?;
-            cognia_task_workspace_host::host_surface::task_workspace_changeset_list(filter)
-                .await
-                .map_err(scm_command_error)
-                .and_then(to_json)
+            let mut filter: cognia_task_workspace::ChangesetFilter = required(&args, "filter")?;
+            if cognia_companion::jwt::is_service_scope(scope) {
+                cognia_task_workspace_host::host_surface::task_workspace_changeset_list(filter)
+                    .await
+                    .map_err(scm_command_error)
+                    .and_then(to_json)
+            } else {
+                let Some(account_id) = account_id else {
+                    return Err(RpcError::forbidden(
+                        "paired changeset listing requires an account-bound device token",
+                    ));
+                };
+                let source = super::source_control::GitWorkspaceSource::for_host(host);
+                let workspaces = source.list(account_id);
+                if let Some(raw_common) = filter.repo_common_dir.clone() {
+                    if let Some(resolved_common) =
+                        resolve_device_common_dir_filter(&raw_common, &source, account_id)?
+                    {
+                        filter.repo_common_dir = Some(resolved_common);
+                    }
+                }
+                let list =
+                    cognia_task_workspace_host::host_surface::task_workspace_changeset_list(filter)
+                        .await
+                        .map_err(scm_command_error)?;
+                let scoped: Vec<cognia_task_workspace::AgentChangeset> = list
+                    .into_iter()
+                    .filter_map(|item| scope_changeset_for_device(item, &workspaces))
+                    .collect();
+                to_json(scoped)
+            }
         }
         "task_workspace_changeset_eligibility" => {
             let changeset_id: String = required(&args, "changesetId")?;
@@ -1110,18 +1261,60 @@ pub(super) async fn dispatch(
         }
         "task_workspace_integration_get" => {
             let integration_id: String = required(&args, "integrationId")?;
-            cognia_task_workspace_host::host_surface::task_workspace_integration_get(integration_id)
-                .await
-                .map_err(scm_command_error)
-                .and_then(to_json)
+            let found = cognia_task_workspace_host::host_surface::task_workspace_integration_get(
+                integration_id,
+            )
+            .await
+            .map_err(scm_command_error)?;
+            if cognia_companion::jwt::is_service_scope(scope) {
+                to_json(found)
+            } else {
+                let Some(account_id) = account_id else {
+                    return Err(RpcError::forbidden(
+                        "paired integration access requires an account-bound device token",
+                    ));
+                };
+                let workspaces =
+                    super::source_control::GitWorkspaceSource::for_host(host).list(account_id);
+                let scoped = found.and_then(|run| scope_integration_for_device(run, &workspaces));
+                to_json(scoped)
+            }
         }
         "task_workspace_integration_list" => {
-            let filter: cognia_task_workspace_host::host_surface::IntegrationRunFilter =
+            let mut filter: cognia_task_workspace_host::host_surface::IntegrationRunFilter =
                 required(&args, "filter")?;
-            cognia_task_workspace_host::host_surface::task_workspace_integration_list(filter)
-                .await
-                .map_err(scm_command_error)
-                .and_then(to_json)
+            if cognia_companion::jwt::is_service_scope(scope) {
+                cognia_task_workspace_host::host_surface::task_workspace_integration_list(filter)
+                    .await
+                    .map_err(scm_command_error)
+                    .and_then(to_json)
+            } else {
+                let Some(account_id) = account_id else {
+                    return Err(RpcError::forbidden(
+                        "paired integration listing requires an account-bound device token",
+                    ));
+                };
+                let source = super::source_control::GitWorkspaceSource::for_host(host);
+                let workspaces = source.list(account_id);
+                if let Some(raw_common) = filter.repo_common_dir.clone() {
+                    if let Some(resolved_common) =
+                        resolve_device_common_dir_filter(&raw_common, &source, account_id)?
+                    {
+                        filter.repo_common_dir = Some(resolved_common);
+                    }
+                }
+                let list =
+                    cognia_task_workspace_host::host_surface::task_workspace_integration_list(
+                        filter,
+                    )
+                    .await
+                    .map_err(scm_command_error)?;
+                let scoped: Vec<cognia_task_workspace::IntegrationRun> = list
+                    .into_iter()
+                    .filter_map(|run| scope_integration_for_device(run, &workspaces))
+                    .collect();
+                to_json(scoped)
+            }
         }
         "task_workspace_changeset_capture" => {
             let input: cognia_task_workspace::CaptureChangeset = required(&args, "input")?;
@@ -2516,5 +2709,34 @@ mod tests {
         ] {
             assert!(COMMANDS.contains(&command), "missing {command}");
         }
+    }
+
+    #[test]
+    fn opaque_git_target_roundtrip_and_host_path_mapping() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let nested = tmp.path().join("packages/app");
+        std::fs::create_dir_all(&nested).unwrap();
+        let workspaces = vec![cognia_files::files::RemoteGitWorkspace {
+            workspace_id: "ws-main".into(),
+            display_name: "Main".into(),
+            path: tmp.path().to_string_lossy().to_string(),
+        }];
+
+        let encoded_root =
+            opaque_target_for_host_path(&tmp.path().to_string_lossy(), &workspaces).unwrap();
+        assert_eq!(
+            decode_opaque_git_target(&encoded_root),
+            Some(("ws-main".to_string(), String::new()))
+        );
+
+        let encoded_nested =
+            opaque_target_for_host_path(&nested.to_string_lossy(), &workspaces).unwrap();
+        assert_eq!(
+            decode_opaque_git_target(&encoded_nested),
+            Some(("ws-main".to_string(), "packages/app".to_string()))
+        );
+
+        let outside = tempfile::TempDir::new().unwrap();
+        assert!(opaque_target_for_host_path(&outside.path().to_string_lossy(), &workspaces).is_none());
     }
 }

@@ -885,24 +885,91 @@ pub async fn push_stack(
     if branches.is_empty() {
         return Err(GitError::InvalidArgument("push needs a branch".into()));
     }
+    super::read::validate_configured_remote(repo_path, remote)?;
     for branch in branches {
         validate_branch_name(branch)?;
     }
     let capabilities = capabilities(repo_path).await?;
-    let mut args: Vec<String> = vec!["push".into(), "--force-with-lease".into()];
+    let mut atomic_args: Vec<String> = vec![
+        "push".into(),
+        "--atomic".into(),
+        "--force-with-lease".into(),
+    ];
     if capabilities.force_if_includes {
-        args.push("--force-if-includes".into());
+        atomic_args.push("--force-if-includes".into());
     }
-    args.push(remote.to_string());
-    // One push for the whole stack: the refs move together or not at all, and
-    // a per-branch loop leaves the remote holding a half-restacked stack when
-    // the third one is rejected.
-    args.extend(branches.iter().map(|branch| format!("{branch}:{branch}")));
-    exec::run(&cwd(repo_path), args).await?;
-    Ok(StackPushOutcome {
-        pushed: branches.to_vec(),
-        force_if_includes: capabilities.force_if_includes,
-    })
+    atomic_args.push("--".into());
+    atomic_args.push(remote.to_string());
+    // Atomic push guarantees all refs in the stack move together or none do.
+    atomic_args.extend(
+        branches
+            .iter()
+            .map(|branch| format!("refs/heads/{branch}:refs/heads/{branch}")),
+    );
+    match exec::run(&cwd(repo_path), atomic_args).await {
+        Ok(()) => Ok(StackPushOutcome {
+            pushed: branches.to_vec(),
+            force_if_includes: capabilities.force_if_includes,
+        }),
+        Err(err)
+            if err
+                .to_string()
+                .to_lowercase()
+                .contains("does not support atomic") =>
+        {
+            // Remote does not advertise atomic push capability: fall back to
+            // `--porcelain` so any partial rejection reports exact per-ref state.
+            let mut fallback: Vec<String> = vec![
+                "push".into(),
+                "--porcelain".into(),
+                "--force-with-lease".into(),
+            ];
+            if capabilities.force_if_includes {
+                fallback.push("--force-if-includes".into());
+            }
+            fallback.push("--".into());
+            fallback.push(remote.to_string());
+            fallback.extend(
+                branches
+                    .iter()
+                    .map(|branch| format!("refs/heads/{branch}:refs/heads/{branch}")),
+            );
+            let (ok, stdout, stderr) = exec::capture_output(&cwd(repo_path), fallback).await?;
+            if ok {
+                Ok(StackPushOutcome {
+                    pushed: branches.to_vec(),
+                    force_if_includes: capabilities.force_if_includes,
+                })
+            } else {
+                let mut updated = Vec::new();
+                let mut rejected = Vec::new();
+                for line in stdout.lines() {
+                    let cols: Vec<&str> = line.split('\t').collect();
+                    if cols.len() >= 2 {
+                        let flag = cols[0].trim();
+                        let refspec = cols[1].trim();
+                        if flag == "!" {
+                            rejected.push(refspec.to_string());
+                        } else if matches!(flag, " " | "+" | "*" | "=") {
+                            updated.push(refspec.to_string());
+                        }
+                    }
+                }
+                let detail = if !updated.is_empty() || !rejected.is_empty() {
+                    format!(
+                        "non-atomic stack push partially failed (updated: [{}], rejected: [{}]): {}",
+                        updated.join(", "),
+                        rejected.join(", "),
+                        stderr.trim()
+                    )
+                } else {
+                    stderr.trim().to_string()
+                };
+                Err(GitError::CommandFailed(detail.into()))
+            }
+        }
+        Err(err) => Err(err),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1297,6 +1364,61 @@ mod tests {
         let (tmp, path) = stacked().await;
         assert!(restack(&path, "main", &[]).await.is_err());
         assert!(push_stack(&path, "origin", &[]).await.is_err());
+        drop(tmp);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn push_stack_is_atomic_when_a_later_branch_is_rejected() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (tmp, path) = stacked().await;
+        let root = Path::new(&path);
+        let bare_tmp = TempDir::new().unwrap();
+        let bare = bare_tmp.path().join("remote.git");
+        git(bare_tmp.path(), &["init", "-q", "--bare", "remote.git"]);
+        git(root, &["remote", "add", "origin", bare.to_str().unwrap()]);
+        git(
+            root,
+            &["push", "-q", "origin", "main", "layer-a", "layer-b"],
+        );
+
+        let old_a = git(&bare, &["rev-parse", "refs/heads/layer-a"]);
+        let old_b = git(&bare, &["rev-parse", "refs/heads/layer-b"]);
+
+        // Install an update hook on the bare remote that rejects `layer-b`.
+        let hook = bare.join("hooks/update");
+        fs::write(
+            &hook,
+            "#!/bin/sh\nif [ \"$1\" = \"refs/heads/layer-b\" ]; then exit 1; fi\nexit 0\n",
+        )
+        .unwrap();
+        let mut perms = fs::metadata(&hook).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&hook, perms).unwrap();
+
+        // Advance both local branches.
+        git(root, &["checkout", "layer-a"]);
+        fs::write(root.join("a-extra.txt"), "new-a\n").unwrap();
+        git(root, &["add", "."]);
+        git(root, &["commit", "-q", "-m", "advance a"]);
+        git(root, &["checkout", "layer-b"]);
+        fs::write(root.join("b-extra.txt"), "new-b\n").unwrap();
+        git(root, &["add", "."]);
+        git(root, &["commit", "-q", "-m", "advance b"]);
+
+        let err = push_stack(
+            &path,
+            "origin",
+            &["layer-a".to_string(), "layer-b".to_string()],
+        )
+        .await
+        .expect_err("hook rejecting layer-b must fail the atomic stack push");
+        let _ = err;
+
+        // With `--atomic`, `layer-a` must NOT have advanced when `layer-b` failed.
+        assert_eq!(git(&bare, &["rev-parse", "refs/heads/layer-a"]), old_a);
+        assert_eq!(git(&bare, &["rev-parse", "refs/heads/layer-b"]), old_b);
         drop(tmp);
     }
 }

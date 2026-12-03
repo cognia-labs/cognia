@@ -20,8 +20,18 @@ pub fn open_repo(path: &str) -> Result<Repository> {
     Repository::discover(path).map_err(|_| GitError::NotARepo(path.to_string().into()))
 }
 
-/// Canonical work-tree and Git-directory boundaries for remote authorization.
-pub fn repository_boundaries(path: &str) -> Result<(PathBuf, PathBuf)> {
+/// Canonical work-tree, Git-directory, and shared common-directory boundaries
+/// for remote authorization and linked-worktree watchers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepositoryBoundaries {
+    pub workdir: PathBuf,
+    pub git_dir: PathBuf,
+    pub common_dir: PathBuf,
+}
+
+/// Canonical work-tree, Git-directory, and common-directory boundaries for
+/// remote authorization.
+pub fn repository_boundaries(path: &str) -> Result<RepositoryBoundaries> {
     let repo = open_repo(path)?;
     let workdir = repo
         .workdir()
@@ -33,26 +43,109 @@ pub fn repository_boundaries(path: &str) -> Result<(PathBuf, PathBuf)> {
     let git_dir = repo.path().canonicalize().map_err(|error| {
         GitError::CommandFailed(format!("canonicalize Git directory: {error}").into())
     })?;
-    Ok((workdir, git_dir))
+    let common_dir = repo.commondir().canonicalize().map_err(|error| {
+        GitError::CommandFailed(format!("canonicalize Git common directory: {error}").into())
+    })?;
+    Ok(RepositoryBoundaries {
+        workdir,
+        git_dir,
+        common_dir,
+    })
+}
+
+/// Normalize a repo-relative path to Git's forward-slash separator on Windows
+/// while preserving literal backslashes in POSIX filenames.
+pub fn norm_repo_path(path: &str) -> String {
+    #[cfg(windows)]
+    {
+        path.replace('\\', "/")
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_string()
+    }
+}
+
+fn is_git_metadata_component(os: &std::ffi::OsStr) -> bool {
+    let s = os.to_string_lossy();
+    let trimmed = s.trim_end_matches(|c| c == '.' || c == ' ');
+    s.eq_ignore_ascii_case(".git")
+        || trimmed.eq_ignore_ascii_case(".git")
+        || s.eq_ignore_ascii_case("git~1")
 }
 
 /// Validate a renderer/plugin file operand before it reaches either git2 or
 /// direct filesystem I/O. Source-control file paths are always repo-relative;
-/// accepting an absolute path or `..` would let a `git:read`/`git:write`
-/// caller escape the active repository.
+/// accepting an absolute path, `..`, or `.git` metadata would let a
+/// `git:read`/`git:write` caller escape or corrupt the active repository.
 pub fn validate_repo_relative_path(path: &str) -> Result<&Path> {
     let candidate = Path::new(path);
+    let mut has_component = false;
     let valid = !path.trim().is_empty()
+        && !path.contains('\0')
         && !candidate.is_absolute()
-        && candidate
-            .components()
-            .all(|component| matches!(component, Component::Normal(_)));
+        && candidate.components().all(|component| match component {
+            Component::Normal(name) => {
+                has_component = true;
+                !is_git_metadata_component(name)
+            }
+            _ => false,
+        })
+        && has_component;
     if !valid {
         return Err(GitError::InvalidArgument(
-            format!("path must be repository-relative without traversal: {path}").into(),
+            format!("path must be repository-relative without traversal or .git metadata: {path}")
+                .into(),
         ));
     }
     Ok(candidate)
+}
+
+/// Reject option injection (`-`-prefixed operands) and control characters on
+/// any ref/revision/branch/tag operand passed to system `git`.
+pub fn validate_rev_arg(rev: &str, label: &str) -> Result<()> {
+    let trimmed = rev.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('-')
+        || rev.bytes().any(|b| b == 0 || b == b'\r' || b == b'\n')
+    {
+        return Err(GitError::InvalidArgument(
+            format!("invalid {label}: {rev}").into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Validate a named remote identifier (never a CLI flag, URL, or path).
+pub fn validate_remote_name(name: &str) -> Result<()> {
+    if name.is_empty()
+        || name.starts_with('-')
+        || name.starts_with('/')
+        || name.ends_with('/')
+        || name.contains("..")
+        || name.contains("//")
+        || name.contains(':')
+        || name.contains('\\')
+        || name
+            .bytes()
+            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+    {
+        return Err(GitError::InvalidArgument(
+            format!("invalid remote name: {name}").into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Validate that `name` is an already-configured named remote in `repo_path`
+/// (never a CLI option, raw URL, or filesystem path).
+pub fn validate_configured_remote(repo_path: &str, name: &str) -> Result<()> {
+    validate_remote_name(name)?;
+    let repo = open_repo(repo_path)?;
+    repo.find_remote(name).map_err(|_| {
+        GitError::InvalidArgument(format!("unknown configured remote: {name}").into())
+    })?;
+    Ok(())
 }
 
 /// Discovered work-tree root for a repository path (which itself may point at
@@ -119,6 +212,65 @@ pub fn upstream_shorthand(repo: &Repository) -> Option<String> {
     let branch = repo.find_branch(name, git2::BranchType::Local).ok()?;
     let upstream = branch.upstream().ok()?;
     upstream.name().ok().flatten().map(str::to_string)
+}
+
+/// Commit OID of the current branch's upstream tracking ref, if any.
+pub fn upstream_oid(repo: &Repository) -> Option<String> {
+    let head = repo.head().ok()?;
+    let name = head.shorthand().ok()?;
+    let branch = repo.find_branch(name, git2::BranchType::Local).ok()?;
+    let upstream = branch.upstream().ok()?;
+    upstream.get().target().map(|oid| oid.to_string())
+}
+
+/// Resolve the remote that publishing the current branch should target,
+/// honoring Git's own push-remote precedence:
+/// 1. `branch.<current>.pushRemote`
+/// 2. `remote.pushDefault`
+/// 3. `branch.<current>.remote`
+/// 4. sole remote → `origin` → first alphabetically.
+pub fn resolve_push_remote(repo: &Repository) -> Option<String> {
+    let remotes = repo.remotes().ok()?;
+    let mut names: Vec<String> = remotes
+        .iter()
+        .filter_map(|entry| entry.ok().flatten())
+        .map(str::to_string)
+        .collect();
+    if names.is_empty() {
+        return None;
+    }
+
+    let has_remote = |candidate: &str| names.iter().any(|n| n == candidate);
+    if let Ok(cfg) = repo.config().and_then(|mut c| c.snapshot()) {
+        if let Some(branch) = head_branch(repo) {
+            if let Ok(r) = cfg.get_str(&format!("branch.{branch}.pushRemote")) {
+                if has_remote(r) {
+                    return Some(r.to_string());
+                }
+            }
+        }
+        if let Ok(r) = cfg.get_str("remote.pushDefault") {
+            if has_remote(r) {
+                return Some(r.to_string());
+            }
+        }
+        if let Some(branch) = head_branch(repo) {
+            if let Ok(r) = cfg.get_str(&format!("branch.{branch}.remote")) {
+                if has_remote(r) {
+                    return Some(r.to_string());
+                }
+            }
+        }
+    }
+
+    if names.len() == 1 {
+        return names.pop();
+    }
+    if names.iter().any(|n| n == "origin") {
+        return Some("origin".to_string());
+    }
+    names.sort();
+    names.into_iter().next()
 }
 
 /// `(ahead, behind)` of the current branch versus its upstream. `(0, 0)` when
@@ -464,13 +616,61 @@ mod tests {
         let (tmp, repo) = init_repo();
         let nested = tmp.path().join("nested");
         fs::create_dir_all(&nested).unwrap();
-        let (workdir, git_dir) = repository_boundaries(&nested.to_string_lossy()).unwrap();
-        assert_eq!(workdir, tmp.path().canonicalize().unwrap());
-        assert_eq!(git_dir, repo.path().canonicalize().unwrap());
+        let bounds = repository_boundaries(&nested.to_string_lossy()).unwrap();
+        assert_eq!(bounds.workdir, tmp.path().canonicalize().unwrap());
+        assert_eq!(bounds.git_dir, repo.path().canonicalize().unwrap());
+        assert_eq!(bounds.common_dir, repo.commondir().canonicalize().unwrap());
 
         let bare = TempDir::new().unwrap();
         Repository::init_bare(bare.path()).unwrap();
         assert!(repository_boundaries(&bare.path().to_string_lossy()).is_err());
+    }
+
+    #[test]
+    fn repository_boundaries_reports_external_commondir_for_linked_worktree() {
+        let main_tmp = TempDir::new().unwrap();
+        let wt_tmp = TempDir::new().unwrap();
+        let repo = Repository::init(main_tmp.path()).unwrap();
+        {
+            let mut cfg = repo.config().unwrap();
+            cfg.set_str("user.name", "Test").unwrap();
+            cfg.set_str("user.email", "t@e.com").unwrap();
+        }
+        fs::write(main_tmp.path().join("a.txt"), "hi\n").unwrap();
+        commit_all(&repo, "init");
+
+        // Linked worktree living inside `wt_tmp`, while its common dir stays in `main_tmp/.git`.
+        let wt_dir = wt_tmp.path().join("wt");
+        let wt_gitdir = wt_tmp.path().join("wt-gitdir");
+        fs::create_dir_all(&wt_dir).unwrap();
+        fs::create_dir_all(&wt_gitdir).unwrap();
+        let main_git = main_tmp.path().join(".git").canonicalize().unwrap();
+        fs::write(
+            wt_dir.join(".git"),
+            format!("gitdir: {}\n", wt_gitdir.to_string_lossy()),
+        )
+        .unwrap();
+        fs::write(wt_gitdir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::write(
+            wt_gitdir.join("commondir"),
+            format!("{}\n", main_git.to_string_lossy()),
+        )
+        .unwrap();
+        fs::write(
+            wt_gitdir.join("gitdir"),
+            format!("{}\n", wt_dir.join(".git").to_string_lossy()),
+        )
+        .unwrap();
+
+        let bounds = repository_boundaries(&wt_dir.to_string_lossy()).unwrap();
+        let wt_root = wt_tmp.path().canonicalize().unwrap();
+        assert!(bounds.workdir.starts_with(&wt_root));
+        assert!(bounds.git_dir.starts_with(&wt_root));
+        assert_eq!(bounds.common_dir, main_git);
+        assert!(
+            !bounds.common_dir.starts_with(&wt_root),
+            "common_dir must reflect the external shared Git directory"
+        );
     }
 
     #[test]
@@ -532,16 +732,79 @@ mod tests {
     }
 
     #[test]
-    fn rejects_absolute_and_parent_paths() {
-        assert!(matches!(
-            validate_repo_relative_path("../secret"),
-            Err(GitError::InvalidArgument(_))
-        ));
-        assert!(matches!(
-            validate_repo_relative_path("/tmp/secret"),
-            Err(GitError::InvalidArgument(_))
-        ));
+    fn rejects_absolute_parent_and_dot_git_paths() {
+        for bad in [
+            "../secret",
+            "/tmp/secret",
+            ".git",
+            ".git/config",
+            ".GIT/HEAD",
+            "sub/.git",
+            ".git.",
+            "git~1/config",
+        ] {
+            assert!(
+                matches!(
+                    validate_repo_relative_path(bad),
+                    Err(GitError::InvalidArgument(_))
+                ),
+                "expected {bad} to be rejected"
+            );
+        }
         assert!(validate_repo_relative_path("src/main.rs").is_ok());
+        assert!(validate_repo_relative_path(".gitignore").is_ok());
+    }
+
+    #[test]
+    fn validates_remote_names_and_rev_args() {
+        assert!(validate_remote_name("origin").is_ok());
+        assert!(validate_remote_name("fork-1").is_ok());
+        for bad in [
+            "",
+            "--upload-pack=evil",
+            "-o",
+            "/tmp/other",
+            "file:///tmp/other",
+            "https://example.com/a/b.git",
+            "a..b",
+            "a b",
+        ] {
+            assert!(
+                matches!(validate_remote_name(bad), Err(GitError::InvalidArgument(_))),
+                "expected remote name {bad} to be rejected"
+            );
+        }
+        assert!(validate_rev_arg("main", "ref").is_ok());
+        assert!(validate_rev_arg("HEAD~1", "ref").is_ok());
+        assert!(validate_rev_arg("--exec=evil", "ref").is_err());
+    }
+
+    #[test]
+    fn resolve_push_remote_honors_branch_push_remote_and_push_default() {
+        let (tmp, repo) = init_repo();
+        fs::write(tmp.path().join("a.txt"), "hi\n").unwrap();
+        commit_all(&repo, "init");
+        let branch = head_branch(&repo).unwrap();
+        repo.remote("origin", "https://example.com/o/r.git")
+            .unwrap();
+        repo.remote("fork", "https://example.com/me/r.git").unwrap();
+        repo.remote("special", "https://example.com/s/r.git")
+            .unwrap();
+
+        assert_eq!(resolve_push_remote(&repo).as_deref(), Some("origin"));
+
+        {
+            let mut cfg = repo.config().unwrap();
+            cfg.set_str("remote.pushDefault", "fork").unwrap();
+        }
+        assert_eq!(resolve_push_remote(&repo).as_deref(), Some("fork"));
+
+        {
+            let mut cfg = repo.config().unwrap();
+            cfg.set_str(&format!("branch.{branch}.pushRemote"), "special")
+                .unwrap();
+        }
+        assert_eq!(resolve_push_remote(&repo).as_deref(), Some("special"));
     }
 
     #[test]

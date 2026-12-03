@@ -4,8 +4,9 @@
 
 use super::error::Result;
 use super::exec;
+use super::read::{validate_repo_relative_path, validate_rev_arg};
 
-/// `git restore [--staged] [--source <source>] -- <paths…>`.
+/// `git --literal-pathspecs restore [--staged] [--source <source>] -- <paths…>`.
 ///
 /// With `staged = true` the index is restored (unstage); otherwise the working
 /// tree is restored. `source` overrides the restore source (default: HEAD for
@@ -16,7 +17,16 @@ pub async fn restore(
     staged: bool,
     source: Option<&str>,
 ) -> Result<()> {
-    let mut args = vec!["restore".to_string()];
+    for p in paths {
+        validate_repo_relative_path(p)?;
+    }
+    if let Some(s) = source {
+        validate_rev_arg(s, "restore source")?;
+    }
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let mut args = vec!["--literal-pathspecs".to_string(), "restore".to_string()];
     if staged {
         args.push("--staged".into());
     }

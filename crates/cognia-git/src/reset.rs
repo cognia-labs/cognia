@@ -4,6 +4,7 @@
 
 use super::error::{GitError, Result};
 use super::exec;
+use super::read::validate_rev_arg;
 
 /// Reset mode mirroring the renderer-side union `"soft" | "mixed" | "hard"`.
 fn mode_flag(mode: &str) -> Result<&'static str> {
@@ -20,6 +21,7 @@ fn mode_flag(mode: &str) -> Result<&'static str> {
 /// `git reset --<mode> <target>`.
 pub async fn reset(repo_path: &str, mode: &str, target: &str) -> Result<()> {
     let flag = mode_flag(mode)?;
+    validate_rev_arg(target, "reset target")?;
     exec::run(
         &std::path::PathBuf::from(repo_path),
         ["reset", flag, target],
