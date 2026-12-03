@@ -42,13 +42,15 @@ function context(): { ctx: PluginContext; recorded: Recorded } {
 }
 
 describe("buildEngineDeps", () => {
-  it("resolves each instruction through ctx.prompts in the run's session", async () => {
+  it("resolves each instruction through ctx.prompts in the run's session, recording its use", async () => {
     const { ctx, recorded } = context()
     const deps = buildEngineDeps(ctx, { sessionId: "s-1" })
     await expect(deps.prompt!("outline")).resolves.toBe("edited outline")
-    expect(recorded.resolve).toHaveBeenCalledWith("outline", { sessionId: "s-1" })
+    // Every resolved instruction is sent to the model, so the Prompt Center
+    // records its last use.
+    expect(recorded.resolve).toHaveBeenCalledWith("outline", { record: true, sessionId: "s-1" })
     await buildEngineDeps(ctx).prompt!("evaluate")
-    expect(recorded.resolve).toHaveBeenLastCalledWith("evaluate", {})
+    expect(recorded.resolve).toHaveBeenLastCalledWith("evaluate", { record: true })
   })
 
   it("assembles every dependency from the public context alone", () => {
