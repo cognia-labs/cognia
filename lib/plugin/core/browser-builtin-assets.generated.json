@@ -519,15 +519,15 @@
       "path": "builtin://cognia-browser-tools",
       "compatibilityDiagnostics": [],
       "asset": {
-        "url": "/_cognia/builtin-plugins/cognia-browser-tools/380a65e4e17637dd4769fa58102e4b8a48858c7f0c9c3f4adf1d72ad489e74b9.cjs",
-        "sha256": "380a65e4e17637dd4769fa58102e4b8a48858c7f0c9c3f4adf1d72ad489e74b9",
+        "url": "/_cognia/builtin-plugins/cognia-browser-tools/9cccab22e39a26f084e5198030ef3a767c27153e42176ee37b02fd77c0a53bb3.cjs",
+        "sha256": "9cccab22e39a26f084e5198030ef3a767c27153e42176ee37b02fd77c0a53bb3",
         "sharedModules": [
           "@cognia/plugin-sdk",
           "@cognia/plugin-sdk/api/browser"
         ],
         "resourcesUrl": "/_cognia/builtin-plugins/cognia-browser-tools/resources/",
         "entryHashes": {
-          "dist/index.js": "380a65e4e17637dd4769fa58102e4b8a48858c7f0c9c3f4adf1d72ad489e74b9"
+          "dist/index.js": "9cccab22e39a26f084e5198030ef3a767c27153e42176ee37b02fd77c0a53bb3"
         }
       }
     },
@@ -3449,8 +3449,8 @@
       "compatibilityDiagnostics": [],
       "bundledStyles": "/*! tailwindcss v4.3.5 | MIT License | https://tailwindcss.com */\n@layer properties {\n  @supports (((-webkit-hyphens: none)) and (not (margin-trim: block))) or ((-moz-orient: inline) and (not (color: rgb(from red r g b)))) {\n    *, :before, :after, ::backdrop {\n      --tw-space-y-reverse: 0;\n      --tw-border-style: solid;\n      --tw-font-weight: initial;\n      --tw-ordinal: initial;\n      --tw-slashed-zero: initial;\n      --tw-numeric-figure: initial;\n      --tw-numeric-spacing: initial;\n      --tw-numeric-fraction: initial;\n      --tw-outline-style: solid;\n    }\n  }\n}\n\n@layer theme;\n\n@layer utilities {\n  .\\@container {\n    container-type: inline-size;\n  }\n\n  .fixed {\n    position: fixed;\n  }\n\n  .relative {\n    position: relative;\n  }\n\n  .static {\n    position: static;\n  }\n\n  .mt-0\\.5 {\n    margin-top: calc(var(--spacing, .25rem) * .5);\n  }\n\n  .mt-1 {\n    margin-top: var(--spacing, .25rem);\n  }\n\n  .block {\n    display: block;\n  }\n\n  .flex {\n    display: flex;\n  }\n\n  .inline {\n    display: inline;\n  }\n\n  .list-item {\n    display: list-item;\n  }\n\n  .table {\n    display: table;\n  }\n\n  .table-cell {\n    display: table-cell;\n  }\n\n  .size-3\\.5 {\n    width: calc(var(--spacing, .25rem) * 3.5);\n    height: calc(var(--spacing, .25rem) * 3.5);\n  }\n\n  .h-9 {\n    height: calc(var(--spacing, .25rem) * 9);\n  }\n\n  .min-w-0 {\n    min-width: 0;\n  }\n\n  .flex-1 {\n    flex: 1;\n  }\n\n  .shrink-0 {\n    flex-shrink: 0;\n  }\n\n  .border-collapse {\n    border-collapse: collapse;\n  }\n\n  .flex-wrap {\n    flex-wrap: wrap;\n  }\n\n  .items-center {\n    align-items: center;\n  }\n\n  .items-start {\n    align-items: flex-start;\n  }\n\n  .gap-1\\.5 {\n    gap: calc(var(--spacing, .25rem) * 1.5);\n  }\n\n  .gap-2 {\n    gap: calc(var(--spacing, .25rem) * 2);\n  }\n\n  :where(.space-y-1 > :not(:last-child)) {\n    --tw-space-y-reverse: 0;\n    margin-block-start: calc(var(--spacing, .25rem) * var(--tw-space-y-reverse));\n    margin-block-end: calc(var(--spacing, .25rem) * calc(1 - var(--tw-space-y-reverse)));\n  }\n\n  .truncate {\n    text-overflow: ellipsis;\n    white-space: nowrap;\n    overflow: hidden;\n  }\n\n  .border {\n    border-style: var(--tw-border-style);\n    border-width: 1px;\n  }\n\n  .px-3 {\n    padding-inline: calc(var(--spacing, .25rem) * 3);\n  }\n\n  .text-xs {\n    font-size: var(--text-xs, .75rem);\n    line-height: var(--tw-leading, var(--text-xs--line-height));\n  }\n\n  .text-\\[10px\\] {\n    font-size: 10px;\n  }\n\n  .text-\\[11px\\] {\n    font-size: 11px;\n  }\n\n  .font-medium {\n    --tw-font-weight: var(--font-weight-medium);\n    font-weight: var(--font-weight-medium);\n  }\n\n  .break-words {\n    overflow-wrap: break-word;\n  }\n\n  .text-destructive {\n    color: var(--destructive);\n  }\n\n  .text-muted-foreground {\n    color: var(--muted-foreground);\n  }\n\n  .italic {\n    font-style: italic;\n  }\n\n  .ordinal {\n    --tw-ordinal: ordinal;\n    font-variant-numeric: var(--tw-ordinal, ) var(--tw-slashed-zero, ) var(--tw-numeric-figure, ) var(--tw-numeric-spacing, ) var(--tw-numeric-fraction, );\n  }\n\n  .outline {\n    outline-style: var(--tw-outline-style);\n    outline-width: 1px;\n  }\n\n  .transition {\n    transition-property: color, background-color, border-color, outline-color, text-decoration-color, fill, stroke, --tw-gradient-from, --tw-gradient-via, --tw-gradient-to, opacity, box-shadow, transform, translate, scale, rotate, filter, -webkit-backdrop-filter, backdrop-filter, display, content-visibility, overlay, pointer-events;\n    transition-timing-function: var(--tw-ease, var(--default-transition-timing-function, cubic-bezier(.4, 0, .2, 1)));\n    transition-duration: var(--tw-duration, var(--default-transition-duration, .15s));\n  }\n\n  @media (min-width: 40rem) {\n    .sm\\:h-7 {\n      height: calc(var(--spacing, .25rem) * 7);\n    }\n\n    .sm\\:px-2 {\n      padding-inline: calc(var(--spacing, .25rem) * 2);\n    }\n\n    .sm\\:text-\\[11px\\] {\n      font-size: 11px;\n    }\n  }\n}\n\n@property --tw-space-y-reverse {\n  syntax: \"*\";\n  inherits: false;\n  initial-value: 0;\n}\n\n@property --tw-border-style {\n  syntax: \"*\";\n  inherits: false;\n  initial-value: solid;\n}\n\n@property --tw-font-weight {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-ordinal {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-slashed-zero {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-numeric-figure {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-numeric-spacing {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-numeric-fraction {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-outline-style {\n  syntax: \"*\";\n  inherits: false;\n  initial-value: solid;\n}\n\n",
       "asset": {
-        "url": "/_cognia/builtin-plugins/cognia-documents/de5f533541302bdfab05dd50687e58ac8fd013710b3094517d1e55f41c4d0a50.cjs",
-        "sha256": "de5f533541302bdfab05dd50687e58ac8fd013710b3094517d1e55f41c4d0a50",
+        "url": "/_cognia/builtin-plugins/cognia-documents/de273abbca8d32ea636744bf9a16d821b5056c7da5fc2b7f4863a26d538302e1.cjs",
+        "sha256": "de273abbca8d32ea636744bf9a16d821b5056c7da5fc2b7f4863a26d538302e1",
         "sharedModules": [
           "@cognia/plugin-sdk",
           "@cognia/plugin-sdk/api/i18n",
@@ -3460,7 +3460,9 @@
         ],
         "resourcesUrl": "/_cognia/builtin-plugins/cognia-documents/resources/",
         "entryHashes": {
-          "dist/index.js": "de5f533541302bdfab05dd50687e58ac8fd013710b3094517d1e55f41c4d0a50"
+          "dist/index.js": "de273abbca8d32ea636744bf9a16d821b5056c7da5fc2b7f4863a26d538302e1",
+          "dist/chunks/docx.b780386088.cjs": "f87ab4e38fe163fb07edb6cf81c85e97466f5354c2ec721805a88039b6130ad4",
+          "dist/chunks/jszip.2187071a4c.cjs": "af95e3a8350d1c0eaadda95f1c69f798e636cc01105c99fbef53af7f43e2f436"
         }
       }
     },
@@ -6010,7 +6012,7 @@
         "id": "cognia-office",
         "name": "Cognia Office",
         "nameKey": "manifest.name",
-        "version": "0.1.1",
+        "version": "0.1.2",
         "description": "Plugin-owned native XLSX authoring, preview, validation, export, and Lark Sheets synchronization.",
         "descriptionKey": "manifest.description",
         "type": "frontend",
@@ -6282,8 +6284,8 @@
       "compatibilityDiagnostics": [],
       "bundledStyles": "/*! tailwindcss v4.3.5 | MIT License | https://tailwindcss.com */\n@layer properties {\n  @supports (((-webkit-hyphens: none)) and (not (margin-trim: block))) or ((-moz-orient: inline) and (not (color: rgb(from red r g b)))) {\n    *, :before, :after, ::backdrop {\n      --tw-rotate-x: initial;\n      --tw-rotate-y: initial;\n      --tw-rotate-z: initial;\n      --tw-skew-x: initial;\n      --tw-skew-y: initial;\n      --tw-space-y-reverse: 0;\n      --tw-border-style: solid;\n      --tw-font-weight: initial;\n      --tw-shadow: 0 0 #0000;\n      --tw-shadow-color: initial;\n      --tw-shadow-alpha: 100%;\n      --tw-inset-shadow: 0 0 #0000;\n      --tw-inset-shadow-color: initial;\n      --tw-inset-shadow-alpha: 100%;\n      --tw-ring-color: initial;\n      --tw-ring-shadow: 0 0 #0000;\n      --tw-inset-ring-color: initial;\n      --tw-inset-ring-shadow: 0 0 #0000;\n      --tw-ring-inset: initial;\n      --tw-ring-offset-width: 0px;\n      --tw-ring-offset-color: #fff;\n      --tw-ring-offset-shadow: 0 0 #0000;\n      --tw-outline-style: solid;\n      --tw-blur: initial;\n      --tw-brightness: initial;\n      --tw-contrast: initial;\n      --tw-grayscale: initial;\n      --tw-hue-rotate: initial;\n      --tw-invert: initial;\n      --tw-opacity: initial;\n      --tw-saturate: initial;\n      --tw-sepia: initial;\n      --tw-drop-shadow: initial;\n      --tw-drop-shadow-color: initial;\n      --tw-drop-shadow-alpha: 100%;\n      --tw-drop-shadow-size: initial;\n    }\n  }\n}\n\n@layer theme;\n\n@layer utilities {\n  .visible {\n    visibility: visible;\n  }\n\n  .absolute {\n    position: absolute;\n  }\n\n  .fixed {\n    position: fixed;\n  }\n\n  .static {\n    position: static;\n  }\n\n  .col-1 {\n    grid-column: 1;\n  }\n\n  .row-1 {\n    grid-row: 1;\n  }\n\n  .m-1 {\n    margin: var(--spacing, .25rem);\n  }\n\n  .mt-0\\.5 {\n    margin-top: calc(var(--spacing, .25rem) * .5);\n  }\n\n  .mt-1 {\n    margin-top: var(--spacing, .25rem);\n  }\n\n  .block {\n    display: block;\n  }\n\n  .contents {\n    display: contents;\n  }\n\n  .flex {\n    display: flex;\n  }\n\n  .grid {\n    display: grid;\n  }\n\n  .hidden {\n    display: none;\n  }\n\n  .hidden\\! {\n    display: none !important;\n  }\n\n  .inline-block {\n    display: inline-block;\n  }\n\n  .table {\n    display: table;\n  }\n\n  .table\\! {\n    display: table !important;\n  }\n\n  .table-cell {\n    display: table-cell;\n  }\n\n  .table-column {\n    display: table-column;\n  }\n\n  .table-column-group {\n    display: table-column-group;\n  }\n\n  .table-row {\n    display: table-row;\n  }\n\n  .table-row-group {\n    display: table-row-group;\n  }\n\n  .size-3\\.5 {\n    width: calc(var(--spacing, .25rem) * 3.5);\n    height: calc(var(--spacing, .25rem) * 3.5);\n  }\n\n  .h-9 {\n    height: calc(var(--spacing, .25rem) * 9);\n  }\n\n  .min-w-0 {\n    min-width: 0;\n  }\n\n  .flex-1 {\n    flex: 1;\n  }\n\n  .shrink-0 {\n    flex-shrink: 0;\n  }\n\n  .transform {\n    transform: var(--tw-rotate-x, ) var(--tw-rotate-y, ) var(--tw-rotate-z, ) var(--tw-skew-x, ) var(--tw-skew-y, );\n  }\n\n  .flex-wrap {\n    flex-wrap: wrap;\n  }\n\n  .items-center {\n    align-items: center;\n  }\n\n  .items-start {\n    align-items: flex-start;\n  }\n\n  .gap-1\\.5 {\n    gap: calc(var(--spacing, .25rem) * 1.5);\n  }\n\n  .gap-2 {\n    gap: calc(var(--spacing, .25rem) * 2);\n  }\n\n  :where(.space-y-1 > :not(:last-child)) {\n    --tw-space-y-reverse: 0;\n    margin-block-start: calc(var(--spacing, .25rem) * var(--tw-space-y-reverse));\n    margin-block-end: calc(var(--spacing, .25rem) * calc(1 - var(--tw-space-y-reverse)));\n  }\n\n  .truncate {\n    text-overflow: ellipsis;\n    white-space: nowrap;\n    overflow: hidden;\n  }\n\n  .border {\n    border-style: var(--tw-border-style);\n    border-width: 1px;\n  }\n\n  .px-3 {\n    padding-inline: calc(var(--spacing, .25rem) * 3);\n  }\n\n  .text-xs {\n    font-size: var(--text-xs, .75rem);\n    line-height: var(--tw-leading, var(--text-xs--line-height));\n  }\n\n  .text-\\[10px\\] {\n    font-size: 10px;\n  }\n\n  .text-\\[11px\\] {\n    font-size: 11px;\n  }\n\n  .font-medium {\n    --tw-font-weight: var(--font-weight-medium);\n    font-weight: var(--font-weight-medium);\n  }\n\n  .break-words {\n    overflow-wrap: break-word;\n  }\n\n  .text-destructive {\n    color: var(--destructive);\n  }\n\n  .text-muted-foreground {\n    color: var(--muted-foreground);\n  }\n\n  .italic {\n    font-style: italic;\n  }\n\n  .line-through {\n    text-decoration-line: line-through;\n  }\n\n  .underline {\n    text-decoration-line: underline;\n  }\n\n  .underline\\! {\n    text-decoration-line: underline !important;\n  }\n\n  .shadow {\n    --tw-shadow: 0 1px 3px 0 var(--tw-shadow-color, #0000001a), 0 1px 2px -1px var(--tw-shadow-color, #0000001a);\n    box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);\n  }\n\n  .\\!outline {\n    outline-style: var(--tw-outline-style) !important;\n    outline-width: 1px !important;\n  }\n\n  .outline {\n    outline-style: var(--tw-outline-style);\n    outline-width: 1px;\n  }\n\n  .blur {\n    --tw-blur: blur(8px);\n    filter: var(--tw-blur, ) var(--tw-brightness, ) var(--tw-contrast, ) var(--tw-grayscale, ) var(--tw-hue-rotate, ) var(--tw-invert, ) var(--tw-saturate, ) var(--tw-sepia, ) var(--tw-drop-shadow, );\n  }\n\n  .filter {\n    filter: var(--tw-blur, ) var(--tw-brightness, ) var(--tw-contrast, ) var(--tw-grayscale, ) var(--tw-hue-rotate, ) var(--tw-invert, ) var(--tw-saturate, ) var(--tw-sepia, ) var(--tw-drop-shadow, );\n  }\n\n  @media (min-width: 40rem) {\n    .sm\\:h-7 {\n      height: calc(var(--spacing, .25rem) * 7);\n    }\n\n    .sm\\:px-2 {\n      padding-inline: calc(var(--spacing, .25rem) * 2);\n    }\n\n    .sm\\:text-\\[11px\\] {\n      font-size: 11px;\n    }\n  }\n}\n\n@property --tw-rotate-x {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-rotate-y {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-rotate-z {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-skew-x {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-skew-y {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-space-y-reverse {\n  syntax: \"*\";\n  inherits: false;\n  initial-value: 0;\n}\n\n@property --tw-border-style {\n  syntax: \"*\";\n  inherits: false;\n  initial-value: solid;\n}\n\n@property --tw-font-weight {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-shadow {\n  syntax: \"*\";\n  inherits: false;\n  initial-value: 0 0 #0000;\n}\n\n@property --tw-shadow-color {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-shadow-alpha {\n  syntax: \"<percentage>\";\n  inherits: false;\n  initial-value: 100%;\n}\n\n@property --tw-inset-shadow {\n  syntax: \"*\";\n  inherits: false;\n  initial-value: 0 0 #0000;\n}\n\n@property --tw-inset-shadow-color {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-inset-shadow-alpha {\n  syntax: \"<percentage>\";\n  inherits: false;\n  initial-value: 100%;\n}\n\n@property --tw-ring-color {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-ring-shadow {\n  syntax: \"*\";\n  inherits: false;\n  initial-value: 0 0 #0000;\n}\n\n@property --tw-inset-ring-color {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-inset-ring-shadow {\n  syntax: \"*\";\n  inherits: false;\n  initial-value: 0 0 #0000;\n}\n\n@property --tw-ring-inset {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-ring-offset-width {\n  syntax: \"<length>\";\n  inherits: false;\n  initial-value: 0;\n}\n\n@property --tw-ring-offset-color {\n  syntax: \"*\";\n  inherits: false;\n  initial-value: #fff;\n}\n\n@property --tw-ring-offset-shadow {\n  syntax: \"*\";\n  inherits: false;\n  initial-value: 0 0 #0000;\n}\n\n@property --tw-outline-style {\n  syntax: \"*\";\n  inherits: false;\n  initial-value: solid;\n}\n\n@property --tw-blur {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-brightness {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-contrast {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-grayscale {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-hue-rotate {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-invert {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-opacity {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-saturate {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-sepia {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-drop-shadow {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-drop-shadow-color {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-drop-shadow-alpha {\n  syntax: \"<percentage>\";\n  inherits: false;\n  initial-value: 100%;\n}\n\n@property --tw-drop-shadow-size {\n  syntax: \"*\";\n  inherits: false\n}\n\n",
       "asset": {
-        "url": "/_cognia/builtin-plugins/cognia-office/ccabb2ce3c32f7717b88b810bda77bff5ee1e7ef65dab6b86c6cd79df6f17b44.cjs",
-        "sha256": "ccabb2ce3c32f7717b88b810bda77bff5ee1e7ef65dab6b86c6cd79df6f17b44",
+        "url": "/_cognia/builtin-plugins/cognia-office/b183858aa83e30011dd37133dd5a56c0e600c163f83507d01a9eea5b961e0c16.cjs",
+        "sha256": "b183858aa83e30011dd37133dd5a56c0e600c163f83507d01a9eea5b961e0c16",
         "sharedModules": [
           "@cognia/plugin-sdk",
           "@cognia/plugin-sdk/api/i18n",
@@ -6294,7 +6296,11 @@
         "resourcesUrl": "/_cognia/builtin-plugins/cognia-office/resources/",
         "entryHashes": {
           "runtime/probe.mjs": "f6e8a6ed860fb27d4b43051d8e76475e016ab82b27884527193cbb6ce5779d2a",
-          "dist/index.js": "ccabb2ce3c32f7717b88b810bda77bff5ee1e7ef65dab6b86c6cd79df6f17b44"
+          "dist/index.js": "b183858aa83e30011dd37133dd5a56c0e600c163f83507d01a9eea5b961e0c16",
+          "dist/chunks/exceljs.f58550c4d0.cjs": "6d6e39d7bdfac6add2b4b12b5f22ea14b2b1fb468eb61e4adab8e523cdd4f376",
+          "dist/chunks/formulajs-formulajs.fafad8729c.cjs": "ae7ab65fa6b5a774548961223591b32abf12a5ee94dd48c66b7be5525ed91e18",
+          "dist/chunks/jszip.2187071a4c.cjs": "af95e3a8350d1c0eaadda95f1c69f798e636cc01105c99fbef53af7f43e2f436",
+          "dist/chunks/xlsx.088cd6dc31.cjs": "fd970cf80f4c76b0578520d79f68e9393269a007bb548230fb788bbe9eeb3b7a"
         }
       }
     },
@@ -6413,14 +6419,15 @@
       "compatibilityDiagnostics": [],
       "bundledStyles": "/*! tailwindcss v4.3.5 | MIT License | https://tailwindcss.com */\n@layer properties {\n  @supports (((-webkit-hyphens: none)) and (not (margin-trim: block))) or ((-moz-orient: inline) and (not (color: rgb(from red r g b)))) {\n    *, :before, :after, ::backdrop {\n      --tw-rotate-x: initial;\n      --tw-rotate-y: initial;\n      --tw-rotate-z: initial;\n      --tw-skew-x: initial;\n      --tw-skew-y: initial;\n      --tw-border-style: solid;\n      --tw-blur: initial;\n      --tw-brightness: initial;\n      --tw-contrast: initial;\n      --tw-grayscale: initial;\n      --tw-hue-rotate: initial;\n      --tw-invert: initial;\n      --tw-opacity: initial;\n      --tw-saturate: initial;\n      --tw-sepia: initial;\n      --tw-drop-shadow: initial;\n      --tw-drop-shadow-color: initial;\n      --tw-drop-shadow-alpha: 100%;\n      --tw-drop-shadow-size: initial;\n      --tw-backdrop-blur: initial;\n      --tw-backdrop-brightness: initial;\n      --tw-backdrop-contrast: initial;\n      --tw-backdrop-grayscale: initial;\n      --tw-backdrop-hue-rotate: initial;\n      --tw-backdrop-invert: initial;\n      --tw-backdrop-opacity: initial;\n      --tw-backdrop-saturate: initial;\n      --tw-backdrop-sepia: initial;\n    }\n  }\n}\n\n@layer utilities {\n  .visible {\n    visibility: visible;\n  }\n\n  .absolute {\n    position: absolute;\n  }\n\n  .static {\n    position: static;\n  }\n\n  .container {\n    width: 100%;\n  }\n\n  @media (min-width: 40rem) {\n    .container {\n      max-width: 40rem;\n    }\n  }\n\n  @media (min-width: 48rem) {\n    .container {\n      max-width: 48rem;\n    }\n  }\n\n  @media (min-width: 64rem) {\n    .container {\n      max-width: 64rem;\n    }\n  }\n\n  @media (min-width: 80rem) {\n    .container {\n      max-width: 80rem;\n    }\n  }\n\n  @media (min-width: 96rem) {\n    .container {\n      max-width: 96rem;\n    }\n  }\n\n  .hidden {\n    display: none;\n  }\n\n  .table-cell {\n    display: table-cell;\n  }\n\n  .transform {\n    transform: var(--tw-rotate-x, ) var(--tw-rotate-y, ) var(--tw-rotate-z, ) var(--tw-skew-x, ) var(--tw-skew-y, );\n  }\n\n  .border {\n    border-style: var(--tw-border-style);\n    border-width: 1px;\n  }\n\n  .italic {\n    font-style: italic;\n  }\n\n  .blur {\n    --tw-blur: blur(8px);\n    filter: var(--tw-blur, ) var(--tw-brightness, ) var(--tw-contrast, ) var(--tw-grayscale, ) var(--tw-hue-rotate, ) var(--tw-invert, ) var(--tw-saturate, ) var(--tw-sepia, ) var(--tw-drop-shadow, );\n  }\n\n  .filter {\n    filter: var(--tw-blur, ) var(--tw-brightness, ) var(--tw-contrast, ) var(--tw-grayscale, ) var(--tw-hue-rotate, ) var(--tw-invert, ) var(--tw-saturate, ) var(--tw-sepia, ) var(--tw-drop-shadow, );\n  }\n\n  .filter\\! {\n    filter: var(--tw-blur, ) var(--tw-brightness, ) var(--tw-contrast, ) var(--tw-grayscale, ) var(--tw-hue-rotate, ) var(--tw-invert, ) var(--tw-saturate, ) var(--tw-sepia, ) var(--tw-drop-shadow, ) !important;\n  }\n\n  .backdrop-filter {\n    -webkit-backdrop-filter: var(--tw-backdrop-blur, ) var(--tw-backdrop-brightness, ) var(--tw-backdrop-contrast, ) var(--tw-backdrop-grayscale, ) var(--tw-backdrop-hue-rotate, ) var(--tw-backdrop-invert, ) var(--tw-backdrop-opacity, ) var(--tw-backdrop-saturate, ) var(--tw-backdrop-sepia, );\n    backdrop-filter: var(--tw-backdrop-blur, ) var(--tw-backdrop-brightness, ) var(--tw-backdrop-contrast, ) var(--tw-backdrop-grayscale, ) var(--tw-backdrop-hue-rotate, ) var(--tw-backdrop-invert, ) var(--tw-backdrop-opacity, ) var(--tw-backdrop-saturate, ) var(--tw-backdrop-sepia, );\n  }\n}\n\n@property --tw-rotate-x {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-rotate-y {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-rotate-z {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-skew-x {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-skew-y {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-border-style {\n  syntax: \"*\";\n  inherits: false;\n  initial-value: solid;\n}\n\n@property --tw-blur {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-brightness {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-contrast {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-grayscale {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-hue-rotate {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-invert {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-opacity {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-saturate {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-sepia {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-drop-shadow {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-drop-shadow-color {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-drop-shadow-alpha {\n  syntax: \"<percentage>\";\n  inherits: false;\n  initial-value: 100%;\n}\n\n@property --tw-drop-shadow-size {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-backdrop-blur {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-backdrop-brightness {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-backdrop-contrast {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-backdrop-grayscale {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-backdrop-hue-rotate {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-backdrop-invert {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-backdrop-opacity {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-backdrop-saturate {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-backdrop-sepia {\n  syntax: \"*\";\n  inherits: false\n}\n\n",
       "asset": {
-        "url": "/_cognia/builtin-plugins/cognia-pdf/8d12b5b12d1b3a51da0f194a9b65aaee307c338a1726181f8dcd7da96b534909.cjs",
-        "sha256": "8d12b5b12d1b3a51da0f194a9b65aaee307c338a1726181f8dcd7da96b534909",
+        "url": "/_cognia/builtin-plugins/cognia-pdf/67b5fc18958a0ded1ef6ae9bd5e0ce9f985a6ae4ae0fa551620c400e846f8bd8.cjs",
+        "sha256": "67b5fc18958a0ded1ef6ae9bd5e0ce9f985a6ae4ae0fa551620c400e846f8bd8",
         "sharedModules": [
           "@cognia/plugin-sdk"
         ],
         "resourcesUrl": "/_cognia/builtin-plugins/cognia-pdf/resources/",
         "entryHashes": {
-          "dist/index.js": "8d12b5b12d1b3a51da0f194a9b65aaee307c338a1726181f8dcd7da96b534909"
+          "dist/index.js": "67b5fc18958a0ded1ef6ae9bd5e0ce9f985a6ae4ae0fa551620c400e846f8bd8",
+          "dist/chunks/pdfjs-dist-legacy-build-pdf.mjs.57bb567421.cjs": "86672ff5e0e1a0fcc9a3c2f57d6198a651739be21c89c5136be41cc2d613e9c7"
         }
       }
     },
@@ -6540,8 +6547,8 @@
       "compatibilityDiagnostics": [],
       "bundledStyles": "/*! tailwindcss v4.3.5 | MIT License | https://tailwindcss.com */\n@layer properties {\n  @supports (((-webkit-hyphens: none)) and (not (margin-trim: block))) or ((-moz-orient: inline) and (not (color: rgb(from red r g b)))) {\n    *, :before, :after, ::backdrop {\n      --tw-rotate-x: initial;\n      --tw-rotate-y: initial;\n      --tw-rotate-z: initial;\n      --tw-skew-x: initial;\n      --tw-skew-y: initial;\n      --tw-space-y-reverse: 0;\n      --tw-border-style: solid;\n      --tw-font-weight: initial;\n      --tw-shadow: 0 0 #0000;\n      --tw-shadow-color: initial;\n      --tw-shadow-alpha: 100%;\n      --tw-inset-shadow: 0 0 #0000;\n      --tw-inset-shadow-color: initial;\n      --tw-inset-shadow-alpha: 100%;\n      --tw-ring-color: initial;\n      --tw-ring-shadow: 0 0 #0000;\n      --tw-inset-ring-color: initial;\n      --tw-inset-ring-shadow: 0 0 #0000;\n      --tw-ring-inset: initial;\n      --tw-ring-offset-width: 0px;\n      --tw-ring-offset-color: #fff;\n      --tw-ring-offset-shadow: 0 0 #0000;\n      --tw-outline-style: solid;\n      --tw-blur: initial;\n      --tw-brightness: initial;\n      --tw-contrast: initial;\n      --tw-grayscale: initial;\n      --tw-hue-rotate: initial;\n      --tw-invert: initial;\n      --tw-opacity: initial;\n      --tw-saturate: initial;\n      --tw-sepia: initial;\n      --tw-drop-shadow: initial;\n      --tw-drop-shadow-color: initial;\n      --tw-drop-shadow-alpha: 100%;\n      --tw-drop-shadow-size: initial;\n    }\n  }\n}\n\n@layer theme;\n\n@layer utilities {\n  .visible {\n    visibility: visible;\n  }\n\n  .absolute {\n    position: absolute;\n  }\n\n  .static {\n    position: static;\n  }\n\n  .col-1 {\n    grid-column: 1;\n  }\n\n  .row-1 {\n    grid-row: 1;\n  }\n\n  .mt-0\\.5 {\n    margin-top: calc(var(--spacing, .25rem) * .5);\n  }\n\n  .block {\n    display: block;\n  }\n\n  .flex {\n    display: flex;\n  }\n\n  .hidden {\n    display: none;\n  }\n\n  .table {\n    display: table;\n  }\n\n  .size-3\\.5 {\n    width: calc(var(--spacing, .25rem) * 3.5);\n    height: calc(var(--spacing, .25rem) * 3.5);\n  }\n\n  .h-9 {\n    height: calc(var(--spacing, .25rem) * 9);\n  }\n\n  .min-w-0 {\n    min-width: 0;\n  }\n\n  .flex-1 {\n    flex: 1;\n  }\n\n  .shrink-0 {\n    flex-shrink: 0;\n  }\n\n  .transform {\n    transform: var(--tw-rotate-x, ) var(--tw-rotate-y, ) var(--tw-rotate-z, ) var(--tw-skew-x, ) var(--tw-skew-y, );\n  }\n\n  .flex-wrap {\n    flex-wrap: wrap;\n  }\n\n  .items-center {\n    align-items: center;\n  }\n\n  .items-start {\n    align-items: flex-start;\n  }\n\n  .gap-1\\.5 {\n    gap: calc(var(--spacing, .25rem) * 1.5);\n  }\n\n  .gap-2 {\n    gap: calc(var(--spacing, .25rem) * 2);\n  }\n\n  :where(.space-y-1 > :not(:last-child)) {\n    --tw-space-y-reverse: 0;\n    margin-block-start: calc(var(--spacing, .25rem) * var(--tw-space-y-reverse));\n    margin-block-end: calc(var(--spacing, .25rem) * calc(1 - var(--tw-space-y-reverse)));\n  }\n\n  .truncate {\n    text-overflow: ellipsis;\n    white-space: nowrap;\n    overflow: hidden;\n  }\n\n  .border {\n    border-style: var(--tw-border-style);\n    border-width: 1px;\n  }\n\n  .px-3 {\n    padding-inline: calc(var(--spacing, .25rem) * 3);\n  }\n\n  .text-xs {\n    font-size: var(--text-xs, .75rem);\n    line-height: var(--tw-leading, var(--text-xs--line-height));\n  }\n\n  .text-\\[10px\\] {\n    font-size: 10px;\n  }\n\n  .text-\\[11px\\] {\n    font-size: 11px;\n  }\n\n  .font-medium {\n    --tw-font-weight: var(--font-weight-medium);\n    font-weight: var(--font-weight-medium);\n  }\n\n  .text-muted-foreground {\n    color: var(--muted-foreground);\n  }\n\n  .italic {\n    font-style: italic;\n  }\n\n  .line-through {\n    text-decoration-line: line-through;\n  }\n\n  .underline {\n    text-decoration-line: underline;\n  }\n\n  .shadow {\n    --tw-shadow: 0 1px 3px 0 var(--tw-shadow-color, #0000001a), 0 1px 2px -1px var(--tw-shadow-color, #0000001a);\n    box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);\n  }\n\n  .outline {\n    outline-style: var(--tw-outline-style);\n    outline-width: 1px;\n  }\n\n  .filter {\n    filter: var(--tw-blur, ) var(--tw-brightness, ) var(--tw-contrast, ) var(--tw-grayscale, ) var(--tw-hue-rotate, ) var(--tw-invert, ) var(--tw-saturate, ) var(--tw-sepia, ) var(--tw-drop-shadow, );\n  }\n\n  @media (min-width: 40rem) {\n    .sm\\:h-7 {\n      height: calc(var(--spacing, .25rem) * 7);\n    }\n\n    .sm\\:px-2 {\n      padding-inline: calc(var(--spacing, .25rem) * 2);\n    }\n\n    .sm\\:text-\\[11px\\] {\n      font-size: 11px;\n    }\n  }\n}\n\n@property --tw-rotate-x {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-rotate-y {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-rotate-z {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-skew-x {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-skew-y {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-space-y-reverse {\n  syntax: \"*\";\n  inherits: false;\n  initial-value: 0;\n}\n\n@property --tw-border-style {\n  syntax: \"*\";\n  inherits: false;\n  initial-value: solid;\n}\n\n@property --tw-font-weight {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-shadow {\n  syntax: \"*\";\n  inherits: false;\n  initial-value: 0 0 #0000;\n}\n\n@property --tw-shadow-color {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-shadow-alpha {\n  syntax: \"<percentage>\";\n  inherits: false;\n  initial-value: 100%;\n}\n\n@property --tw-inset-shadow {\n  syntax: \"*\";\n  inherits: false;\n  initial-value: 0 0 #0000;\n}\n\n@property --tw-inset-shadow-color {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-inset-shadow-alpha {\n  syntax: \"<percentage>\";\n  inherits: false;\n  initial-value: 100%;\n}\n\n@property --tw-ring-color {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-ring-shadow {\n  syntax: \"*\";\n  inherits: false;\n  initial-value: 0 0 #0000;\n}\n\n@property --tw-inset-ring-color {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-inset-ring-shadow {\n  syntax: \"*\";\n  inherits: false;\n  initial-value: 0 0 #0000;\n}\n\n@property --tw-ring-inset {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-ring-offset-width {\n  syntax: \"<length>\";\n  inherits: false;\n  initial-value: 0;\n}\n\n@property --tw-ring-offset-color {\n  syntax: \"*\";\n  inherits: false;\n  initial-value: #fff;\n}\n\n@property --tw-ring-offset-shadow {\n  syntax: \"*\";\n  inherits: false;\n  initial-value: 0 0 #0000;\n}\n\n@property --tw-outline-style {\n  syntax: \"*\";\n  inherits: false;\n  initial-value: solid;\n}\n\n@property --tw-blur {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-brightness {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-contrast {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-grayscale {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-hue-rotate {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-invert {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-opacity {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-saturate {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-sepia {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-drop-shadow {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-drop-shadow-color {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-drop-shadow-alpha {\n  syntax: \"<percentage>\";\n  inherits: false;\n  initial-value: 100%;\n}\n\n@property --tw-drop-shadow-size {\n  syntax: \"*\";\n  inherits: false\n}\n\n",
       "asset": {
-        "url": "/_cognia/builtin-plugins/cognia-presentations/431de483851ca27366f4c1b7ab28602ae7d4de7a45bf2b53ac94164d25f4fd86.cjs",
-        "sha256": "431de483851ca27366f4c1b7ab28602ae7d4de7a45bf2b53ac94164d25f4fd86",
+        "url": "/_cognia/builtin-plugins/cognia-presentations/a41286c46b02c838552e62b9b0c6c62848cacf2eceb33d52fa09539fe316888a.cjs",
+        "sha256": "a41286c46b02c838552e62b9b0c6c62848cacf2eceb33d52fa09539fe316888a",
         "sharedModules": [
           "@cognia/plugin-sdk",
           "@cognia/plugin-sdk/api/i18n",
@@ -6551,7 +6558,9 @@
         ],
         "resourcesUrl": "/_cognia/builtin-plugins/cognia-presentations/resources/",
         "entryHashes": {
-          "dist/index.js": "431de483851ca27366f4c1b7ab28602ae7d4de7a45bf2b53ac94164d25f4fd86"
+          "dist/index.js": "a41286c46b02c838552e62b9b0c6c62848cacf2eceb33d52fa09539fe316888a",
+          "dist/chunks/exceljs.f58550c4d0.cjs": "6d6e39d7bdfac6add2b4b12b5f22ea14b2b1fb468eb61e4adab8e523cdd4f376",
+          "dist/chunks/jszip.2187071a4c.cjs": "af95e3a8350d1c0eaadda95f1c69f798e636cc01105c99fbef53af7f43e2f436"
         }
       }
     },
@@ -6635,7 +6644,7 @@
         "id": "cognia-scheduler-tools",
         "name": "Scheduler Tools",
         "nameKey": "manifest.name",
-        "version": "0.1.0",
+        "version": "0.1.1",
         "icon": "assets/icon.png",
         "description": "Lets an in-chat agent list and create scheduled tasks, and — with your approval each time — delete or run one. Every action follows the scheduler's \"Allow agents to manage scheduled tasks\" switch and permission policy. Also ships a Schedule digest Bot.",
         "descriptionKey": "manifest.description",
@@ -6743,14 +6752,14 @@
       "path": "builtin://cognia-scheduler-tools",
       "compatibilityDiagnostics": [],
       "asset": {
-        "url": "/_cognia/builtin-plugins/cognia-scheduler-tools/857d67d0e7a2c2135daecca179129804d1eb65288c211759bb077c032ff36b6a.cjs",
-        "sha256": "857d67d0e7a2c2135daecca179129804d1eb65288c211759bb077c032ff36b6a",
+        "url": "/_cognia/builtin-plugins/cognia-scheduler-tools/b939331d675f20d6e157f42fc755959caa31595f18cc1b328be1dde304d2ed87.cjs",
+        "sha256": "b939331d675f20d6e157f42fc755959caa31595f18cc1b328be1dde304d2ed87",
         "sharedModules": [
           "@cognia/plugin-sdk"
         ],
         "resourcesUrl": "/_cognia/builtin-plugins/cognia-scheduler-tools/resources/",
         "entryHashes": {
-          "dist/index.js": "857d67d0e7a2c2135daecca179129804d1eb65288c211759bb077c032ff36b6a"
+          "dist/index.js": "b939331d675f20d6e157f42fc755959caa31595f18cc1b328be1dde304d2ed87"
         }
       }
     },
@@ -7883,15 +7892,15 @@
       "compatibilityDiagnostics": [],
       "bundledStyles": "/*! tailwindcss v4.3.5 | MIT License | https://tailwindcss.com */\n@layer utilities {\n  .visible {\n    visibility: visible;\n  }\n\n  .block {\n    display: block;\n  }\n}\n\n",
       "asset": {
-        "url": "/_cognia/builtin-plugins/cognia-computer-use/c13342b724d19f12b0da1c3e9426b220a644c8accb5f57f494923e5cde67e7e3.cjs",
-        "sha256": "c13342b724d19f12b0da1c3e9426b220a644c8accb5f57f494923e5cde67e7e3",
+        "url": "/_cognia/builtin-plugins/cognia-computer-use/37c9e2ef3455d61167be7b9dc03113bba9c8801e01bc2518006d4d30f5b262df.cjs",
+        "sha256": "37c9e2ef3455d61167be7b9dc03113bba9c8801e01bc2518006d4d30f5b262df",
         "sharedModules": [
           "@cognia/plugin-sdk",
           "@cognia/plugin-sdk/api/automation"
         ],
         "resourcesUrl": "/_cognia/builtin-plugins/cognia-computer-use/resources/",
         "entryHashes": {
-          "dist/index.js": "c13342b724d19f12b0da1c3e9426b220a644c8accb5f57f494923e5cde67e7e3"
+          "dist/index.js": "37c9e2ef3455d61167be7b9dc03113bba9c8801e01bc2518006d4d30f5b262df"
         }
       }
     },
@@ -8659,8 +8668,8 @@
       "compatibilityDiagnostics": [],
       "bundledStyles": "/*! tailwindcss v4.3.5 | MIT License | https://tailwindcss.com */\n@layer properties {\n  @supports (((-webkit-hyphens: none)) and (not (margin-trim: block))) or ((-moz-orient: inline) and (not (color: rgb(from red r g b)))) {\n    *, :before, :after, ::backdrop {\n      --tw-space-y-reverse: 0;\n      --tw-border-style: solid;\n      --tw-leading: initial;\n      --tw-font-weight: initial;\n      --tw-ordinal: initial;\n      --tw-slashed-zero: initial;\n      --tw-numeric-figure: initial;\n      --tw-numeric-spacing: initial;\n      --tw-numeric-fraction: initial;\n      --tw-outline-style: solid;\n    }\n  }\n}\n\n@layer theme;\n\n@layer utilities {\n  .visible {\n    visibility: visible;\n  }\n\n  .fixed {\n    position: fixed;\n  }\n\n  .mx-2 {\n    margin-inline: calc(var(--spacing, .25rem) * 2);\n  }\n\n  .mt-2 {\n    margin-top: calc(var(--spacing, .25rem) * 2);\n  }\n\n  .ml-auto {\n    margin-left: auto;\n  }\n\n  .block {\n    display: block;\n  }\n\n  .contents {\n    display: contents;\n  }\n\n  .flex {\n    display: flex;\n  }\n\n  .grid {\n    display: grid;\n  }\n\n  .inline {\n    display: inline;\n  }\n\n  .h-1\\.5 {\n    height: calc(var(--spacing, .25rem) * 1.5);\n  }\n\n  .h-6 {\n    height: calc(var(--spacing, .25rem) * 6);\n  }\n\n  .h-7 {\n    height: calc(var(--spacing, .25rem) * 7);\n  }\n\n  .h-full {\n    height: 100%;\n  }\n\n  .max-h-64 {\n    max-height: calc(var(--spacing, .25rem) * 64);\n  }\n\n  .min-h-0 {\n    min-height: 0;\n  }\n\n  .w-3 {\n    width: calc(var(--spacing, .25rem) * 3);\n  }\n\n  .w-8 {\n    width: calc(var(--spacing, .25rem) * 8);\n  }\n\n  .w-24 {\n    width: calc(var(--spacing, .25rem) * 24);\n  }\n\n  .w-28 {\n    width: calc(var(--spacing, .25rem) * 28);\n  }\n\n  .w-44 {\n    width: calc(var(--spacing, .25rem) * 44);\n  }\n\n  .w-56 {\n    width: calc(var(--spacing, .25rem) * 56);\n  }\n\n  .min-w-0 {\n    min-width: 0;\n  }\n\n  .flex-1 {\n    flex: 1;\n  }\n\n  .shrink-0 {\n    flex-shrink: 0;\n  }\n\n  .grid-cols-2 {\n    grid-template-columns: repeat(2, minmax(0, 1fr));\n  }\n\n  .flex-col {\n    flex-direction: column;\n  }\n\n  .flex-wrap {\n    flex-wrap: wrap;\n  }\n\n  .items-center {\n    align-items: center;\n  }\n\n  .gap-1\\.5 {\n    gap: calc(var(--spacing, .25rem) * 1.5);\n  }\n\n  .gap-2 {\n    gap: calc(var(--spacing, .25rem) * 2);\n  }\n\n  :where(.space-y-0\\.5 > :not(:last-child)) {\n    --tw-space-y-reverse: 0;\n    margin-block-start: calc(calc(var(--spacing, .25rem) * .5) * var(--tw-space-y-reverse));\n    margin-block-end: calc(calc(var(--spacing, .25rem) * .5) * calc(1 - var(--tw-space-y-reverse)));\n  }\n\n  :where(.space-y-1 > :not(:last-child)) {\n    --tw-space-y-reverse: 0;\n    margin-block-start: calc(var(--spacing, .25rem) * var(--tw-space-y-reverse));\n    margin-block-end: calc(var(--spacing, .25rem) * calc(1 - var(--tw-space-y-reverse)));\n  }\n\n  :where(.space-y-1\\.5 > :not(:last-child)) {\n    --tw-space-y-reverse: 0;\n    margin-block-start: calc(calc(var(--spacing, .25rem) * 1.5) * var(--tw-space-y-reverse));\n    margin-block-end: calc(calc(var(--spacing, .25rem) * 1.5) * calc(1 - var(--tw-space-y-reverse)));\n  }\n\n  :where(.space-y-2 > :not(:last-child)) {\n    --tw-space-y-reverse: 0;\n    margin-block-start: calc(calc(var(--spacing, .25rem) * 2) * var(--tw-space-y-reverse));\n    margin-block-end: calc(calc(var(--spacing, .25rem) * 2) * calc(1 - var(--tw-space-y-reverse)));\n  }\n\n  :where(.space-y-3 > :not(:last-child)) {\n    --tw-space-y-reverse: 0;\n    margin-block-start: calc(calc(var(--spacing, .25rem) * 3) * var(--tw-space-y-reverse));\n    margin-block-end: calc(calc(var(--spacing, .25rem) * 3) * calc(1 - var(--tw-space-y-reverse)));\n  }\n\n  :where(.space-y-4 > :not(:last-child)) {\n    --tw-space-y-reverse: 0;\n    margin-block-start: calc(calc(var(--spacing, .25rem) * 4) * var(--tw-space-y-reverse));\n    margin-block-end: calc(calc(var(--spacing, .25rem) * 4) * calc(1 - var(--tw-space-y-reverse)));\n  }\n\n  .truncate {\n    text-overflow: ellipsis;\n    white-space: nowrap;\n    overflow: hidden;\n  }\n\n  .overflow-auto {\n    overflow: auto;\n  }\n\n  .rounded {\n    border-radius: .25rem;\n  }\n\n  .rounded-md {\n    border-radius: max(0px, calc(var(--radius) * .8));\n  }\n\n  .border {\n    border-style: var(--tw-border-style);\n    border-width: 1px;\n  }\n\n  .border-b {\n    border-bottom-style: var(--tw-border-style);\n    border-bottom-width: 1px;\n  }\n\n  .border-l-2 {\n    border-left-style: var(--tw-border-style);\n    border-left-width: 2px;\n  }\n\n  .bg-emerald-500\\/10 {\n    background-color: #00bb7f1a;\n  }\n\n  @supports (color: color-mix(in lab, red, red)) {\n    .bg-emerald-500\\/10 {\n      background-color: color-mix(in oklab, var(--color-emerald-500, oklch(69.6% .17 162.48)) 10%, transparent);\n    }\n  }\n\n  .bg-muted\\/30 {\n    background-color: var(--muted);\n  }\n\n  @supports (color: color-mix(in lab, red, red)) {\n    .bg-muted\\/30 {\n      background-color: color-mix(in oklab, var(--muted) 30%, transparent);\n    }\n  }\n\n  .bg-muted\\/40 {\n    background-color: var(--muted);\n  }\n\n  @supports (color: color-mix(in lab, red, red)) {\n    .bg-muted\\/40 {\n      background-color: color-mix(in oklab, var(--muted) 40%, transparent);\n    }\n  }\n\n  .bg-red-500\\/10 {\n    background-color: #fb2c361a;\n  }\n\n  @supports (color: color-mix(in lab, red, red)) {\n    .bg-red-500\\/10 {\n      background-color: color-mix(in oklab, var(--color-red-500, oklch(63.7% .237 25.331)) 10%, transparent);\n    }\n  }\n\n  .p-2 {\n    padding: calc(var(--spacing, .25rem) * 2);\n  }\n\n  .p-3 {\n    padding: calc(var(--spacing, .25rem) * 3);\n  }\n\n  .px-2 {\n    padding-inline: calc(var(--spacing, .25rem) * 2);\n  }\n\n  .py-1 {\n    padding-block: var(--spacing, .25rem);\n  }\n\n  .py-1\\.5 {\n    padding-block: calc(var(--spacing, .25rem) * 1.5);\n  }\n\n  .pl-2 {\n    padding-left: calc(var(--spacing, .25rem) * 2);\n  }\n\n  .text-right {\n    text-align: right;\n  }\n\n  .font-mono {\n    font-family: var(--font-mono);\n  }\n\n  .text-lg {\n    font-size: var(--text-lg, 1.125rem);\n    line-height: var(--tw-leading, var(--text-lg--line-height));\n  }\n\n  .text-xs {\n    font-size: var(--text-xs, .75rem);\n    line-height: var(--tw-leading, var(--text-xs--line-height));\n  }\n\n  .text-\\[10px\\] {\n    font-size: 10px;\n  }\n\n  .text-\\[11px\\] {\n    font-size: 11px;\n  }\n\n  .leading-relaxed {\n    --tw-leading: var(--leading-relaxed);\n    line-height: var(--leading-relaxed);\n  }\n\n  .font-medium {\n    --tw-font-weight: var(--font-weight-medium);\n    font-weight: var(--font-weight-medium);\n  }\n\n  .font-semibold {\n    --tw-font-weight: var(--font-weight-semibold);\n    font-weight: var(--font-weight-semibold);\n  }\n\n  .break-words {\n    overflow-wrap: break-word;\n  }\n\n  .whitespace-pre-wrap {\n    white-space: pre-wrap;\n  }\n\n  .text-amber-700 {\n    color: var(--color-amber-700, oklch(55.5% .163 48.998));\n  }\n\n  .text-destructive {\n    color: var(--destructive);\n  }\n\n  .text-emerald-700 {\n    color: var(--color-emerald-700, oklch(50.8% .118 165.612));\n  }\n\n  .text-muted-foreground {\n    color: var(--muted-foreground);\n  }\n\n  .text-red-700 {\n    color: var(--color-red-700, oklch(50.5% .213 27.518));\n  }\n\n  .tabular-nums {\n    --tw-numeric-spacing: tabular-nums;\n    font-variant-numeric: var(--tw-ordinal, ) var(--tw-slashed-zero, ) var(--tw-numeric-figure, ) var(--tw-numeric-spacing, ) var(--tw-numeric-fraction, );\n  }\n\n  .outline {\n    outline-style: var(--tw-outline-style);\n    outline-width: 1px;\n  }\n\n  .select-none {\n    -webkit-user-select: none;\n    user-select: none;\n  }\n\n  @media (min-width: 40rem) {\n    .sm\\:col-span-2 {\n      grid-column: span 2 / span 2;\n    }\n\n    .sm\\:grid-cols-2 {\n      grid-template-columns: repeat(2, minmax(0, 1fr));\n    }\n\n    .sm\\:grid-cols-5 {\n      grid-template-columns: repeat(5, minmax(0, 1fr));\n    }\n  }\n\n  .dark\\:text-amber-300:is(.dark *) {\n    color: var(--color-amber-300, oklch(87.9% .169 91.605));\n  }\n\n  .dark\\:text-emerald-300:is(.dark *) {\n    color: var(--color-emerald-300, oklch(84.5% .143 164.978));\n  }\n\n  .dark\\:text-red-300:is(.dark *) {\n    color: var(--color-red-300, oklch(80.8% .114 19.571));\n  }\n}\n\n@property --tw-space-y-reverse {\n  syntax: \"*\";\n  inherits: false;\n  initial-value: 0;\n}\n\n@property --tw-border-style {\n  syntax: \"*\";\n  inherits: false;\n  initial-value: solid;\n}\n\n@property --tw-leading {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-font-weight {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-ordinal {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-slashed-zero {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-numeric-figure {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-numeric-spacing {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-numeric-fraction {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-outline-style {\n  syntax: \"*\";\n  inherits: false;\n  initial-value: solid;\n}\n\n",
       "asset": {
-        "url": "/_cognia/builtin-plugins/cognia-config-governance/1009bce9fa55cdb0c89731a21a2ba8db2e04a79a3eecdf94f92d5c2450788132.cjs",
-        "sha256": "1009bce9fa55cdb0c89731a21a2ba8db2e04a79a3eecdf94f92d5c2450788132",
+        "url": "/_cognia/builtin-plugins/cognia-config-governance/095be6316cfa301c3ea688886cd8745c6081218a8a2f0745a3b5ba79df5cfbac.cjs",
+        "sha256": "095be6316cfa301c3ea688886cd8745c6081218a8a2f0745a3b5ba79df5cfbac",
         "sharedModules": [
           "@cognia/plugin-sdk",
           "@cognia/plugin-sdk/api/i18n",
@@ -8670,7 +8679,8 @@
         ],
         "resourcesUrl": "/_cognia/builtin-plugins/cognia-config-governance/resources/",
         "entryHashes": {
-          "dist/index.js": "1009bce9fa55cdb0c89731a21a2ba8db2e04a79a3eecdf94f92d5c2450788132"
+          "dist/index.js": "095be6316cfa301c3ea688886cd8745c6081218a8a2f0745a3b5ba79df5cfbac",
+          "dist/chunks/ui-governance-view.8040f4990e.cjs": "958cd4255f9572c7b1fa3005a4876c24df4eb50cced3c01d35fa810ccea5eb83"
         }
       }
     },
@@ -9645,7 +9655,7 @@
         "id": "feishu-calendar",
         "name": "Feishu Calendar",
         "nameKey": "manifest.name",
-        "version": "1.0.0",
+        "version": "1.0.1",
         "description": "Feishu calendar reads, governed event writes and durable incremental synchronization using shared Feishu OAuth.",
         "descriptionKey": "manifest.description",
         "type": "frontend",
@@ -10638,14 +10648,14 @@
       "compatibilityDiagnostics": [],
       "bundledStyles": "/*! tailwindcss v4.3.5 | MIT License | https://tailwindcss.com */\n@layer properties {\n  @supports (((-webkit-hyphens: none)) and (not (margin-trim: block))) or ((-moz-orient: inline) and (not (color: rgb(from red r g b)))) {\n    *, :before, :after, ::backdrop {\n      --tw-rotate-x: initial;\n      --tw-rotate-y: initial;\n      --tw-rotate-z: initial;\n      --tw-skew-x: initial;\n      --tw-skew-y: initial;\n    }\n  }\n}\n\n@layer utilities {\n  .static {\n    position: static;\n  }\n\n  .inline {\n    display: inline;\n  }\n\n  .transform {\n    transform: var(--tw-rotate-x, ) var(--tw-rotate-y, ) var(--tw-rotate-z, ) var(--tw-skew-x, ) var(--tw-skew-y, );\n  }\n\n  .lowercase {\n    text-transform: lowercase;\n  }\n\n  .uppercase {\n    text-transform: uppercase;\n  }\n}\n\n@property --tw-rotate-x {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-rotate-y {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-rotate-z {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-skew-x {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-skew-y {\n  syntax: \"*\";\n  inherits: false\n}\n\n",
       "asset": {
-        "url": "/_cognia/builtin-plugins/feishu-calendar/8f6aeee4794fe12f8dd5ead61b45cea4014224d0cedb77610301765b931554f8.cjs",
-        "sha256": "8f6aeee4794fe12f8dd5ead61b45cea4014224d0cedb77610301765b931554f8",
+        "url": "/_cognia/builtin-plugins/feishu-calendar/d35849d2e60c326b5f36460a18cf835200dacad0eb9e657ec784086fda569179.cjs",
+        "sha256": "d35849d2e60c326b5f36460a18cf835200dacad0eb9e657ec784086fda569179",
         "sharedModules": [
           "@cognia/plugin-sdk"
         ],
         "resourcesUrl": "/_cognia/builtin-plugins/feishu-calendar/resources/",
         "entryHashes": {
-          "dist/index.js": "8f6aeee4794fe12f8dd5ead61b45cea4014224d0cedb77610301765b931554f8"
+          "dist/index.js": "d35849d2e60c326b5f36460a18cf835200dacad0eb9e657ec784086fda569179"
         }
       }
     },
@@ -11230,7 +11240,7 @@
           "name": "Cognia Official",
           "publicKey": "HywtZKOopAEuRqZGzXIfdqo9ID/FfBgXFvKIj9TF4N0="
         },
-        "version": "3.0.0",
+        "version": "3.0.1",
         "icon": "assets/icon.png",
         "engines": {
           "cognia": ">=0.1.0"
@@ -13032,14 +13042,14 @@
       "compatibilityDiagnostics": [],
       "bundledStyles": "/*! tailwindcss v4.3.5 | MIT License | https://tailwindcss.com */\n@layer utilities {\n  .inline {\n    display: inline;\n  }\n}\n\n",
       "asset": {
-        "url": "/_cognia/builtin-plugins/github-delivery/f5dcf0694b82c8f85f4ddbee75d01eef9a83a4355370e07839465dc83e3fc5b2.cjs",
-        "sha256": "f5dcf0694b82c8f85f4ddbee75d01eef9a83a4355370e07839465dc83e3fc5b2",
+        "url": "/_cognia/builtin-plugins/github-delivery/27815e8951b7303c72e287227d862cbf4ad57594059dedc7342895afd16ad75e.cjs",
+        "sha256": "27815e8951b7303c72e287227d862cbf4ad57594059dedc7342895afd16ad75e",
         "sharedModules": [
           "@cognia/plugin-sdk"
         ],
         "resourcesUrl": "/_cognia/builtin-plugins/github-delivery/resources/",
         "entryHashes": {
-          "dist/index.js": "f5dcf0694b82c8f85f4ddbee75d01eef9a83a4355370e07839465dc83e3fc5b2"
+          "dist/index.js": "27815e8951b7303c72e287227d862cbf4ad57594059dedc7342895afd16ad75e"
         }
       }
     },
@@ -14307,7 +14317,7 @@
         "id": "cognia-prompt-templates",
         "name": "Prompt Templates",
         "nameKey": "manifest.name",
-        "version": "0.1.0",
+        "version": "0.1.1",
         "icon": "assets/icon.png",
         "description": "User-managed prompt templates: insert one into the composer with /template or from the chat right rail's Templates panel.",
         "descriptionKey": "manifest.description",
@@ -14405,6 +14415,7 @@
               "command.removeUsage": "Usage: /template-remove <name>",
               "command.notFound": "Template \"{name}\" not found.",
               "command.inserted": "Inserted template \"{name}\" into the composer.",
+              "command.insertFailed": "Could not insert template \"{name}\": no conversation is open to take it.",
               "command.saved": "Saved template \"{name}\".",
               "command.removed": "Removed template \"{name}\".",
               "command.listEmpty": "No prompt templates saved yet.",
@@ -14436,6 +14447,7 @@
               "command.removeUsage": "用法：/template-remove <名称>",
               "command.notFound": "未找到模板“{name}”。",
               "command.inserted": "已将模板“{name}”插入输入框。",
+              "command.insertFailed": "无法插入模板“{name}”：没有打开的会话可以接收它。",
               "command.saved": "已保存模板“{name}”。",
               "command.removed": "已删除模板“{name}”。",
               "command.listEmpty": "还没有保存任何提示词模板。",
@@ -14453,8 +14465,8 @@
       "compatibilityDiagnostics": [],
       "bundledStyles": "/*! tailwindcss v4.3.5 | MIT License | https://tailwindcss.com */\n@layer properties {\n  @supports (((-webkit-hyphens: none)) and (not (margin-trim: block))) or ((-moz-orient: inline) and (not (color: rgb(from red r g b)))) {\n    *, :before, :after, ::backdrop {\n      --tw-font-weight: initial;\n      --tw-outline-style: solid;\n    }\n  }\n}\n\n@layer theme;\n\n@layer utilities {\n  .line-clamp-2 {\n    -webkit-line-clamp: 2;\n    -webkit-box-orient: vertical;\n    display: -webkit-box;\n    overflow: hidden;\n  }\n\n  .flex {\n    display: flex;\n  }\n\n  .size-3\\.5 {\n    width: calc(var(--spacing, .25rem) * 3.5);\n    height: calc(var(--spacing, .25rem) * 3.5);\n  }\n\n  .size-9 {\n    width: calc(var(--spacing, .25rem) * 9);\n    height: calc(var(--spacing, .25rem) * 9);\n  }\n\n  .h-9 {\n    height: calc(var(--spacing, .25rem) * 9);\n  }\n\n  .h-full {\n    height: 100%;\n  }\n\n  .w-full {\n    width: 100%;\n  }\n\n  .max-w-full {\n    max-width: 100%;\n  }\n\n  .min-w-0 {\n    min-width: 0;\n  }\n\n  .flex-1 {\n    flex: 1;\n  }\n\n  .shrink-0 {\n    flex-shrink: 0;\n  }\n\n  .flex-col {\n    flex-direction: column;\n  }\n\n  .items-center {\n    align-items: center;\n  }\n\n  .items-start {\n    align-items: flex-start;\n  }\n\n  .justify-center {\n    justify-content: center;\n  }\n\n  .gap-1 {\n    gap: var(--spacing, .25rem);\n  }\n\n  .gap-2 {\n    gap: calc(var(--spacing, .25rem) * 2);\n  }\n\n  .truncate {\n    text-overflow: ellipsis;\n    white-space: nowrap;\n    overflow: hidden;\n  }\n\n  .overflow-x-hidden {\n    overflow-x: hidden;\n  }\n\n  .overflow-y-auto {\n    overflow-y: auto;\n  }\n\n  .rounded-md {\n    border-radius: max(0px, calc(var(--radius) * .8));\n  }\n\n  .p-2 {\n    padding: calc(var(--spacing, .25rem) * 2);\n  }\n\n  .p-6 {\n    padding: calc(var(--spacing, .25rem) * 6);\n  }\n\n  .px-2 {\n    padding-inline: calc(var(--spacing, .25rem) * 2);\n  }\n\n  .py-1\\.5 {\n    padding-block: calc(var(--spacing, .25rem) * 1.5);\n  }\n\n  .text-center {\n    text-align: center;\n  }\n\n  .text-sm {\n    font-size: var(--text-sm, .875rem);\n    line-height: var(--tw-leading, var(--text-sm--line-height));\n  }\n\n  .text-xs {\n    font-size: var(--text-xs, .75rem);\n    line-height: var(--tw-leading, var(--text-xs--line-height));\n  }\n\n  .font-medium {\n    --tw-font-weight: var(--font-weight-medium);\n    font-weight: var(--font-weight-medium);\n  }\n\n  .break-words {\n    overflow-wrap: break-word;\n  }\n\n  .break-all {\n    word-break: break-all;\n  }\n\n  .whitespace-pre-line {\n    white-space: pre-line;\n  }\n\n  .text-destructive {\n    color: var(--destructive);\n  }\n\n  .text-muted-foreground {\n    color: var(--muted-foreground);\n  }\n\n  .outline {\n    outline-style: var(--tw-outline-style);\n    outline-width: 1px;\n  }\n\n  @media (min-width: 40rem) {\n    .sm\\:size-7 {\n      width: calc(var(--spacing, .25rem) * 7);\n      height: calc(var(--spacing, .25rem) * 7);\n    }\n\n    .sm\\:h-7 {\n      height: calc(var(--spacing, .25rem) * 7);\n    }\n  }\n\n  @media (hover: hover) {\n    @media (hover: hover) {\n      .\\[\\@media\\(hover\\:hover\\)\\]\\:hover\\:bg-muted:hover {\n        background-color: var(--muted);\n      }\n    }\n  }\n}\n\n@property --tw-font-weight {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-outline-style {\n  syntax: \"*\";\n  inherits: false;\n  initial-value: solid;\n}\n\n",
       "asset": {
-        "url": "/_cognia/builtin-plugins/cognia-prompt-templates/4fd693382ee9bc2f645347e8a0b9e0f51130ba08a87a707633cf1433ba1864ae.cjs",
-        "sha256": "4fd693382ee9bc2f645347e8a0b9e0f51130ba08a87a707633cf1433ba1864ae",
+        "url": "/_cognia/builtin-plugins/cognia-prompt-templates/7035b6df5982f03ec5e316daf3b63d12a38c218d9fda39c681ff90345977011b.cjs",
+        "sha256": "7035b6df5982f03ec5e316daf3b63d12a38c218d9fda39c681ff90345977011b",
         "sharedModules": [
           "@cognia/plugin-sdk",
           "@cognia/plugin-sdk/api/i18n",
@@ -14465,7 +14477,7 @@
         ],
         "resourcesUrl": "/_cognia/builtin-plugins/cognia-prompt-templates/resources/",
         "entryHashes": {
-          "dist/index.js": "4fd693382ee9bc2f645347e8a0b9e0f51130ba08a87a707633cf1433ba1864ae"
+          "dist/index.js": "7035b6df5982f03ec5e316daf3b63d12a38c218d9fda39c681ff90345977011b"
         }
       }
     },
@@ -14648,8 +14660,8 @@
       "compatibilityDiagnostics": [],
       "bundledStyles": "/*! tailwindcss v4.3.5 | MIT License | https://tailwindcss.com */\n@layer properties {\n  @supports (((-webkit-hyphens: none)) and (not (margin-trim: block))) or ((-moz-orient: inline) and (not (color: rgb(from red r g b)))) {\n    *, :before, :after, ::backdrop {\n      --tw-outline-style: solid;\n      --tw-blur: initial;\n      --tw-brightness: initial;\n      --tw-contrast: initial;\n      --tw-grayscale: initial;\n      --tw-hue-rotate: initial;\n      --tw-invert: initial;\n      --tw-opacity: initial;\n      --tw-saturate: initial;\n      --tw-sepia: initial;\n      --tw-drop-shadow: initial;\n      --tw-drop-shadow-color: initial;\n      --tw-drop-shadow-alpha: 100%;\n      --tw-drop-shadow-size: initial;\n    }\n  }\n}\n\n@layer theme;\n\n@layer utilities {\n  .fixed {\n    position: fixed;\n  }\n\n  .relative {\n    position: relative;\n  }\n\n  .block {\n    display: block;\n  }\n\n  .flex {\n    display: flex;\n  }\n\n  .hidden {\n    display: none;\n  }\n\n  .resize {\n    resize: both;\n  }\n\n  .outline {\n    outline-style: var(--tw-outline-style);\n    outline-width: 1px;\n  }\n\n  .blur {\n    --tw-blur: blur(8px);\n    filter: var(--tw-blur, ) var(--tw-brightness, ) var(--tw-contrast, ) var(--tw-grayscale, ) var(--tw-hue-rotate, ) var(--tw-invert, ) var(--tw-saturate, ) var(--tw-sepia, ) var(--tw-drop-shadow, );\n  }\n\n  .filter {\n    filter: var(--tw-blur, ) var(--tw-brightness, ) var(--tw-contrast, ) var(--tw-grayscale, ) var(--tw-hue-rotate, ) var(--tw-invert, ) var(--tw-saturate, ) var(--tw-sepia, ) var(--tw-drop-shadow, );\n  }\n\n  .transition {\n    transition-property: color, background-color, border-color, outline-color, text-decoration-color, fill, stroke, --tw-gradient-from, --tw-gradient-via, --tw-gradient-to, opacity, box-shadow, transform, translate, scale, rotate, filter, -webkit-backdrop-filter, backdrop-filter, display, content-visibility, overlay, pointer-events;\n    transition-timing-function: var(--tw-ease, var(--default-transition-timing-function, cubic-bezier(.4, 0, .2, 1)));\n    transition-duration: var(--tw-duration, var(--default-transition-duration, .15s));\n  }\n}\n\n@property --tw-outline-style {\n  syntax: \"*\";\n  inherits: false;\n  initial-value: solid;\n}\n\n@property --tw-blur {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-brightness {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-contrast {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-grayscale {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-hue-rotate {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-invert {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-opacity {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-saturate {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-sepia {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-drop-shadow {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-drop-shadow-color {\n  syntax: \"*\";\n  inherits: false\n}\n\n@property --tw-drop-shadow-alpha {\n  syntax: \"<percentage>\";\n  inherits: false;\n  initial-value: 100%;\n}\n\n@property --tw-drop-shadow-size {\n  syntax: \"*\";\n  inherits: false\n}\n\n",
       "asset": {
-        "url": "/_cognia/builtin-plugins/cognia-remote-desktop-vnc/566b66f535667c2d0ecc7d62625c2a2452778d0aee096699682f01f5fe002f29.cjs",
-        "sha256": "566b66f535667c2d0ecc7d62625c2a2452778d0aee096699682f01f5fe002f29",
+        "url": "/_cognia/builtin-plugins/cognia-remote-desktop-vnc/e5381a6b98bd847d1e33e96c5fd7c492404c26234e4a71cdc106d88e68f615c1.cjs",
+        "sha256": "e5381a6b98bd847d1e33e96c5fd7c492404c26234e4a71cdc106d88e68f615c1",
         "sharedModules": [
           "@cognia/plugin-sdk",
           "@cognia/plugin-sdk/api/i18n",
@@ -14659,7 +14671,8 @@
         ],
         "resourcesUrl": "/_cognia/builtin-plugins/cognia-remote-desktop-vnc/resources/",
         "entryHashes": {
-          "dist/index.js": "566b66f535667c2d0ecc7d62625c2a2452778d0aee096699682f01f5fe002f29"
+          "dist/index.js": "e5381a6b98bd847d1e33e96c5fd7c492404c26234e4a71cdc106d88e68f615c1",
+          "dist/chunks/novnc-novnc-lib-rfb.3c7e9620f7.cjs": "43dccecc83f2a23c44bdab6bc484bfd5b320ad9424e2363a6bfeeae674ff2e6e"
         }
       }
     },
@@ -16837,7 +16850,7 @@
         "id": "cognia-web-tools",
         "name": "Web Tools",
         "nameKey": "manifest.name",
-        "version": "0.1.0",
+        "version": "0.1.1",
         "icon": "assets/icon.png",
         "description": "Agent tools on top of the promoted web built-ins: web_download saves a URL to disk, web_research distills and summarizes URLs into a cited answer. (web_search / web_fetch themselves are host built-ins.)",
         "descriptionKey": "manifest.description",
@@ -16918,14 +16931,14 @@
       "compatibilityDiagnostics": [],
       "bundledStyles": "/*! tailwindcss v4.3.5 | MIT License | https://tailwindcss.com */\n@layer utilities {\n  .absolute {\n    position: absolute;\n  }\n\n  .relative {\n    position: relative;\n  }\n}\n\n",
       "asset": {
-        "url": "/_cognia/builtin-plugins/cognia-web-tools/5ae4437e6edddc57df6576c1359ff4f1d87c1e63653b9ef08e6252d44c3fa122.cjs",
-        "sha256": "5ae4437e6edddc57df6576c1359ff4f1d87c1e63653b9ef08e6252d44c3fa122",
+        "url": "/_cognia/builtin-plugins/cognia-web-tools/c395e63f3741aed8413f25e5992f457d613726fed0f06a50e595c6ce93feba81.cjs",
+        "sha256": "c395e63f3741aed8413f25e5992f457d613726fed0f06a50e595c6ce93feba81",
         "sharedModules": [
           "@cognia/plugin-sdk"
         ],
         "resourcesUrl": "/_cognia/builtin-plugins/cognia-web-tools/resources/",
         "entryHashes": {
-          "dist/index.js": "5ae4437e6edddc57df6576c1359ff4f1d87c1e63653b9ef08e6252d44c3fa122"
+          "dist/index.js": "c395e63f3741aed8413f25e5992f457d613726fed0f06a50e595c6ce93feba81"
         }
       }
     },

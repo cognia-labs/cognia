@@ -2,7 +2,7 @@
   "entries": {
     "repowiki": {
       "id": "cognia-repowiki",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "files": [
         {
           "path": "LICENSE.upstream",
@@ -11,8 +11,8 @@
         },
         {
           "path": "README.md",
-          "bytes": 11036,
-          "sha256": "3fb2255861a233992f579d6886384d6f54d78fd8fb9a03f7aafbf9c7bf97e670"
+          "bytes": 11256,
+          "sha256": "8753391a2badf218c67ee2d2336b29b9dd3a7192edb928dc07371ee84fee640a"
         },
         {
           "path": "assets/icon.png",
@@ -21,18 +21,18 @@
         },
         {
           "path": "main.py",
-          "bytes": 58033,
-          "sha256": "66dd025cd25a5f17ca3134a284d38873789040d18516eb361fc3b60cd86c5e73"
+          "bytes": 59406,
+          "sha256": "5d06e7cd464c29e996faba03d0e2ea026c9417cd52d28dfb1d4b5e20c77a02dc"
         },
         {
           "path": "plugin.json",
           "bytes": 10026,
-          "sha256": "6c0e8e8e180f5cfda1c879301add75814d67f969292ff3299a1bb9eb3a726834"
+          "sha256": "18cd6c09cffaf3b7cc149f4bbc90f6853767f2527f771604086c3ef9ad7df3cf"
         },
         {
           "path": "pyproject.toml",
           "bytes": 574,
-          "sha256": "a6ff40aa8c753f3c267c54a04a2220c42673081868747796e3af739562b44ea5"
+          "sha256": "011dbd6b68174e828b626c6d060c49a7399fe2ec1ff14522ef868e51a195d019"
         },
         {
           "path": "repowiki/__init__.py",
@@ -96,8 +96,8 @@
         },
         {
           "path": "repowiki/core/wiki_store.py",
-          "bytes": 9034,
-          "sha256": "a34dea489d4a8c6a6dd805eb8f4cabfb5c6afe90ca7e9c3ba662f4a7f9b85089"
+          "bytes": 9878,
+          "sha256": "295e600b988d37cc80ead6c24f009f7735e8df067a194d18b12d71b72a18a0ed"
         },
         {
           "path": "repowiki/export/__init__.py",
@@ -121,8 +121,8 @@
         },
         {
           "path": "repowiki/host.py",
-          "bytes": 21922,
-          "sha256": "6276cfff5c2cc9d48b648e153c5653300b261e5fa175bec855bbcea3438bd666"
+          "bytes": 21157,
+          "sha256": "bf7113e42332e4237cc9ae0819f871f878066fb50961d090c0c76bf75a390b79"
         },
         {
           "path": "repowiki/ingest/__init__.py",
@@ -161,8 +161,8 @@
         },
         {
           "path": "repowiki/llm/prompts.py",
-          "bytes": 24247,
-          "sha256": "67ece870df56d45b4349dfa294ac0904ff68ef207a517769d83f40ac0b507273"
+          "bytes": 24107,
+          "sha256": "65a4090a70986fa02ebfb80b5399caf4a92b50eb5c96d23c646e1e88899da8cf"
         },
         {
           "path": "repowiki/panel.py",
@@ -171,8 +171,8 @@
         },
         {
           "path": "repowiki/pipeline.py",
-          "bytes": 17656,
-          "sha256": "332bd464e2c5cdf24a3e155659f8567849335b71693cb93a7b559c966c43064c"
+          "bytes": 18044,
+          "sha256": "baab92983cf1f1e60079bac6d2a40a9a6d48d6aba0563758afb3b6da6a2159ef"
         },
         {
           "path": "repowiki/project.py",
@@ -224,7 +224,7 @@
     },
     "cognia-office": {
       "id": "cognia-office",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "files": [
         {
           "path": "assets/icon.png",
@@ -232,9 +232,29 @@
           "sha256": "4e622894865c459bbde7ecdc46b827149df1aeb5828cada2d358680f0934f038"
         },
         {
+          "path": "dist/chunks/exceljs.f58550c4d0.cjs",
+          "bytes": 946111,
+          "sha256": "6d6e39d7bdfac6add2b4b12b5f22ea14b2b1fb468eb61e4adab8e523cdd4f376"
+        },
+        {
+          "path": "dist/chunks/formulajs-formulajs.fafad8729c.cjs",
+          "bytes": 142796,
+          "sha256": "ae7ab65fa6b5a774548961223591b32abf12a5ee94dd48c66b7be5525ed91e18"
+        },
+        {
+          "path": "dist/chunks/jszip.2187071a4c.cjs",
+          "bytes": 97907,
+          "sha256": "af95e3a8350d1c0eaadda95f1c69f798e636cc01105c99fbef53af7f43e2f436"
+        },
+        {
+          "path": "dist/chunks/xlsx.088cd6dc31.cjs",
+          "bytes": 503225,
+          "sha256": "fd970cf80f4c76b0578520d79f68e9393269a007bb548230fb788bbe9eeb3b7a"
+        },
+        {
           "path": "dist/index.js",
-          "bytes": 1821624,
-          "sha256": "ccabb2ce3c32f7717b88b810bda77bff5ee1e7ef65dab6b86c6cd79df6f17b44"
+          "bytes": 127717,
+          "sha256": "b183858aa83e30011dd37133dd5a56c0e600c163f83507d01a9eea5b961e0c16"
         },
         {
           "path": "dist/plugin.css",
@@ -244,7 +264,7 @@
         {
           "path": "plugin.json",
           "bytes": 15208,
-          "sha256": "f4ca790b5cc16a80d596b10e8fe839081ea6d3981f47bc49cece4fee9f59805c"
+          "sha256": "8c50479fd2dd86168e78186467790bbf2ea91cf4e3ddaaf91b18326d3966a995"
         },
         {
           "path": "runtime/package.json",
