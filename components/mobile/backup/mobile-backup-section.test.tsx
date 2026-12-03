@@ -67,6 +67,39 @@ jest.mock("@/lib/data/migrate", () => ({
   },
 }))
 
+// The account database the section sees as active. An export or restore pins
+// the one that was active when it was asked for (F30).
+let mockActiveDatabase = "cognia-acct-a"
+// A lazy proxy over the real module: `lib/db/schema` sits in an import cycle
+// (settings → schema), so its exports must not be read while the mock is
+// built. Only `captureDatabaseScope` is replaced.
+jest.mock("@/lib/db/schema", () => {
+  let actual: Record<PropertyKey, unknown> | undefined
+  const load = () => (actual ??= jest.requireActual("@/lib/db/schema"))
+  const captureDatabaseScope = () => {
+    const databaseName = mockActiveDatabase
+    const isActive = () => mockActiveDatabase === databaseName
+    return {
+      databaseName,
+      databaseEpoch: 0,
+      isActive,
+      assertActive: () => {
+        if (isActive()) return
+        const ScopeError = load().DatabaseScopeChangedError as new (a: string, b: string) => Error
+        throw new ScopeError(databaseName, mockActiveDatabase)
+      },
+    }
+  }
+  return new Proxy(
+    {},
+    {
+      get: (_target, prop) =>
+        prop === "captureDatabaseScope" ? captureDatabaseScope : load()[prop],
+      has: (_target, prop) => prop in load(),
+    }
+  )
+})
+
 jest.mock("@/lib/db/backup-history", () => ({
   listBackupHistory: jest.fn(async () => []),
 }))
@@ -211,6 +244,7 @@ describe("<MobileBackupSection />", () => {
     mockCancelReminder.mockResolvedValue({ kind: "ok" })
 
     jest.clearAllMocks()
+    mockActiveDatabase = "cognia-acct-a"
     mockBuildBackupPackage.mockResolvedValue({ manifest: { version: "test" } })
     mockAttachPortableRetrievalKeys.mockImplementation(async (pkg: unknown) => pkg)
     mockEncryptBackupPackage.mockResolvedValue({})
@@ -345,6 +379,97 @@ describe("<MobileBackupSection />", () => {
         target: { value: "password123" },
       })
       expect(screen.getByTestId("backup-export")).not.toBeDisabled()
+    })
+  })
+
+  describe("account switch during an export or restore (F30)", () => {
+    function requireBiometric() {
+      useSettingsStoreMock.mockImplementation((selector: (s: unknown) => unknown) =>
+        selector({ settings: { biometricRequiredFor: { exportBackup: true } } })
+      )
+    }
+
+    it("reads nothing from and saves nothing for the account switched to during the prompt", async () => {
+      requireBiometric()
+      useBiometricGuardMock.mockReturnValue(
+        jest.fn(async (_gate: unknown, action: () => Promise<unknown>) => {
+          // The owner switches accounts while the biometric prompt is up.
+          mockActiveDatabase = "cognia-acct-b"
+          return { kind: "ok" as const, value: await action() }
+        })
+      )
+      render(<MobileBackupSection />)
+      fireEvent.change(screen.getByTestId("backup-passphrase"), {
+        target: { value: "account-a-secret" },
+      })
+      fireEvent.click(screen.getByTestId("backup-export"))
+
+      await waitFor(() => expect(mockToastError).toHaveBeenCalledWith("exportAccountChanged"))
+      expect(mockBuildBackupPackage).not.toHaveBeenCalled()
+      expect(mockEncryptBackupPackage).not.toHaveBeenCalled()
+      expect(mockSaveExport).not.toHaveBeenCalled()
+    })
+
+    it("discards a package built before a switch instead of sealing and saving it", async () => {
+      mockBuildBackupPackage.mockImplementation(async () => {
+        mockActiveDatabase = "cognia-acct-b"
+        return { manifest: { version: "test" } }
+      })
+      render(<MobileBackupSection />)
+      fireEvent.change(screen.getByTestId("backup-passphrase"), {
+        target: { value: "account-a-secret" },
+      })
+      fireEvent.click(screen.getByTestId("backup-export"))
+
+      await waitFor(() => expect(mockToastError).toHaveBeenCalledWith("exportAccountChanged"))
+      expect(mockAttachPortableRetrievalKeys).not.toHaveBeenCalled()
+      expect(mockEncryptBackupPackage).not.toHaveBeenCalled()
+      expect(mockSaveExport).not.toHaveBeenCalled()
+    })
+
+    it("seals with the passphrase typed when the export was asked for", async () => {
+      requireBiometric()
+      let finishPrompt!: () => void
+      useBiometricGuardMock.mockReturnValue(
+        jest.fn(async (_gate: unknown, action: () => Promise<unknown>) => {
+          await new Promise<void>((resolve) => {
+            finishPrompt = resolve
+          })
+          return { kind: "ok" as const, value: await action() }
+        })
+      )
+      mockSaveExport.mockResolvedValue({ kind: "saved", platform: "mobile", location: "x" })
+      render(<MobileBackupSection />)
+      fireEvent.change(screen.getByTestId("backup-passphrase"), {
+        target: { value: "typed-at-tap" },
+      })
+      fireEvent.click(screen.getByTestId("backup-export"))
+      fireEvent.change(screen.getByTestId("backup-passphrase"), {
+        target: { value: "typed-later" },
+      })
+      await waitFor(() => expect(finishPrompt).toBeDefined())
+      await act(async () => finishPrompt())
+
+      await waitFor(() => expect(mockSaveExport).toHaveBeenCalledTimes(1))
+      expect(mockEncryptBackupPackage).toHaveBeenCalledWith(
+        expect.any(String),
+        "typed-at-tap",
+        expect.anything()
+      )
+    })
+
+    it("does not restore into the account switched to while the file was being read", async () => {
+      mockMigrateEnvelope.mockImplementation(async () => {
+        mockActiveDatabase = "cognia-acct-b"
+        return {}
+      })
+      render(<MobileBackupSection />)
+      fireEvent.change(screen.getByTestId("backup-import-input"), {
+        target: { files: [{ text: async () => "{}" }] },
+      })
+
+      await waitFor(() => expect(mockToastError).toHaveBeenCalledWith("importAccountChanged"))
+      expect(mockApplyBackupPackage).not.toHaveBeenCalled()
     })
   })
 

@@ -2,9 +2,10 @@
  * @jest-environment jsdom
  */
 
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import type { LocalAccountRecord, PasswordVerifierRecord } from "@/lib/accounts/account-types"
 import type { AccountStoreState } from "@/stores/account/account-store"
+import { AccountUnlockError } from "@/lib/accounts/account-unlock-error"
 
 const mockSetTheme = jest.fn()
 jest.mock("next-themes", () => ({
@@ -61,6 +62,7 @@ const mockLoadAccounts = jest.fn<Promise<void>, []>()
 const mockCreateAccount = jest.fn<Promise<LocalAccountRecord>, [unknown]>()
 const mockUnlockAccount = jest.fn<Promise<void>, [string, string]>()
 const mockUnlockWithRecoveryKey = jest.fn<Promise<void>, [string, string, string]>()
+const mockResetDeviceWorkspace = jest.fn<Promise<void>, [string]>()
 const mockUsesBrowserVault = false
 
 let mockState: Pick<
@@ -72,6 +74,7 @@ let mockState: Pick<
   | "loading"
   | "locked"
   | "error"
+  | "errorCode"
   | "bootFailure"
   | "pendingRecoveryKey"
   | "autoUnlockFailure"
@@ -79,6 +82,7 @@ let mockState: Pick<
   | "unlockAccount"
   | "unlockAccountWithRecoveryKey"
   | "acknowledgeRecoveryKey"
+  | "resetDeviceWorkspace"
 >
 
 jest.mock("@/stores/account/account-store", () => ({
@@ -121,6 +125,7 @@ function setGateState(overrides: Partial<typeof mockState> = {}) {
     loading: false,
     locked: false,
     error: null,
+    errorCode: null,
     bootFailure: null,
     pendingRecoveryKey: null,
     autoUnlockFailure: null,
@@ -128,6 +133,7 @@ function setGateState(overrides: Partial<typeof mockState> = {}) {
     unlockAccount: mockUnlockAccount,
     unlockAccountWithRecoveryKey: mockUnlockWithRecoveryKey,
     acknowledgeRecoveryKey: jest.fn(),
+    resetDeviceWorkspace: mockResetDeviceWorkspace,
     ...overrides,
   }
 }
@@ -882,6 +888,108 @@ describe("device-managed workspace screen", () => {
     fireEvent.click(screen.getByRole("button", { name: "openLocalWorkspace" }))
     await waitFor(() => expect(mockUnlockAccount).toHaveBeenCalledWith(device.id, ""))
     expect(mockUnlockSecretStore).not.toHaveBeenCalled()
+  })
+
+  describe("when this device can no longer open it (F24)", () => {
+    const missingCredential = {
+      accounts: [device],
+      activeAccountId: device.id,
+      locked: true,
+      error:
+        "The local workspace's device credential is missing from this device's credential store.",
+      errorCode: "vault-not-provisioned" as const,
+    }
+
+    async function answerReset(answer: "confirm" | "cancel") {
+      fireEvent.click(screen.getByTestId("account-device-workspace-reset"))
+      const dialog = await screen.findByTestId("account-device-workspace-reset-confirm")
+      fireEvent.click(
+        within(dialog).getByTestId(`account-device-workspace-reset-confirm-${answer}`)
+      )
+    }
+
+    it("explains the loss and offers a reset instead of only the same unlock", () => {
+      setGateState(missingCredential)
+      renderGate()
+      expect(screen.getByTestId("account-device-workspace-unopenable")).toBeInTheDocument()
+      expect(screen.getByText("localWorkspaceUnopenable")).toBeInTheDocument()
+      expect(screen.getByTestId("account-device-workspace-reset")).toHaveTextContent(
+        "localWorkspaceReset"
+      )
+      expect(screen.queryByText("localWorkspaceUnavailable")).not.toBeInTheDocument()
+    })
+
+    it("resets the workspace through the store once the owner confirms", async () => {
+      mockResetDeviceWorkspace.mockResolvedValue(undefined)
+      setGateState(missingCredential)
+      renderGate()
+      await answerReset("confirm")
+      await waitFor(() => expect(mockResetDeviceWorkspace).toHaveBeenCalledWith(device.id))
+      expect(mockUnlockAccount).not.toHaveBeenCalled()
+    })
+
+    it("does nothing when the owner cancels", async () => {
+      setGateState(missingCredential)
+      renderGate()
+      await answerReset("cancel")
+      await waitFor(() =>
+        expect(
+          screen.queryByTestId("account-device-workspace-reset-confirm")
+        ).not.toBeInTheDocument()
+      )
+      expect(mockResetDeviceWorkspace).not.toHaveBeenCalled()
+    })
+
+    it("shows why when the reset itself fails, and stays on the screen", async () => {
+      mockResetDeviceWorkspace.mockRejectedValue(new Error("vault delete blocked"))
+      setGateState(missingCredential)
+      renderGate()
+      await answerReset("confirm")
+      await waitFor(() => expect(screen.getByText("vault delete blocked")).toBeInTheDocument())
+      expect(screen.getByTestId("account-device-workspace-reset")).not.toBeDisabled()
+    })
+
+    it("stays on the reset screen while the store clears its error for the reset", () => {
+      setGateState(missingCredential)
+      const view = render(
+        <AccountGate>
+          <div>workspace</div>
+        </AccountGate>
+      )
+      // The store's delete path starts with `error: null`.
+      setGateState({ ...missingCredential, error: null, errorCode: null })
+      view.rerender(
+        <AccountGate>
+          <div>workspace</div>
+        </AccountGate>
+      )
+      expect(screen.getByTestId("account-device-workspace-reset")).toBeInTheDocument()
+      expect(screen.queryByText("localWorkspaceLocked")).not.toBeInTheDocument()
+    })
+
+    it("reaches the reset when an explicit open reports the missing credential", async () => {
+      mockUnlockAccount.mockRejectedValue(
+        new AccountUnlockError("vault-not-provisioned", "device credential is missing")
+      )
+      setGateState({ accounts: [device], activeAccountId: device.id, locked: true })
+      renderGate()
+      fireEvent.click(screen.getByTestId("account-device-workspace-open"))
+      await waitFor(() =>
+        expect(screen.getByTestId("account-device-workspace-reset")).toBeInTheDocument()
+      )
+    })
+
+    it("keeps the credential-store unlock when the store itself is the blocker", () => {
+      setGateState({
+        ...missingCredential,
+        error: "SECRET_STORE_LOCKED: master key read: Platform failure",
+      })
+      renderGate()
+      expect(screen.queryByTestId("account-device-workspace-reset")).not.toBeInTheDocument()
+      expect(screen.getByTestId("account-device-workspace-open")).toHaveTextContent(
+        "allowCredentialStoreAccess"
+      )
+    })
   })
 
   it("stays on the screen and shows why when the store is still refused", async () => {

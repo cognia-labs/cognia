@@ -69,7 +69,12 @@ import type { QuickUnlockMethod } from "@/lib/accounts/quick-unlock/types"
 import { removeNativeBiometricSecret } from "@/lib/accounts/quick-unlock/native-biometric"
 import { withFusionDatabase } from "@/lib/router-fusion/gate/database-name"
 import { purgeAccountAppData } from "@/lib/tauri/account-app-data"
-import { AccountUnlockError, asUnlockError } from "@/lib/accounts/account-unlock-error"
+import {
+  AccountUnlockError,
+  asUnlockError,
+  codeOf,
+  type AccountUnlockErrorCode,
+} from "@/lib/accounts/account-unlock-error"
 import { publishUnlockStage } from "@/lib/accounts/unlock-progress"
 import { isCapacitor, isTauri } from "@/lib/platform/detect"
 import {
@@ -193,6 +198,12 @@ export interface AccountStoreState {
   loading: boolean
   locked: boolean
   error: string | null
+  /**
+   * The typed bucket of the failure `error` describes. Meaningful only while
+   * `error` is set (both are written together, by the one failure path), so a
+   * screen can branch on what failed instead of matching prose.
+   */
+  errorCode: AccountUnlockErrorCode | null
   /** A failed registry boot read must never be treated as an empty registry. */
   bootFailure: { code: AccountRegistryBootErrorCode } | null
   pendingRecoveryKey: string | null
@@ -289,6 +300,14 @@ export interface AccountStoreState {
     localAccountId: string,
     options?: DeleteLocalAccountOptions
   ) => Promise<LocalAccountDeletionResult>
+  /**
+   * Discard this device's own local workspace when the device can no longer
+   * open it (its device credential or vault is gone, e.g. after a system
+   * restore or on a new phone), then boot again so a fresh one is provisioned.
+   * A device workspace never shows its owner a recovery key, so nothing else
+   * can open the old data; restoring means importing a backup afterwards.
+   */
+  resetDeviceWorkspace: (localAccountId: string) => Promise<void>
   lock: () => Promise<void>
   acknowledgeRecoveryKey: () => void
 }
@@ -361,6 +380,7 @@ const DEFAULT_STATE = {
   loading: false,
   locked: false,
   error: null,
+  errorCode: null,
   bootFailure: null,
   pendingRecoveryKey: null,
   pendingRecoveryKeyAccountId: null,
@@ -470,7 +490,10 @@ export function createAccountStore(
   return create<AccountStoreState>((set, get) => {
     const setFailure = (error: unknown): Error => {
       const normalized = toError(error)
-      set({ error: normalized.message, loading: false })
+      // A boot whose rollback also failed wraps the cause first.
+      const cause =
+        error instanceof AggregateError && error.errors.length > 0 ? error.errors[0] : error
+      set({ error: normalized.message, errorCode: codeOf(cause), loading: false })
       return normalized
     }
 
@@ -792,6 +815,126 @@ export function createAccountStore(
       } catch {
         publishUnlockStage(DEV_LOCAL_ACCOUNT_ID, "failed")
         return null
+      }
+    }
+
+    /**
+     * The whole account deletion, shared by `deleteAccount` and the reset of a
+     * device workspace this device can no longer open. Only the latter may
+     * remove the registry's last account (`allowLastAccount`), and it re-runs
+     * boot straight after so the device workspace is provisioned again.
+     */
+    const removeAccount = async (
+      localAccountId: string,
+      options: DeleteLocalAccountOptions,
+      allowLastAccount: boolean
+    ): Promise<LocalAccountDeletionResult> => {
+      const credentialContext = options.credentialContext && { ...options.credentialContext }
+      set({ error: null })
+      try {
+        const wasActive = get().activeAccountId === localAccountId
+        const replacementAccountId = options.replacementAccountId
+        const wasUnlocked = get().unlockedAccountId === localAccountId
+        const biometricKeyId = get()
+          .accounts.find((account) => account.id === localAccountId)
+          ?.quickUnlock?.find((entry) => entry.method === "biometric")?.verifier.nativeKeyId
+        // The registry delete carries every refusal (last account, missing
+        // replacement), so it runs before anything irreversible. The cloud
+        // identity goes next, while the profile is still the host's bound
+        // namespace: `lock()` unbinds the host, and after that the host
+        // can no longer be told whose person to forget.
+        await dependencies.registry.deleteAccount(localAccountId, {
+          replacementAccountId,
+          ...(allowLastAccount ? { allowLastAccount: true } : {}),
+        })
+        if (typeof biometricKeyId === "string") {
+          await removeNativeBiometricSecret(localAccountId, biometricKeyId).catch(() => undefined)
+        }
+        const cloudIdentity = await dependencies.forgetCloudIdentity(localAccountId, {
+          hostBound: wasUnlocked,
+          ...(credentialContext ? { credentialContext } : {}),
+        })
+        const failures: unknown[] = []
+        const attempt = async (step: () => void | Promise<void>) => {
+          try {
+            await step()
+          } catch (error) {
+            failures.push(error)
+          }
+        }
+        // Registry deletion is committed. A lock reports flush/teardown
+        // failures after revoking access, so keep attempting every cleanup.
+        if (wasActive && wasUnlocked) {
+          await attempt(() => get().lock())
+        } else if (wasActive) {
+          await settlePendingAccountWrites()
+        }
+        await attempt(() => dependencies.dropAccountDatabase(localAccountId))
+        let runtimeTargetsDeleted = false
+        if (shouldUseBrowserVault()) {
+          await attempt(async () => {
+            await dependencies.removeRuntimeTargets(localAccountId)
+            runtimeTargetsDeleted = true
+          })
+        }
+        await attempt(() => dependencies.purgeAccountLocalState(localAccountId))
+        // The database these files belong to is gone, so a file held open
+        // must not fail the deletion; the retention sweep retries it.
+        const accountFilesPurged = await dependencies
+          .purgeAccountFiles(localAccountId)
+          .then(() => true)
+          .catch(() => false)
+        await attempt(() => deleteBrowserVault(localAccountId))
+        if (localAccountId === deviceLocalAccountId()) {
+          await attempt(() => clearDesktopLocalAccountPassword())
+          await attempt(() => clearDesktopLocalAccountRecoveryKey())
+        } else if (isTauri()) {
+          // A remembered password outlives nothing it could open once the
+          // vault and database are gone, so a store that cannot be reached
+          // right now does not get to fail a deletion that has already
+          // destroyed the data.
+          await clearDeviceUnlockSecret(localAccountId).catch(() => undefined)
+        }
+        const browserVaultDeleted = true
+
+        set((state) => {
+          const accounts = state.accounts.filter((account) => account.id !== localAccountId)
+          const activeAccountId = wasActive
+            ? (replacementAccountId ?? accounts[0]?.id ?? null)
+            : state.activeAccountId
+          const unlockedAccountId =
+            wasActive || state.unlockedAccountId === localAccountId ? null : state.unlockedAccountId
+          return {
+            accounts,
+            activeAccountId,
+            unlockedAccountId,
+            locked: computeLocked(accounts, activeAccountId, unlockedAccountId),
+            error: null,
+            accountRevision: wasActive ? state.accountRevision + 1 : state.accountRevision,
+          }
+        })
+
+        if (wasActive) {
+          await attempt(() => clearActiveRuntimeTargetContext())
+          await attempt(() => clearAccountDatabaseSelection())
+          await attempt(() => dependencies.clearAccountLocalState())
+        }
+        if (failures.length > 0) {
+          throw new AggregateError(failures, "Account deletion cleanup was incomplete.")
+        }
+        return {
+          accountId: localAccountId,
+          wasActive,
+          registryDeleted: true,
+          accountDatabaseDeleted: true,
+          runtimeTargetsDeleted,
+          localStatePurged: true,
+          accountFilesPurged,
+          browserVaultDeleted,
+          cloudIdentity,
+        }
+      } catch (error) {
+        throw setFailure(error)
       }
     }
 
@@ -1900,113 +2043,34 @@ export function createAccountStore(
         }
       },
 
-      deleteAccount: async (localAccountId, options = {}) => {
-        const credentialContext = options.credentialContext && { ...options.credentialContext }
-        set({ error: null })
-        try {
-          const wasActive = get().activeAccountId === localAccountId
-          const replacementAccountId = options.replacementAccountId
-          const wasUnlocked = get().unlockedAccountId === localAccountId
-          const biometricKeyId = get()
-            .accounts.find((account) => account.id === localAccountId)
-            ?.quickUnlock?.find((entry) => entry.method === "biometric")?.verifier.nativeKeyId
-          // The registry delete carries every refusal (last account, missing
-          // replacement), so it runs before anything irreversible. The cloud
-          // identity goes next, while the profile is still the host's bound
-          // namespace: `lock()` unbinds the host, and after that the host
-          // can no longer be told whose person to forget.
-          await dependencies.registry.deleteAccount(localAccountId, { replacementAccountId })
-          if (typeof biometricKeyId === "string") {
-            await removeNativeBiometricSecret(localAccountId, biometricKeyId).catch(() => undefined)
-          }
-          const cloudIdentity = await dependencies.forgetCloudIdentity(localAccountId, {
-            hostBound: wasUnlocked,
-            ...(credentialContext ? { credentialContext } : {}),
-          })
-          const failures: unknown[] = []
-          const attempt = async (step: () => void | Promise<void>) => {
-            try {
-              await step()
-            } catch (error) {
-              failures.push(error)
-            }
-          }
-          // Registry deletion is committed. A lock reports flush/teardown
-          // failures after revoking access, so keep attempting every cleanup.
-          if (wasActive && wasUnlocked) {
-            await attempt(() => get().lock())
-          } else if (wasActive) {
-            await settlePendingAccountWrites()
-          }
-          await attempt(() => dependencies.dropAccountDatabase(localAccountId))
-          let runtimeTargetsDeleted = false
-          if (shouldUseBrowserVault()) {
-            await attempt(async () => {
-              await dependencies.removeRuntimeTargets(localAccountId)
-              runtimeTargetsDeleted = true
-            })
-          }
-          await attempt(() => dependencies.purgeAccountLocalState(localAccountId))
-          // The database these files belong to is gone, so a file held open
-          // must not fail the deletion; the retention sweep retries it.
-          const accountFilesPurged = await dependencies
-            .purgeAccountFiles(localAccountId)
-            .then(() => true)
-            .catch(() => false)
-          await attempt(() => deleteBrowserVault(localAccountId))
-          if (localAccountId === deviceLocalAccountId()) {
-            await attempt(() => clearDesktopLocalAccountPassword())
-            await attempt(() => clearDesktopLocalAccountRecoveryKey())
-          } else if (isTauri()) {
-            // A remembered password outlives nothing it could open once the
-            // vault and database are gone, so a store that cannot be reached
-            // right now does not get to fail a deletion that has already
-            // destroyed the data.
-            await clearDeviceUnlockSecret(localAccountId).catch(() => undefined)
-          }
-          const browserVaultDeleted = true
+      deleteAccount: (localAccountId, options = {}) =>
+        removeAccount(localAccountId, options, false),
 
-          set((state) => {
-            const accounts = state.accounts.filter((account) => account.id !== localAccountId)
-            const activeAccountId = wasActive
-              ? (replacementAccountId ?? accounts[0]?.id ?? null)
-              : state.activeAccountId
-            const unlockedAccountId =
-              wasActive || state.unlockedAccountId === localAccountId
-                ? null
-                : state.unlockedAccountId
-            return {
-              accounts,
-              activeAccountId,
-              unlockedAccountId,
-              locked: computeLocked(accounts, activeAccountId, unlockedAccountId),
-              error: null,
-              accountRevision: wasActive ? state.accountRevision + 1 : state.accountRevision,
-            }
-          })
-
-          if (wasActive) {
-            await attempt(() => clearActiveRuntimeTargetContext())
-            await attempt(() => clearAccountDatabaseSelection())
-            await attempt(() => dependencies.clearAccountLocalState())
-          }
-          if (failures.length > 0) {
-            throw new AggregateError(failures, "Account deletion cleanup was incomplete.")
-          }
-          return {
-            accountId: localAccountId,
-            wasActive,
-            registryDeleted: true,
-            accountDatabaseDeleted: true,
-            runtimeTargetsDeleted,
-            localStatePurged: true,
-            accountFilesPurged,
-            browserVaultDeleted,
-            cloudIdentity,
-          }
-        } catch (error) {
-          throw setFailure(error)
+      resetDeviceWorkspace: async (localAccountId) => {
+        const account = await findAccount(localAccountId)
+        if (
+          !isDeviceManagedAccount(account) ||
+          !(isTauri() || isCapacitor()) ||
+          account.id !== deviceLocalAccountId()
+        ) {
+          throw setFailure(
+            new Error("Only this device's own local workspace can be reset from the lock screen.")
+          )
         }
+        if (get().unlockedAccountId === account.id) {
+          throw setFailure(new Error("An open workspace is not reset from the lock screen."))
+        }
+        const replacement = get().accounts.find((candidate) => candidate.id !== account.id)
+        await removeAccount(
+          account.id,
+          replacement ? { replacementAccountId: replacement.id } : {},
+          !replacement
+        )
+        // Boot provisions a fresh device workspace when the registry has none,
+        // or opens the replacement profile when one remains. `load` skips a
+        // settled boot, so mark it unsettled: the registry it read is gone.
+        set({ loaded: false })
+        await get().load()
       },
 
       /**

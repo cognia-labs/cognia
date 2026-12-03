@@ -428,6 +428,24 @@ describe("LocalAccountRegistry", () => {
     db.close()
   })
 
+  it("removes the last account only when explicitly allowed, leaving no active account", async () => {
+    const { db, registry } = await freshRegistry("delete-last-account")
+    await registry.createAccount({
+      id: "acct_only",
+      displayName: "Only",
+      passwordVerifier: verifier,
+      now: 1,
+    })
+    await expect(registry.deleteAccount("acct_only", { now: 2 })).rejects.toThrow(/last account/i)
+
+    await registry.deleteAccount("acct_only", { allowLastAccount: true, now: 3 })
+
+    await expect(registry.listAccounts()).resolves.toEqual([])
+    await expect(registry.getActiveAccountId()).resolves.toBeNull()
+
+    db.close()
+  })
+
   it("generates an account id with crypto.randomUUID when no id is provided", async () => {
     const originalCrypto = globalThis.crypto
     Object.defineProperty(globalThis, "crypto", {

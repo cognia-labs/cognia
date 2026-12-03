@@ -116,6 +116,12 @@ export interface CreateAccountInput {
 export interface DeleteAccountOptions {
   replacementAccountId?: string
   now?: number
+  /**
+   * Allow removing the only account, leaving no active one. Reserved for
+   * discarding a device workspace this device can no longer open: the caller
+   * boots again straight away, which provisions a fresh one.
+   */
+  allowLastAccount?: boolean
 }
 
 export function accountDatabaseName(localAccountId: string): string {
@@ -384,13 +390,16 @@ export class LocalAccountRegistry {
       if (!account) throw accountNotFound(localAccountId)
 
       const count = await this.db.accounts.count()
-      if (count <= 1) {
+      const removingLast = count <= 1
+      if (removingLast && !options.allowLastAccount) {
         throw new AccountRegistryError("last-account", "Cannot delete the last account.")
       }
 
       const state = await this.ensureState()
       let nextActiveAccountId = state.activeAccountId
-      if (state.activeAccountId === localAccountId) {
+      if (removingLast) {
+        nextActiveAccountId = null
+      } else if (state.activeAccountId === localAccountId) {
         if (!options.replacementAccountId || options.replacementAccountId === localAccountId) {
           throw new AccountRegistryError(
             "replacement-required",

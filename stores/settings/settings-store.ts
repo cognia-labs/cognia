@@ -409,7 +409,16 @@ interface SettingsState {
   revertRoutingPreset: () => Promise<void>
 
   setDefaultProvider: (providerId: string) => Promise<void>
-  setProviderConfig: (providerId: string, patch: Partial<UserProviderSettings>) => Promise<void>
+  /**
+   * Merge `patch` into one provider's settings. `scope` pins the write to the
+   * account database it was captured in: a write whose account switched away
+   * rejects instead of landing in whichever account is active by then.
+   */
+  setProviderConfig: (
+    providerId: string,
+    patch: Partial<UserProviderSettings>,
+    scope?: CustomProviderMutationScope
+  ) => Promise<void>
   compareAndSwapProviderEndpoint: (
     providerId: string,
     expectedEndpoint: string,
@@ -418,7 +427,8 @@ interface SettingsState {
   /** Cognia-compatible alias for `setProviderConfig`. */
   updateProviderSettings: (
     providerId: string,
-    patch: Partial<UserProviderSettings>
+    patch: Partial<UserProviderSettings>,
+    scope?: CustomProviderMutationScope
   ) => Promise<void>
   upsertCustomProvider: (
     provider: CustomProviderSettings,
@@ -1765,8 +1775,9 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
         }
       }),
 
-    setProviderConfig: (providerId, patch) =>
+    setProviderConfig: (providerId, patch, scope) =>
       enqueueProviderMutation(async () => {
+        scope?.assertActive()
         const cur = get().settings
         const existing =
           cur?.providerSettings?.[providerId] ??
@@ -1781,7 +1792,10 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
           { ...existing, ...patch, providerId },
           patch
         )
-        const next = await saveSettings({ providerSettings: map })
+        const next = scope
+          ? await saveSettings({ providerSettings: map }, { scope })
+          : await saveSettings({ providerSettings: map })
+        scope?.assertActive()
         set({ settings: next })
         // If this is the active default provider AND the patch touched
         // `apiKey` or `baseURL`, push the change to the sidecar and schedule a
@@ -1834,9 +1848,9 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
       return swapped
     },
 
-    updateProviderSettings: async (providerId, patch) => {
+    updateProviderSettings: async (providerId, patch, scope) => {
       // Cognia-compatible alias — components written for Cognia call this.
-      await get().setProviderConfig(providerId, patch)
+      await get().setProviderConfig(providerId, patch, scope)
     },
 
     upsertCustomProvider: (provider, scope) =>

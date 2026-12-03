@@ -111,6 +111,14 @@ describe("OAuth provider helpers", () => {
     expect(parseNativeOAuthDeepLink("cognia://connector/oauth/slack?code=x")).toBeNull()
   })
 
+  it("records the host-supplied owner with the pending state, and omits it otherwise", async () => {
+    const owned = await buildOAuthUrl("openrouter", { owner: "cognia-account-a" })
+    expect(owned!.state.owner).toBe("cognia-account-a")
+    expect(getOAuthState()?.owner).toBe("cognia-account-a")
+    await buildOAuthUrl("openrouter")
+    expect(getOAuthState()).not.toHaveProperty("owner")
+  })
+
   it("returns empty results for providers without OAuth support", async () => {
     await expect(buildOAuthUrl("missing")).resolves.toBeNull()
     expect(parseOAuthCallback("missing", "?code=abc")).toBeNull()

@@ -2959,6 +2959,92 @@ describe("desktop bootstrap failure and recovery handover", () => {
     expect(mockProvisionBrowserVault).toHaveBeenCalledTimes(1)
   })
 
+  it("names a missing device credential with a typed code the lock screen can branch on", async () => {
+    mockDesktopLocalEnabled = true
+    mockListAccounts.mockResolvedValue([device()])
+    mockGetState.mockResolvedValue({ activeAccountId: id })
+    // The store answered: it holds no credential for this workspace (restored system).
+    mockDesktopLocalPassword.mockResolvedValue(null)
+    const store = makeStore()
+    await expect(store.getState().load()).rejects.toThrow(/device credential is missing/)
+    expect(store.getState()).toMatchObject({
+      locked: true,
+      errorCode: "vault-not-provisioned",
+    })
+  })
+
+  describe("resetDeviceWorkspace (F24)", () => {
+    it("discards the unopenable workspace, even as the only account, then boots a fresh one", async () => {
+      mockDesktopLocalEnabled = true
+      let records: LocalAccountRecord[] = [device()]
+      mockListAccounts.mockImplementation(async () => records)
+      mockGetState.mockImplementation(async () => ({ activeAccountId: records[0]?.id ?? null }))
+      mockDeleteRegistryAccount.mockImplementation(async () => {
+        records = []
+        mockBrowserVaultExists.mockResolvedValue(false)
+      })
+      mockCreateRegistryAccount.mockImplementation(async () => {
+        records = [device()]
+        mockBrowserVaultExists.mockResolvedValue(true)
+        return records[0]!
+      })
+      const store = makeStore()
+      store.setState({
+        accounts: [device()],
+        activeAccountId: id,
+        unlockedAccountId: null,
+        locked: true,
+        loaded: true,
+      })
+
+      await store.getState().resetDeviceWorkspace(id)
+
+      expect(mockDeleteRegistryAccount).toHaveBeenCalledWith(id, {
+        replacementAccountId: undefined,
+        allowLastAccount: true,
+      })
+      expect(mockDropAccountDatabase).toHaveBeenCalledWith(id)
+      expect(mockDeleteBrowserVault).toHaveBeenCalledWith(id)
+      expect(mockClearDesktopLocalPassword).toHaveBeenCalled()
+      expect(mockClearDesktopRecovery).toHaveBeenCalled()
+      // Boot ran again and provisioned the replacement workspace.
+      expect(mockCreateRegistryAccount).toHaveBeenCalled()
+      expect(store.getState()).toMatchObject({ locked: false, unlockedAccountId: id })
+    })
+
+    it("hands over to a remaining profile instead of removing the last account", async () => {
+      const other = account("acct_other", "Other")
+      const store = makeStore()
+      store.setState({
+        accounts: [device(), other],
+        activeAccountId: id,
+        unlockedAccountId: null,
+        locked: true,
+        loaded: true,
+      })
+      mockListAccounts.mockResolvedValue([other])
+      mockGetState.mockResolvedValue({ activeAccountId: other.id })
+
+      await store.getState().resetDeviceWorkspace(id)
+
+      expect(mockDeleteRegistryAccount).toHaveBeenCalledWith(id, {
+        replacementAccountId: other.id,
+      })
+    })
+
+    it("refuses anything but this device's own locked workspace", async () => {
+      const store = makeStore()
+      const password = account("acct_password", "Password")
+      store.setState({ accounts: [password, device()], activeAccountId: id, loaded: true })
+      await expect(store.getState().resetDeviceWorkspace(password.id)).rejects.toThrow(
+        /device's own local workspace/
+      )
+      store.setState({ unlockedAccountId: id, locked: false })
+      await expect(store.getState().resetDeviceWorkspace(id)).rejects.toThrow(/open workspace/)
+      expect(mockDeleteRegistryAccount).not.toHaveBeenCalled()
+    })
+  })
+
   it.each([false, true])("rejects invalid device-profile creation (Tauri=%s)", async (tauri) => {
     mockIsTauri = tauri
     const store = makeStore()

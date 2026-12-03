@@ -59,11 +59,17 @@ import { decryptBackupPackage, encryptBackupPackage } from "@/lib/data/crypto"
 import { isEncryptedEnvelope, migrateEnvelope } from "@/lib/data/migrate"
 import type { ImportMergeStrategy } from "@/lib/data/types"
 import { listBackupHistory } from "@/lib/db/backup-history"
+import { BACKUP_REMINDER_NOTIFICATION_ID } from "@/lib/data/backup-reminder"
+import {
+  captureDatabaseScope,
+  DatabaseScopeChangedError,
+  type DatabaseScopeSnapshot,
+} from "@/lib/db/schema"
 import type { BackupHistoryRow } from "@/lib/db/backup-history"
 import { WebDavSyncCard } from "@/components/settings/data/webdav-sync-card"
 import { cn } from "@/lib/utils"
 
-const NOTIF_ID_DAILY = 91_001
+const NOTIF_ID_DAILY = BACKUP_REMINDER_NOTIFICATION_ID
 // Native scheduling may await a permission prompt. Keep user changes ordered
 // across navigation so a pending enable cannot outlive a later disable.
 let reminderOperations: Promise<void> = Promise.resolve()
@@ -105,16 +111,24 @@ export function MobileBackupSection({ className }: MobileBackupSectionProps) {
   const passphraseValid = passphrase.length >= MIN_PASSPHRASE_LENGTH
   const reduce = useReducedMotion()
 
-  const runExport = async () => {
+  // `scope` and `secret` are pinned when the export is asked for. The guard
+  // can hold a biometric prompt open across an account switch; the package
+  // must come from the account that asked, sealed with the passphrase typed
+  // there, and nothing may be read from or saved for another account.
+  const runExport = async (scope: DatabaseScopeSnapshot, secret: string) => {
+    scope.assertActive()
     const basePackage = await buildBackupPackage({
       mergeStrategy: "skip",
       includeSessions: true,
       includeApiKey: false,
       includeBuiltIns: false,
     } as never)
-    const pkg = await attachPortableRetrievalKeys(basePackage, passphrase)
+    scope.assertActive()
+    const pkg = await attachPortableRetrievalKeys(basePackage, secret)
+    scope.assertActive()
     const plaintext = JSON.stringify(pkg)
-    const envelope = await encryptBackupPackage(plaintext, passphrase, pkg.manifest)
+    const envelope = await encryptBackupPackage(plaintext, secret, pkg.manifest)
+    scope.assertActive()
     const json = JSON.stringify(envelope)
 
     // Unified saver: writes to Documents/cognia/backups on mobile (with a
@@ -132,14 +146,18 @@ export function MobileBackupSection({ className }: MobileBackupSectionProps) {
   const onExport = async () => {
     if (exporting) return
     if (!passphraseValid) return
+    const scope = captureDatabaseScope()
+    const secret = passphrase
     setExporting(true)
     try {
-      const outcome = await guardExport(runExport)
+      const outcome = await guardExport(() => runExport(scope, secret))
       if (outcome.kind === "blocked" && outcome.reason !== "cancelled") {
         toast.error(t("biometricBlocked", { reason: blockReason(outcome.reason) }))
       }
     } catch (err) {
-      toast.error(t("exportFailed", { message: err instanceof Error ? err.message : String(err) }))
+      if (err instanceof DatabaseScopeChangedError) toast.error(t("exportAccountChanged"))
+      else
+        toast.error(t("exportFailed", { message: err instanceof Error ? err.message : String(err) }))
     } finally {
       setExporting(false)
     }
@@ -240,6 +258,9 @@ export function MobileBackupSection({ className }: MobileBackupSectionProps) {
   const onImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     if (!file || importing) return
+    // The restore lands in the account it was started from, or nowhere.
+    const scope = captureDatabaseScope()
+    const secret = passphrase
     setImporting(true)
     try {
       const text = await file.text()
@@ -255,7 +276,7 @@ export function MobileBackupSection({ className }: MobileBackupSectionProps) {
           return
         }
         try {
-          parsed = JSON.parse(await decryptBackupPackage(parsed, passphrase)) as unknown
+          parsed = JSON.parse(await decryptBackupPackage(parsed, secret)) as unknown
         } catch (err) {
           // A wrong passphrase surfaces as WebCrypto's OperationError; map it
           // to actionable copy instead of a bare "operation failed".
@@ -267,15 +288,18 @@ export function MobileBackupSection({ className }: MobileBackupSectionProps) {
         }
       }
       const pkg = await migrateEnvelope(parsed)
+      scope.assertActive()
       await applyBackupPackage(pkg, {
         mergeStrategy: strategy,
         includeSessions: true,
         includeApiKey: false,
-        retrievalDekPassphrase: passphrase,
+        retrievalDekPassphrase: secret,
       })
       toast.success(t("importSuccess"))
     } catch (err) {
-      toast.error(t("importFailed", { message: err instanceof Error ? err.message : String(err) }))
+      if (err instanceof DatabaseScopeChangedError) toast.error(t("importAccountChanged"))
+      else
+        toast.error(t("importFailed", { message: err instanceof Error ? err.message : String(err) }))
     } finally {
       setImporting(false)
       e.target.value = ""

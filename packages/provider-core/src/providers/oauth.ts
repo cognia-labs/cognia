@@ -40,6 +40,13 @@ export interface OAuthState {
   providerId: string
   redirectUri: string
   createdAt: number
+  /**
+   * Opaque identity of whoever started the flow, chosen by the host (the app
+   * stores the account database the login was started in). The pending state
+   * is device-global, so a completion must compare it before writing the
+   * credential anywhere; absent when the host supplied none.
+   */
+  owner?: string
 }
 
 const OAUTH_STATE_KEY = "cognia-oauth-state"
@@ -229,6 +236,8 @@ export interface BuildOAuthUrlOptions {
    * its origin; omitted → `callbackPath` resolved against the current origin.
    */
   redirectUri?: string
+  /** Stored as {@link OAuthState.owner} for the completion to verify. */
+  owner?: string
 }
 
 /**
@@ -277,6 +286,7 @@ export async function buildOAuthUrl(
     providerId,
     redirectUri,
     createdAt: Date.now(),
+    ...(options.owner ? { owner: options.owner } : {}),
   }
 
   saveOAuthState(oauthState)

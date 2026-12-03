@@ -44,9 +44,29 @@ import {
   subscribe as subscribeCapacitorDeeplink,
 } from "@/lib/capacitor/deeplink"
 import { close as closeCapacitorBrowser } from "@/lib/capacitor/browser"
+import { captureDatabaseScope, DatabaseScopeChangedError, getDb } from "@/lib/db/schema"
 
 /** Query param the web callback route carries so only the matching button acts. */
 const WEB_CALLBACK_PROVIDER_PARAM = "oauthProvider"
+
+/**
+ * The account database a login belongs to, captured synchronously.
+ *
+ * The pending OAuth state lives in device-global storage while the credential
+ * it yields is written into one account's settings. The login records the
+ * database it was started in as the state's `owner`; the completion compares
+ * it and pins the write to the same database, so a callback that arrives after
+ * an account switch can neither save into the other account nor be mistaken
+ * for one of its own logins.
+ */
+function captureLoginScope() {
+  const database = captureDatabaseScope()
+  return {
+    owner: database.databaseName,
+    isActive: database.isActive,
+    settings: { db: getDb(), assertActive: database.assertActive },
+  }
+}
 
 interface OAuthLoginButtonProps {
   providerId: string
@@ -112,6 +132,14 @@ export function OAuthLoginButton({
         if (oauthState && !verifyOAuthState(oauthState)) {
           throw new Error(t("oauthStateMismatch"))
         }
+        const scope = captureLoginScope()
+        // Started in another account (or by a build that recorded no owner):
+        // that login cannot finish here, and its state must not linger for a
+        // later callback to match.
+        if (storedState.owner !== scope.owner) {
+          clearOAuthState()
+          throw new Error(t("oauthAccountChanged"))
+        }
 
         const data = await exchangeCodeForApiKey(providerId, {
           code: oauthCode,
@@ -120,16 +148,40 @@ export function OAuthLoginButton({
         if (!data?.apiKey) {
           throw new Error(t("oauthExchangeFailed"))
         }
+        // The code is spent either way; a switch during the exchange leaves
+        // nothing this login can still complete.
+        if (!scope.isActive()) {
+          clearOAuthState()
+          throw new Error(t("oauthAccountChanged"))
+        }
 
-        updateProviderSettings(providerId, {
-          apiKey: data.apiKey,
-          enabled: true,
-          oauthConnected: true,
-          oauthExpiresAt: data.expiresAt,
-          // Kept so a short-lived credential can be renewed without sending
-          // the user back through the whole login.
-          oauthRefreshToken: data.refreshToken,
-        })
+        try {
+          await updateProviderSettings(
+            providerId,
+            {
+              apiKey: data.apiKey,
+              enabled: true,
+              oauthConnected: true,
+              oauthExpiresAt: data.expiresAt,
+              // Kept so a short-lived credential can be renewed without sending
+              // the user back through the whole login.
+              oauthRefreshToken: data.refreshToken,
+            },
+            scope.settings
+          )
+        } catch (saveError) {
+          if (saveError instanceof DatabaseScopeChangedError || !scope.isActive()) {
+            clearOAuthState()
+            throw new Error(t("oauthAccountChanged"))
+          }
+          // Kept: the pending state is only consumed once the credential is
+          // stored, so the failure is visible here and a retry starts clean.
+          throw new Error(
+            t("oauthSaveFailed", {
+              message: saveError instanceof Error ? saveError.message : String(saveError),
+            })
+          )
+        }
 
         clearOAuthState()
       } catch (err) {
@@ -252,6 +304,7 @@ export function OAuthLoginButton({
         // `tauri://` / `capacitor://` origin — the IdP sends the user back
         // through the registered `cognia://` scheme instead.
         redirectUri: native ? buildNativeOAuthRedirectUri(providerId) : undefined,
+        owner: captureLoginScope().owner,
       })
       if (!result) {
         throw new Error(t("oauthBuildUrlFailed"))

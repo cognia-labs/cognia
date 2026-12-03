@@ -284,6 +284,45 @@ describe("account-scoped custom provider configuration", () => {
     await rejection
     expect(useSettingsStore.getState().settings).toBe(nextAccount)
   })
+
+  it("pins a scoped provider config write to its account: refused before the save, unpublished after it", async () => {
+    useSettingsStore.setState({ settings: baseSettings({ customProviders: [] }) })
+    let active = false
+    const scope = {
+      db: {} as never,
+      assertActive: () => {
+        if (!active) throw new Error("scope changed")
+      },
+    }
+    // Switched away before the queued write began: nothing is saved.
+    await expect(
+      useSettingsStore.getState().setProviderConfig("openrouter", { apiKey: "sk-a" }, scope)
+    ).rejects.toThrow("scope changed")
+    expect(dbSettings.saveSettings).not.toHaveBeenCalled()
+
+    // Switched away while the write was in flight: the result never reaches the
+    // next account's in-memory settings.
+    active = true
+    let release!: (value: AppSettings) => void
+    dbSettings.saveSettings.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = resolve
+        })
+    )
+    const pending = useSettingsStore
+      .getState()
+      .updateProviderSettings("openrouter", { apiKey: "sk-a" }, scope)
+    const rejection = expect(pending).rejects.toThrow("scope changed")
+    await waitForSaveStart()
+    expect(dbSettings.saveSettings.mock.calls[0][1]).toEqual({ scope })
+    active = false
+    const nextAccount = baseSettings({ customProviders: [], defaultProvider: "anthropic" })
+    useSettingsStore.setState({ settings: nextAccount })
+    release(baseSettings({}))
+    await rejection
+    expect(useSettingsStore.getState().settings).toBe(nextAccount)
+  })
 })
 
 async function waitForSaveStart() {

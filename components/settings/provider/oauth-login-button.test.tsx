@@ -15,6 +15,7 @@ const mockBuildOAuthUrl = jest.fn()
 const mockExchangeCodeForApiKey = jest.fn()
 const mockGetOAuthState = jest.fn()
 const mockParseOAuthCallback = jest.fn(() => null as Record<string, string | null> | null)
+const mockClearOAuthState = jest.fn()
 jest.mock("@cognia/provider-core/providers/oauth", () => ({
   buildOAuthUrl: (...args: unknown[]) => mockBuildOAuthUrl(...args),
   buildNativeOAuthRedirectUri: (id: string) => `cognia://provider/oauth/${id}`,
@@ -29,8 +30,32 @@ jest.mock("@cognia/provider-core/providers/oauth", () => ({
   getOAuthCallbackQueryKeys: jest.fn(() => ["code", "error", "state"]),
   parseOAuthCallback: () => mockParseOAuthCallback(),
   verifyOAuthState: jest.fn(() => true),
-  clearOAuthState: jest.fn(),
+  clearOAuthState: () => mockClearOAuthState(),
 }))
+
+// The account database the button sees as active. A login records it as the
+// pending state's owner; the completion compares and pins its write to it.
+let mockActiveDb = "cognia-acct-a"
+jest.mock("@/lib/db/schema", () => {
+  class DatabaseScopeChangedError extends Error {}
+  return {
+    DatabaseScopeChangedError,
+    getDb: () => ({ name: mockActiveDb }),
+    captureDatabaseScope: () => {
+      const databaseName = mockActiveDb
+      return {
+        databaseName,
+        databaseEpoch: 0,
+        isActive: () => mockActiveDb === databaseName,
+        assertActive: () => {
+          if (mockActiveDb !== databaseName) throw new DatabaseScopeChangedError("scope changed")
+        },
+      }
+    },
+  }
+})
+const OWNED = { providerId: "openrouter", codeVerifier: "ver", owner: "cognia-acct-a" }
+const SCOPE = expect.objectContaining({ assertActive: expect.any(Function) })
 
 // Host detection + native plumbing
 let mockIsTauri = false
@@ -148,6 +173,8 @@ jest.mock("@/components/ui/tooltip")
 describe("OAuthLoginButton", () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockActiveDb = "cognia-acct-a"
+    mockUpdateProviderSettings.mockResolvedValue(undefined)
   })
 
   it("renders for OAuth-supporting provider", () => {
@@ -183,7 +210,10 @@ describe("OAuthLoginButton", () => {
       fireEvent.click(screen.getByTestId("oauth-button"))
       await waitFor(() => expect(navigate).toHaveBeenCalledWith("https://openrouter.ai/auth?x=1"))
       // No native redirect URI on the web — the catalog's route-based default is used.
-      expect(mockBuildOAuthUrl).toHaveBeenCalledWith("openrouter", { redirectUri: undefined })
+      expect(mockBuildOAuthUrl).toHaveBeenCalledWith("openrouter", {
+        redirectUri: undefined,
+        owner: "cognia-acct-a",
+      })
       unmount()
 
       // Callback landing: `?oauthProvider=openrouter&code=abc` → exchange → save key.
@@ -193,13 +223,14 @@ describe("OAuthLoginButton", () => {
         "/settings?section=providers&oauthProvider=openrouter&code=abc"
       )
       mockParseOAuthCallback.mockReturnValue({ code: "abc", error: null, state: null })
-      mockGetOAuthState.mockReturnValue({ providerId: "openrouter", codeVerifier: "ver" })
+      mockGetOAuthState.mockReturnValue(OWNED)
       mockExchangeCodeForApiKey.mockResolvedValue({ apiKey: "sk-or-new" })
       render(<OAuthLoginButton providerId="openrouter" />)
       await waitFor(() =>
         expect(mockUpdateProviderSettings).toHaveBeenCalledWith(
           "openrouter",
-          expect.objectContaining({ apiKey: "sk-or-new", oauthConnected: true, enabled: true })
+          expect.objectContaining({ apiKey: "sk-or-new", oauthConnected: true, enabled: true }),
+          SCOPE
         )
       )
       expect(mockExchangeCodeForApiKey).toHaveBeenCalledWith("openrouter", {
@@ -232,7 +263,7 @@ describe("OAuthLoginButton", () => {
     mockIsTauri = true
     try {
       mockBuildOAuthUrl.mockResolvedValue({ url: "https://openrouter.ai/auth?native=1", state: {} })
-      mockGetOAuthState.mockReturnValue({ providerId: "openrouter", codeVerifier: "ver" })
+      mockGetOAuthState.mockReturnValue(OWNED)
       mockExchangeCodeForApiKey.mockResolvedValue({ apiKey: "sk-or-native" })
       render(<OAuthLoginButton providerId="openrouter" />)
       await waitFor(() => expect(deepLinkHandler).not.toBeNull())
@@ -242,13 +273,15 @@ describe("OAuthLoginButton", () => {
       )
       expect(mockBuildOAuthUrl).toHaveBeenCalledWith("openrouter", {
         redirectUri: "cognia://provider/oauth/openrouter",
+        owner: "cognia-acct-a",
       })
       // The IdP redirects to the deep link; the plugin hands it to the renderer.
       deepLinkHandler?.(["cognia://provider/oauth/openrouter?code=native-code"])
       await waitFor(() =>
         expect(mockUpdateProviderSettings).toHaveBeenCalledWith(
           "openrouter",
-          expect.objectContaining({ apiKey: "sk-or-native", oauthConnected: true })
+          expect.objectContaining({ apiKey: "sk-or-native", oauthConnected: true }),
+          SCOPE
         )
       )
       // A deep link for another provider is ignored by this button.
@@ -265,7 +298,7 @@ describe("OAuthLoginButton", () => {
     mockIsCapacitor = true
     try {
       mockBuildOAuthUrl.mockResolvedValue({ url: "https://openrouter.ai/auth?m=1", state: {} })
-      mockGetOAuthState.mockReturnValue({ providerId: "openrouter", codeVerifier: "ver" })
+      mockGetOAuthState.mockReturnValue(OWNED)
       mockExchangeCodeForApiKey.mockResolvedValue({ apiKey: "sk-or-mobile" })
       render(<OAuthLoginButton providerId="openrouter" />)
       await waitFor(() => expect(capacitorRouteHandler).not.toBeNull())
@@ -277,7 +310,8 @@ describe("OAuthLoginButton", () => {
       await waitFor(() =>
         expect(mockUpdateProviderSettings).toHaveBeenCalledWith(
           "openrouter",
-          expect.objectContaining({ apiKey: "sk-or-mobile" })
+          expect.objectContaining({ apiKey: "sk-or-mobile" }),
+          SCOPE
         )
       )
       // The in-app browser sheet is dismissed so the result is visible.
@@ -290,6 +324,96 @@ describe("OAuthLoginButton", () => {
     } finally {
       mockIsCapacitor = false
     }
+  })
+
+  describe("account binding (F12)", () => {
+    beforeEach(() => {
+      mockIsCapacitor = true
+      mockBuildOAuthUrl.mockResolvedValue({ url: "https://openrouter.ai/auth?m=1", state: {} })
+    })
+    afterEach(() => {
+      mockIsCapacitor = false
+    })
+
+    async function deliver(raw: string) {
+      render(<OAuthLoginButton providerId="openrouter" />)
+      await waitFor(() => expect(capacitorRouteHandler).not.toBeNull())
+      capacitorRouteHandler?.({ raw })
+    }
+
+    it("refuses a callback whose login was started in another account and drops its state", async () => {
+      mockGetOAuthState.mockReturnValue(OWNED)
+      mockActiveDb = "cognia-acct-b"
+      await deliver("cognia://provider/oauth/openrouter?code=from-a")
+      await waitFor(() => expect(screen.getByText("oauthAccountChanged")).toBeInTheDocument())
+      expect(mockExchangeCodeForApiKey).not.toHaveBeenCalled()
+      expect(mockUpdateProviderSettings).not.toHaveBeenCalled()
+      expect(mockClearOAuthState).toHaveBeenCalled()
+    })
+
+    it("refuses a pending state that names no owner", async () => {
+      mockGetOAuthState.mockReturnValue({ providerId: "openrouter", codeVerifier: "ver" })
+      await deliver("cognia://provider/oauth/openrouter?code=ownerless")
+      await waitFor(() => expect(screen.getByText("oauthAccountChanged")).toBeInTheDocument())
+      expect(mockExchangeCodeForApiKey).not.toHaveBeenCalled()
+    })
+
+    it("discards the credential when the account switches during the exchange", async () => {
+      mockGetOAuthState.mockReturnValue(OWNED)
+      let finish!: (value: { apiKey: string }) => void
+      mockExchangeCodeForApiKey.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve
+          })
+      )
+      await deliver("cognia://provider/oauth/openrouter?code=slow")
+      await waitFor(() => expect(mockExchangeCodeForApiKey).toHaveBeenCalled())
+      mockActiveDb = "cognia-acct-b"
+      finish({ apiKey: "sk-for-a" })
+      await waitFor(() => expect(screen.getByText("oauthAccountChanged")).toBeInTheDocument())
+      expect(mockUpdateProviderSettings).not.toHaveBeenCalled()
+      expect(mockClearOAuthState).toHaveBeenCalled()
+    })
+
+    it("pins the write to the starting account: a switch during the save surfaces instead of landing elsewhere", async () => {
+      mockGetOAuthState.mockReturnValue(OWNED)
+      mockExchangeCodeForApiKey.mockResolvedValue({ apiKey: "sk-for-a" })
+      mockUpdateProviderSettings.mockImplementation(
+        async (_id: string, _patch: unknown, scope: { assertActive(): void }) => {
+          mockActiveDb = "cognia-acct-b"
+          scope.assertActive()
+        }
+      )
+      await deliver("cognia://provider/oauth/openrouter?code=mid-save")
+      await waitFor(() => expect(screen.getByText("oauthAccountChanged")).toBeInTheDocument())
+    })
+
+    it("keeps the pending state and shows the failure when the credential cannot be saved", async () => {
+      mockGetOAuthState.mockReturnValue(OWNED)
+      mockExchangeCodeForApiKey.mockResolvedValue({ apiKey: "sk-for-a" })
+      mockUpdateProviderSettings.mockRejectedValue(new Error("disk full"))
+      await deliver("cognia://provider/oauth/openrouter?code=save-fails")
+      await waitFor(() => expect(screen.getByText("oauthSaveFailed")).toBeInTheDocument())
+      expect(mockClearOAuthState).not.toHaveBeenCalled()
+    })
+
+    it("consumes the pending state only after the save has resolved", async () => {
+      mockGetOAuthState.mockReturnValue(OWNED)
+      mockExchangeCodeForApiKey.mockResolvedValue({ apiKey: "sk-for-a" })
+      let saved!: () => void
+      mockUpdateProviderSettings.mockImplementation(
+        () =>
+          new Promise<void>((resolve) => {
+            saved = resolve
+          })
+      )
+      await deliver("cognia://provider/oauth/openrouter?code=ordered")
+      await waitFor(() => expect(mockUpdateProviderSettings).toHaveBeenCalled())
+      expect(mockClearOAuthState).not.toHaveBeenCalled()
+      saved()
+      await waitFor(() => expect(mockClearOAuthState).toHaveBeenCalled())
+    })
   })
 
   it("does not render for unknown provider", () => {

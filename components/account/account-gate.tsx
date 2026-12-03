@@ -20,6 +20,8 @@ import {
   isDeviceUnlockSupported,
 } from "@/lib/accounts/desktop-local-account"
 import { classifySecretStoreError } from "@/lib/credentials/secret-store-readiness"
+import { codeOf, type AccountUnlockErrorCode } from "@/lib/accounts/account-unlock-error"
+import { useConfirmDialog } from "@/components/shared/confirm-dialog"
 import { unlockSecretStore } from "@/lib/tauri/recovery"
 import { isShareViewerRoute } from "@/lib/share/viewer-context"
 import {
@@ -60,6 +62,7 @@ export function AccountGate({ children, guestView }: AccountGateProps) {
   const locked = useAccountStore((state) => state.locked)
   const activeAccountId = useAccountStore((state) => state.activeAccountId)
   const storeError = useAccountStore((state) => state.error)
+  const storeErrorCode = useAccountStore((state) => state.errorCode)
   const bootFailure = useAccountStore((state) => state.bootFailure)
   const pendingRecoveryKey = useAccountStore((state) => state.pendingRecoveryKey)
   const autoUnlockFailure = useAccountStore((state) => state.autoUnlockFailure)
@@ -72,6 +75,8 @@ export function AccountGate({ children, guestView }: AccountGateProps) {
     (state) => state.unlockAccountWithQuickMethod
   )
   const acknowledgeRecoveryKey = useAccountStore((state) => state.acknowledgeRecoveryKey)
+  const resetDeviceWorkspace = useAccountStore((state) => state.resetDeviceWorkspace)
+  const { confirm: confirmWorkspaceReset, dialog: workspaceResetDialog } = useConfirmDialog()
   const activeAccount = useAccountStore(selectActiveAccount)
 
   const displayNameId = useId()
@@ -79,6 +84,13 @@ export function AccountGate({ children, guestView }: AccountGateProps) {
   const [displayName, setDisplayName] = useState("")
   const [password, setPassword] = useState("")
   const [actionError, setActionError] = useState<string | null>(null)
+  // The typed bucket of `actionError`, read only while that message is shown.
+  const [actionErrorCode, setActionErrorCode] = useState<AccountUnlockErrorCode | null>(null)
+  // Latched once a device workspace proves unopenable: a reset clears the
+  // store's error while it runs, and the screen must not fall back to "open"
+  // mid-reset or after a failed one.
+  const [unopenableAccountId, setUnopenableAccountId] = useState<string | null>(null)
+  const [workspaceResetError, setWorkspaceResetError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [savedRecoveryKey, setSavedRecoveryKey] = useState<string | null>(null)
   const recoverySaved = pendingRecoveryKey !== null && savedRecoveryKey === pendingRecoveryKey
@@ -93,6 +105,8 @@ export function AccountGate({ children, guestView }: AccountGateProps) {
     [accounts, activeAccount]
   )
   const visibleError = actionError ?? storeError
+  const visibleErrorCode =
+    actionError !== null ? actionErrorCode : storeError !== null ? storeErrorCode : null
   const onShareViewer = guestView !== undefined && isShareViewerRoute(pathname)
 
   if (!loaded || loading) {
@@ -392,6 +406,84 @@ export function AccountGate({ children, guestView }: AccountGateProps) {
     // the silent read alone only replays the cached refusal.
     const credentialStoreBlocked =
       visibleError !== null && classifySecretStoreError(visibleError) !== null
+    // The store answered and this device holds no credential (or no vault) for
+    // the workspace — the state an Android system restore or a new phone
+    // leaves, since the device credential is excluded from backups. A device
+    // workspace never shows its owner a recovery key, so retrying can only
+    // fail the same way; the one way forward is to start over.
+    const reportsUnopenable =
+      !credentialStoreBlocked && visibleErrorCode === "vault-not-provisioned"
+    if (reportsUnopenable && unopenableAccountId !== targetAccount.id) {
+      // React's "adjust state while rendering" pattern: latch the verdict.
+      setUnopenableAccountId(targetAccount.id)
+    }
+    const workspaceUnopenable =
+      !credentialStoreBlocked && (reportsUnopenable || unopenableAccountId === targetAccount.id)
+    const openWorkspace = async () => {
+      setSubmitting(true)
+      setActionError(null)
+      try {
+        if (credentialStoreBlocked) await unlockSecretStore()
+        await unlockAccount(targetAccount.id, "")
+        setUnopenableAccountId(null)
+      } catch (error) {
+        setActionErrorCode(codeOf(error))
+        setActionError(toErrorMessage(error, t("operationFailed")))
+      } finally {
+        setSubmitting(false)
+      }
+    }
+    const resetWorkspace = async () => {
+      const confirmed = await confirmWorkspaceReset({
+        title: t("localWorkspaceResetConfirmTitle"),
+        description: t("localWorkspaceResetConfirm"),
+        confirmLabel: t("localWorkspaceReset"),
+        destructive: true,
+        testid: "account-device-workspace-reset-confirm",
+      })
+      if (!confirmed) return
+      setSubmitting(true)
+      setWorkspaceResetError(null)
+      try {
+        await resetDeviceWorkspace(targetAccount.id)
+        setUnopenableAccountId(null)
+      } catch (error) {
+        setWorkspaceResetError(toErrorMessage(error, t("operationFailed")))
+      } finally {
+        setSubmitting(false)
+      }
+    }
+    if (workspaceUnopenable) {
+      return (
+        <GateShell footer={readShareAsGuestAction} localAccountId={targetAccount.id}>
+          <section
+            className="flex w-full max-w-sm flex-col gap-4"
+            data-testid="account-device-workspace-unopenable"
+          >
+            <p>{t("localWorkspaceUnopenable")}</p>
+            <p className="text-sm text-muted-foreground">{t("localWorkspaceResetHint")}</p>
+            {workspaceResetError && <ErrorText>{workspaceResetError}</ErrorText>}
+            <Button
+              variant="destructive"
+              disabled={submitting}
+              data-testid="account-device-workspace-reset"
+              onClick={() => void resetWorkspace()}
+            >
+              {t(submitting ? "localWorkspaceResetting" : "localWorkspaceReset")}
+            </Button>
+            <Button
+              variant="outline"
+              disabled={submitting}
+              data-testid="account-device-workspace-open"
+              onClick={() => void openWorkspace()}
+            >
+              {t("openLocalWorkspace")}
+            </Button>
+            {workspaceResetDialog}
+          </section>
+        </GateShell>
+      )
+    }
     return (
       <GateShell footer={readShareAsGuestAction} localAccountId={targetAccount.id}>
         <section
@@ -403,18 +495,7 @@ export function AccountGate({ children, guestView }: AccountGateProps) {
           <Button
             disabled={submitting}
             data-testid="account-device-workspace-open"
-            onClick={async () => {
-              setSubmitting(true)
-              setActionError(null)
-              try {
-                if (credentialStoreBlocked) await unlockSecretStore()
-                await unlockAccount(targetAccount.id, "")
-              } catch (error) {
-                setActionError(toErrorMessage(error, t("operationFailed")))
-              } finally {
-                setSubmitting(false)
-              }
-            }}
+            onClick={() => void openWorkspace()}
           >
             {t(credentialStoreBlocked ? "allowCredentialStoreAccess" : "openLocalWorkspace")}
           </Button>
