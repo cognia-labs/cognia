@@ -212,9 +212,10 @@ app/
 
 - **公开组作用域**：在 `i18n/route-messages.ts` 的 `ROUTE_SCOPES` 里加 `publicShare`，与已有的 `publicStatus`、`logtoCallback`、`pluginAuthCallback` 并列，加载分享查看页和 `components/share/**` 用到的命名空间。
 - **作用域完整性测试**：新增 `i18n/route-scope-coverage.test.ts`。对每个作用域，沿 §4.1 门禁的导入闭包收集 `useTranslations("<ns>")` 和 `getTranslations` 的字面量命名空间，断言都在该作用域内；闭包里出现无命名空间或非字面量调用时，测试失败。这样新增文案不会在公开页面上显示成键名。
-- **Web 字典去掉非 Web 命名空间**：
-  - 方式：生成脚本 `scripts/i18n/build-messages.mjs` 为 Web 输出不含 `cli*`、`docsSite`、`themeToggle`、`localeSwitcher` 的聚合字典。CLI 和文档站继续读分片源文件，不受影响。
-  - 剩下的 `a2uiGenerator`、`routingFallback`、`tauriDemo`：WP6 用 `git log -S` 确认没有使用者后，删除键和分片源。
+- **Web 字典去掉非 Web 命名空间**（2026-12-03 决定延后，见 §12）：
+  - 实测与原设想不符：`cliHandoff` 有 Web 使用者，文档站读的是聚合字典里的 `docsSite`，`a2uiGenerator` 由 `lib/a2ui/app-generator/localization.ts` 直接读分片源。真正只属于 CLI 的 `cliFiles`、`cliHostState`、`cliUi*` 约 25 KB gzip，占完整字典的 2.7%。
+  - 与 Q4 用同一标准：WP7 显示已解锁冷启动的字典门可见时长超过 200 ms 时再做。做的时候要选定是提交一对 Web 聚合文件，还是构建时生成。
+  - 无人使用的 `themeToggle`、`localeSwitcher`、`routingFallback`、`tauriDemo` 已删除（0769811a8e）。
 - **应用内分段（Q4，按条件进行）**：`42b4361c92` 已让完整字典和账户、设置屏并行下载。只有旅程计时显示已解锁冷启动仍在等字典，才进入第二段，否则不做。第二段的做法：
   - 按旅程探针记录的命名空间分成核心和延后两段；
   - 先消除 80 处无命名空间的 `useTranslations()` 调用，否则任何组件都可能访问到延后段；
@@ -448,7 +449,9 @@ Then  输入框可交互的时间和设置首屏时间都不比阶段 0 基线�
 - [x] WP2 分类器与闭包门禁（2026-12-03，见 §12）
 - [x] WP3 路由组拆分（2026-12-03，见 §12）；ADR-0265 随 Q5 的结论再写，ADR-0037 已补充 — 负责：前端运行时 · 截止：2026-12-24
 - [x] WP4 自托管分享导入入口 `/share/import`（2026-12-03）
-- [ ] WP7 旅程计时首次每夜运行 — 负责：CI 与发布 · 截止：2026-12-24
+- [ ] WP7 旅程计时首次每夜运行（2026-12-03 决定：等能在本地或 CI 产物上构建静态导出后再做，与 WP0 同批） — 负责：CI 与发布 · 截止：2026-12-24
+- [ ] WP5 样式入口拆分（同上，等 WP0 的样式构成数据和截图对比条件） — 负责：前端运行时 · 截止：WP0 后两周
+- [ ] Web 字典去掉 CLI 命名空间：WP7 显示字典门超过 200 ms 时再做（2026-12-03 决定） — 负责：i18n 维护
 
 ## 12. 实施记录（2026-12-03）
 
@@ -468,6 +471,7 @@ WP2、WP3、WP4 已落地。以下是与 §4 的出入，以及实施时测得�
   - 测试首先抓到一个真实缺陷：公开组的错误边界渲染 `ErrorPage`，它读 `errorPage` 和 `notFound`，而四个公开作用域都没有，出错时会显示键名。现在每个作用域都带上这两个命名空间（约 1 KB gzip）。
   - 删除无人使用的 `themeToggle`、`localeSwitcher`（营销站迁出后遗留，fd8b356ede）、`routingFallback`、`tauriDemo` 的分片源和聚合键。
   - 与 §4.3 不符的事实：`cliHandoff` 有 Web 使用者（`hooks/chat/use-cli-session-handoff.ts`），必须留在 Web 字典；`a2uiGenerator` 由 `lib/a2ui/app-generator/localization.ts` 直接读分片源，不是死代码；文档站读的是聚合字典里的 `docsSite`，不是分片源。真正只属于 CLI 的命名空间（`cliFiles`、`cliHostState`、`cliUi*`）合计约 25 KB gzip，占完整字典 917 KB 的 2.7%。
+- **排期决定（2026-12-03）**：WP5 和 WP7 都要在静态导出上验证（截图对比、实跑 Playwright），本机磁盘不足以做生产构建，两项和 WP0 一起等可构建的环境；Web 字典去掉 CLI 命名空间延后到 WP7 有数据之后。
 - **尚未验证**：生产构建与导出文件名（`status.html`、`share/view.html`）、静态导出 E2E、状态站构建、原生壳 404 的实机表现。本地磁盘不足，WP0 和这些项都等 CI 产物。
 
 ## 来源
