@@ -72,10 +72,24 @@ describe("formatDurationShort", () => {
 })
 
 describe("isTauri re-export", () => {
-  it("re-exports the same function from ../tauri", () => {
-    expect(typeof isTauri).toBe("function")
+  it("re-exports the detection function", () => {
+    expect(isTauri).toBe(jest.requireActual("@/lib/platform/detect").isTauri)
     // In jsdom without window.__TAURI_INTERNALS__ this is always false.
     expect(isTauri()).toBe(false)
+  })
+
+  it("does not load the transports", () => {
+    // `cn()` is imported everywhere; pulling `@/lib/tauri` through it put the
+    // native/companion/relay transports on every page, the public ones too.
+    let transportsLoaded = false
+    jest.isolateModules(() => {
+      jest.doMock("@/lib/tauri/transport-instance", () => {
+        transportsLoaded = true
+        return {}
+      })
+      jest.requireActual("./index")
+    })
+    expect(transportsLoaded).toBe(false)
   })
 })
 

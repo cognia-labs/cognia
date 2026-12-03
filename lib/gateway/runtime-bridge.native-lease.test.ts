@@ -2,6 +2,7 @@
 import { dispatchGatewayRuntimeCommand } from "./runtime-bridge"
 import { invoke } from "@tauri-apps/api/core"
 import { isTauri } from "@/lib/tauri"
+import { isTauri as detectIsTauri } from "@/lib/platform/detect"
 import { getStreamingFetch } from "@/lib/runtime/streaming-fetch"
 
 jest.mock("@tauri-apps/api/core", () => ({
@@ -10,6 +11,12 @@ jest.mock("@tauri-apps/api/core", () => ({
 }))
 jest.mock("@/lib/tauri", () => ({
   ...jest.requireActual("@/lib/tauri"),
+  isTauri: jest.fn(() => false),
+}))
+// proxy-fetch reads the detection module directly (it must not load the
+// transports), so the desktop switch below flips both.
+jest.mock("@/lib/platform/detect", () => ({
+  ...jest.requireActual("@/lib/platform/detect"),
   isTauri: jest.fn(() => false),
 }))
 
@@ -39,6 +46,7 @@ const PNG =
 
 beforeEach(() => {
   jest.mocked(isTauri).mockReturnValue(false)
+  jest.mocked(detectIsTauri).mockReturnValue(false)
   jest.mocked(invoke).mockReset()
   jest.mocked(getStreamingFetch).mockClear()
   mockFetch.mockReset().mockImplementation(
@@ -109,6 +117,7 @@ it.each(["codex", "google", "commandcode"])(
 
 it("uses the real buffered native proxy rather than WebView fetch for a desktop lease", async () => {
   jest.mocked(isTauri).mockReturnValue(true)
+  jest.mocked(detectIsTauri).mockReturnValue(true)
   const response = {
     id: "child",
     object: "chat.completion",

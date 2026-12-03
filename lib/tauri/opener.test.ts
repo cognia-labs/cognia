@@ -41,6 +41,18 @@ function setCapacitor(on: boolean) {
 }
 
 describe("lib/tauri/opener", () => {
+  it("loads no transport", () => {
+    let transportsLoaded = false
+    jest.isolateModules(() => {
+      jest.doMock("@/lib/tauri/transport-instance", () => {
+        transportsLoaded = true
+        return {}
+      })
+      jest.requireActual("./opener")
+    })
+    expect(transportsLoaded).toBe(false)
+  })
+
   let originalOpen: typeof window.open
   let openSpy: jest.Mock
 

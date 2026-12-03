@@ -5,8 +5,9 @@ import {
   openPath as openPathNative,
   revealItemInDir as revealNative,
 } from "@tauri-apps/plugin-opener"
-import { isTauri } from "@/lib/tauri"
-import { isCapacitor } from "@/lib/platform/detect"
+// Detection only: `@/lib/tauri` would load every transport, and the public
+// status page opens links through this module.
+import { isCapacitor, isTauri } from "@/lib/platform/detect"
 import { open as openInAppBrowser } from "@/lib/capacitor/browser"
 
 /**

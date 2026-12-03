@@ -9,7 +9,9 @@
 
 import { invoke } from "@tauri-apps/api/core"
 
-import { isTauri } from "@/lib/tauri"
+// Detection only. `@/lib/tauri` loads every transport, and this module sits
+// under every web request, the public status page's included.
+import { isTauri } from "@/lib/platform/detect"
 
 interface ProxiedRequestInput {
   requestId: string

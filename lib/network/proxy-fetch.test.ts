@@ -1,9 +1,9 @@
 import { invoke } from "@tauri-apps/api/core"
-import { isTauri } from "@/lib/tauri"
+import { isTauri } from "@/lib/platform/detect"
 import { createProxyFetch } from "./proxy-fetch"
 
 jest.mock("@tauri-apps/api/core", () => ({ invoke: jest.fn() }))
-jest.mock("@/lib/tauri", () => ({ isTauri: jest.fn() }))
+jest.mock("@/lib/platform/detect", () => ({ isTauri: jest.fn() }))
 
 const mockedInvoke = jest.mocked(invoke)
 const mockedIsTauri = jest.mocked(isTauri)
@@ -16,6 +16,18 @@ const nativeResponse = (body: Uint8Array, status = 200) => ({
 beforeEach(() => {
   jest.clearAllMocks()
   mockedIsTauri.mockReturnValue(true)
+})
+
+test("loads no transport: every web request, the public status page's included, imports this module", () => {
+  let transportsLoaded = false
+  jest.isolateModules(() => {
+    jest.doMock("@/lib/tauri/transport-instance", () => {
+      transportsLoaded = true
+      return {}
+    })
+    jest.requireActual("./proxy-fetch")
+  })
+  expect(transportsLoaded).toBe(false)
 })
 
 describe("createProxyFetch", () => {

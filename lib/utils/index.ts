@@ -33,8 +33,12 @@ export function formatDurationShort(ms: number | null | undefined): string {
   return `${h}h ${m % 60}m`
 }
 
-// Re-export for code copied from upstream that imports `isTauri` from `@/lib/utils`.
-export { isTauri } from "../tauri"
+// Re-export for code that imports `isTauri` from `@/lib/utils`. It comes from
+// the detection module, never from `@/lib/tauri`: every component that calls
+// `cn()` imports this file, and `@/lib/tauri` loads the native, companion and
+// relay transports (about 160 modules), which the public share and status
+// pages must not download (docs/plans/2026-12-03-frontend-route-entry-split.md).
+export { isTauri } from "@/lib/platform/detect"
 
 /**
  * Tailwind class for SelectTrigger / Combobox / fixed-width form controls
