@@ -8,14 +8,16 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
 
 // Reuse the frontend resource producers from prebuild. Native sidecars, browser
 // binaries and desktop plugin staging are not consumed by Capacitor, so the
-// plugin artifact set is staged without its desktop section. Frontend
-// workspace packages resolve to source through tsconfig paths.
+// plugin artifact set is staged as `MOBILE_STAGING`: without its desktop
+// section or mobile-blocked built-ins, exactly as the wrapped compiler later
+// re-stages it. Frontend workspace packages resolve to source through
+// tsconfig paths.
 export async function prepareMobile(
   run = (command, args) => execa(command, args, { cwd: root, stdio: "inherit" })
 ) {
   for (const [script, ...args] of [
     ["build-workflow-app-embed.mjs"],
-    ["stage-plugin-artifacts.mjs", "--web-only", "--mobile"],
+    ["stage-plugin-artifacts.mjs", "--mobile"],
     ["download-cubism-core.mjs"],
     ["copy-monaco-assets.mjs"],
     ["build-artifact-runtime.mjs"],

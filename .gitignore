@@ -45,6 +45,10 @@ junit.xml
 /public/live2d/
 /public/_cognia/builtin-plugins/
 /public/_cognia/plugin-icons/
+# A plugin artifact staging transaction's copies beside each target
+# (scripts/build/stage-plugin-artifacts.mjs); the next staging run removes them.
+*.cognia-staging
+*.cognia-previous
 /src-tauri/resources/plugin-node/
 /src-tauri/resources/plugins/
 /src-tauri/resources/browser-runtime/

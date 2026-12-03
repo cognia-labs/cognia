@@ -6,7 +6,9 @@
 // `predev` / `prebuild` / `mobile:prepare`; the build reads first-party
 // plugins through it, never through plugin source.
 //
-// `--web-only` skips the installer section (Capacitor builds).
+// `--web-only` skips the installer section. `--mobile` stages what a
+// Capacitor build ships (`MOBILE_STAGING`): no installer section, and no
+// built-in bundles whose mobile compatibility is `blocked`.
 //
 // Where the set comes from, in order:
 //   1. `--from <dir>` or `COGNIA_PLUGIN_ARTIFACTS=<dir>`: a set produced
@@ -45,9 +47,11 @@ function sha256(bytes) {
 }
 
 /**
- * Decide where the set comes from. `produce` is only called for an in-repo
- * production and is imported lazily, so a checkout without the producer (or
- * without `plugins/`) never loads it.
+ * Decide where the set comes from and read it. `produce` is only called for
+ * an in-repo production and is imported lazily, so a checkout without the
+ * producer (or without `plugins/`) never loads it. Returns the verified bytes
+ * as `sections`; everything after this reads those buffers, never the set
+ * directory again.
  */
 export async function resolvePluginArtifactSet({
   root = repoRoot,
@@ -56,15 +60,27 @@ export async function resolvePluginArtifactSet({
   produce,
 } = {}) {
   const explicit = from ?? env[PLUGIN_ARTIFACTS_ENV]
-  if (explicit) return { dir: path.resolve(root, explicit), source: "external" }
+  if (explicit) {
+    const dir = path.resolve(root, explicit)
+    return { dir, source: "external", sections: readPluginArtifactSet(dir) }
+  }
   const pluginsRoot = path.join(root, "plugins")
   if (fs.existsSync(pluginsRoot)) {
     const outDir = path.join(root, LOCAL_ARTIFACT_DIR)
     const run =
       produce ??
       (await import("../plugin/artifacts/produce.mjs")).producePluginArtifacts
-    await withPluginArtifactLock(path.join(root, ".cache/plugin-artifact-production"), () => run({ root, pluginsRoot, outDir }))
-    return { dir: outDir, source: "produced" }
+    // Read the set before the production lock is released: the next
+    // producer starts by removing this directory's manifest and rewrites its
+    // files, so a set read afterwards can be missing or another build's.
+    const sections = await withPluginArtifactLock(
+      path.join(root, ".cache/plugin-artifact-production"),
+      async () => {
+        await run({ root, pluginsRoot, outDir })
+        return readPluginArtifactSet(outDir)
+      }
+    )
+    return { dir: outDir, source: "produced", sections }
   }
   throw new Error(
     `No plugin artifact set. Point ${PLUGIN_ARTIFACTS_ENV} (or --from) at a set produced by ` +
@@ -165,36 +181,185 @@ function treeMatches(target, files, modes) {
   })
 }
 
-function pruneEmptyDirectories(directory) {
-  if (!fs.existsSync(directory)) return
-  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue
-    const child = path.join(directory, entry.name)
-    pruneEmptyDirectories(child)
-    if (fs.readdirSync(child).length === 0) fs.rmdirSync(child)
+// Staging is one transaction over every changed host copy and the receipt.
+// Each new copy is first built beside its target (`<target>.cognia-staging`),
+// so a failed write (ENOSPC, a killed process) leaves the host tree as it
+// was. The copies are then swapped in by rename, the old one kept as
+// `<target>.cognia-previous` until all swaps and the receipt have landed. A
+// journal in the access directory records an open swap; the next staging run
+// (under the same writer mutex) rolls an interrupted one back to the complete
+// previous version before it does anything else.
+const STAGING_SUFFIX = ".cognia-staging"
+const PREVIOUS_SUFFIX = ".cognia-previous"
+const STAGING_JOURNAL = "staging-journal.json"
+const RECEIPT = "receipt.json"
+
+/**
+ * `rename`, retried briefly on Windows, where an antivirus or indexer scan
+ * holding a handle makes a rename fail transiently with EPERM/EACCES/EBUSY.
+ */
+function renameRetrying(from, to) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      fs.renameSync(from, to)
+      return
+    } catch (error) {
+      if (process.platform !== "win32" || attempt >= 10 || !["EPERM", "EACCES", "EBUSY"].includes(error.code)) throw error
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20 * (attempt + 1))
+    }
   }
 }
 
-/** Mirror `files` into `target`: write what differs, remove what the set lacks. */
-function mirrorTree(target, files, { replaceWhole = false, modes } = {}) {
-  if (treeMatches(target, files, modes)) return false
-  if (replaceWhole) fs.rmSync(target, { recursive: true, force: true })
+function writeFileAtomically(file, bytes) {
+  const pending = `${file}${STAGING_SUFFIX}`
+  fs.writeFileSync(pending, bytes)
+  renameRetrying(pending, file)
+}
+
+/**
+ * Build `files` beside `target`. A file the live copy already holds with the
+ * same bytes and mode is hard-linked, keeping its inode and mtime (watchers
+ * and incremental caches see no change) and costing no extra disk; anything
+ * else is written fresh.
+ */
+function prepareTree(target, files, modes) {
+  const staging = `${target}${STAGING_SUFFIX}`
+  fs.rmSync(staging, { recursive: true, force: true })
+  fs.mkdirSync(staging, { recursive: true })
   for (const [relative, bytes] of files) {
-    const file = path.join(target, ...relative.split("/"))
-    writeIfChanged(file, bytes)
-    fs.chmodSync(file, modes?.get(relative) ?? 0o644)
+    const file = path.join(staging, ...relative.split("/"))
+    const live = path.join(target, ...relative.split("/"))
+    const mode = modes?.get(relative) ?? 0o644
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    if (
+      fs.existsSync(live) &&
+      fs.lstatSync(live).isFile() &&
+      (process.platform === "win32" || (fs.statSync(live).mode & 0o777) === mode) &&
+      fs.readFileSync(live).equals(bytes)
+    ) {
+      try {
+        fs.linkSync(live, file)
+        continue
+      } catch {
+        // A filesystem without hard links: fall through to a copy.
+      }
+    }
+    fs.writeFileSync(file, bytes)
+    fs.chmodSync(file, mode)
   }
-  for (const relative of listFiles(target)) {
-    if (!files.has(relative)) fs.rmSync(path.join(target, ...relative.split("/")), { force: true })
+  return staging
+}
+
+/** Every path a staging transaction can swap. */
+function transactionTargets(root, accessDirectory) {
+  return [
+    ...Object.values(PLUGIN_ARTIFACT_SECTIONS).map((section) => path.join(root, ...section.host.split("/"))),
+    path.join(accessDirectory, RECEIPT),
+  ]
+}
+
+/**
+ * Put back the previous copy of every swapped target, from what is on disk:
+ * this runs both after an in-process failure and after a crash.
+ */
+function rollBackSwaps(entries) {
+  for (const { target, hadPrevious } of [...entries].reverse()) {
+    const previous = `${target}${PREVIOUS_SUFFIX}`
+    if (hadPrevious) {
+      // Without a `previous` the swap never began and the target is still old.
+      if (fs.existsSync(previous)) {
+        fs.rmSync(target, { recursive: true, force: true })
+        renameRetrying(previous, target)
+      }
+    } else {
+      // The target did not exist before: whatever is there is this transaction's.
+      fs.rmSync(target, { recursive: true, force: true })
+    }
+    fs.rmSync(`${target}${STAGING_SUFFIX}`, { recursive: true, force: true })
   }
-  pruneEmptyDirectories(target)
-  return true
+}
+
+/**
+ * Called under the writer mutex before a staging run. An open journal means a
+ * swap was interrupted: roll it back to the complete previous version. Without
+ * one, leftovers are a finished swap's backups or an abandoned preparation.
+ */
+function recoverInterruptedStaging(root, accessDirectory) {
+  const journalPath = path.join(accessDirectory, STAGING_JOURNAL)
+  if (fs.existsSync(journalPath)) {
+    let journal
+    try {
+      journal = JSON.parse(fs.readFileSync(journalPath, "utf8"))
+    } catch (error) {
+      throw new Error(`Plugin artifact staging journal ${journalPath} is unreadable (${error.message}); restore the previous host copies by hand or remove the staged copies and the journal`)
+    }
+    if (journal?.schema !== 1 || !Array.isArray(journal.entries))
+      throw new Error(`Plugin artifact staging journal ${journalPath} has an unknown shape`)
+    rollBackSwaps(
+      journal.entries.map((entry) => ({ target: path.join(root, ...entry.target.split("/")), hadPrevious: entry.hadPrevious === true }))
+    )
+    fs.rmSync(journalPath, { force: true })
+  }
+  for (const target of transactionTargets(root, accessDirectory))
+    for (const suffix of [STAGING_SUFFIX, PREVIOUS_SUFFIX])
+      fs.rmSync(`${target}${suffix}`, { recursive: true, force: true })
+}
+
+/**
+ * Swap prepared copies (`{ target, staging }`) into place. Either every target
+ * holds its new copy when this returns, or each holds its previous one and
+ * the error is rethrown; a crash in between is rolled back by the next run.
+ */
+function commitSwaps(root, accessDirectory, artifactSha256, prepared) {
+  const entries = prepared.map(({ target, staging }) => ({ target, staging, hadPrevious: fs.existsSync(target) }))
+  const journalPath = path.join(accessDirectory, STAGING_JOURNAL)
+  writeFileAtomically(
+    journalPath,
+    JSON.stringify({
+      schema: 1,
+      artifactSha256,
+      entries: entries.map(({ target, hadPrevious }) => ({ target: path.relative(root, target).replaceAll(path.sep, "/"), hadPrevious })),
+    }) + "\n"
+  )
+  try {
+    for (const { target, staging, hadPrevious } of entries) {
+      if (hadPrevious) renameRetrying(target, `${target}${PREVIOUS_SUFFIX}`)
+      renameRetrying(staging, target)
+    }
+  } catch (error) {
+    try {
+      rollBackSwaps(entries)
+      fs.rmSync(journalPath, { force: true })
+    } catch (rollbackError) {
+      throw new AggregateError(
+        [error, rollbackError],
+        `Plugin artifact staging failed and could not restore the previous host copies; the next staging run restores them from ${journalPath}`
+      )
+    }
+    throw error
+  }
+  // The commit point: from here on the new copies are the staged version.
+  fs.rmSync(journalPath, { force: true })
+  for (const { target } of entries) {
+    try {
+      fs.rmSync(`${target}${PREVIOUS_SUFFIX}`, { recursive: true, force: true })
+    } catch {
+      // The next staging run removes a finished swap's leftovers.
+    }
+  }
 }
 
 /** Sections a Capacitor build stages: everything but the installer-staged plugins. */
 export const WEB_SECTIONS = Object.freeze(
   Object.keys(PLUGIN_ARTIFACT_SECTIONS).filter((name) => name !== "desktopPlugins")
 )
+
+/**
+ * What a Capacitor build stages. `mobile:prepare` and every compiler wrapped
+ * for `NEXT_PUBLIC_PLATFORM=mobile` use this one value, so a later re-stage
+ * during compilation cannot put back what preparation filtered out.
+ */
+export const MOBILE_STAGING = Object.freeze({ sections: WEB_SECTIONS, mobile: true })
 
 /**
  * Derive the host-staged `public/_cognia/builtin-plugins/` file map from a
@@ -270,8 +435,7 @@ export async function stagePluginArtifacts({
   beforeWrite,
 } = {}) {
   root = path.resolve(root)
-  const { dir, source } = await resolvePluginArtifactSet({ root, from, env, produce })
-  const sections = readPluginArtifactSet(dir)
+  const { dir, source, sections } = await resolvePluginArtifactSet({ root, from, env, produce })
   const manifest = sections.manifest
   profile ??= readProductProfile(root)
   authoring ??= readHostAuthoringIdentity(root)
@@ -288,6 +452,7 @@ export async function stagePluginArtifacts({
   )
   const sectionModes = Object.fromEntries(Object.entries(PLUGIN_ARTIFACT_SECTIONS).map(([name, section]) => [name, new Map([...sections[name].keys()].map((relative) => [relative, manifest.modes[relative ? `${section.set}/${relative}` : section.set]]))]))
   return withPluginArtifactLock(root, async (accessDirectory) => {
+  recoverInterruptedStaging(root, accessDirectory)
   const active = activePluginArtifactLeases(accessDirectory)
   const needsWrite = Object.entries(PLUGIN_ARTIFACT_SECTIONS).some(([name, section]) => {
     if (!only.includes(name)) return false
@@ -318,24 +483,40 @@ export async function stagePluginArtifacts({
     } finally { fs.rmSync(staged, { recursive: true, force: true }) }
   }
   const changed = []
-  for (const [name, section] of Object.entries(PLUGIN_ARTIFACT_SECTIONS)) {
-    if (!only.includes(name)) continue
-    const target = path.join(root, ...section.host.split("/"))
-    if (section.kind === "file") {
-      const bytes = hostFilesBySection[name].get("")
-      const current = fs.existsSync(target) ? fs.readFileSync(target) : null
-      if (!current?.equals(bytes)) {
-        writeIfChanged(target, bytes)
-        changed.push(name)
+  const prepared = []
+  try {
+    for (const [name, section] of Object.entries(PLUGIN_ARTIFACT_SECTIONS)) {
+      if (!only.includes(name)) continue
+      const target = path.join(root, ...section.host.split("/"))
+      if (section.kind === "file") {
+        const bytes = hostFilesBySection[name].get("")
+        if (fs.existsSync(target) && fs.readFileSync(target).equals(bytes)) continue
+        const staging = `${target}${STAGING_SUFFIX}`
+        prepared.push({ target, staging })
+        fs.mkdirSync(path.dirname(target), { recursive: true })
+        fs.writeFileSync(staging, bytes)
+      } else {
+        if (treeMatches(target, hostFilesBySection[name], sectionModes[name])) continue
+        prepared.push({ target, staging: `${target}${STAGING_SUFFIX}` })
+        fs.mkdirSync(path.dirname(target), { recursive: true })
+        prepareTree(target, hostFilesBySection[name], sectionModes[name])
       }
-    } else if (mirrorTree(target, hostFilesBySection[name], { replaceWhole: section.replaceWhole, modes: sectionModes[name] })) {
       changed.push(name)
     }
+    const receiptPath = path.join(accessDirectory, RECEIPT)
+    const previous = fs.existsSync(receiptPath) ? JSON.parse(fs.readFileSync(receiptPath, "utf8")) : undefined
+    const stagedSections = [...new Set([...(previous?.artifactSha256 === artifactSha256 ? previous.sections : []), ...only])].sort()
+    const receipt = Buffer.from(JSON.stringify({ schema: 1, artifactSha256, sections: stagedSections, immutableDir: path.relative(root, immutableDir).replaceAll(path.sep, "/") }) + "\n")
+    if (!fs.existsSync(receiptPath) || !fs.readFileSync(receiptPath).equals(receipt)) {
+      // The receipt lands last, so it never names copies that are not in place.
+      prepared.push({ target: receiptPath, staging: `${receiptPath}${STAGING_SUFFIX}` })
+      fs.writeFileSync(`${receiptPath}${STAGING_SUFFIX}`, receipt)
+    }
+  } catch (error) {
+    for (const { staging } of prepared) fs.rmSync(staging, { recursive: true, force: true })
+    throw error
   }
-  const receiptPath = path.join(accessDirectory, "receipt.json")
-  const previous = fs.existsSync(receiptPath) ? JSON.parse(fs.readFileSync(receiptPath, "utf8")) : undefined
-  const stagedSections = [...new Set([...(previous?.artifactSha256 === artifactSha256 ? previous.sections : []), ...only])].sort()
-  writeIfChanged(receiptPath, JSON.stringify({ schema: 1, artifactSha256, sections: stagedSections, immutableDir: path.relative(root, immutableDir).replaceAll(path.sep, "/") }) + "\n")
+  if (prepared.length) commitSwaps(root, accessDirectory, artifactSha256, prepared)
   return { dir, immutableDir, source, changed, artifactSha256, ...(hold ? { release: createPluginArtifactLease(accessDirectory, artifactSha256) } : {}) }
   })
 }
@@ -350,7 +531,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     const { dir, source, changed } = await stagePluginArtifacts({
       from: argument("--from"),
       ...(process.argv.includes("--web-only") ? { sections: WEB_SECTIONS } : {}),
-      ...(process.argv.includes("--mobile") ? { mobile: true } : {}),
+      ...(process.argv.includes("--mobile") ? MOBILE_STAGING : {}),
     })
     console.log(
       `[plugin-artifacts] staged ${source} set ${path.relative(repoRoot, dir) || dir}` +

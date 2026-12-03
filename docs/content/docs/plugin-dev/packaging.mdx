@@ -158,7 +158,7 @@ The app build never reads plugin source. It consumes a **plugin artifact set**: 
 | `builtin-preboot-manifests.json` | `lib/plugin/core/builtin-preboot-manifests.generated.json` | the `dexie` and `characterPacks` fields read before the plugin manager boots |
 | `bundled-plugins.json` | `lib/plugin/distribution/bundled-plugins.generated.json` | desktop seed catalog |
 
-`scripts/plugin/artifacts/produce.mjs` produces a set from plugin source; `scripts/build/stage-plugin-artifacts.mjs` verifies it and stages it (`predev`, `prebuild` and `mobile:prepare` run it; mobile passes `--web-only`, which skips `desktop-plugins/`). The stager takes its set from, in order:
+`scripts/plugin/artifacts/produce.mjs` produces a set from plugin source; `scripts/build/stage-plugin-artifacts.mjs` verifies it and stages it (`predev`, `prebuild` and `mobile:prepare` run it; mobile passes `--mobile`, which skips `desktop-plugins/` and the built-ins whose mobile compatibility is `blocked`, as does a compiler wrapped for `NEXT_PUBLIC_PLATFORM=mobile`). The stager takes its set from, in order:
 
 1. `--from <dir>` or `COGNIA_PLUGIN_ARTIFACTS=<dir>`: a set produced elsewhere. `plugins/` is not read, so a checkout without plugin sources builds.
 2. `plugins/` in the checkout: a set is produced into `.cache/plugin-artifacts/` (incremental), then staged.

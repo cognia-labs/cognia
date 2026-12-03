@@ -118,3 +118,84 @@ test("a Windows job query failure preserves its lease and fails closed", async (
     assert.equal(fs.existsSync(path.join(directory, "reader-job.json")), true)
   })
 })
+
+test("a reader record truncated by a crash is reaped instead of blocking every later build", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "plugin-truncated-reader-"))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  await withPluginArtifactLock(root, (directory) => {
+    // The shape an interrupted direct write left behind before records were
+    // published by rename: the final name with no (or partial) JSON.
+    fs.writeFileSync(path.join(directory, "reader-interrupted.json"), "")
+    fs.writeFileSync(path.join(directory, "reader-partial.json"), '{"pid":12')
+    const release = createPluginArtifactLease(directory, "a".repeat(64))
+    for (let attempt = 0; attempt < 2; attempt++)
+      assert.deepEqual(
+        activePluginArtifactLeases(directory).map((lease) => lease.pid),
+        [process.pid]
+      )
+    assert.equal(fs.existsSync(path.join(directory, "reader-interrupted.json")), false)
+    assert.equal(fs.existsSync(path.join(directory, "reader-partial.json")), false)
+    release()
+  })
+})
+
+test("a pending reader record is never a lease and is removed once its writer is gone", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "plugin-pending-reader-"))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const child = spawn(process.execPath, ["-e", ""], { stdio: "ignore" })
+  await once(child, "exit")
+  await withPluginArtifactLock(root, (directory) => {
+    const dead = path.join(directory, `.reader-12345678-1234-1234-1234-123456789abc-${child.pid}.pending`)
+    const live = path.join(directory, `.reader-87654321-1234-1234-1234-123456789abc-${process.pid}.pending`)
+    fs.writeFileSync(dead, '{"pid":')
+    fs.writeFileSync(live, '{"pid":')
+    assert.deepEqual(activePluginArtifactLeases(directory), [])
+    assert.equal(fs.existsSync(dead), false)
+    assert.equal(fs.existsSync(live), true)
+  })
+})
+
+test("a record released between listing and reading counts as released", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "plugin-released-reader-"))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  await withPluginArtifactLock(root, (directory) => {
+    const release = createPluginArtifactLease(directory, "a".repeat(64))
+    const readFileSync = fs.readFileSync
+    t.after(() => {
+      fs.readFileSync = readFileSync
+    })
+    fs.readFileSync = (file, ...rest) => {
+      if (String(file).startsWith(path.join(directory, "reader-"))) {
+        release()
+        return readFileSync(file, ...rest)
+      }
+      return readFileSync(file, ...rest)
+    }
+    assert.deepEqual(activePluginArtifactLeases(directory), [])
+  })
+})
+
+test("a lease whose record cannot be written leaves no record behind", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "plugin-unwritten-reader-"))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  await withPluginArtifactLock(root, (directory) => {
+    const writeFileSync = fs.writeFileSync
+    t.after(() => {
+      fs.writeFileSync = writeFileSync
+    })
+    fs.writeFileSync = (target, ...rest) => {
+      if (typeof target === "number") {
+        writeFileSync(target, '{"pid":')
+        throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" })
+      }
+      return writeFileSync(target, ...rest)
+    }
+    assert.throws(() => createPluginArtifactLease(directory, "a".repeat(64)), /ENOSPC/)
+    fs.writeFileSync = writeFileSync
+    assert.deepEqual(
+      fs.readdirSync(directory).filter((name) => name.includes("reader")),
+      []
+    )
+    assert.deepEqual(activePluginArtifactLeases(directory), [])
+  })
+})

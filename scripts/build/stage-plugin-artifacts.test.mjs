@@ -9,6 +9,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
+import { DatabaseSync } from "node:sqlite"
 
 import { PLUGIN_ARTIFACT_MANIFEST, PLUGIN_ARTIFACT_SECTIONS } from "./plugin-artifact-format.mjs"
 import {
@@ -463,7 +464,9 @@ test("reads the set named by the environment variable", async (t) => {
     env: { [PLUGIN_ARTIFACTS_ENV]: set },
     produce: noProduce,
   })
-  assert.deepEqual(resolved, { dir: set, source: "external" })
+  assert.equal(resolved.dir, set)
+  assert.equal(resolved.source, "external")
+  assert.equal(resolved.sections.manifestBytes.equals(fs.readFileSync(path.join(set, PLUGIN_ARTIFACT_MANIFEST))), true)
 })
 
 test("an explicit set wins over plugin sources in the checkout", async (t) => {
@@ -493,7 +496,47 @@ test("produces into the local cache when only plugin sources are present", async
       outDir: path.join(root, LOCAL_ARTIFACT_DIR),
     },
   ])
-  assert.deepEqual(resolved, { dir: path.join(root, LOCAL_ARTIFACT_DIR), source: "produced" })
+  assert.equal(resolved.dir, path.join(root, LOCAL_ARTIFACT_DIR))
+  assert.equal(resolved.source, "produced")
+  assert.ok(resolved.sections.builtinChunks.has(`alpha/${CHUNK_DIGEST}.cjs`))
+})
+
+test("a produced set is read while the production lock is still held", async (t) => {
+  // The next producer starts by removing the shared directory's manifest; a
+  // set read after the lock is released can be missing or another build's.
+  const root = tempDir(t, "host-")
+  fs.mkdirSync(path.join(root, "plugins"))
+  const outDir = path.join(root, LOCAL_ARTIFACT_DIR)
+  const productionLock = path.join(root, ".cache/plugin-artifact-production/.cache/plugin-artifact-access/writer.sqlite")
+  const readFileSync = fs.readFileSync
+  t.after(() => {
+    fs.readFileSync = readFileSync
+  })
+  const heldDuringRead = []
+  fs.readFileSync = (file, ...rest) => {
+    if (file === path.join(outDir, PLUGIN_ARTIFACT_MANIFEST)) {
+      const probe = new DatabaseSync(productionLock)
+      try {
+        probe.exec("PRAGMA busy_timeout = 0")
+        probe.exec("BEGIN IMMEDIATE")
+        probe.exec("ROLLBACK")
+        heldDuringRead.push(false)
+      } catch (error) {
+        heldDuringRead.push(error.errcode === 5 || error.code === "SQLITE_BUSY")
+      } finally {
+        probe.close()
+      }
+    }
+    return readFileSync(file, ...rest)
+  }
+  const resolved = await resolvePluginArtifactSet({
+    root,
+    env: {},
+    produce: async (options) => writeSet(options.outDir),
+  })
+  fs.readFileSync = readFileSync
+  assert.equal(resolved.source, "produced")
+  assert.deepEqual(heldDuringRead, [true])
 })
 
 test("with neither a set nor plugin sources, the build stops and says how to fix it", async (t) => {
@@ -698,4 +741,106 @@ test("staging deduplicates byte-identical main resource copies and mobile prunes
   assert.equal(mobileStaged.has(`alpha/${CHUNK_DIGEST}.cjs`), true)
   assert.equal(mobileStaged.has(`desktop-only/${CHUNK_DIGEST}.cjs`), false)
   assert.equal(mobileStaged.has("desktop-only/resources/assets/icon.svg"), false)
+})
+
+/** Every host-visible file staging owns, without the immutable cache and the mutex database. */
+function snapshotHost(root) {
+  const files = {}
+  const walk = (directory) => {
+    if (!fs.existsSync(directory)) return
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const absolute = path.join(directory, entry.name)
+      const relative = path.relative(root, absolute).replaceAll(path.sep, "/")
+      if (relative === ".cache/plugin-artifact-sets" || /writer\.sqlite/.test(entry.name)) continue
+      if (entry.isDirectory()) walk(absolute)
+      else files[relative] = fs.readFileSync(absolute, "utf8")
+    }
+  }
+  walk(root)
+  return files
+}
+
+const SET_B_CHANGES = {
+  "plugin-icons/alpha/assets/icon.png": "png b",
+  "desktop-plugins/beta/main.py": "print('beta b')",
+}
+
+test("a write failure while preparing a new set leaves the complete previous version", async (t) => {
+  const root = tempDir(t, "host-")
+  await stagePluginArtifacts({ root, from: writeSet(tempDir(t, "set-a-")), env: {} })
+  const before = snapshotHost(root)
+  const b = writeSet(tempDir(t, "set-b-"), SET_B_CHANGES)
+  const writeFileSync = fs.writeFileSync
+  t.after(() => {
+    fs.writeFileSync = writeFileSync
+  })
+  fs.writeFileSync = (file, ...rest) => {
+    if (typeof file === "string" && file.includes("src-tauri") && file.endsWith(`${path.sep}main.py`))
+      throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" })
+    return writeFileSync(file, ...rest)
+  }
+  await assert.rejects(stagePluginArtifacts({ root, from: b, env: {} }), /ENOSPC/)
+  fs.writeFileSync = writeFileSync
+  assert.deepEqual(snapshotHost(root), before)
+
+  // A normal retry stages B completely; a file B did not change keeps its inode.
+  const unchanged = host(root, "src-tauri/resources/plugins/beta/plugin.json")
+  const inode = fs.statSync(unchanged).ino
+  const result = await stagePluginArtifacts({ root, from: b, env: {} })
+  for (const name of ["pluginIcons", "desktopPlugins", "desktopCatalog"]) assert.ok(result.changed.includes(name), name)
+  assert.equal(fs.readFileSync(host(root, "public/_cognia/plugin-icons/alpha/assets/icon.png"), "utf8"), "png b")
+  assert.equal(fs.readFileSync(host(root, "src-tauri/resources/plugins/beta/main.py"), "utf8"), "print('beta b')")
+  if (process.platform !== "win32") assert.equal(fs.statSync(unchanged).ino, inode)
+  assert.deepEqual(Object.keys(snapshotHost(root)).filter((file) => /cognia-(staging|previous)|staging-journal/.test(file)), [])
+})
+
+test("a failed swap restores every section and the receipt to the previous version", async (t) => {
+  const root = tempDir(t, "host-")
+  await stagePluginArtifacts({ root, from: writeSet(tempDir(t, "set-a-")), env: {} })
+  const before = snapshotHost(root)
+  const renameSync = fs.renameSync
+  t.after(() => {
+    fs.renameSync = renameSync
+  })
+  fs.renameSync = (from, to) => {
+    if (String(from).endsWith(`plugins.cognia-staging`))
+      throw Object.assign(new Error("EIO: i/o error, rename"), { code: "EIO" })
+    return renameSync(from, to)
+  }
+  await assert.rejects(
+    stagePluginArtifacts({ root, from: writeSet(tempDir(t, "set-b-"), SET_B_CHANGES), env: {} }),
+    /EIO/
+  )
+  fs.renameSync = renameSync
+  assert.deepEqual(snapshotHost(root), before)
+})
+
+test("a swap interrupted beyond in-process rollback is restored by the next staging run", async (t) => {
+  const root = tempDir(t, "host-")
+  const a = writeSet(tempDir(t, "set-a-"))
+  await stagePluginArtifacts({ root, from: a, env: {} })
+  const before = snapshotHost(root)
+  const renameSync = fs.renameSync
+  t.after(() => {
+    fs.renameSync = renameSync
+  })
+  // The desktop swap fails half way and so does every rename after it, as if
+  // the process died: icons are already B, the desktop copy is parked aside.
+  let failing = false
+  fs.renameSync = (from, to) => {
+    if (String(from).endsWith(`plugins.cognia-staging`)) failing = true
+    if (failing) throw Object.assign(new Error("EIO: i/o error, rename"), { code: "EIO" })
+    return renameSync(from, to)
+  }
+  await assert.rejects(
+    stagePluginArtifacts({ root, from: writeSet(tempDir(t, "set-b-"), SET_B_CHANGES), env: {} }),
+    /next staging run restores them/
+  )
+  fs.renameSync = renameSync
+  assert.ok(fs.existsSync(host(root, ".cache/plugin-artifact-access/staging-journal.json")))
+  assert.equal(fs.existsSync(host(root, "src-tauri/resources/plugins")), false)
+
+  const again = await stagePluginArtifacts({ root, from: a, env: {} })
+  assert.deepEqual(again.changed, [])
+  assert.deepEqual(snapshotHost(root), before)
 })

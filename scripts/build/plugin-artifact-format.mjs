@@ -34,10 +34,10 @@ export const BUILTIN_CHUNK_URL_PREFIX = "/_cognia/builtin-plugins"
 
 /**
  * Where each part of a set lands in the host tree, relative to the repository
- * root. `tree` sections are mirrored (files absent from the set are removed);
- * `file` sections are single generated files the app imports and commits.
- * `replaceWhole` trees are rewritten only when any byte differs, because a
- * watcher restarts the desktop app on every write there.
+ * root. `tree` sections are replaced as a whole (files absent from the set are
+ * gone); `file` sections are single generated files the app imports and
+ * commits. A section is only rewritten when any byte differs, and the consumer
+ * swaps every changed section in one transaction.
  */
 export const PLUGIN_ARTIFACT_SECTIONS = Object.freeze({
   builtinChunks: Object.freeze({
@@ -54,7 +54,6 @@ export const PLUGIN_ARTIFACT_SECTIONS = Object.freeze({
     kind: "tree",
     set: "desktop-plugins",
     host: "src-tauri/resources/plugins",
-    replaceWhole: true,
   }),
   builtinIndex: Object.freeze({
     kind: "file",

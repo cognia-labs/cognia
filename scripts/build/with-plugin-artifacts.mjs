@@ -4,7 +4,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { createRequire } from "node:module"
 import { spawn } from "node:child_process"
-import { stagePluginArtifacts, WEB_SECTIONS } from "./stage-plugin-artifacts.mjs"
+import { stagePluginArtifacts, MOBILE_STAGING } from "./stage-plugin-artifacts.mjs"
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
 export async function runWithPluginArtifacts({
@@ -23,7 +23,7 @@ export async function runWithPluginArtifacts({
     root,
     env,
     hold: true,
-    ...(env.NEXT_PUBLIC_PLATFORM === "mobile" ? { sections: WEB_SECTIONS } : {}),
+    ...(env.NEXT_PUBLIC_PLATFORM === "mobile" ? MOBILE_STAGING : {}),
   })
   const signals = new Map()
   try {

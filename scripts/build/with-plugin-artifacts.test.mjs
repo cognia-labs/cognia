@@ -296,3 +296,25 @@ test(
     assert.equal(fs.existsSync(started), false)
   }
 )
+
+test("a mobile compiler re-stages exactly what mobile preparation staged", async () => {
+  const { MOBILE_STAGING, WEB_SECTIONS } = await import("./stage-plugin-artifacts.mjs")
+  const seen = []
+  const prepare = async (options) => {
+    seen.push(options)
+    return { release() {} }
+  }
+  for (const platform of ["mobile", "web"])
+    await runWithPluginArtifacts({
+      args: [process.execPath, "-e", ""],
+      env: { ...process.env, NEXT_PUBLIC_PLATFORM: platform },
+      prepare,
+    })
+  // Without `mobile`, the re-stage writes back the mobile-blocked bundles
+  // `mobile:prepare` (`stage-plugin-artifacts.mjs --mobile`) filtered out.
+  assert.equal(seen[0].mobile, true)
+  assert.deepEqual(seen[0].sections, WEB_SECTIONS)
+  assert.deepEqual({ sections: seen[0].sections, mobile: seen[0].mobile }, { ...MOBILE_STAGING })
+  assert.equal(seen[1].mobile, undefined)
+  assert.equal(seen[1].sections, undefined)
+})

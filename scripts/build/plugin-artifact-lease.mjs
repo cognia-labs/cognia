@@ -152,15 +152,48 @@ export async function withPluginArtifactLock(root, operation, { timeoutMs = 5000
   }
 }
 
-/** Caller holds the writer mutex while inspecting or adding readers. */
+/** A reader record is published under this name once it is complete. */
+const READER_RECORD = /^reader-.*\.json$/
+/** A reader record still being written; `<pid>` is its writer. */
+const PENDING_READER_RECORD = /^\.reader-[a-f0-9-]+-(\d+)\.pending$/
+
+/**
+ * Caller holds the writer mutex while inspecting or adding readers. A record
+ * is complete once published, because `createPluginArtifactLease` renames it
+ * into place; a release (which does not take the mutex) can remove it at any
+ * time, so a record that vanished between listing and reading is released.
+ */
 export function activePluginArtifactLeases(
   directory,
   { jobActive = windowsPluginArtifactJobActive } = {}
 ) {
   const leases = []
-  for (const file of fs.readdirSync(directory).filter((name) => /^reader-.*\.json$/.test(name))) {
+  for (const file of fs.readdirSync(directory)) {
+    const pending = PENDING_READER_RECORD.exec(file)
+    // A pending record never protects anything: its writer either publishes it
+    // under the mutex this caller holds, or died before it could.
+    if (pending) {
+      if (!ownerAlive(Number(pending[1]))) fs.rmSync(path.join(directory, file), { force: true })
+      continue
+    }
+    if (!READER_RECORD.test(file)) continue
     const absolute = path.join(directory, file)
-    const lease = JSON.parse(fs.readFileSync(absolute, "utf8"))
+    let text
+    try {
+      text = fs.readFileSync(absolute, "utf8")
+    } catch (error) {
+      if (error.code === "ENOENT") continue
+      throw error
+    }
+    let lease
+    try {
+      lease = JSON.parse(text)
+    } catch {
+      // Only a writer that died mid-write (before records were published by
+      // rename) leaves a truncated record; no live reader owns it.
+      fs.rmSync(absolute, { force: true })
+      continue
+    }
     const alive = lease.windowsJob
       ? jobActive(lease.windowsJob)
       : lease.processGroup && process.platform !== "win32"
@@ -189,20 +222,34 @@ export function createPluginArtifactLease(
   { processGroup = false, unconfirmedFamily = false, windowsJob, windowsJobOwner } = {}
 ) {
   const token = randomUUID(),
-    file = path.join(directory, `reader-${token}.json`)
-  fs.writeFileSync(
-    file,
-    JSON.stringify({
-      pid: process.pid,
-      token,
-      artifactSha256,
-      processGroup,
-      unconfirmedFamily,
-      windowsJob,
-      windowsJobOwner,
-    }),
-    { flag: "wx" }
-  )
+    file = path.join(directory, `reader-${token}.json`),
+    pending = path.join(directory, `.reader-${token}-${process.pid}.pending`)
+  // Write under a name the scan never reads as a lease, flush it, then publish
+  // it by rename: a reader killed mid-write leaves only a pending file that
+  // the next writer removes, never a truncated record that blocks every build.
+  try {
+    const descriptor = fs.openSync(pending, "wx")
+    try {
+      fs.writeFileSync(
+        descriptor,
+        JSON.stringify({
+          pid: process.pid,
+          token,
+          artifactSha256,
+          processGroup,
+          unconfirmedFamily,
+          windowsJob,
+          windowsJobOwner,
+        })
+      )
+      fs.fsyncSync(descriptor)
+    } finally {
+      fs.closeSync(descriptor)
+    }
+    fs.renameSync(pending, file)
+  } finally {
+    fs.rmSync(pending, { force: true })
+  }
   let released = false
   const release = () => {
     if (released) return
