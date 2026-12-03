@@ -27,7 +27,7 @@
  */
 
 import { usePathname, useRouter } from "next/navigation"
-import { useEffect, useMemo, useRef } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 
 import { MobileConsentSheet } from "@/components/mobile/automation/mobile-consent-sheet"
 import { FileViewerDialog } from "@/components/file-viewer/file-viewer-dialog"
@@ -79,13 +79,25 @@ export function MobileShellWrapper({ children, badges, className }: MobileShellW
   // taps onto the Chat tab.
   const launchPathRef = useRef<string | null>(null)
   if (launchPathRef.current === null) launchPathRef.current = pathname
+  // A launch on `/` that carries a query or a fragment is going somewhere: a
+  // message permalink (`?session=…&message=…`), a session link, a targeted
+  // invite. `pathname` alone cannot tell those from a bare launch, and the
+  // landing redirect would replace the URL before the page consumed it.
+  // Captured once, on the client's first render: state initializers run in the
+  // browser even while hydrating, and the static prerender (no window) never
+  // runs the effect below.
+  const [launchCarriesTarget] = useState(
+    () =>
+      typeof window !== "undefined" &&
+      (window.location.search !== "" || window.location.hash !== "")
+  )
   const landingDoneRef = useRef(false)
   // `loaded` flips true once the Dexie settings hydrate lands — the landing
   // decision must wait for it (the pre-hydration default is "chat").
   const settingsHydrated = useSettingsStore((s) => s.loaded)
   useEffect(() => {
     if (!nativeMobile || landingDoneRef.current) return
-    if (launchPathRef.current !== "/") {
+    if (launchPathRef.current !== "/" || launchCarriesTarget) {
       landingDoneRef.current = true
       return
     }
@@ -98,7 +110,7 @@ export function MobileShellWrapper({ children, badges, className }: MobileShellW
     if (resolvedTabs.defaultLanding !== "chat") {
       router.replace(tabHref(resolvedTabs.defaultLanding))
     }
-  }, [nativeMobile, settingsHydrated, resolvedTabs.defaultLanding, router])
+  }, [nativeMobile, launchCarriesTarget, settingsHydrated, resolvedTabs.defaultLanding, router])
 
   const unreadCounts = useMobileUnread()
   const badgeEnabled = useSettingsStore(

@@ -1,3 +1,4 @@
+import { useContext } from "react"
 import { render, screen } from "@testing-library/react"
 
 let mockLocale = "en"
@@ -28,7 +29,12 @@ jest.mock("@/stores/settings", () => ({
   useSettingsStore: (selector: (state: typeof settingsState) => unknown) => selector(settingsState),
 }))
 import { startupMessages } from "@/i18n/messages"
-import { LightweightLocaleGate } from "./lightweight-locale-gate"
+import { LightweightLocaleGate, PublicDocumentLocaleGate } from "./lightweight-locale-gate"
+import { LocaleReadyContext } from "./full-messages-gate"
+
+function ReadyProbe() {
+  return <span data-testid="ready">{String(useContext(LocaleReadyContext))}</span>
+}
 
 beforeEach(() => {
   mockLocale = "en"
@@ -63,4 +69,35 @@ it("formats in UTC until settings load, then follows the profile zone", () => {
   settingsState.settings = { profile: { timezone: "Not/AZone" } }
   rerender(<LightweightLocaleGate>overlay</LightweightLocaleGate>)
   expect(mockProviders.at(-1)?.timeZone).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone)
+})
+
+it("holds an overlay's language pack until settings load", () => {
+  render(
+    <LightweightLocaleGate>
+      <ReadyProbe />
+    </LightweightLocaleGate>
+  )
+  expect(screen.getByTestId("ready")).toHaveTextContent("false")
+})
+
+describe("PublicDocumentLocaleGate", () => {
+  it("is ready from the boot locale alone, with settings never loaded", () => {
+    mockLocale = "zh-CN"
+    render(
+      <PublicDocumentLocaleGate>
+        <ReadyProbe />
+      </PublicDocumentLocaleGate>
+    )
+    expect(settingsState.loaded).toBe(false)
+    expect(screen.getByTestId("ready")).toHaveTextContent("true")
+    expect(mockProviders.at(-1)?.locale).toBe("zh-CN")
+    expect(mockProviders.at(-1)?.messages).toBe(startupMessages["zh-CN"])
+  })
+
+  it("formats in the device's zone instead of waiting for a profile", () => {
+    settingsState.loaded = true
+    settingsState.settings = { profile: { timezone: "Asia/Tokyo" } }
+    render(<PublicDocumentLocaleGate>status</PublicDocumentLocaleGate>)
+    expect(mockProviders.at(-1)?.timeZone).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone)
+  })
 })

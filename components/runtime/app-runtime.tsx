@@ -6,7 +6,10 @@ import { Toaster } from "@/components/ui/sonner"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { LocaleGate, FullLocaleGate } from "@/components/providers/locale-gate"
 import { FullMessagesGate } from "@/components/providers/full-messages-gate"
-import { LightweightLocaleGate } from "@/components/providers/lightweight-locale-gate"
+import {
+  LightweightLocaleGate,
+  PublicDocumentLocaleGate,
+} from "@/components/providers/lightweight-locale-gate"
 import { SettingsHydrator } from "@/components/providers/settings-hydrator"
 import { SettingsSyncProvider } from "@/components/providers/settings-sync-provider"
 import { TauriProvider } from "@/components/providers/tauri-provider"
@@ -160,8 +163,18 @@ export function AppRuntime({
           `settings` directly. Without it they render defaults forever and
           every `save()` runs against a store that never loaded. Route-keyed
           so static-export HTML and hydration agree. See
-          lightweight-route-shell.tsx. */}
+          lightweight-route-shell.tsx.
+          Public documents (/status and the OAuth callbacks) read no settings
+          and so skip the store entirely: a visitor's browser gets no app
+          database, and a callback relays its code without waiting for one. */}
       <LightweightRouteShell
+        publicDocumentShell={
+          <PublicDocumentLocaleGate>
+            <FullMessagesGate fallback={null}>
+              <TooltipProvider>{children}</TooltipProvider>
+            </FullMessagesGate>
+          </PublicDocumentLocaleGate>
+        }
         lightweightShell={
           <LightweightLocaleGate>
             <SettingsHydrator />

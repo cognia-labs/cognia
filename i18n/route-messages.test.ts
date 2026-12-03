@@ -11,11 +11,38 @@ function keyPaths(value: unknown, prefix = ""): string[] {
 }
 
 describe("routeMessageScope", () => {
-  it("scopes only the public status document", () => {
+  it("scopes the public status document", () => {
     for (const pathname of ["/status", "/status/", "/status.html", "/status/index.html"]) {
       expect(routeMessageScope(pathname)).toBe("publicStatus")
     }
-    for (const pathname of [null, undefined, "", "/", "/statuses", "/settings", "/pet-overlay"]) {
+  })
+
+  it("scopes both OAuth callbacks in every export spelling", () => {
+    for (const pathname of ["/logto/callback", "/logto/callback/", "/logto/callback.html"]) {
+      expect(routeMessageScope(pathname)).toBe("logtoCallback")
+    }
+    for (const pathname of [
+      "/plugin-auth/callback",
+      "/plugin-auth/callback/",
+      "/plugin-auth/callback.html",
+    ]) {
+      expect(routeMessageScope(pathname)).toBe("pluginAuthCallback")
+    }
+  })
+
+  it("keeps every other route on the full catalog", () => {
+    for (const pathname of [
+      null,
+      undefined,
+      "",
+      "/",
+      "/statuses",
+      "/settings",
+      "/pet-overlay",
+      "/logto",
+      "/logto/callback-settings",
+      "/plugin-auth/callback-settings",
+    ]) {
       expect(routeMessageScope(pathname)).toBeNull()
     }
   })
@@ -30,6 +57,30 @@ describe("loadRouteMessages", () => {
       expect(messages.publicStatus).toEqual(full.publicStatus)
       expect(Object.keys(messages).sort()).toEqual(
         [...Object.keys(startupMessages[locale]), "publicStatus"].sort()
+      )
+    }
+  )
+
+  it.each(["en", "zh-CN"] as const)(
+    "gives the %s sign-in callback its copy from the startup namespaces alone",
+    async (locale) => {
+      const messages = await loadRouteMessages("logtoCallback", locale)
+      const full = locale === "en" ? en : zh
+      expect(messages).toEqual(startupMessages[locale])
+      expect((messages.account as typeof full.account).cloud.callback).toEqual(
+        full.account.cloud.callback
+      )
+    }
+  )
+
+  it.each(["en", "zh-CN"] as const)(
+    "loads %s plugins.auth for the plugin OAuth callback, nothing else",
+    async (locale) => {
+      const messages = await loadRouteMessages("pluginAuthCallback", locale)
+      const full = locale === "en" ? en : zh
+      expect(messages.plugins).toEqual({ auth: full.plugins.auth })
+      expect(Object.keys(messages).sort()).toEqual(
+        [...Object.keys(startupMessages[locale]), "plugins"].sort()
       )
     }
   )

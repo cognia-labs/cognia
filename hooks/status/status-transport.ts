@@ -11,8 +11,9 @@
  *   origin: the Tauri CSP does not allow it in `connect-src` and a Capacitor
  *   WebView has a `capacitor://` origin, so the request has to go through the
  *   native bridge, which is exactly what the platform seam picks. It reads no
- *   account state; the lightweight shell already loads the settings store it
- *   consults for the desktop proxy.
+ *   account state and no settings: the native side applies the desktop proxy
+ *   policy, so the page renders without the settings store
+ *   (`PublicDocumentLocaleGate`).
  * - Credentials are always omitted: the status API is anonymous.
  * - A timeout and a caller abort are told apart, so a superseded request is
  *   silent while a slow one becomes a visible "timeout" error.

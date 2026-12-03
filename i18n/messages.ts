@@ -69,3 +69,17 @@ const loaders: Record<Locale, () => Promise<Messages>> = {
 export function loadMessages(locale: Locale): Promise<Messages> {
   return (loaders[locale] ?? loaders[defaultLocale])()
 }
+
+/**
+ * Start downloading a locale's full catalog without waiting for it.
+ *
+ * The pre-account shell calls this once it knows the boot locale, so the
+ * catalog downloads while the account gate and the settings row are still
+ * pending instead of after them. The bundler keeps one in-flight request per
+ * chunk and the loaded module afterwards, so the `loadMessages` that
+ * `FullMessagesGate` makes later resolves from it. A failure is left to that
+ * call, which owns the retry UI.
+ */
+export function preloadMessages(locale: Locale): void {
+  void loadMessages(locale).catch(() => undefined)
+}

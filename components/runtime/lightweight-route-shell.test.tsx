@@ -9,7 +9,11 @@ jest.mock("next/navigation", () => ({
   usePathname: () => mockPathname,
 }))
 
-import { isLightweightRoute, LightweightRouteShell } from "./lightweight-route-shell"
+import {
+  isLightweightRoute,
+  isPublicDocumentRoute,
+  LightweightRouteShell,
+} from "./lightweight-route-shell"
 
 describe("isLightweightRoute", () => {
   it("matches public status and existing overlay routes", () => {
@@ -125,5 +129,72 @@ describe("LightweightRouteShell", () => {
 
     expect(screen.getByTestId("runtime")).toBeInTheDocument()
     expect(screen.queryByTestId("lightweight")).toBeNull()
+  })
+})
+
+describe("isPublicDocumentRoute", () => {
+  it.each([
+    "/status",
+    "/status.html",
+    "/status/",
+    "/logto/callback",
+    "/logto/callback.html",
+    "/plugin-auth/callback",
+    "/plugin-auth/callback/",
+  ])("treats %s as a public document", (pathname) => {
+    expect(isPublicDocumentRoute(pathname)).toBe(true)
+    expect(isLightweightRoute(pathname)).toBe(true)
+  })
+
+  it.each(["/pet-overlay", "/tray-panel", "/recorder-controller", "/status-page", "/", null])(
+    "keeps %s off the settings-free shell",
+    (pathname) => {
+      expect(isPublicDocumentRoute(pathname)).toBe(false)
+    }
+  )
+})
+
+describe("LightweightRouteShell public documents", () => {
+  it.each(["/status", "/logto/callback", "/plugin-auth/callback"])(
+    "renders the public document shell on %s",
+    (pathname) => {
+      mockPathname = pathname
+      render(
+        <LightweightRouteShell
+          publicDocumentShell={<div data-testid="public" />}
+          lightweightShell={<div data-testid="lightweight" />}
+        >
+          <div data-testid="runtime" />
+        </LightweightRouteShell>
+      )
+      expect(screen.getByTestId("public")).toBeInTheDocument()
+      expect(screen.queryByTestId("lightweight")).toBeNull()
+      expect(screen.queryByTestId("runtime")).toBeNull()
+    }
+  )
+
+  it("keeps overlays on the settings-backed lightweight shell", () => {
+    mockPathname = "/pet-overlay"
+    render(
+      <LightweightRouteShell
+        publicDocumentShell={<div data-testid="public" />}
+        lightweightShell={<div data-testid="lightweight" />}
+      >
+        <div data-testid="runtime" />
+      </LightweightRouteShell>
+    )
+    expect(screen.getByTestId("lightweight")).toBeInTheDocument()
+    expect(screen.queryByTestId("public")).toBeNull()
+  })
+
+  it("falls back to the lightweight shell when no public document shell is given", () => {
+    // app/loading.tsx passes only `lightweightShell={null}`.
+    mockPathname = "/status"
+    const { container } = render(
+      <LightweightRouteShell lightweightShell={null}>
+        <div data-testid="runtime" />
+      </LightweightRouteShell>
+    )
+    expect(container).toBeEmptyDOMElement()
   })
 })

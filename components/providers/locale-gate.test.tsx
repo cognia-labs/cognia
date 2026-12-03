@@ -56,6 +56,12 @@ jest.mock("@/lib/i18n/plugin-i18n-registry", () => ({
   },
 }))
 
+const mockPreloadMessages = jest.fn()
+jest.mock("@/i18n/messages", () => ({
+  ...jest.requireActual("@/i18n/messages"),
+  preloadMessages: (locale: string) => mockPreloadMessages(locale),
+}))
+
 import { LocaleGate } from "./locale-gate"
 import { defaultMessages, startupMessages } from "@/i18n/messages"
 import { getMergedPluginMessages } from "@/lib/i18n/plugin-i18n-registry"
@@ -73,6 +79,7 @@ beforeEach(() => {
   mockSettingsState = { settings: { language: "en" }, loaded: true }
   mockLocale = "en"
   getMergedMock.mockReset().mockReturnValue({})
+  mockPreloadMessages.mockReset()
 })
 
 describe("LocaleGate", () => {
@@ -96,6 +103,22 @@ describe("LocaleGate", () => {
     expect(latest().locale).toBe("zh-CN")
     expect(latest().messages).toEqual(startupMessages["zh-CN"])
     expect(latest().messages).not.toHaveProperty("projectEnvironment")
+  })
+
+  it("starts the boot locale's full catalog while the account and settings gates wait", () => {
+    // Settings not loaded: the gates below still hold the app, and the full
+    // catalog is already on its way instead of queued behind them.
+    mockSettingsState = { settings: undefined, loaded: false }
+    mockLocale = "zh-CN"
+    const { rerender } = render(<LocaleGate>child</LocaleGate>)
+    expect(mockPreloadMessages).toHaveBeenCalledTimes(1)
+    expect(mockPreloadMessages).toHaveBeenCalledWith("zh-CN")
+
+    rerender(<LocaleGate>child</LocaleGate>)
+    expect(mockPreloadMessages).toHaveBeenCalledTimes(1)
+    mockLocale = "en"
+    rerender(<LocaleGate>child</LocaleGate>)
+    expect(mockPreloadMessages).toHaveBeenLastCalledWith("en")
   })
 
   it("merges enabled plugins' messages onto the host bundle", () => {

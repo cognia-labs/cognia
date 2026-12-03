@@ -3,13 +3,11 @@
 import { usePathname } from "next/navigation"
 
 /**
- * Routes that must not boot the authenticated application runtime.
- *
- * Overlay routes run in small secondary Tauri windows. `/status` is a public,
- * read-only document. Both need locale/theme providers but must bypass account
- * gating, plugin boot, schedulers, companion bridges, and desktop/mobile chrome.
+ * Lightweight routes that are documents in their own right and read no
+ * settings. They render without the settings store, so nothing holds them
+ * behind the local database (see `PublicDocumentLocaleGate`).
  */
-const LIGHTWEIGHT_ROUTE_PREFIXES = [
+const PUBLIC_DOCUMENT_ROUTE_PREFIXES = [
   "/status",
   // Web sign-in returns in a fresh popup. It only validates OAuth state and
   // posts to its opener; account boot, unlock and onboarding must not hold it.
@@ -17,6 +15,17 @@ const LIGHTWEIGHT_ROUTE_PREFIXES = [
   // Plugin OAuth returns can open in an external browser with no local account.
   // Let the callback relay its result before account initialization or unlock.
   "/plugin-auth/callback",
+] as const
+
+/**
+ * Routes that must not boot the authenticated application runtime.
+ *
+ * Overlay routes run in small secondary Tauri windows. `/status` is a public,
+ * read-only document. Both need locale/theme providers but must bypass account
+ * gating, plugin boot, schedulers, companion bridges, and desktop/mobile chrome.
+ */
+const LIGHTWEIGHT_ROUTE_PREFIXES = [
+  ...PUBLIC_DOCUMENT_ROUTE_PREFIXES,
   "/pet-overlay",
   "/pet-popup",
   "/island",
@@ -46,24 +55,39 @@ function lightweightRoutePrefixes(): readonly string[] {
     : LIGHTWEIGHT_ROUTE_PREFIXES
 }
 
-export function isLightweightRoute(pathname: string | null | undefined): boolean {
-  if (!pathname) return false
-  return lightweightRoutePrefixes().some(
-    (prefix) =>
-      pathname === prefix ||
-      pathname === `${prefix}.html` ||
-      pathname === `${prefix}/` ||
-      pathname.startsWith(`${prefix}/`)
+function matchesPrefix(pathname: string, prefix: string): boolean {
+  return (
+    pathname === prefix ||
+    pathname === `${prefix}.html` ||
+    pathname === `${prefix}/` ||
+    pathname.startsWith(`${prefix}/`)
   )
 }
 
+export function isLightweightRoute(pathname: string | null | undefined): boolean {
+  if (!pathname) return false
+  return lightweightRoutePrefixes().some((prefix) => matchesPrefix(pathname, prefix))
+}
+
+/** A lightweight route that renders without the settings store. */
+export function isPublicDocumentRoute(pathname: string | null | undefined): boolean {
+  if (!pathname) return false
+  return PUBLIC_DOCUMENT_ROUTE_PREFIXES.some((prefix) => matchesPrefix(pathname, prefix))
+}
+
 export function LightweightRouteShell({
+  publicDocumentShell,
   lightweightShell,
   children,
 }: {
+  /** What public documents render; the lightweight shell when not given. */
+  publicDocumentShell?: React.ReactNode
   lightweightShell: React.ReactNode
   children: React.ReactNode
 }) {
   const pathname = usePathname()
+  if (isPublicDocumentRoute(pathname)) {
+    return <>{publicDocumentShell === undefined ? lightweightShell : publicDocumentShell}</>
+  }
   return <>{isLightweightRoute(pathname) ? lightweightShell : children}</>
 }

@@ -62,13 +62,18 @@ export function isBootCapabilityReady(capability: BootCapability): boolean {
 }
 
 /**
- * Request a runtime capability and wait until its mounted initializer reports
- * readiness. Requests are idempotent and concurrent callers share one promise.
+ * Request a runtime capability and wait until it is ready: its initializer has
+ * mounted AND every capability it depends on is ready. Requests are idempotent
+ * and concurrent callers share one promise.
+ *
+ * Ready is one definition for the waiters, {@link isBootCapabilityReady} and
+ * the diagnostics: a capability whose initializer mounted while a dependency
+ * is still loading stays pending, and a second caller waits with the first.
  */
 export function ensureBootCapability(capability: BootCapability): Promise<void> {
-  if (ready.has(capability)) return Promise.resolve()
   const existing = pending.get(capability)
   if (existing) return existing.promise
+  if (ready.has(capability)) return Promise.resolve()
 
   let resolveMounted!: () => void
   let reject!: (error: Error) => void
@@ -81,7 +86,13 @@ export function ensureBootCapability(capability: BootCapability): Promise<void> 
   const entry: PendingCapability = { promise: mounted, resolveMounted, reject }
   pending.set(capability, entry)
   const dependencies = (CAPABILITY_DEPENDENCIES[capability] ?? []).map(ensureBootCapability)
-  entry.promise = Promise.all([...dependencies, mounted]).then(() => undefined)
+  entry.promise = Promise.all([...dependencies, mounted]).then(() => {
+    // A failure or a reset that replaced this request owns the state now.
+    if (pending.get(capability) !== entry) return
+    pending.delete(capability)
+    ready.add(capability)
+    emitChange()
+  })
   void entry.promise.catch(() => {
     if (pending.get(capability) !== entry) return
     pending.delete(capability)
@@ -95,12 +106,27 @@ export function ensureBootCapability(capability: BootCapability): Promise<void> 
   return entry.promise
 }
 
+/**
+ * The capability's initializer has mounted. It becomes ready now when its
+ * dependencies already are, otherwise once they are: the eager profile mounts
+ * every group together, so a group can report before `plugin-runtime` does.
+ */
 export function markBootCapabilityReady(capability: BootCapability): void {
-  ready.add(capability)
   const entry = pending.get(capability)
-  entry?.resolveMounted()
-  if (entry) void entry.promise.finally(() => pending.delete(capability))
-  emitChange()
+  if (entry) {
+    entry.resolveMounted()
+    return
+  }
+  if (ready.has(capability)) return
+  const dependencies = CAPABILITY_DEPENDENCIES[capability] ?? []
+  if (dependencies.every((dependency) => ready.has(dependency))) {
+    ready.add(capability)
+    if (!requested.has(capability)) requested.add(capability)
+    emitChange()
+    return
+  }
+  void ensureBootCapability(capability).catch(() => undefined)
+  pending.get(capability)?.resolveMounted()
 }
 
 export function markBootCapabilityFailed(capability: BootCapability, error: unknown): void {

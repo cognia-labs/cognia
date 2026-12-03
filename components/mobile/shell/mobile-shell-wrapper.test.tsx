@@ -385,6 +385,30 @@ describe("<MobileShellWrapper />", () => {
     expect(replaceMock).not.toHaveBeenCalled()
   })
 
+  it.each([
+    // The audit's probe: a message permalink with a fragment.
+    ["a message permalink", "/?session=fixture&message=fixture2#fixture3"],
+    ["a session link", "/?session=fixture"],
+    ["a fragment alone", "/#fixture"],
+  ])("does not replace a launch on / that carries %s", (_name, url) => {
+    window.history.replaceState(null, "", url)
+    try {
+      setTabLayout({
+        order: ["chat", "workflows", "discover", "me"],
+        hidden: [],
+        defaultLanding: "workflows",
+      })
+      render(
+        <MobileShellWrapper>
+          <div>x</div>
+        </MobileShellWrapper>
+      )
+      expect(replaceMock).not.toHaveBeenCalled()
+    } finally {
+      window.history.replaceState(null, "", "/")
+    }
+  })
+
   it("does not redirect when launched on a non-root path", () => {
     pathnameMock.mockReturnValue("/discover")
     setTabLayout({

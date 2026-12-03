@@ -1,10 +1,10 @@
 "use client"
 
-import { useMemo, useSyncExternalStore } from "react"
+import { useEffect, useMemo, useSyncExternalStore } from "react"
 import { NextIntlClientProvider, type AbstractIntlMessages } from "next-intl"
 import type { Locale } from "@/i18n/config"
 import { useSettingsStore } from "@/stores/settings"
-import { startupMessages } from "@/i18n/messages"
+import { preloadMessages, startupMessages } from "@/i18n/messages"
 import { useAppLocaleState } from "@/hooks/ui/use-app-locale"
 import {
   getMergedPluginMessages,
@@ -56,6 +56,12 @@ function usePluginMessages(): Record<Locale, AbstractIntlMessages> {
 /** The pre-account shell needs only startup messages, including recovery UI. */
 export function LocaleGate({ children }: { children: React.ReactNode }) {
   const { locale, ready } = useAppLocaleState()
+  // The full catalog is what the app waits for after the account gate and the
+  // settings row. Fetch it for the boot locale now, while those are pending
+  // (an unlock screen can stand for seconds), rather than after them.
+  useEffect(() => {
+    if (ready) preloadMessages(locale)
+  }, [ready, locale])
   const loaded = useSettingsStore((s) => s.loaded)
   const profileTimeZone = useSettingsStore((s) => s.settings?.profile?.timezone)
   const timeZone = useMemo(

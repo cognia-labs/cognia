@@ -1,4 +1,4 @@
-import { defaultMessages, startupMessages, loadMessages } from "./messages"
+import { defaultMessages, startupMessages, loadMessages, preloadMessages } from "./messages"
 import enMessages from "./messages/en.json"
 import { defaultLocale } from "./config"
 import { CONVERSATION_SORT_BY_OPTIONS } from "@/lib/chat/conversation-filters"
@@ -22,6 +22,13 @@ describe("i18n message loaders", () => {
     expect(Object.keys(zh)).toEqual(expect.arrayContaining(Object.keys(enMessages)))
     expect(zh.artifacts.downloadAsWord).toBe("下载为 Word")
     expect(zh.artifacts.downloadAsPdf).toBe("下载为 PDF")
+  })
+
+  it("preloadMessages starts the catalog without surfacing a result or a failure", async () => {
+    expect(preloadMessages("zh-CN")).toBeUndefined()
+    // The catalog a later loadMessages resolves is the one that was preloaded.
+    const zh = await loadMessages("zh-CN")
+    expect(zh.artifacts.downloadAsWord).toBe("下载为 Word")
   })
 
   it("falls back to the default loader for an unknown locale", async () => {

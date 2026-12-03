@@ -7,11 +7,22 @@
  * that used to live in `perf-metric-tile` and `perf-runtime-tab`.
  *
  * The caller sizes it via `className` (e.g. `h-8 w-16`); the chart fills its box.
+ *
+ * The chart itself (`perf-sparkline-chart.tsx`, recharts) loads on first use.
+ * The status bar draws this in every desktop window, and a static import put
+ * the whole chart library in the shell every route ships, the public share and
+ * status pages included. The box is laid out at its final size while the chunk
+ * loads, so nothing shifts when the line appears.
  */
 
-import { useMemo } from "react"
-import { Area, AreaChart, ResponsiveContainer } from "recharts"
+import dynamic from "next/dynamic"
 import { cn } from "@/lib/utils"
+import type { PerfSparklineChartProps } from "./perf-sparkline-chart"
+
+const PerfSparklineChart = dynamic<PerfSparklineChartProps>(
+  () => import("./perf-sparkline-chart").then((module) => module.PerfSparklineChart),
+  { ssr: false }
+)
 
 export interface PerfSparklineProps {
   /** Series values, oldest → newest; `null` breaks the line (an unmeasured interval). */
@@ -33,34 +44,14 @@ export function PerfSparkline({
   className,
   "data-testid": testId,
 }: PerfSparklineProps) {
-  const data = useMemo(() => points.map((value, index) => ({ index, value })), [points])
-
   return (
     <div className={cn("h-8 w-16", className)} data-testid={testId}>
-      {/* `initialDimension` covers the first render. The non-zero minimums also
-          cover transient 0×0 ResizeObserver reports while the bottom status
-          bar is being collapsed or re-laid out. */}
-      <ResponsiveContainer
-        width="100%"
-        height="100%"
-        minWidth={1}
-        minHeight={1}
-        initialDimension={{ width: 64, height: 32 }}
-      >
-        <AreaChart data={data} margin={{ top: 1, right: 0, left: 0, bottom: 0 }}>
-          <Area
-            type="monotone"
-            dataKey="value"
-            stroke={color}
-            strokeWidth={strokeWidth}
-            fill={color}
-            fillOpacity={fillOpacity}
-            isAnimationActive={false}
-            dot={false}
-            connectNulls={false}
-          />
-        </AreaChart>
-      </ResponsiveContainer>
+      <PerfSparklineChart
+        points={points}
+        color={color}
+        strokeWidth={strokeWidth}
+        fillOpacity={fillOpacity}
+      />
     </div>
   )
 }

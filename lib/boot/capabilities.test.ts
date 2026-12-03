@@ -4,6 +4,7 @@ import {
   ensureBootCapability,
   getBootDiagnosticsSnapshot,
   getBootProfile,
+  isBootCapabilityReady,
   isBootCapabilityRequested,
   markBootCapabilityFailed,
   markBootCapabilityReady,
@@ -63,6 +64,56 @@ describe("boot capability coordination", () => {
     expect(settled).toBe(false)
     markBootCapabilityReady("plugin-runtime")
     await expect(first).resolves.toBeUndefined()
+  })
+
+  it("keeps a mounted capability pending for every caller until its dependency is ready", async () => {
+    // The audit's sequence: plugin-runtime held back, integrations requested,
+    // then integrations' initializer reports before its dependency does.
+    const first = ensureBootCapability("integrations")
+    markBootCapabilityReady("integrations")
+    const second = ensureBootCapability("integrations")
+    let settled = 0
+    void first.then(() => (settled += 1))
+    void second.then(() => (settled += 1))
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(second).toBe(first)
+    expect(settled).toBe(0)
+    expect(isBootCapabilityReady("integrations")).toBe(false)
+    const waiting = getBootDiagnosticsSnapshot()
+    expect(waiting.ready).toEqual([])
+    expect(waiting.pending).toEqual(["plugin-runtime", "integrations"])
+
+    markBootCapabilityReady("plugin-runtime")
+    await Promise.all([first, second])
+    expect(settled).toBe(2)
+    expect(isBootCapabilityReady("integrations")).toBe(true)
+    expect(getBootDiagnosticsSnapshot()).toMatchObject({
+      ready: ["plugin-runtime", "integrations"],
+      pending: [],
+    })
+  })
+
+  it("holds a group the eager profile mounted before plugin-runtime until it is ready", async () => {
+    __resetBootCapabilitiesForTesting("eager")
+    markBootCapabilityReady("knowledge-agents")
+    expect(isBootCapabilityReady("knowledge-agents")).toBe(false)
+    expect(getBootDiagnosticsSnapshot().pending).toContain("knowledge-agents")
+    const waiter = ensureBootCapability("knowledge-agents")
+
+    markBootCapabilityReady("plugin-runtime")
+    await waiter
+    expect(isBootCapabilityReady("knowledge-agents")).toBe(true)
+    expect(getBootDiagnosticsSnapshot().pending).toEqual([])
+  })
+
+  it("marks a capability with no pending dependency ready at once", async () => {
+    markBootCapabilityReady("plugin-runtime")
+    expect(isBootCapabilityReady("plugin-runtime")).toBe(true)
+    markBootCapabilityReady("desktop-tools")
+    expect(isBootCapabilityReady("desktop-tools")).toBe(true)
+    await expect(ensureBootCapability("desktop-tools")).resolves.toBeUndefined()
   })
 
   it("rejects a failed load and allows the next request to retry", async () => {
