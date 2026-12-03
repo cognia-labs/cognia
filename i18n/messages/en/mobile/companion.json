@@ -547,5 +547,6 @@
     "reason": "Confirm granting SSH file transfer to {label}",
     "title": "Allow SSH file transfer",
     "toggleAria": "Toggle SSH file transfer for {label}"
-  }
+  },
+  "signInInterrupted": "Sign-in didn't finish because the app was closed while it was running. Start the sign-in again."
 }

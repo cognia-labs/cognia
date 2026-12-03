@@ -4,6 +4,7 @@ import {
   acceptCallback,
   registerAuthCallbackWaiter,
   routeHostAuthCallback,
+  routeHostAuthCallbackOutcome,
   startHostAuthCallbackListeners,
 } from "./callback-acceptor"
 import { AuthAttemptRejected, type AuthAttempt } from "./auth-attempts"
@@ -112,6 +113,12 @@ it("wires origin-checked messages, BroadcastChannel and Host deep links to one a
     ).toBe(true)
     expect((await deep.promise).callback.code).toBe("deep-code")
     expect(await routeHostAuthCallback("cognia://plugin/acme/callback")).toBe(false)
+    // A Host auth callback nothing in this process waits for (cold start after
+    // the OS reclaimed the app) is still recognised, but reported unclaimed.
+    expect(
+      await routeHostAuthCallbackOutcome("cognia://auth/callback?state=orphan-state&code=c")
+    ).toBe("unclaimed")
+    expect(await routeHostAuthCallbackOutcome("cognia://plugin/acme/callback")).toBe("not-auth")
     expect(Channel).toHaveBeenCalledWith("plugin-auth")
     expect(await acceptCallback({ state: "unknown", code: "x" }, "message")).toBe(false)
   } finally {

@@ -54,8 +54,28 @@ jest.mock("@/lib/db/chat-drafts", () => ({
 }))
 
 const enqueueMock: jest.Mock = jest.fn(async () => undefined)
+const enqueueOnceMock: jest.Mock = jest.fn(async () => ({ alreadyQueued: false }))
+// The page pins every action to the route active when it was tapped. Flip this
+// to simulate an account/Host switch after the scope was captured.
+let mockScopeActive = true
+const mockScope = {
+  accountId: "acct_a",
+  targetId: "host-a",
+  assertActive: () => {
+    if (!mockScopeActive) throw new Error("outbound_queue_scope_changed")
+  },
+}
 jest.mock("@/lib/db/mobile-outbound-queue", () => ({
-  enqueue: (arg: unknown) => enqueueMock(arg),
+  captureOutboundQueueScope: () => mockScope,
+  enqueueInScope: (scope: typeof mockScope, arg: unknown) => {
+    scope.assertActive()
+    return enqueueMock(arg)
+  },
+  enqueueOnceInScope: (scope: typeof mockScope, arg: unknown) => {
+    scope.assertActive()
+    enqueueOnceMock(arg)
+    return enqueueMock(arg)
+  },
 }))
 
 const toastSuccessMock: jest.Mock = jest.fn()
@@ -81,6 +101,9 @@ beforeEach(() => {
   routerBackMock.mockClear()
   routerReplaceMock.mockClear()
   enqueueMock.mockClear()
+  enqueueOnceMock.mockClear()
+  mockScopeActive = true
+  localStorage.clear()
   createSessionMock.mockClear()
   setDraftMock.mockClear()
   toastSuccessMock.mockClear()
@@ -430,5 +453,89 @@ describe("shared title", () => {
     expect(createSessionMock.mock.calls[0][0]).toEqual({
       title: "Share from example.com",
     })
+  })
+})
+
+describe("scope and replay safety", () => {
+  const SHARE_ID = "3f2b1c9e-7a44-4d0b-9b8f-2c1d5e6f7a80"
+  const finished = () =>
+    (
+      JSON.parse(localStorage.getItem("cognia.share-intent.finished") ?? "[]") as Array<{
+        id: string
+      }>
+    ).map((entry) => entry.id)
+
+  it("does not queue to the new Host when the Host switches while the session is created", async () => {
+    mockParams = new URLSearchParams("text=hello")
+    mockSessions = []
+    createSessionMock.mockImplementationOnce(async (partial?: { title?: string }) => {
+      mockScopeActive = false
+      return {
+        id: "host-a-session",
+        title: partial?.title ?? "New chat",
+        createdAt: 0,
+        updatedAt: 0,
+        kind: "direct" as const,
+      }
+    })
+    render(<ShareTargetPage />)
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("share-target-new-session"))
+    })
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith("scopeChanged"))
+    expect(enqueueMock).not.toHaveBeenCalled()
+    expect(routerReplaceMock).not.toHaveBeenCalled()
+  })
+
+  it("does not save the draft into the new account when the scope changes", async () => {
+    mockParams = new URLSearchParams("text=hello")
+    mockSessions = []
+    createSessionMock.mockImplementationOnce(async () => {
+      mockScopeActive = false
+      return { id: "s", title: "t", createdAt: 0, updatedAt: 0, kind: "direct" as const }
+    })
+    render(<ShareTargetPage />)
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("share-target-inbox-draft"))
+    })
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith("scopeChanged"))
+    expect(setDraftMock).not.toHaveBeenCalled()
+  })
+
+  it("queues a share with an id once and marks it finished", async () => {
+    mockParams = new URLSearchParams(`text=hello&shareId=${SHARE_ID}`)
+    mockSessions = [{ id: "s1", title: "Alpha" }]
+    render(<ShareTargetPage />)
+    await act(async () => {
+      fireEvent.click(screen.getByText("Alpha"))
+    })
+    await waitFor(() => expect(enqueueOnceMock).toHaveBeenCalledTimes(1))
+    expect(enqueueOnceMock.mock.calls[0][0]).toMatchObject({
+      id: `share-${SHARE_ID}`,
+      idempotencyKey: `share-${SHARE_ID}`,
+      command: "connector_send",
+    })
+    expect(finished()).toEqual([SHARE_ID])
+  })
+
+  it("leaves a share unfinished when queueing fails so it can be retried", async () => {
+    mockParams = new URLSearchParams(`text=hello&shareId=${SHARE_ID}`)
+    mockSessions = [{ id: "s1", title: "Alpha" }]
+    enqueueMock.mockRejectedValueOnce(new Error("disk full"))
+    render(<ShareTargetPage />)
+    await act(async () => {
+      fireEvent.click(screen.getByText("Alpha"))
+    })
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith("queueFailed"))
+    expect(finished()).toEqual([])
+    expect(routerReplaceMock).not.toHaveBeenCalled()
+  })
+
+  it("marks a dismissed share finished", () => {
+    mockParams = new URLSearchParams(`text=hello&shareId=${SHARE_ID}`)
+    render(<ShareTargetPage />)
+    fireEvent.click(screen.getByTestId("share-target-back"))
+    expect(routerBackMock).toHaveBeenCalled()
+    expect(finished()).toEqual([SHARE_ID])
   })
 })

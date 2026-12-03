@@ -547,5 +547,6 @@
     "reason": "确认向 {label} 授予 SSH 文件传输权限",
     "title": "允许 SSH 文件传输",
     "toggleAria": "切换 {label} 的 SSH 文件传输"
-  }
+  },
+  "signInInterrupted": "登录过程中应用被关闭，登录未完成。请重新发起登录。"
 }

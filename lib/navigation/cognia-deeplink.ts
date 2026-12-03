@@ -2,6 +2,7 @@
  * Platform-neutral parser for every first-party `cognia://` route, plus the
  * one route on the reverse-domain scheme (`cn.cognia.app:/auth/callback`).
  */
+import { parseShareId } from "@/lib/capacitor/share-intent"
 import { parseFilesViewParams, type ParsedFilesView } from "@/lib/filespace/link-params"
 
 export type CogniaDeeplinkRoute =
@@ -54,7 +55,14 @@ export type CogniaDeeplinkRoute =
    * one, the board otherwise.
    */
   | { kind: "open_agent_task"; taskId: string; raw: string }
-  | { kind: "share_target"; text?: string; url?: string; raw: string }
+  | {
+      kind: "share_target"
+      text?: string
+      url?: string
+      /** Per-share id the Android shell mints; tells a replayed launch from a new share. */
+      shareId?: string
+      raw: string
+    }
   | { kind: "open_workflow_run"; workflowId: string; runId: string; raw: string }
   | { kind: "open_im"; conversationKey?: string; raw: string }
   | {
@@ -154,6 +162,7 @@ export function parseCogniaDeeplink(raw: string): CogniaDeeplinkRoute {
       kind: "share_target",
       text: params.get("text") ?? undefined,
       url: params.get("url") ?? undefined,
+      shareId: parseShareId(params.get("shareId")),
       raw,
     }
   }

@@ -184,6 +184,7 @@
   "sectionFavorites": "Favorites",
   "settingsLink": "App settings",
   "signOut": {
+    "accountMissingToast": "There is no active account to sign out of.",
     "biometricDescription": "Re-prompts before clearing this device's desktop Host pairing.",
     "biometricHelp": "Require face or fingerprint unlock before disconnecting this phone from its desktop Host.",
     "biometricLabel": "Confirm before sign-out",
@@ -195,8 +196,14 @@
     "confirmTitle": "Disconnect desktop pairing?",
     "cta": "Sign out",
     "errorToast": "Sign-out failed: {reason}",
+    "fallbackConfirm": "Sign out",
+    "fallbackDescription": "This Host is the active one. Pick the saved Host this device should switch to after signing out.",
+    "fallbackField": "Replacement Host",
+    "fallbackInvalidToast": "Choose one of the saved Hosts to switch to before signing out.",
+    "fallbackTitle": "Choose a replacement Host",
     "lockoutToast": "Too many attempts. Try again later.",
     "pending": "Signing out…",
+    "scopeChangedToast": "The account or Host changed while you were confirming. Nothing was signed out.",
     "successToast": "Disconnected — desktop pairing cleared."
   },
   "skillsRow": "Skills",

@@ -1,19 +1,22 @@
 /**
  * @jest-environment jsdom
  */
+import { waitFor } from "@testing-library/react"
 import { dispatchRoute, makeRouterNavigators } from "./deeplink-router"
 import type { DeeplinkNavigators } from "./deeplink-router"
 import { parseCogniaDeeplink } from "@/lib/navigation/cognia-deeplink"
-import { routeHostAuthCallback } from "@/lib/plugin/auth/callback-acceptor"
+import { routeHostAuthCallbackOutcome } from "@/lib/plugin/auth/callback-acceptor"
 jest.mock("@/lib/plugin/auth/callback-acceptor", () => ({
-  routeHostAuthCallback: jest.fn(async () => true),
+  routeHostAuthCallbackOutcome: jest.fn(async (raw: string) =>
+    raw.includes("state=gone") ? "unclaimed" : "accepted"
+  ),
 }))
 it("dispatches a native plugin auth callback to the shared Host acceptor without navigation", async () => {
   const raw = "cognia://auth/callback?state=single-use&code=code"
   const navs = makeNavigators()
   dispatchRoute(parseCogniaDeeplink(raw), navs)
   await new Promise<void>((resolve) => setTimeout(resolve, 0))
-  expect(routeHostAuthCallback).toHaveBeenCalledWith(raw)
+  expect(routeHostAuthCallbackOutcome).toHaveBeenCalledWith(raw)
   for (const navigate of Object.values(navs)) expect(navigate).not.toHaveBeenCalled()
 })
 
@@ -78,13 +81,58 @@ describe("dispatchRoute", () => {
     expect(navs.openShareTarget).toHaveBeenCalledWith({
       text: "hello",
       url: "https://example.com",
+      shareId: undefined,
     })
   })
 
   it("routes share_target with text only", () => {
     const navs = makeNavigators()
     dispatchRoute({ kind: "share_target", text: "hi", raw: "cognia://share?text=hi" }, navs)
-    expect(navs.openShareTarget).toHaveBeenCalledWith({ text: "hi", url: undefined })
+    expect(navs.openShareTarget).toHaveBeenCalledWith({
+      text: "hi",
+      url: undefined,
+      shareId: undefined,
+    })
+  })
+
+  it("reports an orphaned Logto callback when no sign-in is waiting", () => {
+    const navs = {
+      ...makeNavigators(),
+      isSignInCallbackAwaited: jest.fn(() => false),
+      reportOrphanSignInCallback: jest.fn(),
+    }
+    const raw = "cognia://logto/callback?code=c&state=s"
+    dispatchRoute({ kind: "logto_callback", code: "c", state: "s", error: null, raw }, navs)
+    expect(navs.isSignInCallbackAwaited).toHaveBeenCalledWith(raw)
+    expect(navs.reportOrphanSignInCallback).toHaveBeenCalledTimes(1)
+  })
+
+  it("stays quiet for a Logto callback a running sign-in will take", () => {
+    const navs = {
+      ...makeNavigators(),
+      isSignInCallbackAwaited: () => true,
+      reportOrphanSignInCallback: jest.fn(),
+    }
+    dispatchRoute(
+      {
+        kind: "logto_callback",
+        code: "c",
+        state: "s",
+        error: null,
+        raw: "cognia://logto/callback",
+      },
+      navs
+    )
+    expect(navs.reportOrphanSignInCallback).not.toHaveBeenCalled()
+  })
+
+  it("reports an unclaimed Host auth callback", async () => {
+    const navs = { ...makeNavigators(), reportOrphanSignInCallback: jest.fn() }
+    dispatchRoute(
+      { kind: "plugin_auth_callback", raw: "cognia://auth/callback?state=gone&code=c" } as never,
+      navs
+    )
+    await waitFor(() => expect(navs.reportOrphanSignInCallback).toHaveBeenCalledTimes(1))
   })
 
   it("routes pair_qr to redeemPair", () => {
@@ -204,6 +252,17 @@ describe("makeRouterNavigators", () => {
     const query = new URLSearchParams(arg.split("?")[1])
     expect(query.get("text")).toBe("hi & bye")
     expect(query.get("url")).toBe("https://x?a=1")
+  })
+
+  it("carries the share id to the share-target page", () => {
+    const push = jest.fn()
+    makeRouterNavigators({ push }).openShareTarget({
+      text: "hi",
+      shareId: "3f2b1c9e-7a44-4d0b-9b8f-2c1d5e6f7a80",
+    })
+    expect(push).toHaveBeenCalledWith(
+      "/share-target?text=hi&shareId=3f2b1c9e-7a44-4d0b-9b8f-2c1d5e6f7a80"
+    )
   })
 
   it("falls back to /share-target when there is no text or url", () => {

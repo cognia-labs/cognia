@@ -17,6 +17,13 @@
  * Implementation is route-only — picks a session from the existing chat
  * sessions list and enqueues a `connector_send` outbound job carrying the
  * received text / url. No special inbox state.
+ *
+ * Every action is pinned to the account and Host active when the person
+ * tapped it: creating a session, queueing the send and saving the draft all
+ * check that scope, so a Host switch while the session is being created can
+ * never queue the content to the new Host against the old Host's session.
+ * A share carrying a `shareId` (Android) is queued once per share and marked
+ * finished, so a recreated Activity replaying it does not offer it again.
  */
 
 import { Suspense, useEffect, useMemo, useState } from "react"
@@ -32,9 +39,16 @@ import { Card, CardContent } from "@/components/ui/card"
 import { Empty, EmptyHeader, EmptyTitle, EmptyDescription } from "@/components/ui/empty"
 import { Item, ItemGroup, ItemContent, ItemTitle, ItemActions } from "@/components/ui/item"
 import { useKeyboardInsets } from "@/hooks/ui/use-keyboard-insets"
+import { markShareFinished, parseShareId } from "@/lib/capacitor/share-intent"
 import { setDraft } from "@/lib/db/chat-drafts"
 import { createSession, listSessions } from "@/lib/db/sessions"
-import { enqueue } from "@/lib/db/mobile-outbound-queue"
+import {
+  captureOutboundQueueScope,
+  enqueueOnceInScope,
+  enqueueInScope,
+  type EnqueueInput,
+  type OutboundQueueScope,
+} from "@/lib/db/mobile-outbound-queue"
 import type { ChatSession } from "@cognia/agent-config-types"
 
 export default function ShareTargetPage() {
@@ -94,6 +108,7 @@ function ShareTargetPageInner() {
   // two. Android's share sheet sends it for most link shares, and dropping it
   // threw away the one line that says what the user actually shared.
   const title = params?.get("title") ?? ""
+  const shareId = parseShareId(params?.get("shareId"))
 
   const [search, setSearch] = useState("")
   const [busyId, setBusyId] = useState<string | null>(null)
@@ -129,39 +144,65 @@ function ShareTargetPageInner() {
     return undefined
   }, [body, router])
 
+  /**
+   * Queue the shared body for `sessionId` in `scope`. A share with an id is
+   * queued at most once (row and idempotency key derive from it), so pressing
+   * send again on a replayed share cannot produce a second message.
+   */
+  const queueShare = async (scope: OutboundQueueScope, session: ChatSession) => {
+    const input: Omit<EnqueueInput, "accountId" | "targetId"> = {
+      command: "connector_send",
+      payload: { sessionId: session.id, segments: [{ type: "text", text: body }] },
+      label: `Share → ${session.title ?? session.id}`,
+    }
+    if (shareId) {
+      await enqueueOnceInScope(scope, {
+        ...input,
+        id: `share-${shareId}`,
+        idempotencyKey: `share-${shareId}`,
+      })
+    } else {
+      await enqueueInScope(scope, input)
+    }
+  }
+
+  /** The scope check failed: nothing was queued or saved for the new route. */
+  const isScopeChange = (err: unknown) =>
+    err instanceof Error && err.message === "outbound_queue_scope_changed"
+
   const onSendTo = async (session: ChatSession) => {
     if (busyId) return
     setBusyId(session.id)
     try {
-      await enqueue({
-        command: "connector_send",
-        payload: { sessionId: session.id, segments: [{ type: "text", text: body }] },
-        label: `Share → ${session.title ?? session.id}`,
-      })
+      const scope = captureOutboundQueueScope()
+      await queueShare(scope, session)
+      markShareFinished(shareId)
       toast.success(t("queuedToast"))
       router.replace("/")
+    } catch (err) {
+      toast.error(isScopeChange(err) ? t("scopeChanged") : t("queueFailed"))
+      console.warn("share-target: enqueue failed", err)
     } finally {
       setBusyId(null)
     }
   }
 
   // "New session" target — provision a fresh session row and queue the
-  // outbound send with the shared body. Falls back to /inbox if creation
-  // throws so the user never lands on the share screen indefinitely.
+  // outbound send with the shared body. Stays on this screen with an error if
+  // either step fails so the user never loses the shared content.
   const onSendToNew = async () => {
     if (busyId) return
     setBusyId("__new__")
     try {
+      const scope = captureOutboundQueueScope()
       const session = await createSession({ title: deriveTitle(title, text, url, t) })
-      await enqueue({
-        command: "connector_send",
-        payload: { sessionId: session.id, segments: [{ type: "text", text: body }] },
-        label: `Share → ${session.title ?? session.id}`,
-      })
+      scope.assertActive()
+      await queueShare(scope, session)
+      markShareFinished(shareId)
       toast.success(t("queuedToast"))
       router.replace(`/?session=${encodeURIComponent(session.id)}`)
     } catch (err) {
-      toast.error(t("createSessionFailed"))
+      toast.error(isScopeChange(err) ? t("scopeChanged") : t("createSessionFailed"))
       console.warn("share-target: createSession failed", err)
     } finally {
       setBusyId(null)
@@ -175,16 +216,27 @@ function ShareTargetPageInner() {
     if (busyId) return
     setBusyId("__draft__")
     try {
+      const scope = captureOutboundQueueScope()
       const session = await createSession({ title: deriveTitle(title, text, url, t) })
+      // `setDraft` pins itself to the database active when it is called, so
+      // the check must come right before it, with no await in between.
+      scope.assertActive()
       await setDraft(session.id, body)
+      scope.assertActive()
+      markShareFinished(shareId)
       toast.success(t("draftSavedToast"))
       router.replace(`/?session=${encodeURIComponent(session.id)}`)
     } catch (err) {
-      toast.error(t("createSessionFailed"))
+      toast.error(isScopeChange(err) ? t("scopeChanged") : t("createSessionFailed"))
       console.warn("share-target: setDraft failed", err)
     } finally {
       setBusyId(null)
     }
+  }
+
+  const onCancel = () => {
+    markShareFinished(shareId)
+    router.back()
   }
 
   return (
@@ -198,7 +250,7 @@ function ShareTargetPageInner() {
           type="button"
           variant="ghost"
           size="icon"
-          onClick={() => router.back()}
+          onClick={onCancel}
           aria-label={t("cancel")}
           className="-ml-2 rounded-full"
           data-testid="share-target-back"

@@ -553,6 +553,59 @@ describe("<CompanionBootProvider /> — cold-start deeplink replay", () => {
   })
 })
 
+describe("<CompanionBootProvider /> — replayed share and orphaned sign-in", () => {
+  const SHARE_ID = "3f2b1c9e-7a44-4d0b-9b8f-2c1d5e6f7a80"
+  afterEach(() => localStorage.clear())
+
+  it("does not reopen a share the person already finished when a recreated Activity replays it", async () => {
+    setMobile()
+    hydrateMock.mockResolvedValueOnce(null)
+    getSettingsMock.mockResolvedValueOnce({ mobileRuntimeMode: "standalone" })
+    localStorage.setItem(
+      "cognia.share-intent.finished",
+      JSON.stringify([{ id: SHARE_ID, at: Date.now() }])
+    )
+    getLaunchRouteMock.mockResolvedValueOnce({
+      kind: "share_target",
+      text: "hello",
+      shareId: SHARE_ID,
+      raw: `cognia://share?text=hello&shareId=${SHARE_ID}`,
+    })
+
+    render(
+      <CompanionBootProvider>
+        <div>child</div>
+      </CompanionBootProvider>
+    )
+
+    await waitFor(() => expect(getLaunchRouteMock).toHaveBeenCalled())
+    await new Promise((r) => setTimeout(r, 0))
+    expect(pushMock).not.toHaveBeenCalled()
+  })
+
+  it("still opens an unfinished share carrying an id", async () => {
+    setMobile()
+    hydrateMock.mockResolvedValueOnce(null)
+    getSettingsMock.mockResolvedValueOnce({ mobileRuntimeMode: "standalone" })
+    getLaunchRouteMock.mockResolvedValueOnce({
+      kind: "share_target",
+      text: "hello",
+      shareId: SHARE_ID,
+      raw: `cognia://share?text=hello&shareId=${SHARE_ID}`,
+    })
+
+    render(
+      <CompanionBootProvider>
+        <div>child</div>
+      </CompanionBootProvider>
+    )
+
+    await waitFor(() =>
+      expect(pushMock).toHaveBeenCalledWith(`/share-target?text=hello&shareId=${SHARE_ID}`)
+    )
+  })
+})
+
 describe("<CompanionBootProvider /> — unpaired", () => {
   it("redirects to the first-run flow when unpaired and no mode chosen", async () => {
     setMobile()

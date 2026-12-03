@@ -1669,7 +1669,13 @@
       "hidePassword": "隐藏密码",
       "loading": "正在加载账户...",
       "localWorkspaceLocked": "本地工作空间已锁定。",
+      "localWorkspaceReset": "重置此工作空间",
+      "localWorkspaceResetConfirm": "无法再打开的本地数据将被删除，并新建一个工作空间。此操作不可撤销。",
+      "localWorkspaceResetConfirmTitle": "删除本设备上无法读取的工作空间？",
+      "localWorkspaceResetHint": "本设备上没有任何方式能恢复这些数据。重置后会新建一个空的工作空间，如有 Cognia 备份可随后导入。已配对的主机和其他设备不受影响。",
+      "localWorkspaceResetting": "正在重置…",
       "localWorkspaceUnavailable": "无法打开本地工作空间。请恢复此设备的凭据存储访问权限后重试。",
+      "localWorkspaceUnopenable": "本设备已无法打开本地工作空间：保护它的设备凭据或保险库缺失。从系统备份恢复或换用新手机后会出现这种情况。",
       "newPasswordLabel": "新密码",
       "newPasswordPlaceholder": "新密码",
       "openLocalWorkspace": "打开本地工作空间",
@@ -8645,6 +8651,7 @@
         "oversizeCancel": "取消",
         "oversizeConfirm": "仍然发送",
         "oversizeTitle": "附件较大",
+        "photosUnreadable": "有 {count} 张照片已无法读取，已跳过。",
         "preparing": "正在处理附件…",
         "preparingImages": "正在处理 {count} 张图片…",
         "preview": {
@@ -30216,6 +30223,7 @@
       "autoBackupInterval": "间隔（天）",
       "biometricBlocked": "已取消导出。{reason}",
       "description": "把全部本地数据加密导出到设备上。",
+      "exportAccountChanged": "备份已取消：完成前账号发生了切换，未保存任何文件。",
       "exportBiometricReason": "通过生物识别验证后导出加密备份。",
       "exportBiometricTitle": "确认导出",
       "exportFailed": "备份失败：{message}",
@@ -30228,6 +30236,7 @@
       "historyEncryptionPassphrase": "口令加密",
       "historyFailedLabel": "失败",
       "historyHeader": "历史",
+      "importAccountChanged": "恢复已取消：完成前账号发生了切换，未恢复任何数据。",
       "importFailed": "恢复失败：{message}",
       "importPassphraseRequired": "导入前请先输入备份口令（至少 8 位）——移动端备份始终是加密的。",
       "importPick": "导入备份文件",
@@ -30668,6 +30677,7 @@
         "stopped": "伴侣服务器已停止。",
         "title": "移动端伴侣服务器"
       },
+      "signInInterrupted": "登录过程中应用被关闭，登录未完成。请重新发起登录。",
       "sshFiles": {
         "blocked": "文件传输权限未更改。{reason}",
         "col": "SSH 文件传输",
@@ -30869,6 +30879,7 @@
       "permissionDeniedCamera": "需要相机权限。",
       "permissionDeniedMic": "需要麦克风权限。",
       "photoFailed": "无法读取照片，请重试。",
+      "photosUnreadable": "有 {count} 张照片已无法读取，已跳过。",
       "sheetDescription": "附加媒体、调整本轮的能力，或接入其他工具。",
       "toggleAria": "添加内容",
       "unsupported": "当前平台不支持此功能。",
@@ -30923,6 +30934,10 @@
       "reconnecting": "正在重连",
       "repairNeeded": "需重新配对",
       "scan": {
+        "discoveryFailed": {
+          "description": "附近设备发现出错已停止，可能未允许 Cognia 访问本地网络。请在设置中允许后重新扫描。通过其他方式找到的桌面端仍会显示在下方。",
+          "title": "无法搜索此网络"
+        },
         "empty": "暂无发现。请确认桌面端已在同一 Wi-Fi 上运行。",
         "fingerprintMismatch": {
           "description": "{count} 台服务器返回的 TLS 指纹与已配对记录不一致——可能是证书重新生成，也可能是另一台设备占用了同一地址。",
@@ -31628,6 +31643,7 @@
       "sectionFavorites": "常用",
       "settingsLink": "应用设置",
       "signOut": {
+        "accountMissingToast": "当前没有可退出的活动账号。",
         "biometricDescription": "断开桌面宿主配对前重新验证身份。",
         "biometricHelp": "断开本机与桌面宿主的配对前要求面部或指纹验证。",
         "biometricLabel": "退出前要求生物识别",
@@ -31639,8 +31655,14 @@
         "confirmTitle": "断开桌面配对？",
         "cta": "退出登录",
         "errorToast": "退出失败：{reason}",
+        "fallbackConfirm": "退出登录",
+        "fallbackDescription": "当前 Host 正在使用中。请选择退出后此设备要切换到的已保存 Host。",
+        "fallbackField": "接替的 Host",
+        "fallbackInvalidToast": "退出前请先选择一个要切换到的已保存 Host。",
+        "fallbackTitle": "选择接替的 Host",
         "lockoutToast": "尝试次数过多，请稍后再试。",
         "pending": "正在退出…",
+        "scopeChangedToast": "确认期间账号或 Host 已切换，未执行退出。",
         "successToast": "已断开，桌面配对已清除。"
       },
       "skillsRow": "技能",
@@ -32039,6 +32061,8 @@
       "discover": {
         "backToDiscover": "返回扫描列表",
         "baseUrlLocked": "地址已从扫描结果锁定",
+        "discoveryFailedDescription": "附近设备发现出错已停止，列表为空不代表附近没有桌面端。可能未允许 Cognia 访问本地网络，请在设置中允许后重新扫描。",
+        "discoveryFailedTitle": "无法搜索此网络",
         "emptyDescription": "请确认桌面与手机连在同一网络，且桌面端已开启 Companion 服务。",
         "emptyTitle": "未发现服务器",
         "foundCount": "{count, plural, =0 {未发现服务器} other {发现 # 台}}",
@@ -32054,6 +32078,7 @@
         "loopbackBlockedBody": "它拒绝了这个浏览器。打开它的 设置 → 连接 → 本机主机 → 浏览器访问，把 {origin} 加进允许的来源。",
         "loopbackBlockedTitle": "这台电脑上有一个 Host 在运行",
         "nearbyTitle": "本网络内",
+        "openSettingsCta": "前往设置",
         "precheckOk": "可连接 · v{version} · {ms} 毫秒",
         "precheckUnreachable": "无法连接该服务器，请确认它已在线。",
         "recentTitle": "最近连接",
@@ -32529,11 +32554,13 @@
       "noConversations": "尚无可发送的会话。",
       "noConversationsDescription": "请先打开一个会话，然后再来分享。",
       "orExistingSession": "或发送到现有会话",
+      "queueFailed": "无法将分享内容加入队列，请重试。",
       "queuedToast": "已加入发送队列。",
       "receivedText": "收到内容",
       "receivedTitle": "标题",
       "receivedUrl": "链接",
       "retry": "重试",
+      "scopeChanged": "发送过程中账号或 Host 已切换，内容未加入队列。请重新选择发送位置。",
       "sendCta": "发送到此会话",
       "targetSearchPlaceholder": "搜索会话…",
       "title": "通过 cognia 分享"
@@ -32839,6 +32866,7 @@
       "pasteCancelled": "已取消",
       "pasteDialogPrompt": "在此粘贴或输入要喂给孪生的文本",
       "pasteDialogTitle": "粘贴文本",
+      "photoUnreadable": "拍摄的照片已无法读取，请重新拍摄。",
       "pickCamera": "拍文档",
       "pickFile": "选择文件",
       "pickPaste": "粘贴文本",
@@ -33210,6 +33238,9 @@
       "info": "信息",
       "success": "成功",
       "warning": "警告"
+    },
+    "push": {
+      "untitledTitle": "新动态 · {source}"
     },
     "session": {
       "approvalBody": "「{title}」正在等待你的审批。",
@@ -42406,6 +42437,7 @@
     "notSet": "未设置",
     "notSupported": "不支持",
     "oauth": "OAuth",
+    "oauthAccountChanged": "该登录是在另一个账号中发起的，请在当前账号中重新登录。",
     "oauthBuildUrlFailed": "无法生成 OAuth 登录链接。",
     "oauthConnected": "已连接",
     "oauthDisconnectHint": "点击断开 OAuth 连接",
@@ -42417,6 +42449,7 @@
     "oauthLogin": "快捷登录",
     "oauthLoginHint": "使用 {provider} 登录自动获取 API 密钥",
     "oauthNoCode": "未收到授权码",
+    "oauthSaveFailed": "登录成功，但 API 密钥保存失败：{message}",
     "oauthStartFailed": "无法启动 OAuth 登录。",
     "oauthStateMismatch": "OAuth 状态不匹配——请重新登录。",
     "ollama": "Ollama（本地）",

@@ -91,4 +91,16 @@ describe("<SignOutButton />", () => {
     await openAndConfirm()
     await waitFor(() => expect(toastMock.error).toHaveBeenCalled())
   })
+
+  it("explains a sign-out refused because the account or Host changed", async () => {
+    signOutMock.mockResolvedValueOnce({ kind: "blocked", reason: "scope_changed" })
+    render(<SignOutButton />)
+    await openAndConfirm()
+    await waitFor(() =>
+      expect(toastMock.error).toHaveBeenCalledWith(
+        "The account or Host changed while you were confirming. Nothing was signed out."
+      )
+    )
+    expect(toastMock.success).not.toHaveBeenCalled()
+  })
 })

@@ -208,10 +208,22 @@ export function isHostAuthCallback(raw: string): boolean {
   }
 }
 export async function routeHostAuthCallback(raw: string): Promise<boolean> {
-  if (!isHostAuthCallback(raw)) return false
+  return (await routeHostAuthCallbackOutcome(raw)) !== "not-auth"
+}
+
+/**
+ * Route a Host auth callback and say what became of it: `unclaimed` means no
+ * attempt in this process was waiting for its state — typically a cold start
+ * after the OS reclaimed the app mid-sign-in — so the caller can ask the
+ * person to start again rather than dropping the callback silently.
+ */
+export async function routeHostAuthCallbackOutcome(
+  raw: string
+): Promise<"not-auth" | "accepted" | "unclaimed"> {
+  if (!isHostAuthCallback(raw)) return "not-auth"
   assertRuntimeSupported("auth:callback", currentRuntimeProfile())
   const params = new URL(raw).searchParams
-  await acceptCallback(
+  const accepted = await acceptCallback(
     {
       state: params.get("state") ?? "",
       code: params.get("code") ?? undefined,
@@ -220,5 +232,5 @@ export async function routeHostAuthCallback(raw: string): Promise<boolean> {
     },
     "deep-link"
   )
-  return true
+  return accepted ? "accepted" : "unclaimed"
 }

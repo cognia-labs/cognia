@@ -1,7 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-import { APP_RETURN_GRACE_MS, awaitCallback, runOAuth } from "./mobile-flow"
+import { APP_RETURN_GRACE_MS, awaitCallback, isOAuthCallbackAwaited, runOAuth } from "./mobile-flow"
 
 jest.mock("@/lib/capacitor/browser", () => ({
   open: jest.fn(),
@@ -553,5 +553,48 @@ describe("runOAuth app handoff", () => {
       })
     ).toEqual({ kind: "cancelled" })
     expect(app.open).not.toHaveBeenCalled()
+  })
+})
+
+describe("isOAuthCallbackAwaited", () => {
+  const RAW = "cognia://logto/callback?code=c&state=s"
+
+  it("reports an orphan when no wait is open (cold start after the app was reclaimed)", () => {
+    expect(isOAuthCallbackAwaited("cognia://logto/callback?code=never&state=seen")).toBe(false)
+  })
+
+  it("is awaited while a wait is open and stays awaited for the URL that wait took", async () => {
+    let push:
+      ((route: { kind: string; state?: string; code?: string; raw: string }) => void) | null = null
+    const subscribe = (handler: typeof push) => {
+      push = handler
+      return Promise.resolve(() => {})
+    }
+    const pending = awaitCallback({
+      provider: "logto",
+      timeoutMs: 1000,
+      accept: (route) => (route.kind === "logto_callback" ? { code: "c", state: "s" } : null),
+      // @ts-expect-error narrowed shape for the test
+      subscribe,
+    })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(isOAuthCallbackAwaited("cognia://anything")).toBe(true)
+    push!({ kind: "logto_callback", code: "c", state: "s", raw: RAW })
+    await pending
+    // The wait settled first; a subscriber asking afterwards must still see
+    // this callback as claimed, while an unrelated one is an orphan again.
+    expect(isOAuthCallbackAwaited(RAW)).toBe(true)
+    expect(isOAuthCallbackAwaited("cognia://logto/callback?code=other&state=x")).toBe(false)
+  })
+
+  it("stops counting a wait once it times out", async () => {
+    const pending = awaitCallback({
+      provider: "logto",
+      timeoutMs: 5,
+      subscribe: (() => Promise.resolve(() => {})) as never,
+    })
+    expect(isOAuthCallbackAwaited("cognia://late")).toBe(true)
+    expect(await pending).toEqual({ kind: "timeout" })
+    expect(isOAuthCallbackAwaited("cognia://late")).toBe(false)
   })
 })

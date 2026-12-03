@@ -14,11 +14,13 @@
   "noConversations": "No conversations available yet.",
   "noConversationsDescription": "Open a chat first, then come back to share.",
   "orExistingSession": "or send to an existing chat",
+  "queueFailed": "Couldn't queue the shared content. Try again.",
   "queuedToast": "Queued for delivery.",
   "receivedText": "Received text",
   "receivedTitle": "Title",
   "receivedUrl": "Link",
   "retry": "Try again",
+  "scopeChanged": "The account or Host changed while this was being sent. Nothing was queued; choose where to send it again.",
   "sendCta": "Send to this chat",
   "targetSearchPlaceholder": "Search conversations…",
   "title": "Share via cognia"

@@ -17,8 +17,15 @@ import {
   type PluginTheme,
 } from "@/lib/theme/theme-registry"
 import { minimizeApp, subscribeBackButton } from "@/lib/capacitor/app"
-import { getLaunchRoute, subscribe as subscribeDeeplink } from "@/lib/capacitor/deeplink"
+import {
+  getLaunchRoute,
+  subscribe as subscribeDeeplink,
+  type DeeplinkRoute,
+} from "@/lib/capacitor/deeplink"
 import { dispatchRoute, makeRouterNavigators } from "@/lib/capacitor/deeplink-router"
+import { isShareFinished } from "@/lib/capacitor/share-intent"
+import { rearmBackupReminder } from "@/lib/data/backup-reminder"
+import { isOAuthCallbackAwaited } from "@/lib/oauth/mobile-flow"
 import { registerNativePlugins } from "@/lib/capacitor/register-plugins"
 import { hide as hideSplash } from "@/lib/capacitor/splash-screen"
 import {
@@ -719,6 +726,11 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
             error: error instanceof Error ? error.message : String(error),
           })
         })
+        // A restored (or previously refused) backup reminder may be listed as
+        // pending with no alarm behind it; arm it now that it can post.
+        void rearmBackupReminder().then((outcome) => {
+          if (outcome === "failed") log.warn("companion: backup reminder could not be re-armed")
+        })
       })
     )
 
@@ -774,7 +786,11 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
       // own awaitCallback subscription; the router below handles session,
       // share-target, and pair-qr routes that arrive while the app is
       // foregrounded.
-      const navigators = makeRouterNavigators(routerRef.current)
+      const navigators = {
+        ...makeRouterNavigators(routerRef.current),
+        isSignInCallbackAwaited: isOAuthCallbackAwaited,
+        reportOrphanSignInCallback: () => toast.info(tRef.current("signInInterrupted")),
+      }
 
       // Subscribe once for the whole mobile session, including welcome/pair
       // screens. Pairing can complete without remounting this provider, so a
@@ -809,9 +825,16 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
       if (cancelled) return
 
       const dispatchedRaw = new Set<string>()
+      // A recreated Android Activity replays the share it was launched with
+      // into this new web lifecycle; once the person finished with that share
+      // (lib/capacitor/share-intent.ts) it must not open the share screen again.
+      const dispatchUnlessFinishedShare = (route: DeeplinkRoute) => {
+        if (route.kind === "share_target" && isShareFinished(route.shareId)) return
+        dispatchRoute(route, navigators)
+      }
       const deeplinkUnsub = await subscribeDeeplink((route) => {
         dispatchedRaw.add(route.raw)
-        dispatchRoute(route, navigators)
+        dispatchUnlessFinishedShare(route)
       })
       addNativeCleanup(deeplinkUnsub)
 
@@ -823,7 +846,7 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
       const launchRoute = await getLaunchRoute()
       if (launchRoute && !cancelled && !dispatchedRaw.has(launchRoute.raw)) {
         dispatchedRaw.add(launchRoute.raw)
-        dispatchRoute(launchRoute, navigators)
+        dispatchUnlessFinishedShare(launchRoute)
       }
 
       // Android hardware back. Registering the listener disables the App

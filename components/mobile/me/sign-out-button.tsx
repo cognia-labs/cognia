@@ -4,8 +4,9 @@
  * Destructive "退出登录" button at the bottom of the mobile profile
  * screen. Hooks into `useCompanionSignOut` which gates the action behind
  * `verify()` (biometric prompt — skipped when policy is off or device
- * has no biometric enrolled), then clears both the Anthropic credential
- * and the pairing JWT and navigates to `/pair`.
+ * has no biometric enrolled), then clears the Anthropic credential and
+ * removes the active pairing (asking which saved Host takes over when there
+ * are others) before navigating to `/pair` or home.
  */
 
 import { useCallback, useState } from "react"
@@ -25,7 +26,9 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog"
+import { useChoiceDialog } from "@/components/shared/confirm-dialog"
 import { useCompanionSignOut } from "@/hooks/companion/use-companion-sign-out"
+import type { CompanionHostRecord } from "@/lib/companion/credential-book"
 import { cn } from "@/lib/utils"
 
 export interface SignOutButtonProps {
@@ -34,12 +37,31 @@ export interface SignOutButtonProps {
 
 export function SignOutButton({ className }: SignOutButtonProps) {
   const t = useTranslations("mobile.me.signOut")
+  const { choose, dialog: fallbackDialog } = useChoiceDialog()
+  const chooseFallback = useCallback(
+    (alternatives: CompanionHostRecord[]) =>
+      choose({
+        title: t("fallbackTitle"),
+        description: t("fallbackDescription"),
+        fieldLabel: t("fallbackField"),
+        confirmLabel: t("fallbackConfirm"),
+        destructive: true,
+        options: alternatives.map((host) => ({
+          value: host.hostId,
+          label: host.label || host.hostId,
+          description: host.hostId,
+        })),
+        testid: "me-sign-out-fallback",
+      }),
+    [choose, t]
+  )
   const { signOut, pending } = useCompanionSignOut({
     prompt: {
       reason: t("biometricReason"),
       title: t("biometricTitle"),
       description: t("biometricDescription"),
     },
+    chooseFallback,
   })
   const [open, setOpen] = useState(false)
 
@@ -66,10 +88,23 @@ export function SignOutButton({ className }: SignOutButtonProps) {
       toast.error(t("lockoutToast"))
       return
     }
+    if (outcome.reason === "scope_changed") {
+      toast.error(t("scopeChangedToast"))
+      return
+    }
+    if (outcome.reason === "account_missing") {
+      toast.error(t("accountMissingToast"))
+      return
+    }
+    if (outcome.reason === "fallback_invalid") {
+      toast.error(t("fallbackInvalidToast"))
+      return
+    }
     toast.error(t("errorToast", { reason: outcome.message ?? "" }))
   }, [signOut, t])
 
   return (
+    <>
     <AlertDialog open={open} onOpenChange={setOpen}>
       <AlertDialogTrigger asChild>
         <Button
@@ -105,5 +140,7 @@ export function SignOutButton({ className }: SignOutButtonProps) {
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
+    {fallbackDialog}
+    </>
   )
 }

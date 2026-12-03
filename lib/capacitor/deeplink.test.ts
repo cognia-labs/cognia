@@ -39,7 +39,20 @@ describe("parseDeeplink", () => {
       kind: "share_target",
       text: "hello",
       url: "https://example.com",
+      shareId: undefined,
       raw: "cognia://share?text=hello&url=https%3A%2F%2Fexample.com",
+    })
+  })
+
+  it("keeps a shell-minted share id and drops a malformed one", () => {
+    const id = "3f2b1c9e-7a44-4d0b-9b8f-2c1d5e6f7a80"
+    expect(parseDeeplink(`cognia://share?text=hi&shareId=${id}`)).toMatchObject({
+      kind: "share_target",
+      shareId: id,
+    })
+    expect(parseDeeplink("cognia://share?text=hi&shareId=..%2F")).toMatchObject({
+      kind: "share_target",
+      shareId: undefined,
     })
   })
 

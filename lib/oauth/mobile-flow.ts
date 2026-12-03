@@ -86,8 +86,39 @@ export type CallbackOutcome =
  *   - the manualPaste resolver returns (returns kind=ok via=manual)
  *   - the timeout elapses (returns kind=timeout)
  */
+/**
+ * Callback waits still open, and the raw URLs a wait recently accepted. The
+ * deep-link router consults both (`isOAuthCallbackAwaited`) to tell a callback
+ * some running sign-in will take from an orphan: after the OS reclaims the
+ * process mid-sign-in, the cold start receives the callback with no wait, no
+ * PKCE verifier and no state left to finish it, and the person must be told
+ * to sign in again instead of being shown nothing at all.
+ */
+let openCallbackWaits = 0
+const recentlyAcceptedCallbacks = new Set<string>()
+const RECENTLY_ACCEPTED_LIMIT = 16
+
+/**
+ * True while any in-app OAuth/sign-in wait is open, or when a wait already
+ * took this exact callback URL (a wait whose subscriber ran first has settled
+ * by the time a later subscriber asks).
+ */
+export function isOAuthCallbackAwaited(raw: string): boolean {
+  return openCallbackWaits > 0 || recentlyAcceptedCallbacks.has(raw)
+}
+
+function rememberAcceptedCallback(raw: string): void {
+  recentlyAcceptedCallbacks.delete(raw)
+  recentlyAcceptedCallbacks.add(raw)
+  if (recentlyAcceptedCallbacks.size > RECENTLY_ACCEPTED_LIMIT) {
+    const oldest = recentlyAcceptedCallbacks.values().next().value
+    if (oldest !== undefined) recentlyAcceptedCallbacks.delete(oldest)
+  }
+}
+
 function createCallbackWait(opts: AwaitCallbackOptions) {
   let settled = false
+  openCallbackWaits += 1
   let unsubscribe: (() => void) | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   let resolve!: (outcome: CallbackOutcome) => void
@@ -97,6 +128,7 @@ function createCallbackWait(opts: AwaitCallbackOptions) {
   const settle = (result: CallbackOutcome) => {
     if (settled) return
     settled = true
+    openCallbackWaits -= 1
     clearTimeout(timer)
     unsubscribe?.()
     opts.signal?.removeEventListener("abort", cancel)
@@ -113,6 +145,7 @@ function createCallbackWait(opts: AwaitCallbackOptions) {
           (opts.subscribe ?? subscribeDeeplink)((route) => {
             const verdict = accept(route)
             if (verdict === null) return
+            rememberAcceptedCallback(route.raw)
             if (verdict === "mismatch") settle({ kind: "mismatch" })
             else if ("error" in verdict) settle({ kind: "error", error: verdict.error })
             else settle({ kind: "ok", result: { ...verdict, via: "deeplink" } })

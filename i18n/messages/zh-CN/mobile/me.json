@@ -184,6 +184,7 @@
   "sectionFavorites": "常用",
   "settingsLink": "应用设置",
   "signOut": {
+    "accountMissingToast": "当前没有可退出的活动账号。",
     "biometricDescription": "断开桌面宿主配对前重新验证身份。",
     "biometricHelp": "断开本机与桌面宿主的配对前要求面部或指纹验证。",
     "biometricLabel": "退出前要求生物识别",
@@ -195,8 +196,14 @@
     "confirmTitle": "断开桌面配对？",
     "cta": "退出登录",
     "errorToast": "退出失败：{reason}",
+    "fallbackConfirm": "退出登录",
+    "fallbackDescription": "当前 Host 正在使用中。请选择退出后此设备要切换到的已保存 Host。",
+    "fallbackField": "接替的 Host",
+    "fallbackInvalidToast": "退出前请先选择一个要切换到的已保存 Host。",
+    "fallbackTitle": "选择接替的 Host",
     "lockoutToast": "尝试次数过多，请稍后再试。",
     "pending": "正在退出…",
+    "scopeChangedToast": "确认期间账号或 Host 已切换，未执行退出。",
     "successToast": "已断开，桌面配对已清除。"
   },
   "skillsRow": "技能",

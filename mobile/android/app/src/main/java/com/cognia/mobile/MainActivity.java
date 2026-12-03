@@ -7,6 +7,8 @@ import android.util.Patterns;
 
 import com.getcapacitor.BridgeActivity;
 
+import java.util.UUID;
+
 public class MainActivity extends BridgeActivity {
 
     @Override
@@ -35,6 +37,13 @@ public class MainActivity extends BridgeActivity {
      * "share"). Capacitor's App plugin only surfaces intents that carry a data
      * URI — ACTION_SEND keeps its payload in extras — so without this rewrite a
      * share from another app opens Cognia with the payload silently dropped.
+     *
+     * Each share gets a fresh {@code shareId}. The rewritten intent is what the
+     * Activity keeps across recreation, and recreation replays it as the launch
+     * URL of a new web lifecycle; the id is what lets the web layer
+     * (lib/capacitor/share-intent.ts) tell that replay from a new share of the
+     * same text, so a share already sent does not open the share screen again.
+     * A recreated Activity sees ACTION_VIEW here and keeps the original id.
      */
     private void rewriteShareIntent(Intent intent) {
         if (intent == null || !Intent.ACTION_SEND.equals(intent.getAction())) {
@@ -56,6 +65,7 @@ public class MainActivity extends BridgeActivity {
         } else {
             deeplink.appendQueryParameter("text", text);
         }
+        deeplink.appendQueryParameter("shareId", UUID.randomUUID().toString());
 
         intent.setAction(Intent.ACTION_VIEW);
         intent.setData(deeplink.build());

@@ -23,19 +23,33 @@ const log = loggers.shell
 export interface DeeplinkNavigators {
   /** Navigate to a chat session (`/?session=<id>`). */
   pushSession(sessionId: string): void
-  /** Navigate to the share-target page with the captured text/url. */
-  openShareTarget(opts: { text?: string; url?: string }): void
+  /** Navigate to the share-target page with the captured text/url and its share id. */
+  openShareTarget(opts: { text?: string; url?: string; shareId?: string }): void
   /** Hand a pair QR payload to the `/pair` page for redemption. */
   redeemPair(payload: string): void
   /** Navigate to a workflow run detail (`/workflows/<wfId>/runs/<runId>`). */
   openWorkflowRun(opts: { workflowId: string; runId: string }): void
+  /**
+   * Whether a running in-app sign-in will take this callback URL. Absent:
+   * assume it will (no orphan reporting).
+   */
+  isSignInCallbackAwaited?(raw: string): boolean
+  /**
+   * A sign-in callback arrived that nothing in this process was waiting for
+   * (the app was closed or reclaimed mid-sign-in): tell the person to sign in
+   * again instead of showing nothing.
+   */
+  reportOrphanSignInCallback?(): void
 }
 
 export function dispatchRoute(route: DeeplinkRoute, navigators: DeeplinkNavigators): void {
   switch (route.kind) {
     case "plugin_auth_callback":
       void import("@/lib/plugin/auth/callback-acceptor")
-        .then(({ routeHostAuthCallback }) => routeHostAuthCallback(route.raw))
+        .then(({ routeHostAuthCallbackOutcome }) => routeHostAuthCallbackOutcome(route.raw))
+        .then((outcome) => {
+          if (outcome === "unclaimed") navigators.reportOrphanSignInCallback?.()
+        })
         .catch(() => log.warn("deeplink-router: auth callback could not be accepted"))
       return
     case "open_session":
@@ -45,7 +59,7 @@ export function dispatchRoute(route: DeeplinkRoute, navigators: DeeplinkNavigato
       if (route.sessionId) navigators.pushSession(route.sessionId)
       return
     case "share_target":
-      navigators.openShareTarget({ text: route.text, url: route.url })
+      navigators.openShareTarget({ text: route.text, url: route.url, shareId: route.shareId })
       return
     case "pair_qr":
       navigators.redeemPair(route.payload)
@@ -61,7 +75,13 @@ export function dispatchRoute(route: DeeplinkRoute, navigators: DeeplinkNavigato
       // Resolved by lib/oauth/mobile-flow.ts:awaitCallback — no nav.
       return
     case "logto_callback":
-      // Resolved by the cloud sign-in drivers waiting on the deep link — no nav.
+      // Resolved by the cloud sign-in drivers waiting on the deep link — no
+      // nav. With no wait left (a cold start after the OS reclaimed the app
+      // mid-sign-in, so the PKCE verifier and state are gone) the callback
+      // cannot complete anything; say so instead of dropping it.
+      if (navigators.isSignInCallbackAwaited && !navigators.isSignInCallbackAwaited(route.raw)) {
+        navigators.reportOrphanSignInCallback?.()
+      }
       return
     case "open_im":
     case "open_scheduler_task":
@@ -95,10 +115,11 @@ export function makeRouterNavigators(router: NextRouterShape): DeeplinkNavigator
     pushSession: (sessionId) => {
       router.push(`/${buildSessionHref(sessionId)}`)
     },
-    openShareTarget: ({ text, url }) => {
+    openShareTarget: ({ text, url, shareId }) => {
       const search = new URLSearchParams()
       if (text) search.set("text", text)
       if (url) search.set("url", url)
+      if (shareId) search.set("shareId", shareId)
       const qs = search.toString()
       router.push(qs ? `/share-target?${qs}` : "/share-target")
     },
