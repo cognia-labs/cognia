@@ -1,6 +1,8 @@
+import { invoke } from "@tauri-apps/api/core"
 import { listen } from "@tauri-apps/api/event"
 import { startWebhookTransport } from "./transport-webhook"
 
+const mockInvoke = invoke as jest.Mock
 const mockListen = listen as jest.Mock
 
 type Handler = (e: { payload: unknown }) => void
@@ -17,9 +19,13 @@ function captureListener(): { get: () => Handler; unlisten: jest.Mock; names: st
   return { get: () => handler!, unlisten, names }
 }
 
-describe("startWebhookTransport (qq-official)", () => {
-  beforeEach(() => mockListen.mockReset())
+beforeEach(() => {
+  mockListen.mockReset()
+  mockInvoke.mockReset()
+  mockInvoke.mockResolvedValue([])
+})
 
+describe("startWebhookTransport (qq-official)", () => {
   it("subscribes to connectors://webhook/<adapterId> and yields op-0 dispatch envelopes", async () => {
     const cap = captureListener()
     const ctrl = new AbortController()
@@ -122,6 +128,66 @@ describe("startWebhookTransport (qq-official)", () => {
     expect(unlisten).toHaveBeenCalledTimes(1)
     expect(onReady).not.toHaveBeenCalled()
     expect(out).toHaveLength(0)
+  })
+
+  it("replays pre-ACK durable webhook journal rows on startup and wakeup (QQ-04)", async () => {
+    const cap = captureListener()
+    const pendingPayload = JSON.stringify({
+      op: 0,
+      t: "C2C_MESSAGE_CREATE",
+      d: { id: "persisted-1", author: { user_openid: "U1" } },
+    })
+    const wakeupPayload = JSON.stringify({
+      op: 0,
+      t: "GROUP_AT_MESSAGE_CREATE",
+      d: { id: "live-2", group_openid: "G1" },
+    })
+    const journal = [{ id: "ingress-1", payload: pendingPayload, receivedAt: 100, admitted: false }]
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "connectors_webhook_inbound_list") return [...journal]
+      return undefined
+    })
+
+    const ctrl = new AbortController()
+    const gen = startWebhookTransport({ adapterId: "qq-1", signal: ctrl.signal })
+    const first = await gen.next()
+    expect(first.done).toBe(false)
+    expect(first.value).toMatchObject({
+      op: 0,
+      t: "C2C_MESSAGE_CREATE",
+      __cogniaIngressId: "ingress-1",
+      __cogniaIngressAdmitted: false,
+    })
+
+    // Simulate ACK of ingress-1 and a new durable wakeup arriving.
+    journal.splice(0, 1, {
+      id: "ingress-2",
+      payload: wakeupPayload,
+      receivedAt: 200,
+      admitted: true,
+    })
+    const secondPromise = gen.next()
+    cap.get()({
+      payload: {
+        op: 0,
+        t: "GROUP_AT_MESSAGE_CREATE",
+        d: { id: "live-2", group_openid: "G1" },
+        __cogniaIngressId: "ingress-2",
+      },
+    })
+    const second = await secondPromise
+    expect(second.value).toMatchObject({
+      op: 0,
+      t: "GROUP_AT_MESSAGE_CREATE",
+      __cogniaIngressId: "ingress-2",
+      __cogniaIngressAdmitted: true,
+    })
+
+    ctrl.abort()
+    await gen.return(undefined)
+    expect(mockInvoke).toHaveBeenCalledWith("connectors_webhook_inbound_list", {
+      adapterId: "qq-1",
+    })
   })
 })
 

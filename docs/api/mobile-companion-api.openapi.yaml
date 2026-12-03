@@ -6250,6 +6250,7 @@ paths:
                     costBudget: {}
                     customCss: {}
                     customCssEnabled: {}
+                    customCssScope: {}
                     customThemes: {}
                     debugMode: {}
                     deepgramVoice: {}

@@ -621,12 +621,19 @@ async fn qq_official_webhook_handler(
     body: &[u8],
     emitter: &dyn EventEmitter,
 ) -> Response {
-    let secret = match super::keyring::get(adapter_id, "clientSecret") {
-        Ok(Some(s)) => s,
-        Ok(None) => {
+    let adapter_for_secret = adapter_id.to_string();
+    let proof = match tokio::task::spawn_blocking(move || {
+        super::webhook_ingress::capture_secret(&adapter_for_secret, "clientSecret")
+    })
+    .await
+    {
+        Ok(Ok(Some(proof))) => proof,
+        Ok(Ok(None)) => {
             return error_response(StatusCode::UNAUTHORIZED, "client secret not configured")
         }
-        Err(_) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, "keyring read failed"),
+        Ok(Err(_)) | Err(_) => {
+            return error_response(StatusCode::INTERNAL_SERVER_ERROR, "keyring read failed")
+        }
     };
 
     let timestamp = match headers
@@ -644,7 +651,7 @@ async fn qq_official_webhook_handler(
         None => return error_response(StatusCode::UNAUTHORIZED, "missing signature header"),
     };
 
-    if super::sigverify::qq::verify_ed25519(&secret, timestamp, body, signature).is_err() {
+    if super::sigverify::qq::verify_ed25519(proof.secret(), timestamp, body, signature).is_err() {
         return error_response(StatusCode::UNAUTHORIZED, "signature verification failed");
     }
 
@@ -664,7 +671,7 @@ async fn qq_official_webhook_handler(
             let (Some(plain_token), Some(event_ts)) = (plain_token, event_ts) else {
                 return error_response(StatusCode::BAD_REQUEST, "missing validation fields");
             };
-            match super::sigverify::qq::sign_challenge(&secret, event_ts, plain_token) {
+            match super::sigverify::qq::sign_challenge(proof.secret(), event_ts, plain_token) {
                 Ok(signature) => json_response(
                     StatusCode::OK,
                     &serde_json::json!({ "plain_token": plain_token, "signature": signature }),
@@ -676,9 +683,43 @@ async fn qq_official_webhook_handler(
                 ),
             }
         }
-        // DISPATCH — forward the raw envelope to the renderer.
+        // DISPATCH — durably journal before returning HTTP 200 ACK so consumer
+        // startup or process restarts never lose acknowledged callbacks (QQ-04).
         Some(0) => {
-            emitter.emit_webhook(adapter_id, &payload);
+            let adapter_for_store = adapter_id.to_string();
+            let raw_payload = match serde_json::to_string(&payload) {
+                Ok(s) => s,
+                Err(_) => {
+                    return error_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "dispatch encoding failed",
+                    )
+                }
+            };
+            let pending = match tokio::task::spawn_blocking(move || {
+                super::webhook_ingress::enqueue_verified(&adapter_for_store, &raw_payload, &proof)
+            })
+            .await
+            {
+                Ok(Ok(pending)) => pending,
+                Ok(Err(err)) if err == "webhook credentials changed" => {
+                    return error_response(StatusCode::UNAUTHORIZED, "client secret changed")
+                }
+                Ok(Err(_)) | Err(_) => {
+                    return error_response(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "webhook ingress unavailable",
+                    )
+                }
+            };
+            let mut wakeup = payload;
+            if let Some(obj) = wakeup.as_object_mut() {
+                obj.insert(
+                    "__cogniaIngressId".to_string(),
+                    serde_json::Value::String(pending.id),
+                );
+            }
+            emitter.emit_webhook(adapter_id, &wakeup);
             json_response(StatusCode::OK, &serde_json::json!({ "op": 12, "d": 0 }))
         }
         // Unknown / undocumented op over webhook — ACK, do not forward.
@@ -3213,6 +3254,80 @@ mod tests {
         // The RAW envelope is forwarded (TS re-parses via parseQQDispatch).
         assert_eq!(events[0].1["t"], "C2C_MESSAGE_CREATE");
         assert_eq!(events[0].1["d"]["id"], "msg-1");
+        let ingress_id = events[0].1["__cogniaIngressId"]
+            .as_str()
+            .expect("wakeup carries durable ingress id")
+            .to_string();
+        drop(events);
+
+        let pending = super::super::webhook_ingress::list(adapter_id).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].id, ingress_id);
+        assert!(!pending[0].admitted);
+        assert!(super::super::webhook_ingress::claim(adapter_id, &ingress_id).unwrap());
+        super::super::webhook_ingress::acknowledge(adapter_id, &ingress_id).unwrap();
+        assert!(super::super::webhook_ingress::list(adapter_id)
+            .unwrap()
+            .is_empty());
+
+        super::super::keyring::delete(adapter_id, "clientSecret").unwrap();
+    }
+
+    #[tokio::test]
+    async fn qq_dispatch_returns_503_when_durable_journal_is_full() {
+        let adapter_id = "qq-dispatch-full";
+        super::super::keyring::set(adapter_id, "clientSecret", QQ_TEST_SECRET).unwrap();
+
+        let state = ConnectorsState::new();
+        register(&state, adapter_id, "qq-official");
+        let (app, emitter) = test_router_with(state);
+
+        let proof = super::super::webhook_ingress::capture_secret(adapter_id, "clientSecret")
+            .unwrap()
+            .unwrap();
+        let mut first_body = String::new();
+        for i in 0..256 {
+            let payload = serde_json::json!({
+                "op": 0,
+                "t": "C2C_MESSAGE_CREATE",
+                "id": format!("evt-{i}"),
+                "d": { "id": format!("msg-{i}"), "content": "hi" },
+            })
+            .to_string();
+            if i == 0 {
+                first_body = payload.clone();
+            }
+            super::super::webhook_ingress::enqueue_verified(adapter_id, &payload, &proof).unwrap();
+        }
+
+        // A 257th distinct event must be rejected with 503 BEFORE ACK and without emitting.
+        let overflow = serde_json::json!({
+            "op": 0,
+            "t": "C2C_MESSAGE_CREATE",
+            "id": "evt-overflow",
+            "d": { "id": "msg-overflow", "content": "hi" },
+        })
+        .to_string();
+        let resp = post_webhook(
+            app.clone(),
+            &format!("/webhook/qq-official/{adapter_id}"),
+            qq_sig_headers(QQ_TEST_SECRET, "1725442343", overflow.as_bytes()),
+            overflow,
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(emitter.events.lock().is_empty());
+
+        // Retrying an already-journaled payload still ACKs idempotently.
+        let dup_resp = post_webhook(
+            app,
+            &format!("/webhook/qq-official/{adapter_id}"),
+            qq_sig_headers(QQ_TEST_SECRET, "1725442344", first_body.as_bytes()),
+            first_body,
+        )
+        .await;
+        assert_eq!(dup_resp.status(), StatusCode::OK);
+        assert_eq!(emitter.events.lock().len(), 1);
 
         super::super::keyring::delete(adapter_id, "clientSecret").unwrap();
     }

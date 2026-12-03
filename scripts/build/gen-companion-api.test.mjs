@@ -1714,6 +1714,10 @@ test("WeChat runtime schemas preserve admitted replay and atomic credential revi
   assert.equal(validateSnapshot({ value: "fixture", revision: "generation" }), true)
   assert.equal(validateSnapshot(null), true)
   assert.equal(validateSnapshot({ value: "fixture" }), false)
+  const validateWebhookList = new Ajv2020({ strict: false }).compile(responses.commands.connectors_webhook_inbound_list)
+  assert.equal(validateWebhookList([{ id: "one", payload: "{\"op\":0}", receivedAt: 1, admitted: true }]), true)
+  assert.equal(validateWebhookList([{ id: "legacy", payload: "{\"op\":0}", receivedAt: 1 }]), true)
+  assert.equal(validateWebhookList([{ id: "bad", payload: "{\"op\":0}", receivedAt: 1, admitted: "true" }]), false)
 })
 
 

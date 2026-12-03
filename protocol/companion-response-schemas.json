@@ -18326,6 +18326,35 @@
     "connectors_wechat_oa_inbound_ack": {
       "$ref": "#/$defs/NullResult"
     },
+    "connectors_webhook_inbound_list": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "payload", "receivedAt"],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "payload": {
+            "type": "string"
+          },
+          "receivedAt": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "admitted": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "connectors_webhook_inbound_claim": {
+      "type": "boolean"
+    },
+    "connectors_webhook_inbound_ack": {
+      "$ref": "#/$defs/NullResult"
+    },
     "connectors_health": {
       "$ref": "#/$defs/LegacyResult"
     },

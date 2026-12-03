@@ -2468,6 +2468,7 @@
               "costBudget": {},
               "customCss": {},
               "customCssEnabled": {},
+              "customCssScope": {},
               "customThemes": {},
               "debugMode": {},
               "deepgramVoice": {},
@@ -23088,6 +23089,183 @@
       "outputSchemaSource": "contract",
       "outputSchema": {
         "type": "null"
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "connectors_webhook_inbound_ack",
+      "category": "connectors",
+      "resource": "connectors",
+      "target": "service",
+      "operation": "write",
+      "capability": "service.internal",
+      "risk": "critical",
+      "approval": "signed-policy",
+      "idempotency": "required",
+      "summary": "connectors_webhook_inbound_ack (service.internal)",
+      "description": "Loopback service-token command. Target: service; risk: critical.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "adapterId": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "adapter_id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "anyOf": [
+              {
+                "required": [
+                  "adapter_id"
+                ]
+              },
+              {
+                "required": [
+                  "adapterId"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "null"
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "connectors_webhook_inbound_claim",
+      "category": "connectors",
+      "resource": "connectors",
+      "target": "service",
+      "operation": "write",
+      "capability": "service.internal",
+      "risk": "critical",
+      "approval": "signed-policy",
+      "idempotency": "required",
+      "summary": "connectors_webhook_inbound_claim (service.internal)",
+      "description": "Loopback service-token command. Target: service; risk: critical.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "adapterId": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "adapter_id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "anyOf": [
+              {
+                "required": [
+                  "adapter_id"
+                ]
+              },
+              {
+                "required": [
+                  "adapterId"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "boolean"
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "connectors_webhook_inbound_list",
+      "category": "connectors",
+      "resource": "connectors",
+      "target": "service",
+      "operation": "read",
+      "capability": "service.internal",
+      "risk": "critical",
+      "approval": "signed-policy",
+      "idempotency": "structural",
+      "summary": "connectors_webhook_inbound_list (service.internal)",
+      "description": "Loopback service-token command. Target: service; risk: critical.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "adapterId": {
+            "type": "string"
+          },
+          "adapter_id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "anyOf": [
+              {
+                "required": [
+                  "adapter_id"
+                ]
+              },
+              {
+                "required": [
+                  "adapterId"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "id",
+            "payload",
+            "receivedAt"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "payload": {
+              "type": "string"
+            },
+            "receivedAt": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "admitted": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        }
       },
       "outputTyped": true
     },
@@ -119822,5 +120000,5 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "9221582fa2b4a26a6ab47b8a7d118aafc5a2105569d79a6ca2e99a7886f2b4af"
+  "catalogHash": "4d131e4ca4b788aa119eaa6304abb6e69cc061f1bfbc95b32e55b508b25be42d"
 }

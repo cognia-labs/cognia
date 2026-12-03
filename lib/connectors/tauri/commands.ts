@@ -498,6 +498,36 @@ export async function connectorsWechatOaInboundAck(adapterId: string, id: string
   await invoker("connectors_wechat_oa_inbound_ack", { adapterId, id })
 }
 
+export interface PendingWebhookInbound {
+  id: string
+  payload: string
+  receivedAt: number
+  admitted?: boolean
+}
+
+/**
+ * Verified webhook callbacks persisted in the encrypted secret store before
+ * HTTP ACK; live event notifications act only as wakeups for this journal.
+ */
+export async function connectorsWebhookInboundList(
+  adapterId: string
+): Promise<PendingWebhookInbound[]> {
+  return invoker<PendingWebhookInbound[]>("connectors_webhook_inbound_list", { adapterId })
+}
+
+/** Durably transfer a pending webhook occurrence to JS admission, atomically with revocation. */
+export async function connectorsWebhookInboundClaim(
+  adapterId: string,
+  id: string
+): Promise<boolean> {
+  return invoker<boolean>("connectors_webhook_inbound_claim", { adapterId, id })
+}
+
+/** Release exactly one webhook occurrence only after durable bus acceptance. */
+export async function connectorsWebhookInboundAck(adapterId: string, id: string): Promise<void> {
+  await invoker("connectors_webhook_inbound_ack", { adapterId, id })
+}
+
 // ---------------------------------------------------------------------------
 // Task 22 — outbound HTTP
 // ---------------------------------------------------------------------------

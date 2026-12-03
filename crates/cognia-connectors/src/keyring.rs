@@ -70,6 +70,11 @@ pub fn set_with_writer(
     };
     if matches!(credential, "token" | "encodingAesKey" | "appId") {
         super::wechat_oa_ingress::replace_token(adapter_id, write)
+    } else if matches!(
+        credential,
+        "clientSecret" | "webhookSecret" | "signingSecret" | "publicKey" | "verificationToken"
+    ) {
+        super::webhook_ingress::replace_secret(adapter_id, write)
     } else {
         write()
     }
@@ -108,6 +113,11 @@ pub fn delete(adapter_id: &str, credential: &str) -> Result<(), String> {
         super::wechat_oa_ingress::delete_token_and_clear(adapter_id, delete)
     } else if matches!(credential, "encodingAesKey" | "appId") {
         super::wechat_oa_ingress::replace_token(adapter_id, delete)
+    } else if matches!(
+        credential,
+        "clientSecret" | "webhookSecret" | "signingSecret" | "publicKey" | "verificationToken"
+    ) {
+        super::webhook_ingress::delete_secret_and_clear(adapter_id, delete)
     } else {
         delete()
     }

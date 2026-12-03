@@ -319,6 +319,35 @@ pub async fn connectors_wechat_oa_inbound_ack(
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
+pub async fn connectors_webhook_inbound_list(
+    adapter_id: String,
+) -> Result<Vec<super::webhook_ingress::PendingWebhookInbound>, String> {
+    tokio::task::spawn_blocking(move || super::webhook_ingress::list(&adapter_id))
+        .await
+        .map_err(|_| "webhook ingress task failed".to_string())?
+}
+
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub async fn connectors_webhook_inbound_claim(
+    adapter_id: String,
+    id: String,
+) -> Result<bool, String> {
+    tokio::task::spawn_blocking(move || super::webhook_ingress::claim(&adapter_id, &id))
+        .await
+        .map_err(|_| "webhook ingress task failed".to_string())?
+}
+
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub async fn connectors_webhook_inbound_ack(
+    adapter_id: String,
+    id: String,
+) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || super::webhook_ingress::acknowledge(&adapter_id, &id))
+        .await
+        .map_err(|_| "webhook ingress task failed".to_string())?
+}
+
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn connectors_http_request(req: TauriHttpRequest) -> Result<TauriHttpResponse, String> {
     if req.headers.as_ref().is_some_and(|headers| {
         headers
@@ -776,6 +805,46 @@ mod tests {
                 .unwrap(),
             vec![next]
         );
+    }
+
+    #[tokio::test]
+    async fn webhook_ingress_command_shells_replay_and_release_exactly_one_row() {
+        let adapter = "webhook-command-shell";
+        super::super::keyring::set(adapter, "clientSecret", "secret-shell-1").unwrap();
+        let proof = super::super::webhook_ingress::capture_secret(adapter, "clientSecret")
+            .unwrap()
+            .unwrap();
+        let first = super::super::webhook_ingress::enqueue_verified(
+            adapter,
+            r#"{"op":0,"t":"C2C_MESSAGE_CREATE","d":{"id":"1"}}"#,
+            &proof,
+        )
+        .unwrap();
+        let next = super::super::webhook_ingress::enqueue_verified(
+            adapter,
+            r#"{"op":0,"t":"C2C_MESSAGE_CREATE","d":{"id":"2"}}"#,
+            &proof,
+        )
+        .unwrap();
+        let rows = connectors_webhook_inbound_list(adapter.to_string())
+            .await
+            .unwrap();
+        assert_eq!(rows, vec![first.clone(), next.clone()]);
+        assert!(
+            connectors_webhook_inbound_claim(adapter.to_string(), first.id.clone())
+                .await
+                .unwrap()
+        );
+        connectors_webhook_inbound_ack(adapter.to_string(), first.id)
+            .await
+            .unwrap();
+        assert_eq!(
+            connectors_webhook_inbound_list(adapter.to_string())
+                .await
+                .unwrap(),
+            vec![next]
+        );
+        super::super::keyring::delete(adapter, "clientSecret").unwrap();
     }
 
     #[tokio::test]

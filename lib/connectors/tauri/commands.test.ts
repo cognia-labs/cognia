@@ -119,6 +119,9 @@ import {
   connectorsWechatOaInboundList,
   connectorsWechatOaInboundClaim,
   connectorsWechatOaInboundAck,
+  connectorsWebhookInboundList,
+  connectorsWebhookInboundClaim,
+  connectorsWebhookInboundAck,
   connectorsHttpRequest,
   connectorsWsOpen,
   connectorsWsSend,
@@ -227,6 +230,57 @@ it("keeps OA ingress list and ACK on the runtime invoker", async () => {
     expect(call).toHaveBeenNthCalledWith(2, "connectors_wechat_oa_inbound_ack", {
       adapterId: "oa-headless",
       id: "one",
+    })
+  } finally {
+    setConnectorCommandInvoker(null)
+  }
+})
+
+it("lists, claims, and acknowledges platform-neutral durable webhook ingress records (QQ-04)", async () => {
+  const pending = [{ id: "wh-1", payload: '{"op":0,"t":"C2C_MESSAGE_CREATE"}', receivedAt: 1 }]
+  mockInvoke
+    .mockResolvedValueOnce(pending)
+    .mockResolvedValueOnce(true)
+    .mockResolvedValueOnce(false)
+    .mockResolvedValueOnce(undefined)
+  expect(await connectorsWebhookInboundList("qq-1")).toEqual(pending)
+  expect(await connectorsWebhookInboundClaim("qq-1", "wh-1")).toBe(true)
+  expect(await connectorsWebhookInboundClaim("qq-1", "wh-revoked")).toBe(false)
+  await connectorsWebhookInboundAck("qq-1", "wh-1")
+  expect(mockInvoke).toHaveBeenNthCalledWith(1, "connectors_webhook_inbound_list", {
+    adapterId: "qq-1",
+  })
+  expect(mockInvoke).toHaveBeenNthCalledWith(2, "connectors_webhook_inbound_claim", {
+    adapterId: "qq-1",
+    id: "wh-1",
+  })
+  expect(mockInvoke).toHaveBeenNthCalledWith(3, "connectors_webhook_inbound_claim", {
+    adapterId: "qq-1",
+    id: "wh-revoked",
+  })
+  expect(mockInvoke).toHaveBeenNthCalledWith(4, "connectors_webhook_inbound_ack", {
+    adapterId: "qq-1",
+    id: "wh-1",
+  })
+})
+
+it("keeps durable webhook ingress list/claim/ack on the runtime invoker", async () => {
+  const call = jest.fn().mockResolvedValue([])
+  setConnectorCommandInvoker(call)
+  try {
+    await connectorsWebhookInboundList("qq-headless")
+    await connectorsWebhookInboundClaim("qq-headless", "wh-1")
+    await connectorsWebhookInboundAck("qq-headless", "wh-1")
+    expect(call).toHaveBeenNthCalledWith(1, "connectors_webhook_inbound_list", {
+      adapterId: "qq-headless",
+    })
+    expect(call).toHaveBeenNthCalledWith(2, "connectors_webhook_inbound_claim", {
+      adapterId: "qq-headless",
+      id: "wh-1",
+    })
+    expect(call).toHaveBeenNthCalledWith(3, "connectors_webhook_inbound_ack", {
+      adapterId: "qq-headless",
+      id: "wh-1",
     })
   } finally {
     setConnectorCommandInvoker(null)

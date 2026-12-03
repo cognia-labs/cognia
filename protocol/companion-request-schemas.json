@@ -6647,6 +6647,50 @@
       },
       "additionalProperties": false
     },
+    "connectors_webhook_inbound_ack": {
+      "type": "object",
+      "required": [
+        "adapterId",
+        "id"
+      ],
+      "properties": {
+        "adapterId": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "connectors_webhook_inbound_claim": {
+      "type": "object",
+      "required": [
+        "adapterId",
+        "id"
+      ],
+      "properties": {
+        "adapterId": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "connectors_webhook_inbound_list": {
+      "type": "object",
+      "required": [
+        "adapterId"
+      ],
+      "properties": {
+        "adapterId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
     "connectors_wechat_oa_inbound_ack": {
       "type": "object",
       "required": [

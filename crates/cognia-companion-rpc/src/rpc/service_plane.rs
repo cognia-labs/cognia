@@ -66,6 +66,9 @@ pub(super) const COMMANDS: &[&str] = &[
     "connectors_wechat_oa_inbound_list",
     "connectors_wechat_oa_inbound_claim",
     "connectors_wechat_oa_inbound_ack",
+    "connectors_webhook_inbound_list",
+    "connectors_webhook_inbound_claim",
+    "connectors_webhook_inbound_ack",
     // ADR-0224 A6 — secrets a paired device keeps on this host.
     "host_secret_list",
     "org_model_credential_list",
@@ -2043,6 +2046,41 @@ pub(super) async fn dispatch(
             let id: String = required(&args, "id")?;
             tokio::task::spawn_blocking(move || {
                 cognia_connectors::wechat_oa_ingress::acknowledge(&adapter_id, &id)
+            })
+            .await
+            .map_err(|error| RpcError::internal(error.to_string()))?
+            .map_err(RpcError::internal)?;
+            Ok(Value::Null)
+        }
+
+        "connectors_webhook_inbound_claim" => {
+            let adapter_id: String = required_aliased(&args, "adapter_id", "adapterId")?;
+            let id: String = required(&args, "id")?;
+            let claimed = tokio::task::spawn_blocking(move || {
+                cognia_connectors::webhook_ingress::claim(&adapter_id, &id)
+            })
+            .await
+            .map_err(|error| RpcError::internal(error.to_string()))?
+            .map_err(RpcError::internal)?;
+            to_json(claimed)
+        }
+
+        "connectors_webhook_inbound_list" => {
+            let adapter_id: String = required_aliased(&args, "adapter_id", "adapterId")?;
+            let pending = tokio::task::spawn_blocking(move || {
+                cognia_connectors::webhook_ingress::list(&adapter_id)
+            })
+            .await
+            .map_err(|error| RpcError::internal(error.to_string()))?
+            .map_err(RpcError::internal)?;
+            to_json(pending)
+        }
+
+        "connectors_webhook_inbound_ack" => {
+            let adapter_id: String = required_aliased(&args, "adapter_id", "adapterId")?;
+            let id: String = required(&args, "id")?;
+            tokio::task::spawn_blocking(move || {
+                cognia_connectors::webhook_ingress::acknowledge(&adapter_id, &id)
             })
             .await
             .map_err(|error| RpcError::internal(error.to_string()))?

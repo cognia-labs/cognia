@@ -558,6 +558,9 @@ const KNOWN_COMMANDS: &[&str] = &[
     "connectors_keyring_get_snapshot",
     "connectors_wechat_oa_inbound_claim",
     "connectors_wechat_oa_inbound_ack",
+    "connectors_webhook_inbound_list",
+    "connectors_webhook_inbound_claim",
+    "connectors_webhook_inbound_ack",
     "connectors_runtime_lease_acquire",
     "connectors_runtime_lease_renew",
     "connectors_runtime_lease_release",
@@ -1697,6 +1700,7 @@ const READ_ONLY_COMMANDS: &[&str] = &[
     // ADR-0059 R12 — read-only projection of the webhook ingress registry.
     "connectors_list_adapters",
     "connectors_wechat_oa_inbound_list",
+    "connectors_webhook_inbound_list",
     "connectors_keyring_get_snapshot",
     // Integration reads must never be served from the idempotency cache:
     // the public URL appears after listener startup and the spool changes
@@ -2845,6 +2849,9 @@ const SERVICE_ONLY_COMMANDS: &[&str] = &[
     "connectors_keyring_get_snapshot",
     "connectors_wechat_oa_inbound_claim",
     "connectors_wechat_oa_inbound_ack",
+    "connectors_webhook_inbound_list",
+    "connectors_webhook_inbound_claim",
+    "connectors_webhook_inbound_ack",
     "integration_ingress_register",
     "integration_ingress_unregister",
     "integration_ingress_get_url",
@@ -4324,6 +4331,9 @@ fn wechat_oa_ingress_commands_stay_service_only_and_only_list_is_read_only() {
         ("connectors_keyring_get_snapshot", true),
         ("connectors_wechat_oa_inbound_claim", false),
         ("connectors_wechat_oa_inbound_ack", false),
+        ("connectors_webhook_inbound_list", true),
+        ("connectors_webhook_inbound_claim", false),
+        ("connectors_webhook_inbound_ack", false),
     ] {
         assert!(known_commands().contains(&command));
         assert!(is_service_only_command(command));
