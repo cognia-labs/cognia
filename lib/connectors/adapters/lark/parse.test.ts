@@ -1320,3 +1320,38 @@ it("preserves app_id namespace for bot history instead of making it a contact op
     kind: "bot",
   })
 })
+
+it("uses per-click event_id as triggerId while keeping bindingActionId for repeatable ask_user toggles (A10)", () => {
+  const click = (eventId: string) =>
+    parseLarkInteractiveCallback("adp_lk", "BOT", {
+      schema: "2.0",
+      header: { event_id: eventId, event_type: "card.action.trigger" },
+      event: {
+        operator: { open_id: "ou_user" },
+        context: { open_chat_id: "oc_chat_1", open_message_id: "om_card_1" },
+        action: {
+          tag: "button",
+          value: {
+            actionId: "a2ui:au_multi123:opt_0:toggle",
+            surfaceId: "au_multi123",
+            componentId: "opt_0",
+            action: "toggle",
+          },
+        },
+      },
+    } as unknown as LarkEventEnvelope)
+
+  const first = click("evt_toggle_1")
+  const second = click("evt_toggle_2")
+  expect(first).toMatchObject({
+    triggerId: "evt_toggle_1",
+    bindingActionId: "a2ui:au_multi123:opt_0:toggle",
+    surfaceId: "au_multi123",
+    componentId: "opt_0",
+  })
+  expect(second).toMatchObject({
+    triggerId: "evt_toggle_2",
+    bindingActionId: "a2ui:au_multi123:opt_0:toggle",
+  })
+  expect(first!.triggerId).not.toBe(second!.triggerId)
+})

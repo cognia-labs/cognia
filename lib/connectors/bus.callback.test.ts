@@ -2311,6 +2311,347 @@ describe("L08, W06, A01: expired HITL fail-closed and display-hashed run-control
       off()
     }
   })
+
+  it("awaits durable run-control persistence before emitting accepted and returns retry on transient DB failure (A07)", async () => {
+    const db = getDb()
+    const now = Date.now()
+    const convKey = "lark:adp_a07:oc_a07"
+    await db.adapterInstances.put({
+      id: "adp_a07",
+      type: "lark",
+      displayName: "A07 Bot",
+      enabled: true,
+      transportMode: "stub",
+      settings: { larkStrictCallbackAuthorization: "off" },
+      credentialsRef: { keyringService: "test", accounts: [] },
+      trigger: { rules: [], blockers: [], storeUnmatchedInDraftMode: false },
+      defaultMode: "auto",
+      mediaModelPolicy: "local_extract_only",
+    } as never)
+    await createExecutionRun({
+      id: "run-a07",
+      kind: "agent-turn",
+      sourceId: "turn-a07",
+      title: "A07 Run",
+      status: "running",
+      initiator: { remoteUserId: sender.remoteUserId },
+      currentRevision: 1,
+      startedAt: now,
+      updatedAt: now,
+    })
+    await db.executionRunBindings.put({
+      id: "bind-a07",
+      runId: "run-a07",
+      adapterId: "adp_a07",
+      conversationKey: convKey,
+      platformMessageId: "om_a07",
+      deliveryMode: "native",
+      status: "active",
+      lastProjectedRevision: 1,
+      createdAt: now,
+      updatedAt: now,
+    } as never)
+
+    const order: string[] = []
+    let releaseHandler!: () => void
+    const handlerGate = new Promise<void>((resolve) => {
+      releaseHandler = resolve
+    })
+    const off = registerRunControlHandler("agent-turn", async () => {
+      await handlerGate
+      order.push("handler-finished")
+    })
+    const bus = getBus()
+    const decisions: unknown[] = []
+    try {
+      const pendingDispatch = bus.dispatchConnectorCallback(
+        makeEvent({
+          platform: "lark",
+          adapterId: "adp_a07",
+          triggerId: "a07-stop-1",
+          originatingMessageId: "om_a07",
+          conversationKey: convKey,
+          user: { ...sender, platform: "lark", adapterId: "adp_a07" },
+          payload: { runId: "run-a07", action: "stop", revision: 1 },
+        }),
+        {
+          onDecision: (d) => {
+            order.push(`decision:${d.status}`)
+            decisions.push(d)
+          },
+        }
+      )
+      await new Promise((r) => setTimeout(r, 20))
+      // Must NOT have emitted "accepted" before durable command execution finished!
+      expect(decisions).toEqual([])
+      releaseHandler()
+      await expect(pendingDispatch).resolves.toBe("terminal")
+      expect(order).toEqual(["handler-finished", "decision:accepted"])
+    } finally {
+      off()
+    }
+
+    // Transient storage throw inside executeRunControlCommand must return "retry"
+    // with NO false "accepted" decision and NO committed dedup entry.
+    const latestRun = (await db.executionRuns.get("run-a07"))!
+    const dbSpy = jest.spyOn(db.executionRunEvents, "where").mockImplementationOnce(() => {
+      throw new Error("dexie_transient_io")
+    })
+    const retryDecisions: unknown[] = []
+    const off2 = registerRunControlHandler("agent-turn", async () => undefined)
+    try {
+      const outcome = await bus.dispatchConnectorCallback(
+        makeEvent({
+          platform: "lark",
+          adapterId: "adp_a07",
+          triggerId: "a07-pause-retry",
+          originatingMessageId: "om_a07",
+          conversationKey: convKey,
+          user: { ...sender, platform: "lark", adapterId: "adp_a07" },
+          payload: { runId: "run-a07", action: "pause", revision: latestRun.currentRevision },
+        }),
+        { onDecision: (d) => retryDecisions.push(d) }
+      )
+      dbSpy.mockRestore()
+      expect(outcome).toBe("retry")
+      expect(retryDecisions).toEqual([])
+
+      // Redelivery of the exact same triggerId now succeeds!
+      const secondDecisions: unknown[] = []
+      await expect(
+        bus.dispatchConnectorCallback(
+          makeEvent({
+            platform: "lark",
+            adapterId: "adp_a07",
+            triggerId: "a07-pause-retry",
+            originatingMessageId: "om_a07",
+            conversationKey: convKey,
+            user: { ...sender, platform: "lark", adapterId: "adp_a07" },
+            payload: { runId: "run-a07", action: "pause", revision: latestRun.currentRevision },
+          }),
+          { onDecision: (d) => secondDecisions.push(d) }
+        )
+      ).resolves.toBe("terminal")
+      expect(secondDecisions).toEqual([
+        { status: "accepted", kind: "run_control", action: "pause" },
+      ])
+    } finally {
+      dbSpy.mockRestore()
+      off2()
+    }
+  })
+
+  it("forwards reviewDecision from Squad review card callbacks to executeRunControlCommand (A09)", async () => {
+    const db = getDb()
+    const now = Date.now()
+    const convKey = "lark:adp_a09:oc_a09"
+    await db.adapterInstances.put({
+      id: "adp_a09",
+      type: "lark",
+      displayName: "A09 Bot",
+      enabled: true,
+      transportMode: "stub",
+      settings: { larkStrictCallbackAuthorization: "off" },
+      credentialsRef: { keyringService: "test", accounts: [] },
+      trigger: { rules: [], blockers: [], storeUnmatchedInDraftMode: false },
+      defaultMode: "auto",
+      mediaModelPolicy: "local_extract_only",
+    } as never)
+    await createExecutionRun({
+      id: "run-a09",
+      kind: "team",
+      sourceId: "squad-a09",
+      title: "Squad Run",
+      status: "waiting",
+      initiator: { remoteUserId: sender.remoteUserId },
+      currentRevision: 3,
+      latestSnapshot: {
+        runId: "run-a09",
+        kind: "team",
+        title: "Squad Run",
+        status: "waiting",
+        revision: 3,
+        startedAt: now,
+        updatedAt: now,
+        elapsedMs: 100,
+        progress: { completed: 0, total: 1, trustworthy: true },
+        activeSteps: [],
+        recentSteps: [],
+        pendingSteps: [],
+        pendingStepCount: 0,
+        artifacts: [],
+        allowedActions: ["approve", "deny"],
+        pendingInterrupt: {
+          id: "intr-a09",
+          title: "Teammate repair",
+          type: "squad_teammate_repair",
+        },
+      },
+      startedAt: now,
+      updatedAt: now,
+    })
+    await db.executionRunInterrupts.put({
+      id: "intr-a09",
+      runId: "run-a09",
+      type: "squad_teammate_repair",
+      title: "Teammate repair",
+      status: "pending",
+      createdAt: now,
+    } as never)
+    await db.executionRunBindings.put({
+      id: "bind-a09",
+      runId: "run-a09",
+      adapterId: "adp_a09",
+      conversationKey: convKey,
+      platformMessageId: "om_a09",
+      deliveryMode: "native",
+      status: "active",
+      lastProjectedRevision: 3,
+      createdAt: now,
+      updatedAt: now,
+    } as never)
+
+    const handled = jest.fn(async () => undefined)
+    const off = registerRunControlHandler("team", handled)
+    try {
+      const decisions: unknown[] = []
+      await getBus().dispatchConnectorCallback(
+        makeEvent({
+          platform: "lark",
+          adapterId: "adp_a09",
+          triggerId: "a09-rejoin",
+          originatingMessageId: "om_a09",
+          conversationKey: convKey,
+          user: { ...sender, platform: "lark", adapterId: "adp_a09" },
+          payload: {
+            runId: "run-a09",
+            action: "approve",
+            revision: 3,
+            interruptId: "intr-a09",
+            reviewDecision: { kind: "teammate_repair", action: "rejoin" },
+          },
+        }),
+        { onDecision: (d) => decisions.push(d) }
+      )
+      expect(decisions).toEqual([{ status: "accepted", kind: "run_control", action: "approve" }])
+      expect(handled).toHaveBeenCalledWith(
+        expect.objectContaining({
+          runId: "run-a09",
+          action: "approve",
+          reviewDecision: { kind: "teammate_repair", action: "rejoin" },
+        }),
+        expect.any(Object)
+      )
+    } finally {
+      off()
+    }
+  })
+
+  it("allows toggling a Feishu multi-select ask_user option ON then OFF before submitting (A10)", async () => {
+    const { awaitAskUser, __resetAskUserRegistryForTesting } =
+      await import("./hitl/ask-user-registry")
+    __resetAskUserRegistryForTesting()
+    await getDb().adapterInstances.put({
+      id: "adp_a10",
+      type: "lark",
+      displayName: "A10 Bot",
+      enabled: true,
+      transportMode: "stub",
+      settings: { larkStrictCallbackAuthorization: "off" },
+      credentialsRef: { keyringService: "test", accounts: [] },
+      trigger: { rules: [], blockers: [], storeUnmatchedInDraftMode: false },
+      defaultMode: "auto",
+      mediaModelPolicy: "local_extract_only",
+    } as never)
+    const convKey = "lark:adp_a10:oc_a10"
+    const surfaceId = "au_a10multi"
+    await recordCallbackBinding({
+      adapterId: "adp_a10",
+      actionId: `a2ui:${surfaceId}:opt_0:toggle`,
+      kind: "ask_user",
+      surfaceId,
+      componentId: "opt_0",
+      conversationKey: convKey,
+      payload: { sessionId: "sess-a10", toolUseId: "tool-a10", op: "toggle", value: "alpha" },
+    })
+    await recordCallbackBinding({
+      adapterId: "adp_a10",
+      actionId: `a2ui:${surfaceId}:submit:submit`,
+      kind: "ask_user",
+      surfaceId,
+      componentId: "submit",
+      conversationKey: convKey,
+      payload: { sessionId: "sess-a10", toolUseId: "tool-a10", op: "submit" },
+    })
+    const answerPromise = awaitAskUser("sess-a10", "tool-a10", {
+      ttlMs: 60_000,
+      meta: {
+        surfaceId,
+        adapterId: "adp_a10",
+        conversationKey: convKey,
+        conversationRef: { platform: "lark", adapterId: "adp_a10", channelId: "oc_a10" },
+        actorScope: { mode: "conversation-member" },
+        request: {
+          question: "Pick options",
+          options: [{ label: "Alpha", value: "alpha" }],
+          multiSelect: true,
+          allowText: false,
+        },
+      },
+    })
+
+    const bus = getBus()
+    const toggleClick = (eventId: string) =>
+      parseLarkInteractiveCallback("adp_a10", "ou_bot", {
+        schema: "2.0",
+        header: { event_id: eventId, event_type: "card.action.trigger" },
+        event: {
+          operator: { open_id: "ou_u10" },
+          context: { open_chat_id: "oc_a10", open_message_id: "om_a10" },
+          action: {
+            tag: "button",
+            value: {
+              actionId: `a2ui:${surfaceId}:opt_0:toggle`,
+              surfaceId,
+              componentId: "opt_0",
+              action: "toggle",
+            },
+          },
+        },
+      } as never)!
+
+    // Click 1: select alpha
+    await bus.dispatchConnectorCallback(toggleClick("evt_a10_1"))
+    // Duplicate delivery of Click 1: must dedup (keep alpha selected)
+    await bus.dispatchConnectorCallback(toggleClick("evt_a10_1"))
+    // Click 2: deselect alpha (reuses same actionId after card redraw, new event_id)
+    await bus.dispatchConnectorCallback(toggleClick("evt_a10_2"))
+    // Submit
+    await bus.dispatchConnectorCallback(
+      parseLarkInteractiveCallback("adp_a10", "ou_bot", {
+        schema: "2.0",
+        header: { event_id: "evt_a10_3", event_type: "card.action.trigger" },
+        event: {
+          operator: { open_id: "ou_u10" },
+          context: { open_chat_id: "oc_a10", open_message_id: "om_a10" },
+          action: {
+            tag: "button",
+            value: {
+              actionId: `a2ui:${surfaceId}:submit:submit`,
+              surfaceId,
+              componentId: "submit",
+              action: "submit",
+            },
+          },
+        },
+      } as never)!
+    )
+
+    const outcome = await answerPromise
+    expect(outcome.reason).toBe("answered")
+    expect(outcome.answer?.selected).toEqual([])
+    __resetAskUserRegistryForTesting()
+  })
 })
 
 import { publishWorkflow } from "@/lib/workflow/publish/publish-workflow"

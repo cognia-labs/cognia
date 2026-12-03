@@ -1,3 +1,4 @@
+import { LarkApiError } from "@cognia/feishu-protocol"
 import { createLarkRunPresentationDriver, buildLarkRunFallbackSegment } from "./driver"
 import { __resetLarkCotSupportCacheForTesting } from "./cot"
 import type { LarkCotEvent } from "./cot"
@@ -2033,5 +2034,165 @@ describe("Lark COT presentation", () => {
     expect(calls.some((path) => path.includes("message_cot"))).toBe(false)
     expect(ref.opaqueState?.cot).toBeUndefined()
     expect(ref.opaqueState?.presentedCot).toBe(false)
+  })
+})
+
+describe("Squad review card controls (A09) and atomic CardKit replacement (A11)", () => {
+  const buttonsOf = (card: Record<string, unknown>): Array<Record<string, unknown>> => {
+    const out: Array<Record<string, unknown>> = []
+    const walk = (node: unknown) => {
+      if (Array.isArray(node)) {
+        node.forEach(walk)
+        return
+      }
+      if (!node || typeof node !== "object") return
+      const rec = node as Record<string, unknown>
+      if (rec.tag === "button") out.push(rec)
+      for (const value of Object.values(rec)) walk(value)
+    }
+    walk(card)
+    return out
+  }
+
+  it("emits typed reviewDecision buttons for expressible Squad reviews and omits bare approve for budget/team_recovery (A09)", () => {
+    const makeReviewCard = (type: string) => {
+      const seg = buildLarkRunFallbackSegment(
+        {
+          ...snapshot(2, "waiting"),
+          kind: "team",
+          allowedActions: ["approve", "deny"],
+          pendingInterrupt: { id: "intr-1", title: "Review", type },
+        },
+        "https://cognia.example"
+      )
+      return (seg as { card: { payload: Record<string, unknown> } }).card.payload
+    }
+
+    // squad_replan → approve carries reviewDecision { kind: "replan" }
+    const replanBtns = buttonsOf(makeReviewCard("squad_replan"))
+    expect(
+      replanBtns.some(
+        (b) =>
+          (
+            (b.behaviors as Array<{ value?: Record<string, unknown> }>)?.[0]?.value
+              ?.reviewDecision as Record<string, unknown> | undefined
+          )?.kind === "replan"
+      )
+    ).toBe(true)
+
+    // squad_deadlock → approve carries reviewDecision { kind: "deadlock", resetAll: true }
+    const deadlockBtns = buttonsOf(makeReviewCard("squad_deadlock"))
+    expect(
+      deadlockBtns.some(
+        (b) =>
+          JSON.stringify(
+            (b.behaviors as Array<{ value?: Record<string, unknown> }>)?.[0]?.value?.reviewDecision
+          ) === JSON.stringify({ kind: "deadlock", resetAll: true })
+      )
+    ).toBe(true)
+
+    // squad_teammate_repair → Rejoin + Skip structured buttons
+    const repairBtns = buttonsOf(makeReviewCard("squad_teammate_repair"))
+    const repairDecisions = repairBtns
+      .map(
+        (b) =>
+          (b.behaviors as Array<{ value?: Record<string, unknown> }>)?.[0]?.value?.reviewDecision
+      )
+      .filter(Boolean)
+    expect(repairDecisions).toEqual([
+      { kind: "teammate_repair", action: "rejoin" },
+      { kind: "teammate_repair", action: "skip" },
+    ])
+
+    // squad_budget & team_recovery → omit bare approve button, keep deny + open_details
+    for (const nonExpressible of ["squad_budget", "team_recovery"]) {
+      const btns = buttonsOf(makeReviewCard(nonExpressible))
+      const actions = btns.map(
+        (b) => (b.behaviors as Array<{ type?: string; value?: { action?: string } }>)?.[0]
+      )
+      expect(actions.some((a) => a?.value?.action === "approve")).toBe(false)
+      expect(actions.some((a) => a?.value?.action === "deny")).toBe(true)
+      expect(actions.some((a) => a?.type === "open_url")).toBe(true)
+    }
+  })
+
+  it("keeps old cardId/messageId until replacement card is sent and resumes pending replacement after crash (A11)", async () => {
+    let createCalls = 0
+    const sendUuids: string[] = []
+    let failSecondSend = true
+    const sentCardIds: string[] = []
+    const updatedCardIds: string[] = []
+
+    const driver = createLarkRunPresentationDriver(
+      async (method, path, body) => {
+        if (method === "POST" && path === "/cardkit/v1/cards") {
+          createCalls += 1
+          return { data: { card_id: `card-${createCalls}` } }
+        }
+        if (method === "POST" && path.startsWith("/im/v1/messages")) {
+          const rec = body as { content: string; uuid: string }
+          const parsed = JSON.parse(rec.content) as { data: { card_id: string } }
+          sendUuids.push(rec.uuid)
+          sentCardIds.push(parsed.data.card_id)
+          if (parsed.data.card_id === "card-2" && failSecondSend) {
+            failSecondSend = false
+            throw new Error("network crash before replacement sent")
+          }
+          return { data: { message_id: `om-msg-${sentCardIds.length}` } }
+        }
+        if (path.startsWith("/cardkit/v1/cards/card-1")) {
+          throw new LarkApiError({ status: 400, code: 200740, message: "card expired" })
+        }
+        if (path.startsWith("/cardkit/v1/cards/card-2")) {
+          updatedCardIds.push(path)
+          return { code: 0 }
+        }
+        return { code: 0 }
+      },
+      { cot: false, sleep: async () => undefined }
+    )
+
+    const initial = await driver.open(topicTarget, snapshot(1))
+    expect(initial.platformMessageId).toBe("om-msg-1")
+    expect(initial.opaqueState?.cardId).toBe("card-1")
+
+    // Simulate Host crashing between POST /cardkit/v1/cards (card-2) and sendCard(card-2).
+    let latestSaved: RunPresentationRef = initial
+    await expect(
+      driver.update(initial, snapshot(2), {
+        checkpoint: async (cp) => {
+          latestSaved = {
+            platformMessageId: cp.platformMessageId ?? latestSaved.platformMessageId,
+            opaqueState: cp.opaqueState ?? latestSaved.opaqueState,
+          }
+        },
+      })
+    ).rejects.toThrow("network crash before replacement sent")
+
+    // Crucial A11 invariant: binding MUST NOT pair new card-2 with old om-msg-1!
+    expect(latestSaved.platformMessageId).toBe("om-msg-1")
+    expect(latestSaved.opaqueState?.cardId).toBe("card-1")
+    expect(
+      (latestSaved.opaqueState?.pendingReplacement as { cardId?: string } | undefined)?.cardId
+    ).toBe("card-2")
+
+    // Recovery on next finish() sends card-2 (without creating card-3), swaps
+    // both IDs atomically, uses a fresh sendCard UUID, and updates card-2 to completed!
+    const recovered = await driver.finish(latestSaved, snapshot(3, "completed"), {
+      checkpoint: async (cp) => {
+        latestSaved = {
+          platformMessageId: cp.platformMessageId ?? latestSaved.platformMessageId,
+          opaqueState: cp.opaqueState ?? latestSaved.opaqueState,
+        }
+      },
+    })
+    expect(createCalls).toBe(2)
+    expect(recovered.platformMessageId).toBe("om-msg-3")
+    expect(recovered.opaqueState?.cardId).toBe("card-2")
+    expect(recovered.opaqueState?.pendingReplacement).toBeUndefined()
+    // Original card-1 send UUID differs from replacement card-2 send UUID.
+    expect(sendUuids[0]).not.toBe(sendUuids[1])
+    // Resumed card-2 also received the latest completed snapshot mutation.
+    expect(updatedCardIds).toContain("/cardkit/v1/cards/card-2")
   })
 })

@@ -162,7 +162,12 @@ export async function consumeCallbackBindingAtomically(
     ) {
       throw new Error("CALLBACK_BINDING_ALREADY_CONSUMED_OR_CHANGED")
     }
-    const isWorkflow = binding.kind === "wf_approve" || binding.kind === "wf_cancel"
+    const isWorkflow =
+      binding.kind === "wf_approve" ||
+      binding.kind === "wf_cancel" ||
+      binding.kind === "wf_fanout_approve" ||
+      binding.kind === "wf_fanout_cancel"
+    const isCancelKind = binding.kind === "wf_cancel" || binding.kind === "wf_fanout_cancel"
     const updated = await db.connectorCallbackBindings.update(binding.id, {
       consumedAt: now,
       ...(isWorkflow
@@ -171,7 +176,7 @@ export async function consumeCallbackBindingAtomically(
               status: "pending" as const,
               decision:
                 workflowDecision?.decision ??
-                (binding.kind === "wf_cancel" ? ("cancel" as const) : ("approve" as const)),
+                (isCancelKind ? ("cancel" as const) : ("approve" as const)),
               acceptedAt: now,
               ...(workflowDecision?.deliveryTarget
                 ? { deliveryTarget: workflowDecision.deliveryTarget }
@@ -472,7 +477,9 @@ export async function authorizeConnectorCallback(
     decision.consume = async (receipt) => {
       await consumeCallbackBindingAtomically(binding, now, {
         decision:
-          binding.kind === "wf_cancel" || normalizeRequestedAction(event) === "cancel"
+          binding.kind === "wf_cancel" ||
+          binding.kind === "wf_fanout_cancel" ||
+          normalizeRequestedAction(event) === "cancel"
             ? "cancel"
             : "approve",
         ...(receipt?.deliveryTarget ? { deliveryTarget: receipt.deliveryTarget } : {}),

@@ -791,14 +791,11 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
     ): void {
       let responded = false
       let timer: ReturnType<typeof setTimeout> | undefined
-      const respond = (decision?: ConnectorCallbackDecision) => {
+      const respondRaw = (body: Record<string, unknown>) => {
         if (!callbackId || responded) return
         responded = true
         clearTimeout(timer)
-        void connectorsLarkCallbackRespond(
-          callbackId,
-          decision ? { toast: larkCallbackToast(decision, locale) } : {}
-        )
+        void connectorsLarkCallbackRespond(callbackId, body)
           .then((delivered) => {
             if (delivered === false) {
               loggers.network.warn("[lark] callback reply expired before delivery", {
@@ -814,11 +811,20 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
             })
           })
       }
+      const respond = (decision?: ConnectorCallbackDecision) => {
+        respondRaw(decision ? { toast: larkCallbackToast(decision, locale) } : {})
+      }
       // Release Rust before its 2.5s budget even if storage/routing is stalled.
       if (callbackId) timer = setTimeout(() => respond(), 2_200)
       const task = Promise.resolve()
         .then(() => getBus().dispatchConnectorCallback(callback, { onDecision: respond }))
         .then((outcome) => {
+          // A07: Convert retryable bus outcomes without a terminal toast into
+          // the Rust retry sentinel so Feishu receives HTTP 503 / WS 500 instead
+          // of an empty 200 acknowledgement.
+          if (outcome === "retry" && !responded) {
+            respondRaw({ _cognia_retry: true })
+          }
           loggers.network.info("[lark] callback dispatched", {
             adapterId: opts.id,
             triggerId: callback.triggerId,

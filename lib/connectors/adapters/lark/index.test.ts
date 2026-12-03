@@ -881,6 +881,26 @@ describe("createLarkAdapter", () => {
         }
       }
     )
+
+    it("sends _cognia_retry sentinel when bus returns retry without a terminal toast (A07)", async () => {
+      mockDispatchCallback.mockResolvedValueOnce("retry")
+      const harness = await startCallbackHarness()
+      try {
+        harness.click("reply-retry")
+        await jest.advanceTimersByTimeAsync(10)
+        expect(harness.replies()).toEqual([
+          [
+            "connectors_lark_callback_respond",
+            {
+              callbackId: "reply-retry",
+              response: { _cognia_retry: true },
+            },
+          ],
+        ])
+      } finally {
+        await harness.adapter.stop()
+      }
+    })
   })
 
   it("logs dispatch failures and malformed callback reasons without logging their payloads", async () => {

@@ -4032,8 +4032,10 @@ export class ConnectorBus {
       }).catch(() => undefined)
       return terminal ? "terminal" : "retry"
     } finally {
-      // Covers no-handler branches and failures before a route is known.
-      decide({ status: "failed" })
+      // Covers terminal no-handler branches and failures before a route is known.
+      // Non-terminal `"retry"` outcomes intentionally skip the fallback error toast
+      // so adapters (e.g. Feishu) can return a transport-level retry signal (A07).
+      if (terminal) decide({ status: "failed" })
     }
   }
 
@@ -4073,13 +4075,12 @@ export class ConnectorBus {
         resolvedConversationKey = resolvedBinding.conversationKey ?? resolvedConversationKey
       }
     } catch (err) {
-      decide({ status: "failed" })
       // TRANSIENT: a Dexie hiccup here says nothing about the click itself.
       // Falling through on the event's self-reported fields would take a
       // kind-specific binding (tool_approve, wf_approve, …) down the generic
       // handler path AND permanently consume the triggerId — so instead we
-      // bail WITHOUT committing the dedup record, letting the platform's
-      // redelivery retry the click.
+      // bail WITHOUT committing the dedup record or emitting a terminal toast,
+      // letting the adapter return a transport-level retry signal (A07).
       await appendAudit({
         adapterId: event.adapterId,
         kind: "adapter.error",
@@ -4309,7 +4310,6 @@ export class ConnectorBus {
           }
         })
       } catch {
-        decide({ status: "failed" })
         await appendAudit({
           adapterId: event.adapterId,
           kind: "adapter.error",
@@ -4436,72 +4436,90 @@ export class ConnectorBus {
           return true
         }
       }
-      decide({ status: "accepted", kind: "run_control", action: runAction })
-      // Return to the transport immediately so CardKit can ACK well inside
-      // its three-second deadline. Durable execution and card refresh happen
-      // asynchronously from the journal update; any domain rejection is
-      // audited and surfaced to the conversation (F06).
-      void (async () => {
-        try {
-          const { executeRunControlCommand } = await import("@/lib/execution/run-control")
-          const configuredOperators = adapterRow?.settings.runOperatorUserIds
-          const operatorIds = Array.isArray(configuredOperators)
-            ? configuredOperators.filter((value): value is string => typeof value === "string")
-            : []
-          const result = await executeRunControlCommand(
-            {
-              runId,
-              action: runAction as import("@/types/execution/run").RunControlAction,
-              idempotencyKey: event.triggerId,
-              expectedRevision: runRevision,
-              actor: {
-                platformIdentityId: event.user.id,
-                remoteUserId: event.user.remoteUserId,
-                displayName: event.user.displayName,
-              },
-              ...(resolvedInterruptId ? { interruptId: resolvedInterruptId } : {}),
-              ...(steerMessage ? { steerMessage } : {}),
+      // A07: Await durable run-control command persistence BEFORE emitting the
+      // `"accepted"` toast or committing callback dedup. If execution throws
+      // transiently (e.g. Dexie failure), return `false` (`"retry"`) without
+      // a false `"Sent"` receipt so Feishu can safely redeliver the click.
+      // A09: Forward typed `reviewDecision` payloads from Squad review cards.
+      const rawReviewDecision = event.payload?.reviewDecision
+      const reviewDecision =
+        rawReviewDecision &&
+        typeof rawReviewDecision === "object" &&
+        !Array.isArray(rawReviewDecision)
+          ? (rawReviewDecision as import("@/types/execution/run").SquadReviewDecision)
+          : undefined
+      try {
+        const { executeRunControlCommand } = await import("@/lib/execution/run-control")
+        const configuredOperators = adapterRow?.settings.runOperatorUserIds
+        const operatorIds = Array.isArray(configuredOperators)
+          ? configuredOperators.filter((value): value is string => typeof value === "string")
+          : []
+        const result = await executeRunControlCommand(
+          {
+            runId,
+            action: runAction as import("@/types/execution/run").RunControlAction,
+            idempotencyKey: event.triggerId,
+            expectedRevision: runRevision,
+            actor: {
+              platformIdentityId: event.user.id,
+              remoteUserId: event.user.remoteUserId,
+              displayName: event.user.displayName,
             },
-            { operatorIds }
-          )
-          if (result && !result.accepted) {
-            await appendAudit({
-              adapterId: event.adapterId,
-              kind: "callback.handler_failed",
-              at: Date.now(),
-              conversationKey: resolvedConversationKey ?? undefined,
-              reason: result.reason ?? "run_control_rejected",
-              fields: {
-                triggerId: event.triggerId,
-                runId,
-                action: runAction,
-                currentRevision: result.currentRevision,
-                ...(result.degradedReason ? { degradedReason: result.degradedReason } : {}),
-              },
-            }).catch(() => undefined)
-            if (resolvedConversationKey) {
-              await notifyRunControlRejected(event, resolvedConversationKey, result.reason)
-            }
+            ...(resolvedInterruptId ? { interruptId: resolvedInterruptId } : {}),
+            ...(steerMessage ? { steerMessage } : {}),
+            ...(reviewDecision ? { reviewDecision } : {}),
+          },
+          { operatorIds }
+        )
+        if (result && !result.accepted) {
+          const rejectReason = result.reason ?? "run_control_rejected"
+          if (rejectReason === "forbidden") {
+            decide({ status: "denied", reason: "actor_forbidden" })
+          } else if (
+            rejectReason === "revision_conflict" ||
+            rejectReason === "interrupt_resolved" ||
+            rejectReason === "interrupt_not_found" ||
+            rejectReason === "interrupt_stale" ||
+            rejectReason === "source_rejected" ||
+            rejectReason === "already_retried"
+          ) {
+            decide({ status: "expired" })
+          } else {
+            decide({ status: "failed" })
           }
-        } catch (err) {
-          decide({ status: "failed" })
           await appendAudit({
             adapterId: event.adapterId,
             kind: "callback.handler_failed",
             at: Date.now(),
             conversationKey: resolvedConversationKey ?? undefined,
-            reason: err instanceof Error ? err.name : "unknown",
-            message: err instanceof Error ? err.message : String(err),
-            fields: { triggerId: event.triggerId, runId, action: runAction },
+            reason: rejectReason,
+            fields: {
+              triggerId: event.triggerId,
+              runId,
+              action: runAction,
+              currentRevision: result.currentRevision,
+              ...(result.degradedReason ? { degradedReason: result.degradedReason } : {}),
+            },
           }).catch(() => undefined)
           if (resolvedConversationKey) {
-            await notifyRunControlRejected(event, resolvedConversationKey, "source_rejected").catch(
-              () => undefined
-            )
+            await notifyRunControlRejected(event, resolvedConversationKey, result.reason)
           }
+          return true
         }
-      })()
-      return true
+        decide({ status: "accepted", kind: "run_control", action: runAction })
+        return true
+      } catch (err) {
+        await appendAudit({
+          adapterId: event.adapterId,
+          kind: "callback.handler_failed",
+          at: Date.now(),
+          conversationKey: resolvedConversationKey ?? undefined,
+          reason: err instanceof Error ? err.name : "unknown",
+          message: err instanceof Error ? err.message : String(err),
+          fields: { triggerId: event.triggerId, runId, action: runAction },
+        }).catch(() => undefined)
+        return false
+      }
     }
 
     if (!resolvedSurfaceId) {
@@ -4593,15 +4611,21 @@ export class ConnectorBus {
       try {
         const { handleWorkflowFanoutCallback } =
           await import("@/lib/connectors/hitl/workflow-fanout-handler")
-        await handleWorkflowFanoutCallback({
+        const fanoutOutcome = await handleWorkflowFanoutCallback({
+          authorizationMode: authDecision.mode,
           binding: resolvedBinding,
           cancelled,
           adapterId: event.adapterId,
           platform: event.platform,
           conversationKey: resolvedConversationKey ?? undefined,
           ...(event.deliveryTarget ? { deliveryTarget: event.deliveryTarget } : {}),
+          ...(event.originatingMessageId
+            ? { originatingMessageId: event.originatingMessageId }
+            : {}),
         })
-        await settleCallbackCard(cancelled ? "denied" : "processed")
+        if (fanoutOutcome) {
+          await settleCallbackCard(fanoutOutcome.state)
+        }
       } catch (err) {
         decide({ status: "failed" })
         await settleCallbackCard("failed")

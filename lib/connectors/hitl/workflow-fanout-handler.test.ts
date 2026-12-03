@@ -2,6 +2,8 @@ import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { recordCallbackBinding } from "@/lib/connectors/adapters/_shared/a2ui-mapper"
 import { enqueueGoverned } from "@/lib/connectors/delivery-gateway"
+import { consumeCallbackBindingAtomically } from "@/lib/connectors/callback-authorization"
+import { recoverPendingWorkflowApprovals } from "./workflow-approval-handler"
 import { handleWorkflowFanoutCallback } from "./workflow-fanout-handler"
 
 // Pass-through spy: the real gateway still queues the job, the test can see
@@ -127,7 +129,11 @@ describe("handleWorkflowFanoutCallback", () => {
       .equals(adapterId)
       .filter((b) => b.surfaceId === surfaceId)
       .toArray()
-    expect(remaining).toHaveLength(0)
+    expect(remaining).toHaveLength(2)
+    expect(remaining.every((row) => typeof row.consumedAt === "number")).toBe(true)
+    expect(
+      remaining.find((row) => row.kind === "wf_fanout_approve")?.workflowDispatch
+    ).toMatchObject({ status: "settled", decision: "approve" })
   })
 
   it("cancel path skips the subscription write + sends cancellation", async () => {
@@ -153,7 +159,50 @@ describe("handleWorkflowFanoutCallback", () => {
       .equals(adapterId)
       .filter((b) => b.surfaceId === surfaceId)
       .toArray()
-    expect(remaining).toHaveLength(0)
+    expect(remaining).toHaveLength(2)
+    expect(remaining.every((row) => typeof row.consumedAt === "number")).toBe(true)
+    expect(
+      remaining.find((row) => row.kind === "wf_fanout_cancel")?.workflowDispatch
+    ).toMatchObject({ status: "settled", decision: "cancel" })
+  })
+
+  it("recovers a consumed fan-out approval after a crash before subscription write (A08)", async () => {
+    const { adapterId, conversationKey } = await seedBindingPair()
+    const approveBinding = (await getDb()
+      .connectorCallbackBindings.where("[adapterId+actionId]")
+      .equals([adapterId, "wffanoutapp:abc"])
+      .first())!
+
+    // Simulate atomic consume right before a Host crash (handler never ran yet).
+    await consumeCallbackBindingAtomically(approveBinding, Date.now(), {
+      decision: "approve",
+    })
+    const pendingRow = await getDb().connectorCallbackBindings.get(approveBinding.id)
+    expect(pendingRow?.consumedAt).toBeDefined()
+    expect(pendingRow?.workflowDispatch).toMatchObject({
+      status: "pending",
+      decision: "approve",
+    })
+    expect(await getDb().workflowFanoutSubscriptions.count()).toBe(0)
+
+    // Recovery loop resumes pending wf_fanout_approve bindings durably.
+    await recoverPendingWorkflowApprovals({ ownsAdapter: () => true })
+    const subs = await getDb().workflowFanoutSubscriptions.toArray()
+    expect(subs).toHaveLength(1)
+    expect(subs[0]).toMatchObject({
+      workflowId: "wf_x",
+      adapterId,
+      conversationKey,
+      enabled: true,
+    })
+    expect(
+      (await getDb().connectorCallbackBindings.get(approveBinding.id))?.workflowDispatch
+    ).toMatchObject({ status: "settled", decision: "approve" })
+
+    // Second recovery pass is idempotent (no duplicate outbound confirmations).
+    const beforeJobs = await getDb().outboundQueue.count()
+    await recoverPendingWorkflowApprovals({ ownsAdapter: () => true })
+    expect(await getDb().outboundQueue.count()).toBe(beforeJobs)
   })
 
   it("idempotent on re-approve — second approve refreshes updatedAt without duplicating", async () => {

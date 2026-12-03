@@ -27,6 +27,7 @@ import type { WorkflowDependencyBinding } from "@/types/workflow/deployment"
 import { consumeCallbackBindingAtomically } from "@/lib/connectors/callback-authorization"
 import type { CallbackAuthorizationMode } from "@/lib/connectors/callback-authorization"
 import { settleApprovalCard, type ApprovalCardState } from "./approval-card-state"
+import { handleWorkflowFanoutCallback } from "./workflow-fanout-handler"
 
 export interface HandleWorkflowApprovalInput {
   binding: ConnectorCallbackBindingRow
@@ -301,7 +302,7 @@ export async function recoverPendingWorkflowApprovals(
 ): Promise<void> {
   const rows = await getDb()
     .connectorCallbackBindings.where("kind")
-    .anyOf("wf_approve", "wf_cancel")
+    .anyOf("wf_approve", "wf_cancel", "wf_fanout_approve", "wf_fanout_cancel")
     .toArray()
   for (const binding of rows) {
     if (options.signal?.aborted) return
@@ -312,19 +313,33 @@ export async function recoverPendingWorkflowApprovals(
       if (!conversationKey) continue
       const platform = parseConversationKey(conversationKey).platform
       const dispatch = binding.workflowDispatch as WorkflowDispatchWithCard
-      const outcome = await handleWorkflowApprovalCallback({
-        binding,
-        adapterId: binding.adapterId,
-        platform,
-        conversationKey,
-        cancelled: dispatch.decision === "cancel",
-        ...(dispatch.deliveryTarget ? { deliveryTarget: dispatch.deliveryTarget } : {}),
-        ...(dispatch.originatingMessageId
-          ? { originatingMessageId: dispatch.originatingMessageId }
-          : {}),
-        signal: options.signal,
-      })
-      // L12: Update the original approval card on recovery settlement too.
+      const isFanout = binding.kind === "wf_fanout_approve" || binding.kind === "wf_fanout_cancel"
+      const outcome = isFanout
+        ? await handleWorkflowFanoutCallback({
+            binding,
+            adapterId: binding.adapterId,
+            platform,
+            conversationKey,
+            cancelled: dispatch.decision === "cancel",
+            ...(dispatch.deliveryTarget ? { deliveryTarget: dispatch.deliveryTarget } : {}),
+            ...(dispatch.originatingMessageId
+              ? { originatingMessageId: dispatch.originatingMessageId }
+              : {}),
+            signal: options.signal,
+          })
+        : await handleWorkflowApprovalCallback({
+            binding,
+            adapterId: binding.adapterId,
+            platform,
+            conversationKey,
+            cancelled: dispatch.decision === "cancel",
+            ...(dispatch.deliveryTarget ? { deliveryTarget: dispatch.deliveryTarget } : {}),
+            ...(dispatch.originatingMessageId
+              ? { originatingMessageId: dispatch.originatingMessageId }
+              : {}),
+            signal: options.signal,
+          })
+      // L12 / A08: Update the original approval card on recovery settlement too.
       if (outcome && dispatch.originatingMessageId) {
         await settleApprovalCard({
           personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice"),

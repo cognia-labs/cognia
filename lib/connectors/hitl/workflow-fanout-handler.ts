@@ -19,6 +19,11 @@ import { getDb } from "@/lib/db/schema"
 import { enqueueGoverned as enqueueOutbound } from "@/lib/connectors/delivery-gateway"
 import { type ConversationDeliveryTarget, parseConversationKey } from "@/types/connectors/event"
 import { createFanoutSubscription } from "@/lib/db/workflow-fanout-subscriptions"
+import {
+  consumeCallbackBindingAtomically,
+  type CallbackAuthorizationMode,
+} from "@/lib/connectors/callback-authorization"
+import type { ApprovalCardState } from "./approval-card-state"
 
 export interface HandleWorkflowFanoutInput {
   binding: ConnectorCallbackBindingRow
@@ -27,6 +32,17 @@ export interface HandleWorkflowFanoutInput {
   platform: PlatformKind
   conversationKey?: string
   deliveryTarget?: ConversationDeliveryTarget
+  originatingMessageId?: string
+  signal?: AbortSignal
+  authorizationMode?: CallbackAuthorizationMode
+}
+
+export interface HandleWorkflowFanoutResult {
+  state: ApprovalCardState
+}
+
+type FanoutDispatchReceipt = NonNullable<ConnectorCallbackBindingRow["workflowDispatch"]> & {
+  originatingMessageId?: string
 }
 
 interface FanoutPayload {
@@ -99,13 +115,132 @@ async function pushOutboundText(args: {
   })
 }
 
+const inFlight = new Map<string, Promise<HandleWorkflowFanoutResult | undefined>>()
+
 export async function handleWorkflowFanoutCallback(
   input: HandleWorkflowFanoutInput
-): Promise<void> {
+): Promise<HandleWorkflowFanoutResult | undefined> {
+  const key = `${input.adapterId}:${input.binding.surfaceId}`
+  const existing = inFlight.get(key)
+  if (existing) return existing
+  const work = dispatchAcceptedFanout(input).finally(() => inFlight.delete(key))
+  inFlight.set(key, work)
+  return work
+}
+
+async function dispatchAcceptedFanout(
+  input: HandleWorkflowFanoutInput
+): Promise<HandleWorkflowFanoutResult | undefined> {
+  const db = getDb()
+  const persisted = await db.connectorCallbackBindings.get(input.binding.id)
+  let binding = persisted ?? input.binding
+  if (input.signal?.aborted) return undefined
+
+  // Validate binding payload & destination BEFORE consuming/persisting receipts so
+  // tampered or mismatched calls reject cleanly without mutating state.
+  const initialPayload = readPayload(input.binding)
+  if (!initialPayload) {
+    if (persisted?.workflowDispatch) {
+      await db.connectorCallbackBindings.update(binding.id, {
+        workflowDispatch: { ...persisted.workflowDispatch, status: "settled" },
+      })
+    } else {
+      await deleteSiblingBindings(input.adapterId, input.binding.surfaceId)
+    }
+    return { state: "failed" }
+  }
+
+  const initialConversationKey = input.conversationKey
+  if (
+    !initialConversationKey ||
+    input.binding.adapterId !== input.adapterId ||
+    input.binding.conversationKey !== initialConversationKey ||
+    initialPayload.target.adapterId !== input.adapterId ||
+    initialPayload.target.conversationKey !== initialConversationKey
+  ) {
+    throw new Error("Fan-out target does not match its bound conversation and click")
+  }
+
+  // A08: Persist a durable `workflowDispatch` receipt before writing the
+  // subscription so a Host exit mid-dispatch recovers cleanly on restart,
+  // matching `workflow-approval-handler.ts`.
+  let receipt: FanoutDispatchReceipt | undefined
+  if (persisted) {
+    if (!binding.workflowDispatch) {
+      if (binding.consumedAt !== undefined) return undefined
+      if (input.authorizationMode && input.authorizationMode !== "enforce") {
+        const id = binding.id
+        const adapterId = binding.adapterId
+        const surfaceId = binding.surfaceId
+        const claimed = await db.transaction("rw", db.connectorCallbackBindings, async () => {
+          const current = await db.connectorCallbackBindings.get(id)
+          if (!current || current.workflowDispatch || current.consumedAt !== undefined) return false
+          const siblings = await db.connectorCallbackBindings
+            .where("adapterId")
+            .equals(adapterId)
+            .filter(
+              (row) =>
+                row.surfaceId === surfaceId &&
+                (row.kind === "wf_fanout_approve" || row.kind === "wf_fanout_cancel")
+            )
+            .toArray()
+          if (
+            siblings.some(
+              (row) => row.workflowDispatch !== undefined || row.consumedAt !== undefined
+            )
+          ) {
+            return false
+          }
+          await db.connectorCallbackBindings.update(id, {
+            workflowDispatch: {
+              status: "pending",
+              decision: input.cancelled ? "cancel" : "approve",
+              acceptedAt: Date.now(),
+              ...(input.deliveryTarget ? { deliveryTarget: input.deliveryTarget } : {}),
+              ...(input.originatingMessageId
+                ? { originatingMessageId: input.originatingMessageId }
+                : {}),
+            } as FanoutDispatchReceipt,
+          })
+          return true
+        })
+        if (!claimed) return undefined
+      } else {
+        await consumeCallbackBindingAtomically(binding, Date.now(), {
+          decision: input.cancelled ? "cancel" : "approve",
+          ...(input.deliveryTarget ? { deliveryTarget: input.deliveryTarget } : {}),
+          ...(input.originatingMessageId
+            ? { originatingMessageId: input.originatingMessageId }
+            : {}),
+        })
+      }
+      binding = (await db.connectorCallbackBindings.get(binding.id)) ?? binding
+    }
+    receipt = binding.workflowDispatch as FanoutDispatchReceipt | undefined
+    if (!receipt || receipt.status === "settled" || input.signal?.aborted) return undefined
+    input = {
+      ...input,
+      binding,
+      cancelled: receipt.decision === "cancel",
+      deliveryTarget: receipt.deliveryTarget ?? input.deliveryTarget,
+      originatingMessageId: receipt.originatingMessageId ?? input.originatingMessageId,
+    }
+  }
+
+  const settle = async () => {
+    if (persisted && receipt) {
+      await db.connectorCallbackBindings.update(binding.id, {
+        workflowDispatch: { ...receipt, status: "settled" },
+      })
+    } else {
+      await deleteSiblingBindings(input.adapterId, input.binding.surfaceId)
+    }
+  }
+
   const payload = readPayload(input.binding)
   if (!payload) {
-    await deleteSiblingBindings(input.adapterId, input.binding.surfaceId)
-    return
+    await settle()
+    return { state: "failed" }
   }
 
   const conversationKey = input.conversationKey
@@ -134,8 +269,8 @@ export async function handleWorkflowFanoutCallback(
       text: "⊘ 已取消订阅 / Workflow subscription cancelled",
       idempotencyKey: `wf-fanout-cancel:${input.binding.surfaceId}`,
     })
-    await deleteSiblingBindings(input.adapterId, input.binding.surfaceId)
-    return
+    await settle()
+    return { state: "denied" }
   }
 
   await createFanoutSubscription({
@@ -152,5 +287,6 @@ export async function handleWorkflowFanoutCallback(
     text: "✅ 已订阅 Workflow 的运行进度到当前会话",
     idempotencyKey: `wf-fanout-ok:${input.binding.surfaceId}`,
   })
-  await deleteSiblingBindings(input.adapterId, input.binding.surfaceId)
+  await settle()
+  return { state: "processed" }
 }

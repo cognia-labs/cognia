@@ -13,12 +13,13 @@ import {
 import type { MessageSegment } from "@/types/connectors/segment"
 import { privateThreadReplyAnchor } from "@/lib/connectors/adapters/lark/private-threads"
 import { buildRunDetailsUrl } from "../entry/deep-links"
-import type {
-  RunControlAction,
-  RunPresentationDriver,
-  RunPresentationRef,
-  RunPresentationTarget,
-  RunProjectionSnapshot,
+import {
+  squadReviewKindForInterrupt,
+  type RunControlAction,
+  type RunPresentationDriver,
+  type RunPresentationRef,
+  type RunPresentationTarget,
+  type RunProjectionSnapshot,
 } from "@/types/execution/run"
 import type { ConversationDeliveryTarget } from "@/types/connectors/event"
 import {
@@ -89,6 +90,15 @@ interface PendingCardMutation {
 
 interface PendingCardCreate {
   uuid: string
+  target: RunPresentationTarget
+  createdAt: number
+}
+
+interface PendingCardReplacement {
+  uuid: string
+  cardId?: string
+  cardCreatedAt?: number
+  generation: number
   target: RunPresentationTarget
   createdAt: number
 }
@@ -309,6 +319,43 @@ const ACTION_LOOK: Record<RunControlAction, { type: string; icon: LarkIcon }> = 
   open_details: { type: "default", icon: LARK_ICON.link },
 }
 
+function requiresAppSquadReview(snapshot: RunProjectionSnapshot): boolean {
+  const kind = snapshot.pendingInterrupt?.type
+    ? squadReviewKindForInterrupt(snapshot.pendingInterrupt.type)
+    : undefined
+  return kind === "budget_extension" || kind === "team_recovery"
+}
+
+function resolveDetailsUrl(
+  snapshot: RunProjectionSnapshot,
+  webBase?: string | null
+): string | undefined {
+  const safeRunId = safeStableActivityId(snapshot.runId)
+  const runUrl = buildRunDetailsUrl(safeRunId, webBase)
+  return runUrl && snapshot.workflowGraph
+    ? (() => {
+        const url = new URL(runUrl)
+        url.pathname = url.pathname.replace(/agent-runs$/, "workflows/run")
+        url.search = ""
+        url.searchParams.set("id", snapshot.workflowGraph.workflowId)
+        url.searchParams.set("runId", snapshot.workflowGraph.sourceRunId)
+        return url.href
+      })()
+    : runUrl
+}
+
+function hasRenderedCardActions(snapshot: RunProjectionSnapshot, webBase?: string | null): boolean {
+  const detailsUrl = resolveDetailsUrl(snapshot, webBase)
+  const needsAppReview = requiresAppSquadReview(snapshot)
+  const remaining = snapshot.allowedActions.filter(
+    (action) =>
+      action !== "steer" &&
+      (action !== "open_details" || Boolean(detailsUrl)) &&
+      !(needsAppReview && action === "approve")
+  )
+  return remaining.length > 0 || (needsAppReview && Boolean(detailsUrl))
+}
+
 function cardJson(
   snapshot: RunProjectionSnapshot,
   streaming: boolean,
@@ -323,56 +370,141 @@ function cardJson(
   const title = presentation.title || runTitleForPresentation(snapshot, i18n)
   const actionLabel = zh ? ACTION_LABEL_ZH : ACTION_LABEL_EN
   const look = runStatusLook(snapshot.status)
-  const runUrl = buildRunDetailsUrl(safeRunId, webBase)
-  const detailsUrl =
-    runUrl && snapshot.workflowGraph
-      ? (() => {
-          const url = new URL(runUrl)
-          url.pathname = url.pathname.replace(/agent-runs$/, "workflows/run")
-          url.search = ""
-          url.searchParams.set("id", snapshot.workflowGraph.workflowId)
-          url.searchParams.set("runId", snapshot.workflowGraph.sourceRunId)
-          return url.href
-        })()
-      : runUrl
-  const nonSteerActions = snapshot.allowedActions
-    .filter((action) => action !== "steer" && (action !== "open_details" || detailsUrl))
-    .slice(0, 5)
+  const detailsUrl = resolveDetailsUrl(snapshot, webBase)
+  const reviewKind = snapshot.pendingInterrupt?.type
+    ? squadReviewKindForInterrupt(snapshot.pendingInterrupt.type)
+    : undefined
+  const needsAppReview = reviewKind === "budget_extension" || reviewKind === "team_recovery"
+  const rawActions = snapshot.allowedActions.filter(
+    (action) =>
+      action !== "steer" &&
+      (action !== "open_details" || detailsUrl) &&
+      !(needsAppReview && action === "approve")
+  )
+  if (needsAppReview && detailsUrl && !rawActions.includes("open_details")) {
+    rawActions.push("open_details")
+  }
   const canSteer = snapshot.allowedActions.includes("steer")
-  const actions = nonSteerActions.map((action) =>
-    larkButton({
-      text:
-        action === "open_details" && snapshot.workflowGraph
-          ? i18n.fullWorkflow
-          : actionLabel[action],
-      type: ACTION_LOOK[action].type as Parameters<typeof larkButton>[0]["type"],
-      icon: ACTION_LOOK[action].icon,
-      behaviors:
-        action === "open_details"
-          ? [
-              {
-                type: "open_url",
-                default_url: detailsUrl!,
+  const interruptId = snapshot.pendingInterrupt
+    ? safeStableActivityId(snapshot.pendingInterrupt.id)
+    : undefined
+  const baseControlValue = (action: RunControlAction, suffix?: string) => ({
+    actionId: suffix
+      ? `run:${safeRunId}:${action}:${suffix}:${snapshot.revision}`
+      : `run:${safeRunId}:${action}:${snapshot.revision}`,
+    surfaceId: `execution-run:${safeRunId}`,
+    componentId: suffix ? `run-action-${action}-${suffix}` : `run-action-${action}`,
+    action,
+    runId: safeRunId,
+    revision: snapshot.revision,
+    ...(interruptId ? { interruptId } : {}),
+  })
+  const actions: Record<string, unknown>[] = []
+  for (const action of rawActions) {
+    if (actions.length >= 5) break
+    if (action === "open_details") {
+      actions.push(
+        larkButton({
+          text: snapshot.workflowGraph ? i18n.fullWorkflow : actionLabel.open_details,
+          type: ACTION_LOOK.open_details.type as Parameters<typeof larkButton>[0]["type"],
+          icon: ACTION_LOOK.open_details.icon,
+          behaviors: [{ type: "open_url", default_url: detailsUrl! }],
+        })
+      )
+      continue
+    }
+    // A09: Attach required typed `reviewDecision` payloads for Squad review
+    // interrupts that can be expressed on a card; omit bare `approve` above
+    // when structured parameters (`extraTokens`, `choice`/`hostRef`) are required.
+    if (action === "approve" && reviewKind === "teammate_repair") {
+      actions.push(
+        larkButton({
+          text: zh ? "重新加入" : "Rejoin",
+          type: ACTION_LOOK.approve.type as Parameters<typeof larkButton>[0]["type"],
+          icon: ACTION_LOOK.approve.icon,
+          behaviors: [
+            {
+              type: "callback",
+              value: {
+                ...baseControlValue("approve", "rejoin"),
+                reviewDecision: { kind: "teammate_repair", action: "rejoin" },
               },
-            ]
-          : [
+            },
+          ],
+        })
+      )
+      if (actions.length < 5) {
+        actions.push(
+          larkButton({
+            text: zh ? "跳过成员" : "Skip Teammate",
+            type: "default",
+            icon: LARK_ICON.resume,
+            behaviors: [
               {
                 type: "callback",
                 value: {
-                  actionId: `run:${safeRunId}:${action}:${snapshot.revision}`,
-                  surfaceId: `execution-run:${safeRunId}`,
-                  componentId: `run-action-${action}`,
-                  action,
-                  runId: safeRunId,
-                  revision: snapshot.revision,
-                  ...(snapshot.pendingInterrupt
-                    ? { interruptId: safeStableActivityId(snapshot.pendingInterrupt.id) }
-                    : {}),
+                  ...baseControlValue("approve", "skip"),
+                  reviewDecision: { kind: "teammate_repair", action: "skip" },
                 },
               },
             ],
-    })
-  )
+          })
+        )
+      }
+      continue
+    }
+    if (action === "approve" && reviewKind === "deadlock") {
+      actions.push(
+        larkButton({
+          text: zh ? "重置并继续" : "Reset & Continue",
+          type: ACTION_LOOK.approve.type as Parameters<typeof larkButton>[0]["type"],
+          icon: ACTION_LOOK.approve.icon,
+          behaviors: [
+            {
+              type: "callback",
+              value: {
+                ...baseControlValue("approve"),
+                reviewDecision: { kind: "deadlock", resetAll: true },
+              },
+            },
+          ],
+        })
+      )
+      continue
+    }
+    if (action === "approve" && reviewKind === "replan") {
+      actions.push(
+        larkButton({
+          text: actionLabel.approve,
+          type: ACTION_LOOK.approve.type as Parameters<typeof larkButton>[0]["type"],
+          icon: ACTION_LOOK.approve.icon,
+          behaviors: [
+            {
+              type: "callback",
+              value: {
+                ...baseControlValue("approve"),
+                reviewDecision: { kind: "replan" },
+              },
+            },
+          ],
+        })
+      )
+      continue
+    }
+    actions.push(
+      larkButton({
+        text: actionLabel[action],
+        type: ACTION_LOOK[action].type as Parameters<typeof larkButton>[0]["type"],
+        icon: ACTION_LOOK[action].icon,
+        behaviors: [
+          {
+            type: "callback",
+            value: baseControlValue(action),
+          },
+        ],
+      })
+    )
+  }
   const steerForm = canSteer
     ? {
         tag: "form",
@@ -603,8 +735,15 @@ function statusContent(
       : undefined,
   ].filter(Boolean)
   const overview = measures.length ? larkGreyText(measures.join(" · ")) : undefined
+  const zh = snapshot.locale?.toLowerCase().startsWith("zh") === true
   const waiting = snapshot.pendingInterrupt
-    ? `**${escapeLarkCardText(i18n.actionNeeded)}**\n${larkGreyText(i18n.approvalHint)}`
+    ? `**${escapeLarkCardText(i18n.actionNeeded)}**\n${larkGreyText(
+        requiresAppSquadReview(snapshot)
+          ? zh
+            ? "此审查需要补充参数或选择恢复主机，请在详情页中完成。"
+            : "This review requires structured parameters — open details in Cognia to complete it."
+          : i18n.approvalHint
+      )}`
     : undefined
   const artifacts =
     presentation.showArtifacts && snapshot.artifacts.length > 0
@@ -851,8 +990,10 @@ export function createLarkRunPresentationDriver(
   ): Promise<string | undefined> {
     const delivery = sendTarget(target)
     const content = JSON.stringify({ type: "card", data: { card_id: cardId } })
+    // A11: Scope send idempotency UUID by `cardId` so a replacement card never
+    // collides with the original card's Feishu 1-hour deduplication key.
     const uuid = deterministicUuid(
-      `card-send:${snapshot.runId}:${delivery.address.conversationKey}`
+      `card-send:${snapshot.runId}:${delivery.address.conversationKey}:${cardId}`
     )
     if (presentsInThread(delivery)) {
       const anchor = delivery.sourceMessageId ?? target.sourceMessageId
@@ -1159,7 +1300,7 @@ export function createLarkRunPresentationDriver(
         [CARD_CREATED_AT_KEY]: now(),
         elementIds: { summary: SUMMARY_ELEMENT_ID, actions: ACTIONS_ELEMENT_ID },
         target,
-        hasActions: snapshot.allowedActions.some((action) => action !== "steer"),
+        hasActions: hasRenderedCardActions(snapshot, options.webEntryBaseUrl),
         hasSteerForm: snapshot.allowedActions.includes("steer"),
         presentedSteerRevision: snapshot.allowedActions.includes("steer")
           ? snapshot.revision
@@ -1197,6 +1338,118 @@ export function createLarkRunPresentationDriver(
     return result
   }
 
+  /**
+   * Replace an expired/unrecoverable CardKit entity without stranding the live
+   * binding on an unsent `cardId` (A11). Keeps the previous `cardId` and
+   * `platformMessageId` intact while staging the replacement in
+   * `opaqueState.pendingReplacement`, and swaps both atomically only after
+   * `sendCard` returns the new Feishu `message_id`.
+   */
+  async function replaceCard(
+    previousRef: RunPresentationRef,
+    target: RunPresentationTarget,
+    snapshot: RunProjectionSnapshot,
+    checkpoint?: (ref: RunPresentationRef) => Promise<void>
+  ): Promise<{ ref: RunPresentationRef; resumedExistingCard: boolean }> {
+    const existing = previousRef.opaqueState?.pendingReplacement as
+      PendingCardReplacement | undefined
+    const resumedExistingCard = Boolean(existing?.cardId)
+    const generation =
+      existing?.generation ??
+      ((previousRef.opaqueState?.replacementGeneration as number | undefined) ?? 0) + 1
+    const pendingReplacement: PendingCardReplacement = existing ?? {
+      uuid: deterministicUuid(
+        `card-create:${snapshot.runId}:${target.conversationKey}:replace:${generation}`
+      ),
+      generation,
+      target,
+      createdAt: now(),
+    }
+    const cotState = cotOpaqueState(previousRef)
+    const cotActive = cotState?.status === "active"
+    let cardId = pendingReplacement.cardId
+    let cardCreatedAt = pendingReplacement.cardCreatedAt
+    if (!cardId) {
+      await checkpoint?.({
+        ...previousRef,
+        opaqueState: {
+          ...previousRef.opaqueState,
+          pendingReplacement,
+        },
+      })
+      const created = (await request("POST", "/cardkit/v1/cards", {
+        type: "card_json",
+        data: serializeCard(
+          snapshot,
+          ["running", "queued"].includes(snapshot.status),
+          options.webEntryBaseUrl,
+          cotActive,
+          presentation
+        ),
+        uuid: pendingReplacement.uuid,
+      })) as { data?: { card_id?: string } }
+      cardId = created.data?.card_id
+      if (!cardId) throw new Error("Lark CardKit create response omitted card_id")
+      cardCreatedAt = now()
+      await checkpoint?.({
+        ...previousRef,
+        opaqueState: {
+          ...previousRef.opaqueState,
+          pendingReplacement: {
+            ...pendingReplacement,
+            cardId,
+            cardCreatedAt,
+          },
+        },
+      })
+    }
+    const platformMessageId = await sendCard(pendingReplacement.target, cardId, snapshot)
+    if (!platformMessageId) {
+      throw new Error("Lark CardKit replacement send response omitted message_id")
+    }
+    const swapped: RunPresentationRef = {
+      platformMessageId,
+      opaqueState: {
+        ...(cotState !== undefined ? { cot: cotState } : {}),
+        cardId,
+        lastAcknowledgedSequence: 0,
+        [CARD_CREATED_AT_KEY]: cardCreatedAt ?? now(),
+        replacementGeneration: generation,
+        elementIds: { summary: SUMMARY_ELEMENT_ID, actions: ACTIONS_ELEMENT_ID },
+        target: pendingReplacement.target,
+        hasActions: hasRenderedCardActions(snapshot, options.webEntryBaseUrl),
+        hasSteerForm: snapshot.allowedActions.includes("steer"),
+        presentedSteerRevision:
+          !resumedExistingCard && snapshot.allowedActions.includes("steer")
+            ? snapshot.revision
+            : undefined,
+        presentedStatus: resumedExistingCard ? undefined : snapshot.status,
+        presentedGraph: resumedExistingCard ? undefined : graphSignature(snapshot),
+        presentedActivityCount: resumedExistingCard ? undefined : larkActivityCount(snapshot),
+        presentedTrimmed: resumedExistingCard
+          ? undefined
+          : cardNeedsTrimming(snapshot, options.webEntryBaseUrl, cotActive, presentation),
+        presentedCot: cotActive,
+        presentedLayout: CARD_LAYOUT_VERSION,
+        presentedPreferences: JSON.stringify(presentation),
+        presentedContent: resumedExistingCard
+          ? undefined
+          : renderedContent(snapshot, options.webEntryBaseUrl, cotActive, presentation),
+        pendingCreate: undefined,
+        pendingMutation: undefined,
+        pendingReplacement: undefined,
+      },
+    }
+    const result = await ensureFollowUpControl(
+      swapped,
+      pendingReplacement.target,
+      snapshot,
+      checkpoint
+    )
+    await checkpoint?.(result)
+    return { ref: result, resumedExistingCard }
+  }
+
   async function mutate(
     ref: RunPresentationRef,
     snapshot: RunProjectionSnapshot,
@@ -1206,12 +1459,9 @@ export function createLarkRunPresentationDriver(
     const current = state(ref)
     const cotState = cotOpaqueState(ref)
     const cotActive = cotState?.status === "active"
-    // A card replacement keeps the COT state so the timeline message keeps
-    // being written even though the card entity is new.
-    const carryCot: RunPresentationRef | undefined =
-      cotState !== undefined ? { opaqueState: { cot: cotState } } : undefined
     if (now() - current.cardCreatedAt >= 14 * 24 * 60 * 60 * 1_000) {
-      return openCard(current.target, snapshot, checkpoint, carryCot)
+      const replaced = await replaceCard(ref, current.target, snapshot, checkpoint)
+      return replaced.ref
     }
     const previousContent = ref.opaqueState?.presentedContent as Record<string, string> | undefined
     const rendered: Record<string, string> = {}
@@ -1232,7 +1482,7 @@ export function createLarkRunPresentationDriver(
           element: summaryElement(snapshot, cotActive, presentation, current.elementIds.summary),
         })
       }
-      if (snapshot.allowedActions.some((action) => action !== "steer")) {
+      if (hasRenderedCardActions(snapshot, options.webEntryBaseUrl)) {
         batchElements.push({
           operation: "update_actions",
           element: actionsElement(snapshot, options.webEntryBaseUrl, cotActive, presentation),
@@ -1375,7 +1625,8 @@ export function createLarkRunPresentationDriver(
         )
       }
       if ([200740, 200750, 300317].includes(errorCode(error) ?? -1)) {
-        return openCard(current.target, snapshot, checkpoint, carryCot)
+        const replaced = await replaceCard(ref, current.target, snapshot, checkpoint)
+        return replaced.ref
       }
       throw error
     }
@@ -1415,7 +1666,7 @@ export function createLarkRunPresentationDriver(
           : {}),
         pendingMutation: undefined,
         hasActions: matchesDesired
-          ? snapshot.allowedActions.some((action) => action !== "steer")
+          ? hasRenderedCardActions(snapshot, options.webEntryBaseUrl)
           : current.hasActions,
         hasSteerForm: matchesDesired
           ? snapshot.allowedActions.includes("steer")
@@ -1470,6 +1721,17 @@ export function createLarkRunPresentationDriver(
       return ensureFollowUpControl(result, current.target, snapshot, options?.checkpoint)
     },
     async update(ref, snapshot, mutationOptions) {
+      if (ref.opaqueState?.pendingReplacement) {
+        const pending = ref.opaqueState.pendingReplacement as PendingCardReplacement
+        const replaced = await replaceCard(
+          ref,
+          pending.target ?? state(ref).target,
+          snapshot,
+          mutationOptions?.checkpoint
+        )
+        ref = replaced.ref
+        if (!replaced.resumedExistingCard) return ref
+      }
       ref = await ensureFollowUpControl(
         ref,
         state(ref).target,
@@ -1491,7 +1753,7 @@ export function createLarkRunPresentationDriver(
         ) ||
         ref.opaqueState?.presentedLayout !== CARD_LAYOUT_VERSION ||
         ref.opaqueState?.presentedPreferences !== JSON.stringify(presentation) ||
-        current.hasActions !== snapshot.allowedActions.some((action) => action !== "steer") ||
+        current.hasActions !== hasRenderedCardActions(snapshot, options.webEntryBaseUrl) ||
         (ref.opaqueState?.hasSteerForm === true) !== snapshot.allowedActions.includes("steer") ||
         (snapshot.allowedActions.includes("steer") &&
           ref.opaqueState?.presentedSteerRevision !== snapshot.revision) ||
@@ -1523,6 +1785,17 @@ export function createLarkRunPresentationDriver(
       return mutate(ref, snapshot, "batch_update", mutationOptions?.checkpoint)
     },
     async finish(ref, snapshot, mutationOptions) {
+      if (ref.opaqueState?.pendingReplacement) {
+        const pending = ref.opaqueState.pendingReplacement as PendingCardReplacement
+        const replaced = await replaceCard(
+          ref,
+          pending.target ?? state(ref).target,
+          snapshot,
+          mutationOptions?.checkpoint
+        )
+        ref = replaced.ref
+        if (!replaced.resumedExistingCard) return ref
+      }
       ref = await ensureFollowUpControl(
         ref,
         state(ref).target,

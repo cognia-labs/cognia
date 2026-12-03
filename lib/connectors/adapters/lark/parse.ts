@@ -1150,10 +1150,44 @@ export function parseLarkInteractiveCallback(
     onInvalid?.("missing_operator")
     return null
   }
-  const triggerId =
-    action.value?.action === "steer"
-      ? (envelope.header.event_id ?? action.value?.actionId)
-      : (action.value?.actionId ?? envelope.header.event_id)
+  const rawActionId = action.value?.actionId
+  if (
+    action.value !== undefined &&
+    "actionId" in action.value &&
+    (typeof rawActionId !== "string" || !rawActionId)
+  ) {
+    onInvalid?.("missing_trigger_id")
+    return null
+  }
+  const bindingActionId =
+    typeof rawActionId === "string" && rawActionId.length > 0 ? rawActionId : undefined
+  // A10: Repeatable interactive controls (multi-select ask_user toggles,
+  // checkboxes, selects, inputs, steer, re-clickable grant/help/issue controls)
+  // reuse the same `actionId` across redraws. Use the per-click `event_id` as
+  // `triggerId` for transport dedup while keeping `bindingActionId` for binding
+  // lookup so toggling an option ON and then OFF is never dropped as a duplicate.
+  const isRepeatableInteraction =
+    action.value?.action === "steer" ||
+    action.value?.action === "toggle" ||
+    (bindingActionId?.endsWith(":toggle") ?? false) ||
+    action.value?.surfaceId?.startsWith("au_") === true ||
+    action.value?.surfaceId?.startsWith("media_grant:") === true ||
+    action.value?.surfaceId?.startsWith("help:") === true ||
+    (bindingActionId?.startsWith("media_grant:") ?? false) ||
+    action.tag === "checkbox" ||
+    action.tag === "checker" ||
+    typeof action.checked === "boolean" ||
+    action.tag === "select_static" ||
+    action.tag === "select_person" ||
+    action.tag === "multi_select_static" ||
+    action.tag === "multi_select_person" ||
+    action.tag === "input" ||
+    action.tag === "picker_date" ||
+    action.tag === "picker_time" ||
+    action.tag === "picker_datetime"
+  const triggerId = isRepeatableInteraction
+    ? (envelope.header.event_id ?? bindingActionId)
+    : (bindingActionId ?? envelope.header.event_id)
   if (typeof triggerId !== "string" || !triggerId) {
     onInvalid?.("missing_trigger_id")
     return null
@@ -1270,6 +1304,7 @@ export function parseLarkInteractiveCallback(
     adapterId,
     selfId: selfBotOpenId,
     triggerId,
+    ...(bindingActionId && bindingActionId !== triggerId ? { bindingActionId } : {}),
     surfaceId: action.value?.surfaceId ?? "",
     componentId: action.value?.componentId,
     actionType,
