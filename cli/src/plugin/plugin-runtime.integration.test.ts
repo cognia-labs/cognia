@@ -173,4 +173,28 @@ describe("plugin runtime (real bootstrap)", () => {
       __resetAuthRegistryForTesting()
     }
   }, 30000)
+
+  it("restarting only the headless plugin runtime boots a new manager and restores its tools (N18)", async () => {
+    const { getPluginManager } = await import("@/lib/plugin/core/manager")
+    const { buildPluginToolsManifest } = await import("@/lib/plugin/bridge/sidecar-tools-bridge")
+    const { createNodePluginRuntimeAdapter } = await import("../serve/plugin-runtime-adapter")
+    // No native packages on disk: the restart path under test is the shared
+    // bootstrap the adapter starts and stops, not native reconciliation.
+    const adapter = createNodePluginRuntimeAdapter({ discover: async () => [] })
+
+    await adapter.start()
+    const first = getPluginManager()
+    expect(first.isInitialized()).toBe(true)
+    expect(buildPluginToolsManifest({}).map((m) => m.name)).toContain("web_research")
+
+    if (!adapter.stop) throw new Error("the Node plugin runtime adapter must be stoppable")
+    await adapter.stop()
+    expect(() => getPluginManager()).toThrow(/not initialized/)
+
+    await adapter.start()
+    const second = getPluginManager()
+    expect(second).not.toBe(first)
+    expect(second.isInitialized()).toBe(true)
+    expect(buildPluginToolsManifest({}).map((m) => m.name)).toContain("web_research")
+  }, 60000)
 })

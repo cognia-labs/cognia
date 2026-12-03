@@ -1,3 +1,9 @@
+import {
+  __resetPluginManagerForTesting,
+  getPluginManager,
+  initializePluginManager,
+  PluginManager,
+} from "@/lib/plugin/core/manager"
 import { teardownPluginAccountRuntime } from "./account-isolation"
 import {
   clearPermissionRequests,
@@ -44,6 +50,7 @@ it("blocks first, unloads all runtimes, and clears every permission cache", asyn
   await teardownPluginAccountRuntime("acct_a", {
     block: () => calls.push("block"),
     rejectPendingConsent: () => calls.push("reject"),
+    settleBoot: async () => void calls.push("settle"),
     runtimePluginIds: () => ["one", "two"],
     unload: async (pluginId) => {
       calls.push(`unload:${pluginId}`)
@@ -58,6 +65,7 @@ it("blocks first, unloads all runtimes, and clears every permission cache", asyn
   expect(calls).toEqual([
     "block",
     "reject",
+    "settle",
     "unload:one",
     "unload:two",
     "consent",
@@ -105,4 +113,54 @@ it("clears account authority even when the manager cannot yet be disposed", asyn
     })
   ).rejects.toThrow("manager is still initializing")
   expect(clearAccount).toHaveBeenCalledTimes(1)
+})
+
+it("N10: a lock during plugin boot settles the boot, then disposes so the same account boots again", async () => {
+  __resetPluginManagerForTesting()
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const initialize = jest.spyOn(PluginManager.prototype, "initialize").mockReturnValue(gate)
+  const cancelBoot = jest.spyOn(PluginManager.prototype, "cancelBoot")
+  const unloaded: string[] = []
+  try {
+    const boot = initializePluginManager({ pluginDirectory: "/plugins" })
+    const owner = getPluginManager()
+    let teardownSettled = false
+    const teardown = teardownPluginAccountRuntime("acct_a", {
+      block: jest.fn(),
+      rejectPendingConsent: jest.fn(),
+      // What the boot started before it settled, read only after it settled.
+      runtimePluginIds: () => ["started-during-boot"],
+      unload: async (pluginId) => void unloaded.push(pluginId),
+      clearConsent: jest.fn(),
+      clearPermissionGuard: jest.fn(),
+      clearApiPermissions: jest.fn(),
+      clearAccount: jest.fn(),
+    }).finally(() => {
+      teardownSettled = true
+    })
+    await new Promise((resolve) => setImmediate(resolve))
+    // The boot is told to start nothing further, and the lock waits for it.
+    expect(cancelBoot).toHaveBeenCalledTimes(1)
+    expect(teardownSettled).toBe(false)
+    expect(unloaded).toEqual([])
+
+    release()
+    await expect(teardown).resolves.toBeUndefined()
+    await expect(boot).resolves.toBe(owner)
+    expect(unloaded).toEqual(["started-during-boot"])
+    expect(() => getPluginManager()).toThrow(/not initialized/)
+
+    // Unlocking the same account boots a fresh manager instead of being
+    // refused for a teardown nobody would ever finish.
+    initialize.mockResolvedValue(undefined)
+    await expect(initializePluginManager({ pluginDirectory: "/plugins" })).resolves.not.toBe(owner)
+  } finally {
+    release()
+    initialize.mockRestore()
+    cancelBoot.mockRestore()
+    __resetPluginManagerForTesting()
+  }
 })

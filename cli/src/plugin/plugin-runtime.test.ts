@@ -12,6 +12,7 @@ import {
   ensurePluginRuntime,
   installPluginRuntimeShims,
   pluginDiscoveryRoots,
+  stopPluginRuntime,
 } from "./plugin-runtime"
 
 function makeStore(statuses: Record<string, string>) {
@@ -308,6 +309,69 @@ describe("ensurePluginRuntime", () => {
     await ensurePluginRuntime(deps)
     await ensurePluginRuntime(deps)
     expect(runs).toBe(1)
+  })
+
+  it("bootstraps a new manager after stopPluginRuntime disposed the previous one (N18)", async () => {
+    let boots = 0
+    const disposed: number[] = []
+    const deps = {
+      installShims: () => {},
+      installIndexedDb: async () => {},
+      configureGuard: () => {},
+      initManager: async () => void boots++,
+      applyDisabled: () => {},
+      registerDisk: () => {},
+      manifestCount: () => 1,
+    }
+    await ensurePluginRuntime(deps)
+    await stopPluginRuntime(() => void disposed.push(boots))
+    // A restart must not reuse the first bootstrap's success: its manager is gone.
+    await expect(ensurePluginRuntime(deps)).resolves.toEqual({ ok: true, toolCount: 1 })
+    expect(boots).toBe(2)
+    expect(disposed).toEqual([1])
+  })
+
+  it("keeps the cached bootstrap when disposal refuses, because the manager still lives", async () => {
+    let boots = 0
+    const deps = {
+      installShims: () => {},
+      installIndexedDb: async () => {},
+      configureGuard: () => {},
+      initManager: async () => void boots++,
+      applyDisabled: () => {},
+      registerDisk: () => {},
+      manifestCount: () => 1,
+    }
+    await ensurePluginRuntime(deps)
+    await expect(
+      stopPluginRuntime(() => {
+        throw new Error("plugins still own runtime resources: demo")
+      })
+    ).rejects.toThrow("still own runtime resources")
+    await ensurePluginRuntime(deps)
+    expect(boots).toBe(1)
+  })
+
+  it("lets an in-flight bootstrap settle before disposing its manager", async () => {
+    const order: string[] = []
+    let finishBoot!: () => void
+    const booted = new Promise<void>((resolve) => (finishBoot = resolve))
+    const first = ensurePluginRuntime({
+      installShims: () => {},
+      installIndexedDb: async () => {},
+      configureGuard: () => {},
+      initManager: async () => {
+        await booted
+        order.push("booted")
+      },
+      applyDisabled: () => {},
+      registerDisk: () => {},
+      manifestCount: () => 1,
+    })
+    const stopped = stopPluginRuntime(() => void order.push("disposed"))
+    finishBoot()
+    await Promise.all([first, stopped])
+    expect(order).toEqual(["booted", "disposed"])
   })
 
   it("degrades gracefully — a bootstrap failure resolves to ok:false, never throws", async () => {

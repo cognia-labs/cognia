@@ -902,9 +902,24 @@ export function createPluginManager(config: PluginManagerConfig): PluginManager 
 export async function initializePluginManager(config: PluginManagerConfig): Promise<PluginManager> {
   const runtime = getPluginManagerRuntime()
   if (runtime.teardownRequested) {
-    throw new PluginManagerTeardownError(
-      "finish unloading the previous account runtime before boot"
-    )
+    // An earlier teardown could not dispose the manager. Nothing else retries
+    // it, and a same-account unlock never tears down again, so try it here: a
+    // manager whose plugins have since let go of their resources is disposed
+    // now, and one that still holds them keeps this boot refused.
+    if (!runtime.initialization) {
+      try {
+        runtime.instance?.dispose()
+        runtime.instance = null
+        runtime.teardownRequested = false
+      } catch {
+        // Fall through to the refusal below.
+      }
+    }
+    if (runtime.teardownRequested) {
+      throw new PluginManagerTeardownError(
+        "finish unloading the previous account runtime before boot"
+      )
+    }
   }
   if (runtime.initialization) {
     return runtime.initialization
@@ -943,6 +958,26 @@ export function __resetPluginManagerForTesting(): void {
   runtime.instance = null
   runtime.initialization = null
   runtime.teardownRequested = false
+}
+
+/**
+ * Let a boot that is still running settle before its account is torn down.
+ * The boot stops starting the plugins it has not reached yet; the ones already
+ * starting finish or hit their activation timeout. The caller can then unload
+ * exactly what the boot left running and dispose the manager, instead of
+ * finding initialization still in flight and leaving the teardown pending
+ * with nobody to finish it. A failed boot settles too, and its manager stays
+ * for that cleanup.
+ */
+export async function settlePluginManagerBoot(): Promise<void> {
+  const runtime = getPluginManagerRuntime()
+  const boot = runtime.initialization
+  if (!boot) return
+  runtime.instance?.cancelBoot()
+  await boot.then(
+    () => undefined,
+    () => undefined
+  )
 }
 
 /**
@@ -1088,6 +1123,8 @@ export class PluginManager {
   private vscodeActivationTriggersStop?: () => void
   private vscodeWebviewRestorationStop?: () => void
   private disposed = false
+  /** Set when the account is torn down mid-boot: start no further plugins. */
+  private bootCancelled = false
   private compatibilityMode: "warn" | "block"
   private pluginPointGovernanceMode: PluginPointGovernanceMode
   private compatibilityRuntime: CompatibilityRuntime
@@ -1932,9 +1969,42 @@ export class PluginManager {
     options: { reconcile?: boolean; emitChange?: boolean } = {}
   ): Promise<void> {
     return this.lifecycleCoordinator.withIntentTransition(this.managerId, pluginId, async () => {
+      const previousIntent = (await this.lifecycleState.read(pluginId)).intent
+      const statusBefore = usePluginStore.getState().plugins[pluginId]?.status
+      // The Dexie row is a projection; an unreadable one is simply not restored.
+      const enabledRowBefore =
+        intent === "disabled"
+          ? (
+              await Promise.resolve()
+                .then(() => getPlugin(pluginId))
+                .catch(() => undefined)
+            )?.enabled
+          : undefined
       await this.updatePluginLifecycleState(pluginId, { intent })
       this.lifecycleCoordinator.invalidateIntentPause(pluginId)
-      await this.reconcilePluginIntent(pluginId, intent, reason, options)
+      try {
+        await this.reconcilePluginIntent(pluginId, intent, reason, options)
+      } catch (error) {
+        // A disable refused before teardown (a dependent still needs the
+        // plugin, or a service consumer could not stop) leaves the runtime
+        // exactly as it was. The durable intent and the Dexie flag go back
+        // too, so the next boot restores what is running now instead of
+        // skipping a plugin that was never stopped. A teardown that began and
+        // failed has moved the runtime (status `error`), and the disable
+        // decision stands.
+        if (
+          intent === "disabled" &&
+          previousIntent !== "disabled" &&
+          statusBefore !== undefined &&
+          usePluginStore.getState().plugins[pluginId]?.status === statusBefore
+        ) {
+          await this.updatePluginLifecycleState(pluginId, { intent: previousIntent })
+          if (enabledRowBefore !== undefined) {
+            await setPluginEnabled(pluginId, enabledRowBefore).catch(() => undefined)
+          }
+        }
+        throw error
+      }
     })
   }
 
@@ -2464,8 +2534,8 @@ export class PluginManager {
       // Restore plugin runtime state from persisted config and activation rules.
       await this.restorePluginStates()
 
-      // Trigger startup lazy activation.
-      await this.handleActivationEvent("startup")
+      // Trigger startup lazy activation, unless the account is being torn down.
+      if (!this.bootCancelled) await this.handleActivationEvent("startup")
 
       // ADR-0260: the boot's ready point for its one-shot skips.
       await this.finishStartupBoot()
@@ -2971,6 +3041,7 @@ export class PluginManager {
     // ADR-0260 D6: a plugin with a recent suspicion enables after the rest of
     // its layer, one at a time, so a repeat failure names only it.
     const restore = async (id: string) => {
+      if (this.bootCancelled) return
       try {
         await this.enablePlugin(id)
       } catch (error) {
@@ -3223,8 +3294,7 @@ export class PluginManager {
     source: PluginSource,
     path: string
   ): Promise<void> {
-    const draft = await this.buildDiscoveredPluginDraft(manifest, source, path)
-    if (!draft) return
+    const draft = this.buildDiscoveredPluginDraft(manifest, source, path)
     try {
       await upsertPlugin(draft)
     } catch (error) {
@@ -3248,11 +3318,9 @@ export class PluginManager {
     entries: ReadonlyArray<{ manifest: PluginManifest; source: PluginSource; path: string }>
   ): Promise<void> {
     if (entries.length === 0) return
-    const drafts: PluginDraft[] = []
-    for (const entry of entries) {
-      const draft = await this.buildDiscoveredPluginDraft(entry.manifest, entry.source, entry.path)
-      if (draft) drafts.push(draft)
-    }
+    const drafts: PluginDraft[] = entries.map((entry) =>
+      this.buildDiscoveredPluginDraft(entry.manifest, entry.source, entry.path)
+    )
     try {
       await upsertPlugins(drafts)
     } catch (error) {
@@ -3262,11 +3330,11 @@ export class PluginManager {
     }
   }
 
-  private async buildDiscoveredPluginDraft(
+  private buildDiscoveredPluginDraft(
     manifest: PluginManifest,
     source: PluginSource,
     path: string
-  ): Promise<PluginDraft | null> {
+  ): PluginDraft {
     // Some manifests carry LIVE runtime objects with function members — e.g.
     // agent-team-examples' `sharedMemoryAdapters[].write/read/…`. IndexedDB's
     // structured-clone algorithm rejects functions with DataCloneError, so the
@@ -3274,38 +3342,20 @@ export class PluginManager {
     // UI. Strip to a clone-safe projection first. The live manifest (functions
     // intact) is rebuilt fresh from the module on every discovery and is what
     // enable-time registration reads; the persisted row is metadata-only.
+    // Discovery never writes `status` or `enabled`: the row keeps what the
+    // lifecycle last recorded, so a rescan cannot report a running plugin off.
     const serializableManifest = toClonableManifest(manifest)
-    try {
-      const normalizeGithubDelivery =
-        source === "builtin" && serializableManifest.id === "github-delivery"
-      const existing = normalizeGithubDelivery
-        ? await getPlugin(serializableManifest.id)
-        : undefined
-      return {
-        id: serializableManifest.id,
-        name: serializableManifest.name,
-        version: serializableManifest.version,
-        type: (serializableManifest.type as string) || "frontend",
-        source,
-        path,
-        manifest: serializableManifest as unknown as Record<string, unknown>,
-        capabilities: Array.isArray(serializableManifest.capabilities)
-          ? [...serializableManifest.capabilities]
-          : [],
-        ...(normalizeGithubDelivery
-          ? {
-              status: (existing?.status === "disabled"
-                ? "disabled"
-                : "installed") as PluginRow["status"],
-              enabled: false,
-            }
-          : {}),
-      }
-    } catch (error) {
-      loggers.manager.warn(`[plugin:${manifest.id}] failed to project discovery row`, {
-        error: error instanceof Error ? error.message : String(error),
-      })
-      return null
+    return {
+      id: serializableManifest.id,
+      name: serializableManifest.name,
+      version: serializableManifest.version,
+      type: (serializableManifest.type as string) || "frontend",
+      source,
+      path,
+      manifest: serializableManifest as unknown as Record<string, unknown>,
+      capabilities: Array.isArray(serializableManifest.capabilities)
+        ? [...serializableManifest.capabilities]
+        : [],
     }
   }
 
@@ -3326,7 +3376,6 @@ export class PluginManager {
         descriptor: ReturnType<PluginManager["buildDiscoveryProjection"]>["descriptor"]
       }
       autoInstall: boolean
-      forceStatus?: Plugin["status"]
     }> = []
     const canBatch = typeof store.discoverPluginsBatch === "function"
 
@@ -3364,14 +3413,6 @@ export class PluginManager {
         "builtin"
       )
 
-      const forceStatus =
-        existing &&
-        manifest.id === "github-delivery" &&
-        existing.status !== "disabled" &&
-        existing.status !== "installed"
-          ? ("installed" as const)
-          : undefined
-
       if (canBatch) {
         batchItems.push({
           manifest,
@@ -3383,7 +3424,6 @@ export class PluginManager {
             descriptor: projection.descriptor,
           },
           autoInstall: !existing,
-          forceStatus,
         })
       } else {
         store.discoverPlugin(manifest, "builtin", entry.path, {
@@ -3394,8 +3434,6 @@ export class PluginManager {
 
         if (!existing) {
           await store.installPlugin(manifest.id)
-        } else if (forceStatus) {
-          store.setPluginStatus(manifest.id, forceStatus)
         }
       }
 
@@ -8556,6 +8594,14 @@ export class PluginManager {
 
   isInitialized(): boolean {
     return this.initialized
+  }
+
+  /**
+   * Stop a running boot from starting any plugin it has not reached yet. Used
+   * by {@link settlePluginManagerBoot} when the account is torn down mid-boot.
+   */
+  cancelBoot(): void {
+    this.bootCancelled = true
   }
 
   getPluginPointGovernanceMode(): PluginPointGovernanceMode {

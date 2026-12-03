@@ -284,7 +284,13 @@ jest.mock("@/lib/plugin/security/wasm-grant", () => ({
 import { usePluginStore } from "@/stores/plugin-runtime"
 import { contextPanelRegistry } from "@/lib/context-workbench/panel-registry"
 import { DEFAULT_POLICY, readPolicy, writePolicy } from "@/lib/plugin/core/plugins-policy-storage"
-import { getPlugin, updatePlugin, upsertPlugin, upsertPlugins } from "@/lib/db/plugins"
+import {
+  getPlugin,
+  setPluginEnabled,
+  updatePlugin,
+  upsertPlugin,
+  upsertPlugins,
+} from "@/lib/db/plugins"
 import { getPluginLifecycleHooks } from "@/lib/plugin/messaging/hooks-system"
 import { getPluginConsentBroker } from "@/lib/plugin/security/consent-broker"
 import {
@@ -1130,32 +1136,27 @@ describe("PluginManager", () => {
       ;(upsertPlugins as jest.Mock).mockResolvedValue([])
     })
 
-    it.each([
-      ["disabled", "disabled"],
-      ["installed", "installed"],
-      ["enabled", "installed"],
-    ] as const)(
-      "normalizes a legacy GitHub Delivery %s Zustand record to %s without enabling it",
-      async (legacyStatus, expectedStatus) => {
-        const legacy: Plugin = {
+    it.each(["enabled", "installed", "disabled"] as const)(
+      "keeps a %s GitHub Delivery record as it is across a rescan (N09)",
+      async (status) => {
+        const current: Plugin = {
           manifest: createManifest("github-delivery"),
-          status: legacyStatus,
+          status,
           source: "builtin",
           path: "builtin://github-delivery",
           config: {},
         }
         const store = {
-          plugins: { "github-delivery": legacy } as Record<string, Plugin>,
+          plugins: { "github-delivery": current } as Record<string, Plugin>,
           discoverPlugin: jest.fn(),
           installPlugin: jest.fn(async () => undefined),
-          setPluginStatus: jest.fn((pluginId: string, status: Plugin["status"]) => {
-            store.plugins[pluginId] = { ...store.plugins[pluginId]!, status }
-          }),
+          setPluginStatus: jest.fn(),
         }
         mockGetState.mockReturnValue(store)
-        ;(getPlugin as jest.Mock).mockResolvedValue(undefined)
-        ;(upsertPlugin as jest.Mock).mockResolvedValue(undefined)
+        ;(upsertPlugins as jest.Mock).mockClear()
+        ;(upsertPlugins as jest.Mock).mockResolvedValue([])
 
+        // A package event for an unrelated plugin rescans every built-in.
         await new PluginManager({
           pluginDirectory: "/plugins",
           runtimeProfile: "browser",
@@ -1163,42 +1164,18 @@ describe("PluginManager", () => {
         }).scanPlugins()
 
         expect(store.installPlugin).not.toHaveBeenCalledWith("github-delivery")
-        if (legacyStatus === "enabled") {
-          expect(store.setPluginStatus).toHaveBeenCalledWith("github-delivery", "installed")
-        } else {
-          expect(store.setPluginStatus).not.toHaveBeenCalledWith(
-            "github-delivery",
-            expect.anything()
-          )
-        }
-        expect(store.plugins["github-delivery"]?.status).toBe(expectedStatus)
+        expect(store.setPluginStatus).not.toHaveBeenCalledWith("github-delivery", expect.anything())
+        expect(store.plugins["github-delivery"]?.status).toBe(status)
+        // The discovery row leaves `status` and `enabled` to the lifecycle.
+        const drafts = (upsertPlugins as jest.Mock).mock.calls[0]![0] as Array<
+          Record<string, unknown>
+        >
+        const draft = drafts.find((row) => row.id === "github-delivery")
+        expect(draft).toBeDefined()
+        expect(draft).not.toHaveProperty("status")
+        expect(draft).not.toHaveProperty("enabled")
       }
     )
-
-    it("clears a stale enabled GitHub Delivery Dexie row during builtin discovery", async () => {
-      const store = {
-        plugins: {} as Record<string, Plugin>,
-        discoverPlugin: jest.fn(),
-        installPlugin: jest.fn(async () => undefined),
-      }
-      mockGetState.mockReturnValue(store)
-      ;(getPlugin as jest.Mock).mockResolvedValue({ status: "enabled", enabled: true })
-      ;(upsertPlugins as jest.Mock).mockClear()
-      ;(upsertPlugins as jest.Mock).mockResolvedValue([])
-
-      await new PluginManager({
-        pluginDirectory: "/plugins",
-        runtimeProfile: "browser",
-        builtinAssetFetcher,
-      }).scanPlugins()
-
-      const drafts = (upsertPlugins as jest.Mock).mock.calls[0]![0] as Array<
-        Record<string, unknown>
-      >
-      expect(drafts).toContainEqual(
-        expect.objectContaining({ id: "github-delivery", status: "installed", enabled: false })
-      )
-    })
   })
 
   describe("installPlugin", () => {
@@ -5267,6 +5244,40 @@ describe("PluginManager", () => {
       expect(enableSpy.mock.calls).toEqual([["github-delivery"], ["github-devin-bot"]])
     })
 
+    it("starts no further plugin once the boot is cancelled by an account teardown (N10)", async () => {
+      const plugin = (id: string, dependencies?: Record<string, string>): Plugin => ({
+        manifest: {
+          ...createManifest(id),
+          activationEvents: dependencies ? ["startup"] : [],
+          runtimeCompatibility: { headless: { availability: "supported" } },
+          ...(dependencies ? { dependencies } : {}),
+        },
+        status: "installed",
+        source: "builtin",
+        path: `builtin://${id}`,
+        config: {},
+      })
+      const lifecycleStateAdapter = new InMemoryPluginLifecycleStateAdapter()
+      await lifecycleStateAdapter.write("github-delivery", 0, { intent: "enabled" })
+      mockGetState.mockReturnValue({
+        plugins: {
+          "github-delivery": plugin("github-delivery"),
+          "github-devin-bot": plugin("github-devin-bot", { "github-delivery": "*" }),
+        },
+      })
+      const manager = new PluginManager({
+        pluginDirectory: "",
+        runtimeProfile: "headless",
+        lifecycleStateAdapter,
+      })
+      // The account locks while the first layer is starting.
+      const enableSpy = jest.spyOn(manager, "enablePlugin").mockImplementation(async () => {
+        manager.cancelBoot()
+      })
+      await (manager as unknown as { restorePluginStates(): Promise<void> }).restorePluginStates()
+      expect(enableSpy.mock.calls).toEqual([["github-delivery"]])
+    })
+
     it("starts an enabled VS Code extension at launch only when its planned events say so", async () => {
       const extension = (id: string, events: PluginManifest["activationEvents"], planned = true) =>
         ({
@@ -8646,6 +8657,36 @@ describe("PluginManager", () => {
       }
     })
 
+    it("finishes a pending teardown at the next boot once the plugins let go (N10)", async () => {
+      __resetPluginManagerForTesting()
+      const plugin = createTypedPlugin("cognia-screenshot", "frontend")
+      plugin.source = "builtin"
+      mockGetState.mockReturnValue({
+        ...createLoadStore(plugin),
+        unloadPlugin: jest.fn(async () => undefined),
+      })
+      const initialize = jest
+        .spyOn(PluginManager.prototype, "initialize")
+        .mockResolvedValue(undefined)
+      try {
+        const manager = await initializePluginManager({ pluginDirectory: "/plugins" })
+        stubLoader(manager)
+        await manager.loadPlugin(plugin.manifest.id)
+        expect(() => disposePluginManager()).toThrow(/cognia-screenshot/)
+
+        // The plugin unloads later; nobody calls dispose again. A same-account
+        // unlock never runs the switch-account teardown, so the boot itself
+        // has to finish it rather than refusing forever.
+        await manager.unloadPlugin(plugin.manifest.id)
+        const next = await initializePluginManager({ pluginDirectory: "/plugins" })
+        expect(next).not.toBe(manager)
+        await expect(manager.loadPlugin(plugin.manifest.id)).rejects.toThrow(/disposed/)
+      } finally {
+        initialize.mockRestore()
+        __resetPluginManagerForTesting()
+      }
+    })
+
     it("disablePlugin unloads the Python module only for python/hybrid plugins", async () => {
       const pythonPlugin = createTypedPlugin("py-plugin", "hybrid", "enabled")
       const store = {
@@ -10603,6 +10644,68 @@ describe("PluginManager", () => {
       expect(error).toBeInstanceOf(PluginDependencyInUseError)
       expect(error.blockedBy).toEqual(["consumer"])
       expect(store.plugins.provider.status).toBe("enabled")
+    })
+
+    it("puts the intent and Dexie flag back when a disable is refused for an active dependent (N08)", async () => {
+      const store = {
+        plugins: {
+          provider: mkPlugin("provider", {}, "enabled"),
+          consumer: mkPlugin("consumer", { dependencies: { provider: "*" } }, "enabled"),
+        },
+      }
+      mockGetState.mockReturnValue(store)
+      const lifecycleStateAdapter = new InMemoryPluginLifecycleStateAdapter()
+      await lifecycleStateAdapter.write("provider", 0, { intent: "enabled", actual: "active" })
+      await lifecycleStateAdapter.write("consumer", 0, { intent: "enabled", actual: "active" })
+      const mockGetPluginRow = getPlugin as jest.MockedFunction<typeof getPlugin>
+      const mockSetEnabled = setPluginEnabled as jest.MockedFunction<typeof setPluginEnabled>
+      mockGetPluginRow.mockResolvedValueOnce({ id: "provider", enabled: true } as never)
+      mockSetEnabled.mockClear()
+      const manager = new PluginManager({ pluginDirectory: "/plugins", lifecycleStateAdapter })
+
+      await expect(manager.setPluginIntent("provider", "disabled")).rejects.toBeInstanceOf(
+        PluginDependencyInUseError
+      )
+
+      // Nothing stopped, so nothing durable says it did: the next boot (a new
+      // manager over the same state) restores the provider instead of skipping it.
+      expect(store.plugins.provider.status).toBe("enabled")
+      expect(mockSetEnabled.mock.calls).toEqual([
+        ["provider", false],
+        ["provider", true],
+      ])
+      const restarted = new PluginManager({ pluginDirectory: "/plugins", lifecycleStateAdapter })
+      await expect(restarted.getPluginLifecycleState("provider")).resolves.toMatchObject({
+        intent: "enabled",
+      })
+    })
+
+    it("keeps the disable intent when teardown began and failed (N08)", async () => {
+      const store = {
+        plugins: { provider: mkPlugin("provider", {}, "enabled") },
+        setPluginStatus: jest.fn((id: string, status: Plugin["status"]) => {
+          ;(store.plugins as Record<string, Plugin>)[id].status = status
+        }),
+        setPluginError: jest.fn(),
+      }
+      mockGetState.mockReturnValue(store)
+      const lifecycleStateAdapter = new InMemoryPluginLifecycleStateAdapter()
+      await lifecycleStateAdapter.write("provider", 0, { intent: "enabled", actual: "active" })
+      const manager = new PluginManager({ pluginDirectory: "/plugins", lifecycleStateAdapter })
+      jest
+        .spyOn(
+          manager as unknown as { deactivatePluginRuntime: () => Promise<void> },
+          "deactivatePluginRuntime"
+        )
+        .mockRejectedValue(new Error("runtime refused to stop"))
+
+      await expect(manager.setPluginIntent("provider", "disabled")).rejects.toThrow(
+        "runtime refused to stop"
+      )
+      expect(store.plugins.provider.status).toBe("error")
+      await expect(manager.getPluginLifecycleState("provider")).resolves.toMatchObject({
+        intent: "disabled",
+      })
     })
 
     it("blocks provider uninstall while any required dependent remains installed", async () => {

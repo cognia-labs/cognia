@@ -16,6 +16,7 @@ import { defaultDiscoverDiskPlugins, type DiskPluginEntry } from "../plugin/host
 import {
   ensurePluginRuntime,
   pluginDiscoveryRoots,
+  stopPluginRuntime,
   type PluginRuntimeResult,
 } from "../plugin/plugin-runtime"
 
@@ -69,9 +70,12 @@ async function defaultStore(): Promise<PluginStoreLifecycle> {
   return usePluginStore.getState() as PluginStoreLifecycle
 }
 
+/**
+ * Dispose the manager through the bootstrap's owner, which also forgets its
+ * cached success: a restart of only this runtime must build a new manager.
+ */
 async function defaultDispose(): Promise<void> {
-  const { disposePluginManager } = await import("@/lib/plugin/core/manager")
-  disposePluginManager()
+  await stopPluginRuntime()
 }
 
 /**

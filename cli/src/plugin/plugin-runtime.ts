@@ -450,6 +450,34 @@ export function ensurePluginRuntime(deps: PluginRuntimeDeps = {}): Promise<Plugi
   return cached
 }
 
+async function disposeDefaultManager(): Promise<void> {
+  const { disposePluginManager } = await import("@/lib/plugin/core/manager")
+  disposePluginManager()
+}
+
+/**
+ * Tear the bootstrapped runtime down: dispose the PluginManager, then forget
+ * the cached bootstrap so the next {@link ensurePluginRuntime} builds a new
+ * manager and restores its plugins. Without the second half a restart reused
+ * the first bootstrap's success while no manager existed any more.
+ *
+ * The caller unloads its plugins first: the manager refuses to dispose while
+ * any of them still owns runtime resources. When disposal throws, the manager
+ * is still alive, so the cache keeps describing it.
+ */
+export async function stopPluginRuntime(
+  dispose: () => void | Promise<void> = disposeDefaultManager
+): Promise<void> {
+  const pending = cached
+  // A bootstrap still running is building the manager being stopped; let it
+  // settle so disposal sees that manager instead of refusing mid-boot.
+  if (pending) await pending
+  await dispose()
+  if (cached === pending) cached = null
+  stopObservingUninstalls?.()
+  stopObservingUninstalls = null
+}
+
 /** Test-only: forget the cached bootstrap so the next call re-runs. */
 export function __resetPluginRuntimeForTesting(): void {
   cached = null

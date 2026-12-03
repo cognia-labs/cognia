@@ -116,7 +116,6 @@ export interface DiscoverPluginBatchItem {
   path: string
   options?: PluginDiscoveryOptions
   autoInstall?: boolean
-  forceStatus?: PluginStatus
 }
 
 function slimBuiltinManifestForPersist(manifest: PluginManifest): PluginManifest {
@@ -414,7 +413,7 @@ export const usePluginStore = create<PluginState>()(
         let changed = false
 
         for (const item of items) {
-          const { manifest, source, path, options, autoInstall, forceStatus } = item
+          const { manifest, source, path, options, autoInstall } = item
           const existing = nextPlugins[manifest.id]
           if (
             source === "builtin" &&
@@ -442,7 +441,7 @@ export const usePluginStore = create<PluginState>()(
           const shouldInstall = Boolean(autoInstall && !existing)
           const status: PluginStatus = shouldInstall
             ? "installed"
-            : (forceStatus ?? existing?.status ?? "discovered")
+            : (existing?.status ?? "discovered")
           nextPlugins[manifest.id] = {
             ...existing,
             manifest,
