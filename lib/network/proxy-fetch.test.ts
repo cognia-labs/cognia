@@ -27,6 +27,8 @@ test("loads no transport: every web request, the public status page's included, 
     })
     jest.requireActual("./proxy-fetch")
   })
+  // doMock outlives isolateModules; later tests need the real module.
+  jest.dontMock("@/lib/tauri/transport-instance")
   expect(transportsLoaded).toBe(false)
 })
 

@@ -56,6 +56,22 @@ function register(component: ComponentType<LinkMatcherProps> = PluginLink, prior
 afterEach(() => act(() => clearAllLinkMatchers()))
 
 describe("ChatLink", () => {
+  it("does not load the plugin surface until a plugin claims a link", () => {
+    // The surface pulls the plugin runtime store and its manifest validators;
+    // the public share viewer renders Markdown without any plugin.
+    let surfaceLoaded = false
+    jest.isolateModules(() => {
+      jest.doMock("@/components/plugins/plugin-surface", () => {
+        surfaceLoaded = true
+        return { PluginSurface: () => null }
+      })
+      jest.requireActual("./chat-link")
+    })
+    // doMock outlives isolateModules; later tests need the real module.
+    jest.dontMock("@/components/plugins/plugin-surface")
+    expect(surfaceLoaded).toBe(false)
+  })
+
   it.each(["javascript:alert(1)", "cognia://plugin/test", "data:text/html,test"])(
     "does not offer a stripped %s URL to plugins",
     (url) => {
@@ -69,7 +85,7 @@ describe("ChatLink", () => {
     }
   )
 
-  it("recovers a crashed matcher after a batched hot re-registration", () => {
+  it("recovers a crashed matcher after a batched hot re-registration", async () => {
     const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {})
     const unregister = register(() => {
       throw new Error("plugin failed")
@@ -80,11 +96,11 @@ describe("ChatLink", () => {
       unregister()
       register()
     })
-    expect(screen.getByRole("link")).toHaveAttribute("data-plugin-link")
+    await waitFor(() => expect(screen.getByRole("link")).toHaveAttribute("data-plugin-link"))
     errorSpy.mockRestore()
   })
 
-  it("updates existing links when plugins register, unregister, and disable", () => {
+  it("updates existing links when plugins register, unregister, and disable", async () => {
     render(
       <p>
         <ChatLink href="https://example.com/pr/1" messageId="message-1" isStreaming>
@@ -97,7 +113,9 @@ describe("ChatLink", () => {
     act(() => {
       unregister = register()
     })
-    expect(screen.getByRole("link")).toHaveAttribute("data-message-id", "message-1")
+    await waitFor(() =>
+      expect(screen.getByRole("link")).toHaveAttribute("data-message-id", "message-1")
+    )
     expect(screen.getByRole("link")).toHaveAttribute("data-streaming", "true")
     expect(screen.getByRole("link").parentElement?.tagName).toBe("SPAN")
     expect(screen.getByRole("link").closest("p")?.querySelector("div")).toBeNull()
@@ -148,7 +166,7 @@ describe("ChatLink", () => {
     expect(screen.getByText("Stripped")).not.toHaveAttribute("data-plugin-link")
   })
 
-  it("renders the highest-priority match", () => {
+  it("renders the highest-priority match", async () => {
     register()
     registerLinkMatcher("priority-test", {
       id: "winner",
@@ -157,7 +175,7 @@ describe("ChatLink", () => {
       component: ({ children }) => <strong>{children}</strong>,
     })
     render(<ChatLink href="https://example.com/pr/1">Review</ChatLink>)
-    expect(screen.getByText("Review").tagName).toBe("STRONG")
+    await waitFor(() => expect(screen.getByText("Review").tagName).toBe("STRONG"))
   })
 
   it("keeps the original accessible link while a lazy component loads", async () => {
@@ -177,7 +195,7 @@ describe("ChatLink", () => {
     )
     expect(screen.getByRole("link")).toHaveAttribute("target", "_blank")
     await act(async () => resolve({ default: PluginLink }))
-    expect(screen.getByRole("link")).toHaveAttribute("data-plugin-link")
+    await waitFor(() => expect(screen.getByRole("link")).toHaveAttribute("data-plugin-link"))
   })
 
   it("restores the inline original link when a component or lazy import fails", async () => {
@@ -302,7 +320,7 @@ it("keeps spoofed document hosts on the ordinary embedded browser route", () => 
   expect(openDockDocument).not.toHaveBeenCalled()
   window.removeEventListener("cognia:browser:open-url", take)
 })
-it("lets plugin link matchers win before document routing", () => {
+it("lets plugin link matchers win before document routing", async () => {
   jest.mocked(openDockDocument).mockClear()
   registerLinkMatcher("cloud", {
     id: "cloud",
@@ -315,7 +333,9 @@ it("lets plugin link matchers win before document routing", () => {
       <ChatLink href={cloudUrl}>Plan</ChatLink>
     </ChatDocumentSessionContext.Provider>
   )
-  expect(screen.getByRole("link", { name: "Plan" })).toHaveAttribute("data-plugin-link")
+  await waitFor(() =>
+    expect(screen.getByRole("link", { name: "Plan" })).toHaveAttribute("data-plugin-link")
+  )
   fireEvent.click(screen.getByRole("link", { name: "Plan" }))
   expect(openDockDocument).not.toHaveBeenCalled()
 })

@@ -2,7 +2,7 @@
 
 import { isDocumentPrimaryClick, openCloudDocumentLink } from "@/lib/artifacts/open-chat-document"
 import Link from "next/link"
-import { Suspense, useContext, useSyncExternalStore, type AnchorHTMLAttributes } from "react"
+import { lazy, Suspense, useContext, useSyncExternalStore, type AnchorHTMLAttributes } from "react"
 import { LinkHoverPreview } from "@/components/chat/link-preview/link-hover-preview"
 import { LinkSiteIcon } from "@/components/chat/link-preview/link-site-icon"
 import {
@@ -10,7 +10,6 @@ import {
   useChatLinkOptions,
 } from "@/components/chat/markdown/chat-link-options"
 import { ProjectFileLink } from "@/components/chat/project-file-link"
-import { PluginSurface } from "@/components/plugins/plugin-surface"
 import { ExternalLink } from "@/components/shared/external-link"
 import { describeLink } from "@/lib/chat/link-display"
 import {
@@ -27,6 +26,19 @@ import {
   getLinkMatchersRevision,
   subscribeLinkMatchers,
 } from "@/lib/plugin/api/link-matchers"
+
+/**
+ * Loaded when a plugin link matcher first matches, which only happens once
+ * plugins run. The surface brings the plugin runtime store and its manifest
+ * validators, and every page that renders chat Markdown (the public share
+ * viewer too) would otherwise download them for links no plugin claims. The
+ * plain link stays on screen while it loads.
+ */
+const PluginSurface = lazy(() =>
+  import("@/components/plugins/plugin-surface").then((module) => ({
+    default: module.PluginSurface,
+  }))
+)
 
 interface ChatLinkProps extends AnchorHTMLAttributes<HTMLAnchorElement> {
   projectRoot?: string | null
@@ -130,19 +142,21 @@ export function ChatLink({
   if (!matcher) return fallback
   const Renderer = matcher.component
   return (
-    <PluginSurface
-      key={`${matcher.pluginId}:${matcher.id}:${href}:${revision}`}
-      pluginId={matcher.pluginId}
-      surfaceId={`link-matcher:${matcher.pluginId}:${matcher.id}`}
-      formFactor="row"
-      inline
-      fallback={fallback}
-    >
-      <Suspense fallback={fallback}>
-        <Renderer href={href} messageId={messageId} isStreaming={isStreaming}>
-          {children}
-        </Renderer>
-      </Suspense>
-    </PluginSurface>
+    <Suspense fallback={fallback}>
+      <PluginSurface
+        key={`${matcher.pluginId}:${matcher.id}:${href}:${revision}`}
+        pluginId={matcher.pluginId}
+        surfaceId={`link-matcher:${matcher.pluginId}:${matcher.id}`}
+        formFactor="row"
+        inline
+        fallback={fallback}
+      >
+        <Suspense fallback={fallback}>
+          <Renderer href={href} messageId={messageId} isStreaming={isStreaming}>
+            {children}
+          </Renderer>
+        </Suspense>
+      </PluginSurface>
+    </Suspense>
   )
 }

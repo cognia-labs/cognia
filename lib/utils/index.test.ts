@@ -89,6 +89,8 @@ describe("isTauri re-export", () => {
       })
       jest.requireActual("./index")
     })
+    // doMock outlives isolateModules; later tests need the real module.
+    jest.dontMock("@/lib/tauri/transport-instance")
     expect(transportsLoaded).toBe(false)
   })
 })
