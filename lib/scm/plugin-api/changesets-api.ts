@@ -51,6 +51,7 @@ export type {
   PluginChangesetPullRequest,
   PluginChangesetReview,
   PluginChangesetState,
+  PluginChangesetVerifyPullRequestResult,
   PluginChangesetsAPI,
 } from "@cognia/plugin-contract/lib/plugin/api/changesets-api"
 
@@ -290,11 +291,26 @@ export function createChangesetsAPI(pluginId: string): PluginChangesetsAPI {
         ...(input.mergeMethod ? { mergeMethod: input.mergeMethod } : {}),
       })
       if (result.outcome === "refused") return result
+      if (result.outcome === "merged_receipt_pending") {
+        return {
+          outcome: "merged_receipt_pending",
+          changeset: pluginChangesetView(result.changeset, root.id),
+          number: result.number,
+          headSha: result.headSha,
+          mergeSha: result.mergeSha,
+          error: result.error,
+        }
+      }
       return {
         outcome: "merged",
         changeset: pluginChangesetView(result.changeset, root.id),
         receipt: { kind: result.receipt.kind, ref: result.receipt.ref },
       }
+    },
+    verifyPullRequest: async (changesetId) => {
+      const { changeset } = await requireOwned(changesetId)
+      const { verifyChangesetPullRequest } = await import("../pull-request")
+      return verifyChangesetPullRequest(changeset.changesetId)
     },
     abandon: async (changesetId) => {
       const { changeset, root } = await requireOwned(changesetId)
@@ -312,6 +328,7 @@ export function createChangesetsAPI(pluginId: string): PluginChangesetsAPI {
     approve: ["git:write", "agent:control"],
     publish: ["git:write", "integrations:execute", "agent:control"],
     merge: ["git:write", "integrations:execute", "agent:control"],
+    verifyPullRequest: ["git:read", "integrations:execute", "agent:control"],
     abandon: ["git:write", "agent:control"],
   })
 }

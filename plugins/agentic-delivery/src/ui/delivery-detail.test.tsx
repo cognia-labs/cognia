@@ -86,6 +86,34 @@ describe("DeliveryDetail", () => {
     expect(await screen.findByText(en("ui.merge.refused.head_moved"))).toBeInTheDocument()
   })
 
+  it("shows pending merge receipt state and offers retry when GitHub merged but local save failed", async () => {
+    const host = createFakeHost({ config: { profile: "merged" } })
+    const waiting = await deliveryWaitingOnAcceptance(host)
+    host.answer(pendingKey(host, "acceptance"), "approve")
+    const { delivery } = await passDelivery(host, waiting, "pass-accept")
+    const cs = (await host.context.changesets.get("cs-1"))!
+    jest.spyOn(host.context.changesets, "merge").mockResolvedValueOnce({
+      outcome: "merged_receipt_pending",
+      changeset: cs,
+      number: 7,
+      headSha: cs.headSha,
+      mergeSha: "abcdef123456",
+      error: "store busy",
+    })
+    render(<DeliveryDetail context={host.context} delivery={delivery} />)
+    fireEvent.click(screen.getByRole("button", { name: en("ui.merge.action") }))
+    expect(
+      await screen.findByText(
+        en("ui.merge.merged_receipt_pending", {
+          number: 7,
+          sha: "abcdef1",
+          error: "store busy",
+        })
+      )
+    ).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: en("ui.merge.retryReceipt") })).toBeInTheDocument()
+  })
+
   it("names why an ended delivery ended, and offers no merge", async () => {
     const host = createFakeHost()
     const waiting = await deliveryWaitingOnPlan(host)

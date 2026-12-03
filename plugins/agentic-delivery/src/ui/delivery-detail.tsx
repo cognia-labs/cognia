@@ -47,7 +47,9 @@ export function DeliveryDetail({
   const events = useDeliveryEvents(context, delivery.id)
   const changesetId = mergeableChangesetOf(delivery)
   const [merging, setMerging] = useState(false)
-  const [merge, setMerge] = useState<MergeResult | { outcome: "failed" } | null>(null)
+  const [merge, setMerge] = useState<MergeResult | { outcome: "failed"; detail?: string } | null>(
+    null
+  )
   const wait = waitText(t, delivery.wait)
 
   const mergeNow = async () => {
@@ -61,8 +63,11 @@ export function DeliveryDetail({
           ...(delivery.acceptance ? { decisionId: delivery.acceptance.decisionId } : {}),
         })
       )
-    } catch {
-      setMerge({ outcome: "failed" })
+    } catch (error) {
+      setMerge({
+        outcome: "failed",
+        detail: error instanceof Error ? error.message : String(error),
+      })
     } finally {
       setMerging(false)
     }
@@ -134,14 +139,24 @@ export function DeliveryDetail({
               disabled={merging}
               onClick={() => void mergeNow()}
             >
-              {t("ui.merge.action")}
+              {merge?.outcome === "merged_receipt_pending"
+                ? t("ui.merge.retryReceipt")
+                : t("ui.merge.action")}
             </Button>
           </div>
           {merge ? (
             <p role="status" className="text-muted-foreground">
               {merge.outcome === "refused"
                 ? t(`ui.merge.refused.${merge.reason}`)
-                : t(`ui.merge.${merge.outcome}`)}
+                : merge.outcome === "merged_receipt_pending"
+                  ? t("ui.merge.merged_receipt_pending", {
+                      number: merge.number,
+                      sha: merge.mergeSha.slice(0, 7),
+                      error: merge.error,
+                    })
+                  : merge.outcome === "failed" && merge.detail
+                    ? t("ui.merge.failedWithDetail", { error: merge.detail })
+                    : t(`ui.merge.${merge.outcome}`)}
             </p>
           ) : null}
         </section>

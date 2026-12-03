@@ -147,6 +147,7 @@ export type PluginChangesetPublishResult =
         | "not_eligible"
         | "stale_head"
         | "no_repository"
+        | "push_repository_mismatch"
         | "no_credentials"
         | "denied"
         /** GitHub reports another head for now; publish again. */
@@ -169,6 +170,9 @@ export type PluginChangesetMergeRefusal =
   | "head_moved"
   | "base_moved"
   | "closed"
+  | "not_mergeable"
+  | "checks_required"
+  | "merge_queue_required"
 
 export type PluginChangesetMergeResult =
   | {
@@ -177,7 +181,27 @@ export type PluginChangesetMergeResult =
       /** Pass to `ctx.executionRoots.closeObligation` to discharge a `merged` obligation. */
       receipt: { kind: string; ref: string }
     }
+  | {
+      /** GitHub merged the pull request, but recording the local receipt failed; retry to reconcile. */
+      outcome: "merged_receipt_pending"
+      changeset: PluginChangeset
+      number: number
+      headSha: string
+      mergeSha: string
+      error: string
+    }
   | { outcome: "refused"; reason: PluginChangesetMergeRefusal; state?: PluginChangesetState }
+
+export type PluginChangesetVerifyPullRequestResult =
+  | { outcome: "valid"; state: "open" | "merged"; mergeSha?: string }
+  | {
+      outcome: "invalid"
+      reason: "closed" | "head_moved" | "base_moved"
+    }
+  | {
+      outcome: "refused"
+      reason: "not_found" | "not_published" | "stale_publication" | "no_credentials"
+    }
 
 export interface PluginChangesetsAPI {
   /** Capture the root's workspace at its current head. */
@@ -219,6 +243,8 @@ export interface PluginChangesetsAPI {
     decisionId?: string
     mergeMethod?: "merge" | "squash" | "rebase"
   }): Promise<PluginChangesetMergeResult>
+  /** Verify that the published pull request on GitHub is still open or merged at the expected head and base. */
+  verifyPullRequest?: (changesetId: string) => Promise<PluginChangesetVerifyPullRequestResult>
   /** Give the changeset up; nothing further happens to it. */
   abandon(changesetId: string): Promise<PluginChangeset>
 }

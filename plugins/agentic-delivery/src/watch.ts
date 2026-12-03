@@ -90,7 +90,16 @@ export async function wakeReason(env: DeliveryEnv, delivery: Delivery): Promise<
       if (!changeset) return `changeset-missing:${wait.changesetId}`
       if (changeset.state === "merged") return `merged:${wait.changesetId}`
       // A newer head than the accepted one voids the acceptance.
-      return changeset.headSha !== delivery.acceptance?.headSha ? `head:${changeset.headSha}` : null
+      if (changeset.headSha !== delivery.acceptance?.headSha) return `head:${changeset.headSha}`
+      // If GitHub merged the PR but recording the local receipt failed, wake
+      // advance so it can reconcile the remote merge into a local receipt.
+      if (ctx.changesets.verifyPullRequest) {
+        const verified = await ctx.changesets.verifyPullRequest(wait.changesetId).catch(() => null)
+        if (verified?.outcome === "valid" && verified.state === "merged") {
+          return `remote-merged:${wait.changesetId}:${verified.mergeSha ?? "done"}`
+        }
+      }
+      return null
     }
   }
 }

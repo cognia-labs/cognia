@@ -90,6 +90,11 @@ function errorLeg(root: string, commentCount: number, error: unknown): ReviewDel
  * needs in order to retry safely.
  */
 export async function publishReviewFeedback(input: PublishReviewInput): Promise<ReviewDelivery> {
+  if (input.previous && input.previous.bundleId !== input.bundle.id) {
+    throw new Error(
+      `Cannot retry review delivery ${input.previous.bundleId} with different bundle ${input.bundle.id}`
+    )
+  }
   const now = input.now ?? Date.now()
   const slices = sliceBundleByRoot(input.bundle)
   const roots = anchoredRoots(input.bundle)
@@ -114,7 +119,9 @@ export async function publishReviewFeedback(input: PublishReviewInput): Promise<
 
     const already = settled.get(root)
     if (already) {
-      legs.push({ ...already, status: "succeeded", commentCount })
+      // Carry the previously delivered leg forward verbatim (preserving its
+      // original commentCount rather than overwriting it with a newer count).
+      legs.push({ ...already, status: "succeeded" })
       continue
     }
 

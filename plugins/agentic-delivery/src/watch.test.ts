@@ -90,6 +90,23 @@ it("wakes on a settled engine run, a resumed root or project, a merge, and a ret
   expect(await wakeReason(env, at({ kind: "publish-retry", reason: "held", since: 0 }))).toMatch(
     /^retry:\d+$/
   )
+
+  // Remote PR already merged on GitHub while local receipt is still missing -> wake to reconcile.
+  const cs2 = await host.context.changesets.capture({ rootId: delivery.rootId, title: "t2" })
+  await host.context.changesets.publish({ changesetId: cs2.id })
+  const origVerify = host.context.changesets.verifyPullRequest
+  host.context.changesets.verifyPullRequest = async () => ({
+    outcome: "valid",
+    state: "merged",
+    mergeSha: "remote-sha",
+  })
+  expect(
+    await wakeReason(env, {
+      ...at({ kind: "merge", changesetId: cs2.id, since: 0 }),
+      acceptance: { decisionId: "x", headSha: cs2.headSha, at: 0 },
+    })
+  ).toBe(`remote-merged:${cs2.id}:remote-sha`)
+  host.context.changesets.verifyPullRequest = origVerify
 })
 
 it("wakes a delivery whose root ended, so the advance can end it", async () => {

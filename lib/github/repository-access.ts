@@ -62,6 +62,12 @@ export interface ResolvedTeamRepo {
   defaultBranchSource: GitDefaultBranch["source"]
   /** Whether the name resolves to a commit in this repository. */
   defaultBranchExists: boolean
+  /** Set when `pushUrl` resolves to a different repository or host than `fetchUrl`. */
+  pushMismatch?: boolean
+  /** Parsed push repository when it differs from `fullName`. */
+  pushFullName?: string
+  /** Parsed push host when it differs from `host`. */
+  pushHost?: GithubHost
 }
 
 /**
@@ -98,6 +104,24 @@ export function createResolveTeamRepo(
     const parsed = parseForgeRemote(origin.fetchUrl || origin.pushUrl || "", hosts)
     if (parsed?.forge !== "github") return null
     const fullName = parsed.fullName
+    const rawPushUrl = origin.pushUrl?.trim() ?? ""
+    let pushMismatch = false
+    let pushFullName: string | undefined
+    let pushHost: GithubHost | undefined
+    if (rawPushUrl && rawPushUrl !== (origin.fetchUrl?.trim() ?? "")) {
+      const parsedPush = parseForgeRemote(rawPushUrl, hosts)
+      if (
+        parsedPush?.forge !== "github" ||
+        parsedPush.fullName.toLowerCase() !== fullName.toLowerCase() ||
+        parsedPush.host.id !== parsed.host.id
+      ) {
+        pushMismatch = true
+        if (parsedPush?.forge === "github") {
+          pushFullName = parsedPush.fullName
+          pushHost = parsedPush.host
+        }
+      }
+    }
     const trunk = await deps
       .defaultBranch(workingDir, origin.name)
       .catch(() => ({ branch: "main", source: "guess", exists: false }) as GitDefaultBranch)
@@ -108,6 +132,9 @@ export function createResolveTeamRepo(
       defaultBranch: trunk.branch,
       defaultBranchSource: trunk.source,
       defaultBranchExists: trunk.exists,
+      ...(pushMismatch ? { pushMismatch: true } : {}),
+      ...(pushFullName ? { pushFullName } : {}),
+      ...(pushHost ? { pushHost } : {}),
     }
   }
 }

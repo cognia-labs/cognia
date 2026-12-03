@@ -64,10 +64,12 @@ jest.mock("../runtime", () => ({
 const mockApprove = jest.fn(async (_input: unknown): Promise<unknown> => undefined)
 const mockPublish = jest.fn(async (_input: unknown): Promise<unknown> => undefined)
 const mockMerge = jest.fn(async (_input: unknown): Promise<unknown> => undefined)
+const mockVerify = jest.fn(async (_id: unknown): Promise<unknown> => undefined)
 jest.mock("../pull-request", () => ({
   approveChangesetFromAcceptance: (input: unknown) => mockApprove(input),
   publishChangesetPullRequest: (input: unknown) => mockPublish(input),
   mergeChangesetPullRequest: (input: unknown) => mockMerge(input),
+  verifyChangesetPullRequest: (id: unknown) => mockVerify(id),
 }))
 
 import { withPluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
@@ -371,6 +373,29 @@ describe("createChangesetsAPI", () => {
       outcome: "refused",
       reason: "not_eligible",
       gaps: [{ kind: "missingCheck", profile: "unit" }],
+    })
+  })
+
+  it("forwards merged_receipt_pending and verifyPullRequest cleanly", async () => {
+    const api = createChangesetsAPI("acme")
+    mockMerge.mockResolvedValueOnce({
+      outcome: "merged_receipt_pending",
+      changeset: changeset({ state: "approved" }),
+      number: 7,
+      headSha: "head-1",
+      mergeSha: "m-sha",
+      error: "store busy",
+    })
+    expect(await api.merge({ changesetId: "cs1", rootId: "root-1" })).toMatchObject({
+      outcome: "merged_receipt_pending",
+      number: 7,
+      mergeSha: "m-sha",
+      error: "store busy",
+    })
+    mockVerify.mockResolvedValueOnce({ outcome: "invalid", reason: "closed" })
+    expect(await api.verifyPullRequest?.("cs1")).toEqual({
+      outcome: "invalid",
+      reason: "closed",
     })
   })
 

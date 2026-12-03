@@ -513,7 +513,7 @@ const publish: Stage = async (env, delivery) => {
       delivery,
       "acceptance",
       () => ({
-        subject: { kind: "changeset", id: changeset.id },
+        subject: { kind: "changeset-publish", id: changeset.id },
         subjectRevision: head,
         title: translate(env, "decision.publish.title", {
           identifier: delivery.issueIdentifier,
@@ -615,6 +615,24 @@ const accept: Stage = async (env, delivery) => {
       return proceed(env, delivery, { acceptance: undefined })
     }
     if (delivery.profile === "pr-reviewed") {
+      if (ctx.changesets.verifyPullRequest) {
+        const verified = await ctx.changesets.verifyPullRequest(changeset.id)
+        if (verified.outcome === "invalid") {
+          await record(env, delivery, "pr-invalid", `${pullRequest.number}:${verified.reason}`, {
+            reason: verified.reason,
+          })
+          if (verified.reason === "closed") {
+            return recover(env, delivery, "pr-closed", "", (next) =>
+              proceed(env, next, { stage: "publish", acceptance: undefined })
+            )
+          }
+          await record(env, delivery, "acceptance-void", delivery.acceptance.decisionId)
+          return proceed(env, delivery, { stage: "publish", acceptance: undefined })
+        }
+        if (verified.outcome === "refused") {
+          return recover(env, delivery, `pr-${verified.reason}`, "", (next) => proceed(env, next))
+        }
+      }
       return proceed(env, delivery, {
         stage: "complete",
         receipt: { kind: "delivery-acceptance", ref: delivery.acceptance.decisionId },
@@ -628,6 +646,31 @@ const accept: Stage = async (env, delivery) => {
         receipt: { kind: "pull-request-merge", ref: `${changeset.id}/${merge.receiptId}` },
         changeset: { id: changeset.id, headSha: changeset.headSha, state: changeset.state },
       })
+    }
+    if (ctx.changesets.verifyPullRequest) {
+      const verified = await ctx.changesets.verifyPullRequest(changeset.id).catch(() => null)
+      if (verified?.outcome === "valid" && verified.state === "merged") {
+        const reconciled = await ctx.changesets.merge({
+          changesetId: changeset.id,
+          rootId: delivery.rootId,
+          decisionId: delivery.acceptance.decisionId,
+        })
+        if (reconciled.outcome === "merged") {
+          const mergedMeta = reconciled.changeset.pullRequest?.merge
+          await record(env, delivery, "merged", mergedMeta?.mergeSha ?? verified.mergeSha ?? "", {
+            by: mergedMeta?.mergedBy ?? "",
+          })
+          return proceed(env, delivery, {
+            stage: "complete",
+            receipt: reconciled.receipt,
+            changeset: {
+              id: reconciled.changeset.id,
+              headSha: reconciled.changeset.headSha,
+              state: reconciled.changeset.state,
+            },
+          })
+        }
+      }
     }
     return waitFor(env, delivery, { kind: "merge", changesetId: changeset.id })
   }
@@ -770,8 +813,16 @@ const complete: Stage = async (env, delivery) => {
     })
     if (closed.outcome === "stale") continue
     await record(env, delivery, "obligation", closed.outcome, { receipt: receipt.kind })
-    if (closed.outcome === "closed" || closed.outcome === "already-closed") {
+    if (closed.outcome === "closed") {
       return endDelivery(env, delivery, "completed", receipt.kind)
+    }
+    if (closed.outcome === "already-closed") {
+      // Only treat `already-closed` as this delivery's completion when the
+      // Host confirms the obligation closed with THIS delivery's exact receipt.
+      if (closed.receipt.kind === receipt.kind && closed.receipt.ref === receipt.ref) {
+        return endDelivery(env, delivery, "completed", receipt.kind)
+      }
+      return endDelivery(env, delivery, "stopped", "obligation-closed-other")
     }
     if (closed.outcome === "no-obligation") {
       return endDelivery(env, delivery, "failed", "obligation-missing")

@@ -131,4 +131,26 @@ describe("mergePullRequestAtHead", () => {
     )
     expect(client.request).not.toHaveBeenCalled()
   })
+
+  it("does not treat a merge into a different base branch as alreadyMerged", async () => {
+    const client = octokit(
+      open(),
+      new Error("socket hang up"),
+      open({ state: "closed", merged: true, merge_commit_sha: "m2", base: { ref: "release" } })
+    )
+    await expect(mergePullRequestAtHead(client, input)).rejects.toMatchObject({
+      reason: "base_moved",
+    })
+  })
+
+  it.each([
+    [405, "Pull request must be merged via a merge queue", "merge_queue_required"],
+    [405, "Required status check 'ci' is expected", "checks_required"],
+    [409, "Head branch was modified. Review and try the merge again.", "head_moved"],
+    [405, "Pull Request is not mergeable", "not_mergeable"],
+  ] as const)("classifies HTTP %i (%s) as %s", async (status, message, reason) => {
+    const httpError = Object.assign(new Error(message), { status })
+    const client = octokit(open(), httpError, open())
+    await expect(mergePullRequestAtHead(client, input)).rejects.toMatchObject({ reason })
+  })
 })

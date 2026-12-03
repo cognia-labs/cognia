@@ -11682,6 +11682,22 @@ API_NAMESPACE_CONTRACTS = [
                     "kind": "none",
                 },
             },
+            {
+                "id": "changesets.verifyPullRequest",
+                "name": "verifyPullRequest",
+                "requiredPermissions": [
+                    "git:read",
+                    "integrations:execute",
+                    "agent:control",
+                ],
+                "consentTier": "policy",
+                "risk": "low",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
         ],
     },
     {

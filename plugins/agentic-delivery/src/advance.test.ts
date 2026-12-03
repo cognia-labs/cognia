@@ -743,4 +743,48 @@ describe("completion is what the Host confirmed (audit A02)", () => {
     expect(delivery).toMatchObject({ status: "stopped", outcome: { reason: "root-cancelled" } })
     expect(host.roots.get(waiting.rootId)!.completionObligation?.closed).toBeUndefined()
   })
+
+  it("does not mark completed when closeObligation returns already-closed with another receipt", async () => {
+    const host = createFakeHost()
+    const waiting = await accepted(host)
+    host.context.executionRoots.closeObligation = async () =>
+      ({
+        outcome: "already-closed",
+        receipt: { kind: "other-receipt", ref: "someone-else" },
+      }) as never
+    const { delivery } = await pass(host, waiting, "c1")
+
+    expect(delivery).toMatchObject({
+      status: "stopped",
+      outcome: { reason: "obligation-closed-other" },
+    })
+  })
+
+  it("refuses completing pr-reviewed when the remote PR was closed without merging", async () => {
+    const host = createFakeHost()
+    const waiting = await accepted(host)
+    host.context.changesets.verifyPullRequest = async () => ({
+      outcome: "invalid",
+      reason: "closed",
+    })
+    const { delivery } = await pass(host, waiting, "c1")
+
+    expect(delivery).toMatchObject({ status: "waiting", stage: "accept" })
+    expect(host.issues.get("issue-1")!.status).not.toBe("done")
+    expect(host.pending()).toEqual([expect.objectContaining({ kind: "recovery" })])
+  })
+
+  it("uses distinct changeset-publish subject for P07 publish approval", async () => {
+    const host = createFakeHost()
+    host.setReview("approve", true)
+    const started = await startDelivery(host.env(host.botRun("r1").run), { issue: "MERC-12" })
+    if (started.outcome !== "started") throw new Error()
+    await pass(host, started.delivery, "a1")
+    host.answer(keyOf(host, "plan"), "approve")
+    const { delivery: running } = await pass(host, started.delivery, "a2")
+    host.settleRun(running.issueRun!.id, "succeeded")
+    await pass(host, running, "a3")
+    const publishAsk = host.pending().find((d) => d.kind === "acceptance")
+    expect(publishAsk?.subject).toEqual({ kind: "changeset-publish", id: "cs-1" })
+  })
 })

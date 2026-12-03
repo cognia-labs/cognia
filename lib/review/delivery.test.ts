@@ -294,4 +294,38 @@ describe("publishReviewFeedback", () => {
     expect(publish).not.toHaveBeenCalled()
     expect(delivery.legs).toEqual([])
   })
+
+  it("rejects retrying with a different bundle id and preserves succeeded leg comment counts", async () => {
+    const first = jest
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("boom"))
+    const before = await publishReviewFeedback({
+      provider: makeProvider(first),
+      bundle: TWO_ROOTS,
+      targets: TARGETS,
+    })
+    await expect(
+      publishReviewFeedback({
+        provider: makeProvider(jest.fn()),
+        bundle: { ...TWO_ROOTS, id: "bundle-2" },
+        targets: TARGETS,
+        previous: before,
+      })
+    ).rejects.toThrow(/different bundle/)
+
+    // Even if a same-id bundle had another comment appended on /a, the already-delivered
+    // leg keeps the count that was actually delivered (1, not 2).
+    const mutatedSameId = {
+      ...TWO_ROOTS,
+      comments: [...TWO_ROOTS.comments, comment("/a", "extra.ts")],
+    }
+    const after = await publishReviewFeedback({
+      provider: makeProvider(jest.fn().mockResolvedValue(undefined)),
+      bundle: mutatedSameId,
+      targets: TARGETS,
+      previous: before,
+    })
+    expect(after.legs[0].commentCount).toBe(1)
+  })
 })

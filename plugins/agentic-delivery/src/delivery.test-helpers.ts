@@ -472,6 +472,19 @@ export function createFakeHost(options: { config?: Record<string, unknown> } = {
         receipt: { kind: "pull-request-merge", ref: `${cs.id}/m1` },
       }
     },
+    verifyPullRequest: async (id: string) => {
+      const cs = changesets.get(id)
+      if (!cs) return { outcome: "refused" as const, reason: "not_found" as const }
+      if (!cs.pullRequest) return { outcome: "refused" as const, reason: "not_published" as const }
+      if (cs.pullRequest.headSha !== cs.headSha) {
+        return { outcome: "refused" as const, reason: "stale_publication" as const }
+      }
+      return {
+        outcome: "valid" as const,
+        state: cs.state === "merged" ? ("merged" as const) : ("open" as const),
+        ...(cs.pullRequest.merge?.mergeSha ? { mergeSha: cs.pullRequest.merge.mergeSha } : {}),
+      }
+    },
     abandon: async (id: string) => {
       const cs = changesets.get(id)!
       cs.state = "abandoned"

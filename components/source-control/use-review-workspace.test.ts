@@ -346,6 +346,73 @@ describe("publishing", () => {
     expect(publishFeedback).toHaveBeenCalledTimes(1)
     expect(result.current.delivery!.bundleId).toBe(firstBundleId)
   })
+
+  it("refuses publishing if scope or commitSha changed after loading without reloading", async () => {
+    listMock.mockResolvedValue({
+      files: [{ ...ref("/a", "x.ts"), source: "commit" as const }],
+      unavailable: [],
+    })
+    const { result } = setup()
+    act(() => result.current.setScope("commit"))
+    act(() => result.current.setRootRefs("/a", { commitSha: "sha-1" }))
+    await act(async () => {
+      await result.current.loadScope()
+    })
+    await act(async () => {
+      await result.current.loadFile(result.current.files[0])
+    })
+    act(() => result.current.setComment(result.current.files[0], hunk(), "note"))
+    await act(async () => {
+      await result.current.lookupAll()
+    })
+    // User edits commitSha without reloading hunks -> must block stale mix!
+    act(() => result.current.setRootRefs("/a", { commitSha: "sha-2" }))
+    expect(result.current.snapshotStale).toBe(true)
+    await act(async () => {
+      await result.current.publish()
+    })
+    expect(published).toHaveLength(0)
+    expect(result.current.error).toMatch(/reload scope/i)
+  })
+
+  it("allocates a fresh bundleId when retrying after comments were edited", async () => {
+    listMock.mockResolvedValue({ files: [ref("/a", "x.ts"), ref("/b", "y.ts")], unavailable: [] })
+    let call = 0
+    const publishFeedback = jest.fn(async () => {
+      call += 1
+      if (call === 2) throw new Error("nope")
+    })
+    const { result } = setup({ provider: provider({ publishFeedback }) })
+    await act(async () => {
+      await result.current.loadScope()
+    })
+    for (const file of result.current.files) {
+      await act(async () => {
+        await result.current.loadFile(file)
+      })
+    }
+    act(() => {
+      for (const file of result.current.files) {
+        result.current.setComment(file, hunk(), "note-v1")
+      }
+    })
+    await act(async () => {
+      await result.current.lookupAll()
+    })
+    await act(async () => {
+      await result.current.publish()
+    })
+    const firstBundleId = result.current.delivery!.bundleId
+
+    // Edit comment on /a after the partial failure -> retry must NOT reuse old bundleId.
+    act(() => result.current.setComment(result.current.files[0], hunk(), "note-v2"))
+    publishFeedback.mockClear()
+    await act(async () => {
+      await result.current.publish({ retry: true })
+    })
+    expect(result.current.delivery!.bundleId).not.toBe(firstBundleId)
+    expect(publishFeedback).toHaveBeenCalledTimes(2)
+  })
 })
 
 it("checks each root's authentication and looks up only authenticated roots", async () => {

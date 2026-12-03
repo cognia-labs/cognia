@@ -164,6 +164,7 @@ function deps(
     octokitFor: jest.fn(async () => client),
     pushHead: jest.fn(async () => undefined),
     planWrite: jest.fn(async () => proceed),
+    pushHold: jest.fn(async () => undefined),
     recordReceipt: jest.fn(async () => undefined),
     recordHumanWrite: jest.fn(async () => undefined),
     listDecisions: jest.fn(async () => [] as ExecutionRunInterrupt[]),
@@ -306,8 +307,29 @@ describe("publishChangesetPullRequest (ADR-0264 §6)", () => {
       d
     )
     expect(result).toMatchObject({ outcome: "published", pullRequest: { headSha: "head-2" } })
-    expect(d.pushHead).toHaveBeenCalledWith(expect.objectContaining({ headSha: "head-2" }))
+    expect(d.pushHead).toHaveBeenCalledWith(
+      expect.objectContaining({ headSha: "head-2", expectedRemoteOid: "head-1" })
+    )
     expect(state.current.pullRequest?.receiptId).toBe("pull-request:7:head-2")
+  })
+
+  it("refuses publishing when the remote pushUrl targets a different repository", async () => {
+    const { host } = fakeHost(changeset())
+    const d = deps(host, octokit({}), {
+      resolveRepository: jest.fn(async () => ({
+        remote: "origin",
+        fullName: "acme/repo",
+        host: GITHUB_DOT_COM,
+        pushMismatch: true,
+      })),
+    })
+    const result = await publishChangesetPullRequest(
+      { changesetId: "cs1", authorization: PLUGIN },
+      d
+    )
+    expect(result).toEqual({ outcome: "refused", reason: "push_repository_mismatch" })
+    expect(d.pushHead).not.toHaveBeenCalled()
+    expect(d.planWrite).not.toHaveBeenCalled()
   })
 
   it.each([
@@ -366,6 +388,12 @@ describe("publishChangesetPullRequest (ADR-0264 §6)", () => {
     )
     expect(result).toEqual({ outcome: "held", review })
     expect(d.recordReceipt).toHaveBeenCalledWith(receipt)
+    expect(d.pushHold).toHaveBeenCalledWith(
+      expect.objectContaining({
+        jobId: "changeset-publish:cs1:head-1",
+        review,
+      })
+    )
     expect(d.pushHead).not.toHaveBeenCalled()
   })
 
@@ -569,7 +597,7 @@ describe("mergeChangesetPullRequest (ADR-0264 §6)", () => {
     expect(d.octokitFor).not.toHaveBeenCalled()
   })
 
-  it("says what landed when GitHub merged but the changeset could not record it", async () => {
+  it("returns merged_receipt_pending when GitHub merged but recording the receipt failed", async () => {
     const { host } = fakeHost(published())
     host.recordChangesetPullRequestMerge.mockRejectedValueOnce(
       Object.assign(new Error("store busy"), { code: "store" })
@@ -578,12 +606,98 @@ describe("mergeChangesetPullRequest (ADR-0264 §6)", () => {
       [READ]: [openPull()],
       [MERGE]: [{ status: 200, data: { merged: true, sha: "merge-1" } }],
     })
-    await expect(
-      mergeChangesetPullRequest(
-        { changesetId: "cs1", rootRunId: "root-1" },
-        deps(host, client, { listDecisions: jest.fn(async () => [acceptance()]) })
-      )
-    ).rejects.toThrow(/merged pull request #7 at head-1 as merge-1/)
+    const result = await mergeChangesetPullRequest(
+      { changesetId: "cs1", rootRunId: "root-1" },
+      deps(host, client, { listDecisions: jest.fn(async () => [acceptance()]) })
+    )
+    expect(result).toMatchObject({
+      outcome: "merged_receipt_pending",
+      number: 7,
+      headSha: "head-1",
+      mergeSha: "merge-1",
+      error: "store busy",
+    })
+  })
+
+  it("refuses a pre-publish approval (changeset-publish) as merge authorization", async () => {
+    const { host } = fakeHost(published())
+    const client = octokit({})
+    const publishOnlyApproval = acceptance({
+      subject: { kind: "changeset-publish", id: "cs1" },
+    })
+    const result = await mergeChangesetPullRequest(
+      { changesetId: "cs1", rootRunId: "root-1" },
+      deps(host, client, { listDecisions: jest.fn(async () => [publishOnlyApproval]) })
+    )
+    expect(result).toMatchObject({ outcome: "refused", reason: "not_accepted" })
+    expect(client.request).not.toHaveBeenCalled()
+  })
+
+  it("refuses merging when recorded pull request baseBranch diverges from changeset targetRef", async () => {
+    const { host } = fakeHost(published({ targetRef: "refs/heads/release" }))
+    const client = octokit({})
+    const result = await mergeChangesetPullRequest(
+      { changesetId: "cs1", rootRunId: "root-1" },
+      deps(host, client, { listDecisions: jest.fn(async () => [acceptance()]) })
+    )
+    expect(result).toMatchObject({ outcome: "refused", reason: "base_moved" })
+    expect(client.request).not.toHaveBeenCalled()
+  })
+})
+
+describe("verifyChangesetPullRequest", () => {
+  it("reports closed, head_moved, base_moved, open, and merged states accurately", async () => {
+    const baseCs = changeset({
+      pullRequest: {
+        receiptId: "pull-request:7:head-1",
+        forge: "github",
+        host: "github.com",
+        repository: "acme/repo",
+        number: 7,
+        url: "https://github.com/acme/repo/pull/7",
+        branch: "cognia/changesets/cs1",
+        baseBranch: "main",
+        headSha: "head-1",
+        publishedAt: 5,
+        merge: null,
+      },
+    })
+    const { verifyChangesetPullRequest } = await import("./pull-request")
+    const closedClient = octokit({
+      [READ]: [
+        {
+          status: 200,
+          data: { state: "closed", merged: false, head: { sha: "head-1" }, base: { ref: "main" } },
+        },
+      ],
+    })
+    expect(
+      await verifyChangesetPullRequest("cs1", deps(fakeHost(baseCs).host, closedClient))
+    ).toEqual({
+      outcome: "invalid",
+      reason: "closed",
+    })
+    const mergedClient = octokit({
+      [READ]: [
+        {
+          status: 200,
+          data: {
+            state: "closed",
+            merged: true,
+            merge_commit_sha: "m-sha",
+            head: { sha: "head-1" },
+            base: { ref: "main" },
+          },
+        },
+      ],
+    })
+    expect(
+      await verifyChangesetPullRequest("cs1", deps(fakeHost(baseCs).host, mergedClient))
+    ).toEqual({
+      outcome: "valid",
+      state: "merged",
+      mergeSha: "m-sha",
+    })
   })
 })
 

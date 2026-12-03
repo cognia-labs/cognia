@@ -51,7 +51,7 @@ Contract `1.7.0`; protocol `2.0.0`. The public author surface is `ctx.*`. Runtim
 | `ctx.issues` | 18 | `issue:write`, `agent:control`, `agent:dispatch`, `issue:read` | frontend, hybrid | internal |
 | `ctx.executionRoots` | 7 | `agent:control` | frontend, hybrid | internal |
 | `ctx.deliveryDecisions` | 4 | `agent:control`, `extension:ui` | frontend, hybrid | sensitive |
-| `ctx.changesets` | 9 | `git:write`, `agent:control`, `git:read`, `integrations:execute` | frontend, hybrid | sensitive |
+| `ctx.changesets` | 10 | `git:write`, `agent:control`, `git:read`, `integrations:execute` | frontend, hybrid | sensitive |
 | `ctx.i18n` | 12 | None | frontend, hybrid, python | internal |
 | `ctx.import` | 5 | None | frontend, hybrid | internal |
 | `ctx.integrations` | 19 | `integrations:execute`, `integrations:read`, `integrations:manage`, `integrations:events` | frontend, hybrid, python | sensitive |
@@ -794,6 +794,7 @@ Canonical error-code taxonomy raised by adapter runtimes (CLI tools, OpenAPI int
 | `changesets.merge` | `git:write`, `integrations:execute`, `agent:control` | high | Yes | frontend, hybrid |
 | `changesets.publish` | `git:write`, `integrations:execute`, `agent:control` | high | Yes | frontend, hybrid |
 | `changesets.review` | `git:write`, `agent:control` | medium | No | frontend, hybrid |
+| `changesets.verifyPullRequest` | `git:read`, `integrations:execute`, `agent:control` | low | Yes | frontend, hybrid |
 
 ## `ctx.i18n`
 

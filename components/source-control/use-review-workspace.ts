@@ -22,7 +22,7 @@
  *    that re-posts to them.
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 import { gitStatus } from "@/lib/git/commands"
 import { createReviewComment } from "@/lib/review/contracts"
@@ -117,6 +117,13 @@ export function useReviewWorkspace(options: UseReviewWorkspaceOptions) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [delivery, setDelivery] = useState<ReviewDelivery | null>(null)
+  const [loadedSnapshot, setLoadedSnapshot] = useState<ReviewScopeRequest | null>(null)
+  const loadEpochRef = useRef(0)
+  const editRevisionRef = useRef(0)
+  const publishedSnapshotRef = useRef<{
+    bundle: ReviewFeedbackBundle
+    revision: number
+  } | null>(null)
   const setStoredComment = useDiffReviewStore((state) => state.setComment)
 
   useEffect(() => {
@@ -190,12 +197,18 @@ export function useReviewWorkspace(options: UseReviewWorkspaceOptions) {
   }, [])
 
   const toggleFile = useCallback((key: string, on: boolean) => {
+    editRevisionRef.current += 1
     setSelectedFiles((current) => {
       const next = new Set(current)
       if (on) next.add(key)
       else next.delete(key)
       return next
     })
+  }, [])
+
+  const updateSummary = useCallback((next: string) => {
+    editRevisionRef.current += 1
+    setSummary(next)
   }, [])
 
   const scopeRequest = useMemo((): ReviewScopeRequest => {
@@ -264,28 +277,65 @@ export function useReviewWorkspace(options: UseReviewWorkspaceOptions) {
     []
   )
 
+  const snapshotStale = useMemo(() => {
+    if (!loadedSnapshot) return false
+    if (loadedSnapshot.scope !== scopeRequest.scope) return true
+    if (loadedSnapshot.repositoryRoots.length !== scopeRequest.repositoryRoots.length) return true
+    const loadedRoots = [...loadedSnapshot.repositoryRoots].sort()
+    const liveRoots = [...scopeRequest.repositoryRoots].sort()
+    for (let i = 0; i < loadedRoots.length; i++) {
+      if (loadedRoots[i] !== liveRoots[i]) return true
+      const root = loadedRoots[i]
+      const a = loadedSnapshot.refsByRoot?.[root] ?? {}
+      const b = scopeRequest.refsByRoot?.[root] ?? {}
+      if (
+        (a.baseRef ?? "") !== (b.baseRef ?? "") ||
+        (a.targetRef ?? "") !== (b.targetRef ?? "") ||
+        (a.commitSha ?? "") !== (b.commitSha ?? "") ||
+        (a.lastTurnRunId ?? "") !== (b.lastTurnRunId ?? "")
+      ) {
+        return true
+      }
+    }
+    return false
+  }, [loadedSnapshot, scopeRequest])
+
   const loadFile = useCallback(
     (ref: ReviewScopeFileRef) =>
       run(async () => {
+        const epoch = loadEpochRef.current
+        const request = loadedSnapshot ?? scopeRequest
         const key = reviewFileKey(ref)
-        const { hunks, stored, stale } = await loadFileInternal(scopeRequest, ref)
+        const { hunks, stored, stale } = await loadFileInternal(request, ref)
+        if (loadEpochRef.current !== epoch) return
+        editRevisionRef.current += 1
         setHunksByFile((current) => ({ ...current, [key]: hunks }))
         setComments((current) => ({ ...stored, ...current }))
         if (stale > 0) setStaleCommentCount((current) => current + stale)
       }),
-    [run, scopeRequest, loadFileInternal]
+    [run, loadedSnapshot, scopeRequest, loadFileInternal]
   )
 
   const loadScope = useCallback(
     () =>
       run(async () => {
-        const request = scopeRequest
+        const epoch = ++loadEpochRef.current
+        const request: ReviewScopeRequest = {
+          scope: scopeRequest.scope,
+          repositoryRoots: [...scopeRequest.repositoryRoots],
+          refsByRoot: Object.fromEntries(
+            Object.entries(scopeRequest.refsByRoot ?? {}).map(([root, refs]) => [root, { ...refs }])
+          ),
+        }
         const listing = await listReviewScopeFiles(request)
+        if (loadEpochRef.current !== epoch) return
         const refs = listing.files
         setFiles(refs)
         setUnavailableRoots(listing.unavailable)
         setSelectedFiles(new Set(refs.map(reviewFileKey)))
         setDelivery(null)
+        publishedSnapshotRef.current = null
+        setLoadedSnapshot(request)
 
         // A file the user already commented on MUST be loaded now: its comments
         // reach the bundle only through the hunks, so leaving it collapsed would
@@ -302,6 +352,7 @@ export function useReviewWorkspace(options: UseReviewWorkspaceOptions) {
             ...(await loadFileInternal(request, ref)),
           }))
         )
+        if (loadEpochRef.current !== epoch) return
         const nextHunks: Record<string, ReviewScopedHunk[]> = {}
         const nextComments: Record<string, string> = {}
         let stale = 0
@@ -315,6 +366,7 @@ export function useReviewWorkspace(options: UseReviewWorkspaceOptions) {
         for (const ref of refs) {
           if (ref.hunks) nextHunks[reviewFileKey(ref)] ??= ref.hunks
         }
+        editRevisionRef.current += 1
         setHunksByFile(nextHunks)
         setComments(nextComments)
         setStaleCommentCount(stale)
@@ -324,6 +376,7 @@ export function useReviewWorkspace(options: UseReviewWorkspaceOptions) {
 
   const setComment = useCallback(
     (ref: ReviewScopeFileRef, hunk: ReviewScopedHunk, value: string) => {
+      editRevisionRef.current += 1
       setComments((current) => ({ ...current, [reviewHunkKey(ref, hunk)]: value }))
       setStoredComment(ref.repositoryRoot, ref.reviewKey, hunk.index, hunk.hunkHash, value)
     },
@@ -331,6 +384,9 @@ export function useReviewWorkspace(options: UseReviewWorkspaceOptions) {
   )
 
   const buildBundle = useCallback(async (): Promise<ReviewFeedbackBundle> => {
+    const activeSnapshot = loadedSnapshot
+    const effectiveScope = activeSnapshot?.scope ?? scope
+    const effectiveRoots = activeSnapshot?.repositoryRoots ?? [...selectedRoots]
     const now = Date.now()
     const authored = await Promise.all(
       files.flatMap((ref) => {
@@ -340,7 +396,10 @@ export function useReviewWorkspace(options: UseReviewWorkspaceOptions) {
         return hunks.flatMap((hunk) => {
           const body = comments[reviewHunkKey(ref, hunk)]?.trim()
           if (!body || !isUniqueHunk(hunks, hunk)) return []
-          const commitSha = rootState(ref.repositoryRoot).refs.commitSha
+          // Bind commitSha from the loaded snapshot, never from un-reloaded UI edits.
+          const commitSha = activeSnapshot
+            ? activeSnapshot.refsByRoot?.[ref.repositoryRoot]?.commitSha
+            : rootState(ref.repositoryRoot).refs.commitSha
           return [
             createReviewComment({
               anchor: {
@@ -349,7 +408,7 @@ export function useReviewWorkspace(options: UseReviewWorkspaceOptions) {
                 hunkHash: hunk.hunkHash,
                 side: hunk.side,
                 line: hunk.line,
-                ...(scope === "commit" && commitSha ? { commitSha } : {}),
+                ...(effectiveScope === "commit" && commitSha ? { commitSha } : {}),
               },
               body,
               createdAt: now,
@@ -361,15 +420,25 @@ export function useReviewWorkspace(options: UseReviewWorkspaceOptions) {
     return {
       id: `review-feedback:${crypto.randomUUID()}`,
       sessionId: "source-control",
-      scope,
-      repositoryRoots: [...selectedRoots],
+      scope: effectiveScope,
+      repositoryRoots: effectiveRoots,
       comments: authored,
       summary,
       state: "draft",
       createdAt: now,
       updatedAt: now,
     }
-  }, [files, selectedFiles, hunksByFile, comments, scope, selectedRoots, summary, rootState])
+  }, [
+    loadedSnapshot,
+    files,
+    selectedFiles,
+    hunksByFile,
+    comments,
+    scope,
+    selectedRoots,
+    summary,
+    rootState,
+  ])
 
   const lookupAll = useCallback(
     () =>
@@ -428,17 +497,29 @@ export function useReviewWorkspace(options: UseReviewWorkspaceOptions) {
   const publish = useCallback(
     (options: { retry?: boolean } = {}) =>
       run(async () => {
-        const bundle = await buildBundle()
-        if (options.retry && delivery) bundle.id = delivery.bundleId
+        if (snapshotStale) {
+          throw new Error(
+            "Review scope or refs changed after loading; reload scope before publishing"
+          )
+        }
+        const canReusePrevious =
+          Boolean(options.retry) &&
+          delivery !== null &&
+          publishedSnapshotRef.current !== null &&
+          publishedSnapshotRef.current.bundle.id === delivery.bundleId &&
+          publishedSnapshotRef.current.revision === editRevisionRef.current
+        const revision = editRevisionRef.current
+        const bundle = canReusePrevious ? publishedSnapshotRef.current!.bundle : await buildBundle()
         const result = await publishReviewFeedback({
           provider,
           bundle,
           targets: targets(),
-          ...(options.retry && delivery ? { previous: delivery } : {}),
+          ...(canReusePrevious && delivery ? { previous: delivery } : {}),
         })
+        publishedSnapshotRef.current = { bundle, revision }
         setDelivery(result)
       }),
-    [run, buildBundle, provider, targets, delivery]
+    [run, snapshotStale, buildBundle, provider, targets, delivery]
   )
 
   return {
@@ -459,7 +540,8 @@ export function useReviewWorkspace(options: UseReviewWorkspaceOptions) {
     staleCommentCount,
     unavailableRoots,
     summary,
-    setSummary,
+    setSummary: updateSummary,
+    snapshotStale,
     auth,
     authForRoot,
     busy,

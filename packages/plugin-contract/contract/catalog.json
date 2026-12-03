@@ -8013,6 +8013,18 @@
           "resourceEffect": {
             "kind": "none"
           }
+        },
+        {
+          "id": "changesets.verifyPullRequest",
+          "name": "verifyPullRequest",
+          "requiredPermissions": ["git:read", "integrations:execute", "agent:control"],
+          "consentTier": "policy",
+          "risk": "low",
+          "idempotent": true,
+          "cancellable": false,
+          "resourceEffect": {
+            "kind": "none"
+          }
         }
       ]
     },

@@ -40,7 +40,13 @@ export interface MergedPullRequest {
   alreadyMerged: boolean
 }
 
-export type PullRequestMergeRefusal = "head_moved" | "base_moved" | "closed"
+export type PullRequestMergeRefusal =
+  | "head_moved"
+  | "base_moved"
+  | "closed"
+  | "not_mergeable"
+  | "checks_required"
+  | "merge_queue_required"
 
 /** The pull request is no longer what was approved; a renewed approval is needed. */
 export class PullRequestMergeRefusedError extends Error {
@@ -76,14 +82,53 @@ async function readPull(octokit: OctokitLike, input: MergePullRequestInput): Pro
   return (response.data ?? {}) as PullState
 }
 
-/** A merge already done at the approved head, else undefined. */
+/** A merge already done at the approved head AND base, else undefined. */
 function mergedAtApprovedHead(
   pull: PullState,
   input: MergePullRequestInput
 ): MergedPullRequest | undefined {
-  if (pull.merged !== true || pull.head?.sha !== input.headSha) return undefined
+  if (
+    pull.merged !== true ||
+    pull.head?.sha !== input.headSha ||
+    pull.base?.ref !== input.baseBranch
+  ) {
+    return undefined
+  }
   if (!pull.merge_commit_sha) return undefined
   return { mergeSha: pull.merge_commit_sha, alreadyMerged: true }
+}
+
+function classifyMergeRefusal(
+  status: number | undefined,
+  message: string
+): PullRequestMergeRefusal | null {
+  const lower = message.toLowerCase()
+  if (lower.includes("merge queue")) return "merge_queue_required"
+  if (
+    lower.includes("required status check") ||
+    lower.includes("status check") ||
+    lower.includes("branch protection") ||
+    lower.includes("protected branch") ||
+    lower.includes("review is required") ||
+    lower.includes("reviews are required")
+  ) {
+    return "checks_required"
+  }
+  if (status === 409 && lower.includes("head branch was modified")) return "head_moved"
+  if (status === 405 || status === 409 || status === 422) return "not_mergeable"
+  return null
+}
+
+function errorStatusAndMessage(error: unknown): { status?: number; message: string } {
+  const candidate = error as {
+    status?: number
+    response?: { status?: number; data?: { message?: string } }
+    message?: string
+  }
+  const status = candidate?.status ?? candidate?.response?.status
+  const message =
+    candidate?.response?.data?.message ?? (error instanceof Error ? error.message : String(error))
+  return { status: typeof status === "number" ? status : undefined, message }
 }
 
 function refuseMoved(pull: PullState, input: MergePullRequestInput): void {
@@ -128,10 +173,18 @@ export async function mergePullRequestAtHead(
       merge_method: input.mergeMethod ?? "squash",
       sha: input.headSha,
     })
-    ensureSuccess(response.status, "merge pull request")
     const data = (response.data ?? {}) as { merged?: boolean; message?: string; sha?: string }
-    if (data.merged !== true)
-      throw new Error(data.message || "GitHub refused to merge pull request")
+    if (response.status < 200 || response.status >= 300) {
+      const msg = data.message || `GitHub merge pull request failed with ${response.status}`
+      const reason = classifyMergeRefusal(response.status, msg)
+      if (reason) throw new PullRequestMergeRefusedError(reason, msg)
+      ensureSuccess(response.status, "merge pull request")
+    }
+    if (data.merged !== true) {
+      const msg = data.message || "GitHub refused to merge pull request"
+      const reason = classifyMergeRefusal(response.status, msg) ?? "not_mergeable"
+      throw new PullRequestMergeRefusedError(reason, msg)
+    }
     if (data.sha) return { mergeSha: data.sha, alreadyMerged: false }
     // GitHub names the merge commit in the answer; read it back if it did not.
     const after = await readPull(octokit, input)
@@ -142,6 +195,19 @@ export async function mergePullRequestAtHead(
     const after = await readPull(octokit, input).catch(() => undefined)
     const recovered = after ? mergedAtApprovedHead(after, input) : undefined
     if (recovered) return recovered
+    if (error instanceof PullRequestMergeRefusedError) throw error
+    if (after) {
+      refuseMoved(after, input)
+      if (after.state === "closed" && after.merged !== true) {
+        throw new PullRequestMergeRefusedError(
+          "closed",
+          "The pull request was closed without merging"
+        )
+      }
+    }
+    const { status, message } = errorStatusAndMessage(error)
+    const reason = classifyMergeRefusal(status, message)
+    if (reason) throw new PullRequestMergeRefusedError(reason, message)
     throw error
   }
 }

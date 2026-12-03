@@ -1573,6 +1573,9 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
   "ctx.changesets.review": {
     kind: "none",
   },
+  "ctx.changesets.verifyPullRequest": {
+    kind: "none",
+  },
   "ctx.i18n.formatDate": {
     kind: "none",
   },

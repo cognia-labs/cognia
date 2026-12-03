@@ -129,6 +129,23 @@ describe("createResolveTeamRepo", () => {
       })("/r")
     ).toBeNull()
   })
+
+  it("flags pushMismatch when pushUrl targets a different repository than fetchUrl", async () => {
+    const resolve = createResolveTeamRepo({
+      remotes: async () => [
+        remote({
+          fetchUrl: "https://github.com/acme/upstream.git",
+          pushUrl: "https://github.com/fork/app.git",
+        }),
+      ],
+      defaultBranch: async () => trunk(),
+    })
+    expect(await resolve("/repo")).toMatchObject({
+      fullName: "acme/upstream",
+      pushMismatch: true,
+      pushFullName: "fork/app",
+    })
+  })
 })
 
 describe("createResolveTeamRepo on GitHub Enterprise", () => {
