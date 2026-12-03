@@ -49,6 +49,25 @@
                 <data android:scheme="cn.cognia.app" />
             </intent-filter>
 
+            <!-- HTTPS App Links on the share service's host (F5, WP2): the
+                 pairing page and the public share viewer open in the app once
+                 Android has verified the host's /.well-known/assetlinks.json
+                 (cognia-services share Worker). Each path is listed, never the
+                 whole host. lib/navigation/cognia-deeplink.ts parses them;
+                 mobile/scripts/android-app-links.test.mjs pins this filter to
+                 the build's default share host. -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="share.cognia.cn" />
+                <data android:path="/pair" />
+                <data android:path="/pair/" />
+                <data android:path="/share/view" />
+                <data android:path="/share/view/" />
+            </intent-filter>
+
             <!-- Share target: text, links and files from the system share
                  sheet. MainActivity rewrites ACTION_SEND / SEND_MULTIPLE into a
                  cognia://share deep link (Capacitor's App plugin only surfaces

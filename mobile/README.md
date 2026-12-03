@@ -248,6 +248,24 @@ signing steps. A temporary private keystore is removed in an unconditional
 cleanup step, and debug certificates or missing credentials cause failure.
 The workflow never generates or substitutes a release identity.
 
+### App Links
+
+The Android app opens `https://share.cognia.cn/pair` (pairing invitations) and
+`https://share.cognia.cn/share/view` (public shares) itself, through an
+`autoVerify` intent filter in `AndroidManifest.xml`. Android verifies the host
+by fetching `https://share.cognia.cn/.well-known/assetlinks.json`, which the
+share Worker in cognia-services serves from its `SHARE_ANDROID_CERT_SHA256`
+secret: set it to the same fingerprint as `ANDROID_SIGNING_CERT_SHA256` (and
+any Play App Signing certificate), comma separated. Until it is set, those
+links open in the browser.
+
+The release job checks this before it builds
+(`node mobile/scripts/android-release.mjs app-links`) and fails when the host
+does not list `com.cognia.mobile` with the release certificate. On a device,
+`adb shell pm get-app-links com.cognia.mobile` shows `share.cognia.cn: verified`
+once Android has checked it; `adb shell pm verify-app-links --re-verify
+com.cognia.mobile` asks again.
+
 Tagged APKs always ship FCM and HMS push. Preflight writes both client
 configurations into `mobile/android/app/` and fails when either is missing,
 is not canonical base64 JSON, or names another package; packaging then fails

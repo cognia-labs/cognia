@@ -3,6 +3,7 @@
 import type { DeeplinkRoute } from "./deeplink"
 import { loggers } from "@cognia/logging"
 import { buildSessionHref } from "@/lib/chat/message-permalink"
+import { shareViewImportHref } from "./share-view-link"
 
 const log = loggers.shell
 
@@ -27,6 +28,11 @@ export interface DeeplinkNavigators {
   openShareTarget(opts: { text?: string; url?: string; shareId?: string; files?: true }): void
   /** Hand a pair QR payload to the `/pair` page for redemption. */
   redeemPair(payload: string): void
+  /**
+   * Open a public share link in the app's own copy of the viewer
+   * (`/share/import`), with the link's query and fragment.
+   */
+  openShareView(opts: { search: string; hash: string }): void
   /** Navigate to a workflow run detail (`/workflows/<wfId>/runs/<runId>`). */
   openWorkflowRun(opts: { workflowId: string; runId: string }): void
   /**
@@ -68,6 +74,9 @@ export function dispatchRoute(route: DeeplinkRoute, navigators: DeeplinkNavigato
       return
     case "pair_qr":
       navigators.redeemPair(route.payload)
+      return
+    case "open_share_view":
+      navigators.openShareView({ search: route.search, hash: route.hash })
       return
     case "open_workflow_run":
       if (route.workflowId && route.runId) {
@@ -131,6 +140,9 @@ export function makeRouterNavigators(router: NextRouterShape): DeeplinkNavigator
     },
     redeemPair: (payload) => {
       router.push(`/pair?payload=${encodeURIComponent(payload)}`)
+    },
+    openShareView: ({ search, hash }) => {
+      router.push(shareViewImportHref(search, hash))
     },
     openWorkflowRun: ({ workflowId, runId }) => {
       router.push(

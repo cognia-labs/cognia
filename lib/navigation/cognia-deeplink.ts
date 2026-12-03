@@ -1,9 +1,11 @@
 /**
  * Platform-neutral parser for every first-party `cognia://` route, plus the
- * one route on the reverse-domain scheme (`cn.cognia.app:/auth/callback`).
+ * one route on the reverse-domain scheme (`cn.cognia.app:/auth/callback`) and
+ * the HTTPS links the Android app claims with App Links (see `parseAppLink`).
  */
 import { parseShareId } from "@/lib/capacitor/share-intent"
 import { parseFilesViewParams, type ParsedFilesView } from "@/lib/filespace/link-params"
+import { defaultShareBaseUrl } from "@/lib/share/default-endpoint"
 
 export type CogniaDeeplinkRoute =
   | { kind: "plugin_auth_callback"; raw: string }
@@ -31,6 +33,13 @@ export type CogniaDeeplinkRoute =
       raw: string
     }
   | { kind: "pair_qr"; payload: string; raw: string }
+  /**
+   * A public share link (`<share host>/share/view?c=…#k=…`) the Android app
+   * opened through App Links. `search` and `hash` are the link's own, the key
+   * in the fragment included; the app opens its in-app copy of the viewer with
+   * them, reading from the share host the link was verified on.
+   */
+  | { kind: "open_share_view"; search: string; hash: string; raw: string }
   | {
       kind: "open_session"
       sessionId: string
@@ -105,6 +114,49 @@ function parseOidcCallback(url: URL, raw: string): CogniaDeeplinkRoute {
   }
 }
 
+/**
+ * An HTTPS link no route claims. Its fragment is dropped from `raw`: on the
+ * share host it can hold a share key or a pairing invitation, and an unknown
+ * route is logged.
+ */
+function unclaimedHttpsLink(url: URL): CogniaDeeplinkRoute {
+  const bare = new URL(url.href)
+  bare.hash = ""
+  return { kind: "unknown", raw: bare.href }
+}
+
+/**
+ * The HTTPS links the Android app claims with App Links
+ * (`mobile/android/app/src/main/AndroidManifest.xml`, `autoVerify`): the
+ * pairing page and the public share viewer on the share service's own host,
+ * whose `/.well-known/assetlinks.json` vouches for the app (cognia-services
+ * share Worker). Only the share service this build talks to
+ * (`defaultShareBaseUrl`) is claimed, since the viewer reads the share from
+ * there; `mobile/scripts/android-app-links.test.mjs` pins the manifest to it.
+ */
+function parseAppLink(url: URL, raw: string): CogniaDeeplinkRoute {
+  let base: URL
+  try {
+    base = new URL(defaultShareBaseUrl())
+  } catch {
+    return unclaimedHttpsLink(url)
+  }
+  if (url.origin !== base.origin || url.username || url.password) return unclaimedHttpsLink(url)
+  const prefix = base.pathname.replace(/\/+$/, "")
+  const path = url.pathname.replace(/\/$/, "")
+  if (path === `${prefix}/pair`) {
+    // The fragment is the canonical carrier (`lib/qr/pair-link.ts`); the query
+    // form is read too, as the `/pair` page reads it. The page validates it.
+    const fromHash = new URLSearchParams(url.hash.replace(/^#/, "")).get("payload")?.trim()
+    const fromQuery = url.searchParams.get("payload")?.trim()
+    return { kind: "pair_qr", payload: fromHash || fromQuery || "", raw }
+  }
+  if (path === `${prefix}/share/view`) {
+    return { kind: "open_share_view", search: url.search, hash: url.hash, raw }
+  }
+  return unclaimedHttpsLink(url)
+}
+
 export function parseCogniaDeeplink(raw: string): CogniaDeeplinkRoute {
   let url: URL
   try {
@@ -113,6 +165,7 @@ export function parseCogniaDeeplink(raw: string): CogniaDeeplinkRoute {
     return { kind: "unknown", raw }
   }
   if (url.protocol === OIDC_CALLBACK_PROTOCOL) return parseOidcCallback(url, raw)
+  if (url.protocol === "https:") return parseAppLink(url, raw)
   if (url.protocol !== "cognia:") return { kind: "unknown", raw }
 
   const host = url.hostname || url.pathname.replace(/^\/+/, "").split("/")[0] || ""

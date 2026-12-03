@@ -5,7 +5,7 @@ import os from "node:os"
 import path from "node:path"
 import test from "node:test"
 import { getAndroidVersion } from "../../scripts/sync/version-sync.mjs"
-import { packageRelease, preflight, releaseIdentity } from "./android-release.mjs"
+import { appLinkFilter, packageRelease, preflight, releaseIdentity, verifyAppLinks } from "./android-release.mjs"
 
 const CERT = "ab".repeat(32)
 const GOOGLE_SERVICES = {
@@ -230,4 +230,94 @@ test("push client configuration written by preflight is never tracked", () => {
   const ignore = readFileSync(new URL("../android/.gitignore", import.meta.url), "utf8")
   const rules = new Set(ignore.split("\n").map((line) => line.trim()).filter((line) => line && !line.startsWith("#")))
   for (const file of ["google-services.json", "agconnect-services.json"]) assert.ok(rules.has(file), `${file} must be ignored`)
+})
+
+const APP_LINK_MANIFEST = `<manifest><application><activity>
+  <intent-filter android:autoVerify="false"><action android:name="android.intent.action.VIEW" /><data android:scheme="cognia" /></intent-filter>
+  <intent-filter android:autoVerify="true">
+    <action android:name="android.intent.action.VIEW" />
+    <category android:name="android.intent.category.DEFAULT" />
+    <category android:name="android.intent.category.BROWSABLE" />
+    <data android:scheme="https" />
+    <data android:host="share.example" />
+    <data android:path="/pair" />
+  </intent-filter>
+</activity></application></manifest>`
+const COLON_CERT = CERT.toUpperCase().match(/../g).join(":")
+
+function appLinksFixture(t, manifest = APP_LINK_MANIFEST) {
+  const root = mkdtempSync(path.join(os.tmpdir(), "cognia-app-links-test-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  mkdirSync(path.join(root, "mobile/android/app/src/main"), { recursive: true })
+  writeFileSync(path.join(root, "mobile/android/app/src/main/AndroidManifest.xml"), manifest)
+  return root
+}
+
+function served(body, { status = 200, type = "application/json" } = {}) {
+  const calls = []
+  const fetch = async (url, init) => {
+    calls.push({ url, init })
+    return new Response(typeof body === "string" ? body : JSON.stringify(body), {
+      status,
+      headers: { "content-type": type },
+    })
+  }
+  return { fetch, calls }
+}
+
+const statement = (fingerprints, packageName = "com.cognia.mobile") => [
+  {
+    relation: ["delegate_permission/common.handle_all_urls"],
+    target: { namespace: "android_app", package_name: packageName, sha256_cert_fingerprints: fingerprints },
+  },
+]
+
+test("appLinkFilter reads the one verified filter and refuses none or several", () => {
+  assert.deepEqual(appLinkFilter(APP_LINK_MANIFEST), {
+    actions: ["android.intent.action.VIEW"],
+    categories: ["android.intent.category.DEFAULT", "android.intent.category.BROWSABLE"],
+    schemes: ["https"],
+    hosts: ["share.example"],
+    paths: ["/pair"],
+    prefixOrPattern: false,
+  })
+  assert.equal(appLinkFilter(APP_LINK_MANIFEST.replace('"/pair"', '"/pair" android:pathPrefix="/x"')).prefixOrPattern, true)
+  assert.throws(() => appLinkFilter("<manifest />"), /exactly one verified App Links filter/)
+  const twice = APP_LINK_MANIFEST.replace("</activity>", `${APP_LINK_MANIFEST.match(/<intent-filter android:autoVerify="true">[\s\S]*?<\/intent-filter>/)[0]}</activity>`)
+  assert.throws(() => appLinkFilter(twice), /exactly one verified App Links filter/)
+})
+
+test("app-links passes when each claimed host vouches for the package and release certificate", async (t) => {
+  const root = appLinksFixture(t)
+  const { fetch, calls } = served([{ relation: ["other"], target: {} }, ...statement(["00:11", COLON_CERT])])
+  assert.deepEqual(await verifyAppLinks({ root, env: { ANDROID_SIGNING_CERT_SHA256: CERT }, fetch }), ["share.example"])
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].url, "https://share.example/.well-known/assetlinks.json")
+  assert.equal(calls[0].init.redirect, "manual")
+})
+
+test("app-links fails the release for every way Android would refuse the host", async (t) => {
+  const root = appLinksFixture(t)
+  const env = { ANDROID_SIGNING_CERT_SHA256: CERT }
+  const cases = [
+    [served(statement([COLON_CERT]), { status: 404 }), /answered 404/],
+    [served(statement([COLON_CERT]), { status: 301 }), /answered 301/],
+    [served(statement([COLON_CERT]), { type: "text/html" }), /not served as application\/json/],
+    [served("{not json"), /is not JSON/],
+    [served(statement(["CD".repeat(32).match(/../g).join(":")])), /does not list com\.cognia\.mobile/],
+    [served(statement([COLON_CERT], "com.other.app")), /does not list com\.cognia\.mobile/],
+    [served({ relation: ["delegate_permission/common.handle_all_urls"] }), /does not list/],
+  ]
+  for (const [{ fetch }, error] of cases) {
+    await assert.rejects(verifyAppLinks({ root, env, fetch }), error)
+  }
+  await assert.rejects(
+    verifyAppLinks({ root, env, fetch: async () => { throw new Error("getaddrinfo ENOTFOUND") } }),
+    /unreachable \(getaddrinfo ENOTFOUND\)/
+  )
+  await assert.rejects(verifyAppLinks({ root, env: {}, fetch: served([]).fetch }), /Missing ANDROID_SIGNING_CERT_SHA256/)
+  await assert.rejects(
+    verifyAppLinks({ root, env: { ANDROID_SIGNING_CERT_SHA256: "nope" }, fetch: served([]).fetch }),
+    /must be a SHA-256 certificate fingerprint/
+  )
 })

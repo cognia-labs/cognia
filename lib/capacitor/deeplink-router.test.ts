@@ -24,12 +24,14 @@ function makeNavigators(): DeeplinkNavigators & {
   pushSession: jest.Mock
   openShareTarget: jest.Mock
   redeemPair: jest.Mock
+  openShareView: jest.Mock
   openWorkflowRun: jest.Mock
 } {
   return {
     pushSession: jest.fn(),
     openShareTarget: jest.fn(),
     redeemPair: jest.fn(),
+    openShareView: jest.fn(),
     openWorkflowRun: jest.fn(),
   }
 }
@@ -160,6 +162,24 @@ describe("dispatchRoute", () => {
       navs
     )
     expect(navs.redeemPair).toHaveBeenCalledWith("cgnp3|abc")
+  })
+
+  it("opens a public share App Link with its own query and fragment", () => {
+    const navs = makeNavigators()
+    dispatchRoute(
+      {
+        kind: "open_share_view",
+        search: "?c=AbCdEfGhIjKl",
+        hash: "#k=secret",
+        raw: "https://share.cognia.cn/share/view?c=AbCdEfGhIjKl#k=secret",
+      },
+      navs
+    )
+    expect(navs.openShareView).toHaveBeenCalledWith({
+      search: "?c=AbCdEfGhIjKl",
+      hash: "#k=secret",
+    })
+    expect(navs.redeemPair).not.toHaveBeenCalled()
   })
 
   it("does nothing for oauth_callback (handled by mobile-flow)", () => {
@@ -295,6 +315,13 @@ describe("makeRouterNavigators", () => {
     const navs = makeRouterNavigators({ push })
     navs.redeemPair("cgnp3|abc def")
     expect(push).toHaveBeenCalledWith("/pair?payload=cgnp3%7Cabc%20def")
+  })
+
+  it("opens a share App Link in the in-app viewer, marked to read from the link's host", () => {
+    const push = jest.fn()
+    const navs = makeRouterNavigators({ push })
+    navs.openShareView({ search: "?c=AbCdEfGhIjKl", hash: "#k=se%2Fcret" })
+    expect(push).toHaveBeenCalledWith("/share/import?c=AbCdEfGhIjKl&source=app-link#k=se%2Fcret")
   })
 
   it("URL-encodes workflow run ids when pushing", () => {

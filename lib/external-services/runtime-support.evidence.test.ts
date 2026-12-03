@@ -354,6 +354,7 @@ async function callbackProbe(profile: PluginRuntimeProfile): Promise<RuntimeSupp
       pushSession: jest.fn(),
       openShareTarget: jest.fn(),
       redeemPair: jest.fn(),
+      openShareView: jest.fn(),
       openWorkflowRun: jest.fn(),
     })
   expect((await waiter.promise).callback.code).toBe("accepted")

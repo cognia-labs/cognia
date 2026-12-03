@@ -220,6 +220,57 @@ describe("parseCogniaDeeplink", () => {
   })
 })
 
+describe("HTTPS App Links on the share host (WP2)", () => {
+  // The build-time default share service (`lib/share/default-endpoint.ts`).
+  const HOST = "https://share.cognia.cn"
+
+  it("opens the pairing page with the invitation from the fragment, or the query", () => {
+    const raw = `${HOST}/pair#payload=cgnp3%7Cabc`
+    expect(parseCogniaDeeplink(raw)).toEqual({ kind: "pair_qr", payload: "cgnp3|abc", raw })
+    expect(parseCogniaDeeplink(`${HOST}/pair/?payload=cgnp3%7Cq`)).toMatchObject({
+      kind: "pair_qr",
+      payload: "cgnp3|q",
+    })
+    expect(parseCogniaDeeplink(`${HOST}/pair?payload=cgnp3%7Cq#payload=cgnp3%7Ch`)).toMatchObject({
+      payload: "cgnp3|h",
+    })
+    expect(parseCogniaDeeplink(`${HOST}/pair`)).toMatchObject({ kind: "pair_qr", payload: "" })
+  })
+
+  it("opens a public share link with its own query and fragment", () => {
+    const raw = `${HOST}/share/view?c=AbCdEfGhIjKl#k=secret`
+    expect(parseCogniaDeeplink(raw)).toEqual({
+      kind: "open_share_view",
+      search: "?c=AbCdEfGhIjKl",
+      hash: "#k=secret",
+      raw,
+    })
+    expect(parseCogniaDeeplink(`${HOST}/share/view/?c=x#k=y`)).toMatchObject({
+      kind: "open_share_view",
+      search: "?c=x",
+      hash: "#k=y",
+    })
+  })
+
+  it("claims nothing else, and never keeps a fragment on an unclaimed link", () => {
+    for (const raw of [
+      `${HOST}/share/viewer?c=x#k=secret`,
+      `${HOST}/share/view/extra?c=x#k=secret`,
+      `${HOST}/v1/share/x#k=secret`,
+      `${HOST}/`,
+      "https://evil.example/share/view?c=x#k=secret",
+      "https://share.cognia.cn.evil.example/pair#payload=cgnp3%7Cabc",
+      "https://user:pw@share.cognia.cn/pair#payload=cgnp3%7Cabc",
+      "https://share.cognia.cn:8443/pair#payload=cgnp3%7Cabc",
+      "http://share.cognia.cn/pair#payload=cgnp3%7Cabc",
+    ]) {
+      const route = parseCogniaDeeplink(raw)
+      expect(route.kind).toBe("unknown")
+      if (raw.startsWith("https:")) expect(route.raw).not.toContain("#")
+    }
+  })
+})
+
 describe("buildSessionDeeplink", () => {
   it("puts a path-safe id in the path, the form the CLI and companion mint", () => {
     expect(buildSessionDeeplink("s_lx2abc_9f3k2d")).toBe("cognia://session/s_lx2abc_9f3k2d")

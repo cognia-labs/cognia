@@ -172,6 +172,9 @@ export async function dispatchDesktopDeeplink(
     case "oauth_callback":
     case "pair_qr":
     case "share_target":
+    // An HTTPS App Link: only the Android app claims those, the desktop never
+    // receives one from the OS.
+    case "open_share_view":
       // Mobile-owned routes: parsed here for parity, handled by the Capacitor
       // router (`lib/capacitor/deeplink-router.ts`).
       return

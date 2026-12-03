@@ -78,7 +78,7 @@ jobs:
           restore-keys: ${{ runner.os }}-${{ runner.arch }}-node26-npm-
       - run: pnpm install --frozen-lockfile --prefer-offline
       - run: pnpm version:sync:check
-      - run: node --test scripts/sync/version-sync.test.mjs mobile/scripts/android-release.test.mjs
+      - run: node --test scripts/sync/version-sync.test.mjs mobile/scripts/android-release.test.mjs mobile/scripts/android-app-links.test.mjs
       - name: Validate tag and prepare release signing and push configuration
         id: android-signing
         run: node mobile/scripts/android-release.mjs preflight
@@ -91,6 +91,15 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_SIGNING_CERT_SHA256: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 }}
+      # App Links (F5): Android opens the app's share and pairing links only
+      # when the share host's /.well-known/assetlinks.json (cognia-services
+      # share Worker, secret SHARE_ANDROID_CERT_SHA256) names this package and
+      # the release certificate. Checked before the build so a release whose
+      # links would open in the browser fails fast.
+      - name: Check the share host vouches for the release certificate
+        run: node mobile/scripts/android-release.mjs app-links
+        env:
           ANDROID_SIGNING_CERT_SHA256: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 }}
       - name: Build offline release APK
         run: pnpm mobile:build:android --release

@@ -179,11 +179,87 @@ export function packageRelease({ root = ROOT, env = process.env, run = runTool }
   }
 }
 
+const MANIFEST = "mobile/android/app/src/main/AndroidManifest.xml"
+const HANDLE_ALL_URLS = "delegate_permission/common.handle_all_urls"
+
+/**
+ * The manifest's one `autoVerify` intent filter (F5 App Links): what it acts on
+ * and the hosts and paths it claims. `mobile/scripts/android-app-links.test.mjs`
+ * pins its shape; the release check below verifies its hosts.
+ */
+export function appLinkFilter(manifest) {
+  const verified = [...manifest.matchAll(/<intent-filter\b([^>]*)>([\s\S]*?)<\/intent-filter>/g)]
+    .filter(([, attributes]) => /android:autoVerify="true"/.test(attributes))
+  if (verified.length !== 1) throw new Error("The Android manifest must declare exactly one verified App Links filter")
+  const body = verified[0][2]
+  const names = (tag) => [...body.matchAll(new RegExp(`<${tag}\\s+android:name="([^"]+)"`, "g"))].map((match) => match[1])
+  const data = (attribute) =>
+    [...body.matchAll(new RegExp(`<data\\b[^>]*\\bandroid:${attribute}="([^"]+)"`, "g"))].map((match) => match[1])
+  return {
+    actions: names("action"),
+    categories: names("category"),
+    schemes: data("scheme"),
+    hosts: data("host"),
+    paths: data("path"),
+    prefixOrPattern: /android:path(?:Prefix|Pattern|AdvancedPattern|Suffix)=/.test(body),
+  }
+}
+
+/**
+ * Android opens the app's verified links only when each claimed host serves
+ * `/.well-known/assetlinks.json` (the cognia-services share Worker) naming
+ * this package and the certificate the APK is signed with, as a 200
+ * `application/json` answer without redirects. Fails the release otherwise:
+ * an APK whose links silently open in the browser is the failure this guards.
+ */
+export async function verifyAppLinks({ root = ROOT, env = process.env, fetch: fetchImpl = fetch } = {}) {
+  required(env, ["ANDROID_SIGNING_CERT_SHA256"])
+  const expected = certificateDigest(env.ANDROID_SIGNING_CERT_SHA256)
+  const { hosts } = appLinkFilter(readFileSync(path.join(root, MANIFEST), "utf8"))
+  for (const host of hosts) {
+    const url = `https://${host}/.well-known/assetlinks.json`
+    let response
+    try {
+      response = await fetchImpl(url, { redirect: "manual", headers: { accept: "application/json" } })
+    } catch (error) {
+      throw new Error(`${url} is unreachable (${error.message}); Android cannot verify the app's links`)
+    }
+    if (response.status !== 200) throw new Error(`${url} answered ${response.status}; Android cannot verify the app's links`)
+    if (!/^application\/json\b/i.test(response.headers.get("content-type") ?? "")) {
+      throw new Error(`${url} is not served as application/json`)
+    }
+    let statements
+    try {
+      statements = JSON.parse(await response.text())
+    } catch {
+      throw new Error(`${url} is not JSON`)
+    }
+    const vouched =
+      Array.isArray(statements) &&
+      statements.some(
+        (statement) =>
+          Array.isArray(statement?.relation) &&
+          statement.relation.includes(HANDLE_ALL_URLS) &&
+          statement.target?.namespace === "android_app" &&
+          statement.target?.package_name === APPLICATION_ID &&
+          Array.isArray(statement.target?.sha256_cert_fingerprints) &&
+          statement.target.sha256_cert_fingerprints.some(
+            (fingerprint) => typeof fingerprint === "string" && fingerprint.replaceAll(":", "").toLowerCase() === expected
+          )
+      )
+    if (!vouched) throw new Error(`${url} does not list ${APPLICATION_ID} with the release signing certificate`)
+  }
+  return hosts
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const [mode, ...extra] = process.argv.slice(2)
-    if (extra.length || !["preflight", "package"].includes(mode)) throw new Error("Usage: android-release.mjs preflight|package")
+    if (extra.length || !["preflight", "app-links", "package"].includes(mode)) {
+      throw new Error("Usage: android-release.mjs preflight|app-links|package")
+    }
     if (mode === "preflight") preflight()
+    else if (mode === "app-links") await verifyAppLinks()
     else packageRelease()
     console.log(`[android-release] ${mode} passed`)
   } catch (error) {

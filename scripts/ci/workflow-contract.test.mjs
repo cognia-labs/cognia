@@ -187,12 +187,19 @@ test("tagged releases require verified Android artifacts before publishing the d
   assert.deepEqual(android.needs, ["quality", "test"])
   assert.equal(android.permissions.contents, "read")
   const preflight = android.steps.findIndex((s) => s.id === "android-signing")
+  const appLinks = android.steps.findIndex(
+    (s) => s.run === "node mobile/scripts/android-release.mjs app-links"
+  )
   const build = android.steps.findIndex((s) => s.run === "pnpm mobile:build:android --release")
   const sign = android.steps.findIndex(
     (s) => s.run === "node mobile/scripts/android-release.mjs package"
   )
   const upload = android.steps.findIndex((s) => s.uses?.startsWith("actions/upload-artifact@"))
   assert.ok(preflight >= 0 && preflight < build && build < sign && sign < upload)
+  // App Links (F5): the share host must vouch for the release certificate
+  // before anything is built.
+  assert.ok(appLinks > preflight && appLinks < build)
+  assert.match(android.steps[appLinks].env.ANDROID_SIGNING_CERT_SHA256, /secrets\./)
   assert.equal(android.steps[upload].with.name, "android-release")
   assert.equal(android.steps[upload].with["if-no-files-found"], "error")
   assert.ok(jobs["build-tauri"].needs.includes("build-android"))
