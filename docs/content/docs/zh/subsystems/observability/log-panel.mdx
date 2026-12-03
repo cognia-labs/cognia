@@ -8,7 +8,7 @@ description: components/logging + hooks/logging 中的 /logs 查看器 —— �
 <Status variant="stable" />
 
 <TLDR>
-  `/logs`（`app/logs/page.tsx`）渲染 `DiagnosticsWorkspace` —— 一个三通道外壳（**日志 / 追踪 /
+  `/logs`（`app/(app)/logs/page.tsx`）渲染 `DiagnosticsWorkspace` —— 一个三通道外壳（**日志 / 追踪 /
   事故**），默认显示日志通道。日志通道即 `<LogPanel>`（`components/logging/log-panel.tsx:140`），即
   聚合五个记录源（frontend / tauri / mcp / plugin / internal）外加 agent-trace span 的
   组合根。它接入 `useLogStream`（IndexedDB）、`useLogPanelFilters`（筛选状态
@@ -32,7 +32,7 @@ description: components/logging + hooks/logging 中的 /logs 查看器 —— �
 
 ```mermaid
 flowchart TB
-  Page["app/logs/page.tsx<br/>→ DiagnosticsWorkspace"]
+  Page["app/(app)/logs/page.tsx<br/>→ DiagnosticsWorkspace"]
   Page --> Ch{"channel"}
   Ch -->|"logs"| Panel["LogPanel (log-panel.tsx:140)"]
   Ch -->|"traces"| TW["TraceWorkspace<br/>列表 → 瀑布 → span"]
@@ -56,7 +56,7 @@ flowchart TB
   class Page,Ch,Panel,TW,IW,Merge,Filter,Page2,VL,DB,TV,Detail box
 ```
 
-`app/logs/page.tsx` 渲染 `DiagnosticsWorkspace`（`components/logging/diagnostics-workspace.tsx`）—— 一个三通道外壳：**日志 / 追踪 / 事故**，默认显示日志通道。通道状态存放在 `stores/logging/log-workspace-store.ts`（持久化，`version: 2`），并镜像到 `?channel=`。
+`app/(app)/logs/page.tsx` 渲染 `DiagnosticsWorkspace`（`components/logging/diagnostics-workspace.tsx`）—— 一个三通道外壳：**日志 / 追踪 / 事故**，默认显示日志通道。通道状态存放在 `stores/logging/log-workspace-store.ts`（持久化，`version: 2`），并镜像到 `?channel=`。
 
 日志通道挂载 `<LogPanel showStats showTimeline includeAgentTrace>`。这里的 `includeAgentTrace` 过去是 `false`，一次性关掉了 span 归并、工具栏的追踪视图按钮和 `AgentTraceStatsBar`；现在已打开，`agent.trace` 行会出现在日志流中，模块筛选芯片可将范围收敛到它们。
 

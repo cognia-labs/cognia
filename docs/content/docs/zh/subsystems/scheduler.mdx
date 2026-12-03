@@ -49,7 +49,7 @@ src-tauri/src/scheduler/
   error.rs
 
 components/scheduler/            # 工作台 UI
-app/scheduler/                   # 工作台路由
+app/(app)/scheduler/                   # 工作台路由
 ```
 
 ## 任务模型
@@ -270,7 +270,7 @@ registerTaskExecutor("custom-daily-report", async (task) => {
 
 ## 工作台 UI
 
-路由：`app/scheduler/`。组件：`components/scheduler/`。Tab：
+路由：`app/(app)/scheduler/`。组件：`components/scheduler/`。Tab：
 
 - **任务** —— 列表，含快速 开/关 / 提升 / 立即运行 / 删除。
 - **历史** —— 跨所有任务的运行历史，按状态过滤。

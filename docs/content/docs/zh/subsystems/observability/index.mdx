@@ -17,7 +17,7 @@ description: cognia-next 的完整可观测性面 —— 一个统一的日志�
   OTel-GenAI 形状的 span；它们持久化到 Dexie 的 `agentTraces` 表，并可经
   OTLP/HTTP 导出。(3) **追踪仪表盘（Tracing dashboard）** —— `/logs` → 追踪频道的「仪表盘」子视图是一个
   Grafana/Langfuse 风格的可拖拽面板网格（`lib/observability/` 是一个真实的百分位/分桶/汇总引擎），
-  与旁边的 trace 列表读取同一个时间窗口、同一套筛选下的同一批 span。(4) **性能（Performance）** —— `app/performance`（ADR-0035）是一个任务管理器风格的实时视图，展示
+  与旁边的 trace 列表读取同一个时间窗口、同一套筛选下的同一批 span。(4) **性能（Performance）** —— `app/(app)/performance`（ADR-0035）是一个任务管理器风格的实时视图，展示
   Rust 进程树、Tokio 运行时和 span 热点，以约 1 Hz 经 `perf://sample` 采样。(5)
   **崩溃上报（Crash reporting）** —— `src-tauri/src/crash/` 在进程内捕获 Rust panic，在进程外
   捕获原生硬崩溃（minidump），由一个干净退出的 **sentinel（哨兵）** 门控。Token/成本用量

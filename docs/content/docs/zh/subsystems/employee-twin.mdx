@@ -27,7 +27,7 @@ lib/retrieval/ingest/  # 共享 ingest 阶段（dispatch、parse、chunk、embed
 
 types/twin/      # 共享类型
 components/twin/ # 工作台 UI
-app/twin/        # 工作台路由
+app/(app)/twin/        # 工作台路由
 lib/db/twin-*.ts # 5 张 Dexie 表（schema v14 加入）
 ```
 
@@ -339,7 +339,7 @@ Team chat（多个孪生角色在同一轮回复）通过 `BuildOptionsContext.p
 
 ## 工作台 UI
 
-路由：`app/twin/`。组件：`components/twin/`。四个 tab：
+路由：`app/(app)/twin/`。组件：`components/twin/`。四个 tab：
 
 | Tab          | 用途                                                                                                   |
 | ------------ | ------------------------------------------------------------------------------------------------------ |

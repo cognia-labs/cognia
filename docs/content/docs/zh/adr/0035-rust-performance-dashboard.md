@@ -31,7 +31,7 @@ description: "提供类似 Task Manager 的性能面板，由 Rust 性能子系�
 
 - 数据层：`lib/perf/backend/{types,commands,format}.ts`;实时hook `hooks/perf/use-perf-stream.ts`（开始→回填→订阅→滚动窗口;暂停时UI冻结而不停止后端）。
 - UI：`components/performance/` — `performance-dashboard.tsx`（四个标签页：概览图表·工艺 ·热点 ·异步运行时）、`perf-graph-card`、`perf-metric-tile`、`perf-overview-tab`、`perf-process-table`、`perf-hotspots-table`、`perf-runtime-tab`、`perf-toolbar`。重新绘制+`useThemeColors`，匹配`components/logging/log-stats-dashboard.tsx`。
-- `app/performance/page.tsx`号线;行会铁路辅助参赛;i18N `performance.*` （EN + zh-CN）。仅桌面：web/mobile渲染一个无效的解释器。
+- `app/(app)/performance/page.tsx`号线;行会铁路辅助参赛;i18N `performance.*` （EN + zh-CN）。仅桌面：web/mobile渲染一个无效的解释器。
 
 ### 明确已拒绝
 

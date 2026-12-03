@@ -268,7 +268,7 @@ Pipe a sample `init` + `send` payload to verify it responds:
 echo '{"type":"init"}\n{"type":"send","messages":[{"role":"user","content":"hi"}],"options":{}}' | node claude-host.mjs
 ```
 
-In the running app, sidecar `stderr` is mirrored to the Rust logger and surfaces in `app/logs/`.
+In the running app, sidecar `stderr` is mirrored to the Rust logger and surfaces in `app/(app)/logs/`.
 
 ## Tests
 

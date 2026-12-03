@@ -229,7 +229,7 @@ M 开头的各行是 §14 的模块线。它们与内核各阶段并行，遵循
 **五类。** 每个子系统恰好属于一类：
 - **基础层：** 没有业务含义的管道：UI 原件、工具函数、数据库实例、平台与传输桥、日志、错误。
 - **内核：** §1 的内核，以及所有功能都依赖的部分：会话与消息、发送管线、模型网关与凭据、agent 执行、运行台账、身份与账号、工作区、同步、存储、队列与调度原语、授权、插件宿主、设置基础设施。内核是一份封闭清单，逐个子系统的记录在分析文档（其中 §11）里，增加成员要修订本 ADR。
-- **外壳：** 只做汇总和导航，不被任何人依赖：设置界面、初始化器、`app/me`、桌面与移动外壳、全局搜索、slash 命令、无头装配。
+- **外壳：** 只做汇总和导航，不被任何人依赖：设置界面、初始化器、`app/(app)/me`、桌面与移动外壳、全局搜索、slash 命令、无头装配。
 - **模块：** 其余所有功能，编译期链接，在同一进程内运行。内核清单没有点名的子系统都是模块。
 - **插件候选：** 实现某个能力端口、或者属于可选应用的模块。在 §9 的抽出规则放行之前，它仍是模块。
 
@@ -376,7 +376,7 @@ M 开头的各行是 §14 的模块线。它们与内核各阶段并行，遵循
   - 内核原语移出 connectors。审批登记表和 A2UI 回调前缀移到 `lib/claude/hitl/`，回合活动追踪器及其 diff 移到 `lib/claude/turn-activity/`。免打扰只剩一个求值器 `lib/notifications/policy/quiet-hours.ts`（`isInQuietHours`、`isInQuietRange`、`msUntilQuietRangeEnd`、`quietHoursReleaseAt`），`outbound-runner` 里的副本删除；夏令时开始的那一夜现在于当天早晨结束。lark-cli 传输并入飞书认证层（`lib/auth-providers/feishu/cli/`）。内置技能上限和写操作确认的默认值归技能框架（`lib/skills/built-in/channel-ceiling.ts`），代理的调度工具名归调度器（`lib/scheduler/agent-tool-names.ts`）。
   - 反转的边。宠物经保留 topic `connectors.inbound`（`types/connectors/events.ts`）得知 IM 入站消息。连接器的 6 个 `action.connector.*` 工作流节点是它的 `workflowNodes` 贡献（`lib/connectors/workflow-nodes.ts`），能力提示词是它的 `prompts` 贡献。
   - 端口。`conversation-channel`（`types/modules/ports/conversation-channel.ts`）是集合端口：每个绑定会话的渠道都是一个成员，并声明自己认领哪些绑定。唯一的读取方是 `lib/chat/conversation-channel.ts`（`conversationChannelFor` 取第一个认领者，重复认领记日志；`askUserInConversation` 交给正在运行该会话回合的第一个渠道）。成员回答会话的宿主能力、能力提示和可服务的能力，等待自动化暂停，列出同一远端群的兄弟会话，发送文本，追加审计，把 `ask_user` 问题投递到会话，以及投递内置技能的确认卡片。connectors 提供 IM 成员（`lib/connectors/ports/conversation-channel.ts`）。目标驱动、工作流的自动化等待、`team_post_to_chat`、`ask_user`、技能分发器的确认和 build-options 的 IM 闸门（computer use、OCR、调度工具、能力提示、技能清单的渠道能力）都经它读取。没有渠道认领的 IM 绑定会话什么也不给（失败即关闭）。连接器运行时的权限应答者根据运行的中断记录自行标注决定来源（`lib/connectors/hitl/permission-attribution.ts`），`run-and-capture` 不再读取 IM 上下文。
-  - manifest（`lib/connectors/module.ts`）拥有 `app/lark/`、`lib/skills/built-in/{im,lark}/` 下的 IM 技能族和五个连接器数据文件，依赖 21 个模块，列出 58 个 `api` 文件，`requires` `ocr` 和 `speech`，提供 `conversation-channel`。speech、pet、twin、goal、squads、workflow 不再依赖 connectors。还清方向边 12 条。
+  - manifest（`lib/connectors/module.ts`）拥有 `app/(app)/lark/`、`lib/skills/built-in/{im,lark}/` 下的 IM 技能族和五个连接器数据文件，依赖 21 个模块，列出 58 个 `api` 文件，`requires` `ocr` 和 `speech`，提供 `conversation-channel`。speech、pet、twin、goal、squads、workflow 不再依赖 connectors。还清方向边 12 条。
   - 工作流审批随后跟进（2026-11-08，§23）。端口加 `approveWorkflowRun`、`approveWorkflowFanout` 和 `recordCallbackBinding`：插件 workflow-author API 核对触发来源与其会话后交给来源所属的渠道，由渠道把卡片投递到 Host 的实时投递目标（`lib/connectors/hitl/workflow-approval-cards.ts`），并为它服务的会话或适配器登记插件卡片的选项。纯函数审批表面构建器归内核（`lib/claude/hitl/workflow-approval-surface.ts`）。还清 `workflow-author-api -> connectors`。
 - **修订（2026-11-08）：`builtinSkills` 贡献。** 拥有内置技能族（ADR-0026）的模块经由 manifest 贡献它们，技能层不再导入功能模块的技能族。实施记录见 `docs/plans/2026-11-07-tools-contributions.md` §22。
   - 声明。`builtinSkills.load` 指向一个文件：导入时注册自己的技能族（`registerBuiltInSkill`）；需要加载更多代码的技能族可导出 `register()`；导出 `builtInSkillFamilies`；可导出 `availability`，即依赖宿主之外某样东西的技能的可用性闸门（`BuiltInSkillAvailability`：`governs`、不阻塞的 `isAvailable`，以及 `settle(scope)`：等待该范围的清单所依赖的信息并给出缓存键，该范围内它管辖的技能都无法提供时返回 `null`）。
@@ -470,7 +470,7 @@ M 开头的各行是 §14 的模块线。它们与内核各阶段并行，遵循
   - `AppRuntime` 新增 `shell` 参数：由根布局构建的、包在平台壳与界面可用性边界里的路由。完整运行时渲染 `shell`，轻量分支与访客分支仍渲染裸路由（`children`）。
   - 平台壳及其 Capacitor 变体移到 `components/shell/`，并标为客户端模块，因为服务端布局要导入它们。根布局归 shell 所有。
   - 还清平台壳的三条边，以及根布局指向模块的三条边。基础层与内核不再有文件导入桌面壳。
-- **修订（2026-11-08）：挑选移动端或桌面视图的路由归 shell。** 有 22 个路由的路由主体在紧凑布局下渲染移动端主体、否则渲染模块的桌面视图，与 `app/route-body.tsx` 对 `/` 做的事相同。它们的路由主体（含 `.mobile.tsx` 变体）以及渲染它们的页面经 `paths` 行归 shell，`app/page.tsx` 同样如此。还清 49 条边（其中 43 条是路由主体 → mobile）。实施记录见 `docs/plans/2026-11-07-tools-contributions.md` §30。
+- **修订（2026-11-08）：挑选移动端或桌面视图的路由归 shell。** 有 22 个路由的路由主体在紧凑布局下渲染移动端主体、否则渲染模块的桌面视图，与 `app/(app)/route-body.tsx` 对 `/` 做的事相同。它们的路由主体（含 `.mobile.tsx` 变体）以及渲染它们的页面经 `paths` 行归 shell，`app/(app)/page.tsx` 同样如此。还清 49 条边（其中 43 条是路由主体 → mobile）。实施记录见 `docs/plans/2026-11-07-tools-contributions.md` §30。
 - **修订（2026-11-08）：app 下最后几条指向壳的边。** `/fleet`、`/remote-sessions`、`/search` 是仅手机端的页面，归 mobile 壳。插件 UI 界面的 e2e 夹具按 shell 的方式挂载插件界面，归 shell。`InboxVisitTracker` 移到 `components/inbox/`：记录访问的是收件箱，移动端标签栏只读未读数。还清 13 条边；`app/` 下不再有低于壳层的文件导入壳。实施记录见 `docs/plans/2026-11-07-tools-contributions.md` §31。
 
 **模块之间怎么通信。**

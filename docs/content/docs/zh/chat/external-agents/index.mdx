@@ -146,7 +146,7 @@ flowchart TB
 外部 Agent 从不是*默认*——只有当运行时 store 这么说时，一次对话才会路由到它。三条派发边：
 
 - **聊天** —— `use-claude-chat.ts:744` 读取 `useAgentRuntimeStore.runtime`；若为 `"external"`，动态导入 `executeOnExternalAgent` 并在 `:782` 调用，把事件流式写入一条预分配的 assistant 消息。
-- **Agent Team** —— `app/agent-teams/workspace/page.tsx:137` 把 Manager 的 `executeStreaming` 接入一个 composite streamer，按 `@提及` 派发。
+- **Agent Team** —— `app/(app)/agent-teams/workspace/page.tsx:137` 把 Manager 的 `executeStreaming` 接入一个 composite streamer，按 `@提及` 派发。
 - **插件** —— `ctx.agent.runExternalAgent`（`context.ts:662`）由 `agent:dispatch-external` 权限把守（`:668`），必要时解析一个预设后再调用 `manager.execute`（`:702`）。
 
 完整接线（含 Rust 进程桥与配置如何持久化到 `localStorage`，而非 Dexie）见 [集成接缝](./integration)。

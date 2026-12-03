@@ -133,5 +133,5 @@ native invoker + readiness probes). Two gaps keep the trigger surfaces from bein
    accepts an `ocrDepsFactory?` prop but it defaults to `() => null` and no caller supplies a real one; the
    settings files explicitly defer the `ocr_keyring_*` resolver as out of scope.
 
-The secondary settings route `app/me/ocr/page.tsx` (16 lines) wraps `<OcrSectionPersisted/>` in a
+The secondary settings route `app/(app)/me/ocr/page.tsx` (16 lines) wraps `<OcrSectionPersisted/>` in a
 `SubPageShell` — it hosts the settings UI rather than triggering `extract()`.

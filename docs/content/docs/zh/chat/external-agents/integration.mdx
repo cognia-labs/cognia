@@ -90,7 +90,7 @@ flowchart TB
 
 ### Agent Team 派发
 
-Team 对话走另一条路：`app/agent-teams/workspace/page.tsx` 从 `useExternalAgent()`（`:97`）解构出 `executeStreaming` 并喂进 `createCompositeStreamer({ external: … })`（`:137`），按 `@提及` 经 `dispatchTeamMention`（`:154`）派发。这就是外部 Agent 成为 team 成员的方式——其结果由 [translators](./translation) 转成一个 `SubAgentResult`。
+Team 对话走另一条路：`app/(app)/agent-teams/workspace/page.tsx` 从 `useExternalAgent()`（`:97`）解构出 `executeStreaming` 并喂进 `createCompositeStreamer({ external: … })`（`:137`），按 `@提及` 经 `dispatchTeamMention`（`:154`）派发。这就是外部 Agent 成为 team 成员的方式——其结果由 [translators](./translation) 转成一个 `SubAgentResult`。
 
 ## 2 · 插件 API
 

@@ -181,7 +181,7 @@ appends each body via `renderSkillsSection` (`lib/db/skills.ts:339`), and **unio
 
 Skills are managed via:
 
-- **The skill workbench** (`app/skills/`, `components/skills/`) — author, edit, validate, batch-edit ([Authoring & workbench](../subsystems/skills/authoring-and-workbench)).
+- **The skill workbench** (`app/(app)/skills/`, `components/skills/`) — author, edit, validate, batch-edit ([Authoring & workbench](../subsystems/skills/authoring-and-workbench)).
 - **Bundle import** (`lib/skills/bundle/`) — zip / folder / OpenAI-Codex layouts ([Bundle import](../subsystems/skills/bundle-import)).
 - **Marketplace** (`lib/skills/marketplace-*.ts`) — bundled registry + the skills.sh directory ([Marketplace](../subsystems/skills/marketplace)).
 - **Validation** (`lib/skills/validate.ts`) — every skill is validated on save / import.
@@ -205,7 +205,7 @@ interface Team {
 }
 ```
 
-`lib/claude/team-router.ts` decides which character handles the next turn based on the strategy. Note this chat-side `Team` (a routing reference in the `teams` Dexie table) is distinct from the heavier **Agent Teams** workbench (`app/agent-teams/`, lead + teammates + workflow-synthesized execution) — the latter has its own dedicated [Agent Teams](./agent-teams) section.
+`lib/claude/team-router.ts` decides which character handles the next turn based on the strategy. Note this chat-side `Team` (a routing reference in the `teams` Dexie table) is distinct from the heavier **Agent Teams** workbench (`app/(app)/agent-teams/`, lead + teammates + workflow-synthesized execution) — the latter has its own dedicated [Agent Teams](./agent-teams) section.
 
 ## MCP servers
 

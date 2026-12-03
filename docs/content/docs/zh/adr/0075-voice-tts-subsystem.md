@@ -9,7 +9,7 @@ description: "接管此前无文档的语音/TTS 子系统：从助手 token 流
 
 ## 背景
 
-语音/TTS 子系统（`packages/tts/`、`crates/cognia-tts/`、`lib/tts/`、`components/settings/speech/`、`app/me/speech/` 及桌宠）已实现多项功能：11 个 provider、适配器注册表、按 request-id 的取消模型、IndexedDB 音频缓存 —— 但**从未有 ADR 记录其设计**。一次审计发现了运行中的缺陷：朗读文本被错误处理（标题读成「number」、代码块被朗读）、首音延迟等于「全文生成完 + 全文合成完」、缓存 key 碰撞、Realtime 取消在 WebSocket 握手窗口内丢失、provider 错误被合并为一条不透明字符串。Edge provider 只能靠冒充 Edge 浏览器工作，Realtime provider 把语音对语音模型当纯 TTS 引擎用、成本约 5×。桌宠有完整 Live2D/SVG rig 却从不说话。
+语音/TTS 子系统（`packages/tts/`、`crates/cognia-tts/`、`lib/tts/`、`components/settings/speech/`、`app/(app)/me/speech/` 及桌宠）已实现多项功能：11 个 provider、适配器注册表、按 request-id 的取消模型、IndexedDB 音频缓存 —— 但**从未有 ADR 记录其设计**。一次审计发现了运行中的缺陷：朗读文本被错误处理（标题读成「number」、代码块被朗读）、首音延迟等于「全文生成完 + 全文合成完」、缓存 key 碰撞、Realtime 取消在 WebSocket 握手窗口内丢失、provider 错误被合并为一条不透明字符串。Edge provider 只能靠冒充 Edge 浏览器工作，Realtime provider 把语音对语音模型当纯 TTS 引擎用、成本约 5×。桌宠有完整 Live2D/SVG rig 却从不说话。
 
 ## 决策
 

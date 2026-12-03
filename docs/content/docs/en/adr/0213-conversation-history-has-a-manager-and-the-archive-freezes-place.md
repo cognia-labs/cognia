@@ -38,7 +38,7 @@ export.
 
 ### 1. One manager page, built from the list's own parts
 
-`/conversations` (`app/conversations/`, `components/conversations/`,
+`/conversations` (`app/(app)/conversations/`, `components/conversations/`,
 `hooks/conversations/`, `lib/conversations/`, `stores/conversations/`) shows
 every exposed conversation in every workspace as a table. Two tabs, **Active**
 and **Archived**, split the rows the same way the sidebar's view toggle does,
@@ -295,7 +295,7 @@ synced domain.
   - `hooks/conversations/use-conversation-manager.test.ts`
   - `stores/conversations/conversation-manager-store.test.ts`
   - `lib/conversations/conversation-manager.test.ts`
-  - `app/conversations/page.test.tsx`
+  - `app/(app)/conversations/page.test.tsx`
 - Auto-archive:
   - `lib/chat/auto-archive.test.ts`
   - `lib/chat/auto-archive-schedule.test.ts`

@@ -413,8 +413,8 @@ Runs `tsc --noEmit` against the entire repo. Use this in CI; `pnpm test` does no
 | Surface                   | Tool                                                                    |
 | ------------------------- | ----------------------------------------------------------------------- |
 | Browser layer             | DevTools (F12) — same as any web app                                    |
-| Rust layer                | `RUST_LOG=debug pnpm tauri dev` then check console + `app/logs/`        |
-| Sidecar                   | sidecar `stderr` is mirrored into the Rust log; `app/logs/`             |
+| Rust layer                | `RUST_LOG=debug pnpm tauri dev` then check console + `app/(app)/logs/`  |
+| Sidecar                   | sidecar `stderr` is mirrored into the Rust log; `app/(app)/logs/`       |
 | Dexie                     | DevTools → Application → IndexedDB → `cognia-claude`                    |
 | Native logging            | OS-native log viewer (Event Viewer / Console.app / `journalctl --user`) |
 | Vector store (sqlite-vec) | `sqlite3 <app_data>/cognia/vectors.sqlite` then `.tables`               |

@@ -63,7 +63,7 @@ lib/claude/build-options.ts # 发送时热路径（ids → filter → render →
 components/skills/       # 工作台：panel · 列表窗格 · 详情 · 编辑器 · Monaco 工作区 · 市场
 stores/skills/skills-store.ts  # Zustand UI 状态（标签页、过滤器、选择、编辑器工作区）
 hooks/skills/            # use-skill-shortcuts · use-skill-sync · use-skill-marketplace · use-skill-ai
-app/skills/page.tsx      # 挂载 SkillPanel 的轻量路由
+app/(app)/skills/page.tsx      # 挂载 SkillPanel 的轻量路由
 
 src-tauri/src/skills/    # native.rs · install.rs · registry.rs · remote.rs · scanner.rs · types.rs
 skills-lock.json         # 打包的市场注册表（仓库根目录，手动维护）

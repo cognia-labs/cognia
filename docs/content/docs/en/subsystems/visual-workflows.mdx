@@ -191,10 +191,10 @@ Cross-boundary communication occurs only through Tauri events (`workflow:trigger
 
 | File                                                  | Purpose                                                             |
 | ----------------------------------------------------- | ------------------------------------------------------------------- |
-| `app/workflows/page.tsx`                              | Library list                                                        |
-| `app/workflows/[id]/page.tsx`                         | Full-screen canvas editor                                           |
-| `app/workflows/[id]/runs/page.tsx`                    | Run history list                                                    |
-| `app/workflows/[id]/runs/[runId]/page.tsx`            | Gantt timeline + step inspector                                     |
+| `app/(app)/workflows/page.tsx`                        | Library list                                                        |
+| `app/(app)/workflows/[id]/page.tsx`                   | Full-screen canvas editor                                           |
+| `app/(app)/workflows/[id]/runs/page.tsx`              | Run history list                                                    |
+| `app/(app)/workflows/[id]/runs/[runId]/page.tsx`      | Gantt timeline + step inspector                                     |
 | `components/workflow/runs/run-timeline.tsx`           | Horizontal Gantt rendered from event log via `buildSpans`           |
 | `components/workflow/runs/run-detail.tsx`             | Single-run view + "re-run from this step"                           |
 | `components/settings/workflows/workflows-section.tsx` | 5-tab settings shell: Library / Runs / Templates / Defaults / Audit |

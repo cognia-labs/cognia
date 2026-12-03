@@ -113,4 +113,4 @@ error?: { code: OcrErrorCode; message: string }
 1. **没有引导调用方。** `installOcrRuntime()` 只被它自己的测试引用；其注释中所提及的 `app/(setup)/ocr-bootstrap.tsx` 并不存在。在加上调用方之前，运行中的应用里共享 registry 始终为空。
 2. **没有凭据解析器。** 树中的每个 `credentialsResolver` 都是空 secrets 桩实现。`OcrSection` 接受一个 `ocrDepsFactory?` prop，但它默认为 `() => null`，且没有调用方提供真实实现；设置文件明确将 `ocr_keyring_*` 解析器列为超出范围而延后处理。
 
-次要的设置路由 `app/me/ocr/page.tsx`（16 行）只是把 `<OcrSectionPersisted/>` 包进一个 `SubPageShell` —— 它托管的是设置 UI，而非触发 `extract()`。
+次要的设置路由 `app/(app)/me/ocr/page.tsx`（16 行）只是把 `<OcrSectionPersisted/>` 包进一个 `SubPageShell` —— 它托管的是设置 UI，而非触发 `extract()`。

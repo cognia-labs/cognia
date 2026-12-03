@@ -101,12 +101,12 @@ URL-credential redactor (`exec::redact`) before it leaves the backend.
 
 ## Lives in
 
-| Layer    | Paths                                                                 |
-| -------- | --------------------------------------------------------------------- |
-| Backend  | `crates/cognia-git/src/` — `commands`, `read`, `exec`, `status`, `diff`, `diff_stat`, `stage`, `commit`, `branch`, `remote`, `stash`, `merge`, `history`, `blame`, `tag`, `reset`, `restore`, `sequencer`, `interactive_rebase`, `worktree`, `repo`, `watcher`, `error`, `types` (extracted from `src-tauri/src/git/` per ADR-0067 Phase 2) |
-| Seam     | `lib/git/` (`commands.ts`, `target.ts`, `events.ts`, `types.ts`, `language-map.ts`, `load.ts`) |
-| State    | `stores/git/git-store.ts`, `hooks/git/{use-git-repo,use-git-actions,use-git-branch-indicator}.ts` |
-| UI       | `components/source-control/*` (incl. `blame-view`, `commit-graph-view`, `timeline-view`), `app/source-control/page.tsx`, GuildRail + StatusBar entries |
+| Layer   | Paths                                                                                                                                                                                                                                                                                                                                       |
+| ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Backend | `crates/cognia-git/src/` — `commands`, `read`, `exec`, `status`, `diff`, `diff_stat`, `stage`, `commit`, `branch`, `remote`, `stash`, `merge`, `history`, `blame`, `tag`, `reset`, `restore`, `sequencer`, `interactive_rebase`, `worktree`, `repo`, `watcher`, `error`, `types` (extracted from `src-tauri/src/git/` per ADR-0067 Phase 2) |
+| Seam    | `lib/git/` (`commands.ts`, `target.ts`, `events.ts`, `types.ts`, `language-map.ts`, `load.ts`)                                                                                                                                                                                                                                              |
+| State   | `stores/git/git-store.ts`, `hooks/git/{use-git-repo,use-git-actions,use-git-branch-indicator}.ts`                                                                                                                                                                                                                                           |
+| UI      | `components/source-control/*` (incl. `blame-view`, `commit-graph-view`, `timeline-view`), `app/(app)/source-control/page.tsx`, GuildRail + StatusBar entries                                                                                                                                                                                |
 
 ## Verification
 

@@ -138,7 +138,7 @@ description: "托盘快捷面板升级为迷你控制中心：一列已注册的
 - `tray-panel://state` 被快照通道取代，相应测试随之迁移。Capacity Dock 保留自有推送，并在其中获得配额切片（见第四阶段修订）。
 - `AppSettings` 新增桌面布局字段与移动布局字段（`mobileGlanceLayout`）；手机第一次保存后者之前，读取时会把 `mobileHomeLayout` 读入其中。不涉及 Dexie 表变更。
 - 新增一个插件点与 SDK catalog 条目，由 `plugin:contract:check` 与运行时插件点可达性测试（`runtime-proof-audit.test.ts`）覆盖（第四阶段修订：`audit:slots` 只检查 UI 插槽）。
-- 修正两处文档漂移：`lib/tray-panel/types.ts` 中的 `action-icon.tsx` 引用（图标经 `lib/a2ui/resolve-icon` 解析），以及 `app/tray-panel/page.tsx` 中的 `BYPASS_PREFIXES` 引用（绕过列表在 `lib/shell/bypass-routes.ts`）。
+- 修正两处文档漂移：`lib/tray-panel/types.ts` 中的 `action-icon.tsx` 引用（图标经 `lib/a2ui/resolve-icon` 解析），以及 `app/(app)/tray-panel/page.tsx` 中的 `BYPASS_PREFIXES` 引用（绕过列表在 `lib/shell/bypass-routes.ts`）。
 - Agent Fleet 仍是审批或停止单个任务的唯一位置；面板的 Fleet 模块由测试固定为不暴露任何审批或停止控件。
 
 ## 验证

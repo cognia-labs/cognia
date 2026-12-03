@@ -283,10 +283,10 @@ components/settings/workflows/tabs/templates-tab.tsx
 components/settings/workflows/tabs/defaults-tab.tsx
 components/settings/workflows/tabs/audit-tab.tsx
 
-app/workflows/page.tsx
-app/workflows/[id]/page.tsx
-app/workflows/[id]/runs/page.tsx
-app/workflows/[id]/runs/[runId]/page.tsx
+app/(app)/workflows/page.tsx
+app/(app)/workflows/[id]/page.tsx
+app/(app)/workflows/[id]/runs/page.tsx
+app/(app)/workflows/[id]/runs/[runId]/page.tsx
 ```
 
 修改：

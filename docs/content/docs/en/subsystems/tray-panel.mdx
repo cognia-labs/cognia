@@ -275,25 +275,25 @@ is up; budget mode reads no quota at all.
 
 ## Where it lives
 
-| Concern                       | Path                                                              |
-| ----------------------------- | ----------------------------------------------------------------- |
-| Layout types and presets      | `types/glance/layout.ts`, `lib/glance/{registry,presets}.ts`      |
-| Layout edits and editor       | `lib/glance/layout-edit.ts`, `components/glance/glance-{layout-editor,preset-menu}.tsx` |
-| Action catalogue              | `lib/tray-panel/{catalogue,migrate-actions}.ts`, `hooks/tray-panel/use-tray-panel-actions.ts` |
-| Snapshot and slice builders   | `lib/glance/snapshot.ts`, `lib/glance/build-*.ts`                 |
-| Requests, leases, owner routes | `lib/glance/{requests,subscriptions,owner-routes}.ts`            |
-| Transport                     | `lib/tauri/glance.ts`                                             |
-| Publisher (main window)       | `components/providers/initializers/glance-publisher-initializer.tsx`, `hooks/glance/` |
-| Module kit                    | `components/glance/`                                              |
-| Panel window                  | `components/tray-panel/`, `app/tray-panel/`                       |
-| Island focus seam             | `lib/island/{focus-request,projection-store}.ts`                  |
-| Notification center seam      | `lib/notifications/center-request.ts`                             |
-| Phone layout and migration    | `types/glance/layout.ts`, `lib/glance/mobile-layout.ts`           |
-| Paired-phone channel          | `lib/glance/remote/` (commands, demand, host hub and dispatch, phone store and view) |
-| Phone surfaces                | `hooks/glance/use-mobile-glance.ts`, `components/mobile/glance/`   |
-| Plugin modules                | `lib/glance/plugin-{data,registry,actions}.ts`, `lib/glance/build-plugins.ts`, `components/glance/modules/glance-plugin-module.tsx`, `lib/plugin/api/glance-api.ts` |
-| Menu-bar title                | `lib/tray/title{,-format}.ts`, `components/settings/tray-title-fields-editor.tsx` |
-| Capacity Dock quota rows      | `lib/usage-dock/rows.ts`, `components/providers/initializers/usage-dock-initializer.tsx` |
+| Concern                        | Path                                                                                                                                                                |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Layout types and presets       | `types/glance/layout.ts`, `lib/glance/{registry,presets}.ts`                                                                                                        |
+| Layout edits and editor        | `lib/glance/layout-edit.ts`, `components/glance/glance-{layout-editor,preset-menu}.tsx`                                                                             |
+| Action catalogue               | `lib/tray-panel/{catalogue,migrate-actions}.ts`, `hooks/tray-panel/use-tray-panel-actions.ts`                                                                       |
+| Snapshot and slice builders    | `lib/glance/snapshot.ts`, `lib/glance/build-*.ts`                                                                                                                   |
+| Requests, leases, owner routes | `lib/glance/{requests,subscriptions,owner-routes}.ts`                                                                                                               |
+| Transport                      | `lib/tauri/glance.ts`                                                                                                                                               |
+| Publisher (main window)        | `components/providers/initializers/glance-publisher-initializer.tsx`, `hooks/glance/`                                                                               |
+| Module kit                     | `components/glance/`                                                                                                                                                |
+| Panel window                   | `components/tray-panel/`, `app/(app)/tray-panel/`                                                                                                                   |
+| Island focus seam              | `lib/island/{focus-request,projection-store}.ts`                                                                                                                    |
+| Notification center seam       | `lib/notifications/center-request.ts`                                                                                                                               |
+| Phone layout and migration     | `types/glance/layout.ts`, `lib/glance/mobile-layout.ts`                                                                                                             |
+| Paired-phone channel           | `lib/glance/remote/` (commands, demand, host hub and dispatch, phone store and view)                                                                                |
+| Phone surfaces                 | `hooks/glance/use-mobile-glance.ts`, `components/mobile/glance/`                                                                                                    |
+| Plugin modules                 | `lib/glance/plugin-{data,registry,actions}.ts`, `lib/glance/build-plugins.ts`, `components/glance/modules/glance-plugin-module.tsx`, `lib/plugin/api/glance-api.ts` |
+| Menu-bar title                 | `lib/tray/title{,-format}.ts`, `components/settings/tray-title-fields-editor.tsx`                                                                                   |
+| Capacity Dock quota rows       | `lib/usage-dock/rows.ts`, `components/providers/initializers/usage-dock-initializer.tsx`                                                                            |
 
 ## Delivery
 

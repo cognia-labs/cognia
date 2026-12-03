@@ -230,7 +230,7 @@ sequenceDiagram
 
 技能管理路径：
 
-- **技能工作台**（`app/skills/`、`components/skills/`）—— 编写、编辑、校验、批量操作（[工作台](../subsystems/skills/authoring-and-workbench)）。
+- **技能工作台**（`app/(app)/skills/`、`components/skills/`）—— 编写、编辑、校验、批量操作（[工作台](../subsystems/skills/authoring-and-workbench)）。
 - **Bundle 导入**（`lib/skills/bundle/`）—— zip / 文件夹 / OpenAI-Codex 布局（[Bundle 导入](../subsystems/skills/bundle-import)）。
 - **市场**（`lib/skills/marketplace-*.ts`）—— 内置 registry + skills.sh 目录（[市场](../subsystems/skills/marketplace)）。
 - **校验**（`lib/skills/validate.ts`）—— 保存/导入时一律校验。
@@ -275,7 +275,7 @@ export interface Team {
 
 `TeamMember` 携带 per-slot 覆盖（systemPromptOverride、modelOverride、allowedToolsOverride、mcpServerIdsOverride）。`resolveMemberConfig(team, member, character)` 是合成有效配置的纯函数。
 
-`lib/squads/` 是团队 runtime：mention 解析、conversation context、target 调度、streamer 复用。团队工作台在 `app/agent-teams/`、`components/agent/`。深度细节见 [agent-teams](./agent-teams)。
+`lib/squads/` 是团队 runtime：mention 解析、conversation context、target 调度、streamer 复用。团队工作台在 `app/(app)/agent-teams/`、`components/agent/`。深度细节见 [agent-teams](./agent-teams)。
 
 ## MCP 服务器
 

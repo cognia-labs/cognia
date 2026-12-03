@@ -99,7 +99,7 @@ Three modes governed by a three-layer policy stack:
 
 ### Inbox UI
 
-`app/inbox/` renders an Inbox shell (`InboxShell`) with a sidebar (`InboxSidebar`) that lists
+`app/(app)/inbox/` renders an Inbox shell (`InboxShell`) with a sidebar (`InboxSidebar`) that lists
 all platform-bound `ChatSession` rows. The detail pane contains `ConversationHeader` /
 `MessageList` / `DraftBanner`. The `/inbox/[conversationKey]` route is a client-only static
 page compatible with `output: "export"`.
@@ -409,4 +409,4 @@ Delivery is no longer the desktop's private business.
 - Original spec: `C:\Users\qwdma\.claude\plans\d-project-agentforge-astrbot-fluttering-cerf.md`
 - Implementation plan: `docs/superpowers/plans/2026-05-05-platform-connectors.md`
 - Key files: `lib/connectors/`, `types/connectors/`, `src-tauri/src/connectors/`,
-  `components/settings/connections/`, `components/inbox/`, `app/inbox/`
+  `components/settings/connections/`, `components/inbox/`, `app/(app)/inbox/`

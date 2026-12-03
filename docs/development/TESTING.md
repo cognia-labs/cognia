@@ -48,7 +48,7 @@ pnpm test --testNamePattern="Button"
 
 Tests are **collocated** with their source files:
 
-- `app/page.tsx` → `app/page.test.tsx`
+- `app/(app)/page.tsx` → `app/(app)/page.test.tsx`
 - `lib/utils.ts` → `lib/utils.test.ts`
 - `components/ui/button.tsx` → `components/ui/button.test.tsx`
 

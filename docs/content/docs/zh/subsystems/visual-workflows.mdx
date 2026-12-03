@@ -165,10 +165,10 @@ flowchart TB
 
 | 文件                                                  | 用途                                                        |
 | ----------------------------------------------------- | ----------------------------------------------------------- |
-| `app/workflows/page.tsx`                              | 库列表                                                      |
-| `app/workflows/[id]/page.tsx`                         | 全屏画布编辑器                                              |
-| `app/workflows/[id]/runs/page.tsx`                    | 运行历史列表                                                |
-| `app/workflows/[id]/runs/[runId]/page.tsx`            | Gantt 时间线 + 步骤检查器                                   |
+| `app/(app)/workflows/page.tsx`                        | 库列表                                                      |
+| `app/(app)/workflows/[id]/page.tsx`                   | 全屏画布编辑器                                              |
+| `app/(app)/workflows/[id]/runs/page.tsx`              | 运行历史列表                                                |
+| `app/(app)/workflows/[id]/runs/[runId]/page.tsx`      | Gantt 时间线 + 步骤检查器                                   |
 | `components/workflow/runs/run-timeline.tsx`           | 按事件日志 `buildSpans` 渲染水平 Gantt                      |
 | `components/workflow/runs/run-detail.tsx`             | 单次运行视图 + "从此步重跑"                                 |
 | `components/settings/workflows/workflows-section.tsx` | 5 tab 设置壳：Library / Runs / Templates / Defaults / Audit |

@@ -670,7 +670,7 @@ of its tier. The picture-in-picture view had no producer on the live tool path.
 `find_text` / `click_text` were re-registered as tools over the existing
 `ocr-click.ts`, covering the blind spot element handles have (canvas, games,
 remote desktop, custom-drawn controls), with a note in the surface guidance
-that they capture the primary monitor rather than the app window. `app/recorder-controller/page.tsx` was also created because `recorder_window`
+that they capture the primary monitor rather than the app window. `app/(app)/recorder-controller/page.tsx` was also created because `recorder_window`
 opened a route that did not exist, leaving a blank always-on-top strip during
 every recording.
 

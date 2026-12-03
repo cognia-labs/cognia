@@ -71,7 +71,7 @@ otherwise                                          → WebStubTransport
 
 ### 移动端引导（stub）
 
-`app/(mobile-onboard)/pair/page.tsx` + `components/mobile/
+`app/(app)/(mobile-onboard)/pair/page.tsx` + `components/mobile/
 pair-onboarding-client.tsx` 交付 M3.4 stub：
 
 1. 用于 `baseUrl` + `pair JWT` 的手动文本框（真正的 QR 扫描在 M4.5 / #49 发布）。

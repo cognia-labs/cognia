@@ -88,7 +88,7 @@ v18 新增了八个`lib/db/schema.ts` Dexie表：
 
 ### 收件箱UI
 
-`app/inbox/` 渲染收件箱外壳（`InboxShell`）。侧边栏（`InboxSidebar`）列出所有绑定平台的 `ChatSession` 行；详情面板包含 `ConversationHeader` / `MessageList` / `DraftBanner`。`/inbox/[conversationKey]` 路由是仅在客户端运行的静态页面，兼容 `output: "export"`。
+`app/(app)/inbox/` 渲染收件箱外壳（`InboxShell`）。侧边栏（`InboxSidebar`）列出所有绑定平台的 `ChatSession` 行；详情面板包含 `ConversationHeader` / `MessageList` / `DraftBanner`。`/inbox/[conversationKey]` 路由是仅在客户端运行的静态页面，兼容 `output: "export"`。
 
 ### 设定UI
 
@@ -245,7 +245,7 @@ Matrix 现在把既有 matrix-sdk-crypto machine 作为强制传输边界：
 
 - 原始规格：`C:\Users\qwdma\.claude\plans\d-project-agentforge-astrbot-fluttering-cerf.md`
 - 实施计划：`docs/superpowers/plans/2026-05-05-platform-connectors.md`
-- 关键文件：`lib/connectors/`、`types/connectors/`、`src-tauri/src/connectors/`、`components/settings/connections/`、`components/inbox/`、`app/inbox/`
+- 关键文件：`lib/connectors/`、`types/connectors/`、`src-tauri/src/connectors/`、`components/settings/connections/`、`components/inbox/`、`app/(app)/inbox/`
 
 ## 修订 — 2026-08-18（ADR-0131 跨壳收件箱中继）
 

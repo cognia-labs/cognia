@@ -371,7 +371,7 @@ node claude-host.mjs --smoke   # 一次性冒烟（启动一个 sessionId="smoke
 echo '{"type":"send","sessionId":"s1","prompt":"hi","options":{}}' | node claude-host.mjs
 ```
 
-应用运行时，sidecar 的 `stderr` 会镜像到 Rust logger，并出现在 `app/logs/`。`{type:"log"}` 出站消息也会被 Rust 侧记录到结构化日志。
+应用运行时，sidecar 的 `stderr` 会镜像到 Rust logger，并出现在 `app/(app)/logs/`。`{type:"log"}` 出站消息也会被 Rust 侧记录到结构化日志。
 
 ## 测试
 

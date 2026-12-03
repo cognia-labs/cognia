@@ -146,7 +146,7 @@ or the `cognia.plugins.developerMode` localStorage flag.
 
 ### 9. /plugins route — full M5C surface
 
-`app/plugins/page.tsx` mounts `<PluginPanel/>`. The panel composes 28
+`app/(app)/plugins/page.tsx` mounts `<PluginPanel/>`. The panel composes 28
 new components under `components/plugins/`:
 
 - Panel shell: `plugin-panel`, `plugin-panel-context`, `plugin-panel-header`,

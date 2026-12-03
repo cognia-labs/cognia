@@ -100,7 +100,7 @@ primed by `hydrateCompanionConfig()` at app boot or by any successful
 
 ### Mobile onboarding stub
 
-`app/(mobile-onboard)/pair/page.tsx` + `components/mobile/
+`app/(app)/(mobile-onboard)/pair/page.tsx` + `components/mobile/
 pair-onboarding-client.tsx` ship the M3.4 stub:
 
 1. Manual textboxes for `baseUrl` + `pair JWT` (real QR scan ships in

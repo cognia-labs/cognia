@@ -239,7 +239,7 @@ sequenceDiagram
 
 `buildCanvasSharePath` 生成 `/canvas/join?org=<org>&workspace=<workspace>&document=<document>`；面板会在前面加上 `window.location.origin`。`parseCanvasShareLink` 要求三个 id 都匹配 `^[A-Za-z0-9_-]{1,128}$`，否则回答 `missing` 或 `malformed`。链接不携带内容、参与者、权限或服务器 URL。
 
-`app/canvas/join/page.tsx` 把旧链接（携带 `session` 或 `server` 的）视为 `expired`。对于有效链接，它通过 `getCanvasDocumentForWorkspace` 在**本地**解析文档；如果这台设备上有，「打开 Canvas」会选中它并切换到 canvas 视图，否则页面报告 `not-found`。页面不调用协同平面，也不启动会话。它的代码注释说服务端路由「还不存在」，那是在 `canvas_api.rs` 出现之前写的。
+`app/(app)/canvas/join/page.tsx` 把旧链接（携带 `session` 或 `server` 的）视为 `expired`。对于有效链接，它通过 `getCanvasDocumentForWorkspace` 在**本地**解析文档；如果这台设备上有，「打开 Canvas」会选中它并切换到 canvas 视图，否则页面报告 `not-found`。页面不调用协同平面，也不启动会话。它的代码注释说服务端路由「还不存在」，那是在 `canvas_api.rs` 出现之前写的。
 
 ## 开关
 

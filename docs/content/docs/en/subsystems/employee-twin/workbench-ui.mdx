@@ -8,7 +8,7 @@ description: The /twin workbench — a five-tab Radix shell over the active twin
 <Status variant="stable" />
 
 <TLDR>
-  The workbench (`components/twin/`, route `app/twin/page.tsx`) is the primary surface for the whole twin
+  The workbench (`components/twin/`, route `app/(app)/twin/page.tsx`) is the primary surface for the whole twin
   lifecycle. `TwinPanel` (`twin-panel.tsx:78`) resolves the active twin and renders **five** Radix tabs —
   Sources · Jobs · Drafts · Persona · Settings — and shows the worker badge via `useTwinWorkerStatus`. The
   job worker itself runs app-wide (see _Worker lifecycle_ below), not from the panel. The Overview, Cron, and
@@ -19,7 +19,7 @@ description: The /twin workbench — a five-tab Radix shell over the active twin
 
 ```mermaid
 flowchart TB
-  Route[app/twin/page.tsx] --> Panel[TwinPanel]
+  Route[app/(app)/twin/page.tsx] --> Panel[TwinPanel]
   Layout[app/layout.tsx] --> TWI[TwinWorkerInitializer<br/>app-level all-twins worker]
   Panel --> WK[useTwinWorkerStatus<br/>badge only]
   Panel --> T1[Sources tab] --> UP[TwinSourceUploader<br/>file · git · paste]

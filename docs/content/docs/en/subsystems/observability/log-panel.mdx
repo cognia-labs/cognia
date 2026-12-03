@@ -8,7 +8,7 @@ description: The /logs workspace in components/logging + hooks/logging — the t
 <Status variant="stable" />
 
 <TLDR>
-  `/logs` (`app/logs/page.tsx`) renders `DiagnosticsWorkspace`, a three-channel shell (**logs /
+  `/logs` (`app/(app)/logs/page.tsx`) renders `DiagnosticsWorkspace`, a three-channel shell (**logs /
   traces / incidents**) that opens on logs. The logs channel is `<LogPanel>`
   (`components/logging/log-panel.tsx:140`), the
   composition root that aggregates five record sources (frontend / tauri / mcp / plugin / internal)
@@ -34,7 +34,7 @@ description: The /logs workspace in components/logging + hooks/logging — the t
 
 ```mermaid
 flowchart TB
-  Page["app/logs/page.tsx<br/>→ DiagnosticsWorkspace"]
+  Page["app/(app)/logs/page.tsx<br/>→ DiagnosticsWorkspace"]
   Page --> Ch{"channel"}
   Ch -->|"logs"| Panel["LogPanel (log-panel.tsx:140)"]
   Ch -->|"traces"| TW["TraceWorkspace<br/>list → waterfall → span"]
@@ -58,7 +58,7 @@ flowchart TB
   class Page,Ch,Panel,TW,IW,Merge,Filter,Page2,VL,DB,TV,Detail box
 ```
 
-`app/logs/page.tsx` renders `DiagnosticsWorkspace`
+`app/(app)/logs/page.tsx` renders `DiagnosticsWorkspace`
 (`components/logging/diagnostics-workspace.tsx`), a three-channel shell — **Logs / Traces /
 Incidents** — that opens on Logs. The channel lives in
 `stores/logging/log-workspace-store.ts` (persisted, `version: 2`) and mirrors to `?channel=`.

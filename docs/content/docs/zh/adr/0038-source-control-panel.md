@@ -42,12 +42,12 @@ crate 的 `error.rs` 定义 `thiserror` 枚举，序列化为 `{ kind, detail }`
 
 ## 居住于
 
-| 层 | 路径 |
-| -------- | --------------------------------------------------------------------- |
+| 层   | 路径                                                                                                                                                                                                                                                                                                                           |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | 后端 | `crates/cognia-git/src/` — `commands`、`read`、`exec`、`status`、`diff`、`diff_stat`、`stage`、`commit`、`branch`、`remote`、`stash`、`merge`、`history`、`blame`、`tag`、`reset`、`restore`、`sequencer`、`interactive_rebase`、`worktree`、`repo`、`watcher`、`error`、`types`（根据ADR-0067阶段提取自`src-tauri/src/git/`） |
-| 缝隙 | `lib/git/`（`commands.ts`、`target.ts`、`events.ts`、`types.ts`、`language-map.ts`、`load.ts`） |
-| 州际 | `stores/git/git-store.ts`，`hooks/git/{use-git-repo,use-git-actions,use-git-branch-indicator}.ts` |
-| UI | `components/source-control/*`（包括`blame-view`、`commit-graph-view`、`timeline-view`）、`app/source-control/page.tsx`、GuildRail + StatusBar条目 |
+| 缝隙 | `lib/git/`（`commands.ts`、`target.ts`、`events.ts`、`types.ts`、`language-map.ts`、`load.ts`）                                                                                                                                                                                                                                |
+| 州际 | `stores/git/git-store.ts`，`hooks/git/{use-git-repo,use-git-actions,use-git-branch-indicator}.ts`                                                                                                                                                                                                                              |
+| UI   | `components/source-control/*`（包括`blame-view`、`commit-graph-view`、`timeline-view`）、`app/(app)/source-control/page.tsx`、GuildRail + StatusBar条目                                                                                                                                                                        |
 
 ## 验证
 

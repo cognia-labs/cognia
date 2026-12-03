@@ -361,7 +361,7 @@ the panel prefixes `window.location.origin`. `parseCanvasShareLink` requires all
 `^[A-Za-z0-9_-]{1,128}$` and answers `missing` or `malformed` otherwise. The link carries no content,
 participants, permissions or server URL.
 
-`app/canvas/join/page.tsx` treats an old link (one carrying `session` or `server`) as `expired`. For a
+`app/(app)/canvas/join/page.tsx` treats an old link (one carrying `session` or `server`) as `expired`. For a
 valid link it resolves the document **locally** through `getCanvasDocumentForWorkspace`; if this
 device has it, "Open Canvas" selects it and switches to the canvas view, otherwise the page reports
 `not-found`. The page does not call the plane or start a session. Its code comment saying the server

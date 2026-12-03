@@ -28,7 +28,7 @@ description: "自定义智能体（Character 行）从设置迁到顶层 /agents
 （角色包、知识库），以及一张链接到 `/agents` 的入口卡片。所有打开智能体管理的入口都改为指向新页面，
 旧代码随之删除：文件 → 新建智能体（菜单 id `new-agent`，包括 Rust 菜单与命令的一致性）打开
 `/agents?new=1`；⌘K `manage-agents` 打开 `/agents`；目标追踪器以编辑模式打开它的智能体；
-手机上「我」页面的条目打开 `/agents`；`app/me/characters` 被删除。所有「查看这个智能体任务」的链接
+手机上「我」页面的条目打开 `/agents`；`app/(app)/me/characters` 被删除。所有「查看这个智能体任务」的链接
 （议题追踪器中聚合的智能体任务行、工作区的「正在工作的智能体」列表）都改为打开该任务所属智能体的看板
 （`agentTaskBoardHref`），不再指向已经没有看板的设置分区。`"character"` 类型从
 `pendingCreateRequest` 中移除。导航栏新增 `agents` 入口，并补齐界面契约、前往菜单分区和全视口路由。

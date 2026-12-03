@@ -87,7 +87,7 @@ Provider 横幅使用范围更窄的 `useBuiltInModelAccess`。外部 agent 自�
 
 ### 3. 带目标的重新进入
 
-`onboardingHref(focus)` 生成 `/onboarding?focus=model|task`。流程在挂载时通过 `useSearchParams` 读取一次，外面套着 `app/onboarding/page.tsx` 中的 Suspense 边界。不读取 `window.location`，因为客户端 push 时 Next 要等页面渲染之后才提交新 URL。然后由 `stepForFocus` 定位：
+`onboardingHref(focus)` 生成 `/onboarding?focus=model|task`。流程在挂载时通过 `useSearchParams` 读取一次，外面套着 `app/(app)/onboarding/page.tsx` 中的 Suspense 边界。不读取 `window.location`，因为客户端 push 时 Next 要等页面渲染之后才提交新 URL。然后由 `stepForFocus` 定位：
 
 | 目标 | 自定义路径 | 推荐路径 |
 | --- | --- | --- |

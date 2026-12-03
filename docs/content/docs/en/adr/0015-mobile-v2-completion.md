@@ -158,11 +158,11 @@ browser`. `lib/capacitor/deeplink.ts` parses `cognia://` URLs into a
 
 4. **Discover + Me pages**
 
-   `app/discover/page.tsx` is a 4-tab Tabs surface listing characters,
+   `app/(app)/discover/page.tsx` is a 4-tab Tabs surface listing characters,
    teams, skills, and twin drafts via Dexie `useLiveQuery`.
    `components/mobile/discover/{character,team,skill,twin-draft}-card.tsx`
    are the row primitives.
-   `app/me/page.tsx` is the settings overview — pairing status card +
+   `app/(app)/me/page.tsx` is the settings overview — pairing status card +
    linked sections (Account / Data / Appearance / Advanced) that route
    into the existing `/settings?section=...` paths.
 
@@ -235,7 +235,7 @@ filesystem.writeFile` to `Documents/cognia/backups/<ts>.cog.bak`),
    Mounted at the top of the Data section in `/me`. Web-mode export
    falls back to a Blob-URL download.
 
-4. **Share-target receiver** (`app/share-target/page.tsx`)
+4. **Share-target receiver** (`app/(app)/share-target/page.tsx`)
 
    Renders received text/url + a session picker; tapping a session
    enqueues a `connector_send` outbound job. Reached via:

@@ -31,7 +31,7 @@ what is not per-agent (character packs, knowledge bases) and an entry card that 
 Every entry point that opened agent management is retargeted and its old code removed: File → New
 agent (`new-agent` menu id, Rust menu and command parity included) opens `/agents?new=1`, ⌘K
 `manage-agents` opens `/agents`, the goal tracker opens its agent in edit mode, the Me row on a
-phone opens `/agents`, and `app/me/characters` is deleted. Every "watch this agent task" link (the
+phone opens `/agents`, and `app/(app)/me/characters` is deleted. Every "watch this agent task" link (the
 issue tracker's federated agent-task rows, the workspace's "Agents working" list) opens the task's
 own agent on its board (`agentTaskBoardHref`) instead of the Settings section that no longer has one. The `"character"` kind leaves
 `pendingCreateRequest`. The rail gains an `agents` entry with its surface contract, go-menu section

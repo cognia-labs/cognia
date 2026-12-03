@@ -138,7 +138,7 @@ Each phase is complete on its own, with co-located tests, both locales, a change
 - `tray-panel://state` is replaced by the snapshot channel; its tests move with it. The Capacity Dock keeps its own push and gains the quota slice on it (amended in phase 4).
 - `AppSettings` gains the desktop layout field and the mobile one (`mobileGlanceLayout`); `mobileHomeLayout` is read into the latter until a phone first saves it. No Dexie table changes.
 - A new plugin point and SDK catalog entry; `plugin:contract:check` and the runtime-point reachability test (`runtime-proof-audit.test.ts`) cover them (amended in phase 4: `audit:slots` walks UI slots only).
-- Two documentation drifts are corrected: the `action-icon.tsx` reference in `lib/tray-panel/types.ts` (icons resolve through `lib/a2ui/resolve-icon`), and the `BYPASS_PREFIXES` reference in `app/tray-panel/page.tsx` (the bypass list is `lib/shell/bypass-routes.ts`).
+- Two documentation drifts are corrected: the `action-icon.tsx` reference in `lib/tray-panel/types.ts` (icons resolve through `lib/a2ui/resolve-icon`), and the `BYPASS_PREFIXES` reference in `app/(app)/tray-panel/page.tsx` (the bypass list is `lib/shell/bypass-routes.ts`).
 - Agent Fleet stays the only place to approve or stop an individual task; the panel's Fleet module is pinned by a test to expose no approval or stop control.
 
 ## Verification

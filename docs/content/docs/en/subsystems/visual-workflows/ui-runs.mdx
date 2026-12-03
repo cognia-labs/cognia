@@ -1,6 +1,6 @@
 ---
 title: UI, library & runs
-description: The React UI of the Visual Workflows subsystem — the 3-pane editor shell, the Config/Input/Output NDV inspector, the 6-tab right sidebar, the folder-aware library, the Gantt run history, and the app/workflows routes.
+description: The React UI of the Visual Workflows subsystem — the 3-pane editor shell, the Config/Input/Output NDV inspector, the 6-tab right sidebar, the folder-aware library, the Gantt run history, and the app/(app)/workflows routes.
 ---
 
 # UI, library & runs
@@ -8,7 +8,7 @@ description: The React UI of the Visual Workflows subsystem — the 3-pane edito
 <Status variant="stable" />
 
 <TLDR>
-The workflow UI components are under `components/workflow/`: the 3-pane editor shell mounts a store-per-workflow at `canvas.tsx:894` wrapping `ReactFlowProvider` + `EditorStoreProvider`, with `FlowCanvas` (`flow-canvas.tsx:117`) as the **only** per-frame subscriber while chrome reads through `getState()`. Selection drives a Config/Input/Output NDV inspector (`inspector-panel.tsx:351` + `inspector/data/data-tabs.tsx:20`) whose tabs are fed by `resolveNodeIo` / `useLatestRunOutputs`, and a 6-tab right sidebar (`right-sidebar/index.tsx:272`) that auto-switches to the inspector on selection. The folder-aware library (`workflow-library.tsx:56`) layers `filterWorkflows`/`sortWorkflows`, `@dnd-kit` folder DnD, virtualized list rows, and a self-hiding stat bar. Run history renders a Gantt plus provenance, lineage, immutable version/deployment metadata, and three authority-backed retry actions. Routes live in `app/workflows/` and ship a static-export `[id]` stub via `generateStaticParams [{id:"_"}]`.
+The workflow UI components are under `components/workflow/`: the 3-pane editor shell mounts a store-per-workflow at `canvas.tsx:894` wrapping `ReactFlowProvider` + `EditorStoreProvider`, with `FlowCanvas` (`flow-canvas.tsx:117`) as the **only** per-frame subscriber while chrome reads through `getState()`. Selection drives a Config/Input/Output NDV inspector (`inspector-panel.tsx:351` + `inspector/data/data-tabs.tsx:20`) whose tabs are fed by `resolveNodeIo` / `useLatestRunOutputs`, and a 6-tab right sidebar (`right-sidebar/index.tsx:272`) that auto-switches to the inspector on selection. The folder-aware library (`workflow-library.tsx:56`) layers `filterWorkflows`/`sortWorkflows`, `@dnd-kit` folder DnD, virtualized list rows, and a self-hiding stat bar. Run history renders a Gantt plus provenance, lineage, immutable version/deployment metadata, and three authority-backed retry actions. Routes live in `app/(app)/workflows/` and ship a static-export `[id]` stub via `generateStaticParams [{id:"_"}]`.
 </TLDR>
 
 Pure store/geometry helpers (`createEditorStore`, alignment math, `resolveNodeIo`, `flattenSchema`) are documented on [./editor-store](./editor-store) — this page references them and never re-derives. For node semantics see [./node-system](./node-system), for the copilot/expression panes see [./expressions-copilot](./expressions-copilot), for execution internals see [./runtime-execution](./runtime-execution), and for schemas see [./data-model](./data-model). Authority: [../../adr/0034-workflow-editor-completeness-and-plugin-parity](../../adr/0034-workflow-editor-completeness-and-plugin-parity).
@@ -240,12 +240,12 @@ Every retry creates a new run and invocation with `retryOfRunId`, `retryMode`, a
 
 ## Routes & settings
 
-| Route | File | Line | Behavior |
-| --- | --- | --- | --- |
-| `/workflows` | `app/workflows/page.tsx` | 26 | `WorkflowLibrary` (desktop) or `WorkflowList` (mobile via `usePlatform`) |
-| `/workflows/[id]` | `app/workflows/[id]/page.tsx` | 26 | server stub `generateStaticParams [{id:"_"}]` for `output:"export"` `:16` |
-| editor client | `page-client.tsx` | 27 | `getWorkflow(id)`, `notFound` on null, Mobile or `WorkflowEditorCanvas` `data-bg-target="canvas"` `:66` |
-| runs / run detail | `runs/page.tsx`, `runs/[runId]/page.tsx` | — | `RunList`/`RunDetail` (+ mobile variants) |
+| Route             | File                                     | Line | Behavior                                                                                                |
+| ----------------- | ---------------------------------------- | ---- | ------------------------------------------------------------------------------------------------------- |
+| `/workflows`      | `app/(app)/workflows/page.tsx`           | 26   | `WorkflowLibrary` (desktop) or `WorkflowList` (mobile via `usePlatform`)                                |
+| `/workflows/[id]` | `app/(app)/workflows/[id]/page.tsx`      | 26   | server stub `generateStaticParams [{id:"_"}]` for `output:"export"` `:16`                               |
+| editor client     | `page-client.tsx`                        | 27   | `getWorkflow(id)`, `notFound` on null, Mobile or `WorkflowEditorCanvas` `data-bg-target="canvas"` `:66` |
+| runs / run detail | `runs/page.tsx`, `runs/[runId]/page.tsx` | —    | `RunList`/`RunDetail` (+ mobile variants)                                                               |
 
 Because the app is statically exported, `[id]` ships a single stub HTML; real ids resolve through SPA client routing at runtime.
 

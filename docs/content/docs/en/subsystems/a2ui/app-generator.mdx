@@ -14,7 +14,7 @@ description: Natural-language → A2UI component tree with no LLM (pure keyword/
   per-type generators, which assemble surfaces from **13 pure component factories**. Separately, a
   registry of **13 hardcoded built-in templates** (`appTemplates`) supplies ready-made apps. Both the
   generator and the templates emit the **same 4-message A2UI sequence**. The
-  [A2UI Hub page](#hub-vs-workspace) (`app/a2ui/page.tsx`) is the entry point: `?app=<id>` switches to
+  [A2UI Hub page](#hub-vs-workspace) (`app/(app)/a2ui/page.tsx`) is the entry point: `?app=<id>` switches to
   the Workspace, otherwise it renders the Hub with Flash-generate, a searchable library, and
   template gallery.
 </TLDR>
@@ -60,7 +60,7 @@ templates via `createAppFromTemplate` (`types.ts:31`). Both create ids through
     - index.ts — **THE REGISTRY** `appTemplates` (48) + lookup helpers
     - types.ts — `A2UIAppTemplate`, `generateTemplateId`, `createAppFromTemplate`
     - productivity.ts · utility.ts · form.ts · data.ts · social.ts — 13 template defs
-- app/a2ui/
+- app/(app)/a2ui/
   - page.tsx — Hub vs Workspace dual-mode (914)
   - layout.tsx — metadata + pass-through (11)
 </Files>
@@ -256,11 +256,11 @@ flowchart LR
 
 ## Hub vs Workspace
 
-`app/a2ui/page.tsx` (914) is a **dual-mode hub** keyed off the URL. `appIdFromUrl =
+`app/(app)/a2ui/page.tsx` (914) is a **dual-mode hub** keyed off the URL. `appIdFromUrl =
 searchParams.get("app")` (107) drives the mode switch (329–331): if `appIdFromUrl` is present it
 returns `<A2UIWorkspace surfaceId={appIdFromUrl} />`, otherwise it renders the Hub (333+).
 Because it uses `useSearchParams` (101), the default export wraps everything in
-`<Suspense fallback={<PageLoading/>}>` (907–913). `app/a2ui/layout.tsx` (11) only sets metadata
+`<Suspense fallback={<PageLoading/>}>` (907–913). `app/(app)/a2ui/layout.tsx` (11) only sets metadata
 (`"A2UI Mini-Apps - Cognia"`, line 3) and passes children through.
 
 ### Flash generate

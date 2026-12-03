@@ -31,7 +31,7 @@ reports which source failed to load. None of these reached a pane. A user
 opening the page could count their tasks four ways and could not see which one
 had failed last night.
 
-**Unaddressable.** No route under `app/scheduler/` or `app/me/scheduler/` read
+**Unaddressable.** No route under `app/(app)/scheduler/` or `app/(app)/me/scheduler/` read
 a query parameter, while four emitters sent one (`?taskId=` from two sources,
 `?task=` from ⌘K, `?systemTaskId=` from the OS source) and three more (the job
 center, the workspace environment list, the composer's schedule suggestion)

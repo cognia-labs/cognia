@@ -38,7 +38,7 @@ description: "新增独立的 /conversations 管理页，分活跃和已归档�
 
 ### 1. 一个管理页，用列表自己的部件拼成
 
-`/conversations` 以表格列出所有工作区中可见的会话。代码位于 `app/conversations/`、`components/conversations/`、`hooks/conversations/`、`lib/conversations/` 和 `stores/conversations/`。页面分**活跃**和**已归档**两个标签，分法与侧栏的视图切换一致；`?tab=archived` 直接打开归档。
+`/conversations` 以表格列出所有工作区中可见的会话。代码位于 `app/(app)/conversations/`、`components/conversations/`、`hooks/conversations/`、`lib/conversations/` 和 `stores/conversations/`。页面分**活跃**和**已归档**两个标签，分法与侧栏的视图切换一致；`?tab=archived` 直接打开归档。
 
 页面不重新实现任何列表规则：
 
@@ -200,7 +200,7 @@ Boot 在采用 plugin schema 后检查就绪状态；首次列表读取也会在
   - `hooks/conversations/use-conversation-manager.test.ts`
   - `stores/conversations/conversation-manager-store.test.ts`
   - `lib/conversations/conversation-manager.test.ts`
-  - `app/conversations/page.test.tsx`
+  - `app/(app)/conversations/page.test.tsx`
 - 自动归档：
   - `lib/chat/auto-archive.test.ts`
   - `lib/chat/auto-archive-schedule.test.ts`

@@ -92,7 +92,7 @@ mdns-discovery.ts` 封装 Capacitor mDNS 插件（移动侧），并为桌面 UI
 
 4. **发现页 + 我页**
 
-   `app/discover/page.tsx` 是一个 4-tab 的 Tabs 面，通过 Dexie `useLiveQuery` 列出 character、team、skill 与 twin 草稿。`components/mobile/discover/{character,team,skill,twin-draft}-card.tsx` 是行原语。`app/me/page.tsx` 是设置总览——配对状态卡 + 联动分区（Account / Data /Appearance / Advanced），路由进既有的 `/settings?section=...` 路径。
+   `app/(app)/discover/page.tsx` 是一个 4-tab 的 Tabs 面，通过 Dexie `useLiveQuery` 列出 character、team、skill 与 twin 草稿。`components/mobile/discover/{character,team,skill,twin-draft}-card.tsx` 是行原语。`app/(app)/me/page.tsx` 是设置总览——配对状态卡 + 联动分区（Account / Data /Appearance / Advanced），路由进既有的 `/settings?section=...` 路径。
 
 5. **Connector 草稿审批面板**
 
@@ -133,7 +133,7 @@ revoke}`、`twinDraft`、`draftApproval`、`composerPlus`。第 1 波的硬编�
 filesystem.writeFile` 写到 `Documents/cognia/backups/<ts>.cog.bak`）、
    导入（web 文件输入 → `migrateEnvelope` → `applyBackupPackage`，带合并策略选择器）、自动备份开关（LocalNotifications 提醒），以及一个历史列表（来自 `listBackupHistory` 的前 8 条）。挂载在 `/me` 中 Data 分区的顶部。Web 模式的导出回退为 Blob-URL 下载。
 
-4. **分享目标接收器**（`app/share-target/page.tsx`）
+4. **分享目标接收器**（`app/(app)/share-target/page.tsx`）
 
    渲染收到的 text/url + 一个会话选择器；点击某个会话会入队一个 `connector_send` 出站任务。可通过以下方式到达：
    - Android `ACTION_SEND` intent filter（第 1.3 波）

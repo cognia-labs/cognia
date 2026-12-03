@@ -68,7 +68,7 @@ lib/claude/build-options.ts # the send-time hot path (ids → filter → render 
 components/skills/       # workbench: panel · list pane · detail · editor · Monaco workspace · marketplace
 stores/skills/skills-store.ts  # Zustand UI state (tabs, filters, selection, editor workspace)
 hooks/skills/            # use-skill-shortcuts · use-skill-sync · use-skill-marketplace · use-skill-ai
-app/skills/page.tsx      # thin route mounting SkillPanel
+app/(app)/skills/page.tsx      # thin route mounting SkillPanel
 
 src-tauri/src/skills/    # native.rs · install.rs · registry.rs · remote.rs · scanner.rs · types.rs
 skills-lock.json         # bundled marketplace registry (repo root, manually maintained)

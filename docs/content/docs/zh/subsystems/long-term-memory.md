@@ -70,7 +70,7 @@ lib/external-bridge/handlers/memory.ts   # MCP 工具
 hooks/memory/use-memory-console.ts       # 控制台状态，桌面与手机外壳共用
 components/memory/              # 控制台 · 详情面板 · 冲突解决 · 导入导出审阅向导 · 批量工具条
 components/mobile/memory/       # 同一 hook 之上的手机外壳
-app/memory/                     # 管理页路由
+app/(app)/memory/                     # 管理页路由
 ```
 
 内核被抽取为 `@cognia/memory` 以便独立构建；`types/memory/memory.ts` 是一个边界 shim，转导出 `@cognia/memory/types/memory`，从而让约 80 个既有导入方保持不变。

@@ -18,7 +18,7 @@ description: The full observability surface of cognia-next — a unified logging
   export over OTLP/HTTP. (3) **Tracing dashboard** — the Dashboard sub-view of `/logs` → Traces is a
   Grafana/Langfuse-style draggable panel grid (`lib/observability/` is a real
   percentile/bucketing/rollup engine) reading those spans, over the same window and the same filters
-  as the trace list beside it. (4) **Performance** — `app/performance` (ADR-0035) is a Task-Manager-style live view of
+  as the trace list beside it. (4) **Performance** — `app/(app)/performance` (ADR-0035) is a Task-Manager-style live view of
   the Rust process tree, Tokio runtime, and span hotspots, sampled at ~1 Hz over `perf://sample`. (5)
   **Crash reporting** — `src-tauri/src/crash/` captures Rust panics in-process and native hard-crashes
   out-of-process (minidump), gated by a clean-exit **sentinel**. Token/cost usage

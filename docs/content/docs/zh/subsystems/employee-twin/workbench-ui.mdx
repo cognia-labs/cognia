@@ -8,7 +8,7 @@ description: /twin 工作台 —— 覆盖当前孪生的五标签页 Radix 外�
 <Status variant="stable" />
 
 <TLDR>
-  工作台（`components/twin/`，路由 `app/twin/page.tsx`）是整个孪生生命周期的主界面。`TwinPanel`
+  工作台（`components/twin/`，路由 `app/(app)/twin/page.tsx`）是整个孪生生命周期的主界面。`TwinPanel`
   （`twin-panel.tsx:78`）解析当前孪生并渲染 **五个** Radix tab —— Sources · Jobs · Drafts · Persona · Settings ——
   并经 `useTwinWorkerStatus` 显示 worker 徽标。任务 worker 本身在 **应用级**运行（见下方 _worker 生命周期_），不由面板挂载。Overview、Cron 与 Inject-log 界面是 **Settings tab 内的卡**，不是顶级 tab。
 </TLDR>
@@ -17,7 +17,7 @@ description: /twin 工作台 —— 覆盖当前孪生的五标签页 Radix 外�
 
 ```mermaid
 flowchart TB
-  Route[app/twin/page.tsx] --> Panel[TwinPanel]
+  Route[app/(app)/twin/page.tsx] --> Panel[TwinPanel]
   Layout[app/layout.tsx] --> TWI[TwinWorkerInitializer<br/>应用级全孪生 worker]
   Panel --> WK[useTwinWorkerStatus<br/>仅徽标]
   Panel --> T1[Sources tab] --> UP[TwinSourceUploader<br/>文件 · git · 粘贴]

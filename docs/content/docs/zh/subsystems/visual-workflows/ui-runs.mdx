@@ -1,6 +1,6 @@
 ---
 title: UI、库与运行历史
-description: 可视化工作流子系统的 React UI —— 三栏编辑器外壳、Config/Input/Output NDV 检查器、6 标签右侧栏、文件夹感知的工作流库、甘特图运行历史，以及 app/workflows 路由。
+description: 可视化工作流子系统的 React UI —— 三栏编辑器外壳、Config/Input/Output NDV 检查器、6 标签右侧栏、文件夹感知的工作流库、甘特图运行历史，以及 app/(app)/workflows 路由。
 ---
 
 # UI、库与运行历史
@@ -8,7 +8,7 @@ description: 可视化工作流子系统的 React UI —— 三栏编辑器外�
 <Status variant="stable" />
 
 <TLDR>
-工作流 UI 组件位于 `components/workflow/` 之下：三栏编辑器外壳在 `canvas.tsx:894` 为每个工作流挂载独立 store，外层包裹 `ReactFlowProvider` + `EditorStoreProvider`，而 `FlowCanvas`（`flow-canvas.tsx:117`）是**唯一**逐帧订阅者，外壳的其余部分（chrome）通过 `getState()` 读取。选中节点驱动 Config/Input/Output 三段式 NDV 检查器；运行详情显示甘特图、provenance、lineage、immutable version/deployment，并提供三种由 Execution Authority 驱动的重试。路由位于 `app/workflows/`，并通过 `generateStaticParams [{id:"_"}]` 输出静态导出的 `[id]` 占位页。
+工作流 UI 组件位于 `components/workflow/` 之下：三栏编辑器外壳在 `canvas.tsx:894` 为每个工作流挂载独立 store，外层包裹 `ReactFlowProvider` + `EditorStoreProvider`，而 `FlowCanvas`（`flow-canvas.tsx:117`）是**唯一**逐帧订阅者，外壳的其余部分（chrome）通过 `getState()` 读取。选中节点驱动 Config/Input/Output 三段式 NDV 检查器；运行详情显示甘特图、provenance、lineage、immutable version/deployment，并提供三种由 Execution Authority 驱动的重试。路由位于 `app/(app)/workflows/`，并通过 `generateStaticParams [{id:"_"}]` 输出静态导出的 `[id]` 占位页。
 </TLDR>
 
 纯 store/几何辅助函数（`createEditorStore`、对齐数学、`resolveNodeIo`、`flattenSchema`）记录于 [./editor-store](./editor-store) —— 本页仅引用而不重复推导。节点语义见 [./node-system](./node-system)，copilot/表达式面板见 [./expressions-copilot](./expressions-copilot)，执行内部见 [./runtime-execution](./runtime-execution)，schema 见 [./data-model](./data-model)。权威：[../../adr/0034-workflow-editor-completeness-and-plugin-parity](../../adr/0034-workflow-editor-completeness-and-plugin-parity)。
@@ -240,12 +240,12 @@ flowchart LR
 
 ## 路由与设置
 
-| 路由 | 文件 | 行号 | 行为 |
-| --- | --- | --- | --- |
-| `/workflows` | `app/workflows/page.tsx` | 26 | `WorkflowLibrary`（桌面）或 `WorkflowList`（移动端，经 `usePlatform`） |
-| `/workflows/[id]` | `app/workflows/[id]/page.tsx` | 26 | 服务端占位 `generateStaticParams [{id:"_"}]` 用于 `output:"export"` `:16` |
-| 编辑器客户端 | `page-client.tsx` | 27 | `getWorkflow(id)`，为空则 `notFound`，移动端或 `WorkflowEditorCanvas` `data-bg-target="canvas"` `:66` |
-| 运行 / 运行详情 | `runs/page.tsx`、`runs/[runId]/page.tsx` | — | `RunList`/`RunDetail`（+ 移动端变体） |
+| 路由              | 文件                                     | 行号 | 行为                                                                                                  |
+| ----------------- | ---------------------------------------- | ---- | ----------------------------------------------------------------------------------------------------- |
+| `/workflows`      | `app/(app)/workflows/page.tsx`           | 26   | `WorkflowLibrary`（桌面）或 `WorkflowList`（移动端，经 `usePlatform`）                                |
+| `/workflows/[id]` | `app/(app)/workflows/[id]/page.tsx`      | 26   | 服务端占位 `generateStaticParams [{id:"_"}]` 用于 `output:"export"` `:16`                             |
+| 编辑器客户端      | `page-client.tsx`                        | 27   | `getWorkflow(id)`，为空则 `notFound`，移动端或 `WorkflowEditorCanvas` `data-bg-target="canvas"` `:66` |
+| 运行 / 运行详情   | `runs/page.tsx`、`runs/[runId]/page.tsx` | —    | `RunList`/`RunDetail`（+ 移动端变体）                                                                 |
 
 由于应用为静态导出，`[id]` 仅输出单个占位 HTML；真实 id 在运行时经 SPA 客户端路由解析。
 

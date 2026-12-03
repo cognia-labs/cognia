@@ -98,7 +98,7 @@ cognia-next 随附六个内建插件：
 
 ### 9. /plugins 路由 —— 完整 M5C 表面
 
-`app/plugins/page.tsx` 挂载 `<PluginPanel/>`。该面板由 `components/plugins/` 下 28 个新组件组成：
+`app/(app)/plugins/page.tsx` 挂载 `<PluginPanel/>`。该面板由 `components/plugins/` 下 28 个新组件组成：
 
 - 面板外壳：`plugin-panel`、`plugin-panel-context`、`plugin-panel-header`、`plugin-panel-tabs`、`plugin-panel-toolbar`、`plugin-panel-grid`
 - 卡片与详情：`plugin-card`、`plugin-detail`、`plugin-detail-panel`、`plugin-marketplace-card`、`plugin-marketplace-detail`、`plugin-signature-badge`

@@ -40,17 +40,17 @@ Sites 把用户已有的项目，从用户自己的工作区，发布到用户�
 
 **Sites 拥有。**
 
-| 类别 | 内容 |
-| --- | --- |
-| 代码 | `lib/sites/`（含 `lib/sites/cloudflare/`）、`components/sites/`、`hooks/sites/`、`stores/sites/`、`app/sites/`、`lib/db/sites.ts` |
-| 类型 | `SiteProjectRow` 等行类型，定义在 `packages/plugin-contract/src/types/sites.ts`，由 `types/sites.ts` 再导出 |
-| 文案 | `i18n/messages/{en,zh-CN}/sites.json` |
-| 路由 | `/sites`，声明在 `lib/runtime/surface-contract.ts`、侧栏契约和 `lib/shell/full-viewport-routes.ts`。独立运行为 `full`，伴随设备为 `remote` |
-| 数据表 | 九张：`siteProjects`、`siteVersions`、`siteArtifacts`、`siteEnvironmentRevisions`、`siteDeployments`、`siteOperations`、`siteOperationEvents`、`siteResources`、`siteBuildLogs`。都在 `CURRENT_SCHEMA` 和 `CORE_TABLE_NAMES` 里；其中三张的保留策略在 `lib/data-governance/table-catalog.ts` |
-| 凭据 | 每个 Site 一条系统钥匙串条目，服务名 `cognia-sites`；另有 `siteProjects` 上的 `providerTokenState`，让界面不读取令牌就能知道有没有令牌。wrangler 二进制在共享的已批准二进制表里使用一个台账 id：`builtin:cognia-sites` |
-| 注册项 | 工作流节点 `action.site.{build,deploy,rollback,status}` 及其检查器表单、全局搜索提供者 `builtin.sites`、只读插件 API `ctx.sites`、`SitesInitializer`（账号解锁时做恢复和通知）、`lib/storage/retention.ts` 里的产物清理 |
-| 设置键 | 没有。Sites 不读任何 `AppSettings` 键 |
-| Rust 与宿主命令 | 没有自己的。它调用通用命令：`sandbox_exec`、`git_log`、`git_status`、`detect_binary` 和 `detect_binary_invalidate` |
+| 类别            | 内容                                                                                                                                                                                                                                                                                         |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 代码            | `lib/sites/`（含 `lib/sites/cloudflare/`）、`components/sites/`、`hooks/sites/`、`stores/sites/`、`app/(app)/sites/`、`lib/db/sites.ts`                                                                                                                                                      |
+| 类型            | `SiteProjectRow` 等行类型，定义在 `packages/plugin-contract/src/types/sites.ts`，由 `types/sites.ts` 再导出                                                                                                                                                                                  |
+| 文案            | `i18n/messages/{en,zh-CN}/sites.json`                                                                                                                                                                                                                                                        |
+| 路由            | `/sites`，声明在 `lib/runtime/surface-contract.ts`、侧栏契约和 `lib/shell/full-viewport-routes.ts`。独立运行为 `full`，伴随设备为 `remote`                                                                                                                                                   |
+| 数据表          | 九张：`siteProjects`、`siteVersions`、`siteArtifacts`、`siteEnvironmentRevisions`、`siteDeployments`、`siteOperations`、`siteOperationEvents`、`siteResources`、`siteBuildLogs`。都在 `CURRENT_SCHEMA` 和 `CORE_TABLE_NAMES` 里；其中三张的保留策略在 `lib/data-governance/table-catalog.ts` |
+| 凭据            | 每个 Site 一条系统钥匙串条目，服务名 `cognia-sites`；另有 `siteProjects` 上的 `providerTokenState`，让界面不读取令牌就能知道有没有令牌。wrangler 二进制在共享的已批准二进制表里使用一个台账 id：`builtin:cognia-sites`                                                                       |
+| 注册项          | 工作流节点 `action.site.{build,deploy,rollback,status}` 及其检查器表单、全局搜索提供者 `builtin.sites`、只读插件 API `ctx.sites`、`SitesInitializer`（账号解锁时做恢复和通知）、`lib/storage/retention.ts` 里的产物清理                                                                      |
+| 设置键          | 没有。Sites 不读任何 `AppSettings` 键                                                                                                                                                                                                                                                        |
+| Rust 与宿主命令 | 没有自己的。它调用通用命令：`sandbox_exec`、`git_log`、`git_status`、`detect_binary` 和 `detect_binary_invalidate`                                                                                                                                                                           |
 
 **Sites 依赖。** 数据库实例、账号存储（授权策略里的操作者身份）、项目与工作区、凭据钥匙串、沙箱策略桥、走代理的 fetch、文件操作、终端启动编排器与终端存储（预览）、内嵌浏览器、通知、工作流引擎、全局搜索和数据治理。这些都属于内核或基础层，所以 Sites 导入的每一项都符合方向规则。
 

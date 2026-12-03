@@ -92,15 +92,15 @@ Team 经 `runTeamLifecycle` 运行（lead 规划 → 合成工作流 → 并发 
 
 ## 代码位置
 
-| 关注点 | 文件 |
-| --- | --- |
-| 引擎入口（`runDatasetEval`） | `lib/ai/eval/index.ts` |
-| Target | `lib/ai/eval/targets/{chat,team,workflow}.ts` |
-| Scorer | `lib/ai/eval/scorers/index.ts` |
-| Compare / gate | `lib/ai/eval/compare.ts`、`gate.ts` |
-| 校准（TPR/TNR/κ） | `lib/ai/eval/calibration/metrics.ts` |
-| Trace → cases | `lib/ai/eval/import/from-traces.ts` |
-| 应用内仪表盘 | `app/eval/page.tsx`、`components/eval/*` |
-| CI 门 | `pnpm test:evals` → `jest lib/ai/eval/ci` |
+| 关注点                       | 文件                                           |
+| ---------------------------- | ---------------------------------------------- |
+| 引擎入口（`runDatasetEval`） | `lib/ai/eval/index.ts`                         |
+| Target                       | `lib/ai/eval/targets/{chat,team,workflow}.ts`  |
+| Scorer                       | `lib/ai/eval/scorers/index.ts`                 |
+| Compare / gate               | `lib/ai/eval/compare.ts`、`gate.ts`            |
+| 校准（TPR/TNR/κ）            | `lib/ai/eval/calibration/metrics.ts`           |
+| Trace → cases                | `lib/ai/eval/import/from-traces.ts`            |
+| 应用内仪表盘                 | `app/(app)/eval/page.tsx`、`components/eval/*` |
+| CI 门                        | `pnpm test:evals` → `jest lib/ai/eval/ci`      |
 
 面向工程师、含每个 mode / subagent 逐项清单的落地 playbook，见 `docs/superpowers/built-in-agent-eval-runbook.md`。

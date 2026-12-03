@@ -66,7 +66,7 @@ src-tauri/src/scheduler/
   error.rs
 
 components/scheduler/            # Workbench UI
-app/scheduler/                   # Workbench route
+app/(app)/scheduler/                   # Workbench route
 ```
 
 ## Task model
@@ -275,7 +275,7 @@ A task can also fire on app events (e.g., "every time a new chat is created"). `
 
 ## Workbench UI
 
-Route: `app/scheduler/`. Components: `components/scheduler/`. Tabs:
+Route: `app/(app)/scheduler/`. Components: `components/scheduler/`. Tabs:
 
 - **Tasks** — list, with quick toggle / promote / run-now / delete actions.
 - **History** — combined run history across all tasks, filterable by status.

@@ -67,7 +67,7 @@ opened panel's rolling graphs. Commands: `perf_snapshot`, `perf_start_sampling`,
   `perf-metric-tile`, `perf-overview-tab`, `perf-process-table`,
   `perf-hotspots-table`, `perf-runtime-tab`, `perf-toolbar`. Recharts +
   `useThemeColors`, matching `components/logging/log-stats-dashboard.tsx`.
-- Route `app/performance/page.tsx`; guild-rail auxiliary entry; i18n under
+- Route `app/(app)/performance/page.tsx`; guild-rail auxiliary entry; i18n under
   `performance.*` (en + zh-CN). Desktop-only: web/mobile renders an inert
   explainer.
 

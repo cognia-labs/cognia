@@ -113,7 +113,7 @@ and the `commands`/`config-options`/`plan`/status badges. React glue lives in
 
 ### Agent Team dispatch
 
-Team turns take a different path: `app/agent-teams/workspace/page.tsx` destructures
+Team turns take a different path: `app/(app)/agent-teams/workspace/page.tsx` destructures
 `executeStreaming` from `useExternalAgent()` (`:97`) and feeds it into `createCompositeStreamer({ external: … })`
 (`:137`), dispatched per `@mention` via `dispatchTeamMention` (`:154`). This is how an external agent
 becomes a team member — its result is converted to a `SubAgentResult` by the

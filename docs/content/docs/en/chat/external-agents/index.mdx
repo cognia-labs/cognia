@@ -169,7 +169,7 @@ so. The three dispatch edges:
 - **Chat** — `use-claude-chat.ts:744` reads `useAgentRuntimeStore.runtime`; if `"external"`, it
   dynamically imports `executeOnExternalAgent` and calls it at `:782`, streaming events into a
   pre-allocated assistant message.
-- **Agent Team** — `app/agent-teams/workspace/page.tsx:137` wires the manager's `executeStreaming`
+- **Agent Team** — `app/(app)/agent-teams/workspace/page.tsx:137` wires the manager's `executeStreaming`
   into a composite streamer, dispatched per `@mention`.
 - **Plugins** — `ctx.agent.runExternalAgent` (`context.ts:662`) gated by the
   `agent:dispatch-external` permission (`:668`), resolving a preset if needed before calling

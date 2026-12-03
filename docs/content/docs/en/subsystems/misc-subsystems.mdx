@@ -17,22 +17,22 @@ This page describes several small subsystems. Each section explains the subsyste
 
 ## At a Glance
 
-| Subsystem           | Role                                                | Locations                                       |
-| ------------------- | --------------------------------------------------- | ----------------------------------------------- |
-| TTS                 | Text-to-speech, 11 selectable providers             | `packages/tts/` · `crates/cognia-tts/`          |
-| Live voice          | Full-duplex voice, browser + native host transports | `lib/voice/live/` · `src-tauri/src/voice_live.rs` |
-| Push                | Mobile push notifications (APNs/FCM)                | `lib/push/`                                     |
-| QR & Barcode        | Pairing QR + mobile scan                            | `lib/qr/`                                       |
-| Network             | Browser-side proxy config + proxy-aware fetch       | `lib/network/`                                  |
-| Proxy Config (Rust) | Process-level proxy state + reqwest/WSS integration | `src-tauri/src/proxy_config/`                   |
-| Connectivity        | mDNS / LAN /24 probe / cloudflared tunnel           | `lib/connectivity/`                             |
-| Queue               | Mobile outbound queue + backoff + deadletter        | `lib/queue/`                                    |
-| Wallpaper           | User wallpaper file persistence                     | `src-tauri/src/wallpaper/`                      |
-| LaTeX               | KaTeX render LRU cache + macros                     | `lib/latex/`                                    |
-| Monaco / Workbench  | Canvas Monaco options + active editor registry      | `lib/monaco/` · `lib/editor-workbench/`         |
-| Media               | Plugin-generated media landing interface            | `lib/media/`                                    |
-| Time                | Minimal relative time formatter                     | `lib/time/`                                     |
-| Perf dashboard      | Streamed CPU/RAM/event samples (ADR-0035)           | `src-tauri/src/perf/` · `app/performance/`     |
+| Subsystem           | Role                                                                         | Locations                                                                    |
+| ------------------- | ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| TTS                 | Text-to-speech, 11 selectable providers                                      | `packages/tts/` · `crates/cognia-tts/`                                       |
+| Live voice          | Full-duplex voice, browser + native host transports                          | `lib/voice/live/` · `src-tauri/src/voice_live.rs`                            |
+| Push                | Mobile push notifications (APNs/FCM)                                         | `lib/push/`                                                                  |
+| QR & Barcode        | Pairing QR + mobile scan                                                     | `lib/qr/`                                                                    |
+| Network             | Browser-side proxy config + proxy-aware fetch                                | `lib/network/`                                                               |
+| Proxy Config (Rust) | Process-level proxy state + reqwest/WSS integration                          | `src-tauri/src/proxy_config/`                                                |
+| Connectivity        | mDNS / LAN /24 probe / cloudflared tunnel                                    | `lib/connectivity/`                                                          |
+| Queue               | Mobile outbound queue + backoff + deadletter                                 | `lib/queue/`                                                                 |
+| Wallpaper           | User wallpaper file persistence                                              | `src-tauri/src/wallpaper/`                                                   |
+| LaTeX               | KaTeX render LRU cache + macros                                              | `lib/latex/`                                                                 |
+| Monaco / Workbench  | Canvas Monaco options + active editor registry                               | `lib/monaco/` · `lib/editor-workbench/`                                      |
+| Media               | Plugin-generated media landing interface                                     | `lib/media/`                                                                 |
+| Time                | Minimal relative time formatter                                              | `lib/time/`                                                                  |
+| Perf dashboard      | Streamed CPU/RAM/event samples (ADR-0035)                                    | `src-tauri/src/perf/` · `app/(app)/performance/`                             |
 | Public share links  | Zero-knowledge share via Cloudflare Worker, with client-encrypted file blobs | `lib/share/` · `cognia-services/services/share-server/` · ADR-0037, ADR-0222 |
 
 ## TTS

@@ -12,7 +12,7 @@ description: 自然语言 → A2UI 组件树，全程不调用 LLM（纯关键�
   生成流程（`createGenerationContext` → `detectAppType` → `extractAppName` → 一个 `switch`）把请求路由到十个
   按类型划分的生成器之一，这些生成器再从 **13 个纯组件工厂** 组装出 surface。另外，一个含 **13 个硬编码内置模板**
   的注册表（`appTemplates`）提供可直接使用的应用。生成器与模板都会发出**完全相同的 4 条 A2UI 消息序列**。
-  [A2UI Hub 页面](#hub-vs-workspace)（`app/a2ui/page.tsx`）是入口：`?app=<id>` 切到 Workspace，否则渲染 Hub，
+  [A2UI Hub 页面](#hub-vs-workspace)（`app/(app)/a2ui/page.tsx`）是入口：`?app=<id>` 切到 Workspace，否则渲染 Hub，
   含 Flash 生成、可搜索的应用库与模板画廊。
 </TLDR>
 
@@ -52,7 +52,7 @@ description: 自然语言 → A2UI 组件树，全程不调用 LLM（纯关键�
     - index.ts — **注册表** `appTemplates` (48) + 查找辅助函数
     - types.ts — `A2UIAppTemplate`、`generateTemplateId`、`createAppFromTemplate`
     - productivity.ts · utility.ts · form.ts · data.ts · social.ts — 13 个模板定义
-- app/a2ui/
+- app/(app)/a2ui/
   - page.tsx — Hub vs Workspace 双模式 (914)
   - layout.tsx — metadata + 透传 (11)
 </Files>
@@ -227,7 +227,7 @@ flowchart LR
 
 ## Hub vs Workspace
 
-`app/a2ui/page.tsx`（914）是按 URL 区分的**双模式 hub**。`appIdFromUrl = searchParams.get("app")`（107）驱动模式切换（329–331）：若 `appIdFromUrl` 存在则返回 `<A2UIWorkspace surfaceId={appIdFromUrl} />`，否则渲染 Hub（333+）。因为用到 `useSearchParams`（101），默认导出把全部内容包进 `<Suspense fallback={<PageLoading/>}>`（907–913）。`app/a2ui/layout.tsx`（11）只设置 metadata（`"A2UI Mini-Apps - Cognia"`，第 3 行）并透传 children。
+`app/(app)/a2ui/page.tsx`（914）是按 URL 区分的**双模式 hub**。`appIdFromUrl = searchParams.get("app")`（107）驱动模式切换（329–331）：若 `appIdFromUrl` 存在则返回 `<A2UIWorkspace surfaceId={appIdFromUrl} />`，否则渲染 Hub（333+）。因为用到 `useSearchParams`（101），默认导出把全部内容包进 `<Suspense fallback={<PageLoading/>}>`（907–913）。`app/(app)/a2ui/layout.tsx`（11）只设置 metadata（`"A2UI Mini-Apps - Cognia"`，第 3 行）并透传 children。
 
 ### Flash 生成
 

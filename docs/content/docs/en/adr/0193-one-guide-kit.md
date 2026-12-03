@@ -89,7 +89,7 @@ The exit record stays honest as well:
 
 ### 3. Focused re-entry
 
-`onboardingHref(focus)` produces `/onboarding?focus=model|task`. The flow reads the focus once on mount through `useSearchParams`, under a Suspense boundary in `app/onboarding/page.tsx`. It does not read `window.location`, because on a client-side push Next commits the new URL only after the page renders. `stepForFocus` then aims it:
+`onboardingHref(focus)` produces `/onboarding?focus=model|task`. The flow reads the focus once on mount through `useSearchParams`, under a Suspense boundary in `app/(app)/onboarding/page.tsx`. It does not read `window.location`, because on a client-side push Next commits the new URL only after the page renders. `stepForFocus` then aims it:
 
 | Focus | Custom path | Recommended path |
 | --- | --- | --- |

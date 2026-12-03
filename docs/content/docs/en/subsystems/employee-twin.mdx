@@ -44,7 +44,7 @@ lib/retrieval/ingest/  # shared ingest stages (dispatch, parse, chunk, embed, OC
 
 types/twin/      # shared types
 components/twin/ # workbench UI
-app/twin/        # workbench route
+app/(app)/twin/        # workbench route
 lib/db/twin-*.ts # 5 Dexie tables (added at schema v14)
 ```
 
@@ -323,7 +323,7 @@ The few-shot selector (`few-shot-selector.ts`) ranks samples by topical similari
 
 ## Workbench UI
 
-Route: `app/twin/`. Components: `components/twin/`. Four tabs:
+Route: `app/(app)/twin/`. Components: `components/twin/`. Four tabs:
 
 | Tab          | Purpose                                                                                                                 |
 | ------------ | ----------------------------------------------------------------------------------------------------------------------- |

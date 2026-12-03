@@ -95,15 +95,15 @@ Teams run through `runTeamLifecycle` (lead plans → workflow synthesis → conc
 
 ## Where it lives
 
-| Concern | File |
-| --- | --- |
-| Engine entry (`runDatasetEval`) | `lib/ai/eval/index.ts` |
-| Targets | `lib/ai/eval/targets/{chat,team,workflow}.ts` |
-| Scorers | `lib/ai/eval/scorers/index.ts` |
-| Compare / gate | `lib/ai/eval/compare.ts`, `gate.ts` |
-| Calibration (TPR/TNR/κ) | `lib/ai/eval/calibration/metrics.ts` |
-| Trace → cases | `lib/ai/eval/import/from-traces.ts` |
-| In-app dashboard | `app/eval/page.tsx`, `components/eval/*` |
-| CI gate | `pnpm test:evals` → `jest lib/ai/eval/ci` |
+| Concern                         | File                                           |
+| ------------------------------- | ---------------------------------------------- |
+| Engine entry (`runDatasetEval`) | `lib/ai/eval/index.ts`                         |
+| Targets                         | `lib/ai/eval/targets/{chat,team,workflow}.ts`  |
+| Scorers                         | `lib/ai/eval/scorers/index.ts`                 |
+| Compare / gate                  | `lib/ai/eval/compare.ts`, `gate.ts`            |
+| Calibration (TPR/TNR/κ)         | `lib/ai/eval/calibration/metrics.ts`           |
+| Trace → cases                   | `lib/ai/eval/import/from-traces.ts`            |
+| In-app dashboard                | `app/(app)/eval/page.tsx`, `components/eval/*` |
+| CI gate                         | `pnpm test:evals` → `jest lib/ai/eval/ci`      |
 
 For the engineer-facing playbook with per-mode and per-subagent checklists, see `docs/superpowers/built-in-agent-eval-runbook.md`.
