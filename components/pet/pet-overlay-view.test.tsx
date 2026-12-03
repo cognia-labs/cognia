@@ -56,13 +56,25 @@ jest.mock("./pet-bubble", () => ({
 const bridgeDispose = jest.fn()
 const bridgeSendInteraction = jest.fn()
 const bridgeSendOpenConsole = jest.fn()
-const startOverlayPetBridge = jest.fn(() => ({
-  dispose: bridgeDispose,
-  sendInteraction: bridgeSendInteraction,
-  sendOpenConsole: bridgeSendOpenConsole,
-}))
+let overlayBridgeDeps: {
+  onActivity?: (at: number) => void
+  onReposition?: (x: number, y: number) => void
+} | null = null
+const startOverlayPetBridge = jest.fn(
+  (deps?: { onActivity?: (at: number) => void; onReposition?: (x: number, y: number) => void }) => {
+    overlayBridgeDeps = deps ?? null
+    return {
+      dispose: bridgeDispose,
+      sendInteraction: bridgeSendInteraction,
+      sendOpenConsole: bridgeSendOpenConsole,
+    }
+  }
+)
 jest.mock("@/lib/pet/events/cross-window-bridge", () => ({
-  startOverlayPetBridge: () => startOverlayPetBridge(),
+  startOverlayPetBridge: (deps?: {
+    onActivity?: (at: number) => void
+    onReposition?: (x: number, y: number) => void
+  }) => startOverlayPetBridge(deps),
 }))
 
 // Active Live2D model probe — default to no model / core not ready so the
@@ -87,15 +99,26 @@ const openPetPopup = jest.fn()
 const showMainWindow = jest.fn()
 const revealPetWindowMock = jest.fn().mockResolvedValue(true)
 let workAreaValue: unknown = { x: 0, y: 0, width: 1920, height: 1080, scaleFactor: 1 }
+let petSuspendHandler: (() => void) | null = null
+let petResumeHandler: (() => void) | null = null
 jest.mock("@/lib/tauri/pet-window", () => ({
   getPetWindowPosition: () => getPetWindowPosition(),
   getPetCursorPosition: jest.fn().mockResolvedValue(null),
   setPetWindowPosition: (x: number, y: number) => setPetWindowPosition(x, y),
   getPetWorkArea: () => Promise.resolve(workAreaValue),
   openPetPopup: (opts: unknown) => openPetPopup(opts),
-  // Native event subscriptions — inert disposers in jsdom.
-  onPetSuspend: () => () => {},
-  onPetResume: () => () => {},
+  onPetSuspend: (handler: () => void) => {
+    petSuspendHandler = handler
+    return () => {
+      if (petSuspendHandler === handler) petSuspendHandler = null
+    }
+  },
+  onPetResume: (handler: () => void) => {
+    petResumeHandler = handler
+    return () => {
+      if (petResumeHandler === handler) petResumeHandler = null
+    }
+  },
   onPetWorkAreaChanged: () => () => {},
 }))
 jest.mock("@/lib/tauri/overlay-windows", () => ({
@@ -1139,6 +1162,118 @@ describe("PetOverlayView", () => {
           paused: false,
         })
       )
+    })
+
+    it("replays a fast drag + release that finishes before getPetWindowPosition resolves (F50)", async () => {
+      withPet()
+      let resolvePos!: (pos: { x: number; y: number }) => void
+      getPetWindowPosition.mockImplementationOnce(
+        () =>
+          new Promise<{ x: number; y: number }>((resolve) => {
+            resolvePos = resolve
+          })
+      )
+      render(<PetOverlayView />)
+      const pet = screen.getByTestId("pet-overlay-pet")
+      act(() => {
+        fireEvent.pointerDown(pet, { button: 0, pointerId: 31, screenX: 10, screenY: 20 })
+        fireEvent.pointerMove(pet, { pointerId: 31, screenX: 60, screenY: 50 })
+        // Release BEFORE rAF flushes and BEFORE getPetWindowPosition resolves!
+        fireEvent.pointerUp(pet, { pointerId: 31, screenX: 60, screenY: 50 })
+      })
+      expect(setPetWindowPosition).not.toHaveBeenCalled()
+      expect(settleAtMock).not.toHaveBeenCalled()
+
+      await act(async () => {
+        resolvePos({ x: 300, y: 400 })
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(setPetWindowPosition).toHaveBeenCalledWith(350, 430)
+      expect(settleAtMock).toHaveBeenCalledWith(350, 430)
+      expect(saveMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          petSettings: expect.objectContaining({
+            desktopPet: expect.objectContaining({
+              position: { x: 350, y: 430, space: "desktop" },
+            }),
+          }),
+        })
+      )
+    })
+
+    it("drops an in-flight right-click popup request once pet://suspend arrives (F51)", async () => {
+      withPet()
+      let resolvePos!: (pos: { x: number; y: number }) => void
+      getPetWindowPosition.mockImplementationOnce(
+        () =>
+          new Promise<{ x: number; y: number }>((resolve) => {
+            resolvePos = resolve
+          })
+      )
+      render(<PetOverlayView />)
+      fireEvent.contextMenu(screen.getByTestId("pet-overlay-root"))
+      act(() => {
+        petSuspendHandler?.()
+      })
+      await act(async () => {
+        resolvePos({ x: 100, y: 200 })
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(openPetPopup).not.toHaveBeenCalled()
+    })
+
+    it("re-schedules reveal when pet://resume arrives after a suspend (F53)", async () => {
+      mockIsTauri = true
+      const w = window as unknown as { __TAURI_INTERNALS__?: unknown }
+      w.__TAURI_INTERNALS__ = { metadata: { currentWebview: { label: "pet" } } }
+      try {
+        withPet()
+        render(<PetOverlayView />)
+        // Flush initial mount reveal, then clear so we specifically assert the
+        // suspend -> resume path schedules a fresh reveal.
+        await act(async () => {
+          flushRaf()
+          flushRaf()
+          await Promise.resolve()
+        })
+        revealPetWindowMock.mockClear()
+
+        act(() => {
+          petSuspendHandler?.()
+          petResumeHandler?.()
+        })
+        await act(async () => {
+          flushRaf()
+        })
+        await act(async () => {
+          flushRaf()
+          await Promise.resolve()
+        })
+        expect(revealPetWindowMock).toHaveBeenCalledWith(false, "pet")
+      } finally {
+        delete w.__TAURI_INTERNALS__
+      }
+    })
+
+    it("settles locomotion on bridge reposition and overlay arrow nudge (F56)", async () => {
+      withPet()
+      getPetWindowPosition.mockResolvedValue({ x: 100, y: 200 })
+      render(<PetOverlayView />)
+      act(() => {
+        overlayBridgeDeps?.onReposition?.(420, 510)
+      })
+      expect(settleAtMock).toHaveBeenCalledWith(420, 510)
+
+      settleAtMock.mockClear()
+      await act(async () => {
+        fireEvent.keyDown(screen.getByTestId("pet-overlay-pet"), { key: "ArrowRight" })
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(setPetWindowPosition).toHaveBeenCalledWith(116, 200)
+      expect(settleAtMock).toHaveBeenCalledWith(116, 200)
     })
   })
 })

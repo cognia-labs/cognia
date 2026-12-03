@@ -59,8 +59,11 @@ import { showMainWindow } from "@/lib/tauri/overlay-windows"
 import type { PetConsoleTab } from "@/lib/pet/console-tabs"
 import {
   MIN_THROW_SPEED,
+  overlayWindowSize,
   petBoxScreenRect,
   resolveCssToDesktopScale,
+  resolveGroundTop,
+  walkBoundsX,
 } from "@/lib/pet/overlay-geometry"
 import { isMacOs } from "@/lib/platform/os"
 import { LIVE2D_ONE_SHOT_HOLD_MS } from "@/lib/pet/live2d/constants"
@@ -140,14 +143,60 @@ export function PetOverlayView() {
     }
   }, [bubble, size, skinId, profile?.stage, view?.effectiveBones])
   const hidden = useDocumentHidden()
+  const [pointerDown, setPointerDown] = useState(false)
   const [dragging, setDragging] = useState(false)
   // Native hide/show signal from Rust (`pet://suspend` / `pet://resume`): a
   // hidden Tauri window does NOT reliably flip `document.hidden`, so without
   // this the ticker/rAF loops kept burning CPU behind a hidden overlay.
   const [nativeSuspended, setNativeSuspended] = useState(false)
+  const mountedRef = useRef(true)
+  const nativeSuspendedRef = useRef(false)
+  const suspendEpochRef = useRef(0)
+  // Track whether `pet://suspend` arrived before a resumed reveal finished so
+  // re-opening a hide-before-first-paint window can still finish reveal/resize (F53).
+  const needsRevealOnResumeRef = useRef(false)
+  const resumeRevealCancelRef = useRef<(() => void) | null>(null)
+  const dragSeqRef = useRef(0)
+  const originRef = useRef<{
+    seq: number
+    pointerId: number
+    winX: number | null
+    winY: number | null
+    scale: number
+    pendingMove: { dx: number; dy: number } | null
+    pendingRelease: { dx: number; dy: number; vx: number; vy: number } | null
+    cancelled: boolean
+  } | null>(null)
   useEffect(() => {
-    const offSuspend = onPetSuspend(() => setNativeSuspended(true))
-    const offResume = onPetResume(() => setNativeSuspended(false))
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      resumeRevealCancelRef.current?.()
+      resumeRevealCancelRef.current = null
+    }
+  }, [])
+  useEffect(() => {
+    const offSuspend = onPetSuspend(() => {
+      nativeSuspendedRef.current = true
+      suspendEpochRef.current += 1
+      needsRevealOnResumeRef.current = true
+      if (originRef.current) {
+        originRef.current.cancelled = true
+        originRef.current = null
+      }
+      setPointerDown(false)
+      setDragging(false)
+      setNativeSuspended(true)
+    })
+    const offResume = onPetResume(() => {
+      nativeSuspendedRef.current = false
+      setNativeSuspended(false)
+      if (needsRevealOnResumeRef.current) {
+        needsRevealOnResumeRef.current = false
+        resumeRevealCancelRef.current?.()
+        resumeRevealCancelRef.current = scheduleOverlayWindowReveal()
+      }
+    })
     return () => {
       offSuspend()
       offResume()
@@ -210,6 +259,7 @@ export function PetOverlayView() {
   // window, which owns the router, exactly the way the popup's "open console" does.
   const sendOpenConsoleRef = useRef<(tab: PetConsoleTab) => void>(() => {})
   const sendOpenAttentionRef = useRef<(target: PetOpenAttentionTarget) => void>(() => {})
+  const settleAtRef = useRef<(x: number, y: number) => void>(() => {})
   useEffect(() => {
     const bridge = startOverlayPetBridge({
       // Smart-Moving: main-window activity counts as "interaction" for the
@@ -217,6 +267,11 @@ export function PetOverlayView() {
       // not the epoch ms carried on the wire.
       onActivity: () => {
         lastInteractionRef.current = performance.now()
+      },
+      // Main-window keyboard move / reset updates the locomotion anchor so
+      // autonomous wandering continues from the new resting position (F56).
+      onReposition: (x, y) => {
+        settleAtRef.current(x, y)
       },
     })
     sendInteractionRef.current = (kind, text) => {
@@ -235,9 +290,21 @@ export function PetOverlayView() {
   }, [])
 
   const openAnchoredPopup = () => {
+    if (!mountedRef.current || nativeSuspendedRef.current) return
+    const epoch = suspendEpochRef.current
     void (async () => {
       const [pos, workArea] = await Promise.all([getPetWindowPosition(), getPetWorkArea()])
-      if (!pos) return
+      // Guard against hiding, suspending, or unmounting the overlay while the
+      // async geometry IPC was in flight so a stale right-click cannot pop an
+      // orphaned menu after the pet was put away (F51).
+      if (
+        !pos ||
+        !mountedRef.current ||
+        nativeSuspendedRef.current ||
+        suspendEpochRef.current !== epoch
+      ) {
+        return
+      }
       const scale = resolveCssToDesktopScale(
         workArea?.scaleFactor,
         window.devicePixelRatio,
@@ -263,8 +330,9 @@ export function PetOverlayView() {
     openAnchoredPopup()
   }
 
-  // Keyboard fallback when focus reaches the overlay (F11): Enter/Space opens
-  // the quick menu; Arrow keys nudge the pet position without a pointer.
+  // Keyboard fallback when focus reaches the overlay (F11, F56): Enter/Space
+  // opens the quick menu; Arrow keys nudge the pet position, clamp to the work
+  // area, settle locomotion, and persist the new spot.
   const handlePetKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault()
@@ -276,17 +344,35 @@ export function PetOverlayView() {
     const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0
     if (dx === 0 && dy === 0) return
     e.preventDefault()
+    if (!mountedRef.current || nativeSuspendedRef.current) return
+    const epoch = suspendEpochRef.current
     void (async () => {
       const [pos, workArea] = await Promise.all([getPetWindowPosition(), getPetWorkArea()])
-      if (!pos) return
+      if (
+        !pos ||
+        !mountedRef.current ||
+        nativeSuspendedRef.current ||
+        suspendEpochRef.current !== epoch
+      ) {
+        return
+      }
       const scale = resolveCssToDesktopScale(
         workArea?.scaleFactor,
         window.devicePixelRatio,
         isMacOs()
       )
-      const nextX = Math.round(pos.x + dx * scale)
-      const nextY = Math.round(pos.y + dy * scale)
+      let nextX = Math.round(pos.x + dx * scale)
+      let nextY = Math.round(pos.y + dy * scale)
+      if (workArea) {
+        const winSize = overlayWindowSize(size)
+        const { minX, maxX } = walkBoundsX(workArea, winSize.width * scale)
+        const minY = workArea.y
+        const maxY = Math.max(minY, resolveGroundTop(workArea, winSize.height * scale))
+        nextX = Math.min(maxX, Math.max(minX, nextX))
+        nextY = Math.min(maxY, Math.max(minY, nextY))
+      }
       await setPetWindowPosition(nextX, nextY)
+      settleAtRef.current(nextX, nextY)
       await persistRef.current(nextX, nextY)
     })()
   }
@@ -312,7 +398,12 @@ export function PetOverlayView() {
   // click-through is on (a wandering pet you cannot grab is disorienting).
   const wander = desktopPet.wander ?? DEFAULT_PET_WANDER
   const locomotionPaused =
-    dragging || Boolean(bubble) || hidden || nativeSuspended || desktopPet.clickThrough
+    pointerDown ||
+    dragging ||
+    Boolean(bubble) ||
+    hidden ||
+    nativeSuspended ||
+    desktopPet.clickThrough
   const { locomotion, beginThrow, settleAt } = usePetLocomotion({
     enabled: !reduced,
     paused: locomotionPaused,
@@ -325,6 +416,30 @@ export function PetOverlayView() {
     // A fall/throw settling plays the impact squash + dust locally.
     onLand: () => usePetStore.getState().enqueueOneShot("land"),
   })
+  useEffect(() => {
+    settleAtRef.current = settleAt
+  }, [settleAt])
+
+  const finishDragRef = useRef<
+    (x: number, y: number, vx: number, vy: number, scale: number) => void
+  >(() => {})
+  useEffect(() => {
+    finishDragRef.current = (x, y, vx, vy, scale) => {
+      // The throw threshold is a feel, measured in CSS px/s so it does not
+      // change with the display; the physics runs in physical px.
+      if (!reduced && Math.hypot(vx, vy) >= MIN_THROW_SPEED) {
+        // A flick → ballistic fall; the landing persists the position.
+        beginThrow(x, y, vx * scale, vy * scale)
+      } else {
+        // A placement: apply the final drop coordinates to the OS window too
+        // (pointer-up cancels any un-flushed rAF move), then adopt and persist
+        // the resting spot (F50).
+        void setPetWindowPosition(x, y)
+        settleAt(x, y)
+        void persistRef.current(x, y)
+      }
+    }
+  }, [beginThrow, reduced, settleAt])
 
   // Drag the OS window: the click-vs-drag threshold and release-velocity
   // sampling live in the shared gesture hook (also used by the in-app
@@ -339,43 +454,38 @@ export function PetOverlayView() {
   // ratio elsewhere); without it the pet slid out from under the cursor at
   // half speed on a 2x Windows display. On macOS it stays 1 on every display,
   // so a drag across a Retina and a 1x screen tracks the cursor throughout.
-  const originRef = useRef<{
-    pointerId: number
-    winX: number | null
-    winY: number | null
-    scale: number
-  } | null>(null)
-
   const dragGesture = usePetDragGesture({
     onDragStart: () => setDragging(true), // pause wandering while the user holds the pet
     onDragMove: (dx, dy) => {
       const o = originRef.current
-      if (!o || o.winX == null || o.winY == null) return // window origin not known yet
+      if (!o || o.cancelled) return
+      if (o.winX == null || o.winY == null) {
+        // Origin IPC is still in flight: remember the latest delta so it
+        // replays as soon as the starting window position resolves (F50).
+        o.pendingMove = { dx, dy }
+        return
+      }
       void setPetWindowPosition(o.winX + dx * o.scale, o.winY + dy * o.scale)
     },
     onRelease: ({ wasDrag, dx, dy, vx, vy, event }) => {
+      setPointerDown(false)
       const o = originRef.current
       originRef.current = null
       if (wasDrag) {
         setDragging(false)
-        if (o && o.winX != null && o.winY != null) {
-          const x = o.winX + dx * o.scale
-          const y = o.winY + dy * o.scale
-          // The throw threshold is a feel, measured in CSS px/s so it does
-          // not change with the display; the physics runs in physical px.
-          if (!reduced && Math.hypot(vx, vy) >= MIN_THROW_SPEED) {
-            // A flick → ballistic fall; the landing persists the position.
-            beginThrow(x, y, vx * o.scale, vy * o.scale)
+        if (o && !o.cancelled) {
+          if (o.winX != null && o.winY != null) {
+            finishDragRef.current(o.winX + dx * o.scale, o.winY + dy * o.scale, vx, vy, o.scale)
           } else {
-            // A placement: the pet stays where it was put. The engine adopts
-            // the spot, or its next wander would start from the pre-drag
-            // position and snap the window back there.
-            settleAt(x, y)
-            void persistOverlayPosition(x, y)
+            // Fast drag finished before the initial geometry promise resolved:
+            // stash the release so the async continuation replays it once the
+            // starting window origin arrives (F50).
+            o.pendingRelease = { dx, dy, vx, vy }
           }
         }
         return
       }
+      if (o) o.cancelled = true
       // A non-drag tap resolves the touched body zone → a zone-specific local
       // flourish (head=love, belly=happy, tail=surprised, body=petted) while
       // still sending the existing "petted" interaction over the bridge (XP
@@ -395,7 +505,9 @@ export function PetOverlayView() {
       )
     },
     onCancel: ({ wasDrag }) => {
+      setPointerDown(false)
       if (wasDrag) setDragging(false)
+      if (originRef.current) originRef.current.cancelled = true
       originRef.current = null
     },
   })
@@ -405,28 +517,67 @@ export function PetOverlayView() {
     // Capture the screen origin synchronously (inside the gesture hook) so
     // click-vs-drag disambiguation never races this async window-position
     // fetch; fill the window origin when it lands.
-    const id = e.pointerId
-    originRef.current = {
-      pointerId: id,
-      winX: null,
-      winY: null,
+    setPointerDown(true)
+    const seq = ++dragSeqRef.current
+    const epoch = suspendEpochRef.current
+    const origin = {
+      seq,
+      pointerId: e.pointerId,
+      winX: null as number | null,
+      winY: null as number | null,
       scale: resolveCssToDesktopScale(null, window.devicePixelRatio, isMacOs()),
+      pendingMove: null as { dx: number; dy: number } | null,
+      pendingRelease: null as { dx: number; dy: number; vx: number; vy: number } | null,
+      cancelled: false,
     }
+    originRef.current = origin
     void (async () => {
       const [winPos, workArea] = await Promise.all([getPetWindowPosition(), getPetWorkArea()])
+      if (
+        origin.cancelled ||
+        !mountedRef.current ||
+        nativeSuspendedRef.current ||
+        suspendEpochRef.current !== epoch ||
+        dragSeqRef.current !== seq
+      ) {
+        return
+      }
       const base = winPos ?? { x: 0, y: 0 }
-      const o = originRef.current
-      if (o && o.pointerId === id) {
-        o.winX = base.x
-        o.winY = base.y
-        o.scale = resolveCssToDesktopScale(
-          workArea?.scaleFactor,
-          window.devicePixelRatio,
-          isMacOs()
+      origin.winX = base.x
+      origin.winY = base.y
+      origin.scale = resolveCssToDesktopScale(
+        workArea?.scaleFactor,
+        window.devicePixelRatio,
+        isMacOs()
+      )
+      if (origin.pendingRelease) {
+        const r = origin.pendingRelease
+        origin.pendingRelease = null
+        finishDragRef.current(
+          origin.winX + r.dx * origin.scale,
+          origin.winY + r.dy * origin.scale,
+          r.vx,
+          r.vy,
+          origin.scale
+        )
+        return
+      }
+      if (origin.pendingMove && originRef.current === origin) {
+        const m = origin.pendingMove
+        origin.pendingMove = null
+        void setPetWindowPosition(
+          origin.winX + m.dx * origin.scale,
+          origin.winY + m.dy * origin.scale
         )
       }
     })()
     dragGesture.onPointerDown(e)
+  }
+
+  const handleLostPointerCapture = (e: React.PointerEvent) => {
+    if (originRef.current?.pointerId === e.pointerId) {
+      dragGesture.onPointerCancel(e)
+    }
   }
 
   const containerStyle = useMemo(() => ({ width: size, height: size }), [size])
@@ -495,6 +646,7 @@ export function PetOverlayView() {
           onPointerMove={dragGesture.onPointerMove}
           onPointerUp={dragGesture.onPointerUp}
           onPointerCancel={dragGesture.onPointerCancel}
+          onLostPointerCapture={handleLostPointerCapture}
         >
           <PetRenderer
             bones={view.effectiveBones}

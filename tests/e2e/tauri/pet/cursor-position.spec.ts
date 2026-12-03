@@ -54,7 +54,8 @@ test.describe("tauri: pet — durable nurture lifecycle", () => {
 
     // Mount PetMount after account activation so its real initialization effect
     // creates a fresh singleton profile instead of seeding a synthetic row.
-    await page.goto("/pet", { waitUntil: "domcontentloaded" })
+    // The pet console lives under Settings → Pet (ADR-0058 D16; F55).
+    await page.goto("/settings?section=pet", { waitUntil: "domcontentloaded" })
 
     const hatch = page.getByTestId("pet-hatch")
     await expect(hatch).toBeVisible()
@@ -143,8 +144,8 @@ test.describe("tauri: pet — governed appearance", () => {
   test("persists the local-only gaze preference", async ({ page }) => {
     await page.goto("/")
     await resetCogniaDb(page)
-    // The pet's settings live on the pet page now; Settings → Pet points here.
-    await page.goto("/pet?view=appearance", { waitUntil: "domcontentloaded" })
+    // Appearance & settings lives under Settings → Pet (`petView=appearance`, ADR-0058 D16; F55).
+    await page.goto("/settings?section=pet&petView=appearance", { waitUntil: "domcontentloaded" })
 
     const gaze = page.getByRole("switch", { name: "Follow pointer" })
     await expect(gaze).toBeVisible()

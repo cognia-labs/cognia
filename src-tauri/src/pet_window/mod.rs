@@ -92,6 +92,18 @@ const LIFECYCLE_WAIT_STEPS: u32 = 200;
 /// rectangle. Reset on every new build and on destroy.
 static SPRITE_FIRST_PAINT_DONE: AtomicBool = AtomicBool::new(false);
 
+/// Whether the current sprite webview's renderer has already invoked
+/// `reveal_pet_window` at least once, even if that reveal was cancelled by a
+/// hide that landed before first paint (F53). On a subsequent re-open the
+/// webview will not re-run its mount-only reveal effect, so knowing it already
+/// reached first paint lets the re-open reveal it directly instead of leaving
+/// it permanently hidden.
+static SPRITE_REVEAL_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+fn sprite_can_reveal_on_reopen(first_paint_done: bool, reveal_requested: bool) -> bool {
+    first_paint_done || reveal_requested
+}
+
 /// The pet window's outer frame in desktop units.
 fn window_frame<R: Runtime>(window: &tauri::WebviewWindow<R>) -> Result<DesktopRect, String> {
     let position = window.outer_position().map_err(|e| e.to_string())?;
@@ -428,12 +440,21 @@ fn open_pet_window_claimed<R: Runtime>(
         }
         apply_click_through(&window, opts.click_through)?;
         let generation = macos_panel::begin_panel_open(macos_panel::PetPanelRole::Sprite);
-        if !SPRITE_FIRST_PAINT_DONE.load(Ordering::SeqCst) {
-            // Still waiting for its first frame (a second open raced the
-            // build: the boot reconcile, a double-pressed hotkey). The
-            // renderer's own reveal will show it once it has painted; the
-            // fresh open intent above is what lets that reveal through.
-            emit_pet_state(app, true, opts.click_through);
+        if !sprite_can_reveal_on_reopen(
+            SPRITE_FIRST_PAINT_DONE.load(Ordering::SeqCst),
+            SPRITE_REVEAL_REQUESTED.load(Ordering::SeqCst),
+        ) {
+            // Still waiting for its very first frame: re-arm the reveal safety
+            // net for the fresh generation (an earlier hide cancelled the old
+            // generation's net) and wake any suspended loops (F53).
+            arm_pet_reveal_fallback(app, generation);
+            let _ = app.emit("pet://resume", serde_json::Value::Null);
+            if macos_panel::panel_generation_is_current(
+                macos_panel::PetPanelRole::Sprite,
+                generation,
+            ) {
+                emit_pet_state(app, true, opts.click_through);
+            }
             return Ok(());
         }
         if let Err(error) = macos_panel::reveal_pet_panel(
@@ -449,6 +470,7 @@ fn open_pet_window_claimed<R: Runtime>(
         {
             return Ok(());
         }
+        SPRITE_FIRST_PAINT_DONE.store(true, Ordering::SeqCst);
         // The renderer paused its animation loops on `pet://suspend`; wake it.
         let _ = app.emit("pet://resume", serde_json::Value::Null);
         emit_pet_state(app, true, opts.click_through);
@@ -511,6 +533,7 @@ fn open_pet_window_claimed<R: Runtime>(
                 error.to_string()
             })?;
     SPRITE_FIRST_PAINT_DONE.store(false, Ordering::SeqCst);
+    SPRITE_REVEAL_REQUESTED.store(false, Ordering::SeqCst);
 
     // Configure the freshly built (still hidden) window. Any failure here
     // closes the window before propagating: a half-configured hidden window
@@ -629,6 +652,14 @@ fn open_pet_window_claimed<R: Runtime>(
     // The re-show branch above reveals through the native panel owner because an
     // existing window has already painted, so it can never flash.
 
+    if !macos_panel::panel_generation_is_current(macos_panel::PetPanelRole::Sprite, generation) {
+        // A close/destroy landed after configuration while wiring listeners;
+        // clean up the stale window and do not broadcast `open: true` (F53).
+        let _ = macos_panel::detach_pet_panel(&window);
+        let _ = window.close();
+        return Ok(());
+    }
+
     emit_pet_state(app, true, opts.click_through);
     Ok(())
 }
@@ -723,22 +754,29 @@ fn close_pet_window_inner<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> 
     Ok(())
 }
 
-/// True when the pet window exists and its latest lifecycle is an open.
+/// True when the pet window exists (or is actively being built) and its latest
+/// lifecycle is an open.
 ///
 /// Deliberately not `is_visible`: a freshly built window stays hidden until
 /// its renderer paints, and answering "closed" during that window made every
-/// second caller (the boot reconcile, a double-pressed hotkey) re-open — and
-/// prematurely reveal — a window that was already on its way.
-fn is_pet_window_open_inner<R: Runtime>(app: &AppHandle<R>) -> bool {
+/// second caller (the boot reconcile, a double-pressed hotkey, or a cold-start
+/// close/disable) miss the opening window (F53).
+pub(crate) fn is_pet_window_open_inner<R: Runtime>(app: &AppHandle<R>) -> bool {
     pet_window_is_open(
         app.get_webview_window("pet").is_some(),
+        macos_panel::panel_has_in_flight_builds(macos_panel::PetPanelRole::Sprite),
         macos_panel::panel_is_destroying(macos_panel::PetPanelRole::Sprite),
         macos_panel::panel_open_intent_is_set(macos_panel::PetPanelRole::Sprite),
     )
 }
 
-fn pet_window_is_open(window_exists: bool, destroying: bool, open_intent: bool) -> bool {
-    window_exists && !destroying && open_intent
+fn pet_window_is_open(
+    window_exists: bool,
+    in_flight_build: bool,
+    destroying: bool,
+    open_intent: bool,
+) -> bool {
+    (window_exists || in_flight_build) && !destroying && open_intent
 }
 
 /// Open the desktop pet window, or order it in front if it already exists.
@@ -770,6 +808,12 @@ pub async fn reveal_pet_window(
         .get_webview_window(&target_label)
         .ok_or_else(|| format!("pet overlay window '{target_label}' no longer exists"))?;
     let generation = macos_panel::current_panel_generation(role);
+    if role == macos_panel::PetPanelRole::Sprite {
+        // Record that the sprite renderer reached its mount-time reveal even if
+        // an earlier hide cancelled this generation, so a later reopen reveals
+        // directly instead of waiting forever (F53).
+        SPRITE_REVEAL_REQUESTED.store(true, Ordering::SeqCst);
+    }
     // Every platform reveals through here (the generation check is what lets
     // a close that landed between the open and the renderer's first frame win
     // over the reveal), so this is also where the first paint is recorded.
@@ -863,6 +907,7 @@ async fn destroy_pet_window_inner<R: Runtime>(app: &AppHandle<R>) -> Result<(), 
         let _ = macos_panel::finish_panel_destroy(macos_panel::PetPanelRole::Sprite);
     }
     SPRITE_FIRST_PAINT_DONE.store(false, Ordering::SeqCst);
+    SPRITE_REVEAL_REQUESTED.store(false, Ordering::SeqCst);
     emit_pet_state(app, false, false);
     popup_result.and(sprite_result)
 }
@@ -1117,18 +1162,34 @@ mod tests {
 
     #[test]
     fn pet_open_state_tracks_lifecycle_instead_of_first_paint_visibility() {
-        assert!(pet_window_is_open(true, false, true));
-        for (exists, destroying, intent) in [
-            (false, false, false),
-            (false, false, true),
-            (false, true, false),
-            (false, true, true),
-            (true, false, false),
-            (true, true, false),
-            (true, true, true),
+        assert!(pet_window_is_open(true, false, false, true));
+        // Cold-start open with an in-flight build counts as open so concurrent
+        // hides or disables cancel it instead of missing the building window (F53).
+        assert!(pet_window_is_open(false, true, false, true));
+        assert!(pet_window_is_open(true, true, false, true));
+        for (exists, in_flight, destroying, intent) in [
+            (false, false, false, false),
+            (false, false, false, true),
+            (false, true, false, false),
+            (false, true, true, true),
+            (false, false, true, false),
+            (false, false, true, true),
+            (true, false, false, false),
+            (true, false, true, false),
+            (true, false, true, true),
+            (true, true, false, false),
+            (true, true, true, true),
         ] {
-            assert!(!pet_window_is_open(exists, destroying, intent));
+            assert!(!pet_window_is_open(exists, in_flight, destroying, intent));
         }
+    }
+
+    #[test]
+    fn sprite_reopen_reveals_once_first_paint_or_reveal_request_ran() {
+        assert!(!sprite_can_reveal_on_reopen(false, false));
+        assert!(sprite_can_reveal_on_reopen(true, false));
+        assert!(sprite_can_reveal_on_reopen(false, true));
+        assert!(sprite_can_reveal_on_reopen(true, true));
     }
 
     #[test]

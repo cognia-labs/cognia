@@ -248,6 +248,10 @@
   "commands": {
     "clean": "Clean the pet",
     "feed": "Feed the pet",
+    "moveDown": "Move desktop pet down",
+    "moveLeft": "Move desktop pet left",
+    "moveRight": "Move desktop pet right",
+    "moveUp": "Move desktop pet up",
     "openPopup": "Open pet quick menu",
     "pet": "Pet the pet",
     "play": "Play with the pet",

@@ -154,14 +154,19 @@ export type PetBridgeMessage =
       v: 1
       t: "open-attention"
       source: PetBubbleAttentionSource
+      attentionId?: string
       sessionId?: string
       teamId?: string
       runId?: string
+      fleetAgent?: string
     }
   // Throttled main-window user-activity ping (Smart-Moving). `at` is epoch ms
   // for ordering only — receivers stamp their OWN clock (the overlay's wander
   // gate runs on performance.now(), a different clock domain).
   | { v: 1; t: "activity"; at: number }
+  // Main → overlay: a keyboard command moved or reset the OS window so the
+  // locomotion engine must adopt the new resting spot instead of snapping back (F56).
+  | { v: 1; t: "reposition"; x: number; y: number }
   | { v: 1; t: "appearance"; selection: PetSkinSelection }
   | { v: 1; t: "look-target"; target: PetLookTarget | null }
   | { v: 1; t: "profile"; snapshot: PetBridgeProfileSnapshot | null }
@@ -309,23 +314,34 @@ export function decodePetBridgeMessage(raw: unknown): PetBridgeMessage | null {
       const action = decodePetBubbleAction({
         kind: "open-attention",
         source: raw.source,
+        attentionId: raw.attentionId,
         sessionId: raw.sessionId,
         teamId: raw.teamId,
         runId: raw.runId,
+        fleetAgent: raw.fleetAgent,
       })
       if (!action || action.kind !== "open-attention") return null
       return {
         v: 1,
         t: "open-attention",
         source: action.source,
+        ...(action.attentionId ? { attentionId: action.attentionId } : {}),
         ...(action.sessionId ? { sessionId: action.sessionId } : {}),
         ...(action.teamId ? { teamId: action.teamId } : {}),
         ...(action.runId ? { runId: action.runId } : {}),
+        ...(action.fleetAgent ? { fleetAgent: action.fleetAgent } : {}),
       }
     }
     case "activity":
       return typeof raw.at === "number" && Number.isFinite(raw.at)
         ? { v: 1, t: "activity", at: raw.at }
+        : null
+    case "reposition":
+      return typeof raw.x === "number" &&
+        Number.isFinite(raw.x) &&
+        typeof raw.y === "number" &&
+        Number.isFinite(raw.y)
+        ? { v: 1, t: "reposition", x: raw.x, y: raw.y }
         : null
     case "appearance": {
       const selection = decodeSelection(raw.selection)

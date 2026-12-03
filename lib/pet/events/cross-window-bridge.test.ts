@@ -741,4 +741,14 @@ describe("startOverlayPetBridge", () => {
       ;(globalThis as Record<string, unknown>).BroadcastChannel = real
     }
   })
+
+  it("delivers reposition messages to overlay onReposition callback (F56)", () => {
+    const channel = new FakeChannel()
+    const store = makeStore()
+    const onReposition = jest.fn()
+    const { dispose } = startOverlayPetBridge({ channel, store: store as never, onReposition })
+    channel.deliver({ v: 1, t: "reposition", x: 240, y: 520 })
+    expect(onReposition).toHaveBeenCalledWith(240, 520)
+    dispose()
+  })
 })

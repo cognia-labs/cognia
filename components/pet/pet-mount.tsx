@@ -37,8 +37,19 @@ import { usePlatform } from "@/hooks/use-platform"
 import { startMainPetBridge } from "@/lib/pet/events/cross-window-bridge"
 import { onPetConsoleRequest, onPetResetCompleted } from "@/lib/pet/console-request"
 import { petConsoleHref } from "@/lib/pet/console-tabs"
+import type { AttentionItem } from "@/lib/attention/types"
 import { startPetSettingsFollower, updatePetSettings } from "@/lib/pet/settings-sync"
 import { PetMainRuntime } from "./pet-main-runtime"
+
+// Set whenever an account lock or database switch tears down the native pet
+// overlay (F54). The next hydrated PetMount reconciles its account's settings
+// against any lingering native window instead of assuming a steady-off summon.
+let accountCutoverPending = false
+
+/** @internal Reset module cutover state between unit tests. */
+export function __resetPetMountAccountCutoverForTesting(): void {
+  accountCutoverPending = false
+}
 
 export function PetMount() {
   const t = useTranslations("pet")
@@ -125,27 +136,113 @@ export function PetMount() {
     const dispose = startMainPetBridge({
       onOpenConsole: (tab) => router.push(petConsoleHref(tab)),
       onOpenAttention: (target) => {
-        if (target.source === "chat" && target.sessionId) {
-          const sessionId = target.sessionId
-          void import("@/lib/chat/focus-session").then(
-            ({ CHAT_ROUTE, focusSessionInItsWorkspace }) =>
-              focusSessionInItsWorkspace(sessionId).then(() => router.push(CHAT_ROUTE))
-          )
-          return
+        const navigate = (
+          live: readonly AttentionItem[],
+          focusFleetTerminal?: (agent: string, sessionId: string) => Promise<unknown>
+        ) => {
+          const matchesTarget = (item: AttentionItem): boolean => {
+            if (target.attentionId && item.id === target.attentionId) return true
+            if (item.source !== target.source) return false
+            if (target.source === "chat" && target.sessionId) {
+              return item.sessionId === target.sessionId
+            }
+            if (target.source === "run" && target.runId) return item.runId === target.runId
+            if (target.source === "team" && target.teamId) return item.teamId === target.teamId
+            if (target.source === "fleet" && target.sessionId) {
+              return item.fleetSession?.sessionId === target.sessionId
+            }
+            return true
+          }
+          // Always resolve against the live actionable attention set so a stale
+          // bubble click never opens an already-resolved approval (F34).
+          const matched = live.find(matchesTarget) ?? live[0]
+          if (live.length > 0 && matched) {
+            if (matched.source === "chat" && matched.sessionId) {
+              const sessionId = matched.sessionId
+              void import("@/lib/chat/focus-session").then(
+                ({ CHAT_ROUTE, focusSessionInItsWorkspace }) =>
+                  focusSessionInItsWorkspace(sessionId).then(() => router.push(CHAT_ROUTE))
+              )
+              return
+            }
+            if (matched.source === "run" && matched.runId) {
+              router.push(`/agent-runs?run=${encodeURIComponent(matched.runId)}`)
+              return
+            }
+            if (matched.source === "team") {
+              router.push(
+                matched.teamId ? `/squads?id=${encodeURIComponent(matched.teamId)}` : "/squads"
+              )
+              return
+            }
+            if (matched.source === "fleet") {
+              const fleetSession = matched.fleetSession
+              const fleetSessionId = fleetSession?.sessionId ?? target.sessionId
+              if (
+                fleetSession &&
+                matched.kind === "fleet-waiting" &&
+                fleetSession.capabilities.focusTerminal &&
+                focusFleetTerminal
+              ) {
+                void focusFleetTerminal(fleetSession.agent, fleetSession.sessionId).catch(
+                  () => undefined
+                )
+              }
+              router.push(
+                fleetSessionId
+                  ? `/agent-runs?fleet=${encodeURIComponent(fleetSessionId)}`
+                  : "/agent-runs"
+              )
+              return
+            }
+          }
+          // When a tracked attention item has already been resolved and nothing
+          // else is pending, send the user to the pet journal rather than opening
+          // a stale target (F34).
+          if (live.length === 0 && target.attentionId) {
+            router.push(petConsoleHref("journal"))
+            return
+          }
+          if (target.source === "chat" && target.sessionId) {
+            const sessionId = target.sessionId
+            void import("@/lib/chat/focus-session").then(
+              ({ CHAT_ROUTE, focusSessionInItsWorkspace }) =>
+                focusSessionInItsWorkspace(sessionId).then(() => router.push(CHAT_ROUTE))
+            )
+            return
+          }
+          if (target.source === "run" && target.runId) {
+            router.push(`/agent-runs?run=${encodeURIComponent(target.runId)}`)
+            return
+          }
+          if (target.source === "team") {
+            router.push(
+              target.teamId ? `/squads?id=${encodeURIComponent(target.teamId)}` : "/squads"
+            )
+            return
+          }
+          if (target.source === "fleet") {
+            router.push(
+              target.sessionId
+                ? `/agent-runs?fleet=${encodeURIComponent(target.sessionId)}`
+                : "/agent-runs"
+            )
+            return
+          }
+          router.push(petConsoleHref("journal"))
         }
-        if (target.source === "run" && target.runId) {
-          router.push(`/agent-runs?run=${encodeURIComponent(target.runId)}`)
-          return
-        }
-        if (target.source === "team") {
-          router.push(target.teamId ? `/squads?id=${encodeURIComponent(target.teamId)}` : "/squads")
-          return
-        }
-        if (target.source === "fleet") {
-          router.push("/agent-runs")
-          return
-        }
-        router.push(petConsoleHref("journal"))
+
+        // Lazy-load attention-store / fleet so PetMount does not pull Tauri
+        // transport modules into its static import graph.
+        void Promise.all([
+          import("@/lib/attention/attention-store").catch(() => null),
+          import("@/lib/tauri/fleet").catch(() => null),
+        ]).then(([attentionMod, fleetMod]) => {
+          const live = attentionMod
+            ? attentionMod.getAttentionSnapshot().filter((item) => !item.stale)
+            : []
+          navigate(live, fleetMod?.fleetFocusTerminal)
+        })
       },
     })
     return dispose
@@ -170,6 +267,10 @@ export function PetMount() {
         "pet.open-popup": t("commands.openPopup"),
         "pet.toggle-click-through": t("commands.toggleClickThrough"),
         "pet.reset-position": t("commands.resetPosition"),
+        "pet.move-up": t("commands.moveUp"),
+        "pet.move-down": t("commands.moveDown"),
+        "pet.move-left": t("commands.moveLeft"),
+        "pet.move-right": t("commands.moveRight"),
       },
       titles: {
         "pet.feed": t("commands.feed"),
@@ -291,6 +392,89 @@ export function PetMount() {
     }
   }, [desktopPet.clickThrough, desktopPet.enabled, isMainDesktopWindow, petEnabled])
 
+  // Tear down native pet windows immediately when locking or switching local
+  // accounts (F54). AccountGate unmounts PetMount on lock while the native
+  // "pet" / "pet-popup" windows sit outside the gate; destroying them here
+  // guarantees the prior account's pet never lingers over the lock screen or
+  // into the next account's session. Guarded on `state.loaded` so isolated
+  // unit tests and React StrictMode remounts do not falsely tear down.
+  useEffect(() => {
+    if (!isMainDesktopWindow) return
+    let active = true
+    let offDb: (() => void) | undefined
+    let offScope: (() => void) | undefined
+    const tearDownForAccountBoundary = () => {
+      accountCutoverPending = true
+      void destroyPetWindow()
+    }
+    const checkLockedAndTearDown = () => {
+      void import("@/stores/account/account-store")
+        .then(({ useAccountStore }) => {
+          const state = useAccountStore.getState()
+          if (state.loaded && (state.locked || !state.unlockedAccountId)) {
+            tearDownForAccountBoundary()
+          }
+        })
+        .catch(() => {})
+    }
+    // Lazy-import schema/account scope modules so PetMount's static import
+    // graph never pulls Tauri transport code ahead of test/runtime setup.
+    void Promise.all([
+      import("@/lib/db/schema").catch(() => null),
+      import("@/lib/accounts/active-account-id").catch(() => null),
+    ]).then(([schemaMod, scopeMod]) => {
+      if (!active) return
+      if (schemaMod) {
+        const initialDb = schemaMod.activeDatabaseName()
+        offDb = schemaMod.onActiveDatabaseChange(() => {
+          if (schemaMod.activeDatabaseName() === initialDb) return
+          tearDownForAccountBoundary()
+        })
+      }
+      if (scopeMod) {
+        offScope = scopeMod.subscribeAccountScopeChanged(checkLockedAndTearDown)
+      }
+    })
+    return () => {
+      active = false
+      offDb?.()
+      offScope?.()
+      checkLockedAndTearDown()
+    }
+  }, [isMainDesktopWindow])
+
+  // After an account cutover, reconcile the newly mounted account's persisted
+  // pet settings against any native overlay window that survived a race (F54).
+  useEffect(() => {
+    if (!isMainDesktopWindow || !accountCutoverPending || !settings) return
+    accountCutoverPending = false
+    if (!enabled) {
+      void isPetWindowOpen().then((open) => {
+        if (open) void destroyPetWindow()
+      })
+      return
+    }
+    if (!desktopPet.enabled) {
+      void isPetWindowOpen().then((open) => {
+        if (open) void closePetWindow()
+      })
+      return
+    }
+    void isPetWindowOpen().then((open) => {
+      if (!open) return
+      const { width, height } = overlayWindowSize(desktopPet.size)
+      void setPetWindowSize(width, height)
+      void setPetClickThrough(desktopPet.clickThrough)
+    })
+  }, [
+    desktopPet.clickThrough,
+    desktopPet.enabled,
+    desktopPet.size,
+    enabled,
+    isMainDesktopWindow,
+    settings,
+  ])
+
   // Keep PetSettings in sync with NATIVE window mutations the renderer didn't
   // initiate (a native close, the tray's click-through recovery): the Rust
   // side broadcasts `pet://state-changed` on every open/close/click-through
@@ -306,7 +490,10 @@ export function PetMount() {
   useEffect(() => {
     if (!isMainDesktopWindow) return
     return onPetNativeStateChanged((native) => {
-      if (!petSettingsView.get()?.petSettings) return
+      // Allow persisting native close/open changes even on fresh profiles whose
+      // `petSettings` slice has not been written yet (F52), while still skipping
+      // before settings hydrate at all.
+      if (!petSettingsView.get()) return
       void updatePetSettings((latest) => {
         const desktop = latest.desktopPet ?? DEFAULT_PET_DESKTOP_OVERLAY
         const clickThrough = native.open ? native.clickThrough : desktop.clickThrough

@@ -186,17 +186,32 @@ pub(crate) fn close_pet_popup_inner<R: Runtime>(app: &AppHandle<R>) -> Result<()
     Ok(())
 }
 
+fn should_emit_popup_shown(sprite_open: bool, popup_generation_current: bool) -> bool {
+    sprite_open && popup_generation_current
+}
+
 /// Open (or show + reposition + focus, if it already exists) the popup window.
 /// On first create it is frameless, transparent, always-on-top, skip-taskbar,
 /// non-resizable, and hidden — the renderer reveals + focuses it after its
 /// first painted frame (so the blur-to-close handler can fire without the
 /// window ever flashing an unpainted opaque rectangle).
 fn open_pet_popup_inner<R: Runtime>(app: &AppHandle<R>, opts: PetPopupOpts) -> Result<(), String> {
+    if !super::is_pet_window_open_inner(app) {
+        // Sprite was hidden or destroyed while the right-click geometry IPC was
+        // still in flight; drop the stale popup request instead of showing an
+        // orphaned menu over the desktop (F51).
+        super::macos_panel::cancel_panel_reveal(super::macos_panel::PetPanelRole::Popup);
+        return Ok(());
+    }
     store_anchor(opts.anchor);
     if let Some(window) = app.get_webview_window(PET_POPUP_LABEL) {
         place_popup(app, &window, opts.anchor, (opts.width, opts.height))?;
         let generation =
             super::macos_panel::begin_panel_open(super::macos_panel::PetPanelRole::Popup);
+        if !super::is_pet_window_open_inner(app) {
+            super::macos_panel::cancel_panel_reveal(super::macos_panel::PetPanelRole::Popup);
+            return Ok(());
+        }
         if let Err(error) = super::macos_panel::reveal_pet_panel(
             &window,
             super::macos_panel::PetPanelRole::Popup,
@@ -205,6 +220,16 @@ fn open_pet_popup_inner<R: Runtime>(app: &AppHandle<R>, opts: PetPopupOpts) -> R
         ) {
             super::macos_panel::cancel_panel_reveal(super::macos_panel::PetPanelRole::Popup);
             return Err(error);
+        }
+        if !should_emit_popup_shown(
+            super::is_pet_window_open_inner(app),
+            super::macos_panel::panel_generation_is_current(
+                super::macos_panel::PetPanelRole::Popup,
+                generation,
+            ),
+        ) {
+            let _ = close_pet_popup_inner(app);
+            return Ok(());
         }
         // The re-shown webview kept its last fitted card size cached, while
         // the window was just reset to the estimate; tell it to fit again.
@@ -290,12 +315,16 @@ fn open_pet_popup_inner<R: Runtime>(app: &AppHandle<R>, opts: PetPopupOpts) -> R
         let _ = window.close();
         return Err(error);
     }
-    if !super::macos_panel::panel_generation_is_current(
-        super::macos_panel::PetPanelRole::Popup,
-        generation,
+    if !should_emit_popup_shown(
+        super::is_pet_window_open_inner(app),
+        super::macos_panel::panel_generation_is_current(
+            super::macos_panel::PetPanelRole::Popup,
+            generation,
+        ),
     ) {
-        // Destroy may have started before the builder inserted this label, so
-        // the stale build is responsible for detaching and closing itself.
+        // Destroy or sprite hide may have landed before the builder inserted
+        // this label, so the stale build must detach and close itself (F51).
+        super::macos_panel::cancel_panel_reveal(super::macos_panel::PetPanelRole::Popup);
         let _ = super::macos_panel::detach_pet_panel(&window);
         let _ = window.close();
         return Ok(());
@@ -537,5 +566,13 @@ mod tests {
     fn label_matches_renderer_contract() {
         // Must stay in lockstep with `lib/pet/window-role.ts` PET_POPUP_WINDOW_LABEL.
         assert_eq!(PET_POPUP_LABEL, "pet-popup");
+    }
+
+    #[test]
+    fn popup_shown_requires_both_live_sprite_and_current_popup_generation() {
+        assert!(should_emit_popup_shown(true, true));
+        assert!(!should_emit_popup_shown(false, true));
+        assert!(!should_emit_popup_shown(true, false));
+        assert!(!should_emit_popup_shown(false, false));
     }
 }

@@ -39,7 +39,8 @@ import { POPUP_INITIAL_HEIGHT, POPUP_INITIAL_WIDTH } from "@/lib/pet/popup-geome
 import { isTauri } from "@/lib/platform/detect"
 import { isMacOs } from "@/lib/platform/os"
 import { petSettingsView } from "@/lib/pet/settings"
-import { updatePetSettings } from "@/lib/pet/settings-sync"
+import { updateDesktopPetSettings, updatePetSettings } from "@/lib/pet/settings-sync"
+import { broadcastPetReposition } from "@/lib/pet/events/cross-window-bridge"
 import { DEFAULT_PET_DESKTOP_OVERLAY, DEFAULT_PET_SETTINGS } from "@/types/pet"
 
 export {
@@ -85,13 +86,18 @@ export async function toggleDesktopPetWindow(): Promise<boolean> {
  */
 export async function hideDesktopPetWindow(): Promise<void> {
   if (!isTauri()) return
+  // Route through `updateDesktopPetSettings` (not `updatePetSettings`) so
+  // secondary windows (`pet-popup` / `pet`) delegate the patch to the main
+  // window instead of throwing "Pet preferences must be saved by the main
+  // window" (F52). Persist before closing so popup hide/teardown cannot
+  // interrupt the request; still close if the settings channel is unavailable.
+  try {
+    await updateDesktopPetSettings(() => ({ enabled: false }), DEFAULT_PET_DESKTOP_OVERLAY)
+  } catch {
+    // Best-effort: never leave the overlay trapped on screen; the native
+    // `pet://state-changed` event still reconciles main-window preferences.
+  }
   await closePetWindow()
-  // Against the persisted record (`updatePetSettings`), never a snapshot:
-  // the overlay writes its resting position from its own window.
-  await updatePetSettings((latest) => ({
-    ...latest,
-    desktopPet: { ...(latest.desktopPet ?? DEFAULT_PET_DESKTOP_OVERLAY), enabled: false },
-  }))
 }
 
 /**
@@ -330,8 +336,50 @@ export async function resetDesktopPetPosition(): Promise<boolean> {
       const x = walkBoundsX(workArea, size.width * scale).maxX
       const y = resolveGroundTop(workArea, size.height * scale)
       await setPetWindowPosition(x, y)
+      broadcastPetReposition(x, y)
     }
   }
+  return true
+}
+
+/** Default CSS-pixel nudge step for global keyboard move commands (F56). */
+export const PET_KEYBOARD_MOVE_STEP_CSS = 32
+
+/**
+ * Keyboard-accessible directional nudge for the non-activating desktop pet
+ * overlay (F56). Works via global shortcuts or command palette even when the
+ * overlay intentionally refuses OS focus (ADR-0058 D12), clamps inside the
+ * current work area, persists the resting position, and syncs the overlay's
+ * locomotion engine so its next wander tick starts from the moved spot.
+ */
+export async function moveDesktopPetBy(dxCss: number, dyCss: number): Promise<boolean> {
+  if (!isTauri()) return false
+  if (!(await isPetWindowOpen())) return false
+  const desktop = petSettingsView.get()?.petSettings?.desktopPet ?? DEFAULT_PET_DESKTOP_OVERLAY
+  const [pos, workArea] = await Promise.all([getPetWindowPosition(), getPetWorkArea()])
+  if (!pos) return false
+  const scale = resolveCssToDesktopScale(
+    workArea?.scaleFactor,
+    typeof window !== "undefined" ? window.devicePixelRatio : 1,
+    isMacOs()
+  )
+  let nextX = Math.round(pos.x + dxCss * scale)
+  let nextY = Math.round(pos.y + dyCss * scale)
+  if (workArea) {
+    const size = overlayWindowSize(desktop.size)
+    const { minX, maxX } = walkBoundsX(workArea, size.width * scale)
+    const minY = workArea.y
+    const maxY = Math.max(minY, resolveGroundTop(workArea, size.height * scale))
+    nextX = Math.min(maxX, Math.max(minX, nextX))
+    nextY = Math.min(maxY, Math.max(minY, nextY))
+  }
+  const moved = await setPetWindowPosition(nextX, nextY)
+  if (!moved) return false
+  broadcastPetReposition(nextX, nextY)
+  await updateDesktopPetSettings(
+    () => ({ position: { x: nextX, y: nextY, space: "desktop" } }),
+    DEFAULT_PET_DESKTOP_OVERLAY
+  )
   return true
 }
 
@@ -354,6 +402,26 @@ const WINDOW_ACTION_COMMANDS: ReadonlyArray<{
     id: "pet.reset-position",
     title: "Reset desktop pet position",
     handler: resetDesktopPetPosition,
+  },
+  {
+    id: "pet.move-up",
+    title: "Move desktop pet up",
+    handler: () => moveDesktopPetBy(0, -PET_KEYBOARD_MOVE_STEP_CSS),
+  },
+  {
+    id: "pet.move-down",
+    title: "Move desktop pet down",
+    handler: () => moveDesktopPetBy(0, PET_KEYBOARD_MOVE_STEP_CSS),
+  },
+  {
+    id: "pet.move-left",
+    title: "Move desktop pet left",
+    handler: () => moveDesktopPetBy(-PET_KEYBOARD_MOVE_STEP_CSS, 0),
+  },
+  {
+    id: "pet.move-right",
+    title: "Move desktop pet right",
+    handler: () => moveDesktopPetBy(PET_KEYBOARD_MOVE_STEP_CSS, 0),
   },
 ]
 

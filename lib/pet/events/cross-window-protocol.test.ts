@@ -200,4 +200,35 @@ describe("cross-window-protocol", () => {
     const msg: PetBridgeMessage = { v: 1, t: "request-state" }
     expect(encodePetBridgeMessage(msg)).toBe(msg)
   })
+
+  it("round-trips reposition messages and rejects non-finite coordinates (F56)", () => {
+    expect(decodePetBridgeMessage({ v: 1, t: "reposition", x: 120, y: 340 })).toEqual({
+      v: 1,
+      t: "reposition",
+      x: 120,
+      y: 340,
+    })
+    expect(decodePetBridgeMessage({ v: 1, t: "reposition", x: Number.NaN, y: 0 })).toBeNull()
+    expect(decodePetBridgeMessage({ v: 1, t: "reposition", x: 10 })).toBeNull()
+  })
+
+  it("preserves attentionId and fleetAgent on open-attention messages (F34)", () => {
+    expect(
+      decodePetBridgeMessage({
+        v: 1,
+        t: "open-attention",
+        source: "fleet",
+        attentionId: "fleet:sess-1:waiting",
+        sessionId: "sess-1",
+        fleetAgent: "codex",
+      })
+    ).toEqual({
+      v: 1,
+      t: "open-attention",
+      source: "fleet",
+      attentionId: "fleet:sess-1:waiting",
+      sessionId: "sess-1",
+      fleetAgent: "codex",
+    })
+  })
 })

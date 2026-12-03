@@ -195,9 +195,11 @@ export function startMainPetBridge(deps: MainPetBridgeDeps = {}): () => void {
       deps.onOpenAttention?.({
         kind: "open-attention",
         source: msg.source,
+        ...(msg.attentionId ? { attentionId: msg.attentionId } : {}),
         ...(msg.sessionId ? { sessionId: msg.sessionId } : {}),
         ...(msg.teamId ? { teamId: msg.teamId } : {}),
         ...(msg.runId ? { runId: msg.runId } : {}),
+        ...(msg.fleetAgent ? { fleetAgent: msg.fleetAgent } : {}),
       })
     }
   }
@@ -226,6 +228,30 @@ export interface OverlayPetBridgeDeps {
    * `performance.now()`, a different clock domain.
    */
   onActivity?: (at: number) => void
+  /**
+   * Main-window keyboard reposition/reset notification (F56) so the overlay
+   * settles its locomotion anchor at the new desktop coordinates.
+   */
+  onReposition?: (x: number, y: number) => void
+}
+
+/**
+ * Broadcast an imperative window reposition from the main window (keyboard move
+ * or reset) so the overlay's locomotion engine adopts the new resting spot (F56).
+ */
+export function broadcastPetReposition(
+  x: number,
+  y: number,
+  providedChannel?: BroadcastChannelLike
+): void {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return
+  const channel = createChannel(providedChannel)
+  if (!channel) return
+  try {
+    post(channel, { v: 1, t: "reposition", x, y })
+  } finally {
+    if (!providedChannel) channel.close()
+  }
 }
 
 export interface OverlayPetBridge {
@@ -286,6 +312,9 @@ export function startOverlayPetBridge(deps: OverlayPetBridgeDeps = {}): OverlayP
       case "activity":
         deps.onActivity?.(msg.at)
         break
+      case "reposition":
+        deps.onReposition?.(msg.x, msg.y)
+        break
       case "appearance":
         api.setAppearanceSelection(msg.selection)
         break
@@ -319,9 +348,11 @@ export function startOverlayPetBridge(deps: OverlayPetBridgeDeps = {}): OverlayP
         v: 1,
         t: "open-attention",
         source: target.source,
+        ...(target.attentionId ? { attentionId: target.attentionId } : {}),
         ...(target.sessionId ? { sessionId: target.sessionId } : {}),
         ...(target.teamId ? { teamId: target.teamId } : {}),
         ...(target.runId ? { runId: target.runId } : {}),
+        ...(target.fleetAgent ? { fleetAgent: target.fleetAgent } : {}),
       }),
   }
 }

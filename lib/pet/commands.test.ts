@@ -43,6 +43,12 @@ jest.mock("@/lib/pet/settings", () => ({
   petSettingsView: { get: () => settingsValue, update: (patch: unknown) => save(patch) },
 }))
 
+const broadcastPetReposition = jest.fn()
+jest.mock("@/lib/pet/events/cross-window-bridge", () => ({
+  broadcastPetReposition: (x: number, y: number) => broadcastPetReposition(x, y),
+}))
+
+const updateDesktopPetSettingsSpy = jest.fn()
 // The cross-window writer, reduced to its contract: apply the updater to the
 // latest persisted record (this suite's `settingsValue` stands in for Dexie)
 // and write it through `save` unless the updater changed nothing.
@@ -56,14 +62,32 @@ jest.mock("@/lib/pet/settings-sync", () => ({
     await save({ petSettings: next })
     return next
   },
+  updateDesktopPetSettings: async (
+    patch: (
+      latest: Record<string, unknown>,
+      pet: Record<string, unknown>
+    ) => Record<string, unknown>,
+    defaults: Record<string, unknown>
+  ) => {
+    updateDesktopPetSettingsSpy(patch)
+    const { DEFAULT_PET_SETTINGS } = jest.requireActual("@/types/pet")
+    const latest = ((settingsValue as { petSettings?: Record<string, unknown> } | null)
+      ?.petSettings ?? DEFAULT_PET_SETTINGS) as Record<string, unknown>
+    const desktop = (latest.desktopPet as Record<string, unknown> | undefined) ?? defaults
+    const next = { ...latest, desktopPet: { ...desktop, ...patch(desktop, latest) } }
+    await save({ petSettings: next })
+    return next
+  },
 }))
 
 import { isTauri } from "@/lib/platform/detect"
 import {
   hideDesktopPetWindow,
+  moveDesktopPetBy,
   openDesktopPetPopup,
   openDesktopPetWindow,
   PET_INTERACTION_COMMAND_IDS,
+  PET_KEYBOARD_MOVE_STEP_CSS,
   PET_WINDOW_ACTION_COMMAND_IDS,
   PET_WINDOW_COMMAND_ID,
   registerPetCommands,
@@ -79,6 +103,8 @@ beforeEach(() => {
   registerCommand.mockReset()
   registerCommand.mockImplementation(() => jest.fn())
   emitPetEvent.mockClear()
+  broadcastPetReposition.mockClear()
+  updateDesktopPetSettingsSpy.mockClear()
   closePetWindow.mockReset()
   isPetWindowOpen.mockReset()
   openPetWindow.mockReset().mockResolvedValue(true)
@@ -95,9 +121,19 @@ beforeEach(() => {
 })
 
 describe("hideDesktopPetWindow", () => {
-  it("closes the window and keeps it away after a restart", async () => {
+  it("persists via updateDesktopPetSettings before closing so popup callers succeed (F52)", async () => {
+    const order: string[] = []
+    save.mockImplementation(async () => {
+      order.push("save")
+    })
+    closePetWindow.mockImplementation(async () => {
+      order.push("close")
+      return true
+    })
     await hideDesktopPetWindow()
+    expect(updateDesktopPetSettingsSpy).toHaveBeenCalledTimes(1)
     expect(closePetWindow).toHaveBeenCalledTimes(1)
+    expect(order).toEqual(["save", "close"])
     expect(save).toHaveBeenCalledWith({
       petSettings: expect.objectContaining({
         // The pet itself stays on: only the window intent is cleared.
@@ -105,6 +141,12 @@ describe("hideDesktopPetWindow", () => {
         desktopPet: expect.objectContaining({ enabled: false }),
       }),
     })
+  })
+
+  it("still closes the window when settings sync rejects (F52)", async () => {
+    save.mockRejectedValueOnce(new Error("Pet presentation is not ready"))
+    await hideDesktopPetWindow()
+    expect(closePetWindow).toHaveBeenCalledTimes(1)
   })
 
   it("is a no-op off Tauri", async () => {
@@ -301,7 +343,7 @@ describe("openDesktopPetWindow (summon ⇒ enable, ADR-0058 D9)", () => {
 })
 
 describe("registerPetCommands", () => {
-  it("registers all ten pet commands under the Pet category", () => {
+  it("registers all fourteen pet commands under the Pet category", () => {
     registerPetCommands()
     const ids = registerCommand.mock.calls.map(([reg]) => reg.id)
     expect(ids).toEqual([
@@ -309,6 +351,10 @@ describe("registerPetCommands", () => {
       "pet.open-popup",
       "pet.toggle-click-through",
       "pet.reset-position",
+      "pet.move-up",
+      "pet.move-down",
+      "pet.move-left",
+      "pet.move-right",
       "pet.feed",
       "pet.play",
       "pet.pet",
@@ -369,8 +415,8 @@ describe("registerPetCommands", () => {
     expect(byId["pet.feed"]).toBe("喂宠物")
   })
 
-  it("returns a dispose function that unregisters all ten commands", () => {
-    const disposeFns = Array.from({ length: 10 }, () => jest.fn())
+  it("returns a dispose function that unregisters all fourteen commands", () => {
+    const disposeFns = Array.from({ length: 14 }, () => jest.fn())
     let call = 0
     registerCommand.mockImplementation(() => disposeFns[call++])
     const disposeAll = registerPetCommands()
@@ -427,9 +473,50 @@ describe("keyboard desktop pet window actions (F11)", () => {
       }),
     })
     expect(setPetWindowPosition).toHaveBeenCalledWith(1440 - (128 + 96), 900 - (128 + 160))
+    expect(broadcastPetReposition).toHaveBeenCalledWith(1440 - (128 + 96), 900 - (128 + 160))
   })
 
-  it("registerPetWindowActionCommands registers the three action ids in canonical order", () => {
+  it("moveDesktopPetBy nudges, clamps to work area, persists, and syncs overlay locomotion (F56)", async () => {
+    isPetWindowOpen.mockResolvedValue(true)
+    getPetWindowPosition.mockResolvedValue({ x: 100, y: 200 })
+    getPetWorkArea.mockResolvedValue({ x: 0, y: 0, width: 1440, height: 900, scaleFactor: 1 })
+    expect(await moveDesktopPetBy(PET_KEYBOARD_MOVE_STEP_CSS, -PET_KEYBOARD_MOVE_STEP_CSS)).toBe(
+      true
+    )
+    expect(setPetWindowPosition).toHaveBeenCalledWith(
+      100 + PET_KEYBOARD_MOVE_STEP_CSS,
+      200 - PET_KEYBOARD_MOVE_STEP_CSS
+    )
+    expect(broadcastPetReposition).toHaveBeenCalledWith(
+      100 + PET_KEYBOARD_MOVE_STEP_CSS,
+      200 - PET_KEYBOARD_MOVE_STEP_CSS
+    )
+    expect(save).toHaveBeenCalledWith({
+      petSettings: expect.objectContaining({
+        desktopPet: expect.objectContaining({
+          position: {
+            x: 100 + PET_KEYBOARD_MOVE_STEP_CSS,
+            y: 200 - PET_KEYBOARD_MOVE_STEP_CSS,
+            space: "desktop",
+          },
+        }),
+      }),
+    })
+
+    // Clamps to the top-left boundary instead of pushing the pet off-screen.
+    getPetWindowPosition.mockResolvedValue({ x: 5, y: 10 })
+    expect(await moveDesktopPetBy(-100, -100)).toBe(true)
+    expect(setPetWindowPosition).toHaveBeenLastCalledWith(0, 0)
+  })
+
+  it("moveDesktopPetBy is a no-op when the pet window is closed (F56)", async () => {
+    isPetWindowOpen.mockResolvedValue(false)
+    expect(await moveDesktopPetBy(32, 0)).toBe(false)
+    expect(setPetWindowPosition).not.toHaveBeenCalled()
+    expect(broadcastPetReposition).not.toHaveBeenCalled()
+  })
+
+  it("registerPetWindowActionCommands registers all action ids in canonical order", () => {
     registerPetWindowActionCommands()
     expect(registerCommand.mock.calls.map(([reg]) => reg.id)).toEqual([
       ...PET_WINDOW_ACTION_COMMAND_IDS,

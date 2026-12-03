@@ -6,7 +6,6 @@ const ensurePetAccountId = jest.fn().mockResolvedValue("acct-1")
 const ensurePetProfile = jest.fn().mockResolvedValue(undefined)
 const useActiveCharacterId = jest.fn<string | undefined, []>()
 const getWindowRole = jest.fn<"main" | "overlay" | "popup" | "web", []>()
-const isTauri = jest.fn<boolean, []>()
 const usePlatform = jest.fn<"tauri" | "mobile" | "web", []>()
 const startMainPetBridge = jest.fn<() => void, [unknown?]>()
 const mainBridgeDispose = jest.fn()
@@ -48,7 +47,10 @@ jest.mock("@/lib/platform/window-role", () => ({
   isSecondaryOverlayRole: (role: string) =>
     role === "overlay" || role === "popup" || role === "island",
 }))
-jest.mock("@/lib/platform/detect", () => ({ isTauri: () => isTauri() }))
+jest.mock("@/lib/platform/detect", () => ({
+  ...jest.requireActual("@/lib/platform/detect"),
+  isTauri: jest.fn(() => false),
+}))
 jest.mock("@/hooks/use-platform", () => ({ usePlatform: () => usePlatform() }))
 // Mocked at the module boundary: the real module pulls in `@/lib/tauri`,
 // whose transport probe calls the mocked `isTauri()` at import time (TDZ).
@@ -84,9 +86,15 @@ jest.mock("@/lib/pet/settings", () => ({
   petSettingsView: { get: () => settingsValue, update: jest.fn() },
 }))
 
-import DefaultPetMount, { PetMount } from "./pet-mount"
+import DefaultPetMount, { __resetPetMountAccountCutoverForTesting, PetMount } from "./pet-mount"
+import { isTauri as isTauriDetect } from "@/lib/platform/detect"
+import { activateAccountDatabase, clearAccountDatabaseSelection } from "@/lib/db/schema"
+
+const isTauri = isTauriDetect as jest.Mock<boolean, []>
 
 beforeEach(() => {
+  __resetPetMountAccountCutoverForTesting()
+  clearAccountDatabaseSelection()
   usePetEventBus.mockClear()
   ensurePetAccountId.mockClear()
   ensurePetProfile.mockClear()
@@ -375,7 +383,7 @@ describe("PetMount", () => {
     expect(routerPush).toHaveBeenLastCalledWith("/settings?section=pet&petView=appearance")
   })
 
-  it("routes overlay open-attention bubble actions straight to the target run or team (F6)", () => {
+  it("routes overlay open-attention bubble actions straight to the target run, team, or fleet session (F6, F34)", async () => {
     settingsValue = ENABLED_SETTINGS
     getWindowRole.mockReturnValue("main")
     isTauri.mockReturnValue(true)
@@ -384,15 +392,27 @@ describe("PetMount", () => {
       onOpenAttention?: (target: {
         kind: "open-attention"
         source: "chat" | "team" | "run" | "fleet"
+        attentionId?: string
         sessionId?: string
         teamId?: string
         runId?: string
       }) => void
     }
     deps.onOpenAttention?.({ kind: "open-attention", source: "run", runId: "run_7" })
-    expect(routerPush).toHaveBeenLastCalledWith("/agent-runs?run=run_7")
+    await waitFor(() => expect(routerPush).toHaveBeenLastCalledWith("/agent-runs?run=run_7"))
     deps.onOpenAttention?.({ kind: "open-attention", source: "team", teamId: "team_3" })
-    expect(routerPush).toHaveBeenLastCalledWith("/squads?id=team_3")
+    await waitFor(() => expect(routerPush).toHaveBeenLastCalledWith("/squads?id=team_3"))
+    deps.onOpenAttention?.({ kind: "open-attention", source: "fleet", sessionId: "fleet_42" })
+    await waitFor(() => expect(routerPush).toHaveBeenLastCalledWith("/agent-runs?fleet=fleet_42"))
+    deps.onOpenAttention?.({
+      kind: "open-attention",
+      source: "chat",
+      attentionId: "chat:resolved-1",
+      sessionId: "stale-session",
+    })
+    await waitFor(() =>
+      expect(routerPush).toHaveBeenLastCalledWith("/settings?section=pet&petTab=journal")
+    )
   })
 
   it("registers the window + interaction commands while enabled on the main desktop window, disposing on unmount", () => {
@@ -697,6 +717,46 @@ describe("PetMount — desktop surfaces and window lifecycle", () => {
     const updater = updatePetSettings.mock.calls[0][0] as Updater
     const latest = desktopSettings({ enabled: true, clickThrough: false }).petSettings
     expect(updater(latest)).toBe(latest)
+  })
+
+  it("persists native close even on fresh profiles without a petSettings slice yet (F52)", () => {
+    settingsValue = {}
+    render(<PetMount />)
+    const handler = onPetNativeStateChanged.mock.calls.at(-1)![0] as NativeHandler
+    handler({ open: false, clickThrough: false })
+    expect(updatePetSettings).toHaveBeenCalledTimes(1)
+    const updater = updatePetSettings.mock.calls[0][0] as Updater
+    const latest = desktopSettings({ enabled: true, clickThrough: false }).petSettings
+    expect(updater(latest)).toEqual({
+      ...latest,
+      desktopPet: { ...latest.desktopPet, enabled: false, clickThrough: false },
+    })
+  })
+
+  it("destroys native overlay on account DB cutover and reconciles next account hidden setting (F54)", async () => {
+    activateAccountDatabase("acct_a")
+    settingsValue = desktopSettings({ enabled: true })
+    isPetWindowOpen.mockResolvedValue(true)
+    const { unmount } = render(<PetMount />)
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    // Account switch triggers active database change → tears down Account A's window.
+    act(() => {
+      activateAccountDatabase("acct_b")
+    })
+    await waitFor(() => expect(destroyPetWindow).toHaveBeenCalledTimes(1))
+    unmount()
+
+    // Account B mounts with desktopPet.enabled = false while a stale native window
+    // still reports open → post-cutover reconcile closes it.
+    closePetWindow.mockClear()
+    settingsValue = desktopSettings({ enabled: false })
+    render(<PetMount />)
+    await waitFor(() => expect(closePetWindow).toHaveBeenCalledTimes(1))
+    clearAccountDatabaseSelection()
   })
 
   it("re-seeds a fresh egg after resetPet completes while settings stay stable (F21)", async () => {
