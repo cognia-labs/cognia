@@ -172,4 +172,55 @@ describe("handlePlusCreate", () => {
       expect(JSON.stringify(denied?.[0])).not.toContain(IDENTITY.openId)
     }
   })
+
+  it("deduplicates concurrent and retried + requests carrying the same idempotencyKey (IM10)", async () => {
+    const first = handlePlusCreate(
+      {
+        adapterId: ADAPTER_ID,
+        chatId: CHAT_ID,
+        verifiedIdentity: IDENTITY,
+        idempotencyKey: "tap-1",
+      },
+      makeDeps()
+    )
+    const concurrent = handlePlusCreate(
+      {
+        adapterId: ADAPTER_ID,
+        chatId: CHAT_ID,
+        verifiedIdentity: IDENTITY,
+        idempotencyKey: "tap-1",
+      },
+      makeDeps()
+    )
+    const [a, b] = await Promise.all([first, concurrent])
+    expect(a.ok && b.ok).toBe(true)
+    if (!a.ok || !b.ok) throw new Error("expected ok")
+    expect(b.sessionId).toBe(a.sessionId)
+    const replay = await handlePlusCreate(
+      {
+        adapterId: ADAPTER_ID,
+        chatId: CHAT_ID,
+        verifiedIdentity: IDENTITY,
+        idempotencyKey: "tap-1",
+      },
+      makeDeps()
+    )
+    if (!replay.ok) throw new Error("expected replay ok")
+    expect(replay.sessionId).toBe(a.sessionId)
+    expect(await getDb().sessions.count()).toBe(1)
+
+    // A fresh tap with a new idempotencyKey still creates a new /new session.
+    const nextTap = await handlePlusCreate(
+      {
+        adapterId: ADAPTER_ID,
+        chatId: CHAT_ID,
+        verifiedIdentity: IDENTITY,
+        idempotencyKey: "tap-2",
+      },
+      makeDeps()
+    )
+    if (!nextTap.ok) throw new Error("expected next tap ok")
+    expect(nextTap.sessionId).not.toBe(a.sessionId)
+    expect(await getDb().sessions.count()).toBe(2)
+  })
 })

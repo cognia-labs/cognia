@@ -3,7 +3,7 @@
   "commands": {
     "adapter_instance_mutate": {
       "type": "object",
-      "description": "create needs instance; configure needs patch; remove, lark_surfaces_list, and lark_surfaces_resync need only the id. The host re-validates the shape per operation (lib/connectors/instance-transfer.ts).",
+      "description": "create needs instance; configure needs patch; remove, lark_surfaces_list, lark_surfaces_resync, lark_web_sessions_list, and lark_web_sessions_prune need only the id; lark_web_sessions_revoke also needs sessionId. The host re-validates the shape per operation (lib/connectors/instance-transfer.ts).",
       "properties": {
         "operation": {
           "type": "string",
@@ -12,7 +12,10 @@
             "configure",
             "remove",
             "lark_surfaces_list",
-            "lark_surfaces_resync"
+            "lark_surfaces_resync",
+            "lark_web_sessions_list",
+            "lark_web_sessions_prune",
+            "lark_web_sessions_revoke"
           ]
         },
         "operationId": {
@@ -20,6 +23,11 @@
           "format": "uuid"
         },
         "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "sessionId": {
           "type": "string",
           "minLength": 1,
           "maxLength": 256

@@ -177,9 +177,35 @@ export function ensureLarkShortcutSession(options: {
   return { kind: "ready", adapterId, session }
 }
 
+const DEFAULT_REQUEST_TIMEOUT_MS = 10_000
+
+async function fetchWithTimeout(
+  fetchFn: typeof fetch,
+  url: string,
+  init: RequestInit,
+  timeoutMs: number
+): Promise<Response | null> {
+  if (timeoutMs <= 0) return null
+  const controller = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await new Promise<Response | null>((resolve) => {
+      timer = setTimeout(() => {
+        controller.abort()
+        resolve(null)
+      }, timeoutMs)
+      Promise.resolve(fetchFn(url, { ...init, signal: controller.signal })).then(resolve, () =>
+        resolve(null)
+      )
+    })
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
 /** POST one intent with the SSO session; bounce to login when absent. */
 export async function submitLarkIntent(
-  options: SubmitIntentOptions
+  options: SubmitIntentOptions & { requestTimeoutMs?: number }
 ): Promise<LarkIntentSubmitOutcome> {
   const fetchFn = options.fetchFn ?? (globalThis.fetch as typeof fetch | undefined)
   const apiBase = resolveApiBase(options.apiBase)
@@ -194,11 +220,16 @@ export async function submitLarkIntent(
   }
   if (!fetchFn) return { kind: "error", code: "submit_failed" }
 
-  const response = await fetchFn(`${apiBase}/integrations/lark${options.path}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${session}` },
-    body: JSON.stringify(options.body),
-  }).catch(() => null)
+  const response = await fetchWithTimeout(
+    fetchFn,
+    `${apiBase}/integrations/lark${options.path}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${session}` },
+      body: JSON.stringify(options.body),
+    },
+    options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
+  )
   if (!response) return { kind: "error", code: "submit_failed" }
   if (response.status === 401) {
     clearLarkWebSession(options.adapterId)
@@ -228,7 +259,9 @@ export interface PollIntentOptions {
   fetchFn?: typeof fetch
   pollIntervalMs?: number
   pollBudgetMs?: number
+  requestTimeoutMs?: number
   sleep?: (ms: number) => Promise<void>
+  now?: () => number
 }
 
 /** Poll `/integrations/lark/intent/{id}` until the brain answers. */
@@ -239,15 +272,25 @@ export async function pollLarkIntent(options: PollIntentOptions): Promise<LarkIn
   if (!fetchFn || !session) return { kind: "error", code: "poll_failed" }
   const interval = options.pollIntervalMs ?? 1000
   const budget = options.pollBudgetMs ?? 30_000
+  const requestTimeout = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
+  const clock = options.now ?? Date.now
   const sleep =
     options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
+  const deadline = clock() + budget
   const attempts = Math.max(1, Math.floor(budget / interval))
   for (let attempt = 0; attempt < attempts; attempt += 1) {
-    await sleep(interval)
-    const response = await fetchFn(
+    const remainingBeforeSleep = deadline - clock()
+    if (attempt > 0 && remainingBeforeSleep <= 0) break
+    await sleep(Math.min(interval, Math.max(0, remainingBeforeSleep)))
+    const remaining = deadline - clock()
+    if (remaining <= 0 && attempt > 0) break
+    const perReqTimeout = Math.max(1, Math.min(requestTimeout, remaining > 0 ? remaining : budget))
+    const response = await fetchWithTimeout(
+      fetchFn,
       `${apiBase}/integrations/lark/intent/${encodeURIComponent(options.requestId)}`,
-      { headers: { Authorization: `Bearer ${session}` } }
-    ).catch(() => null)
+      { headers: { Authorization: `Bearer ${session}` } },
+      perReqTimeout
+    )
     if (!response) continue
     if (response.status === 401) {
       clearLarkWebSession(options.adapterId)
@@ -262,7 +305,10 @@ export async function pollLarkIntent(options: PollIntentOptions): Promise<LarkIn
     }
     if (response.status === 200 && body.status === "done" && body.result)
       return { kind: "done", result: body.result }
-    if (body.status === "error") return { kind: "error", code: body.error ?? "intent_failed" }
+    if (body.status === "error") {
+      if (body.error === "session_revoked") clearLarkWebSession(options.adapterId)
+      return { kind: "error", code: body.error ?? "intent_failed" }
+    }
   }
   return { kind: "error", code: "timeout" }
 }
@@ -295,7 +341,7 @@ export async function resolveLarkWorkbench(
     body: {},
   })
   if (submitted.kind !== "accepted") return submitted
-  const settled = await pollLarkIntent({ ...options, requestId: submitted.requestId })
+  const settled = await pollLarkIntent({ ...options, adapterId, requestId: submitted.requestId })
   if (settled.kind === "error") return settled
   const { mode, userId, accountId: localAccountId, serverId } = settled.result
   if (
@@ -441,14 +487,30 @@ async function submitAndPoll(
  * re-verifies flag, principal and membership before binding anything.
  */
 export async function runPlusCreateFlow(
-  options: Omit<ShortcutFlowOptions, "getTriggerDetail">
+  options: Omit<ShortcutFlowOptions, "getTriggerDetail"> & { idempotencyKey?: string }
 ): Promise<ShortcutFlowOutcome> {
   const launch = parseShortcutLaunch(options.search)
   const adapterId = resolveLaunchAdapterId(launch)
   if (!adapterId) return { kind: "error", code: "adapter_missing" }
   if (!launch.chatId) return { kind: "error", code: "chat_missing" }
 
-  return submitAndPoll("/plus/create", { adapterId, chatId: launch.chatId }, adapterId, options)
+  const idempotencyKey =
+    options.idempotencyKey?.trim() ||
+    new URLSearchParams(options.search).get("idempotency_key")?.trim() ||
+    (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : undefined)
+
+  return submitAndPoll(
+    "/plus/create",
+    {
+      adapterId,
+      chatId: launch.chatId,
+      ...(idempotencyKey ? { idempotencyKey } : {}),
+    },
+    adapterId,
+    options
+  )
 }
 
 /**

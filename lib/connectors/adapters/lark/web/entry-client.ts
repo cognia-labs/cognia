@@ -139,14 +139,31 @@ export async function resolveLarkEntry(
   }
 
   if (!fetchFn) return { kind: "error", code: "resolve_failed" }
-  const response = await fetchFn(`${apiBase}/integrations/lark/entry/resolve`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${session}`,
-    },
-    body: JSON.stringify(entryToken ? { entry: entryToken } : { surface: surfaceToken }),
-  }).catch(() => null)
+  const requestTimeoutMs = 10_000
+  const resolveController = new AbortController()
+  let resolveTimer: ReturnType<typeof setTimeout> | undefined
+  let response: Response | null
+  try {
+    response = await new Promise<Response | null>((resolve) => {
+      resolveTimer = setTimeout(() => {
+        resolveController.abort()
+        resolve(null)
+      }, requestTimeoutMs)
+      Promise.resolve(
+        fetchFn(`${apiBase}/integrations/lark/entry/resolve`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${session}`,
+          },
+          body: JSON.stringify(entryToken ? { entry: entryToken } : { surface: surfaceToken }),
+          signal: resolveController.signal,
+        })
+      ).then(resolve, () => resolve(null))
+    })
+  } finally {
+    if (resolveTimer !== undefined) clearTimeout(resolveTimer)
+  }
   if (!response) return { kind: "error", code: "resolve_failed" }
 
   if (response.status === 401) {
@@ -188,23 +205,53 @@ export async function resolveLarkEntry(
 }
 
 async function pollIntent(
-  options: ResolveLarkEntryOptions & { apiBase: string; fetchFn: typeof fetch },
+  options: ResolveLarkEntryOptions & {
+    apiBase: string
+    fetchFn: typeof fetch
+    requestTimeoutMs?: number
+    now?: () => number
+  },
   session: string,
   requestId: string,
   adapterId?: string
 ): Promise<LarkEntryOutcome> {
   const interval = options.pollIntervalMs ?? 1000
   const budget = options.pollBudgetMs ?? 30_000
+  const requestTimeout = options.requestTimeoutMs ?? 10_000
+  const clock = options.now ?? Date.now
   const sleep =
     options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
+  const deadline = clock() + budget
   const attempts = Math.max(1, Math.floor(budget / interval))
   for (let attempt = 0; attempt < attempts; attempt += 1) {
-    await sleep(interval)
-    const response = await options
-      .fetchFn(`${options.apiBase}/integrations/lark/intent/${encodeURIComponent(requestId)}`, {
-        headers: { Authorization: `Bearer ${session}` },
+    const remainingBeforeSleep = deadline - clock()
+    if (attempt > 0 && remainingBeforeSleep <= 0) break
+    await sleep(Math.min(interval, Math.max(0, remainingBeforeSleep)))
+    const remaining = deadline - clock()
+    if (remaining <= 0 && attempt > 0) break
+    const perReqTimeout = Math.max(1, Math.min(requestTimeout, remaining > 0 ? remaining : budget))
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let response: Response | null
+    try {
+      response = await new Promise<Response | null>((resolve) => {
+        timer = setTimeout(() => {
+          controller.abort()
+          resolve(null)
+        }, perReqTimeout)
+        Promise.resolve(
+          options.fetchFn(
+            `${options.apiBase}/integrations/lark/intent/${encodeURIComponent(requestId)}`,
+            {
+              headers: { Authorization: `Bearer ${session}` },
+              signal: controller.signal,
+            }
+          )
+        ).then(resolve, () => resolve(null))
       })
-      .catch(() => null)
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
+    }
     if (!response) continue
     if (response.status === 401) {
       clearLarkWebSession(adapterId)
@@ -225,6 +272,7 @@ async function pollIntent(
       }
     }
     if (body.status === "error") {
+      if (body.error === "session_revoked") clearLarkWebSession(adapterId)
       return mapPollError(body.error)
     }
   }

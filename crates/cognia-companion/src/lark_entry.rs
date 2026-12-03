@@ -335,7 +335,7 @@ impl IntentState {
     }
 
     fn allows_session(&self, session: &WebSessionClaims) -> bool {
-        self.owner().is_none_or(|owner| {
+        self.owner().is_some_and(|owner| {
             owner.session_jti == session.jti && owner.adapter_id == session.adapter_id
         })
     }
@@ -354,6 +354,14 @@ impl IntentState {
 /// requestId → async brain-answered intent (60 s TTL while pending).
 static PENDING_INTENTS: Lazy<Mutex<HashMap<String, IntentState>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
+
+/// `(session_jti, adapter_id, idempotency_key)` → `(request_id, created_at_ms)`
+/// so retrying or double-submitting a `+` create intent with the same key
+/// converges on one pending/terminal intent instead of creating duplicate
+/// sessions (IM10).
+static PLUS_IDEMPOTENCY: Lazy<Mutex<HashMap<(String, String, String), (String, i64)>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+const PLUS_IDEMPOTENCY_MAX: usize = 4_096;
 
 /// Upper bound on in-flight SSO states. `/web/login` is unauthenticated, so
 /// without a cap anyone who can reach the companion can grow this map between
@@ -395,6 +403,19 @@ fn prune_intents(now: i64) {
         _ => now - state.stamp() < INTENT_TERMINAL_TTL_MS,
     });
     evict_oldest(&mut map, PENDING_INTENTS_MAX, |state| state.stamp());
+}
+
+fn prune_plus_idempotency(now: i64) {
+    let mut map = PLUS_IDEMPOTENCY.lock();
+    map.retain(|_, (_, created_at_ms)| now - *created_at_ms < INTENT_TERMINAL_TTL_MS);
+    if map.len() > PLUS_IDEMPOTENCY_MAX {
+        let mut stamped: Vec<((String, String, String), i64)> =
+            map.iter().map(|(k, (_, at))| (k.clone(), *at)).collect();
+        stamped.sort_by_key(|(_, at)| *at);
+        for (key, _) in stamped.into_iter().take(map.len() - PLUS_IDEMPOTENCY_MAX) {
+            map.remove(&key);
+        }
+    }
 }
 
 /// Register a fresh pending intent and return its id.
@@ -921,8 +942,12 @@ pub async fn resolve_handler(
             return error_json(StatusCode::BAD_REQUEST, "entry_invalid");
         }
         // The person who logged in must be the person the link was minted
-        // for — same open_id under the same tenant/app.
-        if claims.oid != session.oid || claims.tk != session.tk || claims.app != session.app {
+        // for — same open_id under the same tenant/app/adapter.
+        if claims.oid != session.oid
+            || claims.tk != session.tk
+            || claims.app != session.app
+            || claims.adapter_id != session.adapter_id
+        {
             super::metrics::record_lark_counter("lark_entry_resolve_denied_total");
             return error_json(StatusCode::FORBIDDEN, "entry_principal_mismatch");
         }
@@ -966,12 +991,18 @@ pub async fn resolve_handler(
             super::metrics::record_lark_counter("lark_entry_resolve_denied_total");
             return error_json(StatusCode::BAD_REQUEST, "surface_invalid");
         }
-        // Tenant fence before the membership round-trip.
-        if claims.tk != session.tk || claims.app != session.app {
+        // Tenant + adapter fence before the membership round-trip (IM02).
+        if claims.tk != session.tk
+            || claims.app != session.app
+            || claims.adapter_id != session.adapter_id
+        {
             super::metrics::record_lark_counter("lark_entry_resolve_denied_total");
             return error_json(StatusCode::FORBIDDEN, "surface_tenant_mismatch");
         }
-        let request_id = register_intent();
+        let request_id = register_owned_intent(Some(IntentOwner {
+            session_jti: session.jti.clone(),
+            adapter_id: session.adapter_id.clone(),
+        }));
         state.event_bus.publish(
             LARK_INTENT_TOPIC.to_string(),
             json!({
@@ -1123,11 +1154,18 @@ pub async fn shortcut_import_handler(
         super::metrics::record_lark_counter("lark_message_import_denied_total");
         return error_json(StatusCode::BAD_REQUEST, "import_request_invalid");
     }
+    if body.adapter_id != session.adapter_id {
+        super::metrics::record_lark_counter("lark_message_import_denied_total");
+        return error_json(StatusCode::FORBIDDEN, "session_adapter_mismatch");
+    }
     if body.message_ids.is_empty() || body.message_ids.len() > SHORTCUT_IMPORT_MAX_MESSAGES {
         super::metrics::record_lark_counter("lark_message_import_denied_total");
         return error_json(StatusCode::BAD_REQUEST, "import_message_count_invalid");
     }
-    let request_id = register_intent();
+    let request_id = register_owned_intent(Some(IntentOwner {
+        session_jti: session.jti.clone(),
+        adapter_id: session.adapter_id.clone(),
+    }));
     state.event_bus.publish(
         LARK_INTENT_TOPIC.to_string(),
         json!({
@@ -1159,6 +1197,10 @@ pub struct PlusCreateBody {
     /// Chat the `+` menu was opened from, when the client passes it through.
     #[serde(default)]
     pub chat_id: Option<String>,
+    /// Optional client-minted key so retrying the same `+` launch converges on
+    /// one intent instead of creating duplicate sessions (IM10).
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
 }
 
 /// `POST /integrations/lark/plus/create` — `+`-menu "new task" intent. The
@@ -1176,14 +1218,57 @@ pub async fn plus_create_handler(
     if body.adapter_id.is_empty() {
         return error_json(StatusCode::BAD_REQUEST, "plus_request_invalid");
     }
-    let request_id = register_intent();
+    if body.adapter_id != session.adapter_id {
+        super::metrics::record_lark_counter("lark_plus_create_denied_total");
+        return error_json(StatusCode::FORBIDDEN, "session_adapter_mismatch");
+    }
+    let idem_key = body
+        .idempotency_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    if let Some(ref key) = idem_key {
+        let now = now_ms();
+        prune_intents(now);
+        prune_plus_idempotency(now);
+        let cache_key = (session.jti.clone(), session.adapter_id.clone(), key.clone());
+        let existing_request_id = PLUS_IDEMPOTENCY
+            .lock()
+            .get(&cache_key)
+            .map(|(req_id, _)| req_id.clone());
+        if let Some(existing_id) = existing_request_id {
+            let still_tracked = PENDING_INTENTS
+                .lock()
+                .get(&existing_id)
+                .is_some_and(|intent| intent.allows_session(&session));
+            if still_tracked {
+                return (
+                    StatusCode::ACCEPTED,
+                    Json(json!({ "status": "pending", "requestId": existing_id })),
+                )
+                    .into_response();
+            }
+        }
+    }
+    let request_id = register_owned_intent(Some(IntentOwner {
+        session_jti: session.jti.clone(),
+        adapter_id: session.adapter_id.clone(),
+    }));
+    if let Some(ref key) = idem_key {
+        PLUS_IDEMPOTENCY.lock().insert(
+            (session.jti.clone(), session.adapter_id.clone(), key.clone()),
+            (request_id.clone(), now_ms()),
+        );
+    }
     state.event_bus.publish(
         LARK_INTENT_TOPIC.to_string(),
         json!({
             "kind": "plus_create",
             "requestId": request_id,
-            "adapterId": body.adapter_id,
+            "adapterId": session.adapter_id,
             "chatId": body.chat_id,
+            "idempotencyKey": idem_key,
             "verifiedIdentity": {
                 "openId": session.oid,
                 "tenantKey": session.tk,
@@ -1247,9 +1332,13 @@ async fn fetch_jssdk_ticket(app_id: &str, app_secret: &str) -> Result<String, St
 }
 
 fn managed_lark_client(target: &str) -> Result<reqwest::Client, String> {
-    let (builder, _) =
-        cognia_net::proxy_config::apply_reqwest_policy(reqwest::Client::builder(), target)
-            .map_err(|error| error.to_string())?;
+    let (builder, _) = cognia_net::proxy_config::apply_reqwest_policy(
+        reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(5))
+            .timeout(std::time::Duration::from_secs(10)),
+        target,
+    )
+    .map_err(|error| error.to_string())?;
     builder
         .build()
         .map_err(|error| format!("managed Lark client build failed: {error}"))
@@ -1279,11 +1368,15 @@ pub async fn jssdk_config_handler(
     headers: axum::http::HeaderMap,
     Query(query): Query<JssdkConfigQuery>,
 ) -> Response {
-    if let Err(response) = require_web_session(&state, &headers) {
-        return response;
-    }
+    let session = match require_web_session(&state, &headers) {
+        Ok(session) => session,
+        Err(response) => return response,
+    };
     if query.adapter_id.is_empty() || query.url.is_empty() {
         return error_json(StatusCode::BAD_REQUEST, "jssdk_request_invalid");
+    }
+    if query.adapter_id != session.adapter_id {
+        return error_json(StatusCode::FORBIDDEN, "session_adapter_mismatch");
     }
     let app_id = match cognia_connectors::keyring::get(&query.adapter_id, "appId") {
         Ok(Some(value)) if !value.is_empty() => value,
@@ -1803,15 +1896,17 @@ mod tests {
         assert!(!PENDING_INTENTS.lock().contains_key(id));
         assert!(!complete_intent(id, Ok(Value::Null)));
 
-        let legacy = register_intent();
+        // Unowned (operator admin) intents are never readable through the
+        // browser `intent_poll_handler` (IM02).
+        let unowned = register_intent();
         assert_eq!(
-            app.oneshot(request("GET", &format!("/intent/{legacy}"), &other))
+            app.oneshot(request("GET", &format!("/intent/{unowned}"), &other))
                 .await
                 .unwrap()
                 .status(),
-            StatusCode::OK
+            StatusCode::NOT_FOUND
         );
-        PENDING_INTENTS.lock().remove(&legacy);
+        PENDING_INTENTS.lock().remove(&unowned);
     }
 
     #[test]
@@ -1992,17 +2087,37 @@ mod tests {
         .await;
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
 
-        // Same tenant → 202 + a pending intent the brain can complete.
+        // Same tenant → 202 + a pending intent bound to this session & adapter (IM02).
         let session =
             issue_web_session(&secret, "lk-1", "ou_x", "tk_a", "cli_1", None).expect("mint");
+        let other =
+            issue_web_session(&secret, "lk-1", "ou_x", "tk_a", "cli_1", None).expect("mint");
+        let wrong_adapter =
+            issue_web_session(&secret, "lk-2", "ou_x", "tk_a", "cli_1", None).expect("mint");
+        let mut wrong_headers = axum::http::HeaderMap::new();
+        wrong_headers.insert(
+            axum::http::header::AUTHORIZATION,
+            format!("Bearer {wrong_adapter}").parse().unwrap(),
+        );
+        let mismatched = resolve_handler(
+            State(state.clone()),
+            wrong_headers,
+            Json(ResolveBody {
+                entry: None,
+                surface: Some(surface.clone()),
+            }),
+        )
+        .await;
+        assert_eq!(mismatched.status(), StatusCode::FORBIDDEN);
+
         let mut headers = axum::http::HeaderMap::new();
         headers.insert(
             axum::http::header::AUTHORIZATION,
             format!("Bearer {session}").parse().unwrap(),
         );
         let response = resolve_handler(
-            State(state),
-            headers,
+            State(state.clone()),
+            headers.clone(),
             Json(ResolveBody {
                 entry: None,
                 surface: Some(surface),
@@ -2010,6 +2125,23 @@ mod tests {
         )
         .await;
         assert_eq!(response.status(), StatusCode::ACCEPTED);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let request_id = body["requestId"].as_str().unwrap().to_string();
+
+        let owner_poll =
+            intent_poll_handler(headers, State(state.clone()), Path(request_id.clone())).await;
+        assert_eq!(owner_poll.status(), StatusCode::OK);
+        let mut other_headers = axum::http::HeaderMap::new();
+        other_headers.insert(
+            axum::http::header::AUTHORIZATION,
+            format!("Bearer {other}").parse().unwrap(),
+        );
+        let stolen_poll =
+            intent_poll_handler(other_headers, State(state), Path(request_id)).await;
+        assert_eq!(stolen_poll.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]
@@ -2052,10 +2184,24 @@ mod tests {
         .await;
         assert_eq!(too_many.status(), StatusCode::BAD_REQUEST);
 
-        // Valid → 202 with a pending intent id.
+        // Adapter mismatch → 403 (IM02).
+        let wrong_adapter = shortcut_import_handler(
+            State(state.clone()),
+            headers.clone(),
+            Json(ShortcutImportBody {
+                adapter_id: "lk-other".into(),
+                chat_id: "oc_1".into(),
+                message_ids: vec!["om_1".into()],
+                trigger_id: None,
+            }),
+        )
+        .await;
+        assert_eq!(wrong_adapter.status(), StatusCode::FORBIDDEN);
+
+        // Valid → 202 with a session-bound pending intent id (IM02).
         let accepted = shortcut_import_handler(
-            State(state),
-            headers,
+            State(state.clone()),
+            headers.clone(),
             Json(ShortcutImportBody {
                 adapter_id: "lk-1".into(),
                 chat_id: "oc_1".into(),
@@ -2065,6 +2211,30 @@ mod tests {
         )
         .await;
         assert_eq!(accepted.status(), StatusCode::ACCEPTED);
+        let bytes = axum::body::to_bytes(accepted.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let request_id = body["requestId"].as_str().unwrap().to_string();
+        assert_eq!(
+            intent_poll_handler(headers, State(state.clone()), Path(request_id.clone()))
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        let other =
+            issue_web_session(&secret, "lk-1", "ou_x", "tk_a", "cli_1", None).expect("mint");
+        let mut other_headers = axum::http::HeaderMap::new();
+        other_headers.insert(
+            axum::http::header::AUTHORIZATION,
+            format!("Bearer {other}").parse().unwrap(),
+        );
+        assert_eq!(
+            intent_poll_handler(other_headers, State(state), Path(request_id))
+                .await
+                .status(),
+            StatusCode::NOT_FOUND
+        );
     }
 
     #[tokio::test]
@@ -2085,21 +2255,83 @@ mod tests {
             Json(PlusCreateBody {
                 adapter_id: "".into(),
                 chat_id: None,
+                idempotency_key: None,
             }),
         )
         .await;
         assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
 
+        let wrong_adapter = plus_create_handler(
+            State(state.clone()),
+            headers.clone(),
+            Json(PlusCreateBody {
+                adapter_id: "lk-other".into(),
+                chat_id: Some("oc_1".into()),
+                idempotency_key: None,
+            }),
+        )
+        .await;
+        assert_eq!(wrong_adapter.status(), StatusCode::FORBIDDEN);
+
         let accepted = plus_create_handler(
-            State(state),
-            headers,
+            State(state.clone()),
+            headers.clone(),
             Json(PlusCreateBody {
                 adapter_id: "lk-1".into(),
                 chat_id: Some("oc_1".into()),
+                idempotency_key: Some("idem-plus-1".into()),
             }),
         )
         .await;
         assert_eq!(accepted.status(), StatusCode::ACCEPTED);
+        let first_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(accepted.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let first_id = first_body["requestId"].as_str().unwrap().to_string();
+
+        // Retrying with the same idempotencyKey converges on the same requestId (IM10).
+        let replay = plus_create_handler(
+            State(state.clone()),
+            headers.clone(),
+            Json(PlusCreateBody {
+                adapter_id: "lk-1".into(),
+                chat_id: Some("oc_1".into()),
+                idempotency_key: Some("idem-plus-1".into()),
+            }),
+        )
+        .await;
+        assert_eq!(replay.status(), StatusCode::ACCEPTED);
+        let replay_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(replay.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(replay_body["requestId"].as_str().unwrap(), first_id);
+
+        // Result is owned by this session only (IM02).
+        let other =
+            issue_web_session(&secret, "lk-1", "ou_x", "tk_a", "cli_1", None).expect("mint");
+        let mut other_headers = axum::http::HeaderMap::new();
+        other_headers.insert(
+            axum::http::header::AUTHORIZATION,
+            format!("Bearer {other}").parse().unwrap(),
+        );
+        assert_eq!(
+            intent_poll_handler(other_headers, State(state.clone()), Path(first_id.clone()))
+                .await
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            intent_poll_handler(headers, State(state), Path(first_id))
+                .await
+                .status(),
+            StatusCode::OK
+        );
     }
 
     #[test]

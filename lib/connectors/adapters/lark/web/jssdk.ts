@@ -103,13 +103,34 @@ export async function configureLarkJsSdk(options: ConfigureJsSdkOptions): Promis
   const session = getLarkWebSession(Date.now(), options.adapterId) ?? getLarkWebSession()
   if (!fetchFn || !session) throw new Error("jssdk config prerequisites missing")
 
+  const timeoutMs = options.timeoutMs ?? DEFAULT_LARK_JSSDK_TIMEOUT_MS
+  const deadline = Date.now() + timeoutMs
   const apiBase = (options.apiBase ?? process.env.NEXT_PUBLIC_COGNIA_LARK_API_BASE ?? "")
     .trim()
     .replace(/\/+$/, "")
   const query = new URLSearchParams({ adapter_id: options.adapterId, url: options.url })
-  const response = await fetchFn(`${apiBase}/integrations/lark/jssdk/config?${query.toString()}`, {
-    headers: { Authorization: `Bearer ${session}` },
-  })
+  const controller = new AbortController()
+  let fetchTimer: ReturnType<typeof setTimeout> | undefined
+  let response: Response
+  try {
+    response = await new Promise<Response>((resolve, reject) => {
+      fetchTimer = setTimeout(
+        () => {
+          controller.abort()
+          reject(new Error("jssdk config request timeout"))
+        },
+        Math.max(1, deadline - Date.now())
+      )
+      Promise.resolve(
+        fetchFn(`${apiBase}/integrations/lark/jssdk/config?${query.toString()}`, {
+          headers: { Authorization: `Bearer ${session}` },
+          signal: controller.signal,
+        })
+      ).then(resolve, reject)
+    })
+  } finally {
+    if (fetchTimer !== undefined) clearTimeout(fetchTimer)
+  }
   if (response.status === 401) {
     clearLarkWebSession(options.adapterId)
     throw new LarkJsSdkAuthError()
@@ -122,7 +143,8 @@ export async function configureLarkJsSdk(options: ConfigureJsSdkOptions): Promis
     signature: string
   }
 
-  const timeoutMs = options.timeoutMs ?? DEFAULT_LARK_JSSDK_TIMEOUT_MS
+  const remainingMs = deadline - Date.now()
+  if (remainingMs <= 0) throw new Error("h5sdk config timeout")
   await new Promise<void>((resolve, reject) => {
     let settled = false
     const finish = (err?: Error) => {
@@ -132,7 +154,7 @@ export async function configureLarkJsSdk(options: ConfigureJsSdkOptions): Promis
       if (err) reject(err)
       else resolve()
     }
-    const timer = setTimeout(() => finish(new Error("h5sdk config timeout")), timeoutMs)
+    const timer = setTimeout(() => finish(new Error("h5sdk config timeout")), remainingMs)
     sdk.error((err) => finish(new Error(`h5sdk error: ${JSON.stringify(err)}`)))
     sdk.config({
       ...config,

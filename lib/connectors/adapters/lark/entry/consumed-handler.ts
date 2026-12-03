@@ -68,6 +68,7 @@ export interface LarkIntentFrame {
   surface?: string
   messageIds?: string[]
   triggerId?: string
+  idempotencyKey?: string
   verifiedIdentity?: { openId?: string; tenantKey?: string; appId?: string }
   /**
    * Ledger projection of the web session that authorized this intent —
@@ -149,6 +150,11 @@ function surfaceSessionSeed(
   }
 }
 
+const surfaceSessionInFlight = new Map<
+  string,
+  Promise<{ conversationKey: string; sessionId?: string }>
+>()
+
 async function defaultEnsureSurfaceSession(input: {
   adapterId: string
   chatId: string
@@ -157,39 +163,54 @@ async function defaultEnsureSurfaceSession(input: {
   accountId?: string
 }): Promise<{ conversationKey: string; sessionId?: string }> {
   const baseKey = buildConversationKey("lark", input.adapterId, input.chatId)
+  const existingInFlight = surfaceSessionInFlight.get(baseKey)
+  if (existingInFlight) return existingInFlight
+
+  const work = (async (): Promise<{ conversationKey: string; sessionId?: string }> => {
+    try {
+      const db = getDb()
+      const override = await db.conversationOverrides
+        .where("conversationKey")
+        .equals(baseKey)
+        .first()
+      const existing = await findActiveSessionForConversation(baseKey, override)
+      if (existing) {
+        return {
+          conversationKey: existing.platformConversationKey ?? baseKey,
+          sessionId: existing.id,
+        }
+      }
+      const chatSessions = await listSessionsByConversationChat(baseKey)
+      if (chatSessions[0]) {
+        return {
+          conversationKey: chatSessions[0].platformConversationKey ?? baseKey,
+          sessionId: chatSessions[0].id,
+        }
+      }
+      const created = await createPlatformSession(
+        surfaceSessionSeed(input.adapterId, input.chatId, input.openId),
+        undefined
+      )
+      if (input.principalId && input.accountId && created.platformConversationKey) {
+        await stampConnectorConversationPrincipal(created.platformConversationKey, {
+          accountId: input.accountId,
+          principalId: input.principalId,
+        }).catch(() => undefined)
+      }
+      return {
+        conversationKey: created.platformConversationKey ?? baseKey,
+        sessionId: created.id,
+      }
+    } catch {
+      return { conversationKey: baseKey }
+    }
+  })()
+
+  surfaceSessionInFlight.set(baseKey, work)
   try {
-    const db = getDb()
-    const override = await db.conversationOverrides.where("conversationKey").equals(baseKey).first()
-    const existing = await findActiveSessionForConversation(baseKey, override)
-    if (existing) {
-      return {
-        conversationKey: existing.platformConversationKey ?? baseKey,
-        sessionId: existing.id,
-      }
-    }
-    const chatSessions = await listSessionsByConversationChat(baseKey)
-    if (chatSessions[0]) {
-      return {
-        conversationKey: chatSessions[0].platformConversationKey ?? baseKey,
-        sessionId: chatSessions[0].id,
-      }
-    }
-    const created = await createPlatformSession(
-      surfaceSessionSeed(input.adapterId, input.chatId, input.openId),
-      undefined
-    )
-    if (input.principalId && input.accountId && created.platformConversationKey) {
-      await stampConnectorConversationPrincipal(created.platformConversationKey, {
-        accountId: input.accountId,
-        principalId: input.principalId,
-      }).catch(() => undefined)
-    }
-    return {
-      conversationKey: created.platformConversationKey ?? baseKey,
-      sessionId: created.id,
-    }
-  } catch {
-    return { conversationKey: baseKey }
+    return await work
+  } finally {
+    if (surfaceSessionInFlight.get(baseKey) === work) surfaceSessionInFlight.delete(baseKey)
   }
 }
 
@@ -259,12 +280,12 @@ async function recordSessionSighting(
   frame: LarkIntentFrame,
   deps: LarkIntentDependencies,
   principalId?: string
-): Promise<void> {
+): Promise<{ revoked: boolean }> {
   const idHash = frame.session?.idHash
   const openId = frame.verifiedIdentity?.openId
-  if (!idHash || !openId || !frame.adapterId) return
+  if (!idHash || !openId || !frame.adapterId) return { revoked: false }
   try {
-    await deps.touchSession({
+    const row = await deps.touchSession({
       jtiHash: idHash,
       adapterId: frame.adapterId,
       openIdHash: await deps.hashIdentity(openId),
@@ -274,8 +295,10 @@ async function recordSessionSighting(
       issuedAt: frame.session?.issuedAt ?? Date.now(),
       expiresAt: frame.session?.expiresAt ?? Date.now(),
     })
+    return { revoked: row?.revokedAt !== undefined }
   } catch {
     // Ledger write failures are not the intent's problem.
+    return { revoked: false }
   }
 }
 
@@ -323,11 +346,15 @@ export async function handleLarkIntentFrame(
         remoteUserId: verifiedIdentity.openId,
         identityScope: { tenantKey: verifiedIdentity.tenantKey, appId: verifiedIdentity.appId },
       })
-      await recordSessionSighting(
+      const sighting = await recordSessionSighting(
         frame,
         deps,
         resolution.status === "resolved" ? resolution.principal.id : undefined
       )
+      if (sighting.revoked) {
+        await finish({ error: "session_revoked" })
+        return
+      }
       // A legacy bot is not permission to expose a person's control panel.
       if (resolution.status !== "resolved" || !resolution.principal.cogniaUserId) {
         await finish({
@@ -420,11 +447,24 @@ export async function handleLarkIntentFrame(
       })
       // Sighting BEFORE the outcome branch: a denied open is exactly the
       // event an operator goes to the ledger to explain.
-      await recordSessionSighting(
+      const sighting = await recordSessionSighting(
         frame,
         deps,
         resolution.status === "resolved" ? resolution.principal.id : undefined
       )
+      if (sighting.revoked) {
+        await deps
+          .audit({
+            adapterId,
+            kind: "entry.denied",
+            at: Date.now(),
+            reason: "session_revoked",
+            fields: { chatId, surface: frame.surface },
+          })
+          .catch(() => undefined)
+        await deps.call("lark_result_complete", { requestId, error: "session_revoked" })
+        return
+      }
       if (resolution.status !== "resolved" && resolution.status !== "legacy") {
         await deps
           .audit({
@@ -534,7 +574,20 @@ export async function handleLarkIntentFrame(
     // The principal is resolved inside importMessages / plusCreate, so the
     // row lands without one; `touchWebSession` preserves whatever a later
     // resolve_surface sighting attaches.
-    await recordSessionSighting(frame, deps)
+    const sighting = await recordSessionSighting(frame, deps)
+    if (sighting.revoked) {
+      await deps
+        .audit({
+          adapterId,
+          kind: "entry.denied",
+          at: Date.now(),
+          reason: "session_revoked",
+          fields: { chatId: frame.chatId, intent: frame.kind },
+        })
+        .catch(() => undefined)
+      await deps.call("lark_result_complete", { requestId, error: "session_revoked" })
+      return
+    }
     const isMember = (memberAdapterId: string, chatId: string, memberOpenId: string) =>
       isChatMember(deps, memberAdapterId, chatId, memberOpenId)
     try {
@@ -571,7 +624,12 @@ export async function handleLarkIntentFrame(
         return
       }
       const outcome = await deps.plusCreate(
-        { adapterId, chatId: frame.chatId, verifiedIdentity },
+        {
+          adapterId,
+          chatId: frame.chatId,
+          verifiedIdentity,
+          ...(frame.idempotencyKey ? { idempotencyKey: frame.idempotencyKey } : {}),
+        },
         { isMember }
       )
       await deps.call(

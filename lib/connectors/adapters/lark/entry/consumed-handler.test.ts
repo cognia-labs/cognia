@@ -840,4 +840,71 @@ describe("installLarkIntentHandler", () => {
       },
     })
   })
+
+  it("serializes concurrent resolve_surface opens onto one session and blocks revoked web sessions (IM10, IM12)", async () => {
+    const deps = makeDeps({
+      tenantRequest: jest.fn(async () => ({ data: { items: [{ member_id: "ou_1" }] } })),
+      ensureSurfaceSession: undefined,
+    })
+    await Promise.all([
+      handleLarkIntentFrame(
+        {
+          kind: "resolve_surface",
+          requestId: "req_c1",
+          adapterId: "lk-1",
+          chatId: "oc_race_1",
+          surface: "chat_tab",
+          verifiedIdentity: { openId: "ou_1" },
+        },
+        deps
+      ),
+      handleLarkIntentFrame(
+        {
+          kind: "resolve_surface",
+          requestId: "req_c2",
+          adapterId: "lk-1",
+          chatId: "oc_race_1",
+          surface: "chat_tab",
+          verifiedIdentity: { openId: "ou_1" },
+        },
+        deps
+      ),
+    ])
+    const results = deps.call.mock.calls
+      .filter(([cmd]) => cmd === "lark_result_complete")
+      .map(([, payload]) => (payload as { result?: { sessionId?: string } }).result?.sessionId)
+    expect(results).toHaveLength(2)
+    expect(results[0]).toBeTruthy()
+    expect(results[1]).toBe(results[0])
+
+    const revokedDeps = makeDeps({
+      touchSession: jest.fn(async (input) => ({
+        id: input.jtiHash,
+        adapterId: input.adapterId,
+        openIdHash: input.openIdHash,
+        tenantKey: input.tenantKey,
+        appId: input.appId,
+        issuedAt: input.issuedAt,
+        expiresAt: input.expiresAt,
+        lastSeenAt: Date.now(),
+        revokedAt: Date.now() - 1_000,
+      })) as never,
+    })
+    await handleLarkIntentFrame(
+      {
+        kind: "resolve_surface",
+        requestId: "req_revoked",
+        adapterId: "lk-1",
+        chatId: "oc_1",
+        surface: "chat_tab",
+        verifiedIdentity: { openId: "ou_1" },
+        session: { idHash: "revoked_jti", issuedAt: 1, expiresAt: Date.now() + 60_000 },
+      },
+      revokedDeps
+    )
+    expect(revokedDeps.call).toHaveBeenCalledWith("lark_result_complete", {
+      requestId: "req_revoked",
+      error: "session_revoked",
+    })
+  })
 })

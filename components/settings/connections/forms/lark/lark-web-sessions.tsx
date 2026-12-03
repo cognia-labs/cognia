@@ -23,7 +23,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { listWebSessions, pruneExpiredWebSessions, revokeWebSession } from "@/lib/db/lark-entry"
-import { connectorCommandsNeedTransport } from "@/lib/connectors/tauri/commands"
+import { connectorCommandsNeedTransport } from "@/lib/connectors/device-plane"
 import {
   listHostLarkWebSessions,
   pruneHostLarkWebSessions,
@@ -180,7 +180,7 @@ export function LarkWebSessions({ adapterId }: LarkWebSessionsProps) {
                           variant="ghost"
                           disabled={busy}
                           onClick={() => void revoke(row.id)}
-                          data-testid={`lark-web-session-revoke-${row.id}`}
+                          data-testid={`revoke-lark-web-session-${row.id}`}
                         >
                           {t("revoke")}
                         </Button>

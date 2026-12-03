@@ -490,6 +490,46 @@ describe("pollLarkIntent", () => {
       })
     ).toEqual({ kind: "error", code: "membership_denied" })
   })
+
+  it("aborts hung per-request poll fetches within the poll budget and clears revoked sessions (IM10, IM12)", async () => {
+    seedSession()
+    let aborted = false
+    const hanging = jest.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>(() => {
+          init?.signal?.addEventListener("abort", () => {
+            aborted = true
+          })
+        })
+    ) as unknown as typeof fetch
+    const timedOut = await pollLarkIntent({
+      requestId: "req_hang",
+      adapterId: "lk-1",
+      fetchFn: hanging,
+      pollIntervalMs: 5,
+      pollBudgetMs: 30,
+      requestTimeoutMs: 15,
+      sleep: async () => undefined,
+    })
+    expect(timedOut).toEqual({ kind: "error", code: "timeout" })
+    expect(aborted).toBe(true)
+
+    seedSession()
+    const revoked = jest.fn(async () =>
+      jsonResponse(200, { status: "error", error: "session_revoked" })
+    ) as unknown as typeof fetch
+    expect(
+      await pollLarkIntent({
+        requestId: "req_revoked",
+        adapterId: "lk-1",
+        fetchFn: revoked,
+        pollIntervalMs: 1,
+        pollBudgetMs: 10,
+        sleep: async () => undefined,
+      })
+    ).toEqual({ kind: "error", code: "session_revoked" })
+    expect(window.sessionStorage.getItem("cognia.lark.webSession.lk-1")).toBeNull()
+  })
 })
 
 describe("runShortcutImportFlow", () => {
@@ -620,7 +660,11 @@ describe("runPlusCreateFlow", () => {
     })
     const submit = (fetchFn as unknown as jest.Mock).mock.calls[0]
     expect(String(submit[0])).toBe("https://api.example/integrations/lark/plus/create")
-    expect(JSON.parse(String(submit[1].body))).toEqual({ adapterId: "lk-1", chatId: "oc_1" })
+    expect(JSON.parse(String(submit[1].body))).toEqual({
+      adapterId: "lk-1",
+      chatId: "oc_1",
+      idempotencyKey: expect.any(String),
+    })
   })
 
   it("falls back to the session's adapter id", async () => {

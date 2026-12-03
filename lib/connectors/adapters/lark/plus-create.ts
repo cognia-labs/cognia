@@ -27,6 +27,35 @@ export interface PlusCreateInput {
   adapterId: string
   chatId?: string
   verifiedIdentity: { openId: string; tenantKey?: string; appId?: string }
+  /**
+   * Optional per-launch idempotency key (IM10). Retries or concurrent
+   * replays carrying the same key converge on the single created session;
+   * distinct `+` taps without a matching key preserve `/new` multi-session
+   * semantics.
+   */
+  idempotencyKey?: string
+}
+
+const PLUS_IDEMPOTENCY_TTL_MS = 5 * 60 * 1000
+const PLUS_IDEMPOTENCY_MAX = 512
+const plusInFlight = new Map<string, Promise<PlusCreateOutcome>>()
+const plusCompleted = new Map<string, { outcome: PlusCreateOutcome; at: number }>()
+
+function prunePlusCompleted(now: number): void {
+  for (const [key, entry] of plusCompleted) {
+    if (now - entry.at >= PLUS_IDEMPOTENCY_TTL_MS) plusCompleted.delete(key)
+  }
+  while (plusCompleted.size > PLUS_IDEMPOTENCY_MAX) {
+    const oldest = plusCompleted.keys().next().value
+    if (oldest === undefined) break
+    plusCompleted.delete(oldest)
+  }
+}
+
+/** Test seam — clears in-process `+` idempotency state. */
+export function __resetPlusCreateIdempotencyForTesting(): void {
+  plusInFlight.clear()
+  plusCompleted.clear()
 }
 
 export type PlusCreateOutcome =
@@ -94,86 +123,115 @@ export async function handlePlusCreate(
     ...overrides,
   }
   const now = deps.now()
+  const rawIdem = input.idempotencyKey?.trim()
+  const idemCacheKey =
+    rawIdem && input.chatId
+      ? `${input.adapterId}:${input.verifiedIdentity.openId}:${input.chatId}:${rawIdem}`
+      : undefined
+  if (idemCacheKey) {
+    prunePlusCompleted(now)
+    const cached = plusCompleted.get(idemCacheKey)
+    if (cached) return cached.outcome
+    const inFlight = plusInFlight.get(idemCacheKey)
+    if (inFlight) return inFlight
+  }
 
-  /**
-   * Every rejection is audited and counted. The import path already did this;
-   * plus-create returned bare codes, so a `+`-menu entry that silently refused
-   * every tap (wrong flag, unbound principal, non-member) left no trace at all
-   * on the operator side.
-   */
-  const deny = async (error: string): Promise<PlusCreateOutcome> => {
-    recordConnectorMetric("lark_plus_create_denied_total")
+  const execute = async (): Promise<PlusCreateOutcome> => {
+    /**
+     * Every rejection is audited and counted. The import path already did this;
+     * plus-create returned bare codes, so a `+`-menu entry that silently refused
+     * every tap (wrong flag, unbound principal, non-member) left no trace at all
+     * on the operator side.
+     */
+    const deny = async (error: string): Promise<PlusCreateOutcome> => {
+      recordConnectorMetric("lark_plus_create_denied_total")
+      await deps
+        .audit({
+          adapterId: input.adapterId,
+          kind: "plus.create_denied",
+          at: now,
+          reason: error,
+          fields: {
+            chatId: input.chatId,
+            openIdHash: await hashOpenId(input.verifiedIdentity.openId),
+          },
+        })
+        .catch(() => undefined)
+      return { ok: false, error }
+    }
+
+    const adapterRow = await deps.getAdapter(input.adapterId).catch(() => undefined)
+    if (!isLarkFeatureEnabled("larkPlusMenu", adapterRow)) return deny("feature_disabled")
+    if (!input.chatId) return deny("chat_missing")
+
+    const resolution = await resolveConnectorPrincipal({
+      platform: "lark",
+      adapterRow: adapterRow ?? { settings: {} },
+      remoteUserId: input.verifiedIdentity.openId,
+      identityScope: {
+        tenantKey: input.verifiedIdentity.tenantKey,
+        appId: input.verifiedIdentity.appId,
+      },
+      activeAccountId: getActiveRuntimeAccountId(),
+    })
+    if (resolution.status !== "resolved" && resolution.status !== "legacy") {
+      return deny(`principal_${resolution.status}`)
+    }
+
+    try {
+      if (!(await deps.isMember(input.adapterId, input.chatId, input.verifiedIdentity.openId))) {
+        return deny("membership_denied")
+      }
+    } catch {
+      return deny("membership_check_failed")
+    }
+
+    const session = await createPlatformSession(
+      sessionSeed(input.adapterId, input.chatId, input.verifiedIdentity.openId),
+      undefined
+    )
+    // Same denormalized stamp the inbound bus applies at Step 2.5. Best-effort:
+    // when the conversation record does not exist yet the first real inbound
+    // event stamps it, and the registry stays the authority either way.
+    if (resolution.status === "resolved" && session.platformConversationKey) {
+      await stampConnectorConversationPrincipal(session.platformConversationKey, {
+        accountId: resolution.accountId,
+        principalId: resolution.principal.id,
+      }).catch(() => undefined)
+    }
+    recordConnectorMetric("lark_plus_create_total")
     await deps
       .audit({
         adapterId: input.adapterId,
-        kind: "plus.create_denied",
+        kind: "plus.create",
         at: now,
-        reason: error,
+        conversationKey: session.platformConversationKey,
         fields: {
           chatId: input.chatId,
           openIdHash: await hashOpenId(input.verifiedIdentity.openId),
+          sessionId: session.id,
         },
       })
       .catch(() => undefined)
-    return { ok: false, error }
-  }
-
-  const adapterRow = await deps.getAdapter(input.adapterId).catch(() => undefined)
-  if (!isLarkFeatureEnabled("larkPlusMenu", adapterRow)) return deny("feature_disabled")
-  if (!input.chatId) return deny("chat_missing")
-
-  const resolution = await resolveConnectorPrincipal({
-    platform: "lark",
-    adapterRow: adapterRow ?? { settings: {} },
-    remoteUserId: input.verifiedIdentity.openId,
-    identityScope: {
-      tenantKey: input.verifiedIdentity.tenantKey,
-      appId: input.verifiedIdentity.appId,
-    },
-    activeAccountId: getActiveRuntimeAccountId(),
-  })
-  if (resolution.status !== "resolved" && resolution.status !== "legacy") {
-    return deny(`principal_${resolution.status}`)
-  }
-
-  try {
-    if (!(await deps.isMember(input.adapterId, input.chatId, input.verifiedIdentity.openId))) {
-      return deny("membership_denied")
+    return {
+      ok: true,
+      conversationKey: session.platformConversationKey ?? "",
+      sessionId: session.id,
     }
-  } catch {
-    return deny("membership_check_failed")
   }
 
-  const session = await createPlatformSession(
-    sessionSeed(input.adapterId, input.chatId, input.verifiedIdentity.openId),
-    undefined
-  )
-  // Same denormalized stamp the inbound bus applies at Step 2.5. Best-effort:
-  // when the conversation record does not exist yet the first real inbound
-  // event stamps it, and the registry stays the authority either way.
-  if (resolution.status === "resolved" && session.platformConversationKey) {
-    await stampConnectorConversationPrincipal(session.platformConversationKey, {
-      accountId: resolution.accountId,
-      principalId: resolution.principal.id,
-    }).catch(() => undefined)
-  }
-  recordConnectorMetric("lark_plus_create_total")
-  await deps
-    .audit({
-      adapterId: input.adapterId,
-      kind: "plus.create",
-      at: now,
-      conversationKey: session.platformConversationKey,
-      fields: {
-        chatId: input.chatId,
-        openIdHash: await hashOpenId(input.verifiedIdentity.openId),
-        sessionId: session.id,
-      },
-    })
-    .catch(() => undefined)
-  return {
-    ok: true,
-    conversationKey: session.platformConversationKey ?? "",
-    sessionId: session.id,
+  if (!idemCacheKey) return execute()
+  const promise = execute().then((outcome) => {
+    if (outcome.ok) {
+      prunePlusCompleted(deps.now())
+      plusCompleted.set(idemCacheKey, { outcome, at: deps.now() })
+    }
+    return outcome
+  })
+  plusInFlight.set(idemCacheKey, promise)
+  try {
+    return await promise
+  } finally {
+    if (plusInFlight.get(idemCacheKey) === promise) plusInFlight.delete(idemCacheKey)
   }
 }

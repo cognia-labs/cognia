@@ -111,4 +111,31 @@ describe("loadLarkJsSdkScript", () => {
     await expect(getLarkTriggerDetail("trig-hang", 20)).rejects.toThrow("timeout")
     delete (globalThis as { tt?: unknown }).tt
   })
+
+  it("aborts and times out configureLarkJsSdk when /jssdk/config fetch hangs (IM10)", async () => {
+    ;(globalThis as SdkGlobals).h5sdk = { config: jest.fn(), ready: jest.fn(), error: jest.fn() }
+    window.sessionStorage.setItem(
+      LARK_WEB_SESSION_STORAGE_KEY,
+      fakeJwt({ adapter_id: "lk-1", exp: Math.floor(Date.now() / 1000) + 3600 })
+    )
+    let aborted = false
+    const hangingFetch = jest.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>(() => {
+          init?.signal?.addEventListener("abort", () => {
+            aborted = true
+          })
+        })
+    ) as unknown as typeof fetch
+    await expect(
+      configureLarkJsSdk({
+        adapterId: "lk-1",
+        url: "https://host/lark/shortcut",
+        fetchFn: hangingFetch,
+        timeoutMs: 25,
+      })
+    ).rejects.toThrow("timeout")
+    expect(aborted).toBe(true)
+    delete (globalThis as SdkGlobals).h5sdk
+  })
 })

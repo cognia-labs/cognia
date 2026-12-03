@@ -401,6 +401,57 @@ describe("Lark surface Host RPC operations (F09/F13)", () => {
     expect(after?.settings?.larkManagedSlashCommands).toEqual([])
     expect(after?.settings?.larkSlashRevokePending).toBe(false)
   })
+
+  it("lists, revokes, and prunes Lark web sessions on the Host (IM12)", async () => {
+    const lark = await createAdapterInstance(
+      portableAdapterInstance(localRow({ type: "lark" })) as unknown as AdapterInstanceInput
+    )
+    const { touchWebSession } = await import("@/lib/db/lark-entry")
+    await touchWebSession({
+      jtiHash: "ws_live",
+      adapterId: lark.id,
+      openIdHash: "ou_h1",
+      tenantKey: "tk",
+      appId: "cli",
+      issuedAt: Date.now() - 1000,
+      expiresAt: Date.now() + 60_000,
+    })
+    await touchWebSession({
+      jtiHash: "ws_ancient",
+      adapterId: lark.id,
+      openIdHash: "ou_h2",
+      tenantKey: "tk",
+      appId: "cli",
+      issuedAt: Date.now() - 50 * 86_400_000,
+      expiresAt: Date.now() - 40 * 86_400_000,
+    })
+
+    const listed = (await mutateAdapterInstanceOnHost({
+      operation: "lark_web_sessions_list",
+      operationId: OPERATION,
+      id: lark.id,
+    })) as { sessions: Array<{ id: string; revokedAt?: number }> }
+    expect(listed.sessions.map((s) => s.id)).toEqual(
+      expect.arrayContaining(["ws_live", "ws_ancient"])
+    )
+
+    const revoked = (await mutateAdapterInstanceOnHost({
+      operation: "lark_web_sessions_revoke",
+      operationId: OTHER_OPERATION,
+      id: lark.id,
+      sessionId: "ws_live",
+    })) as { revoked: boolean; sessions: Array<{ id: string; revokedAt?: number }> }
+    expect(revoked.revoked).toBe(true)
+    expect(revoked.sessions.find((s) => s.id === "ws_live")?.revokedAt).toBeDefined()
+
+    const pruned = (await mutateAdapterInstanceOnHost({
+      operation: "lark_web_sessions_prune",
+      operationId: OPERATION,
+      id: lark.id,
+    })) as { pruned: number; sessions: Array<{ id: string }> }
+    expect(pruned.pruned).toBe(1)
+    expect(pruned.sessions.map((s) => s.id)).toEqual(["ws_live"])
+  })
 })
 
 describe("projectAdapterInstanceForDevice", () => {

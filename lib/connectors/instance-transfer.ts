@@ -279,6 +279,28 @@ export const adapterInstanceMutationSchema = z.discriminatedUnion("operation", [
       id,
     })
     .strict(),
+  z
+    .object({
+      operation: z.literal("lark_web_sessions_list"),
+      operationId: z.string().uuid(),
+      id,
+    })
+    .strict(),
+  z
+    .object({
+      operation: z.literal("lark_web_sessions_prune"),
+      operationId: z.string().uuid(),
+      id,
+    })
+    .strict(),
+  z
+    .object({
+      operation: z.literal("lark_web_sessions_revoke"),
+      operationId: z.string().uuid(),
+      id,
+      sessionId: z.string().min(1).max(256),
+    })
+    .strict(),
 ])
 export type AdapterInstanceMutation = z.infer<typeof adapterInstanceMutationSchema>
 
@@ -394,6 +416,40 @@ export async function mutateAdapterInstanceOnHost(raw: unknown) {
     })
     const surfaces = await listChatSurfaces(existing.id)
     return { id: existing.id, counts, surfaces }
+  }
+
+  if (
+    input.operation === "lark_web_sessions_list" ||
+    input.operation === "lark_web_sessions_prune" ||
+    input.operation === "lark_web_sessions_revoke"
+  ) {
+    const existing = await getAdapterInstance(input.id)
+    if (!existing) throw new Error(`adapter_instance_missing: no connector with id ${input.id}`)
+    if (existing.type !== "lark") {
+      throw new Error(`adapter_type_mismatch: connector ${input.id} is not a lark adapter`)
+    }
+    assertRunsHere("connector-instance", existing.owner)
+    const { getWebSession, listWebSessions, pruneExpiredWebSessions, revokeWebSession } =
+      await import("@/lib/db/lark-entry")
+    if (input.operation === "lark_web_sessions_list") {
+      const sessions = await listWebSessions(existing.id)
+      return { id: existing.id, sessions }
+    }
+    if (input.operation === "lark_web_sessions_prune") {
+      const pruned = await pruneExpiredWebSessions()
+      const sessions = await listWebSessions(existing.id)
+      return { id: existing.id, pruned, sessions }
+    }
+    const target = await getWebSession(input.sessionId)
+    if (target && target.adapterId === existing.id) {
+      await revokeWebSession(target.id)
+    }
+    const sessions = await listWebSessions(existing.id)
+    return {
+      id: existing.id,
+      revoked: Boolean(target && target.adapterId === existing.id),
+      sessions,
+    }
   }
 
   const existing = await getAdapterInstance(input.id)

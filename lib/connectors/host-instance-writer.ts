@@ -19,7 +19,11 @@
 
 import type { AdapterInstanceRemoteWriter } from "@/lib/db/adapter-instance-remote-writer"
 import type { AdapterInstancePatch } from "@/lib/db/adapter-instances"
-import type { AdapterInstanceRow, LarkChatSurfaceRow } from "@/lib/db/connector-types"
+import type {
+  AdapterInstanceRow,
+  LarkChatSurfaceRow,
+  LarkWebSessionRow,
+} from "@/lib/db/connector-types"
 import { getDb } from "@/lib/db/schema"
 import {
   credentialConsentCode,
@@ -196,5 +200,76 @@ export async function resyncHostLarkChatSurfaces(
   return {
     counts: result?.counts ?? { synced: 0, errors: 0, skipped: 0 },
     surfaces: Array.isArray(result?.surfaces) ? result.surfaces : [],
+  }
+}
+
+/**
+ * Read Lark H5 web-session rows directly from the paired Host's Dexie via
+ * `adapter_instance_mutate` (IM12).
+ */
+export async function listHostLarkWebSessions(
+  adapterId: string,
+  overrides: Partial<HostAdapterInstanceWriterDeps> = {}
+): Promise<LarkWebSessionRow[]> {
+  const deps = { ...defaultDeps, ...overrides }
+  const state = await deps.ensureLease()
+  const token = deps.leaseToken()
+  if (state !== "held" || !token) throw new HostConnectorWriteRefusedError(deps.consentCode())
+  const result = await deps.call<{ sessions?: LarkWebSessionRow[] }>(ADAPTER_INSTANCE_MUTATE, {
+    operation: "lark_web_sessions_list",
+    id: adapterId,
+    operationId: deps.newOperationId(),
+    adminLease: token,
+  })
+  return Array.isArray(result?.sessions) ? result.sessions : []
+}
+
+/** Prune expired Lark web-session ledger rows on the paired Host (IM12). */
+export async function pruneHostLarkWebSessions(
+  adapterId: string,
+  overrides: Partial<HostAdapterInstanceWriterDeps> = {}
+): Promise<{ pruned: number; sessions: LarkWebSessionRow[] }> {
+  const deps = { ...defaultDeps, ...overrides }
+  const state = await deps.ensureLease()
+  const token = deps.leaseToken()
+  if (state !== "held" || !token) throw new HostConnectorWriteRefusedError(deps.consentCode())
+  const result = await deps.call<{ pruned?: number; sessions?: LarkWebSessionRow[] }>(
+    ADAPTER_INSTANCE_MUTATE,
+    {
+      operation: "lark_web_sessions_prune",
+      id: adapterId,
+      operationId: deps.newOperationId(),
+      adminLease: token,
+    }
+  )
+  return {
+    pruned: typeof result?.pruned === "number" ? result.pruned : 0,
+    sessions: Array.isArray(result?.sessions) ? result.sessions : [],
+  }
+}
+
+/** Revoke one Lark web-session row on the paired Host so future intents fail closed (IM12). */
+export async function revokeHostLarkWebSession(
+  adapterId: string,
+  sessionId: string,
+  overrides: Partial<HostAdapterInstanceWriterDeps> = {}
+): Promise<{ revoked: boolean; sessions: LarkWebSessionRow[] }> {
+  const deps = { ...defaultDeps, ...overrides }
+  const state = await deps.ensureLease()
+  const token = deps.leaseToken()
+  if (state !== "held" || !token) throw new HostConnectorWriteRefusedError(deps.consentCode())
+  const result = await deps.call<{ revoked?: boolean; sessions?: LarkWebSessionRow[] }>(
+    ADAPTER_INSTANCE_MUTATE,
+    {
+      operation: "lark_web_sessions_revoke",
+      id: adapterId,
+      sessionId,
+      operationId: deps.newOperationId(),
+      adminLease: token,
+    }
+  )
+  return {
+    revoked: result?.revoked === true,
+    sessions: Array.isArray(result?.sessions) ? result.sessions : [],
   }
 }

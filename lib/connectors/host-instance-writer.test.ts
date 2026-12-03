@@ -5,7 +5,10 @@ import {
   HostConnectorWriteRefusedError,
   createHostAdapterInstanceWriter,
   listHostLarkChatSurfaces,
+  listHostLarkWebSessions,
+  pruneHostLarkWebSessions,
   resyncHostLarkChatSurfaces,
+  revokeHostLarkWebSession,
   type HostAdapterInstanceWriterDeps,
 } from "./host-instance-writer"
 
@@ -195,5 +198,43 @@ describe("createHostAdapterInstanceWriter", () => {
     })
     expect(resynced.counts).toEqual({ synced: 2, errors: 0, skipped: 0 })
     expect(resynced.surfaces).toHaveLength(1)
+  })
+
+  it("lists, prunes, and revokes Lark web sessions on the Host via adapter_instance_mutate (IM12)", async () => {
+    const row = {
+      id: "ws_1",
+      adapterId: "lark-1",
+      openIdHash: "h1",
+      tenantKey: "t",
+      appId: "a",
+      issuedAt: 1,
+      expiresAt: 2,
+      lastSeenAt: 1,
+    }
+    const call = jest.fn(async (_cmd: string, args: Record<string, unknown>) => {
+      if (args.operation === "lark_web_sessions_list") return { id: args.id, sessions: [row] }
+      if (args.operation === "lark_web_sessions_prune")
+        return { id: args.id, pruned: 2, sessions: [row] }
+      return { id: args.id, revoked: true, sessions: [{ ...row, revokedAt: 9 }] }
+    })
+    const deps: Partial<HostAdapterInstanceWriterDeps> = {
+      applies: () => true,
+      call: call as unknown as HostAdapterInstanceWriterDeps["call"],
+      ensureLease: async () => "held",
+      leaseToken: () => "lease-1",
+      consentCode: () => null,
+      newOperationId: () => "op-ws",
+    }
+
+    expect(await listHostLarkWebSessions("lark-1", deps)).toHaveLength(1)
+    expect(await pruneHostLarkWebSessions("lark-1", deps)).toMatchObject({ pruned: 2 })
+    expect(await revokeHostLarkWebSession("lark-1", "ws_1", deps)).toMatchObject({ revoked: true })
+    expect(call).toHaveBeenLastCalledWith(ADAPTER_INSTANCE_MUTATE, {
+      operation: "lark_web_sessions_revoke",
+      id: "lark-1",
+      sessionId: "ws_1",
+      operationId: "op-ws",
+      adminLease: "lease-1",
+    })
   })
 })

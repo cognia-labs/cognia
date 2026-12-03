@@ -187,4 +187,18 @@ describe("LarkWebSessions", () => {
       spy.mockRestore()
     }
   })
+
+  it("allows revoking a single live web session locally (IM12)", async () => {
+    await seed("ws_live_revoke")
+    render(<LarkWebSessions adapterId={ADAPTER_ID} />)
+    await waitFor(() =>
+      expect(screen.getByTestId("revoke-lark-web-session-ws_live_revoke")).toBeInTheDocument()
+    )
+    await userEvent.click(screen.getByTestId("revoke-lark-web-session-ws_live_revoke"))
+    await waitFor(() =>
+      expect(screen.getByTestId("lark-web-session-ws_live_revoke").textContent).toContain(
+        "state.revoked"
+      )
+    )
+  })
 })
