@@ -3,7 +3,7 @@
 > 调研日期：2026-08-17  
 > 目标版本：Firecrawl AnyDoc `v0.1.9`（源码快照 `e754e1d`）  
 > 结论：**技术上可进入隔离 PoC，但当前不应直接进入生产。只有多端构建、内存/取消、离线缓存和 `ProcessedDocument` 映射门槛全部通过后，才适合作为本地 Office/旧格式补充；不应替换现有统一文档层、PDF/OCR 链路或结构化解析结果。**
-> 实施记录：已完成默认关闭的受限代码接入——shell 必须设置 `NEXT_PUBLIC_ENABLE_ANYDOC_LEGACY_OFFICE=true`，或调用方通过 `ProcessingOptions.anyDoc.enabled` 显式启用；启用后仅对内容签名匹配的 legacy `.doc/.ppt` 使用 Markdown-only 路由。实现固定 WASM `0.1.9`，采用单任务 dedicated Worker、单文件 10 MiB/总保留 20 MiB admission、caller-owned buffer copy、硬取消/timeout 和 OOXML mismatch 回退。开启 build flag 的 production static export 已验证会发出并 precache 6,753,527-byte WASM；关闭时不会把该大文件加入 precache。实体移动设备、离线生命周期和 80 份金标 corpus 仍是 rollout 认证项，未通过前不得由 shell 打开 feature gate。
+> 实施记录：已完成默认关闭的受限代码接入——shell 必须设置 `NEXT_PUBLIC_ENABLE_ANYDOC_LEGACY_OFFICE=true`，或调用方通过 `ProcessingOptions.anyDoc.enabled` 显式启用；启用后仅对内容签名匹配的 legacy `.doc/.ppt` 使用 Markdown-only 路由。实现固定 WASM `0.1.9`，采用单任务 dedicated Worker、单文件 10 MiB/总保留 20 MiB admission、caller-owned buffer copy、硬取消/timeout 和 OOXML mismatch 回退。开启 build flag 的 production static export 已验证会发出并 precache 6,753,527-byte WASM；关闭时不会把该大文件加入 precache。2026-12-03 起 PWA 不再 precache 任何 webpack 产物（ADR-0027 预缓存范围修订），该 WASM 改为首次使用时进入 `next-build-output` 运行时缓存，离线使用需先在联网时用过一次。实体移动设备、离线生命周期和 80 份金标 corpus 仍是 rollout 认证项，未通过前不得由 shell 打开 feature gate。
 
 ## 1. 项目识别
 
