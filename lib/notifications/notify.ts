@@ -30,6 +30,14 @@ export interface NotifyDbPort {
   patchNotification(id: string, patch: Partial<NotificationRecord>): Promise<void>
   /** Resolves the ids it deleted. */
   pruneNotifications(opts: { now: number; maxAgeMs: number; maxItems: number }): Promise<string[]>
+  /**
+   * Throws once the database partition this port writes to is no longer the
+   * active one (an account or runtime-target switch, or a lock). Checked
+   * before every channel and before the reactive store hears of the record,
+   * so a notification persisted under one account is never shown, pushed or
+   * badged under the next. Absent on ports bound to no partition.
+   */
+  assertCurrent?(): void
 }
 
 export interface NotifyDeps {
@@ -358,6 +366,9 @@ export async function notify(
   const delivered: NotificationChannel[] = ["center"]
   for (const channel of decision.channels) {
     if (channel === "center") continue
+    // A channel may await (permission bridges, IM delivery); the partition
+    // can change in between. The record belongs to the one it was stored in.
+    deps.db.assertCurrent?.()
     if (channel === "toast" && deps.toast) {
       if (await runSafely("toast", () => deps.toast!(record))) delivered.push("toast")
     } else if (channel === "os" && deps.osNotify) {
@@ -401,6 +412,7 @@ export async function notify(
   }
 
   // 5. Reactive store.
+  deps.db.assertCurrent?.()
   deps.onRecord?.(record, decision)
 
   // 6. Best-effort retention (never blocks the caller).

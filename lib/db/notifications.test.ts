@@ -16,8 +16,20 @@ import {
   deleteNotification,
   clearNotifications,
   pruneNotifications,
+  captureNotificationStore,
 } from "./notifications"
-import { getDb } from "./schema"
+import {
+  activateAccountDatabase,
+  activeDatabaseName,
+  clearAccountDatabaseSelection,
+  DatabaseScopeChangedError,
+  getDb,
+} from "./schema"
+import {
+  AccountContentCipher,
+  activateAccountContentCipher,
+  lockAccountContentCipher,
+} from "@/lib/accounts/content-cipher"
 import type { NotificationRecord } from "@/types/notifications"
 import { createDbTestFixture } from "./test-fixture"
 
@@ -383,5 +395,45 @@ describe("pruneNotifications", () => {
   it("returns nothing when nothing needs pruning", async () => {
     await putNotification(rec({ id: "a", createdAt: 900 }))
     expect(await pruneNotifications({ now: 1000, maxAgeMs: 0, maxItems: 0 })).toEqual([])
+  })
+})
+
+describe("captureNotificationStore (F14)", () => {
+  it("is one store per partition activation", () => {
+    expect(captureNotificationStore()).toBe(captureNotificationStore())
+  })
+
+  it("refuses every read and write once another partition is active", async () => {
+    const store = captureNotificationStore()
+    await store.putNotification(rec({ id: "before-switch" }))
+    expect(await getNotification("before-switch")).toBeDefined()
+
+    activateAccountDatabase("acct-notification-store", "target-b")
+    activateAccountContentCipher(
+      await AccountContentCipher.createForTesting("acct-notification-store", activeDatabaseName())
+    )
+    const accountDb = getDb()
+    try {
+      expect(() => store.assertCurrent()).toThrow(DatabaseScopeChangedError)
+      await expect(store.putNotification(rec({ id: "after-switch" }))).rejects.toBeInstanceOf(
+        DatabaseScopeChangedError
+      )
+      await expect(store.patchNotification("before-switch", { title: "x" })).rejects.toBeInstanceOf(
+        DatabaseScopeChangedError
+      )
+      await expect(store.findByDedupeKey("k", 0)).rejects.toBeInstanceOf(DatabaseScopeChangedError)
+      await expect(store.findByOperationKey("op")).rejects.toBeInstanceOf(DatabaseScopeChangedError)
+      await expect(store.listByGroupKey("g")).rejects.toBeInstanceOf(DatabaseScopeChangedError)
+      await expect(
+        store.pruneNotifications({ now: 1, maxAgeMs: 0, maxItems: 0 })
+      ).rejects.toBeInstanceOf(DatabaseScopeChangedError)
+      expect(await accountDb.notifications.count()).toBe(0)
+      // The new partition gets its own store.
+      expect(captureNotificationStore()).not.toBe(store)
+    } finally {
+      lockAccountContentCipher()
+      await accountDb.delete()
+      clearAccountDatabaseSelection()
+    }
   })
 })

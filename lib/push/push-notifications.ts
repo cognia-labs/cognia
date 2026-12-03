@@ -50,6 +50,13 @@ export interface PushDelivery {
   data: Record<string, unknown>
   /** Whether the app was foreground when delivered. */
   foreground: boolean
+  /**
+   * The native notification's own id (FCM `google.message_id`, APNs request
+   * identifier, HMS `msgId`) when the plugin reports one. Absent otherwise.
+   */
+  id?: string
+  /** The action a tap carried (`tap` for the notification body). Taps only. */
+  actionId?: string
 }
 
 interface PushNotificationsPluginShape {
@@ -67,6 +74,7 @@ interface PushNotificationsPluginShape {
   addListener(
     event: "pushNotificationReceived",
     handler: (notification: {
+      id?: string
       title?: string
       body?: string
       data?: Record<string, unknown>
@@ -75,7 +83,12 @@ interface PushNotificationsPluginShape {
   addListener(
     event: "pushNotificationActionPerformed",
     handler: (action: {
-      notification: { title?: string; body?: string; data?: Record<string, unknown> }
+      notification: {
+        id?: string
+        title?: string
+        body?: string
+        data?: Record<string, unknown>
+      }
       actionId: string
     }) => void
   ): Promise<{ remove: () => Promise<void> }>
@@ -379,6 +392,11 @@ export async function subscribeToPushTokenChanges(
   }
 }
 
+/** HMS reports a missing id as `""`; only a real one identifies a delivery. */
+function nativeId(id: unknown): { id?: string } {
+  return typeof id === "string" && id.trim() ? { id } : {}
+}
+
 /**
  * Subscribe to inbound `pushNotificationReceived` and
  * `pushNotificationActionPerformed` events. Returns a teardown.
@@ -407,6 +425,7 @@ export async function subscribeToPushNotifications(
             body: notification.body,
             data: notification.data ?? {},
             foreground: true,
+            ...nativeId(notification.id),
           })
         }
       )
@@ -418,6 +437,10 @@ export async function subscribeToPushNotifications(
           body: action.notification.body,
           data: action.notification.data ?? {},
           foreground: false,
+          ...nativeId(action.notification.id),
+          ...(typeof action.actionId === "string" && action.actionId
+            ? { actionId: action.actionId }
+            : {}),
         })
       })
       removers.push(() => actionHandle.remove())

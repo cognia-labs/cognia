@@ -2,6 +2,18 @@ import type { PushDelivery } from "@/lib/push/push-notifications"
 
 jest.mock("./runtime", () => ({ notify: jest.fn().mockResolvedValue("id") }))
 jest.mock("@/lib/push/push-notifications", () => ({ subscribeToPushNotifications: jest.fn() }))
+jest.mock("@/lib/i18n/runtime-translator", () => ({
+  getRuntimeTranslator: jest.fn(async (namespace: string) => {
+    const messages: Record<string, string> = {
+      "notificationCenter.sources.scheduler": "Scheduler",
+      "notificationCenter.sources.connector": "Messages",
+    }
+    return (key: string, values?: Record<string, unknown>) =>
+      key === "push.untitledTitle"
+        ? `New activity · ${String(values?.source)}`
+        : (messages[`${namespace}.${key}`] ?? `${namespace}.${key}`)
+  }),
+}))
 
 import { notify } from "./runtime"
 import { subscribeToPushNotifications } from "@/lib/push/push-notifications"
@@ -91,6 +103,23 @@ describe("pushToInput", () => {
     expect(pushToInput(delivery({ title: undefined, body: undefined }))).toBeNull()
   })
 
+  it("names an untitled tap only when given a fallback and the data describes it (F21)", () => {
+    const tap = delivery({
+      title: undefined,
+      body: undefined,
+      data: { notificationId: "n-1", source: "scheduler" },
+    })
+    expect(pushToInput(tap)).toBeNull()
+    expect(pushToInput(tap, { fallbackTitle: "New activity" })?.title).toBe("New activity")
+    // A foreground delivery without text, or a tap with no usable data, stays unrecorded.
+    expect(pushToInput({ ...tap, foreground: true }, { fallbackTitle: "x" })).toBeNull()
+    expect(
+      pushToInput(delivery({ title: undefined, body: undefined, data: {} }), {
+        fallbackTitle: "x",
+      })
+    ).toBeNull()
+  })
+
   it("falls back to body as the title when title is absent", () => {
     const input = pushToInput(delivery({ title: undefined, body: "just body" }))
     expect(input?.title).toBe("just body")
@@ -123,6 +152,75 @@ describe("installPushNotificationBridge", () => {
     const handler = mockSubscribe.mock.calls[0][0] as (d: PushDelivery) => void
     handler(delivery({ title: undefined, body: undefined }))
     expect(mockNotify).not.toHaveBeenCalled()
+  })
+
+  it("records an Android FCM tap that carries only its id and data (F21)", async () => {
+    const observer = jest.fn()
+    await installPushNotificationBridge(observer)
+    const handler = mockSubscribe.mock.calls[0][0] as (d: PushDelivery) => void
+    const tap: PushDelivery = {
+      data: {
+        notificationId: "notification-7",
+        source: "scheduler",
+        level: "warning",
+        href: "/inbox",
+      },
+      foreground: false,
+      id: "0:fcm-7",
+      actionId: "tap",
+    }
+
+    handler(tap)
+
+    expect(observer).toHaveBeenCalledTimes(1)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(mockNotify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "New activity · Scheduler",
+        source: "scheduler",
+        level: "warning",
+        href: "/inbox",
+        channels: ["center"],
+        operationKey: "push:notification-7",
+      }),
+      expect.objectContaining({ personalContext: expect.any(Object) })
+    )
+  })
+
+  it("handles the same tap delivered twice once (F21)", async () => {
+    const observer = jest.fn()
+    await installPushNotificationBridge(observer)
+    const handler = mockSubscribe.mock.calls[0][0] as (d: PushDelivery) => void
+    const tap = delivery({ id: "0:fcm-dup", actionId: "tap", data: { sessionId: "s-1" } })
+
+    handler(tap)
+    handler({ ...tap })
+
+    expect(observer).toHaveBeenCalledTimes(1)
+    expect(mockNotify).toHaveBeenCalledTimes(1)
+
+    // Receiving it in the foreground and tapping it are separate deliveries.
+    handler({ ...tap, foreground: true })
+    expect(observer).toHaveBeenCalledTimes(2)
+  })
+
+  it("never suppresses deliveries that carry no identity", async () => {
+    const observer = jest.fn()
+    await installPushNotificationBridge(observer)
+    const handler = mockSubscribe.mock.calls[0][0] as (d: PushDelivery) => void
+    handler(delivery({ title: "Ping" }))
+    handler(delivery({ title: "Ping" }))
+    expect(observer).toHaveBeenCalledTimes(2)
+  })
+
+  it("keeps navigating when recording the delivery fails", async () => {
+    mockNotify.mockRejectedValueOnce(new Error("database scope changed"))
+    const observer = jest.fn()
+    await installPushNotificationBridge(observer)
+    const handler = mockSubscribe.mock.calls[0][0] as (d: PushDelivery) => void
+    handler(delivery({ title: "Ping" }))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(observer).toHaveBeenCalledTimes(1)
   })
 
   it("is idempotent — subscribes once", async () => {

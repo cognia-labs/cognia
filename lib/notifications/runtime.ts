@@ -13,20 +13,8 @@ import { createElement } from "react"
 import { toast } from "sonner"
 import { isLiveVoiceFocusActive } from "@/lib/runtime/audio-focus"
 import type { NotificationInput, NotificationRecord } from "@/types/notifications"
-import {
-  findByDedupeKey,
-  findByOperationKey,
-  listByGroupKey,
-  putNotification,
-  patchNotification,
-  pruneNotifications,
-} from "@/lib/db/notifications"
-import {
-  notify as notifyCore,
-  type NotifyDeps,
-  type NotifyDbPort,
-  type NotifyHostOptions,
-} from "./notify"
+import { captureNotificationStore, type ScopedNotificationStore } from "@/lib/db/notifications"
+import { notify as notifyCore, type NotifyDeps, type NotifyHostOptions } from "./notify"
 import { createImDeliver } from "./im-deliver"
 import { resolveScheduledNoticeI18n } from "@/lib/connectors/scheduled-notice-i18n"
 import { resolvePreferences } from "./preferences"
@@ -43,27 +31,31 @@ import {
   schedule,
   subscribeNotificationPermissionGranted,
 } from "@/lib/capacitor/local-notifications"
+import { subscribeResume } from "@/lib/capacitor/app"
 import { detectPlatform } from "@/lib/platform/detect"
 import { transport } from "@/lib/tauri/transport-instance"
 
-const dbPort: NotifyDbPort = {
-  findByDedupeKey,
-  findByOperationKey,
-  listByGroupKey,
-  putNotification,
-  patchNotification,
-  pruneNotifications,
-}
-
 // OS permission is cached — `ensureNotificationPermission` is idempotent but we
 // avoid a round-trip per notification. The permission hook calls
-// `refreshOsPermission()` after a (re)request.
+// `refreshOsPermission()` after a (re)request, and returning to the foreground
+// drops the cache too: the permission is most often changed in the system's
+// own settings while the app is in the background, and a cache that survived
+// that round trip kept scheduling after a revoke and kept refusing after a
+// grant until the next launch.
 let permCache: Promise<boolean> | null = null
 let permissionCacheInvalidationInstalled = false
 function installPermissionCacheInvalidation(): void {
-  if (permissionCacheInvalidationInstalled || detectPlatform() !== "mobile") return
-  subscribeNotificationPermissionGranted(refreshOsPermission)
+  if (permissionCacheInvalidationInstalled) return
+  const platform = detectPlatform()
+  if (platform !== "mobile" && platform !== "tauri") return
   permissionCacheInvalidationInstalled = true
+  subscribeNotificationPermissionGranted(refreshOsPermission)
+  // Capacitor `resume` on the phone; `visibilitychange` where there is no App
+  // plugin (the desktop shell).
+  void subscribeResume(refreshOsPermission).catch(() => undefined)
+  // A desktop window stays visible while System Settings is in front of it, so
+  // coming back to it is a focus change, not a visibility change.
+  if (typeof window !== "undefined") window.addEventListener("focus", refreshOsPermission)
 }
 
 async function checkHostNotificationPermission(): Promise<boolean> {
@@ -315,7 +307,7 @@ function showToast(rec: NotificationRecord): void {
   })
 }
 
-function buildDeps(): NotifyDeps {
+function buildDeps(store: ScopedNotificationStore): NotifyDeps {
   const platform = detectPlatform()
   // The headless brain has no webview: no toast to draw, no OS notification
   // permission (checkHostNotificationPermission → false), and its "push" is
@@ -329,7 +321,10 @@ function buildDeps(): NotifyDeps {
     // resolveChannels defaults to the *device* zone — wrong on a companion
     // phone in another timezone. Resolve from the (cross-device synced) profile.
     tz: resolveUserTimeZone(useSettingsStore.getState().settings?.profile),
-    db: dbPort,
+    // Pinned to the partition active when this notification began: every
+    // later await (preferences, the personal-sink projection, the workspace
+    // lookup, a channel) can outlive an account or target switch.
+    db: store,
     // Headless: a task that asked for a toast wants a human to notice; the
     // only human is on a companion device, so the toast becomes the remote
     // broadcast (published once per record even if `push` is also resolved).
@@ -343,7 +338,10 @@ function buildDeps(): NotifyDeps {
     // here only costs the workspace label on the row.
     resolveSessionWorkspace: async (sessionId: string) => {
       const { getDb } = await import("@/lib/db/schema")
-      return (await getDb().sessions.get(sessionId))?.projectId
+      store.assertCurrent()
+      const session = await getDb().sessions.get(sessionId)
+      store.assertCurrent()
+      return session?.projectId
     },
     onRecord: (rec) => useNotificationStore.getState().ingest(rec),
     onPruned: (ids) => useNotificationStore.getState().evict(ids),
@@ -360,7 +358,7 @@ export async function notify(input: NotificationInput, host: NotifyHostOptions):
   return notifyCore(
     input,
     {
-      ...buildDeps(),
+      ...buildDeps(captureNotificationStore()),
       projectLocal: async (record) => {
         if (!record.personalContext) return record
         let allowed = false

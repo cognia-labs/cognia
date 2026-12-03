@@ -75,6 +75,9 @@
     "success": "Success",
     "warning": "Warning"
   },
+  "push": {
+    "untitledTitle": "New activity · {source}"
+  },
   "session": {
     "approvalBody": "\"{title}\" is waiting for your approval.",
     "approvalBodyUnnamed": "A conversation is waiting for your approval.",

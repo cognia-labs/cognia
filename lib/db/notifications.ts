@@ -10,7 +10,7 @@ import type {
   NotificationSource,
   NotificationReadState,
 } from "@/types/notifications"
-import { getDb } from "./schema"
+import { captureDatabaseScope, getDb, type DatabaseScopeSnapshot } from "./schema"
 
 export interface NotificationListFilter {
   source?: NotificationSource
@@ -186,4 +186,71 @@ export async function pruneNotifications(opts: {
     }
   })
   return removed
+}
+
+/**
+ * The notification store of one database partition, for a write that must not
+ * outlive it.
+ *
+ * `notify()` awaits between deciding what to write and writing it (preference
+ * loads, the personal-sink check that projects the local copy, workspace
+ * lookup). The module functions above resolve `getDb()` when they run, so a
+ * notification that started under account A and resumed after a switch to B
+ * was written into B's database. Every method here checks, right before it
+ * touches Dexie and again after it returns, that the partition active when the
+ * store was captured is still the active one; once it is not, each call
+ * rejects with `DatabaseScopeChangedError` and nothing more is read or written.
+ */
+export interface ScopedNotificationStore {
+  readonly scope: DatabaseScopeSnapshot
+  /** Throws `DatabaseScopeChangedError` once the captured partition is gone. */
+  assertCurrent(): void
+  findByDedupeKey(dedupeKey: string, sinceMs: number): Promise<NotificationRecord | undefined>
+  findByOperationKey(operationKey: string): Promise<NotificationRecord | undefined>
+  listByGroupKey(groupKey: string): Promise<NotificationRecord[]>
+  putNotification(rec: NotificationRecord): Promise<void>
+  patchNotification(id: string, patch: Partial<NotificationRecord>): Promise<void>
+  pruneNotifications(opts: { now: number; maxAgeMs: number; maxItems: number }): Promise<string[]>
+}
+
+let currentStore: ScopedNotificationStore | null = null
+
+/**
+ * The store pinned to the partition active now.
+ *
+ * One instance per partition activation, not per call: `notify()` serializes
+ * same-key work and remembers handled operation keys per store, and a fresh
+ * object per call would give every call its own lock. A new activation (another
+ * account or target, or the same one locked and unlocked) gets a new store, so
+ * nothing remembered under one partition answers for the next.
+ */
+export function captureNotificationStore(): ScopedNotificationStore {
+  const scope = captureDatabaseScope()
+  if (
+    currentStore &&
+    currentStore.scope.databaseName === scope.databaseName &&
+    currentStore.scope.databaseEpoch === scope.databaseEpoch
+  ) {
+    return currentStore
+  }
+  const run = async <T>(op: () => Promise<T>): Promise<T> => {
+    scope.assertActive()
+    const result = await op()
+    // A read that returns after a switch must not answer for the new
+    // partition, and a write that landed in the old one is done with.
+    scope.assertActive()
+    return result
+  }
+  const store: ScopedNotificationStore = {
+    scope,
+    assertCurrent: () => scope.assertActive(),
+    findByDedupeKey: (dedupeKey, sinceMs) => run(() => findByDedupeKey(dedupeKey, sinceMs)),
+    findByOperationKey: (operationKey) => run(() => findByOperationKey(operationKey)),
+    listByGroupKey: (groupKey) => run(() => listByGroupKey(groupKey)),
+    putNotification: (rec) => run(() => putNotification(rec)),
+    patchNotification: (id, patch) => run(() => patchNotification(id, patch)),
+    pruneNotifications: (opts) => run(() => pruneNotifications(opts)),
+  }
+  currentStore = store
+  return store
 }

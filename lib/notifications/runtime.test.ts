@@ -1,3 +1,4 @@
+/** @jest-environment jsdom */
 import * as personalSinkHost from "@/lib/execution/personal-sink"
 import type { NotificationRecord, NotificationPreferences } from "@/types/notifications"
 import { DEFAULT_NOTIFICATION_PREFERENCES } from "@/types/notifications"
@@ -40,32 +41,49 @@ jest.mock("@/lib/capacitor/local-notifications", () => ({
     return jest.fn()
   }),
 }))
+let mockResumeHandler: (() => void) | null = null
+jest.mock("@/lib/capacitor/app", () => ({
+  subscribeResume: jest.fn(async (handler: () => void) => {
+    mockResumeHandler = handler
+    return () => {}
+  }),
+}))
 jest.mock("@/stores/settings", () => ({
   useSettingsStore: {
     getState: () => ({ settings: { notificationPreferences: mockStoredPrefs } }),
   },
 }))
-jest.mock("@/lib/db/notifications", () => ({
-  findByDedupeKey: jest.fn(async (key: string, since: number) =>
-    [...mockRows.values()].find(
-      (r) => r.dedupeKey === key && r.updatedAt >= since && r.readState !== "done"
-    )
-  ),
-  findByOperationKey: jest.fn(async (opKey: string) =>
-    [...mockRows.values()].find((r) => r.correlationId === opKey)
-  ),
-  listByGroupKey: jest.fn(async (groupKey: string) =>
-    [...mockRows.values()].filter((r) => r.groupKey === groupKey)
-  ),
-  putNotification: jest.fn(async (r: NotificationRecord) => {
-    mockRows.set(r.id, r)
-  }),
-  patchNotification: jest.fn(async (id: string, patch: Partial<NotificationRecord>) => {
-    const cur = mockRows.get(id)
-    if (cur) mockRows.set(id, { ...cur, ...patch })
-  }),
-  pruneNotifications: jest.fn(async (): Promise<string[]> => []),
-}))
+jest.mock("@/lib/db/notifications", () => {
+  const store = {
+    scope: {
+      databaseName: "cognia-test",
+      databaseEpoch: 0,
+      isActive: () => true,
+      assertActive: () => {},
+    },
+    assertCurrent: jest.fn(() => {}),
+    findByDedupeKey: jest.fn(async (key: string, since: number) =>
+      [...mockRows.values()].find(
+        (r) => r.dedupeKey === key && r.updatedAt >= since && r.readState !== "done"
+      )
+    ),
+    findByOperationKey: jest.fn(async (opKey: string) =>
+      [...mockRows.values()].find((r) => r.correlationId === opKey)
+    ),
+    listByGroupKey: jest.fn(async (groupKey: string) =>
+      [...mockRows.values()].filter((r) => r.groupKey === groupKey)
+    ),
+    putNotification: jest.fn(async (r: NotificationRecord) => {
+      mockRows.set(r.id, r)
+    }),
+    patchNotification: jest.fn(async (id: string, patch: Partial<NotificationRecord>) => {
+      const cur = mockRows.get(id)
+      if (cur) mockRows.set(id, { ...cur, ...patch })
+    }),
+    pruneNotifications: jest.fn(async (): Promise<string[]> => []),
+  }
+  return { ...store, captureNotificationStore: () => store }
+})
 
 import { toast } from "sonner"
 import * as tauriMod from "@/lib/tauri/notification"
@@ -224,6 +242,100 @@ it("invalidates a cached mobile denial when another permission surface grants ac
 
   expect(local.checkPermission).toHaveBeenCalledTimes(2)
   expect(local.schedule).toHaveBeenCalledTimes(1)
+})
+
+it("stops scheduling after the permission is revoked in system settings (F17)", async () => {
+  mockPlatform.mockReturnValue("mobile")
+  refreshOsPermission()
+  const host = {
+    personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice"),
+  }
+  await notify({ source: "system", level: "warning", title: "While allowed" }, host)
+  expect(local.schedule).toHaveBeenCalledTimes(1)
+  expect(mockResumeHandler).not.toBeNull()
+
+  // Revoked out of band, then the user comes back to the app.
+  local.checkPermission.mockResolvedValue({ kind: "ok", value: "denied" })
+  mockResumeHandler?.()
+  await notify({ source: "system", level: "warning", title: "After revoke" }, host)
+
+  expect(local.checkPermission).toHaveBeenCalledTimes(2)
+  expect(local.schedule).toHaveBeenCalledTimes(1)
+})
+
+it("resumes scheduling after the permission is granted in system settings (F17)", async () => {
+  mockPlatform.mockReturnValue("mobile")
+  local.checkPermission.mockResolvedValue({ kind: "ok", value: "denied" })
+  refreshOsPermission()
+  const host = {
+    personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice"),
+  }
+  await notify({ source: "system", level: "warning", title: "While denied" }, host)
+  expect(local.schedule).not.toHaveBeenCalled()
+
+  local.checkPermission.mockResolvedValue({ kind: "ok", value: "granted" })
+  mockResumeHandler?.()
+  await notify({ source: "system", level: "warning", title: "After grant" }, host)
+
+  expect(local.schedule).toHaveBeenCalledTimes(1)
+})
+
+it("re-reads a desktop permission when the window regains focus (F17)", async () => {
+  tauri.checkNotificationPermission.mockResolvedValue("denied")
+  refreshOsPermission()
+  const host = {
+    personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice"),
+  }
+  await notify({ source: "system", level: "warning", title: "While denied" }, host)
+  expect(tauri.notify).not.toHaveBeenCalled()
+
+  tauri.checkNotificationPermission.mockResolvedValue("granted")
+  window.dispatchEvent(new Event("focus"))
+  await notify({ source: "system", level: "warning", title: "After grant" }, host)
+
+  expect(tauri.notify).toHaveBeenCalledTimes(1)
+})
+
+it("refuses to persist, fan out or badge a notification whose partition changed (F14)", async () => {
+  const { captureNotificationStore } = jest.requireMock("@/lib/db/notifications") as {
+    captureNotificationStore: () => { assertCurrent: jest.Mock; putNotification: jest.Mock }
+  }
+  const store = captureNotificationStore()
+  const switched = new Error("database scope changed")
+  store.putNotification.mockRejectedValueOnce(switched)
+
+  await expect(
+    notify(
+      { source: "system", level: "warning", title: "Started under A" },
+      { personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice") }
+    )
+  ).rejects.toBe(switched)
+
+  expect(rows.size).toBe(0)
+  expect(toastFns.warning).not.toHaveBeenCalled()
+  expect(tauri.notify).not.toHaveBeenCalled()
+  expect(useNotificationStore.getState().items).toEqual([])
+})
+
+it("drops the channels and the badge when the partition changes after persisting (F14)", async () => {
+  const { captureNotificationStore } = jest.requireMock("@/lib/db/notifications") as {
+    captureNotificationStore: () => { assertCurrent: jest.Mock }
+  }
+  const store = captureNotificationStore()
+  const switched = new Error("database scope changed")
+  store.assertCurrent.mockImplementationOnce(() => {
+    throw switched
+  })
+
+  await expect(
+    notify(
+      { source: "system", level: "warning", title: "Persisted under A" },
+      { personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice") }
+    )
+  ).rejects.toBe(switched)
+
+  expect(toastFns.warning).not.toHaveBeenCalled()
+  expect(useNotificationStore.getState().items).toEqual([])
 })
 
 it("does not attempt an OS notification on the web", async () => {

@@ -378,6 +378,7 @@ describe("subscribeToPushNotifications", () => {
         body: undefined,
         data: { sessionId: "session-a" },
         foreground: false,
+        actionId: "tap",
       })
       expect(getStatus).not.toHaveBeenCalled()
       await teardown()
@@ -510,6 +511,35 @@ describe("subscribeToPushNotifications", () => {
         foreground: false,
       })
     )
+  })
+
+  it("carries the native id and action of an Android FCM id+data tap (F21)", async () => {
+    const fake = makePlugin({ initialPerm: "granted" })
+    const handler = jest.fn()
+    await subscribeToPushNotifications(handler, { loader: async () => fake.plugin })
+
+    // `PushNotificationsPlugin.handleOnNewIntent`: no title or body, only the
+    // FCM message id and the data payload.
+    fake.listeners["pushNotificationActionPerformed"]?.forEach((h) =>
+      h({
+        notification: { id: "0:fcm-message-1", data: { notificationId: "n-1" } },
+        actionId: "tap",
+      } as unknown)
+    )
+    // HMS reports a missing id as an empty string.
+    fake.listeners["pushNotificationReceived"]?.forEach((h) =>
+      h({ id: "", title: "t", data: {} } as unknown)
+    )
+
+    expect(handler).toHaveBeenNthCalledWith(1, {
+      title: undefined,
+      body: undefined,
+      data: { notificationId: "n-1" },
+      foreground: false,
+      id: "0:fcm-message-1",
+      actionId: "tap",
+    })
+    expect(handler.mock.calls[1][0]).not.toHaveProperty("id")
   })
 
   it("returns a no-op teardown when the loader rejects (web)", async () => {

@@ -637,7 +637,7 @@
   "lib/notifications/api.ts | emitNotification | notify | 1",
   "lib/notifications/conversation-notify.ts | notifyConversationOverIM | notify | 1",
   "lib/notifications/emit-center.ts | emitCenterFromDerivedFact | notify | 1",
-  "lib/notifications/inbound-push.ts | installPushNotificationBridge | notify | 1",
+  "lib/notifications/inbound-push.ts | record | notify | 1",
   "lib/notifications/plugin-bridge.ts | installPluginNotificationBridge | notify | 1",
   "lib/notifications/runtime.ts | hostNotify | notify | 1",
   "lib/notifications/runtime.ts | notify | notify | 1",

@@ -75,6 +75,9 @@
     "success": "成功",
     "warning": "警告"
   },
+  "push": {
+    "untitledTitle": "新动态 · {source}"
+  },
   "session": {
     "approvalBody": "「{title}」正在等待你的审批。",
     "approvalBodyUnnamed": "有对话正在等待你的审批。",
