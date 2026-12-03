@@ -1,5 +1,6 @@
 import { getDb } from "@/lib/db/schema"
-import type { RunStatus, WorkflowOverflowPolicy } from "@/types/workflow/visual"
+import type { WorkflowOverflowPolicy } from "@/types/workflow/host-fields"
+import type { RunStatus } from "@/types/workflow/visual"
 
 /** Non-terminal statuses that still hold concurrency capacity and recovery state. */
 export const ACTIVE_WORKFLOW_RUN_STATUSES: readonly RunStatus[] = [

@@ -60,10 +60,10 @@ import {
   restoreWorkflowVersionToDraft,
   type WorkflowVersionDetails,
 } from "@/lib/workflow/versioning/version-workbench"
+import type { WorkflowPromotionGatePolicy } from "@/types/workflow/host-fields"
 import type {
   VisualWorkflow,
   WorkflowInterface,
-  WorkflowPromotionGatePolicy,
   WorkflowPublication,
 } from "@/types/workflow/visual"
 

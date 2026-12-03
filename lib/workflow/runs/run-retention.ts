@@ -17,12 +17,8 @@
 
 import { getDb } from "@/lib/db/schema"
 import { isActiveWorkflowRunStatus } from "@/lib/workflow/runtime/run-admission"
-import type {
-  VisualWorkflow,
-  WorkflowRetentionPolicy,
-  WorkflowRunPrunedTier,
-  WorkflowRunRow,
-} from "@/types/workflow/visual"
+import type { WorkflowRetentionPolicy, WorkflowRunPrunedTier } from "@/types/workflow/host-fields"
+import type { VisualWorkflow, WorkflowRunRow } from "@/types/workflow/visual"
 
 export const DEFAULT_SUCCESS_SUMMARY_RETENTION_DAYS = 30
 export const DEFAULT_FAILURE_DETAIL_RETENTION_DAYS = 90
