@@ -16,7 +16,7 @@
 
 "use client"
 
-import { useCallback, useEffect, useMemo } from "react"
+import { useCallback, useEffect, useMemo, useRef } from "react"
 import { useLocale, useTranslations } from "next-intl"
 import { toast } from "sonner"
 import type {
@@ -30,6 +30,7 @@ import {
 } from "@/hooks/pet/use-pet-remote-snapshot"
 import { useRemotePetChat, type UseRemotePetChatDeps } from "@/hooks/pet/use-remote-pet-chat"
 import { useRuntimeSnapshot } from "@/hooks/use-runtime-snapshot"
+import { IDEMPOTENCY_TTL_MS } from "@/lib/companion/idempotency-ledger"
 import type { PetInteractionKind } from "@/lib/pet/access/limits"
 import { petConsoleCapability } from "@/lib/pet/console/action-capabilities"
 import {
@@ -41,7 +42,7 @@ import {
   type PetActionOutcome,
 } from "@/lib/pet/console/outcome-messages"
 import { petItemTitle } from "@/lib/pet/plugin-display"
-import type { PetRemoteClient } from "@/lib/pet/remote/client"
+import { newPetIntentKey, type PetRemoteClient } from "@/lib/pet/remote/client"
 import { livePetRemoteClient } from "@/lib/pet/remote/live-transport"
 import { PET_MIRROR_TABLES } from "@/lib/pet/remote/mirror"
 import type { PetChatLocale, PetRemoteRefused } from "@/lib/pet/remote/types"
@@ -71,6 +72,8 @@ export function useRemotePetActions(deps: UseRemotePetActionsDeps = {}): PetCons
   const locale = useLocale()
   const getClient = deps.getClient ?? livePetRemoteClient
   const pullMirror = deps.pullMirror ?? pullPetMirror
+  const now = deps.now ?? Date.now
+  const newKey = deps.newKey ?? newPetIntentKey
   const activeHostId = useRemoteHostStore((state) => state.activeHostId)
   const hostId = deps.hostId !== undefined ? deps.hostId : activeHostId
   const runtime = useRuntimeSnapshot()
@@ -81,12 +84,33 @@ export function useRemotePetActions(deps: UseRemotePetActionsDeps = {}): PetCons
     { enabled: true, locale: toPetChatLocale(locale), hostId },
     deps
   )
+  // Unresolved intent keys retained across ambiguous transport failures (F44):
+  // when a purchase or care reply is lost in transit, retrying reuses the same
+  // idempotency key so the host replays its original outcome instead of double-
+  // charging; any definitive response clears the slot so a later click starts a
+  // deliberate new intent.
+  const unresolvedIntentKeys = useRef<Map<string, { key: string; createdAt: number }>>(new Map())
 
   // A fresh mirror on arrival and on remote host switch: the console paints
   // from the pet tables, and switching hosts must re-pull the new host's copy.
   useEffect(() => {
+    unresolvedIntentKeys.current.clear()
     void pullMirror().catch(() => undefined)
   }, [pullMirror, hostId])
+
+  const claimIntentKey = useCallback(
+    (slot: string): string => {
+      const currentTime = now()
+      const existing = unresolvedIntentKeys.current.get(slot)
+      if (existing && currentTime - existing.createdAt < IDEMPOTENCY_TTL_MS) {
+        return existing.key
+      }
+      const key = newKey()
+      unresolvedIntentKeys.current.set(slot, { key, createdAt: currentTime })
+      return key
+    },
+    [newKey, now]
+  )
 
   const refused = useCallback(
     (result: PetRemoteRefused): PetActionOutcome =>
@@ -106,12 +130,16 @@ export function useRemotePetActions(deps: UseRemotePetActionsDeps = {}): PetCons
    */
   const call = useCallback(
     async <R extends { ok: boolean }>(
-      run: (client: PetRemoteClient) => Promise<R>,
-      onOk: (result: Extract<R, { ok: true }>) => PetActionOutcome
+      run: (client: PetRemoteClient, idempotencyKey?: string) => Promise<R>,
+      onOk: (result: Extract<R, { ok: true }>) => PetActionOutcome,
+      intentSlot?: string
     ): Promise<PetActionOutcome> => {
+      const scopedSlot = intentSlot ? `${hostId ?? ""}:${intentSlot}` : undefined
+      const idempotencyKey = scopedSlot ? claimIntentKey(scopedSlot) : undefined
       let outcome: PetActionOutcome
       try {
-        const result = await run(getClient())
+        const result = await run(getClient(), idempotencyKey)
+        if (scopedSlot) unresolvedIntentKeys.current.delete(scopedSlot)
         outcome = result.ok
           ? onOk(result as Extract<R, { ok: true }>)
           : refused(result as unknown as PetRemoteRefused)
@@ -121,7 +149,7 @@ export function useRemotePetActions(deps: UseRemotePetActionsDeps = {}): PetCons
       void refresh()
       return outcome
     },
-    [getClient, refresh, refused, unreachable]
+    [claimIntentKey, getClient, hostId, refresh, refused, unreachable]
   )
 
   const itemTitle = useCallback(
@@ -132,7 +160,11 @@ export function useRemotePetActions(deps: UseRemotePetActionsDeps = {}): PetCons
   const care = useCallback(
     (kind: PetInteractionKind, extra: { itemId?: string; item?: PetShopItem } = {}) =>
       call(
-        (client) => client.act(kind, extra.itemId ? { itemId: extra.itemId } : {}),
+        (client, idempotencyKey) =>
+          client.act(kind, {
+            ...(extra.itemId ? { itemId: extra.itemId } : {}),
+            ...(idempotencyKey ? { idempotencyKey } : {}),
+          }),
         (result) => {
           if (extra.item) {
             toast.success(t("outcomes.use.success", { item: itemTitle(extra.item) }))
@@ -148,7 +180,8 @@ export function useRemotePetActions(deps: UseRemotePetActionsDeps = {}): PetCons
             toast.success(t("console.remote.careDone"))
           }
           return PET_ACTION_OK
-        }
+        },
+        `act:${kind}:${extra.itemId ?? ""}`
       ),
     [call, itemTitle, t]
   )
@@ -210,11 +243,13 @@ export function useRemotePetActions(deps: UseRemotePetActionsDeps = {}): PetCons
     care: (kind) => care(kind),
     purchase: (item) =>
       call(
-        (client) => client.purchase(item.id, 1),
+        (client, idempotencyKey) =>
+          client.purchase(item.id, 1, idempotencyKey ? { idempotencyKey } : {}),
         () => {
           toast.success(t("outcomes.purchase.success", { item: itemTitle(item) }))
           return PET_ACTION_OK
-        }
+        },
+        `purchase:${item.id}`
       ),
     useItem: (item) => {
       if (!item.consumable) return applyDecor(item)

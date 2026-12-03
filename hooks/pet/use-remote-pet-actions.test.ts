@@ -119,7 +119,7 @@ describe("useRemotePetActions", () => {
     await act(async () => {
       expect(await result.current.care("fed")).toEqual({ ok: true })
     })
-    expect(client.act).toHaveBeenCalledWith("fed", {})
+    expect(client.act).toHaveBeenCalledWith("fed", { idempotencyKey: expect.any(String) })
     expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("4"))
     await waitFor(() => expect(client.getSnapshot.mock.calls.length).toBe(before + 1))
   })
@@ -160,9 +160,12 @@ describe("useRemotePetActions", () => {
       await result.current.useItem(berry)
       await result.current.useItem(charm)
     })
-    expect(client.purchase).toHaveBeenCalledWith("berry", 1)
+    expect(client.purchase).toHaveBeenCalledWith("berry", 1, { idempotencyKey: expect.any(String) })
     // A consumable is the care action that spends it, on the desktop.
-    expect(client.act).toHaveBeenCalledWith(berry.interactionKind, { itemId: "berry" })
+    expect(client.act).toHaveBeenCalledWith(berry.interactionKind, {
+      itemId: "berry",
+      idempotencyKey: expect.any(String),
+    })
     expect(client.applyDecor).toHaveBeenCalledWith("star-charm")
     expect(purchaseItem).not.toHaveBeenCalled()
     expect(consumeItem).not.toHaveBeenCalled()
@@ -218,6 +221,73 @@ describe("useRemotePetActions", () => {
     })
     expect(emitPetEvent).not.toHaveBeenCalled()
     // A remote talk is the plain care action: words go through chat.
-    expect(client.act).toHaveBeenCalledWith("talked", {})
+    expect(client.act).toHaveBeenCalledWith("talked", { idempotencyKey: expect.any(String) })
+  })
+
+  it("reuses the same purchase idempotencyKey after an ambiguous transport failure, then mints a fresh key for a deliberate next purchase (F44)", async () => {
+    let seq = 0
+    const nextKey = jest.fn(() => `intent-${++seq}`)
+    const hook = renderHook(
+      ({ hostId }: { hostId: string }) => useRemotePetActions({ ...deps, hostId, newKey: nextKey }),
+      { initialProps: { hostId: "host-a" } }
+    )
+    await waitFor(() => expect(hook.result.current.remote?.snapshot).toBeDefined())
+    const berry = getPetItem("berry")!
+
+    // Attempt 1: transport fails ambiguously (receipt lost after host may have committed).
+    client.purchase.mockRejectedValueOnce(new Error("connection reset"))
+    await act(async () => {
+      expect(await hook.result.current.purchase(berry)).toMatchObject({
+        ok: false,
+        reason: "unreachable",
+      })
+    })
+    expect(client.purchase).toHaveBeenNthCalledWith(1, "berry", 1, { idempotencyKey: "intent-1" })
+
+    // Attempt 2: manual retry reuses `intent-1` so the host replays instead of double-charging.
+    client.purchase.mockResolvedValueOnce({ ok: true, coins: 25 })
+    await act(async () => {
+      expect(await hook.result.current.purchase(berry)).toEqual({ ok: true })
+    })
+    expect(client.purchase).toHaveBeenNthCalledWith(2, "berry", 1, { idempotencyKey: "intent-1" })
+
+    // Attempt 3: deliberate additional purchase after confirmed settlement mints a fresh key.
+    client.purchase.mockResolvedValueOnce({ ok: true, coins: 20 })
+    await act(async () => {
+      expect(await hook.result.current.purchase(berry)).toEqual({ ok: true })
+    })
+    expect(client.purchase).toHaveBeenNthCalledWith(3, "berry", 1, { idempotencyKey: "intent-2" })
+
+    // A definitive host refusal clears the key so a subsequent buy starts fresh.
+    client.purchase.mockResolvedValueOnce({
+      ok: false,
+      refusal: { code: "insufficient-coins", itemId: "berry" },
+    })
+    await act(async () => {
+      expect(await hook.result.current.purchase(berry)).toMatchObject({
+        ok: false,
+        reason: "refused",
+      })
+    })
+    expect(client.purchase).toHaveBeenNthCalledWith(4, "berry", 1, { idempotencyKey: "intent-3" })
+
+    client.purchase.mockResolvedValueOnce({ ok: true, coins: 15 })
+    await act(async () => {
+      expect(await hook.result.current.purchase(berry)).toEqual({ ok: true })
+    })
+    expect(client.purchase).toHaveBeenNthCalledWith(5, "berry", 1, { idempotencyKey: "intent-4" })
+
+    // Switching hosts drops any unresolved key from the previous host.
+    client.purchase.mockRejectedValueOnce(new Error("lost"))
+    await act(async () => {
+      await hook.result.current.purchase(berry)
+    })
+    expect(client.purchase).toHaveBeenNthCalledWith(6, "berry", 1, { idempotencyKey: "intent-5" })
+    hook.rerender({ hostId: "host-b" })
+    client.purchase.mockResolvedValueOnce({ ok: true, coins: 10 })
+    await act(async () => {
+      await hook.result.current.purchase(berry)
+    })
+    expect(client.purchase).toHaveBeenNthCalledWith(7, "berry", 1, { idempotencyKey: "intent-6" })
   })
 })

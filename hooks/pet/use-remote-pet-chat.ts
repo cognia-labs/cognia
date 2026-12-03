@@ -18,6 +18,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { CHAT_TRANSCRIPT_LIMIT } from "@/hooks/pet/use-pet-chat"
+import { IDEMPOTENCY_TTL_MS } from "@/lib/companion/idempotency-ledger"
 import type { PetRemoteClient } from "@/lib/pet/remote/client"
 import { livePetRemoteClient } from "@/lib/pet/remote/live-transport"
 import type { PetChatLocale, PetRemoteChatTurn } from "@/lib/pet/remote/types"
@@ -141,53 +142,51 @@ export function useRemotePetChat(
     setAwaitingReply(false)
   }, [hostId, stopPolling])
 
-  const reconcilePersistedRows = useCallback(
-    (rows: PetConversationRow[]) => {
-      persistedRef.current = rows
-      setPersistedTurns(rows)
-      // Keep ephemeral successful turns until a newly persisted row (not in
-      // `beforeIds`) supersedes them, so memory-off replies survive refresh (F1).
-      setEphemeralTurns((prev) =>
-        prev.filter(
-          (entry) =>
-            !rows.some((row) => !entry.beforeIds.has(row.id) && row.userText === entry.row.userText)
-        )
+  const reconcilePersistedRows = useCallback((rows: PetConversationRow[]) => {
+    persistedRef.current = rows
+    setPersistedTurns(rows)
+    // Keep ephemeral successful turns until a newly persisted row (not in
+    // `beforeIds`) with the exact same prompt AND reply supersedes them, so
+    // memory-off replies survive refresh (F1) and another device's identical
+    // prompt with a different reply never hides our own turn (F45).
+    // Pending turns settle ONLY through exact `idempotencyKey` correlation
+    // (`pollPendingTurn`), never by matching another device's text in `rows`.
+    setEphemeralTurns((prev) =>
+      prev.filter(
+        (entry) =>
+          !rows.some(
+            (row) =>
+              !entry.beforeIds.has(row.id) &&
+              row.userText === entry.row.userText &&
+              row.reply === entry.row.reply
+          )
       )
-      // Legacy-host fallback: a pending turn settles only when a BRAND-NEW row
-      // (id absent before the send) arrives with matching text — immune to both
-      // older repeated text and cross-device clock skew (F5).
-      const waiting = awaiting.current
-      if (
-        waiting &&
-        rows.some((row) => !waiting.beforeIds.has(row.id) && row.userText === waiting.text)
-      ) {
-        awaiting.current = null
-        stopPolling()
-        setAwaitingReply(false)
-        setPending(null)
+    )
+  }, [])
+
+  const refreshTranscript = useCallback(
+    async (scope: number): Promise<PetActionOutcome> => {
+      const ticket = ++refreshSeq.current
+      try {
+        const page = await getClient().listChat({ pageSize: CHAT_TRANSCRIPT_LIMIT })
+        if (!mounted.current || scope !== scopeSeq.current || ticket !== refreshSeq.current) {
+          return PET_ACTION_OK
+        }
+        reconcilePersistedRows(page.items.map(toRow))
+        return PET_ACTION_OK
+      } catch {
+        return petActionFailed("unreachable", PET_REMOTE_UNREACHABLE)
       }
     },
-    [stopPolling]
+    [getClient, reconcilePersistedRows]
   )
 
-  const refresh = useCallback(async (): Promise<PetActionOutcome> => {
-    if (!enabled) return PET_ACTION_OK
-    const scope = scopeSeq.current
-    const ticket = ++refreshSeq.current
-    try {
-      const page = await getClient().listChat({ pageSize: CHAT_TRANSCRIPT_LIMIT })
-      if (!mounted.current || scope !== scopeSeq.current || ticket !== refreshSeq.current) {
-        return PET_ACTION_OK
-      }
-      reconcilePersistedRows(page.items.map(toRow))
-      return PET_ACTION_OK
-    } catch {
-      return petActionFailed("unreachable", PET_REMOTE_UNREACHABLE)
-    }
-  }, [enabled, getClient, reconcilePersistedRows])
-
   const pollPendingTurn = useCallback(
-    async (scope: number, key: string) => {
+    async (
+      scope: number,
+      key: string,
+      opts: { refreshAfterReply?: boolean } = {}
+    ): Promise<"settled" | "pending" | "unreachable"> => {
       const waiting = awaiting.current
       if (
         !mounted.current ||
@@ -195,12 +194,13 @@ export function useRemotePetChat(
         !waiting ||
         waiting.idempotencyKey !== key
       ) {
-        return
+        return "settled"
       }
       try {
-        // Re-query the host with the exact same `idempotencyKey` (F5): a host
-        // using HostSemantic intents returns the settled reply/degrade directly
-        // even when pet memory is off or clocks are skewed.
+        // Re-query the host with the exact same `idempotencyKey` (F5, F45, F46):
+        // the host's intent store returns the exact settled reply/degrade for
+        // THIS request even when pet memory is off, clocks are skewed, or
+        // another device sent identical text.
         const result = await getClient().sendChat(waiting.text, waiting.locale, {
           idempotencyKey: waiting.idempotencyKey,
         })
@@ -209,14 +209,14 @@ export function useRemotePetChat(
           scope !== scopeSeq.current ||
           awaiting.current?.idempotencyKey !== key
         ) {
-          return
+          return "settled"
         }
         if (!result.ok) {
           awaiting.current = null
           stopPolling()
           setAwaitingReply(false)
           setPending(null)
-          return
+          return "settled"
         }
         if (result.status === "replied") {
           const settled = waiting
@@ -236,24 +236,52 @@ export function useRemotePetChat(
               beforeIds: settled.beforeIds,
             },
           ])
-          void refresh()
-          return
+          if (opts.refreshAfterReply !== false) void refreshTranscript(scope)
+          return "settled"
         }
         if (result.status === "degraded") {
           awaiting.current = null
           stopPolling()
           setAwaitingReply(false)
           setDegradeReason(result.reason)
-          return
+          return "settled"
         }
-        // Still pending (or older host cached `pending`): check transcript for a new row id.
-        await refresh()
+        // Still pending: if the host's intent TTL has elapsed without settling,
+        // surface an actionable terminal error instead of stranding the UI (F46).
+        if (now() - waiting.sentAt >= IDEMPOTENCY_TTL_MS) {
+          awaiting.current = null
+          stopPolling()
+          setAwaitingReply(false)
+          setDegradeReason("error")
+          return "settled"
+        }
+        return "pending"
       } catch {
-        // Transient poll error: let later scheduled polls retry.
+        // Transient poll error: let later scheduled polls or manual refresh retry.
+        return "unreachable"
       }
     },
-    [getClient, refresh, stopPolling]
+    [getClient, now, refreshTranscript, stopPolling]
   )
+
+  const refresh = useCallback(async (): Promise<PetActionOutcome> => {
+    if (!enabled) return PET_ACTION_OK
+    const scope = scopeSeq.current
+    // Resume any pending turn with its exact idempotencyKey before reading the
+    // transcript so slow memory-off replies arriving after the polling schedule
+    // still resolve on refresh/retry (F46).
+    const waiting = awaiting.current
+    if (waiting) {
+      const pollStatus = await pollPendingTurn(scope, waiting.idempotencyKey, {
+        refreshAfterReply: false,
+      })
+      if (!mounted.current || scope !== scopeSeq.current) return PET_ACTION_OK
+      if (pollStatus === "unreachable") {
+        return petActionFailed("unreachable", PET_REMOTE_UNREACHABLE)
+      }
+    }
+    return refreshTranscript(scope)
+  }, [enabled, pollPendingTurn, refreshTranscript])
 
   const send = useCallback(
     async (raw: string): Promise<PetActionOutcome> => {

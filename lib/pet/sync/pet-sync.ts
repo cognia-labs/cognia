@@ -35,6 +35,7 @@
 
 import { getDb } from "@/lib/db/schema"
 import { PET_ACTIVITY_CAP, prunePetActivity } from "@/lib/db/pet"
+import { readTombstonesSinceInDb } from "@/lib/db/tombstones"
 import { generateBones } from "@/lib/pet/bones/generate"
 import type { Transport } from "@/lib/tauri/transport-types"
 import type {
@@ -112,19 +113,53 @@ export function projectPetActivityForSync(rows: PetActivityRow[]): PetActivitySy
  * stamp does not parse, so a cold mirror is never left without its pet.
  */
 export async function readPetProfileDelta(since: number): Promise<SyncDelta<unknown>> {
-  const row = await getDb().petProfile.get("global")
+  const db = getDb()
+  const { row, tombstones } = await db.transaction(
+    "r",
+    db.petProfile,
+    db.syncTombstones,
+    async () => {
+      const [current, deleted] = await Promise.all([
+        db.petProfile.get("global"),
+        readTombstonesSinceInDb(db, "petProfile", since),
+      ])
+      return { row: current, tombstones: deleted }
+    }
+  )
   const rows =
     row && (since === 0 || isoMs(row.updatedAt) > since) ? [projectPetProfileForSync(row)] : []
-  return finalizeDelta("petProfile", rows as unknown as UpdatedAtRow[], since, false, (r) =>
-    isoMs((r as unknown as { updatedAt?: string }).updatedAt)
+  return finalizeDelta(
+    "petProfile",
+    rows as unknown as UpdatedAtRow[],
+    since,
+    false,
+    (r) => isoMs((r as unknown as { updatedAt?: string }).updatedAt),
+    tombstones
   )
 }
 
 /** Unlocks are written once and never edited, so the indexed `unlockedAt` is the cursor. */
 export async function readPetAchievementsDelta(since: number): Promise<SyncDelta<unknown>> {
-  const rows = await getDb().petAchievements.where("unlockedAt").above(since).toArray()
-  return finalizeDelta("petAchievements", rows as unknown as UpdatedAtRow[], since, false, (r) =>
-    Number((r as unknown as { unlockedAt?: number }).unlockedAt ?? 0)
+  const db = getDb()
+  const { rows, tombstones } = await db.transaction(
+    "r",
+    db.petAchievements,
+    db.syncTombstones,
+    async () => {
+      const [current, deleted] = await Promise.all([
+        db.petAchievements.where("unlockedAt").above(since).toArray(),
+        readTombstonesSinceInDb(db, "petAchievements", since),
+      ])
+      return { rows: current, tombstones: deleted }
+    }
+  )
+  return finalizeDelta(
+    "petAchievements",
+    rows as unknown as UpdatedAtRow[],
+    since,
+    false,
+    (r) => Number((r as unknown as { unlockedAt?: number }).unlockedAt ?? 0),
+    tombstones
   )
 }
 
@@ -133,10 +168,20 @@ export async function readPetAchievementsDelta(since: number): Promise<SyncDelta
  * row per catalog item at most, so this scans what the shop already scans.
  */
 export async function readPetInventoryDelta(since: number): Promise<SyncDelta<unknown>> {
-  const rows = await getDb()
-    .petInventory.filter((row) => Number(row.updatedAt ?? 0) > since)
-    .toArray()
-  return finalizeDelta("petInventory", rows as UpdatedAtRow[], since)
+  const db = getDb()
+  const { rows, tombstones } = await db.transaction(
+    "r",
+    db.petInventory,
+    db.syncTombstones,
+    async () => {
+      const [current, deleted] = await Promise.all([
+        db.petInventory.filter((row) => Number(row.updatedAt ?? 0) > since).toArray(),
+        readTombstonesSinceInDb(db, "petInventory", since),
+      ])
+      return { rows: current, tombstones: deleted }
+    }
+  )
+  return finalizeDelta("petInventory", rows as UpdatedAtRow[], since, false, undefined, tombstones)
 }
 
 /**
@@ -146,15 +191,29 @@ export async function readPetInventoryDelta(since: number): Promise<SyncDelta<un
  * character, so a scan.
  */
 export async function readPetCharacterBindingsDelta(since: number): Promise<SyncDelta<unknown>> {
-  const rows = (await getDb().petCharacterBindings.toArray())
-    .filter((row) => isoMs(row.updatedAt) > since)
-    .map(projectPetBindingForSync)
+  const db = getDb()
+  const { rows, tombstones } = await db.transaction(
+    "r",
+    db.petCharacterBindings,
+    db.syncTombstones,
+    async () => {
+      const [all, deleted] = await Promise.all([
+        db.petCharacterBindings.toArray(),
+        readTombstonesSinceInDb(db, "petCharacterBindings", since),
+      ])
+      return {
+        rows: all.filter((row) => isoMs(row.updatedAt) > since).map(projectPetBindingForSync),
+        tombstones: deleted,
+      }
+    }
+  )
   return finalizeDelta(
     "petCharacterBindings",
     rows as unknown as UpdatedAtRow[],
     since,
     false,
-    (r) => isoMs((r as unknown as { updatedAt?: string }).updatedAt)
+    (r) => isoMs((r as unknown as { updatedAt?: string }).updatedAt),
+    tombstones
   )
 }
 

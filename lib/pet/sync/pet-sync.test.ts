@@ -12,12 +12,19 @@ jest.mock("@/lib/plugin/messaging/hooks-system", () => ({
 }))
 
 import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
-import { PET_ACTIVITY_CAP, getPetProfile, patchPetProfile, upsertPetProfile } from "@/lib/db/pet"
+import {
+  PET_ACTIVITY_CAP,
+  getPetProfile,
+  patchPetProfile,
+  recordPetAchievement,
+  resetPet,
+  upsertPetProfile,
+} from "@/lib/db/pet"
 import { generateBones } from "@/lib/pet/bones/generate"
 import { createDefaultProfile } from "@/lib/pet/defaults"
 import { purchaseItem } from "@/lib/pet/economy/shop"
 import { handlePetEvent, whenPetEventsSettled } from "@/lib/pet/runtime/pet-controller"
-import { hatchPet } from "@/lib/pet/runtime/init-pet"
+import { ensurePetProfile, hatchPet } from "@/lib/pet/runtime/init-pet"
 import { renamePet } from "@/lib/pet/runtime/rename-pet"
 import type { Transport } from "@/lib/tauri/transport-types"
 import type { PetProfile } from "@/types/pet"
@@ -34,6 +41,9 @@ import {
   projectPetActivityForSync,
   projectPetBindingForSync,
   projectPetProfileForSync,
+  readPetAchievementsDelta,
+  readPetInventoryDelta,
+  readPetProfileDelta,
   syncPetAchievements,
   syncPetActivityLog,
   syncPetCharacterBindings,
@@ -322,5 +332,86 @@ describe("every petProfile writer advances updatedAt", () => {
     await handlePetEvent({ source: "user", kind: "petted", at: BORN + 10 })
     await whenPetEventsSettled()
     expect(isoMs((await getPetProfile())!.updatedAt)).toBeGreaterThan(before)
+  })
+})
+
+describe("reset atomicity and clock rollback monotonicity (F42, F43)", () => {
+  it("never suppresses a reset tombstone while advancing next_since across a concurrent reset (F42)", async () => {
+    await upsertPetProfile(hatched(10_000))
+    // Race an incremental delta read against `resetPet()` at `since = 5_000`.
+    const [delta] = await Promise.all([readPetProfileDelta(5_000), resetPet(12_000)])
+
+    if (delta.deleted_ids.includes("global")) {
+      // Read landed after reset: deletion delivered immediately, no stale live row.
+      expect(delta.rows).toHaveLength(0)
+      expect(delta.next_since).toBeGreaterThanOrEqual(12_000)
+    } else {
+      // Read landed strictly before reset: cursor stayed at the live row (10_000),
+      // so the next incremental pull delivers the reset tombstone.
+      expect(delta.rows).toHaveLength(1)
+      expect(delta.next_since).toBe(10_000)
+      const next = await readPetProfileDelta(delta.next_since)
+      expect(next.rows).toHaveLength(0)
+      expect(next.deleted_ids).toEqual(["global"])
+      expect(next.next_since).toBeGreaterThan(delta.next_since)
+    }
+  })
+
+  it("delivers patches, reset tombstones, replacement eggs, achievements, and purchases after host clock rollback (F43)", async () => {
+    await upsertPetProfile(hatched(10_000))
+    const initial = await readPetProfileDelta(0)
+    let cursor = initial.next_since
+    expect(cursor).toBe(10_000)
+
+    // Clock rolls backward to 9_000 for a normal patch.
+    await patchPetProfile({ coins: 77 }, 9_000)
+    const afterPatch = await readPetProfileDelta(cursor)
+    expect(afterPatch.rows).toHaveLength(1)
+    expect((afterPatch.rows[0] as PetProfileSyncRow).coins).toBe(77)
+    expect(afterPatch.next_since).toBeGreaterThan(cursor)
+    cursor = afterPatch.next_since
+
+    // Clock at 9_050 for a purchase and achievement.
+    await purchaseItem("berry", 1, { now: () => 9_050 })
+    const afterBuyProfile = await readPetProfileDelta(cursor)
+    expect(afterBuyProfile.rows).toHaveLength(1)
+    cursor = afterBuyProfile.next_since
+    const invDelta = await readPetInventoryDelta(0)
+    expect(invDelta.rows).toHaveLength(1)
+    let invCursor = invDelta.next_since
+
+    await recordPetAchievement("first-feed", 10_500)
+    const achInitial = await readPetAchievementsDelta(0)
+    let achCursor = achInitial.next_since
+    expect(achCursor).toBe(10_500)
+
+    // Clock at 9_100 for a reset — tombstones must advance past every prior cursor.
+    await resetPet(9_100)
+    const afterReset = await readPetProfileDelta(cursor)
+    expect(afterReset.rows).toHaveLength(0)
+    expect(afterReset.deleted_ids).toEqual(["global"])
+    expect(afterReset.next_since).toBeGreaterThan(cursor)
+    cursor = afterReset.next_since
+
+    const invAfterReset = await readPetInventoryDelta(invCursor)
+    expect(invAfterReset.deleted_ids).toEqual(["berry"])
+    invCursor = invAfterReset.next_since
+
+    const achAfterReset = await readPetAchievementsDelta(achCursor)
+    expect(achAfterReset.deleted_ids).toEqual(["first-feed"])
+    achCursor = achAfterReset.next_since
+
+    // Clock at 9_101 for a replacement egg — must still advance past the reset tombstone.
+    await ensurePetProfile("acct-1", 9_101)
+    const afterNewEgg = await readPetProfileDelta(cursor)
+    expect(afterNewEgg.rows).toHaveLength(1)
+    expect(afterNewEgg.deleted_ids).toEqual([])
+    expect(afterNewEgg.next_since).toBeGreaterThan(cursor)
+
+    // New achievement at rolled-back clock 9_102 must still cross the wire.
+    await recordPetAchievement("second-feed", 9_102)
+    const achAfterNew = await readPetAchievementsDelta(achCursor)
+    expect(achAfterNew.rows).toHaveLength(1)
+    expect(achAfterNew.next_since).toBeGreaterThan(achCursor)
   })
 })

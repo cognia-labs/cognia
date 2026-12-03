@@ -42,9 +42,11 @@ import { computePetView } from "@/lib/pet/runtime/pet-view"
 import { respondAsPet, type PetChatResult } from "@/lib/pet/chat/respond"
 import { getPetBinding, getPetProfile } from "@/lib/db/pet"
 import { clearPetConversation } from "@/lib/db/pet-conversation"
-import { activeDatabaseEpoch, activeDatabaseName, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import {
+  assertPetScopeCurrent,
   bumpPetConversationGeneration,
+  capturePetScope,
   isPetConversationScopeCurrent,
   type PetScopeToken,
 } from "@/lib/pet/runtime/pet-scope"
@@ -287,7 +289,8 @@ function availabilityRefusal(d: Resolved, needsController: boolean): PetRemoteRe
 
 async function act(
   d: Resolved,
-  request: ReturnType<typeof parsePetActRequest>
+  request: ReturnType<typeof parsePetActRequest>,
+  originScope: PetScopeToken
 ): Promise<PetActResult> {
   const unavailable = availabilityRefusal(d, true)
   if (unavailable) return unavailable
@@ -304,6 +307,7 @@ async function act(
       ...(d.role ? { role: d.role } : {}),
       isEnabled: () => d.getPetSettings().enabled,
       commitDirectly: true,
+      scope: originScope,
     })
     if (!result.ok) return refused(toRemoteRefusal(result.refusal))
     return {
@@ -314,7 +318,10 @@ async function act(
   }
 
   // Injected test-double fallback path.
-  const before = await d.serialize(() => d.getProfile())
+  const before = await d.serialize(async () => {
+    assertPetScopeCurrent(originScope)
+    return d.getProfile()
+  })
   if (!before) return refused({ code: "uninitialized" })
   if (!before.soul) return refused({ code: "not-hatched" })
   const notNow = await d.checkAccepted(action, { getProfile: d.getProfile, now: d.now })
@@ -339,6 +346,7 @@ async function act(
   if (at === null) throw new Error("pet interaction was granted but never emitted")
 
   await d.settle()
+  assertPetScopeCurrent(originScope)
   const after = await d.getProfile()
   if (!after) return refused({ code: "uninitialized" })
   if (INTERACTION_COOLDOWN_MS[action] !== undefined) {
@@ -362,11 +370,16 @@ async function act(
 
 async function purchase(
   d: Resolved,
-  request: ReturnType<typeof parsePetPurchaseRequest>
+  request: ReturnType<typeof parsePetPurchaseRequest>,
+  originScope: PetScopeToken
 ): Promise<PetPurchaseResult> {
   const unavailable = availabilityRefusal(d, false)
   if (unavailable) return unavailable
-  const outcome = await d.purchase(request.itemId, request.qty)
+  assertPetScopeCurrent(originScope)
+  const outcome =
+    d.purchase === purchaseItem
+      ? await purchaseItem(request.itemId, request.qty, { scope: originScope, now: d.now })
+      : await d.purchase(request.itemId, request.qty)
   if (outcome.ok) return { ok: true, coins: normalizeCoins(outcome.coins) }
   switch (outcome.error) {
     case "unknown-item":
@@ -380,15 +393,21 @@ async function purchase(
 
 async function applyDecor(
   d: Resolved,
-  request: ReturnType<typeof parsePetApplyRequest>
+  request: ReturnType<typeof parsePetApplyRequest>,
+  originScope: PetScopeToken
 ): Promise<PetApplyResult> {
   const unavailable = availabilityRefusal(d, false)
   if (unavailable) return unavailable
   const item = getPetItem(request.itemId)
   if (!item) return refused({ code: "unknown-item", itemId: request.itemId })
   if (item.consumable) return refused({ code: "not-decor", itemId: request.itemId })
+  assertPetScopeCurrent(originScope)
   if (!(await d.getProfile())) return refused({ code: "uninitialized" })
-  const outcome = await d.consume(request.itemId)
+  assertPetScopeCurrent(originScope)
+  const outcome =
+    d.consume === consumeItem
+      ? await consumeItem(request.itemId, { scope: originScope, now: d.now })
+      : await d.consume(request.itemId)
   if (outcome.ok) return { ok: true }
   switch (outcome.error) {
     case "unknown-item":
@@ -404,20 +423,25 @@ async function applyDecor(
 
 async function rename(
   d: Resolved,
-  request: ReturnType<typeof parsePetRenameRequest>
+  request: ReturnType<typeof parsePetRenameRequest>,
+  originScope: PetScopeToken
 ): Promise<PetRenameResult> {
   const unavailable = availabilityRefusal(d, false)
   if (unavailable) return unavailable
   if (!isValidPetName(request.name)) return refused({ code: "invalid-name" })
   // `renamePet` is a read-modify-write of the profile outside the event path,
   // which `enqueuePetWork` exists to serialize against the controller's own.
+  // Re-verify the admission scope inside the serialized turn so an account
+  // switch or reset while queued never renames another account's pet (F41).
   const outcome = await d.serialize(async () => {
+    assertPetScopeCurrent(originScope)
     const current = await d.getProfile()
+    assertPetScopeCurrent(originScope)
     if (!current) return refused({ code: "uninitialized" })
     if (!current.soul) return refused({ code: "not-hatched" })
     const renamed =
       d.rename === renamePet
-        ? await renamePet(request.name, d.now(), { alreadySerialized: true })
+        ? await renamePet(request.name, d.now(), { alreadySerialized: true, scope: originScope })
         : await d.rename(request.name, d.now())
     const name = renamed?.soul?.name
     return name ? ({ ok: true, name } as const) : refused({ code: "invalid-name" })
@@ -499,9 +523,10 @@ async function chatList(
   }
 }
 
-async function chatClear(d: Resolved): Promise<PetChatClearResult> {
+async function chatClear(d: Resolved, originScope: PetScopeToken): Promise<PetChatClearResult> {
   if (d.platform === "headless") return refused({ code: "headless-host" })
-  const dbName = activeDatabaseName()
+  assertPetScopeCurrent(originScope)
+  const dbName = originScope.databaseName
   // Fence in-flight turns and scrub private reply receipts BEFORE awaiting DB
   // clear, even when `clearChat` is overridden by a test double.
   bumpPetConversationGeneration(dbName)
@@ -510,8 +535,8 @@ async function chatClear(d: Resolved): Promise<PetChatClearResult> {
   return { ok: true }
 }
 
-function scopedCallerKey(command: string, callerDeviceId: string): string {
-  return `${activeDatabaseName()}#${activeDatabaseEpoch()}:${command}:${callerDeviceId}`
+function scopedCallerKey(scope: PetScopeToken, command: string, callerDeviceId: string): string {
+  return `${scope.databaseName}#${scope.databaseEpoch}:${command}:${callerDeviceId}`
 }
 
 /**
@@ -527,6 +552,7 @@ export async function dispatchPetHostCommand(
   if (!isPetRemoteCommand(command)) throw new Error(`unsupported pet command: ${command}`)
   const callerDeviceId = parseCallerDeviceId(payload)
   const d = resolveDeps(deps)
+  const originScope = capturePetScope()
 
   switch (command) {
     case PET_REMOTE_COMMANDS.get:
@@ -536,17 +562,17 @@ export async function dispatchPetHostCommand(
     case PET_REMOTE_COMMANDS.act: {
       const request = parsePetActRequest(payload)
       return d.ledger.run(
-        scopedCallerKey(command, callerDeviceId),
+        scopedCallerKey(originScope, command, callerDeviceId),
         parseIdempotencyKey(payload),
-        () => act(d, request)
+        () => act(d, request, originScope)
       )
     }
     case PET_REMOTE_COMMANDS.itemPurchase: {
       const request = parsePetPurchaseRequest(payload)
       return d.ledger.run(
-        scopedCallerKey(command, callerDeviceId),
+        scopedCallerKey(originScope, command, callerDeviceId),
         parseIdempotencyKey(payload),
-        () => purchase(d, request)
+        () => purchase(d, request, originScope)
       )
     }
     case PET_REMOTE_COMMANDS.chatSend: {
@@ -561,12 +587,12 @@ export async function dispatchPetHostCommand(
       )
     }
     case PET_REMOTE_COMMANDS.itemApply:
-      return applyDecor(d, parsePetApplyRequest(payload))
+      return applyDecor(d, parsePetApplyRequest(payload), originScope)
     case PET_REMOTE_COMMANDS.rename:
-      return rename(d, parsePetRenameRequest(payload))
+      return rename(d, parsePetRenameRequest(payload), originScope)
     case PET_REMOTE_COMMANDS.soulGenerate:
       return hatch(d)
     case PET_REMOTE_COMMANDS.chatClear:
-      return chatClear(d)
+      return chatClear(d, originScope)
   }
 }

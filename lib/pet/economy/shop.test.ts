@@ -2,11 +2,28 @@
 import "fake-indexeddb/auto"
 import { canAfford, consumeItem, purchaseItem } from "./shop"
 import { getPetItem } from "./item-catalog"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import {
+  __resetDbForTesting,
+  activateAccountDatabase,
+  activeDatabaseName,
+  clearAccountDatabaseSelection,
+  getDb,
+  whenSeeded,
+} from "@/lib/db/schema"
+import {
+  AccountContentCipher,
+  activateAccountContentCipher,
+  lockAccountContentCipher,
+} from "@/lib/accounts/content-cipher"
 import { getPetInventoryItem, getPetProfile, upsertPetProfile } from "@/lib/db/pet"
 import { createDefaultProfile } from "@/lib/pet/defaults"
 import { __resetPetEventBusForTesting, getPetEventBus } from "@/lib/pet/events/pet-event-bus"
-import { handlePetEvent, whenPetEventsSettled } from "@/lib/pet/runtime/pet-controller"
+import {
+  enqueuePetWork,
+  handlePetEvent,
+  whenPetEventsSettled,
+} from "@/lib/pet/runtime/pet-controller"
+import { PetScopeInvalidatedError } from "@/lib/pet/runtime/pet-scope"
 import type { PetEvent, PetProfile } from "@/types/pet"
 
 afterEach(() => {
@@ -211,5 +228,55 @@ describe("consumeItem", () => {
       eyes: "star",
       hat: "crown",
     })
+  })
+
+  it("aborts a queued purchase and decor apply when the active account switches before dequeue (F41)", async () => {
+    try {
+      activateAccountDatabase("shop-acct-b")
+      activateAccountContentCipher(
+        await AccountContentCipher.createForTesting("shop-acct-b", activeDatabaseName())
+      )
+      await seedProfile(100)
+      await getDb().petInventory.put({ id: "star-charm", qty: 1, acquiredAt: 1, updatedAt: 1 })
+
+      activateAccountDatabase("shop-acct-a")
+      activateAccountContentCipher(
+        await AccountContentCipher.createForTesting("shop-acct-a", activeDatabaseName())
+      )
+      await seedProfile(100)
+      await getDb().petInventory.put({ id: "star-charm", qty: 1, acquiredAt: 1, updatedAt: 1 })
+
+      // Hold the serialized pet queue so both writes enqueue under Account A.
+      let releaseQueue!: () => void
+      const hold = new Promise<void>((resolve) => {
+        releaseQueue = resolve
+      })
+      const blocker = enqueuePetWork(() => hold)
+      const pendingPurchase = purchaseItem("berry")
+      const pendingDecor = consumeItem("star-charm")
+
+      // Switch to Account B BEFORE the queue drains.
+      activateAccountDatabase("shop-acct-b")
+      activateAccountContentCipher(
+        await AccountContentCipher.createForTesting("shop-acct-b", activeDatabaseName())
+      )
+      releaseQueue()
+      await blocker
+
+      await expect(pendingPurchase).rejects.toThrow(PetScopeInvalidatedError)
+      await expect(pendingDecor).rejects.toThrow(PetScopeInvalidatedError)
+
+      // Account B's coins, inventory, and cosmetics must remain completely untouched.
+      expect((await getPetProfile())?.coins).toBe(100)
+      expect(await getPetInventoryItem("berry")).toBeUndefined()
+      expect((await getPetProfile())?.cosmetic).toBeUndefined()
+
+      await getDb().delete()
+      activateAccountDatabase("shop-acct-a")
+      await getDb().delete()
+    } finally {
+      lockAccountContentCipher()
+      clearAccountDatabaseSelection()
+    }
   })
 })

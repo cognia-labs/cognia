@@ -16,11 +16,28 @@ jest.mock("@/lib/plugin/messaging/hooks-system", () => ({
 jest.mock("@/lib/pet/chat/respond", () => ({ respondAsPet: jest.fn() }))
 jest.mock("@/lib/pet/runtime/hatch", () => ({ hatchPetOnce: jest.fn() }))
 
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import {
+  __resetDbForTesting,
+  activateAccountDatabase,
+  activeDatabaseName,
+  clearAccountDatabaseSelection,
+  getDb,
+  whenSeeded,
+} from "@/lib/db/schema"
+import {
+  AccountContentCipher,
+  activateAccountContentCipher,
+  lockAccountContentCipher,
+} from "@/lib/accounts/content-cipher"
 import { getPetProfile, listPetActivity, upsertPetProfile } from "@/lib/db/pet"
 import { createDefaultProfile } from "@/lib/pet/defaults"
 import { __resetPetEventBusForTesting, getPetEventBus } from "@/lib/pet/events/pet-event-bus"
-import { handlePetEvent, whenPetEventsSettled } from "@/lib/pet/runtime/pet-controller"
+import {
+  enqueuePetWork,
+  handlePetEvent,
+  whenPetEventsSettled,
+} from "@/lib/pet/runtime/pet-controller"
+import { PetScopeInvalidatedError } from "@/lib/pet/runtime/pet-scope"
 import { XP_AWARD } from "@/lib/pet/xp/award-table"
 import { DEFAULT_PET_SETTINGS, type PetProfile, type PetSettings } from "@/types/pet"
 import type { PetChatResult } from "@/lib/pet/chat/respond"
@@ -315,6 +332,89 @@ describe("pet_rename", () => {
       dispatchPetHostCommand("pet_rename", { ...CALLER, name: "  Little   Bao " }, deps)
     ).resolves.toEqual({ ok: true, name: "Little Bao" })
     expect((await getPetProfile())?.soul?.name).toBe("Little Bao")
+  })
+
+  it("fences queued remote purchase, rename, decor, and care across an account switch (F41)", async () => {
+    try {
+      activateAccountDatabase("remote-acct-b")
+      activateAccountContentCipher(
+        await AccountContentCipher.createForTesting("remote-acct-b", activeDatabaseName())
+      )
+      await upsertPetProfile(
+        hatchedProfile({
+          coins: 80,
+          soul: { name: "Beta", personality: "calm", hatchDate: "2026-01-01" },
+        })
+      )
+      await getDb().petInventory.put({ id: "beanie", qty: 1, acquiredAt: 1, updatedAt: 1 })
+
+      activateAccountDatabase("remote-acct-a")
+      activateAccountContentCipher(
+        await AccountContentCipher.createForTesting("remote-acct-a", activeDatabaseName())
+      )
+      await upsertPetProfile(
+        hatchedProfile({
+          coins: 80,
+          soul: { name: "Alpha", personality: "curious", hatchDate: "2026-01-01" },
+        })
+      )
+      await getDb().petInventory.put({ id: "beanie", qty: 1, acquiredAt: 1, updatedAt: 1 })
+
+      const deps = hostDeps()
+      let releaseQueue!: () => void
+      const hold = new Promise<void>((resolve) => {
+        releaseQueue = resolve
+      })
+      const blocker = enqueuePetWork(() => hold)
+
+      const queuedPurchase = dispatchPetHostCommand(
+        "pet_item_purchase",
+        { ...CALLER, itemId: "berry", qty: 1, idempotencyKey: "buy-cross-acct" },
+        deps
+      )
+      const queuedRename = dispatchPetHostCommand(
+        "pet_rename",
+        { ...CALLER, name: "Hijacked" },
+        deps
+      )
+      const queuedDecor = dispatchPetHostCommand(
+        "pet_item_apply",
+        { ...CALLER, itemId: "beanie" },
+        deps
+      )
+      const queuedCare = dispatchPetHostCommand(
+        "pet_act",
+        { ...CALLER, action: "fed", idempotencyKey: "act-cross-acct" },
+        deps
+      )
+
+      // Switch active account while all four commands are queued behind `blocker`.
+      activateAccountDatabase("remote-acct-b")
+      activateAccountContentCipher(
+        await AccountContentCipher.createForTesting("remote-acct-b", activeDatabaseName())
+      )
+      releaseQueue()
+      await blocker
+
+      await expect(queuedPurchase).rejects.toThrow(PetScopeInvalidatedError)
+      await expect(queuedRename).rejects.toThrow(PetScopeInvalidatedError)
+      await expect(queuedDecor).rejects.toThrow(PetScopeInvalidatedError)
+      await expect(queuedCare).rejects.toThrow(PetScopeInvalidatedError)
+
+      const beta = await getPetProfile()
+      expect(beta?.coins).toBe(80)
+      expect(beta?.soul?.name).toBe("Beta")
+      expect(beta?.cosmetic).toBeUndefined()
+      expect(await getDb().petInventory.get("berry")).toBeUndefined()
+      expect(await listPetActivity()).toHaveLength(0)
+
+      await getDb().delete()
+      activateAccountDatabase("remote-acct-a")
+      await getDb().delete()
+    } finally {
+      lockAccountContentCipher()
+      clearAccountDatabaseSelection()
+    }
   })
 })
 

@@ -4,8 +4,9 @@
 
 import type { LlmClient } from "@/lib/twin/distill/llm"
 import type { PetProfile } from "@/types/pet"
-import { getPetProfile } from "@/lib/db/pet"
+import { getPetProfile, nextMonotonicPetMs } from "@/lib/db/pet"
 import { getDb } from "@/lib/db/schema"
+import { latestTombstoneAtInDb } from "@/lib/db/tombstones"
 import { createDefaultProfile } from "@/lib/pet/defaults"
 import { generateBones } from "@/lib/pet/bones/generate"
 import { generatePetSoul } from "@/lib/pet/soul/generate-soul"
@@ -17,9 +18,13 @@ import {
   isPetScopeCurrent,
 } from "@/lib/pet/runtime/pet-scope"
 
-function monotonicUpdatedAt(prevIso: string, candidateMs: number): string {
+function monotonicUpdatedAt(prevIso: string, candidateMs: number, tombstoneFloor = 0): string {
   const prevMs = Date.parse(prevIso)
-  const nextMs = Number.isFinite(prevMs) ? Math.max(candidateMs, prevMs + 1) : candidateMs
+  const nextMs = nextMonotonicPetMs(
+    candidateMs,
+    Number.isFinite(prevMs) ? prevMs : 0,
+    tombstoneFloor
+  )
   return new Date(nextMs).toISOString()
 }
 
@@ -29,11 +34,13 @@ export async function ensurePetProfile(accountId: string, now = Date.now()): Pro
   return enqueuePetWork(async () => {
     assertPetScopeCurrent(scope)
     const db = getDb()
-    return db.transaction("rw", db.petProfile, async () => {
+    return db.transaction("rw", db.petProfile, db.syncTombstones, async () => {
       assertPetScopeCurrent(scope)
       const existing = await db.petProfile.get("global")
       if (existing) return existing
-      const created = createDefaultProfile(accountId, now)
+      const tombstoneFloor = await latestTombstoneAtInDb(db, "petProfile")
+      const birthMs = nextMonotonicPetMs(now, tombstoneFloor)
+      const created = createDefaultProfile(accountId, birthMs)
       await db.petProfile.put(created)
       return created
     })
@@ -68,7 +75,7 @@ export async function hatchPetDetailed(
   return enqueuePetWork(async (): Promise<HatchPetDetail> => {
     if (!isPetScopeCurrent(originScope)) return { status: "stale" }
     const db = getDb()
-    return db.transaction("rw", db.petProfile, async () => {
+    return db.transaction("rw", db.petProfile, db.syncTombstones, async () => {
       if (!isPetScopeCurrent(originScope)) return { status: "stale" }
       const latest = await db.petProfile.get("global")
       if (!latest) return { status: "no-profile" }
@@ -77,11 +84,12 @@ export async function hatchPetDetailed(
       if (latest.createdAt !== originCreatedAt) return { status: "stale" }
       if (latest.soul) return { status: "already-hatched", profile: latest }
       const writeNow = now ?? Date.now()
+      const tombstoneFloor = await latestTombstoneAtInDb(db, "petProfile")
       const updated: PetProfile = {
         ...latest,
         soul,
         stage: stageForLevel(latest.level),
-        updatedAt: monotonicUpdatedAt(latest.updatedAt, writeNow),
+        updatedAt: monotonicUpdatedAt(latest.updatedAt, writeNow, tombstoneFloor),
       }
       await db.petProfile.put(updated)
       return { status: "hatched", profile: updated }

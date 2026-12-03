@@ -25,6 +25,12 @@ import { getPetItem } from "@/lib/pet/economy/item-catalog"
 import { decrementPetInventory, getPetProfile } from "@/lib/db/pet"
 import { commitPetEvent, enqueuePetWork } from "@/lib/pet/runtime/pet-controller"
 import {
+  capturePetScope,
+  isPetDatabaseCurrent,
+  PetScopeInvalidatedError,
+  type PetScopeToken,
+} from "@/lib/pet/runtime/pet-scope"
+import {
   INTERACTION_COOLDOWN_MS,
   normalizeInteractionGate,
   remainingCooldownMs,
@@ -143,6 +149,8 @@ export interface PetAccessDeps {
    * return the exact committed XP/coin deltas (even for bare `user` calls).
    */
   commitDirectly?: boolean
+  /** Account/lifecycle scope captured at caller admission (F41). */
+  scope?: PetScopeToken
 }
 
 /** Subject kinds whose ledger keys a plugin id must never land on. */
@@ -318,6 +326,7 @@ export async function requestPetInteraction(
   // allowance, drop spent items, or misattribute coins (F16, F17, F27).
   const usesInjectedHarness = Boolean(deps.emit || deps.getProfile || deps.decrementInventory)
   if (deps.commitDirectly || (!usesInjectedHarness && (subject.kind !== "user" || opts.itemId))) {
+    const originScope = deps.scope ?? capturePetScope()
     return enqueuePetWork(async (): Promise<PetAccessResult> => {
       const now = (deps.now ?? Date.now)()
       let explicitXp: number | undefined
@@ -348,6 +357,7 @@ export async function requestPetInteraction(
           emitOnBus: true,
           signalRefusal: subject.kind === "user" && !deps.commitDirectly,
           alreadySerialized: true,
+          scope: originScope,
         }
       )
 
@@ -367,8 +377,14 @@ export async function requestPetInteraction(
             return { ok: false, refusal: { code: "not-hatched" } }
           case "item-not-owned":
             return { ok: false, refusal: { code: "item-not-owned", itemId: opts.itemId! } }
-          case "uninitialized":
           case "scope-invalidated":
+            if (!isPetDatabaseCurrent(originScope)) {
+              throw outcome.error instanceof PetScopeInvalidatedError
+                ? outcome.error
+                : new PetScopeInvalidatedError("database-changed")
+            }
+            return { ok: false, refusal: { code: "uninitialized" } }
+          case "uninitialized":
             return { ok: false, refusal: { code: "uninitialized" } }
           case "storage-error":
             throw outcome.error instanceof Error
@@ -465,6 +481,7 @@ export async function requestPetReward(
 
   const usesInjectedHarness = Boolean(deps.emit || deps.getProfile || deps.decrementInventory)
   if (!usesInjectedHarness && subject.kind !== "user") {
+    const originScope = deps.scope ?? capturePetScope()
     return enqueuePetWork(async (): Promise<PetAccessResult> => {
       const now = (deps.now ?? Date.now)()
       const remaining = getRemainingPetBudget(subjectKey)
@@ -480,7 +497,7 @@ export async function requestPetReward(
           xp: grantedXp,
           meta,
         },
-        { emitOnBus: true, signalRefusal: false, alreadySerialized: true }
+        { emitOnBus: true, signalRefusal: false, alreadySerialized: true, scope: originScope }
       )
       if (!outcome.ok) {
         switch (outcome.reason) {
@@ -496,8 +513,14 @@ export async function requestPetReward(
             }
           case "not-hatched":
             return { ok: false, refusal: { code: "not-hatched" } }
-          case "uninitialized":
           case "scope-invalidated":
+            if (!isPetDatabaseCurrent(originScope)) {
+              throw outcome.error instanceof PetScopeInvalidatedError
+                ? outcome.error
+                : new PetScopeInvalidatedError("database-changed")
+            }
+            return { ok: false, refusal: { code: "uninitialized" } }
+          case "uninitialized":
           case "item-not-owned":
             return { ok: false, refusal: { code: "uninitialized" } }
           case "storage-error":

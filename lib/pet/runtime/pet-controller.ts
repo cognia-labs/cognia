@@ -15,9 +15,9 @@ import type {
   PetVisualState,
 } from "@/types/pet"
 import { effectiveStats } from "@/types/pet"
-import { PET_ACTIVITY_CAP } from "@/lib/db/pet"
+import { nextMonotonicPetMs, PET_ACTIVITY_CAP } from "@/lib/db/pet"
 import { getDb, onActiveDatabaseChange } from "@/lib/db/schema"
-import { recordTombstones } from "@/lib/db/tombstones"
+import { latestTombstoneAtInDb, recordTombstones } from "@/lib/db/tombstones"
 import { generateBones } from "@/lib/pet/bones/generate"
 import { reducePetVisualState, restingWithCare } from "@/lib/pet/state/reducer"
 import { applyPetEvent, INTERACTION_KINDS } from "@/lib/pet/runtime/apply-event"
@@ -139,16 +139,20 @@ function updateActiveWorkState(event: PetEvent): void {
       return
     }
     case "terminal": {
-      if (event.kind === "thinking") activeWorkStates.set("terminal", "thinking")
+      const key =
+        typeof event.meta?.sessionId === "string" ? `terminal:${event.meta.sessionId}` : "terminal"
+      if (event.kind === "thinking") activeWorkStates.set(key, "thinking")
       else if (event.kind === "success" || event.kind === "error" || event.kind === "idle") {
-        activeWorkStates.delete("terminal")
+        activeWorkStates.delete(key)
       }
       return
     }
     case "agent-team": {
-      if (event.kind === "teamRun") activeWorkStates.set("agent-team", "thinking")
+      const key =
+        typeof event.meta?.teamId === "string" ? `agent-team:${event.meta.teamId}` : "agent-team"
+      if (event.kind === "teamRun") activeWorkStates.set(key, "thinking")
       else if (event.kind === "success" || event.kind === "error" || event.kind === "idle") {
-        activeWorkStates.delete("agent-team")
+        activeWorkStates.delete(key)
       }
       return
     }
@@ -300,15 +304,19 @@ async function runCommittedEvent(
         }
 
         if (opts.consumeItemId) {
-          const inv = await db.petInventory.get(opts.consumeItemId)
+          const allInv = await db.petInventory.toArray()
+          const inv = allInv.find((row) => row.id === opts.consumeItemId)
           if (!inv || inv.qty < 1) {
             return { status: "refused", reason: "item-not-owned" }
           }
+          const invTombstoneFloor = await latestTombstoneAtInDb(db, "petInventory")
+          const maxInvMs = allInv.reduce((max, row) => Math.max(max, Number(row.updatedAt ?? 0)), 0)
+          const invAt = nextMonotonicPetMs(now, maxInvMs, invTombstoneFloor)
           if (inv.qty === 1) {
             await db.petInventory.delete(opts.consumeItemId)
-            await recordTombstones("petInventory", [opts.consumeItemId], now)
+            await recordTombstones("petInventory", [opts.consumeItemId], invAt, undefined, db)
           } else {
-            await db.petInventory.put({ ...inv, qty: inv.qty - 1, updatedAt: now })
+            await db.petInventory.put({ ...inv, qty: inv.qty - 1, updatedAt: invAt })
           }
         }
 
@@ -324,7 +332,19 @@ async function runCommittedEvent(
           recoveredFromError,
         })
 
-        const withGate = { ...applied.profile, interactionGate: decision.nextState }
+        const profileTombstoneFloor = await latestTombstoneAtInDb(db, "petProfile")
+        const prevUpdatedAtMs = Date.parse(profile.updatedAt)
+        const appliedUpdatedAtMs = Date.parse(applied.profile.updatedAt)
+        const profileWriteMs = nextMonotonicPetMs(
+          Number.isFinite(appliedUpdatedAtMs) ? appliedUpdatedAtMs : now,
+          Number.isFinite(prevUpdatedAtMs) ? prevUpdatedAtMs : 0,
+          profileTombstoneFloor
+        )
+        const withGate = {
+          ...applied.profile,
+          updatedAt: new Date(profileWriteMs).toISOString(),
+          interactionGate: decision.nextState,
+        }
         const persistProfile = applied.becameUnwell
           ? { ...withGate, care: { ...withGate.care, notifiedAt: now } }
           : withGate
@@ -354,7 +374,8 @@ async function runCommittedEvent(
         const allRows = await db.petActivityLog.toArray()
         const counters: Record<string, number> = {}
         for (const row of allRows) counters[row.kind] = (counters[row.kind] ?? 0) + 1
-        const unlocked = (await db.petAchievements.orderBy("unlockedAt").toArray()).map((a) => a.id)
+        const existingAchievements = await db.petAchievements.orderBy("unlockedAt").toArray()
+        const unlocked = existingAchievements.map((a) => a.id)
         const newly = checkAchievements(
           {
             profile: persistProfile,
@@ -367,11 +388,19 @@ async function runCommittedEvent(
           unlocked
         )
         const newlyUnlocked: string[] = []
-        for (const id of newly) {
-          const existing = await db.petAchievements.get(id)
-          if (!existing) {
-            await db.petAchievements.put({ id, unlockedAt: now })
-            newlyUnlocked.push(id)
+        if (newly.length > 0) {
+          let achFloor = Math.max(
+            existingAchievements.at(-1)?.unlockedAt ?? 0,
+            await latestTombstoneAtInDb(db, "petAchievements")
+          )
+          for (const id of newly) {
+            const existing = await db.petAchievements.get(id)
+            if (!existing) {
+              const unlockedAt = nextMonotonicPetMs(now, achFloor)
+              achFloor = unlockedAt
+              await db.petAchievements.put({ id, unlockedAt })
+              newlyUnlocked.push(id)
+            }
           }
         }
 

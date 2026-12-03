@@ -10,7 +10,7 @@
 import type { Character } from "@cognia/agent-config-types"
 import { activeDatabaseName, getDb } from "./schema"
 import { publishSyncInvalidate } from "@/lib/sync/host-invalidate"
-import { recordTombstones } from "./tombstones"
+import { latestTombstoneAtInDb, recordTombstones } from "./tombstones"
 import {
   assertPetScopeCurrent,
   bumpPetGeneration,
@@ -31,6 +31,26 @@ import type {
 export const PET_ACTIVITY_CAP = 2000
 
 const GLOBAL_ID = "global" as const
+
+function parseIsoMs(value: string | undefined): number {
+  if (!value) return 0
+  const ms = Date.parse(value)
+  return Number.isFinite(ms) ? ms : 0
+}
+
+/**
+ * Keep host-side sync timestamps strictly monotonic across wall-clock
+ * rollbacks and same-millisecond writes (F43). When no existing watermark
+ * (`floors`) is >= `candidateMs`, returns `candidateMs` unchanged.
+ */
+export function nextMonotonicPetMs(candidateMs: number, ...floors: number[]): number {
+  let maxFloor = 0
+  for (const floor of floors) {
+    if (Number.isFinite(floor) && floor > maxFloor) maxFloor = floor
+  }
+  const base = Number.isFinite(candidateMs) ? candidateMs : Date.now()
+  return maxFloor > 0 && base <= maxFloor ? maxFloor + 1 : base
+}
 
 // ── Profile ────────────────────────────────────────────────────────────────
 
@@ -53,15 +73,17 @@ export async function patchPetProfile(
 ): Promise<PetProfile | undefined> {
   if (opts.scope) assertPetScopeCurrent(opts.scope)
   const db = getDb()
-  return db.transaction("rw", db.petProfile, async () => {
+  return db.transaction("rw", db.petProfile, db.syncTombstones, async () => {
     if (opts.scope) assertPetScopeCurrent(opts.scope)
     const cur = await db.petProfile.get(GLOBAL_ID)
     if (!cur) return undefined
+    const tombstoneFloor = await latestTombstoneAtInDb(db, "petProfile")
+    const writeMs = nextMonotonicPetMs(now, parseIsoMs(cur.updatedAt), tombstoneFloor)
     const next: PetProfile = {
       ...cur,
       ...patch,
       id: GLOBAL_ID,
-      updatedAt: new Date(now).toISOString(),
+      updatedAt: new Date(writeMs).toISOString(),
     }
     await db.petProfile.put(next)
     return next
@@ -140,17 +162,40 @@ export async function getPetBinding(characterId: string): Promise<PetCharacterBi
 }
 
 export async function upsertPetBinding(binding: PetCharacterBinding): Promise<PetCharacterBinding> {
-  await getDb().petCharacterBindings.put(binding)
-  return binding
+  const db = getDb()
+  return db.transaction("rw", db.petCharacterBindings, db.syncTombstones, async () => {
+    const [existing, tombstoneFloor] = await Promise.all([
+      db.petCharacterBindings.toArray(),
+      latestTombstoneAtInDb(db, "petCharacterBindings"),
+    ])
+    const maxRowMs = existing.reduce((max, row) => Math.max(max, parseIsoMs(row.updatedAt)), 0)
+    const candidateMs = parseIsoMs(binding.updatedAt)
+    const writeMs =
+      candidateMs > 0
+        ? nextMonotonicPetMs(candidateMs, maxRowMs, tombstoneFloor)
+        : nextMonotonicPetMs(Date.now(), maxRowMs, tombstoneFloor)
+    const next =
+      candidateMs > 0 && writeMs === candidateMs
+        ? binding
+        : { ...binding, updatedAt: new Date(writeMs).toISOString() }
+    await db.petCharacterBindings.put(next)
+    return next
+  })
 }
 
-export async function deletePetBinding(characterId: string): Promise<void> {
+export async function deletePetBinding(characterId: string, now = Date.now()): Promise<void> {
   const db = getDb()
   await db.transaction("rw", db.petCharacterBindings, db.syncTombstones, async () => {
+    const [existing, tombstoneFloor] = await Promise.all([
+      db.petCharacterBindings.toArray(),
+      latestTombstoneAtInDb(db, "petCharacterBindings"),
+    ])
+    const maxRowMs = existing.reduce((max, row) => Math.max(max, parseIsoMs(row.updatedAt)), 0)
+    const at = nextMonotonicPetMs(now, maxRowMs, tombstoneFloor)
     await db.petCharacterBindings.delete(characterId)
     // A paired phone mirrors bindings (companion sync); without the tombstone a
     // removed binding would stay on the phone indefinitely.
-    await recordTombstones("petCharacterBindings", [characterId])
+    await recordTombstones("petCharacterBindings", [characterId], at, undefined, db)
   })
 }
 
@@ -188,10 +233,15 @@ export async function listPetAchievements(): Promise<PetAchievementRecord[]> {
 /** Record an unlock (idempotent — first write wins on the unlock time). */
 export async function recordPetAchievement(id: string, now = Date.now()): Promise<boolean> {
   const db = getDb()
-  return db.transaction("rw", db.petAchievements, async () => {
+  return db.transaction("rw", db.petAchievements, db.syncTombstones, async () => {
     const existing = await db.petAchievements.get(id)
     if (existing) return false
-    await db.petAchievements.put({ id, unlockedAt: now })
+    const [latestRow, tombstoneFloor] = await Promise.all([
+      db.petAchievements.orderBy("unlockedAt").last(),
+      latestTombstoneAtInDb(db, "petAchievements"),
+    ])
+    const unlockedAt = nextMonotonicPetMs(now, latestRow?.unlockedAt ?? 0, tombstoneFloor)
+    await db.petAchievements.put({ id, unlockedAt })
     return true
   })
 }
@@ -210,14 +260,23 @@ export async function getPetInventoryItem(id: string): Promise<PetInventoryRow |
 export async function addPetInventory(
   id: string,
   qty: number,
-  now = Date.now()
+  now = Date.now(),
+  opts: { scope?: PetScopeToken } = {}
 ): Promise<PetInventoryRow> {
+  if (opts.scope) assertPetScopeCurrent(opts.scope)
   const db = getDb()
-  return db.transaction("rw", db.petInventory, async () => {
-    const cur = await db.petInventory.get(id)
+  return db.transaction("rw", db.petInventory, db.syncTombstones, async () => {
+    if (opts.scope) assertPetScopeCurrent(opts.scope)
+    const [all, tombstoneFloor] = await Promise.all([
+      db.petInventory.toArray(),
+      latestTombstoneAtInDb(db, "petInventory"),
+    ])
+    const cur = all.find((row) => row.id === id)
+    const maxRowMs = all.reduce((max, row) => Math.max(max, Number(row.updatedAt ?? 0)), 0)
+    const updatedAt = nextMonotonicPetMs(now, maxRowMs, tombstoneFloor)
     const next: PetInventoryRow = cur
-      ? { ...cur, qty: cur.qty + qty, updatedAt: now }
-      : { id, qty, acquiredAt: now, updatedAt: now }
+      ? { ...cur, qty: cur.qty + qty, updatedAt }
+      : { id, qty, acquiredAt: now, updatedAt }
     await db.petInventory.put(next)
     return next
   })
@@ -227,19 +286,28 @@ export async function addPetInventory(
 export async function decrementPetInventory(
   id: string,
   qty = 1,
-  now = Date.now()
+  now = Date.now(),
+  opts: { scope?: PetScopeToken } = {}
 ): Promise<boolean> {
+  if (opts.scope) assertPetScopeCurrent(opts.scope)
   const db = getDb()
   return db.transaction("rw", db.petInventory, db.syncTombstones, async () => {
-    const cur = await db.petInventory.get(id)
+    if (opts.scope) assertPetScopeCurrent(opts.scope)
+    const [all, tombstoneFloor] = await Promise.all([
+      db.petInventory.toArray(),
+      latestTombstoneAtInDb(db, "petInventory"),
+    ])
+    const cur = all.find((row) => row.id === id)
     if (!cur || cur.qty < qty) return false
+    const maxRowMs = all.reduce((max, row) => Math.max(max, Number(row.updatedAt ?? 0)), 0)
+    const at = nextMonotonicPetMs(now, maxRowMs, tombstoneFloor)
     if (cur.qty === qty) {
       await db.petInventory.delete(id)
       // Using the last one removes the row, which the mirror only learns from
       // a tombstone; otherwise the phone keeps showing an item that is gone.
-      await recordTombstones("petInventory", [id], now)
+      await recordTombstones("petInventory", [id], at, undefined, db)
     } else {
-      await db.petInventory.put({ ...cur, qty: cur.qty - qty, updatedAt: now })
+      await db.petInventory.put({ ...cur, qty: cur.qty - qty, updatedAt: at })
     }
     return true
   })
@@ -256,7 +324,7 @@ export async function decrementPetInventory(
  * tombstones atomically inside one Dexie transaction before notifying mounted
  * runtimes to seed a fresh egg (F21).
  */
-export async function resetPet(): Promise<void> {
+export async function resetPet(now = Date.now()): Promise<void> {
   const dbName = activeDatabaseName()
   bumpPetGeneration(dbName)
   const resetScope = capturePetScope()
@@ -280,11 +348,50 @@ export async function resetPet(): Promise<void> {
         // Collected before the clear: `Table.clear()` fires no Dexie hooks, so
         // neither the tombstones nor the sync invalidation below would happen on
         // their own, and a paired phone would keep mirroring the old pet.
-        const [achievementIds, inventoryIds, bindingIds] = await Promise.all([
-          db.petAchievements.toCollection().primaryKeys(),
-          db.petInventory.toCollection().primaryKeys(),
-          db.petCharacterBindings.toCollection().primaryKeys(),
+        const [
+          profile,
+          achievements,
+          inventory,
+          bindings,
+          profileTombstoneFloor,
+          achievementsTombstoneFloor,
+          inventoryTombstoneFloor,
+          bindingsTombstoneFloor,
+        ] = await Promise.all([
+          db.petProfile.get(GLOBAL_ID),
+          db.petAchievements.toArray(),
+          db.petInventory.toArray(),
+          db.petCharacterBindings.toArray(),
+          latestTombstoneAtInDb(db, "petProfile"),
+          latestTombstoneAtInDb(db, "petAchievements"),
+          latestTombstoneAtInDb(db, "petInventory"),
+          latestTombstoneAtInDb(db, "petCharacterBindings"),
         ])
+        const achievementIds = achievements.map((row) => String(row.id))
+        const inventoryIds = inventory.map((row) => String(row.id))
+        const bindingIds = bindings.map((row) => String(row.characterId))
+
+        const profileAt = nextMonotonicPetMs(
+          now,
+          parseIsoMs(profile?.updatedAt),
+          profileTombstoneFloor
+        )
+        const achievementsAt = nextMonotonicPetMs(
+          now,
+          achievements.reduce((max, row) => Math.max(max, Number(row.unlockedAt ?? 0)), 0),
+          achievementsTombstoneFloor
+        )
+        const inventoryAt = nextMonotonicPetMs(
+          now,
+          inventory.reduce((max, row) => Math.max(max, Number(row.updatedAt ?? 0)), 0),
+          inventoryTombstoneFloor
+        )
+        const bindingsAt = nextMonotonicPetMs(
+          now,
+          bindings.reduce((max, row) => Math.max(max, parseIsoMs(row.updatedAt)), 0),
+          bindingsTombstoneFloor
+        )
+
         await Promise.all([
           db.petProfile.clear(),
           db.petCharacterBindings.clear(),
@@ -293,12 +400,11 @@ export async function resetPet(): Promise<void> {
           db.petConversationV2.clear(),
           db.petInventory.clear(),
         ])
-        const at = Date.now()
         await Promise.all([
-          recordTombstones("petProfile", ["global"], at),
-          recordTombstones("petAchievements", achievementIds.map(String), at),
-          recordTombstones("petInventory", inventoryIds.map(String), at),
-          recordTombstones("petCharacterBindings", bindingIds.map(String), at),
+          recordTombstones("petProfile", ["global"], profileAt, undefined, db),
+          recordTombstones("petAchievements", achievementIds, achievementsAt, undefined, db),
+          recordTombstones("petInventory", inventoryIds, inventoryAt, undefined, db),
+          recordTombstones("petCharacterBindings", bindingIds, bindingsAt, undefined, db),
         ])
       }
     )

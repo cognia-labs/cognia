@@ -169,13 +169,22 @@ export function ChatTab({ petName }: ChatTabProps) {
         petName={petName}
       />
       {chat.awaitingReply ? (
-        <p
+        <div
           data-testid="pet-chat-awaiting"
           role="status"
-          className="px-1 text-xs text-muted-foreground"
+          className="flex items-center justify-between gap-2 px-1 text-xs text-muted-foreground"
         >
-          {t("console.remote.chatPending")}
-        </p>
+          <span>{t("console.remote.chatPending")}</span>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="h-6 px-2 text-xs"
+            onClick={() => void loadTranscript()}
+          >
+            {t("console.remote.band.retry")}
+          </Button>
+        </div>
       ) : null}
       <div className="flex flex-col gap-2">
         <PetTalkComposer

@@ -6,7 +6,12 @@
 import { hasNoLeakingPii } from "@cognia/redact"
 import { getPetProfile, patchPetProfile } from "@/lib/db/pet"
 import { MAX_NAME } from "@/lib/pet/soul/generate-soul"
-import { assertPetScopeCurrent, capturePetScope, enqueuePetWork } from "@/lib/pet/runtime/pet-scope"
+import {
+  assertPetScopeCurrent,
+  capturePetScope,
+  enqueuePetWork,
+  type PetScopeToken,
+} from "@/lib/pet/runtime/pet-scope"
 import type { PetProfile } from "@/types/pet"
 
 export const MAX_PET_NAME = MAX_NAME
@@ -37,14 +42,15 @@ export function isValidPetName(raw: string): boolean {
 export async function renamePet(
   raw: string,
   now = Date.now(),
-  opts: { alreadySerialized?: boolean } = {}
+  opts: { alreadySerialized?: boolean; scope?: PetScopeToken } = {}
 ): Promise<PetProfile | undefined> {
   if (!isValidPetName(raw)) return undefined
   const name = sanitizePetName(raw)
-  const scope = capturePetScope()
+  const scope = opts.scope ?? capturePetScope()
   const run = async () => {
     assertPetScopeCurrent(scope)
     const cur = await getPetProfile()
+    assertPetScopeCurrent(scope)
     if (!cur?.soul) return undefined
     if (cur.soul.name === name) return cur
     return patchPetProfile({ soul: { ...cur.soul, name } }, now, { scope })

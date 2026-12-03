@@ -67,7 +67,8 @@ export async function recordTombstones(
  * delta's `next_since` watermark (the cursor advances past applied
  * tombstones, so each is sent to the phone exactly once).
  */
-export async function readTombstonesSince(
+export async function readTombstonesSinceInDb(
+  db: ReturnType<typeof getDb>,
   table: SyncableTable,
   since: number,
   until = Infinity
@@ -75,8 +76,8 @@ export async function readTombstonesSince(
   let rows: SyncTombstoneRow[]
   try {
     const upper = Number.isFinite(until) ? until : Dexie.maxKey
-    rows = await getDb()
-      .syncTombstones.where("[table+deletedAt]")
+    rows = await db.syncTombstones
+      .where("[table+deletedAt]")
       .between([table, since], [table, upper], false, true)
       .toArray()
   } catch {
@@ -91,6 +92,34 @@ export async function readTombstonesSince(
     }
   }
   return { ids, maxDeletedAt }
+}
+
+/**
+ * Highest `deletedAt` recorded for `table`, or 0 when none exist. Runs inside
+ * the caller's Dexie transaction so writers can keep timestamps strictly
+ * monotonic across host clock rollbacks (F43).
+ */
+export async function latestTombstoneAtInDb(
+  db: ReturnType<typeof getDb>,
+  table: SyncableTable
+): Promise<number> {
+  try {
+    const last = await db.syncTombstones
+      .where("[table+deletedAt]")
+      .between([table, Dexie.minKey], [table, Dexie.maxKey])
+      .last()
+    return last && Number.isFinite(last.deletedAt) ? last.deletedAt : 0
+  } catch {
+    return 0
+  }
+}
+
+export async function readTombstonesSince(
+  table: SyncableTable,
+  since: number,
+  until = Infinity
+): Promise<{ ids: string[]; maxDeletedAt: number }> {
+  return readTombstonesSinceInDb(getDb(), table, since, until)
 }
 
 /**

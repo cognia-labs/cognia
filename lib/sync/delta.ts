@@ -26,7 +26,13 @@ export async function finalizeDelta<T extends UpdatedAtRow>(
    * — the shape every other table carries. `workflowRuns` has neither, so it
    * passes `max(startedAt, completedAt)` instead (see readWorkflowRunsDelta).
    */
-  cursorOf: (row: T) => number = (row) => Number(row.updatedAt ?? row.createdAt ?? 0)
+  cursorOf: (row: T) => number = (row) => Number(row.updatedAt ?? row.createdAt ?? 0),
+  /**
+   * Pre-read tombstones captured inside the same read transaction as `rows`,
+   * preventing a concurrent delete+tombstone from landing between the two reads
+   * and being suppressed by a stale live row while advancing `next_since` (F42).
+   */
+  preReadTombstones?: { ids: string[]; maxDeletedAt: number }
 ): Promise<SyncDelta<T>> {
   // Fold in tombstones recorded since the cursor (v61). The phone applies
   // `deleted_ids` via `bulkDelete`, so a desktop deletion finally reaches
@@ -38,11 +44,9 @@ export async function finalizeDelta<T extends UpdatedAtRow>(
     if (candidate > highestCursor) highestCursor = candidate
   }
   // Legacy pagination may only acknowledge deletions up to its delivered page.
-  const { ids: deletedIds, maxDeletedAt } = await readTombstonesSince(
-    table,
-    since,
-    hasMore ? highestCursor : undefined
-  )
+  const { ids: deletedIds, maxDeletedAt } =
+    preReadTombstones ??
+    (await readTombstonesSince(table, since, hasMore ? highestCursor : undefined))
   if (maxDeletedAt > highestCursor) highestCursor = maxDeletedAt
 
   return {

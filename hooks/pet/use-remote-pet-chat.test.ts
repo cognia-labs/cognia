@@ -55,7 +55,7 @@ describe("useRemotePetChat", () => {
   })
 
   it("shows a reply at once and sends the phone's locale", async () => {
-    sendChat.mockResolvedValue({ ok: true, status: "replied", reply: "hello!" })
+    sendChat.mockResolvedValue({ ok: true, status: "replied", reply: "re: hi" })
     listChat.mockResolvedValue({ items: [turn("real", "hi")] })
     const { result } = setup()
     await act(async () => {
@@ -97,10 +97,13 @@ describe("useRemotePetChat", () => {
     expect(result.current.pending).toBeNull()
   })
 
-  it("waits for a pending reply by polling until the recorded turn appears", async () => {
+  it("waits for a pending reply by polling the exact idempotencyKey until settled", async () => {
     jest.useFakeTimers()
     try {
-      sendChat.mockResolvedValue({ ok: true, status: "pending" })
+      sendChat
+        .mockResolvedValueOnce({ ok: true, status: "pending" })
+        .mockResolvedValueOnce({ ok: true, status: "pending" })
+        .mockResolvedValueOnce({ ok: true, status: "replied", reply: "re: slow one" })
       const { result } = setup()
       let outcome: unknown
       await act(async () => {
@@ -110,17 +113,17 @@ describe("useRemotePetChat", () => {
       expect(result.current.awaitingReply).toBe(true)
       expect(result.current.pending).toBe("slow one")
 
-      // First poll: not there yet.
+      // First poll: still pending on the host.
       await act(async () => {
-        jest.advanceTimersByTime(1_000)
+        await jest.advanceTimersByTimeAsync(1_000)
       })
-      expect(listChat).toHaveBeenCalledTimes(1)
+      expect(sendChat).toHaveBeenCalledTimes(2)
       expect(result.current.awaitingReply).toBe(true)
 
-      // Second poll: the desktop recorded it.
+      // Second poll: host settles our exact intent key and transcript refresh picks up the row.
       listChat.mockResolvedValue({ items: [turn("t1", "slow one")] })
       await act(async () => {
-        jest.advanceTimersByTime(1_000)
+        await jest.advanceTimersByTimeAsync(1_000)
       })
       expect(result.current.awaitingReply).toBe(false)
       expect(result.current.pending).toBeNull()
@@ -297,5 +300,106 @@ describe("useRemotePetChat", () => {
       await refreshA
     })
     expect(result.current.turns).toEqual([turn("b1", "from B")])
+  })
+
+  it("does not let another device's new same-text turn settle our pending request or cancel polling (F45)", async () => {
+    jest.useFakeTimers()
+    try {
+      const otherDeviceTurn = {
+        id: "other-device-1",
+        at: 100_100,
+        userText: "hello",
+        reply: "reply to B",
+      }
+      listChat.mockResolvedValue({ items: [] })
+      sendChat
+        .mockResolvedValueOnce({ ok: true, status: "pending" })
+        .mockResolvedValueOnce({ ok: true, status: "pending" })
+        .mockResolvedValueOnce({ ok: true, status: "replied", reply: "reply to A" })
+
+      const { result } = setup()
+      await act(async () => {
+        await result.current.send("hello")
+      })
+      expect(result.current.awaitingReply).toBe(true)
+
+      // Another device sends "hello" and its turn lands in the persisted transcript.
+      listChat.mockResolvedValue({ items: [otherDeviceTurn] })
+      await act(async () => {
+        await result.current.refresh()
+      })
+      // Must STILL be awaiting our own exact request; polling must NOT be cancelled.
+      expect(result.current.awaitingReply).toBe(true)
+      expect(result.current.pending).toBe("hello")
+
+      // Next scheduled poll receives OUR exact key's reply.
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(1_000)
+      })
+      expect(result.current.awaitingReply).toBe(false)
+      expect(result.current.pending).toBeNull()
+      expect(result.current.turns).toEqual([
+        otherDeviceTurn,
+        expect.objectContaining({ userText: "hello", reply: "reply to A" }),
+      ])
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it("resumes the exact pending idempotencyKey on refresh after scheduled polls end with memory off, and expires past TTL (F46)", async () => {
+    jest.useFakeTimers()
+    try {
+      let currentNow = 100_000
+      listChat.mockResolvedValue({ items: [] })
+      sendChat
+        .mockResolvedValueOnce({ ok: true, status: "pending" })
+        .mockResolvedValueOnce({ ok: true, status: "pending" })
+        .mockResolvedValueOnce({ ok: true, status: "pending" })
+        .mockResolvedValueOnce({ ok: true, status: "replied", reply: "late memory-off reply" })
+
+      const { result } = renderHook(() =>
+        useRemotePetChat(
+          { enabled: true, locale: "en" },
+          { ...deps, now: () => currentNow, newKey: () => "slow-mem-off-key" }
+        )
+      )
+
+      await act(async () => {
+        await result.current.send("ping")
+      })
+      // Exhaust all scheduled polls (1s and 2s) while still pending.
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(2_000)
+      })
+      expect(result.current.awaitingReply).toBe(true)
+
+      // Reply settles after polling stopped; a manual refresh re-queries the exact key.
+      await act(async () => {
+        await result.current.refresh()
+      })
+      expect(sendChat).toHaveBeenLastCalledWith("ping", "en", {
+        idempotencyKey: "slow-mem-off-key",
+      })
+      expect(result.current.awaitingReply).toBe(false)
+      expect(result.current.pending).toBeNull()
+      expect(result.current.turns).toEqual([
+        expect.objectContaining({ userText: "ping", reply: "late memory-off reply" }),
+      ])
+
+      // If a pending request never settles past host TTL (10 min), refresh transitions to terminal error.
+      sendChat.mockResolvedValue({ ok: true, status: "pending" })
+      await act(async () => {
+        await result.current.send("forever")
+      })
+      currentNow += 10 * 60 * 1000
+      await act(async () => {
+        await result.current.refresh()
+      })
+      expect(result.current.awaitingReply).toBe(false)
+      expect(result.current.degradeReason).toBe("error")
+    } finally {
+      jest.useRealTimers()
+    }
   })
 })
