@@ -112,6 +112,14 @@ export interface LarkSlashSyncResult {
   unchanged: string[]
   deleted: string[]
   failed: Array<{ command: string; reason: string }>
+  /**
+   * Authoritative command name → remote `command_id` ownership map after sync
+   * (IM09). Callers persist this so future syncs/removals never overwrite or
+   * delete an operator's manually created command sharing the same name.
+   */
+  managedCommandIds?: Record<string, string>
+  /** Pre-existing remote commands sharing a manifest name that Cognia does not own (IM09). */
+  conflicts?: Array<{ command: string; commandId?: string }>
 }
 
 export interface LarkSlashRemoveResult {
@@ -126,6 +134,13 @@ export interface SyncLarkSlashOptions {
    * operator-defined custom commands untouched (F13).
    */
   previouslyManaged?: readonly string[]
+  /**
+   * Map of command name → Feishu `command_id` created/owned by Cognia (IM09).
+   * When supplied, pre-existing commands with a different `command_id` (and
+   * non-matching descriptor) are treated as operator-owned conflicts and are
+   * never patched or deleted.
+   */
+  managedCommandIds?: Readonly<Record<string, string>>
 }
 
 export interface RemoveLarkSlashOptions {
@@ -134,6 +149,12 @@ export interface RemoveLarkSlashOptions {
    * manifest names when omitted (legacy installs before managed-list tracking).
    */
   managedNames?: readonly string[]
+  /**
+   * Authoritative `command_id` ownership map (IM09). When supplied for a
+   * command name, only the matching remote `command_id` is deleted so an
+   * operator's manually created command with the same name is preserved.
+   */
+  managedCommandIds?: Readonly<Record<string, string>>
 }
 
 function errorText(error: unknown): string {
@@ -181,15 +202,46 @@ export async function syncLarkSlashCommands(
     deleted: [],
     failed: [],
   }
+  const hasOwnershipMap = options.managedCommandIds !== undefined
+  const ownedIds: Record<string, string> = { ...(options.managedCommandIds ?? {}) }
+  const conflicts: Array<{ command: string; commandId?: string }> = []
+  const previouslyManagedSet = new Set(options.previouslyManaged ?? [])
+  const isOwnedByCognia = (
+    name: string,
+    existing: RegisteredLarkSlashCommand,
+    wanted?: LarkSlashCommand
+  ): boolean => {
+    if (!hasOwnershipMap) return true
+    if (existing.command_id && ownedIds[name] === existing.command_id) return true
+    // Legacy migration: before command_id tracking, adopt an already-matching
+    // command or a previously-managed name only when no conflicting id is stored.
+    if (ownedIds[name] !== undefined) return false
+    if (previouslyManagedSet.has(name)) return true
+    if (wanted && matches(existing, wanted)) return true
+    return false
+  }
   let writeScopeBlocked = false
   const wantedNames = new Set(manifest.map((item) => item.command))
   for (const wanted of manifest) {
     const existing = registered.get(wanted.command)
     try {
       if (!existing) {
-        await request("POST", LARK_SLASH_COMMANDS_PATH, wanted)
+        const created = (await request("POST", LARK_SLASH_COMMANDS_PATH, wanted)) as {
+          data?: { command_id?: string; command?: { command_id?: string } }
+        } | null
+        const createdId = created?.data?.command_id ?? created?.data?.command?.command_id
+        if (createdId) ownedIds[wanted.command] = createdId
         result.created.push(wanted.command)
+      } else if (!isOwnedByCognia(wanted.command, existing, wanted)) {
+        // IM09: Do not adopt, overwrite, or delete an operator-created command
+        // that happens to share a name with a Cognia command.
+        conflicts.push({ command: wanted.command, commandId: existing.command_id })
+        result.failed.push({
+          command: wanted.command,
+          reason: "command_name_conflict_not_owned",
+        })
       } else if (matches(existing, wanted)) {
+        if (existing.command_id) ownedIds[wanted.command] = existing.command_id
         result.unchanged.push(wanted.command)
       } else if (existing.command_id) {
         await request(
@@ -197,6 +249,7 @@ export async function syncLarkSlashCommands(
           `${LARK_SLASH_COMMANDS_PATH}/${encodeURIComponent(existing.command_id)}`,
           { description: wanted.description }
         )
+        ownedIds[wanted.command] = existing.command_id
         result.updated.push(wanted.command)
       } else {
         result.failed.push({ command: wanted.command, reason: "registered without a command_id" })
@@ -215,7 +268,15 @@ export async function syncLarkSlashCommands(
     for (const staleName of new Set(options.previouslyManaged)) {
       if (wantedNames.has(staleName)) continue
       const existing = registered.get(staleName)
-      if (!existing) continue
+      if (!existing) {
+        delete ownedIds[staleName]
+        continue
+      }
+      if (!isOwnedByCognia(staleName, existing)) {
+        conflicts.push({ command: staleName, commandId: existing.command_id })
+        delete ownedIds[staleName]
+        continue
+      }
       if (!existing.command_id) {
         result.failed.push({ command: staleName, reason: "registered without a command_id" })
         continue
@@ -225,6 +286,7 @@ export async function syncLarkSlashCommands(
           "DELETE",
           `${LARK_SLASH_COMMANDS_PATH}/${encodeURIComponent(existing.command_id)}`
         )
+        delete ownedIds[staleName]
         result.deleted.push(staleName)
       } catch (error) {
         const scope = classifyScopeError(error, LARK_SLASH_WRITE_SCOPE)
@@ -233,21 +295,29 @@ export async function syncLarkSlashCommands(
       }
     }
   }
+  if (hasOwnershipMap) {
+    result.managedCommandIds = ownedIds
+    if (conflicts.length > 0) result.conflicts = conflicts
+  }
   return result
 }
 
 /**
  * Revoke Cognia-managed slash commands from Feishu when `larkNativeSlash` is
- * turned off, leaving operator-defined custom commands untouched (F13).
+ * turned off, leaving operator-defined custom commands untouched (F13, IM09).
  */
 export async function removeLarkSlashCommands(
   request: LarkSlashRequest,
   options: RemoveLarkSlashOptions = {}
 ): Promise<LarkSlashRemoveResult> {
+  const hasOwnershipMap =
+    options.managedCommandIds !== undefined && Object.keys(options.managedCommandIds).length > 0
   const targets = new Set(
     options.managedNames !== undefined
       ? options.managedNames
-      : CONTROL_COMMAND_SPECS.map((spec) => spec.name)
+      : hasOwnershipMap
+        ? Object.keys(options.managedCommandIds!)
+        : CONTROL_COMMAND_SPECS.map((spec) => spec.name)
   )
   const result: LarkSlashRemoveResult = { deleted: [], failed: [] }
   if (targets.size === 0) return result
@@ -263,6 +333,18 @@ export async function removeLarkSlashCommands(
     if (!item.command_id) {
       result.failed.push({ command: item.command, reason: "registered without a command_id" })
       continue
+    }
+    // IM09: When ownership IDs are tracked, refuse to delete a remote command
+    // whose `command_id` is not owned by Cognia.
+    if (options.managedCommandIds !== undefined) {
+      const ownedId = options.managedCommandIds[item.command]
+      if (
+        hasOwnershipMap
+          ? ownedId !== item.command_id
+          : ownedId !== undefined && ownedId !== item.command_id
+      ) {
+        continue
+      }
     }
     try {
       await request("DELETE", `${LARK_SLASH_COMMANDS_PATH}/${encodeURIComponent(item.command_id)}`)

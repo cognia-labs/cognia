@@ -83,7 +83,18 @@ describe("reconcileGroupMenuSurface", () => {
                         },
                       },
                     ]
-                  : [],
+                  : method === "POST"
+                    ? [
+                        {
+                          chat_menu_top_level_id: "menu_new",
+                          chat_menu_item: {
+                            action_type: "REDIRECT_LINK",
+                            name: "Cognia",
+                            redirect_link: { common_url: URL },
+                          },
+                        },
+                      ]
+                    : [],
             },
           },
         })
@@ -307,5 +318,50 @@ describe("reconcileGroupMenuSurface", () => {
     expect(request).toHaveBeenCalledTimes(1)
     const stored = await getChatSurface(ADAPTER_ID, CHAT_ID, "group_menu")
     expect(stored?.platformSurfaceId).toBe("menu_ok")
+  })
+
+  it("discovers menu_id via follow-up list when POST omits it, and fails instead of marking synced if still absent (IM09)", async () => {
+    let getCalls = 0
+    const discoverReq = jest.fn(async (_c: unknown, method: string) => {
+      if (method === "GET") {
+        getCalls += 1
+        return {
+          data: {
+            menu_tree: {
+              chat_menu_top_levels:
+                getCalls === 1
+                  ? []
+                  : [
+                      {
+                        chat_menu_top_level_id: "menu_discovered",
+                        chat_menu_item: {
+                          action_type: "REDIRECT_LINK",
+                          name: "Cognia",
+                          redirect_link: { common_url: URL },
+                        },
+                      },
+                    ],
+            },
+          },
+        }
+      }
+      return { data: { menu_tree: { chat_menu_top_levels: [] } } }
+    })
+    expect(await reconcileGroupMenuSurface(ctx, CHAT_ID, deps({ request: discoverReq }))).toBe(
+      "synced"
+    )
+    expect((await getChatSurface(ADAPTER_ID, CHAT_ID, "group_menu"))?.platformSurfaceId).toBe(
+      "menu_discovered"
+    )
+
+    const missingReq = jest.fn(async () => ({
+      data: { menu_tree: { chat_menu_top_levels: [] } },
+    }))
+    expect(
+      await reconcileGroupMenuSurface(ctx, "oc_group_missing_id", deps({ request: missingReq }))
+    ).toBe("error")
+    const failedRow = await getChatSurface(ADAPTER_ID, "oc_group_missing_id", "group_menu")
+    expect(failedRow?.status).toBe("error")
+    expect(failedRow?.lastError).toBe("platform_surface_id_missing")
   })
 })

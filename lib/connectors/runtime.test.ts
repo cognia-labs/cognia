@@ -6933,4 +6933,28 @@ describe("installRuntime — Direct single-agent background Delegate (F5)", () =
       )
     ).toBe(true)
   })
+
+  it("surfaces attachment download/over-cap extractionError for image and voice segments (A13)", () => {
+    const content = inboundEventToSendContent(
+      makeEvent({
+        segments: [
+          {
+            type: "image",
+            url: "img_big",
+            extractionError: "attachment exceeds 5 MB inline limit",
+          },
+          {
+            type: "voice",
+            url: "file_voice",
+            extractionError: "HTTP 403 forbidden",
+          },
+        ],
+      })
+    )
+    expect(typeof content).toBe("string")
+    expect(content).toContain(
+      "[image] (attachment unavailable: attachment exceeds 5 MB inline limit)"
+    )
+    expect(content).toContain("[voice message] (attachment unavailable: HTTP 403 forbidden)")
+  })
 })

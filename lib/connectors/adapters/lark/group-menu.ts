@@ -194,6 +194,19 @@ export async function reconcileGroupMenuSurface(
           (createdLevels.length === 1 && createdLevels[0].chat_menu_item?.name === COGNIA_TAB_NAME
             ? createdLevels[0].chat_menu_top_level_id
             : undefined)
+        // IM09: If Feishu omitted the top-level menu id from the create
+        // response, re-list and match Cognia's exact owned URL before deciding.
+        if (!menuId) {
+          const refreshedLevels = await getMenuTree(deps, creds, chatId).catch(() => [])
+          menuId =
+            refreshedLevels.find((item) => item.chat_menu_item?.redirect_link?.common_url === url)
+              ?.chat_menu_top_level_id ?? refreshedLevels.find(isOwnedMenu)?.chat_menu_top_level_id
+        }
+      }
+
+      // IM09: Never mark a group menu "synced" without a verified remote id.
+      if (!menuId) {
+        return fail("platform_surface_id_missing")
       }
 
       await deps.markSynced(ctx.adapterId, chatId, "group_menu", {

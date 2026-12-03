@@ -188,6 +188,49 @@ describe("removeChatSurface", () => {
     expect(row?.status).toBe("blocked")
     expect(row?.platformSurfaceId).toBe("menu_6")
   })
+
+  it("discovers Cognia's exact owned surface ID via list when a legacy row lacks platformSurfaceId (IM09)", async () => {
+    await seed("oc_7", "chat_tab")
+    const ownedUrl = "https://cognia.example/lark/entry?surface=tok_legacy"
+    const calls: Array<[string, string, unknown]> = []
+    const request = jest.fn(
+      async (_creds: unknown, method: string, path: string, body?: unknown) => {
+        calls.push([method, path, body])
+        if (method === "GET") {
+          return {
+            data: {
+              chat_tabs: [
+                {
+                  tab_id: "tab_human",
+                  tab_type: "url",
+                  tab_content: { url: "https://docs.example/human" },
+                },
+                {
+                  tab_id: "tab_owned_legacy",
+                  tab_type: "url",
+                  tab_content: { url: ownedUrl },
+                },
+              ],
+            },
+          }
+        }
+        return {}
+      }
+    )
+
+    const ok = await removeChatSurface(
+      ctx,
+      { chatId: "oc_7", surfaceType: "chat_tab", desiredUrl: ownedUrl },
+      makeDeps({ request })
+    )
+
+    expect(ok).toBe(true)
+    expect(calls).toEqual([
+      ["GET", "/im/v1/chats/oc_7/chat_tabs/list_tabs", undefined],
+      ["DELETE", "/im/v1/chats/oc_7/chat_tabs/delete_tabs", { tab_ids: ["tab_owned_legacy"] }],
+    ])
+    expect((await getChatSurface(ADAPTER_ID, "oc_7", "chat_tab"))?.status).toBe("removed")
+  })
 })
 
 describe("removeDisabledLarkSurfaces", () => {

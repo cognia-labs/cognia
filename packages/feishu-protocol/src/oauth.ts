@@ -22,6 +22,7 @@
  */
 
 import { larkDeployment, type FeishuBrand } from "./deployment"
+import { extractLarkCode, LarkApiError } from "./errors"
 import { CODE_CHALLENGE_METHOD } from "./pkce"
 import { FEISHU_JSON_HEADERS, type FeishuTransport } from "./transport"
 
@@ -256,6 +257,16 @@ export async function refreshUserAccessToken(opts: {
       refresh_token: opts.refreshToken,
     }),
   })
+  // Preserve transient HTTP 429 / 5xx gateway errors as LarkApiError so callers
+  // can retry instead of classifying a Feishu outage as a revoked user token (IM06).
+  if (resp.status === 429 || resp.status >= 500) {
+    throw new LarkApiError({
+      status: resp.status,
+      headers: resp.headers,
+      code: extractLarkCode(resp.body),
+      message: `Lark oauth/token refresh failed: status=${resp.status}: ${resp.body}`,
+    })
+  }
   return parseTokenV2Response(resp.body, "oauth/token refresh")
 }
 
@@ -274,9 +285,33 @@ export async function fetchLarkUserInfo(opts: {
     method: "GET",
     headers: { ...FEISHU_JSON_HEADERS, Authorization: `Bearer ${opts.accessToken}` },
   })
+  if (resp.status >= 400) {
+    const code = extractLarkCode(resp.body)
+    let msg: string | undefined
+    try {
+      const parsedErr = JSON.parse(resp.body) as { msg?: unknown }
+      if (typeof parsedErr.msg === "string") msg = parsedErr.msg
+    } catch {
+      // Non-JSON gateway error body (e.g. 502 HTML).
+    }
+    throw new LarkApiError({
+      status: resp.status,
+      headers: resp.headers,
+      code,
+      message:
+        code !== null
+          ? `Lark user_info failed: code=${code}, msg=${msg ?? "unknown"}`
+          : `Lark user_info failed: status=${resp.status}: ${resp.body}`,
+    })
+  }
   const parsed = JSON.parse(resp.body) as LarkUserInfoResponse
   if (parsed.code !== 0 || !parsed.data) {
-    throw new Error(`Lark user_info failed: code=${parsed.code}, msg=${parsed.msg ?? "unknown"}`)
+    throw new LarkApiError({
+      status: resp.status,
+      headers: resp.headers,
+      code: typeof parsed.code === "number" ? parsed.code : null,
+      message: `Lark user_info failed: code=${parsed.code}, msg=${parsed.msg ?? "unknown"}`,
+    })
   }
   const d = parsed.data
   return {

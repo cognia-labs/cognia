@@ -21,10 +21,13 @@ function credentials(appId: string | null, appSecret: string | null) {
 describe("pingLark", () => {
   beforeEach(() => jest.resetAllMocks())
 
-  it("asks bot/v3/info with an adapter-admin tenant token", async () => {
+  it("asks bot/v3/info with an adapter-admin tenant token and checks business code === 0 (IM08)", async () => {
     credentials("cli_a", "secret")
     jest.mocked(getTenantToken).mockResolvedValue("t-1")
-    jest.mocked(connectorsHttpRequest).mockResolvedValue({ status: 200 } as never)
+    jest.mocked(connectorsHttpRequest).mockResolvedValue({
+      status: 200,
+      body: JSON.stringify({ code: 0, bot: { open_id: "ou_1" } }),
+    } as never)
     await expect(pingLark(row)).resolves.toBe(true)
     expect(getTenantToken).toHaveBeenCalledWith(
       { appId: "cli_a", appSecret: "secret" },
@@ -36,6 +39,22 @@ describe("pingLark", () => {
       headers: { Authorization: "Bearer t-1" },
       timeoutMs: 5_000,
     })
+  })
+
+  it("fails on HTTP 200 with non-zero Feishu business code or non-JSON body (IM08)", async () => {
+    credentials("cli_a", "secret")
+    jest.mocked(getTenantToken).mockResolvedValue("t-1")
+    jest
+      .mocked(connectorsHttpRequest)
+      .mockResolvedValueOnce({
+        status: 200,
+        body: JSON.stringify({ code: 99991663, msg: "invalid access_token" }),
+      } as never)
+      .mockResolvedValueOnce({ status: 200, body: "<html>gateway error</html>" } as never)
+      .mockResolvedValueOnce({ status: 200, body: "" } as never)
+    await expect(pingLark(row)).resolves.toBe(false)
+    await expect(pingLark(row)).resolves.toBe(false)
+    await expect(pingLark(row)).resolves.toBe(false)
   })
 
   it("fails without credentials, without a token, or on a non-2xx answer", async () => {

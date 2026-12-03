@@ -1,3 +1,4 @@
+import { LARK_RATE_LIMIT_CODES } from "@cognia/feishu-protocol"
 import {
   DEFAULT_LARK_CARD_PRESENTATION,
   normalizeLarkCardPresentation,
@@ -828,7 +829,12 @@ export function createLarkRunPresentationDriver(
         lastError = error
         const code = errorCode(error)
         if ([200740, 200750, 300317].includes(code ?? -1)) throw error
-        if (code !== undefined && code !== 200810 && code !== 230002 && code !== 99991400) {
+        if (
+          code !== undefined &&
+          code !== 200810 &&
+          code !== 230002 &&
+          !LARK_RATE_LIMIT_CODES.has(code)
+        ) {
           throw error
         }
         if (attempt + 1 >= MAX_MUTATION_ATTEMPTS) break

@@ -6,6 +6,7 @@ import {
   refreshUserAccessToken,
   requestTenantAccessToken,
 } from "./oauth"
+import { LarkApiError, isLarkRateLimitError } from "./errors"
 import {
   LARK_BITABLE_SCOPES,
   LARK_SENDAS_SCOPES,
@@ -221,6 +222,29 @@ describe("the v2 token endpoint", () => {
         redirectUri: "https://relay.example/cb",
       })
     ).rejects.toThrow("Lark oauth/token access failed: code=0")
+  })
+
+  it("throws LarkApiError (not LarkOAuthError) on HTTP 429/5xx during refresh and user_info (IM06)", async () => {
+    const rateLimitedTransport: FeishuTransport = async () => ({
+      status: 429,
+      headers: { "x-ogw-ratelimit-reset": "2" },
+      body: JSON.stringify({ code: 99991400, msg: "too many requests" }),
+    })
+    const refreshErr = await refreshUserAccessToken({
+      transport: rateLimitedTransport,
+      refreshToken: "r",
+      appId: "cli_a",
+      appSecret: "s",
+    }).catch((e: unknown) => e)
+    expect(refreshErr).toBeInstanceOf(LarkApiError)
+    expect(isLarkRateLimitError(refreshErr)).toBe(true)
+
+    const userInfoErr = await fetchLarkUserInfo({
+      transport: async () => ({ status: 503, headers: {}, body: "<html>bad gateway</html>" }),
+      accessToken: "u-token",
+    }).catch((e: unknown) => e)
+    expect(userInfoErr).toBeInstanceOf(LarkApiError)
+    expect((userInfoErr as LarkApiError).status).toBe(503)
   })
 })
 

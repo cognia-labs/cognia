@@ -158,7 +158,10 @@ export interface InboundMediaDeps {
   /** Injectable document-text extractor; defaults to `processDocumentAsync`. */
   extractDocText?: (data: ArrayBuffer, name: string) => Promise<string>
   maxInlineBytes?: number
-  /** Force-enable outside a Tauri host (tests). Defaults to `isTauri()`. */
+  /**
+   * Force-enable outside a Tauri or Headless Host connector runtime (tests).
+   * Defaults to `isTauri() || hasConnectorCommandInvoker()`.
+   */
   enabled?: boolean
 }
 
@@ -406,6 +409,21 @@ export function sniffImageMediaType(base64: string): string | undefined {
   return undefined
 }
 
+function recordMediaFailure(
+  seg: EnrichableSegment | Extract<MessageSegment, { type: "voice" }>,
+  reason: string
+): void {
+  if (!seg.extractionError) {
+    seg.extractionError = reason
+  }
+}
+
+function formatInlineCapError(maxBytes: number): string {
+  const mb = maxBytes / (1024 * 1024)
+  const label = Number.isInteger(mb) ? `${mb} MB` : `${mb.toFixed(1)} MB`
+  return `attachment exceeds ${label} inline limit`
+}
+
 /**
  * Second-pass enrichment of an inbound event's media segments. Mutates
  * segments in place. Safe to await in the inbound path — it never throws.
@@ -431,7 +449,10 @@ export async function enrichInboundMedia(
       const memoKey = `${adapterId}:${ref}`
       // Known over-cap: the bytes are cached and unusable, and `plan.source`
       // would only pay a round trip to learn that again.
-      if (OVER_CAP_REFS.has(memoKey)) continue
+      if (OVER_CAP_REFS.has(memoKey)) {
+        recordMediaFailure(seg, formatInlineCapError(maxBytes))
+        continue
+      }
 
       let bytes = await readAttachment(adapterId, ref, maxBytes)
       let resolvedMime: string | undefined
@@ -440,9 +461,15 @@ export async function enrichInboundMedia(
           seg.type === "voice"
             ? await plan.voice?.source(seg, event)
             : await plan.source(seg, event)
-        if (!source) continue
+        if (!source) {
+          recordMediaFailure(seg, "attachment download source unavailable")
+          continue
+        }
         // The floor every plan passes through — see `isPublicHttpUrl`.
-        if (!isPublicHttpUrl(source.url) && !plan.allowPrivateHost?.(source.url)) continue
+        if (!isPublicHttpUrl(source.url) && !plan.allowPrivateHost?.(source.url)) {
+          recordMediaFailure(seg, "attachment download URL blocked")
+          continue
+        }
         resolvedMime = source.mimeType
         const stored = await fetchAttachment(adapterId, ref, source.url, source.headers)
         // The fetch reports the real size, which is the only place the two
@@ -450,12 +477,17 @@ export async function enrichInboundMedia(
         // read that would answer `null` again.
         if (stored && stored.sizeBytes > maxBytes) {
           rememberOverCap(memoKey)
+          recordMediaFailure(seg, formatInlineCapError(maxBytes))
           continue
         }
         bytes = await readAttachment(adapterId, ref, maxBytes)
       }
-      // The fetch stored nothing usable — keep the marker.
-      if (!bytes) continue
+      // The fetch stored nothing usable — record why instead of leaving a
+      // silent placeholder (A13).
+      if (!bytes) {
+        recordMediaFailure(seg, "attachment could not be downloaded or exceeds inline size limit")
+        continue
+      }
 
       // The bytes decide the media type; every other source is a guess. See
       // `sniffImageMediaType`.
@@ -501,9 +533,10 @@ export async function enrichInboundMedia(
         continue
       }
       if (extracted.text.trim()) seg.ocrText = extracted.text.trim()
-    } catch {
+    } catch (error) {
       // Per-segment best-effort: one unreadable attachment must not cost the
-      // others, and never the message.
+      // others, and never the message, while recording the failure reason (A13).
+      recordMediaFailure(seg, describeExtractionError(error))
     }
   }
 }

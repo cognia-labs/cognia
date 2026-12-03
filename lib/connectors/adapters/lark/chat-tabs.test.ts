@@ -318,6 +318,46 @@ describe("reconcileChatTabSurface", () => {
     expect(await Promise.all([first, second])).toEqual(["synced", "synced"])
     expect(runs).toBe(1)
   })
+
+  it("discovers tab_id via follow-up list when POST omits it, and fails instead of marking synced if still absent (IM09)", async () => {
+    let listCalls = 0
+    const discoverReq = jest.fn(async (_c: unknown, _m: string, path: string) => {
+      if (path.endsWith("/list_tabs")) {
+        listCalls += 1
+        return {
+          data: {
+            chat_tabs:
+              listCalls === 1
+                ? []
+                : [
+                    {
+                      tab_id: "tab_discovered",
+                      tab_name: "Cognia",
+                      tab_type: "url",
+                      tab_content: { url: URL },
+                    },
+                  ],
+          },
+        }
+      }
+      return { data: { chat_tabs: [] } }
+    })
+    expect(await reconcileChatTabSurface(ctx, CHAT_ID, deps({ request: discoverReq }))).toBe(
+      "synced"
+    )
+    expect((await getChatSurface(ADAPTER_ID, CHAT_ID, "chat_tab"))?.platformSurfaceId).toBe(
+      "tab_discovered"
+    )
+
+    // When neither POST nor follow-up list returns a tab_id, refuse to mark synced.
+    const missingReq = jest.fn(async () => ({ data: { chat_tabs: [] } }))
+    expect(
+      await reconcileChatTabSurface(ctx, "oc_chat_missing_id", deps({ request: missingReq }))
+    ).toBe("error")
+    const failedRow = await getChatSurface(ADAPTER_ID, "oc_chat_missing_id", "chat_tab")
+    expect(failedRow?.status).toBe("error")
+    expect(failedRow?.lastError).toBe("platform_surface_id_missing")
+  })
 })
 
 describe("isTerminalSurfaceRefusal", () => {

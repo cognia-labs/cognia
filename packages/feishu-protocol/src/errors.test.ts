@@ -1,10 +1,12 @@
 import {
   LARK_PERMISSION_CODES,
+  LARK_RATE_LIMIT_CODES,
   LarkApiError,
   TAT_INVALIDATION_CODES,
   USER_TOKEN_INVALIDATION_CODES,
   extractLarkCode,
   isLarkPermissionDenied,
+  isLarkRateLimitError,
   isLarkTatInvalidation,
   isLarkUserTokenInvalidation,
 } from "./errors"
@@ -121,6 +123,23 @@ describe("LarkApiError retry delay", () => {
         headers: { "x-ogw-ratelimit-reset": "52" },
       }).retryAfterMs
     ).toBeUndefined()
+  })
+
+  it("recognizes Feishu chat/message rate-limit codes 230020 and 11232 and Retry-After (IM07)", () => {
+    for (const code of [99991400, 230020, 11232]) {
+      expect(LARK_RATE_LIMIT_CODES.has(code)).toBe(true)
+      const err = new LarkApiError({
+        status: 400,
+        code,
+        message: `rate limited (${code})`,
+        headers: { "Retry-After": "3" },
+      })
+      expect(isLarkRateLimitError(err)).toBe(true)
+      expect(err.retryAfterMs).toBe(3000)
+    }
+    expect(
+      isLarkRateLimitError(new LarkApiError({ status: 400, code: 230002, message: "not in chat" }))
+    ).toBe(false)
   })
 })
 

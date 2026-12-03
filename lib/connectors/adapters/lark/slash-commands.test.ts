@@ -169,6 +169,47 @@ describe("syncLarkSlashCommands", () => {
     expect(calls).toContainEqual(["DELETE", `${LARK_SLASH_COMMANDS_PATH}/c-legacy`])
     expect(calls).not.toContainEqual(["DELETE", `${LARK_SLASH_COMMANDS_PATH}/c-custom`])
   })
+
+  it("refuses to overwrite or adopt an operator command sharing a manifest name when ownership IDs are tracked (IM09)", async () => {
+    const calls: Array<[string, string]> = []
+    const request: LarkSlashRequest = async (method, path) => {
+      calls.push([method, path])
+      if (method === "GET") {
+        return {
+          code: 0,
+          data: {
+            items: [
+              // Operator manually created /help with their own description
+              {
+                command_id: "c-manual-help",
+                command: "help",
+                description: {
+                  default_value: "Operator custom help",
+                  i18n: { zh_cn: "Operator custom help", en_us: "Operator custom help" },
+                },
+                icon: { icon_key: "other_outlined" },
+              },
+            ],
+          },
+        }
+      }
+      return { code: 0, data: { command_id: "c-cognia-status" } }
+    }
+
+    const result = await syncLarkSlashCommands(request, [help, status], {
+      managedCommandIds: {},
+    })
+
+    expect(result.created).toEqual(["status"])
+    expect(result.updated).toEqual([])
+    expect(result.conflicts).toEqual([{ command: "help", commandId: "c-manual-help" }])
+    expect(result.failed).toContainEqual({
+      command: "help",
+      reason: "command_name_conflict_not_owned",
+    })
+    expect(result.managedCommandIds).toEqual({ status: "c-cognia-status" })
+    expect(calls).not.toContainEqual(["PATCH", `${LARK_SLASH_COMMANDS_PATH}/c-manual-help`])
+  })
 })
 
 describe("removeLarkSlashCommands", () => {
@@ -197,6 +238,35 @@ describe("removeLarkSlashCommands", () => {
       ["GET", LARK_SLASH_COMMANDS_PATH],
       ["DELETE", `${LARK_SLASH_COMMANDS_PATH}/c-help`],
       ["DELETE", `${LARK_SLASH_COMMANDS_PATH}/c-status`],
+    ])
+  })
+
+  it("refuses to delete a remote command whose command_id does not match Cognia's owned ID (IM09)", async () => {
+    const calls: Array<[string, string]> = []
+    const request: LarkSlashRequest = async (method, path) => {
+      calls.push([method, path])
+      if (method === "GET") {
+        return {
+          code: 0,
+          data: {
+            items: [
+              { command_id: "c-manual-help", command: "help" },
+              { command_id: "c-cognia-status", command: "status" },
+            ],
+          },
+        }
+      }
+      return { code: 0, data: {} }
+    }
+
+    const result = await removeLarkSlashCommands(request, {
+      managedNames: ["help", "status"],
+      managedCommandIds: { help: "c-cognia-help", status: "c-cognia-status" },
+    })
+    expect(result).toEqual({ deleted: ["status"], failed: [] })
+    expect(calls).toEqual([
+      ["GET", LARK_SLASH_COMMANDS_PATH],
+      ["DELETE", `${LARK_SLASH_COMMANDS_PATH}/c-cognia-status`],
     ])
   })
 })

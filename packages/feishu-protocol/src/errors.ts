@@ -25,6 +25,14 @@ export const USER_TOKEN_INVALIDATION_CODES: ReadonlySet<number> = new Set([
  */
 export const LARK_PERMISSION_CODES: ReadonlySet<number> = new Set([99991672, 99991679, 1248006])
 
+/**
+ * Feishu business error codes signalling frequency / rate limiting (IM07):
+ *   - 99991400: global app / OpenAPI frequency limit
+ *   - 230020:   group / chat message frequency limit
+ *   - 11232:    create-message frequency limit
+ */
+export const LARK_RATE_LIMIT_CODES: ReadonlySet<number> = new Set([99991400, 230020, 11232])
+
 export interface LarkApiErrorInit {
   status: number
   code: number | null
@@ -35,7 +43,8 @@ export interface LarkApiErrorInit {
 /**
  * Typed error for a failed Feishu call, so callers can tell HTTP-layer
  * failures from Feishu business-error codes. A rate-limited response (HTTP 429
- * or code 99991400) carries the gateway's reset hint as `retryAfterMs`.
+ * or a code in {@link LARK_RATE_LIMIT_CODES}) carries the gateway's reset hint
+ * as `retryAfterMs`.
  */
 export class LarkApiError extends Error {
   readonly status: number
@@ -47,16 +56,25 @@ export class LarkApiError extends Error {
     this.name = "LarkApiError"
     this.status = init.status
     this.code = init.code
-    if (init.status === 429 || init.code === 99991400) {
-      const reset = Object.entries(init.headers ?? {})
-        .find(([name]) => name.toLowerCase() === "x-ogw-ratelimit-reset")?.[1]
-        ?.trim()
+    if (init.status === 429 || (init.code !== null && LARK_RATE_LIMIT_CODES.has(init.code))) {
+      const headerEntries = Object.entries(init.headers ?? {})
+      const reset =
+        headerEntries
+          .find(([name]) => name.toLowerCase() === "x-ogw-ratelimit-reset")?.[1]
+          ?.trim() ??
+        headerEntries.find(([name]) => name.toLowerCase() === "retry-after")?.[1]?.trim()
       const milliseconds = reset ? Number(reset) * 1000 : Number.NaN
       if (Number.isFinite(milliseconds) && milliseconds >= 0) {
         this.retryAfterMs = Math.ceil(milliseconds)
       }
     }
   }
+}
+
+/** True when a Feishu call failed due to HTTP 429 or a Feishu frequency-limit business code (IM07). */
+export function isLarkRateLimitError(err: unknown): err is LarkApiError {
+  if (!(err instanceof LarkApiError)) return false
+  return err.status === 429 || (err.code !== null && LARK_RATE_LIMIT_CODES.has(err.code))
 }
 
 /**

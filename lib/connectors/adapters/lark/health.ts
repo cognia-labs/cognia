@@ -24,7 +24,12 @@ export async function pingLark(row: AdapterInstanceRow): Promise<boolean> {
       headers: { Authorization: `Bearer ${tat}` },
       timeoutMs: 5_000,
     })
-    return resp.status >= 200 && resp.status < 300
+    if (resp.status < 200 || resp.status >= 300) return false
+    // IM08: Feishu frequently returns HTTP 200 with a non-zero business `code`
+    // (e.g. token invalidated or app disabled). Verify the JSON envelope `code === 0`.
+    if (typeof resp.body !== "string" || resp.body.trim().length === 0) return false
+    const parsed = JSON.parse(resp.body) as { code?: unknown }
+    return parsed?.code === 0
   } catch {
     return false
   }

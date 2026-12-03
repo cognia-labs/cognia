@@ -32,7 +32,11 @@ import {
   type LarkCredentials,
   type LarkTenantRequest,
 } from "./http"
-import { CHAT_TAB_WRITE_SCOPE, type SurfaceReconcileContext } from "./chat-tabs"
+import {
+  CHAT_TAB_WRITE_SCOPE,
+  isCogniaOwnedSurfaceUrl,
+  type SurfaceReconcileContext,
+} from "./chat-tabs"
 import { GROUP_MENU_WRITE_SCOPE } from "./group-menu"
 
 export interface SurfaceRemovalDependencies {
@@ -128,27 +132,106 @@ async function removePlatformSurface(
   )
 }
 
+/**
+ * Discover a Cognia-owned remote surface ID when a legacy synced row lacks
+ * `platformSurfaceId` (IM09). Matches ONLY Cognia's exact owned URL/token so
+ * operator-authored tabs or menus are never touched.
+ */
+async function discoverOwnedPlatformSurfaceId(
+  deps: SurfaceRemovalDependencies,
+  creds: LarkCredentials,
+  adapterId: string,
+  row: Pick<LarkChatSurfaceRow, "chatId" | "surfaceType" | "desiredUrl" | "tenantKey" | "appId">
+): Promise<string | undefined> {
+  if (!row.desiredUrl) return undefined
+  const expected = {
+    desiredUrl: row.desiredUrl,
+    storedDesiredUrl: row.desiredUrl,
+    adapterId,
+    chatId: row.chatId,
+    surfaceType: row.surfaceType,
+    tenantKey: row.tenantKey,
+    appId: row.appId,
+  }
+  if (row.surfaceType === "chat_tab") {
+    const listed = (await deps.request(
+      creds,
+      "GET",
+      `/im/v1/chats/${encodeURIComponent(row.chatId)}/chat_tabs/list_tabs`,
+      undefined,
+      "service-data"
+    )) as {
+      data?: {
+        chat_tabs?: Array<{ tab_id?: string; tab_type?: string; tab_content?: { url?: string } }>
+      }
+    } | null
+    return listed?.data?.chat_tabs?.find(
+      (tab) =>
+        Boolean(tab.tab_id) &&
+        (!tab.tab_type || tab.tab_type === "url") &&
+        isCogniaOwnedSurfaceUrl(tab.tab_content?.url, expected)
+    )?.tab_id
+  }
+  const listed = (await deps.request(
+    creds,
+    "GET",
+    `/im/v1/chats/${encodeURIComponent(row.chatId)}/menu_tree`,
+    undefined,
+    "service-data"
+  )) as {
+    data?: {
+      menu_tree?: {
+        chat_menu_top_levels?: Array<{
+          chat_menu_top_level_id?: string
+          chat_menu_item?: { action_type?: string; redirect_link?: { common_url?: string } }
+        }>
+      }
+    }
+  } | null
+  return listed?.data?.menu_tree?.chat_menu_top_levels?.find(
+    (item) =>
+      Boolean(item.chat_menu_top_level_id) &&
+      (!item.chat_menu_item?.action_type || item.chat_menu_item.action_type === "REDIRECT_LINK") &&
+      isCogniaOwnedSurfaceUrl(item.chat_menu_item?.redirect_link?.common_url, expected)
+  )?.chat_menu_top_level_id
+}
+
 export interface RemoveSurfacesResult {
   removed: number
   failed: number
 }
 
 /**
- * Withdraw one surface row: delete platform-side when we know its id, then
- * mark the local row `removed` either way. `removed` is terminal for the
- * sweep, so a withdrawn surface never silently reappears.
+ * Withdraw one surface row: delete platform-side when we know its id (or can
+ * discover Cognia's exact owned surface id for a legacy synced row, IM09),
+ * then mark the local row `removed`. `removed` is terminal for the sweep, so
+ * a withdrawn surface never silently reappears.
  */
 export async function removeChatSurface(
   ctx: SurfaceReconcileContext,
-  row: Pick<LarkChatSurfaceRow, "chatId" | "surfaceType" | "platformSurfaceId">,
+  row: Pick<LarkChatSurfaceRow, "chatId" | "surfaceType" | "platformSurfaceId"> &
+    Partial<Pick<LarkChatSurfaceRow, "desiredUrl" | "status" | "tenantKey" | "appId">>,
   overrides: Partial<SurfaceRemovalDependencies> = {}
 ): Promise<boolean> {
   const deps = withDefaults(overrides)
   let ok = true
-  if (row.platformSurfaceId) {
+  let surfaceId = row.platformSurfaceId
+  const shouldDiscover = !surfaceId && Boolean(row.desiredUrl)
+  if (surfaceId || shouldDiscover) {
     try {
       const creds = await ctx.resolveCreds()
-      await removePlatformSurface(deps, creds, row.chatId, row.surfaceType, row.platformSurfaceId)
+      if (!surfaceId && shouldDiscover) {
+        surfaceId = await discoverOwnedPlatformSurfaceId(deps, creds, ctx.adapterId, {
+          chatId: row.chatId,
+          surfaceType: row.surfaceType,
+          desiredUrl: row.desiredUrl,
+          tenantKey: row.tenantKey,
+          appId: row.appId,
+        })
+      }
+      if (surfaceId) {
+        await removePlatformSurface(deps, creds, row.chatId, row.surfaceType, surfaceId)
+      }
     } catch (err) {
       ok = false
       const writeScope =

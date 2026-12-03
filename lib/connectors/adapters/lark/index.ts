@@ -1,4 +1,12 @@
-import { extractLarkCode, LARK_PERMISSION_CODES, LarkApiError } from "@cognia/feishu-protocol"
+import {
+  extractLarkCode,
+  isLarkPermissionDenied,
+  isLarkRateLimitError,
+  isLarkUserTokenInvalidation,
+  LARK_PERMISSION_CODES,
+  LarkApiError,
+  LarkOAuthError,
+} from "@cognia/feishu-protocol"
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import {
   admitPersonalCredential,
@@ -38,6 +46,7 @@ import type {
   ConnectorCallbackDecision,
   ConnectorCallbackEvent,
 } from "@/types/connectors/interaction"
+import type { MessageSegment } from "@/types/connectors/segment"
 import type { OutboundError, OutboundRequest, OutboundResult } from "@/types/connectors/outbound"
 import { builtInConnectorRuntimeCapabilities } from "@/types/connectors/runtime-capability"
 import {
@@ -86,6 +95,7 @@ import { larkOwner } from "@/lib/auth-providers/feishu/host-auth"
 import { withTatRefresh, withUserTokenRefresh } from "@/lib/auth-providers/feishu/auth-retry"
 import { createLarkChatManagement } from "./chat-management"
 import { resolveLarkMediaKeys } from "./upload"
+import { isLarkCardPayload } from "./card"
 import { isLarkResultTemplatePayload } from "./result-card"
 import { createLarkEphemeral } from "./ephemeral"
 import { enrichLarkInboundMedia } from "./inbound-media"
@@ -189,6 +199,90 @@ class LarkUserIdentityUnavailableError extends Error {
   }
 }
 
+/**
+ * Distinguish genuine user-authorization / identity failures from transient
+ * transport, rate-limit, server, or payload errors (IM06).
+ *
+ * Only real authorization problems should surface `identity_reauthorization_required`.
+ * Rate limits (429 / 99991400 / 230020 / 11232), 5xx, network failures, and
+ * non-auth 4xx (including card template rejection 230099) must preserve their
+ * real error class so automatic retry and template fallback continue to work
+ * — while still NEVER silently downgrading a send-as-user turn to the bot.
+ */
+function isUserAuthorizationFailure(err: unknown): boolean {
+  if (err instanceof LarkUserIdentityUnavailableError) return true
+  if (err instanceof LarkOAuthError) return true
+  if (err instanceof LarkApiError) {
+    if (isLarkRateLimitError(err) || err.status >= 500) return false
+    return isLarkUserTokenInvalidation(err) || isLarkPermissionDenied(err)
+  }
+  if (isLarkUserTokenInvalidation(err)) return true
+  if (err instanceof Error) {
+    if (err.name === "PersonalCredentialRefusedError") return true
+    if (err.message === "lark_auth_stale") return true
+    if (err.message.includes("no refresh token stored")) return true
+  }
+  return false
+}
+
+/**
+ * Partition an outbound segment list into one or more native Feishu deliveries
+ * so uploaded media is never collapsed into literal `[image]` / `[file]` /
+ * `[voice]` / `[video]` placeholders while reporting success (A17).
+ *
+ * - Combined interactive cards (`a2ui`, multi-segment `markdown`, or native
+ *   Feishu `card`) keep uploaded `image` keys inline (`tag: "img"`) and split
+ *   non-embeddable attachments (`file`, `voice`, `video`, or un-uploaded URL
+ *   images) into ordered follow-up single-segment native messages.
+ * - Non-card multi-segment payloads preserve order, grouping contiguous
+ *   non-media segments together and delivering each `image` / `file` /
+ *   `voice` / `video` as its own native Feishu message.
+ */
+export function partitionLarkDeliveryBatches(segments: MessageSegment[]): MessageSegment[][] {
+  if (segments.length <= 1) return [segments]
+  const isNativeMedia = (seg: MessageSegment) =>
+    seg.type === "image" || seg.type === "file" || seg.type === "voice" || seg.type === "video"
+  const hasA2UI = segments.some((seg) => seg.type === "a2ui")
+  const hasMarkdown = segments.some((seg) => seg.type === "markdown")
+  const hasNativeCard = segments.some(
+    (seg) => seg.type === "card" && isLarkCardPayload(seg.card.payload)
+  )
+  const usesCombinedCard = hasA2UI || hasMarkdown || hasNativeCard
+
+  if (usesCombinedCard) {
+    const cardSegments: MessageSegment[] = []
+    const followUps: MessageSegment[][] = []
+    for (const seg of segments) {
+      const canEmbedImage = seg.type === "image" && !seg.url.includes("://")
+      if (isNativeMedia(seg) && !canEmbedImage) {
+        followUps.push([seg])
+      } else {
+        cardSegments.push(seg)
+      }
+    }
+    if (followUps.length === 0) return [segments]
+    return cardSegments.length > 0 ? [cardSegments, ...followUps] : followUps
+  }
+
+  if (!segments.some(isNativeMedia)) return [segments]
+
+  const batches: MessageSegment[][] = []
+  let current: MessageSegment[] = []
+  for (const seg of segments) {
+    if (isNativeMedia(seg)) {
+      if (current.length > 0) {
+        batches.push(current)
+        current = []
+      }
+      batches.push([seg])
+    } else {
+      current.push(seg)
+    }
+  }
+  if (current.length > 0) batches.push(current)
+  return batches.length > 0 ? batches : [segments]
+}
+
 function larkOutboundError(err: unknown): OutboundError {
   if (err instanceof LarkUserIdentityUnavailableError) {
     return {
@@ -199,9 +293,8 @@ function larkOutboundError(err: unknown): OutboundError {
   }
   if (err instanceof LarkApiError) {
     const message = err.message
-    // 99991400 is Lark's app frequency-limit business code (shipped inside
-    // an HTTP 400) — same meaning as a bare 429 from the gateway.
-    if (err.status === 429 || err.code === 99991400) {
+    // HTTP 429 or Feishu frequency-limit business codes (99991400, 230020, 11232; IM07).
+    if (isLarkRateLimitError(err)) {
       return { code: "rate_limited", message, retryable: true, retryAfterMs: err.retryAfterMs }
     }
     if (
@@ -258,17 +351,13 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
   opts = { ...opts, quickCommands: normalizedQuickCommands }
 
   let abortController: AbortController | null = null
-  // Health state machine:
-  //   starting → running   on the first inbound envelope OR first successful
-  //                        send (evidence the transport / API actually works —
-  //                        `start()` returning only proves credentials resolved)
+  // Health state machine (IM08 — inbound liveness only):
+  //   starting → running   on the first inbound envelope OR WS `connected`
+  //                        status (`start()` returning or an outbound `send()`
+  //                        succeeding proves nothing about inbound delivery)
   //   running  → down      generator ended without abort ("no_data")
-  //   running  → degraded  generator threw ("transport_error")
-  //   degraded → running   next inbound envelope (transport recovered)
-  // Limitation: the Rust lark_ws bridge owns per-cycle reconnection and the
-  // TS generator only surfaces terminal close/throw — individual failed
-  // reconnect cycles are not observable here, so "running" means "was
-  // delivering recently", refined by `lastActivityAt` staleness.
+  //   running  → degraded  WS reconnecting or generator threw ("transport_error")
+  //   degraded → running   WS reconnected or next inbound envelope
   let healthState: AdapterHealthState = "starting"
   // Stable machine code (not a sentence) explaining a non-running health
   // state, surfaced to the UI via `health().reason` → heartbeat →
@@ -358,10 +447,14 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
           return { principal: owner.key, authorizationEpoch }
         }
       )
-    } catch {
-      throw new LarkUserIdentityUnavailableError(
-        "Lark send-as-user authorization expired; reconnect before sending"
-      )
+    } catch (err) {
+      if (isUserAuthorizationFailure(err)) {
+        throw new LarkUserIdentityUnavailableError(
+          "Lark send-as-user authorization expired; reconnect before sending",
+          { cause: err }
+        )
+      }
+      throw err
     }
   }
 
@@ -439,10 +532,15 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
           id: opts.id,
           reason: err instanceof Error ? err.message : String(err),
         })
-        throw new LarkUserIdentityUnavailableError(
-          "Lark send-as-user authorization expired; reconnect before sending",
-          { cause: err }
-        )
+        if (isUserAuthorizationFailure(err)) {
+          throw new LarkUserIdentityUnavailableError(
+            "Lark send-as-user authorization expired; reconnect before sending",
+            { cause: err }
+          )
+        }
+        // Preserve rate-limit, 5xx, network, and payload errors (e.g. 230099
+        // template fallback) without silently downgrading to the bot (IM06).
+        throw err
       }
     }
 
@@ -495,9 +593,8 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
     const signal = abortController.signal
 
     // Deliberately stay in "starting": credentials resolving only proves the
-    // keyring works. `markInboundActivity` (first envelope) or the first
-    // successful send flips to "running"; the transport loops below flip to
-    // down/degraded on terminal end/throw.
+    // keyring works. `markInboundActivity` (first inbound envelope) or WS
+    // `connected` flips to "running"; outbound `send()` does not (IM08).
     healthState = "starting"
     healthReason = undefined
 
@@ -544,26 +641,53 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
       const row = await getAdapterInstance(opts.id).catch(() => undefined)
       const settings = (row?.settings ?? {}) as {
         larkManagedSlashCommands?: unknown
+        larkManagedSlashCommandIds?: unknown
         larkSlashRevokePending?: unknown
       }
       const previouslyManaged = Array.isArray(settings.larkManagedSlashCommands)
         ? settings.larkManagedSlashCommands.filter((v): v is string => typeof v === "string")
         : undefined
+      const rawManagedIds = settings.larkManagedSlashCommandIds
+      const parsedManagedIds: Record<string, string> | undefined =
+        rawManagedIds && typeof rawManagedIds === "object" && !Array.isArray(rawManagedIds)
+          ? Object.fromEntries(
+              Object.entries(rawManagedIds as Record<string, unknown>).filter(
+                (entry): entry is [string, string] =>
+                  typeof entry[1] === "string" && entry[1].length > 0
+              )
+            )
+          : undefined
       if (!isLarkFeatureEnabled("larkNativeSlash", row)) {
         const shouldRevoke =
           (previouslyManaged && previouslyManaged.length > 0) ||
+          (parsedManagedIds && Object.keys(parsedManagedIds).length > 0) ||
           settings.larkSlashRevokePending === true
         if (!shouldRevoke) return
         const removed = await removeLarkSlashCommands(
           (method, path, body) => doRequest("adapter-admin", method, path, body),
           {
             managedNames: previouslyManaged,
+            managedCommandIds: parsedManagedIds,
           }
         )
         if (removed.failed.length === 0) {
           await patchAdapterInstanceSettings(opts.id, {
             larkManagedSlashCommands: [],
+            larkManagedSlashCommandIds: {},
             larkSlashRevokePending: false,
+          }).catch(() => undefined)
+        } else if (removed.deleted.length > 0) {
+          const deletedSet = new Set(removed.deleted)
+          const remainingNames = (previouslyManaged ?? []).filter((name) => !deletedSet.has(name))
+          const remainingIds = parsedManagedIds
+            ? Object.fromEntries(
+                Object.entries(parsedManagedIds).filter(([name]) => !deletedSet.has(name))
+              )
+            : {}
+          await patchAdapterInstanceSettings(opts.id, {
+            larkManagedSlashCommands: remainingNames,
+            larkManagedSlashCommandIds: remainingIds,
+            larkSlashRevokePending: true,
           }).catch(() => undefined)
         }
         if (removed.deleted.length > 0 || removed.failed.length > 0) {
@@ -579,29 +703,47 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
       const result = await syncLarkSlashCommands(
         (method, path, body) => doRequest("adapter-admin", method, path, body),
         manifest,
-        { previouslyManaged }
+        {
+          previouslyManaged,
+          managedCommandIds: parsedManagedIds ?? {},
+        }
       )
-      const failedSet = new Set(result.failed.map((item) => item.command))
-      const syncedNames = manifest
-        .map((item) => item.command)
-        .filter((name) => !failedSet.has(name))
-      const retainedStale = (previouslyManaged ?? []).filter(
-        (name) => failedSet.has(name) && !syncedNames.includes(name)
-      )
-      const nextManaged = [...syncedNames, ...retainedStale]
+      // IM09: Only mark commands confirmed created/updated/unchanged (plus
+      // previously-managed commands that were not deleted or rejected as
+      // conflicts). Never claim unattempted commands after a write-scope break.
+      const deletedSet = new Set(result.deleted)
+      const conflictSet = new Set((result.conflicts ?? []).map((item) => item.command))
+      const nextManagedSet = new Set<string>([
+        ...result.created,
+        ...result.updated,
+        ...result.unchanged,
+      ])
+      for (const prev of previouslyManaged ?? []) {
+        if (!deletedSet.has(prev) && !conflictSet.has(prev)) {
+          nextManagedSet.add(prev)
+        }
+      }
+      const nextManaged = [...nextManagedSet]
+      const nextManagedIds = result.managedCommandIds ?? parsedManagedIds ?? {}
+      const idsChanged =
+        parsedManagedIds === undefined ||
+        Object.keys(parsedManagedIds).length !== Object.keys(nextManagedIds).length ||
+        Object.entries(nextManagedIds).some(([name, id]) => parsedManagedIds[name] !== id)
       const managedChanged =
         !previouslyManaged ||
         previouslyManaged.length !== nextManaged.length ||
         previouslyManaged.some((name, idx) => name !== nextManaged[idx]) ||
+        idsChanged ||
         settings.larkSlashRevokePending === true
       if (managedChanged) {
         await patchAdapterInstanceSettings(opts.id, {
           larkManagedSlashCommands: nextManaged,
+          larkManagedSlashCommandIds: nextManagedIds,
           larkSlashRevokePending: false,
         }).catch(() => undefined)
       }
       const changed = result.created.length + result.updated.length + result.deleted.length
-      if (changed > 0 || result.failed.length > 0) {
+      if (changed > 0 || result.failed.length > 0 || (result.conflicts?.length ?? 0) > 0) {
         loggers.network.info("[lark] slash commands synced", {
           id: opts.id,
           created: result.created.length,
@@ -609,6 +751,7 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
           unchanged: result.unchanged.length,
           deleted: result.deleted.length,
           failed: result.failed,
+          ...(result.conflicts?.length ? { conflicts: result.conflicts } : {}),
         })
       }
     })().catch((err) =>
@@ -1247,25 +1390,42 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
           uploadCache,
         })
       )
-      const prepared = { ...req, segments: resolvedSegments }
-      const call = editMessageId
-        ? await serializeEditAsync(editMessageId, prepared, opts.id)
-        : await serializeOutboundAsync(prepared, opts.id)
-      const urlPath = call.url.replace(LARK_API_BASE, "")
-      // Replies are the identity-bearing path — the owner's own replies go
-      // out as them when opted in. Edits / deletes / reactions stay on the bot
-      // identity (they act on bot-owned messages such as live-activity cards).
-      const asUser = editMessageId ? undefined : sendIdentity
-      // Only a new message the bot sent to a receive id lands where that id
-      // points (a person's open id: the bot's single chat with them); a reply
-      // lands in its parent's chat, and a user-sent one in the user's chat.
-      botCreated = !asUser && urlPath.startsWith("/im/v1/messages?receive_id_type=")
-      return (await doRequest("transport", call.method, urlPath, call.payload, {
-        ...(asUser ? { asUser } : {}),
-        credentialContext,
-      })) as {
-        data?: { message_id?: string; chat_id?: string }
-      } | null
+      const batches = editMessageId
+        ? [resolvedSegments]
+        : partitionLarkDeliveryBatches(resolvedSegments)
+      let primaryResponse: { data?: { message_id?: string; chat_id?: string } } | null = null
+      for (let i = 0; i < batches.length; i += 1) {
+        const batchSegments = batches[i]
+        const partIdempotencyKey =
+          i === 0 ? req.metadata.idempotencyKey : `${req.metadata.idempotencyKey}:part:${i}`
+        const prepared: OutboundRequest = {
+          ...req,
+          segments: batchSegments,
+          metadata: { ...req.metadata, idempotencyKey: partIdempotencyKey },
+        }
+        const call = editMessageId
+          ? await serializeEditAsync(editMessageId, prepared, opts.id)
+          : await serializeOutboundAsync(prepared, opts.id)
+        const urlPath = call.url.replace(LARK_API_BASE, "")
+        // Replies are the identity-bearing path — the owner's own replies go
+        // out as them when opted in. Edits / deletes / reactions stay on the bot
+        // identity (they act on bot-owned messages such as live-activity cards).
+        const asUser = editMessageId ? undefined : sendIdentity
+        // Only a new message the bot sent to a receive id lands where that id
+        // points (a person's open id: the bot's single chat with them); a reply
+        // lands in its parent's chat, and a user-sent one in the user's chat.
+        if (i === 0) {
+          botCreated = !asUser && urlPath.startsWith("/im/v1/messages?receive_id_type=")
+        }
+        const resp = (await doRequest("transport", call.method, urlPath, call.payload, {
+          ...(asUser ? { asUser } : {}),
+          credentialContext,
+        })) as {
+          data?: { message_id?: string; chat_id?: string }
+        } | null
+        if (i === 0) primaryResponse = resp
+      }
+      return primaryResponse
     }
     // Templates render one whole card; mixed A2UI/media replies must keep
     // their surrounding content using the built-in, composable result card.
@@ -1351,15 +1511,9 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
       // edit/reaction chains, delivery audit) need the `om_…` id, not the
       // idempotency-key placeholder the runner falls back to.
       const messageId = resp?.data?.message_id
-      // A successful send is activity too (not just inbound traffic), and —
-      // while still "starting" — it is evidence the credentials + API work.
-      // It must NOT clear a down/degraded transport state: outbound HTTP
-      // succeeding says nothing about the inbound long-conn being alive.
-      lastActivityAt = Date.now()
-      if (healthState === "starting") {
-        healthState = "running"
-        healthReason = undefined
-      }
+      // IM08: Outbound HTTP send succeeding proves nothing about inbound
+      // transport liveness (long-conn WS or webhook ingress). Never promote
+      // `starting` → `running` or stamp inbound `lastActivityAt` from `send()`.
       return {
         ok: true,
         ...(messageId ? { platformMessageId: messageId } : {}),

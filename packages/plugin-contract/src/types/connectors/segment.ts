@@ -37,6 +37,12 @@ export type MessageSegment =
        * and the digest read the image's text. Absent ⇒ not OCR'd.
        */
       ocrText?: string
+      /**
+       * Why the inbound image could not be downloaded or read into the local
+       * attachment cache (A13). Surfaced in prompt markers so the model knows
+       * the attachment was unavailable instead of seeing only a bare placeholder.
+       */
+      extractionError?: string
     }
   | {
       type: "video"
@@ -56,6 +62,8 @@ export type MessageSegment =
       transcript?: string
       mimeType?: string
       matrixEncryptedFile?: MatrixEncryptedFile
+      /** Why inbound voice bytes could not be fetched or cached (A13). */
+      extractionError?: string
     }
   | {
       type: "file"

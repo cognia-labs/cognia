@@ -738,10 +738,16 @@ export function inboundEventToSendContent(event: NormalizedInboundEvent): SendCo
       const inline = (seg as { dataBase64?: string; mimeType?: string }).dataBase64
       const mime = (seg as { mimeType?: string }).mimeType ?? "image/png"
       const hasOcr = typeof seg.ocrText === "string" && seg.ocrText.length > 0
+      const extractionError = (seg as { extractionError?: string }).extractionError
       if (allowBinary && typeof inline === "string" && inline.length > 0) {
         blocks.push({
           type: "image",
           source: { type: "base64", media_type: mime, data: inline },
+        })
+      } else if (extractionError && !hasOcr) {
+        blocks.push({
+          type: "text",
+          text: `[image] (attachment unavailable: ${extractionError})`,
         })
       } else if (typeof seg.url === "string" && seg.url.length > 0) {
         blocks.push({ type: "text", text: inboundImageMarker(seg) })
@@ -776,9 +782,14 @@ export function inboundEventToSendContent(event: NormalizedInboundEvent): SendCo
     // voice — hand back the LOCAL transcript when one was resolved. Without
     // one there is nothing the model may have: the audio itself is binary.
     if (seg.type === "voice") {
+      const voiceError = (seg as { extractionError?: string }).extractionError
       blocks.push({
         type: "text",
-        text: seg.transcript ? seg.transcript : `[voice message] ${WITHHELD_MEDIA_MARKER}`,
+        text: seg.transcript
+          ? seg.transcript
+          : voiceError
+            ? `[voice message] (attachment unavailable: ${voiceError})`
+            : `[voice message] ${WITHHELD_MEDIA_MARKER}`,
       })
       continue
     }

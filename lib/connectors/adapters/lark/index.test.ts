@@ -16,7 +16,7 @@ jest.mock("@/lib/auth-providers/feishu/auth", () => {
 
 import { invoke } from "@tauri-apps/api/core"
 import { listen } from "@tauri-apps/api/event"
-import { createLarkAdapter } from "./index"
+import { createLarkAdapter, partitionLarkDeliveryBatches } from "./index"
 import { normalizeLarkCardPresentation } from "./card-presentation"
 import { connectorsLarkUserAuth } from "@/lib/connectors/tauri/commands"
 import type { AdapterContext, NormalizedInboundEvent } from "@/types/connectors"
@@ -77,10 +77,12 @@ jest.mock("@/lib/connectors/adapters/lark/principal/bootstrap", () => ({
 }))
 
 const mockGetAdapterInstance = jest.fn(async (_id: string) => undefined as unknown)
+const mockPatchAdapterInstanceSettings = jest.fn(async (_id: string, _patch: unknown) => undefined)
 jest.mock("@/lib/db/adapter-instances", () => ({
   __esModule: true,
   getAdapterInstance: (id: string) => mockGetAdapterInstance(id),
-  patchAdapterInstanceSettings: jest.fn(async () => undefined),
+  patchAdapterInstanceSettings: (id: string, patch: unknown) =>
+    mockPatchAdapterInstanceSettings(id, patch),
 }))
 
 // ---------------------------------------------------------------------------
@@ -1301,10 +1303,11 @@ describe("createLarkAdapter", () => {
     // Delivery feedback: the REAL Lark message id must surface so the
     // outbound runner persists it (workflow send output, edit chains).
     expect(result.platformMessageId).toBe("om_resp_001")
-    // A successful send stamps lastActivityAt and, while still "starting",
-    // is evidence enough to report running.
-    expect(adapter.health().lastActivityAt).toBeDefined()
-    expect(adapter.health().state).toBe("running")
+    // IM08: Outbound HTTP send succeeding proves nothing about inbound
+    // transport liveness — it must NOT promote "starting" → "running" or
+    // stamp inbound lastActivityAt.
+    expect(adapter.health().lastActivityAt).toBeUndefined()
+    expect(adapter.health().state).toBe("starting")
 
     const httpCalls = mockInvoke.mock.calls.filter(
       ([cmd]: [string]) => cmd === "connectors_http_request"
@@ -1815,6 +1818,130 @@ describe("createLarkAdapter", () => {
       expect(result.ok).toBe(true)
       expect(sendHeaders(findSend())["Authorization"]).toBe("Bearer u-landed")
       expect(result).not.toHaveProperty("platformChatId")
+    })
+
+    it("preserves rate-limit, 5xx, network, and 230099 template fallback on send-as-user without false reauth or bot downgrade (IM06)", async () => {
+      const adapterId = "lark-im06-user"
+      const adapter = createLarkAdapter({
+        id: adapterId,
+        displayName: "IM06 User Bot",
+        appId: async () => "cli_im06",
+        appSecret: async () => "sec_im06",
+        verificationToken: async () => "tok",
+        selfBotOpenId: "ou_bot",
+        sendAsUser: true,
+        transport: "webhook",
+      })
+      await connectOwner(adapterId)
+      ;(connectorsLarkUserAuth as jest.Mock).mockResolvedValue({
+        configured: true,
+        authorizationEpoch: "owner-epoch",
+        accessToken: "u-valid-tok",
+      })
+
+      const stubUserInfoAndSend = (sendHandler: () => Promise<unknown>) => {
+        mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+          if (cmd !== "connectors_http_request") return undefined
+          const url = (args as { req: { url: string } }).req.url
+          if (url.includes("tenant_access_token")) throw new Error("must not downgrade to bot TAT")
+          if (url.includes("/authen/v1/user_info")) {
+            return {
+              status: 200,
+              headers: {},
+              body: JSON.stringify({ code: 0, data: { open_id: "ou_owner" } }),
+            }
+          }
+          if (url.includes("/im/v1/messages")) return sendHandler()
+          return undefined
+        })
+      }
+
+      // 1) Group rate-limit 230020 → rate_limited, retryable (NOT identity_reauthorization_required)
+      stubUserInfoAndSend(async () => ({
+        status: 400,
+        headers: { "x-ogw-ratelimit-reset": "4" },
+        body: JSON.stringify({ code: 230020, msg: "group message frequency limit" }),
+      }))
+      const rlRes = await adapter.send(textTo(adapterId, "im06-rl"), {
+        localAuthorization: LOCAL_PERSON_RUN,
+      })
+      expect(rlRes).toMatchObject({
+        ok: false,
+        error: { code: "rate_limited", retryable: true, retryAfterMs: 4000 },
+      })
+
+      // 2) Upstream 503 → platform_5xx, retryable
+      stubUserInfoAndSend(async () => ({
+        status: 503,
+        headers: {},
+        body: "service unavailable",
+      }))
+      const s5xxRes = await adapter.send(textTo(adapterId, "im06-503"), {
+        localAuthorization: LOCAL_PERSON_RUN,
+      })
+      expect(s5xxRes).toMatchObject({
+        ok: false,
+        error: { code: "platform_5xx", retryable: true },
+      })
+
+      // 3) Network error → network, retryable
+      stubUserInfoAndSend(async () => {
+        throw new Error("ECONNRESET")
+      })
+      const netRes = await adapter.send(textTo(adapterId, "im06-net"), {
+        localAuthorization: LOCAL_PERSON_RUN,
+      })
+      expect(netRes).toMatchObject({
+        ok: false,
+        error: { code: "network", retryable: true },
+      })
+
+      // 4) Card template rejection 230099 triggers built-in fallback card, still sent as user!
+      let sendCount = 0
+      stubUserInfoAndSend(async () => {
+        sendCount += 1
+        if (sendCount === 1) {
+          return {
+            status: 400,
+            headers: {},
+            body: JSON.stringify({ code: 230099, msg: "template rejected" }),
+          }
+        }
+        return makeSendOkResp()
+      })
+      const tplRes = await adapter.send(
+        {
+          conversationRef: { platform: "lark", adapterId, channelId: "oc_chat_u" },
+          segments: [
+            {
+              type: "card",
+              card: {
+                kind: "lark",
+                payload: {
+                  type: "template",
+                  data: {
+                    template_id: "AAq_1",
+                    template_version_name: "1.0.0",
+                    template_variable: {},
+                  },
+                  fallback: {
+                    schema: "2.0",
+                    body: { elements: [{ tag: "markdown", content: "fallback body" }] },
+                  },
+                },
+              },
+            },
+          ],
+          metadata: { idempotencyKey: "im06-tpl" },
+        },
+        { localAuthorization: LOCAL_PERSON_RUN }
+      )
+      expect(tplRes.ok).toBe(true)
+      expect(sendCount).toBe(2)
+      expect(sendHeaders(findSend())["Authorization"]).toBe("Bearer u-valid-tok")
+      expect(tplRes.downgrades).toEqual([
+        { from: "card", to: "card", reason: "lark_result_template_rejected" },
+      ])
     })
   })
 
@@ -3323,5 +3450,193 @@ describe("createLarkAdapter", () => {
       segments: [{ type: "emoji", code: "THUMBSUP" }],
     })
     await adapter.stop()
+  })
+})
+
+describe("Lark adapter IM07, IM09 & A17 regressions", () => {
+  it("classifies Feishu chat rate-limit codes 230020 and 11232 as retryable rate_limited (IM07)", async () => {
+    for (const code of [230020, 11232]) {
+      mockInvoke.mockResolvedValueOnce(makeTatOkResp(`t-im07-${code}`)).mockResolvedValueOnce({
+        status: 400,
+        headers: { "x-ogw-ratelimit-reset": "5" },
+        body: JSON.stringify({ code, msg: "frequency limit" }),
+      })
+      const adapter = createLarkAdapter({
+        id: `lark-im07-${code}`,
+        displayName: "IM07 Bot",
+        appId: async () => `cli_im07_${code}`,
+        appSecret: async () => "sec",
+        verificationToken: async () => "tok",
+        selfBotOpenId: "ou_bot",
+        transport: "webhook",
+      })
+      const result = await adapter.send({
+        conversationRef: { platform: "lark", adapterId: `lark-im07-${code}`, channelId: "oc_1" },
+        segments: [{ type: "text", text: "hi" }],
+        metadata: { idempotencyKey: `k-${code}` },
+      })
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: "rate_limited", retryable: true, retryAfterMs: 5000 },
+      })
+    }
+  })
+
+  it("does not mark unattempted slash commands as managed after a write-scope break (IM09)", async () => {
+    mockGetAdapterInstance.mockResolvedValue({
+      id: "lark-im09-slash",
+      type: "lark",
+      settings: { larkNativeSlash: true },
+    })
+    mockPatchAdapterInstanceSettings.mockClear()
+    mockListen.mockResolvedValue(jest.fn())
+    mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "connectors_http_request") {
+        const req = (args as { req: { url: string; method: string } }).req
+        if (req.url.includes("tenant_access_token")) return makeTatOkResp("tat-im09")
+        if (req.url.includes("/app_slash_commands") && req.method === "GET") {
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({ code: 0, data: { items: [] } }),
+          }
+        }
+        if (req.url.includes("/app_slash_commands") && req.method === "POST") {
+          return {
+            status: 403,
+            headers: {},
+            body: JSON.stringify({ code: 99991672, msg: "missing write scope" }),
+          }
+        }
+      }
+      return undefined
+    })
+
+    const adapter = createLarkAdapter({
+      id: "lark-im09-slash",
+      displayName: "IM09 Slash Bot",
+      appId: async () => "cli_im09_slash",
+      appSecret: async () => "sec",
+      verificationToken: async () => "tok",
+      selfBotOpenId: "ou_bot",
+      transport: "webhook",
+    })
+    await adapter.start(makeCtx().ctx)
+    await new Promise((r) => setTimeout(r, 30))
+
+    expect(mockPatchAdapterInstanceSettings).toHaveBeenCalledWith("lark-im09-slash", {
+      larkManagedSlashCommands: [],
+      larkManagedSlashCommandIds: {},
+      larkSlashRevokePending: false,
+    })
+    await adapter.stop()
+  })
+
+  it("splits mixed text+image and card+file outbound payloads into ordered native Feishu deliveries (A17)", async () => {
+    expect(
+      partitionLarkDeliveryBatches([
+        { type: "text", text: "See attached" },
+        { type: "image", url: "img_v3_1" },
+      ])
+    ).toEqual([[{ type: "text", text: "See attached" }], [{ type: "image", url: "img_v3_1" }]])
+
+    expect(
+      partitionLarkDeliveryBatches([
+        { type: "markdown", md: "**Report**" },
+        { type: "image", url: "img_v3_inline" },
+        {
+          type: "file",
+          url: "file_v3_1",
+          name: "report.pdf",
+          mimeType: "application/pdf",
+          sizeBytes: 12,
+        },
+      ])
+    ).toEqual([
+      [
+        { type: "markdown", md: "**Report**" },
+        { type: "image", url: "img_v3_inline" },
+      ],
+      [
+        {
+          type: "file",
+          url: "file_v3_1",
+          name: "report.pdf",
+          mimeType: "application/pdf",
+          sizeBytes: 12,
+        },
+      ],
+    ])
+
+    const sentPayloads: Array<{ msg_type: string; content: string; uuid: string }> = []
+    mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "connectors_lark_upload_image") return "img_uploaded_1"
+      if (cmd === "connectors_lark_upload_file") return "file_uploaded_1"
+      if (cmd === "connectors_http_request") {
+        const req = (args as { req: { url: string; body?: string } }).req
+        if (req.url.includes("tenant_access_token")) return makeTatOkResp("tat-a17")
+        if (req.url.includes("/im/v1/messages")) {
+          sentPayloads.push(JSON.parse(req.body!))
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({
+              code: 0,
+              data: { message_id: `om_a17_${sentPayloads.length}` },
+            }),
+          }
+        }
+      }
+      return undefined
+    })
+
+    const adapter = createLarkAdapter({
+      id: "lark-a17",
+      displayName: "A17 Bot",
+      appId: async () => "cli_a17",
+      appSecret: async () => "sec",
+      verificationToken: async () => "tok",
+      selfBotOpenId: "ou_bot",
+      transport: "webhook",
+    })
+
+    // Case 1: [text, image] → text message + native image message (not "[image]" placeholder)
+    const res1 = await adapter.send({
+      conversationRef: { platform: "lark", adapterId: "lark-a17", channelId: "oc_a17" },
+      segments: [
+        { type: "text", text: "Here is the screenshot" },
+        { type: "image", url: "https://cdn.example.com/screen.png" },
+      ],
+      metadata: { idempotencyKey: "k-a17-1" },
+    })
+    expect(res1).toMatchObject({ ok: true, platformMessageId: "om_a17_1" })
+    expect(sentPayloads.map((p) => p.msg_type)).toEqual(["text", "image"])
+    expect(JSON.parse(sentPayloads[0].content)).toEqual({ text: "Here is the screenshot" })
+    expect(JSON.parse(sentPayloads[1].content)).toEqual({ image_key: "img_uploaded_1" })
+    expect(sentPayloads[0].uuid).not.toBe(sentPayloads[1].uuid)
+
+    // Case 2: [markdown, file] → interactive card + native file message (not "[file]" placeholder)
+    sentPayloads.length = 0
+    const res2 = await adapter.send({
+      conversationRef: { platform: "lark", adapterId: "lark-a17", channelId: "oc_a17" },
+      segments: [
+        { type: "markdown", md: "## Summary" },
+        {
+          type: "file",
+          url: "https://cdn.example.com/report.pdf",
+          name: "report.pdf",
+          mimeType: "application/pdf",
+          sizeBytes: 42,
+        },
+      ],
+      metadata: { idempotencyKey: "k-a17-2" },
+    })
+    expect(res2.ok).toBe(true)
+    expect(sentPayloads.map((p) => p.msg_type)).toEqual(["interactive", "file"])
+    expect(sentPayloads[0].content).not.toContain("[file]")
+    expect(JSON.parse(sentPayloads[1].content)).toEqual({
+      file_key: "file_uploaded_1",
+      file_name: "report.pdf",
+    })
   })
 })

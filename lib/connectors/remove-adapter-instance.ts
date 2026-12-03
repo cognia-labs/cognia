@@ -32,12 +32,81 @@
  */
 
 import { hasCapability, serverBackedCapabilities } from "@/lib/platform/capabilities"
-import { connectorsKeyringDelete } from "@/lib/connectors/tauri/commands"
+import { connectorsKeyringDelete, connectorsKeyringGet } from "@/lib/connectors/tauri/commands"
 import { ensureCredentialLease } from "@/lib/connectors/credential-lease"
 import { pruneAttachmentsForAdapter } from "@/lib/connectors/attachment-fetcher"
 import { reapAdapterResidue, type AdapterResidueReport } from "@/lib/connectors/adapter-residue"
-import { deleteAdapterInstance } from "@/lib/db/adapter-instances"
+import { deleteAdapterInstance, getAdapterInstance } from "@/lib/db/adapter-instances"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
+
+/**
+ * Best-effort remote teardown for Feishu/Lark adapters before keyring secrets
+ * are purged (IM09). Withdraws Cognia-published chat tabs, group menus, and
+ * Cognia-owned slash commands while credentials are still available so removed
+ * connections do not leave stale entry points behind in Feishu chats.
+ */
+async function teardownLarkRemoteResources(adapterId: string): Promise<void> {
+  if (typeof connectorsKeyringGet !== "function") return
+  const [appId, appSecret] = await Promise.all([
+    connectorsKeyringGet(adapterId, "appId").catch(() => null),
+    connectorsKeyringGet(adapterId, "appSecret").catch(() => null),
+  ])
+  if (!appId || !appSecret) return
+  const creds = { appId, appSecret }
+
+  const [
+    { listChatSurfaces },
+    { removeChatSurface },
+    { removeLarkSlashCommands },
+    { larkTenantRequest },
+  ] = await Promise.all([
+    import("@/lib/db/lark-chat-surfaces"),
+    import("@/lib/connectors/adapters/lark/surface-removal"),
+    import("@/lib/connectors/adapters/lark/slash-commands"),
+    import("@/lib/connectors/adapters/lark/http"),
+  ])
+
+  const surfaces = await listChatSurfaces(adapterId).catch(() => [])
+  for (const surface of surfaces) {
+    if (surface.status === "removed") continue
+    await removeChatSurface({ adapterId, resolveCreds: async () => creds }, surface).catch(
+      () => undefined
+    )
+  }
+
+  const instanceRow =
+    typeof getAdapterInstance === "function"
+      ? await getAdapterInstance(adapterId).catch(() => undefined)
+      : undefined
+  const settings = (instanceRow?.settings ?? {}) as {
+    larkManagedSlashCommands?: unknown
+    larkManagedSlashCommandIds?: unknown
+    larkSlashRevokePending?: unknown
+  }
+  const managedNames = Array.isArray(settings.larkManagedSlashCommands)
+    ? settings.larkManagedSlashCommands.filter((v): v is string => typeof v === "string")
+    : undefined
+  const rawIds = settings.larkManagedSlashCommandIds
+  const managedCommandIds =
+    rawIds && typeof rawIds === "object" && !Array.isArray(rawIds)
+      ? Object.fromEntries(
+          Object.entries(rawIds as Record<string, unknown>).filter(
+            (entry): entry is [string, string] =>
+              typeof entry[1] === "string" && entry[1].length > 0
+          )
+        )
+      : undefined
+  const shouldRevokeSlash =
+    (managedNames !== undefined && managedNames.length > 0) ||
+    (managedCommandIds !== undefined && Object.keys(managedCommandIds).length > 0) ||
+    settings.larkSlashRevokePending === true
+  if (shouldRevokeSlash) {
+    await removeLarkSlashCommands(
+      (method, path, body) => larkTenantRequest(creds, method, path, body, "adapter-admin"),
+      { managedNames, managedCommandIds }
+    ).catch(() => undefined)
+  }
+}
 
 /**
  * The subset of a row the removal path needs — full rows satisfy it too.
@@ -81,6 +150,16 @@ export async function removeAdapterInstance(
     // when it is refused, so it gets the lease the device plane asks for
     // (ADR-0152). A no-op wherever the keyring is local.
     await ensureCredentialLease()
+    // IM09: Tear down remote Feishu surfaces/slash commands before destroying
+    // the keyring credentials needed to authenticate those DELETE calls.
+    const effectiveType =
+      row.type ??
+      (typeof getAdapterInstance === "function"
+        ? (await getAdapterInstance(row.id).catch(() => undefined))?.type
+        : undefined)
+    if (effectiveType === "lark") {
+      await teardownLarkRemoteResources(row.id).catch(() => undefined)
+    }
     for (const account of row.credentialsRef?.accounts ?? []) {
       try {
         await connectorsKeyringDelete(row.id, account)

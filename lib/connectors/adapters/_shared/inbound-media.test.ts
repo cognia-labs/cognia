@@ -658,4 +658,25 @@ describe("enrichInboundMedia — a picture sent as a document", () => {
       mimeType: "audio/ogg",
     })
   })
+
+  it("records extractionError on over-cap or failed image/file/voice fetches instead of silent placeholders (A13)", async () => {
+    __resetInboundMediaOverCapMemo()
+    const h = harness({
+      voice: {
+        ref: (seg) => (seg.url ? stableMediaRef("voice", seg.url) : undefined),
+        source: (seg) => ({ url: seg.url, mimeType: "audio/ogg" }),
+      },
+    })
+    h.fetchAttachment
+      .mockResolvedValueOnce({ cacheKey: "k1", remoteRef: "r1", sizeBytes: 10 * 1024 * 1024 })
+      .mockRejectedValueOnce(new Error("HTTP 403 forbidden"))
+    const imgSeg = image("https://cdn.example.com/huge.png")
+    const voiceSeg: MessageSegment = { type: "voice", url: "https://cdn.example.com/denied.ogg" }
+    const e = makeEvent([imgSeg, voiceSeg])
+
+    await enrichInboundMedia(e, h.plan, { ...h.deps, maxInlineBytes: 5 * 1024 * 1024 })
+
+    expect((e.segments[0] as { extractionError?: string }).extractionError).toContain("5 MB")
+    expect((e.segments[1] as { extractionError?: string }).extractionError).toContain("403")
+  })
 })

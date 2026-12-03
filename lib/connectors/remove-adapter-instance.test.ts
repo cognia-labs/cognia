@@ -11,8 +11,10 @@ jest.mock("@/lib/platform/capabilities", () => ({
 }))
 
 const mockKeyringDelete = jest.fn().mockResolvedValue(undefined)
+const mockKeyringGet = jest.fn().mockResolvedValue(null)
 jest.mock("@/lib/connectors/tauri/commands", () => ({
   connectorsKeyringDelete: (...args: unknown[]) => mockKeyringDelete(...args),
+  connectorsKeyringGet: (...args: unknown[]) => mockKeyringGet(...args),
 }))
 
 const mockEnsureLease = jest.fn().mockResolvedValue("not-required")
@@ -26,8 +28,30 @@ jest.mock("@/lib/connectors/attachment-fetcher", () => ({
 }))
 
 const mockDelete = jest.fn().mockResolvedValue(undefined)
+const mockGetAdapterInstance = jest.fn().mockResolvedValue(undefined)
 jest.mock("@/lib/db/adapter-instances", () => ({
   deleteAdapterInstance: (...args: unknown[]) => mockDelete(...args),
+  getAdapterInstance: (...args: unknown[]) => mockGetAdapterInstance(...args),
+}))
+
+const mockListChatSurfaces = jest.fn().mockResolvedValue([])
+jest.mock("@/lib/db/lark-chat-surfaces", () => ({
+  listChatSurfaces: (...args: unknown[]) => mockListChatSurfaces(...args),
+}))
+
+const mockRemoveChatSurface = jest.fn().mockResolvedValue(true)
+jest.mock("@/lib/connectors/adapters/lark/surface-removal", () => ({
+  removeChatSurface: (...args: unknown[]) => mockRemoveChatSurface(...args),
+}))
+
+const mockRemoveLarkSlashCommands = jest.fn().mockResolvedValue({ deleted: [], failed: [] })
+jest.mock("@/lib/connectors/adapters/lark/slash-commands", () => ({
+  removeLarkSlashCommands: (...args: unknown[]) => mockRemoveLarkSlashCommands(...args),
+}))
+
+const mockLarkTenantRequest = jest.fn().mockResolvedValue({})
+jest.mock("@/lib/connectors/adapters/lark/http", () => ({
+  larkTenantRequest: (...args: unknown[]) => mockLarkTenantRequest(...args),
 }))
 
 // The reaper talks to Dexie; this suite is the node-env orchestration test, so
@@ -50,9 +74,15 @@ beforeEach(() => {
   mockHasCapability.mockReturnValue(true)
   mockServerBacked.mockReturnValue([])
   mockKeyringDelete.mockResolvedValue(undefined)
+  mockKeyringGet.mockResolvedValue(null)
   mockEnsureLease.mockResolvedValue("not-required")
   mockPrune.mockResolvedValue(0)
   mockDelete.mockResolvedValue(undefined)
+  mockGetAdapterInstance.mockResolvedValue(undefined)
+  mockListChatSurfaces.mockResolvedValue([])
+  mockRemoveChatSurface.mockResolvedValue(true)
+  mockRemoveLarkSlashCommands.mockResolvedValue({ deleted: [], failed: [] })
+  mockLarkTenantRequest.mockResolvedValue({})
   mockReap.mockResolvedValue({ reaped: {}, failed: [] })
 })
 
@@ -172,5 +202,65 @@ describe("device-plane purge", () => {
 
     expect(mockEnsureLease).not.toHaveBeenCalled()
     expect(mockKeyringDelete).not.toHaveBeenCalled()
+  })
+
+  it("withdraws remote Lark surfaces and owned slash commands before purging keyring secrets (IM09)", async () => {
+    const order: string[] = []
+    mockKeyringGet.mockImplementation(async (_id: string, account: string) =>
+      account === "appId" ? "cli_rm" : account === "appSecret" ? "sec_rm" : null
+    )
+    mockGetAdapterInstance.mockResolvedValue({
+      id: "lark-rm",
+      type: "lark",
+      settings: {
+        larkManagedSlashCommands: ["help", "status"],
+        larkManagedSlashCommandIds: { help: "cmd_h", status: "cmd_s" },
+      },
+    })
+    mockListChatSurfaces.mockResolvedValue([
+      { chatId: "oc_1", surfaceType: "chat_tab", platformSurfaceId: "tab_1", status: "synced" },
+      { chatId: "oc_2", surfaceType: "group_menu", platformSurfaceId: "menu_2", status: "removed" },
+    ])
+    mockRemoveChatSurface.mockImplementation(async () => {
+      order.push("remove-surface")
+      return true
+    })
+    mockRemoveLarkSlashCommands.mockImplementation(async () => {
+      order.push("remove-slash")
+      return { deleted: ["help", "status"], failed: [] }
+    })
+    mockKeyringDelete.mockImplementation(async (_id: string, account: string) => {
+      order.push(`keyring-delete:${account}`)
+    })
+
+    await removeAdapterInstance({
+      id: "lark-rm",
+      type: "lark",
+      credentialsRef: { keyringService: "com.cognia.platforms", accounts: ["appId", "appSecret"] },
+    })
+
+    expect(order).toEqual([
+      "remove-surface",
+      "remove-slash",
+      "keyring-delete:appId",
+      "keyring-delete:appSecret",
+    ])
+    expect(mockRemoveChatSurface).toHaveBeenCalledTimes(1)
+    expect(mockRemoveLarkSlashCommands).toHaveBeenCalledWith(expect.any(Function), {
+      managedNames: ["help", "status"],
+      managedCommandIds: { help: "cmd_h", status: "cmd_s" },
+    })
+  })
+
+  it("still purges secrets and deletes the adapter row if remote Lark teardown throws (IM09)", async () => {
+    mockKeyringGet.mockResolvedValue("cred")
+    mockListChatSurfaces.mockRejectedValueOnce(new Error("remote down"))
+    const result = await removeAdapterInstance({
+      id: "lark-rm-fail",
+      type: "lark",
+      credentialsRef: { keyringService: "com.cognia.platforms", accounts: ["appId"] },
+    })
+    expect(result.purgedCredentials).toEqual(["appId"])
+    expect(mockDelete).toHaveBeenCalledWith("lark-rm-fail")
   })
 })

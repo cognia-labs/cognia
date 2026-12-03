@@ -359,6 +359,20 @@ export async function reconcileChatTabSurface(
           (createdTabs.length === 1 && createdTabs[0].tab_name === COGNIA_TAB_NAME
             ? createdTabs[0].tab_id
             : undefined)
+        // IM09: If Feishu omitted `tab_id` from the create response, perform a
+        // follow-up list matching Cognia's exact owned URL before deciding.
+        if (!tabId) {
+          const refreshedTabs = await listChatTabs(deps, creds, chatId).catch(() => [])
+          tabId =
+            refreshedTabs.find((tab) => tab.tab_content?.url === url)?.tab_id ??
+            refreshedTabs.find(isOwnedTab)?.tab_id
+        }
+      }
+
+      // IM09: Never mark a chat tab "synced" without a verified remote tab_id
+      // — otherwise rollback/removal cannot locate or delete it cleanly.
+      if (!tabId) {
+        return fail("platform_surface_id_missing")
       }
 
       await deps.markSynced(ctx.adapterId, chatId, "chat_tab", {
