@@ -30574,6 +30574,11 @@
         "teamId": "团队 ID",
         "title": "推送通知"
       },
+      "pushHostAmbiguous": "这条通知对应了不止一台已配对的 Host，因此没有打开。请先切换到正确的 Host 再查看。",
+      "pushHostSwitchFailed": "未能切换到 {name}，这条通知没有打开。",
+      "pushHostSwitched": "已切换到 {name} 以打开这条通知。",
+      "pushHostUnpaired": "这条通知来自一台已不再与本机配对的 Host，因此没有打开。",
+      "pushHostUnreadable": "无法确认这条通知来自哪台 Host，因此没有打开。",
       "pushTokenFailed": "未能向桌面端上报本机推送 token（{reason}）。",
       "remoteBrowser": {
         "description": "在已配对的工作区运行时中启动隔离的 Chromium 会话，并将画面串流到 Cognia。",

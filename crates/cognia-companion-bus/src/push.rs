@@ -69,6 +69,31 @@ pub struct PushPayload {
     pub data: serde_json::Map<String, serde_json::Value>,
 }
 
+/// The data key naming the device a push was delivered to: the id this Host
+/// issued the phone when it paired. The phone keeps one such id per paired
+/// Host, so a tapped notification opens on the Host that sent it rather than
+/// on whichever Host happens to be selected
+/// (`lib/companion/push-host.ts`). Stamped by [`PushTokenRegistry::dispatch_to_device`],
+/// the one path every delivery takes, so no caller can omit or forge it.
+pub const PUSH_DEVICE_ID_KEY: &str = "deviceId";
+
+impl PushPayload {
+    /// This payload as delivered to `device_id`: stamped under
+    /// [`PUSH_DEVICE_ID_KEY`], replacing any value a caller put there.
+    pub fn addressed_to(&self, device_id: &str) -> PushPayload {
+        let mut data = self.data.clone();
+        data.insert(
+            PUSH_DEVICE_ID_KEY.into(),
+            serde_json::Value::String(device_id.to_string()),
+        );
+        PushPayload {
+            title: self.title.clone(),
+            body: self.body.clone(),
+            data,
+        }
+    }
+}
+
 #[allow(dead_code)] // Foundation — Sent/Failed return paths arrive with the FCM/APNs client.
 #[derive(Debug, Clone, Copy)]
 pub enum DeliveryOutcome {
@@ -323,7 +348,9 @@ impl PushTokenRegistry {
             Some(r) => r,
             None => return DeliveryOutcome::SuppressedNoToken,
         };
-        let outcome = dispatcher.deliver(&record, payload).await;
+        let outcome = dispatcher
+            .deliver(&record, &payload.addressed_to(&record.device_id))
+            .await;
         if matches!(outcome, DeliveryOutcome::InvalidToken) {
             // A registration may rotate while the provider request is in flight.
             let removed = {
@@ -839,6 +866,7 @@ mod tests {
     #[derive(Default)]
     struct RecordingDispatcher {
         delivered: parking_lot::Mutex<Vec<String>>,
+        payloads: parking_lot::Mutex<Vec<PushPayload>>,
     }
 
     impl RecordingDispatcher {
@@ -852,11 +880,61 @@ mod tests {
         async fn deliver(
             &self,
             record: &PushTokenRecord,
-            _payload: &PushPayload,
+            payload: &PushPayload,
         ) -> DeliveryOutcome {
             self.delivered.lock().push(record.device_id.clone());
+            self.payloads.lock().push(payload.clone());
             DeliveryOutcome::Sent
         }
+    }
+
+    /// Each delivery names the device it went to, so the phone can open a
+    /// tapped notification on the Host that issued that device id. A caller
+    /// cannot point a tap at another Host by putting its own value there.
+    #[tokio::test]
+    async fn every_delivery_names_the_device_it_was_addressed_to() {
+        let r = PushTokenRegistry::new();
+        r.register(make_record("addressed-a"));
+        r.register(make_record("addressed-b"));
+        let mut data = serde_json::Map::new();
+        data.insert("sessionId".into(), serde_json::Value::String("s-1".into()));
+        data.insert(
+            PUSH_DEVICE_ID_KEY.into(),
+            serde_json::Value::String("forged".into()),
+        );
+        let payload = PushPayload {
+            title: Some("t".into()),
+            body: None,
+            data,
+        };
+        let recorder = RecordingDispatcher::default();
+
+        let sent = r
+            .broadcast_to_offline(PushProvider::Fcm, &payload, &recorder, &Everyone)
+            .await;
+
+        assert_eq!(sent, 2);
+        let mut addressed: Vec<(String, String)> = recorder
+            .payloads
+            .lock()
+            .iter()
+            .map(|p| {
+                (
+                    p.data[PUSH_DEVICE_ID_KEY].as_str().unwrap().to_string(),
+                    p.data["sessionId"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        addressed.sort();
+        assert_eq!(
+            addressed,
+            vec![
+                ("addressed-a".to_string(), "s-1".to_string()),
+                ("addressed-b".to_string(), "s-1".to_string()),
+            ]
+        );
+        // The caller's payload is left as it was.
+        assert_eq!(payload.data[PUSH_DEVICE_ID_KEY], "forged");
     }
 
     #[test]

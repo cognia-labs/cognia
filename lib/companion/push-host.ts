@@ -1,0 +1,144 @@
+"use client"
+
+import type { CompanionCredentialBook, CompanionHostRecord } from "./credential-book/types"
+
+/**
+ * Which paired Host a tapped push belongs to.
+ *
+ * A phone paired with several Hosts gets pushes from each of them, but only one
+ * Host is selected at a time. Every delivery carries, under
+ * {@link PUSH_DEVICE_ID_KEY}, the device id the sending Host issued this phone
+ * at pairing (stamped Host-side by `PushTokenRegistry::dispatch_to_device`,
+ * `crates/cognia-companion-bus/src/push.rs`). The phone keeps one such id per
+ * pairing (`CompanionHostRecord.deviceId`), so a tap can be matched to its Host:
+ * opened as is on the selected Host, opened after switching to another paired
+ * Host, or refused when no pairing of this account carries that id any more,
+ * instead of opening the session id or link on a Host that never had it.
+ *
+ * A push without the key (a Host from before it was stamped) opens as before.
+ */
+
+/** The push data key naming the device the push was delivered to. */
+export const PUSH_DEVICE_ID_KEY = "deviceId"
+
+/** How long a tap that arrived while the account was locked waits for the unlock. */
+export const PUSH_TAP_UNLOCK_WAIT_MS = 2 * 60_000
+
+/** The device id a push was addressed to, when it names one. */
+export function pushDeviceIdOf(data: Record<string, unknown> | undefined): string | null {
+  const value = data?.[PUSH_DEVICE_ID_KEY]
+  return typeof value === "string" && value.length > 0 ? value : null
+}
+
+export type PushHostMatch =
+  /** The selected Host issued that device id. */
+  | { kind: "current" }
+  /** Another Host this account paired issued it. */
+  | { kind: "other"; host: CompanionHostRecord }
+  /** No pairing of this account carries it: the Host was removed, or it belongs to another account. */
+  | { kind: "unpaired" }
+  /** Several non-selected pairings carry it, so the tap cannot say which one is meant. */
+  | { kind: "ambiguous" }
+
+/** Match a device id against the pairings of one local account. */
+export async function matchPushHost(
+  deviceId: string,
+  accountId: string,
+  book: Pick<CompanionCredentialBook, "list" | "getActive">
+): Promise<PushHostMatch> {
+  const [hosts, active] = await Promise.all([book.list(accountId), book.getActive(accountId)])
+  if (active?.deviceId === deviceId) return { kind: "current" }
+  const matches = hosts.filter((host) => host.deviceId === deviceId)
+  if (matches.length === 0) return { kind: "unpaired" }
+  if (matches.length > 1) return { kind: "ambiguous" }
+  return { kind: "other", host: matches[0] }
+}
+
+export interface PushHostTapDeps {
+  /** The local account whose pairings the phone uses; null while it is locked. */
+  localAccountId(): string | null
+  /** Called on every account profile change (an unlock among them); returns an unsubscribe. */
+  subscribeAccount(listener: () => void): () => void
+  book: Pick<CompanionCredentialBook, "list" | "getActive">
+  /**
+   * Settles once the boot's own Host start has. A switch started while the boot
+   * is still starting the previously selected Host would share its restart and
+   * end up bound to that Host.
+   */
+  bootSettled: Promise<void>
+  switchHost(input: { accountId: string; hostId: string }): Promise<unknown>
+  /** Aborted when the tap no longer matters: a newer tap, or the app's lifecycle ended. */
+  signal: AbortSignal
+  unlockWaitMs?: number
+}
+
+export type PushHostTapOutcome =
+  /** Already on the Host that sent it: open the target. */
+  | { kind: "open" }
+  /** Switched to the Host that sent it: open the target there. */
+  | { kind: "switched"; label: string }
+  | { kind: "unpaired" }
+  | { kind: "ambiguous" }
+  /** The pairings could not be read, or the switch failed; the target stays closed. */
+  | { kind: "failed"; label?: string; error: unknown }
+  /** Superseded, or the account stayed locked: nothing to do and nothing to say. */
+  | { kind: "dropped" }
+
+function waitForLocalAccount(deps: PushHostTapDeps): Promise<string | null> {
+  const now = deps.localAccountId()
+  if (now || deps.signal.aborted) return Promise.resolve(now)
+  return new Promise((resolve) => {
+    let settled = false
+    const finish = (accountId: string | null) => {
+      if (settled) return
+      settled = true
+      unsubscribe()
+      clearTimeout(timer)
+      deps.signal.removeEventListener("abort", onAbort)
+      resolve(accountId)
+    }
+    const onAbort = () => finish(null)
+    const unsubscribe = deps.subscribeAccount(() => {
+      const accountId = deps.localAccountId()
+      if (accountId) finish(accountId)
+    })
+    const timer = setTimeout(() => finish(null), deps.unlockWaitMs ?? PUSH_TAP_UNLOCK_WAIT_MS)
+    deps.signal.addEventListener("abort", onAbort)
+  })
+}
+
+/**
+ * Bring the phone onto the Host a tapped push came from. The caller opens the
+ * push's target only on `open` or `switched`.
+ */
+export async function routePushTapToItsHost(
+  deviceId: string,
+  deps: PushHostTapDeps
+): Promise<PushHostTapOutcome> {
+  const accountId = await waitForLocalAccount(deps)
+  if (!accountId || deps.signal.aborted) return { kind: "dropped" }
+
+  let match: PushHostMatch
+  try {
+    match = await matchPushHost(deviceId, accountId, deps.book)
+    if (match.kind === "other") {
+      await deps.bootSettled
+      if (deps.signal.aborted) return { kind: "dropped" }
+      // The boot, or a switch the person made meanwhile, may have selected it already.
+      match = await matchPushHost(deviceId, accountId, deps.book)
+    }
+  } catch (error) {
+    return deps.signal.aborted ? { kind: "dropped" } : { kind: "failed", error }
+  }
+  if (deps.signal.aborted) return { kind: "dropped" }
+  if (match.kind === "current") return { kind: "open" }
+  if (match.kind !== "other") return match
+
+  const { host } = match
+  try {
+    await deps.switchHost({ accountId, hostId: host.hostId })
+  } catch (error) {
+    return deps.signal.aborted ? { kind: "dropped" } : { kind: "failed", label: host.label, error }
+  }
+  return deps.signal.aborted ? { kind: "dropped" } : { kind: "switched", label: host.label }
+}

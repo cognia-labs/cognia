@@ -4,6 +4,8 @@
 
 import { act, render, waitFor } from "@testing-library/react"
 
+import { toast } from "sonner"
+
 import { CompanionBootProvider } from "./companion-boot-provider"
 import { buildLocalHostFeatureManifest } from "@/lib/platform/host-feature-manifest"
 import { updateRuntimeSnapshot } from "@/lib/runtime/runtime-snapshot-store"
@@ -51,8 +53,15 @@ let accountProfileMock: {
   activeAccountId: null,
   unlockedAccountId: null,
 }
+const accountListeners = new Set<() => void>()
 jest.mock("@/stores/account/account-store", () => ({
-  useAccountStore: { getState: () => accountProfileMock },
+  useAccountStore: {
+    getState: () => accountProfileMock,
+    subscribe: (listener: () => void) => {
+      accountListeners.add(listener)
+      return () => accountListeners.delete(listener)
+    },
+  },
 }))
 
 let activeAccountNamespaceMock: string | null = "local_acct_a"
@@ -61,7 +70,13 @@ jest.mock("@/lib/companion/credential-book", () => ({
   activeAccountNamespace: () => activeAccountNamespaceMock,
   companionCredentialBook: () => ({
     getActive: (...args: unknown[]) => getActiveHostMock(...args),
+    list: (...args: unknown[]) => listHostsMock(...args),
   }),
+}))
+const listHostsMock = jest.fn(async (..._args: unknown[]): Promise<unknown[]> => [])
+const switchHostMock = jest.fn(async (..._args: unknown[]): Promise<unknown> => undefined)
+jest.mock("@/lib/companion/host-orchestration", () => ({
+  switchCompanionHost: (...args: unknown[]) => switchHostMock(...args),
 }))
 const activateAccountDatabaseMock = jest.fn()
 jest.mock("@/lib/db/schema", () => ({
@@ -321,6 +336,9 @@ beforeEach(() => {
     grants: ["claude.chat"],
   })
   getActiveHostMock.mockReset().mockResolvedValue(null)
+  listHostsMock.mockReset().mockResolvedValue([])
+  switchHostMock.mockReset().mockResolvedValue(undefined)
+  accountListeners.clear()
   adoptHostsMock.mockReset().mockResolvedValue(undefined)
   classifyWsHostMock.mockReset().mockReturnValue("ws-lan")
   remoteStepServerOptionsMock.mockClear()
@@ -1671,6 +1689,156 @@ describe("<CompanionBootProvider /> — host bindings detail", () => {
     expect(pushMock).not.toHaveBeenCalled()
     pushObserver!({ data: { interruptId: "i1", href: "/scheduler" }, foreground: false })
     expect(pushMock).toHaveBeenCalledWith("/scheduler")
+  })
+})
+
+describe("<CompanionBootProvider /> — push taps open on the Host that sent them", () => {
+  const hostA = {
+    hostId: "host-a",
+    deviceId: "dev-a",
+    label: "Studio Mac",
+    endpoints: { baseUrl: "https://studio.example" },
+  }
+  const hostB = {
+    hostId: "host-b",
+    deviceId: "dev-b",
+    label: "Cloud box",
+    endpoints: { baseUrl: "https://cloud.example" },
+  }
+  const toastSuccess = () => jest.mocked(toast.success)
+  const toastError = () => jest.mocked(toast.error)
+
+  async function mountWithObserver() {
+    setMobile()
+    hydrateMock.mockResolvedValue(null)
+    getSettingsMock.mockResolvedValue({ mobileRuntimeMode: "standalone" })
+    let pushObserver: ((d: unknown) => void) | null = null
+    installPushBridgeMock.mockImplementationOnce((observer: (d: unknown) => void) => {
+      pushObserver = observer
+      return Promise.resolve(uninstallPushBridgeMock)
+    })
+    const view = render(
+      <CompanionBootProvider>
+        <div>child</div>
+      </CompanionBootProvider>
+    )
+    await waitFor(() => expect(pushObserver).not.toBeNull())
+    return {
+      tap: (data: Record<string, unknown>) => pushObserver!({ data, foreground: false }),
+      view,
+    }
+  }
+
+  beforeEach(() => {
+    toastSuccess().mockClear()
+    toastError().mockClear()
+    getActiveHostMock.mockResolvedValue(hostA)
+    listHostsMock.mockResolvedValue([hostA, hostB])
+  })
+
+  it("opens a push from the selected Host there, without switching", async () => {
+    const { tap } = await mountWithObserver()
+    tap({ sessionId: "s-1", deviceId: "dev-a" })
+    await waitFor(() => expect(pushMock).toHaveBeenCalledWith("/?session=s-1"))
+    expect(listHostsMock).toHaveBeenCalledWith("local_acct_a")
+    expect(switchHostMock).not.toHaveBeenCalled()
+  })
+
+  it("switches to the paired Host that sent the push before opening it", async () => {
+    let finishSwitch!: () => void
+    switchHostMock.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (finishSwitch = resolve))
+    )
+    const { tap } = await mountWithObserver()
+    tap({ href: "/scheduler", deviceId: "dev-b" })
+    await waitFor(() =>
+      expect(switchHostMock).toHaveBeenCalledWith({
+        accountId: "local_acct_a",
+        hostId: "host-b",
+        platform: "mobile",
+      })
+    )
+    expect(pushMock).not.toHaveBeenCalled()
+    finishSwitch()
+    await waitFor(() => expect(pushMock).toHaveBeenCalledWith("/scheduler"))
+    expect(toastSuccess()).toHaveBeenCalledWith(expect.stringContaining("Cloud box"))
+  })
+
+  it("refuses a push from a Host that is no longer paired", async () => {
+    const { tap } = await mountWithObserver()
+    tap({ sessionId: "s-9", deviceId: "dev-removed" })
+    await waitFor(() => expect(toastError()).toHaveBeenCalledTimes(1))
+    expect(toastError().mock.calls[0][0]).toMatch(/no longer paired/)
+    expect(pushMock).not.toHaveBeenCalled()
+    expect(switchHostMock).not.toHaveBeenCalled()
+  })
+
+  it("does not open the push when the switch fails", async () => {
+    switchHostMock.mockRejectedValueOnce(new Error("Host unreachable"))
+    const { tap } = await mountWithObserver()
+    tap({ sessionId: "s-2", deviceId: "dev-b" })
+    await waitFor(() =>
+      expect(toastError()).toHaveBeenCalledWith(expect.stringContaining("Cloud box"))
+    )
+    expect(pushMock).not.toHaveBeenCalled()
+    expect(logWarn).toHaveBeenCalledWith(
+      "companion: could not open a push on its Host",
+      expect.objectContaining({ error: "Host unreachable" })
+    )
+  })
+
+  it("keeps opening a push that names no device as before", async () => {
+    const { tap } = await mountWithObserver()
+    tap({ sessionId: "s-3" })
+    expect(pushMock).toHaveBeenCalledWith("/?session=s-3")
+    expect(listHostsMock).not.toHaveBeenCalled()
+  })
+
+  it("holds a tap until the account unlocks, then routes it", async () => {
+    accountProfileMock = {
+      accounts: [{ id: "acct_locked" }],
+      activeAccountId: "acct_locked",
+      unlockedAccountId: null,
+    }
+    const { tap } = await mountWithObserver()
+    tap({ sessionId: "s-4", deviceId: "dev-a" })
+    await act(async () => {})
+    expect(pushMock).not.toHaveBeenCalled()
+    expect(listHostsMock).not.toHaveBeenCalled()
+    accountProfileMock = { ...accountProfileMock, unlockedAccountId: "acct_locked" }
+    act(() => accountListeners.forEach((listener) => listener()))
+    await waitFor(() => expect(pushMock).toHaveBeenCalledWith("/?session=s-4"))
+    expect(listHostsMock).toHaveBeenCalledWith("acct_locked")
+  })
+
+  it("lets a newer tap supersede one still switching Hosts", async () => {
+    let finishSwitch!: () => void
+    switchHostMock.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (finishSwitch = resolve))
+    )
+    const { tap } = await mountWithObserver()
+    tap({ sessionId: "s-old", deviceId: "dev-b" })
+    await waitFor(() => expect(switchHostMock).toHaveBeenCalledTimes(1))
+    tap({ sessionId: "s-new" })
+    expect(pushMock).toHaveBeenCalledWith("/?session=s-new")
+    finishSwitch()
+    await act(async () => {})
+    expect(pushMock).toHaveBeenCalledTimes(1)
+    expect(toastSuccess()).not.toHaveBeenCalled()
+  })
+
+  it("drops a tap still being routed when the provider unmounts", async () => {
+    let finishSwitch!: () => void
+    switchHostMock.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (finishSwitch = resolve))
+    )
+    const { tap, view } = await mountWithObserver()
+    tap({ sessionId: "s-5", deviceId: "dev-b" })
+    await waitFor(() => expect(switchHostMock).toHaveBeenCalledTimes(1))
+    view.unmount()
+    finishSwitch()
+    await act(async () => {})
+    expect(pushMock).not.toHaveBeenCalled()
   })
 })
 

@@ -51,6 +51,7 @@ import {
   registerPushNotifications,
   reportPushTokenToDesktop,
   subscribeToPushTokenChanges,
+  type PushDelivery,
   type PushRegistration,
 } from "@/lib/push/push-notifications"
 import { installPushNotificationBridge } from "@/lib/notifications/inbound-push"
@@ -67,6 +68,8 @@ import { hydrateCompanionConfig } from "@/lib/tauri/transport-companion"
 import { DEFAULT_LOCAL_ACCOUNT_ID } from "@/lib/accounts/active-account-id"
 import { adoptMobileCompanionHosts } from "@/lib/companion/mobile-host-adoption"
 import { activeAccountNamespace, companionCredentialBook } from "@/lib/companion/credential-book"
+import { switchCompanionHost } from "@/lib/companion/host-orchestration"
+import { pushDeviceIdOf, routePushTapToItsHost } from "@/lib/companion/push-host"
 import { classifyWsHost } from "@/lib/connectivity/lan-classify"
 import { activateAccountDatabase } from "@/lib/db/schema"
 import { settlePendingAccountWrites } from "@/lib/accounts/pending-write-flush"
@@ -119,6 +122,24 @@ const EMPTY_PLUGIN_THEMES: PluginTheme[] = []
 const getServerPluginThemes = () => EMPTY_PLUGIN_THEMES
 
 const log = loggers.shell
+
+type AccountProfile = Pick<
+  ReturnType<typeof useAccountStore.getState>,
+  "activeAccountId" | "unlockedAccountId" | "accounts"
+>
+
+/**
+ * The local account whose pairings the phone uses: the unlocked one, or for a
+ * profile from before local accounts the historical namespace. Null while the
+ * active account is locked.
+ */
+function mobileCompanionAccountId(profile: AccountProfile): string | null {
+  const legacyMobileProfile = !profile.activeAccountId && profile.accounts.length === 0
+  return (
+    profile.unlockedAccountId ??
+    (legacyMobileProfile ? (activeAccountNamespace() ?? DEFAULT_LOCAL_ACCOUNT_ID) : null)
+  )
+}
 
 /**
  * Capacitor-only boot orchestrator (M3.4 hydrate + M4.6 push + M4.7 sync).
@@ -355,9 +376,7 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
       beginMobileBootStage("companion")
 
       const legacyMobileProfile = !profile.activeAccountId && profile.accounts.length === 0
-      const localAccountId =
-        profile.unlockedAccountId ??
-        (legacyMobileProfile ? (activeAccountNamespace() ?? DEFAULT_LOCAL_ACCOUNT_ID) : null)
+      const localAccountId = mobileCompanionAccountId(profile)
       if (!localAccountId) {
         endMobileBootStage("companion", { status: "failed", detail: "unavailable" })
         skipMobileBootStagesAfter("companion")
@@ -735,6 +754,18 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
       })
     )
 
+    // Settles once the boot below has started the selected Host (or stopped
+    // trying). A push tap that has to switch Hosts waits for it, so its switch
+    // never shares the boot's restart of the previously selected Host.
+    let markBootSettled: () => void = () => undefined
+    const bootSettled = new Promise<void>((resolve) => {
+      markBootSettled = resolve
+    })
+    // The latest tap that is still being routed to its Host; a newer tap or
+    // the end of this lifecycle aborts it.
+    let pendingTap: AbortController | null = null
+    addNativeCleanup(() => pendingTap?.abort())
+
     void (async () => {
       // FIRST: create the window.Capacitor.Plugins.* proxies. Capacitor Android
       // injects only the transport bridge — without this every lib/capacitor/*
@@ -796,31 +827,84 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
       // Subscribe once for the whole mobile session, including welcome/pair
       // screens. Pairing can complete without remounting this provider, so a
       // late permission grant must not depend on another boot or navigation.
-      const unsubPush = await installPushNotificationBridge((delivery) => {
+      // What a tapped push opens; null for a foreground delivery or one that
+      // names nothing to open.
+      const tapTarget = (delivery: PushDelivery): (() => void) | null => {
+        if (delivery.foreground) return null
         const sessionId =
           typeof delivery.data?.sessionId === "string" ? delivery.data.sessionId : null
-        if (sessionId && !delivery.foreground) {
-          navigators.pushSession(sessionId)
-          return
-        }
+        if (sessionId) return () => navigators.pushSession(sessionId)
         // A tapped run-approval push opens the page whose approvals card
         // answers it, and never falls through to an unallowlisted href (ADR-0224 A7).
         if (
           typeof delivery.data?.interruptId === "string" &&
           delivery.data.interruptId.length > 0
         ) {
-          const approvalHref = delivery.foreground ? null : runApprovalTapHref(delivery.data)
-          if (approvalHref) routerRef.current.push(approvalHref)
-          return
+          const approvalHref = runApprovalTapHref(delivery.data)
+          return approvalHref ? () => routerRef.current.push(approvalHref) : null
         }
         // General deep-link navigation for tapped remote pushes carrying `data.href` (F18).
-        const rawHref =
-          !delivery.foreground && typeof delivery.data?.href === "string"
-            ? delivery.data.href
-            : null
+        const rawHref = typeof delivery.data?.href === "string" ? delivery.data.href : null
         if (rawHref && rawHref.startsWith("/") && !rawHref.startsWith("//")) {
-          routerRef.current.push(rawHref)
+          return () => routerRef.current.push(rawHref)
         }
+        return null
+      }
+
+      const unsubPush = await installPushNotificationBridge((delivery) => {
+        const open = tapTarget(delivery)
+        if (!open) return
+        pendingTap?.abort()
+        pendingTap = null
+        // A push names the device id its Host issued this phone; open it on
+        // that Host, never on whichever Host happens to be selected.
+        const deviceId = pushDeviceIdOf(delivery.data)
+        if (!deviceId) {
+          open()
+          return
+        }
+        const tap = new AbortController()
+        pendingTap = tap
+        void routePushTapToItsHost(deviceId, {
+          localAccountId: () => mobileCompanionAccountId(useAccountStore.getState()),
+          subscribeAccount: (listener) => useAccountStore.subscribe(listener),
+          book: companionCredentialBook(),
+          bootSettled,
+          switchHost: ({ accountId, hostId }) =>
+            switchCompanionHost({ accountId, hostId, platform: "mobile" }),
+          signal: tap.signal,
+        }).then((outcome) => {
+          if (pendingTap === tap) pendingTap = null
+          if (tap.signal.aborted) return
+          switch (outcome.kind) {
+            case "open":
+              open()
+              return
+            case "switched":
+              toast.success(tRef.current("pushHostSwitched", { name: outcome.label }))
+              open()
+              return
+            case "unpaired":
+              toast.error(tRef.current("pushHostUnpaired"))
+              return
+            case "ambiguous":
+              toast.error(tRef.current("pushHostAmbiguous"))
+              return
+            case "failed":
+              log.warn("companion: could not open a push on its Host", {
+                error:
+                  outcome.error instanceof Error ? outcome.error.message : String(outcome.error),
+              })
+              toast.error(
+                outcome.label
+                  ? tRef.current("pushHostSwitchFailed", { name: outcome.label })
+                  : tRef.current("pushHostUnreadable")
+              )
+              return
+            case "dropped":
+              return
+          }
+        })
       })
       addNativeCleanup(unsubPush)
       if (cancelled) return
@@ -880,7 +964,7 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
       })
       addNativeCleanup(backUnsub)
       await restartMobileHostBindings()
-    })()
+    })().finally(markBootSettled)
 
     return () => {
       cancelled = true

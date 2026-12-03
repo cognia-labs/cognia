@@ -30574,6 +30574,11 @@
         "teamId": "Team ID",
         "title": "Push notifications"
       },
+      "pushHostAmbiguous": "This notification matches more than one paired Host, so it wasn't opened. Switch to the right Host and open it from there.",
+      "pushHostSwitchFailed": "Couldn't switch to {name} to open this notification.",
+      "pushHostSwitched": "Switched to {name} to open this notification.",
+      "pushHostUnpaired": "This notification came from a Host that is no longer paired with this phone, so it wasn't opened.",
+      "pushHostUnreadable": "Couldn't check which Host this notification came from, so it wasn't opened.",
       "pushTokenFailed": "Couldn't tell the desktop about this phone's push token ({reason}).",
       "remoteBrowser": {
         "description": "Run an isolated Chromium session on the paired workspace runtime and stream it to Cognia.",
