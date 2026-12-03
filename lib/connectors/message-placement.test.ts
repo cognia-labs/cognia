@@ -79,6 +79,29 @@ describe("placeMessage (ADR-0239)", () => {
     expect(getAdapter).not.toHaveBeenCalled()
   })
 
+  it("enforces thread scope when the target conversationKey names a specific thread (A01)", async () => {
+    storedRows = [
+      {
+        platformMessageId: "om_other_thread",
+        metadata: { platformMessage: { adapterId: "bot-a", conversationKey: `${KEY}:omt_2` } },
+      },
+    ]
+    messageRoute.mockResolvedValue("elsewhere")
+    await expect(
+      placeMessage(
+        {
+          adapterId: "bot-a",
+          conversationKey: `${KEY}:omt_1`,
+          conversationRef: { ...REF, threadTs: "omt_1" },
+          messageId: "om_other_thread",
+          use: "reply",
+        },
+        { getAdapter }
+      )
+    ).resolves.toBe("elsewhere")
+    expect(messageRoute).toHaveBeenCalled()
+  })
+
   it("does not count a stored message of another bot, another chat, or no recorded scope", async () => {
     messageRoute.mockResolvedValue("unknown")
     for (const platformMessage of [

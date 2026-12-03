@@ -729,11 +729,24 @@ export class ConnectorBus {
    * as long as they take. The card says the grant applies from the next
    * message, which is true.
    */
+  private async resolveSessionProviderOverride(
+    conversationKey: string,
+    override: ConversationOverrideRow | null
+  ): Promise<string | undefined> {
+    if (override?.providerOverride) return undefined
+    const session = await findActiveSessionForConversation(
+      conversationKey,
+      override ?? undefined
+    ).catch(() => undefined)
+    return session?.providerOverride
+  }
+
   private async maybeRequestMediaGrant(
     event: NormalizedInboundEvent,
     adapterRow: AdapterInstanceRow,
     override: ConversationOverrideRow | null,
-    now: number
+    now: number,
+    sessionProviderOverride?: string
   ): Promise<void> {
     if (this.mediaGrantAsked.has(event.conversationKey)) return
     // A grant already covering another provider is still a grant the operator
@@ -748,7 +761,8 @@ export class ConnectorBus {
     ) {
       return
     }
-    const provider = override?.providerOverride ?? adapterRow.defaultProvider
+    const provider =
+      override?.providerOverride ?? sessionProviderOverride ?? adapterRow.defaultProvider
     if (!provider) return
     // Marked BEFORE the await so two inbound jobs racing on the same
     // conversation cannot both project a card, and released again on failure so
@@ -1312,15 +1326,21 @@ export class ConnectorBus {
         decision === "draft-prepare" ||
         (!evalResult.matched && hasTextDependentTrigger)
       if (shouldTranscribeVoice) {
+        const sessionProviderOverride = await this.resolveSessionProviderOverride(
+          event.conversationKey,
+          override
+        )
         const voicePolicy = resolveMediaModelPolicy({
           adapter: adapterRow,
           override,
+          sessionProviderOverride,
           adapterDefaultProvider: adapterRow.defaultProvider,
           now,
         })
         const transcribed = await runInboundVoiceTranscription(event, {
           mediaModelPolicy: voicePolicy,
-          preferredProviderId: override?.providerOverride ?? adapterRow.defaultProvider,
+          preferredProviderId:
+            override?.providerOverride ?? sessionProviderOverride ?? adapterRow.defaultProvider,
           preferredModelId: override?.modelOverride ?? adapterRow.defaultModel,
           grantedProviders: override?.mediaModelGrant?.providers,
         }).catch(() => false)
@@ -1588,9 +1608,14 @@ export class ConnectorBus {
     // PII re-gate on extracted text does mutate the event, so it has to happen
     // before the prompt is built.
     if (decision !== "drop" && !evalResult.blocked) {
+      const sessionProviderOverride = await this.resolveSessionProviderOverride(
+        event.conversationKey,
+        override
+      )
       const mediaPolicy = resolveMediaModelPolicy({
         adapter: adapterRow,
         override,
+        sessionProviderOverride,
         adapterDefaultProvider: adapterRow.defaultProvider,
         now,
       })
@@ -1622,7 +1647,13 @@ export class ConnectorBus {
           (block) => block.reason === "no_local_text" || block.reason === "provider_not_granted"
         )
       if (grantWouldHelp) {
-        await this.maybeRequestMediaGrant(event, adapterRow, override, now).catch(() => undefined)
+        await this.maybeRequestMediaGrant(
+          event,
+          adapterRow,
+          override,
+          now,
+          sessionProviderOverride
+        ).catch(() => undefined)
       }
     }
 
@@ -2321,11 +2352,16 @@ export class ConnectorBus {
       override = restricted.override
       resolved = { ...currentBinding, characterId: resolved.characterId }
       // A media grant can be revoked while the event is queued as well.
+      const sessionProviderOverride = await this.resolveSessionProviderOverride(
+        event.conversationKey,
+        override
+      )
       applyMediaModelGate(
         event,
         resolveMediaModelPolicy({
           adapter: adapterRow,
           override,
+          sessionProviderOverride,
           adapterDefaultProvider: adapterRow.defaultProvider,
           now: Date.now(),
         })

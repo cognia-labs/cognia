@@ -1340,6 +1340,24 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
 
     const events: NormalizedInboundEvent[] = []
     const items = response?.data?.items ?? []
+    // When `/im/v1/messages` omits `chat_type` (standard Feishu behaviour) and
+    // the caller target does not already prove `private` scope, lazily query
+    // `GET /im/v1/chats/:id` once to learn whether an `oc_` chat is `p2p` (A14).
+    let inferredChatType: "p2p" | "group" | undefined
+    const resolveMissingChatType = async (): Promise<"p2p" | "group"> => {
+      if (inferredChatType) return inferredChatType
+      if (
+        target.address.scopeKind === "private" ||
+        target.conversationRef.channelKind === "private" ||
+        !chatId.startsWith("oc_")
+      ) {
+        inferredChatType = "p2p"
+        return inferredChatType
+      }
+      const mode = await chatModeOf(chatId).catch(() => undefined)
+      inferredChatType = mode === "p2p" ? "p2p" : "group"
+      return inferredChatType
+    }
     for (const item of items) {
       if (events.length >= pageOpts.max) break
       // History items differ from live push events in TWO shapes (proven
@@ -1364,17 +1382,11 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
         deleted?: boolean
       }
       if (raw.deleted === true || raw.msg_type === "system") continue
+      const resolvedChatType = raw.chat_type ?? (await resolveMissingChatType())
       const normalizedMessage = {
         message_id: raw.message_id ?? "",
         chat_id: raw.chat_id ?? chatId,
-        chat_type:
-          raw.chat_type ??
-          (target.address.scopeKind === "private" ||
-          target.conversationRef.channelKind === "private"
-            ? "p2p"
-            : chatId.startsWith("oc_")
-              ? "group"
-              : "p2p"),
+        chat_type: resolvedChatType,
         message_type: raw.msg_type ?? "",
         content: raw.body?.content ?? "",
         mentions: raw.mentions,
@@ -1434,24 +1446,59 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
     historyOpts: { before?: string; after?: string; max?: number }
   ): AsyncIterable<NormalizedInboundEvent> {
     // Compatibility surface for plugin/API callers. Runtime recovery uses
-    // fetchHistoryPage with the persisted target and never enters this parser.
+    // fetchHistoryPage with the persisted target directly. Reuse any persisted
+    // target first so private/thread scope is preserved when Lark omits
+    // `chat_type` from `/im/v1/messages`; otherwise verify `chat_mode` for
+    // `oc_` chats so private chats are never misclassified as groups (A14).
     const parsed = parseConversationKey(conversationKey)
-    const target: ConversationDeliveryTarget = {
-      address: {
-        conversationKey,
-        platform: "lark",
-        adapterId: opts.id,
-        scopeKind: parsed.threadId ? "thread" : "group",
-        containerId: parsed.remoteChatId,
-        ...(parsed.threadId ? { topicId: parsed.threadId } : {}),
-      },
-      conversationRef: {
-        platform: "lark",
-        adapterId: opts.id,
-        channelId: parsed.remoteChatId,
-        ...(parsed.threadId ? { threadTs: parsed.threadId } : {}),
-      },
-      refreshedAt: Date.now(),
+    let target: ConversationDeliveryTarget | undefined
+    try {
+      const [{ getConnectorConversationState }, { findSessionByConversationKey }] =
+        await Promise.all([
+          import("@/lib/db/connector-conversation-state"),
+          import("@/lib/connectors/session-bindings"),
+        ])
+      const state = await getConnectorConversationState(conversationKey).catch(() => undefined)
+      if (
+        state?.deliveryTarget &&
+        state.deliveryTarget.address.conversationKey === conversationKey &&
+        state.deliveryTarget.address.adapterId === opts.id
+      ) {
+        target = state.deliveryTarget
+      } else {
+        const session = await findSessionByConversationKey(conversationKey).catch(() => undefined)
+        const persisted = session?.platformBinding?.deliveryTarget
+        if (
+          persisted &&
+          persisted.address.conversationKey === conversationKey &&
+          persisted.address.adapterId === opts.id
+        ) {
+          target = persisted
+        }
+      }
+    } catch {
+      // Pure unit environments without IndexedDB fall through to platform lookup.
+    }
+    if (!target) {
+      const isPrivate = !parsed.remoteChatId.startsWith("oc_")
+      target = {
+        address: {
+          conversationKey,
+          platform: "lark",
+          adapterId: opts.id,
+          scopeKind: isPrivate ? "private" : parsed.threadId ? "thread" : "group",
+          containerId: parsed.remoteChatId,
+          ...(parsed.threadId ? { topicId: parsed.threadId } : {}),
+        },
+        conversationRef: {
+          platform: "lark",
+          adapterId: opts.id,
+          channelId: parsed.remoteChatId,
+          ...(isPrivate ? { channelKind: "private" as const } : {}),
+          ...(parsed.threadId ? { threadTs: parsed.threadId } : {}),
+        },
+        refreshedAt: Date.now(),
+      }
     }
     const maxPages = opts.historyMaxPages ?? 20
     const overallCap = historyOpts.max ?? Number.POSITIVE_INFINITY
@@ -1525,14 +1572,23 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
   /**
    * Forward a single message, or merge-forward several as one card, to another
    * conversation. `input.target` is a conversation key
-   * (`lark:adapterId:channelId`) or a bare Lark receive id.
+   * (`lark:adapterId:channelId[:threadId]`) or a bare Lark receive id
+   * (`oc_...`, `ou_...`, `on_...`, `omt_...`). Thread targets must resolve to a
+   * verified `omt_...` thread id and never fall back to the parent chat (IM01).
    */
   async function forwardMessage(input: ForwardMessageInput): Promise<OutboundResult> {
     try {
-      const channelId = input.target.includes(":")
-        ? parseConversationKey(input.target).remoteChatId
-        : input.target
-      const { receiveIdType, receiveId } = sniffReceiveId(channelId)
+      const trimmedTarget = input.target.trim()
+      if (!trimmedTarget) {
+        return {
+          ok: false,
+          error: {
+            code: "validation",
+            message: "forwardMessage requires a non-empty target",
+            retryable: false,
+          },
+        }
+      }
       const ids = (input.messageIds ?? []).filter(Boolean)
       const singleId = input.messageId ?? ids[0]
       // Guard the degenerate call: with neither messageId nor messageIds the
@@ -1548,6 +1604,84 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
           },
         }
       }
+
+      let receiveIdType: string
+      let receiveId: string
+      if (trimmedTarget.includes(":")) {
+        const parsed = parseConversationKey(trimmedTarget)
+        if (parsed.platform !== "lark" || parsed.adapterId !== opts.id || !parsed.remoteChatId) {
+          return {
+            ok: false,
+            error: {
+              code: "validation",
+              message: `forwardMessage target '${input.target}' does not match Lark adapter '${opts.id}'`,
+              retryable: false,
+            },
+          }
+        }
+        if (parsed.threadId) {
+          if (parsed.threadId.startsWith("omt_")) {
+            receiveIdType = "thread_id"
+            receiveId = parsed.threadId
+          } else if (parsed.threadId.startsWith("om_")) {
+            // Managed/private threads use the root message id locally; resolve
+            // its platform-allocated `omt_` thread id and verify chat ownership.
+            const rootResponse = (await doRequest(
+              "service-data",
+              "GET",
+              `/im/v1/messages/${encodeURIComponent(parsed.threadId)}`
+            )) as {
+              data?: {
+                items?: Array<{ message_id?: string; chat_id?: string; thread_id?: string }>
+              }
+            } | null
+            const root = rootResponse?.data?.items?.find(
+              (item) => item.message_id === parsed.threadId
+            )
+            if (
+              !root ||
+              root.chat_id !== parsed.remoteChatId ||
+              typeof root.thread_id !== "string" ||
+              !root.thread_id.startsWith("omt_")
+            ) {
+              return {
+                ok: false,
+                error: {
+                  code: "validation",
+                  message: `Cannot forward into Lark thread '${parsed.threadId}': target has no verifiable thread_id in chat '${parsed.remoteChatId}'`,
+                  retryable: false,
+                },
+              }
+            }
+            receiveIdType = "thread_id"
+            receiveId = root.thread_id
+          } else {
+            return {
+              ok: false,
+              error: {
+                code: "validation",
+                message: `Cannot forward into unsupported Lark thread id '${parsed.threadId}'`,
+                retryable: false,
+              },
+            }
+          }
+        } else {
+          ;({ receiveIdType, receiveId } = sniffReceiveId(parsed.remoteChatId))
+        }
+      } else {
+        if (trimmedTarget.startsWith("om_") && !trimmedTarget.startsWith("omt_")) {
+          return {
+            ok: false,
+            error: {
+              code: "validation",
+              message: `Cannot forward to raw Lark message id '${trimmedTarget}'; use a chat_id, open_id, or thread_id (omt_...)`,
+              retryable: false,
+            },
+          }
+        }
+        ;({ receiveIdType, receiveId } = sniffReceiveId(trimmedTarget))
+      }
+
       const call =
         ids.length > 1
           ? serializeMergeForward(ids, receiveIdType, receiveId)
@@ -1607,7 +1741,10 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
    * places the message again before it sends; any other answer is final.
    */
   const LOOKUP_CACHE_LIMIT = 512
-  const messageFacts = new Map<string, { chatId: string; senderOpenId?: string }>()
+  const messageFacts = new Map<
+    string,
+    { chatId: string; senderOpenId?: string; threadId?: string; rootId?: string }
+  >()
   const chatModes = new Map<string, string>()
   function remember<V>(cache: Map<string, V>, key: string, value: V): V {
     if (cache.size >= LOOKUP_CACHE_LIMIT) {
@@ -1658,6 +1795,8 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
             items?: Array<{
               message_id?: string
               chat_id?: string
+              thread_id?: string | null
+              root_id?: string | null
               sender?: { id?: string; id_type?: string }
             }>
           }
@@ -1669,6 +1808,10 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
         ...(item.sender?.id_type === "open_id" && item.sender.id
           ? { senderOpenId: item.sender.id }
           : {}),
+        ...(typeof item.thread_id === "string" && item.thread_id
+          ? { threadId: item.thread_id }
+          : {}),
+        ...(typeof item.root_id === "string" && item.root_id ? { rootId: item.root_id } : {}),
       }
     })
     return found ? remember(messageFacts, messageId, found) : undefined
@@ -1721,32 +1864,71 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
     }
     return undefined
   }
+  async function matchesRequestedThread(
+    messageId: string,
+    facts: { chatId: string; threadId?: string; rootId?: string },
+    refThread: string
+  ): Promise<MessageRoute> {
+    if (refThread.startsWith("omt_")) {
+      return facts.threadId === refThread ? "within" : "elsewhere"
+    }
+    if (refThread.startsWith("om_")) {
+      if (messageId === refThread || facts.rootId === refThread) return "within"
+      if (facts.threadId) {
+        const rootFacts = await messageFactsOf(refThread)
+        if (
+          rootFacts &&
+          rootFacts.chatId === facts.chatId &&
+          rootFacts.threadId === facts.threadId
+        ) {
+          return "within"
+        }
+      }
+      return "elsewhere"
+    }
+    return "elsewhere"
+  }
+
   async function messageRoute(
     messageId: string,
     _use: "reply" | "edit",
     conversationRef: ConversationReference,
     evidence?: MessageRouteEvidence
   ): Promise<MessageRoute> {
-    const refChat = String((conversationRef as Record<string, unknown>)["channelId"] ?? "")
+    const refRecord = conversationRef as Record<string, unknown>
+    const refChat = String(refRecord["channelId"] ?? "")
+    const refThread =
+      typeof refRecord["threadTs"] === "string" && refRecord["threadTs"].trim()
+        ? refRecord["threadTs"].trim()
+        : undefined
     const person = refChat.startsWith("ou_") ? refChat : undefined
     if (!messageId || (!refChat.startsWith("oc_") && !person)) return "unknown"
     const facts = await messageFactsOf(messageId)
     if (!facts) return "unknown"
-    if (!person) return facts.chatId === refChat ? "within" : "elsewhere"
+    if (!person) {
+      if (facts.chatId !== refChat) return "elsewhere"
+      return refThread ? matchesRequestedThread(messageId, facts, refThread) : "within"
+    }
     // The bot's sends to the person landed in their single chat, and the bot
     // has one single chat with each person.
     const landed = evidence?.landedChatIds ?? []
-    if (landed.includes(facts.chatId)) return "within"
+    if (landed.includes(facts.chatId)) {
+      return refThread ? matchesRequestedThread(messageId, facts, refThread) : "within"
+    }
     const mode = await chatModeOf(facts.chatId)
     if (!mode) return "unknown"
     // A group or topic chat is never the bot's single chat with the person.
     if (mode !== "p2p") return "elsewhere"
     if (landed.length > 0) return "elsewhere"
     // A single chat holds the bot and one person: whoever wrote there.
-    if (facts.senderOpenId) return facts.senderOpenId === person ? "within" : "elsewhere"
+    if (facts.senderOpenId) {
+      if (facts.senderOpenId !== person) return "elsewhere"
+      return refThread ? matchesRequestedThread(messageId, facts, refThread) : "within"
+    }
     const chatPerson = await p2pPersonOf(facts.chatId)
     if (!chatPerson) return "unknown"
-    return chatPerson === person ? "within" : "elsewhere"
+    if (chatPerson !== person) return "elsewhere"
+    return refThread ? matchesRequestedThread(messageId, facts, refThread) : "within"
   }
 
   /**

@@ -1954,6 +1954,66 @@ describe("createLarkAdapter", () => {
     expect(JSON.parse(call!.req.body!).message_id_list).toEqual(["om_1", "om_2"])
   })
 
+  it("forwardMessage() forwards single and merge-forward payloads to a topic thread_id (IM01)", async () => {
+    mockHttp(() => ({ code: 0, data: { message_id: "om_fwd_thread" } }))
+    const single = await makeAdapter().forwardMessage!({
+      messageId: "om_1",
+      target: "lark:lark-1:oc_dest:omt_topic_9",
+    })
+    expect(single.ok).toBe(true)
+    const singleCall = httpCallTo("/forward")
+    expect(singleCall?.req.url).toContain("receive_id_type=thread_id")
+    expect(JSON.parse(singleCall!.req.body!).receive_id).toBe("omt_topic_9")
+
+    mockInvoke.mockClear()
+    mockHttp(() => ({ code: 0, data: { message_id: "om_merged_thread" } }))
+    const merged = await makeAdapter().forwardMessage!({
+      messageIds: ["om_1", "om_2"],
+      target: "lark:lark-1:oc_dest:omt_topic_9",
+    })
+    expect(merged.ok).toBe(true)
+    const mergedCall = httpCallTo("merge_forward")
+    expect(mergedCall?.req.url).toContain("receive_id_type=thread_id")
+    expect(JSON.parse(mergedCall!.req.body!).receive_id).toBe("omt_topic_9")
+  })
+
+  it("forwardMessage() resolves an om_ root topic key to its verified omt_ thread_id and refuses unresolvable threads (IM01)", async () => {
+    mockHttp((url) => {
+      if (url.includes("/im/v1/messages/om_root_ok")) {
+        return {
+          code: 0,
+          data: {
+            items: [{ message_id: "om_root_ok", chat_id: "oc_dest", thread_id: "omt_resolved" }],
+          },
+        }
+      }
+      if (url.includes("/im/v1/messages/om_root_plain")) {
+        return {
+          code: 0,
+          data: { items: [{ message_id: "om_root_plain", chat_id: "oc_dest" }] },
+        }
+      }
+      return { code: 0, data: { message_id: "om_fwd_ok" } }
+    })
+    const okRes = await makeAdapter().forwardMessage!({
+      messageId: "om_1",
+      target: "lark:lark-1:oc_dest:om_root_ok",
+    })
+    expect(okRes.ok).toBe(true)
+    const okCall = httpCallTo("/forward")
+    expect(okCall?.req.url).toContain("receive_id_type=thread_id")
+    expect(JSON.parse(okCall!.req.body!).receive_id).toBe("omt_resolved")
+
+    mockInvoke.mockClear()
+    const badRes = await makeAdapter().forwardMessage!({
+      messageId: "om_1",
+      target: "lark:lark-1:oc_dest:om_root_plain",
+    })
+    expect(badRes.ok).toBe(false)
+    expect(badRes.error?.code).toBe("validation")
+    expect(httpCallTo("/forward")).toBeUndefined()
+  })
+
   it("addReaction() surfaces the reaction_id and removeReaction() DELETEs it", async () => {
     mockHttp((url) =>
       url.includes("/reactions") ? { code: 0, data: { reaction_id: "rx_9" } } : { code: 0 }
@@ -1998,6 +2058,34 @@ describe("createLarkAdapter", () => {
     expect(httpCallTo("/im/v1/messages/om_here")?.req.method).toBe("GET")
     await expect(adapter.messageRoute!("om_there", "edit", ref)).resolves.toBe("elsewhere")
     await expect(adapter.messageRoute!("om_gone", "reply", ref)).resolves.toBe("unknown")
+  })
+
+  it("messageRoute() enforces thread isolation when conversationRef narrows to a topic (A01)", async () => {
+    mockHttp((url) => {
+      if (url.includes("om_t1")) {
+        return {
+          code: 0,
+          data: { items: [{ message_id: "om_t1", chat_id: "oc_1", thread_id: "omt_1" }] },
+        }
+      }
+      if (url.includes("om_t2")) {
+        return {
+          code: 0,
+          data: { items: [{ message_id: "om_t2", chat_id: "oc_1", thread_id: "omt_2" }] },
+        }
+      }
+      return { code: 0, data: { items: [{ message_id: "om_main", chat_id: "oc_1" }] } }
+    })
+    const adapter = makeAdapter()
+    const threadRef = {
+      platform: "lark" as const,
+      adapterId: "lark-1",
+      channelId: "oc_1",
+      threadTs: "omt_1",
+    }
+    await expect(adapter.messageRoute!("om_t1", "reply", threadRef)).resolves.toBe("within")
+    await expect(adapter.messageRoute!("om_t2", "reply", threadRef)).resolves.toBe("elsewhere")
+    await expect(adapter.messageRoute!("om_main", "edit", threadRef)).resolves.toBe("elsewhere")
   })
 
   it("messageRoute() caches a message's chat", async () => {
@@ -2609,6 +2697,63 @@ describe("createLarkAdapter", () => {
     expect(page.events[0].conversationRef.replyInThread).toBe(true)
   })
 
+  it("fetchHistory() preserves private thread scope when history omits chat_type via chat_mode lookup (A14)", async () => {
+    mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "connectors_keyring_get") return null
+      if (cmd !== "connectors_http_request") return undefined
+      const url = (args as { req: { url: string } }).req.url
+      if (url.includes("tenant_access_token")) return makeTatOkResp("t-p2p-sdk")
+      if (url.includes("/im/v1/chats/oc_p2p_001")) {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({ code: 0, data: { chat_mode: "p2p" } }),
+        }
+      }
+      const item = (message_id: string, thread_id?: string, root_id?: string) => ({
+        message_id,
+        chat_id: "oc_p2p_001",
+        // chat_type intentionally omitted (matching real Feishu /im/v1/messages)
+        msg_type: "text",
+        body: { content: JSON.stringify({ text: message_id }) },
+        create_time: "1714900000000",
+        thread_id,
+        root_id,
+        ...(root_id ? { parent_id: root_id } : {}),
+        deleted: false,
+        sender: { id: "ou_hist_001", id_type: "open_id", sender_type: "user" },
+      })
+      const isRootFetch = url.endsWith("/im/v1/messages/om_first")
+      return {
+        status: 200,
+        headers: {},
+        body: JSON.stringify({
+          code: 0,
+          data: {
+            items: isRootFetch
+              ? [item("om_first", "omt_1")]
+              : [item("om_first", "omt_1"), item("om_in_thread", "omt_1", "om_first")],
+            has_more: false,
+          },
+        }),
+      }
+    })
+
+    const events = []
+    for await (const evt of makeAdapter().fetchHistory!("lark:lark-1:oc_p2p_001:om_first", {
+      max: 50,
+    })) {
+      events.push(evt)
+    }
+    expect(events.map((e) => e.messageId)).toEqual(["om_first", "om_in_thread"])
+    expect(events[0].channel.kind).toBe("private")
+    expect(events[1].conversationRef).toMatchObject({
+      channelKind: "private",
+      replyInThread: true,
+      threadTs: "om_first",
+    })
+  })
+
   it("fetchHistory() retains one flat private conversation with threaded replies off", async () => {
     mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
       if (cmd === "connectors_keyring_get") return null
@@ -2718,6 +2863,13 @@ describe("createLarkAdapter", () => {
         if (cmd !== "connectors_http_request") return undefined
         const url = new URL((args as { req: { url: string } }).req.url)
         if (url.pathname.includes("tenant_access_token")) return makeTatOkResp("t-managed")
+        if (url.pathname.includes("/im/v1/chats/")) {
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({ code: 0, data: { chat_mode: "group" } }),
+          }
+        }
         historyUrls.push(url)
         const items = url.pathname.endsWith("/om_root")
           ? [root]

@@ -110,7 +110,8 @@ async function fetchVerifiedMessage(
   adapterId: string,
   chatId: string,
   messageId: string,
-  replyInThread: boolean
+  replyInThread: boolean,
+  resolveFallbackChatType: () => Promise<"p2p" | "group">
 ): Promise<{ event: NormalizedInboundEvent } | { skip: string }> {
   let raw: RawLarkHistoryItem | undefined
   try {
@@ -132,6 +133,11 @@ async function fetchVerifiedMessage(
   if (raw.deleted === true) return { skip: "recalled" }
   if (raw.msg_type === "system") return { skip: "unsupported" }
 
+  const chatType: "p2p" | "group" =
+    raw.chat_type === "p2p" || raw.chat_type === "group"
+      ? raw.chat_type
+      : await resolveFallbackChatType()
+
   const envelope: LarkEventEnvelope = {
     schema: "2.0",
     header: { event_id: `import:${raw.message_id}`, event_type: "im.message.receive_v1" },
@@ -140,7 +146,7 @@ async function fetchVerifiedMessage(
       message: {
         message_id: raw.message_id,
         chat_id: raw.chat_id ?? chatId,
-        chat_type: (raw.chat_type ?? "group") as "p2p" | "group",
+        chat_type: chatType,
         message_type: raw.msg_type ?? "",
         content: raw.body?.content ?? "",
         mentions: raw.mentions as never,
@@ -152,7 +158,7 @@ async function fetchVerifiedMessage(
     },
   }
   const event = parseLarkEventEnvelope(adapterId, "", envelope, {
-    replyInThread: raw.chat_type === "p2p" && replyInThread,
+    replyInThread: chatType === "p2p" && replyInThread,
   })
   if (!event || !event.plainText.trim()) return { skip: "unsupported" }
   return { event }
@@ -267,6 +273,26 @@ export async function importLarkMessages(
   const events: NormalizedInboundEvent[] = []
   const skipped: Array<{ messageId: string; reason: string }> = []
   const replyInThread = adapterRow?.settings.replyInThread !== false
+  let fallbackChatTypePromise: Promise<"p2p" | "group"> | undefined
+  const resolveFallbackChatType = (): Promise<"p2p" | "group"> => {
+    if (!fallbackChatTypePromise) {
+      fallbackChatTypePromise = (async () => {
+        try {
+          const resp = (await deps.tenantRequest(
+            creds,
+            "GET",
+            `/im/v1/chats/${encodeURIComponent(input.chatId)}`,
+            undefined,
+            "service-data"
+          )) as { data?: { chat_mode?: unknown } } | null
+          return resp?.data?.chat_mode === "p2p" ? "p2p" : "group"
+        } catch {
+          return "group"
+        }
+      })()
+    }
+    return fallbackChatTypePromise
+  }
   for (const messageId of ids) {
     const result = await fetchVerifiedMessage(
       deps,
@@ -274,7 +300,8 @@ export async function importLarkMessages(
       input.adapterId,
       input.chatId,
       messageId,
-      replyInThread
+      replyInThread,
+      resolveFallbackChatType
     )
     if ("event" in result) events.push(result.event)
     else skipped.push({ messageId, reason: result.skip })

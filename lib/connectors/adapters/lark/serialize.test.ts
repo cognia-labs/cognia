@@ -466,6 +466,10 @@ describe("sniffReceiveId", () => {
     expect(sniffReceiveId("ou_user").receiveIdType).toBe("open_id")
     expect(sniffReceiveId("on_user").receiveIdType).toBe("open_id")
     expect(sniffReceiveId("ou_user").receiveId).toBe("ou_user")
+    expect(sniffReceiveId("omt_topic_1")).toEqual({
+      receiveIdType: "thread_id",
+      receiveId: "omt_topic_1",
+    })
   })
 })
 

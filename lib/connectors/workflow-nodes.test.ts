@@ -30,11 +30,17 @@ const mockBoundSession = jest.fn(async (_key: string): Promise<unknown> => undef
 jest.mock("@/lib/connectors/session-bindings", () => ({
   findSessionByConversationKey: (key: string) => mockBoundSession(key),
 }))
+const mockPlaceMessage = jest.fn(async (..._args: unknown[]): Promise<string> => "within")
+jest.mock("@/lib/connectors/message-placement", () => ({
+  ...jest.requireActual("@/lib/connectors/message-placement"),
+  placeMessage: (...args: unknown[]) => mockPlaceMessage(...args),
+}))
 
 beforeEach(() => {
   mockSessionGet.mockReset().mockResolvedValue(undefined)
   mockConversationState.mockReset().mockResolvedValue(undefined)
   mockBoundSession.mockReset().mockResolvedValue(undefined)
+  mockPlaceMessage.mockReset().mockResolvedValue("within")
   mockCreateDraft.mockClear()
 })
 
@@ -136,6 +142,49 @@ describe("action.connector.send and the outbound policy (ADR-0239)", () => {
     })
     expect(output).toMatchObject({ draftId: "cdr_1", heldAsDraft: true, delivered: false })
     expect(output).not.toHaveProperty("jobId")
+  })
+
+  it("refuses replyToMessageId / editTargetMessageId anchored in a foreign conversation (A01)", async () => {
+    mockPlaceMessage.mockResolvedValueOnce("elsewhere")
+    await expect(
+      getExecutor("action.connector.send" as never, 1)!.execute({
+        ...ctx,
+        params: { ...ctx.params, replyToMessageId: "om_foreign" },
+      } as never)
+    ).rejects.toMatchObject({
+      retryable: false,
+      message: expect.stringContaining("another conversation"),
+    })
+    expect(mockEnqueueAuthorized).not.toHaveBeenCalled()
+  })
+
+  it("records metadata.pendingPlacement when reply/edit anchor cannot be placed yet (A01)", async () => {
+    mockPlaceMessage.mockResolvedValue("unavailable")
+    mockWorkflowRun.mockResolvedValue({ triggeredBy: { conversationKey: "lark:bot-a:oc_1" } })
+    mockEnqueueAuthorized.mockResolvedValue({ kind: "queued", job: { id: "job-placed" } })
+    await getExecutor("action.connector.send" as never, 1)!.execute({
+      ...ctx,
+      params: {
+        ...ctx.params,
+        replyToMessageId: "om_reply",
+        editTargetMessageId: "om_edit",
+      },
+    } as never)
+    expect(mockEnqueueAuthorized).toHaveBeenCalledWith(
+      expect.objectContaining({
+        request: expect.objectContaining({
+          replyTo: { messageId: "om_reply" },
+          editTargetMessageId: "om_edit",
+          metadata: expect.objectContaining({
+            pendingPlacement: [
+              { use: "reply", messageId: "om_reply" },
+              { use: "edit", messageId: "om_edit" },
+            ],
+          }),
+        }),
+      }),
+      expect.anything()
+    )
   })
 })
 

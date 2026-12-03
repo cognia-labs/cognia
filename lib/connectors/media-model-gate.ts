@@ -81,8 +81,16 @@ export interface ResolveMediaPolicyInput {
     mediaModelGrant?: MediaModelGrant
     providerOverride?: string
   } | null
+  /** Bound session's provider override, between conversation override and bot default. */
+  sessionProviderOverride?: string
   /** Provider the turn will run on; falls back to the adapter default. */
   adapterDefaultProvider?: string
+  /**
+   * Authoritative provider resolved by `buildSendOptions` right before the
+   * model call (A02). When supplied, overrides all earlier precedence inputs so
+   * raw bytes can never go to a provider outside the conversation grant.
+   */
+  resolvedProvider?: string
   now?: number
 }
 
@@ -120,9 +128,14 @@ export function resolveMediaModelPolicy(input: ResolveMediaPolicyInput): MediaMo
   if (typeof grant.expiresAt === "number" && grant.expiresAt <= now) return base
   if (!Array.isArray(grant.providers) || grant.providers.length === 0) return base
 
-  // Same precedence the effective-config resolver uses, so the grant is checked
-  // against the provider the turn will really run on.
-  const provider = input.override?.providerOverride ?? input.adapterDefaultProvider
+  // Match the exact runtime provider resolution order (resolvedProvider >
+  // conversation override > session override > adapter default) so a grant is
+  // never checked against a shadowed provider (A02).
+  const provider =
+    input.resolvedProvider ??
+    input.override?.providerOverride ??
+    input.sessionProviderOverride ??
+    input.adapterDefaultProvider
   if (!provider || !grant.providers.includes(provider)) return base
   return "allow_cloud_binary"
 }

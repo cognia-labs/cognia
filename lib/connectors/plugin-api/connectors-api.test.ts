@@ -315,15 +315,6 @@ jest.mock("@/lib/db/outbound-jobs", () => ({
   waitForOutboundTerminal: (id: string) => outboundQueueGet(id),
 }))
 
-jest.mock("@/lib/db/schema", () => ({
-  ...jest.requireActual("@/lib/db/schema"),
-  getDb: () => {
-    const db = jest.requireActual("@/lib/db/schema").getDb()
-    db.outboundQueue.get = (...args: [string]) => outboundQueueGet(...args)
-    return db
-  },
-}))
-
 const hasNoLeakingPiiDeep = jest.fn(
   (value: unknown) => !JSON.stringify(value).includes("leak@pii.example")
 )
@@ -363,8 +354,14 @@ jest.mock("@/lib/connectors/delivered-messages", () => ({
   landedChatsOf: async () => [],
 }))
 
+import { getDb } from "@/lib/db/schema"
+
 const q1Fixture = createDbTestFixture({ seeded: false })
-beforeAll(q1Fixture.initialize)
+beforeAll(async () => {
+  await q1Fixture.initialize()
+  const db = getDb()
+  db.outboundQueue.get = ((...args: [string]) => outboundQueueGet(...args)) as never
+})
 afterAll(q1Fixture.dispose)
 
 const PLUGIN = "conn-plugin"
@@ -1355,7 +1352,8 @@ describe("createConnectorsAPI", () => {
             segments,
             conversationRef: TARGET_42.conversationRef,
           }),
-        })
+        }),
+        { executionContext: { unverifiedReason: "plugin invocation unavailable" } }
       )
     })
 

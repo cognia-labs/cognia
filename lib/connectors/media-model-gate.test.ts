@@ -104,6 +104,42 @@ describe("resolveMediaModelPolicy", () => {
       })
     ).toBe("local_extract_only")
   })
+
+  it("checks sessionProviderOverride and authoritative resolvedProvider ahead of adapterDefaultProvider (A02)", () => {
+    // Bot default is granted (`anthropic`), but session switched to `openai` which is not granted.
+    expect(
+      resolveMediaModelPolicy({
+        adapter: { mediaModelPolicy: "local_extract_only" },
+        override: { mediaModelGrant: grant({ providers: ["anthropic"] }) },
+        sessionProviderOverride: "openai",
+        adapterDefaultProvider: "anthropic",
+        now: 2_000,
+      })
+    ).toBe("local_extract_only")
+
+    // Authoritative resolvedProvider overrides earlier inputs.
+    expect(
+      resolveMediaModelPolicy({
+        adapter: { mediaModelPolicy: "local_extract_only" },
+        override: {
+          mediaModelGrant: grant({ providers: ["anthropic"] }),
+          providerOverride: "anthropic",
+        },
+        resolvedProvider: "openai",
+        now: 2_000,
+      })
+    ).toBe("local_extract_only")
+
+    expect(
+      resolveMediaModelPolicy({
+        adapter: { mediaModelPolicy: "local_extract_only" },
+        override: { mediaModelGrant: grant({ providers: ["openai"] }) },
+        adapterDefaultProvider: "anthropic",
+        resolvedProvider: "openai",
+        now: 2_000,
+      })
+    ).toBe("allow_cloud_binary")
+  })
 })
 
 describe("isMediaSegment", () => {

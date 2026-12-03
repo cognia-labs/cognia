@@ -131,6 +131,11 @@ registerNodeExecutor({
           (err instanceof Error ? err.message : String(err))
       )
     }
+    if (parsedKey.adapterId !== adapterId || !parsedKey.remoteChatId) {
+      throw nonRetryable(
+        `action.connector.send: conversationKey '${rawConversationKey}' does not match adapter '${adapterId}'`
+      )
+    }
     const threadId = params.threadId?.trim() || parsedKey.threadId
     const conversationKey = threadId
       ? buildConversationKey(
@@ -145,7 +150,51 @@ registerNodeExecutor({
       { ...parsedKey, threadId },
       adapterId
     )
-    const editTargetMessageId = params.editTargetMessageId?.trim()
+    const replyToMessageId = params.replyToMessageId?.trim() || undefined
+    const editTargetMessageId = params.editTargetMessageId?.trim() || undefined
+
+    // Anchor placement (ADR-0239 / A01): reply and edit endpoints on Lark (and
+    // composite-id edits on Telegram/Slack/Discord/Matrix) address a message by
+    // id independently of `conversationKey`. Verify every anchor belongs to the
+    // authorized target conversation before queueing, or defer verification to
+    // the outbound runner via `metadata.pendingPlacement` when unavailable now.
+    const pendingPlacement: Array<{ use: "reply" | "edit"; messageId: string }> = []
+    if (replyToMessageId || editTargetMessageId) {
+      const { messagePointers, placeMessage } = await import("@/lib/connectors/message-placement")
+      const pointers = messagePointers({
+        replyTo: replyToMessageId ? { messageId: replyToMessageId } : undefined,
+        editTargetMessageId,
+      })
+      for (const pointer of pointers) {
+        const placement = await placeMessage(
+          {
+            ...pointer,
+            adapterId,
+            conversationKey,
+            conversationRef: address.conversationRef,
+          },
+          {
+            getAdapter: async (id) => {
+              const { getBus } = await import("@/lib/connectors/bus")
+              return getBus().getAdapter(id)
+            },
+          }
+        )
+        if (placement === "within") continue
+        if (placement === "elsewhere") {
+          throw nonRetryable(
+            `action.connector.send: ${pointer.use} target '${pointer.messageId}' belongs to another conversation than '${conversationKey}'`
+          )
+        }
+        if (placement === "unavailable") {
+          pendingPlacement.push(pointer)
+          continue
+        }
+        throw nonRetryable(
+          `action.connector.send: cannot place ${pointer.use} target '${pointer.messageId}' in '${conversationKey}'`
+        )
+      }
+    }
     // Optional A2UI interactive card: `cardJson` carries the surface
     // (`{components, dataModel, rootId, …}`); `content` doubles as the
     // plain-text mirror so capability-fallback platforms still get text.
@@ -197,12 +246,15 @@ registerNodeExecutor({
         request: {
           ...address,
           segments,
-          replyTo: params.replyToMessageId ? { messageId: params.replyToMessageId } : undefined,
+          replyTo: replyToMessageId ? { messageId: replyToMessageId } : undefined,
           // Edit-in-place: the outbound runner routes jobs carrying an
           // editTargetMessageId to `adapter.edit()` (falling back to send()
           // with an `edit_unsupported` audit on platforms without edit).
           ...(editTargetMessageId ? { editTargetMessageId } : {}),
-          metadata: { idempotencyKey },
+          metadata: {
+            idempotencyKey,
+            ...(pendingPlacement.length > 0 ? { pendingPlacement } : {}),
+          },
         },
         // Provenance per ADR-0009 v41 — the inbox UI uses this to render a
         // "from workflow" badge with click-to-jump on the conversation

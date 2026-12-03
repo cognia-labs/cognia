@@ -317,7 +317,8 @@ export function serializeRemoveReaction(messageId: string, reactionId: string): 
 /**
  * Sniff the Lark `receive_id_type` + `receive_id` for a bare channel id
  * (forward / merge-forward targets that carry only the destination id). Mirrors
- * the prefix rule in `buildReceiveIdParams`: `ou_`/`on_` → open_id, else chat_id.
+ * the prefix rule in `buildReceiveIdParams`: `ou_`/`on_` → open_id,
+ * `omt_` → thread_id, else chat_id.
  */
 export function sniffReceiveId(channelId: string): {
   receiveIdType: string
@@ -325,6 +326,9 @@ export function sniffReceiveId(channelId: string): {
 } {
   if (channelId.startsWith("ou_") || channelId.startsWith("on_")) {
     return { receiveIdType: "open_id", receiveId: channelId }
+  }
+  if (channelId.startsWith("omt_")) {
+    return { receiveIdType: "thread_id", receiveId: channelId }
   }
   return { receiveIdType: "chat_id", receiveId: channelId }
 }

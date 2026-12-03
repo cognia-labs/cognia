@@ -76,17 +76,27 @@ export function messagePointers(
   return pointers
 }
 
-/** Whether two conversation keys name the same chat of the same bot, any thread. */
-function sameBotChat(a: string, b: string): boolean {
+/**
+ * Whether stored conversation key `storedKey` falls within the authorized
+ * target `targetKey`: same platform, bot, and chat; when `targetKey` narrows
+ * to a specific thread/topic, `storedKey` must belong to that same thread.
+ */
+function sameBotConversationScope(storedKey: string, targetKey: string): boolean {
   try {
-    const left = parseConversationKey(a)
-    const right = parseConversationKey(b)
-    return (
-      left.remoteChatId !== "" &&
-      left.platform === right.platform &&
-      left.adapterId === right.adapterId &&
-      left.remoteChatId === right.remoteChatId
-    )
+    const stored = parseConversationKey(storedKey)
+    const target = parseConversationKey(targetKey)
+    if (
+      stored.remoteChatId === "" ||
+      stored.platform !== target.platform ||
+      stored.adapterId !== target.adapterId ||
+      stored.remoteChatId !== target.remoteChatId
+    ) {
+      return false
+    }
+    if (target.threadId) {
+      return stored.threadId === target.threadId
+    }
+    return true
   } catch {
     return false
   }
@@ -116,7 +126,7 @@ async function defaultStored(
     return (
       received?.adapterId === adapterId &&
       typeof received.conversationKey === "string" &&
-      sameBotChat(received.conversationKey, conversationKey)
+      sameBotConversationScope(received.conversationKey, conversationKey)
     )
   })
 }

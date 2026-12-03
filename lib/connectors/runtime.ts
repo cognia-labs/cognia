@@ -29,6 +29,7 @@ import {
 
 import { isViewingConversation } from "@/stores/inbox/active-conversation-store"
 import { isNotifiableInboundEvent } from "@/lib/connectors/inbound-notifiability"
+import { isMediaSegment, resolveMediaModelPolicy } from "./media-model-gate"
 import type { NormalizedInboundEvent } from "@/types/connectors/event"
 import { buildConversationKey } from "@/types/connectors/event"
 import { getAdapterInstance } from "@/lib/db/adapter-instances"
@@ -2954,6 +2955,38 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
                         ? `direct:${currentCharacterId ?? ""}`
                         : `${currentConfig.target.effective.kind}:${currentConfig.target.effective.id}`
                     if (currentTargetKey !== initialTargetKey) return false
+                    // Re-verify binary media authorization against the actual
+                    // provider of the live turn being steered (A02).
+                    const activeProvider = sendOptions.provider ?? "anthropic"
+                    const steerMediaPolicy = resolveMediaModelPolicy({
+                      adapter: currentAdapter,
+                      override: currentOverride,
+                      sessionProviderOverride: session.providerOverride,
+                      adapterDefaultProvider: currentAdapter.defaultProvider,
+                      resolvedProvider: activeProvider,
+                      now: Date.now(),
+                    })
+                    if (
+                      inboundEvent.mediaModelPolicy === "allow_cloud_binary" &&
+                      steerMediaPolicy !== "allow_cloud_binary"
+                    ) {
+                      for (const seg of inboundEvent.segments) {
+                        if (!isMediaSegment(seg)) continue
+                        await appendAudit({
+                          adapterId: inboundEvent.adapterId,
+                          kind: "inbound.media_model_blocked",
+                          at: Date.now(),
+                          conversationKey: inboundEvent.conversationKey,
+                          reason: "provider_not_granted",
+                          fields: {
+                            segmentType: seg.type,
+                            policy: steerMediaPolicy,
+                            provider: activeProvider,
+                          },
+                        }).catch(() => undefined)
+                      }
+                    }
+                    inboundEvent.mediaModelPolicy = steerMediaPolicy
                     return true
                   },
                 })
@@ -3132,7 +3165,44 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
               : {}),
           }
 
-          const inboundPrompt = inboundEventToSendContent(event)
+          // Authoritative pre-model media authorization check (A02): the bus
+          // pre-check runs before session/model/router resolution, so re-check
+          // the grant against the actual resolved provider and current time
+          // right before turning inbound media into model content.
+          const actualProvider = sendOptions.provider ?? "anthropic"
+          const effectiveMediaPolicy = resolveMediaModelPolicy({
+            adapter: adapterRow,
+            override,
+            sessionProviderOverride: session.providerOverride,
+            adapterDefaultProvider: adapterRow.defaultProvider,
+            resolvedProvider: actualProvider,
+            now: Date.now(),
+          })
+          if (
+            event.mediaModelPolicy === "allow_cloud_binary" &&
+            effectiveMediaPolicy !== "allow_cloud_binary"
+          ) {
+            for (const seg of event.segments) {
+              if (!isMediaSegment(seg)) continue
+              await appendAudit({
+                adapterId: event.adapterId,
+                kind: "inbound.media_model_blocked",
+                at: Date.now(),
+                conversationKey: event.conversationKey,
+                reason: "provider_not_granted",
+                fields: {
+                  segmentType: seg.type,
+                  policy: effectiveMediaPolicy,
+                  provider: actualProvider,
+                },
+              }).catch(() => undefined)
+            }
+          }
+          const promptEvent =
+            event.mediaModelPolicy === effectiveMediaPolicy
+              ? event
+              : { ...event, mediaModelPolicy: effectiveMediaPolicy }
+          const inboundPrompt = inboundEventToSendContent(promptEvent)
           // Quote + unseen group context ride into the model turn. The stored
           // row keeps its clean body — this augments only what the sidecar sees.
           // A member reads the room from its transcript, so only the quote rides

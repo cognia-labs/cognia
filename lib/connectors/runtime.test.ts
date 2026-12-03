@@ -6867,4 +6867,70 @@ describe("installRuntime — Direct single-agent background Delegate (F5)", () =
     expect(jobAfterResume?.event.channelData?.recoveryIntent).toBe("continue_safely")
     installedControls.dispose()
   })
+
+  it("withholds raw image bytes when actual resolved model provider is outside conversation grant (A02)", async () => {
+    await putInstance("adapter_a02", {
+      type: "lark",
+      defaultProvider: "ollama",
+      mediaModelPolicy: "local_extract_only",
+    })
+    const adapterRow = (await getDb().adapterInstances.get("adapter_a02"))!
+    const convKey = "lark:adapter_a02:oc_img_1"
+    const override: ConversationOverrideRow = {
+      id: "ov_a02",
+      conversationKey: convKey,
+      mediaModelGrant: {
+        policy: "allow_cloud_binary",
+        providers: ["ollama"],
+        grantedAt: 1,
+      },
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    await getDb().conversationOverrides.put(override)
+
+    const event = makeEvent({
+      platform: "lark",
+      adapterId: adapterRow.id,
+      conversationKey: convKey,
+      conversationRef: { platform: "lark", adapterId: adapterRow.id, channelId: "oc_img_1" },
+      messageId: "om_img_a02",
+      plainText: "[image]",
+      // Simulate stale bus pre-check stamp from adapterDefaultProvider ("ollama").
+      mediaModelPolicy: "allow_cloud_binary",
+      segments: [
+        {
+          type: "image",
+          dataBase64: "iVBORw0KGgo=",
+          mimeType: "image/png",
+        } as unknown as MessageSegment,
+      ],
+    })
+    const session = await createPlatformSession(event, undefined)
+    // Session switches to openai (not covered by the ollama-only grant).
+    await getDb().sessions.update(session.id, { providerOverride: "openai", model: "gpt-4o" })
+
+    const capturedPrompts: unknown[] = []
+    installRuntime(getBus(), {
+      runAndCapture: async (_sid, prompt) => {
+        capturedPrompts.push(prompt)
+        return { text: "ok", tools: [], aborted: false }
+      },
+    })
+
+    await getBus().routeHandler!(event, "ai-run", RESOLVED, override, adapterRow, {
+      inboundJobId: "job-a02",
+      bindExecutionRun: async () => undefined,
+    })
+
+    expect(capturedPrompts).toHaveLength(1)
+    expect(JSON.stringify(capturedPrompts[0])).not.toContain("iVBORw0KGgo=")
+    expect(JSON.stringify(capturedPrompts[0])).toContain(WITHHELD_MEDIA_MARKER)
+    const audits = await getDb().connectorAudit.toArray()
+    expect(
+      audits.some(
+        (a) => a.kind === "inbound.media_model_blocked" && a.reason === "provider_not_granted"
+      )
+    ).toBe(true)
+  })
 })
