@@ -50,7 +50,7 @@ export type RendererBackgroundLifecycleEvent =
   | {
       type: "settled"
       runId: string
-      status: BackgroundTaskSettleInfo["status"]
+      status: BackgroundTaskSettleInfo["status"] | "interrupted"
     }
 
 export type RendererBackgroundLifecycleListener = (event: RendererBackgroundLifecycleEvent) => void
@@ -89,14 +89,15 @@ function emitLifecycle(event: RendererBackgroundLifecycleEvent): void {
 function projectDispatchResult(
   value: PluginSubagentDispatchResult
 ): BackgroundTaskJournalProjection {
-  const failed =
-    value.finishReason === "error" ||
-    value.finishReason === "cancelled" ||
-    value.finishReason === "rejected"
+  const interrupted = value.finishReason === "cancelled" || value.finishReason === "interrupted"
+  const failed = interrupted || value.finishReason === "error" || value.finishReason === "rejected"
   return {
     text: value.errorEnvelope?.partialText ?? value.text,
     ...(value.usage ? { usage: value.usage } : {}),
-    ...(failed ? { error: value.errorEnvelope?.message ?? value.text } : {}),
+    ...(failed
+      ? { error: value.errorEnvelope?.message || value.text || value.finishReason || "error" }
+      : {}),
+    ...(interrupted ? { interrupted: true } : {}),
   }
 }
 
@@ -110,7 +111,11 @@ const registry = new BackgroundTaskRegistry<PluginSubagentDispatchResult>({
     } catch {
       // Delivery and lifecycle observers are independent best-effort paths.
     }
-    emitLifecycle({ type: "settled", runId, status: settle.status })
+    emitLifecycle({
+      type: "settled",
+      runId,
+      status: settle.interrupted ? "interrupted" : settle.status,
+    })
   },
 })
 

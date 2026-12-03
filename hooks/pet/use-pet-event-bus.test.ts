@@ -24,13 +24,19 @@ jest.mock("@/lib/pet/events/wire-sources", () => ({
 jest.mock("@/lib/pet/events/sources/twin-activity-source", () => ({
   wireTwinActivitySource: (twinId: string) => wireTwinActivitySource(twinId),
 }))
-jest.mock("@/lib/pet/runtime/pet-controller", () => ({ handlePetEvent: jest.fn() }))
+jest.mock("@/lib/pet/runtime/pet-controller", () => ({
+  handlePetEvent: jest.fn(),
+  resetPetControllerRuntimeState: jest.fn(),
+}))
 
+import { resetPetControllerRuntimeState } from "@/lib/pet/runtime/pet-controller"
 import { usePetEventBus } from "./use-pet-event-bus"
 import {
   __resetPetControllerPresenceForTesting,
   isPetControllerPresent,
 } from "@/lib/pet/runtime/controller-presence"
+
+const resetRuntimeMock = resetPetControllerRuntimeState as jest.Mock
 
 beforeEach(() => {
   offController.mockClear()
@@ -38,6 +44,7 @@ beforeEach(() => {
   subscribe.mockClear()
   wirePetSources.mockClear()
   wireTwinActivitySource.mockClear()
+  resetRuntimeMock.mockClear()
   __resetPetControllerPresenceForTesting()
 })
 
@@ -56,6 +63,7 @@ describe("usePetEventBus", () => {
     unmount()
     expect(offController).toHaveBeenCalledTimes(1)
     expect(offSources).toHaveBeenCalledTimes(1)
+    expect(resetRuntimeMock).toHaveBeenCalledTimes(1)
   })
 
   it("appends the twin-activity source when twinAwareness is enabled with a twinId", () => {

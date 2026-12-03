@@ -107,4 +107,27 @@ describe("usePetBubbles", () => {
       sessionId: "session-99",
     })
   })
+
+  it("clears its owned visible bubble on mute without disturbing a newer owner's bubble (F48)", () => {
+    const { rerender } = renderHook(({ enabled }) => usePetBubbles(enabled), {
+      initialProps: { enabled: true },
+    })
+    act(() => emitPetEvent({ source: "user", kind: "fed", at: 5 }))
+    expect(usePetStore.getState().bubble).not.toBeNull()
+
+    // Muting disables the hook; the currently visible template bubble must clear immediately
+    // rather than staying stranded after its timer is cancelled.
+    rerender({ enabled: false })
+    expect(usePetStore.getState().bubble).toBeNull()
+
+    // Re-enable, emit a template bubble, then let a newer owner replace it; disabling
+    // usePetBubbles must NOT clear the newer owner's bubble.
+    rerender({ enabled: true })
+    act(() => emitPetEvent({ source: "user", kind: "fed", at: 5 }))
+    act(() => {
+      sayAsPet("Newer owner", { durationMs: 6000 })
+    })
+    rerender({ enabled: false })
+    expect(usePetStore.getState().bubble?.text).toBe("Newer owner")
+  })
 })

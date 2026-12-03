@@ -97,7 +97,78 @@ describe("createAttentionSource", () => {
       xp: 0,
       meta: {
         pendingCount: 1,
-        attentionTarget: { source: "chat", sessionId: "session-42" },
+        attentionTarget: {
+          source: "chat",
+          attentionId: "chat:req-1",
+          sessionId: "session-42",
+        },
+      },
+    })
+  })
+
+  it("re-emits waiting with the new primary target when the first of multiple approvals is resolved, and carries Fleet session identity (F34)", () => {
+    let items: readonly AttentionItem[] = [
+      {
+        ...attentionItem("chat:req-a"),
+        source: "chat",
+        kind: "tool-approval",
+        sessionId: "session-a",
+      },
+      {
+        ...attentionItem("fleet:codex:fleet-9"),
+        source: "fleet",
+        kind: "fleet-permission",
+        fleetSession: {
+          agent: "codex",
+          sessionId: "fleet-9",
+          status: "waiting-permission",
+          capabilities: { focusTerminal: true, openTranscript: false },
+          lastEventAt: 2,
+        } as never,
+      },
+    ]
+    let onChange: () => void = () => {}
+    const emit = jest.fn()
+    const wire = createAttentionSource({
+      subscribe: (listener) => {
+        onChange = listener
+        return () => {}
+      },
+      getSnapshot: () => items,
+    })
+
+    wire(emit)
+    expect(emit).toHaveBeenCalledTimes(1)
+    expect(emit).toHaveBeenLastCalledWith({
+      source: "attention",
+      kind: "waiting",
+      xp: 0,
+      meta: {
+        pendingCount: 2,
+        attentionTarget: {
+          source: "chat",
+          attentionId: "chat:req-a",
+          sessionId: "session-a",
+        },
+      },
+    })
+
+    // Resolve A while Fleet B remains pending → must emit fresh target for B.
+    items = [items[1]!]
+    onChange()
+    expect(emit).toHaveBeenCalledTimes(2)
+    expect(emit).toHaveBeenLastCalledWith({
+      source: "attention",
+      kind: "waiting",
+      xp: 0,
+      meta: {
+        pendingCount: 1,
+        attentionTarget: {
+          source: "fleet",
+          attentionId: "fleet:codex:fleet-9",
+          sessionId: "fleet-9",
+          fleetAgent: "codex",
+        },
       },
     })
   })

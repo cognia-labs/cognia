@@ -37,7 +37,9 @@ export function createBackgroundTaskSource(
   return (emit) => {
     const initial = getActive()
     const active = new Map(initial.map((task) => [task.runId, task.taskKind]))
-    let batchFailed = false
+    let failedRunId: string | null = null
+    let succeededRunId: string | null = null
+    let interruptedRunId: string | null = null
 
     if (initial.length > 0) {
       const latest = initial.at(-1)!
@@ -57,7 +59,11 @@ export function createBackgroundTaskSource(
       if (event.type === "started") {
         if (active.has(event.runId)) return
         const wasIdle = active.size === 0
-        if (wasIdle) batchFailed = false
+        if (wasIdle) {
+          failedRunId = null
+          succeededRunId = null
+          interruptedRunId = null
+        }
         active.set(event.runId, event.taskKind)
         if (wasIdle) {
           emit({
@@ -75,20 +81,52 @@ export function createBackgroundTaskSource(
       }
 
       if (!active.delete(event.runId)) return
-      if (event.status === "error") batchFailed = true
+      if (event.status === "error") {
+        failedRunId ??= event.runId
+      } else if (event.status === "interrupted") {
+        interruptedRunId ??= event.runId
+      } else {
+        succeededRunId = event.runId
+      }
       if (active.size > 0) return
 
-      emit({
-        source: "background-task",
-        kind: batchFailed ? "error" : "success",
-        xp: batchFailed ? 0 : 3,
-        meta: {
-          activeCount: 0,
-          runId: event.runId,
-          status: batchFailed ? "error" : "done",
-        },
-      })
-      batchFailed = false
+      if (failedRunId) {
+        emit({
+          source: "background-task",
+          kind: "error",
+          xp: 0,
+          meta: {
+            activeCount: 0,
+            runId: failedRunId,
+            status: "error",
+          },
+        })
+      } else if (succeededRunId) {
+        emit({
+          source: "background-task",
+          kind: "success",
+          xp: 3,
+          meta: {
+            activeCount: 0,
+            runId: succeededRunId,
+            status: "done",
+          },
+        })
+      } else {
+        emit({
+          source: "background-task",
+          kind: "idle",
+          xp: 0,
+          meta: {
+            activeCount: 0,
+            runId: interruptedRunId ?? event.runId,
+            status: "interrupted",
+          },
+        })
+      }
+      failedRunId = null
+      succeededRunId = null
+      interruptedRunId = null
     })
   }
 }

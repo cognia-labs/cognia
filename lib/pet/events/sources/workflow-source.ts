@@ -51,11 +51,16 @@ export function wireWorkflowSource(
     if (!started) {
       // Baseline on the FIRST callback, even an empty one. Returning before
       // marking it would make the very first run's `running` row the
-      // baseline, so that run would lose its "working on it" cue.
+      // baseline, so that run would lose its "working on it" cue. Project any
+      // already-running workflow immediately with 0 XP (F33) without replaying
+      // historical completions/failures.
       started = true
       for (const row of rows) {
         statusById.set(row.id, row.status)
         if (row.startedAt > watermarkStartedAt) watermarkStartedAt = row.startedAt
+        if (row.status === "running") {
+          emit({ source: "workflow", kind: "workflowRun", xp: 0, meta: { runId: row.id } })
+        }
       }
       return
     }
@@ -75,6 +80,10 @@ export function wireWorkflowSource(
         const mapped = runStatusToEmit(row.status)
         if (mapped) {
           emit({ source: "workflow", kind: mapped.kind, xp: mapped.xp, meta: { runId: row.id } })
+        } else if (prevStatus === "running") {
+          // Cancelled / paused / waiting run releases its active thinking slot
+          // without awarding completion XP (F47).
+          emit({ source: "workflow", kind: "idle", xp: 0, meta: { runId: row.id } })
         }
         continue
       }

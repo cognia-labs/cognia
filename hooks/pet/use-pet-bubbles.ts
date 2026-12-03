@@ -12,7 +12,7 @@ import { decodePetBubbleAction, type PetBubbleAction } from "@/lib/pet/bubbles/a
 import { getPetEventBus } from "@/lib/pet/events/pet-event-bus"
 import { pickBubbleKey, pickCustomBubble } from "@/lib/pet/bubbles/templates"
 import { isClaimed } from "@/lib/pet/llm/proactive/claim-registry"
-import { usePetStore } from "@/stores/pet/pet-store"
+import { usePetStore, type PetBubble } from "@/stores/pet/pet-store"
 import { usePetSettingsView } from "@/lib/pet/settings"
 
 const BUBBLE_VISIBLE_MS = 4000
@@ -22,6 +22,7 @@ export function usePetBubbles(enabled: boolean, snark = 0): void {
   const setBubble = usePetStore((s) => s.setBubble)
   const customBubbles = usePetSettingsView((s) => s?.petSettings?.customBubbles)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const ownedBubble = useRef<{ version: number; bubble: PetBubble } | null>(null)
   // Read through a ref so a slowly-growing snark stat never re-binds the bus
   // subscription.
   const snarkRef = useRef(snark)
@@ -56,31 +57,48 @@ export function usePetBubbles(enabled: boolean, snark = 0): void {
         } else {
           const primary = getAttentionSnapshot().find((item) => !item.stale)
           if (primary) {
+            const sessionId = primary.sessionId ?? primary.fleetSession?.sessionId
+            const fleetAgent = primary.fleetSession?.agent
             action = {
               kind: "open-attention",
               source: primary.source,
-              ...(primary.sessionId ? { sessionId: primary.sessionId } : {}),
+              attentionId: primary.id,
+              ...(sessionId ? { sessionId } : {}),
               ...(primary.teamId ? { teamId: primary.teamId } : {}),
               ...(primary.runId ? { runId: primary.runId } : {}),
+              ...(fleetAgent ? { fleetAgent } : {}),
             }
           }
         }
       }
-      const bubble = {
+      const bubble: PetBubble = {
         text: custom ?? t(key, { days }),
-        origin: "template" as const,
+        origin: "template",
         ...(action ? { action } : {}),
       }
       setBubble(bubble)
       const version = usePetStore.getState().bubbleVersion
+      ownedBubble.current = { version, bubble }
       if (timer.current) clearTimeout(timer.current)
       timer.current = setTimeout(() => {
+        timer.current = null
+        if (ownedBubble.current?.version === version) ownedBubble.current = null
         usePetStore.getState().clearBubbleIfOwner(version, bubble)
       }, BUBBLE_VISIBLE_MS)
     })
     return () => {
       off()
-      if (timer.current) clearTimeout(timer.current)
+      if (timer.current) {
+        clearTimeout(timer.current)
+        timer.current = null
+      }
+      // Muting / disabling cancels the timer above; also clear our owned bubble
+      // without disturbing a newer owner's bubble (F48).
+      const owned = ownedBubble.current
+      ownedBubble.current = null
+      if (owned) {
+        usePetStore.getState().clearBubbleIfOwner(owned.version, owned.bubble)
+      }
     }
   }, [enabled, t, setBubble, customBubbles])
 }

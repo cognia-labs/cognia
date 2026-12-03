@@ -41,7 +41,15 @@ import {
 import { cn } from "@/lib/utils"
 import { isOverdueOnlyInterrupt } from "@/types/execution/run"
 
-function AttentionRow({ item, onNavigated }: { item: AttentionItem; onNavigated: () => void }) {
+function AttentionRow({
+  item,
+  onNavigated,
+  highlighted = false,
+}: {
+  item: AttentionItem
+  onNavigated: () => void
+  highlighted?: boolean
+}) {
   const t = useTranslations("attention")
   const router = useRouter()
 
@@ -109,8 +117,10 @@ function AttentionRow({ item, onNavigated }: { item: AttentionItem; onNavigated:
   return (
     <div
       data-testid={`attention-row-${item.id}`}
+      data-highlighted={highlighted ? "true" : undefined}
       className={cn(
         "flex items-start gap-2 rounded-md border p-2 text-sm",
+        highlighted && "border-primary ring-2 ring-primary/30",
         item.stale && "opacity-60"
       )}
     >
@@ -232,7 +242,13 @@ function AttentionRow({ item, onNavigated }: { item: AttentionItem; onNavigated:
  * a list with none of the three in it (sidebar audit item 13). Same rows, same
  * actions as the sheet; nothing at all while nothing waits.
  */
-export function AttentionSection({ className }: { className?: string }) {
+export function AttentionSection({
+  className,
+  highlightedFleetSessionId,
+}: {
+  className?: string
+  highlightedFleetSessionId?: string
+}) {
   const t = useTranslations("attention")
   const items = useAttentionItems()
   const count = useAttentionCount()
@@ -260,7 +276,16 @@ export function AttentionSection({ className }: { className?: string }) {
       <p className="text-xs text-muted-foreground">{t("section.description")}</p>
       <div className="grid min-h-0 gap-2 overflow-y-auto md:grid-cols-2">
         {items.map((item) => (
-          <AttentionRow key={item.id} item={item} onNavigated={() => {}} />
+          <AttentionRow
+            key={item.id}
+            item={item}
+            highlighted={
+              Boolean(highlightedFleetSessionId) &&
+              item.source === "fleet" &&
+              item.fleetSession?.sessionId === highlightedFleetSessionId
+            }
+            onNavigated={() => {}}
+          />
         ))}
       </div>
     </section>

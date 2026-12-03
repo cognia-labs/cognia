@@ -39,6 +39,7 @@ function AgentRunsRoute() {
   const router = useRouter()
   const params = useSearchParams()
   const selectedId = params.get("run") ?? undefined
+  const highlightedFleetSessionId = params.get("fleet") ?? undefined
   const statusParam = params.get("status")
   const kindParam = params.get("kind")
   const originParam = params.get("origin")
@@ -57,7 +58,10 @@ function AgentRunsRoute() {
     <div className="flex h-full min-h-0 w-full flex-1 flex-col" data-bg-target="chat">
       {/* What the navigation's badge on this page counts — approvals, gates
           and waiting agents from every surface — above the runs themselves. */}
-      <AttentionSection className="max-h-[40%] shrink-0 border-b px-4 py-3" />
+      <AttentionSection
+        className="max-h-[40%] shrink-0 border-b px-4 py-3"
+        highlightedFleetSessionId={highlightedFleetSessionId}
+      />
       <AgentRunsPanel
         selectedId={selectedId}
         onSelect={(id) => setParam("run", id)}

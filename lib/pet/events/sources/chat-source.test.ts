@@ -59,6 +59,15 @@ describe("wireChatSource", () => {
     const { events, emit } = collect()
     const off = wireChatSource(emit)
 
+    // Initial streaming session is immediately projected as thinking (0 XP, F33).
+    expect(events).toEqual([
+      expect.objectContaining({
+        source: "chat",
+        kind: "thinking",
+        meta: { sessionId: "session-a" },
+      }),
+    ])
+
     // Switching focus updates top-level `status` from streaming→idle, while
     // session-a is still streaming in the background.
     useChatStore.setState({
@@ -66,7 +75,7 @@ describe("wireChatSource", () => {
       status: "idle",
       sessions: { "session-a": sliceA, "session-b": sliceB },
     })
-    expect(events).toHaveLength(0)
+    expect(events).toHaveLength(1)
 
     // When session-a actually finishes in the background, emit one real review.
     useChatStore.setState({
@@ -79,6 +88,11 @@ describe("wireChatSource", () => {
     })
     off()
     expect(events).toEqual([
+      expect.objectContaining({
+        source: "chat",
+        kind: "thinking",
+        meta: { sessionId: "session-a" },
+      }),
       expect.objectContaining({
         source: "chat",
         kind: "review",
@@ -104,7 +118,59 @@ describe("wireChatSource", () => {
       sessions: {},
     })
     off()
-    expect(events.map((e) => e.kind)).toEqual(["idle"])
+    expect(events.map((e) => e.kind)).toEqual(["thinking", "idle"])
     expect(events.some((e) => e.kind === "review")).toBe(false)
+  })
+
+  it("maps Stop/interrupted turns to idle with 0 XP instead of review (F32)", () => {
+    const userMsg = {
+      id: "u1",
+      role: "user" as const,
+      content: "write code",
+      parts: [{ type: "text" as const, text: "write code" }],
+      createdAt: 1,
+      metadata: { chatTurnOutcome: { state: "running", revision: 1, retryable: true } },
+    }
+    const streamingSlice = {
+      ...makeSessionSlice(),
+      status: "streaming" as const,
+      activeTurnMessageId: "u1",
+      messages: [userMsg],
+    }
+    useChatStore.setState({
+      activeSessionId: "s-stop",
+      status: "streaming",
+      sessions: { "s-stop": streamingSlice },
+    })
+    const { events, emit } = collect()
+    const off = wireChatSource(emit)
+
+    // User clicks Stop → store commits idle + turnOutcome: "interrupted".
+    useChatStore.getState().setSessionStatus("s-stop", "idle", { turnOutcome: "interrupted" })
+    off()
+
+    expect(events.map((e) => e.kind)).toEqual(["thinking", "idle"])
+    expect(events.some((e) => e.kind === "review")).toBe(false)
+    expect(events[1].xp).toBeUndefined()
+  })
+
+  it("immediately projects mid-stream and awaiting_approval sessions on enable without historical rewards (F33)", () => {
+    useChatStore.setState({
+      activeSessionId: "s1",
+      status: "streaming",
+      sessions: {
+        s1: { ...makeSessionSlice(), status: "streaming" },
+        s2: { ...makeSessionSlice(), status: "awaiting_approval" },
+      },
+    })
+    const { events, emit } = collect()
+    const off = wireChatSource(emit)
+    off()
+
+    expect(events).toEqual([
+      expect.objectContaining({ source: "chat", kind: "thinking", meta: { sessionId: "s1" } }),
+      expect.objectContaining({ source: "chat", kind: "waiting", meta: { sessionId: "s2" } }),
+    ])
+    expect(events.every((e) => e.xp === undefined || e.xp === 0)).toBe(true)
   })
 })

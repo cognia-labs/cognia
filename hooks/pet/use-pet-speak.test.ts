@@ -339,4 +339,32 @@ describe("usePetSpeak", () => {
     expect(speakPetText).not.toHaveBeenCalled()
     expect(appendPetTurn).not.toHaveBeenCalled()
   })
+
+  it("cancels TTS dispatch when unmounted while voice character lookup is still pending (F49)", async () => {
+    let resolveVoice!: (value: unknown) => void
+    complete.mockResolvedValueOnce("[happy] Voice check reply")
+    resolveCharacterById.mockImplementationOnce(
+      () => new Promise((resolve) => (resolveVoice = resolve))
+    )
+
+    const { unmount } = renderHook(() =>
+      usePetSpeak({ profile, view, enabled: true, activeCharacterId: "char_voice_slow" })
+    )
+
+    await act(async () => {
+      emitPetEvent({ source: "user", kind: "talked", meta: { userText: "say hi" } })
+      await new Promise((r) => setTimeout(r, 0))
+    })
+    // Model replied and started voice lookup; now unmount BEFORE voice lookup resolves.
+    expect(resolveCharacterById).toHaveBeenCalledWith("char_voice_slow")
+    unmount()
+
+    await act(async () => {
+      resolveVoice({ id: "char_voice_slow", voiceProfile: { provider: "openai", voice: "alloy" } })
+      await new Promise((r) => setTimeout(r, 0))
+      await new Promise((r) => setTimeout(r, 0))
+    })
+
+    expect(speakPetText).not.toHaveBeenCalled()
+  })
 })

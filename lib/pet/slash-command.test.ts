@@ -6,21 +6,29 @@ jest.mock("@/lib/pet/events/pet-event-bus", () => ({
   emitPetEvent: (e: unknown) => emitPetEvent(e),
 }))
 
-// The live default path resolves the host through this module. Flipped per
-// test; everything else in it stays real.
-let mockPlatform: "tauri" | "web" | "mobile" = "web"
+// Define jest.fn() inside the hoisted factory to avoid TDZ when imported
+// modules call `isTauri()` at evaluation time (F40).
 jest.mock("@/lib/platform/detect", () => ({
   ...jest.requireActual("@/lib/platform/detect"),
-  detectPlatform: () => mockPlatform,
-  isTauri: () => mockPlatform === "tauri",
+  detectPlatform: jest.fn(() => "web"),
+  isTauri: jest.fn(() => false),
 }))
 
+import { detectPlatform, isTauri } from "@/lib/platform/detect"
 import { getDb, __resetDbForTesting, whenSeeded } from "@/lib/db/schema"
 import { upsertPetProfile } from "@/lib/db/pet"
 import { createDefaultProfile } from "@/lib/pet/defaults"
 import { dispatchPetSubcommand, parsePetArgs, type PetCommandDeps } from "./slash-command"
 import type { PetAccessResult, PetInteractionKind } from "@/lib/pet/access/gate"
 import type { PetProfile } from "@/types/pet"
+
+const detectPlatformMock = detectPlatform as jest.Mock
+const isTauriMock = isTauri as jest.Mock
+
+function setMockPlatform(platform: "tauri" | "web" | "mobile") {
+  detectPlatformMock.mockReturnValue(platform)
+  isTauriMock.mockReturnValue(platform === "tauri")
+}
 
 /** A desktop main window with the pet on, and a recording gate. */
 function desktop(result: PetAccessResult = { ok: true, grantedXp: 3, grantedCoins: 1 }) {
@@ -53,7 +61,7 @@ beforeEach(async () => {
   __resetDbForTesting()
   await whenSeeded()
   emitPetEvent.mockClear()
-  mockPlatform = "web"
+  setMockPlatform("web")
 })
 
 describe("parsePetArgs", () => {
@@ -220,7 +228,7 @@ describe("dispatchPetSubcommand", () => {
   })
 
   it("on the desktop, the live default path reaches the bus through the real gate", async () => {
-    mockPlatform = "tauri"
+    setMockPlatform("tauri")
     await seedProfile()
     const result = await dispatchPetSubcommand("feed")
     expect(emitPetEvent).toHaveBeenCalledWith({ source: "user", kind: "fed" })

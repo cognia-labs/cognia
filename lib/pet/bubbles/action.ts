@@ -22,9 +22,11 @@ export type PetBubbleAction =
   | {
       kind: "open-attention"
       source: PetBubbleAttentionSource
+      attentionId?: string
       sessionId?: string
       teamId?: string
       runId?: string
+      fleetAgent?: string
     }
 
 const ATTENTION_SOURCES: ReadonlySet<string> = new Set<PetBubbleAttentionSource>([
@@ -53,15 +55,19 @@ export function decodePetBubbleAction(value: unknown): PetBubbleAction | null {
   }
   if (raw.kind === "open-attention") {
     if (typeof raw.source !== "string" || !ATTENTION_SOURCES.has(raw.source)) return null
+    const attentionId = boundedId(raw.attentionId)
     const sessionId = boundedId(raw.sessionId)
     const teamId = boundedId(raw.teamId)
     const runId = boundedId(raw.runId)
+    const fleetAgent = boundedId(raw.fleetAgent)
     return {
       kind: "open-attention",
       source: raw.source as PetBubbleAttentionSource,
+      ...(attentionId ? { attentionId } : {}),
       ...(sessionId ? { sessionId } : {}),
       ...(teamId ? { teamId } : {}),
       ...(runId ? { runId } : {}),
+      ...(fleetAgent ? { fleetAgent } : {}),
     }
   }
   return null

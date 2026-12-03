@@ -1,4 +1,5 @@
 /** @jest-environment jsdom */
+import "fake-indexeddb/auto"
 /**
  * Tests for the Pet Plugin API (`ctx.pet`).
  *
@@ -13,6 +14,39 @@
 
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
+
+// Define jest.fn() inside the hoisted factories to avoid TDZ when imported
+// modules call `isTauri()` at module evaluation time (F40).
+jest.mock("@/lib/platform/detect", () => ({
+  detectPlatform: jest.fn(() => "tauri"),
+  isTauri: jest.fn(() => true),
+}))
+jest.mock("@/stores/settings", () => ({
+  useSettingsStore: {
+    getState: jest.fn(() => ({ settings: { petSettings: { enabled: true } } })),
+  },
+}))
+jest.mock("@/lib/pet/settings", () => ({
+  petSettingsView: {
+    get: jest.fn(() => ({ petSettings: { enabled: true } })),
+  },
+}))
+jest.mock("@/lib/plugin/messaging/hooks-system", () => ({
+  getPluginEventHooks: () => ({
+    dispatchPetInteract: jest.fn().mockResolvedValue(undefined),
+    dispatchPetLevelUp: jest.fn().mockResolvedValue(undefined),
+    dispatchPetEvolved: jest.fn().mockResolvedValue(undefined),
+    dispatchPetAchievementUnlocked: jest.fn().mockResolvedValue(undefined),
+    dispatchPetUnwell: jest.fn().mockResolvedValue(undefined),
+  }),
+}))
+
+import { detectPlatform, isTauri } from "@/lib/platform/detect"
+import { useSettingsStore } from "@/stores/settings"
+import { petSettingsView } from "@/lib/pet/settings"
+import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getPetInventoryItem, upsertPetProfile } from "@/lib/db/pet"
+import { __resetPetEventBusForTesting, getPetEventBus } from "@/lib/pet/events/pet-event-bus"
 import {
   createPetAPI,
   MAX_COINS_PER_EMIT,
@@ -36,49 +70,45 @@ import { XP_AWARD } from "@/lib/pet/xp/award-table"
 import { getPermissionGuard, resetPermissionGuard } from "@/lib/plugin/security"
 import { PermissionError } from "@/lib/plugin/security/permission-guard"
 import { getPluginRateLimiter, RateLimitError } from "@/lib/plugin/security/rate-limiter"
+import { createDefaultProfile } from "@/lib/pet/defaults"
 import type { PetEvent, PetProfile } from "@/types/pet"
 
-let mockPlatform: "tauri" | "web" = "tauri"
-let mockPetEnabled = true
-jest.mock("@/lib/platform/detect", () => ({
-  detectPlatform: () => mockPlatform,
-  isTauri: () => mockPlatform === "tauri",
-}))
-jest.mock("@/stores/settings", () => ({
-  useSettingsStore: {
-    getState: () => ({ settings: { petSettings: { enabled: mockPetEnabled } } }),
-  },
-}))
+const detectPlatformMock = detectPlatform as jest.Mock
+const isTauriMock = isTauri as jest.Mock
+const getSettingsStateMock = useSettingsStore.getState as jest.Mock
+const petSettingsGetMock = petSettingsView.get as jest.Mock
 
-// --- mock the Dexie data layer ------------------------------------------
-let profileValue: PetProfile | undefined
-let ownedItems: Set<string>
-jest.mock("@/lib/db/pet", () => ({
-  getPetProfile: async () => profileValue,
-  // The access gate spends a named item before the event is emitted, so the
-  // inventory seam has to exist here now.
-  decrementPetInventory: async (id: string) => ownedItems.delete(id),
-}))
-
-// --- mock the event bus ---------------------------------------------------
-const emitPetEvent = jest.fn()
-type Subscriber = (event: PetEvent) => void
-const subscribers = new Set<Subscriber>()
-jest.mock("@/lib/pet/events/pet-event-bus", () => ({
-  emitPetEvent: (e: unknown) => emitPetEvent(e),
-  getPetEventBus: () => ({
-    subscribe: (cb: Subscriber) => {
-      subscribers.add(cb)
-      return () => subscribers.delete(cb)
-    },
-  }),
-}))
-
-function deliver(event: PetEvent) {
-  for (const cb of subscribers) cb(event)
+function setMockPlatform(platform: "tauri" | "web") {
+  detectPlatformMock.mockReturnValue(platform)
+  isTauriMock.mockReturnValue(platform === "tauri")
 }
 
-import { createDefaultProfile } from "@/lib/pet/defaults"
+function setMockPetEnabled(enabled: boolean) {
+  getSettingsStateMock.mockReturnValue({ settings: { petSettings: { enabled } } })
+  petSettingsGetMock.mockReturnValue({ petSettings: { enabled } })
+}
+
+const emitPetEvent = jest.fn()
+let unsubscribeRecorder: (() => void) | null = null
+
+function deliver(event: PetEvent) {
+  getPetEventBus().emit(event)
+}
+
+async function setProfile(profile: PetProfile | undefined) {
+  if (profile) {
+    await upsertPetProfile(profile)
+  } else {
+    await getDb().petProfile.clear()
+  }
+}
+
+async function setOwnedItems(items: string[]) {
+  await getDb().petInventory.clear()
+  for (const id of items) {
+    await getDb().petInventory.put({ id, qty: 1, acquiredAt: 1, updatedAt: 1 })
+  }
+}
 
 const PLUGIN = "pet-plugin"
 
@@ -99,24 +129,37 @@ function grantedApi() {
   return createPetAPI({ pluginId: PLUGIN, capabilities: ["pet"] })
 }
 
-beforeEach(() => {
-  mockPlatform = "tauri"
-  mockPetEnabled = true
+beforeEach(async () => {
+  unsubscribeRecorder?.()
+  await getDb().delete()
+  __resetDbForTesting()
+  getDb()
+  await whenSeeded()
+  __resetPetEventBusForTesting()
   jest.clearAllMocks()
-  subscribers.clear()
+  setMockPlatform("tauri")
+  setMockPetEnabled(true)
   resetPermissionGuard()
   __resetPetBudgetForTesting()
   // The budget ledger writes through the real (jsdom) localStorage.
   localStorage.clear()
   getPluginRateLimiter().reset(PLUGIN)
-  profileValue = makeProfile()
-  ownedItems = new Set(["berry"])
+  await setProfile(makeProfile())
+  await setOwnedItems(["berry"])
+  unsubscribeRecorder = getPetEventBus().subscribe((event) => {
+    if (event.source === "plugin") emitPetEvent(event)
+  })
+}, 30_000)
+
+afterEach(() => {
+  unsubscribeRecorder?.()
+  unsubscribeRecorder = null
 })
 
 describe("capability gate", () => {
   it.each(["web", "disabled"])("does not award or spend inventory when %s", async (reason) => {
-    mockPlatform = reason === "web" ? "web" : "tauri"
-    mockPetEnabled = reason !== "disabled"
+    setMockPlatform(reason === "web" ? "web" : "tauri")
+    setMockPetEnabled(reason !== "disabled")
     const api = grantedApi()
     await expect(api.interact("fed", { itemId: "berry" })).resolves.toEqual({
       grantedXp: 0,
@@ -127,7 +170,7 @@ describe("capability gate", () => {
       grantedCoins: 0,
     })
     expect(emitPetEvent).not.toHaveBeenCalled()
-    expect(ownedItems.has("berry")).toBe(true)
+    expect((await getPetInventoryItem("berry"))?.qty).toBe(1)
     expect(api.getRemainingBudget()).toEqual({
       xp: PET_DAILY_XP_BUDGET,
       coins: PET_DAILY_COIN_BUDGET,
@@ -141,8 +184,10 @@ describe("capability gate", () => {
     await api.interact("fed")
     expect(await api.emitEvent("fed", { xp: 5 })).toEqual({ grantedXp: 0, grantedCoins: 0 })
     expect(emitPetEvent).not.toHaveBeenCalled()
-    const dispose = api.onEvent(() => {})
-    expect(subscribers.size).toBe(0)
+    const listener = jest.fn()
+    const dispose = api.onEvent(listener)
+    deliver({ source: "user", kind: "fed", at: 1 })
+    expect(listener).not.toHaveBeenCalled()
     dispose()
   })
 })
@@ -185,9 +230,9 @@ describe("getView / getSummary", () => {
 
   it("returns null before the profile exists and 0 coins for legacy rows", async () => {
     const api = grantedApi()
-    profileValue = undefined
+    await setProfile(undefined)
     expect(await api.getView()).toBeNull()
-    profileValue = makeProfile({ coins: undefined })
+    await setProfile(makeProfile({ coins: undefined }))
     expect((await api.getSummary())?.coins).toBe(0)
   })
 })
@@ -196,19 +241,23 @@ describe("interact", () => {
   it("emits a plugin-sourced interaction with the plugin id and explicit rewards", async () => {
     const api = grantedApi()
     await api.interact("played")
-    expect(emitPetEvent).toHaveBeenCalledWith({
-      source: "plugin",
-      kind: "played",
-      xp: XP_AWARD.played,
-      meta: { pluginId: PLUGIN, coins: COIN_AWARD.played },
-    })
+    expect(emitPetEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source: "plugin",
+        kind: "played",
+        xp: XP_AWARD.played,
+        meta: { pluginId: PLUGIN, coins: COIN_AWARD.played },
+      })
+    )
     await api.interact("fed", { itemId: "berry" })
-    expect(emitPetEvent).toHaveBeenCalledWith({
-      source: "plugin",
-      kind: "fed",
-      xp: XP_AWARD.fed,
-      meta: { pluginId: PLUGIN, itemId: "berry", coins: COIN_AWARD.fed },
-    })
+    expect(emitPetEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source: "plugin",
+        kind: "fed",
+        xp: XP_AWARD.fed,
+        meta: { pluginId: PLUGIN, itemId: "berry", coins: COIN_AWARD.fed },
+      })
+    )
   })
 
   it("spends the same daily ledger as emitEvent", async () => {
@@ -244,12 +293,14 @@ describe("interact", () => {
     await expect(api.interact("played")).resolves.toEqual({ grantedXp: 0, grantedCoins: 0 })
     // Still emitted — with explicit 0s, so it cannot fall through to the
     // host award tables (played would otherwise be worth 4 XP / 3 coins).
-    expect(emitPetEvent).toHaveBeenCalledWith({
-      source: "plugin",
-      kind: "played",
-      xp: 0,
-      meta: { pluginId: PLUGIN, coins: 0 },
-    })
+    expect(emitPetEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source: "plugin",
+        kind: "played",
+        xp: 0,
+        meta: { pluginId: PLUGIN, coins: 0 },
+      })
+    )
   })
 
   it("still settles needs at zero budget (a no-op reward, not a no-op nurture)", async () => {
@@ -287,7 +338,7 @@ describe("interact", () => {
     // needsEffect in place of the base restore, so before the access gate any
     // known id was a free premium feed. The shop path always checked ownership
     // and decremented stock; this path checked neither.
-    ownedItems.clear()
+    await setOwnedItems([])
     await expect(api.interact("fed", { itemId: "berry" })).rejects.toBeInstanceOf(
       PetItemNotOwnedError
     )
@@ -304,18 +355,30 @@ describe("interact", () => {
 
   it("spends the owned item exactly once, so it cannot be reused", async () => {
     const api = grantedApi()
-    await api.interact("fed", { itemId: "berry" })
-    expect(emitPetEvent).toHaveBeenCalledTimes(1)
-    await expect(api.interact("fed", { itemId: "berry" })).rejects.toBeInstanceOf(
-      PetItemNotOwnedError
-    )
-    expect(emitPetEvent).toHaveBeenCalledTimes(1)
+    let clock = Date.now()
+    const nowSpy = jest.spyOn(Date, "now").mockImplementation(() => clock)
+    try {
+      await api.interact("fed", { itemId: "berry" })
+      expect(emitPetEvent).toHaveBeenCalledTimes(1)
+      clock += 2000
+      await expect(api.interact("fed", { itemId: "berry" })).rejects.toBeInstanceOf(
+        PetItemNotOwnedError
+      )
+      expect(emitPetEvent).toHaveBeenCalledTimes(1)
+    } finally {
+      nowSpy.mockRestore()
+    }
   })
 
   it("rate-limits repeated interactions", async () => {
     const api = grantedApi()
-    // Bucket capacity is 10; the 11th call in a burst throws.
-    for (let i = 0; i < 10; i++) await api.interact("petted")
+    // Bucket capacity is 10; the 11th call in a burst throws. Reset the
+    // controller's interaction cooldown between calls so the rate limiter —
+    // not the per-kind cooldown — is what trips on call #11.
+    for (let i = 0; i < 10; i++) {
+      await setProfile(makeProfile())
+      await api.interact("petted")
+    }
     await expect(api.interact("petted")).rejects.toThrow(RateLimitError)
   })
 })
@@ -348,7 +411,7 @@ describe("emitEvent", () => {
     let total = 0
     // Drain the 50-XP budget in 10-XP bites; keep under the rate cap of 20.
     for (let i = 0; i < 6; i++) {
-      total += (await api.emitEvent("fed", { xp: 10 })).grantedXp
+      total += (await api.emitEvent("pluginReward", { xp: 10 })).grantedXp
     }
     expect(total).toBe(PET_DAILY_XP_BUDGET)
   })
@@ -374,7 +437,7 @@ describe("emitEvent", () => {
     // Before, `emitEvent("fed", { meta: { itemId } })` applied a premium item's
     // restore with no ownership check and no stock taken.
     const api = grantedApi()
-    ownedItems.clear()
+    await setOwnedItems([])
     await api.emitEvent("fed", { meta: { itemId: "royal-feast" } })
     const emitted = emitPetEvent.mock.calls.at(-1)![0] as PetEvent
     expect(emitted.meta).not.toHaveProperty("itemId")
@@ -405,7 +468,7 @@ describe("emitEvent", () => {
 
   it("throws PetCooldownError for a cooling care kind and spends nothing", async () => {
     const api = grantedApi()
-    profileValue = makeProfile({ interactionGate: { lastAtByKind: { fed: Date.now() } } })
+    await setProfile(makeProfile({ interactionGate: { lastAtByKind: { fed: Date.now() } } }))
     const before = api.getRemainingBudget()
     const err = await api.emitEvent("fed", { xp: 5 }).catch((e: unknown) => e)
     expect(err).toBeInstanceOf(PetCooldownError)
@@ -418,9 +481,9 @@ describe("emitEvent", () => {
 describe("refusals plugins can act on", () => {
   it("interact throws PetCooldownError while cooling, keeping the item", async () => {
     const api = grantedApi()
-    profileValue = makeProfile({ interactionGate: { lastAtByKind: { fed: Date.now() } } })
+    await setProfile(makeProfile({ interactionGate: { lastAtByKind: { fed: Date.now() } } }))
     await expect(api.interact("fed", { itemId: "berry" })).rejects.toBeInstanceOf(PetCooldownError)
-    expect(ownedItems.has("berry")).toBe(true)
+    expect((await getPetInventoryItem("berry"))?.qty).toBe(1)
   })
 
   it("interact throws PetItemKindMismatchError for an item that is not for the action", async () => {
@@ -428,12 +491,12 @@ describe("refusals plugins can act on", () => {
     const err = await api.interact("petted", { itemId: "berry" }).catch((e: unknown) => e)
     expect(err).toBeInstanceOf(PetItemKindMismatchError)
     expect(err).toMatchObject({ itemId: "berry", kind: "petted", itemKind: "fed" })
-    expect(ownedItems.has("berry")).toBe(true)
+    expect((await getPetInventoryItem("berry"))?.qty).toBe(1)
   })
 
   it("grants zero quietly while the pet is switched off", async () => {
     const api = grantedApi()
-    mockPetEnabled = false
+    setMockPetEnabled(false)
     await expect(api.interact("played")).resolves.toEqual({ grantedXp: 0, grantedCoins: 0 })
     await expect(api.emitEvent("pluginReward", { xp: 5 })).resolves.toEqual({
       grantedXp: 0,
@@ -444,7 +507,7 @@ describe("refusals plugins can act on", () => {
 
   it("grants zero quietly for an unhatched egg", async () => {
     const api = grantedApi()
-    profileValue = makeProfile({ soul: null })
+    await setProfile(makeProfile({ soul: null }))
     await expect(api.interact("played")).resolves.toEqual({ grantedXp: 0, grantedCoins: 0 })
     expect(emitPetEvent).not.toHaveBeenCalled()
   })
@@ -457,21 +520,21 @@ describe("getAvailability", () => {
 
   it("explains each unavailable state", async () => {
     const api = grantedApi()
-    mockPetEnabled = false
+    setMockPetEnabled(false)
     await expect(api.getAvailability()).resolves.toEqual({ available: false, reason: "disabled" })
-    mockPetEnabled = true
-    mockPlatform = "web"
+    setMockPetEnabled(true)
+    setMockPlatform("web")
     await expect(api.getAvailability()).resolves.toEqual({
       available: false,
       reason: "unsupported-host",
     })
-    mockPlatform = "tauri"
-    profileValue = undefined
+    setMockPlatform("tauri")
+    await setProfile(undefined)
     await expect(api.getAvailability()).resolves.toEqual({
       available: false,
       reason: "uninitialized",
     })
-    profileValue = makeProfile({ soul: null })
+    await setProfile(makeProfile({ soul: null }))
     await expect(api.getAvailability()).resolves.toEqual({
       available: false,
       reason: "not-hatched",

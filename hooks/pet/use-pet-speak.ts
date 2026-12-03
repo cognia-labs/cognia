@@ -35,7 +35,13 @@ import {
 import { recallAboutUser } from "@/lib/pet/llm/recall"
 import { hasNoLeakingPii } from "@cognia/redact"
 import { appendPetTurn, listRecentPetTurns } from "@/lib/db/pet-conversation"
-import { capturePetScope, isPetConversationScopeCurrent } from "@/lib/pet/runtime/pet-scope"
+import {
+  capturePetScope,
+  isPetConversationScopeCurrent,
+  isPetScopeCurrent,
+  onActiveDatabaseChange,
+  onPetReset,
+} from "@/lib/pet/runtime/pet-scope"
 import { resolveMemoryConfig } from "@/types/memory/memory"
 import { buildUtilityLlmClient } from "@/lib/ai/generation/utility-client"
 import { loadPort } from "@/lib/modules/ports"
@@ -65,19 +71,25 @@ const HISTORY_DEPS: PetHistoryDeps = {
 async function speakPetReply(
   text: string,
   characterId: string | null,
-  voiceCache: Map<string, CharacterVoiceSource | null>
+  voiceCache: Map<string, CharacterVoiceSource | null>,
+  isStillLive: () => boolean,
+  canCacheVoice: () => boolean
 ): Promise<void> {
+  if (!isStillLive()) return
   let voice = characterId ? voiceCache.get(characterId) : null
   if (characterId && voice === undefined) {
     voice =
       ((await resolveCharacterById(characterId).catch(
         () => null
       )) as CharacterVoiceSource | null) ?? null
-    voiceCache.set(characterId, voice)
+    if (canCacheVoice()) voiceCache.set(characterId, voice)
+    if (!isStillLive()) return
   }
   // Through the `speech` port (ADR-0250 §14): where no module provides it,
-  // the pet stays silent.
+  // the pet stays silent. Re-check lifecycle/scope after the async port lookup
+  // so unmounting or muting while awaiting never dispatches stale speech (F49).
   const speech = await loadPort("speech")
+  if (!isStillLive()) return
   await speech?.readAloud.speakPet(text, voice ?? undefined)
 }
 
@@ -98,6 +110,7 @@ export function usePetSpeak({ profile, view, enabled, activeCharacterId }: UsePe
   const enqueueOneShot = usePetStore((s) => s.enqueueOneShot)
   const appSettings = usePetSettingsView((s) => s)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const ownedBubble = useRef<{ version: number; bubble: PetBubble } | null>(null)
   const inFlight = useRef(false)
   /** Lazily-built memory retriever deps, keyed by resolved memory config. */
   const memoryDeps = useRef<{ key: string; deps: ApplyMemoryContextDeps } | null>(null)
@@ -107,6 +120,21 @@ export function usePetSpeak({ profile, view, enabled, activeCharacterId }: UsePe
   const personaCache = useRef<Map<string, string | null>>(new Map())
   /** Resolved character voiceProfile per id — avoids re-hitting Dexie every talk. */
   const voiceCache = useRef<Map<string, CharacterVoiceSource | null>>(new Map())
+
+  // Drop account/pet-scoped caches whenever the active database changes or the pet resets.
+  useEffect(() => {
+    const clearCaches = () => {
+      personaCache.current.clear()
+      voiceCache.current.clear()
+      memoryDeps.current = null
+    }
+    const offDb = onActiveDatabaseChange(clearCaches)
+    const offReset = onPetReset(clearCaches)
+    return () => {
+      offDb()
+      offReset()
+    }
+  }, [])
 
   // The bus subscription is long-lived; read the freshest props through a ref
   // so a profile/settings change doesn't churn the subscription.
@@ -127,8 +155,11 @@ export function usePetSpeak({ profile, view, enabled, activeCharacterId }: UsePe
         const bubble: PetBubble = { text, origin }
         setBubble(bubble)
         const version = usePetStore.getState().bubbleVersion
+        ownedBubble.current = { version, bubble }
         if (timer.current) clearTimeout(timer.current)
         timer.current = setTimeout(() => {
+          timer.current = null
+          if (ownedBubble.current?.version === version) ownedBubble.current = null
           usePetStore.getState().clearBubbleIfOwner(version, bubble)
         }, visibleMs)
       }
@@ -260,7 +291,9 @@ export function usePetSpeak({ profile, view, enabled, activeCharacterId }: UsePe
           void speakPetReply(
             parsed.cleanText,
             current.activeCharacterId ?? null,
-            voiceCache.current
+            voiceCache.current,
+            isStillLive,
+            () => isPetScopeCurrent(originScope)
           ).catch(() => {})
           if (memoryOn && isStillLive()) {
             await recordTurn(HISTORY_DEPS, {
@@ -280,7 +313,15 @@ export function usePetSpeak({ profile, view, enabled, activeCharacterId }: UsePe
     return () => {
       disposed = true
       off()
-      if (timer.current) clearTimeout(timer.current)
+      if (timer.current) {
+        clearTimeout(timer.current)
+        timer.current = null
+      }
+      const owned = ownedBubble.current
+      ownedBubble.current = null
+      if (owned) {
+        usePetStore.getState().clearBubbleIfOwner(owned.version, owned.bubble)
+      }
     }
   }, [enabled, t, setBubble, enqueueOneShot])
 }

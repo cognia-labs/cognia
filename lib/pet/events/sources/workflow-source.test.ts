@@ -27,14 +27,23 @@ describe("wireWorkflowSource", () => {
     const events: PetEvent[] = []
     wireWorkflowSource((e) => events.push({ ...e, at: 0 }), observe)
 
-    push([run("r1", "running")]) // pre-existing → ignored
+    push([run("r1", "running")]) // pre-existing running → projected as workflowRun (0 XP, F33)
     push([run("r1", "succeeded")]) // in-place flip → success
     push([run("r1", "succeeded")]) // unchanged → ignored
     push([run("r2", "running")]) // new run → workflowRun
     push([run("r2", "failed")]) // → error
+    push([run("r3", "running")]) // new run → workflowRun
+    push([run("r3", "cancelled")]) // cancelled → idle (0 XP, F47)
     push([]) // empty → ignored
 
-    expect(events.map((e) => e.kind)).toEqual(["success", "workflowRun", "error"])
+    expect(events.map((e) => e.kind)).toEqual([
+      "workflowRun",
+      "success",
+      "workflowRun",
+      "error",
+      "workflowRun",
+      "idle",
+    ])
   })
 
   it("takes an empty first result as the baseline, so the first run's running cue emits", () => {

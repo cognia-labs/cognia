@@ -59,7 +59,7 @@ describe("createBackgroundTaskSource", () => {
     expect(dispose).toHaveBeenCalledTimes(1)
   })
 
-  it("keeps a batch failed when any concurrent task fails", () => {
+  it("keeps a batch failed and attributes the error event to the failed runId (F47)", () => {
     let onLifecycle: (event: BackgroundTaskLifecycleEvent) => void = () => {}
     const emit = jest.fn()
     const wire = createBackgroundTaskSource({
@@ -80,7 +80,42 @@ describe("createBackgroundTaskSource", () => {
       source: "background-task",
       kind: "error",
       xp: 0,
-      meta: { activeCount: 0, runId: "run-2", status: "error" },
+      meta: { activeCount: 0, runId: "run-1", status: "error" },
+    })
+  })
+
+  it("emits idle with 0 XP when a background run is interrupted rather than celebrating success (F47)", async () => {
+    __clearRendererBackgroundRunsForTesting()
+    const emit = jest.fn()
+    const stop = wireBackgroundTaskSource(emit)
+    const interrupted: PluginSubagentDispatchResult = {
+      text: "",
+      channel: "text",
+      toolsAvailable: false,
+      runId: "interrupted-run",
+      finishReason: "interrupted",
+    }
+
+    startRendererBackgroundRun(
+      "interrupted-run",
+      {
+        host: "renderer",
+        kind: "subagent",
+        sessionId: "s-int",
+        subagentId: "agent-1",
+        prompt: "inspect",
+        startedAt: Date.now(),
+      },
+      Promise.resolve(interrupted)
+    )
+    await collectRendererBackgroundResult("interrupted-run")
+    stop()
+
+    expect(emit).toHaveBeenLastCalledWith({
+      source: "background-task",
+      kind: "idle",
+      xp: 0,
+      meta: { activeCount: 0, runId: "interrupted-run", status: "interrupted" },
     })
   })
 

@@ -173,6 +173,10 @@ export function JournalTab() {
       router.push(item.teamId ? `/squads?id=${encodeURIComponent(item.teamId)}` : "/squads")
       return
     }
+    if (item.source === "fleet" && item.fleetSession?.sessionId) {
+      router.push(`/agent-runs?fleet=${encodeURIComponent(item.fleetSession.sessionId)}`)
+      return
+    }
     router.push("/agent-runs")
   }
 

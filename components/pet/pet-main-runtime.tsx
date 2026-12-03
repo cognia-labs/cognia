@@ -60,6 +60,11 @@ export function PetMainRuntime({ settings, activeCharacterId }: PetMainRuntimePr
     []
   )
   const speaking = settings.enabled && !settings.mutedBubbles
+  useEffect(() => {
+    if (settings.mutedBubbles) {
+      usePetStore.getState().setBubble(null)
+    }
+  }, [settings.mutedBubbles])
 
   usePetBubbles(speaking, view?.effectiveStats.snark ?? 0)
   // Owns every `talked` bubble (LLM side channel + template fallback). Main

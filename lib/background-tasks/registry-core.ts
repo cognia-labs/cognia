@@ -185,6 +185,8 @@ export type BackgroundTaskJournalPatch = Partial<
 export interface BackgroundTaskJournalProjection {
   text: string
   error?: string
+  /** True when the run stopped due to cancellation/interruption rather than completion or failure (F47). */
+  interrupted?: boolean
   usage?: BackgroundTaskUsage
 }
 
@@ -228,6 +230,7 @@ export interface BackgroundTaskSettleInfo {
   settledAt: number
   resultText?: string
   error?: string
+  interrupted?: boolean
   usage?: BackgroundTaskUsage
 }
 
@@ -448,14 +451,18 @@ export class BackgroundTaskRegistry<T> {
         entry.resultText = projection.text
         if (projection.error) entry.error = projection.error
         entry.usage = projection.usage
-        const settle = {
+        const journalSettle = {
           status,
           settledAt,
           resultText: projection.text,
           ...(projection.error ? { error: projection.error } : {}),
           ...(projection.usage ? { usage: projection.usage } : {}),
         }
-        if (writeJournal) this.writeJournal(() => this.journal?.recordSettle(runId, settle))
+        const settle: BackgroundTaskSettleInfo = {
+          ...journalSettle,
+          ...(projection.interrupted ? { interrupted: true } : {}),
+        }
+        if (writeJournal) this.writeJournal(() => this.journal?.recordSettle(runId, journalSettle))
         this.fireOnSettle(runId, meta, settle)
       },
       (error) => {
