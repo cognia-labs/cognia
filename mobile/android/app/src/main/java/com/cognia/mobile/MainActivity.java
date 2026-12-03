@@ -7,6 +7,7 @@ import android.util.Patterns;
 
 import com.getcapacitor.BridgeActivity;
 
+import java.util.List;
 import java.util.UUID;
 
 public class MainActivity extends BridgeActivity {
@@ -18,6 +19,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(CogniaAppHandoffPlugin.class);
         registerPlugin(CogniaHuaweiPushPlugin.class);
         registerPlugin(CogniaPrivacyPlugin.class);
+        registerPlugin(CogniaShareIntakePlugin.class);
         // Cold start: rewrite before the Bridge captures the launch intent so
         // App.getLaunchUrl() / the boot-time appUrlOpen replay see the deeplink.
         rewriteShareIntent(getIntent());
@@ -33,11 +35,18 @@ public class MainActivity extends BridgeActivity {
     }
 
     /**
-     * Convert an ACTION_SEND share-sheet intent into the {@code cognia://share}
-     * deep link the web layer already routes (lib/capacitor/deeplink.ts, host
-     * "share"). Capacitor's App plugin only surfaces intents that carry a data
-     * URI — ACTION_SEND keeps its payload in extras — so without this rewrite a
-     * share from another app opens Cognia with the payload silently dropped.
+     * Convert an ACTION_SEND / ACTION_SEND_MULTIPLE share-sheet intent into the
+     * {@code cognia://share} deep link the web layer already routes
+     * (lib/capacitor/deeplink.ts, host "share"). Capacitor's App plugin only
+     * surfaces intents that carry a data URI — a share keeps its payload in
+     * extras — so without this rewrite a share from another app opens Cognia
+     * with the payload silently dropped.
+     *
+     * Text and links ride the deep link as before. Files never do: their copy
+     * into the app's cache starts here, while this activity holds the sender's
+     * read grant ({@link CogniaShareIntake}), and the link only says
+     * {@code files=1} so the share screen asks {@code CogniaShareIntake.take}
+     * for them by share id.
      *
      * Each share gets a fresh {@code shareId}. The rewritten intent is what the
      * Activity keeps across recreation, and recreation replays it as the launch
@@ -47,26 +56,39 @@ public class MainActivity extends BridgeActivity {
      * A recreated Activity sees ACTION_VIEW here and keeps the original id.
      */
     private void rewriteShareIntent(Intent intent) {
-        if (intent == null || !Intent.ACTION_SEND.equals(intent.getAction())) {
+        if (intent == null) {
+            return;
+        }
+        String action = intent.getAction();
+        if (!Intent.ACTION_SEND.equals(action) && !Intent.ACTION_SEND_MULTIPLE.equals(action)) {
             return;
         }
         String text = intent.getStringExtra(Intent.EXTRA_TEXT);
-        if (text == null || text.trim().isEmpty()) {
+        boolean hasText = text != null && !text.trim().isEmpty();
+        List<Uri> streams = CogniaShareIntake.streams(intent);
+        if (!hasText && streams.isEmpty()) {
             return;
         }
 
+        String shareId = UUID.randomUUID().toString();
         Uri.Builder deeplink = new Uri.Builder().scheme("cognia").authority("share");
-        String trimmed = text.trim();
-        if (Patterns.WEB_URL.matcher(trimmed).matches()) {
-            deeplink.appendQueryParameter("url", trimmed);
-            String subject = intent.getStringExtra(Intent.EXTRA_SUBJECT);
-            if (subject != null && !subject.trim().isEmpty()) {
-                deeplink.appendQueryParameter("text", subject.trim());
+        if (hasText) {
+            String trimmed = text.trim();
+            if (Patterns.WEB_URL.matcher(trimmed).matches()) {
+                deeplink.appendQueryParameter("url", trimmed);
+                String subject = intent.getStringExtra(Intent.EXTRA_SUBJECT);
+                if (subject != null && !subject.trim().isEmpty()) {
+                    deeplink.appendQueryParameter("text", subject.trim());
+                }
+            } else {
+                deeplink.appendQueryParameter("text", text);
             }
-        } else {
-            deeplink.appendQueryParameter("text", text);
         }
-        deeplink.appendQueryParameter("shareId", UUID.randomUUID().toString());
+        if (!streams.isEmpty()) {
+            CogniaShareIntake.start(this, shareId, streams, intent.getType());
+            deeplink.appendQueryParameter("files", "1");
+        }
+        deeplink.appendQueryParameter("shareId", shareId);
 
         intent.setAction(Intent.ACTION_VIEW);
         intent.setData(deeplink.build());

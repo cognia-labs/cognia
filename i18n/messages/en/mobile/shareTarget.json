@@ -23,5 +23,23 @@
   "scopeChanged": "The account or Host changed while this was being sent. Nothing was queued; choose where to send it again.",
   "sendCta": "Send to this chat",
   "targetSearchPlaceholder": "Search conversations…",
-  "title": "Share via cognia"
+  "title": "Share via cognia",
+  "files": {
+    "heading": "Files",
+    "intro": "Choose a conversation. The text and files go into its draft, and you send them from there.",
+    "copying": "Copying the shared files…",
+    "interrupted": "The shared files did not finish copying. Share them again.",
+    "missing": "The shared files are no longer available.",
+    "unavailable": "This version of the app cannot receive shared files.",
+    "addCta": "Add",
+    "addedToast": "Added to the conversation draft",
+    "someUnreadable": "{count, plural, one {# file} other {# files}} could not be read and {count, plural, one {was} other {were}} left out.",
+    "draftFull": "That conversation's draft already has {count} attachments. A message holds at most {max}.",
+    "nothingReadable": "None of the shared files could be read.",
+    "skipped": {
+      "too_large": "Larger than {max} MB, left out. Attach it from the conversation instead.",
+      "too_many": "Over the limit of {max} files, left out.",
+      "unreadable": "Could not be read, left out."
+    }
+  }
 }

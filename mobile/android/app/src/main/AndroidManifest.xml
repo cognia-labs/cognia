@@ -49,15 +49,27 @@
                 <data android:scheme="cn.cognia.app" />
             </intent-filter>
 
-            <!-- Share target: text/URL from the system share sheet (Wave 3).
-                 MainActivity rewrites ACTION_SEND into a cognia://share deep
-                 link (Capacitor's App plugin only surfaces data-URI intents).
-                 image/* is intentionally NOT declared: there is no stream
-                 receiver, so advertising it would drop shared images. -->
+            <!-- Share target: text, links and files from the system share
+                 sheet. MainActivity rewrites ACTION_SEND / SEND_MULTIPLE into a
+                 cognia://share deep link (Capacitor's App plugin only surfaces
+                 data-URI intents) and copies shared files into the app's cache
+                 (CogniaShareIntake), from where the share screen puts them in a
+                 conversation draft. -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="text/plain" />
+                <data android:mimeType="text/*" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="video/*" />
+                <data android:mimeType="application/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/*" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="video/*" />
+                <data android:mimeType="application/*" />
             </intent-filter>
 
         </activity>

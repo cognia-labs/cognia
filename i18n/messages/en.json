@@ -32551,6 +32551,24 @@
       "draftSavedToast": "Saved as a draft.",
       "errorDescription": "We couldn't load your conversations to receive the shared content. Try again, or open Cognia and retry the share.",
       "errorTitle": "Share failed to open",
+      "files": {
+        "addCta": "Add",
+        "addedToast": "Added to the conversation draft",
+        "copying": "Copying the shared files…",
+        "draftFull": "That conversation's draft already has {count} attachments. A message holds at most {max}.",
+        "heading": "Files",
+        "interrupted": "The shared files did not finish copying. Share them again.",
+        "intro": "Choose a conversation. The text and files go into its draft, and you send them from there.",
+        "missing": "The shared files are no longer available.",
+        "nothingReadable": "None of the shared files could be read.",
+        "skipped": {
+          "too_large": "Larger than {max} MB, left out. Attach it from the conversation instead.",
+          "too_many": "Over the limit of {max} files, left out.",
+          "unreadable": "Could not be read, left out."
+        },
+        "someUnreadable": "{count, plural, one {# file} other {# files}} could not be read and {count, plural, one {was} other {were}} left out.",
+        "unavailable": "This version of the app cannot receive shared files."
+      },
       "inboxDraftCta": "Inbox draft",
       "intro": "Pick a conversation to send the shared content.",
       "newSessionCta": "New session",

@@ -56,6 +56,24 @@ describe("parseDeeplink", () => {
     })
   })
 
+  it("flags a share's files by id only and never takes a path from the link", () => {
+    const id = "3f2b1c9e-7a44-4d0b-9b8f-2c1d5e6f7a80"
+    const route = parseDeeplink(
+      `cognia://share?shareId=${id}&files=1&path=%2Fdata%2Fdata%2Fcom.cognia.mobile&file=x`
+    )
+    expect(route).toEqual({
+      kind: "share_target",
+      text: undefined,
+      url: undefined,
+      shareId: id,
+      files: true,
+      raw: `cognia://share?shareId=${id}&files=1&path=%2Fdata%2Fdata%2Fcom.cognia.mobile&file=x`,
+    })
+    // Without a shell-minted id there is nothing to ask the shell for.
+    expect(parseDeeplink("cognia://share?files=1&shareId=..%2F")).not.toHaveProperty("files")
+    expect(parseDeeplink(`cognia://share?shareId=${id}&files=yes`)).not.toHaveProperty("files")
+  })
+
   it("parses workflow-run open with workflowId + runId path", () => {
     const route = parseDeeplink("cognia://workflow-run/wf_abc/run_xyz")
     expect(route).toEqual({

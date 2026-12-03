@@ -85,6 +85,24 @@ describe("dispatchRoute", () => {
     })
   })
 
+  it("forwards a share's files flag to the share-target page", () => {
+    const navs = makeNavigators()
+    const shareId = "3f2b1c9e-7a44-4d0b-9b8f-2c1d5e6f7a80"
+    dispatchRoute({ kind: "share_target", shareId, files: true, raw: "cognia://share" }, navs)
+    expect(navs.openShareTarget).toHaveBeenCalledWith({
+      text: undefined,
+      url: undefined,
+      shareId,
+      files: true,
+    })
+
+    const push = jest.fn()
+    makeRouterNavigators({ push }).openShareTarget({ shareId, files: true })
+    expect(push).toHaveBeenCalledWith(`/share-target?shareId=${shareId}&files=1`)
+    makeRouterNavigators({ push }).openShareTarget({ files: true })
+    expect(push).toHaveBeenLastCalledWith("/share-target")
+  })
+
   it("routes share_target with text only", () => {
     const navs = makeNavigators()
     dispatchRoute({ kind: "share_target", text: "hi", raw: "cognia://share?text=hi" }, navs)

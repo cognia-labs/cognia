@@ -32551,6 +32551,24 @@
       "draftSavedToast": "已保存为草稿。",
       "errorDescription": "无法加载会话列表来接收分享内容。请重试，或打开 Cognia 后重新发起分享。",
       "errorTitle": "分享页面加载失败",
+      "files": {
+        "addCta": "添加",
+        "addedToast": "已添加到对话草稿",
+        "copying": "正在复制分享的文件…",
+        "draftFull": "这个对话的草稿已有 {count} 个附件，一条消息最多 {max} 个。",
+        "heading": "文件",
+        "interrupted": "分享的文件没有复制完成，请重新分享。",
+        "intro": "选择一个对话。文字和文件会放进它的草稿，在对话里发送。",
+        "missing": "分享的文件已不可用。",
+        "nothingReadable": "分享的文件都无法读取。",
+        "skipped": {
+          "too_large": "超过 {max} MB，未添加。请在对话中直接选择。",
+          "too_many": "超过 {max} 个文件的上限，未添加。",
+          "unreadable": "无法读取，未添加。"
+        },
+        "someUnreadable": "{count} 个文件无法读取，未添加。",
+        "unavailable": "这个版本的应用无法接收分享的文件。"
+      },
       "inboxDraftCta": "收件箱草稿",
       "intro": "选择要把这条内容发到的会话。",
       "newSessionCta": "新建会话",

@@ -24,6 +24,7 @@ import {
 } from "@/lib/capacitor/deeplink"
 import { dispatchRoute, makeRouterNavigators } from "@/lib/capacitor/deeplink-router"
 import { isShareFinished } from "@/lib/capacitor/share-intent"
+import { nextPendingFileShare } from "@/lib/capacitor/share-intake"
 import { rearmBackupReminder } from "@/lib/data/backup-reminder"
 import { isOAuthCallbackAwaited } from "@/lib/oauth/mobile-flow"
 import { registerNativePlugins } from "@/lib/capacitor/register-plugins"
@@ -847,6 +848,17 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
       if (launchRoute && !cancelled && !dispatchedRaw.has(launchRoute.raw)) {
         dispatchedRaw.add(launchRoute.raw)
         dispatchUnlessFinishedShare(launchRoute)
+      }
+      // Shared files the shell copied but nobody put in a draft (the app was
+      // swiped away from the share screen) open the share screen again, as a
+      // recreated Activity would. A launch that is itself a share lands there
+      // already.
+      if (!cancelled && launchRoute?.kind !== "share_target") {
+        void nextPendingFileShare(isShareFinished)
+          .then((shareId) => {
+            if (shareId && !cancelled) navigators.openShareTarget({ shareId, files: true })
+          })
+          .catch(() => log.warn("companion-boot: pending shares could not be listed"))
       }
 
       // Android hardware back. Registering the listener disables the App

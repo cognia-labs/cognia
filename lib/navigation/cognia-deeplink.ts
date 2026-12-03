@@ -61,6 +61,12 @@ export type CogniaDeeplinkRoute =
       url?: string
       /** Per-share id the Android shell mints; tells a replayed launch from a new share. */
       shareId?: string
+      /**
+       * The share also carried files, which the shell copied under `shareId`
+       * (`lib/capacitor/share-intake.ts`). Only a flag: a file is never named on
+       * the link, and without a valid `shareId` there is nothing to ask for.
+       */
+      files?: true
       raw: string
     }
   | { kind: "open_workflow_run"; workflowId: string; runId: string; raw: string }
@@ -158,11 +164,13 @@ export function parseCogniaDeeplink(raw: string): CogniaDeeplinkRoute {
     }
   }
   if (host === "share") {
+    const shareId = parseShareId(params.get("shareId"))
     return {
       kind: "share_target",
       text: params.get("text") ?? undefined,
       url: params.get("url") ?? undefined,
-      shareId: parseShareId(params.get("shareId")),
+      shareId,
+      ...(shareId && params.get("files") === "1" ? { files: true as const } : {}),
       raw,
     }
   }

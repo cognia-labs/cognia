@@ -214,6 +214,12 @@ jest.mock("@/lib/capacitor/deeplink", () => ({
   subscribe: (handler: unknown) => deeplinkSubscribeMock(handler),
   getLaunchRoute: () => getLaunchRouteMock(),
 }))
+const nextPendingFileShareMock = jest.fn(
+  async (_isFinished: unknown): Promise<string | null> => null
+)
+jest.mock("@/lib/capacitor/share-intake", () => ({
+  nextPendingFileShare: (isFinished: unknown) => nextPendingFileShareMock(isFinished),
+}))
 const registerNativePluginsMock = jest.fn(
   async (): Promise<{
     kind: "registered" | "unavailable" | "skipped"
@@ -292,6 +298,7 @@ beforeEach(() => {
   deeplinkUnsubMock.mockReset()
   deeplinkSubscribeMock.mockClear()
   getLaunchRouteMock.mockReset().mockResolvedValue(null)
+  nextPendingFileShareMock.mockReset().mockResolvedValue(null)
   subscribeBackButtonMock.mockClear()
   backButtonUnsubMock.mockClear()
   onLocalNotifActionMock.mockClear()
@@ -603,6 +610,58 @@ describe("<CompanionBootProvider /> — replayed share and orphaned sign-in", ()
     await waitFor(() =>
       expect(pushMock).toHaveBeenCalledWith(`/share-target?text=hello&shareId=${SHARE_ID}`)
     )
+  })
+})
+
+describe("<CompanionBootProvider /> — abandoned file shares (F6)", () => {
+  const SHARE_ID = "3f2b1c9e-7a44-4d0b-9b8f-2c1d5e6f7a80"
+
+  it("opens the share screen again for copied files nobody put in a draft", async () => {
+    setMobile()
+    hydrateMock.mockResolvedValueOnce(null)
+    getSettingsMock.mockResolvedValueOnce({ mobileRuntimeMode: "standalone" })
+    nextPendingFileShareMock.mockResolvedValueOnce(SHARE_ID)
+
+    render(
+      <CompanionBootProvider>
+        <div>child</div>
+      </CompanionBootProvider>
+    )
+
+    await waitFor(() =>
+      expect(pushMock).toHaveBeenCalledWith(`/share-target?shareId=${SHARE_ID}&files=1`)
+    )
+    // Asks with the ledger of finished shares, so it never reopens one of those.
+    const isFinished = nextPendingFileShareMock.mock.calls[0]?.[0] as (id: string) => boolean
+    localStorage.setItem(
+      "cognia.share-intent.finished",
+      JSON.stringify([{ id: SHARE_ID, at: Date.now() }])
+    )
+    expect(isFinished(SHARE_ID)).toBe(true)
+    localStorage.clear()
+  })
+
+  it("does not look for one when the launch itself was a share", async () => {
+    setMobile()
+    hydrateMock.mockResolvedValueOnce(null)
+    getSettingsMock.mockResolvedValueOnce({ mobileRuntimeMode: "standalone" })
+    getLaunchRouteMock.mockResolvedValueOnce({
+      kind: "share_target",
+      shareId: SHARE_ID,
+      files: true,
+      raw: `cognia://share?shareId=${SHARE_ID}&files=1`,
+    })
+
+    render(
+      <CompanionBootProvider>
+        <div>child</div>
+      </CompanionBootProvider>
+    )
+
+    await waitFor(() =>
+      expect(pushMock).toHaveBeenCalledWith(`/share-target?shareId=${SHARE_ID}&files=1`)
+    )
+    expect(nextPendingFileShareMock).not.toHaveBeenCalled()
   })
 })
 

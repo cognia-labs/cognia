@@ -24,13 +24,27 @@
  * never queue the content to the new Host against the old Host's session.
  * A share carrying a `shareId` (Android) is queued once per share and marked
  * finished, so a recreated Activity replaying it does not offer it again.
+ *
+ * A share with files (`files=1`, F6) cannot be queued as text: the shell copied
+ * the files under the share id (`lib/capacitor/share-intake.ts`), and this page
+ * puts the text and the copies in the chosen conversation's draft, where the
+ * composer's own attachment pipeline sends them. The copies are released only
+ * once the draft holds them, so a process killed in between finds them again;
+ * an account or Host switch writes nothing and keeps them for another try.
  */
 
 import { Suspense, useEffect, useMemo, useState } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import { useTranslations } from "next-intl"
 import { useLiveQuery } from "dexie-react-hooks"
-import { ArrowLeftIcon, FilePlusIcon, InboxIcon, PlusCircleIcon, SendIcon } from "lucide-react"
+import {
+  ArrowLeftIcon,
+  FilePlusIcon,
+  InboxIcon,
+  PaperclipIcon,
+  PlusCircleIcon,
+  SendIcon,
+} from "lucide-react"
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
@@ -40,7 +54,18 @@ import { Empty, EmptyHeader, EmptyTitle, EmptyDescription } from "@/components/u
 import { Item, ItemGroup, ItemContent, ItemTitle, ItemActions } from "@/components/ui/item"
 import { useKeyboardInsets } from "@/hooks/ui/use-keyboard-insets"
 import { markShareFinished, parseShareId } from "@/lib/capacitor/share-intent"
-import { setDraft } from "@/lib/db/chat-drafts"
+import {
+  readSharedFile,
+  releaseSharedFiles,
+  takeSharedFiles,
+  type SharedFile,
+} from "@/lib/capacitor/share-intake"
+import {
+  COMPOSER_MAX_ATTACHMENTS,
+  COMPOSER_MAX_ATTACHMENT_BYTES,
+} from "@/lib/chat/attachments/prepare"
+import { getDraft, setDraft, type DraftAttachmentMeta } from "@/lib/db/chat-drafts"
+import { formatBytes } from "@/lib/storage/usage"
 import { createSession, listSessions } from "@/lib/db/sessions"
 import {
   captureOutboundQueueScope,
@@ -50,6 +75,38 @@ import {
   type OutboundQueueScope,
 } from "@/lib/db/mobile-outbound-queue"
 import type { ChatSession } from "@cognia/agent-config-types"
+
+/** How long to wait before asking the shell again for files it is still copying. */
+const COPY_RETRY_MS = 1_500
+
+/** What happened to the files of a share with `files=1`. */
+type FileIntake =
+  | { kind: "none" }
+  | { kind: "loading" }
+  | { kind: "ready"; items: SharedFile[] }
+  | { kind: "failed"; reason: "interrupted" | "missing" | "unavailable" }
+
+/** Why a share could not go into a draft, besides a scope change. */
+class ShareDraftError extends Error {
+  constructor(
+    readonly code: "draft_full" | "nothing_readable",
+    readonly count = 0
+  ) {
+    super(code)
+    this.name = "ShareDraftError"
+  }
+}
+
+/** `name`, or `name (2)`… before the extension, unused in `taken` (lower-cased names). */
+function uniqueAttachmentName(name: string, taken: Set<string>): string {
+  const dot = name.lastIndexOf(".")
+  const base = dot > 0 ? name.slice(0, dot) : name
+  const extension = dot > 0 ? name.slice(dot) : ""
+  let candidate = name
+  for (let n = 2; taken.has(candidate.toLowerCase()); n++) candidate = `${base} (${n})${extension}`
+  taken.add(candidate.toLowerCase())
+  return candidate
+}
 
 export default function ShareTargetPage() {
   return (
@@ -65,8 +122,8 @@ export default function ShareTargetPage() {
  * Prefers the sharer's own `title` when there is one: an article share carries
  * the headline there, and guessing from the body text when the sharer already
  * said what this is would be worse for no reason. Then the first non-empty
- * line of `text`, then the hostname of `url`, so the picker always shows
- * something recognisable.
+ * line of `text`, then the hostname of `url`, then the first shared file's
+ * name, so the picker always shows something recognisable.
  *
  * Takes the next-intl `t` (scoped to `mobile.shareTarget`) so the
  * derived title respects the user's locale. The `fromUrl` and
@@ -77,7 +134,8 @@ function deriveTitle(
   title: string,
   text: string,
   url: string,
-  t: (key: string, params?: Record<string, string | number | Date>) => string
+  t: (key: string, params?: Record<string, string | number | Date>) => string,
+  fileName?: string
 ): string {
   const clamp = (value: string) => (value.length > 50 ? `${value.slice(0, 49)}…` : value)
   const named = title.trim()
@@ -95,6 +153,7 @@ function deriveTitle(
       return url.slice(0, 50)
     }
   }
+  if (fileName) return clamp(fileName)
   return t("derivedTitle.fallback")
 }
 
@@ -109,6 +168,37 @@ function ShareTargetPageInner() {
   // threw away the one line that says what the user actually shared.
   const title = params?.get("title") ?? ""
   const shareId = parseShareId(params?.get("shareId"))
+  // Files ride under the shell's share id, never on the link (F6).
+  const withFiles = params?.get("files") === "1" && shareId !== undefined
+
+  const [intake, setIntake] = useState<FileIntake>(() =>
+    withFiles ? { kind: "loading" } : { kind: "none" }
+  )
+  useEffect(() => {
+    if (!withFiles || !shareId) return
+    let cancelled = false
+    let timer: number | undefined
+    const attempt = async () => {
+      const result = await takeSharedFiles(shareId)
+      if (cancelled) return
+      if (result.status === "copying") {
+        timer = window.setTimeout(() => void attempt(), COPY_RETRY_MS)
+        return
+      }
+      if (result.status === "ready") setIntake({ kind: "ready", items: result.items })
+      else if (result.status === "interrupted" || result.status === "missing") {
+        setIntake({ kind: "failed", reason: result.status })
+      } else setIntake({ kind: "failed", reason: "unavailable" })
+    }
+    void attempt()
+    return () => {
+      cancelled = true
+      if (timer !== undefined) window.clearTimeout(timer)
+    }
+  }, [withFiles, shareId])
+  const sharedFiles = intake.kind === "ready" ? intake.items : []
+  const copiedFiles = sharedFiles.filter((file) => file.path && !file.skipped)
+  const leftOutFiles = sharedFiles.filter((file) => file.skipped)
 
   const [search, setSearch] = useState("")
   const [busyId, setBusyId] = useState<string | null>(null)
@@ -135,14 +225,18 @@ function ShareTargetPageInner() {
     return parts.join("\n")
   }, [text, title, url])
 
-  // If nothing at all showed up, kick the user back to the inbox.
+  const hasContent = body.length > 0 || copiedFiles.length > 0
+  const filesLoading = intake.kind === "loading"
+
+  // If nothing at all showed up, kick the user back to the inbox. A share with
+  // files stays, even when they failed, to say so.
   useEffect(() => {
-    if (!body) {
+    if (!body && !withFiles) {
       const id = window.setTimeout(() => router.replace("/"), 800)
       return () => window.clearTimeout(id)
     }
     return undefined
-  }, [body, router])
+  }, [body, withFiles, router])
 
   /**
    * Queue the shared body for `sessionId` in `scope`. A share with an id is
@@ -170,9 +264,96 @@ function ShareTargetPageInner() {
   const isScopeChange = (err: unknown) =>
     err instanceof Error && err.message === "outbound_queue_scope_changed"
 
+  /**
+   * Read the shell's copies as draft attachments, counting the ones that could
+   * not be read. Done before any conversation is created, so a share with
+   * nothing usable in it never leaves an empty conversation behind.
+   */
+  const readShareFiles = async () => {
+    const read: DraftAttachmentMeta[] = []
+    let unreadable = 0
+    for (const file of copiedFiles) {
+      try {
+        const contents = await readSharedFile(file, { maxBytes: COMPOSER_MAX_ATTACHMENT_BYTES })
+        read.push({
+          name: contents.name,
+          mediaType: contents.mimeType,
+          size: contents.size,
+          bytes: contents.bytes,
+        })
+      } catch {
+        unreadable += 1
+      }
+    }
+    if (read.length === 0 && !body) throw new ShareDraftError("nothing_readable")
+    return { read, unreadable }
+  }
+
+  /**
+   * Put the shared text and the read files in `session`'s draft, after what it
+   * already holds. Every write checks `scope` right before and after, with no
+   * await between.
+   */
+  const putShareInDraft = async (
+    scope: OutboundQueueScope,
+    session: ChatSession,
+    read: DraftAttachmentMeta[]
+  ) => {
+    scope.assertActive()
+    const existing = await getDraft(session.id)
+    scope.assertActive()
+    const kept = existing?.attachments ?? []
+    if (kept.length + read.length > COMPOSER_MAX_ATTACHMENTS) {
+      throw new ShareDraftError("draft_full", kept.length)
+    }
+    // The composer and the draft key staged files by name.
+    const taken = new Set(kept.map((attachment) => attachment.name.toLowerCase()))
+    const added = read.map((attachment) => ({
+      ...attachment,
+      name: uniqueAttachmentName(attachment.name, taken),
+    }))
+    const previous = existing?.text ?? ""
+    const draftText = previous.trim() ? (body ? `${previous}\n${body}` : previous) : body
+    scope.assertActive()
+    await setDraft(session.id, draftText, [...kept, ...added])
+    scope.assertActive()
+  }
+
+  /** The draft holds the share now: drop the shell's copies and open the conversation. */
+  const finishFileShare = async (session: ChatSession, unreadable: number) => {
+    if (shareId) await releaseSharedFiles(shareId)
+    markShareFinished(shareId)
+    toast.success(t("files.addedToast"))
+    if (unreadable > 0) toast.warning(t("files.someUnreadable", { count: unreadable }))
+    router.replace(`/?session=${encodeURIComponent(session.id)}`)
+  }
+
+  const fileShareError = (err: unknown) =>
+    isScopeChange(err)
+      ? t("scopeChanged")
+      : err instanceof ShareDraftError
+        ? err.code === "draft_full"
+          ? t("files.draftFull", { count: err.count, max: COMPOSER_MAX_ATTACHMENTS })
+          : t("files.nothingReadable")
+        : t("createSessionFailed")
+
   const onSendTo = async (session: ChatSession) => {
     if (busyId) return
     setBusyId(session.id)
+    if (withFiles) {
+      try {
+        const scope = captureOutboundQueueScope()
+        const files = await readShareFiles()
+        await putShareInDraft(scope, session, files.read)
+        await finishFileShare(session, files.unreadable)
+      } catch (err) {
+        toast.error(fileShareError(err))
+        console.warn("share-target: adding the share to a draft failed", err)
+      } finally {
+        setBusyId(null)
+      }
+      return
+    }
     try {
       const scope = captureOutboundQueueScope()
       await queueShare(scope, session)
@@ -195,14 +376,28 @@ function ShareTargetPageInner() {
     setBusyId("__new__")
     try {
       const scope = captureOutboundQueueScope()
-      const session = await createSession({ title: deriveTitle(title, text, url, t) })
+      const files = withFiles ? await readShareFiles() : null
+      const session = await createSession({
+        title: deriveTitle(title, text, url, t, copiedFiles[0]?.name),
+      })
       scope.assertActive()
+      if (files) {
+        await putShareInDraft(scope, session, files.read)
+        await finishFileShare(session, files.unreadable)
+        return
+      }
       await queueShare(scope, session)
       markShareFinished(shareId)
       toast.success(t("queuedToast"))
       router.replace(`/?session=${encodeURIComponent(session.id)}`)
     } catch (err) {
-      toast.error(isScopeChange(err) ? t("scopeChanged") : t("createSessionFailed"))
+      toast.error(
+        withFiles
+          ? fileShareError(err)
+          : isScopeChange(err)
+            ? t("scopeChanged")
+            : t("createSessionFailed")
+      )
       console.warn("share-target: createSession failed", err)
     } finally {
       setBusyId(null)
@@ -235,6 +430,8 @@ function ShareTargetPageInner() {
   }
 
   const onCancel = () => {
+    // Dismissed: the shell's copies of its files go too.
+    if (withFiles && shareId) void releaseSharedFiles(shareId)
     markShareFinished(shareId)
     router.back()
   }
@@ -261,8 +458,8 @@ function ShareTargetPageInner() {
       </header>
 
       <section className="px-4 pt-3">
-        <p className="text-sm text-muted-foreground">{t("intro")}</p>
-        {body ? (
+        <p className="text-sm text-muted-foreground">{withFiles ? t("files.intro") : t("intro")}</p>
+        {body || withFiles ? (
           <Card className="mt-3" data-testid="share-target-preview">
             <CardContent className="p-3 text-sm">
               {/* Shown first because it is what the sharer named the thing. A
@@ -297,37 +494,93 @@ function ShareTargetPageInner() {
                   </a>
                 </p>
               ) : null}
+              {withFiles ? (
+                <div className={body ? "mt-2" : undefined} data-testid="share-target-files">
+                  <span className="text-[10px] uppercase text-muted-foreground">
+                    {t("files.heading")}
+                  </span>
+                  {intake.kind === "loading" ? (
+                    <p className="text-muted-foreground" data-testid="share-target-files-copying">
+                      {t("files.copying")}
+                    </p>
+                  ) : null}
+                  {intake.kind === "failed" ? (
+                    <p className="text-destructive" data-testid="share-target-files-failed">
+                      {t(`files.${intake.reason}`)}
+                    </p>
+                  ) : null}
+                  <ul className="mt-1 flex flex-col gap-1">
+                    {copiedFiles.map((file) => (
+                      <li
+                        key={file.path}
+                        className="flex items-center gap-2"
+                        data-testid="share-target-file"
+                      >
+                        <PaperclipIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                        <span className="min-w-0 flex-1 truncate">{file.name}</span>
+                        <span className="text-xs text-muted-foreground">
+                          {formatBytes(file.size)}
+                        </span>
+                      </li>
+                    ))}
+                    {leftOutFiles.map((file, index) => (
+                      <li
+                        key={`${file.name}-${index}`}
+                        className="flex flex-col text-muted-foreground"
+                        data-testid="share-target-file-skipped"
+                      >
+                        <span className="truncate line-through">{file.name}</span>
+                        <span className="text-xs">
+                          {t(`files.skipped.${file.skipped}`, {
+                            max:
+                              file.skipped === "too_many"
+                                ? COMPOSER_MAX_ATTACHMENTS
+                                : COMPOSER_MAX_ATTACHMENT_BYTES / (1024 * 1024),
+                          })}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
             </CardContent>
           </Card>
         ) : null}
       </section>
 
       <section className="mt-3 flex flex-col gap-2 px-4 pb-6">
-        <div className="grid grid-cols-2 gap-2" data-testid="share-target-quick-actions">
+        <div
+          className={withFiles ? "grid grid-cols-1 gap-2" : "grid grid-cols-2 gap-2"}
+          data-testid="share-target-quick-actions"
+        >
           <Button
             type="button"
             variant="outline"
             size="sm"
             className="touch-target justify-start gap-2"
             onClick={() => void onSendToNew()}
-            disabled={!body || busyId !== null}
+            disabled={!hasContent || filesLoading || busyId !== null}
             data-testid="share-target-new-session"
           >
             <PlusCircleIcon className="size-4" aria-hidden="true" />
             {t("newSessionCta")}
           </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="touch-target justify-start gap-2"
-            onClick={() => void onSaveDraft()}
-            disabled={!body || busyId !== null}
-            data-testid="share-target-inbox-draft"
-          >
-            <InboxIcon className="size-4" aria-hidden="true" />
-            {t("inboxDraftCta")}
-          </Button>
+          {/* With files every target is a draft already, so a separate one would
+              do the same thing as New session. */}
+          {withFiles ? null : (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="touch-target justify-start gap-2"
+              onClick={() => void onSaveDraft()}
+              disabled={!body || busyId !== null}
+              data-testid="share-target-inbox-draft"
+            >
+              <InboxIcon className="size-4" aria-hidden="true" />
+              {t("inboxDraftCta")}
+            </Button>
+          )}
         </div>
         <div className="flex items-center gap-2 pt-2">
           <FilePlusIcon className="size-3 text-muted-foreground" aria-hidden="true" />
@@ -359,7 +612,7 @@ function ShareTargetPageInner() {
                 <button
                   type="button"
                   onClick={() => void onSendTo(s)}
-                  disabled={busyId === s.id || !body}
+                  disabled={busyId === s.id || !hasContent || filesLoading}
                   data-testid={`share-target-pick-${s.id}`}
                   className="w-full text-left disabled:opacity-50"
                 >
@@ -367,8 +620,17 @@ function ShareTargetPageInner() {
                     <ItemTitle className="truncate">{s.title ?? s.id}</ItemTitle>
                   </ItemContent>
                   <ItemActions className="text-xs text-muted-foreground">
-                    <SendIcon className="size-3.5" />
-                    {t("sendCta")}
+                    {withFiles ? (
+                      <>
+                        <FilePlusIcon className="size-3.5" />
+                        {t("files.addCta")}
+                      </>
+                    ) : (
+                      <>
+                        <SendIcon className="size-3.5" />
+                        {t("sendCta")}
+                      </>
+                    )}
                   </ItemActions>
                 </button>
               </Item>

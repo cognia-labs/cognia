@@ -2,7 +2,7 @@
 
 | 项目     | 内容                                                                                                                                              |
 | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 状态     | WP3 已实现（2026-12-04）；WP1 Android 进行中；WP1 iOS 与 WP2 等 Team ID                                                                           |
+| 状态     | WP3、WP1 Android 已实现（2026-12-04）；WP1 iOS 与 WP2 等 Team ID                                                                                  |
 | 日期     | 2026-12-03                                                                                                                                        |
 | 范围     | Android 与 iOS 原生壳（`mobile/`）、分享落地页 `app/(app)/share-target/`、深链解析与路由、敏感页面的原生快照遮挡                                  |
 | 来源     | [2026-12-03 移动端原生能力审计](../evidence/2026-12-03-mobile-native-capabilities-audit.md) F5、F6、F23（修复轮次中排期，不在本轮实现）           |
@@ -50,7 +50,7 @@
 ### Android
 
 - 清单增加 `ACTION_SEND` 与 `ACTION_SEND_MULTIPLE`，MIME 为 `image/*`、`video/*`、`application/*`、`text/*`（保留 `text/plain` 的文字分支）。
-- `MainActivity` 读 `EXTRA_STREAM` 与 `ClipData`，在持有临时读权限期间流式复制，单文件和总量设上限（建议 100 MiB / 300 MiB，超限条目在清单里标 `skipped`），文件名经 `OpenableColumns.DISPLAY_NAME` 取得并做路径净化。复制完成后改写为 `cognia://share?shareId=…`，深链不再携带内容。
+- `MainActivity` 读 `EXTRA_STREAM` 与 `ClipData`，在持有临时读权限期间于后台线程流式复制。上限跟随输入框（2026-12-04 决定）：最多 6 个文件、每个 ≤10 MiB，与 `COMPOSER_MAX_ATTACHMENTS` / `COMPOSER_MAX_ATTACHMENT_BYTES` 一致，草稿也只保存这个大小以内的文件；超出的条目在清单里标 `skipped`（`too_large` / `too_many` / `unreadable`），分享页说明原因。文件名经 `OpenableColumns.DISPLAY_NAME` 取得并净化，磁盘上用固定名 `item-<n>`。只读其他应用提供的 `content://`，拒绝 `file://` 和本应用自己的 provider。深链只带 `shareId` 和 `files=1`。
 
 ### iOS
 
@@ -134,4 +134,5 @@
 ## 8. 进度
 
 - **WP3（2026-12-04）**：`lib/capacitor/privacy-screen.ts`（引用计数、串行发送、回到前台重发）、`hooks/use-sensitive-screen.ts`、原生 `CogniaPrivacyPlugin.java` 与 `CogniaPrivacy.swift`（`CogniaPrivacyShield` 由 AppDelegate 驱动），第 1 节所列页面全部接入，配对页只在持有邀请的步骤生效。设置 → 安全新增“敏感页面”一行，按平台说明效果，浏览器与桌面标注不生效。已验证：Jest、原生接线测试 `mobile/scripts/privacy-screen-native-policy.test.mjs`、Android 主代码与插桩测试编译通过、Swift 对 Capacitor 8.6.0 类型检查通过。未验证：插桩测试运行与 iOS 遮罩的真机效果（没有连接设备）。
+- **WP1 Android（2026-12-04）**：`CogniaShareIntakeStore`（纯 Java：命名、上限、复制、清单）、`CogniaShareIntake`（读取分享 URI，后台复制）、`CogniaShareIntakePlugin`（`take` / `release` / `pending`）；Web 侧 `lib/capacitor/share-intake.ts`，分享页把文字与文件写进所选对话的草稿（新对话先读文件再建会话），草稿写入后才 `release`，范围变化时什么都不写、保留副本；启动时 `pending()` 里未完成的分享重新打开分享页，已完成但未释放的顺手释放。已验证：Jest、JVM 测试 8 项、原生接线测试、Android 编译。未验证：`content://` 适配层只做了编译，真机矩阵未跑（没有连接设备）。
 - **本机 iOS 构建前提**：`mobile/ios/App/Pods/`（不入库）在这台机器上仍是 `@capacitor/ios` 8.5.2 时生成的，Podfile 与 Podfile.lock 已是 8.6.0，直接 `xcodebuild` 会因找不到资源失败。真机验收构建前先在 `mobile/ios/App` 重新 `pod install`。

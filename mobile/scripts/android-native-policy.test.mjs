@@ -21,12 +21,42 @@ test("plugin buildscripts that still declare JCenter resolve through Maven Centr
 
 test("every system share is stamped with its own id before the bridge captures it", () => {
   const activity = read("app/src/main/java/com/cognia/mobile/MainActivity.java")
-  assert.match(activity, /appendQueryParameter\("shareId", UUID\.randomUUID\(\)\.toString\(\)\)/)
+  assert.match(activity, /String shareId = UUID\.randomUUID\(\)\.toString\(\);/)
+  assert.match(activity, /appendQueryParameter\("shareId", shareId\)/)
   // Rewritten on cold start before super.onCreate and on warm start before
   // super.onNewIntent; a recreated Activity sees ACTION_VIEW and keeps the id.
   assert.match(activity, /rewriteShareIntent\(getIntent\(\)\);\s+super\.onCreate/)
   assert.match(activity, /rewriteShareIntent\(intent\);\s+super\.onNewIntent/)
-  assert.match(activity, /!Intent\.ACTION_SEND\.equals\(intent\.getAction\(\)\)/)
+  assert.match(
+    activity,
+    /!Intent\.ACTION_SEND\.equals\(action\) && !Intent\.ACTION_SEND_MULTIPLE\.equals\(action\)/
+  )
+})
+
+test("shared files are copied by share id and never ride the deep link (F6)", () => {
+  const activity = read("app/src/main/java/com/cognia/mobile/MainActivity.java")
+  const manifest = read("app/src/main/AndroidManifest.xml")
+  assert.match(activity, /registerPlugin\(CogniaShareIntakePlugin\.class\)/)
+  assert.match(
+    activity,
+    /CogniaShareIntake\.start\(this, shareId, streams, intent\.getType\(\)\);\s+deeplink\.appendQueryParameter\("files", "1"\)/
+  )
+  // Only the id and a flag: no stream URI or path is ever put on the link.
+  assert.doesNotMatch(activity, /appendQueryParameter\("(path|file|uri|stream)"/)
+  for (const action of ["SEND", "SEND_MULTIPLE"]) {
+    const filter = manifest.match(
+      new RegExp(`<intent-filter>\\s*<action android:name="android\\.intent\\.action\\.${action}" />([\\s\\S]*?)</intent-filter>`)
+    )?.[1]
+    assert.ok(filter, `${action} filter`)
+    for (const type of ["text/*", "image/*", "video/*", "application/*"]) {
+      assert.ok(filter.includes(`android:mimeType="${type}"`), `${action} ${type}`)
+    }
+  }
+  const plugin = read("app/src/main/java/com/cognia/mobile/CogniaShareIntakePlugin.java")
+  assert.match(plugin, /@CapacitorPlugin\(name = "CogniaShareIntake"\)/)
+  for (const method of ["take", "release", "pending"]) {
+    assert.match(plugin, new RegExp(`@PluginMethod\\s+public void ${method}\\(PluginCall call\\)`))
+  }
 })
 
 test("photo picking needs no broad media read permission", () => {
